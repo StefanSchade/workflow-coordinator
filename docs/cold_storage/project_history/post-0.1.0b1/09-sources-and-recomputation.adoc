@@ -201,8 +201,13 @@ git cat-file -t <short-id> && git log -1 --format='%h %ad %s' <short-id>
 # 5. Pushes of main in the period, with their times (local reflog).
 git reflog show origin/main --date=format:'%Y-%m-%d %H:%M'
 
-# 6. Tags, remotes and the push configuration of this checkout.
-git for-each-ref --format='%(refname) %(objectname:short)' refs/tags
+# 6. Tags, remotes and the push configuration of this checkout. v0.1.0b1 is an
+#    annotated tag, so %(objectname) is the tag object (8b17b6e) and
+#    %(*objectname) the commit this history names (baab49e); `git rev-parse
+#    'v0.1.0b1^{commit}'` returns the same commit.
+git for-each-ref \
+  --format='%(refname) tag=%(objectname:short) commit=%(*objectname:short)' \
+  refs/tags
 git remote -v
 git config --get-regexp '^remote\.origin\.'
 
@@ -261,19 +266,52 @@ Hops, 63 Worker Hops, 31 corrections, in 15 of the 34 WorkItems that have
 Hop-bearing commits.*
 
 *Activity inside a time window* (used for the two autonomous stretches; the
-transcript times are UTC and Git author times are CET, so add one hour):
+transcript times are UTC and Git author times are CET, so add one hour). The
+window must be selected on the *author* date, which is the time base these
+chapters declare. `git log --since`/`--until` filter the *committer* date
+instead, and the two fields diverge for 118 of the period's 208 commits, which
+`git log --format='%at %ct' e9b120e..148bbea` shows by comparing the two
+columns. The reason is that candidates were produced on their own branches and
+integrated onto `main` afterwards, which preserves each commit's author date
+but resets its committer date to the time of integration. The twelve commits of
+the Execution Boundary FTR Commission (`435d197` and its eleven Hops `a322a4c`
+to `c5843d8`), for instance, carry author times spread from 20:54 to 23:34 on
+25 November and all carry the single committer time 23:40:23
+(`git log --format='%h %aI %cI %s' e9b120e..148bbea`). The selection below
+therefore filters `%aI` itself and takes the two window bounds as arguments:
 
 [source,shell]
 ----
-git log --reverse --format='%h %ad %s' --date=format:'%m-%d %H:%M' \
-  e9b120e..148bbea \
-  --since='2026-11-26T17:18:00+01:00' --until='2026-11-27T09:21:00+01:00'
+git log --reverse --format='%h|%aI|%s' e9b120e..148bbea | python3 -c '
+import sys, re
+from datetime import datetime as dt
+lo, hi = (dt.fromisoformat(a) for a in sys.argv[1:3])
+n = hops = comm = 0
+for line in sys.stdin:
+    h, ad, s = line.rstrip("\n").split("|", 2)
+    if not lo <= dt.fromisoformat(ad) <= hi: continue
+    n += 1
+    hops += bool(re.search(r"\bH\d{3}\b", s))
+    comm += s.startswith("feat(commission)")
+    print(h, ad[:16], s)
+print(f"commits={n} hop-bearing={hops} commissions={comm}")
+' 2026-11-26T17:18:00+01:00 2026-11-27T09:21:00+01:00
 ----
 
-This yields 39 commits for the longer window, of which 30 carry a Hop marker
-and 8 are `feat(commission)` commits, and 14 commits for the window
-`2026-11-25T22:31:00+01:00` to `2026-11-26T06:21:00+01:00`, of which 10 carry
-a Hop marker and 1 is a Commission commit.
+With the bounds as printed above -- the longer window -- this prints
+`commits=39 hop-bearing=30 commissions=8`. Run again with the bounds
+`2026-11-25T22:31:00+01:00` and `2026-11-26T06:21:00+01:00`, it prints
+`commits=14 hop-bearing=10 commissions=1`, over the two WorkItems
+`WI-WFC-EXEC-BOUNDARY-FTR-001` and `WI-WFC-EXEC-BOUNDARY-SLICE-A-004`. Those
+are the figures chapters 5, 6 and
+link:08-claims-register.adoc#c2[claims-register entry C2] use.
+
+For contrast, and as the reason this chapter does not use the shorter form:
+`git log --since`/`--until` with that second pair of bounds returns 21 commits,
+16 of them Hop-bearing and 2 of them Commission commits, because seven commits
+whose author times precede the window -- `435d197` (20:54) to `8363504`
+(22:29) -- were integrated at 23:40 and therefore carry a committer date
+inside it.
 
 *Counts from the Run ledger extract.* The Evidence repository is not readable
 from here, so the ledger figures of chapters 3 to 8 are counted from the table
