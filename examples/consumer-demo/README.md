@@ -26,18 +26,36 @@ Reusing a scenario's worktree is refused; create a new workspace to
 rehearse it again.
 
 Once the workspace exists, inspect `requests/` and run any of the three
-tasks live, with your own provider credentials, in a fresh worktree of your
-own (a sibling of `greeter/`, as the rehearsal worktrees are), using the
-installed `wfc plan` (preview, no write) and `wfc run` (a real Run, without
-`--yes`, so you answer the authorization prompt yourself) -- see each
-`requests/*.request.yaml` file for the exact fields, and the consumer
-quickstart below for the full walkthrough.
+tasks live, with your own provider credentials, in a fresh checkout of your
+own (a sibling of `greeter/`, as the rehearsal worktrees are):
+
+    wfc prepare-checkout --repository greeter --path greeter-live-t1 \
+      --branch live/t1 --base-ref main
+    source greeter-live-t1-scratch/launch-env.sh
+
+`wfc prepare-checkout` creates the worktree, the branch, a sibling scratch
+directory with the `TMPDIR` the baseline probe and every Hop's check
+inherit, and the `launch-env.sh` sourced above; it removes nothing and
+authorizes nothing. Then use the installed `wfc plan` (preview, no write) and `wfc run`
+(a real Run, without `--yes`, so you answer the authorization prompt
+yourself) -- see each `requests/*.request.yaml` file for the exact fields,
+and the consumer quickstart below for the full walkthrough.
+
+Each shipped request declares its gate with a single `evidence:` mapping:
+that is the degenerate one-command form of the Commission's ordered evidence
+sequence, admitted unchanged, and it names the command `task-check`. Declare
+a YAML list of named commands instead once a repository has more than one
+gate.
 
 ## Phase-specific models for the live `t2-farewell` task
 
 For `robust@v1`, set role defaults and add `phase_execution` in the live
-worktree's `.wfc/config.yaml`. Replace the sample model names with your
-approved provider choices and commit the config before launching.
+worktree's `.wfc/config.yaml`. `wfc init` wrote that file with an empty
+`default_execution: {}`; **replace that line** rather than appending the
+block below, or the file carries the key twice and every `wfc` command
+refuses it with `invalid Consumer Config YAML: ... duplicate key:
+default_execution`. Replace the sample model names with your approved
+provider choices and commit the config before launching.
 
 ```yaml
 default_execution:
@@ -49,10 +67,17 @@ phase_execution:
 ```
 
 Both review phases keep the `independent_reviewer` role and use the same
-adapter and executable. `wfc plan` shows the binding for each phase and
-its envelope digest. Phase entries apply after role defaults and role
-CLI overrides. Use this fragment with the live `t2-farewell` request in
-a dedicated worktree because its review phases belong to `robust@v1`.
+adapter and executable. `wfc plan` shows the binding for each phase (one
+`effective execution by phase` line per executing phase) and its envelope
+digest. Phase entries apply after role defaults and role CLI overrides.
+
+Use this fragment in a worktree dedicated to the live `t2-farewell` request,
+never in `greeter/` itself. An unused *role* default is tolerated and merely
+named in the preview, but an unused *phase* entry is refused: with
+`broad_review`/`focused_review` committed, the `simple@v1` scenarios
+`t1-hello-page` and `t3-scope-stop` are refused with `phase_execution names
+unknown or nonexecuting phases in the selected program` -- `wfc run` exits
+`22` and `wfc plan` exits `2`, before any provider starts.
 
 ## Further reading
 

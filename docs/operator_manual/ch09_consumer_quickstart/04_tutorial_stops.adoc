@@ -4,7 +4,7 @@ ifndef::assembled[]
 
 Maturity::  stable
 Authority:: informative
-Updated::   2026-11-24
+Updated::   2026-11-27
 Owns::      Tutorial 3 of three: a refusal before launch, a stop that waits for a human, and what the human decides next. The preceding link:{operator-docs}/operator_manual/ch09_consumer_quickstart/03_tutorial_program_change.adoc#tutorial-program-change[Tutorial 2] owns the review loop this page does not repeat.
 endif::[]
 
@@ -100,13 +100,17 @@ Abridged real output:
 [source,text]
 ----
 REHEARSAL -- no model was called. [... banner as in Tutorial 1 ...]
-Commission digest: sha256:5b6a9844e43cc42951d1adfad577ad8a4d034c168cc00131e063978029c4fa51
-Execution envelope digest: sha256:11b0007a5c9b603c6469492f53297b705f2c455c9002c345600d4c31d398f096
-wfc run: baseline probe failed with exit code 2; no provider ran
+[... Commission and execution-envelope digests omitted ...]
+wfc run: baseline probe command 'task-check' failed with exit code 2; no provider ran
+stdout tail, untrusted:
+
+stderr tail, untrusted:
+sh: 0: cannot open checks/not-there.sh: No such file
+
 REHEARSAL -- no model was called. [... banner repeats ...]
 $ git -C greeter-run-t3-probe-refusal log --format='%h %an %s'
-86cbda3 WFC Demo chore: add WFC Consumer Config
-28d3158 WFC Demo chore: seed demo repository
+<sha> WFC Demo chore: add WFC Consumer Config
+<sha> WFC Demo chore: seed demo repository
 (no archived Attempt to report)
 ----
 
@@ -114,6 +118,16 @@ $ git -C greeter-run-t3-probe-refusal log --format='%h %an %s'
 `CLASSIFICATION:` line of its own -- the probe ran, and failed, before
 authorization reached anything a lifecycle could classify. The Git log
 above has only the two commits the kit seeded; no Commission was committed.
+
+Two parts of that message are worth naming. The refusal says *which* command
+failed (`'task-check'`): a Commission declares an ordered sequence of named
+commands, the probe runs them in that order and stops at the first failure,
+so the diagnostic points at one gate rather than at the sequence. And below
+it, `wfc run` prints a bounded tail of the stdout and stderr the command
+itself produced, labelled `untrusted` because it is provider- and
+project-controlled text WFC only relays -- here the shell's own
+"cannot open" message, which is the actual cause. Read it as a hint, then
+run the declared commands by hand in a fresh checkout before relaunching.
 
 A stop that waits for a human:
 
@@ -142,8 +156,15 @@ archive     archive/unclassified/greeter-run-<run-id>@<commit>
 next        a human must answer the open question, then run `wfc resume`
 not done    nothing was pushed
 not done    the task is not complete
+not done    limits: usage_not_reported
 REHEARSAL -- no model was called. [... banner repeats ...]
 ----
+
+`limits: usage_not_reported` is the honest marker that no invocation of this
+Run reported token figures -- the scripted stand-in reports none at all. A
+live Run whose provider does report them gets `usage` lines instead (see
+link:{operator-docs}/operator_manual/ch09_consumer_quickstart/01_quickstart.adoc#beta-limitations[Limitations
+of this Beta]).
 
 [[tutorial-stops-look-at]]
 === What to look at
@@ -152,8 +173,9 @@ REHEARSAL -- no model was called. [... banner repeats ...]
   no `CLASSIFICATION:` line -- a probe refusal happens before launch, so
   there is nothing yet to classify. A *later* `wfc status --repository
   greeter-run-t3-probe-refusal` call does print `CLASSIFICATION:
-  not_launched`; that describes the checkout's own state at inspection
-  time, not a result the refused Run itself reached.
+  not_launched` and `MESSAGE: authorized; launch not yet reached`; that
+  describes the checkout's own state at inspection time, not a result the
+  refused Run itself reached.
 * `git -C greeter-run-t3-probe-refusal log` shows only the kit's two seed
   commits -- proves nothing was committed by the refused Run.
 * `t3-scope-stop`'s own exit code is `10`, `CLASSIFICATION: awaiting_human`,
@@ -169,9 +191,20 @@ REHEARSAL -- no model was called. [... banner repeats ...]
 === What the human decides
 
 For `t3-scope-stop`, the correct decision is a new Commission whose scope
-includes `docs/notes.adoc`, prepared in a fresh worktree (a stopped
-checkout has spent its one lifecycle). This page states that one decision;
-it invents no further procedure. See
+includes `docs/notes.adoc`, prepared in a fresh checkout (a stopped
+checkout has spent its one lifecycle); `wfc prepare-checkout` makes that one
+step. This page states that one decision; it invents no further procedure.
+
+Do not read the report's `next` line as an instruction to resume this Run.
+It names the continuation channel in general terms, but `wfc resume` refuses
+*this* stop, and `wfc resume --preview` says so before changing anything --
+executed against the rehearsal's own checkout it prints `recovery class
+durable_artifact_anomaly`, `would refuse the Run has an open semantic stop`
+and `would then do nothing at all; the Run keeps its stop and every charged
+Hop`. That is the honest answer: the two recovery classes `wfc resume`
+handles are mechanical, and a scope question is a human decision that only a
+newly authorized Commission can carry. Preview first whenever a report
+mentions `wfc resume`. See
 link:{operator-docs}/operator_manual/ch06_recovery/01_outcomes.adoc[recovery
 outcomes] for stops that leave work behind, and
 link:{operator-docs}/operator_manual/ch03_running/02_launch_status.adoc#terminal-states[terminal
@@ -185,7 +218,9 @@ the refused checkout cannot be reused.
 [source,shell]
 ----
 cd ~/wfc-demo
-git -C greeter worktree add ../greeter-live-t3 -b live/t3 main
+wfc prepare-checkout --repository greeter --path greeter-live-t3 \
+  --branch live/t3 --base-ref main
+source greeter-live-t3-scratch/launch-env.sh
 cd greeter-live-t3
 wfc plan ../requests/t3-scope-stop.task.md --repository . --scope docs/farewell.adoc \
   --commission-id t3-scope-stop-001 --work-item-id WI-T3-SCOPE-STOP-001 \
@@ -205,9 +240,10 @@ wfc run --repository . --request ../requests/t3-scope-stop.request.yaml \
   --execution-override worker.reasoning=medium
 ----
 
-Neither live command was executed for this page. A real Worker is expected
-to stop on this mismatched scope, but may instead complete only the
-in-scope part (creating `docs/farewell.adoc` without the link) and report
+The `wfc prepare-checkout` step above was executed; neither the live
+`wfc plan` nor the live `wfc run` was. A real Worker is expected to stop on
+this mismatched scope, but may instead complete only the in-scope part
+(creating `docs/farewell.adoc` without the link) and report
 `completed`; either way the
 link:{operator-docs}/operator_manual/ch02_commissioning/01_authority.adoc#mutation-scope[scope
 enforcement] holds. Check it yourself afterward with `git -C
@@ -218,11 +254,16 @@ greeter-live-t3 diff --name-only main..HEAD` restricted to
 [[tutorial-stops-verified]]
 === What was verified
 
-On the installed `wfc` 0.1.0b1: `rehearse.py t3-probe-refusal` and
-`rehearse.py t3-scope-stop` were executed against this exact working tree
-and succeeded, matching their scenario's expected exit code and
-classification; their output above is real. No live Run was performed for
-this page.
+On `wfc` 0.1.0b1: `rehearse.py t3-probe-refusal`, `rehearse.py
+t3-scope-stop` and the `wfc prepare-checkout` step were executed against
+this exact working tree and succeeded, the two rehearsals matching their
+scenario's expected exit code and classification; their
+output above is real. Re-verified on 2026-11-27 against the Beta-2 Front
+Door, which is where the probe refusal's named command and its untrusted
+output tails, the `usage_not_reported` line and the `wfc resume --preview`
+decision quoted above come from. No live Run was performed for this page,
+and `wfc resume` itself was not executed -- only its `--preview`, which
+changes nothing.
 
 [[tutorial-stops-next]]
 === Next

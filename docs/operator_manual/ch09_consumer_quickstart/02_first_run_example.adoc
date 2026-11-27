@@ -4,7 +4,7 @@ ifndef::assembled[]
 
 Maturity::  stable
 Authority:: informative
-Updated::   2026-11-24
+Updated::   2026-11-27
 Owns::      Tutorial 1 of three: the full plan/authorization/run/archived-evidence walkthrough, on the demo kit's `greeter` repository, and why the task-check must pass before and after. The preceding link:{operator-docs}/operator_manual/ch09_consumer_quickstart/00_overview.adoc#consumer-overview[overview] and link:{operator-docs}/operator_manual/ch09_consumer_quickstart/01_quickstart.adoc#consumer-quickstart[consumer quickstart] own installation, prerequisites and navigation.
 endif::[]
 
@@ -118,13 +118,23 @@ guidance:
   source_commit: '{{GUIDANCE_COMMIT}}'
 ----
 
-`scope` names exactly one file; `evidence.argv` is the check command shown
-above, run both as the pre-launch baseline probe and as the Commission's
-`task-check`; `{{GUIDANCE_COMMIT}}` is substituted by the kit with the
+`scope` names exactly one file. The `evidence:` mapping is the *degenerate
+single-command form* of the Commission's ordered evidence sequence: one
+mapping instead of a list declares exactly one command, named `task-check`,
+run both as the pre-launch baseline probe and after each gated Hop. A
+repository with more than one gate declares a list of named commands instead
+(see
+link:{operator-docs}/operator_manual/ch04_evidence/01_acceptance.adoc#evidence-sequence[the
+evidence sequence]). `{{GUIDANCE_COMMIT}}` is substituted by the kit with the
 commit that added `.wfc/governance/repository-policy.md`, resolved the same
 way `wfc plan --guidance-path` resolves it on your own repository (see
 link:{operator-docs}/operator_manual/ch09_consumer_quickstart/01_quickstart.adoc#quickstart-request[writing
 a request]).
+
+The kit ships this file ready-made, and on your own repository you need not
+write one by hand either: `wfc request` emits exactly this YAML from the
+same flags `wfc plan` previews, and refuses an `--output` path inside the
+worktree that `wfc run` needs clean.
 
 [[consumer-quickstart-first-run-example-rehearse]]
 === Rehearse it
@@ -179,8 +189,16 @@ abridged):
   commit (`docs: WI-T1-HELLO-PAGE-001 H001 add the hello page`). Proves the
   Commission and the change are two separate, Coordinator-made commits.
 * `wfc report <archived attempt dir>` -- prints the same
-  `outcome`/`commits`/`evidence`/`findings`/archive summary shown above.
-  Proves the archived record matches what `wfc run` itself reported.
+  `outcome`/`commits`/`evidence`/`findings` lines shown above. Proves the
+  archived record matches what `wfc run` itself reported. Two lines do
+  differ, and neither is an inconsistency: `wfc report` never prints the
+  `archive` line (that is `wfc run`'s own report of where it archived to),
+  and naming the attempt *directory* re-projects the audit from
+  `manifest.json` without the controller's lifecycle facts, so `limits`
+  reads `no_lifecycle_facts, usage_not_reported` instead of
+  `preservation_not_recorded, usage_not_reported`. Name the archived
+  `<attempt dir>/audit.json` instead to render the lifecycle facts as
+  archived.
 * `HOME=<rehearsal-home> wfc status --repository greeter-run-t1-hello-page`
   -- prints `CLASSIFICATION: completed` again, read-only. Proves `wfc
   status` is safe to run repeatedly after a Run has finished.
@@ -198,7 +216,9 @@ the rehearsal worktree above:
 [source,shell]
 ----
 cd ~/wfc-demo
-git -C greeter worktree add ../greeter-live-t1 -b live/t1 main
+wfc prepare-checkout --repository greeter --path greeter-live-t1 \
+  --branch live/t1 --base-ref main
+source greeter-live-t1-scratch/launch-env.sh
 cd greeter-live-t1
 wfc plan ../requests/t1-hello-page.task.md --repository . --scope docs/hello.adoc \
   --commission-id t1-hello-page-001 --work-item-id WI-T1-HELLO-PAGE-001 \
@@ -217,6 +237,17 @@ wfc run --repository . --request ../requests/t1-hello-page.request.yaml \
   --execution-override worker.model=YOUR_MODEL \
   --execution-override worker.reasoning=medium
 ----
+
+`wfc prepare-checkout` is the one prepared-checkout step: it creates the
+worktree on a new branch, a sibling `greeter-live-t1-scratch/` with the
+`TMPDIR` the baseline probe and every Hop's check inherit, and the
+`launch-env.sh` sourced above -- so there is one path to a live Run, not a
+hand-made worktree plus a hand-set `TMPDIR`. It removes nothing and
+authorizes nothing; see
+link:{operator-docs}/operator_manual/ch09_consumer_quickstart/01_quickstart.adoc#quickstart-prepare-checkout[one
+prepared checkout per Run] for its refusals and its optional preparation
+hook. The demo repository's check needs no prepared environment, so no hook
+is declared here.
 
 For `codex_cli`, pass `--executable codex` and
 `--execution-override worker.adapter=codex_cli` instead; every other
@@ -250,19 +281,36 @@ personas: worker=Implement exactly the authorized scope; stop and escalate rathe
 max_autonomous_hops: 3 (config ceiling: 6)
 evidence: 1 ordered fail-fast command, worst case 300s in total
   1. task-check  timeout 300s  argv: sh checks/check.sh
-guidance: .wfc/governance/repository-policy.md@28d315829261dec818a3834395788d67c3bd4db3
+guidance: .wfc/governance/repository-policy.md@<the kit's own guidance commit>
 
 projected Commission target directory (not created by plan): .wfc/governance/t1-hello-page-001
 projected Commission files (not written by plan):
 [... eight file digests omitted ...]
-projected Commission manifest digest: sha256:041372a6568e757943dfa3c0052080c9aaf03e2417f8f033a4c9c940f350e414
+projected Commission manifest digest: sha256:<depends on the guidance commit>
 
+role defaults ignored by this program: (none)
 resolved execution envelope (separate from the Commission; not published):
   worker: adapter=claude_cli model=your-model-here reasoning=medium
+effective execution by phase:
+  implement (worker): adapter=claude_cli model=your-model-here reasoning=medium
 execution envelope digest: sha256:4e924203d1da4f8429a28d63b034b9501dce9a783eb92919506edfe3356cc394
 
 NEXT EXPLICIT ACTION: nothing was run or written by this preview -- no project command, provider, Commission write or Git mutation. Launching a Run is separate, later work (not part of this preview).
 ----
+
+Three lines repay a second look. `role defaults ignored by this program`
+names every role your committed `.wfc/config.yaml` binds that the selected
+program does not use -- `(none)` here, because the kit's `wfc init` leaves
+`default_execution` empty; a repository that keeps an `independent_reviewer`
+default for `robust@v1` sees it named here when it plans `simple@v1`, and
+that is tolerated, not refused. `effective execution by phase` resolves the
+envelope down to each executing phase, which is where a `phase_execution`
+entry would show up. And the two values shown above as placeholders are
+*workspace-specific*: the guidance commit is whatever commit added
+`repository-policy.md` in your own workspace, and the manifest digest is
+computed over it, so a freshly built workspace prints different ones while
+the execution-envelope digest -- which depends on the bindings alone -- stays
+exactly as shown.
 
 The live `wfc run` itself was not executed for this page: it needs an
 already-installed, already-authenticated provider CLI, which depends on
@@ -320,9 +368,12 @@ alongside it.
 === What was verified
 
 [[first-run-verified]]
-On the installed `wfc` 0.1.0b1: `make_workspace.py`, `rehearse.py
-t1-hello-page`, and the `wfc plan` preview above were all executed against
-this exact working tree and succeeded; their commands and output are real.
+On `wfc` 0.1.0b1: `make_workspace.py`, `rehearse.py t1-hello-page`, the
+`wfc plan` preview above and the `wfc prepare-checkout` step were all
+executed against this exact working tree and succeeded; their commands and
+output are real. Re-verified on 2026-11-27 against the Beta-2 Front Door,
+which is where the `role defaults`/`effective execution by phase` lines and
+the `wfc report` difference above come from.
 The live `wfc run` was not executed for this page: it needs an
 already-installed, already-authenticated provider CLI, which depends on
 your own account and host, and whose live behavior is qualified separately

@@ -1,0 +1,1161 @@
+= Beta-2 -- Consumer tutorials and demo kit reconciled with the current Front Door
+
+This record is the Worker-side reconciliation for WorkItem
+`WI-WFC-BETA2-TUT-001`. It reports an inventory, measured results and
+verdicts, not a review verdict: the independent focused and whole-candidate
+broad reviews are separate. The reconciled surface is
+`docs/operator_manual/ch09_consumer_quickstart/` and
+`examples/consumer-demo/`, against the Front Door as the Beta-2
+operator-efficiency slices O1-O10 left it. The governing records are
+`docs/backlog/FTR-WFC-CONSUMER-TUTORIALS.adoc`,
+`docs/backlog/FTR-WFC-CONSUMER-DEMO-WORKSPACE.adoc` and
+`docs/backlog/beta2_operator_efficiency_plan.adoc`.
+
+Source precedence applied throughout: source and executed behaviour first,
+the plan and older records next, the tutorials' own text last. Where a record
+and the code disagree, the code won and the discrepancy is listed under
+<<discrepancies>>.
+
+[[environment]]
+== Environment, and what that means for the evidence
+
+* Interpreter: `/usr/bin/python3`, CPython 3.13.5, with `PyYAML` 6.0.2. No
+  `pytest` and no `ruff` are importable in this environment, and there is no
+  network access to install them, so `make test`, `make lint` and therefore
+  `make check-docs` as a whole could not be executed here. This is an
+  agent-local environmental limitation, not a product finding; the
+  Coordinator executes the gate separately.
+* `wfc`: no package is installed. A literal `wfc` was put on `PATH` executing
+  `tests/fixtures/bp9/wfc_entry.py`, this repository's own fixture, which
+  inserts the working tree's `src/` first and then calls the real
+  `workflow_coordinator.frontdoor.cli:main` -- the same entry point
+  `pyproject.toml` declares and the same idiom
+  `tests/integration/test_consumer_demo_kit.py` and
+  `tests/integration/test_beta_e2e_fake_provider.py` use. Every executed
+  result below therefore comes from the real working-tree Front Door, driven
+  as a subprocess, including the engine process `wfc run` launches for
+  itself. `wfc --version --json` reported `"version": "0.1.0b1"` and
+  `"source_commit": null` (a path insertion is not an editable install).
+* The rehearsals are offline by construction: the kit's own
+  `scripted_provider.py` stands in for a provider, no credentials are read
+  and no network is used. No live provider Run was performed, and none is
+  claimed.
+* Workspaces were built under the session's temporary directory, outside
+  every Git work tree, and are disposable. Five were used: one for the first
+  rehearsal series, one for the per-form `wfc report` checks and the
+  configuration experiments, one for the multi-gate and `--repository`
+  checks, one to check the overview's two-command claim on an otherwise
+  untouched workspace and to reproduce the `phase_execution` refusal through
+  `wfc run`, and a fifth for the final post-correction rehearsal series.
+
+What was *executed*: `make_workspace.py`; `rehearse.py` for all four
+scenarios, twice over (before and after the corrections); `wfc plan` for
+`t1-hello-page` and `t2-farewell`, plus a two-gate and an
+unused-role-default variant; `wfc prepare-checkout` in all three tutorials'
+invocation shapes; `wfc report` in all three resolution forms and in both
+refusing ones; `wfc resume --preview`; `wfc status`; `wfc skill show` and
+`wfc skill status --help`; `wfc <command> --help` for all twelve
+subcommands; the absolute-`--config` refusal; the unused-`phase_execution`
+refusal through both `wfc plan` and `wfc run`; the strict AsciiDoc render
+(`scripts/wfc_docs_render.py docs`) and the doc-catalog check.
+
+What was *derived from source, not executed*: every live `wfc run` (needs an
+installed, authenticated provider CLI); the execution boundary
+(`boundary: bubblewrap`, which needs a configured authentication path and a
+view-visible provider binary); the cross-adapter `--executable` refusal; the
+`usage` report lines (no provider reported usage in any offline rehearsal);
+`wfc extend-budget` (no Run reached a budget stop); the quiescent-interruption
+recovery class. Each is marked *derived* in the tables below.
+
+[[inventory]]
+== Front Door change inventory since 2026-11-24, with tutorial impact
+
+Derived from `git log --since=2026-11-24` over
+`src/workflow_coordinator/frontdoor/`, `model.py`, `commissioning.py`,
+`evidence.py`, `reducer.py` and `operator.py` (22 commits), cross-read
+against `docs/backlog/beta2_operator_efficiency_plan.adoc` (revision of
+2026-11-26, the slice table and the O7-O10 sections), the records those
+sections name, and `wfc <command> --help` for every subcommand.
+
+The subcommand surface as it actually dispatches
+(`src/workflow_coordinator/frontdoor/cli.py:19-50`): `init`, `plan`,
+`prepare-checkout`, `request`, `archive`, `audit`, `report`, `run`, `resume`,
+`extend-budget`, `status`, `skill`. There is still no top-level `wfc --help`;
+an unrecognized first token falls through to the legacy operator entry point,
+exactly as the quickstart warns.
+
+[cols="2,3,3,3",options="header"]
+|===
+|Change (slice, commits) |What changed |Impact class |Tutorial/kit consequence
+
+|Token usage
+(`a457c32`, `2e1964a`, 2026-11-25)
+|Provider-reported token figures captured per invocation, persisted,
+projected into `audit.json` and rendered by `wfc report` as `usage
+coverage`/`usage total`/`usage role` lines. New `usage_partially_reported`
+limit beside `usage_not_reported`.
+|Output line added; limitation changed
+|The quickstart's limitations entry was already rewritten by that slice and
+is correct. Tutorial 3's transcript was *missing* the `limits:
+usage_not_reported` line it does print -- corrected. Tutorials 1 and 2 keep
+theirs, which a provider reporting nothing still earns. The Developer Guide's
+worked example still described the implementation as hypothetical --
+corrected.
+
+|Recovery routing
+(`ace5d54`, `f5ed68b`, `8e8af7f`, `2935919`, `cb185a6`, `2f75382`,
+`5c6dd03`, 2026-11-24/25)
+|Mechanical stops classified and recoverable; the report's `next` line made
+honest for a mechanical stop with no recorded question; `wfc resume` refuses
+by name with no Hop budget, takes the lock before any mutation, and rolls
+back on a failed continuation launch.
+|Classification and next-action text changed
+|Tutorial 3's `next a human must answer the open question, then run
+`+`wfc resume`+`` line is real current output, but `wfc resume` *refuses*
+that stop. The tutorial now says so, quoting the executed
+`wfc resume --preview`. See also candidate <<c1>>.
+
+|Execution boundary
+(`36292c7`, `924332e`, `1324c28`, 2026-11-26)
+|`boundary` wired into both provider adapters' dispatch; trusted started
+signal; per-invocation provider channel in the archive; authentication-mount
+documentation; fail-closed file-scope refusal.
+|Config schema key; limitation
+|No tutorial page makes a boundary claim, and the default stays
+`boundary: direct`, so the pages stay true. The quickstart owns the
+statement and is correct. The overview's configuration-file annotation now
+names the boundary setting. *Derived, not executed.*
+
+|Hop timeout default
+(`72763ab`, 2026-11-26)
+|Built-in per-Hop timeout raised to 14400 s (4 hours); optional top-level
+`hop_timeout_seconds` Consumer Config key; precedence flag, then key, then
+default.
+|Default changed; config schema key
+|No tutorial states a default. `rehearse.py` passes
+`--hop-timeout-seconds 60` and is unaffected. The quickstart's two
+statements match `wfc run --help` verbatim. The overview's configuration-file
+annotation now names the key.
+
+|O3/O2
+(`ac3c725`, 2026-11-26)
+|Unused repository *role* defaults tolerated and named in the preview
+(`role defaults ignored by this program:`); early pre-launch refusals
+(absolute `--config`, cross-adapter `--executable`).
+|Output line added; refusals added
+|Tutorial 1's `wfc plan` transcript was missing the new line -- corrected.
+The quickstart's tolerance paragraph is right but incomplete: an unused
+*phase* entry is refused, which the same demo workspace can hit -- added
+there and in Tutorial 2 and the kit README.
+
+|O5
+(`f293f02`, 2026-11-26)
+|`wfc request` emits the Consumer Request YAML `wfc plan` previews;
+`wfc report --repository` resolves the Evidence location from the consumer
+repository's own config.
+|Commands added
+|The kit pre-renders its requests, so no tutorial had to hand-write one; the
+pages never named the command that does it on the reader's own repository --
+added to Tutorial 1 and the overview. `wfc report --repository` added to the
+quick-reference command index.
+
+|O4
+(`92ffe19`, 2026-11-26; `b353402`, 2026-11-27)
+|`wfc prepare-checkout`: worktree on a new branch, sibling scratch directory
+with `TMPDIR`, declared committed preparation hook, one sourceable
+`launch-env.sh`; refuses a path inside any working tree of the repository.
+|Command added
+|All three "Run it live" sequences hand-built a worktree with
+`git worktree add` and set no `TMPDIR`. Replaced by `wfc prepare-checkout`
+plus `source <scratch>/launch-env.sh`, one path per tutorial.
+
+|O7
+(`b18d690`, `53728c4`, 2026-11-27)
+|Evidence is an ordered, fail-fast sequence of named commands through
+request, programs and result-contract selection. A YAML *list* declares the
+named gates; a single YAML *mapping* is the degenerate one-gate form named
+`task-check`, admitted unchanged. The probe refusal now names the failing
+command and prints bounded untrusted output tails.
+|Request schema; output lines; refusal message changed
+|The largest single impact. Tutorial 3's probe transcript was stale in both
+respects -- corrected. The kit's four request files use the degenerate
+mapping and are still valid: no kit file needed a fix. Tutorials 1 and 2 now
+say that the mapping *is* the degenerate form, so a reader does not take it
+for a different schema.
+
+|O8
+(`62f85b7`, 2026-11-27)
+|`wfc extend-budget --additional-hops N --authority STATEMENT [--preview]`;
+a recorded extension gets its own `budget ext` report line.
+|Command added; output line added
+|No tutorial scenario reaches a budget stop, so no page became untrue. Added
+to the quick-reference command index, with the maintainer-authority rule.
+*Derived, not executed.*
+
+|O9
+(evaluated 2026-11-27, *not shipped*)
+|Validated later-phase entry for a successor Run: evaluated and deliberately
+not implemented.
+|No surface change
+|Checked that no page claims later-phase entry or a successor shortcut. None
+does. Tutorial 3's "the correct decision is a new Commission ... in a fresh
+checkout" remains the only stated path, which is what the evaluation leaves
+standing.
+
+|O10/O10B
+(`57dde15`, `b82d965`, 2026-11-27)
+|Quiescent-interruption recovery as a second same-Run recovery class;
+`reconcile_reason` projected into the audit; `wfc resume --preview`;
+marker-retirement claim corrected.
+|Limitation changed
+|The quickstart's crash-and-surviving-provider limitation already names both
+classes and `--preview`, and is correct. Tutorial 3 now uses `--preview` as
+the thing to run before trusting a `next` line. *The second class itself is
+derived, not executed.*
+
+|O6 and SK
+|`make docs-render`/`make check-docs`; the shipped Operator Skill
+consolidated.
+|Gate; skill text
+|No tutorial surface. O6's `check-docs` is this Commission's own evidence
+command. The skill sources are out of scope here and were read only for
+comparison; see <<skill>>.
+|===
+
+[[verdicts-ch09]]
+== Verdicts: `docs/operator_manual/ch09_consumer_quickstart/`
+
+Verdict vocabulary: *still true* (checked, unchanged), *corrected* (was
+wrong, incomplete or misleading), *derived* (checked against source only).
+
+=== `00_overview.adoc`
+
+[cols="3,1,4",options="header"]
+|===
+|Statement checked |Verdict |Evidence and action
+
+|The two commands `make_workspace.py <ws>` then `rehearse.py <ws>
+t2-farewell` build the workspace and rehearse the middle tutorial
+|still true
+|Executed on a *fresh* workspace with no prior scenario: `make` exit 0,
+`rehearse` exit 0, `outcome completed t2-farewell-001-robust-v1@1 5 of 6
+hops`. The claim holds literally, without Tutorial 1 having been run first.
+
+|Workspace map: `greeter/`, `greeter-evidence/`, `requests/`,
+`rehearsal-home/`, `greeter-run-<name>/`, `.wfc/config.yaml`,
+`.wfc/governance/<commission-id>/`
+|corrected
+|Map confirmed against the executed `make_workspace.py` layout output and the
+rehearsal worktrees. Two gaps: the configuration-file annotation named only
+scope ceiling, Hop ceiling and Evidence location, and the live-Run
+directories the tutorials now create did not appear. Added the optional
+execution, Hop-timeout and boundary settings, and
+`greeter-live-<name>/` with its `-scratch/` sibling.
+
+|Row 2: the Commission is written outside the repository, previewed by
+`wfc plan`, committed only by `wfc run` after authorization
+|corrected
+|True but incomplete after O5: `wfc request` is now the step that writes the
+Consumer Request. Added "emitted by `wfc request`".
+
+|Row 4: "The check runs before launch and after each Hop"
+|corrected
+|Singular "the check" predates O7, and "each Hop" overstates it -- the
+sequence runs after each *gated* Hop. Replaced with "the declared evidence
+commands run, in order and fail-fast, before launch and after each gated
+Hop", which matches `wfc plan`'s own `N ordered fail-fast command(s)` line.
+
+|Row 1: one fresh worktree per Run; a checkout holds one lifecycle
+|still true
+|Executed: a second `rehearse.py` of the same scenario is refused (return
+code 2) with the one-lifecycle message. Added the pointer to
+`wfc prepare-checkout`, which is now how a reader makes one.
+
+|Rows 3, 5, 6 (execution configuration per Run; trusted commits by the
+Coordinator; Run state and Evidence outside the repository, never pushed)
+|still true
+|Confirmed by the rehearsal transcripts: the Commission commit and each
+payload commit carry the demo Git identity, never the provider's; the archive
+lands in `greeter-evidence/`; no push code path was reached.
+
+|Rehearsal vs live: no model called, costs nothing, always ends the same way,
+archived model name `rehearsal-no-model`
+|still true
+|Executed four times per series. The banner is printed before and after
+`wfc run`'s output, and `audit.json`'s Hops all carry
+`"model": "rehearsal-no-model"` (the kit's own integration test asserts this,
+and the transcripts agree).
+
+|The three-tutorial table (programs `simple@v1`/`robust@v1`/`simple@v1`,
+scenarios `t1-hello-page`, `t2-farewell`, `t3-probe-refusal`,
+`t3-scope-stop`)
+|still true
+|Matches `scenarios/*.json` and the executed `outcome` lines
+(`...-simple-v1@1`, `...-robust-v1@1`).
+|===
+
+=== `01_quickstart.adoc`
+
+This page had already absorbed most of O1-O10 (it was last corrected by
+`53728c4`, O7's own documentation Hop). It was re-checked statement by
+statement rather than assumed.
+
+[cols="3,1,4",options="header"]
+|===
+|Statement checked |Verdict |Evidence and action
+
+|No top-level `wfc --help`; an unrecognized subcommand token falls through to
+an unrelated legacy entry point
+|still true
+|`frontdoor/cli.py:19-50`: every recognized token dispatches, and the final
+fall-through is `..operator.main`. Executed: `wfc <subcommand> --help` exits
+0 for all twelve subcommands.
+
+|`wfc init` writes `.wfc/config.yaml`, never commits it; then "Edit
+`.wfc/config.yaml` yourself to add a `default_execution` binding", followed
+by a YAML fragment beginning `default_execution:`
+|corrected
+|`frontdoor/init.py:189` writes `"default_execution": {}`, and the command's
+own closing line says to *fill it in*. A reader who appends the fragment as
+shown gets two keys of that name; executed, every later command then refuses
+with `invalid Consumer Config YAML: ... duplicate key: default_execution`.
+Reworded to say that the key is already there, empty, and must be
+*replaced*, and the refusal is named. Same fix in the kit README (see
+<<verdicts-kit>>) and candidate <<c2>>.
+
+|An unused committed *role* default is tolerated, not refused; `wfc plan`
+names every ignored default
+|corrected (completed)
+|Executed: with a committed `independent_reviewer` default, a `simple@v1`
+preview exits 0 and prints `role defaults ignored by this program:
+independent_reviewer`. The paragraph was right. It was incomplete: executed,
+a committed `phase_execution` naming `broad_review`/`focused_review` refuses
+the same `simple@v1` Commission by name -- `phase_execution names unknown or
+nonexecuting phases in the selected program: broad_review, focused_review`,
+`wfc plan` exiting `2` and `wfc run` exiting `22`, before any provider
+starts. Added that contrast, which the demo workspace can hit because it
+runs both programs. Both exit codes were executed separately: an earlier
+draft of this correction asserted `2` for both, which is wrong for
+`wfc run`.
+
+|`hop_timeout_seconds` config key; `--hop-timeout-seconds` overrides for one
+invocation; built-in default 14400 s (4 hours)
+|still true
+|`wfc run --help` states the identical precedence, and
+`frontdoor/lifecycle.py:100` is `DEFAULT_HOP_TIMEOUT_SECONDS = 14400.0`.
+
+|`wfc prepare-checkout` creates the worktree at `--path` on the new
+`--branch` from `--base-ref` (default `HEAD`), a sibling `<path>-scratch`
+with `tmp/` for `TMPDIR`, and `<scratch>/launch-env.sh`; removes nothing;
+refuses by name
+|still true
+|Executed twice, in both documented shapes. The output names the checkout,
+branch, checkout id, scratch, `TMPDIR`, launch-env file and hook `(none
+declared)`, and ends "Nothing was removed." `launch-env.sh` exports exactly
+`TMPDIR`. The refusal list matches `prepare-checkout --help` and
+`b353402`'s own working-tree refusal.
+
+|`wfc plan` is entirely read-only; unnamed `--evidence-argv` tokens declare
+the one-command sequence named `task-check`
+|still true
+|Executed: the preview ends "nothing was run or written by this preview", and
+one unnamed gate renders as `1. task-check timeout 300s argv: sh
+checks/check.sh`. `request.py:45` is
+`DEGENERATE_EVIDENCE_COMMAND_NAME = "task-check"`.
+
+|To declare more than one gate, give *every* gate its own
+`--evidence-command NAME`; the preview numbers the gates in declared order
+with each resolved argv and timeout
+|still true
+|Executed with a `lint` and a `task-check` gate: `evidence: 2 ordered
+fail-fast commands, worst case 360s in total`, then `1. lint timeout 60s`
+and `2. task-check timeout 300s`. The worst case is the sum, as stated.
+
+|`wfc request` prints the identical projected digests `wfc plan` printed;
+refuses an existing `--output`, and by default one inside the worktree
+|derived
+|`emit_request.py` shares the request-construction path and `request --help`
+states both refusals verbatim. The command was not executed (no live Run
+needed it, and the kit pre-renders its requests).
+
+|`wfc run` prints `CLASSIFICATION:`/`MESSAGE:`/`RUN ID:`/`RUN
+STATUS:`/`END HEAD:`; a non-zero exit after launch is not by itself failure
+|still true
+|Executed: all five lines appear in every launched rehearsal, and
+`t3-scope-stop` exits `10` with `CLASSIFICATION: awaiting_human`.
+
+|A probe refusal is classified `refused_probe`, exit code 23, prints a
+bounded untrusted tail of the check's own stdout/stderr, and still consumes
+the checkout's one lifecycle
+|still true
+|Executed: `t3-probe-refusal` returns 23 and prints the named-command message
+plus `stdout tail, untrusted:` and `stderr tail, untrusted:`. A later
+`wfc status` on that checkout prints `CLASSIFICATION: not_launched`.
+
+|A cross-adapter `--executable` mismatch is refused before dispatch, but
+never an explicit path or an unrecognized bare name
+|derived
+|`frontdoor/lifecycle.py:436-453`: refuses only a bare name resolving to
+another adapter's known basename, classification `refused_prelaunch`. Not
+executed -- it needs two provider binaries installed.
+
+|An absolute `--config` is refused early
+|still true
+|Executed: exit 22, `wfc run: --config must be an A1-normalized
+repository-relative path`. The page shows no absolute `--config`, so nothing
+needed changing; recorded as checked.
+
+|`wfc report --repository .` resolves the Evidence location from the consumer
+repository's config and refuses by name for zero or more than one Attempt;
+after a second Run, name the `audit.json` directly
+|still true
+|Executed in all three forms. With one Attempt it renders it; with none,
+`unresolvable Evidence location: no archived Attempt found under ...`; with
+three, `ambiguous input: 3 archived Attempts found ... pass one explicitly as
+SOURCE`. The page's advice to name `<attempt>/audit.json` is the right one --
+see the attempt-*directory* nuance under Tutorial 1.
+
+|Evidence location default, `--evidence-raw` modes, "WFC never pushes"
+|still true
+|`init --help` lists `{local,commit,discard}` with `local` the default and
+the `<data home>/wfc/evidence/<repository-name>` default location. No push
+path was reached in any rehearsal.
+
+|Limitations list: opt-in boundary; crash/surviving-provider with the two
+recovery classes and `--preview`; one adapter per Run; one evidence sequence
+with a 900 s per-command cap; clean tree and scope ceiling; incomplete
+recovery conveniences; one lifecycle per checkout; token usage; qualified
+platform; never pushes
+|still true
+|Each re-read against source. The 900 s per-command cap is
+`COORDINATOR_HARD_MAX_EVIDENCE_TIMEOUT_SECONDS` enforced at
+`request.py:104`; `--evidence-timeout` help states "default 900; at most 900
+per command". The usage entry matches `report.py:186-202` and `339-348`. The
+two recovery classes match `resume --help`.
+
+|Prerequisites, Git identity and filters, bubblewrap and platform, install,
+agent skill
+|still true
+|`wfc skill show` executed (prints `SKILL.md`); `wfc skill status --help`
+confirms the positional `{claude,codex}` host. The remaining prerequisites
+are host facts the page states as requirements, not as executed results.
+
+|Header `Updated:: 2026-11-21`
+|corrected
+|The page's content was changed on 2026-11-26 and 2026-11-27 by O3/O5/O7
+without the field moving. Set to 2026-11-27.
+|===
+
+=== `02_first_run_example.adoc` -- Tutorial 1
+
+[cols="3,1,4",options="header"]
+|===
+|Statement checked |Verdict |Evidence and action
+
+|The quoted `requests/t1-hello-page.task.md` and
+`requests/t1-hello-page.request.yaml`
+|still true
+|Byte-identical to the kit templates (the quote guard
+`tests/architecture/test_tutorial_kit_quotes.py` enforces this, and the
+blocks were left untouched). Executed: the rendered request drives a
+`completed` Run, so the schema is current.
+
+|"`evidence.argv` is the check command ... run both as the pre-launch
+baseline probe and as the Commission's `task-check`"
+|corrected (completed)
+|True, but silent about O7: a reader cannot tell whether a mapping is the
+whole schema. Added that the mapping *is* the degenerate single-command form
+of the ordered sequence, that it names the command `task-check`, and that a
+list of named commands is the multi-gate form. Also added that `wfc request`
+emits such a file on the reader's own repository.
+
+|The rehearsal transcript: banner, `CLASSIFICATION: completed`, `RUN STATUS:
+completed`, `outcome completed t1-hello-page-001-simple-v1@1 1 of 3 hops`,
+one commit, `evidence task-check pass exit 0 (H001)`, `findings none open`,
+`archive archive/unclassified/...`, `not done nothing was pushed`, `not done
+limits: preservation_not_recorded, usage_not_reported`
+|still true
+|Executed, line for line, modulo the run-specific identifiers the page
+already shows as `<run-id>`/`RUN-<id>`. The `limits` pair is still exactly
+what a scripted rehearsal earns.
+
+|"One Hop of three was used: the scripted Worker wrote `docs/hello.adoc` and
+reported `completed` immediately"
+|still true
+|Executed: `HOP USED: 1`, and the payload commit is `docs:
+WI-T1-HELLO-PAGE-001 H001 add the hello page`.
+
+|`git log` bullet: two new commits, the Commission commit and the payload
+commit, two separate Coordinator-made commits
+|still true
+|Executed: `feat(commission): commission t1-hello-page-001 for
+WI-T1-HELLO-PAGE-001` then the payload commit, both authored `WFC Demo`.
+
+|"`wfc report <archived attempt dir>` -- prints the same
+`outcome`/`commits`/`evidence`/`findings`/archive summary shown above"
+|corrected
+|Wrong in two ways, both executed. `wfc report` never prints an `archive`
+line at all: `report.py:474-487` calls `build_report(audit)` without the
+`archive_ref` argument that `report.py:350` needs, so only `wfc run`'s own
+consolidated report carries it. And naming the attempt *directory* makes
+`_load_audit_source` re-project the audit from `manifest.json`
+(`report.py:364-370`), which has no controller lifecycle facts, so `limits`
+reads `no_lifecycle_facts, usage_not_reported` where `wfc run` printed
+`preservation_not_recorded, usage_not_reported`. Rewritten to state both
+differences and to point at `<attempt dir>/audit.json`, which does render the
+archived lifecycle facts (executed: `preservation_not_recorded,
+usage_not_reported`).
+
+|`wfc status` bullet: prints `CLASSIFICATION: completed` again, read-only,
+safe repeatedly
+|still true
+|Executed: `CLASSIFICATION: completed`, `MESSAGE: lifecycle already
+classified (no-op)`, plus the `ARCHIVE: result` block.
+
+|`python3 -m greeter Ada` unaffected by this tutorial's change
+|still true
+|The kit's own integration test asserts `Hello, Ada!` after the `t2`
+rehearsal; `t1` touches only `docs/hello.adoc`, which the executed commit
+confirms.
+
+|The live sequence: `git -C greeter worktree add ../greeter-live-t1 -b
+live/t1 main`, then `wfc plan`, then `wfc run` without `--yes`
+|corrected
+|Every flag validated against the real parsers (see <<tests>>), so nothing
+was *wrong*; but O4 makes the hand-built worktree the long way round, and the
+sequence set no `TMPDIR` although the quickstart's own prerequisites ask for
+one outside the tree. Replaced with the executed `wfc prepare-checkout
+--repository greeter --path greeter-live-t1 --branch live/t1 --base-ref main`
+plus `source greeter-live-t1-scratch/launch-env.sh`, and a paragraph saying
+what that one step covers. The `wfc plan`/`wfc run` lines are unchanged.
+
+|The `wfc plan` transcript
+|corrected
+|Executed against a freshly built workspace. Three divergences. (i) Two
+blocks the page does not show at all: `role defaults ignored by this program:
+(none)` (O3) and `effective execution by phase:` with `implement (worker):
+...` -- both now shown, with a paragraph explaining them. (ii) The `guidance:`
+commit and the `projected Commission manifest digest` were printed as
+literals from a workspace that no longer exists and cannot be reproduced: a
+reader re-running gets different values. Replaced with marked placeholders
+and a sentence saying which values are workspace-specific and which are not.
+(iii) The `execution envelope digest: sha256:4e924203...` reproduced
+*exactly*, since it depends on the bindings alone -- kept, and now stated as
+the stable one.
+
+|"`evidence: 1 ordered fail-fast command, worst case 300s in total` / `1.
+task-check timeout 300s argv: sh checks/check.sh`"
+|still true
+|Executed verbatim. This part of the transcript had already been corrected
+for O7.
+
+|The four concept definitions (plan / authorization / run / archived
+evidence), and "why the check must pass before and after"
+|still true
+|Consistent with the executed lifecycle order and with `wfc run --help`'s own
+journaled step list. The `refused_probe` exit `23` is confirmed by Tutorial
+3's executed rehearsal.
+
+|"What was verified": the installed `wfc` 0.1.0b1, `make_workspace.py`,
+`rehearse.py t1-hello-page` and the `wfc plan` preview executed; the live
+`wfc run` not executed
+|corrected
+|Still accurate about what was *not* executed. Extended to name
+`wfc prepare-checkout` and the 2026-11-27 re-verification, and to say "on
+`wfc` 0.1.0b1" rather than "on the installed `wfc`", since this pass drove
+the working-tree entry point rather than an installed wheel.
+|===
+
+=== `03_tutorial_program_change.adoc` -- Tutorial 2
+
+[cols="3,1,4",options="header"]
+|===
+|Statement checked |Verdict |Evidence and action
+
+|The quoted `t2-farewell.task.md` and `t2-farewell.request.yaml`
+|still true
+|Byte-identical to the kit; executed end to end to a `completed` Run.
+
+|"`program.id: robust` is what adds the review phases; `durable_artifacts`
+names which review document belongs to which phase"
+|corrected (completed)
+|True. Added the same degenerate-evidence-form clause as Tutorial 1, since
+this request carries the identical `evidence:` mapping.
+
+|A realistic check; the `+__pycache__/+` warning that an unignored residue
+makes the baseline probe refuse and still spends the lifecycle
+|still true
+|`make_workspace.py:187-201` runs the check and refuses a workspace whose
+check dirties the tree, and the executed `t3-probe-refusal` confirms that a
+failing probe spends the checkout.
+
+|Scope of four paths, including the two review artefacts, because the
+reviewer's commits stay inside the same declared paths
+|still true
+|Executed: the kit's own assertion holds -- changes outside the Commission
+prefix equal the declared `scope` exactly, and the reviewer Hops touch only
+`docs/reviews/t2-farewell_*.md`.
+
+|Two roles; distinct models for `broad_review`/`focused_review` via
+`phase_execution`; both phases keep `independent_reviewer`; one adapter and
+executable per Run
+|corrected (completed)
+|All true, and the kit's own integration test pins the phase bindings
+through to the archived evidence. Incomplete in one way that bites in this
+very workspace: executed, a committed `phase_execution` naming the review
+phases refuses the `simple@v1` scenarios of Tutorials 1 and 3 with
+`phase_execution names unknown or nonexecuting phases in the selected
+program` (`wfc plan` exit `2`, `wfc run` exit `22`). Added that, with the
+contrast to a tolerated role default.
+
+|The rehearsal transcript: `5 of 6 hops`, five commits, three `evidence
+task-check pass exit 0` lines at H002/H004/H005, `findings none open`, the
+two `not done` lines
+|still true
+|Executed, line for line.
+
+|"six commits on top of the seeded tree": Commission plus one payload commit
+per Hop, with the five subjects listed
+|still true
+|Executed: the subjects match exactly (`feat: ... H001 add farewell()`,
+`docs: ... H002 record broad review`, `test: ... H003 add a farewell()
+test`, `docs: ... H004 record focused review`, `docs: ... H005 record
+renewed broad review`), and the two seed commits sit below them.
+
+|"`wfc report <archived attempt dir>` prints `5 of 6 hops` and `findings
+none open`"
+|still true
+|Executed: both lines print. Unlike Tutorial 1's bullet, this one claims only
+lines `wfc report` does print, so it needed no correction.
+
+|`audit.json`'s one Finding `F001` carries `introduced_by_hop: "H002"`,
+`changed_by_hop: "H004"`, `state: "resolved"`
+|still true
+|The kit's integration test asserts exactly one resolved Finding and five
+Hops in the archived `audit.json`, and the executed rehearsal reproduced the
+H002/H004 review pair.
+
+|The live sequence (worktree, `wfc plan` with both personas and both durable
+artifacts, `wfc run` without `--yes`)
+|corrected
+|Flags validated against the real parsers. Worktree step replaced with the
+executed `wfc prepare-checkout` pair, as in Tutorial 1.
+
+|"The `wfc plan` command above was actually executed ... with the same shape
+of output as Tutorial 1's"
+|corrected
+|Executed in this pass to make the claim current rather than inherited:
+exit 0, program `robust@v1`, both personas, both durable-artifact phases,
+and *four* `effective execution by phase` lines -- `broad_review` and
+`focused_review` on `independent_reviewer`, `implement` and `correct` on
+`worker`. The page now names that number and those phases instead of
+"the same shape".
+
+|"What may differ": a live reviewer may accept at once, raise a different
+Finding, or stop with a question
+|still true
+|A statement about live behaviour, explicitly not claimed as executed, and
+consistent with the Release Notes it cites.
+
+|"What was verified"
+|corrected
+|Extended as in Tutorial 1, and it now names the `phase_execution` refusal it
+quotes as reproduced in this pass.
+|===
+
+=== `04_tutorial_stops.adoc` -- Tutorial 3
+
+[cols="3,1,4",options="header"]
+|===
+|Statement checked |Verdict |Evidence and action
+
+|"Scenario `t3-probe-refusal` reuses Tutorial 1's task, but its request's
+`evidence.argv` names `checks/not-there.sh`"
+|still true
+|`requests/t3-probe-refusal.request.yaml` names that path, and the executed
+refusal's untrusted stderr tail is `sh: 0: cannot open checks/not-there.sh:
+No such file`.
+
+|The quoted `t3-scope-stop.task.md` and `t3-scope-stop.request.yaml`, and
+"the mismatch is deliberate"
+|still true
+|Byte-identical to the kit; executed to `awaiting_human` with stop reason
+`mechanical_preemption:human_authority:scope`.
+
+|The probe-refusal transcript line `wfc run: baseline probe failed with exit
+code 2; no provider ran`
+|corrected
+|*Stale as printed.* Executed, the current message is `wfc run: baseline
+probe command 'task-check' failed with exit code 2; no provider ran`,
+followed by `stdout tail, untrusted:` (empty) and `stderr tail, untrusted:`
+with the shell's own message. Both the named command (O7) and the untrusted
+tails (O2) are missing from the page. Transcript replaced with the executed
+output and a paragraph explaining why the command is named and why the tail
+is labelled untrusted.
+
+|The two seed-commit hashes shown in the probe transcript's `git log`
+|corrected
+|Real output once, but workspace-specific and not reproducible -- and here
+they also happened to coincide with a guidance commit quoted in Tutorial 1,
+which invites a false inference. Replaced with `<sha>`, keeping the two
+subjects, which *are* stable and are the point of the listing.
+
+|"`wfc run` exits `23` (classification `refused_probe`) and prints no
+`CLASSIFICATION:` line of its own"; the log has only the two seeded commits;
+no Commission was committed
+|still true
+|Executed: return code 23, no `CLASSIFICATION:` line between the banners,
+and the worktree `HEAD` equals `main`.
+
+|"A *later* `wfc status ...` call does print `CLASSIFICATION: not_launched`"
+|corrected (completed)
+|Executed and confirmed; added the accompanying `MESSAGE: authorized; launch
+not yet reached`, which is what tells a reader the lifecycle was authorized
+but never launched.
+
+|The scope-stop transcript: `CLASSIFICATION: awaiting_human`, `outcome
+awaiting_human ... 1 of 3 hops`, `stop reason
+mechanical_preemption:human_authority:scope`, `commits none`, `evidence
+task-check pass exit 0 (H001)`, `findings none open`, `archive ...`, `next a
+human must answer the open question, then run `+`wfc resume`+``, `not done
+nothing was pushed`, `not done the task is not complete`
+|corrected
+|Every line reproduced exactly -- and one line was *missing*: the real output
+also prints `not done limits: usage_not_reported`. Added, with one sentence
+saying it is the honest marker for a provider that reports no token figures
+and that a live Run reporting them gets `usage` lines instead.
+
+|"`t3-scope-stop`'s own exit code is `10`"; read the classification, not the
+exit code alone
+|still true
+|Executed: exit 10, `EXIT_CODES["awaiting_human"] = 10` at
+`frontdoor/lifecycle.py:135-141`.
+
+|"`commits none` for the payload, but `wfc status` still reports an
+`ARCHIVE:` block -- the Commission commit exists"
+|still true
+|Executed: `commits none` in the report, and `wfc status` prints
+`PRESERVATION: not_needed` and the `ARCHIVE: result` block; the worktree log
+shows the Commission commit alone above the two seed commits.
+
+|"What the human decides": a new Commission whose scope includes
+`docs/notes.adoc`, in a fresh worktree, because the checkout has spent its
+lifecycle; for the probe refusal, fix the command and retry in a fresh
+worktree
+|corrected (completed)
+|The decision is right and stays. But the transcript immediately above it
+tells the reader to "run `wfc resume`", and `wfc resume` refuses this stop.
+Executed `wfc resume --preview` on the rehearsal's own checkout:
+`recovery class durable_artifact_anomaly`, `would refuse the Run has an open
+semantic stop`, `would then do nothing at all; the Run keeps its stop and
+every charged Hop`, exit 0, `CLASSIFICATION: recovery_preview`. Added that,
+with the rule to preview first whenever a report mentions `wfc resume`, and
+changed "fresh worktree" to "fresh checkout ... `wfc prepare-checkout` makes
+that one step". See candidate <<c1>>.
+
+|The live sequence and "Neither live command was executed for this page"
+|corrected
+|Worktree step replaced with the executed `wfc prepare-checkout` pair; the
+disclaimer now names the live `wfc plan` and `wfc run` specifically, so it no
+longer disclaims the `prepare-checkout` line that *was* executed.
+
+|The scope-check advice: `git diff --name-only main..HEAD` restricted to the
+Commission directory plus at most `docs/farewell.adoc`
+|still true
+|Matches the kit's own executed assertion for `t3-scope-stop`: every changed
+path is under the Commission prefix (the Worker stopped before writing).
+
+|"What was verified"
+|corrected
+|Extended to name the 2026-11-27 re-verification and the three corrected
+facts it produced, and to state that `wfc resume` itself was *not* run --
+only `--preview`, which changes nothing.
+|===
+
+[[verdicts-kit]]
+== Verdicts: `examples/consumer-demo/`
+
+[cols="3,1,4",options="header"]
+|===
+|Statement or file checked |Verdict |Evidence and action
+
+|`make_workspace.py` -- behaviour, preflight refusals, layout output, marker,
+Evidence seeding and adoption
+|still true
+|Executed: exit 0, the printed layout matches the files created, the marker
+carries the kit path and `wfc --version --json`, `greeter` has two commits
+and a clean tree with no remote, and the baseline check passes without
+dirtying the tree. No source change was needed for any Beta-2 slice.
+
+|`rehearse.py` -- all four scenarios, expected exit codes and
+classifications, the bracketing banner, the inspection commands, the
+one-lifecycle refusal
+|still true
+|Executed twice over (before and after the corrections): `t1-hello-page` 0,
+`t2-farewell` 0, `t3-scope-stop` 10/`awaiting_human`, `t3-probe-refusal` 23,
+each matching its scenario file, with `rehearse.py` itself returning 0 every
+time. Its `--hop-timeout-seconds 60` is still a valid flag after the
+Hop-timeout slice.
+
+|`requests/*.request.yaml` -- the `evidence:` mapping against O7's schema
+|still true
+|The decisive check of this reconciliation. `request.py:111-147` admits a
+single mapping as the degenerate one-command sequence named `task-check`
+(`request.py:121-133`), and refuses a mapping only if it *names* a command.
+All four requests use the mapping form and all four drove a real Run, so no
+request, scenario or seed file needed a fix. Recorded explicitly in
+`FTR-WFC-CONSUMER-DEMO-WORKSPACE.adoc`, because "O7 changed the request
+schema" could otherwise be read as implying the kit was broken.
+
+|`scenarios/*.json`, `seed/`, `scripted_provider.py`
+|still true
+|Unchanged and exercised by every rehearsal; the scripted provider's three
+containment refusals are covered by the kit's own tests, which were not
+touched.
+
+|README: the two command synopses and the scenario list
+|still true
+|Match the executed `--help`/behaviour of both scripts.
+
+|README: "run any of the three tasks live ... in a fresh worktree of your own
+(a sibling of `greeter/`)"
+|corrected
+|True but now the long way round. Replaced with the executed
+`wfc prepare-checkout`/`source launch-env.sh` pair and a sentence on what it
+covers, matching the tutorials' single path.
+
+|README: the `phase_execution` fragment, "set role defaults and add
+`phase_execution` in the live worktree's `.wfc/config.yaml`"
+|corrected
+|Two defects, both executed. (i) The fragment begins `default_execution:`,
+but `wfc init` already wrote `default_execution: {}`; appending it yields
+`invalid Consumer Config YAML: ... duplicate key: default_execution`. The
+README now says to *replace* that line and names the refusal. (ii) The
+existing advice to use the fragment "in a dedicated worktree because its
+review phases belong to `robust@v1`" was correct but gave no reason a reader
+could check; the refusal that enforces it is now quoted with both exit codes
+(`wfc run` 22, `wfc plan` 2), and the two `simple@v1` scenarios it would
+break are named.
+
+|README: "`wfc plan` shows the binding for each phase and its envelope
+digest"
+|corrected (completed)
+|Executed: the binding lines are the `effective execution by phase:` block,
+one line per executing phase. Named, so the reader knows what to look for.
+
+|README: the evidence declaration in the shipped requests
+|corrected (added)
+|The README said nothing about the evidence form. Added one paragraph: the
+single `evidence:` mapping is the degenerate one-command form named
+`task-check`, and a list of named commands is what a multi-gate repository
+declares.
+
+|README: further-reading pointers to the chapter overview and the three
+tutorials
+|still true
+|All four target files exist under the named paths.
+|===
+
+[[discrepancies]]
+== Where a record or an older text disagreed with the code
+
+In each case the code won, per the task's source precedence.
+
+* `docs/backlog/FTR-WFC-CONSUMER-DEMO-WORKSPACE.adoc:427` and
+  `docs/backlog/FTR-WFC-CONSUMER-TUTORIALS.adoc:313` describe the probe
+  refusal as printing `baseline probe failed ...; no provider ran`. The
+  current message names the failing command. These are specification and
+  acceptance text in records whose slices are closed; they are provenance,
+  not current requirements, and were left alone apart from the dated notes
+  this Commission added. Tutorial 3 was corrected to the executed message.
+* The same demo-workspace record already states, at its own
+  2026-11-24 correction entry, that its specification text still says
+  `wfc init` *creates* the Evidence repository while the kit now seeds it and
+  `wfc init` adopts it, and that realigning that text is left to the
+  maintainer. Re-confirmed as still the case; untouched.
+* `docs/developer_guide/ch03_engineering_conventions.adoc` used token
+  accounting as a *hypothetical* future change and stated that "the Agent
+  Skill says nothing about token usage". Both have been false since
+  2026-11-25: usage is captured and reported, and
+  `src/workflow_coordinator/agent_skill/wfc/references/stops-and-evidence.md:178-179`
+  carries the skill's own statement about it. Corrected into a worked,
+  historical example, which is also the stronger illustration of the
+  convention.
+* `docs/operator_manual/ch08_examples/02_command_flow.adoc`, the
+  quick-reference command index, was missing `wfc prepare-checkout`,
+  `wfc request` and `wfc extend-budget` -- three of the twelve subcommands
+  the Front Door now dispatches. Rows added.
+* `docs/operator-notes.md` was checked statement by statement and is
+  current: it already teaches the ordered evidence form, the
+  `prepare-checkout` hook and `wfc plan`/`wfc request`/`wfc run` from the
+  prepared checkout. No change.
+* `docs/operator_manual/ch10_level1_orchestration/01_operating_pattern.adoc:579-587`
+  already describes usage capture correctly. No change.
+
+[[skill]]
+== Contradictions with the shipped Agent Skill (reported, not fixed)
+
+The skill sources were read for comparison only and were not edited, as the
+task withholds that authority. They were corrected separately and are, on
+every point compared, *consistent* with the corrected tutorials:
+
+* `references/commission.md:147-180` states the ordered named sequence, the
+  900 s per-command cap, the degenerate one-element form, the fail-fast
+  order, the probe naming the failing command, and the bounded untrusted
+  output tail. This agrees with the corrected Tutorial 3 transcript and is
+  what identified the page as stale.
+* `references/stops-and-evidence.md:160-184` gives `wfc report` in exactly
+  two forms -- the archived `audit.json` path and `--repository .` -- and
+  never the attempt *directory*. That is the better advice, and the executed
+  behaviour explains why; Tutorial 1 now states the difference rather than
+  changing the command the rehearsal prints.
+* `references/stops-and-evidence.md:178-182` carries the skill's token-usage
+  statement, which is what makes the Developer Guide's claim that the skill
+  is silent on usage false.
+* `references/setup.md:140` has the prepared-checkout environment rule the
+  tutorials now follow.
+
+One *gap* rather than a contradiction, reported for the maintainer: the
+skill's stop table (`references/stops-and-evidence.md:66`) tells an operator
+to "either `wfc resume` the same checkout or prepare a fresh one ... per the
+printed message". For `awaiting_human` with a recorded question the printed
+message names `wfc resume`, which refuses. The skill's own advice to follow
+the printed message is therefore only as good as that message; candidate
+<<c1>> is about the message.
+
+[[candidates]]
+== Defects and candidates found on the way
+
+No product code, CLI, skill source or `src/` file was changed. These are
+candidates for the maintainer, not fixes.
+
+[[c1]]
+*C1 -- BUG candidate: the report's `next` line names `wfc resume` for a stop
+`wfc resume` refuses.* For `t3-scope-stop` the consolidated report prints
+`next a human must answer the open question, then run `+`wfc resume`+``,
+while `wfc resume --preview` on the same checkout prints `would refuse the
+Run has an open semantic stop` and `would then do nothing at all`. The
+mechanism is visible in `report.py:85-100` and `216-231`: the
+`_MECHANICAL_RECOVERY_NEXT_ACTION` override applies only when *no* human
+question is recorded, so a mechanical stop that *does* record one falls back
+to the generic `awaiting_human` line -- which promises a continuation channel
+that this stop class does not have. Observed, documented in Tutorial 3 as a
+"preview first" rule, and reported here. It is the same family of defect that
+`WI-WFC-RECOVERY-ROUTING-001` fixed for the no-question case; the
+with-question case appears not to have been revisited. Recommendation: name
+the real next action for an `awaiting_human` stop whose stop reason is a
+scope or authority preemption -- a newly authorized successor Commission --
+rather than `wfc resume`.
+
+[[c2]]
+*C2 -- FTR candidate (small): `wfc init` writes `default_execution: {}`,
+which readers append to rather than replace.* The emitted empty mapping is
+what turns the documented "add a `default_execution` binding" into a
+duplicate-key refusal, and the trap appeared independently in two separate
+documents, which suggests the text is not the root cause. Both texts are
+corrected. Recommendation to consider: emit the key as a commented-out
+example block, or have the Consumer Config loader name the duplicated key
+with the "replace, do not append" hint. Low priority; the refusal is already
+early, named and harmless.
+
+[[c3]]
+*C3 -- Observation, no change proposed: the `phase_execution` tolerance
+asymmetry.* An unused *role* default is tolerated and shown (O3, decision
+D2 A); an unused *phase* entry is refused. Both behaviours are defensible
+and the refusal message is clear, but the asymmetry is undocumented outside
+the refusal itself, and the demo workspace can hit it because it runs two
+programs from one repository. Now stated in the quickstart, Tutorial 2 and
+the kit README. If the maintainer prefers symmetry, that is a product
+decision, not a documentation one.
+
+[[c4]]
+*C4 -- Coverage gap, reported not closed: no test pins the tutorial pages'
+command lines.* `tests/unit/test_quickstart_commands.py` validates every
+`wfc` invocation in `01_quickstart.adoc` against the real argparse parsers,
+but reads only that one file; the three tutorial pages' `wfc plan`/`wfc run`
+lines are unpinned, and so are the manual's other chapters. This is exactly
+the drift class this Commission repaired by hand. I re-implemented that
+test's extraction and parser-capture logic ad hoc and ran it over
+`00_overview.adoc` and the three tutorials: all six command lines pass, with
+no unknown subcommand, no unknown flag and no missing required flag. Extended
+across the whole Operator Manual, the Developer Guide, `docs/operator-notes.md`
+and the kit README, the only finding was that the test's own
+`_PARSE_ARGS` table has no `extend-budget` entry, so `wfc extend-budget` in
+`ch06_recovery/01_outcomes.adoc` is unvalidated. Recommendation: widen the
+test's file set to the chapter (or the manual) and add the `extend-budget`
+entry. Not done here: it adds coverage rather than correcting an untrue
+statement, and the task scopes this Commission to alignment.
+
+[[tests]]
+== Test expectations changed
+
+*None.* No test was weakened, skipped, deleted or re-pinned.
+
+The corrections were deliberately shaped to stay inside the existing guards,
+and each guard was re-checked by hand against the edited files:
+
+* `tests/architecture/test_tutorial_kit_quotes.py` -- requires every
+  `// kit: <path>` block to equal the named kit file byte for byte, and at
+  least six quotes covering three task documents and three requests. No
+  quoted block and no quoted kit file was modified, so the six quotes still
+  match; the kit changes are confined to `README.md`, which is not quoted.
+* `tests/architecture/test_consumer_tutorial_pages.py` -- no `[source,shell]`
+  block in the overview or a tutorial may contain `--yes` (the added
+  `prepare-checkout` and `source` lines contain none); every `REHEARSAL`
+  block must sit under a "Rehearse" heading (the new prose and the corrected
+  transcripts stay in their existing sections); each tutorial keeps the seven
+  contract headings in order (no heading was added, removed or reordered);
+  each "What was verified" names a version and disclaims what was not
+  executed (all three still do); and every pre-existing anchor in
+  `01_quickstart.adoc` and `02_first_run_example.adoc` must survive -- no
+  `[[anchor]]` was touched in either file.
+* `tests/integration/test_consumer_demo_kit.py` -- exercises
+  `make_workspace.py`, `wfc plan` for the three task requests, all four
+  rehearsal scenarios, the `t2` end state, the phase-binding path and the
+  scripted provider's refusals. Nothing it asserts was changed; the four
+  scenarios were re-run after the corrections and all returned 0 with their
+  expected exit codes and classifications.
+* `tests/unit/test_quickstart_commands.py` -- the quickstart's `wfc` command
+  lines were not changed by this Commission (only its prose, two dates and
+  one added paragraph), and the re-implemented extraction confirms every
+  invocation still resolves against the real parsers.
+* `tests/architecture/test_operator_notes_convention.py` and
+  `tests/architecture/test_manual_standalone_links.py` --
+  `docs/operator-notes.md` is unchanged, and the strict render plus the
+  doc-catalog check cover the link side (see <<gate>>).
+
+[[gate]]
+== Gate results obtained here, and what remains for the Coordinator
+
+[cols="2,1,4",options="header"]
+|===
+|Check |Result |Note
+
+|`scripts/wfc_docs_render.py docs` (the `docs-render` half of
+`make check-docs`)
+|pass
+|`docs-render: 641 file(s) rendered strictly, all passed` before the edits
+and after them; strict render prints nothing else.
+
+|`scripts/wfc_doc_catalog.py check`
+|at baseline
+|`Informational: 82 unresolved links; 4 Project Memory source_path misses`,
+both identical to the pre-change baseline, so this change adds neither. The
+catalog artifact lives under the ignored `build/`; it was regenerated so the
+check reports `catalog current` again.
+
+|`make lint` (`ruff check .`), `make format-check`, `make test`
+|not executed here
+|Neither `ruff` nor `pytest` is importable in this environment and there is
+no network to install them. An agent-local environmental limitation, not a
+product result. No Python file was changed by this Commission, so no new lint
+or formatting surface was introduced.
+
+|`make check-docs` as a whole
+|not executed here
+|Blocked by the above, since `check-docs` depends on `check`. The Coordinator
+executes the trusted evidence separately.
+
+|The four rehearsal scenarios, re-run after the corrections on a fresh
+workspace
+|pass
+|`rehearse.py` returned 0 for each, with `t1-hello-page` `completed`,
+`t2-farewell` `completed` (5 of 6 Hops), `t3-scope-stop` exit 10
+`awaiting_human`, `t3-probe-refusal` exit 23 and no `CLASSIFICATION:` line
+of its own.
+
+|The guards in `tests/architecture/test_consumer_tutorial_pages.py`,
+`test_tutorial_kit_quotes.py`, `test_runnable_shell_examples.py`,
+`test_manual_standalone_links.py` and
+`test_operator_notes_convention.py`, and the four release-prepare pin sites
+in `01_quickstart.adoc`
+|pass
+|Re-implemented ad hoc and run against the edited files, since `pytest` could
+not execute here: no `--yes` in a tutorial shell block, every `REHEARSAL`
+block under a "Rehearse" heading, the seven contract headings in order in
+each tutorial, a version and a not-executed disclaimer in each "What was
+verified", all 27 pre-existing anchors still present, the six kit quotes
+still byte-identical, no angle-bracket placeholder and no `bash -n` failure
+in any runnable block, no unresolved in-page `<<ref>>` anywhere in the manual
+or in this record, the operator-notes convention statements intact, and each
+of the four version pins still matching. *Not* a substitute for the
+Coordinator's own run of the real suite.
+|===
+
+[[changed]]
+== What changed
+
+[cols="3,4",options="header"]
+|===
+|File |Change
+
+|`docs/operator_manual/ch09_consumer_quickstart/00_overview.adoc`
+|Workspace map: the configuration file's optional execution, Hop-timeout and
+boundary settings, and the `greeter-live-<name>/` plus `-scratch/`
+directories. Row 1 points at `wfc prepare-checkout`; row 2 names
+`wfc request`; row 4 states the ordered fail-fast sequence after each gated
+Hop. Date.
+
+|`docs/operator_manual/ch09_consumer_quickstart/01_quickstart.adoc`
+|`wfc init`'s empty `default_execution: {}` must be replaced, not appended
+to, with the duplicate-key refusal named. The role-default tolerance
+completed with the `phase_execution` refusal. Date (the field had not moved
+since 2026-11-21 despite the O3/O5/O7 edits).
+
+|`docs/operator_manual/ch09_consumer_quickstart/02_first_run_example.adoc`
+|The `evidence:` mapping named as O7's degenerate form, plus a pointer to
+`wfc request`. The `wfc report` bullet corrected (no `archive` line;
+attempt-directory re-projection and its different `limits`). Live sequence on
+`wfc prepare-checkout`, with a paragraph on what it covers. `wfc plan`
+transcript: the two missing blocks added, the two workspace-specific values
+de-literalised, and the stable envelope digest said to be stable. "What was
+verified" extended. Date.
+
+|`docs/operator_manual/ch09_consumer_quickstart/03_tutorial_program_change.adoc`
+|The degenerate evidence form named. The `phase_execution` refusal that
+breaks the `simple@v1` scenarios stated. Live sequence on
+`wfc prepare-checkout`. The executed `robust@v1` preview described by its
+four phase lines rather than "the same shape". "What was verified" extended.
+Date.
+
+|`docs/operator_manual/ch09_consumer_quickstart/04_tutorial_stops.adoc`
+|Probe-refusal transcript replaced with the executed current output (named
+command, untrusted tails) and explained; its seed hashes de-literalised. The
+missing `limits: usage_not_reported` line added and explained. The `wfc
+status` message added. "What the human decides" gained the executed
+`wfc resume --preview` decision and the preview-first rule. Live sequence on
+`wfc prepare-checkout`, with the disclaimer narrowed to the two commands that
+really were not executed. "What was verified" extended. Date.
+
+|`docs/operator_manual/ch09_consumer_quickstart/_chapter.adoc`
+|Date.
+
+|`examples/consumer-demo/README.md`
+|Live checkout on `wfc prepare-checkout`. The degenerate evidence form named.
+The `phase_execution` fragment: replace `default_execution: {}` rather than
+append, the duplicate-key refusal named, the `simple@v1` refusal named, and
+`effective execution by phase` named as the per-phase binding lines.
+
+|`docs/operator_manual/ch08_examples/02_command_flow.adoc`
+|Rows for `wfc prepare-checkout`, `wfc request` and `wfc extend-budget`.
+Date.
+
+|`docs/developer_guide/ch03_engineering_conventions.adoc`
+|The token-accounting example turned from a stale hypothetical into the
+worked historical case, including the skill statement that now exists.
+
+|`docs/backlog/FTR-WFC-CONSUMER-TUTORIALS.adoc`
+|Dated 2026-11-27 reconciliation note in the implementation record.
+
+|`docs/backlog/FTR-WFC-CONSUMER-DEMO-WORKSPACE.adoc`
+|Dated 2026-11-27 reconciliation note, recording explicitly that no kit
+request, scenario or seed file needed a fix for O7.
+
+|`docs/warm_storage/post-beta-planning/wfc_tutorial_reconciliation_report.adoc`
+|This record.
+|===
+
+No change was made to `src/`, the CLI, the Agent Skill sources, `.wfc/`,
+`governance/`, `.github/`, the workflows or the `Makefile`; no test file was
+touched; no product behaviour was changed; and no Runtime promotion or skill
+installation was performed.
