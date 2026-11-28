@@ -8,7 +8,9 @@ as released with v0.1.0b1.
 
 A task document is `# title` / body / `Acceptance` / `Withheld authority` /
 `Default escalation`, written outside the repository (a sibling scratch
-directory keeps the working tree clean). `wfc plan` and `wfc run` read the
+directory keeps the working tree clean). Prepare a long draft in a persistent
+scratch directory, not under `/tmp`: a Commission's durable form is the
+committed bundle under `.wfc/governance/`. `wfc plan` and `wfc run` read the
 Consumer Request's `guidance.path` from Git history at a pinned commit, never
 from the working tree, so the guidance file must already exist and be
 committed before planning.

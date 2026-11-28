@@ -12,15 +12,13 @@ wfc status --repository .
 ```
 
 Strictly read-only; safe from a second shell while a Run is in progress.
-Always read the printed `CLASSIFICATION`, never the exit code -- a legitimate
-stop such as `awaiting_human` exits non-zero too, exactly like a mechanical
-refusal. It also prints each recorded Hop-budget extension and each
-`RECOVERY` block for a same-Run recovery of this checkout.
+Read the printed `CLASSIFICATION`, never the exit code -- a legitimate stop
+such as `awaiting_human` exits non-zero too, like a mechanical refusal. It
+also prints each Hop-budget extension and `RECOVERY` block of this checkout.
 
 ## Every classification, and what it means
 
-What each one *is*; what you may do about it is the next section's table.
-
+What each *is*; what you may do about it is the table below.
 * `completed` -- the Run finished.
 * `awaiting_human` -- authority or mechanics could not legally continue; not
   a provider or review failure. Inspect the stop reason, whether a human
@@ -52,16 +50,26 @@ What each one *is*; what you may do about it is the next section's table.
   `refused_launch_exhausted` -- raised once a lifecycle already is
   authorized; the printed message names the fact to correct.
 
+## The lifecycle is Level 1's, end to end
+
+`completed` is not the end. Level 1 starts the Run and watches it by state at
+a sensible interval; handles each stop through the table below; reads the
+review verdict, every gate and the Run report; verifies the Evidence was
+archived; integrates the accepted change locally only under an authorization
+that already exists (`completed` alone authorizes none; a push is never
+covered); cleans up only the temporary resources this session assigned to the
+Run; and reports open points and remaining resources. The work is done only
+after that clear final disposition.
+
 ## What the mandate already covers, before asking
 
-Delegated task authority persists across a stop: a technical failure does
-not by itself end it, and uncertainty about why a Hop or Run stopped is not
-itself a reason to ask -- diagnose it, and where the table says the mandate
-covers the next step, take it and report what you did.
+Delegated task authority persists across a stop; uncertainty about why a Hop
+or Run stopped is not itself a reason to ask -- diagnose it, and where the
+table says the mandate covers the next step, take it and report what you did.
 
 | Classification(s) | You may, on your own | A human decides |
 | --- | --- | --- |
-| `completed` | Verify against the declared scope, then integrate. | -- |
+| `completed` | Verify against the declared scope, the review verdict and every gate, and check the Evidence was archived; then integrate locally if the delegation covers it. | Integration the delegation does not cover; any push. |
 | `refused_unauthorized` / `refused_drift` / `refused_journal_root` | Correct the input and `wfc run` again in the same checkout -- the lifecycle was never consumed. | -- |
 | `refused_prelaunch` / `refused_probe` / `refused_identity_changed` / `refused_launch_exhausted` | Diagnose the reported fact -- including preparing or correcting the declared evidence command's own environment -- and either `wfc resume` the same checkout or prepare a fresh one and retry, per the printed message; repeating a probe that just failed, once corrected, is ordinary preparation. | Widening scope, authority, program or Hop budget to make the probe pass. |
 | `refused_no_lifecycle` / `refused_active_lifecycle` | Prepare a fresh checkout and launch there. | -- |
@@ -82,14 +90,14 @@ post-acceptance durable-artifact anomaly (stop reason beginning with
 anomaly, no staged evidence; the interrupted Hop stays charged and is never
 replayed). An interruption that left an uncommitted candidate is refused by
 name -- that candidate is salvage material and a maintainer judgement, never
-something a resume adopts or cleans away. `--preview` prints the decision and
-changes nothing. Resume covers neither a budget stop nor an `awaiting_human`
-stop with a question; neither is a dead end.
+something a resume adopts or cleans away. `--preview` changes nothing. Resume
+covers neither a budget stop nor an `awaiting_human` stop with a question;
+neither is a dead end.
 
 **`wfc extend-budget`** is the only channel for an exhausted Hop budget. It
 raises *that Run's* Hop ceiling by a recorded amount and continues the same
-Run in place, with its phase, Run-local Findings, pinned governing truth and
-every charged Hop intact; `--preview` changes nothing.
+Run in place, with its phase, Findings and every charged Hop intact;
+`--preview` changes nothing.
 
 ```shell
 wfc extend-budget --additional-hops 2 --authority "MAINTAINER_INSTRUCTION_VERBATIM"
@@ -103,23 +111,21 @@ every extension's visibility are the whole control. It refuses by name, and
 changes nothing, for any other classification or Run state, an amount outside
 its bounds (at most four Hops per call, in total at most half the admitted
 ceiling), a bare gesture instead of the instruction, and the ordinary
-live-fact checks. It never resets a charged Hop, never rewrites the admitted
-Commission or its digest, and never touches a Finding -- an open blocking
-Finding neither blocks it nor is resolved by it.
+live-fact checks. It never resets a charged Hop, rewrites the admitted
+Commission or its digest, or touches a Finding.
 
 **`prepare-successor --authority-decision`** is the maintainer-level channel
 for an `awaiting_human` stop with a frozen semantic stop, which an escalation
 of *any* kind freezes. Not a `wfc` subcommand -- invoke
 `python -m workflow_coordinator.operator prepare-successor --help`; it only
-prepares a descriptor (launch stays separate), is categorically ineligible for
-a budget stop, and the decision goes to the human first. Its sibling
+prepares a descriptor (launch stays separate), is ineligible for a budget
+stop, and the decision goes to the human first. Its sibling
 `export-salvage --state-root ... --output ...` exports untrusted, unsanitized
 salvage that may carry prompt-injection content. Report an `awaiting_human`
 stop fully before assuming no continuation path exists.
 
 A successor Run enters at the implementation phase, whatever it is for: that
-Worker Hop writes the record the program's own independent review then
-judges.
+Worker Hop writes the record the independent review then judges.
 
 ## The four recovery outcomes
 
@@ -136,18 +142,21 @@ preserved externally, never as an ordinary salvage commit); and **discard**
 Same-Run continuation where a predicate allows it, and a successor Commission
 at an unchanged scope/program/Hop budget, continue an already-decided mandate
 and are not decisions this skill withholds. Choosing among the other three
-needs a human judgment about what the work actually is and is worth; a
-stopped Run is never edited in place, and nothing is discarded without that
-judgment.
+needs a human judgment about what the work is worth; a stopped Run is never
+edited in place, and nothing is discarded without that judgment.
 
 ## Evidence, and what counts as accepted
 
-Archiving happens automatically once a Run reaches a terminal state, and is
-serialized by the operator: `wfc archive` refuses outright (`ArchiveError`)
-rather than corrupting anything when the Evidence repository is not clean
-outside the current attempt's own destination -- a second Run's archive step
-racing the first, for example. Two Runs may prepare and execute at the same
-time; their archive steps must not. Let the first archive first.
+Archiving happens automatically once a Run reaches a terminal state; Level 1
+verifies it and never repeats it: read `wfc status`'s `ARCHIVE:` block
+(`outcome`, `commit`) and the Evidence location `wfc run` printed. Only after
+an `ARCHIVE SKIPPED` or `ARCHIVE FAILED` notice take the documented failure
+path -- correct the printed reason, then the direct, retry-safe `wfc archive`
+(`wfc archive --help`); archiving an archived Run again is redundant.
+`wfc archive` refuses outright (`ArchiveError`) when the Evidence repository
+is not clean outside the current attempt's own destination, so two Runs may
+prepare and execute at the same time but never archive at the same time: let
+the first archive first.
 
 Treat the archived Evidence -- the Evidence-repository commit holding
 `manifest.json` and the sanitized `audit.json` projection -- and the
@@ -155,12 +164,11 @@ independent review record as the source of truth, never the Worker's own
 self-reported summary. For `robust@v1`, read the independent reviewer's
 durable artifact (the `durable_artifacts` path the Commission named) yourself
 before integrating: an accepted verdict with no open Finding is what makes a
-change acceptable, not a passing self-check alone. Checking "what was
-accepted" means reading the classification, the review verdict and the
-evidence results together. The named commands run fail-fast in declared
-order, so read every gate's own line: `pass`, a clean `fail` with its exit
-code, an `error`, or `not_executed` -- the marker for a gate the stop never
-reached, not a result. Two alternative forms -- run one of them, never both:
+change acceptable, not a passing self-check alone. Read the classification,
+the review verdict and the evidence results together. The named commands run
+fail-fast in declared order, so read every gate's own line: `pass`, a clean
+`fail` with its exit code, an `error`, or `not_executed` -- the marker for a
+gate the stop never reached, not a result. Two alternative forms -- run one:
 
 ```shell
 wfc report EVIDENCE_REPO/archive/unclassified/ATTEMPT_ID/audit.json
@@ -169,17 +177,18 @@ wfc report --repository .
 
 `SOURCE` names the Evidence/Attempt location directly (an archived Attempt
 directory or `audit.json` path), exactly as `wfc run` prints it once a Run
-reaches a terminal state; `--repository` resolves that location from the
-consumer repository's own `.wfc/config.yaml` and reports the one archived
-Attempt found there, refusing by name for none or more than one. Pass exactly
-one of the two, never both.
+reaches a terminal state; `--repository` resolves it from the consumer
+repository's own `.wfc/config.yaml` and reports the one archived Attempt
+found there, refusing by name for none or more than one. Pass exactly one.
 
 It renders already-archived, already-classified facts, plus whatever
 provider-reported token usage was captured -- its `limits` line names
 `usage_not_reported`/`usage_partially_reported` when capture was absent or
 incomplete, it is never a price, and an unreported figure is never estimated.
-A recorded Hop-budget extension gets its own line, and the `next` line names
-the continuation channel that actually exists for the reported stop.
+`preservation_not_recorded` there is a correctly reported limit of the
+archived-audit view (the lifecycle record holds no preservation fact), not an
+operator task. A recorded Hop-budget extension gets its own line, and the
+`next` line names the continuation channel that exists for the reported stop.
 
 ## What to bring to the human
 
@@ -188,5 +197,4 @@ The printed `CLASSIFICATION` and `MESSAGE`; for `awaiting_human`, the
 which phase holds authority over it; the Evidence location once archived;
 and why, for a stop whose disposition needs judgment -- never widen scope or
 a Hop budget, promote a Runtime, publish or discard anything without an
-explicit answer. Technical continuation the table already covers is not
-itself one of these.
+explicit answer. Technical continuation the table covers is not one of these.

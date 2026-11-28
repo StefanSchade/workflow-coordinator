@@ -5,8 +5,8 @@ description: >-
   development task into a bounded, human-authorized Commission, preview it
   with `wfc plan`, launch and monitor Runs, and read stops, reviews and
   Evidence. Use when the user asks to use WFC, workflow-coordinator, a
-  Commission or a `wfc` command, or asks for a governed, independently
-  reviewed change in a repository that has `.wfc/config.yaml`. Not for
+  Commission or a `wfc` command, asks for a governed, independently reviewed
+  change, or asks to onboard a repository to WFC (`wfc init`). Not for
   ordinary edits the user did not ask to route through WFC. Not for use
   inside a WFC Worker or Reviewer Hop.
 license: MIT
@@ -19,8 +19,7 @@ compatibility: Requires the workflow-coordinator package (`wfc` on PATH), Git an
 
 An operating guide for the session that drives WFC from outside. It grants no
 authority: WFC's runtime enforcement decides what a launch may actually do,
-whatever this text says, and the human's instructions may narrow these
-defaults further. A Worker or Reviewer session does not use this skill -- it
+and the human's instructions may narrow these defaults further. A Worker or Reviewer session does not use this skill -- it
 runs inside an already-authorized Commission, under its own contract.
 
 **Level 0 is WFC**: the installed Front Door and the reducer under it. It
@@ -31,10 +30,12 @@ Commission, launches itself or chains Runs.
 
 **Level 1 is you**: an external session, not a WFC component. You read the
 human's order and its delegation limits, choose the tasks, their order and
-each Commission's shape, author and launch the Runs, monitor them, verify
-results, integrate accepted work. Technical preparation and continuation
-inside that delegation are yours to decide; every undelegated decision stays
-the human's.
+each Commission's shape, author and launch the Runs, and own each one's whole
+lifecycle to a final disposition: monitoring, stops, verdict, gates, report,
+the archived Evidence, local integration only where already authorized
+(`completed` alone authorizes none), cleanup of your own resources, and a
+report of what remains. Technical preparation and continuation inside that
+delegation are yours to decide; every undelegated decision stays the human's.
 
 ## Authorization
 
@@ -77,8 +78,10 @@ delegation object, file or flag of its own to grant one.
 
 Run every time, before relying on this skill for an actual task:
 
-1. `wfc --version --json` -- if it fails, WFC is not installed in this shell:
-   stop and tell the human.
+1. `wfc --version --json` -- if it fails, WFC may still be installed: reading
+   this skill proves only the skill; the Runtime must be reachable from this
+   tool shell. Diagnose read-only (`references/setup.md`, *Host environment*)
+   and tell the human; never install, change `PATH` or switch `wfc` unasked.
 2. `wfc skill status claude` in Claude Code, `wfc skill status codex` in Codex
    (the other host is not checked). A failing command means the installed WFC
    predates this skill: stop and tell the human.
@@ -89,16 +92,15 @@ Run every time, before relying on this skill for an actual task:
 
 ## When WFC fits, and when it does not
 
-Fits: a bounded, scoped development task in a repository that already has
-`.wfc/config.yaml`, where the user wants a governed, independently reviewed
-(or self-checked) change.
+Fits: a bounded, scoped development task in a WFC consumer repository, where
+the user wants a governed, independently reviewed (or self-checked) change.
 
 One Run executes one Commission. That is Level 0's contract, not a limit on
 you: several Commissions **in sequence**, each its own Run in its own fresh
 checkout, under a delegation that already covers them, are ordinary Level-1
-operation -- launch, monitor to a terminal recorded state, verify, integrate,
-then the next, reporting each. Where a later package depends on an earlier
-one, integrate the earlier Run before the next one's scope assumes it landed.
+operation -- the whole lifecycle, then the next, reporting each. Where a later
+package depends on an earlier one, integrate the earlier Run before the next
+one's scope assumes it landed.
 Two Runs at the same time need a delegation that covers running them in
 parallel, and even then: never two lifecycles in one checkout, and never two
 archive steps at once (`references/stops-and-evidence.md`).
@@ -123,37 +125,40 @@ git show BASE_REF:docs/operator-notes.md
 
 No such file means nothing is missing; never create one unasked. If it
 exists, read it before authoring: advice only, never authority, and never a
-reason to skip a rule here. Reading from a named commit fixes *which* bytes
-you get, not whether they are any good -- a committed note is not therefore
-human-authored or individually checked (`references/setup.md` holds the
-convention).
+reason to skip a rule here. A named commit fixes *which* bytes you get, not
+their trustworthiness (`references/setup.md` holds the convention).
 
 Delegated task authority persists across execution attempts: a technical
 failure or a stopped Run does not end it, and uncertainty about *why* an
 attempt failed is not, by itself, a reason to ask -- try a plausible,
 verifiable, bounded correction before the cause is proven. A new human
-decision is needed only for what Authorization's item 5 withholds, never
-merely because an earlier attempt failed.
+decision is needed only for what Authorization's item 5 withholds.
 
-1. Confirm the repository is ready (clean tree, `.wfc/config.yaml`, a
-   committed guidance file, every committed command of the evidence sequence)
-   and prepare a fresh checkout -- `references/setup.md`.
+1. Find the real Git root. No `.wfc/config.yaml` there: onboard with `wfc init`
+   before any `wfc plan` or `wfc run` (scope ceiling, Evidence repository,
+   bindings and Hop ceiling are asks). Present: check it reads under this
+   Runtime, confirm readiness (clean tree, a committed guidance file, every
+   committed evidence command), prepare a fresh checkout. Both:
+   `references/setup.md`.
 2. Draft the Commission: task document, scope, program, personas, and the
    ordered evidence sequence, this repository's own deterministic gates,
    cheapest first -- `references/commission.md`.
 3. Preview with `wfc plan` (read-only: writes nothing, launches nothing).
 4. Run the authorization check above; ask only for what is not yet decided.
-5. Launch in that fresh checkout, task document and Consumer Request outside
-   the repository: `wfc run --request ... --yes`.
-6. Monitor with `wfc status`. Read `CLASSIFICATION`, never the exit code --
-   `awaiting_human` and other legitimate stops exit non-zero too.
+5. Check the provider network (`references/setup.md`), then launch in that
+   fresh checkout, task document and Consumer Request outside the repository:
+   `wfc run --request ... --yes`.
+6. Monitor with `wfc status` at a sensible interval. Read `CLASSIFICATION`,
+   never the exit code -- `awaiting_human` and other legitimate stops exit
+   non-zero too.
 7. On `completed`, render with `wfc report`, verify independently against the
-   declared scope before treating it as accepted, integrate, and remove this
-   Run's own worktree and scratch directory (Authorization item 8) without a
-   further ask. On anything else -- every classification, and what the
-   mandate already covers -- `references/stops-and-evidence.md`: act on your
-   own wherever its table says so, and bring the human only a stop that
-   genuinely asks for a new authorization decision.
+   declared scope and the review verdict, and check the Evidence was archived --
+   never archive it again. Integrate only where the delegation covers it,
+   remove this Run's own worktree and scratch directory (Authorization item
+   8), report what remains. On anything else,
+   `references/stops-and-evidence.md`: act on your own wherever its table says
+   so, and bring the human only a stop that genuinely asks for a new
+   authorization decision.
 
 ## Never
 
@@ -165,10 +170,9 @@ merely because an earlier attempt failed.
 * Open or resolve a Finding.
 * Relaunch `wfc run` in a checkout that already has a lifecycle.
 * Run a `wfc` subcommand this skill does not describe. (`prepare-successor`
-  and `export-salvage` are the maintainer-level
-  `python -m workflow_coordinator.operator` tool, not `wfc` subcommands;
-  `references/stops-and-evidence.md` describes them and this rule does not
-  withhold them.)
+  and `export-salvage`, described in `references/stops-and-evidence.md`, are
+  the maintainer-level `python -m workflow_coordinator.operator` tool, not
+  `wfc` subcommands; this rule does not withhold them.)
 * Install or upgrade WFC, or this skill, unasked.
 
 ## Where exact facts come from
@@ -189,12 +193,11 @@ never run one), and the output of `wfc plan`, `wfc status`, `wfc report`.
 nothing about a consumer's own stack, which comes from its configuration, its
 preparation hook and its operator notes.
 
-The **Operator Manual** pages linked from here and from the references are
-pinned to the release tag this skill shipped with, and are supplementary:
+The **Operator Manual** pages linked here and in the references are pinned
+to the release tag this skill shipped with, and are supplementary:
 where the installed CLI has a function they do not describe, the CLI and this
 skill are right and the page is merely older. Never read a pinned page as
-documenting a newer function, and never claim that it does
-(`references/setup.md` states how the three sources relate).
+documenting a newer function, and never claim that it does.
 
 The wider pattern, as released with v0.1.0b1:
 [the Level-1 operating pattern](https://github.com/StefanSchade/workflow-coordinator/blob/v0.1.0b1/docs/operator_manual/ch10_level1_orchestration/01_operating_pattern.adoc).

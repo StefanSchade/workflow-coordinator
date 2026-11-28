@@ -602,3 +602,211 @@ def test_every_tag_pinned_skill_file_is_covered_by_the_release_bump_surface():
             f"{relative} carries a tag-pinned link but is not in the release "
             f"bump surface"
         )
+
+
+# ==========================================================================
+# WI-WFC-BETA2-SKQ-001 (slice SKQ): the first Codex Level-1 consumer
+# qualification showed four needs -- runtime reachability (A), the provider
+# environment (B), the onboarding branch (C) and the whole Level-1 lifecycle
+# (D). These guards pin what the skill must *say* about each, by structure and
+# by the few phrases that carry a contract; none pins a whole sentence.
+# ==========================================================================
+
+# Word counts of the shipped skill before slice SKQ (`wc -w`), and the growth
+# the Commission allowed. These are ceilings, not targets: a later slice that
+# needs more has to raise them here, deliberately and with a reason.
+SKQ_BASELINE_SKILL_WORDS = 1675
+SKQ_BASELINE_TOTAL_WORDS = 6481
+SKQ_SKILL_GROWTH_BUDGET = 60
+SKQ_TOTAL_GROWTH_BUDGET = 450
+
+LEVEL1_CHAPTER = (
+    ROOT / "docs/operator_manual/ch10_level1_orchestration/01_operating_pattern.adoc"
+)
+HOST_ENVIRONMENT_HEADING = "## Host environment: tool `PATH` and tool network"
+
+
+def _word_count(path: Path) -> int:
+    return len(path.read_text(encoding="utf-8").split())
+
+
+def _setup_section(heading: str) -> str:
+    lines = (SKILL_ROOT / "references/setup.md").read_text(encoding="utf-8").splitlines()
+    start = next(index for index, line in enumerate(lines) if line.startswith(heading))
+    end = next(
+        (index for index in range(start + 1, len(lines)) if lines[index].startswith("## ")),
+        len(lines),
+    )
+    return _normalized("\n".join(lines[start:end]))
+
+
+def test_command_not_found_is_not_read_as_not_installed():
+    """Need A: reading the skill proves only that the skill is installed. The
+    package and a Runtime reachable from the *tool* shell are separate
+    preconditions, so a failing ``wfc --version --json`` must not be read as
+    "WFC is not installed", and the reaction is a read-only diagnosis."""
+    preflight = _normalized(_skill_section("## Preflight"))
+    assert "WFC is not installed in this shell" not in _all_skill_text()
+    assert "may still be installed" in preflight
+    assert "Diagnose read-only" in preflight
+    assert "references/setup.md" in preflight
+    assert "never install, change `PATH` or switch `wfc` unasked" in preflight
+
+
+def test_host_environment_section_separates_tool_path_from_tool_network():
+    """Needs A and B live together in one short section of an existing
+    reference (a fifth packaged reference is excluded by the distribution
+    allow-list, see the SK-1 decision), separated by cause."""
+    section = _setup_section(HOST_ENVIRONMENT_HEADING)
+    assert "**Tool `PATH`.**" in section
+    assert "**Tool network.**" in section
+    assert section.index("**Tool `PATH`.**") < section.index("**Tool network.**")
+    # Need A: three independent preconditions, login versus non-login shells,
+    # further shells are the agent's own responsibility, the host's policy.
+    assert "Reading this file proves only (A)" in section
+    assert "login shell may rebuild `PATH`" in section
+    assert "whoever starts further shells or subprocesses answers for their environment" in section
+    assert "shell-environment policy" in section
+    assert "shell_environment_policy.set.PATH" in section
+    assert "absolute installed `wfc`" in section
+    # Need B: a passing preflight is no provider environment; the contract.
+    assert "A passing preflight proves no provider environment" in section
+    assert "never blindly repeat a charged Hop" in section
+    assert "Change no sandbox or network permission without authorization" in section
+    assert "limited to the WFC invocations" in section
+    assert "not a release of all shell actions" in section
+    assert "the default is `direct`" in section
+    assert "never against the Level-1 operator's own actions" in section
+
+
+def test_entry_point_links_the_host_environment_section():
+    skill = _normalized(SKILL_FILE.read_text(encoding="utf-8"))
+    assert "references/setup.md`, *Host environment*" in skill
+    loop = _normalized(_skill_section("## The loop"))
+    assert "Check the provider network (`references/setup.md`)" in loop
+
+
+def test_codex_workaround_is_a_human_act_in_a_fragment_not_a_runnable_block():
+    """The PATH workaround changes the host's configuration, which is the
+    human's; it is shown as a ``text`` fragment with placeholders, never as a
+    block the skill presents as runnable."""
+    for path in ALL_SKILL_FILES:
+        for command in _shell_fence_commands(path.read_text(encoding="utf-8")):
+            assert "shell_environment_policy" not in command, path.name
+            assert not command.lstrip().startswith("export PATH"), path.name
+    section = _setup_section(HOST_ENVIRONMENT_HEADING)
+    assert "the human starts the host that way" in section
+    assert "VENV_BIN" in section
+
+
+def test_skill_recommends_no_blanket_sandbox_release_or_automatic_environment_change():
+    combined = _all_skill_text().lower()
+    for forbidden in (
+        "danger-full-access",
+        "--dangerously",
+        "--yolo",
+        "approval_policy",
+        "sandbox_mode",
+        "disable the sandbox",
+        "turn off the sandbox",
+    ):
+        assert forbidden not in combined, f"the skill must not recommend {forbidden!r}"
+    section = _setup_section(HOST_ENVIRONMENT_HEADING)
+    assert "no blanket release is advised" in section
+    assert "install, change and switch nothing" in section
+
+
+def test_shipped_skill_carries_no_installation_specific_path():
+    """The concrete virtual-environment path is installation specific; the
+    generic skill writes a placeholder, and no absolute home-directory path."""
+    pattern = re.compile(r"(?:^|[\s`(\"'])/(?:home|Users|root|opt)/|\.venv|venv/bin|site-packages")
+    for path in ALL_SKILL_FILES:
+        offenders = [
+            line for line in path.read_text(encoding="utf-8").splitlines() if pattern.search(line)
+        ]
+        assert not offenders, f"{path.name} names an installation-specific path: {offenders}"
+
+
+def test_entry_point_branches_on_the_presence_of_the_consumer_config():
+    """Need C: the first step of the loop branches on `.wfc/config.yaml`; the
+    absent branch is onboarding via `references/setup.md`, before any plan or
+    run, and the maintainer's initialisation decisions stay explicit asks."""
+    loop = _normalized(_skill_section("## The loop"))
+    first_step = loop[loop.index("1. Find the real Git root") : loop.index("2. Draft the Commission")]
+    assert "No `.wfc/config.yaml` there" in first_step
+    assert "onboard with `wfc init` before any `wfc plan` or `wfc run`" in first_step
+    assert "scope ceiling, Evidence repository, bindings and Hop ceiling are asks" in first_step
+    assert "Present:" in first_step
+    assert "references/setup.md" in first_step
+    assert "uninitialised consumer" in _setup_section("## `wfc init` and configuration")
+    description = _skill_frontmatter()["description"]
+    assert "onboard a repository" in description
+
+
+def test_skill_does_not_describe_config_schema_migration():
+    assert "migrat" not in _all_skill_text().lower()
+
+
+def test_lifecycle_contract_is_in_the_generic_level_1_statement_and_the_reference():
+    """Need D: the contract sentence is in the entry file's Level-1 statement,
+    the detail in the stops reference, and the same in Operator Manual ch10."""
+    level1 = _normalized(_skill_section("## What this is"))
+    assert "whole lifecycle to a final disposition" in level1
+    assert "the archived Evidence" in level1
+    assert "local integration only where already authorized (`completed` alone authorizes none)" in level1
+
+    stops = _normalized((SKILL_ROOT / "references/stops-and-evidence.md").read_text(encoding="utf-8"))
+    assert "## The lifecycle is Level 1's, end to end" in stops
+    assert "`completed` alone authorizes none; a push is never covered" in stops
+    assert "verifies the Evidence was archived" in stops
+    assert "clear final disposition" in stops
+    assert "cleans up only the temporary resources this session assigned" in stops
+    assert "reports open points and remaining resources" in stops
+    # The `completed` row no longer integrates unconditionally.
+    row = next(line for line in stops.split(" | ") if "Verify against the declared scope" in line)
+    assert "if the delegation covers it" in row
+    assert "Integration the delegation does not cover; any push." in stops
+
+
+def test_archive_is_verified_not_repeated_and_the_failure_path_is_named():
+    stops = _normalized((SKILL_ROOT / "references/stops-and-evidence.md").read_text(encoding="utf-8"))
+    assert "Level 1 verifies it and never repeats it" in stops
+    assert "`ARCHIVE:` block" in stops
+    assert "`ARCHIVE SKIPPED` or `ARCHIVE FAILED`" in stops
+    assert "documented failure path" in stops
+    assert "archiving an archived Run again is redundant" in stops
+    loop = _normalized(_skill_section("## The loop"))
+    assert "check the Evidence was archived -- never archive it again" in loop
+    assert "Integrate only where the delegation covers it" in loop
+
+
+def test_short_lifecycle_items_are_stated_where_the_operator_meets_them():
+    stops = _normalized((SKILL_ROOT / "references/stops-and-evidence.md").read_text(encoding="utf-8"))
+    assert "`preservation_not_recorded` there is a correctly reported limit" in stops
+    assert "not an operator task" in stops
+    commission = _normalized((SKILL_ROOT / "references/commission.md").read_text(encoding="utf-8"))
+    assert "persistent scratch directory, not under `/tmp`" in commission
+    assert "committed bundle under `.wfc/governance/`" in commission
+
+
+def test_operator_manual_chapter_10_carries_the_same_needs():
+    text = _normalized(LEVEL1_CHAPTER.read_text(encoding="utf-8"))
+    assert "[[level1-host-environment]]" in text
+    assert "[[level1-lifecycle]]" in text
+    assert "never `wfc plan` or `wfc run` first" in text
+    assert "do not conclude that WFC is not installed" in text
+    assert "selected by its absolute installed `wfc`" in text
+    assert "not a release of all shell actions" in text
+    assert "no sandbox or network permission is changed without authorization" in text
+    assert "`completed` alone authorizes no integration, and a push is never part of it" in text
+    assert "does not archive redundantly" in text
+    assert "`ARCHIVE SKIPPED` or `ARCHIVE FAILED`" in text
+
+
+def test_skill_size_stays_inside_the_slice_skq_budget():
+    """The skill must not grow needlessly. The ceilings are the Commission's
+    stated targets over the measured pre-SKQ baseline (see the SKQ report)."""
+    skill_words = _word_count(SKILL_FILE)
+    total_words = sum(_word_count(path) for path in ALL_SKILL_FILES)
+    assert skill_words <= SKQ_BASELINE_SKILL_WORDS + SKQ_SKILL_GROWTH_BUDGET, skill_words
+    assert total_words <= SKQ_BASELINE_TOTAL_WORDS + SKQ_TOTAL_GROWTH_BUDGET, total_words

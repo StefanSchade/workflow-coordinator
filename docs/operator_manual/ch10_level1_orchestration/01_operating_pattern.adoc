@@ -4,8 +4,8 @@ ifndef::assembled[]
 
 Maturity::  informative
 Authority:: informative
-Updated::   2026-11-23
-Owns::      What Level 0/Level 1 means, the supported-versus-provided boundary, prerequisites, context handling, Commission decomposition, the launch/monitor/verify/integrate loop, stops and recovery, sequencing, the human-decision list, acceptance evidence, and cost framing for the external Level-1 pattern. Defers to the Commission, running, self-development and recovery chapters for all underlying mechanics.
+Updated::   2026-11-28
+Owns::      What Level 0/Level 1 means, the supported-versus-provided boundary, prerequisites, host environment and onboarding, context handling, Commission decomposition, the launch/monitor/verify/integrate loop, the whole Level-1 lifecycle, stops and recovery, sequencing, the human-decision list, acceptance evidence, and cost framing for the external Level-1 pattern. Defers to the Commission, running, self-development and recovery chapters for all underlying mechanics.
 endif::[]
 
 [[level1-what-is-this]]
@@ -19,7 +19,9 @@ review (link:{operator-docs}/operator_manual/ch01_orientation/01_model.adoc#ment
 *Level 1* is an external agent session -- in current practice a second Claude
 Code (Sonnet-class) session, not a WFC component -- that decomposes a larger
 goal into bounded Commissions, authors each one, launches and monitors the
-Run, verifies the result, and integrates accepted work. The maintainer keeps
+Run, verifies the result, and integrates accepted work -- and owns the whole
+operational lifecycle of each Run, to a clear final disposition
+(<<level1-lifecycle>>). The maintainer keeps
 *all authority not explicitly delegated* to Level 1: Level 1 never widens a
 Commission's scope or authority on its own, never pushes, tags or publishes,
 and never promotes a Runtime.
@@ -141,6 +143,56 @@ approved by committing it
 (link:{operator-docs}/operator_manual/ch03_running/01_preparation.adoc#prepare-checkout-hook[the
 hook contract]), and writing or enabling one is a maintainer decision, not
 part of Level 1's standing mandate.
+
+[[level1-host-environment]]
+== Onboarding and host environment
+
+*Onboarding branch.* Determine the actual Git repository root and check for
+`.wfc/config.yaml` there. Without it the repository is an uninitialised
+consumer: begin with `wfc init` (see
+link:{operator-docs}/operator_manual/ch09_consumer_quickstart/01_quickstart.adoc#quickstart-init[initialise
+the consumer]), never `wfc plan` or `wfc run` first. The scope ceiling,
+the Evidence repository, the role bindings and the Hop ceiling are the
+maintainer's decisions and stay explicit asks. With it, check that the
+configuration reads under the installed Runtime and continue with the normal
+Commissioning. How a configuration relates to a newer Runtime is a separate
+question, not described here.
+
+*Tool `PATH`.* Reading the Agent Skill proves only that the skill is installed.
+Three preconditions are independent: the skill is installed for the host, the
+WFC package is installed (preferably in its own virtual environment, whose
+`bin/wfc` is the executable), and the right Runtime is reachable from the
+*tool shells* the operator runs commands in, by their effective `PATH`. On
+`wfc: command not found`, do not conclude that WFC is not installed: diagnose
+read-only -- where `wfc` resolves in a non-login and in a login shell (a login
+shell may rebuild `PATH`), and whether the environment's `bin` directory is in
+each -- and report. A host's shell-environment policy may have to pass `PATH`
+explicitly (Codex: the human starts the host with the environment's `bin`
+directory first on `PATH` and sets `shell_environment_policy.set.PATH`). A
+successful check in one shell does not prove the next one: an agent that
+starts further shells or subprocesses answers for their environment. Nothing
+here installs WFC, changes a `PATH` or switches to another `wfc` on its own;
+the accepted Runtime is selected by its absolute installed `wfc`, as
+link:{operator-docs}/operator_manual/ch05_self_development/01_topology_budget.adoc#self-development-topology[topology
+and preparation] says.
+
+*Tool network.* A passing `wfc --version` proves no provider environment. A
+provider Run separately needs the Runtime reachable from the tool shell, a
+valid Consumer Config and provider bindings, the provider executable and its
+resources, and network access to the external provider from the environment
+the Run is actually launched in. A host tool sandbox can block the network of
+the provider WFC starts (a first Hop failing with `EAI_AGAIN` is one case).
+Check network capability before a billed provider Hop or on the first
+matching error, and never blindly repeat a Hop that is already charged. Where
+the host restricts the network, examine an explicitly authorized execution
+grant, as narrow as possible and limited to the WFC invocations; for Codex as
+Level-1 operator, running authorized WFC calls outside its tool sandbox may be
+the preferred mode, because WFC has its own authority, Git, Evidence and
+Execution Boundary contracts. That is not a release of all shell actions, and
+no sandbox or network permission is changed without authorization. The
+bubblewrap Execution Boundary protects the Level-0 providers only where it is
+actually enabled (the default is `direct`) and effective, and not against the
+Level-1 operator's own actions.
 
 [[level1-context]]
 == Context and standing instructions
@@ -358,9 +410,11 @@ link:{operator-docs}/operator_manual/ch09_consumer_quickstart/01_quickstart.adoc
 checks in the worktree, diff the change against the declared scope, and
 read the independent review record (the `durable_artifacts` the Commission
 named) yourself -- do not integrate on the Worker's own say-so (see
-<<level1-acceptance>> below). Only then fast-forward the accepted branch
-into `main` and record the Run id, Hops used and Evidence commit (for
-example in the project's own backlog/ledger):
+<<level1-acceptance>> below). Check, too, that the Evidence was archived
+(see <<level1-lifecycle>>). Only then, and only where the delegation for this
+task covers integration (`completed` alone authorizes none), fast-forward the
+accepted branch into `main` and record the Run id, Hops used and Evidence
+commit (for example in the project's own backlog/ledger):
 
 [source,shell]
 ----
@@ -368,6 +422,42 @@ git -C MAIN_CHECKOUT merge --ff-only work/PACKAGE
 git worktree remove ../wfc-work/PACKAGE-wt
 git branch -d work/PACKAGE
 ----
+
+[[level1-lifecycle]]
+== The whole operational lifecycle is Level 1's
+
+The step from `completed` to a verified, integrated and dispositioned result
+is Level 1's own work, not something a further prompt should have to start.
+Level 1 is responsible for, in order:
+
+* starting the Run and watching it by state (`wfc status`) at a sensible
+  interval;
+* handling stops and the permitted recovery paths (<<level1-stops>>);
+* checking the review verdict, every gate and the Run report
+  (<<level1-acceptance>>);
+* *verifying that the Evidence was archived*: WFC archives its Run Evidence
+  automatically, so Level 1 reads the `ARCHIVE:` block of `wfc status` (or the
+  location `wfc run` printed) and does not archive redundantly. Only an
+  `ARCHIVE SKIPPED` or `ARCHIVE FAILED` notice sends it to the documented
+  failure path, the direct, retry-safe `wfc archive` after the printed reason
+  is corrected
+  (link:{operator-docs}/operator_manual/ch04_evidence/02_archive.adoc#installed-archive[direct
+  `wfc archive`]);
+* integrating an accepted change locally, only under an authorization that
+  already exists -- `completed` alone authorizes no integration, and a push
+  is never part of it;
+* cleaning up only the temporary resources it itself was clearly assigned
+  (<<level1-storage>>);
+* reporting open points and every remaining resource.
+
+The workflow is done only after a clear final disposition of the Run, not at
+`completed`. Two small points belong here. A long Commission preparation goes
+into a persistent scratch directory, not under `/tmp`: the durable form of a
+Commission is the bundle committed under the governance directory. And
+`preservation_not_recorded` in a report's `limits` is a correctly reported
+limit of the archived-audit view (the archived lifecycle record carries no
+preservation fact), not an operator task; the tutorials' report listings
+show it on a completed Run.
 
 [[level1-stops]]
 == Stops, errors and recovery
@@ -496,8 +586,10 @@ one (a mechanical refusal, an exhausted budget, an interrupted or uncertain
 Hop with no ambiguous or out-of-scope candidate), per <<level1-stops>>'s
 table; coordinating the further Worker and Reviewer Hops this pattern
 requires; verifying an already-`completed` Run against its declared scope
-and review record and integrating it; and removing a worktree/scratch
-directory once that Run is archived and integrated or dispositioned.
+and review record and its archived Evidence, and integrating it locally where
+the delegation for this task covers integration (`completed` alone
+authorizes none); and removing a worktree/scratch directory once that Run is
+archived and integrated or dispositioned.
 
 A human decision is required before: authorizing a new Commission's scope,
 authority, program or Hop budget for the first time, or widening any of
