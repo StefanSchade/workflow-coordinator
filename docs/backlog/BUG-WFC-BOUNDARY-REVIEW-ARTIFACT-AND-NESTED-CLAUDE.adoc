@@ -1,0 +1,175 @@
+= BUG: WFC-Bubblewrap blockiert wiederholte Review-Artefakte und Claude-Shell in Git-Worktrees
+:toc:
+:toclevels: 3
+
+Status:: Offen; zwei getrennte, reproduzierbare Fehlerfälle, ein zusätzlicher Preflight-Befund.
+Datum:: 2026-11-29
+Betroffene Komponente:: WFC Execution Boundary (`bubblewrap`), Claude-CLI-Adapter, robuste Review-Schleife und Recovery-Klassifikation.
+Priorität:: Hoch für Verbraucher, die `robust@v1`, Claude und Bubblewrap gemeinsam einsetzen; konkrete Priorisierung durch das WFC-Team.
+Umfang dieses Tickets:: Diagnose und erwartetes Verhalten. Keine Änderung an WFC, keine neue Commission, keine Integration des Code-Breaker-Kandidaten.
+
+== Kurzbeschreibung
+
+Bei einer echten, dokumentationsbezogenen Consumer-Commission liefen zwei aufeinanderfolgende Runs nach jeweils fünf Hops in denselben Stopp. Im ersten Broad Review war das Review-Artefakt noch nicht vorhanden und ließ sich anlegen. Nach Worker-Korrektur und erfolgreichem Focused Review sollte ein erneutes Broad Review dasselbe verpflichtende Artefakt aktualisieren. Das Update scheiterte mit `EROFS`, weil die Datei einzeln beschreibbar eingebunden war, ihr Elternverzeichnis aber schreibgeschützt blieb. Claudes `Edit` und `Write` benötigten eine temporäre Nachbardatei für das Ersetzen und konnten diese nicht anlegen.
+
+Unabhängig davon scheiterten Claude-Shell-Aufrufe bereits beim Start der zusätzlichen Claude-Sandbox. Die Fehlermeldung betraf einen Bind-Mount des durch WFC maskierten `.git`-Eintrags des Git-Worktrees. Worker und Reviewer konnten Dateitools verwenden, aber nicht ihre eigenen Shell-Prüfungen ausführen. Die außerhalb der Provider-Sandbox vom Coordinator gestarteten Evidence-Gates liefen durch.
+
+Der zweite Broad Reviewer meldete zudem einen neuen fachlichen Blocker (`NO_COLOR`). Er konnte weder sein verpflichtendes Review-Artefakt aktualisieren noch einen `CommitIntent` liefern. WFC klassifizierte den Run als `awaiting_human`; `wfc resume --preview` verweigerte die Wiederaufnahme wegen eines zusätzlich offenen semantischen Stopps. Der Kandidat ist nicht akzeptiert und nicht integriert.
+
+== Umgebung und Grenzen der Aussage
+
+* Installierte WFC-Runtime: `0.1.0b1`, `implementation_tree_sha256` `70f1b1e74a92916abf027a633074ea01915ceb402f07631f184a92691616a6fa`. Die Bezeichnung stammt aus `wfc --version --json`; daraus wird keine Gleichsetzung mit einem anders bezeichneten Beta-Release abgeleitet.
+* Host: Linux x86-64, `bubblewrap 0.11.0`, Claude Code `2.1.322` als `claude_cli`; ein Git-Worktree mit dateiförmigem `.git`-Eintrag. Weitere Kombinationen wurden hier nicht systematisch getestet.
+* WFC-Consumer: `code-breaker`, Programm `robust@v1`, Boundary `bubblewrap`, autorisierter WorkItem-Scope `docs`, Commission-Limit zwölf Hops. Worker `opus/high`, Broad Reviewer `opus/high`, Focused Reviewer `sonnet/medium`.
+* Die Reviewer-Phasen hatten als eigene `authorized_scope` den jeweiligen einzelnen Review-Artefaktpfad. Die Artefakte lagen innerhalb des WorkItem-Scopes.
+* Ein WFC-Run wurde außerhalb der Codex-Tool-Sandbox gestartet, weil dort die Anthropic-DNS-Auflösung erreichbar war; die WFC-Bubblewrap-Boundary war weiterhin aktiviert. Der lokale, unten beschriebene Preflight-Wrapper änderte bei den tatsächlichen Boundary-Aufrufen die Argumente nicht.
+* Ein isolierter Test verwendet WFCs installierte Boundary-Implementierung und eine synthetische dateiförmige `.git`; er belegt die dort beschriebenen Mount-Effekte. Er ist keine vollständige Nachbildung jeder internen Einzelheit von Claudes Sandbox. Aussagen über Claudes interne Ursache sind entsprechend als Hypothese gekennzeichnet.
+
+== Auswirkungen
+
+. Ein üblicher `robust@v1`-Zyklus mit Broad Review → Korrektur → Focused Review → erneutem Broad Review kann nicht sauber abschließen, sobald der zweite Broad Review sein bereits vorhandenes Pflichtartefakt über Claudes Dateitools aktualisieren muss.
+. Die Reviewer-Arbeit und ein möglicher neuer fachlicher Befund sind zwar als Hop-Zusammenfassung sichtbar, aber das verpflichtende Review-Artefakt fehlt in aktualisierter Form und es entsteht kein zugehöriger Commit. Ein Akzeptanzurteil darf daraus nicht abgeleitet werden.
+. Claude-Worker und -Reviewer können ihre Shell-Prüfungen nicht selbst ausführen. Erfolgreiche Coordinator-Gates sind wertvoll, ersetzen aber nicht die behauptete Ausführung innerhalb des Agenten.
+. Beide dokumentierten Runs verbrauchten jeweils fünf von zwölf Hops und endeten `awaiting_human`; eine automatische Wiederaufnahme wurde jeweils durch die offene semantische Eskalation verweigert. Weitere bezahlte Wiederholungen ohne nachhaltigen Fix sind nicht sinnvoll.
+
+== Fehlerfall A: Atomisches Ersetzen eines vorhandenen Review-Artefakts
+
+=== Voraussetzung und tatsächliche Sequenz
+
+. WFC startet einen `robust@v1`-Run mit `docs` als WorkItem-Scope und einem einzelnen Pflichtartefakt für `broad_review`, z. B. `docs/reviews/plan-002-broad.adoc`.
+. Das Artefakt existiert vor dem ersten Broad Review noch nicht. Der vorhandene Vorfahr `docs/reviews` wird als beschreibbarer Mount verwendet. Der Reviewer legt das Artefakt an und liefert einen `CommitIntent`; der Review-Commit wird erstellt.
+. Ein Finding führt zu Worker-Korrektur und Focused Review. Der erneute Broad Review soll dasselbe Artefakt ergänzen.
+. Nun existiert der Artefaktpfad bereits. Der Grant wird auf die Datei selbst aufgelöst; die Datei ist beschreibbar, das umgebende Verzeichnis bleibt im ansonsten schreibgeschützten Repository.
+. Claude `Edit` und `Write` versuchen, eine temporäre Schwesterdatei wie `docs/reviews/plan-002-broad.adoc.tmp.2.*` anzulegen. Das scheitert mit `EROFS: read-only file system`. Die Review-Datei bleibt unverändert, und der Reviewer liefert keinen `CommitIntent`.
+. WFC meldet `mechanical_preemption:required durable artifact has no CommitIntent` und `awaiting_human`. Der Reviewer eskaliert zusätzlich semantisch die technische Schreibblockade.
+
+=== Beobachtete Reproduktion außerhalb eines bezahlten Provider-Hops
+
+Ein isoliertes Test-Repository mit synthetischer `.git`-Datei wurde mit `derive_boundary_grant` und `prepare` der installierten Runtime gestartet. Die zu prüfende Datei existierte. Der Test verglich einen Grant für `docs/reviews/existing.adoc` mit einem Grant für `docs/reviews`:
+
+[source,text]
+----
+scope=docs/reviews/existing.adoc
+direct-write-ok
+atomic-replace-failed
+probe: cannot create docs/reviews/temp.adoc: Read-only file system
+
+scope=docs/reviews
+direct-write-ok
+atomic-replace-ok
+----
+
+`direct-write-ok` beschreibt einen einfachen `open`/Schreibvorgang in die bereits gemountete Datei. `atomic-replace-failed` beschreibt `printf` in eine temporäre Schwesterdatei und anschließendes `mv`; das Anlegen der Schwesterdatei scheiterte bereits. Ein Verzeichnis-Grant erlaubt im isolierten Test beide Vorgänge. Das ist ein Diagnosevergleich, *keine Empfehlung, den Reviewer-Scope stillschweigend auf ein ganzes Verzeichnis zu erweitern*.
+
+Das konkrete Testskript und der isolierte Testbereich sind auf dieser VM erhalten unter `~/repos/spreadsheet-handling/code-breaker-planning-scratch/mount_probe.py` und `mount-test-repo/`. Achtung: Das Skript verweist auf die lokale Claude-Authentifizierungsdatei als Boundary-Grant; es gibt keine Zugangsdaten aus. Für automatisierte Regressionstests stattdessen eine ausschließlich für den Test erzeugte Dummy-Datei verwenden. Das Skript verändert seinen synthetischen Testbereich und soll nicht gegen einen echten Checkout umgebogen werden.
+
+=== Technischer Bezug und Hypothese
+
+Die installierte Runtime löst in `workflow_coordinator/execution_launcher.py`, `_resolve_scope_entry`, einen bereits vorhandenen Scope-Pfad auf den Pfad selbst auf; einen noch nicht vorhandenen deklarierten Artefaktpfad dagegen auf den nächsten existierenden Vorfahren. `validate_grant` erzeugt daraus einen beschreibbaren Mount. `execution_boundary.py`, `build_argv`, bindet das Repository zunächst lesbar und legt danach die einzelnen Writable-Mounts darüber.
+
+Diese Codebeobachtung und der isolierte Vergleich erklären das unterschiedliche Verhalten plausibel. Die konkrete Mount- und Dateitool-Strategie der finalen Korrektur bleibt Designentscheidung des WFC-Teams. Insbesondere darf ein Fix nicht unbemerkt das Schreibrecht auf weitere Dateien, `.git`, andere Review-Artefakte oder den gesamten Checkout ausweiten. Auch Validierung gegen Symlink-/Hardlink-Aliase, Scope-Enforcement, Commit-Grenzen und der lesbare Repository-Zustand müssen erhalten bleiben.
+
+=== Erwartetes Verhalten
+
+Ein Reviewer muss das für seine Phase autorisierte, bereits existierende verpflichtende Artefakt unter der gewählten Boundary zuverlässig mit den vom Adapter unterstützten Dateitools aktualisieren und einen gültigen `CommitIntent` abgeben können. Ein nicht autorisierter Nachbarpfad darf dadurch nicht dauerhaft beschreibbar werden. Bei tatsächlich nicht erfüllbaren Voraussetzungen muss WFC vor oder bei der Dispatch mit einer präzisen, nicht irreführenden Diagnose stoppen.
+
+=== Vorschläge für Regressionstests
+
+* Echter `robust@v1`-Zyklus mit zunächst fehlendem Artefakt, Broad Review, Worker-Korrektur, Focused Review und erneutem Broad Review: bestehendes Artefakt wird aktualisiert, CommitIntent erzeugt und Ergebnis korrekt verarbeitet.
+* Fehlendes und bereits vorhandenes Pflichtartefakt getrennt testen; echte `Edit`- und `Write`-Semantik beziehungsweise einen repräsentativen atomaren Replace testen, nicht nur `open(O_TRUNC)`.
+* Negativtests: nicht autorisierte Geschwisterdatei und nicht autorisierter Verzeichnisinhalt dürfen nicht modifiziert oder mit dem Commit übernommen werden; `.git`, Symlinks und Hardlinks bleiben geschützt.
+* Ergebnisse auf beiden Seiten der Grenze prüfen: Sichtbarkeit für den Provider, tatsächlich veränderte Host-Pfade, Commit-Intent-Verarbeitung und Evidence.
+* Wiederholte Review-Phasen mit mehr als einer Korrektur prüfen, nicht nur den ersten Review nach Dateierstellung.
+
+== Fehlerfall B: Claude-Shell und verschachtelter `.git`-Bind
+
+=== Tatsächliches Verhalten
+
+In beiden Runs berichteten Worker und Reviewer, dass schon einfache Shell-Befehle vor ihrer Ausführung scheiterten. Exemplarischer, gekürzter Fehler:
+
+[source,text]
+----
+bwrap: Can't bind mount .../.git on .../.git:
+Unable to mount source on destination: No such file or directory
+----
+
+Beim echten Run handelte es sich um einen Git-Worktree, dessen `.git` ein Datei-Eintrag ist. Die Dateitools konnten innerhalb ihres jeweiligen Grants grundsätzlich lesen bzw. schreiben. Die Shell-Prüfungen der Agenten liefen dagegen nicht. Der Coordinator führte seine eigenen `docs`, `fmt`, `clippy` und `test`-Gates erfolgreich aus; dies belegt gerade nicht, dass Shell-Aufrufe in Claude funktionierten.
+
+=== Isolierte Reproduktion und Aussagegrenze
+
+Im oben genannten synthetischen Boundary-Test wurde nach Eintritt in WFCs Bubblewrap-Ansicht ein weiterer Bubblewrap-Prozess gestartet, der den sichtbaren `.git`-Eintrag erneut auf denselben Pfad bindet:
+
+[source,sh]
+----
+/usr/bin/bwrap --ro-bind / / --bind "$PWD/.git" "$PWD/.git" -- /bin/true
+----
+
+Ergebnis sowohl bei Datei- als auch bei Verzeichnis-Grant:
+
+[source,text]
+----
+bwrap: Can't bind mount .../.git on .../.git:
+Unable to mount source on destination: No such file or directory
+nested-bind-failed
+----
+
+Der Test reproduziert Fehlerklasse und betroffenen Pfad ohne Provideraufruf. Er beweist nicht, dass Claudes tatsächlicher interner Bubblewrap-Befehl exakt diese Argumente verwendet. Die Diagnose, dass Claudes verschachtelte Sandbox an einem erneuten Bind der von WFC maskierten `.git`-Datei scheitert, ist durch gleiche Symptomatik und den isolierten Test stark gestützt; die genaue Interaktion ist in einem Instrumentierungs- oder Integrationstest der echten Adapter-Kombination zu bestätigen.
+
+=== Technischer Bezug
+
+`workflow_coordinator/execution_boundary.py`, `build_argv`, unterscheidet einen dateiförmigen `.git`-Eintrag von einem Verzeichnis. Für die Datei wird ein leerer, schreibgeschützter Eintrag mittels `--ro-bind-data` und reserviertem Dateideskriptor erzeugt; das echte Git-Administrative-Verzeichnis wird nicht freigegeben. Der Claude-Adapter aktiviert zusätzlich Claudes Sandbox mit `sandbox.enabled: true`, `failIfUnavailable: true` und `allowUnsandboxedCommands: false` (`claude_adapter.py`, `_settings`).
+
+Die `.git`-Maskierung und Claudes zusätzliche Sandbox sind Sicherheitsbestandteile. Eine Korrektur soll die Interoperabilität herstellen, ohne die echte Git-Administration offenzulegen, die äußere Boundary zu umgehen oder Shell-Kommandos stillschweigend ungesandboxed laufen zu lassen. Die Wahl einer geeigneten Umsetzung bleibt beim WFC-Team.
+
+=== Erwartetes Verhalten und Tests
+
+* Ein minimaler Claude-Shell-Aufruf wie `true` muss in einem echten `wfc prepare-checkout`-Worktree mit Boundary `bubblewrap` und dem produktiven Claude-Adapter innerhalb der vorgesehenen Schutzmechanismen starten und enden können.
+* Testmatrix: `.git` als Worktree-Datei und als normales Git-Verzeichnis; Worker und Reviewer; jeweils nachgewiesene Sichtbarkeit und Unveränderbarkeit der Git-Administration. Echte Worktrees zusätzlich zum synthetischen Test verwenden.
+* Test sowohl mit repräsentativer verschachtelter Sandbox als auch, soweit möglich, mit der tatsächlich unterstützten Claude-Code-Version durchführen. Ein Mock allein beweist die reale Adapter-Kompatibilität nicht.
+* Die Provider-Shell muss erlaubte Lese-/Schreiboperationen innerhalb ihres Grants ausführen können und Schreibversuche außerhalb des Grants verweigern. Kein Zugriff auf die echte `.git`-Administration und kein stiller Fallback auf ungesandboxte Shell.
+* Coordinator-Gates und Agent-Shell-Gates separat ausweisen; fehlgeschlagene Agent-Shell-Aufrufe nicht als erfolgreich oder als vom Coordinator bestätigt darstellen.
+
+== Zusätzlicher, separat zu bearbeitender Preflight-Befund
+
+Der erste Startversuch scheiterte vor Provider-Dispatch, obwohl eine vollständige Boundary-Probe funktionierte. `operator.py`, `_preflight_boundary`, startete:
+
+[source,sh]
+----
+bwrap --unshare-user --dev /dev -- /bin/true
+----
+
+Auf dieser Umgebung fehlte in dieser neu erzeugten Ansicht die für `/bin/true` erforderliche Systemansicht; die Ausgabe war `bwrap: execvp /bin/true: No such file or directory`. Der Operator-Summary meldete `invocation_id: not_dispatched`, `hop_used: 0` und Run `RUN-6d86322e5f4044e5a14cf08580b1c8b9`; die Front Door klassifizierte den Lifecycle als `inconsistent`.
+
+Als eng begrenzter lokaler Workaround fing ein Wrapper ausschließlich die exakte fünf Argumente umfassende Probe ab und ergänzte `/usr` sowie passende `/bin`, `/lib` und `/lib64`-Symlinks. Andere Aufrufe leitete er unverändert an `/usr/bin/bwrap` weiter. Der Wrapper wurde weder in der Runtime noch systemweit installiert. Bitte diesen Befund getrennt von A und B prüfen: ein Probe-Test sollte seine benötigten Binär- und Laufzeitpfade in der Testansicht selbst bereitstellen und bei Fehlschlag nicht fälschlich eine nicht mögliche User-Namespace-Erzeugung behaupten. Die Ursache der zusätzlichen `inconsistent`-Klassifikation ist gesondert zu untersuchen.
+
+== Reale Runs und Evidence
+
+[cols="2,2,4",options="header"]
+|===
+| Fall | Kennung | Ergebnis
+| Erster Preflight | `RUN-6d86322e5f4044e5a14cf08580b1c8b9` | Nicht dispatcht, 0 Hops; Front-Door-Status `inconsistent`.
+| Erste Planung | `RUN-2058b66d81e14c1cb39b943eb97280e2`, `WI-CB-PLAN-001` | 5/12 Hops, `awaiting_human`; erneuter Broad Review scheitert am Artefakt. Evidence-Commit `f102a3cff6167990cb260cd5ca34c241d40e2fb9`.
+| Kontrollierte Fortsetzung | `RUN-e5c8f8ff58234aa3ba810d0d89dd04f2`, `WI-CB-PLAN-002` | 5/12 Hops, gleicher mechanischer Stopp und offene semantische Eskalation. Evidence-Commit `43af4bac5497faf4a97acbfef9b38701c9f608e0`.
+|===
+
+Die Evidence-Repositories enthalten `archive/unclassified/code-breaker-run-RUN_ID`-Verzeichnisse, wobei der tatsächliche Verzeichnisname das Präfix `RUN-` nach `code-breaker-run-` *nicht* wiederholt. Konkret:
+
+* `~/repos/spreadsheet-handling/code-breaker-evidence/archive/unclassified/code-breaker-run-2058b66d81e14c1cb39b943eb97280e2/`
+* `~/repos/spreadsheet-handling/code-breaker-evidence/archive/unclassified/code-breaker-run-e5c8f8ff58234aa3ba810d0d89dd04f2/`
+
+Der aktuelle erhaltene Kandidat liegt in `~/repos/spreadsheet-handling/code-breaker-plan-003` auf Commit `68176040bf41f2ab79ff2ac03b3806c672d3fb12`. Die ältere Planung liegt in `code-breaker-plan-002` auf `7ed2ba91a6cfb4d6ea48c440072258d17f8b9cbd`; der erste Preflight-Checkout `code-breaker-plan-001` bleibt ebenfalls erhalten. Der Consumer-Hauptbranch `code-breaker/main` steht weiter auf `a0f00b15b276afde4ad9730425f8441787400e38`.
+
+IMPORTANT: Die Fortsetzung nennt den Vorgänger-Run und seinen Basis-Commit im Commission-Text und in der Projektdokumentation. Sie wurde nicht mittels formalem WFC-Successor-Descriptor gestartet. Diese textuelle Provenienz nicht als formal validierte Descriptor-Verkettung ausgeben.
+
+== Offener fachlicher Befund aus Code Breaker: `NO_COLOR`
+
+Dieser Punkt ist *kein* WFC-Boundary-Fehler und darf bei einer späteren Fortsetzung nicht verloren gehen.
+
+* H005 des Runs `RUN-e5c8f8ff58234aa3ba810d0d89dd04f2` meldete als blockierend: Anforderung A-03 verlangt, bei nicht leerem `NO_COLOR` im interaktiven Modus Farben abzuschalten. Kein Backlog-Item besitzt diese Verantwortung ausdrücklich und kein Akzeptanztest erzwingt sie. `MV-04` verlangt laut Reviewer nur, dass alle Informationen und Texte gleich bleiben; dies könnte auch mit weiterhin aktivierter Farbe bestehen.
+* Der Reviewer schlägt vor, die Verantwortung und eine geeignete Prüfung in CB-09 oder CB-06 aufzunehmen. Ein Test sollte z. B. bei nicht leerem `NO_COLOR` nachweisen, dass die Farbausgabe tatsächlich deaktiviert ist; leere bzw. nicht gesetzte Werte und den Plain-Fallback entsprechend den Produktregeln berücksichtigen.
+* Der Befund steht in der H005-Zusammenfassung des gestoppten Runs; wegen des Artefaktfehlers wurde das verpflichtende Broad-Review-Dokument nicht um diese H005-Sektion ergänzt. WFCs Bericht `findings: none open` darf deshalb nicht als inhaltliche Widerlegung des Reviewer-Befunds oder als abschließende Akzeptanz interpretiert werden.
+* Der ursprüngliche CB-07/CB-05-Befund und der anschließend gefundene Help-Panel-Befund wurden korrigiert; das jeweilige Focused Review akzeptierte die Korrektur. Die abschließende Gesamtakzeptanz fehlt weiterhin.
+
+== Fortsetzung nach Runtime-Korrektur
+
+Erst eine korrigierte, passend freigegebene WFC-Runtime und die beiden Schutzwirkungen in einem frischen, isolierten Reproduktionstest prüfen. Danach die erhaltenen Kandidaten und Evidence unverändert mit der Maintainer-Entscheidung für eine kontrollierte Fortsetzung verknüpfen, den `NO_COLOR`-Befund korrigieren und den vollständigen Plan erneut unabhängig reviewen. Keine automatische Wiederaufnahme, keine nachträgliche Bearbeitung von WFC-State oder archivierter Evidence und keine Integration allein aufgrund der vorliegenden Gate-Erfolge.
