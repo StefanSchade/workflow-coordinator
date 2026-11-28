@@ -1,0 +1,114 @@
+= Consumer Config compatibility across Runtime upgrades | design note
+
+Maturity::  working note
+Authority:: informative; non-authorizing
+Updated::   2026-11-28
+Owns::      A reasoned design recommendation, from the code as it stands, for how a committed Consumer Config and a promoted Runtime recognise each other. It decides nothing and opens no work item.
+
+Triggered by the Codex Level-1 fresh-context qualification (entry 29 of
+link:wfc_level1_operator_friction_log.adoc[the friction log]). Every statement
+about current behaviour below was read from source at the cited place and is
+*derived, not executed*.
+
+[[identities]]
+== 1. Identities that exist today
+
+[cols="2,3,3",options="header"]
+|===
+|Identity |Where |What it covers
+
+|Package version `0.1.0b1`
+|`implementation_identity.VERSION`
+|One constant for every Beta build; different implementations carry the same value, so it identifies nothing.
+
+|Implementation identity: `implementation_tree_sha256`, reviewed resource digests, `source_commit` (only when the installed tree equals a Git commit)
+|`implementation_identity.py:48-68`; printed by `wfc --version --json`
+|The installed code. It is recorded per Run at authorization (`prelaunch_passed.package_identity`, `frontdoor/lifecycle.py:470-479`) and compared again before resume (`:492-496`, `refused_identity_changed`). It pins a *Run*, not a *config*.
+
+|Consumer Config `schema_version`
+|`frontdoor/config.py:188-197`
+|Exactly `1` is accepted; anything else is refused as "must be 1".
+
+|Consumer Request `schema_version`, execution envelope version (1 or 2), operator plan `schema_version` 2, policy `schema_version` 3
+|`frontdoor/request.py:179`, `operator.py:480` and `:2134`, `commissioning.py:362`
+|Separate formats with their own numbers.
+
+|Commission digest and execution envelope digest
+|recorded in the Run
+|The authorized content, not a format.
+|===
+
+[[checks]]
+== 2. What the Runtime actually checks
+
+* The Consumer Config is parsed by a strict mapping validator: a *forbidden
+  (unknown) field* and a *missing required field* are both refusals
+  (`commissioning.py:80-92`). So a newer config with a key an older Runtime
+  does not know fails closed, by key name, without naming any version.
+* An older config under a newer Runtime keeps working only because the Beta
+  additions were *optional* keys (`evidence`, `phase_execution`, `boundary`,
+  `hop_timeout_seconds`, `checkout_preparation_hook`) and `schema_version`
+  was not bumped.
+* Nothing in the config records which Runtime wrote it. `wfc init` writes
+  `schema_version`, name, governance dir, scope ceiling, hop ceiling and an
+  empty `default_execution` (`frontdoor/init.py:184-190`) and refuses to
+  overwrite an existing config (`:174-176`).
+* A *behavioural default* can change without any config change (the Hop
+  timeout default became 14400 s). No format number can show that.
+
+[[assessment]]
+== 3. Assessment of the questions
+
+. *Is `schema_version: 1` sufficient?* As a format number, yes, if it is
+  given a rule (below). As the only signal, no: it cannot show a changed
+  default or a changed meaning of an existing key, and equality with `1`
+  turns the first bump into an unexplained refusal for every old config.
+. *Separate versions?* They already are separate in kind (format numbers
+  versus the package). The package version is useless as a gate while one
+  version names many implementations, and the implementation identity changes
+  with every commit, so enforcing either against the config would break
+  constantly. Keep the format number as the compatibility contract.
+. *Reliable detection before a Run?* `wfc plan` already loads and validates
+  the config read-only, so it is the natural place: print the config's
+  format number and what this Runtime supports, and name the migration when
+  they differ. A new command is not needed.
+. *Re-initialisation overwriting decisions?* `wfc init` already refuses to
+  overwrite, so the risk is a human deleting the file and re-initialising,
+  or a future migration tool. The committed file is Git history; a migration
+  must therefore be a reviewable diff, never a rewrite.
+
+[[recommendation]]
+== 4. Recommendation
+
+. *Adopt a format-version rule, documented with the config contract:*
+  adding an optional key does not bump `schema_version`; adding a required
+  key, removing a key or changing the meaning of an existing key bumps it.
+  Behavioural default changes go in the release notes and in the `wfc plan`
+  output (effective values), not in the config.
+. *Make the future refusal informative, before the first bump:* accept a
+  declared set of supported format numbers and, for an unsupported one,
+  refuse with "config format N; this Runtime supports {...}; see migration"
+  instead of "must be 1".
+. *Optional provenance, informational only:* let `wfc init` record
+  `created_by` (version, implementation tree digest, source commit when
+  known), never enforced. Its cost is real: it is a new optional key, which
+  Runtimes older than the one that introduces it refuse by name. Decide it
+  together with the first bump, not before.
+. *Migration as an explicit, preview-first operation, not re-init:* a
+  maintainer-run step that prints a diff of the committed config, keeps every
+  existing key verbatim (scope ceiling, bindings, evidence, hooks), applies
+  only declared edits, and lists every new decision as a question with no
+  silently chosen value. It never writes without the maintainer committing the
+  result and never touches the Evidence repository.
+. *During Beta, build none of it yet.* Contracts are provisional; the
+  recommendation is the rule (1) and the clearer refusal (2), done with the
+  first change that actually needs a bump. Until then the cost of a
+  mismatch is a named refusal at `wfc plan`, which is acceptable.
+
+[[not-covered]]
+== 5. What this note does not settle
+
+Whether provenance (3) is worth its forward-compatibility cost, who owns the
+migration table when several consumers exist, and how a consumer that pins an
+older Runtime on purpose is told that its config is behind. These need a
+maintainer decision and, if pursued, a Commission of their own.
