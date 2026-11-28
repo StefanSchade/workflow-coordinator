@@ -816,3 +816,17 @@ def test_skill_size_stays_inside_the_slice_skq_budget():
     total_words = sum(_word_count(path) for path in ALL_SKILL_FILES)
     assert skill_words <= SKQ_BASELINE_SKILL_WORDS + SKQ_SKILL_GROWTH_BUDGET, skill_words
     assert total_words <= SKQ_BASELINE_TOTAL_WORDS + SKQ_TOTAL_GROWTH_BUDGET, total_words
+
+
+def test_failure_paths_name_the_codex_workaround_and_a_read_only_network_check():
+    """The first failing preflight points at the Codex PATH workaround, and the
+    host-environment section gives a concrete read-only network check with a
+    placeholder host, not an installation-specific or billed one."""
+    skill = _normalized(SKILL_FILE.read_text(encoding="utf-8"))
+    preflight = _normalized(_skill_section("## Preflight"))
+    assert "shell_environment_policy.set.PATH" in preflight
+    assert "never install, change `PATH` or switch `wfc` unasked" in preflight
+    assert skill.count("shell_environment_policy.set.PATH") == 1
+    section = _setup_section(HOST_ENVIRONMENT_HEADING)
+    assert "getent hosts PROVIDER_HOST" in section
+    assert "report, do not launch" in section

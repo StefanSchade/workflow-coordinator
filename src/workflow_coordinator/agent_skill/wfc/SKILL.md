@@ -78,10 +78,11 @@ delegation object, file or flag of its own to grant one.
 
 Run every time, before relying on this skill for an actual task:
 
-1. `wfc --version --json` -- if it fails, WFC may still be installed: reading
-   this skill proves only the skill; the Runtime must be reachable from this
-   tool shell. Diagnose read-only (`references/setup.md`, *Host environment*)
-   and tell the human; never install, change `PATH` or switch `wfc` unasked.
+1. `wfc --version --json` -- if it fails, WFC may still be installed: a
+   readable skill proves only the skill. Diagnose read-only
+   (`references/setup.md`, *Host environment*; in Codex the human may need
+   `shell_environment_policy.set.PATH`) and tell the human; never install,
+   change `PATH` or switch `wfc` unasked.
 2. `wfc skill status claude` in Claude Code, `wfc skill status codex` in Codex
    (the other host is not checked). A failing command means the installed WFC
    predates this skill: stop and tell the human.

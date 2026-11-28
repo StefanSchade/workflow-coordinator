@@ -62,8 +62,11 @@ executable and its resources, and network access to the provider from where
 the Run is *actually launched*. A host tool sandbox can block that for the
 provider WFC starts (a first Hop failing with `EAI_AGAIN`, for one).
 
-* Check the network before a billed Hop or on the first matching error; never
-  blindly repeat a charged Hop (`wfc status`, then `stops-and-evidence.md`).
+* Check the network before a billed Hop or on the first matching error, from
+  the launching shell: `getent hosts PROVIDER_HOST` (the provider CLI's API
+  host; for Claude Code `api.anthropic.com`). No answer, while it resolves
+  outside the tool sandbox: the sandbox blocks the provider -- report, do not
+  launch; never blindly repeat a charged Hop (`wfc status`, `stops-and-evidence.md`).
 * Change no sandbox or network permission without authorization. Where the
   host restricts the network, examine an explicitly authorized grant as
   narrow as possible, limited to the WFC invocations. For Codex as Level-1
@@ -150,9 +153,8 @@ worktree at `--path` on the new `--branch` from `--base-ref` (default
 request`/`wfc run` in the new checkout: the baseline probe and each Hop's
 task-check inherit the launching environment. It authorizes nothing and
 refuses by name, before creating what it can avoid creating, an existing
-lifecycle, path or branch, a dirty base or an unsafe hook. A checkout's
-identity is its resolved top-level *and* Git common directory, so a rotated
-checkout needs a new *path*; a spent path is never reusable.
+lifecycle, path or branch, a dirty base or an unsafe hook. A spent path is
+never reusable: rotate to a new *path* (identity includes the Git common dir).
 
 ## The preparation hook, and what it is trusted with
 
@@ -170,8 +172,7 @@ failing or hanging hook is a named refusal; what was created stays.
 on the operator's host, as the operator, before any Hop and outside every WFC
 boundary. Never write or edit a hook, or `.wfc/config.yaml` (the maintainer's
 file), on your own -- ask. Keep what the hook builds in the scratch directory,
-never in the checkout or shared across checkouts: an environment pointing at
-another checkout breaks that checkout's task-check.
+never shared across checkouts: one pointing at another breaks its task-check.
 
 ## Consumer operator notes: `docs/operator-notes.md`
 
@@ -186,8 +187,7 @@ config key names it, no command reads it, WFC never projects it.
   Commission scoped to the file may change it, and once integrated that change
   is part of a later Run's base. Keep it out of Worker scopes if no Worker
   should touch it.
-* **On demand only**: a cheap existence check while authoring a task; for a
-  repository without one, nothing is missing and no step is skipped.
+* **On demand only**: a cheap existence check; a repository without one lacks nothing.
 * **Level-1 notes only**: gate names and costs, hook set-up, hazards observed.
 * **No authority, ever.** Advice to the operator: never a delegation, scope,
   approval or licence for anything Authorization withholds, and never a reason
