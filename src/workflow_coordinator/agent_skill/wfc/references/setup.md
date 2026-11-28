@@ -172,7 +172,7 @@ failing or hanging hook is a named refusal; what was created stays.
 on the operator's host, as the operator, before any Hop and outside every WFC
 boundary. Never write or edit a hook, or `.wfc/config.yaml` (the maintainer's
 file), on your own -- ask. Keep what the hook builds in the scratch directory,
-never shared across checkouts: one pointing at another breaks its task-check.
+never in the checkout or shared: one pointing at another breaks its task-check.
 
 ## Consumer operator notes: `docs/operator-notes.md`
 
