@@ -773,8 +773,13 @@ def test_archive_is_verified_not_repeated_and_the_failure_path_is_named():
     assert "Level 1 verifies it and never repeats it" in stops
     assert "`ARCHIVE:` block" in stops
     assert "`ARCHIVE SKIPPED` or `ARCHIVE FAILED`" in stops
-    assert "documented failure path" in stops
+    assert "documented failure path the notice itself names" in stops
+    # The Runtime's own remedy (postrun.py) is `wfc resume`, which retries the
+    # pending archive; a direct `wfc archive` would archive twice.
+    assert "then `wfc resume` the same checkout, which retries the pending archive" in stops
+    assert "Never a direct `wfc archive` for it" in stops
     assert "archiving an archived Run again is redundant" in stops
+    assert "`wfc resume`** (also the retry of a pending archive)" in stops
     loop = _normalized(_skill_section("## The loop"))
     assert "check the Evidence was archived -- never archive it again" in loop
     assert "Integrate only where the delegation covers it" in loop
@@ -801,6 +806,7 @@ def test_operator_manual_chapter_10_carries_the_same_needs():
     assert "`completed` alone authorizes no integration, and a push is never part of it" in text
     assert "does not archive redundantly" in text
     assert "`ARCHIVE SKIPPED` or `ARCHIVE FAILED`" in text
+    assert "then `wfc resume` the same checkout, which retries the pending archive" in text
 
 
 def test_skill_size_stays_inside_the_slice_skq_budget():

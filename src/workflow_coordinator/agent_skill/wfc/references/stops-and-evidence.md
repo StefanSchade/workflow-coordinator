@@ -82,13 +82,13 @@ table says the mandate covers the next step, take it and report what you did.
 
 ## Continuing a stopped Run: the three real channels
 
-**`wfc resume`** covers exactly two recoverable classes, decided from the
-Coordinator's own records and never an agent's claim: a mechanical,
-post-acceptance durable-artifact anomaly (stop reason beginning with
-`mechanical_preemption:`), and a proven-quiescent post-dispatch interruption
-(reconcile reason `interruption`: no commit, no HEAD movement, no recorded
-anomaly, no staged evidence; the interrupted Hop stays charged and is never
-replayed). An interruption that left an uncommitted candidate is refused by
+**`wfc resume`** (also the retry of a pending archive) covers exactly two
+recoverable classes, decided from the Coordinator's own records and never an
+agent's claim: a mechanical, post-acceptance durable-artifact anomaly (stop
+reason beginning with `mechanical_preemption:`), and a proven-quiescent
+post-dispatch interruption (reconcile reason `interruption`: no commit, no HEAD
+movement, no recorded anomaly, no staged evidence; the interrupted Hop stays
+charged and is never replayed). An interruption that left an uncommitted candidate is refused by
 name -- that candidate is salvage material and a maintainer judgement, never
 something a resume adopts or cleans away. `--preview` changes nothing. Resume
 covers neither a budget stop nor an `awaiting_human` stop with a question;
@@ -151,12 +151,12 @@ Archiving happens automatically once a Run reaches a terminal state; Level 1
 verifies it and never repeats it: read `wfc status`'s `ARCHIVE:` block
 (`outcome`, `commit`) and the Evidence location `wfc run` printed. Only after
 an `ARCHIVE SKIPPED` or `ARCHIVE FAILED` notice take the documented failure
-path -- correct the printed reason, then the direct, retry-safe `wfc archive`
-(`wfc archive --help`); archiving an archived Run again is redundant.
-`wfc archive` refuses outright (`ArchiveError`) when the Evidence repository
-is not clean outside the current attempt's own destination, so two Runs may
-prepare and execute at the same time but never archive at the same time: let
-the first archive first.
+path the notice itself names -- correct the printed cause, then `wfc resume`
+the same checkout, which retries the pending archive, and re-read `ARCHIVE:`.
+Never a direct `wfc archive` for it: archiving an archived Run again is
+redundant. Archiving refuses (`ArchiveError`) when the Evidence repository is
+not clean outside the current attempt's own destination, so two Runs never
+archive at the same time: let the first archive first.
 
 Treat the archived Evidence -- the Evidence-repository commit holding
 `manifest.json` and the sanitized `audit.json` projection -- and the
