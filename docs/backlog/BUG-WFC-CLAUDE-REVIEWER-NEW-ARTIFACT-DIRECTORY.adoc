@@ -1,0 +1,68 @@
+= BUG-WFC-CLAUDE-REVIEWER-NEW-ARTIFACT-DIRECTORY -- A Claude Reviewer Under The Direct Boundary Does Not Reliably Create A Declared Review Artifact In A Directory That Does Not Exist Yet
+
+Type:: bug -- Level-0 provider behaviour in a `robust@v1` Run (Claude adapter, boundary `direct`), found by the formal skill qualification
+Status:: open; reproduced; cause inside the provider session not established; no correction authorized, accepted or closed
+Current controlling source:: This record; see link:_open.adoc[the active-work manifest] for its card.
+Affected work:: `robust@v1` with `independent_reviewer` bound to `claude_cli`, a declared review artifact whose parent directory is absent from the baseline, `boundary: direct`. Not part of `0.1.0b1`.
+Not authorized here:: Any change to the Claude adapter, the trusted commit, the Execution Boundary, a program or the skill; any weakening of the durable-artifact requirement.
+Date:: 2026-11-29
+Evidence:: link:../warm_storage/post-beta-planning/wfc_q2_qualification_record.adoc[the Q2 qualification record], finding F2, and its archive (`diagnostics/`, `runs/`).
+
+== Observed
+
+In the qualification, `robust@v1` Runs with a Claude reviewer (`claude-sonnet-5-5`,
+medium reasoning) and the declared artifact `docs/reviews/broad.md`, whose parent
+directory `docs/reviews/` did not exist in the baseline, stopped in 7 of 10 cases
+with `mechanical_preemption: required durable artifact was not changed in the
+trusted commit; trusted_commit: commit intent path has no worktree mutation:
+docs/reviews/broad.md`. The reviewer's Hop record says "Review artifact written"
+and lists the path among its evidence references; the file does not exist at the
+trusted commit.
+
+[cols="3,2",options="header"]
+|===
+|Condition |Result
+|Runs started by a Claude Code Level-1 agent, directory absent |2 `completed`, 3 stopped
+|Runs started from a plain shell with the identical request, directory absent |1 `completed`, 4 stopped
+|The same request with `docs/reviews/` present in the baseline, plain shell |4 `completed`, 0 stopped
+|The same, started by a Claude Code Level-1 agent |2 `completed`, 0 stopped
+|Codex reviewers (`codex_cli`), directory absent |6 `completed`, 0 stopped
+|===
+
+The failure is therefore not caused by the Level-1 agent, and the absent directory
+is the one factor that separated the outcomes. Under `boundary: bubblewrap` the same
+shape worked in the live qualification of the file-creation fix, because the
+validated copy-back creates the directory.
+
+== Not established
+
+Why the Claude reviewer's file is absent: the provider adapter retains no role
+transcript, and a direct write through the adapter into a missing directory
+succeeded in a separate probe, so a plain inability of the file tool to create a
+directory is not the explanation. Candidate explanations, none shown: the
+reviewer attempts the write through a shell command that its tool sandbox refuses
+and reports success anyway; the write is made and then lost in the Hop's
+bookkeeping; a model-specific tendency at medium reasoning. A reproduction that
+records the provider's output for the reviewer Hop is the next step.
+
+== Workaround, and release relevance
+
+Commit the review artifact's directory in the consumer's baseline (any tracked file in
+it). With it every observed Run completed. This is operator knowledge, not a
+product guarantee, and a Level-1 agent cannot know it unless it is stated in the
+skill or the manual. For a release the question is whether to document the
+workaround as a known limitation or to correct the cause first; it is the
+maintainer's.
+
+== Candidate corrections (not decided)
+
+. Document the requirement (the review artifact's directory exists in the baseline) in the skill and the Operator Manual.
+. Make the Coordinator create the artifact's parent directory before the reviewer Hop under `direct`, as copy-back does under `bubblewrap`.
+. Have the reviewer prompt or the adapter write the artifact through a path that cannot report success without creating the file, and make the Coordinator verify the file before the trusted commit.
+
+== Reproduction
+
+The archive's `diagnostics/` holds the control script `ctl.sh` (a fresh clone of a small Python
+repository, `wfc prepare-checkout`, `wfc run --yes` with a `robust@v1` request that
+declares `docs/reviews/broad.md` and `docs/reviews/focused.md`) and `ctld.sh` (the
+same with `docs/reviews/.gitkeep` committed in the baseline).
