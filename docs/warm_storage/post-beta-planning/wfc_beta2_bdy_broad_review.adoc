@@ -1,0 +1,181 @@
+= Execution Boundary: review artifacts, nested Claude sandbox, preflight probe | Independent broad review
+
+Maturity::  review record
+Authority:: informative; the Finding dispositions below are authoritative for
+this Run only. Review acceptance is Run-level acceptance; it is not
+publication, release approval, Runtime promotion, live qualification or
+closure of the BUG record, which stays with the maintainer.
+Owns::      The independent broad-review verdicts of `WI-WFC-BETA2-BDY-001`.
+
+[[pass-h002]]
+== H002 verdict
+
+Disposition:: *Accept.* No blocking Finding. Non-blocking observations are
+recorded below. The verdict covers the candidate as reviewed. It does not
+replace the Coordinator's task check, which is the only execution of the
+real-`bwrap` tests.
+WorkItem:: `WI-WFC-BETA2-BDY-001`
+Hop:: `H002`
+Invocation:: `INV-a9307266477c4d02ba8aaad71d0d7400`
+Reviewed range:: `7d64232a3e311659f38f30e54a851b92df1ea692..7b4b3f68063093dd1eeb062379c7d3e1822fae6a`
+(the whole candidate, one commit)
+Candidate:: 17 paths: five source modules (`execution_boundary`,
+`execution_launcher`, `operator`, `claude_adapter`, `codex_adapter`), six test
+modules, Operator Manual chapter 7 failure modes, the BUG record, both FTR
+records, the `_open` card and the
+link:wfc_bdy_report.adoc[correction report].
+
+=== Scope of this pass
+
+This is an independent review of the whole candidate against the task, the
+link:../../backlog/BUG-WFC-BOUNDARY-REVIEW-ARTIFACT-AND-NESTED-CLAUDE.adoc[BUG record]
+and the Commission's scope list. It does not review only the last correction.
+The design was judged before the code. Every claim in the Worker's summary was
+re-derived from source, by execution where this reviewer's sandbox allowed it.
+
+=== Standing of this reviewer's evidence
+
+* This reviewer's sandbox has neither `pytest` nor `ruff`. Running `bwrap`
+  requires an approval this session cannot obtain, so *no real-`bwrap` test
+  and no pytest test ran here*. Their authoritative execution is the
+  Coordinator's task check (`make check-docs`). Nothing below presents an
+  agent-side result as a Coordinator gate.
+* *Executed (reviewer):* a pure-Python exploration in `$TMPDIR`, with no
+  `bwrap`, on a real `git worktree` (file-form `.git`) and a real clone
+  (directory-form). It ran the candidate's `validate`, `stage`, `build_argv`,
+  `carry_back` and `discard_staging` directly.
+* *Executed (reviewer):* an AST parse of every changed Python file and a scan
+  for unused imports. Nothing was flagged.
+* *Derived (reviewer):* everything else, from reading the source.
+
+=== What this reviewer executed or derived
+
+* *Defect A, staging (executed, no `bwrap`).*
+** `build_argv` without a staging root refuses a writable file grant by name.
+** With staging, the argv binds `staging/view-0` writable over
+   `docs/reviews`, then binds every neighbour read-only on top: the
+   unauthorized file, the subdirectory, and the symlink recreated with
+   `--symlink ../o.adoc`. The authorized file itself is never bound.
+** `.git` is masked after the views: `--ro-bind /dev/null` for the worktree,
+   `--tmpfs` plus `--remount-ro` for the clone, including when the repository
+   root is the staged directory.
+** A deeper grant (`docs/reviews/sub/x`) is mounted after the shallower view
+   and after its own read-only sibling bind, so the ordering is correct.
+** A simulated atomic replace inside the view (temporary sibling plus
+   `os.replace`) was carried back in place: same inode, new content. An
+   unauthorized file created in the view did not reach the host and was named
+   in a note. The staging root was removed afterwards.
+** A hardlinked staged copy was refused and named, and the repository kept its
+   previous content. A host-side change during the invocation was refused, and
+   the host content was kept.
+** A staging root inside the repository is refused (`staging root overlaps the
+   repository`).
+* *Defect A, mount semantics (derived).* Overlapping destinations were already
+  refused by `validate`, so a file grant and a directory grant cannot cover
+  each other. Unlink or rename onto a read-only sibling mount point fails.
+  `link` across mounts fails with `EXDEV`, and `carry_back` re-checks
+  `st_nlink` in any case.
+** The staging directory sits only under a bind destination inside the view,
+   never at its own host path.
+** `--unshare-pid` together with `--die-with-parent` means no confined writer
+   survives the adapter's `communicate`. Both adapters call `finish` in their
+   `finally` blocks after the process has ended. The launcher removes staging
+   when `prepare` itself fails.
+* *Defect B, nested sandbox (derived; the source was fetched, nothing about it
+  was executed).* The public `sandbox-runtime` source classifies `<cwd>/.git`
+  with `fs.statSync(...).isDirectory() ? Directory : File`. A character device
+  is therefore `DotGitKind.File`, and the runtime denies it with a read-only
+  self-bind, which needs a live, re-bindable source. The `/dev/null` bind
+  meets that need.
+** `--ro-bind` implies `nodev`, so the mask cannot be opened. As a mount point
+   it cannot be removed or renamed.
+** The gitdir and the common Git directory are still never mounted.
+** Claude's settings (`sandbox.enabled`, `failIfUnavailable`,
+   `allowUnsandboxedCommands: false`) are unchanged. The fake provider in the
+   dispatch test asserts them.
+** The new nested tests show that WFC's outer read-only mounts stay read-only
+   under a nested `--bind <repo> <repo>`.
+* *Defect C, preflight probe (derived).* The probe argv is the shared
+  `_system_view_args()` plus `--remount-ro /` and `/bin/true`. A unit test
+  asserts that the probe's view is a prefix-identical slice of the launch
+  argv.
+** `operator.main` probes before `state_root.mkdir`. A failure is
+   `OPERATOR ERROR`, exit 2.
+** `frontdoor/lifecycle._evaluate` returns `engine_exited_before_state` when
+   the engine state root does not exist after `launch_spawned`. The first
+   Front Door launch is the fresh `main` path, not `--continue-existing`.
+** The claimed classification therefore holds. The dedicated Front Door
+   classification is correctly bounded out as CLI surface and listed as a
+   follow-up.
+* *Tests (derived from reading them).*
+** The new integration tests use real `git worktree` and `git clone`
+   checkouts, parametrized over both `.git` forms.
+** They check both sides of the boundary: refusals inside the view, the host
+   content, mtimes and directory listings, a full fingerprint of the Git
+   administration, `git status`, and `trusted_commit`. `trusted_commit`
+   refuses an intent naming the created file and commits the artifact alone.
+** The seven-Hop loop drives the real `ClaudeCliAdapter`, launcher, vertical
+   Hop and durable-artifact check, with a `REQUIRED` artifact that already
+   exists in Hops 4 to 7. That is the formerly failing
+   `required durable artifact has no CommitIntent` flow.
+** The A/B root-cause test rebuilds the former `--ro-bind-data` argv from the
+   current one, so it is not tautological.
+** The integration modules have no skip markers, so the task check runs them.
+** Three existing tests were changed. Each states its reason, and each keeps
+   or tightens its assertions. One of them was renamed, with the rename
+   documented. No test was deleted or skipped.
+* *Records and scope (executed: `git diff`, grep).*
+** All 17 changed paths lie inside the Commission scope.
+** The BUG record's diff has no removed line: the intake text is untouched and
+   the dated note is appended below it.
+** The agent skill is untouched.
+** No remaining Operator Manual text states the former mask or the former
+   file bind.
+** The report labels every claim as executed or derived, states plainly that
+   no live Claude qualification was run, and gives an exact procedure for one.
+
+=== Findings
+
+None blocking. No Finding is opened.
+
+=== Non-blocking observations
+
+. *N8 test passes for an unrelated reason.*
+  `test_sandbox_cannot_create_a_new_mount_or_user_namespace` asserts that a
+  nested `bwrap --unshare-user` fails inside the view. Its inner view has no
+  `/usr`, so on merged-`/usr` hosts it fails at `execvp`.
+** The candidate itself now depends on nested user namespaces working: the
+   nested tests start one.
+** The Worker reported this and correctly did not change the test. A follow-up
+   could make the test assert the property that actually matters: a nested
+   namespace gains no write access to a host path.
+. *Second staging path in `execution_boundary.run`.* `run()` repeats the
+  launcher's `mkdtemp`, `stage`, `build_argv`, `carry_back` and discard
+  sequence. In production only `prepare_bubblewrap`/`finish` is used; `run()`
+  serves the test suite. A later simplification could drop the auto-staging
+  from `run()` or reuse the launcher's sequence.
+. *A fresh Run probes twice.* It probes once in `main` and again in the
+  per-Hop `_preflight_boundary`. This costs one extra `bwrap` start and does
+  no harm.
+. *Note wording.* Copy-back refusals read
+  `staged copy repository file changed on the host ...` because the
+  `staged copy` prefix is applied to repository-side reasons too. This is
+  cosmetic.
+. *Unbounded staging size.* Unlike the private `/tmp` tmpfs, staging lives in
+  the Coordinator's temporary directory with no size bound. A sparse staged
+  file is copied back dense. This is the same class of exposure as writable
+  directory grants and the external scratch, and it stays within the
+  boundary's stated non-hostile trust model.
+. *FTR body text.* The body of the dispatch-integration record still describes
+  the former mask and file bind. The appended dated note names the three
+  superseded statements, which is the short note the task asked for.
+
+=== Live qualification status
+
+Not run in this Hop or in H001. The representative tests reproduce Claude's
+file-tool write sequence and the shape of its nested sandbox; they are not
+Claude Code. The operator procedure is in
+link:wfc_bdy_report.adoc[the correction report], section "Live
+qualification". Two items stay open until that procedure is run on the
+consumer host: how the bundled runtime treats absent dangerous files, and the
+seccomp helper.
