@@ -1,0 +1,254 @@
+= FTR-WFC-GIT-READ-MCP-SIDECAR -- Controlled Read-Only Git Access For Workers And Reviewers Through An MCP Sidecar
+
+Type:: future technical record -- a capability answer to the accepted Beta-2
+limitation that a Hop under the enabled bubblewrap Execution Boundary has no
+Git read access at all. It is *not* a slice of
+link:FTR-WFC-EXECUTION-TRUST-BOUNDARIES.adoc[the Execution Boundary umbrella
+record]; it is a consumer of the boundary that record owns.
+Status:: proposed / backlog. The requirement is recorded and the architectural
+shape is named; *no design is accepted, no implementation is authorized, no
+MCP server, library or transport is chosen*, and nothing here is implemented.
+Current controlling source:: This record; see link:_open.adoc[the active-work
+manifest] for its current card.
+Next action:: None by an agent. The maintainer decides whether and when a
+design Commission is considered. Until then the Level-1 workaround in
+link:../operator_manual/ch07_diagnostics/02_failure_modes.adoc#boundary-no-git[the
+failure-mode entry] stays the documented answer.
+Not authorized here:: Any implementation; any `src/`, test, script,
+`Makefile`, `.wfc/` or workflow change; any weakening of the Execution
+Boundary, of the `.git` masking or of the trusted-Git write monopoly; any
+change to the Beta-2 functionality or to the Runtime; any choice of MCP
+server, SDK, protocol version or process model; any growth of this record
+into a general sidecar-framework programme.
+Timing:: *Post Beta 2.* This record is explicitly *not* a prerequisite of the
+Beta-2 (`0.1.0b2`) closure. Beta 2 ships with the limitation accepted and
+documented; see link:../release_notes/release_notes.adoc[the release notes]
+section for the planned `0.1.0b2`.
+Independent of:: link:FTR-WFC-INTEGRATION-TARGET-FEATURE-BRANCHES.adoc[the
+integration-target record]. The two records share a subject area (Git) and
+nothing else: this one is about *reading* history from inside a Hop, that one
+about *where accepted work is integrated* afterwards. Neither depends on,
+blocks or presupposes the other, and they can be designed, scheduled and
+rejected separately.
+Priority:: medium-high for the work classes it blocks (bugfixes, historical
+analysis, architecture work), but no schedule is recorded and no release
+carries it.
+Date:: 2026-11-29
+
+== The gap this record answers
+
+Under the enabled bubblewrap Execution Boundary the Git administration of the
+Run checkout is masked for every Worker and Reviewer: a directory-form `.git`
+with a read-only tmpfs, a file-form `.git` with a read-only bind of
+`/dev/null`, and neither the per-worktree gitdir nor the common Git directory
+is mounted in any mode
+(`src/workflow_coordinator/execution_boundary.py:77` and `:633-645`; the
+decided view is
+link:FTR-WFC-EXECUTION-BOUNDARY-DISPATCH-INTEGRATION.adoc#git[Slice A, section
+(b)]). The mask was designed against Git *writes*, which are
+Coordinator-owned, and it achieves that. Its consequence for *reads* was named
+as a cost ("It does lose convenience") and is larger in practice than that
+phrase suggests.
+
+Inside a Hop there is therefore no `git log`, `git show`, `git blame`,
+`git diff HEAD`, `git status`, and no way to resolve a branch, tag or
+historical revision through Git. The operator's live qualification of
+2026-11-29 observed exactly this: `git status` failed with
+`not a git repository`
+(link:BUG-WFC-BOUNDARY-REVIEW-ARTIFACT-AND-NESTED-CLAUDE.adoc[the boundary
+BUG record], "Live-Qualifikation durch den Operator").
+
+What is lost is not convenience but a class of work. A bugfix that needs the
+commit that introduced a behaviour, an analysis that compares a file against
+an earlier revision, and architecture work that reconstructs why a seam looks
+the way it does all depend on reading history. A Worker that cannot read
+history either works from what the task text happens to contain or guesses.
+
+*The boundary itself is not the problem and is not to be weakened.* Write
+authority over the Git administration stays exclusively with the trusted WFC
+Git mechanism (`git_facts.py:370` strips every inherited `GIT_*` variable,
+`:295`/`:328` force `core.hooksPath` to `/dev/null`, `:816`/`:1235` commit
+`--no-verify`). No realisation of this record may give a Worker the gitdir,
+the object database, the index, the refs, the hooks or the configuration. The
+answer has to come from *outside* the Worker's view.
+
+== Requirements
+
+A later design must satisfy at least the following. They are requirements, not
+a design.
+
+=== Functional
+
+. *Read Git history.* The equivalents of `log`, `show`, `diff` and `blame`
+  over authorized revisions, with enough shape (author, date, subject, parent,
+  changed paths, hunks) to be useful for the work classes named above.
+. *Query references and revisions.* Resolve and list authorized branches,
+  tags, commits and revision ranges, including the Run's own base revision and
+  the Run branch, and report what a reference points at.
+. *Read historical file contents.* The content of a path at an authorized
+  revision, which is the operation the existing manual Level-1 workaround
+  performs by hand (`git show <commit>:<path>`).
+. *Exact provenance on every delivered datum.* Every answer names the
+  repository, the revision it was read at, the path where a path applies, and
+  the full commit hash where a commit applies. A datum without provenance is
+  not deliverable: an agent must be able to quote the source of a claim, and a
+  reviewer must be able to check it afterwards.
+
+=== Authorization and bounds
+
+[start=5]
+. *Only explicitly authorized repositories and reference ranges.* The
+  authorization is declared, not inferred from what happens to be reachable
+  on the host. An unauthorized repository, reference or range is refused by
+  name, not silently answered as empty.
+. *Bounded result sets, output size and resource use.* Explicit limits per
+  call and per Hop, so a history query cannot become an unbounded context
+  pump, a denial-of-service against the host, or a way to pull a whole
+  repository through the interface one answer at a time. A truncated answer
+  says it was truncated.
+. *No write Git operations of any kind.* No commit, no ref update, no
+  `gc`/`prune`/`reflog expire`, no config write, no fetch or push, no index
+  mutation, nothing that changes a byte of the repository being read.
+. *No direct Worker access to the Git administration directories.* The
+  gitdir, the common Git directory, the object database, the index and the
+  refs stay outside the Worker's filesystem view, exactly as the boundary
+  leaves them today. The interface is the only route, and it hands over data,
+  never a path into Git administration.
+. *No circumvention of the existing rules.* The trusted-Git write monopoly,
+  the Execution Boundary's mount model, the post-Hop scope observation and the
+  Commission's authorized scope all stay exactly as they are. A realisation
+  that needs one of them relaxed is out of scope by construction, not a
+  trade-off to negotiate.
+
+=== Side effects that must be treated explicitly, not assumed away
+
+[start=10]
+. *Git configuration.* Reading a repository executes whatever the effective
+  configuration says -- including `filter.*.clean`/`filter.*.process`, which
+  WFC's own trusted commits already refuse outright
+  (link:FTR-WFC-TRUSTED-GIT-FILTER-COMPATIBILITY.adoc[the filter-compatibility
+  record]), `diff.external`, textconv filters, `core.fsmonitor` and alias
+  definitions. A design states which configuration is in force for the reader,
+  where it comes from, and what it refuses.
+. *Hooks.* Several read-shaped Git operations can run a hook. The reader runs
+  none; the design says how that is enforced rather than hoped for.
+. *Submodules.* A submodule is a second repository with its own authorization
+  question. A design states whether submodule content is readable at all, and
+  if so under which separate authorization -- never implicitly through the
+  parent.
+. *External paths and comparable effects.* Worktree administration files,
+  alternates, `objects/info/alternates`, LFS pointers and smudge filters,
+  `include.path` in configuration, and anything else that makes a read reach
+  outside the authorized repository. Each is named and dispositioned; a read
+  that would leave the authorized repository is refused.
+. *Repository state the reader must not disturb.* No lock taken that a
+  concurrent trusted Git operation would collide with, and no reliance on the
+  checkout's index or working tree, which belong to the Run.
+
+== Architecture: a sidecar outside the Worker's view
+
+The shape, and nothing more concrete than the shape:
+
+* The capability runs as a *sidecar outside the untrusted Worker filesystem
+  view* -- a separate process in its own trust domain, with its own authority,
+  not a tool mounted into the Hop.
+* The Worker reaches it through a *bounded MCP interface*: a small, named set
+  of read operations with declared arguments and declared answer shapes. The
+  Worker holds no Git capability; it holds a client of an interface.
+* *The sidecar enforces the authorization.* The repository, the reference
+  ranges, the limits and the refusals are decided on the sidecar's side, from
+  the Commission's own authorization, and never from a parameter the Worker
+  supplies. A Worker request is an untrusted input like any other provider
+  output.
+* The answer is *data with provenance*, never a filesystem path into Git
+  administration and never a handle that widens the view.
+
+No implementation is chosen: no MCP server, SDK, library, language, transport,
+process supervisor or protocol version is binding here, and naming MCP fixes
+only the interface *style* the provider CLIs already understand -- not a
+product. This is consistent with the existing position that an MCP sidecar is
+"one conceivable transport" and out of scope for the boundary slices
+(link:FTR-WFC-EXECUTION-TRUST-BOUNDARIES.adoc[umbrella record], rule 4 of the
+2026-11-25 intent; link:FTR-WFC-EXECUTION-BOUNDARY-PHASE-PROFILES.adoc[Slice
+B], section 6): this record is where that conceivable transport gets a
+requirement list, not where it becomes a design.
+
+== A possible first pattern -- deliberately not a framework
+
+A read-only Git sidecar would be the *first* instance of a shape that could
+later generalise: a controlled capability supplied from outside an agent's
+view, authorized per Commission, answering with provenance. Recording that
+possibility is useful because it argues against building something
+Git-specific in a way that could not generalise at all.
+
+It is *not* a mandate to design a capability architecture. These are
+extension *possibilities* only, each with its own record or no record at all,
+and none of them is scope here:
+
+* read access to other repositories without mounting them into the Worker
+  checkout -- the subject of
+  link:FTR-WFC-CROSS-REPOSITORY-READ-ACCESS.adoc[the cross-repository read
+  record], whose documented interim pattern is a staged snapshot;
+* controlled access to cold storage or to historical Evidence that a narrower
+  boundary view masks -- a Slice B motivation
+  (link:FTR-WFC-EXECUTION-BOUNDARY-PHASE-PROFILES.adoc[phase profiles],
+  section 6);
+* other explicitly authorized external information sources, including the
+  separately recorded public-internet question
+  (link:FTR-WFC-AGENT-PUBLIC-INTERNET-CAPABILITY.adoc[that record]).
+
+This record must not grow into a general sidecar-framework project. If the
+Git case is built and a second case appears, generalising *then* is cheaper
+than designing a framework for one known need.
+
+[[decisions]]
+== Open design questions -- recorded, deliberately not answered
+
+None of these has a recorded answer, and this record does not propose one.
+They are the questions a design Commission would have to settle first.
+
+. *How a sidecar capability is authorized for a Commission.* Which document
+  declares it, who may declare it, whether it is part of the Consumer Request
+  and therefore of the Commission digest, and what a Hop sees of the grant.
+. *How the identity of the calling Run and Hop is bound to the sidecar.* A
+  sidecar that answers any caller is a hole. What proves that a request comes
+  from the Hop it claims to come from, how that proof survives the boundary,
+  and what happens to a request arriving after the Hop ended.
+. *Which accesses are logged, and how they become traceable Evidence.* What
+  is recorded, where it lives, whether it is archived with the Run, and
+  whether a reviewer can reconstruct what a Worker read. A capability whose
+  use leaves no trace weakens review; a capability that logs everything may
+  record repository content into Evidence.
+. *How different sidecars are isolated from each other.* Whether each
+  capability is its own process and trust domain, what a compromised or
+  buggy sidecar can reach, and whether one sidecar may call another.
+. *How an MCP sidecar is prevented from becoming a way around the WFC
+  authority boundaries.* The confused-deputy question in its most direct form:
+  a service with more authority than its caller, answering that caller's
+  requests. What keeps it from delivering what the Commission did not
+  authorize, from becoming an egress channel, or from being reachable outside
+  a Hop at all.
+
+Two further questions belong to the same decision and are recorded without an
+answer: whether a Reviewer's access differs from a Worker's, given that the
+two phases have different purposes and different scopes; and whether the
+capability is available at all when the boundary is off (`boundary: direct`),
+where a Worker can simply run `git` today and the sidecar would be a second,
+divergent route to the same data.
+
+== Relation to other records
+
+* link:FTR-WFC-EXECUTION-TRUST-BOUNDARIES.adoc[Execution trust boundaries]
+  (umbrella) owns the trust model and keeps MCP out of the boundary slices.
+  This record does not change that position; it depends on the boundary
+  staying as strong as it is.
+* link:FTR-WFC-EXECUTION-BOUNDARY-DISPATCH-INTEGRATION.adoc[Slice A] owns the
+  `.git` view whose read-side consequence this record answers, and lists "a
+  read-only Git *service*" as a later topic rather than a Slice A mount.
+* link:FTR-WFC-EXECUTION-BOUNDARY-PHASE-PROFILES.adoc[Slice B] owns per-phase
+  visibility and the extension-point argument. A Git sidecar does not require
+  Slice B and Slice B does not require this record, but a narrower Slice B
+  view would make the filter question (which revisions a phase may read)
+  sharper, and a design would have to respect whichever profile exists then.
+* link:FTR-WFC-INTEGRATION-TARGET-FEATURE-BRANCHES.adoc[The integration-target
+  record] is independent, as stated in the header of both records.
