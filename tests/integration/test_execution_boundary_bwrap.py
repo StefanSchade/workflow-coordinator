@@ -973,8 +973,10 @@ mkfifo notes/n.txt
     assert (checkout / 'top.txt').read_text() == 'repository root file\n'
     assert not (checkout / 'src').exists() and not (checkout / 'notes').exists()
     assert not (checkout / 'docs' / 'records').exists() and not (checkout / 'docs' / 'reviews' / 'new.adoc').exists()
-    assert _porcelain(checkout) == []
+    # Before `git status`: on a fresh checkout's racily clean index, status
+    # itself rewrites the index, so the comparison must precede it.
     assert _fingerprint(git_admin) == admin_before
+    assert _porcelain(checkout) == []
 
 
 @pytest.mark.parametrize('form', ['clone', 'worktree'])
