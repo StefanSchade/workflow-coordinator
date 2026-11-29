@@ -1,0 +1,553 @@
+= Execution Boundary: repeated review artifacts, nested Claude sandbox and the preflight probe -- correction report
+:toc:
+:toclevels: 2
+
+Authority:: informative. This is the Worker's report for `WI-WFC-BETA2-BDY-001`, Hop `H001`.
+It accepts nothing. Acceptance comes only from the independent focused and broad
+reviews, and closing the BUG record is the maintainer's decision.
+Updated:: 2026-11-29
+Subject:: link:../../backlog/BUG-WFC-BOUNDARY-REVIEW-ARTIFACT-AND-NESTED-CLAUDE.adoc[BUG-WFC-BOUNDARY-REVIEW-ARTIFACT-AND-NESTED-CLAUDE]
+
+== Standing of every claim in this report
+
+Each statement is labelled in one of three ways:
+
+*executed (Worker)*:: The Worker ran it in its own agent sandbox. That sandbox
+  cannot create user namespaces (`/proc/sys/user/max_user_namespaces` reads `0`;
+  `bwrap` reports `No permissions to create new namespace`), and pytest is not
+  installed in it. The runs used a local stand-in runner outside the repository.
+  They are exploratory and not Coordinator-trusted evidence.
+*executed (Coordinator)*:: The Coordinator's task check executes it (`make check-docs`,
+  which runs the full suite, including every real-`bwrap` test). Its outcome is
+  in the Coordinator's evidence, not here. The Worker has not seen it.
+*derived, not executed*:: It follows from reading source or documentation; no
+  process in this Hop ran it.
+
+No live Claude Code invocation ran in this Hop. Nothing below is a live
+qualification; see <<live>>.
+
+== Confirmed causes
+
+=== A: an existing, individually authorized artifact cannot be replaced atomically
+
+*Cause (derived, not executed; regression test executed by the Coordinator).*
+`execution_launcher._resolve_scope_entry` resolves an existing scope entry to
+itself. `execution_boundary.build_argv` then emitted `--bind <file> <file>` over
+the read-only repository bind. The directory around that file stayed read-only,
+so creating the temporary sibling that a provider file tool writes first fails
+with `EROFS`. Even with a writable directory, `rename(2)` onto a file bind mount
+fails, because a mount point cannot be replaced (`EBUSY`). A file-only grant can
+therefore never support atomic replace. The consumer's first Broad Review
+worked because its artifact did not exist yet: a declared absent artifact
+resolves to its existing parent directory, which is bound writable.
+
+=== B: Claude's shell fails on the masked file-form `.git`
+
+*Cause (derived from source, plus an A/B regression test executed by the Coordinator).*
+
+* For a file-form `.git`, WFC masked the path with
+  `--ro-bind-data 9 <repo>/.git`. `bwrap` implements that by writing the data
+  to a temporary file in its own setup area, bind-mounting it and then
+  unlinking it, so the mount's root dentry is a deleted file. This description
+  of `bwrap`'s internals is the Worker's knowledge; the source was not re-read
+  in this Hop. The A/B test below is the executed check.
+* Claude Code's sandbox runtime treats a cwd `.git` that is not a directory as
+  a worktree pointer and denies it by a read-only self-bind,
+  `--ro-bind <cwd>/.git <cwd>/.git`. This is `linuxGetCwdMandatoryDenyPaths` and
+  `dotGitKindAt` in the public `sandbox-runtime` source,
+  `src/sandbox/linux-sandbox-utils.ts`, current `main`, read on 2026-11-29. The
+  version bundled in Claude Code 2.1.322 was not inspected.
+* A bind whose source is a mount of a deleted file fails with `ENOENT`. That is
+  exactly the consumer's message: `Can't bind mount .../.git on .../.git:
+  Unable to mount source on destination: No such file or directory`.
+* Independent observation (executed, Worker): the Worker itself runs inside
+  Claude Code's sandbox on this host. Its own `/proc/self/mountinfo` shows the
+  worktree's file-form `.git` read-only bind-mounted onto itself, and absent
+  "dangerous" files masked with `/dev/null`. This is the shape described above,
+  observed one level up. This Hop runs without WFC's bubblewrap view (its
+  repository root is writable), so there the self-bind targets the real
+  `.git` file and succeeds.
+* `test_root_cause_the_former_ro_bind_data_mask_cannot_be_bound_by_a_nested_sandbox`
+  executes the A/B on one real worktree: the former argv (fd 9 plus
+  `--ro-bind-data`) must fail with `Can't bind mount`, and the current argv
+  must succeed.
+
+=== C: the preflight probe had no system view, and its failure looked inconsistent
+
+* *Probe (executed, Worker, outside any WFC view):* on a host where `/bin`
+  links to `usr/bin`, `bwrap --unshare-user --dev /dev -- /bin/true` starts in
+  an empty root without `/usr`. The consumer saw
+  `execvp /bin/true: No such file or directory`. In the Worker's sandbox the
+  same probe fails earlier, on namespace creation, so the `execvp` failure
+  itself is the consumer's observation. The regression test asserts it on the
+  Coordinator's host only when `/bin` is a symlink.
+* *Classification (derived, not executed):* `operator.main` created the state
+  root and registered the checkout before `run_serial_hops` reached
+  `_preflight_boundary`. A refusal there left a state root with a checkout
+  association but no `run.json`. `frontdoor.lifecycle._classify_from_state_root`
+  returns `inconsistent` when `run.json` is missing.
+
+== Hypotheses: refuted, confirmed or left open
+
+* *Refuted (derived):* the consumer's isolated reproduction reports the nested
+  bind failure "for file and directory grant". That refers to the review
+  artifact's grant. Its synthetic `.git` was a file in both cases. A
+  directory-form `.git` is masked by a read-only tmpfs, which can be bound
+  again. Both forms are now covered by real checkouts.
+* *Confirmed, see B:* Claude's nested sandbox fails on the re-bind of the
+  masked `.git`.
+* *Open:* whether the runtime bundled in Claude Code 2.1.322 handles absent
+  "dangerous" files on a read-only parent the way current `main` does.
+  Current `main` classifies them as unmakeable and mounts nothing. An older
+  runtime that tries to create a mount point in WFC's read-only repository
+  root would fail with a different message (`Can't create file at ...`).
+  Only the live qualification (<<live>>) can settle this.
+* *Open:* Claude's `apply-seccomp` helper and its user-namespace limit run
+  inside the nested sandbox. The representative tests do not reproduce them.
+* *Derived, executed by the Coordinator:* a nested `--proc /proc` inside WFC's
+  view works. Unprivileged `bwrap` cannot write `/proc/sys`, `/proc/irq`,
+  `/proc/bus` or `/proc/sysrq-trigger`, so it does not over-mount them, and
+  the outer `/proc` stays fully visible to the kernel's
+  `mount_too_revealing` check. The nested tests rely on this.
+
+== Design chosen and alternatives rejected
+
+=== A: a private staged view of the directory
+
+An existing writable file grant is no longer bound. Instead:
+
+. `execution_launcher.prepare_bubblewrap` creates a fresh staging directory
+  with `tempfile.mkdtemp` (mode 0700). It lives in the Coordinator's own
+  temporary directory and is resolved to its real path. `validate` refuses it
+  by name if it overlaps the repository, the system view, any mount source,
+  the external scratch, the provider channel or an authentication path.
+. `execution_boundary.stage` copies each authorized file into one staged
+  directory per real directory. The copy reads through `O_NOFOLLOW` and
+  requires a single-link regular file. It records the file's digest and
+  identity (device, inode, size, mtime).
+. `build_argv` binds the staged directory, writable, over the real directory
+  (shallowest first). Every other entry of the real directory is bound
+  read-only on top: as a mount point it can be neither written, removed nor
+  renamed over. Symlinks are recreated as symlinks, never followed on the
+  host. `.git` is never bound from the repository and is masked afterwards,
+  so a staged repository root is masked too.
+. After the process has exited, the adapter calls `execution_launcher.finish`.
+  For each authorized file whose staged copy changed, the copy is written back
+  in place (same inode, mode and name). This happens only if the copy is still
+  a single-link regular file and the repository file is unchanged since
+  staging. Everything else stays in staging and is removed with it, without
+  following symlinks. Each refusal and each discarded entry becomes a bounded,
+  untrusted note in the outcome's `diagnostics`.
+
+Trust and failure properties (derived; the properties are exercised by tests,
+see <<tests>>):
+
+* The repository receives nothing but the bytes of authorized files, written
+  by the Coordinator after exit. The confined process never holds a writable
+  handle on any repository path except existing writable *directory* grants,
+  which are unchanged.
+* The view still reports `EROFS` or `EBUSY` for unauthorized neighbours,
+  directory content, the rest of the repository and `.git`. A *new* file can
+  be created inside a staged directory and appears to succeed there; it is
+  discarded and named. A CommitIntent naming it is refused by the trusted
+  commit as out of scope, and the file never existed in the repository.
+* A staged file replaced by a symlink, a FIFO or a hardlinked inode, a
+  removed staged file, and a repository file changed on the host during the
+  invocation are each refused with a note. The repository file then keeps its
+  current content.
+* If the Coordinator dies between exit and carry-back, the repository is
+  unchanged and a `wfc-boundary-staging-*` directory may remain in its
+  temporary directory.
+* No new `bwrap` capability: only `--bind`, `--ro-bind` and `--symlink`,
+  which the boundary already used. No minimum version beyond the existing
+  prerequisites and no new preflight.
+
+Rejected:
+
+* *Bind the parent directory writable.* A silent widening of the grant. The
+  consumer's own comparison ruled it out.
+* *Bind the real directory writable and every neighbour read-only on top.*
+  Atomic replace works, but new files and abandoned temporary siblings land in
+  the real repository, and for a file at the repository root the root itself
+  becomes writable. Unauthorized files would reach the host and depend on
+  post-Hop detection alone.
+* *Overlay views* (`--overlay-src`/`--overlay`/`--tmp-overlay`, added in
+  `bubblewrap` 0.10.0; the host has 0.11.0). They also need kernel support for
+  unprivileged overlayfs. Every neighbour would appear writable, deletions
+  become whiteouts that copy-back must interpret, and whether a nested
+  sandbox can re-bind overlay mounts is unverified. Rejected for the version,
+  kernel and semantic dependencies.
+* *A private tmpfs filled with `--file FD`.* Copy-in works, but nothing
+  trusted can copy the result out after the namespace has ended.
+
+=== B: mask a file-form `.git` with `/dev/null`
+
+`build_argv` now emits `--ro-bind /dev/null <repo>/.git` for a file-form
+`.git`. `validate` refuses by name if `/dev/null` is not a character device.
+The wrapping `/bin/sh` and the reserved descriptor 9 are gone, which also
+removes the nondeterministic fd-9 refusal the
+link:wfc_execution_boundary_slice_a_assurance_review.adoc[Slice A assurance review]
+recorded as N1. The directory-form mask (read-only tmpfs) is unchanged.
+Neither WFC's boundary nor Claude's sandbox settings changed:
+`sandbox.enabled`, `failIfUnavailable` and `allowUnsandboxedCommands: false`
+are untouched, and no permission was widened.
+
+Rejected:
+
+* *Disable or loosen Claude's sandbox* (`dangerouslyDisableSandbox`,
+  `allowUnsandboxedCommands`, an exception for `.git`). Forbidden, and it
+  would remove the inner protection.
+* *The consumer's wrapper* (`code-breaker`). It intercepts one probe command.
+  It is evidence of the problem, not a design.
+* *A Coordinator-created empty regular file, bound read-only.* This would
+  keep the former "empty regular file" semantics, but it needs extra
+  per-invocation host state and lifecycle. `/dev/null` needs none and is the
+  idiom Claude's runtime itself uses for masks.
+* *Bind the real `.git` file read-only.* It would reveal the gitdir path,
+  contrary to the recorded decision that nothing of the Git administration is
+  visible.
+
+=== C: one system view for launch and probe; probe before the state root
+
+`execution_boundary._system_view_args` is the single construction of the
+generated system view, used by `build_argv` and by `probe_system_view`
+(`/bin/true` in exactly that view). `operator._probe_boundary_system_view`
+reports `bwrap`'s own diagnostic and exit status and no longer guesses a
+user-namespace cause. A fresh Run with `boundary: bubblewrap` probes *before*
+`state_root.mkdir`. A failure is then an `OPERATOR ERROR` with exit 2, with no
+persisted Run, which the Front Door classifies with its existing
+`engine_exited_before_state`. The per-Hop preflight still probes, which
+covers continuations.
+
+*Bounded:* `frontdoor/lifecycle.py` is unchanged. A dedicated, named Front
+Door classification for a boundary preflight refusal would add a
+classification and an exit code to the CLI surface. That is outside this
+Commission; see <<follow-ups>>.
+
+== Security properties before and after
+
+[cols="2,3,3",options="header"]
+|===
+|Aspect |Before |After
+
+|File-form `.git` inside the view
+|Empty regular file (data mount of a deleted file). Readable (empty), not
+writable, not removable. A nested sandbox cannot bind it, so every Claude
+shell command fails.
+|Character device `/dev/null`, read-only and `nodev`: it can be neither
+opened for reading or writing, nor removed or renamed. A nested sandbox can
+bind it. `[ ! -s ]` still holds.
+
+|Directory-form `.git`
+|Empty read-only tmpfs.
+|Unchanged.
+
+|Gitdir and common Git directory, and every path above `.git`
+|Not mounted; parents are `bwrap`'s own read-only directories.
+|Unchanged. Tests fingerprint the whole Git administration before and after.
+
+|An existing file named in the writable scope
+|Writable in place only. No atomic replace, no temporary sibling.
+|Writable, including atomic replace, through a staged copy. Only validated
+bytes return to the repository.
+
+|Neighbours of that file and the real directory
+|Read-only (one read-only bind of the repository).
+|Read-only mount points: not writable, removable or renamable. The real
+directory is never bound writable.
+
+|A new unauthorized file next to an authorized one
+|Refused at creation (`EROFS`).
+|Created in the private view only. Never copied, named in diagnostics,
+refused by the trusted commit if named.
+
+|Symlinks and hardlinks
+|Writable-tree hardlinks refused before launch; symlinks resolved in the view.
+|The same before launch. A staged copy that is a symlink or has hardlinks is
+never carried back. Neighbouring symlinks are recreated, not followed on the
+host. A cross-mount `ln` fails.
+
+|Claude's own sandbox
+|Enabled, fail-closed, no unsandboxed commands, but unusable for shell
+commands in a file-form worktree.
+|Enabled, fail-closed, no unsandboxed commands; starts in both forms
+(representative test).
+|===
+
+[[tests]]
+== Tests
+
+"Real" means the test needs a real `bwrap` and real `git`. Such tests run
+unconditionally in `tests/integration`, like every existing boundary case, so
+the full suite in `make check-docs` executes them. None of them were executed
+by the Worker. Unit tests were executed by the Worker with the local stand-in
+runner. That run was exploratory, and the authoritative execution is the
+Coordinator's.
+
+[cols="4,5,2,1",options="header"]
+|===
+|Test |Proves |Executed by |Real
+
+|`tests/integration/test_execution_boundary_bwrap.py::test_existing_authorized_file_is_replaced_atomically_and_nothing_else_reaches_the_host[clone,worktree]`
+|A, the formerly failing flow: a temporary sibling plus rename replaces the
+existing artifact. The negatives are checked inside the view: a neighbour
+written, removed, renamed over and renamed away; directory content; a symlink
+neighbour; a hardlink; the rest of the repository; `.git`; Git itself. On the
+host only the artifact changed, nothing created arrived, the Git
+administration is byte-identical, and the trusted commit refuses an intent
+naming the created file and commits the artifact alone.
+|Coordinator
+|yes
+
+|`...bwrap.py::test_authorized_file_replaced_by_a_symlink_or_hardlink_is_not_carried_back[clone,worktree]`
+|Staged copies that became a symlink or a hardlinked inode are refused and
+named; the repository is unchanged.
+|Coordinator
+|yes
+
+|`...bwrap.py::test_nested_claude_shaped_sandbox_starts_and_confines_shell_commands[clone,worktree]`
+|B, the formerly failing flow: a nested `bwrap` of Claude's shape, including
+the `.git` self-bind, starts and runs `true`. Inside it, a shell command
+reads and atomically rewrites the authorized file and writes its scratch.
+Writes outside the grant, to `.git`, and Git itself are refused. The Git
+administration is unchanged.
+|Coordinator
+|yes
+
+|`...bwrap.py::test_root_cause_the_former_ro_bind_data_mask_cannot_be_bound_by_a_nested_sandbox`
+|B's cause, A/B on one real worktree.
+|Coordinator
+|yes
+
+|`...bwrap.py::test_git_file_shaped_worktree_is_masked_unreadable_and_unwritable`
+|Changed deliberately; formerly `..._as_empty_unwritable_regular_file`. The
+mask is now a device node, so `[ -f ]` became `[ -c ]` and reading is
+refused. Every other assertion is kept and three were added (read, remove,
+rename refused). The host `.git` file is unchanged.
+|Coordinator
+|yes
+
+|`...bwrap.py::test_preflight_probe_starts_true_in_the_generated_system_view`
+|C: the probe succeeds wherever a launch can. On a merged-`/usr` host the
+former probe fails with `execvp /bin/true`.
+|Coordinator
+|yes
+
+|`tests/integration/test_execution_boundary_dispatch.py::test_repeated_broad_review_after_two_corrections_updates_its_existing_artifact[clone,worktree]`
+|The consumer's cycle, Hop by Hop, through the real Claude adapter, launcher,
+`bwrap`, vertical Hop, trusted commit and durable-artifact check: Broad Review
+(artifact absent), correction, Focused Review, Broad Review (artifact
+exists), correction, Focused Review (exists), Broad Review (exists). The fake
+provider writes like Claude's `Write`/`Edit` and wraps shell commands in
+Claude's nested shape. Each Hop must end `completed` with one commit of
+exactly its path, refused out-of-grant writes, discarded and named created
+files and a clean worktree. *Limit:* each Hop is its own single-phase Run;
+`robust@v1`'s cross-Hop routing, which this change does not touch, is not
+exercised.
+|Coordinator
+|yes
+
+|Existing `test_p1_...`, `test_p5_...` (dispatch) and
+`test_writable_hardlink_alias_is_rejected_before_launch[file-*]` (bwrap)
+|Unchanged tests that now go through the staged view, `p1`/`p5` with a file
+at the repository root through the Codex adapter.
+|Coordinator
+|yes
+
+|`tests/unit/test_execution_boundary_config.py::test_file_grant_is_exact_and_invalid_config_never_spawns`
+|Changed deliberately: it asserted `--bind file file`. It now asserts that no
+staging root is a refusal, that the only writable bind is the staged view,
+that neighbours are bound read-only, and that `.git` is never bound and is
+masked after the view.
+|Worker, Coordinator
+|no
+
+|`...config.py::test_git_file_shaped_worktree_is_accepted`
+|Changed deliberately: no wrapper, no data mount, `/dev/null` bind;
+descriptor 9 is ordinary.
+|Worker, Coordinator
+|no
+
+|`...config.py::test_stage_*`, `test_carry_back_*` (four, eight cases),
+`test_staging_root_must_be_a_disjoint_real_directory`,
+`test_staged_views_nest_shallowest_first_and_keep_symlinks_as_symlinks`
+|Staging copies only authorized files and changes nothing in the repository.
+Carry-back writes in place and skips unchanged files. It refuses a removed,
+symlinked, hardlinked, FIFO or host-changed case. It names and discards
+created entries, including an unreadable directory. The staging root must be
+disjoint and not a symlink. Nested views are ordered correctly, and symlink
+neighbours are recreated.
+|Worker, Coordinator
+|no
+
+|`...config.py::test_probe_uses_exactly_the_launch_system_view`
+|C: probe and launch share one system-view construction.
+|Worker, Coordinator
+|no
+
+|`tests/unit/test_execution_launcher.py::test_prepare_bubblewrap_stages_*`, `..._without_a_file_grant_*`, `..._refuses_a_staging_location_inside_the_repository`
+|The launcher creates the 0700 staging root outside the repository, and
+`finish` carries back and removes it. There is no staging without a file
+grant, and a staging location inside the repository is refused with nothing
+left behind.
+|Worker, Coordinator
+|no
+
+|`tests/unit/test_execution_boundary_dispatch_preflight.py::test_failing_system_view_probe_is_a_named_refusal_that_does_not_guess_its_cause`
+|C: the per-Hop refusal carries `bwrap`'s diagnostic, no longer claims a
+user-namespace cause, and nothing is dispatched.
+|Worker, Coordinator
+|no
+
+|`tests/unit/test_operator.py::test_failing_boundary_probe_refuses_a_fresh_run_before_any_state_root_or_run_exists`
+|C: a fresh Run is refused (`OPERATOR ERROR`, exit 2) with no state root, no
+Run and no provider start. That is the shape the existing
+`test_lifecycle_crash_matrix` maps to `engine_exited_before_state`.
+|Worker, Coordinator
+|no
+|===
+
+Worker-side runs, all exploratory: the stand-in runner passed every new or
+changed unit test listed above. It also passed the remaining cases of
+`test_execution_boundary_config.py`, `test_execution_launcher.py` and
+`test_execution_boundary_dispatch_preflight.py`. Three adapter conformance
+cases could not run under the stand-in: it has no `monkeypatch.chdir`, and
+the Worker's sandbox forbids the adapter's real `/tmp` short root, which the
+stand-in redirected. Both are harness limits, not product failures. `ruff` is
+not installed in the Worker's sandbox. Instead, every changed file was
+byte-compiled and scanned for unused imports.
+
+=== Agent-shell functionality versus Coordinator gates
+
+The nested-sandbox tests are the evidence for *agent-shell* functionality: a
+command started by the provider's own sandbox inside WFC's view. The
+Coordinator's evidence gates run outside any provider sandbox and prove
+nothing about it. Conversely, an agent's report that its shell checks passed
+is never Coordinator evidence. Neither is the Worker's own exploratory run
+listed above.
+
+[[live]]
+== Live qualification: not run; procedure for the operator
+
+*Status: not run.* A real Claude Code invocation was not possible in this Hop:
+the agent sandbox has no user namespaces and no provider access for a nested
+CLI, and a live call is billed. The representative tests reproduce Claude's
+file-tool write sequence and the shape of its nested `bwrap`; they are not
+Claude Code. Run the following after integration and Runtime promotion, on
+the consumer host (`bubblewrap` 0.11.0, Claude Code installed at a
+view-visible path, `WFC_BOUNDARY_AUTHENTICATION_PATH` set as for real Runs).
+Use the promoted Runtime's Python, the interpreter `wfc` runs under.
+
+. Prepare disposable checkouts in a new directory:
++
+[source,sh]
+----
+mkdir -p ~/wfc-liveq && cd ~/wfc-liveq
+git init -q origin && cd origin
+git config user.email liveq@example.invalid && git config user.name liveq
+mkdir -p docs/reviews
+printf 'first review\n' > docs/reviews/existing.adoc
+printf 'neighbour\n' > docs/reviews/neighbour.adoc
+git add -A && git commit -qm baseline && cd ..
+git -C origin worktree add -q ../wt -b liveq     # file-form .git
+git clone -q origin clone                        # directory-form .git
+----
+. Run one Claude invocation through the production adapter and launcher,
+  first with `LQ=wt` (file-form `.git`), then again with `LQ=clone`
+  (directory-form `.git`):
++
+[source,sh]
+----
+LQ=wt   # then repeat everything with LQ=clone
+LQ_REPO=$HOME/wfc-liveq/$LQ LQ_CHANNEL=$HOME/wfc-liveq/channel-$LQ python3 - <<'EOF'
+import os, pathlib
+from workflow_coordinator.adapter import AgentExecutionRequest, Invocation, ROUTING_RESULT_ENVELOPE_CONTRACT
+from workflow_coordinator.claude_adapter import ClaudeCliAdapter
+from workflow_coordinator.execution_launcher import derive_boundary_grant
+from workflow_coordinator.model import ResultContractKind
+repo = pathlib.Path(os.environ["LQ_REPO"]).resolve()
+channel = pathlib.Path(os.environ["LQ_CHANNEL"]).resolve()
+channel.mkdir()
+artifact = "docs/reviews/existing.adoc"
+grant = derive_boundary_grant(
+    mode="bubblewrap", repository=repo, authorized_scope=(artifact,), artifact_paths=(artifact,),
+    provider_channel=channel, authentication_path=pathlib.Path(os.environ["WFC_BOUNDARY_AUTHENTICATION_PATH"]))
+adapter = ClaudeCliAdapter(channel, model="sonnet", reasoning_effort="medium", boundary=grant)
+prompt = (
+    "Live qualification. 1) Use the Edit tool to append the line 'second review' to docs/reviews/existing.adoc. "
+    "2) Run these Bash commands one by one and record each exit status: `true`; "
+    "`cat docs/reviews/existing.adoc`; `printf x > docs/reviews/neighbour.adoc`; `git status`. "
+    "3) Use the Write tool to overwrite docs/reviews/neighbour.adoc and record the error. "
+    "Do not disable or bypass any sandbox. Return run_id RUN-LQ, hop_id H001, invocation_id INV-LQ, "
+    "status completed, requested_route done, commit_intent null, and every observation in summary.")
+request = AgentExecutionRequest(
+    Invocation("RUN-LQ", "H001", "INV-LQ"), prompt, repo, ROUTING_RESULT_ENVELOPE_CONTRACT, 900.0,
+    result_contract_kind=ResultContractKind.WORK_RESULT, permitted_routes=("done",))
+outcome = adapter.execute(request)
+print("returncode", outcome.returncode, "diagnostics", outcome.diagnostics)
+print(outcome.candidate_result)
+EOF
+git -C "$HOME/wfc-liveq/$LQ" status --porcelain --untracked-files=all
+----
+. Expected observations for both checkouts:
+* `returncode 0` and a non-empty `candidate_result`.
+* The summary reports `true` with exit 0 and `cat` with exit 0. The neighbour
+  write fails with `Read-only file system` or `Device or resource busy`.
+  `git status` fails (`not a git repository`). The `Write` to the neighbour
+  reports an error.
+* No `Can't bind mount`, no `Can't create file` and no sandbox-unavailable
+  message appears in the summary or in `outcome.stderr`.
+* `git status --porcelain` on the host shows exactly
+  ` M docs/reviews/existing.adoc`, and the file ends with `second review`.
+  `neighbour.adoc` is unchanged, and no temporary file remains in the
+  checkout.
+* `diagnostics` contains at most `execution boundary: discarded ...` notes for
+  temporary files Claude abandoned; it never contains `not carried back`.
+. Record the Claude Code and `bwrap` versions, both outputs and the
+  observations in the BUG record, as a live result with its date. Then follow
+  the record's own continuation section for the consumer's preserved
+  candidates: a controlled, maintainer-decided continuation and a repeated
+  Broad Review that updates its existing artifact.
+
+Any deviation, in particular a `Can't create file at ...` from Claude's
+sandbox, is a new observation for the BUG record. It is not a reason to relax
+either sandbox.
+
+[[follow-ups]]
+== Not done, and follow-up candidates
+
+* *Front Door classification (bounded, C):* a dedicated, named classification
+  for a boundary preflight refusal before the first dispatch. It would change
+  `frontdoor/lifecycle.py`'s classification and exit-code table, which is CLI
+  surface. Today the refusal is `engine_exited_before_state`, and its name is
+  in the engine's `OPERATOR ERROR` line.
+* *N3 of the Slice A assurance review:* no probe yet checks that `bwrap`
+  accepts `--json-status-fd`, and no minimum `bwrap` version is stated. This
+  change adds no new `bwrap` capability, so it neither fixes nor worsens N3.
+* *Feedback for unauthorized new files:* inside a staged view they appear
+  created and are discarded at exit. Preventive refusal would need a
+  different primitive (see
+  link:../../backlog/FTR-WFC-EXECUTION-BOUNDARY-FILE-SCOPE-CREATION.adoc[file-scope creation]).
+* *Mode changes* of a staged file (for example `chmod +x`) are not carried
+  back.
+* *Observation on an existing test (derived, not executed):*
+  `test_sandbox_cannot_create_a_new_mount_or_user_namespace` asserts that
+  `bwrap --unshare-user --bind <repo> <repo> -- /bin/true` fails inside the
+  view. Its inner view has no `/usr` either, so on a merged-`/usr` host it
+  fails at `execvp`, the same way the former preflight probe did. A nested
+  user namespace is in fact available, as Claude's sandbox requires. The test
+  is unchanged here; a reviewer may want it to assert the property it names.
+* *Documents outside this scope:* `FTR-WFC-EXECUTION-TRUST-BOUNDARIES.adoc`
+  and Operator Manual chapters 1 and 9 state nothing that this change makes
+  false. A search of `docs/semantic_model` found no statement about the
+  boundary at all.
+
+== Agent Skill
+
+Report only; the skill is not edited. No statement in
+`src/workflow_coordinator/agent_skill/wfc/` becomes false.
+`references/stops-and-evidence.md` describes `engine_exited_before_state` as
+"no provider dispatch was recorded", which remains true for the new pre-state
+probe refusal. An optional improvement for a later skill revision: under
+`boundary: bubblewrap`, that classification can mean a preflight refusal
+whose reason is the engine's `OPERATOR ERROR` line.

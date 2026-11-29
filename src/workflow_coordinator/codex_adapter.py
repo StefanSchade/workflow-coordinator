@@ -30,6 +30,7 @@ from .execution_launcher import (
     LaunchPlan,
     close_started_signal_write_end,
     direct_grant,
+    finish,
     open_started_signal,
     prepare,
     provider_started,
@@ -445,6 +446,8 @@ class CodexCliAdapter:
             )
         grant = self.boundary if self.boundary is not None else direct_grant(request.repository.resolve())
         started_signal = None
+        prepared = None
+        staging_notes: tuple[str, ...] = ()
         try:
             try:
                 started_signal = open_started_signal() if grant.mode == BUBBLEWRAP else None
@@ -497,11 +500,16 @@ class CodexCliAdapter:
             if started_signal is not None:
                 with contextlib.suppress(OSError):
                     os.close(started_signal.read_fd)
+            # The process has exited (or never started): carry authorized
+            # staged files back and drop the staging directory, before the
+            # caller observes the repository.
+            staging_notes = finish(prepared)
         candidate = result.read_text(encoding="utf-8") or None
         usage = _usage_from_stdout(stdout)
         diagnostics = () if child.returncode == 0 and not timed_out else (
             "Codex CLI timed out" if timed_out else f"Codex CLI exited {child.returncode}",
         )
+        diagnostics += staging_notes
         return AgentExecutionOutcome(
             candidate, child.returncode, timed_out, _bounded(stdout), _bounded(stderr), diagnostics,
             usage=usage,

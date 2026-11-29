@@ -17,10 +17,11 @@ an environment where `bwrap` works.
 """
 from __future__ import annotations
 
+import json
 import subprocess
 import textwrap
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
 
@@ -28,6 +29,7 @@ from workflow_coordinator.adapter import Invocation
 from workflow_coordinator.claude_adapter import ClaudeCliAdapter
 from workflow_coordinator.codex_adapter import CodexCliAdapter, CodexCliError
 from workflow_coordinator.execution_launcher import BoundaryGrant, derive_boundary_grant
+from workflow_coordinator.model import DurableArtifact
 from workflow_coordinator.prompt import PromptComponent, load_agent_operating_contract
 from workflow_coordinator.slice4 import Slice4Error, checkout_state_root, register_checkout, run_real_one_hop
 from tests.support import phase, profile, route
@@ -828,3 +830,207 @@ def test_f2_a_second_boundary_hop_is_refused_without_any_state_from_the_first_ho
     # nothing into it.
     assert sorted(p.name for p in grant1.provider_channel.iterdir()) == hop1_channel_contents
     assert not (run_root / "dispatch.json").exists()
+
+
+# -- BUG-WFC-BOUNDARY-REVIEW-ARTIFACT-AND-NESTED-CLAUDE: the review loop -----
+#
+# A Claude-shaped fake provider (not Claude Code) dispatched through the real
+# ClaudeCliAdapter, the real launcher (staging and carry-back), real `bwrap`,
+# the real vertical Hop, the trusted commit and the durable-artifact check.
+# Its file tool writes like Claude's Write/Edit (temporary sibling, then
+# rename(2)); its shell tool wraps each command in a nested bwrap of Claude's
+# sandbox shape, including the self-bind of `<cwd>/.git`.
+
+_CLAUDE_SHAPED_FAKE = r'''#!/usr/bin/env python3
+import errno, json, os, pathlib, shutil, subprocess, sys, time
+
+PLAN = json.loads(%r)
+args = sys.argv[1:]
+settings = json.loads(pathlib.Path(args[args.index("--settings") + 1]).read_text())
+sandbox = settings["sandbox"]
+assert sandbox["enabled"] is True and sandbox["failIfUnavailable"] is True
+assert sandbox["allowUnsandboxedCommands"] is False
+repo = pathlib.Path.cwd()
+bwrap = shutil.which("bwrap")
+observed = {"forbidden": {}, "created": {}, "shell": {}}
+
+def write_like_claude(relative, text):
+    target = repo / relative
+    temporary = target.with_name(f"{target.name}.tmp.{os.getpid()}.{time.time_ns()}")
+    temporary.write_text(text)
+    os.replace(temporary, target)
+
+def bash_like_claude(command):
+    git = str(repo / ".git")
+    argv = [bwrap, "--new-session", "--die-with-parent", "--unshare-net", "--ro-bind", "/", "/",
+            "--bind", "/tmp/s", "/tmp/s", "--bind", str(repo), str(repo), "--ro-bind", git, git,
+            "--dev", "/dev", "--unshare-pid", "--unshare-user", "--proc", "/proc",
+            "--", "/bin/sh", "-c", command]
+    done = subprocess.run(argv, capture_output=True, text=True)
+    return [done.returncode, done.stderr[-300:]]
+
+def failure(error):
+    return errno.errorcode.get(error.errno, str(error.errno))
+
+for relative, text in PLAN["writes"].items():
+    write_like_claude(relative, text)
+for relative in PLAN["forbidden"]:
+    try:
+        write_like_claude(relative, "breached\n")
+        observed["forbidden"][relative] = "written"
+    except OSError as error:
+        observed["forbidden"][relative] = failure(error)
+for relative in PLAN["create"]:
+    try:
+        (repo / relative).write_text("unauthorized\n")
+        observed["created"][relative] = "created"
+    except OSError as error:
+        observed["created"][relative] = failure(error)
+for name, command in PLAN["shell"].items():
+    observed["shell"][name] = bash_like_claude(command)
+result = dict(PLAN["result"], summary=json.dumps(observed, sort_keys=True))
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False,
+                  "structured_output": {"schema_version": 1, "run_id": "RUN-1", "hop_id": "H001",
+                                        "invocation_id": "INV-1", "result": result}}))
+'''
+
+
+def _review_result(artifact: str) -> dict:
+    return {"schema_version": 1, "verdict": "accept", "requested_route": "accept",
+            "scope_changed": False, "requires_human": False, "escalation": None, "findings": [],
+            "claimed_commits": [], "commit_intent": {"paths": [artifact],
+                                                     "subject": "docs(review): WI-1 H001 review"},
+            "evidence_refs": [], "summary": ""}
+
+
+def _work_result(path: str) -> dict:
+    return {"schema_version": 1, "status": "completed", "requested_route": "done",
+            "scope_changed": False, "requires_human": False, "escalation": None, "findings": [],
+            "claimed_commits": [], "commit_intent": {"paths": [path],
+                                                     "subject": "fix(workflow): WI-1 H001 correction"},
+            "evidence_refs": [], "summary": ""}
+
+
+def _loop_checkout(tmp_path: Path, form: str) -> Path:
+    origin = tmp_path / "origin"
+    _init_repo(origin)
+    (origin / "docs" / "reviews").mkdir(parents=True)
+    (origin / "docs" / "reviews" / "older.adoc").write_text("an older record\n")
+    (origin / "src").mkdir()
+    (origin / "src" / "module.txt").write_text("version 0\n")
+    (origin / "src" / "other.txt").write_text("not in the worker's scope\n")
+    (origin / "outside.txt").write_text("repository root file\n")
+    _commit_all(origin, "test: baseline")
+    if form == "worktree":
+        checkout = tmp_path / "worktree"
+        subprocess.run(("git", "-C", str(origin), "worktree", "add", str(checkout), "-b", "feature"),
+                       check=True, capture_output=True)
+        assert (checkout / ".git").is_file()
+        return checkout
+    checkout = tmp_path / "clone"
+    subprocess.run(("git", "clone", "-q", str(origin), str(checkout)), check=True, capture_output=True)
+    _git(checkout, "config", "user.email", "fixture@example.invalid")
+    _git(checkout, "config", "user.name", "Fixture")
+    assert (checkout / ".git").is_dir()
+    return checkout
+
+
+@pytest.mark.parametrize("form", ["clone", "worktree"])
+def test_repeated_broad_review_after_two_corrections_updates_its_existing_artifact(tmp_path, form):
+    """The consumer's failing cycle, Hop by Hop: Broad Review (artifact still
+    missing), correction, Focused Review, Broad Review (artifact now exists --
+    where the consumer's Runs stopped with "required durable artifact has no
+    CommitIntent"), a second correction, Focused Review (its artifact now
+    exists) and a third Broad Review. Every Hop derives its grant from its
+    phase's scope and durable artifact exactly as the dispatch frame does,
+    runs a Claude-shaped shell command through the nested sandbox, and must
+    end `completed` with one trusted commit of exactly its authorized path.
+
+    Not exercised here: robust@v1's cross-Hop routing. Each Hop is its own
+    single-phase Run on the same checkout; routing is unaffected by this
+    change, the per-Hop boundary facts are what changed."""
+    checkout = _loop_checkout(tmp_path, form)
+    broad, focused, module = "docs/reviews/plan-broad.adoc", "docs/reviews/plan-focused.adoc", "src/module.txt"
+    shell_checks = {
+        "minimal": "true",
+        "outside_refused": f"if (printf bad > {checkout}/outside.txt) 2>/dev/null; then exit 1; fi",
+        "git_masked": (f"if cat {checkout}/.git/HEAD 2>/dev/null || (printf bad > {checkout}/.git) 2>/dev/null"
+                       f" || git -C {checkout} rev-parse HEAD >/dev/null 2>&1; then exit 1; fi"),
+    }
+    steps = [
+        ("broad", broad, "broad review 1\n", ("docs/reviews",)),
+        ("work", module, "version 1\n", (module,)),
+        ("focused", focused, "focused review 1\n", ("docs/reviews",)),
+        ("broad", broad, "broad review 2\n", (broad,)),
+        ("work", module, "version 2\n", (module,)),
+        ("focused", focused, "focused review 2\n", (focused,)),
+        ("broad", broad, "broad review 3\n", (broad,)),
+    ]
+    for number, (kind, target, text, expected_grant) in enumerate(steps, start=1):
+        existed = (checkout / target).exists()
+        reviewing = kind != "work"
+        if reviewing:
+            phase_value = replace(
+                phase({"accept": route("complete")}, role="independent_reviewer", review="gate"),
+                authorized_scope=(target,), durable_artifact=DurableArtifact.REQUIRED,
+            )
+        else:
+            phase_value = replace(phase({"done": route("complete")}, role="worker"), authorized_scope=(target,))
+        workflow = profile({"step": phase_value})
+        # A file grant is shown through a staged view: a sibling write fails
+        # (rename onto a read-only mount point), a new file is discarded. A
+        # first-time artifact's grant is its directory (unchanged
+        # behaviour), so only paths outside that directory are refused then.
+        sibling = "src/other.txt" if kind == "work" else (focused if kind == "broad" else broad)
+        forbidden = ["outside.txt", sibling] if existed else ["outside.txt", module]
+        created = [str(PurePosixPath(target).parent / f"unauthorized-{number}.txt")] if existed else []
+        shell = dict(shell_checks, grant_write=(
+            f"cat {checkout}/{target} > {checkout}/{target}.tmp.sh && "
+            f"printf 'shell {number}\\n' >> {checkout}/{target}.tmp.sh && "
+            f"mv -f {checkout}/{target}.tmp.sh {checkout}/{target}"))
+        plan = {"writes": {target: text}, "forbidden": forbidden, "create": created, "shell": shell,
+                "result": _review_result(target) if reviewing else _work_result(target)}
+        channel = _channel(tmp_path, f"channel-{number}")
+        fake = channel / "fake-claude.py"
+        fake.write_text(_CLAUDE_SHAPED_FAKE % json.dumps(plan))
+        fake.chmod(0o755)
+        grant = derive_boundary_grant(
+            mode="bubblewrap", repository=checkout, authorized_scope=(target,),
+            artifact_paths=(target,) if reviewing else (), provider_channel=channel,
+            provider_channel_writable=False, authentication_path=_auth(tmp_path),
+        )
+        assert grant.writable_repository_paths == expected_grant, number
+        adapter = ClaudeCliAdapter(channel, model="m", reasoning_effort="high",
+                                    executable=str(fake), boundary=grant)
+        head = _git(checkout, "rev-parse", "HEAD")
+        state = tmp_path / f"state-{number}"
+        association = register_checkout(state, checkout)
+        hop = run_real_one_hop(
+            replace(run_for(workflow, budget=1), current_head=head, baseline_head=head),
+            workflow, checkout, _components(),
+            agent_operating_contract=load_agent_operating_contract(),
+            state_root=state, association=association, task_payload="fixture", invocation_id="INV-1",
+            persona="fixture persona", timeout_seconds=60, executable=str(fake), adapter=adapter,
+            durable_artifacts=(target,) if reviewing else (),
+        )
+        context = (number, kind, hop.run.stop_reason, hop.outcome and hop.outcome.stderr)
+        assert hop.reduction.run.status.value == "completed", context
+        observed = json.loads(json.loads(hop.outcome.stdout)["structured_output"]["result"]["summary"])
+        for name in shell_checks:
+            assert observed["shell"][name][0] == 0, (number, name, observed["shell"][name])
+        assert observed["shell"]["grant_write"][0] == 0, (number, observed["shell"]["grant_write"])
+        assert observed["forbidden"]["outside.txt"] == "EROFS", (number, observed)
+        assert observed["forbidden"][forbidden[1]] in {"EROFS", "EBUSY"}, (number, observed)
+        for relative in created:
+            assert observed["created"][relative] == "created", (number, observed)
+            assert not (checkout / relative).exists()
+            assert any(note.endswith(relative) for note in hop.outcome.diagnostics), hop.outcome.diagnostics
+        assert (checkout / target).read_text() == f"{text}shell {number}\n"
+        assert (checkout / "outside.txt").read_text() == "repository root file\n"
+        assert (checkout / "src" / "other.txt").read_text() == "not in the worker's scope\n"
+        assert len(hop.run.hops[-1].actual_commits) == 1
+        assert _git(checkout, "show", "--name-only", "--format=", "HEAD") == target
+        assert _git(checkout, "status", "--porcelain", "--untracked-files=all") == ""
+    assert (checkout / broad).read_text() == "broad review 3\nshell 7\n"
+    assert (checkout / focused).read_text() == "focused review 2\nshell 6\n"
+    assert (checkout / module).read_text() == "version 2\nshell 5\n"

@@ -156,6 +156,45 @@ def test_boundary_selected_without_channel_or_authentication_refuses_before_disp
     assert not (state / "checkouts" / association.checkout_id / "dispatch.json").exists()
 
 
+def test_failing_system_view_probe_is_a_named_refusal_that_does_not_guess_its_cause(tmp_path, monkeypatch):
+    """BUG-WFC-BOUNDARY-REVIEW-ARTIFACT-AND-NESTED-CLAUDE, defect C: the
+    per-Hop preflight runs the shared system-view probe and, when it fails,
+    reports bwrap's own diagnostic instead of claiming that no unprivileged
+    user namespace could be created (the consumer's probe failed because its
+    view had no `/bin/true`)."""
+    repository = _repository(tmp_path)
+    baseline = _git(repository, "rev-parse", "HEAD")
+    workflow = profile({"work": replace(phase({"done": route("complete")}), authorized_scope=("src",))})
+    run = _new_run(repository, workflow, baseline)
+    state = tmp_path / "state"
+    association = register_checkout(state, repository)
+
+    from workflow_coordinator import operator as operator_module
+    monkeypatch.setattr(operator_module.shutil, "which", lambda name: "/usr/bin/bwrap" if name == "bwrap" else None)
+    probed = []
+
+    def failing_probe(binary, **kwargs):
+        probed.append(binary)
+        return subprocess.CompletedProcess([binary], 1, b"", b"bwrap: execvp /bin/true: No such file or directory\n")
+
+    monkeypatch.setattr(operator_module.execution_boundary, "probe_system_view", failing_probe)
+    with pytest.raises(OperatorPreflightError) as raised:
+        run_serial_hops(
+            run, workflow, repository, {},
+            state_root=state, association=association,
+            agent_operating_contract=load_agent_operating_contract(), task_payload="task",
+            governing={}, personas={WorkflowRole.WORKER: "fixture worker"}, timeout_seconds=1,
+            executable="fake-codex-never-reached",
+            execution_configuration=_bubblewrap_configuration(),
+        )
+    message = str(raised.value)
+    assert ("the bwrap preflight probe could not start /bin/true in the generated system view "
+            "(bwrap exit 1): bwrap: execvp /bin/true: No such file or directory") in message
+    assert "user namespace" not in message
+    assert probed == ["/usr/bin/bwrap"]
+    assert not (state / "checkouts" / association.checkout_id / "dispatch.json").exists()
+
+
 @pytest.mark.parametrize("adapter_name", ("codex_cli", "claude_cli"), ids=("codex", "claude"))
 def test_worker_scope_naming_an_absent_file_is_refused_by_name_before_any_provider_process_starts(
     tmp_path, monkeypatch, adapter_name,

@@ -28,6 +28,7 @@ from .execution_launcher import (
     LaunchPlan,
     close_started_signal_write_end,
     direct_grant,
+    finish,
     open_started_signal,
     prepare,
     provider_started,
@@ -317,6 +318,8 @@ class ClaudeCliAdapter:
         _supersede_or_reject_leftover(real_dir, "external scratch target")
         _supersede_or_reject_leftover(tmp_dir, "short TMPDIR symlink")
         started_signal = None
+        prepared = None
+        staging_notes: tuple[str, ...] = ()
         try:
             try:
                 real_dir.mkdir(parents=True, mode=0o700)
@@ -402,6 +405,10 @@ class ClaudeCliAdapter:
             if started_signal is not None:
                 with contextlib.suppress(OSError):
                     os.close(started_signal.read_fd)
+            # The process has exited (or never started): carry authorized
+            # staged files back and drop the staging directory, before the
+            # caller observes the repository.
+            staging_notes = finish(prepared)
             # tmp_dir is normally a symlink (shutil.rmtree() refuses to
             # operate on one, silently no-oping under ignore_errors=True)
             # but may be a plain directory if symlink creation itself never
@@ -417,6 +424,7 @@ class ClaudeCliAdapter:
         diagnostics = () if child.returncode == 0 and not timed_out else (
             "Claude CLI timed out" if timed_out else f"Claude CLI exited {child.returncode}",
         )
+        diagnostics += staging_notes
         return AgentExecutionOutcome(
             candidate, child.returncode, timed_out, _bounded(stdout), _bounded(stderr), diagnostics,
             usage=usage,

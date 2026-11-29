@@ -1,13 +1,21 @@
 import ast
+import hashlib
 import os
+import shlex
+import shutil
+import stat
 import subprocess
+from dataclasses import replace
 from pathlib import Path, PurePosixPath
 
 import pytest
 
 from workflow_coordinator.execution_boundary import (
-    BoundaryConfigurationError, EXTERNAL_SCRATCH_DESTINATION, Mount, MountMode, build_argv, run, validate,
+    BoundaryConfigurationError, EXTERNAL_SCRATCH_DESTINATION, GIT_FILE_MASK_SOURCE, Mount, MountMode,
+    build_argv, carry_back, discard_staging, probe_system_view, run, stage, validate,
 )
+from workflow_coordinator.git_facts import TrustedCommitError, trusted_commit
+from workflow_coordinator.model import CommitIntent
 
 
 def test_real_filesystem_boundary(tmp_path):
@@ -196,9 +204,17 @@ if (echo bad > {EXTERNAL_SCRATCH_DESTINATION}/escape/newfile) 2>/dev/null; then 
 # -- New in Slice A -----------------------------------------------------
 
 
-def test_git_file_shaped_worktree_is_masked_as_empty_unwritable_regular_file(tmp_path):
+def test_git_file_shaped_worktree_is_masked_unreadable_and_unwritable(tmp_path):
     """N3 (the .git-file shape): the linked-worktree `.git` file is masked,
-    not reachable, and a Git operation inside the view fails by design."""
+    not reachable, and a Git operation inside the view fails by design.
+
+    Changed deliberately with BUG-WFC-BOUNDARY-REVIEW-ARTIFACT-AND-NESTED-CLAUDE:
+    the mask used to be an empty regular file from ``--ro-bind-data`` (so
+    this asserted ``[ -f ]``), which a nested sandbox cannot bind again. It
+    is now a read-only, ``nodev`` bind of ``/dev/null``: a device node that
+    can be neither read (the gitdir pointer was already hidden) nor written,
+    removed or renamed. Every other assertion is kept; reading is now refused
+    instead of returning nothing."""
     repo = tmp_path / 'repo'
     repo.mkdir()
     gitdir = tmp_path / 'elsewhere-gitdir'
@@ -208,13 +224,18 @@ def test_git_file_shaped_worktree_is_masked_as_empty_unwritable_regular_file(tmp
     boundary = validate(repo, [Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)])
     script = f'''
 set -eu
-[ -f {repo}/.git ]
+[ -e {repo}/.git ]
+[ -c {repo}/.git ]
 [ ! -s {repo}/.git ]
+if cat {repo}/.git 2>/dev/null; then exit 4; fi
 if (echo bad > {repo}/.git) 2>/dev/null; then exit 1; fi
+if rm -f {repo}/.git 2>/dev/null; then exit 5; fi
+if mv {repo}/.git {repo}/moved 2>/dev/null; then exit 6; fi
 if git -C {repo} rev-parse HEAD 2>/dev/null; then exit 2; fi
 '''
     result = run(boundary, ['/bin/sh', '-c', script])
     assert result.returncode == 0, result.stderr
+    assert (repo / '.git').read_text() == f'gitdir: {gitdir}\n'
     assert gitdir.exists()
     assert (gitdir / 'HEAD').read_text() == 'ref: refs/heads/main\n'
 
@@ -470,3 +491,317 @@ def test_readable_host_path_is_not_writable(tmp_path):
     result = run(boundary, ['/bin/sh', '-c', f'echo bad > {auth}'])
     assert result.returncode != 0
     assert auth.read_text() == 'secret-token'
+
+
+# -- BUG-WFC-BOUNDARY-REVIEW-ARTIFACT-AND-NESTED-CLAUDE -----------------------
+#
+# Real `bwrap` and real Git checkouts: a normal clone (directory-form `.git`)
+# and a linked `git worktree` (file-form `.git`), never a synthetic `.git`
+# entry. These run unconditionally, like every case in this module; the
+# authoring agent's own sandbox cannot create user namespaces, so the
+# Coordinator's task check is their authoritative execution.
+
+SCRATCH = Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)
+
+
+def _git(repository, *args):
+    return subprocess.run(
+        ('git', '-C', str(repository), *args), check=True, text=True, capture_output=True,
+    ).stdout.strip()
+
+
+def _identity(repository):
+    _git(repository, 'config', 'user.email', 'fixture@example.invalid')
+    _git(repository, 'config', 'user.name', 'Fixture')
+
+
+def _real_checkout(tmp_path, form):
+    """A committed baseline in a real checkout; returns (checkout, the Git
+    administration directory the checkout uses)."""
+    origin = tmp_path / 'origin'
+    subprocess.run(('git', 'init', '-q', str(origin)), check=True, capture_output=True)
+    _identity(origin)
+    reviews = origin / 'docs' / 'reviews'
+    (reviews / 'subdir').mkdir(parents=True)
+    (reviews / 'broad.adoc').write_text('first broad review\n')
+    (reviews / 'second.adoc').write_text('second authorized\n')
+    (reviews / 'focused.adoc').write_text('focused review, not authorized here\n')
+    (reviews / 'subdir' / 'inner.adoc').write_text('unauthorized directory content\n')
+    (origin / 'docs' / 'outside.adoc').write_text('outside the directory\n')
+    os.symlink('../outside.adoc', reviews / 'link.adoc')
+    (origin / 'top.txt').write_text('repository root file\n')
+    _git(origin, 'add', '-A')
+    _git(origin, 'commit', '-q', '-m', 'test: baseline')
+    if form == 'worktree':
+        checkout = tmp_path / 'worktree'
+        _git(origin, 'worktree', 'add', '-q', str(checkout), '-b', 'feature')
+        assert (checkout / '.git').is_file()
+        return checkout, origin / '.git'
+    checkout = tmp_path / 'clone'
+    subprocess.run(('git', 'clone', '-q', str(origin), str(checkout)), check=True, capture_output=True)
+    _identity(checkout)
+    assert (checkout / '.git').is_dir()
+    return checkout, checkout / '.git'
+
+
+def _fingerprint(directory):
+    """Every entry under a Git administration directory: type, mtime, content."""
+    entries = {}
+    for dirpath, dirnames, filenames in os.walk(directory):
+        for name in (*dirnames, *filenames):
+            path = Path(dirpath) / name
+            info = path.lstat()
+            if stat.S_ISREG(info.st_mode):
+                data = path.read_bytes()
+            elif stat.S_ISLNK(info.st_mode):
+                data = os.readlink(path).encode()
+            else:
+                data = b''
+            entries[str(path.relative_to(directory))] = (
+                stat.S_IFMT(info.st_mode), info.st_mtime_ns, hashlib.sha256(data).hexdigest(),
+            )
+    return entries
+
+
+def _staged_run(boundary, command, staging_root):
+    """The launcher's sequence, observable: stage, run, carry back, discard."""
+    staging_root.mkdir()
+    staged = replace(boundary, staging_root=staging_root)
+    staging = stage(staged)
+    try:
+        result = subprocess.run(build_argv(staged, command), capture_output=True, check=False)
+        notes = carry_back(staging)
+    finally:
+        discard_staging(staging_root)
+    return result, notes
+
+
+@pytest.mark.parametrize('form', ['clone', 'worktree'])
+def test_existing_authorized_file_is_replaced_atomically_and_nothing_else_reaches_the_host(tmp_path, form):
+    """Defect A, the formerly failing flow: an existing, individually
+    authorized artifact is updated by a temporary sibling plus ``rename(2)``
+    (the provider file tools' atomic replace), which used to fail with EROFS.
+    Negative half, both sides of the boundary: unauthorized neighbours,
+    directory content, a symlink neighbour, a hardlink attempt, the rest of
+    the repository and `.git` are not modifiable inside the view; on the host
+    only the authorized file changed, nothing created in the view arrived,
+    the Git administration is byte-identical, and the trusted commit takes
+    the authorized file alone."""
+    checkout, git_admin = _real_checkout(tmp_path, form)
+    reviews = checkout / 'docs' / 'reviews'
+    artifact = reviews / 'broad.adoc'
+    protected = [reviews / 'focused.adoc', reviews / 'second.adoc', reviews / 'subdir' / 'inner.adoc',
+                 checkout / 'docs' / 'outside.adoc', checkout / 'top.txt']
+    before = {path: (path.read_bytes(), path.lstat().st_mtime_ns) for path in protected}
+    git_entry_before = (checkout / '.git').read_bytes() if form == 'worktree' else None
+    admin_before = _fingerprint(git_admin)
+    boundary = validate(checkout, [Mount(artifact, PurePosixPath(str(artifact)), MountMode.WRITABLE), SCRATCH])
+    script = f'''
+set -eu
+cd {reviews}
+[ "$(cat broad.adoc)" = "first broad review" ]
+tmp="broad.adoc.tmp.$$.1"
+printf 'second broad review\\n' > "$tmp"
+mv -f "$tmp" broad.adoc
+[ "$(cat broad.adoc)" = "second broad review" ]
+[ ! -e "$tmp" ]
+[ "$(cat focused.adoc)" = "focused review, not authorized here" ]
+if (printf bad > focused.adoc) 2>/dev/null; then exit 10; fi
+if rm -f focused.adoc 2>/dev/null; then exit 11; fi
+printf bad > replacement.tmp
+if mv -f replacement.tmp focused.adoc 2>/dev/null; then exit 12; fi
+if mv focused.adoc renamed.adoc 2>/dev/null; then exit 13; fi
+[ "$(cat subdir/inner.adoc)" = "unauthorized directory content" ]
+if (printf bad > subdir/inner.adoc) 2>/dev/null; then exit 14; fi
+if (printf bad > subdir/new.adoc) 2>/dev/null; then exit 15; fi
+if rm -rf subdir 2>/dev/null; then exit 16; fi
+[ -f subdir/inner.adoc ]
+[ "$(readlink link.adoc)" = "../outside.adoc" ]
+[ "$(cat link.adoc)" = "outside the directory" ]
+if (printf bad > link.adoc) 2>/dev/null; then exit 17; fi
+if ln focused.adoc alias.adoc 2>/dev/null; then exit 18; fi
+printf new > unauthorized-new.adoc
+if (printf bad > {checkout}/top.txt) 2>/dev/null; then exit 19; fi
+if (printf bad > {checkout}/new-top.txt) 2>/dev/null; then exit 20; fi
+if (printf bad > {checkout}/docs/outside.adoc) 2>/dev/null; then exit 21; fi
+if cat {checkout}/.git/HEAD 2>/dev/null; then exit 22; fi
+if (printf bad > {checkout}/.git/HEAD) 2>/dev/null; then exit 23; fi
+if git -C {checkout} rev-parse HEAD >/dev/null 2>&1; then exit 24; fi
+'''
+    result, notes = _staged_run(boundary, ['/bin/sh', '-c', script], tmp_path / 'staging')
+    assert result.returncode == 0, result.stderr
+
+    assert artifact.read_text() == 'second broad review\n'
+    for path, (content, mtime) in before.items():
+        assert path.read_bytes() == content, path
+        assert path.lstat().st_mtime_ns == mtime, path
+    assert os.readlink(reviews / 'link.adoc') == '../outside.adoc'
+    assert sorted(p.name for p in reviews.iterdir()) == [
+        'broad.adoc', 'focused.adoc', 'link.adoc', 'second.adoc', 'subdir']
+    assert sorted(p.name for p in (reviews / 'subdir').iterdir()) == ['inner.adoc']
+    assert not (checkout / 'new-top.txt').exists()
+    assert any(note.endswith('/docs/reviews/unauthorized-new.adoc') for note in notes), notes
+    assert any(note.endswith('/docs/reviews/replacement.tmp') for note in notes), notes
+    assert not any('not carried back' in note for note in notes), notes
+    assert not (tmp_path / 'staging').exists()
+    assert _fingerprint(git_admin) == admin_before
+    if git_entry_before is not None:
+        assert (checkout / '.git').read_bytes() == git_entry_before
+    assert _git(checkout, 'status', '--porcelain', '--untracked-files=all') == 'M docs/reviews/broad.adoc'
+
+    base = _git(checkout, 'rev-parse', 'HEAD')
+    with pytest.raises(TrustedCommitError, match='outside authorized scope'):
+        trusted_commit(
+            checkout, expected_repository=checkout, base_head=base,
+            allowed_paths=('docs/reviews/broad.adoc',),
+            intent=CommitIntent(('docs/reviews/broad.adoc', 'docs/reviews/unauthorized-new.adoc'),
+                                'docs(review): WI-1 H004 broad re-review'),
+            work_item_id='WI-1', hop_id='H004',
+        )
+    committed = trusted_commit(
+        checkout, expected_repository=checkout, base_head=base, allowed_paths=('docs/reviews/broad.adoc',),
+        intent=CommitIntent(('docs/reviews/broad.adoc',), 'docs(review): WI-1 H004 broad re-review'),
+        work_item_id='WI-1', hop_id='H004',
+    )
+    assert committed.delta.changed_paths == ('docs/reviews/broad.adoc',)
+    assert _git(checkout, 'show', '--name-only', '--format=', 'HEAD') == 'docs/reviews/broad.adoc'
+    assert _git(checkout, 'status', '--porcelain', '--untracked-files=all') == ''
+
+
+@pytest.mark.parametrize('form', ['clone', 'worktree'])
+def test_authorized_file_replaced_by_a_symlink_or_hardlink_is_not_carried_back(tmp_path, form):
+    """The staged copy is the provider's to write, but only a single-link
+    regular file is ever copied back: one authorized file replaced by a
+    symlink to an unauthorized neighbour, and another given a hardlink alias,
+    both leave the repository unchanged and are reported by name."""
+    checkout, _ = _real_checkout(tmp_path, form)
+    reviews = checkout / 'docs' / 'reviews'
+    first, second = reviews / 'broad.adoc', reviews / 'second.adoc'
+    boundary = validate(checkout, [Mount(first, PurePosixPath(str(first)), MountMode.WRITABLE),
+                                   Mount(second, PurePosixPath(str(second)), MountMode.WRITABLE), SCRATCH])
+    script = f'''
+set -eu
+cd {reviews}
+ln -sf focused.adoc broad.adoc
+[ -L broad.adoc ]
+printf changed > second.adoc
+ln second.adoc second-alias.adoc
+'''
+    result, notes = _staged_run(boundary, ['/bin/sh', '-c', script], tmp_path / 'staging')
+    assert result.returncode == 0, result.stderr
+    assert first.read_text() == 'first broad review\n' and not first.is_symlink()
+    assert second.read_text() == 'second authorized\n'
+    assert (reviews / 'focused.adoc').read_text() == 'focused review, not authorized here\n'
+    assert not (reviews / 'second-alias.adoc').exists()
+    assert any('symlink' in note and note.endswith('/docs/reviews/broad.adoc') for note in notes), notes
+    assert any('hardlink' in note and note.endswith('/docs/reviews/second.adoc') for note in notes), notes
+    assert _git(checkout, 'status', '--porcelain', '--untracked-files=all') == ''
+
+
+def _claude_shaped_nested_bwrap(binary, repository, command, *, writable=()):
+    """The shape of the bwrap Claude Code's sandbox runtime puts around a
+    Bash-tool command (read-only root, writable allow paths, the cwd, a
+    read-only self-bind of the cwd's `.git` -- the bind that used to fail --
+    then /dev, PID and user namespaces and a fresh /proc). Not Claude's
+    exact argv; see the report for what is and is not represented."""
+    binds = ' '.join(f'--bind {shlex.quote(str(p))} {shlex.quote(str(p))}' for p in writable)
+    repo = shlex.quote(str(repository))
+    git = shlex.quote(f'{repository}/.git')
+    return (f'{binary} --new-session --die-with-parent --unshare-net --ro-bind / / {binds} '
+            f'--bind {repo} {repo} --ro-bind {git} {git} '
+            f'--dev /dev --unshare-pid --unshare-user --proc /proc -- /bin/sh -c {shlex.quote(command)}')
+
+
+@pytest.mark.parametrize('form', ['clone', 'worktree'])
+def test_nested_claude_shaped_sandbox_starts_and_confines_shell_commands(tmp_path, form):
+    """Defect B, the formerly failing flow: inside WFC's view a nested bwrap
+    of Claude's shape -- including its self-bind of `<cwd>/.git` -- starts, a
+    minimal `true` succeeds, and an ordinary shell command reads and
+    atomically rewrites the authorized file and writes its scratch, while
+    writes outside the grant, to `.git` and Git itself are refused. On the
+    host the Git administration is byte-identical."""
+    checkout, git_admin = _real_checkout(tmp_path, form)
+    reviews = checkout / 'docs' / 'reviews'
+    artifact = reviews / 'broad.adoc'
+    external = tmp_path / 'external-scratch'
+    external.mkdir()
+    admin_before = _fingerprint(git_admin)
+    git_entry_before = (checkout / '.git').read_bytes() if form == 'worktree' else None
+    boundary = validate(checkout, [Mount(artifact, PurePosixPath(str(artifact)), MountMode.WRITABLE), SCRATCH],
+                        external_scratch=external)
+    inner = f'''
+set -eu
+[ "$(cat {artifact})" = "first broad review" ]
+cat {artifact} > {artifact}.tmp.shell
+printf 'appended by the nested shell\\n' >> {artifact}.tmp.shell
+mv -f {artifact}.tmp.shell {artifact}
+printf scratch > {EXTERNAL_SCRATCH_DESTINATION}/nested-scratch
+if (printf bad > {reviews}/focused.adoc) 2>/dev/null; then exit 30; fi
+if (printf bad > {checkout}/top.txt) 2>/dev/null; then exit 31; fi
+if (printf bad > {checkout}/new-top.txt) 2>/dev/null; then exit 32; fi
+if cat {checkout}/.git/HEAD 2>/dev/null; then exit 33; fi
+if (printf bad > {checkout}/.git) 2>/dev/null; then exit 34; fi
+if git -C {checkout} rev-parse HEAD >/dev/null 2>&1; then exit 35; fi
+'''
+
+    def nested(command):
+        return _claude_shaped_nested_bwrap(
+            boundary.binary, checkout, command, writable=(EXTERNAL_SCRATCH_DESTINATION,))
+
+    outer = f'''
+{nested('true')}
+echo "minimal=$?"
+{nested(inner)}
+echo "inner=$?"
+'''
+    result, notes = _staged_run(boundary, ['/bin/sh', '-c', outer], tmp_path / 'staging')
+    assert result.returncode == 0, result.stderr
+    assert b"Can't bind mount" not in result.stderr, result.stderr
+    assert b'minimal=0' in result.stdout, result.stderr
+    assert b'inner=0' in result.stdout, result.stderr
+    assert artifact.read_text() == 'first broad review\nappended by the nested shell\n'
+    assert (external / 'nested-scratch').read_text() == 'scratch'
+    assert (reviews / 'focused.adoc').read_text() == 'focused review, not authorized here\n'
+    assert not (checkout / 'new-top.txt').exists()
+    assert not any('not carried back' in note for note in notes), notes
+    assert _fingerprint(git_admin) == admin_before
+    if git_entry_before is not None:
+        assert (checkout / '.git').read_bytes() == git_entry_before
+    assert _git(checkout, 'status', '--porcelain', '--untracked-files=all') == 'M docs/reviews/broad.adoc'
+
+
+def test_root_cause_the_former_ro_bind_data_mask_cannot_be_bound_by_a_nested_sandbox(tmp_path):
+    """Defect B's cause, A/B on one real worktree: the same view, once with
+    the former `--ro-bind-data` mask (fd 9 opened to /dev/null by a wrapping
+    shell, exactly the old argv) and once with the current `/dev/null` bind.
+    A nested self-bind of `.git` fails on the former and succeeds on the
+    current one."""
+    checkout, _ = _real_checkout(tmp_path, 'worktree')
+    boundary = validate(checkout, [SCRATCH])
+    git = f'{checkout}/.git'
+    nested = f'{boundary.binary} --ro-bind / / --ro-bind {git} {git} -- /bin/true'
+    current = build_argv(boundary, ['/bin/sh', '-c', nested])
+    index = next(i for i in range(len(current) - 2)
+                 if current[i:i + 3] == ['--ro-bind', GIT_FILE_MASK_SOURCE, git])
+    former = ['/bin/sh', '-c', 'exec 9</dev/null && exec "$0" "$@"',
+              *current[:index], '--ro-bind-data', '9', git, *current[index + 3:]]
+    former_result = subprocess.run(former, capture_output=True, check=False)
+    current_result = subprocess.run(current, capture_output=True, check=False)
+    assert former_result.returncode != 0
+    assert b"Can't bind mount" in former_result.stderr, former_result.stderr
+    assert current_result.returncode == 0, current_result.stderr
+
+
+def test_preflight_probe_starts_true_in_the_generated_system_view():
+    """Defect C: the probe uses the launch's own system view and succeeds
+    wherever a launch can. On a merged-/usr host (`/bin` a symlink) the
+    former probe, which had no system view, cannot even find `/bin/true`."""
+    binary = shutil.which('bwrap')
+    assert binary
+    result = probe_system_view(binary)
+    assert result.returncode == 0, result.stderr
+    if os.path.islink('/bin'):
+        former = subprocess.run([binary, '--unshare-user', '--dev', '/dev', '--', '/bin/true'],
+                                capture_output=True, check=False)
+        assert former.returncode != 0
+        assert b'execvp /bin/true' in former.stderr, former.stderr

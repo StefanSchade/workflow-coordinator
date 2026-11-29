@@ -5,7 +5,11 @@ two implementations of it (`prepare_direct`, `prepare_bubblewrap`), and the
 Coordinator-side derivation of the value they consume (`derive_boundary_grant`).
 Nothing here owns process handling: each adapter keeps its own
 ``subprocess.Popen`` call, stream wiring and kill sequence; this module only
-computes the ``argv``/``cwd``/``environment`` it should use.
+computes the ``argv``/``cwd``/``environment`` it should use. Its one
+filesystem effect is the staging of writable *file* grants (see
+`execution_boundary.stage`): `prepare_bubblewrap` creates the private,
+Coordinator-owned staging directory, and the adapter calls `finish` once the
+process has exited to carry the authorized files back and remove it.
 
 ``prepare_direct`` reads nothing from the grant, so an adapter constructed
 without one (``boundary=None``) behaves exactly as it does without this
@@ -16,6 +20,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Mapping, Sequence
@@ -73,12 +78,17 @@ class LaunchPlan:
 
 @dataclass(frozen=True)
 class PreparedLaunch:
-    """What the adapter passes to ``Popen``."""
+    """What the adapter passes to ``Popen``.
+
+    ``staging`` is set only for a bubblewrap launch with a writable file
+    grant; the adapter must pass this value to ``finish`` after the process
+    has exited (or failed to start)."""
 
     argv: tuple[str, ...]
     cwd: Path | None
     environment: Mapping[str, str] | None
     boundary: str
+    staging: execution_boundary.Staging | None = None
 
 
 def direct_grant(repository: Path) -> BoundaryGrant:
@@ -142,7 +152,9 @@ def _resolve_scope_entry(repository: Path, relative: str, artifact_paths: frozen
     """Resolve one normalized, already-existing-or-not scope entry to what
     is actually mounted (<<mounts>>, "Not-yet-existing authorized targets").
 
-    * if it already exists (file or directory), itself;
+    * if it already exists (file or directory), itself -- an existing file
+      is then shown through a staged view of its directory, never as a file
+      bind mount (`execution_boundary.stage`);
     * otherwise, if it is a declared durable-artifact path, the nearest
       existing ancestor strictly inside the repository (the artifact's own
       directory never exists before the phase starts) -- refusing by name
@@ -327,7 +339,9 @@ def provider_started(signal: StartedSignal) -> bool:
     return started
 
 
-def validate_grant(grant: BoundaryGrant) -> execution_boundary.ValidatedBoundary:
+def validate_grant(
+    grant: BoundaryGrant, *, staging_root: Path | None = None,
+) -> execution_boundary.ValidatedBoundary:
     """Validate a bubblewrap grant's mount set, without building argv.
 
     Shared by the Coordinator's own preflight (run after
@@ -335,6 +349,7 @@ def validate_grant(grant: BoundaryGrant) -> execution_boundary.ValidatedBoundary
     writable entry exists, and before any provider dispatch) and by
     ``prepare_bubblewrap`` below, so the two cannot drift. Raises
     ``BoundaryConfigurationError`` -- never called for a direct-mode grant.
+    ``staging_root`` is supplied only by ``prepare_bubblewrap``.
     """
     if grant.writable_host_paths:
         raise BoundaryConfigurationError(
@@ -353,6 +368,7 @@ def validate_grant(grant: BoundaryGrant) -> execution_boundary.ValidatedBoundary
         provider_channel_writable=grant.provider_channel_writable,
         readable_host_paths=grant.readable_host_paths,
         tmp_size_bytes=grant.tmp_size_bytes,
+        staging_root=staging_root,
     )
 
 
@@ -364,5 +380,32 @@ def prepare_bubblewrap(plan: LaunchPlan) -> PreparedLaunch:
             "a bubblewrap launch requires a started-signal status descriptor (LaunchPlan.status_fd); "
             "the confined agent must never be the only proof that a provider started"
         )
-    argv = execution_boundary.build_argv(validated, tuple(plan.argv), status_fd=plan.status_fd)
-    return PreparedLaunch(tuple(argv), None, plan.environment, BUBBLEWRAP)
+    if not execution_boundary.requires_staging(validated):
+        argv = execution_boundary.build_argv(validated, tuple(plan.argv), status_fd=plan.status_fd)
+        return PreparedLaunch(tuple(argv), None, plan.environment, BUBBLEWRAP)
+    # A writable file grant: a fresh, private (0700) staging directory in the
+    # Coordinator's own temporary directory, never inside the repository
+    # (validate() refuses any overlap by name). Resolved, like the external
+    # scratch, because the temporary directory may be reached via a symlink.
+    root = Path(tempfile.mkdtemp(prefix=execution_boundary.STAGING_PREFIX)).resolve()
+    try:
+        validated = validate_grant(grant, staging_root=root)
+        staging = execution_boundary.stage(validated)
+        argv = execution_boundary.build_argv(validated, tuple(plan.argv), status_fd=plan.status_fd)
+    except BaseException:
+        execution_boundary.discard_staging(root)
+        raise
+    return PreparedLaunch(tuple(argv), None, plan.environment, BUBBLEWRAP, staging)
+
+
+def finish(prepared: PreparedLaunch | None) -> tuple[str, ...]:
+    """Call exactly once, after the launched process has exited (or never
+    started): carry authorized staged files back into the repository and
+    remove the staging directory. Returns untrusted operational notes for the
+    outcome's diagnostics; a direct or unstaged launch returns ``()``."""
+    if prepared is None or prepared.staging is None:
+        return ()
+    try:
+        return execution_boundary.carry_back(prepared.staging)
+    finally:
+        execution_boundary.discard_staging(prepared.staging.root)

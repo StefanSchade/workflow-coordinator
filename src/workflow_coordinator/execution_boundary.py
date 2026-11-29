@@ -3,16 +3,31 @@
 This is not an authority resolver or a replacement for post-hop scope checks.
 Sources must remain stable between validation and execution; do not use with a
 hostile actor concurrently changing the mount tree.
+
+A writable grant that is an existing regular *file* is never bound itself: a
+file bind mount cannot be replaced by ``rename(2)``, so the atomic replace
+(temporary sibling, then rename) that provider file tools use would fail with
+``EROFS``/``EBUSY``. Instead its directory is shown as a private, staged view
+(``stage()`` before launch, ``carry_back()`` after exit): a Coordinator-owned
+staging directory holding a copy of each authorized file, with every other
+entry of the real directory bound read-only (symlinks recreated) on top of
+it. Only the authorized files are copied back, after validation; anything
+else created in the view stays in the staging directory and is discarded.
+See ``docs/operator_manual/ch07_diagnostics/02_failure_modes.adoc`` and
+``docs/warm_storage/post-beta-planning/wfc_bdy_report.adoc``.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
+import errno
+import hashlib
 import os
 from pathlib import Path, PurePosixPath
 import shutil
 import stat
 import subprocess
+import tempfile
 from typing import Sequence
 
 
@@ -53,9 +68,20 @@ RUN_STATE_FILE_NAMES = frozenset({
     'run.json', 'checkpoint.json', 'dispatch.json', 'execution-evidence.json', 'usage.json',
 })
 
-# The fd number the file-shaped .git masking opens to empty (/dev/null)
-# content before exec-ing into the real bwrap invocation; see build_argv().
-_GIT_FILE_MASK_FD = 9
+# Read-only source masking a file-form `.git` (a linked worktree's or a
+# submodule's gitdir pointer). It is a live host inode, so a nested sandbox
+# -- Claude Code's own bwrap binds `<cwd>/.git` onto itself -- can bind the
+# masked path again; the former `--ro-bind-data` mask was backed by a file
+# bwrap deletes, which a nested bind cannot use (ENOENT). bwrap's --ro-bind
+# adds `nodev`, so the mask can be neither opened nor replaced in the view.
+GIT_FILE_MASK_SOURCE = '/dev/null'
+
+# Prefix of the Coordinator-owned, per-invocation staging directory that
+# carries the private view of a directory holding authorized writable files.
+STAGING_PREFIX = 'wfc-boundary-staging-'
+
+# Upper bound on the staging notes reported per invocation; see carry_back().
+_MAX_STAGING_NOTES = 20
 
 
 @dataclass(frozen=True)
@@ -75,6 +101,30 @@ class ValidatedBoundary:
     provider_channel_writable: bool = False
     readable_host_paths: tuple[Path, ...] = ()
     tmp_size_bytes: int = DEFAULT_TMP_SIZE_BYTES
+    # Coordinator-owned directory outside the repository; required by
+    # build_argv() whenever a writable mount is a regular file (see stage()).
+    staging_root: Path | None = None
+
+
+@dataclass(frozen=True)
+class StagedFile:
+    """One authorized repository file and its staged copy."""
+
+    source: Path
+    staged: Path
+    sha256: str
+    # (st_dev, st_ino, st_size, st_mtime_ns) of ``source`` when it was staged.
+    identity: tuple[int, int, int, int]
+
+
+@dataclass(frozen=True)
+class Staging:
+    """What ``stage()`` created; consumed by ``carry_back()``."""
+
+    root: Path
+    # (real repository directory, staged directory shown in its place)
+    views: tuple[tuple[Path, Path], ...]
+    files: tuple[StagedFile, ...]
 
 
 def _real_path(path: Path) -> Path:
@@ -156,6 +206,7 @@ def validate(
     provider_channel_writable: bool = False,
     readable_host_paths: Sequence[Path] = (),
     tmp_size_bytes: int = DEFAULT_TMP_SIZE_BYTES,
+    staging_root: Path | None = None,
 ) -> ValidatedBoundary:
     executable = shutil.which(binary)
     if not executable or not os.path.isfile(executable) or not os.access(executable, os.X_OK):
@@ -169,6 +220,15 @@ def validate(
     git_entry = repository / ".git"
     if not repository.is_dir() or git_entry.is_symlink() or not (git_entry.is_dir() or git_entry.is_file()):
         raise BoundaryConfigurationError("repository must contain a real .git directory or file")
+    if git_entry.is_file():
+        try:
+            mask_is_device = stat.S_ISCHR(os.stat(GIT_FILE_MASK_SOURCE).st_mode)
+        except OSError:
+            mask_is_device = False
+        if not mask_is_device:
+            raise BoundaryConfigurationError(
+                f"a file-form .git is masked with {GIT_FILE_MASK_SOURCE}, which is not a character device here"
+            )
     checked = []
     destinations: list[PurePosixPath] = []
     for mount in mounts:
@@ -272,43 +332,238 @@ def validate(
         destinations.append(dest)
         resolved_readable_host_paths.append(resolved)
 
+    resolved_staging_root: Path | None = None
+    if staging_root is not None:
+        if Path(staging_root).is_symlink():
+            raise BoundaryConfigurationError("staging root must not be a symlink")
+        resolved_staging_root = _check_outside_source(staging_root, kind="staging root")
+        if not resolved_staging_root.is_dir():
+            raise BoundaryConfigurationError("staging root must be a directory")
+        for other, kind in ((resolved_external_scratch, "external scratch root"),
+                            (resolved_provider_channel, "provider channel directory"),
+                            *((path, "provider authentication path") for path in resolved_readable_host_paths)):
+            if other is not None:
+                _check_no_overlap(resolved_staging_root, other, f"staging root overlaps the {kind}")
+
     return ValidatedBoundary(
         repository, tuple(checked), executable, resolved_external_scratch,
         resolved_provider_channel, bool(provider_channel_writable),
-        tuple(resolved_readable_host_paths), tmp_size_bytes,
+        tuple(resolved_readable_host_paths), tmp_size_bytes, resolved_staging_root,
     )
 
 
-def build_argv(boundary: ValidatedBoundary, command: Sequence[str], *, status_fd: int | None = None) -> list[str]:
-    # Revalidate at the execution boundary; callers cannot bypass validation by
-    # directly constructing the public dataclass.
-    boundary = validate(
+def _revalidated(boundary: ValidatedBoundary) -> ValidatedBoundary:
+    """Revalidate at an execution step; callers cannot bypass validation by
+    directly constructing the public dataclass."""
+    return validate(
         boundary.repository, boundary.mounts, binary=boundary.binary,
         external_scratch=boundary.external_scratch,
         provider_channel=boundary.provider_channel,
         provider_channel_writable=boundary.provider_channel_writable,
         readable_host_paths=boundary.readable_host_paths,
         tmp_size_bytes=boundary.tmp_size_bytes,
+        staging_root=boundary.staging_root,
     )
-    if not command or not command[0] or any(not isinstance(arg, str) for arg in command):
-        raise BoundaryConfigurationError("command must contain a nonempty executable and string arguments")
-    if status_fd is not None and (not isinstance(status_fd, int) or isinstance(status_fd, bool) or status_fd < 0):
-        raise BoundaryConfigurationError("status_fd must be a non-negative integer file descriptor")
-    if status_fd == _GIT_FILE_MASK_FD:
-        # The .git-file masking wrapper below reopens this exact fd number to
-        # /dev/null immediately before exec-ing into bwrap; letting the
-        # caller's started-signal pipe land on the same number would have the
-        # wrapper silently close the Coordinator's own pipe out from under it.
-        raise BoundaryConfigurationError(
-            f"status_fd must not reuse the reserved .git-file-mask descriptor ({_GIT_FILE_MASK_FD})"
-        )
-    args = ['--die-with-parent']
-    if status_fd is not None:
-        # bwrap writes JSON status documents to this fd from the outer,
-        # trusted bwrap process itself; see execution_launcher.StartedSignal.
-        args += ['--json-status-fd', str(status_fd)]
-    args += ['--dev', '/dev', '--proc', '/proc', '--unshare-pid', '--new-session',
-             '--ro-bind', '/usr', '/usr']
+
+
+def _staged_views(boundary: ValidatedBoundary) -> tuple[tuple[Path, tuple[Path, ...]], ...]:
+    """Writable regular-file grants grouped by their directory, shallowest
+    directory first (so a deeper view is mounted on top of a shallower one)."""
+    groups: dict[Path, list[Path]] = {}
+    for mount in boundary.mounts:
+        if mount.mode is MountMode.WRITABLE and mount.source is not None and mount.source.is_file():
+            groups.setdefault(mount.source.parent, []).append(mount.source)
+    ordered = sorted(groups, key=lambda directory: (len(directory.parts), str(directory)))
+    return tuple((directory, tuple(sorted(groups[directory]))) for directory in ordered)
+
+
+def _staged_view_path(staging_root: Path, index: int) -> Path:
+    return staging_root / f"view-{index}"
+
+
+def requires_staging(boundary: ValidatedBoundary) -> bool:
+    """Whether any writable grant is a regular file (see the module docstring)."""
+    return bool(_staged_views(boundary))
+
+
+def _file_identity(info: os.stat_result) -> tuple[int, int, int, int]:
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+
+
+def _copy_into_new_file(source: Path, target: Path) -> tuple[str, os.stat_result]:
+    """Copy one regular, single-link file into a new file; returns the
+    content digest and the source's stat as read through the open descriptor."""
+    digest = hashlib.sha256()
+    source_fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    try:
+        info = os.fstat(source_fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise BoundaryConfigurationError(f"writable file grant is not a single-link regular file: {source}")
+        target_fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            while chunk := os.read(source_fd, 1 << 20):
+                digest.update(chunk)
+                view = memoryview(chunk)
+                while view:
+                    view = view[os.write(target_fd, view):]
+            os.fchmod(target_fd, stat.S_IMODE(info.st_mode))
+        finally:
+            os.close(target_fd)
+    finally:
+        os.close(source_fd)
+    os.utime(target, ns=(info.st_atime_ns, info.st_mtime_ns), follow_symlinks=False)
+    return digest.hexdigest(), info
+
+
+def stage(boundary: ValidatedBoundary) -> Staging:
+    """Populate ``boundary.staging_root`` (an existing, empty directory) with
+    one staged directory per directory holding writable file grants, each
+    containing a copy of exactly those files. Call before ``build_argv()``;
+    nothing in the repository is changed."""
+    boundary = _revalidated(boundary)
+    root = boundary.staging_root
+    if root is None:
+        raise BoundaryConfigurationError("writable file grants require a staging root")
+    with os.scandir(root) as entries:
+        if any(True for _ in entries):
+            raise BoundaryConfigurationError(f"staging root must be empty: {root}")
+    views: list[tuple[Path, Path]] = []
+    files: list[StagedFile] = []
+    for index, (directory, sources) in enumerate(_staged_views(boundary)):
+        target = _staged_view_path(root, index)
+        target.mkdir(mode=0o700)
+        os.chmod(target, stat.S_IMODE(directory.stat().st_mode) | stat.S_IRWXU)
+        for source in sources:
+            staged = target / source.name
+            digest, info = _copy_into_new_file(source, staged)
+            if _file_identity(os.lstat(source)) != _file_identity(info):
+                raise BoundaryConfigurationError(f"writable file grant changed while it was staged: {source}")
+            files.append(StagedFile(source, staged, digest, _file_identity(info)))
+        views.append((directory, target))
+    return Staging(root, tuple(views), tuple(files))
+
+
+def _staged_result_digest(staged: Path) -> tuple[str | None, str | None]:
+    """(digest, refusal) of a staged file as the provider left it."""
+    try:
+        fd = os.open(staged, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return None, "was removed inside the view"
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            return None, "was replaced by a symlink inside the view"
+        return None, f"cannot be read back ({error.strerror})"
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return None, "was replaced by a non-regular file inside the view"
+        if info.st_nlink != 1:
+            return None, "has hardlink aliases inside the view"
+        digest = hashlib.sha256()
+        while chunk := os.read(fd, 1 << 20):
+            digest.update(chunk)
+        return digest.hexdigest(), None
+    finally:
+        os.close(fd)
+
+
+def _copy_back(item: StagedFile) -> str | None:
+    """Write the staged content into the unchanged repository file in place
+    (same inode, mode and name); returns a refusal note or None."""
+    try:
+        current = os.lstat(item.source)
+    except OSError:
+        return "repository file disappeared during the invocation"
+    if (not stat.S_ISREG(current.st_mode) or current.st_nlink != 1
+            or _file_identity(current) != item.identity):
+        return "repository file changed on the host during the invocation"
+    try:
+        source_fd = os.open(item.staged, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError as error:
+        return f"staged file cannot be read back ({error.strerror})"
+    try:
+        target_fd = os.open(item.source, os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            while chunk := os.read(source_fd, 1 << 20):
+                view = memoryview(chunk)
+                while view:
+                    view = view[os.write(target_fd, view):]
+        finally:
+            os.close(target_fd)
+    except OSError as error:
+        return f"repository file could not be written ({error.strerror})"
+    finally:
+        os.close(source_fd)
+    return None
+
+
+def carry_back(staging: Staging) -> tuple[str, ...]:
+    """After the confined process has exited: copy each authorized file's
+    staged result back into the repository when it changed and is still a
+    single-link regular file, and the repository file itself is unchanged
+    since staging. Never raises; returns bounded, human-readable notes on
+    everything that was refused or discarded (untrusted operational
+    diagnostics, never evidence)."""
+    notes: list[str] = []
+    for item in staging.files:
+        try:
+            digest, refusal = _staged_result_digest(item.staged)
+            if refusal is None and digest != item.sha256:
+                refusal = _copy_back(item)
+        except OSError as error:
+            refusal = f"cannot be read back ({error.strerror})"
+        if refusal is not None:
+            notes.append(f"execution boundary: authorized file not carried back, staged copy {refusal}: {item.source}")
+    for directory, staged in staging.views:
+        try:
+            real_names = set(os.listdir(directory))
+            staged_names = set(os.listdir(staged))
+        except OSError as error:
+            notes.append(f"execution boundary: cannot inspect staged view of {directory} ({error.strerror})")
+            continue
+        for name in sorted(staged_names - real_names):
+            notes.append(
+                "execution boundary: discarded an entry created inside the view that is not an "
+                f"authorized file (not copied to the repository): {directory / name}"
+            )
+    if len(notes) > _MAX_STAGING_NOTES:
+        notes = [*notes[:_MAX_STAGING_NOTES], f"execution boundary: {len(notes) - _MAX_STAGING_NOTES} more notes omitted"]
+    return tuple(notes)
+
+
+def discard_staging(root: Path) -> None:
+    """Remove a staging root and everything in it, without following
+    symlinks; never raises. Safe after exit: the view's mounts live only in
+    the confined mount namespace, so the host directory holds nothing but
+    the staged copies, bwrap's empty mount points and what the provider
+    created there."""
+    try:
+        shutil.rmtree(root)
+        return
+    except FileNotFoundError:
+        return
+    except OSError:
+        pass
+    # The provider may have removed owner permissions on directories it
+    # could write; restore them (never following symlinks) and retry once.
+    try:
+        os.chmod(root, stat.S_IRWXU)
+        for dirpath, dirnames, _ in os.walk(root):
+            for name in dirnames:
+                path = os.path.join(dirpath, name)
+                if not os.path.islink(path):
+                    os.chmod(path, stat.S_IRWXU)
+    except OSError:
+        pass
+    shutil.rmtree(root, ignore_errors=True)
+
+
+def _system_view_args() -> list[str]:
+    """The generated, read-only system view every invocation gets: devices,
+    a fresh /proc in its own PID namespace, /usr and the /bin family, and the
+    narrow /etc entries. Shared by build_argv() and probe_system_view()."""
+    args = ['--dev', '/dev', '--proc', '/proc', '--unshare-pid', '--new-session',
+            '--ro-bind', '/usr', '/usr']
     for path in ('/bin', '/sbin', '/lib', '/lib64'):
         if os.path.islink(path):
             args += ['--symlink', os.readlink(path), path]
@@ -317,18 +572,82 @@ def build_argv(boundary: ValidatedBoundary, command: Sequence[str], *, status_fd
     for path in GENERATED_ETC_READONLY:
         if os.path.exists(path):
             args += ['--ro-bind', path, path]
+    return args
+
+
+# Started inside the generated system view by the boundary preflight probe.
+PROBE_COMMAND = '/bin/true'
+
+
+def probe_system_view_argv(binary: str) -> list[str]:
+    """The preflight probe: start ``PROBE_COMMAND`` in exactly the system view
+    a real launch uses (bwrap creates the user namespace an unprivileged
+    launch needs), so a host where the probe passes can at least construct
+    that view."""
+    return [binary, '--die-with-parent', *_system_view_args(), '--remount-ro', '/', '--', PROBE_COMMAND]
+
+
+def probe_system_view(binary: str, *, timeout_seconds: float = 60.0) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run(probe_system_view_argv(binary), capture_output=True, check=False, timeout=timeout_seconds)
+
+
+def build_argv(boundary: ValidatedBoundary, command: Sequence[str], *, status_fd: int | None = None) -> list[str]:
+    boundary = _revalidated(boundary)
+    if not command or not command[0] or any(not isinstance(arg, str) for arg in command):
+        raise BoundaryConfigurationError("command must contain a nonempty executable and string arguments")
+    if status_fd is not None and (not isinstance(status_fd, int) or isinstance(status_fd, bool) or status_fd < 0):
+        raise BoundaryConfigurationError("status_fd must be a non-negative integer file descriptor")
+    staged_views = _staged_views(boundary)
+    if staged_views and boundary.staging_root is None:
+        raise BoundaryConfigurationError(
+            "a writable file grant requires a staging root (stage() before build_argv()); "
+            "a file bind mount would refuse the provider's atomic replace"
+        )
+    args = ['--die-with-parent']
+    if status_fd is not None:
+        # bwrap writes JSON status documents to this fd from the outer,
+        # trusted bwrap process itself; see execution_launcher.StartedSignal.
+        args += ['--json-status-fd', str(status_fd)]
+    args += _system_view_args()
     repository = str(boundary.repository)
     args += ['--ro-bind', repository, repository]
-    git_entry = boundary.repository / '.git'
+    # Staged views (see stage()): the directory of each writable file grant
+    # is shown as its staging directory, writable, so a temporary sibling and
+    # a rename onto the (unmounted) staged copy work. Every other entry of the
+    # real directory is bound read-only on top -- a mount point, so it can be
+    # neither written, removed nor renamed over -- and symlinks are recreated
+    # as symlinks (resolved inside the view, as before), never followed on
+    # the host. The real directory itself is never bound writable.
+    for index, (directory, sources) in enumerate(staged_views):
+        staged = _staged_view_path(boundary.staging_root, index)
+        authorized = {source.name for source in sources}
+        if not all((staged / name).is_file() and not (staged / name).is_symlink() for name in authorized):
+            raise BoundaryConfigurationError(f"writable file grants of {directory} are not staged")
+        args += ['--bind', str(staged), str(directory)]
+        try:
+            with os.scandir(directory) as entries:
+                siblings = sorted((entry.name, entry.is_symlink()) for entry in entries)
+        except OSError as exc:
+            raise BoundaryConfigurationError(f"cannot list the directory of a writable file grant: {directory}") from exc
+        for name, is_symlink in siblings:
+            if name in authorized or (directory == boundary.repository and name == '.git'):
+                continue  # .git is masked below, never bound from the repository
+            path = str(directory / name)
+            if is_symlink:
+                args += ['--symlink', os.readlink(path), path]
+            else:
+                args += ['--ro-bind', path, path]
+    # After the staged views, so a staged repository root is masked too.
     git_dest = f"{repository}/.git"
-    git_is_file = git_entry.is_file()
-    if git_is_file:
-        args += ['--ro-bind-data', str(_GIT_FILE_MASK_FD), git_dest]
+    if (boundary.repository / '.git').is_file():
+        args += ['--ro-bind', GIT_FILE_MASK_SOURCE, git_dest]
     else:
         args += ['--tmpfs', git_dest, '--remount-ro', git_dest]
     for mount in boundary.mounts:
         if mount.mode is MountMode.SCRATCH:
             args += ['--size', str(boundary.tmp_size_bytes), '--tmpfs', str(mount.destination)]
+        elif mount.mode is MountMode.WRITABLE and mount.source.is_file():
+            continue  # shown through its staged view above
         else:
             args += ['--bind' if mount.mode is MountMode.WRITABLE else '--ro-bind', str(mount.source), str(mount.destination)]
     if boundary.provider_channel is not None:
@@ -346,14 +665,6 @@ def build_argv(boundary: ValidatedBoundary, command: Sequence[str], *, status_fd
     # the private /tmp or the external scratch bound above.
     args += ['--remount-ro', '/']
     args += ['--chdir', repository, '--', *command]
-    if git_is_file:
-        # The file-shaped .git case masks it with an empty, read-only regular
-        # file via --ro-bind-data, which reads from an already-open FD rather
-        # than a Mount source. Open that FD to empty (/dev/null) content in a
-        # tiny wrapping shell and exec into the real bwrap binary -- same PID,
-        # same process group, same session -- so no process-handling property
-        # of either adapter changes.
-        return ['/bin/sh', '-c', f'exec {_GIT_FILE_MASK_FD}</dev/null && exec "$0" "$@"', boundary.binary, *args]
     return [boundary.binary, *args]
 
 
@@ -363,9 +674,23 @@ def run(
     """Run only through bwrap, returning its status and unmodified output bytes.
 
     ``status_fd``, when given, is passed through to the spawned process (so
-    bwrap itself, not a descendant, can write to it) and is otherwise this
-    function's only difference from an unconfigured invocation.
+    bwrap itself, not a descendant, can write to it). When a writable grant
+    is a regular file and the caller supplied no staging root, a private one
+    is created, carried back after exit and removed (staging notes are not
+    returned here; use stage()/carry_back() directly to observe them).
     """
-    argv = build_argv(boundary, command, status_fd=status_fd)
     pass_fds = (status_fd,) if status_fd is not None else ()
-    return subprocess.run(argv, capture_output=True, check=False, pass_fds=pass_fds)
+    boundary = _revalidated(boundary)
+    if boundary.staging_root is not None or not requires_staging(boundary):
+        argv = build_argv(boundary, command, status_fd=status_fd)
+        return subprocess.run(argv, capture_output=True, check=False, pass_fds=pass_fds)
+    root = Path(tempfile.mkdtemp(prefix=STAGING_PREFIX)).resolve()
+    try:
+        staged_boundary = _revalidated(replace(boundary, staging_root=root))
+        staging = stage(staged_boundary)
+        argv = build_argv(staged_boundary, command, status_fd=status_fd)
+        result = subprocess.run(argv, capture_output=True, check=False, pass_fds=pass_fds)
+        carry_back(staging)
+        return result
+    finally:
+        discard_staging(root)

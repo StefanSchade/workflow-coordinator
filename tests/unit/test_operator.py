@@ -2895,3 +2895,40 @@ def test_pinned_text_reads_committed_revision_not_worktree_content(repository: P
     commit(repository)
     assert _pinned_text(repository, baseline, "task.txt", context="task") == "pinned task\n"
     assert (repository / "task.txt").read_text() == "later committed task\n"
+
+
+def test_failing_boundary_probe_refuses_a_fresh_run_before_any_state_root_or_run_exists(
+    repository: Path, tmp_path: Path, monkeypatch, capsys
+):
+    """BUG-WFC-BOUNDARY-REVIEW-ARTIFACT-AND-NESTED-CLAUDE, defect C: with
+    ``boundary: bubblewrap`` the system-view probe runs before the state root
+    is created. A failing probe is a named OPERATOR ERROR (exit 2) with no
+    state root, no persisted Run and no provider start -- the shape the Front
+    Door classifies as ``engine_exited_before_state`` -- instead of a state
+    root holding a registered checkout but no Run, which it classified as
+    ``inconsistent``."""
+    state = tmp_path / "boundary-state"
+    marker = tmp_path / "provider-ran"
+    provider = fake(tmp_path, f"import pathlib\npathlib.Path({str(marker)!r}).write_text('ran')\n")
+    command = args(repository, state, str(provider))
+    binding_path = Path(command[command.index("--execution-bindings") + 1])
+    binding_path.write_text(binding_path.read_text() + "boundary: bubblewrap\n")
+    real_which = shutil.which
+    monkeypatch.setattr(
+        operator.shutil, "which",
+        lambda name, *rest, **options: "/usr/bin/bwrap" if name == "bwrap" else real_which(name, *rest, **options),
+    )
+    probed = []
+
+    def failing_probe(binary, **kwargs):
+        probed.append(binary)
+        return subprocess.CompletedProcess([binary], 1, b"", b"bwrap: execvp /bin/true: No such file or directory\n")
+
+    monkeypatch.setattr(operator.execution_boundary, "probe_system_view", failing_probe)
+    assert main(command) == 2
+    error = capsys.readouterr().err
+    assert ("OPERATOR ERROR: execution boundary selected but the bwrap preflight probe could not start "
+            "/bin/true in the generated system view (bwrap exit 1): bwrap: execvp /bin/true") in error
+    assert probed == ["/usr/bin/bwrap"]
+    assert not state.exists()
+    assert not marker.exists()

@@ -1,4 +1,5 @@
 import os
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -6,7 +7,7 @@ import pytest
 from workflow_coordinator.execution_boundary import BoundaryConfigurationError
 from workflow_coordinator.execution_launcher import (
     AbsentWritableScopeEntryError, BoundaryGrant, LaunchPlan, StartedSignal, close_started_signal_write_end,
-    derive_boundary_grant, direct_grant, normalized_writable_scope,
+    derive_boundary_grant, direct_grant, finish, normalized_writable_scope,
     open_started_signal, prepare, prepare_bubblewrap, prepare_direct, provider_started,
 )
 
@@ -265,6 +266,82 @@ def test_provider_started_true_for_a_nonzero_exit_code_document():
         assert provider_started(signal) is True
     finally:
         os.close(read_fd)
+
+
+def test_prepare_bubblewrap_stages_an_existing_file_grant_and_finish_carries_it_back(tmp_path: Path):
+    """BUG-WFC-BOUNDARY-REVIEW-ARTIFACT-AND-NESTED-CLAUDE: an existing file
+    grant (a repeated review's artifact) gets a private staging directory
+    outside the repository; ``finish`` carries a changed copy back, names an
+    unauthorized new entry, and removes the staging directory."""
+    repo = tmp_path / 'repo'
+    (repo / 'docs' / 'reviews').mkdir(parents=True)
+    (repo / '.git').mkdir()
+    artifact = repo / 'docs' / 'reviews' / 'broad.adoc'
+    artifact.write_text('first\n')
+    grant = derive_boundary_grant(
+        mode="bubblewrap", repository=repo, authorized_scope=("docs/reviews/broad.adoc",),
+        artifact_paths=("docs/reviews/broad.adoc",),
+    )
+    assert grant.writable_repository_paths == ("docs/reviews/broad.adoc",)
+    read_fd, write_fd = os.pipe()
+    try:
+        prepared = prepare(LaunchPlan(grant, ("/bin/true",), None, None, status_fd=write_fd))
+    finally:
+        os.close(read_fd)
+        os.close(write_fd)
+    staging = prepared.staging
+    assert staging is not None and staging.root.is_dir()
+    assert staging.root.name.startswith("wfc-boundary-staging-")
+    assert repo not in staging.root.parents
+    assert (staging.root.stat().st_mode & 0o777) == 0o700
+    view = staging.views[0][1]
+    assert ("--bind", str(view), str(artifact.parent)) in {
+        prepared.argv[i:i + 3] for i in range(len(prepared.argv) - 2)}
+    staged = staging.files[0].staged
+    staged.write_text('second\n')
+    (view / 'unauthorized.adoc').write_text('x')
+    notes = finish(prepared)
+    assert artifact.read_text() == 'second\n'
+    assert not (artifact.parent / 'unauthorized.adoc').exists()
+    assert len(notes) == 1 and notes[0].endswith(str(artifact.parent / 'unauthorized.adoc'))
+    assert not staging.root.exists()
+    assert finish(None) == ()
+
+
+def test_prepare_bubblewrap_without_a_file_grant_creates_no_staging(tmp_path: Path):
+    (tmp_path / '.git').mkdir()
+    (tmp_path / 'src').mkdir()
+    grant = BoundaryGrant(mode="bubblewrap", repository=tmp_path, writable_repository_paths=("src",))
+    read_fd, write_fd = os.pipe()
+    try:
+        prepared = prepare(LaunchPlan(grant, ("/bin/true",), None, None, status_fd=write_fd))
+    finally:
+        os.close(read_fd)
+        os.close(write_fd)
+    assert prepared.staging is None
+    assert finish(prepared) == ()
+
+
+def test_prepare_bubblewrap_refuses_a_staging_location_inside_the_repository(tmp_path: Path, monkeypatch):
+    """The staging directory is created in the Coordinator's temporary
+    directory; if that lies inside the repository the launch is refused by
+    name and nothing is left behind."""
+    repo = tmp_path / 'repo'
+    (repo / 'docs').mkdir(parents=True)
+    (repo / '.git').mkdir()
+    (repo / 'docs' / 'a.adoc').write_text('a')
+    inside = repo / 'tmp'
+    inside.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(inside))
+    grant = BoundaryGrant(mode="bubblewrap", repository=repo, writable_repository_paths=("docs/a.adoc",))
+    read_fd, write_fd = os.pipe()
+    try:
+        with pytest.raises(BoundaryConfigurationError, match="staging root overlaps the repository"):
+            prepare(LaunchPlan(grant, ("/bin/true",), None, None, status_fd=write_fd))
+    finally:
+        os.close(read_fd)
+        os.close(write_fd)
+    assert list(inside.iterdir()) == []
 
 
 def test_prepare_bubblewrap_with_an_invalid_grant_refuses_before_any_process(tmp_path: Path):

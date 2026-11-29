@@ -115,6 +115,27 @@ def _boundary_authentication_path() -> Path | None:
 _VIEW_VISIBLE_ROOTS = ("/usr", "/bin", "/sbin", "/lib", "/lib64")
 
 
+def _probe_boundary_system_view() -> None:
+    """Start ``/bin/true`` inside the very system view a real launch builds
+    (`execution_boundary.probe_system_view`); a named refusal otherwise. The
+    message reports bwrap's own diagnostic and does not guess its cause."""
+    bwrap_path = shutil.which("bwrap")
+    if not bwrap_path:
+        raise OperatorPreflightError("execution boundary selected but 'bwrap' does not resolve to an executable")
+    try:
+        probe = execution_boundary.probe_system_view(bwrap_path)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise OperatorPreflightError(
+            f"execution boundary selected but the bwrap preflight probe could not be run: {error}"
+        ) from error
+    if probe.returncode != 0:
+        raise OperatorPreflightError(
+            "execution boundary selected but the bwrap preflight probe could not start "
+            f"{execution_boundary.PROBE_COMMAND} in the generated system view (bwrap exit "
+            f"{probe.returncode}): " + probe.stderr.decode(errors="replace").strip()
+        )
+
+
 def _preflight_boundary(grant: BoundaryGrant, binding: ExecutionBinding, executable: str) -> None:
     """Named, fail-closed checks run only when the boundary is selected.
 
@@ -123,17 +144,7 @@ def _preflight_boundary(grant: BoundaryGrant, binding: ExecutionBinding, executa
     """
     if grant.mode == "direct":
         return
-    bwrap_path = shutil.which("bwrap")
-    if not bwrap_path:
-        raise OperatorPreflightError("execution boundary selected but 'bwrap' does not resolve to an executable")
-    probe = subprocess.run(
-        [bwrap_path, "--unshare-user", "--dev", "/dev", "--", "/bin/true"], capture_output=True,
-    )
-    if probe.returncode != 0:
-        raise OperatorPreflightError(
-            "execution boundary selected but an unprivileged user namespace could not be created: "
-            + probe.stderr.decode(errors="replace").strip()
-        )
+    _probe_boundary_system_view()
     git_entry = grant.repository / ".git"
     if not grant.repository.is_dir() or git_entry.is_symlink() or not (git_entry.is_dir() or git_entry.is_file()):
         raise OperatorPreflightError(
@@ -2129,6 +2140,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             if run.run_id == successor_provenance.predecessor_run_id:
                 raise OperatorPreflightError("successor Run identity must differ from its predecessor")
             run = replace(run, successor_provenance=successor_provenance)
+        if execution_configuration.boundary == execution_launcher.BUBBLEWRAP:
+            # Before the state root exists: a host that cannot build the
+            # boundary's system view is refused here (OPERATOR ERROR, exit 2)
+            # with no Run persisted, rather than after checkout registration,
+            # where the same refusal left a state root without a Run.
+            _probe_boundary_system_view()
         coordinator_identity = implementation_identity()
         state_root.mkdir(parents=True)
         plan = {"coordinator": coordinator_identity, "schema_version": 2, "repository": str(repository), "expected_baseline": args.expected_head,

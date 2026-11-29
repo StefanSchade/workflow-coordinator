@@ -1,24 +1,43 @@
 import os
+from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from unittest.mock import patch
 
 import pytest
 
 from workflow_coordinator.execution_boundary import (
-    BoundaryConfigurationError, EXTERNAL_SCRATCH_DESTINATION, Mount, MountMode, build_argv, run, validate,
+    BoundaryConfigurationError, EXTERNAL_SCRATCH_DESTINATION, GIT_FILE_MASK_SOURCE, PROBE_COMMAND, Mount,
+    MountMode, build_argv, carry_back, discard_staging, probe_system_view_argv, run, stage, validate,
 )
 
 
 def test_file_grant_is_exact_and_invalid_config_never_spawns(tmp_path: Path):
+    """Changed deliberately with BUG-WFC-BOUNDARY-REVIEW-ARTIFACT-AND-NESTED-CLAUDE:
+    this asserted ``--bind file file``, a file bind mount that refuses the
+    provider's atomic replace. The grant is still exactly the file: its
+    directory (here the repository root) is shown as the staged view, the
+    file itself is never bound, neither directory is bound writable from the
+    repository, and every neighbour -- but never `.git` -- is bound read-only."""
     (tmp_path / '.git').mkdir()
     file = tmp_path / 'file'
     file.write_text('data')
+    (tmp_path / 'neighbour').write_text('n')
     scratch = Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)
     grant = Mount(file, PurePosixPath(str(file)), MountMode.WRITABLE)
     boundary = validate(tmp_path, [grant, scratch])
-    argv = build_argv(boundary, ['/usr/bin/cat', str(file)])
-    index = argv.index('--bind')
-    assert argv[index:index + 3] == ['--bind', str(file), str(file)]
+    with pytest.raises(BoundaryConfigurationError, match='staging root'):
+        build_argv(boundary, ['/usr/bin/cat', str(file)])
+    staging_root = tmp_path.parent / f'{tmp_path.name}-staging'
+    staging_root.mkdir()
+    staged = replace(boundary, staging_root=staging_root)
+    stage(staged)
+    argv = build_argv(staged, ['/usr/bin/cat', str(file)])
+    binds = [argv[i:i + 3] for i, arg in enumerate(argv) if arg == '--bind']
+    assert binds == [['--bind', str(staging_root / 'view-0'), str(tmp_path)]]
+    assert ['--ro-bind', str(tmp_path / 'neighbour'), str(tmp_path / 'neighbour')] == \
+        argv[argv.index(str(tmp_path / 'neighbour')) - 1:argv.index(str(tmp_path / 'neighbour')) + 2]
+    assert str(tmp_path / '.git') not in [argv[i + 1] for i, arg in enumerate(argv) if arg == '--ro-bind']
+    assert argv.index('--tmpfs', argv.index(binds[0][1])) == argv.index(f'{tmp_path}/.git') - 1
     link = tmp_path / 'link'
     link.symlink_to(file)
     bad = [
@@ -41,14 +60,180 @@ def test_file_grant_is_exact_and_invalid_config_never_spawns(tmp_path: Path):
 
 def test_git_file_shaped_worktree_is_accepted(tmp_path: Path):
     """A linked Git worktree's `.git` is a regular file; validate() accepts it
-    and build_argv() masks it with the FD-backed ro-bind-data wrapper."""
+    and build_argv() masks it with a read-only bind of /dev/null.
+
+    Changed deliberately with BUG-WFC-BOUNDARY-REVIEW-ARTIFACT-AND-NESTED-CLAUDE:
+    this asserted the former FD-backed ``--ro-bind-data`` mask behind a
+    wrapping ``/bin/sh``; that mask's source is a file bwrap deletes, so a
+    nested sandbox cannot bind the masked path again. No wrapper, no
+    data-backed mount and no reserved descriptor remain."""
     (tmp_path / '.git').write_text('gitdir: /elsewhere/.git/worktrees/x\n')
     boundary = validate(tmp_path, [Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)])
     argv = build_argv(boundary, ['/bin/true'])
-    assert argv[:3] == ['/bin/sh', '-c', 'exec 9</dev/null && exec "$0" "$@"']
-    assert argv[3] == boundary.binary
-    index = argv.index('--ro-bind-data')
-    assert argv[index:index + 3] == ['--ro-bind-data', '9', f"{tmp_path}/.git"]
+    assert argv[0] == boundary.binary
+    assert '/bin/sh' not in argv
+    assert not any(arg.endswith('-data') for arg in argv if arg.startswith('--'))
+    index = argv.index(f"{tmp_path}/.git")
+    assert argv[index - 2:index + 1] == ['--ro-bind', GIT_FILE_MASK_SOURCE, f"{tmp_path}/.git"]
+    assert GIT_FILE_MASK_SOURCE == '/dev/null'
+    # Descriptor 9 is no longer reserved by a wrapper, so it is an ordinary
+    # status descriptor now.
+    argv = build_argv(boundary, ['/bin/true'], status_fd=9)
+    assert argv[argv.index('--json-status-fd') + 1] == '9'
+
+
+def _staged_fixture(tmp_path: Path):
+    repo = tmp_path / 'repo'
+    (repo / 'docs' / 'reviews').mkdir(parents=True)
+    (repo / '.git').mkdir()
+    artifact = repo / 'docs' / 'reviews' / 'broad.adoc'
+    artifact.write_text('first\n')
+    (repo / 'docs' / 'reviews' / 'focused.adoc').write_text('neighbour\n')
+    boundary = validate(repo, [Mount(artifact, PurePosixPath(str(artifact)), MountMode.WRITABLE),
+                               Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)])
+    root = tmp_path / 'staging'
+    root.mkdir()
+    staged = replace(boundary, staging_root=root)
+    return repo, artifact, staged, stage(staged)
+
+
+def test_stage_copies_only_the_authorized_file_and_changes_nothing_in_the_repository(tmp_path: Path):
+    repo, artifact, staged, staging = _staged_fixture(tmp_path)
+    before = artifact.stat()
+    view = tmp_path / 'staging' / 'view-0'
+    assert staging.views == ((artifact.parent, view),)
+    assert sorted(p.name for p in view.iterdir()) == ['broad.adoc']
+    assert (view / 'broad.adoc').read_text() == 'first\n'
+    assert (view / 'broad.adoc').stat().st_ino != before.st_ino
+    assert artifact.stat().st_mtime_ns == before.st_mtime_ns
+    assert sorted(p.name for p in artifact.parent.iterdir()) == ['broad.adoc', 'focused.adoc']
+    with pytest.raises(BoundaryConfigurationError, match='must be empty'):
+        stage(staged)
+
+
+def test_carry_back_writes_a_changed_staged_file_in_place_and_skips_an_unchanged_one(tmp_path: Path):
+    repo, artifact, _, staging = _staged_fixture(tmp_path)
+    inode, mtime = artifact.stat().st_ino, artifact.stat().st_mtime_ns
+    assert carry_back(staging) == ()
+    assert artifact.stat().st_mtime_ns == mtime
+    staged_file = staging.files[0].staged
+    replacement = staged_file.with_name('broad.adoc.tmp.1.2')
+    replacement.write_text('second\n')
+    os.replace(replacement, staged_file)
+    assert carry_back(staging) == ()
+    assert artifact.read_text() == 'second\n'
+    assert artifact.stat().st_ino == inode
+
+
+@pytest.mark.parametrize('change', ['removed', 'symlink', 'hardlink', 'fifo', 'host-changed'])
+def test_carry_back_refuses_anything_but_an_unaliased_regular_file_over_an_unchanged_original(
+    tmp_path: Path, change: str,
+):
+    repo, artifact, _, staging = _staged_fixture(tmp_path)
+    staged_file = staging.files[0].staged
+    neighbour = repo / 'docs' / 'reviews' / 'focused.adoc'
+    if change == 'removed':
+        staged_file.unlink()
+    elif change == 'symlink':
+        staged_file.unlink()
+        staged_file.symlink_to(neighbour)
+    elif change == 'hardlink':
+        staged_file.write_text('second\n')
+        os.link(staged_file, staged_file.with_name('alias'))
+    elif change == 'fifo':
+        staged_file.unlink()
+        os.mkfifo(staged_file)
+    else:
+        staged_file.write_text('second\n')
+        artifact.write_text('changed on the host\n')
+    notes = carry_back(staging)
+    assert any('not carried back' in note and note.endswith(str(artifact)) for note in notes), notes
+    assert artifact.read_text() == ('changed on the host\n' if change == 'host-changed' else 'first\n')
+    assert neighbour.read_text() == 'neighbour\n'
+
+
+def test_carry_back_names_and_discards_entries_created_in_the_view(tmp_path: Path):
+    repo, artifact, _, staging = _staged_fixture(tmp_path)
+    view = staging.views[0][1]
+    (view / 'focused.adoc').write_text('')  # bwrap's empty mount point for the neighbour
+    (view / 'unauthorized.adoc').write_text('new\n')
+    (view / 'made-dir').mkdir()
+    (view / 'made-dir' / 'deep').write_text('x')
+    (view / 'made-dir').chmod(0)
+    notes = carry_back(staging)
+    assert [note.rsplit(': ', 1)[1] for note in notes] == [
+        str(artifact.parent / 'made-dir'), str(artifact.parent / 'unauthorized.adoc')]
+    assert not (artifact.parent / 'unauthorized.adoc').exists()
+    assert (repo / 'docs' / 'reviews' / 'focused.adoc').read_text() == 'neighbour\n'
+    discard_staging(staging.root)
+    assert not staging.root.exists()
+
+
+def test_staging_root_must_be_a_disjoint_real_directory(tmp_path: Path):
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    (repo / '.git').mkdir()
+    scratch = Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)
+    inside = repo / 'staging'
+    inside.mkdir()
+    external = tmp_path / 'external'
+    (external / 'nested').mkdir(parents=True)
+    real = tmp_path / 'real-staging'
+    real.mkdir()
+    link = tmp_path / 'link-staging'
+    link.symlink_to(real)
+    with pytest.raises(BoundaryConfigurationError, match='repository'):
+        validate(repo, [scratch], staging_root=inside)
+    with pytest.raises(BoundaryConfigurationError, match='external scratch'):
+        validate(repo, [scratch], external_scratch=external, staging_root=external / 'nested')
+    with pytest.raises(BoundaryConfigurationError, match='symlink'):
+        validate(repo, [scratch], staging_root=link)
+    with pytest.raises(BoundaryConfigurationError):
+        validate(repo, [scratch], staging_root=tmp_path / 'missing')
+    assert validate(repo, [scratch], staging_root=real).staging_root == real
+
+
+def test_staged_views_nest_shallowest_first_and_keep_symlinks_as_symlinks(tmp_path: Path):
+    repo = tmp_path / 'repo'
+    (repo / 'docs' / 'reviews').mkdir(parents=True)
+    (repo / '.git').mkdir()
+    shallow, deep = repo / 'docs' / 'index.adoc', repo / 'docs' / 'reviews' / 'broad.adoc'
+    shallow.write_text('i')
+    deep.write_text('b')
+    (repo / 'docs' / 'reviews' / 'link.adoc').symlink_to('../index.adoc')
+    boundary = validate(repo, [Mount(deep, PurePosixPath(str(deep)), MountMode.WRITABLE),
+                               Mount(shallow, PurePosixPath(str(shallow)), MountMode.WRITABLE),
+                               Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)])
+    root = tmp_path / 'staging'
+    root.mkdir()
+    staged = replace(boundary, staging_root=root)
+    stage(staged)
+    argv = build_argv(staged, ['/bin/true'])
+    assert argv.index(str(repo / 'docs')) < argv.index(str(repo / 'docs' / 'reviews'))
+    assert argv[argv.index(str(repo / 'docs')) - 2:argv.index(str(repo / 'docs')) + 1] == [
+        '--bind', str(root / 'view-0'), str(repo / 'docs')]
+    link = str(repo / 'docs' / 'reviews' / 'link.adoc')
+    assert argv[argv.index(link) - 2:argv.index(link) + 1] == ['--symlink', '../index.adoc', link]
+    assert str(repo / 'docs' / 'reviews' / 'broad.adoc') not in argv
+    assert str(repo / 'docs' / 'index.adoc') not in argv
+
+
+def test_probe_uses_exactly_the_launch_system_view(tmp_path: Path):
+    """Defect C: the probe is the launch's own generated system view (shared
+    construction, not a copy) around `/bin/true`, with no extra namespace
+    flag of its own."""
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    (repo / '.git').mkdir()
+    boundary = validate(repo, [Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)])
+    launch = build_argv(boundary, ['/bin/true'])
+    probe = probe_system_view_argv(boundary.binary)
+    assert probe[:2] == [boundary.binary, '--die-with-parent']
+    assert probe[-4:] == ['--remount-ro', '/', '--', PROBE_COMMAND]
+    view = probe[2:-4]
+    assert launch[2:2 + len(view)] == view
+    assert '--unshare-user' not in probe
+    assert ['--ro-bind', '/usr', '/usr'] == view[view.index('/usr') - 1:view.index('/usr') + 2]
 
 
 def test_git_symlink_is_rejected(tmp_path: Path):

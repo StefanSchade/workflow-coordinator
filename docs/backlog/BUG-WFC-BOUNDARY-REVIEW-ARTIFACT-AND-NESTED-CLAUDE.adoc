@@ -173,3 +173,59 @@ Dieser Punkt ist *kein* WFC-Boundary-Fehler und darf bei einer späteren Fortset
 == Fortsetzung nach Runtime-Korrektur
 
 Erst eine korrigierte, passend freigegebene WFC-Runtime und die beiden Schutzwirkungen in einem frischen, isolierten Reproduktionstest prüfen. Danach die erhaltenen Kandidaten und Evidence unverändert mit der Maintainer-Entscheidung für eine kontrollierte Fortsetzung verknüpfen, den `NO_COLOR`-Befund korrigieren und den vollständigen Plan erneut unabhängig reviewen. Keine automatische Wiederaufnahme, keine nachträgliche Bearbeitung von WFC-State oder archivierter Evidence und keine Integration allein aufgrund der vorliegenden Gate-Erfolge.
+
+== Umsetzungsnotiz 2026-11-29 (WI-WFC-BETA2-BDY-001, H001)
+
+Nachtrag unterhalb der unveränderten Aufnahme. *Nichts davon ist unabhängig
+akzeptiert*; Akzeptanz entsteht erst durch die Focused- und Broad-Reviews,
+der Abschluss dieses Tickets bleibt beim Maintainer. Der Commit entsteht durch
+den Coordinator aus dem CommitIntent dieses Hops; sein Hash ist dem Worker
+nicht bekannt und wird hier nicht erfunden. Bericht mit Ursachen, verworfenen
+Alternativen, Sicherheitseigenschaften vorher/nachher, Testliste und
+Live-Qualifikationsverfahren:
+link:../warm_storage/post-beta-planning/wfc_bdy_report.adoc[wfc_bdy_report.adoc].
+
+Geändert::
+* *Fall A:* Ein bestehender, einzeln autorisierter Datei-Grant wird nicht mehr
+  als Datei gemountet. Sein Verzeichnis erscheint als privates, vom
+  Coordinator angelegtes Staging-Verzeichnis außerhalb des Repositorys mit
+  einer Kopie der autorisierten Dateien; alle übrigen Einträge des echten
+  Verzeichnisses liegen schreibgeschützt darüber, Symlinks werden als Symlinks
+  nachgebildet. Nach Prozessende werden nur geänderte autorisierte Dateien
+  zurückgeschrieben, und nur wenn die Kopie eine einfach verlinkte reguläre
+  Datei ist und die Repository-Datei unverändert blieb. Alles andere wird
+  verworfen und als Diagnosenotiz benannt.
+* *Fall B:* Ein dateiförmiges `.git` wird mit einem schreibgeschützten,
+  `nodev`-Bind von `/dev/null` maskiert statt mit `--ro-bind-data`. Die
+  gelöschte Hilfsdatei des alten Masks war die Ursache des
+  `Can't bind mount .../.git`-Fehlers. Weder WFCs Boundary noch Claudes
+  Sandbox wurde abgeschaltet oder gelockert.
+* *Preflight-Befund:* Die Probe startet `/bin/true` in der echten
+  Systemansicht eines Starts (gemeinsame Konstruktion) und meldet `bwrap`s
+  eigene Diagnose. Ein frischer Run führt sie aus, bevor sein State-Root
+  existiert. Die Front Door meldet dann `engine_exited_before_state` statt
+  `inconsistent`. Eine eigene Front-Door-Klassifikation wurde bewusst nicht
+  eingeführt (Folgekandidat).
+
+Belegt vs. abgeleitet::
+Die Ursache von Fall B ist durch den Quelltext der Claude-Sandbox-Runtime
+(sie bindet `<cwd>/.git` auf sich selbst) und die beschriebene Löschung der
+`--ro-bind-data`-Hilfsdatei gestützt. Ein A/B-Test mit echtem Worktree und
+echtem `bwrap` ist enthalten. Alle Tests mit echtem `bwrap` hat der Worker
+*nicht* selbst ausgeführt, weil seine Sandbox keine User-Namespaces erlaubt.
+Maßgeblich ist ihre Ausführung im Task-Check des Coordinators.
+
+Live-Qualifikation::
+*Nicht durchgeführt.* Ein echter Claude-Code-Lauf war im Hop nicht möglich:
+kein Provider-Zugang in der Agent-Sandbox, keine User-Namespaces, und ein
+solcher Lauf wäre kostenpflichtig. Das wiederholbare Verfahren für den
+Operator steht im Bericht. Die Tests bilden Claudes Datei- und Shell-Werkzeuge
+nach. Sie sind keine Live-Qualifikation.
+
+Verbleibende Grenzen::
+In der Staging-Ansicht kann eine nicht autorisierte neue Datei angelegt werden.
+Das Anlegen scheint dort zu gelingen, die Datei wird aber verworfen.
+Modusänderungen gestagter Dateien werden nicht übernommen. Die
+`robust@v1`-Routing-Kette wurde nicht als ein einziger Run, sondern Hop für
+Hop getestet. Der fachliche `NO_COLOR`-Befund von Code Breaker ist nicht Teil
+dieser Commission.
