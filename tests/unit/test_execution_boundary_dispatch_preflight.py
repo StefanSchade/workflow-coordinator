@@ -196,28 +196,73 @@ def test_failing_system_view_probe_is_a_named_refusal_that_does_not_guess_its_ca
 
 
 @pytest.mark.parametrize("adapter_name", ("codex_cli", "claude_cli"), ids=("codex", "claude"))
-def test_worker_scope_naming_an_absent_file_is_refused_by_name_before_any_provider_process_starts(
+def test_worker_scope_naming_an_absent_file_is_a_creation_grant_not_a_refusal(
     tmp_path, monkeypatch, adapter_name,
 ):
-    """F5: a worker-phase ``authorized_scope`` naming one not-yet-existing
-    file, not declared as a durable artifact, is a named preflight refusal
-    on both adapters, reached before the `bwrap`-probing checks in
-    ``_preflight_boundary`` even run (no `bwrap`/namespace mocking is
-    needed here) -- never a silently pre-created directory. Nothing is
-    created in the repository, and the per-invocation provider channel
-    directory is never created either, since grant derivation is wrapped
-    ahead of that creation."""
+    """Changed deliberately with FTR-WFC-EXECUTION-BOUNDARY-FILE-SCOPE-CREATION
+    (was ``..._is_refused_by_name_before_any_provider_process_starts``, the
+    interim F5 refusal): a worker-phase ``authorized_scope`` naming
+    not-yet-existing files, including one below missing directories, is no
+    longer refused at grant derivation on either adapter. The run stops only
+    at the next, unrelated preflight check (`bwrap` mocked absent), so
+    nothing is dispatched; and grant derivation still creates nothing in the
+    repository -- no placeholder file, no pre-created directory."""
     repository = _repository(tmp_path)
     baseline = _git(repository, "rev-parse", "HEAD")
     workflow = profile({"work": replace(
-        phase({"done": route("complete")}), authorized_scope=("src", "new-file.txt"),
+        phase({"done": route("complete")}), authorized_scope=("src", "new-file.txt", "docs/records/new.adoc"),
     )})
+    run = _new_run(repository, workflow, baseline)
+    state = tmp_path / "state"
+    association = register_checkout(state, repository)
+
+    from workflow_coordinator import operator as operator_module
+    monkeypatch.setattr(operator_module.shutil, "which", lambda name: None)
+
+    with pytest.raises(OperatorPreflightError, match="'bwrap' does not resolve") as raised:
+        run_serial_hops(
+            run, workflow, repository, {},
+            state_root=state, association=association,
+            agent_operating_contract=load_agent_operating_contract(), task_payload="task",
+            governing={}, personas={WorkflowRole.WORKER: "fixture worker"}, timeout_seconds=1,
+            executable="fake-provider-never-reached",
+            execution_configuration=_bubblewrap_configuration_for(adapter_name),
+        )
+    assert "writable scope could not be established" not in str(raised.value)
+    run_root = state / "checkouts" / association.checkout_id
+    assert not (run_root / "dispatch.json").exists()
+    assert sorted(p.name for p in repository.glob("*") if p.name != ".git") == ["src"]
+
+
+@pytest.mark.parametrize("adapter_name", ("codex_cli", "claude_cli"), ids=("codex", "claude"))
+@pytest.mark.parametrize("constellation", ("symlink", "below-a-file", "absent-holding-entries"))
+def test_worker_scope_with_an_unsupported_constellation_is_refused_by_name_before_any_provider_process_starts(
+    tmp_path, monkeypatch, adapter_name, constellation,
+):
+    """The fail-closed refusal that remains after file-scope creation: an
+    entry through a symlink, below an existing file, or absent while other
+    entries lie below it is a named preflight refusal on both adapters,
+    reached before the `bwrap`-probing checks in ``_preflight_boundary`` even
+    run. Nothing is created in the repository, and the per-invocation
+    provider channel directory is never created either, since grant
+    derivation is wrapped ahead of that creation."""
+    repository = _repository(tmp_path)
+    (repository / "linked").symlink_to(repository / "src", target_is_directory=True)
+    _git(repository, "add", ".")
+    _git(repository, "commit", "-m", "test: add a symlink")
+    baseline = _git(repository, "rev-parse", "HEAD")
+    entry, scope = {
+        "symlink": ("linked/new.txt", ("linked/new.txt",)),
+        "below-a-file": ("src/a.txt/new.txt", ("src/a.txt/new.txt",)),
+        "absent-holding-entries": ("gen", ("gen", "gen/x.txt")),
+    }[constellation]
+    workflow = profile({"work": replace(phase({"done": route("complete")}), authorized_scope=scope)})
     run = _new_run(repository, workflow, baseline)
     state = tmp_path / "state"
     association = register_checkout(state, repository)
     monkeypatch.delenv("WFC_BOUNDARY_AUTHENTICATION_PATH", raising=False)
 
-    with pytest.raises(OperatorPreflightError, match="new-file.txt"):
+    with pytest.raises(OperatorPreflightError, match=f"writable scope could not be established.*'{entry}'"):
         run_serial_hops(
             run, workflow, repository, {},
             state_root=state, association=association,
@@ -228,8 +273,8 @@ def test_worker_scope_naming_an_absent_file_is_refused_by_name_before_any_provid
         )
     run_root = state / "checkouts" / association.checkout_id
     assert not (run_root / "dispatch.json").exists()
-    assert not (repository / "new-file.txt").exists()
-    assert sorted(p.name for p in repository.glob("*") if p.name != ".git") == ["src"]
+    assert sorted(p.name for p in repository.glob("*") if p.name != ".git") == ["linked", "src"]
+    assert sorted(p.name for p in (repository / "src").iterdir()) == ["a.txt"]
     channel_root = run_root / "provider-channel"
     assert not channel_root.exists() or not any(channel_root.iterdir())
 

@@ -637,3 +637,64 @@ def test_plan_matches_direct_bp2b_compile_and_resolve(repository: Path):
         import hashlib
         assert f"{path}  sha256:{hashlib.sha256(text.encode('utf-8')).hexdigest()}" in out
     assert f"execution envelope digest: sha256:{envelope.digest}" in out
+
+
+# -- FTR-WFC-EXECUTION-BOUNDARY-FILE-SCOPE-CREATION: plan vs dispatch --------
+
+
+def _bubblewrap_plan_args(repository: Path, *scope: str) -> list[str]:
+    """``_plan_args`` against a committed ``boundary: bubblewrap`` Consumer
+    Config, with the given exact scope entries instead of ``src``/``tests``."""
+    _run(["init", "--repository", str(repository), "--scope-ceiling", "src", "--scope-ceiling", "tests"])
+    config = repository / ".wfc" / "config.yaml"
+    config.write_text(config.read_text(encoding="utf-8") + "boundary: bubblewrap\n", encoding="utf-8")
+    git(repository, "add", ".")
+    git(repository, "commit", "-q", "-m", "chore: commit Consumer Config")
+    task_path = repository / "task.md"
+    task_path.write_text(_TASK_TEXT, encoding="utf-8")
+    args = _plan_args(repository, task_path=task_path)
+    index = args.index("--scope")
+    del args[index:index + 4]
+    for entry in reversed(scope):
+        args[index:index] = ["--scope", entry]
+    return args
+
+
+def test_plan_under_bubblewrap_accepts_and_reports_file_exact_creation(repository: Path):
+    """The discrepancy this closes: `wfc plan` accepted a file-exact scope
+    of missing files that the boundary then refused at dispatch. Now the
+    dispatch accepts it, and the preview says how each entry is granted --
+    read-only, nothing created."""
+    args = _bubblewrap_plan_args(repository, "src/app.txt", "src/game/mod.rs", "tests/unit/new_test.txt")
+    tree_before = _tree_snapshot(repository)
+    code, out, err = _run(args)
+    assert code == 0, err
+    assert ("execution boundary (bubblewrap) writable scope at the current checkout, by phase "
+            "(re-derived at every dispatch):") in out
+    assert "  implement: src/app.txt: existing file, writable through a private staged view" in out
+    assert ("  implement: src/game/mod.rs: file to create with 1 missing parent directory, through a private "
+            "staged view, validated creation; no directory write grant") in out
+    assert "  implement: tests/unit/new_test.txt: file to create with 1 missing parent directory" in out
+    assert _tree_snapshot(repository) == tree_before
+    assert not (repository / "src" / "game").exists()
+
+
+def test_plan_under_bubblewrap_refuses_an_initial_scope_the_boundary_cannot_construct(repository: Path):
+    """A truly unconstructible constellation is an operator error at plan
+    time (exit 2, named entry and reason), never a preview that presents the
+    Commission as executable."""
+    (repository / "src" / "linked").symlink_to("../tests", target_is_directory=True)
+    args = _bubblewrap_plan_args(repository, "src/linked/new.txt")
+    code, out, err = _run(args)
+    assert code == 2
+    assert out == ""
+    assert ("wfc plan: execution boundary (bubblewrap) cannot be constructed for the initial phase implement "
+            "at the current checkout: authorized writable scope entry 'src/linked/new.txt' is or passes through "
+            "a symlink (src/linked)") in err
+
+
+def test_plan_under_direct_boundary_prints_no_boundary_scope(repository: Path):
+    task_path = _initialized(repository)
+    code, out, err = _run(_plan_args(repository, task_path=task_path))
+    assert code == 0, err
+    assert "execution boundary (bubblewrap)" not in out

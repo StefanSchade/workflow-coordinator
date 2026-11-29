@@ -78,6 +78,7 @@ from ..serialization import (
 )
 from .config import ExecutionEnvelope, consumer_config_from_yaml, execution_overrides_from_flags, resolve_execution
 from . import postrun, preservation
+from .plan import boundary_scope_report
 from .journal import (
     CanonicalCheckout,
     Journal,
@@ -453,6 +454,24 @@ def _refuse_cross_adapter_executable_mismatch(executable_argument: str, executab
         )
 
 
+def _refuse_unconstructible_initial_boundary(repository: Path, checkout_dir: Path, authorized: JournalRecord) -> None:
+    """Under ``boundary: bubblewrap``, refuse before the Commission commit and
+    the engine launch when the initial phase's writable scope is a
+    constellation the boundary cannot construct at the clean authorized
+    baseline (the very refusal its first dispatch would otherwise reach after
+    a Run exists). Read-only; the same classification ``wfc plan`` reports.
+    Later phases are not judged here: earlier Hops change the checkout, and
+    every dispatch re-derives its grant."""
+
+    configuration = run_execution_configuration_from_yaml(_pinned_envelope_text(checkout_dir, authorized))
+    if configuration.boundary == "direct":
+        return
+    _, compiled = _cached_commission(repository, checkout_dir, authorized)
+    report = boundary_scope_report(repository, compiled, configuration.boundary)
+    if report is not None and report.refusal is not None:
+        raise LifecycleError(report.refusal, classification="refused_prelaunch")
+
+
 def _do_prelaunch(repository: Path, checkout_dir: Path, journal: Journal, authorized: JournalRecord) -> JournalRecord:
     journal.append("prelaunch_intent", {})
 
@@ -481,6 +500,7 @@ def _do_prelaunch(repository: Path, checkout_dir: Path, journal: Journal, author
     engine_state_root = Path(authorized.data["engine_state_root"])
     if engine_state_root.exists():
         raise LifecycleError("engine state root already exists", classification="refused_prelaunch")
+    _refuse_unconstructible_initial_boundary(repository, checkout_dir, authorized)
 
     return journal.append("prelaunch_passed", {
         "executable_path": executable_path, "executable_sha256": executable_sha256,

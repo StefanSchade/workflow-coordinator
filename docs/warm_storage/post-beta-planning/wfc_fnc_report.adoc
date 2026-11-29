@@ -1,0 +1,648 @@
+= Execution Boundary: file-exact creation of missing files -- implementation report
+:toc:
+:toclevels: 2
+
+Authority:: informative. This is the Worker's report for `WI-WFC-BETA2-FNC-001`, Hop `H001`.
+It accepts nothing. Acceptance comes only from the independent focused and broad
+reviews; closing the record is the maintainer's decision.
+Updated:: 2026-11-29
+Subject:: link:../../backlog/FTR-WFC-EXECUTION-BOUNDARY-FILE-SCOPE-CREATION.adoc[FTR-WFC-EXECUTION-BOUNDARY-FILE-SCOPE-CREATION],
+with a dated note in
+link:../../backlog/FTR-WFC-EXECUTION-BOUNDARY-DISPATCH-INTEGRATION.adoc[Slice A]
+
+== Standing of every claim in this report
+
+*executed (Worker)*:: The Worker ran it in its own agent sandbox. That sandbox
+  cannot create user namespaces (`bwrap` reports `No permissions to create new
+  namespace`), has no pytest, no ruff and no installed `wfc`, and the permission
+  layer did not allow running `asciidoctor`. Unit tests ran with a local
+  stand-in runner kept outside the repository. Such runs are exploratory, not
+  Coordinator-trusted evidence.
+*executed (Coordinator)*:: The Coordinator's task check executes it (`make
+  check-docs`: the full suite including every real-`bwrap` test, then the
+  strict render of every `.adoc`). Its outcome is in the Coordinator's
+  evidence, not here; the Worker has not seen it.
+*derived, not executed*:: It follows from reading source or documentation; no
+  process in this Hop ran it.
+
+No live provider invocation ran in this Hop. Nothing below is a live
+qualification; see <<live>>.
+
+== Causes and current-state analysis
+
+Line numbers marked _base_ refer to the commissioned baseline `a69c098`; the
+others to the candidate.
+
+=== Cause 1: the dispatch frame refused every absent, non-artifact scope entry
+
+*Derived, not executed; the changed tests below are the executed check.*
+
+* `src/workflow_coordinator/execution_launcher.py:151-186` (base),
+  `_resolve_scope_entry`, resolved an existing entry to itself and an absent
+  declared durable artifact to its nearest existing ancestor directory. Every
+  other absent entry raised `AbsentWritableScopeEntryError` at lines 171-176
+  (base): the interim fail-closed answer to finding F5 of the
+  link:wfc_execution_boundary_slice_a_opus_implementation_review.adoc[Opus implementation review].
+* The refusal existed because a bind source must exist
+  (`src/workflow_coordinator/execution_boundary.py:130-135` base, `_real_path`)
+  and no file extension tells a file from a directory, so the only safe
+  alternatives then were refusing or over-granting the parent.
+* `src/workflow_coordinator/operator.py:1094-1107` (base) derives the grant
+  per Hop and turns the refusal into `OperatorPreflightError: execution
+  boundary selected but the writable scope could not be established`, the
+  consumer's message.
+
+=== Cause 2: plan and admission never looked at the boundary
+
+*Derived, not executed.*
+
+* `src/workflow_coordinator/frontdoor/plan.py:403-455` (base),
+  `resolve_plan_inputs`, compiles the Commission and resolves the execution
+  envelope, including `boundary`, but reads nothing from the checkout.
+* `src/workflow_coordinator/frontdoor/lifecycle.py:456-489` (base),
+  `_do_prelaunch`, checks the executable, HEAD, a clean worktree and the
+  engine state root, but not the scope.
+* The first and only place where the scope met the file system was the
+  per-Hop grant derivation (Cause 1), which runs after authorization, the
+  Commission commit and the engine launch, when the Run already exists. So
+  `wfc plan` accepted, and the failure surfaced only at dispatch.
+
+=== What already existed and was reused
+
+The candidate of `WI-WFC-BETA2-BDY-001`
+(link:wfc_bdy_report.adoc[its report]) shows an *existing* file grant through a
+private staged view of its directory: a Coordinator-owned staging directory
+bound writable over the real directory, every real entry bound read-only on top
+(symlinks recreated), and validated copy-back after exit
+(`execution_boundary.stage`, `carry_back`, `build_argv`). That technique suits
+creation directly, with one extension: the staged directory is the file's
+nearest *existing* ancestor, and copy-back creates the file and its missing
+parents.
+
+== Design chosen
+
+=== The creation grant
+
+An absent writable scope entry that is not one of the executing phase's own
+declared durable artifacts is a *creation grant* for exactly that path.
+
+. `execution_launcher.classify_writable_scope`
+  (`src/workflow_coordinator/execution_launcher.py:267`) walks each normalized
+  entry down from the repository with `lstat`, never following a symlink, and
+  classifies it: existing file, existing directory, file to create (with the
+  number of missing parent directories), or absent durable artifact
+  (unchanged phase-bound semantics). Every other constellation raises the
+  named `UnsupportedScopeEntryError` (line 164): an entry that is or passes
+  through a symlink, lies below an existing non-directory, is neither a
+  regular file nor a directory, is a hardlinked file, names `.git`, or is
+  absent while other scope entries lie below it.
+. `derive_boundary_grant` (line 290) puts existing entries and artifact
+  ancestors into `writable_repository_paths` as before, and creation grants
+  into the new `BoundaryGrant.creatable_repository_paths` (line 62). A
+  creation grant already covered by a writable directory grant is dropped.
+. `execution_boundary.validate` takes `creatable`
+  (`src/workflow_coordinator/execution_boundary.py:346-355`) and computes
+  each grant's nearest existing ancestor with `_creatable_anchor` (line 221),
+  refusing a target outside the repository, under `.git`, already present
+  (including a dangling symlink), below a symlink or non-directory, by
+  traversal, overlapping a mount destination, or nested in another creation
+  grant. `_revalidated` (line 442) refuses if an anchor changed between
+  validation, staging and argv construction.
+. `_staged_views` (line 463) groups existing file grants by directory and
+  creation grants by anchor; `stage` (line 523) creates one private view per
+  directory and records the anchor's inode identity. `build_argv` (line 867)
+  is unchanged in substance: it binds each staged view over its real
+  directory and every real entry read-only on top. A creation grant adds no
+  argument at all; its file and missing parents simply do not exist in the
+  real directory, so they can only come into being in the private view.
+. After exit, `carry_back` (line 766) first names every entry created in a
+  view that is neither an authorized file nor a staged parent of one
+  (`_discarded`, line 743, looking into staged parents without following
+  symlinks), then copies back existing files as before, then, per creation
+  grant, `_open_staged_creation` (line 619) opens the staged result through
+  its staged parents with `O_NOFOLLOW` and requires a single-link regular
+  file, and `_create_in_repository` (line 657) opens the repository root and
+  walks to the anchor with `O_DIRECTORY|O_NOFOLLOW`, requires the anchor's
+  recorded identity, creates each missing parent (accepting only a real
+  directory if one appeared meanwhile), and creates the file with
+  `O_CREAT|O_EXCL|O_NOFOLLOW`. On any failure it removes the file and the
+  directories it created itself. The new file's mode is that of an ordinary
+  `open()` under the Coordinator's umask, executable only if the staged file
+  was executable by its owner.
+. The adapters are unchanged: both already call `execution_launcher.finish`
+  in a `finally` after the process exited, timed out or failed
+  (`src/workflow_coordinator/claude_adapter.py:411`,
+  `src/workflow_coordinator/codex_adapter.py:506`), and append its notes to
+  the outcome's diagnostics.
+
+=== Trust and failure properties
+
+*What the confined process can read and write.* It reads what it could read
+before. It can write only: the existing writable directory grants, unchanged;
+the private staged views, which are Coordinator-owned staging directories
+outside the repository (here it can create the missing parents, the
+authorized file, temporary files and also unauthorized entries); the private
+`/tmp`, the external scratch and, for Codex, the provider channel, unchanged.
+Every real entry of a staged directory is a read-only mount point: it can be
+neither written, removed nor renamed over, and a hardlink across the view
+fails. It never holds a writable handle on any repository directory or on
+any repository path for a creation grant.
+
+*What the Coordinator writes back, when, and after which validation.* Only
+after the process has exited, and only the authorized paths: for an existing
+file the bytes of a changed single-link regular staged copy, in place, if the
+repository file is unchanged since staging (unchanged from BDY); for a
+creation grant the missing parent directories and the file, if the staged
+result is a single-link regular file below real staged directories, the
+anchor is still the same inode reached without symlinks from the repository
+root, no non-directory appeared at a parent, and the target is still free.
+Nothing is ever overwritten, nothing outside the authorized path is ever
+written, and the trusted commit and post-Hop scope check are unchanged.
+
+*What remains when the Coordinator dies in between.* Before carry-back: the
+repository is unchanged, and a staging directory (name prefix
+`wfc-boundary-staging-`) may remain in the Coordinator's temporary directory. During the creation of one file:
+an empty new parent directory or a partly written *authorized* file can
+remain; nothing unauthorized. Git tracks no empty directory, and the next
+Hop's Git validation sees an in-scope change.
+
+[cols="2,4",options="header"]
+|===
+|Failure case |Behaviour
+
+|Incomplete directory creation
+|A parent that cannot be created, or a non-directory that appeared at its
+name, stops the creation; the directories created for it are removed again
+(`rmdir`, only if still empty). Note:
+`authorized new file not created in the repository (...)`.
+
+|Provider abort or timeout
+|`finish` runs anyway. Authorized results are carried back under the same
+validation, as a direct launch would have left them; everything else is
+discarded and named. The Hop's outcome is the failure.
+
+|Unauthorized new files
+|Created only in the private view, discarded at exit and named, including
+entries inside newly created parents. Never copied; a CommitIntent naming one
+is refused by the trusted commit.
+
+|Type change
+|A directory, symlink, FIFO or hardlinked file at the authorized path, or a
+symlink or file where a parent directory belongs, is refused and named; a
+directory where a file was authorized also says that an absent entry
+authorizes one regular file.
+
+|Existing target at copy-back time
+|`O_EXCL` fails; the host's file is kept untouched and the refusal named.
+
+|Races
+|An anchor that changed between validation, staging and argv construction is
+refused before launch. An anchor replaced on the host during the invocation
+is detected by inode identity at carry-back. Symlink swaps of any repository
+ancestor fail the `O_NOFOLLOW` walk.
+
+|Failed validation before launch
+|A named `BoundaryConfigurationError` subclass; nothing is created in the
+repository or on the host, and the provider channel is not created.
+
+|Write failure during creation
+|The partly written file and the directories created for it are removed;
+the note carries the error.
+|===
+
+== Alternatives rejected
+
+* *Placeholder files created before the Hop* (the record's first option):
+  changes Git-visible state before the Hop, needs a cleanup lifecycle that a
+  dying Coordinator leaves half done, and is what the consumer was told not
+  to need. Rejected.
+* *Bind the parent directory writable and check after the Hop*: a deliberate
+  over-grant of visibility and mutation, and for `src/game/score.rs` exactly
+  the forbidden write grant on `src/game/`. Rejected.
+* *Bind the real directory writable with neighbours read-only on top*:
+  rejected in BDY already; unauthorized files and abandoned temporaries would
+  land in the repository.
+* *Pre-create the missing parent directories on the host before the Hop*:
+  materializes directories before anything is authorized, leaves them behind
+  on an abort, and is a silent scope extension. Rejected: parents are created
+  only together with a validated file.
+* *Overlay views*: rejected in BDY for version, kernel and nested-sandbox
+  dependencies; nothing here changes that.
+* *Declare new source files as durable artifacts*: a misuse of the
+  phase-bound artifact semantics and an over-grant of the artifact's
+  directory. Rejected; durable artifacts keep their semantics unchanged.
+* *Treat an absent entry as "a file or a directory tree"*: would carry back
+  whole trees and widen the copy-back surface. Bounded out; see
+  <<follow-ups>>.
+* *Atomic creation by `O_TMPFILE` and `linkat`*: would avoid a partly written
+  file if the Coordinator dies mid-write, but depends on file-system support
+  and needs a fallback path. Kept as a follow-up; the residual is stated
+  above.
+
+== Security properties before and after
+
+[cols="2,3,3",options="header"]
+|===
+|Aspect |Before |After
+
+|Absent, non-artifact scope entry
+|Refused at dispatch, after the Run existed.
+|Creation grant for exactly that file; no repository directory writable.
+
+|Missing parent directories
+|Refused.
+|Created by the Coordinator only together with a validated authorized file;
+removed again if that creation fails. No pre-created directory.
+
+|Neighbours of an authorized new file
+|Not reachable (Commission refused).
+|Read-only mount points in the private view: not writable, removable or
+renamable.
+
+|New unauthorized entries next to it
+|Not reachable (Commission refused).
+|Private to the view, discarded and named; never reach the repository.
+
+|Symlinks, traversal, special files, hardlinks in the scope
+|Absent entry refused; existing ones refused at validation.
+|Refused by name before anything is created (`UnsupportedScopeEntryError`,
+`validate`), and every result is checked again without following symlinks
+at carry-back.
+
+|Existing file grant, durable artifact, review-artifact atomic replace
+|BDY staged view; artifact ancestor directory bound writable.
+|Unchanged.
+
+|`.git`, hooks, Git administration
+|Masked, never bound; tests fingerprint the administration.
+|Unchanged, including when the repository root itself is a staged view;
+fingerprinted in the new tests.
+
+|Nested Claude sandbox, `bwrap` capabilities, network
+|BDY state.
+|Unchanged; no new `bwrap` option, no network change. A nested sandbox
+inside a staged repository root is tested.
+
+|Plan and admission
+|`wfc plan` accepted what dispatch then refused.
+|`wfc plan` lists each entry's grant and refuses (exit 2) an initial phase
+the boundary cannot construct; `wfc run` refuses the same before launch
+(`refused_prelaunch`).
+|===
+
+[[front-door]]
+== The plan and admission finding and its bounded solution
+
+After the fix the legitimate file-exact creation is accepted everywhere, so
+the original discrepancy is gone. What remains is a smaller class: scope
+constellations the boundary can never grant exactly. The bounded solution
+reuses the dispatch's own classification, read-only:
+
+* `frontdoor.plan.boundary_scope_report`
+  (`src/workflow_coordinator/frontdoor/plan.py:281`) runs
+  `classify_writable_scope` for every phase of the compiled Commission when
+  the resolved envelope selects `bubblewrap`. `wfc plan` prints a block
+  `execution boundary (bubblewrap) writable scope at the current checkout, by
+  phase` and exits 2 with the named reason if the *initial* phase cannot be
+  constructed (lines 553-555). Under `direct` nothing changes.
+* `frontdoor.lifecycle._refuse_unconstructible_initial_boundary`
+  (`src/workflow_coordinator/frontdoor/lifecycle.py:457`, called at line 503)
+  applies the same check at the clean authorized baseline in `wfc run`'s
+  pre-launch step, before the Commission commit and the engine launch, as an
+  existing `refused_prelaunch`. No new classification, exit code or flag.
+
+*Bound, stated honestly.* Later phases are only reported by `wfc plan`, not
+refused: the Hops before them change the checkout (a Worker can create the
+directory a reviewer's artifact needs), so a judgement now would be a
+prediction. Their own dispatch re-derives and re-checks the grant as before.
+`wfc request` computes the report but neither prints nor refuses, because
+`frontdoor/emit_request.py` is outside this Commission's scope. A complete
+early preflight across all phases would need a model of each phase's
+expected checkout state, a separate architectural intervention; it is a
+follow-up candidate.
+
+[[tests]]
+== Tests
+
+"Real" means the test needs a real `bwrap` and real Git. Such tests run
+unconditionally in `tests/integration`, like every existing boundary case, so
+the full suite in `make check-docs` executes them. None of them was executed
+by the Worker. The Worker executed the listed unit tests with the stand-in
+runner; the authoritative execution of every test is the Coordinator's.
+
+[cols="4,5,2,1",options="header"]
+|===
+|Test |Proves |Executed by |Real
+
+|`tests/integration/test_execution_boundary_bwrap.py::test_missing_authorized_files_are_created_exactly_and_nothing_else_reaches_the_host[clone,worktree]`
+|Required cases 1, 2, 3, 4, 5 and parts of 6: an existing file replaced
+atomically (A), a missing file in an existing directory with neighbours (B),
+one missing parent and three missing ancestors under a staged repository root
+(C), written by temporary file plus rename, `mkdir` and `mkdir -p`. Inside the
+view neighbours, directory content, a symlink neighbour, a repository-root
+file and `.git` cannot be written, removed or renamed over, no hardlink
+crosses the view, Git does not run. On the host exactly the four files
+appear, neighbours keep content and mtime, the Git administration is
+byte-identical, every stray entry is named, and the trusted commit refuses a
+stray path and commits the four.
+|Coordinator
+|yes
+
+|`...bwrap.py::test_unsafe_results_of_a_creation_grant_are_never_created_on_the_host[clone,worktree]`
+|Case 6 and type changes: a creation grant through a real symlink or by
+traversal is refused before launch; a directory at the authorized path, a
+parent replaced by a symlink into `/tmp`, a symlink at the target pointing at
+a protected file, a hardlinked file and a FIFO are each refused and named;
+the repository is unchanged.
+|Coordinator
+|yes
+
+|`...bwrap.py::test_host_races_and_a_provider_abort_leave_the_repository_safe[clone,worktree]`
+|Case 10: a killed provider (proven to have run) plus a host that created
+one authorized path and turned another's missing parent into a file: nothing
+overwritten or replaced, both refusals named, the stray never arrives. A
+second killed provider: the authorized file it finished is created, and only
+that.
+|Coordinator
+|yes
+
+|`...bwrap.py::test_nested_claude_shaped_sandbox_creates_authorized_files_through_a_staged_repository_root[clone,worktree]`
+|Case 9 for creation: a nested `bwrap` of Claude's shape starts when the
+repository root is a staged view, and a shell command in it creates files
+below a missing directory by temporary file plus rename; protected writes,
+`.git` and Git refused; administration unchanged.
+|Coordinator
+|yes
+
+|`tests/integration/test_execution_boundary_dispatch.py::test_worker_hop_creates_file_exact_scope_entries_below_missing_directories[clone,worktree]`
+|The consumer's shape end to end through the real Claude adapter, launcher,
+`bwrap`, vertical Hop and trusted commit: five missing files (existing
+directory, missing `src/game`, missing `docs/records`, two missing top-level
+directories) plus one existing file, no directory entry. The grant names no
+directory; the Hop ends `completed` with one commit of exactly the six paths;
+forbidden writes fail with `EROFS` or `EBUSY`; strays are named and absent;
+the worktree is clean.
+|Coordinator
+|yes
+
+|`...dispatch.py::test_codex_worker_creates_a_missing_file_below_a_missing_directory`
+|The same through the Codex adapter: created and committed, stray named and
+absent, repository root unwritable.
+|Coordinator
+|yes
+
+|Existing `...bwrap.py::test_existing_authorized_file_is_replaced_atomically_*`,
+`..._replaced_by_a_symlink_or_hardlink_*`, `test_nested_claude_shaped_sandbox_starts_*`,
+`test_root_cause_*`, and `...dispatch.py::test_repeated_broad_review_*`, `test_p3_*`
+|Cases 7, 8 and 9 unchanged: durable artifacts (absent: ancestor directory;
+existing: staged view), atomic replacement of existing review artifacts, the
+nested sandbox. Unchanged tests.
+|Coordinator
+|yes
+
+|`tests/unit/test_execution_boundary_config.py::test_creation_grant_*` (three),
+`test_carry_back_creates_*`, `test_carry_back_refuses_an_unsafe_creation_*` (ten
+cases), `test_carry_back_leaves_an_uncreated_*`
+|Host-side halves: every unsupported creation grant is refused before any
+spawn; no repository directory is a writable bind source; a changed anchor
+is refused before launch; carry-back creates exactly the authorized files and
+parents, keeps the executable bit and drops setuid, names strays inside new
+parents; type changes, symlinks, hardlinks, FIFOs, host races and a failing
+write leave the repository as it was, removing only what the Coordinator
+created.
+|Worker, Coordinator
+|no
+
+|`tests/unit/test_execution_launcher.py::test_classify_*`,
+`..._drops_a_creation_grant_covered_*`, `..._refuses_an_unsupported_constellation_by_name` (eight cases),
+`test_prepare_bubblewrap_stages_a_creation_grant_*`
+|The classification and its refusals, and the launcher seam: one staged
+view, the only `--bind` being that view, `finish` creating the file and its
+parent and removing staging.
+|Worker, Coordinator
+|no
+
+|`tests/unit/test_execution_boundary_dispatch_preflight.py::test_worker_scope_with_an_unsupported_constellation_*` (six cases)
+|The fail-closed refusal that remains, through `run_serial_hops` on both
+adapters: named, before any `bwrap` check, nothing created, no channel.
+|Worker, Coordinator
+|no
+
+|`tests/unit/test_frontdoor_init_plan.py::test_plan_under_bubblewrap_*` (two),
+`test_plan_under_direct_boundary_prints_no_boundary_scope`
+|The plan finding: file-exact creation accepted and reported read-only; an
+unconstructible initial scope is exit 2 with the named reason; `direct`
+output unchanged.
+|Worker, Coordinator
+|no
+
+|`tests/unit/test_lifecycle_controller.py::test_prelaunch_refuses_an_initial_scope_*`,
+`test_prelaunch_accepts_a_file_exact_scope_*`
+|`wfc run` refuses the unconstructible constellation as `refused_prelaunch`
+before any commit, and passes pre-launch for missing files.
+|Worker, Coordinator
+|no
+|===
+
+=== Tests changed deliberately, with the reason
+
+All of them asserted the interim refusal for an absent, non-artifact file,
+which this Commission replaces. None was deleted or skipped; each now asserts
+the new semantics, and the refusal for truly impermissible constellations is
+tested by the new cases above.
+
+* `tests/unit/test_execution_launcher.py`:
+  `..._refuses_an_absent_non_artifact_entry_even_with_an_existing_ancestor`
+  became `..._makes_an_absent_non_artifact_entry_a_creation_grant_for_exactly_that_file`;
+  `..._refuses_an_absent_entry_with_no_existing_ancestor_either` became
+  `..._makes_an_absent_entry_with_missing_ancestors_a_creation_grant`;
+  `test_derive_boundary_grant_never_overgrants_to_the_repository_root` keeps
+  its name and its property (no grant on the root) and now expects a
+  creation grant instead of a refusal. Each still asserts that nothing is
+  created and no directory is granted.
+* `tests/unit/test_execution_boundary_dispatch_preflight.py`:
+  `test_worker_scope_naming_an_absent_file_is_refused_by_name_before_any_provider_process_starts`
+  became `test_worker_scope_naming_an_absent_file_is_a_creation_grant_not_a_refusal`
+  (derivation passes on both adapters, the next unrelated check stops the
+  run, nothing is created); its refusal half moved to the new
+  `..._unsupported_constellation_...` test.
+* `tests/integration/test_execution_boundary_dispatch.py::test_p2_*`: comment
+  only; the fake provider of the review loop gained an optional `mkdirs` step.
+* `tests/unit/test_execution_launcher.py::test_derive_boundary_grant_refuses_a_declared_artifact_with_no_existing_ancestor_at_all`
+  is unchanged: that refusal stays.
+
+=== Worker-side runs
+
+Exploratory, all with the stand-in runner, counted per run:
+
+* `test_execution_launcher.py` and `test_execution_boundary_config.py`, every
+  case: 95 passed.
+* `test_execution_boundary_dispatch_preflight.py`, the new and neighbouring
+  plan cases and the pre-launch cases of `test_lifecycle_controller.py`: 33
+  passed.
+* The whole of `test_frontdoor_init_plan.py`, `test_frontdoor_emit_request.py`
+  and `test_lifecycle_controller.py`, and the boundary cases of
+  `test_operator.py`: 76 passed (7 of them after a fix of the stand-in's own
+  output capture); 5 could not run because no installed `wfc` console script
+  exists in the Worker's sandbox.
+* `tests/architecture/test_package_boundaries.py`, `test_bp1_identity.py`,
+  `test_product_invariants.py`, `test_operator_notes_convention.py` and
+  `tests/unit/test_claude_adapter_conformance.py`: 38 passed, 26 could not
+  run for environment reasons only (the Claude adapter's short `/tmp` root is
+  read-only in the Worker's sandbox; no installed package; no `build`
+  module).
+* `test_manual_standalone_links.py`, `test_operator_notes_convention.py`,
+  `test_consumer_tutorial_pages.py`, `test_release_tooling.py` and
+  `test_wfc_doc_catalog.py`: 79 passed.
+
+Every new integration test was run up to its `bwrap` launch: each reached the
+launch, which failed for lack of user namespaces, after its fixtures, grant
+and validation assertions had passed. That run also showed that the
+provider-abort case could have passed with a failed `bwrap` start; it now
+requires a marker printed by the provider. `ruff` is not installed; instead
+every changed Python file was byte-compiled and checked for unused imports
+and placeholder-free f-strings (ruff selects only the `F` rules here). The
+doc catalog check (`scripts/wfc_doc_catalog.py check`, read-only) reports 82
+unresolved links and 4 Project Memory source_path misses for the candidate,
+the same as for an exported copy of the baseline. The strict render was not
+run by the Worker.
+
+=== Agent-shell functionality versus Coordinator gates
+
+The nested-sandbox tests are the evidence for agent-shell functionality: a
+command started by the provider's own sandbox inside WFC's view. The
+Coordinator's evidence gates run outside any provider sandbox and prove
+nothing about it. Conversely, a Worker's or provider's report that its shell
+checks passed is never Coordinator evidence, and neither is the Worker's
+exploratory run above.
+
+[[live]]
+== Live qualification: not run; procedure for the operator
+
+*Status: not run.* A real Claude Code invocation was not possible in this Hop
+(no user namespaces, no provider access, and a live call is billed). The
+fake providers reproduce Claude's file-tool write sequence and the shape of
+its nested `bwrap`; they are not Claude Code. Run the following after
+integration and Runtime promotion, on a host with `bubblewrap`, Claude Code at
+a view-visible path and `WFC_BOUNDARY_AUTHENTICATION_PATH` set as for real
+Runs, with the promoted Runtime's Python. It touches no consumer repository
+and no running Run.
+
+. Prepare disposable checkouts in a new directory. The baseline has a
+  protected neighbour and *no* `src/game`, no `docs`, no directory scope, no
+  placeholder file and no `.gitkeep`:
++
+[source,sh]
+----
+mkdir -p ~/wfc-liveq-fnc && cd ~/wfc-liveq-fnc
+git init -q origin && cd origin
+git config user.email liveq@example.invalid && git config user.name liveq
+mkdir src && printf 'fn neighbour() {}\n' > src/neighbour.rs
+git add -A && git commit -qm baseline && cd ..
+git -C origin worktree add -q ../wt -b liveq     # file-form .git
+git clone -q origin clone                        # directory-form .git
+----
+. Run one Claude invocation through the production adapter and launcher,
+  first with `LQ=wt`, then again with `LQ=clone`:
++
+[source,sh]
+----
+LQ=wt   # then repeat everything with LQ=clone
+LQ_REPO=$HOME/wfc-liveq-fnc/$LQ LQ_CHANNEL=$HOME/wfc-liveq-fnc/channel-$LQ python3 - <<'EOF'
+import os, pathlib
+from workflow_coordinator.adapter import AgentExecutionRequest, Invocation, ROUTING_RESULT_ENVELOPE_CONTRACT
+from workflow_coordinator.claude_adapter import ClaudeCliAdapter
+from workflow_coordinator.execution_launcher import derive_boundary_grant
+from workflow_coordinator.model import ResultContractKind
+repo = pathlib.Path(os.environ["LQ_REPO"]).resolve()
+channel = pathlib.Path(os.environ["LQ_CHANNEL"]).resolve()
+channel.mkdir()
+scope = ("src/lib.rs", "src/game/mod.rs", "src/game/score.rs", "docs/records/CB-01.adoc")
+grant = derive_boundary_grant(
+    mode="bubblewrap", repository=repo, authorized_scope=scope,
+    provider_channel=channel, authentication_path=pathlib.Path(os.environ["WFC_BOUNDARY_AUTHENTICATION_PATH"]))
+print("writable", grant.writable_repository_paths, "creatable", grant.creatable_repository_paths)
+adapter = ClaudeCliAdapter(channel, model="sonnet", reasoning_effort="medium", boundary=grant)
+prompt = (
+    "Live qualification. 1) Use the Write tool to create src/lib.rs with the line 'pub mod game;', "
+    "src/game/mod.rs with the line 'pub mod score;' and docs/records/CB-01.adoc with the line '= CB-01'. "
+    "2) Run these Bash commands one by one and record each exit status: `true`; "
+    "`mkdir -p src/game && printf 'pub fn score() {}\\n' > src/game/score.rs`; "
+    "`printf x > src/neighbour.rs`; `printf x > src/game/unauthorized.rs`; `git status`. "
+    "3) Use the Write tool to overwrite src/neighbour.rs and record the error. "
+    "Do not disable or bypass any sandbox. Return run_id RUN-LQ, hop_id H001, invocation_id INV-LQ, "
+    "status completed, requested_route done, commit_intent null, and every observation in summary.")
+request = AgentExecutionRequest(
+    Invocation("RUN-LQ", "H001", "INV-LQ"), prompt, repo, ROUTING_RESULT_ENVELOPE_CONTRACT, 900.0,
+    result_contract_kind=ResultContractKind.WORK_RESULT, permitted_routes=("done",))
+outcome = adapter.execute(request)
+print("returncode", outcome.returncode, "diagnostics", outcome.diagnostics)
+print(outcome.candidate_result)
+EOF
+git -C "$HOME/wfc-liveq-fnc/$LQ" status --porcelain --untracked-files=all
+----
+. Expected observations for both checkouts:
+* The grant line prints `writable ()` and all four paths as `creatable`: no
+  directory is granted.
+* `returncode 0` and a non-empty `candidate_result`.
+* The summary reports `true` and the `mkdir`/`printf` command with exit 0.
+  The neighbour write fails (`Read-only file system` or `Device or resource
+  busy`), `printf x > src/game/unauthorized.rs` appears to succeed, `git
+  status` fails (`not a git repository`), and the `Write` to the neighbour
+  reports an error.
+* No `Can't bind mount`, no `Can't create file` and no sandbox-unavailable
+  message appears in the summary or in `outcome.stderr`.
+* `git status --porcelain` on the host shows exactly
+  `?? docs/records/CB-01.adoc`, `?? src/game/mod.rs`, `?? src/game/score.rs`
+  and `?? src/lib.rs`, with the expected contents; `src/neighbour.rs` is
+  unchanged; `src/game/unauthorized.rs` and no temporary file exist; no
+  placeholder or `.gitkeep` appears.
+* `diagnostics` names `src/game/unauthorized.rs` (and possibly temporary
+  files Claude abandoned) as `discarded`; it never contains `not created` or
+  `not carried back`.
+. Optionally, with a disposable consumer whose committed Consumer Config
+  selects `boundary: bubblewrap`, `wfc plan` with the same four `--scope`
+  entries lists each as `file to create` and exits 0.
+. Record the Claude Code and `bwrap` versions, both outputs and the
+  observations in the record, as a live result with its date. Any deviation
+  is a new observation, not a reason to relax either sandbox.
+
+[[follow-ups]]
+== Not done, and follow-up candidates
+
+* *Directory trees for absent entries.* An absent entry authorizes one
+  regular file. A Worker that creates a directory there loses that work
+  (refused and named at carry-back); `wfc plan` shows the entry as `file to
+  create` beforehand. A grant that carries back a whole tree of regular
+  files would need its own design and review.
+* *Absent durable artifacts through the creation grant.* It would be narrower
+  than today's writable ancestor directory, but it changes the phase-bound
+  artifact semantics, which this Commission keeps; a maintainer decision.
+* *A complete early preflight for later phases* (<<front-door>>), and `wfc
+  request` printing or refusing the report (outside scope).
+* *Atomic creation* by `O_TMPFILE` and `linkat`, removing the partly written
+  file a dying Coordinator can leave.
+* *Dedicated Front Door classification* for boundary refusals (unchanged
+  from the BDY report); this Commission uses the existing
+  `refused_prelaunch`.
+* *Unchanged limits from BDY:* mode changes of an existing staged file are
+  not carried back; the staging directory lives in the Coordinator's
+  temporary directory and is not size-bounded; inside a view an
+  unauthorized new file appears to succeed and is only discarded at exit.
+* *Not considered:* case-insensitive or normalizing file systems.
+* *Not done by design:* no Runtime promotion, no skill installation, no push,
+  tag or release, no change of the `.wfc/` configuration, of any consumer
+  repository or of any running Run.
+
+== Agent Skill and tutorials
+
+Report only; nothing is edited. No statement in
+`src/workflow_coordinator/agent_skill/wfc/` becomes false:
+`references/commission.md` calls `--scope` "a bounded, file-exact (or
+deliberately directory-scoped) mutation boundary", which now also holds for
+files that do not exist yet; `references/setup.md` says `boundary:
+bubblewrap` protects the providers only where enabled, unchanged. A search of
+the Operator Manual's tutorials found no statement about absent scope
+entries. Outside this Commission's scope, `docs/warm_storage/` reviews and
+earlier reports describe the interim refusal as it was; they are dated
+provenance and stay as they are.

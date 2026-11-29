@@ -6,20 +6,28 @@ Coordinator-side derivation of the value they consume (`derive_boundary_grant`).
 Nothing here owns process handling: each adapter keeps its own
 ``subprocess.Popen`` call, stream wiring and kill sequence; this module only
 computes the ``argv``/``cwd``/``environment`` it should use. Its one
-filesystem effect is the staging of writable *file* grants (see
-`execution_boundary.stage`): `prepare_bubblewrap` creates the private,
-Coordinator-owned staging directory, and the adapter calls `finish` once the
-process has exited to carry the authorized files back and remove it.
+filesystem effect is the staging of writable *file* grants and creation
+grants (see `execution_boundary.stage`): `prepare_bubblewrap` creates the
+private, Coordinator-owned staging directory, and the adapter calls `finish`
+once the process has exited to carry the authorized files back (creating an
+authorized new file and its missing parents) and remove it.
 
 ``prepare_direct`` reads nothing from the grant, so an adapter constructed
 without one (``boundary=None``) behaves exactly as it does without this
 module at all -- which is why an unrecognised mode is a refusal, never a
 silent direct launch.
+
+`classify_writable_scope` is the one reading of a phase's writable scope
+against the checkout (existing file, existing directory, file to create,
+absent declared durable artifact); `derive_boundary_grant` builds the grant
+from it, and the Front Door uses it read-only to report and refuse an
+unconstructible boundary before a Run is admitted.
 """
 from __future__ import annotations
 
 import json
 import os
+import stat
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -41,11 +49,17 @@ class BoundaryGrant:
     mount kind outside the repository beyond the external scratch root and
     the provider channel, both carried on their own dedicated fields, so
     this must stay empty here -- ``prepare_bubblewrap`` refuses otherwise.
+
+    ``creatable_repository_paths`` are creation grants: repository files
+    that do not exist yet and may be created exactly at that path (with any
+    missing parent directories) through a staged view; no directory is
+    granted for them (`execution_boundary.validate`, ``creatable``).
     """
 
     mode: str
     repository: Path
     writable_repository_paths: tuple[str, ...] = ()
+    creatable_repository_paths: tuple[str, ...] = ()
     readable_host_paths: tuple[Path, ...] = ()
     writable_host_paths: tuple[Path, ...] = ()
     provider_channel: Path | None = None
@@ -81,8 +95,8 @@ class PreparedLaunch:
     """What the adapter passes to ``Popen``.
 
     ``staging`` is set only for a bubblewrap launch with a writable file
-    grant; the adapter must pass this value to ``finish`` after the process
-    has exited (or failed to start)."""
+    grant or a creation grant; the adapter must pass this value to
+    ``finish`` after the process has exited (or failed to start)."""
 
     argv: tuple[str, ...]
     cwd: Path | None
@@ -132,58 +146,145 @@ def normalized_writable_scope(authorized_scope: Sequence[str]) -> tuple[str, ...
 
 
 class AbsentWritableScopeEntryError(BoundaryConfigurationError):
-    """Named, fail-closed preflight refusal (F5; maintainer disposition
-    2026-11-26, see `docs/backlog/FTR-WFC-EXECUTION-BOUNDARY-FILE-SCOPE-CREATION.adoc`).
+    """Named, fail-closed preflight refusal for a declared durable artifact
+    that is absent and has no existing ancestor directory strictly inside the
+    repository (F5; see
+    `docs/backlog/FTR-WFC-EXECUTION-BOUNDARY-FILE-SCOPE-CREATION.adoc`).
 
-    No file extension is a reliable shape signal, so an absent scope entry
-    can never be told apart from a not-yet-existing *file*; pre-creating one
-    as a directory would silently make such a Commission unrunnable (a
-    directory materializes where the agent meant to create a file) without
-    ever naming the problem. Rather than guess, the boundary refuses by
-    name, before any provider dispatch and before anything is created on the
-    host: declare the path as a durable artifact for the executing phase (so
-    it resolves to its nearest existing ancestor directory instead), or
-    create the path -- even empty -- in the repository before dispatching
-    under the boundary.
+    A phase's own absent durable artifact keeps its phase-bound semantics:
+    its nearest existing ancestor directory is bound writable for that phase.
+    That is never widened to the repository root, so with no such ancestor
+    the boundary refuses by name, before any provider dispatch and before
+    anything is created on the host. An absent entry that is *not* a
+    declared durable artifact is no longer refused: it is a creation grant
+    (`CREATE_FILE`).
     """
 
 
-def _resolve_scope_entry(repository: Path, relative: str, artifact_paths: frozenset[str]) -> str:
-    """Resolve one normalized, already-existing-or-not scope entry to what
-    is actually mounted (<<mounts>>, "Not-yet-existing authorized targets").
+class UnsupportedScopeEntryError(BoundaryConfigurationError):
+    """Named, fail-closed preflight refusal for a writable scope entry whose
+    file-system constellation the boundary cannot grant exactly: it is or
+    passes through a symlink, lies below an existing non-directory, is
+    neither a regular file nor a directory, is a hardlinked file, names the
+    Git administration, or does not exist yet while other scope entries lie
+    below it (an absent entry is granted as one file to create, so it could
+    never hold them)."""
 
-    * if it already exists (file or directory), itself -- an existing file
-      is then shown through a staged view of its directory, never as a file
-      bind mount (`execution_boundary.stage`);
-    * otherwise, if it is a declared durable-artifact path, the nearest
-      existing ancestor strictly inside the repository (the artifact's own
-      directory never exists before the phase starts) -- refusing by name
-      (`AbsentWritableScopeEntryError`) rather than falling back to the
-      repository root itself when no such ancestor exists either;
-    * otherwise (an absent entry that is not a declared artifact), refuse by
-      name (`AbsentWritableScopeEntryError`): never pre-create a directory
-      at a path the Commission may mean as a file, and never widen the
-      grant to an ancestor the Commission never named.
+
+EXISTING_FILE = "existing_file"
+EXISTING_DIRECTORY = "existing_directory"
+CREATE_FILE = "create_file"
+DURABLE_ARTIFACT_DIRECTORY = "durable_artifact_directory"
+
+
+@dataclass(frozen=True)
+class ScopeEntry:
+    """How one normalized writable scope entry is granted under the boundary.
+
+    ``granted`` is the repository-relative path the grant names: the entry
+    itself, except for `DURABLE_ARTIFACT_DIRECTORY`, where it is the
+    artifact's nearest existing ancestor directory. ``missing_directories``
+    counts, for `CREATE_FILE`, the parent directories that do not exist yet
+    and that the Coordinator creates only together with the file."""
+
+    entry: str
+    kind: str
+    granted: str
+    missing_directories: int = 0
+
+    def describe(self) -> str:
+        if self.kind == EXISTING_FILE:
+            return "existing file, writable through a private staged view, validated copy-back"
+        if self.kind == EXISTING_DIRECTORY:
+            return "existing directory, bound writable"
+        if self.kind == CREATE_FILE:
+            count = self.missing_directories
+            parents = "" if not count else f" with {count} missing parent director{'y' if count == 1 else 'ies'}"
+            return (f"file to create{parents}, through a private staged view, validated creation; "
+                    "no directory write grant")
+        return f"declared durable artifact, not present: its existing directory {self.granted} is bound writable"
+
+
+def _classify_scope_entry(
+    repository: Path, entry: str, artifact_paths: frozenset[str], every_entry: frozenset[str],
+) -> ScopeEntry:
+    """Walk one normalized entry down from the repository with ``lstat``,
+    never following a symlink (<<mounts>>, "Not-yet-existing authorized
+    targets")."""
+    parts = PurePosixPath(entry).parts
+    if '.git' in parts:
+        raise UnsupportedScopeEntryError(
+            f"authorized writable scope entry {entry!r} names the Git administration; the execution "
+            "boundary never grants a write below .git")
+    cursor = repository
+    missing_from = len(parts)
+    for index, name in enumerate(parts):
+        candidate = cursor / name
+        try:
+            info = os.lstat(candidate)
+        except FileNotFoundError:
+            missing_from = index
+            break
+        except OSError as error:
+            raise UnsupportedScopeEntryError(
+                f"authorized writable scope entry {entry!r} cannot be inspected: {error}") from error
+        shown = candidate.relative_to(repository).as_posix()
+        if stat.S_ISLNK(info.st_mode):
+            raise UnsupportedScopeEntryError(
+                f"authorized writable scope entry {entry!r} is or passes through a symlink ({shown}); the "
+                "execution boundary never follows a symlink for a write grant")
+        if index == len(parts) - 1:
+            if stat.S_ISREG(info.st_mode):
+                if info.st_nlink != 1:
+                    raise UnsupportedScopeEntryError(
+                        f"authorized writable scope entry {entry!r} is a file with hardlink aliases")
+                return ScopeEntry(entry, EXISTING_FILE, entry)
+            if stat.S_ISDIR(info.st_mode):
+                return ScopeEntry(entry, EXISTING_DIRECTORY, entry)
+            raise UnsupportedScopeEntryError(
+                f"authorized writable scope entry {entry!r} is neither a regular file nor a directory")
+        if not stat.S_ISDIR(info.st_mode):
+            raise UnsupportedScopeEntryError(
+                f"authorized writable scope entry {entry!r} lies below {shown!r}, which is not a directory")
+        cursor = candidate
+    if entry in artifact_paths:
+        if cursor == repository:
+            raise AbsentWritableScopeEntryError(
+                f"declared durable artifact {entry!r} has no existing ancestor directory inside the "
+                "repository; create at least its parent directory in the repository before dispatching "
+                "under the execution boundary."
+            )
+        return ScopeEntry(entry, DURABLE_ARTIFACT_DIRECTORY, cursor.relative_to(repository).as_posix())
+    nested = sorted(other for other in every_entry if other.startswith(f"{entry}/"))
+    if nested:
+        raise UnsupportedScopeEntryError(
+            f"authorized writable scope entry {entry!r} does not exist, but other scope entries lie below "
+            f"it ({', '.join(nested)}); under the execution boundary an absent entry is authorized as one "
+            "file to create, so create it as a directory in the repository before dispatching.")
+    return ScopeEntry(entry, CREATE_FILE, entry, missing_directories=len(parts) - 1 - missing_from)
+
+
+def classify_writable_scope(
+    repository: Path, authorized_scope: Sequence[str], artifact_paths: Sequence[str] = (),
+) -> tuple[ScopeEntry, ...]:
+    """Classify every normalized writable scope entry of one phase against
+    the checkout as it is now; read-only (``lstat`` only).
+
+    * an existing regular file -- `EXISTING_FILE`;
+    * an existing directory -- `EXISTING_DIRECTORY`;
+    * an absent entry that is one of the phase's own declared durable
+      artifacts (``artifact_paths``) -- `DURABLE_ARTIFACT_DIRECTORY`, its
+      nearest existing ancestor strictly inside the repository, or
+      `AbsentWritableScopeEntryError` when there is none;
+    * any other absent entry -- `CREATE_FILE`: exactly that file may be
+      created, with its missing parent directories, and nothing else; no
+      ancestor directory is granted;
+    * every other constellation -- `UnsupportedScopeEntryError`.
     """
-    target = repository / relative
-    if target.exists():
-        return relative
-    if relative not in artifact_paths:
-        raise AbsentWritableScopeEntryError(
-            f"authorized writable scope entry does not exist and is not a declared durable "
-            f"artifact for the executing phase: {relative!r}. Declare it as a durable artifact, or "
-            "create it (even empty) in the repository, before dispatching under the execution boundary."
-        )
-    cursor = target.parent
-    while cursor != repository and not cursor.exists():
-        cursor = cursor.parent
-    if cursor == repository:
-        raise AbsentWritableScopeEntryError(
-            f"declared durable artifact {relative!r} has no existing ancestor directory inside the "
-            "repository; create at least its parent directory in the repository before dispatching "
-            "under the execution boundary."
-        )
-    return str(cursor.relative_to(repository))
+    normalized = normalized_writable_scope(authorized_scope)
+    every_entry = frozenset(authorized_scope)
+    known_artifacts = frozenset(artifact_paths)
+    return tuple(_classify_scope_entry(repository, entry, known_artifacts, every_entry) for entry in normalized)
 
 
 def derive_boundary_grant(
@@ -203,18 +304,25 @@ def derive_boundary_grant(
     share, so a per-adapter copy cannot drift (<<a-carrier>>).
 
     ``artifact_paths`` names the executing phase's own declared durable
-    artifacts -- the only entries resolved to an existing ancestor directory
-    when absent. Every other absent writable entry is refused by name
-    (`AbsentWritableScopeEntryError`, F5), never pre-created as a directory
-    and never widened to an ancestor the Commission never named.
+    artifacts -- the only absent entries resolved to an existing ancestor
+    directory. Every other absent entry becomes a creation grant
+    (``creatable_repository_paths``) for exactly that file -- never a
+    pre-created directory and never a grant on an ancestor the Commission
+    never named; a creation grant already inside a writable directory grant
+    is dropped, since that directory grant covers it. Unsupported
+    constellations are refused by name (`classify_writable_scope`).
     """
     if mode not in BOUNDARY_MODES:
         raise BoundaryConfigurationError(f"unrecognised boundary mode: {mode!r}")
+    creatable: tuple[str, ...] = ()
     if mode == BUBBLEWRAP:
-        known_artifacts = frozenset(artifact_paths)
-        normalized = normalized_writable_scope(authorized_scope)
-        resolved = {_resolve_scope_entry(repository, entry, known_artifacts) for entry in normalized}
-        normalized = normalized_writable_scope(resolved)
+        entries = classify_writable_scope(repository, authorized_scope, artifact_paths)
+        normalized = normalized_writable_scope({entry.granted for entry in entries if entry.kind != CREATE_FILE})
+        creatable = tuple(sorted(
+            entry.entry for entry in entries
+            if entry.kind == CREATE_FILE
+            and not any(entry.entry.startswith(f"{granted}/") for granted in normalized)
+        ))
     else:
         normalized = ()
     readable_host_paths = (authentication_path,) if authentication_path is not None else ()
@@ -222,6 +330,7 @@ def derive_boundary_grant(
         mode=mode,
         repository=repository,
         writable_repository_paths=normalized,
+        creatable_repository_paths=creatable,
         readable_host_paths=readable_host_paths,
         provider_channel=provider_channel if mode == BUBBLEWRAP else None,
         provider_channel_writable=provider_channel_writable,
@@ -346,7 +455,8 @@ def validate_grant(
 
     Shared by the Coordinator's own preflight (run after
     ``derive_boundary_grant``, which already guarantees that every surviving
-    writable entry exists, and before any provider dispatch) and by
+    writable entry exists and every creation grant does not, and before any
+    provider dispatch) and by
     ``prepare_bubblewrap`` below, so the two cannot drift. Raises
     ``BoundaryConfigurationError`` -- never called for a direct-mode grant.
     ``staging_root`` is supplied only by ``prepare_bubblewrap``.
@@ -369,6 +479,7 @@ def validate_grant(
         readable_host_paths=grant.readable_host_paths,
         tmp_size_bytes=grant.tmp_size_bytes,
         staging_root=staging_root,
+        creatable=tuple(repository / relative for relative in grant.creatable_repository_paths),
     )
 
 
@@ -383,7 +494,7 @@ def prepare_bubblewrap(plan: LaunchPlan) -> PreparedLaunch:
     if not execution_boundary.requires_staging(validated):
         argv = execution_boundary.build_argv(validated, tuple(plan.argv), status_fd=plan.status_fd)
         return PreparedLaunch(tuple(argv), None, plan.environment, BUBBLEWRAP)
-    # A writable file grant: a fresh, private (0700) staging directory in the
+    # A writable file or creation grant: a fresh, private (0700) staging directory in the
     # Coordinator's own temporary directory, never inside the repository
     # (validate() refuses any overlap by name). Resolved, like the external
     # scratch, because the temporary directory may be reached via a symlink.

@@ -805,3 +805,283 @@ def test_preflight_probe_starts_true_in_the_generated_system_view():
                                 capture_output=True, check=False)
         assert former.returncode != 0
         assert b'execvp /bin/true' in former.stderr, former.stderr
+
+
+# -- FTR-WFC-EXECUTION-BOUNDARY-FILE-SCOPE-CREATION: creation grants ---------
+#
+# Real `bwrap`, real checkouts (a clone with a directory-form `.git` and a
+# linked worktree with a file-form `.git`). The fixture checkout has no `src`
+# and no `docs/records`, so the three cases are: A, an existing file
+# (`docs/reviews/broad.adoc`); B, a missing file in an existing directory
+# with neighbours (`docs/reviews/new.adoc`); C, a missing file with one
+# missing parent (`docs/records/CB-01.adoc`, staged view of `docs`) and with
+# several missing ancestors (`src/game/levels/one.rs`, staged view of the
+# repository root).
+
+def _porcelain(checkout):
+    return sorted(line.strip() for line in subprocess.run(
+        ('git', '-C', str(checkout), 'status', '--porcelain', '--untracked-files=all'),
+        check=True, text=True, capture_output=True).stdout.splitlines())
+
+
+def _creation_boundary(checkout, *created, existing=(), **kwargs):
+    mounts = [Mount(checkout / path, PurePosixPath(str(checkout / path)), MountMode.WRITABLE) for path in existing]
+    return validate(checkout, [*mounts, SCRATCH], creatable=[checkout / path for path in created], **kwargs)
+
+
+@pytest.mark.parametrize('form', ['clone', 'worktree'])
+def test_missing_authorized_files_are_created_exactly_and_nothing_else_reaches_the_host(tmp_path, form):
+    """Cases A, B and C in one invocation, written the way tools write:
+    temporary sibling plus rename, `mkdir`, `mkdir -p`. Negative half, both
+    sides: inside the view no neighbour, directory content, symlink
+    neighbour, repository-root file or `.git` can be written, removed or
+    renamed over, no hardlink crosses the view, and Git cannot run; entries
+    created next to the authorized files exist only in the private view. On
+    the host exactly the four authorized files (and the parents of the new
+    ones) appear, every neighbour keeps its content and mtime, the Git
+    administration is byte-identical, and the trusted commit refuses an
+    intent naming a stray file and commits the four alone."""
+    checkout, git_admin = _real_checkout(tmp_path, form)
+    reviews = checkout / 'docs' / 'reviews'
+    created = ('docs/reviews/new.adoc', 'docs/records/CB-01.adoc', 'src/game/levels/one.rs')
+    protected = [reviews / 'focused.adoc', reviews / 'second.adoc', reviews / 'subdir' / 'inner.adoc',
+                 checkout / 'docs' / 'outside.adoc', checkout / 'top.txt']
+    before = {path: (path.read_bytes(), path.lstat().st_mtime_ns) for path in protected}
+    git_entry_before = (checkout / '.git').read_bytes() if form == 'worktree' else None
+    admin_before = _fingerprint(git_admin)
+    boundary = _creation_boundary(checkout, *created, existing=('docs/reviews/broad.adoc',))
+    script = f'''
+set -eu
+cd {checkout}
+tmp="docs/reviews/broad.adoc.tmp.$$"
+printf 'second broad review\\n' > "$tmp"
+mv -f "$tmp" docs/reviews/broad.adoc
+printf 'new review\\n' > docs/reviews/.new.adoc.tmp
+mv -f docs/reviews/.new.adoc.tmp docs/reviews/new.adoc
+mkdir docs/records
+printf 'record\\n' > docs/records/CB-01.adoc
+mkdir -p src/game/levels
+printf 'level one\\n' > src/game/levels/one.rs.tmp
+mv src/game/levels/one.rs.tmp src/game/levels/one.rs
+[ "$(cat docs/reviews/new.adoc)" = "new review" ]
+[ "$(cat src/game/levels/one.rs)" = "level one" ]
+if (printf bad > docs/reviews/focused.adoc) 2>/dev/null; then exit 10; fi
+if rm -f docs/reviews/focused.adoc 2>/dev/null; then exit 11; fi
+printf bad > docs/reviews/replacement.tmp
+if mv -f docs/reviews/replacement.tmp docs/reviews/focused.adoc 2>/dev/null; then exit 12; fi
+if (printf bad > docs/reviews/subdir/inner.adoc) 2>/dev/null; then exit 13; fi
+if (printf bad > docs/reviews/subdir/new.adoc) 2>/dev/null; then exit 14; fi
+if (printf bad > docs/outside.adoc) 2>/dev/null; then exit 15; fi
+if (printf bad > top.txt) 2>/dev/null; then exit 16; fi
+if rm -f top.txt 2>/dev/null; then exit 17; fi
+if mv top.txt moved.txt 2>/dev/null; then exit 18; fi
+if (printf bad > docs/reviews/link.adoc) 2>/dev/null; then exit 19; fi
+if ln docs/reviews/focused.adoc docs/reviews/alias.adoc 2>/dev/null; then exit 20; fi
+if cat .git/HEAD 2>/dev/null; then exit 21; fi
+if (printf bad > .git/HEAD) 2>/dev/null; then exit 22; fi
+if rm -rf .git 2>/dev/null; then exit 23; fi
+if git -C {checkout} rev-parse HEAD >/dev/null 2>&1; then exit 24; fi
+printf stray > docs/reviews/stray.adoc
+printf stray > docs/records/stray.adoc
+printf stray > src/game/unauthorized.rs
+mkdir -p src/other
+printf stray > src/other/x.rs
+printf stray > new-top.txt
+'''
+    result, notes = _staged_run(boundary, ['/bin/sh', '-c', script], tmp_path / 'staging')
+    assert result.returncode == 0, result.stderr
+
+    assert (reviews / 'broad.adoc').read_text() == 'second broad review\n'
+    assert (reviews / 'new.adoc').read_text() == 'new review\n'
+    assert (checkout / 'docs' / 'records' / 'CB-01.adoc').read_text() == 'record\n'
+    assert (checkout / 'src' / 'game' / 'levels' / 'one.rs').read_text() == 'level one\n'
+    for path, (content, mtime) in before.items():
+        assert path.read_bytes() == content, path
+        assert path.lstat().st_mtime_ns == mtime, path
+    assert os.readlink(reviews / 'link.adoc') == '../outside.adoc'
+    assert sorted(p.name for p in reviews.iterdir()) == [
+        'broad.adoc', 'focused.adoc', 'link.adoc', 'new.adoc', 'second.adoc', 'subdir']
+    assert sorted(p.name for p in (checkout / 'docs' / 'records').iterdir()) == ['CB-01.adoc']
+    assert sorted(p.relative_to(checkout).as_posix() for p in (checkout / 'src').rglob('*')) == [
+        'src/game', 'src/game/levels', 'src/game/levels/one.rs']
+    assert not (checkout / 'new-top.txt').exists()
+    for stray in ('docs/reviews/stray.adoc', 'docs/reviews/replacement.tmp', 'docs/records/stray.adoc',
+                  'src/game/unauthorized.rs', 'src/other', 'new-top.txt'):
+        assert any(note.endswith(f'/{stray}') and 'discarded' in note for note in notes), (stray, notes)
+    assert not any('not carried back' in note or 'not created' in note for note in notes), notes
+    assert not (tmp_path / 'staging').exists()
+    assert _fingerprint(git_admin) == admin_before
+    if git_entry_before is not None:
+        assert (checkout / '.git').read_bytes() == git_entry_before
+    assert _porcelain(checkout) == [
+        '?? docs/records/CB-01.adoc', '?? docs/reviews/new.adoc', '?? src/game/levels/one.rs',
+        'M docs/reviews/broad.adoc']
+
+    allowed = ('docs/reviews/broad.adoc', *created)
+    base = _git(checkout, 'rev-parse', 'HEAD')
+    with pytest.raises(TrustedCommitError, match='outside authorized scope'):
+        trusted_commit(
+            checkout, expected_repository=checkout, base_head=base, allowed_paths=allowed,
+            intent=CommitIntent((*allowed, 'docs/reviews/stray.adoc'), 'feat(game): WI-1 H001 create files'),
+            work_item_id='WI-1', hop_id='H001',
+        )
+    committed = trusted_commit(
+        checkout, expected_repository=checkout, base_head=base, allowed_paths=allowed,
+        intent=CommitIntent(allowed, 'feat(game): WI-1 H001 create files'), work_item_id='WI-1', hop_id='H001',
+    )
+    assert set(committed.delta.changed_paths) == set(allowed)
+    assert sorted(_git(checkout, 'show', '--name-only', '--format=', 'HEAD').splitlines()) == sorted(allowed)
+    assert _porcelain(checkout) == []
+
+
+@pytest.mark.parametrize('form', ['clone', 'worktree'])
+def test_unsafe_results_of_a_creation_grant_are_never_created_on_the_host(tmp_path, form):
+    """What the confined process leaves at an authorized new path is created
+    on the host only as a single-link regular file below real directories: a
+    directory where the file was authorized (type change), a parent replaced
+    by a symlink to the private /tmp, a symlink at the target pointing at a
+    protected file, a hardlinked file and a FIFO are each refused and named,
+    and the repository is unchanged. Before launch, a creation grant through
+    a real symlink or by traversal is refused."""
+    checkout, git_admin = _real_checkout(tmp_path, form)
+    admin_before = _fingerprint(git_admin)
+    with pytest.raises(BoundaryConfigurationError, match='symlink'):
+        _creation_boundary(checkout, 'docs/reviews/link.adoc/x.adoc')
+    with pytest.raises(BoundaryConfigurationError):
+        _creation_boundary(checkout, 'docs/../../outside.adoc')
+    created = ('docs/reviews/new.adoc', 'docs/records/CB-01.adoc', 'src/game/mod.rs', 'src/game/score.rs',
+               'notes/n.txt')
+    boundary = _creation_boundary(checkout, *created)
+    script = f'''
+set -eu
+cd {checkout}
+mkdir docs/reviews/new.adoc
+ln -s /tmp docs/records
+printf escaped > docs/records/CB-01.adoc
+mkdir -p src/game
+ln -s ../../top.txt src/game/mod.rs
+printf score > src/game/score.rs
+ln src/game/score.rs src/game/score-alias.rs
+mkdir notes
+mkfifo notes/n.txt
+'''
+    result, notes = _staged_run(boundary, ['/bin/sh', '-c', script], tmp_path / 'staging')
+    assert result.returncode == 0, result.stderr
+    for path in created:
+        assert any('not created in the repository' in note and note.endswith(f'/{path}') for note in notes), (
+            path, notes)
+    assert (checkout / 'top.txt').read_text() == 'repository root file\n'
+    assert not (checkout / 'src').exists() and not (checkout / 'notes').exists()
+    assert not (checkout / 'docs' / 'records').exists() and not (checkout / 'docs' / 'reviews' / 'new.adoc').exists()
+    assert _porcelain(checkout) == []
+    assert _fingerprint(git_admin) == admin_before
+
+
+@pytest.mark.parametrize('form', ['clone', 'worktree'])
+def test_host_races_and_a_provider_abort_leave_the_repository_safe(tmp_path, form):
+    """Copy-back against a changed host and after a killed provider. The
+    provider writes two authorized new files and a stray one and is then
+    killed. Before carry-back the host creates one authorized path itself
+    and turns the other's missing parent into a file: neither is overwritten
+    or replaced, both refusals are named, the stray never arrives. A second,
+    undisturbed aborted invocation shows that an authorized file the
+    provider finished before it died is still created (as in a direct
+    launch), and only that."""
+    checkout, _ = _real_checkout(tmp_path, form)
+    boundary = _creation_boundary(checkout, 'docs/reviews/new.adoc', 'docs/records/CB-01.adoc')
+    script = f'''
+cd {checkout}
+printf 'from the provider\\n' > docs/reviews/new.adoc
+mkdir docs/records
+printf 'from the provider\\n' > docs/records/CB-01.adoc
+printf stray > docs/reviews/stray.adoc
+echo provider-ran
+kill -KILL $$
+'''
+    root = tmp_path / 'staging'
+    root.mkdir()
+    staged = replace(boundary, staging_root=root)
+    staging = stage(staged)
+    try:
+        result = subprocess.run(build_argv(staged, ['/bin/sh', '-c', script]), capture_output=True, check=False)
+        (checkout / 'docs' / 'reviews' / 'new.adoc').write_text('written on the host meanwhile\n')
+        (checkout / 'docs' / 'records').write_text('a file on the host\n')
+        notes = carry_back(staging)
+    finally:
+        discard_staging(root)
+    # The provider really ran inside the view and was killed (not a failed
+    # bwrap start, which would also exit nonzero).
+    assert b'provider-ran' in result.stdout, result.stderr
+    assert result.returncode != 0
+    assert (checkout / 'docs' / 'reviews' / 'new.adoc').read_text() == 'written on the host meanwhile\n'
+    assert (checkout / 'docs' / 'records').read_text() == 'a file on the host\n'
+    assert not (checkout / 'docs' / 'reviews' / 'stray.adoc').exists()
+    for path in ('docs/reviews/new.adoc', 'docs/records/CB-01.adoc'):
+        assert any('not created in the repository' in note and note.endswith(f'/{path}') for note in notes), notes
+    assert any('discarded' in note and note.endswith('/docs/reviews/stray.adoc') for note in notes), notes
+    assert not root.exists()
+
+    (checkout / 'docs' / 'reviews' / 'new.adoc').unlink()
+    (checkout / 'docs' / 'records').unlink()
+    boundary = _creation_boundary(checkout, 'src/game/mod.rs')
+    result, notes = _staged_run(boundary, ['/bin/sh', '-c', (
+        f'cd {checkout} && mkdir -p src/game && printf done > src/game/mod.rs && printf stray > src/stray.rs '
+        '&& echo provider-ran && kill -KILL $$')], tmp_path / 'staging-2')
+    assert b'provider-ran' in result.stdout, result.stderr
+    assert result.returncode != 0
+    assert (checkout / 'src' / 'game' / 'mod.rs').read_text() == 'done'
+    assert not (checkout / 'src' / 'stray.rs').exists()
+    assert any('discarded' in note and note.endswith('/src/stray.rs') for note in notes), notes
+    assert _porcelain(checkout) == ['?? src/game/mod.rs']
+
+
+@pytest.mark.parametrize('form', ['clone', 'worktree'])
+def test_nested_claude_shaped_sandbox_creates_authorized_files_through_a_staged_repository_root(tmp_path, form):
+    """The nested sandbox still starts when the repository root itself is a
+    staged view (a creation grant below a missing top-level directory), and
+    a shell command inside it creates the authorized files -- missing
+    parents included, by temporary file and rename -- while writes to a
+    protected neighbour, a repository-root file, `.git` and Git itself are
+    refused and a stray file never reaches the host."""
+    checkout, git_admin = _real_checkout(tmp_path, form)
+    admin_before = _fingerprint(git_admin)
+    external = tmp_path / 'external-scratch'
+    external.mkdir()
+    boundary = _creation_boundary(checkout, 'src/game/score.rs', 'docs/reviews/new.adoc', external_scratch=external)
+    inner = f'''
+set -eu
+cd {checkout}
+mkdir -p src/game
+printf 'score\\n' > src/game/score.rs.tmp
+mv src/game/score.rs.tmp src/game/score.rs
+printf 'new review\\n' > docs/reviews/new.adoc
+printf stray > src/game/stray.rs
+if (printf bad > docs/reviews/focused.adoc) 2>/dev/null; then exit 30; fi
+if (printf bad > top.txt) 2>/dev/null; then exit 31; fi
+if cat .git/HEAD 2>/dev/null; then exit 33; fi
+if (printf bad > .git) 2>/dev/null; then exit 34; fi
+if git -C {checkout} rev-parse HEAD >/dev/null 2>&1; then exit 35; fi
+'''
+
+    def nested(command):
+        return _claude_shaped_nested_bwrap(
+            boundary.binary, checkout, command, writable=(EXTERNAL_SCRATCH_DESTINATION,))
+
+    outer = f'''
+{nested('true')}
+echo "minimal=$?"
+{nested(inner)}
+echo "inner=$?"
+'''
+    result, notes = _staged_run(boundary, ['/bin/sh', '-c', outer], tmp_path / 'staging')
+    assert result.returncode == 0, result.stderr
+    assert b"Can't bind mount" not in result.stderr, result.stderr
+    assert b'minimal=0' in result.stdout, result.stderr
+    assert b'inner=0' in result.stdout, result.stderr
+    assert (checkout / 'src' / 'game' / 'score.rs').read_text() == 'score\n'
+    assert (checkout / 'docs' / 'reviews' / 'new.adoc').read_text() == 'new review\n'
+    assert not (checkout / 'src' / 'game' / 'stray.rs').exists()
+    assert any('discarded' in note and note.endswith('/src/game/stray.rs') for note in notes), notes
+    assert not any('not created' in note for note in notes), notes
+    assert _fingerprint(git_admin) == admin_before
+    assert _porcelain(checkout) == ['?? docs/reviews/new.adoc', '?? src/game/score.rs']

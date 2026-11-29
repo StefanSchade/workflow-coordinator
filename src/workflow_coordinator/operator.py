@@ -1080,7 +1080,8 @@ def run_serial_hops(
             # Per-invocation, never per-checkout (F2): identity and
             # lifetime match this one invocation, so a Hop-N marker (or
             # any Hop-N state) can never be read back by Hop N+1. Grant
-            # derivation (which can refuse the scope by name, F5) runs
+            # derivation (which can refuse an unsupported scope
+            # constellation by name, F5, file-scope creation) runs
             # first, against this path value alone, so a refusal here
             # never leaves a created directory on the host; only once it
             # has succeeded is the directory actually created, refusing
@@ -1117,8 +1118,9 @@ def run_serial_hops(
                 # Checks 4, 7 and 8 of (e): the normalized grant set, the
                 # channel/scratch disjointness and run-state exclusion, and
                 # the hardlink-alias walk. Runs after grant derivation,
-                # which already guarantees every writable entry exists
-                # (F5), and must still run before any provider dispatch.
+                # which already guarantees every writable entry exists and
+                # every creation grant does not (F5, file-scope creation),
+                # and must still run before any provider dispatch.
                 try:
                     execution_launcher.validate_grant(grant)
                 except execution_boundary.BoundaryConfigurationError as error:

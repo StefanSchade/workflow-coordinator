@@ -183,13 +183,13 @@ def test_p2_worker_writes_into_an_already_existing_authorized_directory(tmp_path
     )})
     state = tmp_path / "state"
     association = register_checkout(state, repository)
-    # operator.py's real dispatch frame would refuse "new-dir" by name (F5,
-    # AbsentWritableScopeEntryError): derive_boundary_grant only resolves a
-    # not-yet-existing entry when it is a declared durable artifact. This
-    # test constructs the directory itself, before building the grant
-    # directly, to exercise the unrelated positive case -- an authorized
-    # directory that already exists when the Hop starts -- without going
-    # through operator.py's preflight.
+    # Were "new-dir" absent, operator.py's dispatch frame would derive a
+    # creation grant for one *file* named "new-dir" (file-scope creation;
+    # no directory is ever granted for an absent entry). This test
+    # constructs the directory itself, before building the grant directly,
+    # to exercise the unrelated positive case -- an authorized directory
+    # that already exists when the Hop starts -- without going through
+    # operator.py's preflight.
     target = repository / "new-dir"
     target.mkdir(mode=0o700)
     grant = _codex_grant(repository, tmp_path, writable=("new-dir",))
@@ -872,6 +872,8 @@ def bash_like_claude(command):
 def failure(error):
     return errno.errorcode.get(error.errno, str(error.errno))
 
+for relative in PLAN.get("mkdirs", []):
+    os.makedirs(repo / relative, exist_ok=True)
 for relative, text in PLAN["writes"].items():
     write_like_claude(relative, text)
 for relative in PLAN["forbidden"]:
@@ -1034,3 +1036,141 @@ def test_repeated_broad_review_after_two_corrections_updates_its_existing_artifa
     assert (checkout / broad).read_text() == "broad review 3\nshell 7\n"
     assert (checkout / focused).read_text() == "focused review 2\nshell 6\n"
     assert (checkout / module).read_text() == "version 2\nshell 5\n"
+
+
+# -- FTR-WFC-EXECUTION-BOUNDARY-FILE-SCOPE-CREATION: the consumer's shape ----
+
+
+def test_codex_worker_creates_a_missing_file_below_a_missing_directory(tmp_path):
+    """The same creation grant through the Codex adapter (the mechanism is
+    the shared launcher, not a provider feature): the worker's file below a
+    missing `src/game` is created and committed, a file it creates next to
+    it never reaches the repository and is named, the repository root stays
+    unwritable."""
+    repository = tmp_path / "repo"
+    _init_repo(repository)
+    fake = _write_fake_provider(repository, f'''\
+        import json, os, pathlib, sys
+        sys.stdin.read()
+        args = sys.argv[1:]
+        output = pathlib.Path(args[args.index("--output-last-message") + 1])
+        os.makedirs("src/game", exist_ok=True)
+        pathlib.Path("src/game/mod.rs").write_text("pub mod score;\\n")
+        pathlib.Path("src/game/stray.rs").write_text("stray\\n")
+        try:
+            pathlib.Path("fake-provider.py").write_text("breached\\n")
+            raise SystemExit("repository root file was writable")
+        except OSError:
+            pass
+        output.write_text({_CODEX_RESULT % "src/game/mod.rs"!r})
+    ''')
+    head = _commit_all(repository, "test: baseline")
+    workflow = profile({"work": replace(
+        phase({"done": route("complete")}, role="worker"), authorized_scope=("src/game/mod.rs",),
+    )})
+    state = tmp_path / "state"
+    association = register_checkout(state, repository)
+    grant = derive_boundary_grant(
+        mode="bubblewrap", repository=repository, authorized_scope=("src/game/mod.rs",),
+        provider_channel=_channel(tmp_path), provider_channel_writable=True, authentication_path=_auth(tmp_path),
+    )
+    assert grant.writable_repository_paths == ()
+    assert grant.creatable_repository_paths == ("src/game/mod.rs",)
+    adapter = CodexCliAdapter(grant.provider_channel, model="m", reasoning_effort="high",
+                               executable=str(fake), boundary=grant)
+    result = _run_dispatch(
+        _worker_run(workflow, head), workflow, repository, _components(),
+        state=state, association=association, adapter=adapter, executable=fake,
+    )
+    assert result.reduction.run.status.value == "completed", (result.run.stop_reason, result.outcome)
+    assert (repository / "src" / "game" / "mod.rs").read_text() == "pub mod score;\n"
+    assert not (repository / "src" / "game" / "stray.rs").exists()
+    assert any(note.endswith("src/game/stray.rs") for note in result.outcome.diagnostics), result.outcome.diagnostics
+    assert _git(repository, "show", "--name-only", "--format=", "HEAD") == "src/game/mod.rs"
+    assert _git(repository, "status", "--porcelain", "--untracked-files=all") == ""
+
+
+@pytest.mark.parametrize("form", ["clone", "worktree"])
+def test_worker_hop_creates_file_exact_scope_entries_below_missing_directories(tmp_path, form):
+    """The external consumer's first implementation Commission, Hop-level:
+    a Worker scope of exact files, most of which do not exist (one in an
+    existing directory, two below a missing `src/game`, one below a missing
+    `docs/records`, one below two missing top-level directories), plus one
+    existing file, and no directory entry at all. Through the real Claude
+    adapter, launcher, `bwrap`, vertical Hop and trusted commit: the grant
+    names no directory, the Claude-shaped file tool (temporary sibling, then
+    rename) and a shell command in the nested sandbox create the files, and
+    the Hop ends `completed` with one commit of exactly the six authorized
+    paths. Neighbours and the repository root stay unwritable, files created
+    next to the authorized ones never reach the repository and are named,
+    and the worktree is clean afterwards -- no placeholder file, no
+    `.gitkeep`, no directory scope."""
+    checkout = _loop_checkout(tmp_path, form)
+    module = "src/module.txt"
+    created = ("docs/records/CB-01.adoc", "src/game/mod.rs", "src/game/score.rs", "src/lib.rs",
+               "tools/gen/build.sh")
+    scope = (*created, module)
+    strays = ("docs/records/unauthorized.adoc", "src/game/unauthorized.rs", "src/unauthorized.rs",
+              "tools/unauthorized.txt")
+    shell = {
+        "minimal": "true",
+        "outside_refused": f"if (printf bad > {checkout}/outside.txt) 2>/dev/null; then exit 1; fi",
+        "git_masked": (f"if cat {checkout}/.git/HEAD 2>/dev/null || (printf bad > {checkout}/.git) 2>/dev/null"
+                       f" || git -C {checkout} rev-parse HEAD >/dev/null 2>&1; then exit 1; fi"),
+        "create_score": (f"printf 'pub fn score() {{}}\\n' > {checkout}/src/game/score.rs.tmp && "
+                         f"mv {checkout}/src/game/score.rs.tmp {checkout}/src/game/score.rs"),
+    }
+    result = dict(_work_result(module), commit_intent={
+        "paths": sorted(scope), "subject": "feat(game): WI-1 H001 create the game skeleton"})
+    plan = {
+        "mkdirs": ["src/game", "docs/records", "tools/gen"],
+        "writes": {"src/lib.rs": "pub mod game;\n", "src/game/mod.rs": "pub mod score;\n",
+                   "docs/records/CB-01.adoc": "= CB-01\n", "tools/gen/build.sh": "#!/bin/sh\n",
+                   module: "version 1\n"},
+        "forbidden": ["outside.txt", "src/other.txt", "docs/reviews/older.adoc"],
+        "create": list(strays), "shell": shell, "result": result,
+    }
+    channel = _channel(tmp_path, "channel")
+    fake = channel / "fake-claude.py"
+    fake.write_text(_CLAUDE_SHAPED_FAKE % json.dumps(plan))
+    fake.chmod(0o755)
+    grant = derive_boundary_grant(
+        mode="bubblewrap", repository=checkout, authorized_scope=scope, provider_channel=channel,
+        provider_channel_writable=False, authentication_path=_auth(tmp_path),
+    )
+    assert grant.writable_repository_paths == (module,)
+    assert grant.creatable_repository_paths == created
+    workflow = profile({"implement": replace(phase({"done": route("complete")}, role="worker"),
+                                             authorized_scope=scope)})
+    adapter = ClaudeCliAdapter(channel, model="m", reasoning_effort="high", executable=str(fake), boundary=grant)
+    head = _git(checkout, "rev-parse", "HEAD")
+    state = tmp_path / "state"
+    hop = run_real_one_hop(
+        replace(run_for(workflow, budget=1), current_head=head, baseline_head=head),
+        workflow, checkout, _components(),
+        agent_operating_contract=load_agent_operating_contract(),
+        state_root=state, association=register_checkout(state, checkout), task_payload="fixture",
+        invocation_id="INV-1", persona="fixture persona", timeout_seconds=60, executable=str(fake), adapter=adapter,
+    )
+    assert hop.reduction.run.status.value == "completed", (hop.run.stop_reason, hop.outcome and hop.outcome.stderr)
+    observed = json.loads(json.loads(hop.outcome.stdout)["structured_output"]["result"]["summary"])
+    for name in shell:
+        assert observed["shell"][name][0] == 0, (name, observed["shell"][name])
+    for relative in plan["forbidden"]:
+        assert observed["forbidden"][relative] in {"EROFS", "EBUSY"}, (relative, observed)
+    for relative in strays:
+        assert observed["created"][relative] == "created", observed
+        assert not (checkout / relative).exists()
+        assert any(note.endswith(relative) for note in hop.outcome.diagnostics), hop.outcome.diagnostics
+    assert not any("not created" in note or "not carried back" in note for note in hop.outcome.diagnostics)
+    for relative, text in plan["writes"].items():
+        assert (checkout / relative).read_text() == text
+    assert (checkout / "src" / "game" / "score.rs").read_text() == "pub fn score() {}\n"
+    assert (checkout / "outside.txt").read_text() == "repository root file\n"
+    assert (checkout / "src" / "other.txt").read_text() == "not in the worker's scope\n"
+    assert (checkout / "docs" / "reviews" / "older.adoc").read_text() == "an older record\n"
+    assert len(hop.run.hops[-1].actual_commits) == 1
+    assert sorted(_git(checkout, "show", "--name-only", "--format=", "HEAD").splitlines()) == sorted(scope)
+    assert _git(checkout, "status", "--porcelain", "--untracked-files=all") == ""
+    assert sorted(p.name for p in (checkout / "src" / "game").iterdir()) == ["mod.rs", "score.rs"]
+    assert sorted(p.name for p in (checkout / "tools").iterdir()) == ["gen"]

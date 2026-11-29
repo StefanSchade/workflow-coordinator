@@ -6,9 +6,10 @@ import pytest
 
 from workflow_coordinator.execution_boundary import BoundaryConfigurationError
 from workflow_coordinator.execution_launcher import (
-    AbsentWritableScopeEntryError, BoundaryGrant, LaunchPlan, StartedSignal, close_started_signal_write_end,
-    derive_boundary_grant, direct_grant, finish, normalized_writable_scope,
-    open_started_signal, prepare, prepare_bubblewrap, prepare_direct, provider_started,
+    CREATE_FILE, DURABLE_ARTIFACT_DIRECTORY, EXISTING_DIRECTORY, EXISTING_FILE,
+    AbsentWritableScopeEntryError, BoundaryGrant, LaunchPlan, StartedSignal, UnsupportedScopeEntryError,
+    classify_writable_scope, close_started_signal_write_end, derive_boundary_grant, direct_grant, finish,
+    normalized_writable_scope, open_started_signal, prepare, prepare_bubblewrap, prepare_direct, provider_started,
 )
 
 
@@ -95,26 +96,34 @@ def test_derive_boundary_grant_resolves_a_not_yet_existing_artifact_to_its_exist
     assert grant.writable_repository_paths == ("docs/warm_storage",)
 
 
-def test_derive_boundary_grant_refuses_an_absent_non_artifact_entry_even_with_an_existing_ancestor(
+def test_derive_boundary_grant_makes_an_absent_non_artifact_entry_a_creation_grant_for_exactly_that_file(
     tmp_path: Path,
 ):
-    """F5: no file extension is a reliable shape signal (<<mounts>>), so an
-    absent entry that is not a declared durable artifact is refused by name
-    -- never silently pre-created as a directory -- regardless of whether an
-    existing ancestor is available."""
+    """Changed deliberately with FTR-WFC-EXECUTION-BOUNDARY-FILE-SCOPE-CREATION
+    (was ``..._refuses_an_absent_non_artifact_entry_even_with_an_existing_ancestor``):
+    the interim F5 refusal is replaced by a creation grant. Still never a
+    pre-created directory and never a grant on the existing ancestor: the
+    writable set stays empty, the grant names exactly the file, and nothing
+    is created on the host."""
     (tmp_path / "docs" / "warm_storage").mkdir(parents=True)
-    with pytest.raises(AbsentWritableScopeEntryError, match="docs/warm_storage/new_chapter"):
-        derive_boundary_grant(
-            mode="bubblewrap", repository=tmp_path,
-            authorized_scope=("docs/warm_storage/new_chapter",),
-        )
+    grant = derive_boundary_grant(
+        mode="bubblewrap", repository=tmp_path, authorized_scope=("docs/warm_storage/new_chapter",),
+    )
+    assert grant.writable_repository_paths == ()
+    assert grant.creatable_repository_paths == ("docs/warm_storage/new_chapter",)
+    assert list((tmp_path / "docs" / "warm_storage").iterdir()) == []
 
 
-def test_derive_boundary_grant_refuses_an_absent_entry_with_no_existing_ancestor_either(tmp_path: Path):
-    with pytest.raises(AbsentWritableScopeEntryError, match="brand-new/nested/dir"):
-        derive_boundary_grant(
-            mode="bubblewrap", repository=tmp_path, authorized_scope=("brand-new/nested/dir",),
-        )
+def test_derive_boundary_grant_makes_an_absent_entry_with_missing_ancestors_a_creation_grant(tmp_path: Path):
+    """Changed deliberately (was ``..._refuses_an_absent_entry_with_no_existing_ancestor_either``):
+    missing parent directories are no reason to refuse and no reason to
+    grant anything wider; none of them is created before the Hop."""
+    grant = derive_boundary_grant(
+        mode="bubblewrap", repository=tmp_path, authorized_scope=("brand-new/nested/dir",),
+    )
+    assert grant.writable_repository_paths == ()
+    assert grant.creatable_repository_paths == ("brand-new/nested/dir",)
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_derive_boundary_grant_grants_an_existing_entry_directly(tmp_path: Path):
@@ -124,11 +133,91 @@ def test_derive_boundary_grant_grants_an_existing_entry_directly(tmp_path: Path)
 
 
 def test_derive_boundary_grant_never_overgrants_to_the_repository_root(tmp_path: Path):
-    """A brand-new top-level entry (whose only existing ancestor would be
-    the repository root itself) is refused, never resolved to granting the
-    whole repository and never silently pre-created."""
-    with pytest.raises(AbsentWritableScopeEntryError):
-        derive_boundary_grant(mode="bubblewrap", repository=tmp_path, authorized_scope=("new-top-level.txt",))
+    """A brand-new top-level entry (whose only existing ancestor is the
+    repository root itself) is never resolved to granting the whole
+    repository and never silently pre-created. Changed deliberately with the
+    file-scope creation: it was refused; it is now a creation grant for
+    exactly that file, with an empty writable directory set."""
+    grant = derive_boundary_grant(mode="bubblewrap", repository=tmp_path, authorized_scope=("new-top-level.txt",))
+    assert grant.writable_repository_paths == ()
+    assert grant.creatable_repository_paths == ("new-top-level.txt",)
+    assert not (tmp_path / "new-top-level.txt").exists()
+
+
+def test_classify_writable_scope_distinguishes_the_four_shapes(tmp_path: Path):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "existing.rs").write_text("e")
+    (tmp_path / "docs" / "reviews").mkdir(parents=True)
+    entries = classify_writable_scope(
+        tmp_path,
+        ("src/existing.rs", "src", "src/game/mod.rs", "docs/records/sub/CB-01.adoc", "docs/reviews/broad.adoc",
+         "docs/reviews/new.adoc"),
+        ("docs/reviews/broad.adoc",),
+    )
+    shapes = {entry.entry: (entry.kind, entry.granted, entry.missing_directories) for entry in entries}
+    # "src" contains the other src entries, so normalization keeps only it.
+    assert shapes == {
+        "src": (EXISTING_DIRECTORY, "src", 0),
+        "docs/records/sub/CB-01.adoc": (CREATE_FILE, "docs/records/sub/CB-01.adoc", 2),
+        "docs/reviews/broad.adoc": (DURABLE_ARTIFACT_DIRECTORY, "docs/reviews", 0),
+        "docs/reviews/new.adoc": (CREATE_FILE, "docs/reviews/new.adoc", 0),
+    }
+    entries = classify_writable_scope(tmp_path, ("src/existing.rs", "src/game/mod.rs"))
+    assert [(entry.kind, entry.missing_directories) for entry in entries] == [(EXISTING_FILE, 0), (CREATE_FILE, 1)]
+    assert "1 missing parent directory" in entries[1].describe()
+    assert "no directory write grant" in entries[1].describe()
+
+
+def test_derive_boundary_grant_drops_a_creation_grant_covered_by_a_durable_artifact_directory(tmp_path: Path):
+    """A phase's absent durable artifact keeps its phase-bound directory
+    grant; a second absent entry in that directory needs no creation grant
+    of its own, and none is added."""
+    (tmp_path / "docs" / "reviews").mkdir(parents=True)
+    grant = derive_boundary_grant(
+        mode="bubblewrap", repository=tmp_path,
+        authorized_scope=("docs/reviews/broad.adoc", "docs/reviews/notes.adoc", "src/new.rs"),
+        artifact_paths=("docs/reviews/broad.adoc",),
+    )
+    assert grant.writable_repository_paths == ("docs/reviews",)
+    assert grant.creatable_repository_paths == ("src/new.rs",)
+
+
+@pytest.mark.parametrize("constellation", [
+    "symlink-ancestor", "symlink-target", "dangling-symlink-target", "below-a-file", "fifo", "hardlinked-file",
+    "git-administration", "absent-entry-holding-other-entries",
+])
+def test_derive_boundary_grant_refuses_an_unsupported_constellation_by_name(tmp_path: Path, constellation: str):
+    """The refusal that remains: every constellation the boundary cannot
+    grant exactly is refused by name before anything is created, and never
+    widened, followed or pre-created."""
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a.rs").write_text("a")
+    outside = tmp_path.parent / f"{tmp_path.name}-outside"
+    outside.mkdir()
+    scope = {
+        "symlink-ancestor": ("linked/new.rs",),
+        "symlink-target": ("src/link.rs",),
+        "dangling-symlink-target": ("src/dangling.rs",),
+        "below-a-file": ("src/a.rs/new.rs",),
+        "fifo": ("src/pipe",),
+        "hardlinked-file": ("src/a.rs",),
+        "git-administration": (".git/hooks/pre-commit",),
+        "absent-entry-holding-other-entries": ("gen", "gen/x.rs"),
+    }[constellation]
+    if constellation == "symlink-ancestor":
+        (tmp_path / "linked").symlink_to(outside, target_is_directory=True)
+    elif constellation == "symlink-target":
+        (tmp_path / "src" / "link.rs").symlink_to(tmp_path / "src" / "a.rs")
+    elif constellation == "dangling-symlink-target":
+        (tmp_path / "src" / "dangling.rs").symlink_to(outside / "missing.rs")
+    elif constellation == "fifo":
+        os.mkfifo(tmp_path / "src" / "pipe")
+    elif constellation == "hardlinked-file":
+        os.link(tmp_path / "src" / "a.rs", outside / "alias.rs")
+    before = sorted(str(p) for p in (*tmp_path.rglob("*"), *outside.rglob("*")))
+    with pytest.raises(UnsupportedScopeEntryError, match=scope[0].replace(".", r"\.")):
+        derive_boundary_grant(mode="bubblewrap", repository=tmp_path, authorized_scope=scope)
+    assert sorted(str(p) for p in (*tmp_path.rglob("*"), *outside.rglob("*"))) == before
 
 
 def test_derive_boundary_grant_refuses_a_declared_artifact_with_no_existing_ancestor_at_all(tmp_path: Path):
@@ -306,6 +395,46 @@ def test_prepare_bubblewrap_stages_an_existing_file_grant_and_finish_carries_it_
     assert len(notes) == 1 and notes[0].endswith(str(artifact.parent / 'unauthorized.adoc'))
     assert not staging.root.exists()
     assert finish(None) == ()
+
+
+def test_prepare_bubblewrap_stages_a_creation_grant_and_finish_creates_only_the_authorized_file(tmp_path: Path):
+    """FTR-WFC-EXECUTION-BOUNDARY-FILE-SCOPE-CREATION, launcher seam: a
+    creation grant whose parent directory is missing stages the nearest
+    existing ancestor (no writable bind of any repository directory);
+    ``finish`` creates the parent and the file, nothing else, and removes
+    the staging directory. The confined process is simulated by writing into
+    the staged view; the real-`bwrap` effect is proven in
+    ``tests/integration/test_execution_boundary_bwrap.py``."""
+    repo = tmp_path / 'repo'
+    (repo / 'src').mkdir(parents=True)
+    (repo / '.git').mkdir()
+    (repo / 'src' / 'neighbour.rs').write_text('neighbour\n')
+    grant = derive_boundary_grant(mode="bubblewrap", repository=repo, authorized_scope=("src/game/score.rs",))
+    assert grant.writable_repository_paths == ()
+    assert grant.creatable_repository_paths == ("src/game/score.rs",)
+    read_fd, write_fd = os.pipe()
+    try:
+        prepared = prepare(LaunchPlan(grant, ("/bin/true",), None, None, status_fd=write_fd))
+    finally:
+        os.close(read_fd)
+        os.close(write_fd)
+    staging = prepared.staging
+    assert staging is not None and repo not in staging.root.parents
+    assert staging.files == () and [item.target for item in staging.created] == [repo / 'src' / 'game' / 'score.rs']
+    view = dict(staging.views)[repo / 'src']
+    binds = [prepared.argv[i:i + 3] for i, arg in enumerate(prepared.argv) if arg == '--bind']
+    assert binds == [('--bind', str(view), str(repo / 'src'))]
+    assert not (repo / 'src' / 'game').exists()
+    (view / 'game').mkdir()
+    (view / 'game' / 'score.rs.tmp').write_text('score\n')
+    os.replace(view / 'game' / 'score.rs.tmp', view / 'game' / 'score.rs')
+    (view / 'game' / 'unauthorized.rs').write_text('x')
+    notes = finish(prepared)
+    assert (repo / 'src' / 'game' / 'score.rs').read_text() == 'score\n'
+    assert sorted(p.name for p in (repo / 'src').iterdir()) == ['game', 'neighbour.rs']
+    assert sorted(p.name for p in (repo / 'src' / 'game').iterdir()) == ['score.rs']
+    assert len(notes) == 1 and notes[0].endswith(str(repo / 'src' / 'game' / 'unauthorized.rs'))
+    assert not staging.root.exists()
 
 
 def test_prepare_bubblewrap_without_a_file_grant_creates_no_staging(tmp_path: Path):

@@ -1,3 +1,4 @@
+import errno
 import os
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
@@ -167,6 +168,198 @@ def test_carry_back_names_and_discards_entries_created_in_the_view(tmp_path: Pat
     assert (repo / 'docs' / 'reviews' / 'focused.adoc').read_text() == 'neighbour\n'
     discard_staging(staging.root)
     assert not staging.root.exists()
+
+
+# -- Creation grants (FTR-WFC-EXECUTION-BOUNDARY-FILE-SCOPE-CREATION) --------
+#
+# Host-side halves: validation, staging and the validated creation at
+# carry-back. The confined process is simulated by writing into the staged
+# view; what the confined process can and cannot do under real `bwrap` is
+# proven in tests/integration/test_execution_boundary_bwrap.py.
+
+_SCRATCH = Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)
+
+
+def _creation_fixture(tmp_path: Path, *relative: str):
+    repo = tmp_path / 'repo'
+    (repo / 'src').mkdir(parents=True)
+    (repo / '.git').mkdir()
+    (repo / 'src' / 'neighbour.rs').write_text('neighbour\n')
+    boundary = validate(repo, [_SCRATCH], creatable=[repo / item for item in relative])
+    root = tmp_path / 'staging'
+    root.mkdir()
+    staged = replace(boundary, staging_root=root)
+    return repo, staged, stage(staged)
+
+
+def test_creation_grant_is_validated_against_every_unsupported_constellation(tmp_path: Path):
+    repo = tmp_path / 'repo'
+    (repo / 'src').mkdir(parents=True)
+    (repo / '.git').mkdir()
+    (repo / 'src' / 'file.rs').write_text('f')
+    (repo / 'src' / 'dangling.rs').symlink_to(tmp_path / 'missing')
+    (repo / 'linked').symlink_to(tmp_path, target_is_directory=True)
+    (repo / 'writable').mkdir()
+    writable = Mount(repo / 'writable', PurePosixPath(str(repo / 'writable')), MountMode.WRITABLE)
+    refused = {
+        'existing target': ([_SCRATCH], [repo / 'src' / 'file.rs']),
+        'dangling symlink target': ([_SCRATCH], [repo / 'src' / 'dangling.rs']),
+        'below a symlink': ([_SCRATCH], [repo / 'linked' / 'escape.rs']),
+        'below a file': ([_SCRATCH], [repo / 'src' / 'file.rs' / 'x.rs']),
+        'under .git': ([_SCRATCH], [repo / '.git' / 'hooks' / 'pre-commit']),
+        'outside the repository': ([_SCRATCH], [tmp_path / 'outside.rs']),
+        'traversal': ([_SCRATCH], [repo / 'src' / '..' / '..' / 'outside.rs']),
+        'relative': ([_SCRATCH], [Path('src/new.rs')]),
+        'the repository itself': ([_SCRATCH], [repo]),
+        'inside a writable directory grant': ([writable, _SCRATCH], [repo / 'writable' / 'new.rs']),
+        'nested creation grants': ([_SCRATCH], [repo / 'gen', repo / 'gen' / 'x.rs']),
+    }
+    with patch('subprocess.run') as spawn:
+        for name, (mounts, creatable) in refused.items():
+            with pytest.raises(BoundaryConfigurationError):
+                validate(repo, mounts, creatable=creatable)
+                pytest.fail(name)
+        spawn.assert_not_called()
+    assert not (tmp_path / 'outside.rs').exists() and not (repo / 'gen').exists()
+    boundary = validate(repo, [_SCRATCH], creatable=[repo / 'src' / 'game' / 'levels' / 'one.rs', repo / 'top.txt'])
+    assert [(item.target, item.anchor) for item in boundary.creatable] == [
+        (repo / 'src' / 'game' / 'levels' / 'one.rs', repo / 'src'), (repo / 'top.txt', repo)]
+
+
+def test_creation_grant_binds_no_repository_directory_writable_and_needs_a_staging_root(tmp_path: Path):
+    repo, staged, staging = _creation_fixture(tmp_path, 'src/game/mod.rs', 'docs/records/CB-01.adoc')
+    with pytest.raises(BoundaryConfigurationError, match='staging root'):
+        build_argv(replace(staged, staging_root=None), ['/bin/true'])
+    argv = build_argv(staged, ['/bin/true'])
+    binds = [argv[i:i + 3] for i, arg in enumerate(argv) if arg == '--bind']
+    # Only staged views (repository root for docs/..., src for src/game/...),
+    # shallowest first -- never a repository directory as its own source.
+    assert binds == [['--bind', str(tmp_path / 'staging' / 'view-0'), str(repo)],
+                     ['--bind', str(tmp_path / 'staging' / 'view-1'), str(repo / 'src')]]
+    assert dict(staging.views) == {repo: tmp_path / 'staging' / 'view-0', repo / 'src': tmp_path / 'staging' / 'view-1'}
+    neighbour = str(repo / 'src' / 'neighbour.rs')
+    assert argv[argv.index(neighbour) - 1:argv.index(neighbour) + 2] == ['--ro-bind', neighbour, neighbour]
+    assert str(repo / '.git') not in [argv[i + 1] for i, arg in enumerate(argv) if arg in ('--bind', '--ro-bind')]
+    assert argv.index(f'{repo}/.git') > argv.index(str(repo / 'src'))
+    assert sorted(p.name for p in repo.rglob('*')) == ['.git', 'neighbour.rs', 'src']
+
+
+def test_creation_grant_is_refused_when_its_nearest_existing_directory_changes_before_launch(tmp_path: Path):
+    """A missing parent that appears on the host between staging and argv
+    construction would put the file in another view than the staged one:
+    refused, never re-staged silently."""
+    repo, staged, _ = _creation_fixture(tmp_path, 'src/game/mod.rs')
+    (repo / 'src' / 'game').mkdir()
+    with pytest.raises(BoundaryConfigurationError, match='changed while the boundary was prepared'):
+        build_argv(staged, ['/bin/true'])
+
+
+def test_carry_back_creates_authorized_files_with_their_missing_parents_and_nothing_else(tmp_path: Path):
+    repo, _, staging = _creation_fixture(
+        tmp_path, 'src/lib.rs', 'src/game/mod.rs', 'src/game/levels/one.rs', 'docs/records/CB-01.adoc',
+        'src/untouched.rs')
+    views = dict(staging.views)
+    root_view, src_view = views[repo], views[repo / 'src']
+    (root_view / 'docs' / 'records').mkdir(parents=True)
+    (root_view / 'docs' / 'records' / 'CB-01.adoc').write_text('record\n')
+    (root_view / 'docs' / 'stray.adoc').write_text('stray\n')
+    (root_view / 'new-top.txt').write_text('stray\n')
+    (src_view / 'neighbour.rs').write_text('')  # bwrap's mount point for the read-only neighbour
+    (src_view / 'lib.rs').write_text('lib\n')
+    (src_view / 'game' / 'levels').mkdir(parents=True)
+    temporary = src_view / 'game' / 'mod.rs.tmp.1'
+    temporary.write_text('mod\n')
+    os.replace(temporary, src_view / 'game' / 'mod.rs')
+    (src_view / 'game' / 'levels' / 'one.rs').write_text('one\n')
+    (src_view / 'game' / 'levels' / 'one.rs').chmod(0o4755)
+    (src_view / 'game' / 'abandoned.tmp').write_text('t')
+    (src_view / 'game' / 'levels' / 'two.rs').write_text('two\n')
+    notes = carry_back(staging)
+    assert (repo / 'src' / 'lib.rs').read_text() == 'lib\n'
+    assert (repo / 'src' / 'game' / 'mod.rs').read_text() == 'mod\n'
+    assert (repo / 'src' / 'game' / 'levels' / 'one.rs').read_text() == 'one\n'
+    assert (repo / 'docs' / 'records' / 'CB-01.adoc').read_text() == 'record\n'
+    mode = (repo / 'src' / 'game' / 'levels' / 'one.rs').stat().st_mode
+    assert mode & 0o100 and not mode & 0o7000  # executable kept, setuid dropped
+    assert not (repo / 'src' / 'lib.rs').stat().st_mode & 0o111
+    assert (repo / 'src' / 'neighbour.rs').read_text() == 'neighbour\n'
+    assert sorted(p.relative_to(repo).as_posix() for p in repo.rglob('*') if '.git' not in p.parts) == [
+        'docs', 'docs/records', 'docs/records/CB-01.adoc', 'src', 'src/game', 'src/game/levels',
+        'src/game/levels/one.rs', 'src/game/mod.rs', 'src/lib.rs', 'src/neighbour.rs']
+    assert [note.rsplit(': ', 1)[1] for note in notes] == [
+        str(repo / 'docs' / 'stray.adoc'), str(repo / 'new-top.txt'),
+        str(repo / 'src' / 'game' / 'abandoned.tmp'), str(repo / 'src' / 'game' / 'levels' / 'two.rs')]
+    assert all('discarded' in note for note in notes)
+
+
+@pytest.mark.parametrize('change', [
+    'directory-at-target', 'symlink-at-target', 'symlink-parent', 'file-parent', 'hardlink', 'fifo',
+    'appeared-on-host', 'parent-became-a-file-on-host', 'anchor-replaced-on-host', 'write-fails',
+])
+def test_carry_back_refuses_an_unsafe_creation_and_leaves_the_repository_as_it_was(tmp_path: Path, change: str):
+    """Type changes, symlink and hardlink escapes, special files, races with
+    the host and a failing write: nothing unauthorized reaches the
+    repository, an existing host entry is never overwritten, the Coordinator
+    removes only what it created itself, and a note names the file."""
+    repo, _, staging = _creation_fixture(tmp_path, 'src/game/mod.rs')
+    view = dict(staging.views)[repo / 'src']
+    target = repo / 'src' / 'game' / 'mod.rs'
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    if change == 'directory-at-target':
+        (view / 'game' / 'mod.rs').mkdir(parents=True)
+    elif change == 'symlink-at-target':
+        (view / 'game').mkdir()
+        (view / 'game' / 'mod.rs').symlink_to(repo / 'src' / 'neighbour.rs')
+    elif change == 'symlink-parent':
+        (outside / 'mod.rs').write_text('escaped\n')
+        (view / 'game').symlink_to(outside, target_is_directory=True)
+    elif change == 'file-parent':
+        (view / 'game').write_text('a file where a directory belongs\n')
+    elif change == 'hardlink':
+        (view / 'game').mkdir()
+        (view / 'game' / 'mod.rs').write_text('mod\n')
+        os.link(view / 'game' / 'mod.rs', view / 'alias.rs')
+    elif change == 'fifo':
+        (view / 'game').mkdir()
+        os.mkfifo(view / 'game' / 'mod.rs')
+    else:
+        (view / 'game').mkdir()
+        (view / 'game' / 'mod.rs').write_text('mod\n')
+    host_before = None
+    if change == 'appeared-on-host':
+        (repo / 'src' / 'game').mkdir()
+        target.write_text('written on the host meanwhile\n')
+        host_before = target.read_text()
+    elif change == 'parent-became-a-file-on-host':
+        (repo / 'src' / 'game').write_text('a file on the host\n')
+    elif change == 'anchor-replaced-on-host':
+        (repo / 'src').rename(tmp_path / 'moved-src')
+        (repo / 'src').mkdir()
+    if change == 'write-fails':
+        from workflow_coordinator import execution_boundary
+        with patch.object(execution_boundary.os, 'write', side_effect=OSError(errno.ENOSPC, 'No space left')):
+            notes = carry_back(staging)
+    else:
+        notes = carry_back(staging)
+    assert any('not created in the repository' in note and note.endswith(str(target)) for note in notes), notes
+    if change == 'appeared-on-host':
+        assert target.read_text() == host_before
+    elif change == 'parent-became-a-file-on-host':
+        assert (repo / 'src' / 'game').read_text() == 'a file on the host\n'
+    else:
+        assert not (repo / 'src' / 'game').exists()
+    assert (outside / 'mod.rs').exists() == (change == 'symlink-parent')
+    assert not (repo / 'src' / 'alias.rs').exists()
+    if change != 'anchor-replaced-on-host':
+        assert (repo / 'src' / 'neighbour.rs').read_text() == 'neighbour\n'
+
+
+def test_carry_back_leaves_an_uncreated_authorized_file_absent_without_a_note(tmp_path: Path):
+    repo, _, staging = _creation_fixture(tmp_path, 'src/game/mod.rs', 'docs/new.adoc')
+    assert carry_back(staging) == ()
+    assert sorted(p.name for p in repo.iterdir()) == ['.git', 'src']
+    assert sorted(p.name for p in (repo / 'src').iterdir()) == ['neighbour.rs']
 
 
 def test_staging_root_must_be_a_disjoint_real_directory(tmp_path: Path):

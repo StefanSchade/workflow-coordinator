@@ -412,6 +412,54 @@ def test_prelaunch_refuses_when_engine_state_root_already_exists(repository: Pat
     assert excinfo.value.classification == "refused_prelaunch"
 
 
+def _bubblewrap_request(repository: Path, tmp_path: Path, scope: list[str]) -> Path:
+    config = repository / ".wfc" / "config.yaml"
+    config.write_text(config.read_text(encoding="utf-8") + "boundary: bubblewrap\n", encoding="utf-8")
+    git(repository, "add", ".")
+    git(repository, "commit", "-q", "-m", "chore: select the execution boundary")
+    request_path = _write_request(repository, tmp_path / "request.yaml")
+    data = yaml.safe_load(request_path.read_text(encoding="utf-8"))
+    data["scope"] = scope
+    request_path.write_text(yaml.safe_dump(data, sort_keys=True), encoding="utf-8")
+    return request_path
+
+
+def test_prelaunch_refuses_an_initial_scope_the_bubblewrap_boundary_cannot_construct(
+    repository: Path, tmp_path: Path, state_home: Path,
+):
+    """FTR-WFC-EXECUTION-BOUNDARY-FILE-SCOPE-CREATION: a constellation the
+    boundary can never grant (here an entry through a symlink) is refused
+    before the Commission commit and the engine launch -- not first at the
+    initial dispatch, after a Run exists."""
+    (repository / "src" / "linked").symlink_to("../checks", target_is_directory=True)
+    request_path = _bubblewrap_request(repository, tmp_path, ["src/linked/new.sh"])
+    head_before = git(repository, "rev-parse", "HEAD")
+    with pytest.raises(L.LifecycleError) as excinfo:
+        L.run_lifecycle(_inputs(repository, request_path))
+    assert excinfo.value.classification == "refused_prelaunch"
+    assert "initial phase implement" in str(excinfo.value)
+    assert "'src/linked/new.sh' is or passes through a symlink" in str(excinfo.value)
+    assert git(repository, "rev-parse", "HEAD") == head_before
+    assert not (repository / "checks" / "new.sh").exists()
+
+
+def test_prelaunch_accepts_a_file_exact_scope_of_missing_files_under_bubblewrap(
+    repository: Path, tmp_path: Path, state_home: Path,
+):
+    """The companion positive: missing files, one below a missing directory,
+    pass pre-launch, and nothing is created in the repository."""
+    request_path = _bubblewrap_request(repository, tmp_path, ["src/lib.rs", "src/game/mod.rs"])
+    checkout_dir = J.checkout_directory(J.canonical_checkout(repository))
+    journal = J.Journal(checkout_dir / "journal.jsonl")
+    authorized, lock = L._authorize(_inputs(repository, request_path), checkout_dir, journal)
+    try:
+        prelaunch = L._do_prelaunch(repository, checkout_dir, journal, authorized)
+    finally:
+        J.release_lock(lock)
+    assert prelaunch.kind == "prelaunch_passed"
+    assert not (repository / "src" / "lib.rs").exists() and not (repository / "src" / "game").exists()
+
+
 # --------------------------------------------------------------------------
 # O2(a): the Consumer Config path shape is refused before authorization,
 # not only once re-read from Git history at the authorized HEAD.

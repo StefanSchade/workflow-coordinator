@@ -14,6 +14,15 @@ left behind by this preview: any temporary artifact BP2b's own verification
 path once returned no longer exists once that call returns, and nothing
 here should be treated as live launch provenance.
 
+Under ``boundary: bubblewrap`` the preview also reads, with ``lstat`` only,
+how each phase's writable scope would be granted at the current checkout
+(``boundary_scope_report``, the launcher's own
+``classify_writable_scope``). An initial phase whose scope the boundary
+cannot construct is refused (exit 2), so the preview never presents it as
+executable; ``wfc run`` refuses the same constellation before launch. Later
+phases are reported only: earlier Hops change the checkout, and every
+dispatch re-derives its grant.
+
 ``wfc request`` (``frontdoor/emit_request.py``, D1 Option B) shares every
 argument definition and the request-construction/compile path with ``wfc
 plan`` through ``add_plan_input_arguments`` and ``resolve_plan_inputs``
@@ -36,6 +45,8 @@ from typing import Any
 import yaml
 
 from ..commissioning import CommissionError, CompiledCommission, _path, compile_commission
+from ..execution_boundary import BoundaryConfigurationError
+from ..execution_launcher import BUBBLEWRAP, classify_writable_scope
 from ..git_facts import GitPreflightError, repository_head, repository_identity
 from .config import (
     ConsumerConfig, ExecutionEnvelope, consumer_config_from_yaml, execution_overrides_from_flags, resolve_execution,
@@ -253,6 +264,65 @@ def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+@dataclass(frozen=True)
+class BoundaryScopeReport:
+    """How each phase's writable scope would be granted under ``bubblewrap``
+    at the current checkout. ``refusal`` is set when the *initial* phase's
+    scope cannot be constructed: that is exactly what its first dispatch
+    would refuse. A later phase is only reported (``lines``), because the
+    Hops before it change the checkout and every dispatch re-derives its
+    grant."""
+
+    initial_phase: str
+    lines: tuple[str, ...]
+    refusal: str | None = None
+
+
+def boundary_scope_report(
+    repository: Path, compiled: CompiledCommission, boundary: str,
+) -> BoundaryScopeReport | None:
+    """Read-only (``lstat`` only); ``None`` unless ``boundary`` is
+    ``bubblewrap``. Uses the launcher's own classification, so this preview
+    and the dispatch frame cannot disagree about one checkout state."""
+    if boundary != BUBBLEWRAP:
+        return None
+    phases = yaml.safe_load(compiled.texts[compiled.paths["profile"]])["phases"]
+    initial = yaml.safe_load(compiled.texts[compiled.paths["work_item"]])["initial_phase"]
+    artifacts = compiled.request.durable_artifacts
+    lines: list[str] = []
+    refusal: str | None = None
+    for phase_key in sorted(phases, key=lambda key: (key != initial, key)):
+        try:
+            entries = classify_writable_scope(
+                repository, tuple(phases[phase_key]["authorized_scope"]), tuple(artifacts.get(phase_key, ())),
+            )
+        except BoundaryConfigurationError as error:
+            if phase_key == initial:
+                refusal = (
+                    f"execution boundary (bubblewrap) cannot be constructed for the initial phase "
+                    f"{phase_key} at the current checkout: {error}"
+                )
+                lines.append(f"  {phase_key}: REFUSED: {error}")
+            else:
+                lines.append(
+                    f"  {phase_key}: not constructible at the current checkout (re-checked when this "
+                    f"phase is dispatched): {error}"
+                )
+            continue
+        lines.extend(f"  {phase_key}: {entry.entry}: {entry.describe()}" for entry in entries)
+    return BoundaryScopeReport(initial, tuple(lines), refusal)
+
+
+def render_boundary_scope_lines(report: BoundaryScopeReport | None) -> list[str]:
+    if report is None:
+        return []
+    return [
+        "execution boundary (bubblewrap) writable scope at the current checkout, by phase "
+        "(re-derived at every dispatch):",
+        *report.lines,
+    ]
+
+
 def render_commission_preview_lines(
     *, header: str, task: TaskDocument, request: ConsumerRequest, config: ConsumerConfig,
     compiled: CompiledCommission, envelope: ExecutionEnvelope,
@@ -323,6 +393,7 @@ def render_commission_preview_lines(
 def render_plan_summary(
     *, task: TaskDocument, request: ConsumerRequest, config: ConsumerConfig,
     compiled: CompiledCommission, envelope: ExecutionEnvelope,
+    boundary_scope: BoundaryScopeReport | None = None,
 ) -> str:
     """Render a deterministic, human-readable preview; nothing here is written."""
 
@@ -330,6 +401,7 @@ def render_plan_summary(
     lines = render_commission_preview_lines(
         header=header, task=task, request=request, config=config, compiled=compiled, envelope=envelope,
     )
+    lines.extend(render_boundary_scope_lines(boundary_scope))
     lines.append("")
     lines.append(
         "NEXT EXPLICIT ACTION: nothing was run or written by this preview -- no project "
@@ -398,6 +470,7 @@ class ResolvedPlanInputs:
     config: ConsumerConfig
     compiled: CompiledCommission
     envelope: ExecutionEnvelope
+    boundary_scope: BoundaryScopeReport | None = None
 
 
 def resolve_plan_inputs(args: argparse.Namespace) -> ResolvedPlanInputs:
@@ -452,6 +525,7 @@ def resolve_plan_inputs(args: argparse.Namespace) -> ResolvedPlanInputs:
 
     return ResolvedPlanInputs(
         repository=repository, task=task, request=request, config=config, compiled=compiled, envelope=envelope,
+        boundary_scope=boundary_scope_report(repository, compiled, envelope.configuration.boundary),
     )
 
 
@@ -476,11 +550,14 @@ def main(argv: list[str] | None = None) -> int:
     except PlanInputError as error:
         print(f"wfc plan: {error}", file=sys.stderr)
         return 2
+    if inputs.boundary_scope is not None and inputs.boundary_scope.refusal is not None:
+        print(f"wfc plan: {inputs.boundary_scope.refusal}", file=sys.stderr)
+        return 2
 
     print(
         render_plan_summary(
             task=inputs.task, request=inputs.request, config=inputs.config,
-            compiled=inputs.compiled, envelope=inputs.envelope,
+            compiled=inputs.compiled, envelope=inputs.envelope, boundary_scope=inputs.boundary_scope,
         ),
         end="",
     )

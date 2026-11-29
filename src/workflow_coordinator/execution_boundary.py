@@ -13,8 +13,19 @@ staging directory holding a copy of each authorized file, with every other
 entry of the real directory bound read-only (symlinks recreated) on top of
 it. Only the authorized files are copied back, after validation; anything
 else created in the view stays in the staging directory and is discarded.
-See ``docs/operator_manual/ch07_diagnostics/02_failure_modes.adoc`` and
-``docs/warm_storage/post-beta-planning/wfc_bdy_report.adoc``.
+
+A *creation grant* (``validate(creatable=...)``) authorizes exactly one
+repository file that does not exist yet. It uses the same staged view, of
+the file's nearest existing ancestor directory: the confined process can
+create the missing parent directories and the file there, privately. After
+exit, ``carry_back()`` creates the missing parent directories and the file in
+the repository itself -- only for the authorized path, only if the staged
+result is a single-link regular file below real directories, and never over
+an entry that appeared in the repository meanwhile (``O_EXCL``). No
+repository directory is ever bound writable for a creation grant.
+See ``docs/operator_manual/ch07_diagnostics/02_failure_modes.adoc``,
+``docs/warm_storage/post-beta-planning/wfc_bdy_report.adoc`` and
+``docs/warm_storage/post-beta-planning/wfc_fnc_report.adoc``.
 """
 from __future__ import annotations
 
@@ -92,6 +103,16 @@ class Mount:
 
 
 @dataclass(frozen=True)
+class CreatableFile:
+    """A creation grant: one not-yet-existing repository file (``target``)
+    and its nearest existing ancestor directory (``anchor``), whose staged
+    view is where the confined process creates it."""
+
+    target: Path
+    anchor: Path
+
+
+@dataclass(frozen=True)
 class ValidatedBoundary:
     repository: Path
     mounts: tuple[Mount, ...]
@@ -102,8 +123,10 @@ class ValidatedBoundary:
     readable_host_paths: tuple[Path, ...] = ()
     tmp_size_bytes: int = DEFAULT_TMP_SIZE_BYTES
     # Coordinator-owned directory outside the repository; required by
-    # build_argv() whenever a writable mount is a regular file (see stage()).
+    # build_argv() whenever a writable mount is a regular file or a creation
+    # grant is present (see stage()).
     staging_root: Path | None = None
+    creatable: tuple[CreatableFile, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -118,6 +141,18 @@ class StagedFile:
 
 
 @dataclass(frozen=True)
+class StagedCreation:
+    """One creation grant and the staged view it is created in."""
+
+    repository: Path
+    target: Path
+    anchor: Path
+    # (st_dev, st_ino) of ``anchor`` when it was staged.
+    anchor_identity: tuple[int, int]
+    view: Path
+
+
+@dataclass(frozen=True)
 class Staging:
     """What ``stage()`` created; consumed by ``carry_back()``."""
 
@@ -125,6 +160,7 @@ class Staging:
     # (real repository directory, staged directory shown in its place)
     views: tuple[tuple[Path, Path], ...]
     files: tuple[StagedFile, ...]
+    created: tuple[StagedCreation, ...] = ()
 
 
 def _real_path(path: Path) -> Path:
@@ -182,6 +218,40 @@ def _check_not_in_generated_system_view(dest: PurePosixPath, system_roots: Seque
             raise BoundaryConfigurationError(f"{context} destination overlaps the generated system view: {dest}")
 
 
+def _creatable_anchor(repository: Path, target: Path) -> Path:
+    """The nearest existing ancestor directory of a creation grant, walked
+    down from the repository with ``lstat`` (never following a symlink).
+
+    Refuses every constellation in which exactly this file could not be
+    created: a target outside the repository, under `.git`, already present
+    (any type, including a dangling symlink), or below an existing symlink or
+    non-directory."""
+    if not isinstance(target, Path) or not target.is_absolute() or '..' in target.parts:
+        raise BoundaryConfigurationError(f"creation grant must be an absolute repository path: {target}")
+    try:
+        relative = target.relative_to(repository)
+    except ValueError as exc:
+        raise BoundaryConfigurationError(f"creation grant must be inside the repository: {target}") from exc
+    if not relative.parts or '.git' in relative.parts:
+        raise BoundaryConfigurationError(f"creation grant must name a non-.git repository file: {target}")
+    anchor = repository
+    for index, name in enumerate(relative.parts):
+        candidate = anchor / name
+        try:
+            info = os.lstat(candidate)
+        except FileNotFoundError:
+            return anchor
+        except OSError as exc:
+            raise BoundaryConfigurationError(f"cannot inspect creation grant path: {candidate}") from exc
+        if index == len(relative.parts) - 1:
+            raise BoundaryConfigurationError(f"creation grant target already exists: {target}")
+        if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+            raise BoundaryConfigurationError(
+                f"creation grant lies below a symlink or non-directory: {candidate}")
+        anchor = candidate
+    raise BoundaryConfigurationError(f"creation grant target already exists: {target}")  # pragma: no cover
+
+
 def _check_channel_not_run_state(channel: Path) -> None:
     try:
         with os.scandir(channel) as entries:
@@ -207,6 +277,7 @@ def validate(
     readable_host_paths: Sequence[Path] = (),
     tmp_size_bytes: int = DEFAULT_TMP_SIZE_BYTES,
     staging_root: Path | None = None,
+    creatable: Sequence[Path] = (),
 ) -> ValidatedBoundary:
     executable = shutil.which(binary)
     if not executable or not os.path.isfile(executable) or not os.access(executable, os.X_OK):
@@ -267,6 +338,21 @@ def validate(
         checked.append(mount)
     if sum(m.mode is MountMode.SCRATCH for m in checked) != 1:
         raise BoundaryConfigurationError("exactly one private scratch mount is required")
+
+    # Creation grants are not mounts: each is shown through the staged view of
+    # its nearest existing ancestor directory (see stage()). Each must be
+    # disjoint from every mount destination and from every other creation
+    # grant -- one nested in another could never be a file.
+    resolved_creatable: list[CreatableFile] = []
+    for candidate in creatable:
+        target = Path(candidate)
+        anchor = _creatable_anchor(repository, target)
+        dest = PurePosixPath(str(target))
+        if any(dest == other or dest in other.parents or other in dest.parents for other in destinations):
+            raise BoundaryConfigurationError(f"creation grant overlaps another mount: {target}")
+        for other in resolved_creatable:
+            _check_no_overlap(target, other.target, f"creation grants overlap one another: {target}")
+        resolved_creatable.append(CreatableFile(target, anchor))
 
     def _check_outside_source(source: Path, *, kind: str) -> Path:
         resolved = _real_path(Path(source))
@@ -349,13 +435,16 @@ def validate(
         repository, tuple(checked), executable, resolved_external_scratch,
         resolved_provider_channel, bool(provider_channel_writable),
         tuple(resolved_readable_host_paths), tmp_size_bytes, resolved_staging_root,
+        tuple(sorted(resolved_creatable, key=lambda item: str(item.target))),
     )
 
 
 def _revalidated(boundary: ValidatedBoundary) -> ValidatedBoundary:
     """Revalidate at an execution step; callers cannot bypass validation by
-    directly constructing the public dataclass."""
-    return validate(
+    directly constructing the public dataclass. A creation grant whose
+    nearest existing ancestor changed since validation (a parent directory
+    appeared or vanished on the host) is refused rather than re-staged."""
+    revalidated = validate(
         boundary.repository, boundary.mounts, binary=boundary.binary,
         external_scratch=boundary.external_scratch,
         provider_channel=boundary.provider_channel,
@@ -363,18 +452,33 @@ def _revalidated(boundary: ValidatedBoundary) -> ValidatedBoundary:
         readable_host_paths=boundary.readable_host_paths,
         tmp_size_bytes=boundary.tmp_size_bytes,
         staging_root=boundary.staging_root,
+        creatable=tuple(item.target for item in boundary.creatable),
     )
+    if revalidated.creatable != tuple(sorted(boundary.creatable, key=lambda item: str(item.target))):
+        raise BoundaryConfigurationError(
+            "the nearest existing directory of a creation grant changed while the boundary was prepared")
+    return revalidated
 
 
-def _staged_views(boundary: ValidatedBoundary) -> tuple[tuple[Path, tuple[Path, ...]], ...]:
-    """Writable regular-file grants grouped by their directory, shallowest
-    directory first (so a deeper view is mounted on top of a shallower one)."""
-    groups: dict[Path, list[Path]] = {}
+def _staged_views(
+    boundary: ValidatedBoundary,
+) -> tuple[tuple[Path, tuple[Path, ...], tuple[CreatableFile, ...]], ...]:
+    """(directory, its writable regular-file grants, the creation grants
+    anchored there) per staged directory, shallowest directory first (so a
+    deeper view is mounted on top of a shallower one)."""
+    files: dict[Path, list[Path]] = {}
+    created: dict[Path, list[CreatableFile]] = {}
     for mount in boundary.mounts:
         if mount.mode is MountMode.WRITABLE and mount.source is not None and mount.source.is_file():
-            groups.setdefault(mount.source.parent, []).append(mount.source)
-    ordered = sorted(groups, key=lambda directory: (len(directory.parts), str(directory)))
-    return tuple((directory, tuple(sorted(groups[directory]))) for directory in ordered)
+            files.setdefault(mount.source.parent, []).append(mount.source)
+    for item in boundary.creatable:
+        created.setdefault(item.anchor, []).append(item)
+    ordered = sorted(set(files) | set(created), key=lambda directory: (len(directory.parts), str(directory)))
+    return tuple(
+        (directory, tuple(sorted(files.get(directory, ()))),
+         tuple(sorted(created.get(directory, ()), key=lambda item: str(item.target))))
+        for directory in ordered
+    )
 
 
 def _staged_view_path(staging_root: Path, index: int) -> Path:
@@ -382,7 +486,8 @@ def _staged_view_path(staging_root: Path, index: int) -> Path:
 
 
 def requires_staging(boundary: ValidatedBoundary) -> bool:
-    """Whether any writable grant is a regular file (see the module docstring)."""
+    """Whether any writable grant is a regular file or a creation grant (see
+    the module docstring)."""
     return bool(_staged_views(boundary))
 
 
@@ -417,30 +522,41 @@ def _copy_into_new_file(source: Path, target: Path) -> tuple[str, os.stat_result
 
 def stage(boundary: ValidatedBoundary) -> Staging:
     """Populate ``boundary.staging_root`` (an existing, empty directory) with
-    one staged directory per directory holding writable file grants, each
-    containing a copy of exactly those files. Call before ``build_argv()``;
+    one staged directory per directory holding writable file grants or
+    anchoring creation grants, each containing a copy of exactly those
+    existing files (a creation grant's file and missing parents are absent
+    until the confined process creates them). Call before ``build_argv()``;
     nothing in the repository is changed."""
     boundary = _revalidated(boundary)
     root = boundary.staging_root
     if root is None:
-        raise BoundaryConfigurationError("writable file grants require a staging root")
+        raise BoundaryConfigurationError("writable file and creation grants require a staging root")
     with os.scandir(root) as entries:
         if any(True for _ in entries):
             raise BoundaryConfigurationError(f"staging root must be empty: {root}")
     views: list[tuple[Path, Path]] = []
     files: list[StagedFile] = []
-    for index, (directory, sources) in enumerate(_staged_views(boundary)):
+    created: list[StagedCreation] = []
+    for index, (directory, sources, creations) in enumerate(_staged_views(boundary)):
         target = _staged_view_path(root, index)
         target.mkdir(mode=0o700)
-        os.chmod(target, stat.S_IMODE(directory.stat().st_mode) | stat.S_IRWXU)
+        directory_info = os.lstat(directory)
+        if not stat.S_ISDIR(directory_info.st_mode):
+            raise BoundaryConfigurationError(f"staged directory is not a directory: {directory}")
+        os.chmod(target, stat.S_IMODE(directory_info.st_mode) | stat.S_IRWXU)
         for source in sources:
             staged = target / source.name
             digest, info = _copy_into_new_file(source, staged)
             if _file_identity(os.lstat(source)) != _file_identity(info):
                 raise BoundaryConfigurationError(f"writable file grant changed while it was staged: {source}")
             files.append(StagedFile(source, staged, digest, _file_identity(info)))
+        for item in creations:
+            created.append(StagedCreation(
+                boundary.repository, item.target, directory,
+                (directory_info.st_dev, directory_info.st_ino), target,
+            ))
         views.append((directory, target))
-    return Staging(root, tuple(views), tuple(files))
+    return Staging(root, tuple(views), tuple(files), tuple(created))
 
 
 def _staged_result_digest(staged: Path) -> tuple[str | None, str | None]:
@@ -497,14 +613,173 @@ def _copy_back(item: StagedFile) -> str | None:
     return None
 
 
+_DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+def _open_staged_creation(item: StagedCreation) -> tuple[int | None, str | None]:
+    """(descriptor, refusal) of a creation grant's file as the provider left
+    it in the staged view; ``(None, None)`` when it was not created. Walks
+    the staged parents without following symlinks."""
+    parts = item.target.relative_to(item.anchor).parts
+    directory_fd = os.open(item.view, _DIRECTORY_FLAGS)
+    try:
+        for name in parts[:-1]:
+            try:
+                next_fd = os.open(name, _DIRECTORY_FLAGS, dir_fd=directory_fd)
+            except FileNotFoundError:
+                return None, None
+            except OSError as error:
+                if error.errno in (errno.ELOOP, errno.ENOTDIR):
+                    return None, f"staged parent {name!r} was created as a symlink or non-directory inside the view"
+                return None, f"staged parent {name!r} cannot be read back ({error.strerror})"
+            os.close(directory_fd)
+            directory_fd = next_fd
+        try:
+            fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=directory_fd)
+        except FileNotFoundError:
+            return None, None
+        except OSError as error:
+            if error.errno == errno.ELOOP:
+                return None, "was created as a symlink inside the view"
+            return None, f"cannot be read back ({error.strerror})"
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            os.close(fd)
+            if not stat.S_ISREG(info.st_mode):
+                return None, ("was created as a non-regular file (for example a directory) inside the view; "
+                              "an absent scope entry authorizes exactly one regular file")
+            return None, "has hardlink aliases inside the view"
+        return fd, None
+    finally:
+        os.close(directory_fd)
+
+
+def _create_in_repository(item: StagedCreation, source_fd: int) -> str | None:
+    """Create the missing parent directories and the authorized file in the
+    repository, walking from the repository root without following symlinks,
+    and copy the staged content into it. Never replaces an existing entry
+    (``O_EXCL``); on any failure removes what it created itself (the file,
+    then its own still-empty new directories). Returns a refusal note or
+    None. The new file's mode is what an ordinary ``open()`` gives under the
+    Coordinator's umask, executable only if the staged file was executable
+    by its owner (the one mode bit Git records); every other staged mode bit
+    (setuid, setgid, sticky, group/other) is dropped."""
+    mode = 0o777 if os.fstat(source_fd).st_mode & stat.S_IXUSR else 0o666
+    anchor_parts = item.anchor.relative_to(item.repository).parts
+    parts = item.target.relative_to(item.anchor).parts
+    opened: list[int] = []
+    made: list[tuple[int, str]] = []
+
+    def rollback() -> None:
+        for parent_fd, name in reversed(made):
+            try:
+                os.rmdir(name, dir_fd=parent_fd)
+            except OSError:
+                pass
+
+    try:
+        try:
+            opened.append(os.open(item.repository, _DIRECTORY_FLAGS))
+            for name in anchor_parts:
+                opened.append(os.open(name, _DIRECTORY_FLAGS, dir_fd=opened[-1]))
+            current = os.fstat(opened[-1])
+        except OSError:
+            return "repository directory disappeared or was replaced during the invocation"
+        if (current.st_dev, current.st_ino) != item.anchor_identity:
+            return "repository directory changed on the host during the invocation"
+        for name in parts[:-1]:
+            try:
+                os.mkdir(name, 0o777, dir_fd=opened[-1])
+                made.append((opened[-1], name))
+            except FileExistsError:
+                pass
+            except OSError as error:
+                rollback()
+                return f"parent directory {name!r} could not be created ({error.strerror})"
+            try:
+                opened.append(os.open(name, _DIRECTORY_FLAGS, dir_fd=opened[-1]))
+            except OSError:
+                rollback()
+                return f"a non-directory appeared at parent {name!r} on the host during the invocation"
+        try:
+            target_fd = os.open(parts[-1], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                                mode, dir_fd=opened[-1])
+        except FileExistsError:
+            rollback()
+            return "the repository path appeared on the host during the invocation and was not overwritten"
+        except OSError as error:
+            rollback()
+            return f"repository file could not be created ({error.strerror})"
+        try:
+            while chunk := os.read(source_fd, 1 << 20):
+                view = memoryview(chunk)
+                while view:
+                    view = view[os.write(target_fd, view):]
+        except OSError as error:
+            os.close(target_fd)
+            try:
+                os.unlink(parts[-1], dir_fd=opened[-1])
+            except OSError:
+                pass
+            rollback()
+            return f"repository file could not be written ({error.strerror})"
+        os.close(target_fd)
+        return None
+    finally:
+        for fd in opened:
+            os.close(fd)
+
+
+def _carry_back_creation(item: StagedCreation) -> str | None:
+    source_fd, refusal = _open_staged_creation(item)
+    if source_fd is None:
+        return refusal
+    try:
+        return _create_in_repository(item, source_fd)
+    finally:
+        os.close(source_fd)
+
+
+def _discarded(directory: Path, staged: Path, authorized: Sequence[tuple[str, ...]], *, top: bool,
+               notes: list[str]) -> None:
+    """Name every entry of a staged directory that is neither present in the
+    real directory (``top`` only: bwrap's mount points for the real entries),
+    nor an authorized created file, nor a staged parent of one. Looks into
+    such staged parents without following symlinks."""
+    try:
+        real_names = set(os.listdir(directory)) if top else set()
+        staged_names = set(os.listdir(staged))
+    except OSError as error:
+        notes.append(f"execution boundary: cannot inspect staged view of {directory} ({error.strerror})")
+        return
+    for name in sorted(staged_names - real_names):
+        below = [parts[1:] for parts in authorized if parts[0] == name]
+        if not below:
+            notes.append(
+                "execution boundary: discarded an entry created inside the view that is not an "
+                f"authorized file (not copied to the repository): {directory / name}"
+            )
+        elif all(below) and (staged / name).is_dir() and not (staged / name).is_symlink():
+            _discarded(directory / name, staged / name, below, top=False, notes=notes)
+
+
 def carry_back(staging: Staging) -> tuple[str, ...]:
     """After the confined process has exited: copy each authorized file's
     staged result back into the repository when it changed and is still a
     single-link regular file, and the repository file itself is unchanged
-    since staging. Never raises; returns bounded, human-readable notes on
-    everything that was refused or discarded (untrusted operational
-    diagnostics, never evidence)."""
+    since staging; create each creation grant's file (and its missing parent
+    directories) when the staged result is a single-link regular file below
+    real directories, its existing repository ancestor is unchanged and the
+    repository path is still free. Never raises; returns bounded,
+    human-readable notes on everything that was refused or discarded
+    (untrusted operational diagnostics, never evidence)."""
     notes: list[str] = []
+    discarded: list[str] = []
+    # Before any creation, so a directory created below for an authorized
+    # file is still recognised as created inside the view.
+    for directory, staged in staging.views:
+        authorized = [item.target.relative_to(directory).parts for item in staging.created if item.anchor == directory]
+        _discarded(directory, staged, authorized, top=True, notes=discarded)
     for item in staging.files:
         try:
             digest, refusal = _staged_result_digest(item.staged)
@@ -514,18 +789,16 @@ def carry_back(staging: Staging) -> tuple[str, ...]:
             refusal = f"cannot be read back ({error.strerror})"
         if refusal is not None:
             notes.append(f"execution boundary: authorized file not carried back, staged copy {refusal}: {item.source}")
-    for directory, staged in staging.views:
+    for creation in staging.created:
         try:
-            real_names = set(os.listdir(directory))
-            staged_names = set(os.listdir(staged))
+            refusal = _carry_back_creation(creation)
         except OSError as error:
-            notes.append(f"execution boundary: cannot inspect staged view of {directory} ({error.strerror})")
-            continue
-        for name in sorted(staged_names - real_names):
+            refusal = f"cannot be read back ({error.strerror})"
+        if refusal is not None:
             notes.append(
-                "execution boundary: discarded an entry created inside the view that is not an "
-                f"authorized file (not copied to the repository): {directory / name}"
-            )
+                f"execution boundary: authorized new file not created in the repository ({refusal}): "
+                f"{creation.target}")
+    notes.extend(discarded)
     if len(notes) > _MAX_STAGING_NOTES:
         notes = [*notes[:_MAX_STAGING_NOTES], f"execution boundary: {len(notes) - _MAX_STAGING_NOTES} more notes omitted"]
     return tuple(notes)
@@ -600,8 +873,8 @@ def build_argv(boundary: ValidatedBoundary, command: Sequence[str], *, status_fd
     staged_views = _staged_views(boundary)
     if staged_views and boundary.staging_root is None:
         raise BoundaryConfigurationError(
-            "a writable file grant requires a staging root (stage() before build_argv()); "
-            "a file bind mount would refuse the provider's atomic replace"
+            "a writable file or creation grant requires a staging root (stage() before build_argv()); "
+            "a file bind mount would refuse the provider's atomic replace, and a missing file cannot be bound"
         )
     args = ['--die-with-parent']
     if status_fd is not None:
@@ -617,12 +890,17 @@ def build_argv(boundary: ValidatedBoundary, command: Sequence[str], *, status_fd
     # real directory is bound read-only on top -- a mount point, so it can be
     # neither written, removed nor renamed over -- and symlinks are recreated
     # as symlinks (resolved inside the view, as before), never followed on
-    # the host. The real directory itself is never bound writable.
-    for index, (directory, sources) in enumerate(staged_views):
+    # the host. The real directory itself is never bound writable. A
+    # creation grant adds nothing here: its file and missing parents do not
+    # exist in the real directory, so the confined process can create them
+    # only in the staged view, and only carry_back() puts the authorized file
+    # into the repository.
+    for index, (directory, sources, _creations) in enumerate(staged_views):
         staged = _staged_view_path(boundary.staging_root, index)
         authorized = {source.name for source in sources}
-        if not all((staged / name).is_file() and not (staged / name).is_symlink() for name in authorized):
-            raise BoundaryConfigurationError(f"writable file grants of {directory} are not staged")
+        if not staged.is_dir() or staged.is_symlink() or not all(
+                (staged / name).is_file() and not (staged / name).is_symlink() for name in authorized):
+            raise BoundaryConfigurationError(f"writable file or creation grants of {directory} are not staged")
         args += ['--bind', str(staged), str(directory)]
         try:
             with os.scandir(directory) as entries:
@@ -675,7 +953,8 @@ def run(
 
     ``status_fd``, when given, is passed through to the spawned process (so
     bwrap itself, not a descendant, can write to it). When a writable grant
-    is a regular file and the caller supplied no staging root, a private one
+    is a regular file or a creation grant is present and the caller supplied
+    no staging root, a private one
     is created, carried back after exit and removed (staging notes are not
     returned here; use stage()/carry_back() directly to observe them).
     """

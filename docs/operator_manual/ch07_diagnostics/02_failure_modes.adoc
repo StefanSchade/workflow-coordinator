@@ -249,7 +249,9 @@ discarded or not carried back.
 |Inside the view an unauthorized *new* file can be created and appears to
 succeed; it is discarded at exit, never copied. Unauthorized neighbours,
 `.git`, the rest of the repository and the real directory itself are never
-writable. Mode changes of a staged file are not carried back.
+writable. Mode changes of a staged file are not carried back. Authorized
+files are carried back after a provider failure or timeout too, as they
+would have been written in a direct launch.
 
 |Claude Worker or Reviewer shell commands fail before running with
 `bwrap: Can't bind mount .../.git on .../.git: Unable to mount source on destination`
@@ -267,18 +269,62 @@ never shows that the agent's own shell commands ran. See the
 link:{operator-docs}/warm_storage/post-beta-planning/wfc_bdy_report.adoc[boundary correction report]
 for the live-qualification procedure and its status.
 
-|A worker-phase Commission's `authorized_scope` names a file that does not
-exist yet, under `boundary: bubblewrap`
-|A named `OperatorPreflightError` identifies the exact scope entry; nothing
-is created in the repository or on the host.
-|Either declare that path as a durable artifact for the executing phase, or
-create it (even empty) in the repository, before dispatching under the
-boundary; do not widen the Commission's scope to an existing ancestor
-directory as a workaround, since that changes what the Commission is
-authorized to touch.
-|The boundary never guesses whether an absent scope entry means a file or a
-directory; it refuses by name rather than silently materialising a
-directory where the Commission may have meant a file.
+|A phase's `authorized_scope` names a file that does not exist yet, under
+`boundary: bubblewrap`, possibly below parent directories that do not exist
+either (for example `src/game/mod.rs` with no `src/game`)
+|Not a failure since 29 November 2026. The entry is a *creation grant* for
+exactly that file. Its nearest existing ancestor directory is shown as the
+same private staged view as above, so the provider can create the missing
+parents, temporary files and the file there. After the process exits, the
+Coordinator creates the missing parents and the file in the repository, and
+only if the result is a single-link regular file below real directories,
+the existing ancestor is still the same directory and nothing appeared at
+that path on the host meanwhile; an existing host entry is never
+overwritten. `wfc plan` lists each entry as `file to create` with the number
+of missing parent directories.
+|No placeholder file, `.gitkeep`, directory scope or durable-artifact
+declaration is needed for a new source file. Read the `execution boundary:`
+notes for entries that were discarded or not created.
+|No repository directory becomes writable: entries created next to the
+authorized file stay in the private view and are discarded. An absent entry
+authorizes one regular file, not a directory tree; to let a Worker fill a new
+directory, create the directory in the repository first and name it in the
+scope. A phase's own absent *durable artifact* keeps its phase-bound
+semantics: its existing ancestor directory inside the repository is bound
+writable for that phase, and with no such ancestor the dispatch refuses it
+by name. See the
+link:{operator-docs}/warm_storage/post-beta-planning/wfc_fnc_report.adoc[file-scope creation report].
+
+|`wfc plan` exits 2, `wfc run` is `refused_prelaunch`, or the dispatch frame
+refuses with `execution boundary selected but the writable scope could not be
+established: authorized writable scope entry ...`
+|The named entry is a constellation the boundary cannot grant exactly: it is
+or passes through a symlink, lies below an existing file, is neither a
+regular file nor a directory, is a file with hardlink aliases, names `.git`,
+or does not exist while other scope entries lie below it. `wfc plan` and the
+`wfc run` pre-launch check judge the initial phase against the current
+checkout and refuse before any Commission commit; later phases are listed by
+`wfc plan` only, because earlier Hops change the checkout, and their own
+dispatch re-checks them.
+|Fix the constellation in the repository (replace the symlink by a real
+directory, create the directory that should hold several entries) or correct
+the scope. Do not widen the scope to an ancestor directory to make the
+refusal disappear; that changes what the Commission may touch.
+|Nothing is created in the repository or on the host before such a refusal.
+
+|After a Hop, an authorized new file is missing and a note reads
+`execution boundary: authorized new file not created in the repository (...)`
+|The provider left something other than a single-link regular file at the
+authorized path (a directory, a symlink, a FIFO, a hardlinked file, or a
+parent that is a symlink or a file), or the host changed meanwhile (the path
+or a missing parent appeared, or the existing ancestor was replaced). If
+creating a parent or the file itself failed, the Coordinator removed the
+file and the directories it had just created.
+|Inspect the named path on the host; it holds whatever the host put there,
+untouched. A CommitIntent naming the missing file fails the trusted commit.
+|The note is untrusted diagnostic text. If the Coordinator dies while
+creating a file, an empty new parent directory or a partly written authorized
+file can remain; nothing outside the authorized path is ever written.
 
 |The claimed provider failure cannot be reconstructed from saved output
 |Check whether `provider.diagnostics_artifact` actually names a local
