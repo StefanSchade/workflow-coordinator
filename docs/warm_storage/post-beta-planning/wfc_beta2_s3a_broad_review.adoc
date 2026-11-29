@@ -1,0 +1,316 @@
+= S3 AC-9 host-discovery probe (`scripts/wfc_skill_host_probe.py`) | Independent broad review
+
+Maturity::  review record
+Authority:: informative. The verdict below is authoritative for this Run only.
+Review acceptance is acceptance at Run level. It is *not* execution of AC-9,
+a qualification result, a release approval, Runtime promotion or closure of
+any maintainer decision; those stay with the maintainer.
+Owns::      The independent broad-review verdict of `WI-WFC-BETA2-S3A-001`.
+
+[[pass-h002]]
+== H002 verdict
+
+Disposition:: *Accept.* No blocking Finding. Six non-blocking observations are
+recorded below. This verdict covers the whole candidate as reviewed; it does
+not replace the Coordinator's task check, which is the only place the full
+evidence command is executed.
+WorkItem:: `WI-WFC-BETA2-S3A-001`
+Hop:: `H002`
+Invocation:: `INV-d2221ed4df6c4cde9165a472e5553414`
+Reviewed range:: `c97906991c7e6b22b7b912b4736bdd07c010ca7a..8bde7dc3a61b1d4834bb5cf0a0d529106248778a`
+(the whole candidate, one commit)
+Candidate:: two paths -- `scripts/wfc_skill_host_probe.py` (405 lines, new)
+and `tests/unit/test_wfc_skill_host_probe.py` (365 lines, new). The commit
+adds 770 lines and deletes none.
+
+=== Scope of this pass
+
+This pass reviews the whole candidate against the task, against AC-9 and the
+`host-facts` table of
+link:../../backlog/FTR-WFC-AGENT-SKILL-DISTRIBUTION.adoc[the Agent Skill
+distribution record], and against what `wfc skill install` actually does in
+`src/workflow_coordinator/frontdoor/skill.py`. Nothing was taken from the
+Worker's reported summary: the probe's two path expectations, its isolation
+property, its failure messages, its exit codes and its tests were re-derived
+by executing the committed script and the committed test file in this
+reviewer's shell.
+
+=== Standing of this reviewer's evidence
+
+* No `claude` and no `codex` executable and no network exist in this
+  reviewer's sandbox, so *no statement about real host behaviour was executed
+  here*. That the Claude `init` event precedes any model call, that an
+  isolated home ends the process with `Not logged in`, and that `codex
+  app-server` exits unless `CODEX_HOME` exists are *derived* from the task and
+  from the `[H]` rows of the record's `host-facts` table (Claude Code 2.1.322,
+  codex-cli 0.167.0). They are not re-verified by this review, and the
+  candidate is not accepted as evidence that AC-9 has been run.
+* `pytest` and `ruff` are not importable in this reviewer's shell and there is
+  no network to install them, so `make check` and therefore `make check-docs`
+  as a whole were not run here. That is an agent-local environmental
+  limitation, not a product finding; the Coordinator owns the gate.
+* Executed here, exploratory, in place of `pytest`: the committed test file
+  was loaded and run verbatim through a minimal standard-library stub for
+  `pytest.raises`, `pytest.mark.parametrize`, `tmp_path` and `capsys`. All
+  *32* tests pass with no host executable, no network and no WFC installation
+  -- 32 cases, 0 failures. The same 32 node IDs appear in the checkout's
+  `.pytest_cache`, so the count matches a real collection.
+* Executed here, exploratory: the committed script was driven end to end
+  against the *real* `frontdoor/skill.py` destination logic. A shim in
+  `$TMPDIR` ran `workflow_coordinator.frontdoor.skill.main` as the `wfc`
+  executable, and two fake hosts reported what was *actually on disk* rather
+  than a canned answer -- a fake `claude` listing the directory entries under
+  `$CLAUDE_CONFIG_DIR/skills`, a fake `codex app-server` listing the entries
+  under `$HOME/.agents/skills` and `$CODEX_HOME/skills` that carry a
+  `SKILL.md`. Result: exit `0`, both hosts `pass`, and the reported
+  `skill_digest` for both hosts equals the SHA-256 of the packaged
+  `src/workflow_coordinator/agent_skill/wfc/SKILL.md`
+  (`50b36367...`). Neither reported path contained this reviewer's real home.
+* Executed here, exploratory: `python3 scripts/wfc_docs_render.py docs` --
+  `673 file(s) rendered strictly, all passed`, exit 0 (before this record was
+  added).
+* Executed here, exploratory: `python3 scripts/wfc_doc_catalog.py generate`
+  then `check` -- `catalog current`, `82 unresolved links; 4 Project Memory
+  source_path misses`, exit 0. That is exactly the gate's ceiling, so the
+  candidate adds none and has room for none; the candidate changes no
+  document, and no unresolved link originates in either new file.
+* `git status --short -uall` shows only the host sandbox's untracked
+  placeholder dotfiles and directories in the checkout root (`.bashrc`,
+  `.gitconfig`, `.mcp.json`, `.claude/`, `.idea`, `.profile`, `.vscode` and
+  their siblings). None is part of the change set, the index is untouched, and
+  this reviewer's own scratch files were written outside the checkout.
+
+=== What was verified, and against what
+
+[cols="3,2",options="header"]
+|===
+|Statement about the candidate |Checked against
+
+|Claude's installed skill path is `$CLAUDE_CONFIG_DIR/skills/wfc`, and the
+probe expects exactly that
+|`skill.py:77-81` (`_claude_user_root`) against
+`wfc_skill_host_probe.py:224`; executed -- the real `install` landed there
+under the probe's own child environment
+
+|Codex's installed skill path is `$HOME/.agents/skills/wfc`, and the asserted
+`path` is that directory's `SKILL.md`
+|`skill.py:84-85` (`_codex_user_root`, `Path.home()`) against
+`wfc_skill_host_probe.py:266`, `:322`; executed -- the real `install` landed
+there and the assertion accepted the host's reported path
+
+|`--scope` is left at its default, so the install is a *user*-scope install,
+which is the scope the Codex assertion requires
+|`skill.py:284` (`default_scope="user"`), `:118-119`;
+`wfc_skill_host_probe.py:101-104`
+
+|The reported digest is the digest of the *installed* `SKILL.md`, not of a
+checkout file
+|`wfc_skill_host_probe.py:152-156`, `:237`, `:281`; executed -- equals the
+SHA-256 of the packaged skill file
+
+|The child environment is built from an empty base: `HOME` plus the one
+requested override, with `PATH`, `LANG`, `LC_ALL`, `TMPDIR` forwarded and
+nothing else
+|`wfc_skill_host_probe.py:117-134`; executed -- for a real caller environment
+the resulting dictionary has exactly five keys and carries neither
+`CLAUDE_CONFIG_DIR` nor `CODEX_HOME` from the caller
+
+|No model call: the Claude process is read for one line and then terminated,
+and nothing else is sent to it; the Codex session sends `initialize`,
+`initialized` and `skills/list` and nothing else
+|`wfc_skill_host_probe.py:239-251`, `:294-311`; the three JSON-RPC messages
+match the AC-9 text verbatim, including `clientInfo.name`
+`wfc-skill-host-probe`
+
+|A host that prints nothing is bounded by `--timeout` and reported, not hung
+|Executed -- a fake host that prints nothing and sleeps 600s produced
+`fail \| no output ... within 4.0s` after 4.1s, exit 1
+
+|Stdout that is not the init event fails precisely
+|Executed -- a fake host printing a warning line first produced `fail \|
+first line is not valid JSON: Expecting value: line 1 column 1 (char 0)`
+
+|A `codex app-server` that exits at once fails precisely, with no
+`BrokenPipeError` escaping
+|Executed -- `fail \| no JSON-RPC response with id 2 found`, exit 1, no
+traceback
+
+|An install that lands *outside* the isolated home is never reported as a pass
+|Executed -- a shim installing with `--skills-dir` outside the temp home gave
+`claude fail \| 'wfc' not in init event's 'skills' array` and `codex fail \|
+no skill named 'wfc' found in skills/list result`, exit 1
+
+|Exit codes: 0 only if every host that ran passed and at least one ran, 1 on
+any failure or on nothing run, 2 on usage errors
+|`wfc_skill_host_probe.py:137-142`; executed -- `--host` with an invalid
+choice and a missing `--wfc` both raise `SystemExit(2)`; `not_run` only gives
+exit 1
+
+|The temporary home is removed unless `--keep-home`, and the kept-home notice
+goes to stderr so `--json` keeps stdout pure
+|`wfc_skill_host_probe.py:361-370`, `:398-400`; executed -- no
+`wfc-skill-host-probe-*` directory remained in `$TMPDIR` after the runs
+
+|Outside the package, the wheel and the required suite's dependencies
+|`pyproject.toml` -- `packages.find` includes only `workflow_coordinator*`
+under `src`, `include-package-data = false`, and there is no `MANIFEST.in`; a
+full-text search finds no reference to the script in `src/`, `Makefile`,
+`pyproject.toml`, `.github/` or any document. Only the new test loads it, by
+path, with the `importlib.util.spec_from_file_location` pattern
+`tests/conftest.py:53-54` already uses
+
+|In the required suite, and host-independent there
+|`pyproject.toml` -- `testpaths = ["tests"]`; the test file imports only
+`argparse`, `importlib.util`, `json`, `pathlib` and `pytest`, and executed
+with no host present
+
+|Standard library only
+|The script's imports are `argparse`, `contextlib`, `hashlib`, `json`, `os`,
+`shutil`, `subprocess`, `sys`, `tempfile`, `threading`, `time`, `pathlib`,
+`typing`; no WFC import
+
+|No existing test weakened, skipped or deleted; `ruff` rule set respected
+|`git show --stat 8bde7dc` -- two new files, 770 insertions, 0 deletions, no
+other path. `ruff` selects `["F"]` only; both files are free of unused
+imports and undefined names, and their longest lines are 99 and 100
+characters against the configured `line-length = 100`, which `["F"]` does not
+police in any case. `ruff` itself was not runnable here
+
+|`CommitIntent` of the prior Hop
+|The two reported paths are exactly the two leaves of commit `8bde7dc`, one
+plain path per element
+|===
+
+=== The review focus, item by item
+
+Reads only the host's own listing:: For Claude the single input is the first
+stdout line of `claude -p ping --output-format stream-json --verbose`; for
+Codex the single input is the `id` 2 `skills/list` response. Neither host's
+answer is cross-checked against WFC's own view of the filesystem and then
+passed off as the host's -- the on-disk `skill_path` and `skill_digest` are
+reported as separate facts, which is what AC-9 asks for.
+No model call, no credentials:: The Claude process is terminated as soon as
+one line has been read, in a `finally`, with a bounded `wait` and a `kill`
+fallback. The Codex session never sends a turn-starting method. No
+credential-bearing variable is forwarded into either child, so a host that
+would need credentials can only fail on the listing -- which is the stated
+requirement. Whether the real hosts emit their listing before asking for
+credentials is *derived* from the `host-facts` table, not executed here.
+The real home and configuration:: `HOME` is always the temporary directory;
+`CLAUDE_CONFIG_DIR` and `CODEX_HOME` are only ever set to paths inside it and
+are never inherited. Executed against the real `skill.py`, both installs
+landed inside the temporary home, which is the strongest statement available
+without a real host. `~/.claude` and `~/.agents` are never named in the
+script except in the module docstring.
+Unexpected shapes fail precisely:: Every parsing and assertion function
+raises `ProbeFailure`, and both per-host probes convert it into `result:
+"fail"` with the message as `reason`. Four distinct messages distinguish wrong
+scope, `enabled` false, wrong path and absence; a missing `result`, missing
+`data`, a missing `id` 2 response and a non-JSON first line each have their
+own. The three adversarial host behaviours executed here produced a reported
+`fail`, never a traceback.
+Assertions match the AC-9 text:: `wfc` in the init event's `skills` array and
+`claude_code_version` recorded for Claude; `scope == "user"`, `enabled is
+True` and `path == <isolated HOME>/.agents/skills/wfc/SKILL.md` for Codex,
+with `codex --version` and the initialize `userAgent` recorded. The Claude
+side deliberately asserts no path, which is correct: per the record's
+`host-facts` table a Claude session is told a skill's name and description
+only, while Codex is told the `SKILL.md` path as well.
+Tests meaningful and not host-dependent:: Each case the task enumerates is
+present and was executed: `wfc` absent, wrong scope, wrong path, `enabled`
+false, the `id` 2 response missing, malformed JSON, a missing `result`, a
+missing `data`, and a host executable that does not exist (`not_run`, with the
+whole record compared field by field). The two fake-host end-to-end tests
+drive `main` itself, so the control flow, the report shape and the exit code
+are covered, not only the pure functions; the wrong-scope end-to-end test
+asserts the *reason text*, so a silent downgrade of a precise message would
+fail it. No test is skipped or marked conditional.
+Scope:: Exactly the two authorized files. No `src/`, CLI, skill source,
+`Makefile`, `pyproject.toml`, workflow, `.wfc/`, `governance/` or document
+file is touched, and the quickstart's installation section
+(link:../../operator_manual/ch09_consumer_quickstart/01_quickstart.adoc[chapter
+9]) still describes the same two commands the probe drives, so no owning
+documentation is left stale by this change. Where AC-9's *results* belong --
+beside the Q1 record in
+link:../../developer_guide/ch04_release_management.adoc[chapter 4] -- is the
+maintainer's step and is correctly not pre-empted here.
+
+=== Simplicity and maintainability
+
+The design is the one the task describes and no more: pure parsing and
+assertion functions, a small bounded-read layer over `subprocess`, one
+function per host, and a reporting pair. Twenty functions, each with one job;
+no class beyond the single exception; no configuration file, no state carried
+between hosts, no retry, no caching and nothing to keep in sync with the
+package. The pure/impure split is what makes the tests host-independent, so it
+earns its place rather than being an abstraction for its own sake. Re-parsing
+the JSON-RPC lines in `find_jsonrpc_response` after `_read_lines_until_id`
+already parsed them is the one duplication worth naming; it costs nothing at
+this scale and buys a pure, directly testable function, so a materially
+simpler alternative was not found. One safeguard is dead weight rather than
+wrong (observation 2 below), and one is necessary and correct but described
+too strongly by its test (observation 3). Neither adds a failure state. The
+script carries no recurring maintenance obligation: nothing imports it,
+nothing runs it in CI, and when a host interface changes it fails loudly in
+the one place that reads that interface.
+
+=== Non-blocking observations
+
+. Both child processes run with `stderr=subprocess.DEVNULL`
+  (`wfc_skill_host_probe.py:242`, `:288`). When a host *starts but refuses* --
+  a renamed flag, a missing `CODEX_HOME`, an onboarding or trust prompt -- the
+  probe's reason is accurate but uninformative (`no output ... within 4.0s`,
+  `no JSON-RPC response with id 2 found`), and the operator is left without
+  the host's own diagnostic. Since AC-9 exists precisely because both
+  interfaces are outside WFC's control, keeping the last line or two of stderr
+  and appending it to `reason` (or writing it into the temporary home, where
+  `--keep-home` already preserves it) would be a small change with real
+  diagnostic value. Not blocking: the required behaviour -- a reported `fail`,
+  never a traceback -- holds, and all three adversarial cases were reproduced
+  here.
+. `_assert_within(skill_path, home)` (`:234`, `:277`) is tautological:
+  `skill_path` is itself built from `home` a few lines earlier, so the check
+  cannot fail. The check the task's wording suggests is available at the same
+  cost and is not made: `wfc skill install` prints `INSTALLED: <destination>`,
+  and the probe captures that stdout (`:210-213`) only to discard it. Asserting
+  that *that* path lies inside the temporary home would turn a dead safeguard
+  into a real one. Verified by execution that nothing is currently
+  mis-reported: an install redirected outside the temporary home is reported
+  as a `fail` on both hosts with exit 1, so the gap costs precision in the
+  message, not correctness of the verdict.
+. `test_build_child_env_never_leaks_the_caller_s_real_home_paths`
+  (`test_wfc_skill_host_probe.py:140-162`) asserts `"/home/real-user" not in "
+  ".join(env.values())`, which holds only because the fixture's `PATH` is
+  `/usr/bin:/bin`. `build_child_env` forwards `PATH` and `TMPDIR` verbatim --
+  necessarily so, since the host executables are usually found through `PATH`
+  -- and a real `PATH` commonly contains `~/.local/bin`; this reviewer
+  reproduced that with the live environment. The forwarding is correct and the
+  substantive guarantee (no inherited `HOME`, `CLAUDE_CONFIG_DIR` or
+  `CODEX_HOME`) is separately tested and holds; the test's name and blanket
+  assertion simply claim more than the code guarantees, and narrowing both to
+  the three configuration variables would make the guard say what it actually
+  defends.
+. The script is 405 lines (302 excluding blanks, comments and docstrings)
+  against the task's soft target of under 300. No surplus mechanism was found
+  behind the overrun -- it is prose and section structure plus the per-host
+  reporting records -- so this is recorded as a measured fact, not a defect.
+. The fake host executables in the two end-to-end tests begin
+  `#!/usr/bin/env python3` (`:27`), so those two tests depend on `python3`
+  resolving through the `PATH` the probe forwards. In this repository's suite
+  that always holds, and a failure would be a visible test failure rather than
+  a false pass; using `sys.executable` in the shebang would remove the
+  dependency.
+. The init event's `slash_commands` array is carried in the test fixture but
+  never asserted, and `--timeout` is not validated against zero or a negative
+  value. Both match the task text as written (only `wfc` in `skills` is
+  required, and a bad timeout is not in the listed usage errors); they are
+  noted only so the record does not read as if either were checked.
+
+=== What this verdict does not do
+
+It accepts a *tool*, not a qualification. AC-9 has not been run against a real
+Claude Code or Codex here and no host version was observed by this review; the
+`[H]` rows of the record's `host-facts` table remain the only recorded
+observation of real host behaviour, at the versions they name. Recording an
+AC-9 result, grading Q2-A or Q2-B, and any release, publication or Runtime
+decision stay with the maintainer.
