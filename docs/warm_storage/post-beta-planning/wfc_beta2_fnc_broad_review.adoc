@@ -1,0 +1,210 @@
+= Execution Boundary: file-exact creation of missing files | Independent broad review
+
+Maturity::  review record
+Authority:: informative. The Finding dispositions below are authoritative for
+this Run only. Review acceptance is acceptance at Run level. It is not
+publication, release approval, Runtime promotion, live qualification or
+closure of the FTR record; those stay with the maintainer and the operator.
+Owns::      The independent broad-review verdicts of `WI-WFC-BETA2-FNC-001`.
+
+[[pass-h002]]
+== H002 verdict
+
+Disposition:: *Accept.* No blocking Finding. The non-blocking observations
+are recorded below. This verdict covers the candidate as reviewed. It does not
+replace the Coordinator's task check, which is the only place the real-`bwrap`
+tests, the full suite and the strict render are executed.
+WorkItem:: `WI-WFC-BETA2-FNC-001`
+Hop:: `H002`
+Invocation:: `INV-f3e4c3dd728c413db8fc9130cdbcfc40`
+Reviewed range:: `a69c0982e99be090f80154d627d966ae8ed33ba3..29dfffc7bf132ec774cf6a5cd21deb5a0eaab8df`
+(the whole candidate, one commit)
+Candidate:: 18 paths:
+* five source modules: `execution_boundary`, `execution_launcher`, `operator`
+  (comments only), `frontdoor/plan` and `frontdoor/lifecycle`;
+* seven test modules;
+* Operator Manual chapter 7 failure modes and the release notes;
+* both FTR records and the `_open` card;
+* the link:wfc_fnc_report.adoc[implementation report].
+
+=== Scope of this pass
+
+This pass reviews the whole candidate. It checks it against the task, against
+link:../../backlog/FTR-WFC-EXECUTION-BOUNDARY-FILE-SCOPE-CREATION.adoc[the
+creation record] and the Slice A mount rules, and against the invariants the
+Commission calls non-negotiable. The design was judged before the code. Each
+claim in the Worker's summary and report was checked again against the source.
+
+=== Standing of this reviewer's evidence
+
+* This reviewer's shell has no `pytest` and no `ruff`. `bwrap` cannot create a
+  user namespace there (`No permissions to create new namespace`). The
+  permission layer also refused to run the package's Python directly. As a
+  result, *no test, no `bwrap` run and no Python probe ran here*. Every
+  statement below is *derived* from reading source, tests and documents. The
+  authoritative execution belongs to the Coordinator's task check (`make
+  check-docs` and the doc-catalog thresholds). Nothing here presents an
+  agent-side result as a Coordinator gate.
+* The working tree is clean apart from the host sandbox's placeholder
+  dotfiles. The commit changes exactly the 18 paths listed in the Hop's
+  `prior_changed_paths`.
+
+=== Design
+
+The chosen design reuses the BDY staged view, which is the smallest change
+that keeps the invariants. The nearest existing ancestor of the missing file
+is shown as a private, Coordinator-owned staging directory. Every real entry
+of that directory is bound read-only on top of it. After exit, the
+Coordinator creates the missing parents and the file in the repository. It
+walks with `O_DIRECTORY|O_NOFOLLOW`, checks the anchor's identity and creates
+the file with `O_EXCL`. Without the staged view the only options are binding
+a parent writable or pre-creating placeholders. Both are explicitly excluded,
+and the report rejects them with reasons. No new `bwrap` option, network
+setting or adapter change is introduced. The code is materially larger: about
+360 lines in `execution_boundary`. The bulk sits in two places that are hard
+to shrink without losing a guarantee: the validated creation walk with
+rollback, and the recursive naming of discarded entries. This reviewer sees
+no materially simpler realisation with the same guarantees.
+
+=== Invariants, checked against the source
+
+No directory write grant::
+`build_argv` adds no argument for a creation grant. The only writable binds in
+the repository are staged views (staging-root sources), existing directory
+grants and the phase's own durable-artifact ancestor, all unchanged.
+`derive_boundary_grant` keeps `CREATE_FILE` entries out of
+`writable_repository_paths`. The unit test
+`test_creation_grant_binds_no_repository_directory_writable_and_needs_a_staging_root`
+asserts that every `--bind` source is a staging view.
+Neighbours untouched::
+Real entries of a staged directory are read-only mount points. Writable
+directory grants are bound *after* the staged views, so a shallower staged
+view cannot turn them read-only, and a deeper view is mounted on top of a
+shallower one. The real-`bwrap` tests write, remove, rename over and hardlink
+neighbours, then compare content and mtime on the host.
+No unauthorized adoption from staging::
+`_open_staged_creation` takes only the exact authorized path, walked with
+`O_NOFOLLOW`. It requires `S_ISREG` and `st_nlink == 1`, and opens with
+`O_NONBLOCK` so a FIFO cannot block it. `_discarded` names every other new
+entry, including entries inside newly created parents. It runs before any
+creation, so a created parent is not mistaken for a real entry. The
+refusals come before the discards in the note list, so the
+`_MAX_STAGING_NOTES` cap drops discards first.
+Symlink, traversal, rename and type change::
+Refused before launch: `_classify_scope_entry` uses an `lstat` walk and
+`_creatable_anchor` refuses `..`, paths outside the repository, `.git`,
+existing targets including dangling symlinks, and paths below a symlink or a
+non-directory. Refused at carry-back: `ELOOP` or `ENOTDIR` on staged parents,
+a non-regular target, hardlinks, and a symlink swap of a repository ancestor
+(the `O_NOFOLLOW` walk). Trailing-slash or "directory-shaped" scope entries
+cannot occur, because `a1_path_shape` rejects them at admission.
+Races and an existing target::
+`_revalidated` refuses an anchor that changed between validation, staging and
+argv construction. Carry-back compares the anchor's `(st_dev, st_ino)`. A
+parent that appeared as a real directory is adopted, a non-directory there
+stops the creation, and `O_EXCL` never overwrites. Rollback removes only the
+directories this grant created, using descriptors that are still open. The
+confined process cannot race carry-back, because `--unshare-pid` with
+`--die-with-parent` ends every process in the namespace when `bwrap` exits.
+`.git`, hooks and trusted Git::
+`.git` is still masked after the staged views, including a staged repository
+root, in both checkout forms. The tests take a fingerprint of the Git
+administration. Trusted commit and the post-Hop scope check are unchanged.
+The real-`bwrap` test refuses a CommitIntent that names a stray path.
+No silent scope extension::
+Missing parents are created only together with a validated file. An absent
+entry that contains other scope entries is refused by name, so it is never
+silently treated as a file while its children are dropped. A creation grant
+inside a writable directory grant is dropped as covered. Its parent's grant
+already authorizes it, so this is not an extension.
+Nested sandbox and network::
+The existing nested-sandbox tests are unchanged. A new
+nested-Claude-shaped test runs with the repository root as a staged view.
+`_system_view_args` and the network flags are untouched.
+
+=== Failure cases
+
+These cases are covered: provider abort, proven with a `provider-ran` marker
+so that a failed `bwrap` start cannot pass the test; host races; type
+changes; a failing write (`ENOSPC`, with the file and its new parents removed
+again); and an uncreated authorized file (no note, nothing created). Each
+refusal leaves a named `execution boundary:` note in the outcome's
+diagnostics. The adapters already call `finish` in a `finally`. What remains
+if the Coordinator dies part-way is stated honestly in the report and in the
+Operator Manual: an empty new parent or a partly written *authorized* file,
+and never anything outside the authorized path.
+
+=== Durable artifacts and review artifacts
+
+`DURABLE_ARTIFACT_DIRECTORY` keeps the old resolution, including the refusal
+by name when no ancestor exists strictly inside the repository. The unchanged
+test `..._refuses_a_declared_artifact_with_no_existing_ancestor_at_all` covers
+that refusal. Existing review artifacts still go through the BDY staged view
+with atomic replace. Those tests are unchanged.
+
+=== Front Door finding
+
+`boundary_scope_report` reuses the dispatch's own `classify_writable_scope`
+with read-only calls. The artifact map keyed by phase is correct, because in
+both programs `artifact_key` equals the phase key (`commissioning.py`).
+`wfc plan` exits 2 with the named reason only for an initial phase that
+cannot be constructed. The `wfc run` pre-launch check raises the existing
+`refused_prelaunch` at the clean baseline, before the Commission commit. Later
+phases are only reported. `wfc request` is left alone because
+`emit_request.py` is outside scope. Both bounds are documented as follow-ups.
+This is an honest, bounded solution, and the CLI surface grows only by that
+error and an informational block.
+
+=== Tests changed deliberately
+
+Five tests asserted the interim F5 refusal. They now assert the new semantics,
+and each still checks that nothing is pre-created and no directory is granted.
+The refusal half moved to new tests for unsupported constellations, at both
+the unit and the dispatch-frame level, on both adapters. No test was deleted
+or skipped. The comment-only change in `test_p2_*` and the optional `mkdirs`
+step in the fake provider do not weaken anything.
+
+=== Documentation
+
+The release notes say "fixed as far as the repository's own tests show" and
+state that live qualification is pending. The FTR records and the card say
+"implemented, not accepted, not closed". The Operator Manual rows describe
+the creation grant, the remaining refusals and the note for a file that was
+not created, and they match the source. The report separates Worker,
+Coordinator and derived standing, and claims no live qualification. The
+Agent Skill was not edited, and this reviewer agrees that none of its
+statements became false.
+
+=== Non-blocking observations
+
+. *A Worker phase can now create an absent review artifact that its scope
+  names exactly.* Durable-artifact paths must lie within the Consumer Request
+  scope (`commissioning.py`), and the `implement` and `correct` phases get
+  that scope. An absent review-artifact path listed exactly in that scope is
+  therefore a creation grant in the Worker phases. Previously it was refused
+  at dispatch. The boundary itself creates no new authority here: the same
+  path is writable once it exists (BDY), it is writable under `direct`, and
+  the trusted commit allows it. Worker-side separation stays instructional, as
+  link:../../backlog/FTR-WFC-PHASE-WRITE-SCOPE-ARTIFACT-ISOLATION.adoc[the
+  phase-write-separation record] already says. The report might say so
+  explicitly. No change is required.
+. *Duplicated path walk.* `_classify_scope_entry` in the launcher and
+  `_creatable_anchor` in the boundary both walk the path with `lstat` and
+  refuse similar constellations. Each module validates what it is given,
+  which is consistent with the existing defence-in-depth pattern. This is a
+  small maintenance cost, not a defect.
+. *An absent entry meant as a directory* becomes a single-file grant. `wfc
+  plan` shows it as `file to create`, and at carry-back the operator gets a
+  type-change note. This is documented in the Operator Manual and in the
+  follow-ups.
+. *Plan judges the operator's working tree*, not the committed baseline. The
+  `wfc run` pre-launch check judges the clean authorized baseline. Ignored
+  untracked entries can in principle make the two differ. This is harmless,
+  because every dispatch re-derives the grant.
+. *Live qualification* has not run. The report's procedure is short and
+  repeatable, and it states the expected observations. It is the operator's
+  task after promotion.
+
+=== Findings
+
+No blocking Finding is opened. No current-Run Finding existed to dispose of.
