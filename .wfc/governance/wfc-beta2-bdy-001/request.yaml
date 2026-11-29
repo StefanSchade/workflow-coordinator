@@ -1,0 +1,135 @@
+schema_version: 1
+commission_id: wfc-beta2-bdy-001
+work_item_id: WI-WFC-BETA2-BDY-001
+authority_source: 'Repository owner instructions of 2026-11-26: the decisions D1-D7 and the Beta rule recorded in the Beta-2 operator-efficiency plan, and the order to implement its slices autonomously
+  and sequentially (this is slice BDY); robust@v1 with Claude Opus high / Claude Sonnet medium / Claude Opus high as worker, focused reviewer and broad reviewer (the owner''s model rule; the focused-review
+  binding differs from the committed role default); local integration only; no push, tag, release, publication, Runtime promotion or .wfc/config.yaml change.'
+program:
+  id: robust
+  revision: v1
+task:
+  title: 'Execution Boundary: repeated review artifacts, nested Claude sandbox and the boundary preflight probe'
+  body: 'GOAL. Fix the Execution Boundary defects reported by the first external Beta-2 consumer. The backlog record `docs/backlog/BUG-WFC-BOUNDARY-REVIEW-ARTIFACT-AND-NESTED-CLAUDE.adoc` (taken over unchanged
+    as the intake commit that is the base of this Commission; READ IT COMPLETELY FIRST, it is in German) separates PROVEN OBSERVATIONS from TECHNICAL HYPOTHESES; keep that distinction in everything you
+    write. Then read the Execution Boundary sources and records: `src/workflow_coordinator/execution_boundary.py` (`build_argv`, `validate`, the `.git` masking with `--ro-bind-data` and the reserved file
+    descriptor), `src/workflow_coordinator/execution_launcher.py` (`derive_boundary_grant`, `_resolve_scope_entry`, `prepare_bubblewrap`), `src/workflow_coordinator/claude_adapter.py` (settings and sandbox
+    handling, the short per-invocation `TMPDIR`), `src/workflow_coordinator/operator.py` (`_preflight_boundary`), `src/workflow_coordinator/frontdoor/lifecycle.py` (the `inconsistent` classification and
+    what precedes the first dispatch), the tests `tests/unit/test_execution_boundary_bwrap.py`, `test_execution_boundary_dispatch.py`, `test_execution_boundary_dispatch_preflight.py`, `test_execution_boundary_config.py`,
+    `test_execution_launcher.py`, `tests/integration/test_claude_adapter_conformance.py`, the records `docs/backlog/FTR-WFC-EXECUTION-BOUNDARY-DISPATCH-INTEGRATION.adoc`, `FTR-WFC-EXECUTION-BOUNDARY-FILE-SCOPE-CREATION.adoc`,
+    `FTR-WFC-EXECUTION-TRUST-BOUNDARIES.adoc`, the Operator Manual chapter 7 (diagnostics, the boundary failure modes) and the assurance review `docs/warm_storage/post-beta-planning/wfc_execution_boundary_slice_a_assurance_review.adoc`
+    (findings N1 and N3 and the Layer-1 versus Layer-2 distinction).\n\nTHE THREE DEFECTS (confirm each by your own analysis and, where your sandbox permits, execution; mark every claim ''executed'' or
+    ''derived, not executed''; the Coordinator''s task check runs outside your agent sandbox and is the authoritative execution of real-`bwrap` tests).\nA. Repeated review artifacts. An existing, individually
+    authorized Review artifact is mounted as the FILE itself (the grant resolves to the file); Claude''s `Edit` and `Write` replace it atomically via a temporary sibling file in the same directory, which
+    fails with `EROFS` because the surrounding directory stays read-only. A second Broad Review after a correction loop therefore cannot update its artifact and ends in `mechanical_preemption: required
+    durable artifact has no CommitIntent`. Required: an existing, individually authorized artifact must be updatable reliably under the boundary with the adapter''s supported file tools, INCLUDING atomic
+    replacement, while the scope and Git protection boundaries stay intact: unauthorized sibling paths in the directory must not become generally writable, `.git`, symlinks and hardlinks stay protected,
+    and a created unauthorized file must neither reach the host unnoticed nor be committed. Note the platform fact that a rename onto a bind-mounted FILE fails (a file bind mount cannot be replaced by rename),
+    so a file-only grant cannot support atomic replace: decide the design yourself and document the alternatives you examined and rejected (for example: a private per-invocation staging directory holding
+    only the authorized artifact(s) and copied back and validated by the Coordinator; a narrowly constructed directory view; overlay-based views and their `bwrap` version dependency, current host `bubblewrap
+    0.11.0`), the trust and failure properties of the chosen one, and any minimum `bwrap` version it requires with a preflight that names it.\nB. Nested Claude sandbox. Claude Code runs its own bubblewrap
+    sandbox for its Bash tool inside WFC''s view; its shell commands fail before execution with `bwrap: Can''t bind mount .../.git on .../.git: Unable to mount source on destination: No such file or directory`
+    in a Git worktree whose `.git` is a FILE (masked by WFC with `--ro-bind-data` on a reserved descriptor). Required: Claude Worker and Reviewer shell commands (a minimal `true`, and ordinary read/write
+    inside the grant) must work under `boundary: bubblewrap` in a real worktree with file-form `.git` and also with a directory-form `.git`, WITHOUT exposing or allowing modification of the real Git administration,
+    WITHOUT silently disabling either WFC''s outer boundary or Claude''s own sandbox (no `dangerouslyDisableSandbox`, no `allowUnsandboxedCommands`, no blanket permission change), and WITHOUT merely adopting
+    the consumer''s local bubblewrap wrapper from the `code-breaker` project (it intercepts one probe command and is evidence of the problem, not a design). Determine the actually suitable solution (for
+    example a different but equally protective `.git` masking whose path can itself be bind-mounted by the inner sandbox; verify what the inner sandbox actually requires). State the security properties
+    before and after (what a provider can read and write at the `.git` path and above), and prove them with tests.\nC. Preflight finding (treat as in scope only if it is a SMALL, COHERENT fix). `operator._preflight_boundary`
+    probes with `bwrap --unshare-user --dev /dev -- /bin/true`, which fails on current hosts (reproduced by the operator on this host: `bwrap: execvp /bin/true: No such file or directory`, exit 1) because
+    the new root has no system view; the Run then ends before the first dispatch with the Front Door status `inconsistent` and an unusable Run identity. Required if small: a probe that exercises the same
+    system view the real launch uses (reuse the view construction, do not duplicate it), and a correct pre-launch classification and message for a failing boundary preflight (a named refusal before any
+    provider dispatch, not `inconsistent`). If the classification part requires a larger change to the lifecycle than a few coherent lines, DO NOT widen the scope: fix the probe only, document the boundary
+    of what you did not do in the report, and name it as a follow-up candidate.\n\nVERIFICATION (binding). The maintainer wants the formerly failing flows to WORK, not only the error messages to disappear.
+    Add regression tests using the existing test and documentation structure, no new abstraction layer: (1) missing and already existing review artifacts, separately, and a repeated Broad Review after correction
+    loops (more than one correction), including an atomic-replace write of the existing artifact exactly as the adapter''s file tools do it (temporary sibling plus rename), and the CommitIntent processing
+    and evidence of the result; (2) negative tests for unauthorized sibling files, unauthorized directory content, `.git`, symlinks and hardlinks: not modifiable, not committed; check both sides of the
+    boundary (visibility inside the view, the actually changed host paths, the commit-intent handling); (3) tests with REAL `git worktree` checkouts (file-form `.git`) and normal clones (directory-form),
+    not only synthetic `.git` entries; (4) the nested-sandbox situation: a nested `bwrap` of the shape Claude uses must start inside WFC''s view, and a Claude-shaped shell command must succeed and writes
+    outside the grant must be refused; (5) separate evidence for agent-shell functionality and for Coordinator gates, never presenting one as the other; (6) the probe fix, including its failure message.
+    Where a test needs real `bwrap` and a real `git`, follow the repository''s convention for required real tests so that the Coordinator''s task check actually executes them and reports them as run. A
+    real Claude Code integration test is wanted where it is possible and affordable: if it cannot be run in a Hop (no provider, no credentials, billed, sandbox), say so EXPLICITLY, put a short, exact, repeatable
+    live-qualification procedure (commands, expected observations) into the report for the operator to run after integration, and NEVER present an isolated reproduction as a full live qualification.\n\nDOCUMENTATION
+    AND RECORDS. Update the Operator Manual chapter 7 failure-mode text and the boundary description where behaviour changes (and any model or semantics document that states the old behaviour; search for
+    it). Append a dated implementation note to `docs/backlog/BUG-WFC-BOUNDARY-REVIEW-ARTIFACT-AND-NESTED-CLAUDE.adoc` BELOW its existing content (do not edit the intake text) stating what was changed, the
+    commits, what is independently accepted (nothing is accepted until the reviews say so; no closure; the maintainer closes), the live-qualification status and the remaining limits; add a short dated note
+    to the card in `docs/backlog/_open.adoc` and to `FTR-WFC-EXECUTION-BOUNDARY-DISPATCH-INTEGRATION.adoc`. Write a report `docs/warm_storage/post-beta-planning/wfc_bdy_report.adoc` (strict render clean):
+    confirmed causes, hypotheses refuted or left open, the design chosen and the alternatives rejected with reasons, the security properties before and after, the tests (each with: what it proves, executed
+    by you or by the Coordinator, requires real bwrap or not), the live-qualification procedure and its status, what was NOT done and follow-up candidates, and whether the shipped Agent Skill needs a text
+    change because of this (report only; do NOT edit the skill).\n\nBOUNDARIES. Authorized scope is the files named in the scope list. No change to the Agent Skill sources, the CLI surface, `.wfc/`, workflows,
+    the Makefile, the review/audit authority, the autonomous-hop semantics or the consumer repositories; no silent widening of any grant; no weakening of an existing boundary test (a test may change only
+    where the corrected behaviour deliberately differs, with the reason stated). If you find that a fix requires a change outside the scope, a new program, a model change or a hop-budget change, do NOT
+    make it: stop that part, state it, and finish the rest; if that leaves the Commission unable to meet its acceptance, finish with `blocked` and NO CommitIntent. The `NO_COLOR` finding of the consumer
+    is a business finding of that project and is NOT part of this Commission. No Runtime promotion, no skill installation, no push, tag or release (the operator promotes after acceptance).\n\nHOP AND DISCIPLINE.
+    The maximum is 16 Hops under `robust@v1`; this is an upper limit, not a target. Deliver the COMPLETE candidate in the first Hop. COMMIT INTENT (binding): `commit_intent.paths` contains every changed
+    path exactly once, one plain path per element, derived from `git status --short -uall` FILTERED (the host sandbox creates placeholder dotfiles and directories in the checkout root such as `.bashrc`,
+    `.gitconfig`, `.mcp.json`, `.claude/`, `.idea`, `.bash_profile`; they are NOT your change); compare the number of entries with the number of changed paths. Finish with `completed` and the CommitIntent.
+    If you must stop for a real blocker or an operational problem (for example an unusable shell), finish with `blocked` and NO CommitIntent: an escalation or blocked disposition together with a CommitIntent
+    causes a mechanical stop that loses the Run. Create no scratch or probe files inside the repository; use `$TMPDIR`.\n\nGATE. The evidence command passes: `make check-docs` (the full suite including
+    the required real-`bwrap` tests, and the strict render of every `.adoc`) and then the doc-catalog check must show no MORE than 82 unresolved links and no more than 4 Project Memory source_path misses.
+    Run the same checks yourself as far as your sandbox permits; the Coordinator''s task check after every Hop is authoritative.\n\nREVIEW FOCUS (independent reviewers, by their own execution where possible):
+    each defect fixed by a design that keeps the protections: unauthorized neighbours not writable, `.git` administration not exposed or modifiable, neither the outer boundary nor Claude''s sandbox disabled;
+    the tests really exercise the formerly failing flows with real worktrees and real `bwrap` and are not tautological; negative tests present and meaningful; the preflight fix small and coherent or properly
+    bounded; no overclaim of a live qualification; documentation and records accurate and the intake text untouched; CommitIntent exactly the change set; nothing outside the scope changed.
+
+
+    COMMIT AND INDEX DISCIPLINE (binding, mechanical). Use NO git command that writes: never `git add`, `git commit`, `git stash`, `git reset`, `git mv`, `git rm`, `git checkout -- <path>` or any other
+    index or history mutation; the index must remain untouched, so `git status --short` shows only unstaged working-tree changes when you finish. Your result''s CommitIntent `subject` MUST contain the WorkItem
+    id and the current Hop id, for example `feat(frontdoor): <what you did> (WI-WFC-BETA2-BDY-001, H001)` (use the real Hop id of this Hop). `commit_intent.paths` is a JSON array with exactly one plain
+    repository-relative path per element: every new, modified or deleted leaf individually (no sentence, count, glob or directory); derive it from `git status --short -uall` and compare the counts before
+    you finish. Deliver a complete candidate in the first Hop; a late correction costs three Hops. Leave no stray file behind. A Worker never reports any Finding operation; only the independent reviewer
+    opens and resolves Findings.'
+  acceptance: 'The three defects of BUG-WFC-BOUNDARY-REVIEW-ARTIFACT-AND-NESTED-CLAUDE are analysed with proven observations separated from hypotheses and corrected by designs that keep the protections:
+    an existing individually authorized review artifact can be updated, including by atomic replacement, without making unauthorized neighbours writable and with .git, symlinks and hardlinks protected;
+    Claude Worker and Reviewer shell commands run under boundary bubblewrap in real worktrees with file-form and directory-form .git without exposing or allowing modification of the Git administration and
+    without disabling either sandbox; the boundary preflight probe uses the real system view and a failing preflight is a named pre-launch refusal (or the classification part is explicitly bounded and reported
+    as a follow-up); regression tests use real git worktrees and real bwrap per the repository convention, include negative tests and separate agent-shell evidence from coordinator gates; any live Claude
+    test that could not be run is stated explicitly with an exact repeatable procedure and is not presented as done; operator manual, records, the dated BUG note (intake text unchanged) and the report are
+    updated; the shipped skill is untouched; the evidence command passes with no more than 82 unresolved links and 4 Project Memory misses; independent focused and broad reviews accepted; CommitIntent array
+    has one plain path per element and matches the change set. No existing test is weakened, skipped or deleted; strict render prints nothing; the doc catalog check shows no additional unresolved links
+    or Project Memory misses; `ruff check .` is clean; the full evidence command passes; the independent focused and whole-candidate broad reviews accepted with no blocking Finding; CommitIntent array has
+    one plain path per element; Coordinator task-check passed.'
+  withheld_authority: No `.wfc/config.yaml`, governance/, `.github/`, scope-ceiling or release-workflow change; no push, tag, release, publication or Runtime promotion; no `wfc skill install`; no change
+    beyond the slice scope; no weakening, skipping or deletion of a test; no change of the independent reviewer's sole Finding authority or of the trusted-commit boundary; no self-acceptance. No change
+    to the Agent Skill sources, the CLI surface, .wfc/, workflows, the Makefile, review or audit authority, autonomous-hop semantics or any consumer repository; no silent widening of a grant; no weakening
+    of an existing boundary test; no adoption of the consumer's local bubblewrap wrapper; no disabling of the outer boundary or of Claude's sandbox; no edit of the intake text of the BUG record; no promotion,
+    skill installation, push, tag or release.
+  escalation_default: Escalate a needed file outside the scope, a safety or authority property that cannot be preserved by any realisation of the slice (record the open decision with options and a recommendation),
+    and a conflict with a recorded maintainer decision. Do not silently substitute models. Incomplete work alone is not blocked.
+scope:
+- src/workflow_coordinator/execution_boundary.py
+- src/workflow_coordinator/execution_launcher.py
+- src/workflow_coordinator/claude_adapter.py
+- src/workflow_coordinator/codex_adapter.py
+- src/workflow_coordinator/operator.py
+- src/workflow_coordinator/frontdoor/lifecycle.py
+- tests/unit
+- tests/integration
+- docs/operator_manual/ch07_diagnostics
+- docs/semantic_model
+- docs/backlog/BUG-WFC-BOUNDARY-REVIEW-ARTIFACT-AND-NESTED-CLAUDE.adoc
+- docs/backlog/FTR-WFC-EXECUTION-BOUNDARY-DISPATCH-INTEGRATION.adoc
+- docs/backlog/FTR-WFC-EXECUTION-BOUNDARY-FILE-SCOPE-CREATION.adoc
+- docs/backlog/_open.adoc
+- docs/warm_storage/post-beta-planning/wfc_bdy_report.adoc
+- docs/warm_storage/post-beta-planning/wfc_beta2_bdy_broad_review.adoc
+- docs/warm_storage/post-beta-planning/wfc_beta2_bdy_focused_review.adoc
+personas:
+  worker: 'Careful systems engineer for a security boundary: separates proven observations from hypotheses, designs fixes that keep every protection, proves the formerly failing flows with real worktrees
+    and real bwrap, states plainly what was executed and what only derived, and never reports an isolated reproduction as a live qualification.'
+  independent_reviewer: Independent reviewer who verifies every claim by execution, hunts for unconsidered call paths, eroded safeguards, stale documentation and weakened tests, and judges the design before
+    the code.
+evidence:
+  argv:
+  - sh
+  - -c
+  - 'make check-docs && python3 scripts/wfc_doc_catalog.py generate > /dev/null && python3 scripts/wfc_doc_catalog.py check | grep -E "Informational: ([0-9]|[1-7][0-9]|8[0-2]) unresolved links; [0-4] Project
+    Memory"'
+  timeout_seconds: 900
+max_autonomous_hops: 16
+durable_artifacts:
+  broad_review:
+  - docs/warm_storage/post-beta-planning/wfc_beta2_bdy_broad_review.adoc
+  focused_review:
+  - docs/warm_storage/post-beta-planning/wfc_beta2_bdy_focused_review.adoc
+guidance:
+  path: .wfc/governance/repository-policy.md
+  source_commit: 6fb1c8f49a63f06a2a4d37b5e9a7f07412c5542a
