@@ -2,7 +2,7 @@
 
 Workflow Coordinator is a Git-based coordinator for controlled agentic
 execution: explicit authorization boundaries, independent review, trusted
-commits and recorded run evidence. This first beta is qualified and
+commits and recorded run evidence. The beta line is qualified and
 practically focused on software-development workflows, on one qualified
 platform (CPython 3.13, Linux x86-64). Its core mechanics are designed to
 stay domain-neutral for work on versioned artifacts more broadly -- an

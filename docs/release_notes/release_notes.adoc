@@ -8,67 +8,280 @@ for the contract this file participates in (C4).
 
 == 0.1.0b2 -- planned
 
+This cycle continues the single beta line. Everything stated for `0.1.0b1`
+below stays in force unless this section says otherwise, and the
+link:../operator_manual/ch09_consumer_quickstart/01_quickstart.adoc#beta-limitations[consumer
+quickstart's limitation list] stays the detailed form of the limitations. No
+release date is set for this cycle. This section is release *preparation*: it
+records no acceptance and no release approval, and the gates and their owners
+stay in
+link:../developer_guide/ch04_release_management.adoc#release-gates[the
+release-management chapter].
+
+=== Operating WFC from an agent session
+
 Adds one packaged, provider-neutral
 https://agentskills.io/specification[Agent Skill] (named `wfc`) inside the
-wheel, installed with an explicit `wfc skill install (claude|codex)`, and
-read back with `wfc skill status`/`wfc skill show`. It describes how a fresh
-agent session orchestrates an installed WFC from outside (Level 1): a
-distillation of the
+wheel, installed with an explicit `wfc skill install (claude|codex)` and read
+back with `wfc skill status`/`wfc skill show`. It describes how a fresh agent
+session orchestrates an installed WFC from outside (Level 1): a distillation
+of the
 link:../operator_manual/ch10_level1_orchestration/_chapter.adoc#level1-orchestration[Level-1
 orchestration] chapter, which stays the normative owner. Installation is
-local and explicit: `pip install` writes nothing outside the environment,
-and `wfc skill install` never writes to `CLAUDE.md`, `AGENTS.md`,
-`.gitignore`, host settings or permission files, and never commits.
+local and explicit: `pip install` writes nothing outside the environment, and
+`wfc skill install` writes only the one skill directory it names -- never
+`CLAUDE.md`, `AGENTS.md`, `.gitignore`, host settings or permission files --
+and never commits. Upgrading WFC does not rewrite an installed skill:
+`wfc skill status <host>` reports whether the installed copy is current or
+stale, running the install again replaces a stale copy, and a locally
+modified copy is refused unless `--force` is given.
 
-This is not yet qualified with fresh agents: no fresh-context,
-explicit-invocation qualification run against either supported host has been
-performed. No release date is set for this cycle.
+The skill also carries what a first consumer operator run showed was missing:
+the host environment a launch depends on (the provider executable on the
+launching shell's own `PATH`, and that a reachable CLI does not prove a
+reachable provider network), an explicit branch for a repository that is not
+a WFC consumer yet, and the whole operational lifecycle after a Run --
+`completed` alone authorizes no integration. The owning sections are
+link:../operator_manual/ch10_level1_orchestration/01_operating_pattern.adoc#level1-host-environment[the
+host-environment section] and
+link:../operator_manual/ch10_level1_orchestration/01_operating_pattern.adoc#level1-lifecycle[the
+Level-1 lifecycle section] of the Level-1 chapter.
+
+*Where the skill stands with fresh agents.* One fresh-context operator run
+exists and is recorded: a Codex session without prior project context drove a
+consumer repository that was not yet initialised through `wfc init`, a
+bounded Commission, a provider-network failure and its permitted recovery to
+a `completed` Run with an independent broad review (the Commission's own
+Worker and reviewers ran on Claude models). The maintainer graded it as
+passed, "grade 3 -- good enough", and recorded both the weaknesses it exposed
+-- which the skill and Level-1 corrections above answer -- and its limits: one
+operator, one task, and no session transcript held in this repository
+(link:../warm_storage/post-beta-planning/wfc_codex_level1_consumer_qualification_record.adoc[the
+qualification record]). The *formal* fresh-context qualification this cycle's
+own decision asks for has *not* been run as specified: Q2-A on Claude Code
+and Q2-B on Codex, each over the gate scenarios C1a, C1b and C3 to C6 of
+link:../backlog/FTR-WFC-AGENT-SKILL-DISTRIBUTION.adoc[the Agent Skill
+record]. Neither statement stands in for the other.
+
+=== The operator Front Door
+
+New entry points on the operator surface, each either read-only or explicitly
+authorized as before (the fourth, `wfc extend-budget`, is in
+<<b2-continuation>>):
+
+* `wfc request` writes the Consumer Request YAML that `wfc plan` previews,
+  from the same inputs and with the identical projected digests, so preview
+  and emitted request cannot drift apart. It refuses an existing `--output`
+  file (`--force` overrides) and, by default, an output path inside the
+  repository's own worktree (`--allow-inside-repository`), because an
+  uncommitted file there would dirty exactly the clean tree `wfc run`
+  requires. It authorizes nothing: `wfc run` still re-reads, re-parses and
+  re-digests the file as it would a hand-written one.
+* `wfc prepare-checkout` prepares in one step what a Run needs, and removes
+  nothing: a worktree at a fresh path on a new branch, a sibling scratch
+  directory with a `tmp/` for `TMPDIR`, and a `launch-env.sh` to source
+  before `wfc plan`/`wfc request`/`wfc run`. A committed, declared
+  preparation hook can supply the environment a project's own check command
+  needs -- committed code that runs on your host with your privileges, so
+  read its contract before declaring one. It refuses by name, and before
+  creating what it can avoid creating, an existing path, a path inside any
+  working tree of the repository, a dirty base, an existing branch, and a
+  checkout whose identity already carries a lifecycle.
+* `wfc report --repository .` resolves the Evidence location from
+  `.wfc/config.yaml` and renders the single archived Attempt found there,
+  refusing by name when nothing, or more than one, has archived.
+
+Changed behaviour:
+
+* *An ordered sequence of trusted evidence commands.* A Commission declares
+  one or more *named* commands instead of `0.1.0b1`'s single `task-check`,
+  each with its own argv and a per-command cap of at most 900 seconds. They
+  run in the declared order and stop at the first one that does not pass;
+  every phase the program declares as gated runs the identical, complete
+  sequence; and the same sequence runs once before launch as the mandatory
+  baseline probe. `wfc plan` numbers the gates in declaration order, with
+  each one's resolved argv and timeout, so the grouping can be read back.
+* *Per-phase execution bindings.* An optional `phase_execution` block in
+  `.wfc/config.yaml` supplies binding fields keyed by phase on top of the
+  role default and `--execution-override` (later sources win field by field),
+  so a broad review can use a different model from the Worker out of one
+  committed configuration. `wfc plan` prints the effective binding per phase.
+* *Unused role defaults are tolerated and named, not refused.* A committed
+  `default_execution` entry for a role the selected program does not use no
+  longer refuses the Run; `wfc plan` names every ignored default in its
+  preview, so the tolerance stays visible. An unused `--execution-override`
+  is still refused, and a `phase_execution` block naming a phase the selected
+  program does not execute is refused by name before any provider starts.
+* *A per-Hop timeout with a default and a key.* `.wfc/config.yaml` accepts a
+  top-level `hop_timeout_seconds`, `wfc run --hop-timeout-seconds` overrides
+  it for one invocation, and absent both the built-in default is 14400
+  seconds (4 hours). It is a cap meant to end a genuinely hung provider
+  invocation, never a budget for ordinary work.
+* *Refusals that come earlier and say more.* A malformed scope path is
+  refused before anything is written; an unambiguous cross-adapter
+  `--executable` mismatch (a bare name resolving to the other adapter's own
+  known binary) is refused before dispatch, while an explicit path or an
+  unrecognized name is not; a failing baseline probe prints a bounded,
+  untrusted tail of the check command's own output beside its exit code; and
+  under the execution boundary an initial-phase scope the boundary cannot
+  construct is refused by `wfc plan` and by `wfc run` before launch.
+
+[[b2-continuation]]
+=== Continuing a stopped Run
+
+In `0.1.0b1` a stopped Run was recovered only by hand, through a freshly
+authorized successor Commission. This cycle adds three bounded in-place
+continuations; every other stop still needs that successor, and none of the
+three ever accepts a Run -- the continuation needs its own normal accepting
+route like any other Hop.
+
+* *A mechanical stop can be continued.* A stop whose only anomaly is one of
+  the post-acceptance durable-artifact class (`mechanical_preemption:...`) is
+  continued by `wfc resume` in the identical Run at its unchanged phase. The
+  predicate is re-verified against the live Run and checkout -- HEAD,
+  cleanliness, remaining Hop budget, Commission, envelope and package
+  identity, a resolvable engine -- and every failure refuses by name and
+  changes nothing at all.
+* *An interrupted invocation can be continued.* An invocation interrupted
+  after its dispatch marker existed is charged conservatively as an uncertain
+  Hop and never replayed; where the Coordinator can prove from its own
+  records that it left nothing behind, `wfc resume` continues the same Run.
+  An interruption that left an uncommitted candidate is refused by name --
+  that is salvage material and a human judgement.
+* *A maintainer can record a Hop-budget extension.* `wfc extend-budget
+  --additional-hops N --authority "..."` continues a Run that stopped
+  `awaiting_human_budget`, without a successor Commission. Both arguments are
+  required, at most four Hops are granted per call and at most half the
+  admitted ceiling in total, never above the admitted repository policy or
+  the Coordinator's hard maximum, and the grant is appended to the Run with
+  the authority statement's SHA-256; the admitted Commission and its digest
+  are never rewritten. The command records the authority it is given; it
+  cannot prove at this surface that a human gave it, and does not claim to.
+
+`wfc resume --preview` and `wfc extend-budget --preview` state the decision
+read-only and change nothing. `wfc status`, `wfc run` and `wfc resume` print
+one block per recovery performed on the checkout and per recorded grant, and
+`wfc report` names the next human choice for the stop at hand instead of a
+generic instruction.
+
+=== Provider token usage
+
+Provider-reported token usage (input/output/cache/reasoning figures, never a
+price) is captured per invocation when the adapter's provider reports it, and
+projected into `audit.json` (per Hop, plus Run-wide totals and per-role and
+per-model aggregates with an explicit lower-bound marker) and into
+`wfc report`; a missing figure stays unknown, never estimated or zero-filled.
+`usage_not_reported` remains the limit exactly when no invocation captured any
+usable figure, and `usage_partially_reported` names an incomplete capture
+instead of pretending completeness.
+
+=== The opt-in `boundary: bubblewrap` Execution Boundary
+
+A Run can opt into a Coordinator-owned Linux filesystem boundary around the
+provider process (`boundary: bubblewrap`); `boundary: direct` stays the
+default, and a Run that keeps it is unaffected by everything in this section.
+The boundary confines the *filesystem* dimension only -- no network,
+confidentiality, privilege or hostile-code claim is made -- and the post-Hop
+Git and scope observation remains the authoritative acceptance control either
+way. It requires `bwrap`, working unprivileged user namespaces, a configured
+provider authentication location and the provider CLI at a view-visible path;
+each missing prerequisite is a named preflight refusal, never a silent
+fallback to unisolated dispatch.
+
+*A file-exact scope entry may now name a file that does not exist yet.* Such
+an entry -- in an existing directory, or below one or several missing parent
+directories -- was previously refused at dispatch although `wfc plan` had
+accepted the Commission. It now authorizes creating exactly that file: the
+provider works in a private staged view, and after it exits WFC creates the
+file and its missing parent directories in the repository, after validation,
+without ever binding a repository directory writable and without overwriting
+anything that appeared on the host meanwhile. Entries created next to it are
+discarded and named in the outcome's diagnostics. Existing file scopes keep
+working as before, and a declared review artifact keeps its phase-bound
+semantics. `wfc plan` lists, per phase, how each scope entry would be granted
+under `bubblewrap`.
+
+*A review phase can update its own existing artifact, and a provider shell
+starts inside a linked worktree.* An existing, individually authorized file
+is no longer bound as a file: its directory appears as a private,
+Coordinator-owned staged view holding copies of the authorized files, with
+every other real entry read-only on top, and after the process has exited
+only *changed authorized* files are written back in place, under validation.
+That is what an atomic replace -- the sequence a provider's own file tool
+performs -- needs, so a repeated review phase can update the artifact it
+created in an earlier Hop.
+A file-form `.git` (a linked worktree) is masked with a read-only bind of
+`/dev/null` instead of the former empty-data bind, whose deleted backing file
+made a provider's own nested sandbox fail to start for every shell command.
+Neither WFC's boundary nor the provider's own sandbox was disabled or
+loosened, and the Git administration stays invisible inside a Hop.
+
+*What this is qualified against.* The repository's own evidence is
+deterministic tests with real `bwrap`, real Git clones and linked worktrees
+and fake providers, driven through both real adapters and the trusted commit.
+Both fixes were additionally qualified live by the maintainer with a real
+Claude Code provider and `bubblewrap` 0.11.0, in both checkout shapes -- a
+linked worktree and a plain clone. The review-artifact and nested-shell fix
+was exercised through the production adapter and launcher, one invocation per
+shape, along the procedure recorded in
+link:../backlog/BUG-WFC-BOUNDARY-REVIEW-ARTIFACT-AND-NESTED-CLAUDE.adoc[the
+intake record]; the creation grant was exercised in two complete Runs of a
+synthetic consumer -- file-exact scope, a missing directory, a protected
+neighbour -- which both ended `completed` with exactly the authorized files
+and no more
+(link:../warm_storage/post-beta-planning/wfc_fnc_live_qualification_record.adoc[the
+live qualification record]). Each record states its own limits: one invocation
+or Run per checkout shape, one provider version, one model setting, and no
+complete `robust@v1` correction cycle inside a single Run.
+
+According to the maintainer, an external consumer's first implementation
+Commission -- with a real correction and review cycle -- exercised the same
+paths. The source for that is the consumer's own Evidence, which this
+repository does not hold, so it is reported here as the maintainer's account
+and not as a repository fact.
+
+=== Consumer documentation, demo kit and tutorials
 
 Adds a disposable consumer demo kit (`examples/consumer-demo/`) and, in the
 Operator Manual's consumer-quickstart chapter, a chapter overview and three
-progressive tutorials built on it -- a documentation change, a program
-change with a test and an independent review, and two stops. Every
-tutorial rehearses offline with a scripted, no-model stand-in for the
-provider before showing the live command pattern; none claims a live
-provider Run was performed or qualifies any model.
+progressive tutorials built on it -- a documentation change, a program change
+with a test and an independent review, and two stops. Every tutorial
+rehearses offline with a scripted, no-model stand-in for the provider before
+showing the live command pattern; none claims a live provider Run was
+performed or qualifies any model. Kit and tutorials were reconciled with the
+Front Door as this cycle leaves it
+(link:../warm_storage/post-beta-planning/wfc_tutorial_reconciliation_report.adoc[the
+reconciliation record]), and the Level-1 chapter gained the operator guidance
+this cycle's own use produced.
 
-Provider-reported token usage (input/output/cache/reasoning figures, never
-a price) is captured per invocation when the adapter's provider reports it,
-and projected into `audit.json` (per Hop, plus Run-wide totals, per-role
-and per-model aggregates with an explicit lower-bound marker) and into
-`wfc report`; a missing figure stays unknown, never estimated or
-zero-filled. `usage_not_reported` remains the limit exactly when no
-invocation captured any usable figure; `usage_partially_reported` names an
-incomplete capture instead of pretending completeness.
+=== Qualified platform for this cycle
 
-Fixes a limitation of the opt-in `boundary: bubblewrap` Execution Boundary:
-a file-exact scope entry naming a file that does not exist yet -- in an
-existing directory, or below one or several missing parent directories --
-was refused at dispatch (`AbsentWritableScopeEntryError`) although `wfc plan`
-had accepted the Commission. Such an entry now authorizes creating exactly
-that file: the provider works in a private staged view, and after it exits
-WFC creates the file and its missing parent directories in the repository,
-after validation and without ever binding a repository directory writable
-or overwriting what appeared on the host meanwhile; entries created next to
-it are discarded and named in the outcome's diagnostics. A declared review
-artifact keeps its phase-bound semantics. `wfc plan` now lists how each
-scope entry is granted under `bubblewrap`, and `wfc plan` and `wfc run`
-refuse before launch an initial-phase scope the boundary cannot construct
-(for example an entry through a symlink). This is fixed as far as the
-repository's own tests show: deterministic tests with real `bwrap`, real Git
-clones and linked worktrees and fake providers, through the real Claude and
-Codex adapters and the trusted commit. It was also qualified live with a real
-Claude Code provider in two Runs of a synthetic consumer (a linked worktree and
-a plain clone, file-exact scope, a missing directory, a protected neighbour):
-both `completed` with the exact authorized files and no more, as recorded in
-link:../warm_storage/post-beta-planning/wfc_fnc_live_qualification_record.adoc[the live qualification record].
-An unauthorized new file appears to succeed inside the Worker's private view and
-is discarded and named at exit; the Worker is not told it was refused.
+Unchanged from `0.1.0b1`: CPython 3.13 on Linux x86-64 is the one profile
+this repository's own development qualifies. The package declares Python 3.10
+or newer, and the release pipeline additionally installs the built wheel on
+CPython 3.10, 3.11 and 3.12 and runs a provider-free selection against it --
+a release gate, not a qualification of those interpreters. ARM64 remains an
+intended target, not a qualified one. The execution boundary is Linux-only
+and needs `bwrap` and working unprivileged user namespaces. An installed,
+authenticated Claude or Codex CLI stays a prerequisite for the matching
+adapter, not itself a qualification of that adapter/model combination.
 
+[[b2-limitations]]
 === Known functional limitations of this planned beta
 
-The `0.1.0b1` limitations below remain in force unless this section says
-otherwise. This cycle adds one that is significant enough to state first.
+The `0.1.0b1` limitations below remain in force except where this cycle
+changed them: a Commission now declares an *ordered sequence* of trusted
+commands rather than exactly one `task-check`; `audit.json` reports provider
+token usage where the provider reports it, so `usage_not_reported` is a real
+marker rather than a constant; and a stopped Run has the three bounded
+in-place continuations named in <<b2-continuation>>, while every other stop
+still needs a successor Commission. The rest stands unchanged -- one adapter
+per Run, the clean-tree and scope-ceiling rules, one lifecycle per checkout,
+no push of any repository, and the trusted commits' refusal of any visible
+`filter.*.clean`/`filter.*.process` Git configuration.
+
+This cycle adds four limitations of its own. The first is significant enough
+to state first.
 
 *No Git read access inside a Hop under the enabled bubblewrap Execution
 Boundary.* When a Run sets `boundary: bubblewrap`, the Git administration of
@@ -82,11 +295,10 @@ This is a *significant functional limitation, not a minor inconvenience*. It
 removes a working method that bugfixes, historical analyses and architecture
 work depend on: an agent inside a Hop cannot find the commit that introduced
 a behaviour, compare a file against an earlier revision, or reconstruct why
-code looks the way it does. It is *deliberately accepted for this beta*.
-
-It is a consequence of a boundary that is doing its job and must not be
-weakened: write authority over the Git administration stays exclusively with
-the trusted WFC Git mechanism, and the masking also keeps the gitdir, object
+code looks the way it does. It is *deliberately accepted for this beta*, as a
+consequence of a boundary that is doing its job and must not be weakened:
+write authority over the Git administration stays exclusively with the
+trusted WFC Git mechanism, and the masking also keeps the gitdir, object
 database, index, refs, hooks and Git configuration outside the agent's view.
 The boundary is opt-in and off by default, so a Run with `boundary: direct`
 is unaffected.
@@ -114,6 +326,42 @@ consumer quickstart's limitation list]; the boundary's own `.git` view is
 specified in
 link:../backlog/FTR-WFC-EXECUTION-BOUNDARY-DISPATCH-INTEGRATION.adoc#git[Slice
 A, section (b)].
+
+*Where accepted work is integrated is not modelled; it stays a Level-1 act.*
+WFC prepares a Run checkout from any Git ref, verifies at launch the base
+`HEAD` it authorized, and makes the Hop commits on the Run's own branch. The
+*integration target* -- the branch an accepted result is merged into
+afterwards -- is neither declared to WFC nor verified by it; it is carried by
+the documented Level-1 procedure and by the maintainer's authorization
+(link:../operator_manual/ch10_level1_orchestration/01_operating_pattern.adoc#level1-loop[the
+launch / monitor / verify / integrate loop]), which is the practice for this
+beta. Nothing can therefore detect that integration went somewhere other than
+intended, which costs little for a single Commission off the main branch and
+more for several Commissions in sequence on one feature branch. An explicitly
+modelled integration target is a separate later record
+(link:../backlog/FTR-WFC-INTEGRATION-TARGET-FEATURE-BRANCHES.adoc[FTR-WFC-INTEGRATION-TARGET-FEATURE-BRANCHES],
+proposed; no design accepted and no implementation authorized) and is *not* a
+prerequisite of this beta's closure.
+
+*A Worker is not told when an unauthorized new file it created is discarded.*
+Under the enabled boundary a file the phase does not authorize can be created
+inside the private staged view, and it *appears to succeed there*. It never
+reaches the repository: it is discarded when the process exits and named in
+the outcome's diagnostics, and the trusted commit refuses a CommitIntent that
+names it. But the agent receives no refusal while it works, so it may report
+a file that does not exist, and a later Reviewer cannot tell why. Preventive
+refusal would need a different mechanism; the discard, the post-Hop scope
+check and the trusted commit are the controls today.
+
+*An agent's own check commands are not the Coordinator's gates.* A Worker or
+Reviewer may find its own shell commands refused or limited by the provider
+host's permission layer -- observed with Claude Code, for example for a
+compound command line -- and that is a property of the provider session, not a
+WFC gate and not a boundary refusal. The Coordinator's trusted evidence
+commands run *outside* any provider sandbox, and they are the authoritative
+checks. The two must not be confused in either direction: an agent's report
+that its own checks passed is never evidence, and a passing Coordinator gate
+says nothing about whether the agent's shell worked.
 
 == 0.1.0b1 -- (released)
 
