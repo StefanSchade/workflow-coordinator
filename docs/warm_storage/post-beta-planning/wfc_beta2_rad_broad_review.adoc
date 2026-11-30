@@ -8,6 +8,227 @@ promotion, live qualification or closure of the BUG record; those stay with the
 maintainer and the operator.
 Owns::      The independent broad-review verdicts of `WI-WFC-BETA2-RAD-001`.
 
+[[pass-h007]]
+== H007 verdict
+
+Disposition:: *Accept.* No blocking Finding. The whole candidate was re-reviewed
+against the Commission baseline, not only the `H005` correction. Both blocking
+Findings of the `H002` pass are corrected at their cause, and the correction of
+the first one was proved load-bearing by reverting it. Every mandatory safety
+invariant that can be attacked in this sandbox holds under a real attempt to
+break it.
+WorkItem:: `WI-WFC-BETA2-RAD-001`
+Run / Hop:: `RUN-275e36b575494f4ab883603c047bc757` / `H007` (`broad_review`,
+independent reviewer, gate, blocking-only, `finding_authority: [resolve]`)
+Invocation:: `INV-64fb7ed0c7a748bca85c9a2f2ec05127`
+Reviewed range:: `c6b90ab0c35ad3839cc7887bda846120cd769483..4cb338ff1b5ecdedd87fdbb666a5561b69d50dcc`
+(the whole candidate: `H001` implementation, `H003` and `H005` corrections, and
+the `H002`/`H004`/`H006` review records), measured against the task text, the
+BUG record and `FTR-WFC-EXECUTION-BOUNDARY-FILE-SCOPE-CREATION`.
+Date:: 2026-11-30.
+Candidate:: 12 paths -- two source modules (`execution_launcher.py`,
+`operator.py`), four test modules (one new), three documentation records (the
+BUG record, its `_open` card, the technical-model component view) and three
+warm-storage records (the implementation report and the two review records). No
+change to `execution_boundary.py`, the adapters, `slice4.py`, `.wfc/`,
+`.github/`, scripts, `Makefile`, `pyproject.toml`, the skill sources, the
+prompts, the friction log or the qualification record.
+
+=== 1. How this pass was executed
+
+This sandbox has no `pytest` and no `ruff`, and installing them needs an
+approval this session cannot obtain, so the suite was driven through a
+stand-in runner built outside the checkout: a minimal `pytest` substitute
+(`fixture`, `raises`, `mark.parametrize`, `monkeypatch`, `capsys`, `tmp_path`)
+that imports the real test modules unmodified and calls the real test functions
+with manufactured fixtures. Every "passes" below means that runner executed
+the committed test function against the committed product code. `bwrap` is
+present but cannot create a user namespace here, and the `ClaudeCliAdapter`'s
+short `TMPDIR` symlink cannot be made, so no real-`bwrap` and no Claude-adapter
+case ran. These are exploratory results; the Coordinator's `make check-docs`
+remains the authority, and its task check for this Hop reports `exit 0`.
+
+Three shell calls in this pass were themselves denied by the headless
+permission layer -- a heredoc write, a compound command, a command with a shell
+variable -- with the message that the action was not performed. The failure
+class the correction addresses is live in this very host.
+
+Beyond the committed tests, the preparation was attacked directly with
+hand-written adversarial drivers against
+`execution_launcher.prepare_artifact_directories`,
+`plan_artifact_directories`, `_materialize_artifact_directories`,
+`derive_boundary_grant` and `validate_grant`.
+
+=== 2. Findings
+
+None. No new blocking Finding, and no non-blocking issue that rises to one.
+`F001` and `F002` were already resolved by the Coordinator after `H004`; this
+pass re-verified both corrections by execution (section 3) and opens nothing.
+
+=== 3. What was verified by execution in this pass
+
+Committed tests, run against the committed product code::
+`tests/unit/test_artifact_directory_preparation.py` 27/27;
+`tests/unit/test_execution_boundary_dispatch_preflight.py` 22/22 (including the
+pre-existing file-scope-creation refusal cases);
+`tests/unit/test_operator.py` 115/115 -- the whole module, not only the new
+cases; `tests/unit/test_execution_launcher.py` 44/44;
+`tests/unit/test_serialization.py` 141/141; `tests/unit/test_slice4.py` 30/30;
+`tests/unit/test_slice4b_git_authority.py` 32/32;
+`tests/unit/test_slice5b.py` 52/52;
+`tests/architecture/test_product_invariants.py` 5/5 and
+`test_operator_notes_convention.py` 16/16.
+The `F001` correction is load-bearing::
+With `own_phase_artifacts` reverted in memory to the `H001` form
+(`artifact_map.get(phase_key, ()) or (...)`),
+`test_the_first_hops_artifact_union_is_projected_but_never_prepared` fails again
+with the same `OperatorPreflightError` and
+`test_a_worker_phase_that_declares_no_artifact_prepares_none_even_inside_its_scope`
+fails by *performing the forbidden effect* -- creating `docs/reviews` during the
+Worker Hop. With the committed form both pass. The invariant now holds by
+construction, and the case the scope check cannot catch has a test.
+The `F002` defect class is gone::
+A symbol-table scan for referenced-but-unbound names over all six changed files
+reports clean, and the offending assertion is no longer in the module. The
+repository selects only ruff's `F` rules (`pyproject.toml`), so `F821`/`F401`
+are the relevant classes; no unused import was found either. `ruff` itself could
+not be run here.
+The `H005` envelope correction::
+`serialization.review_verdict_from_data` rejects the shared `_review_result`
+payload with `review verdict.summary must be a non-empty string` and accepts it
+with the summary the Codex-shaped case now supplies. The shared helper is
+unchanged, so the Claude-shaped cases that overwrite `summary` are unaffected.
+Safety invariants under direct attack::
+Refused by name with nothing created and the outside target byte-identical:
+symlinked ancestor pointing out of the repository, symlinked ancestor pointing
+back inside it, `..` at the front, `..` inside the path, absolute path, empty
+path, `.git` path, regular file in place of an ancestor directory, artifact
+outside the executing phase's authorized scope, and a mixed batch whose
+unpreparable member sorts last (the preparable member is not created either).
+Left untouched: an existing parent directory (same `st_mode`, same content), an
+artifact position already occupied by a file, a symlink or a directory. A second
+call returns `()` and changes nothing. Only empty directories are produced --
+`rglob` after preparation shows exactly the new directories and no file. An
+artifact directly at the repository root needs and gets no preparation; a
+missing top-level parent is prepared as that directory alone, never the root.
+Substitution between plan and creation::
+A symlink or a regular file put at the planned position *after*
+`plan_artifact_directories` returned is refused by
+`_materialize_artifact_directories` ("not a real directory"), and the symlink
+target outside the repository stays empty -- the `O_NOFOLLOW`/`dir_fd` descent
+does what the docstring claims.
+No grant widening, and ordering::
+Under `bubblewrap` the grant derived before the preparation is `('docs',)` and
+after it `('docs/reviews',)`, with `creatable_repository_paths` `()` in both --
+strictly narrower. A grant derived and validated before the preparation still
+validates afterwards with the same mounts. Under `direct` the grant carries no
+repository path at all and the empty directory is created in the Run's own
+checkout.
+Executing-phase-only on the production path::
+`test_the_reviewer_phases_own_artifact_directory_is_prepared_before_grant_derivation`
+observes the real `derive_boundary_grant` call and records that the directory
+already existed when it ran; `test_a_worker_hop_prepares_no_other_phases_artifact_directory`
+leaves `docs/` holding only `prior.adoc`. Both pass here.
+The regression constellation and the unwritten-artifact stop::
+`test_a_provider_that_cannot_create_directories_still_writes_its_prepared_review_artifact`
+passes through the real `run_serial_hops` loop and the trusted commit; with the
+preparation replaced by a no-op the identical fake leaves the artifact absent,
+still reports it written, and the Run stops with both `commit intent path has no
+worktree mutation` and `required durable artifact was not changed in the trusted
+commit`. Invariant (6) holds.
+Legacy semantics of the fallback::
+Read and checked against `operator.py:537-593`: the legacy single list is
+validated against the *initial* phase's scope, a later phase that requires an
+artifact is refused outright, and direct initial-phase re-entry is refused, so
+reading it only at `run.hop_used == 0` and only when no per-phase mapping exists
+is sound. The first production call site passes `durable_artifacts=()`
+unconditionally; the two inputs are mutually exclusive at `operator.py:542`.
+No existing test weakened::
+Checked structurally, not by eye. `tests/integration/test_execution_boundary_dispatch.py`
+is the baseline with one import line expanded to three and 146 lines appended --
+baseline lines 32..1176 are byte-identical, including the assertion `H005`
+restored. `tests/unit/test_operator.py` is a single 237-line insertion with
+everything else byte-identical. `tests/unit/test_execution_boundary_dispatch_preflight.py`
+adds one import line and appends. `src/workflow_coordinator/operator.py` is a
+single 41-line insertion; nothing else in that file changed.
+Integration point and provider independence::
+`derive_boundary_grant` has exactly one call site in `src/`
+(`operator.py:1136`) and the preparation sits above it, before the
+`adapter is None` split, so it is reached on the production and the
+injected-adapter path alike. `slice4.py` only forwards a grant and constructs
+none; both adapters' `direct_grant` fallback and both adapter modules are
+unchanged. `proof_harness.py`, the only other `run_real_one_hop` caller, uses
+`DurableArtifact.NONE`, so it has nothing to prepare.
+Documentation gates::
+`scripts/wfc_docs_render.py docs` reports `679 file(s) rendered strictly, all
+passed`. `scripts/wfc_doc_catalog.py check` reports `82 unresolved links; 4
+Project Memory source_path misses` and `catalog current` -- exactly the
+Commission ceiling, nothing added.
+Scope and discipline::
+All 12 changed paths are inside the Commission's area and none is a withheld
+path. The diff contains no absolute home-directory path and no personal data.
+The index is untouched and `git status --short -uall` shows only the host
+sandbox's placeholder dotfiles.
+Comments and documentation::
+The comments at both implementation points state why the preparation exists --
+the headless denial of a compound `mkdir` write, a reviewer reporting success
+anyway, trusted preparation granting nothing, independent verification kept --
+and reference `WI-WFC-BETA2-RAD-001`, the BUG record and the two indicative
+upstream issues, with no incident chronology. The BUG record keeps its observed
+and root-cause sections and carries the correct implemented-not-yet-qualified
+status; the `_open` card and the component-view prose and table row match the
+code, including replacing the `pure` effects claim for `execution_launcher.py`.
+
+=== 4. Non-blocking observations
+
+. The `dir_fd` + `O_NOFOLLOW` descent that creates missing directories now
+  exists twice: `execution_boundary._create_in_repository` (as part of the
+  staged-file copy-back) and `execution_launcher._materialize_artifact_directories`.
+  This is not a second *file*-creation mechanism and not a second authorization
+  mechanism, and the existing one is not callable without a `StagedCreation`
+  and a source descriptor, so reuse would have meant changing
+  `execution_boundary.py`, which the Commission withholds. The cost is real
+  nonetheless: a future hardening of one descent can miss the other. The report
+  discloses the private-`_creatable_anchor` decision but not this duplication;
+  extracting a shared descent helper is a maintainer decision and a reasonable
+  follow-up, not a defect of this candidate.
+. `_materialize_artifact_directories` opens its descriptors without
+  `O_CLOEXEC`, where the neighbouring `execution_boundary._DIRECTORY_FLAGS`
+  includes it. Harmless as written -- every descriptor is closed inside the
+  function, long before any provider process is launched -- but it is a
+  gratuitous divergence from the convention next door.
+. Reproduced and accepted: because the preparation runs before grant
+  derivation, a refusal raised by `derive_boundary_grant` for an *unrelated*
+  unsupported scope entry now happens after an authorized artifact directory was
+  already created, leaving one empty untracked directory behind. That is exactly
+  what mandatory invariant (8) permits, and the report states it explicitly.
+. The two new real-`bwrap` integration cases call `prepare_artifact_directories`
+  themselves because `run_real_one_hop` has no dispatch frame, so the ordering
+  under `bubblewrap` is proved at the unit and preflight level and simulated at
+  the integration level. Unchanged from the `H002` observation; still a
+  reasonable use of the existing seam.
+. The follow-up candidates the report names (recording the provider result's
+  `permission_denials` in Hop diagnostics, an optional reviewer-prompt sentence,
+  an Operator Manual failure-mode entry for the new named refusal, the F5
+  re-dating question) are correctly left unimplemented.
+
+=== 5. What this pass could not establish
+
+* `ruff check .`, `ruff format --check` and `pytest` as themselves. Neither tool
+  is installed here and installing them requires an approval this session cannot
+  obtain. The targeted symbol-table scan covers the `F821` class that `F002`
+  belonged to; it is not a substitute for the linter.
+* The required suite as a whole, and every real-`bwrap` case. `bwrap` cannot
+  create a user namespace in this sandbox, and the `ClaudeCliAdapter`'s short
+  `TMPDIR` symlink cannot be created, so both new integration cases and the
+  pre-existing cases in that module are unexecuted here. An independent
+  end-to-end reproduction of the Codex-shaped case under `direct` mode was
+  attempted and did not come up in this reviewer's own driver; the case's result
+  envelope was instead validated directly against the result contract, and the
+  Codex adapter module is byte-identical to the baseline.
+* Live Claude behaviour. Explicitly not part of this Commission; the BUG record
+  stays open until the operator's live qualification.
+
 [[pass-h002]]
 == H002 verdict
 
