@@ -1,6 +1,6 @@
 # Setup
 
-Distils Operator Manual chapter 9, [consumer quickstart](https://github.com/StefanSchade/workflow-coordinator/blob/v0.1.0b1/docs/operator_manual/ch09_consumer_quickstart/01_quickstart.adoc), as released with v0.1.0b1.
+Distils Operator Manual chapter 9, [consumer quickstart](https://github.com/StefanSchade/workflow-coordinator/blob/v0.1.0b2/docs/operator_manual/ch09_consumer_quickstart/01_quickstart.adoc), as released with v0.1.0b1.
 
 ## Prerequisites
 
@@ -23,7 +23,7 @@ repository it operates on. Install it in its own virtual environment, outside
 every consumer repository's working tree.
 
 ```shell
-python3 -m pip install 'workflow-coordinator==0.1.0b1'
+python3 -m pip install 'workflow-coordinator==0.1.0b2'
 wfc --version --json
 ```
 

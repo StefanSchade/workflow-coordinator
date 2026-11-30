@@ -191,4 +191,4 @@ they do not describe, the CLI and this skill are right and the page is merely ol
 Never read a pinned page as documenting a newer function, or claim it does.
 
 The wider pattern, as released with v0.1.0b1:
-[the Level-1 operating pattern](https://github.com/StefanSchade/workflow-coordinator/blob/v0.1.0b1/docs/operator_manual/ch10_level1_orchestration/01_operating_pattern.adoc).
+[the Level-1 operating pattern](https://github.com/StefanSchade/workflow-coordinator/blob/v0.1.0b2/docs/operator_manual/ch10_level1_orchestration/01_operating_pattern.adoc).

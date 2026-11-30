@@ -1,8 +1,8 @@
 # Stops and Evidence
 
-Distils Operator Manual chapter 3, [launch, status and terminal states](https://github.com/StefanSchade/workflow-coordinator/blob/v0.1.0b1/docs/operator_manual/ch03_running/02_launch_status.adoc),
-chapter 6, [recovery outcomes](https://github.com/StefanSchade/workflow-coordinator/blob/v0.1.0b1/docs/operator_manual/ch06_recovery/01_outcomes.adoc),
-and chapter 4, [the archive](https://github.com/StefanSchade/workflow-coordinator/blob/v0.1.0b1/docs/operator_manual/ch04_evidence/02_archive.adoc),
+Distils Operator Manual chapter 3, [launch, status and terminal states](https://github.com/StefanSchade/workflow-coordinator/blob/v0.1.0b2/docs/operator_manual/ch03_running/02_launch_status.adoc),
+chapter 6, [recovery outcomes](https://github.com/StefanSchade/workflow-coordinator/blob/v0.1.0b2/docs/operator_manual/ch06_recovery/01_outcomes.adoc),
+and chapter 4, [the archive](https://github.com/StefanSchade/workflow-coordinator/blob/v0.1.0b2/docs/operator_manual/ch04_evidence/02_archive.adoc),
 as released with v0.1.0b1.
 
 ## Reading `wfc status`

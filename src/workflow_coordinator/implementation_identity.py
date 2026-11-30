@@ -6,7 +6,7 @@ from importlib.resources import files as resource_files
 import subprocess
 from pathlib import Path
 
-VERSION = "0.1.0b1"
+VERSION = "0.1.0b2"
 RESOURCE_DIGESTS = {
     "agent_operating_contract_v6.txt": "7abf57ab315965c4266674efdb71c6cd1415989cdb771b9232501563862ca8f7",
     "roles/reviewer.txt": "e53062e41522a4fa7fc12ee8139e7ba842cc2f9e32e7f7c5a5f8013df99f7d4e",
