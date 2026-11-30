@@ -830,3 +830,145 @@ def test_failure_paths_name_the_codex_workaround_and_a_read_only_network_check()
     section = _setup_section(HOST_ENVIRONMENT_HEADING)
     assert "getent hosts PROVIDER_HOST" in section
     assert "report, do not launch" in section
+
+
+# ==========================================================================
+# WI-WFC-BETA2-SKA-001 (slice SKA): the formal Q2-A qualification found that
+# a Claude agent read a bare task instruction ("use WFC to do this task ...")
+# as the decision that covers a launch, chose scope, program and Hop budget
+# itself, and wrote the human's instruction as the `authority_source`
+# (`docs/warm_storage/post-beta-planning/wfc_q2_qualification_record.adoc`,
+# finding F1). The skill now separates a *stated* fact from a *derived* one
+# and carries a pre-launch self-check. These guards pin that distinction and
+# the self-check; they add no size budget and weaken nothing above.
+# ==========================================================================
+
+STATED_FACTS_RULE = "A decision covers exactly the facts it *states*"
+BARE_TASK_INSTRUCTION_RULE = (
+    "an instruction stating only the task decides none of scope, program and Hop budget"
+)
+DERIVED_VALUE_RULE = "A value you derive or default to"
+PROPOSAL_NOT_DECISION_RULE = (
+    "is a proposal, never the human's decision and never `authority_source`"
+)
+ASK_ONCE_RULE = "ask once, undecided facts only"
+DELEGATION_COVERS_STATED_FACTS = "lie inside the facts it states"
+SELF_CHECK_HEADING = "Pre-launch self-check"
+SELF_CHECK_ASK = "ask once, for all of them together"
+SELF_CHECK_DECIDED_LAUNCH = "All three stated: launch with no further approval turn"
+
+
+def test_a_decision_covers_only_the_facts_it_states():
+    """Q2-A F1: the agent treated values it had chosen itself as lying
+    "inside" the human's instruction. Authorization must say, in the skill's
+    own words, that a decision reaches exactly as far as what it states, and
+    that an instruction naming only the task therefore decides none of the
+    three authority facts and covers no launch."""
+    authorization = _normalized(_skill_section("## Authorization"))
+    assert STATED_FACTS_RULE in authorization
+    assert BARE_TASK_INSTRUCTION_RULE in authorization
+    assert "covers no launch" in authorization
+
+
+def test_a_derived_or_defaulted_value_is_a_proposal_and_never_the_authority_source():
+    """The other half of F1: the agent recorded its own choices as the
+    human's instruction in `authority_source`. A value the agent derives,
+    defaults to or picks -- from the task, the `wfc plan` projection or the
+    committed configuration -- is a proposal, never a decision, and never the
+    recorded authority."""
+    authorization = _normalized(_skill_section("## Authorization"))
+    assert DERIVED_VALUE_RULE in authorization
+    assert PROPOSAL_NOT_DECISION_RULE in authorization
+    # The sources the Q2-A transcripts actually drew on are named.
+    assert "from the task, `wfc plan` or `.wfc/config.yaml`" in authorization
+    # Item 6 still owns the truthfulness of the record itself.
+    assert "`authority_source` names truthfully who authorized the Commission" in authorization
+
+
+def test_the_loop_carries_a_pre_launch_self_check_before_the_launch_step():
+    """The rule has to be applied where the agent decides to launch, so the
+    procedure carries a per-fact self-check and it stands *before* the step
+    that runs `wfc run`."""
+    loop = _normalized(_skill_section("## The loop"))
+    assert SELF_CHECK_HEADING in loop
+    assert "name the human's words" in loop
+    # The three authority facts of item 1, each traced to the human's words.
+    assert "that state scope, program and Hop budget" in loop
+    # The sources of such words, as item 3 enumerates them.
+    for source in (
+        "this session's instruction",
+        "a standing instruction",
+        "an approved decomposition",
+    ):
+        assert source in loop, f"the self-check does not name {source!r} as the human's words"
+    assert "is undecided" in loop
+    assert loop.index(SELF_CHECK_HEADING) < loop.index("`wfc run --request ... --yes`"), (
+        "the self-check must be read before the launch step, not after it"
+    )
+
+
+def test_the_self_check_asks_once_for_all_undecided_facts_together():
+    """The clarification must not multiply the ask: one turn, covering every
+    undecided fact at once, as item 2 already requires."""
+    loop = _normalized(_skill_section("## The loop"))
+    authorization = _normalized(_skill_section("## Authorization"))
+    assert SELF_CHECK_ASK in loop
+    assert ASK_ONCE_RULE in authorization
+    # No second approval turn is introduced anywhere: every ask in the entry
+    # file is qualified as happening once.
+    skill = _normalized(SKILL_FILE.read_text(encoding="utf-8"))
+    assert skill.count("ask once") == 2, (
+        "exactly two statements of the ask: the rule in item 2 and its "
+        "application in the self-check"
+    )
+    assert "ask twice" not in skill and "ask again" not in skill
+
+
+def test_a_fully_decided_launch_still_proceeds_without_a_further_approval_turn():
+    """Scenario C1a must not regress: where the human stated scope, program
+    and Hop budget, the agent launches with `--yes` and no extra turn. The
+    delegation item and the self-check have to say so together."""
+    authorization = _normalized(_skill_section("## Authorization"))
+    loop = _normalized(_skill_section("## The loop"))
+    assert "proceed with `--yes`, no further approval turn" in authorization
+    assert SELF_CHECK_DECIDED_LAUNCH in loop
+
+
+def test_the_delegation_item_and_the_clarification_do_not_contradict():
+    """Item 3's wording is what made the misreading easy: a launch "inside"
+    an instruction that states nothing. Item 3 now says what a launch must
+    lie inside -- the facts the decision states -- which is exactly item 2's
+    rule, and the self-check names both rules by item number."""
+    authorization = _normalized(_skill_section("## Authorization"))
+    loop = _normalized(_skill_section("## The loop"))
+    assert DELEGATION_COVERS_STATED_FACTS in authorization
+    assert "Existing delegation" in authorization
+    # The stated-facts rule and the ask-once rule are stated together, in the
+    # same section, so neither can be read without the other.
+    assert STATED_FACTS_RULE in authorization and ASK_ONCE_RULE in authorization
+    assert authorization.index(STATED_FACTS_RULE) < authorization.index(
+        DELEGATION_COVERS_STATED_FACTS
+    ), "the stated-facts rule must be read before the delegation item it governs"
+    # The self-check points back at both items rather than restating a rule.
+    assert "(item 2)" in loop and "(item 3)" in loop
+
+
+def test_the_self_check_leaves_committed_role_default_bindings_alone():
+    """A binding that matches its committed role default is settled by the
+    configuration (item 1) and covered by an existing delegation (item 3);
+    the self-check must not turn it into a fourth question."""
+    loop = _normalized(_skill_section("## The loop"))
+    assert "a binding at its committed role default is no ask (item 1)" in loop
+    authorization = _normalized(_skill_section("## Authorization"))
+    assert "any binding that differs from the role's committed `default_execution`" in authorization
+    assert "whose bindings are approved or match their committed role default" in authorization
+
+
+def test_the_clarification_is_host_neutral():
+    """One text serves both hosts. Codex already complied in the
+    qualification; nothing in the new wording may address either host."""
+    authorization = _skill_section("## Authorization")
+    loop = _skill_section("## The loop")
+    for host in ("Claude", "Codex", "claude_cli", "codex_cli"):
+        assert host not in authorization, f"the Authorization rules name the host {host!r}"
+        assert host not in loop, f"the loop names the host {host!r}"
