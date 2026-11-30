@@ -1,0 +1,159 @@
+schema_version: 1
+commission_id: wfc-beta2-rad-001
+work_item_id: WI-WFC-BETA2-RAD-001
+authority_source: 'Maintainer instruction of 2026-11-30 (Beta 2 is NO-GO pending the correction): investigate and repair the Claude reviewer artifact stop through the regular WFC lifecycle, including this
+  focused Commission, independent review, correction loops and local integration after acceptance; the established root cause and the chosen correction are recorded in docs/backlog/BUG-WFC-CLAUDE-REVIEWER-NEW-ARTIFACT-DIRECTORY.adoc.
+  No push, no release-prepare on main, no tag, no publication; no widening of agent rights or the authorization model.'
+program:
+  id: robust
+  revision: v1
+task:
+  title: Prepare the authorized artifact parent directories before the provider Hop (Claude reviewer artifact stop)
+  body: 'GOAL. Make a Claude reviewer (and any provider) able to write a declared durable review artifact whose parent directory does not exist yet, by having the Coordinator''s trusted pre-dispatch preparation
+    of the provider Hop create exactly those missing parent directories, deterministically, before the provider runs. Read first, completely: `docs/backlog/BUG-WFC-CLAUDE-REVIEWER-NEW-ARTIFACT-DIRECTORY.adoc`
+    (observed behaviour, the ESTABLISHED root cause, the chosen correction), friction-log entry 35 in `docs/warm_storage/post-beta-planning/wfc_level1_operator_friction_log.adoc`, `docs/backlog/FTR-WFC-EXECUTION-BOUNDARY-FILE-SCOPE-CREATION.adoc`
+    and the module docstrings of `src/workflow_coordinator/execution_launcher.py` and `execution_boundary.py`.
+
+
+    ESTABLISHED ROOT CAUSE (maintainer-accepted; do not re-investigate). With the review artifact''s parent directory absent, the Claude reviewer tries `mkdir -p docs/reviews && cat > docs/reviews/broad.md
+    <<EOF ...` through its shell tool. Claude Code''s headless permission layer denied that compound call in 5 of 6 instrumented Runs (the action was not performed); the reviewer then made no alternative
+    write and reported the artifact as written. In 1 of 6 it fell back to the Write tool and the Run completed. With the directory present no `mkdir` is needed and the Run completes. The Coordinator''s
+    stop at the trusted commit (`commit intent path has no worktree mutation`) was CORRECT and must remain; the file-creation boundary and its copy-back were not involved. The fix is to make the directory
+    exist beforehand, not to let the agent create it.
+
+
+    DESIGN (the maintainer''s preference; place it where the existing architecture says, justify the placement in the report). A trusted helper in the pre-dispatch path (the natural seam is `execution_launcher.py`
+    together with the per-Hop dispatch frame in `operator.py` where `derive_boundary_grant` is called and where the executing phase''s artifact set `phase_artifacts` is formed; also check the second grant-construction
+    site in `slice4.py` and both adapters'' `direct_grant` fallback, and the BUBBLEWRAP staging path) that, for the executing phase''s OWN already-authorized, concretely named durable artifact paths only,
+    materialises the missing parent directories before the provider is launched. Responsibilities stay separate: the Coordinator determines and validates the authorized artifact paths; the trusted preparation
+    materialises only the directory structure; the adapter uses the prepared workspace; the reviewer still writes the file itself; the existing Coordinator gates, copy-back checks and trusted-commit rules
+    remain authoritative. REUSE existing code: path normalisation and containment (`_creatable_anchor` and the lstat walk, `classify_writable_scope`, canonical-relative-path validation); do NOT add a second
+    file-creation implementation or a parallel authorization mechanism. Determine precisely, by reading and by tests, what each boundary mode needs: under `direct` there is no private projection, so the
+    (empty, git-invisible) directories are created in the Run''s checkout, which is the provider''s workspace by definition; under `bubblewrap` the existing creation machinery and the artifact-directory
+    binding apply, and the directory must not widen any grant (a grant computed before creation must not become broader, and a validated grant must stay valid). Decide, with a test, whether creating the
+    directory in the checkout before `derive_boundary_grant`/`validate_grant` or after is correct under each mode, so that the grant derivation still sees the constellation it expects and refuses unsupported
+    ones by name before anything is created on the host.
+
+
+    MANDATORY SAFETY INVARIANTS (each needs a test that fails without it). (1) Directories are prepared only for already-authorized, concretely named artifact paths of the EXECUTING phase. NOTE: `phase_artifacts`
+    at the first Hop (`run.hop_used == 0`) is the union of all declared artifacts; the preparation must use the executing phase''s own artifact set, so a Worker Hop must not cause the review directories
+    to be created; verify what the phase''s own set is at each Hop and prove it. (2) No general directory write grant and no implicit widening of the Commission scope or any grant. (3) Where a private projection
+    exists it is used; where none exists (direct) only the empty directory structure is created in the Run''s own checkout, never content. (4) No symlink redirection, no path traversal, no `.git` path,
+    no path outside the repository, nothing below an existing symlink or non-directory, no change of protected neighbouring paths; an existing directory is left untouched; an artifact path that is already
+    an existing file or symlink is not touched (updating an existing review artifact must keep working). (5) No directory creation in a phase that is not authorized to write the artifact. (6) An agent''s
+    claim never counts as a mutation: a reviewer that does not write its artifact must still end in the same correct mechanical stop (test it at the level the existing tests exercise trusted-commit or durable-artifact
+    checks). (7) No change to bubblewrap isolation, `.git` protection, CommitIntent verification or the file-creation authorization; existing FNC behaviour and tests stay green unchanged. (8) Codex and
+    other providers stay compatible; the preparation is provider-independent. Creating a directory must be idempotent and safe if the invocation is retried or a prior hop left the directory, and must not
+    leave anything but empty directories behind if the Hop fails.
+
+
+    COMMENTS (binding). At the implementation point write a compact comment explaining WHY the preparation exists, not a chronology: Claude Code''s headless permission layer can deny a compound shell write
+    that includes `mkdir`; a reviewer can then report the artifact written anyway; WFC therefore prepares ONLY the authorized parent directories in a trusted way; this grants the agent no write right; existence
+    and mutation of the artifact are still verified independently. Reference the work item `WI-WFC-BETA2-RAD-001`, `docs/backlog/BUG-WFC-CLAUDE-REVIEWER-NEW-ARTIFACT-DIRECTORY.adoc` and, as an indicative
+    external context, anthropics/claude-code issues 76867 (headless denial reported as success) and 25441 (compound/heredoc Bash permission matching). No long incident history in code comments.
+
+
+    TESTS. Deterministic unit and integration tests: absent parent (one and several levels), existing parent, existing artifact (update path), the Worker Hop not preparing review directories, the executing
+    phase''s own artifacts only, escape attempts (symlinked ancestor, `..`, `.git`, absolute, file-in-place-of-directory) refused or untouched, idempotence and retry, grant not widened and still valid under
+    bubblewrap (use the existing real-`bwrap` integration seam where the repository''s tests already do), direct mode behaviour, Codex-shaped invocation unaffected, and the not-written-artifact stop. A
+    regression test must encode the ORIGINAL failure constellation: declared review artifact with an absent parent directory plus a provider fake that cannot create directories (it only writes a file when
+    the directory already exists) and reports success regardless; with the fix the file is written and the Run''s durable-artifact check passes; without the preparation (simulate by disabling it) the same
+    fake leaves the artifact absent and the existing stop fires. Keep every existing test unchanged; add new ones next to the existing launcher/operator/dispatch tests (or one new test module).
+
+
+    DOCS. Update `docs/backlog/BUG-WFC-CLAUDE-REVIEWER-NEW-ARTIFACT-DIRECTORY.adoc` (status: correction implemented in this Commission, pending independent acceptance and live qualification; keep the root-cause
+    and observed sections intact), the card in `docs/backlog/_open.adoc` for it, and the technical-model sentence(s) that describe grant derivation or dispatch preparation (`docs/technical_model/ch01_architecture_views/01_component_view.adoc`
+    and wherever the code docstrings point), as the existing docs-sync conventions require. Do not edit the friction log or the qualification record.
+
+
+    REPORT. Write `docs/warm_storage/post-beta-planning/wfc_beta2_rad_report.adoc` (strict render clean): the integration point you found and why, what you reused, each invariant with its test, how each
+    boundary mode behaves, what could not be tested and why, and the follow-up candidates you saw (for example recording the provider result''s `permission_denials` in Hop diagnostics, and an optional reviewer-prompt
+    sentence) WITHOUT implementing them.
+
+
+    LIVE QUALIFICATION IS NOT PART OF THIS COMMISSION. The operator will run real Claude reviewer Runs against a wheel built from the integrated change.
+
+
+    BOUNDARIES. No change to `execution_boundary.py` unless the design proves it unavoidable (then say so in the report and keep it minimal); none to `.wfc/`, `.github/`, scripts, Makefile, `pyproject.toml`,
+    the skill sources, prompts, release notes, version literals; no push, tag, publication, release or Runtime promotion; no widening of agent rights or permissions (in particular no `mkdir` permission
+    for any agent); no change to the Claude adapter''s tool allow list or settings.
+
+
+    COMMIT INTENT (binding). `commit_intent.paths` contains every changed path exactly once, one plain path per element, derived from `git status --short -uall` FILTERED (the host sandbox creates placeholder
+    dotfiles and directories in the checkout root such as `.bashrc`, `.gitconfig`, `.mcp.json`, `.claude/`, `.idea`, `.bash_profile`, `.profile`, `.ripgreprc`, `.vscode`, `.zprofile`, `.zshrc`, `.gitmodules`;
+    they are NOT your change). Compare the entry count with the changed-path count. Deliver the COMPLETE candidate in the first Hop and finish with `completed` plus the CommitIntent. For a real blocker
+    or an operational problem finish with `blocked` and NO CommitIntent (an escalation or blocked disposition with a CommitIntent causes a mechanical stop). Create no scratch files inside the repository;
+    use `$TMPDIR`. If the fix would need a change of the authorization model, a broader agent right or a new privileged operation, STOP with `blocked` and name the decision; that is a maintainer decision
+    and not authorized here.
+
+
+    GATE. The evidence command (`make check-docs`, i.e. lint, format check, the full test suite and the strict docs render) passes and the doc-catalog check shows no MORE than 82 unresolved links and no
+    more than 4 Project Memory source_path misses.
+
+
+    REVIEW FOCUS (independent reviewers: verify by execution, not by reading). Every safety invariant holds under a real attempt to break it (symlinked ancestor, hop-0 artifact union, `.git`, existing file);
+    the preparation touches only the executing phase''s own artifacts; no grant widened; no second creation mechanism; the original failure constellation is a faithful regression test that fails without
+    the fix; the stop for an unwritten artifact still fires; direct and bubblewrap both behave as stated; Codex unaffected; comments explain the why and do not chronicle; scope respected; CommitIntent exactly
+    the change set.
+
+
+    COMMIT AND INDEX DISCIPLINE (binding, mechanical). Use NO git command that writes: never `git add`, `git commit`, `git stash`, `git reset`, `git mv`, `git rm`, `git checkout -- <path>` or any other
+    index or history mutation; the index must remain untouched, so `git status --short` shows only unstaged working-tree changes when you finish. Your result''s CommitIntent `subject` MUST contain the WorkItem
+    id and the current Hop id, for example `feat(frontdoor): <what you did> (WI-WFC-BETA2-RAD-001, H001)` (use the real Hop id of this Hop). `commit_intent.paths` is a JSON array with exactly one plain
+    repository-relative path per element: every new, modified or deleted leaf individually (no sentence, count, glob or directory); derive it from `git status --short -uall` and compare the counts before
+    you finish. Deliver a complete candidate in the first Hop; a late correction costs three Hops. Leave no stray file behind. A Worker never reports any Finding operation; only the independent reviewer
+    opens and resolves Findings.'
+  acceptance: 'A declared durable review artifact whose parent directory is absent can be written by a provider that cannot create directories: the Coordinator''s trusted pre-dispatch preparation creates
+    exactly the missing parent directories of the executing phase''s own authorized artifact paths, under direct and bubblewrap, without any agent right, directory write grant, scope widening or second
+    creation mechanism; every safety invariant (own-phase-only, no symlink or traversal or .git escape, existing directories and existing artifacts untouched, no widening of a validated grant, Worker Hop
+    prepares no review directory, idempotent) has a failing-without-the-fix test; the original failure constellation is a regression test; a reviewer that does not write its artifact still ends in the correct
+    mechanical stop; existing tests unchanged and green; code comments explain why and reference the work item and the BUG record; BUG record, card and technical-model text updated; report written; the
+    evidence command passes with no more than 82 unresolved links and 4 Project Memory misses; independent focused and broad reviews accepted; CommitIntent array has one plain path per element and matches
+    the change set. No existing test is weakened, skipped or deleted; strict render prints nothing; the doc catalog check shows no additional unresolved links or Project Memory misses; `ruff check .` is
+    clean; the full evidence command passes; the independent focused and whole-candidate broad reviews accepted with no blocking Finding; CommitIntent array has one plain path per element; Coordinator task-check
+    passed.'
+  withheld_authority: No `.wfc/config.yaml`, governance/, `.github/`, scope-ceiling or release-workflow change; no push, tag, release, publication or Runtime promotion; no `wfc skill install`; no change
+    beyond the slice scope; no weakening, skipping or deletion of a test; no change of the independent reviewer's sole Finding authority or of the trusted-commit boundary; no self-acceptance. No agent right,
+    no directory write grant, no scope widening, no mkdir permission, no change to the Claude adapter's tool allow list or settings, no new privileged operation; no change to execution_boundary.py unless
+    proven unavoidable; no push, tag, release, publication or Runtime promotion.
+  escalation_default: Escalate a needed file outside the scope, a safety or authority property that cannot be preserved by any realisation of the slice (record the open decision with options and a recommendation),
+    and a conflict with a recorded maintainer decision. Do not silently substitute models. Incomplete work alone is not blocked.
+scope:
+- src/workflow_coordinator/execution_launcher.py
+- src/workflow_coordinator/operator.py
+- src/workflow_coordinator/slice4.py
+- src/workflow_coordinator/claude_adapter.py
+- src/workflow_coordinator/codex_adapter.py
+- tests/unit/test_execution_launcher.py
+- tests/unit/test_operator.py
+- tests/unit/test_execution_boundary_dispatch_preflight.py
+- tests/unit/test_claude_adapter_conformance.py
+- tests/integration/test_execution_boundary_dispatch.py
+- tests/unit/test_artifact_directory_preparation.py
+- docs/backlog/BUG-WFC-CLAUDE-REVIEWER-NEW-ARTIFACT-DIRECTORY.adoc
+- docs/backlog/_open.adoc
+- docs/technical_model/ch01_architecture_views/01_component_view.adoc
+- docs/warm_storage/post-beta-planning/wfc_beta2_rad_report.adoc
+- docs/warm_storage/post-beta-planning/wfc_beta2_rad_broad_review.adoc
+- docs/warm_storage/post-beta-planning/wfc_beta2_rad_focused_review.adoc
+personas:
+  worker: Careful security-minded implementer who makes the smallest sound change at the right seam, reuses existing path-validation and creation code, treats every escape route as hostile, and proves each
+    safety invariant with a test that fails without the fix.
+  independent_reviewer: Independent reviewer who verifies every claim by execution, hunts for unconsidered call paths, eroded safeguards, stale documentation and weakened tests, and judges the design before
+    the code.
+evidence:
+  argv:
+  - sh
+  - -c
+  - 'make check-docs && python3 scripts/wfc_doc_catalog.py generate > /dev/null && python3 scripts/wfc_doc_catalog.py check | grep -E "Informational: ([0-9]|[1-7][0-9]|8[0-2]) unresolved links; [0-4] Project
+    Memory"'
+  timeout_seconds: 900
+max_autonomous_hops: 16
+durable_artifacts:
+  broad_review:
+  - docs/warm_storage/post-beta-planning/wfc_beta2_rad_broad_review.adoc
+  focused_review:
+  - docs/warm_storage/post-beta-planning/wfc_beta2_rad_focused_review.adoc
+guidance:
+  path: .wfc/governance/repository-policy.md
+  source_commit: 6fb1c8f49a63f06a2a4d37b5e9a7f07412c5542a
