@@ -1070,10 +1070,16 @@ def run_serial_hops(
         # of every phase's declared artifacts, which the prompt needs to
         # project the whole Commission but which must never drive a filesystem
         # effect -- a Worker Hop would otherwise prepare the reviewer's
-        # artifact directories. The legacy single-phase input belongs to the
-        # initial phase, i.e. to whichever phase executes the first Hop.
-        own_phase_artifacts = artifact_map.get(phase_key, ()) or (
-            durable_artifacts if run.hop_used == 0 else ()
+        # artifact directories. A phase whose own mapped set is empty declares
+        # no artifact, so the legacy input is read only in legacy mode, where
+        # no per-phase mapping exists at all (the two inputs are mutually
+        # exclusive) and the single list belongs to the initial phase, i.e. to
+        # whichever phase executes the first Hop and against whose scope it was
+        # validated.
+        own_phase_artifacts = (
+            artifact_map.get(phase_key, ())
+            if artifact_map
+            else (durable_artifacts if run.hop_used == 0 else ())
         )
         # Claude Code's headless permission layer can deny a compound shell
         # write that contains `mkdir`, and a reviewer can then report the

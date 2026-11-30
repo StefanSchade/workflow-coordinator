@@ -3085,6 +3085,39 @@ def test_the_worker_hop_alone_prepares_no_review_directory(repository: Path, tmp
     assert sorted(p.name for p in (repository / "docs").iterdir()) == ["prior.adoc"]
 
 
+def test_a_worker_phase_that_declares_no_artifact_prepares_none_even_inside_its_scope(
+    repository: Path, tmp_path: Path,
+):
+    """Invariant (1) where a scope check cannot catch a mistake: the Worker
+    phase's own authorized scope covers the review artifact, so preparing it
+    would stay inside the Commission scope and succeed silently. The phase
+    maps no artifact of its own, so nothing may be prepared for it -- the
+    executing phase's own set, not the Commission-wide projection, decides."""
+    class _WorkerOnly(_DirectoryBlindReviewer):
+        def execute(self, request):
+            outcome = super().execute(request)
+            payload = json.loads(outcome.candidate_result)
+            if request.invocation.hop_id == "H001":
+                payload["result"]["requested_route"] = "unknown"
+            return AgentExecutionOutcome(json.dumps(payload), 0, False, "", "")
+
+    adapter = _WorkerOnly(repository)
+    workflow, run, state, association, components = _review_artifact_fixture(repository, tmp_path)
+    workflow = replace(workflow, phases={
+        **workflow.phases,
+        "prepare": replace(workflow.phases["prepare"],
+                           authorized_scope=("PROOF.md", RAD_ARTIFACT)),
+    })
+    final, _ = _run_review_artifact_hops(
+        workflow, run, repository, components, state, association, adapter,
+        durable_artifacts=(RAD_ARTIFACT,),
+    )
+    assert len(adapter.requests) == 1 and final.hop_used == 1
+    assert f"durable_artifacts={RAD_ARTIFACT}" in adapter.requests[0].prompt
+    assert not (repository / "docs" / "reviews").exists()
+    assert sorted(p.name for p in (repository / "docs").iterdir()) == ["prior.adoc"]
+
+
 def test_an_existing_review_artifact_is_updated_without_any_preparation(
     repository: Path, tmp_path: Path,
 ):

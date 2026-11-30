@@ -3,8 +3,10 @@
 :toclevels: 2
 
 Authority:: informative. This is the Worker's report for `WI-WFC-BETA2-RAD-001`,
-Hop `H001`. It accepts nothing. Acceptance comes only from the independent
-focused and broad reviews; closing the record is the maintainer's decision.
+Hops `H001` and `H003` (the correction of the two blocking Findings of the
+`H002` broad review; see <<correction>>). It accepts nothing. Acceptance comes
+only from the independent focused and broad reviews; closing the record is the
+maintainer's decision.
 Updated:: 2026-11-30
 Subject:: link:../../backlog/BUG-WFC-CLAUDE-REVIEWER-NEW-ARTIFACT-DIRECTORY.adoc[BUG-WFC-CLAUDE-REVIEWER-NEW-ARTIFACT-DIRECTORY],
 with the file-creation boundary it deliberately does not touch
@@ -12,13 +14,16 @@ with the file-creation boundary it deliberately does not touch
 
 == Standing of every claim in this report
 
-*executed (Worker)*:: The Worker ran it in its own agent sandbox. That sandbox
-  has no `pytest` and no `ruff`, and `bwrap` reports `No permissions to create
-  new namespace`, so no real-`bwrap` case could run. The behaviour claims below
-  marked this way were driven directly against the product modules
-  (`execution_launcher`, `operator.run_serial_hops`) with stand-in drivers kept
-  outside the repository. Such runs are exploratory, not Coordinator-trusted
-  evidence.
+*executed (Worker)*:: The Worker ran it in its own agent sandbox. In `H001` that
+  sandbox had no `pytest` and no `ruff`, so the behaviour claims marked this way
+  were driven directly against the product modules (`execution_launcher`,
+  `operator.run_serial_hops`) with stand-in drivers kept outside the repository.
+  In `H003` `pytest` 9.2.0 and `ruff` 0.17.6 were installed into a throwaway
+  virtual environment outside the checkout and the named test modules were run
+  as `--wfc-partial` subsets; a partial subset is never required-suite
+  acceptance. In both Hops the sandbox's `bwrap` cannot create a user
+  namespace, so no real-`bwrap` case could run. All such runs are exploratory,
+  not Coordinator-trusted evidence.
 *executed (Coordinator)*:: The Coordinator's task check executes `make
   check-docs`: lint, format check, the full suite including the real-`bwrap`
   integration cases, then the strict render of every `.adoc`. Its outcome is in
@@ -169,13 +174,22 @@ protection, CommitIntent verification or the file-creation authorization.
 
 `src/workflow_coordinator/operator.py`, `run_serial_hops`:
 
-`own_phase_artifacts` (line 1075):: `artifact_map.get(phase_key, ()) or
-  (durable_artifacts if run.hop_used == 0 else ())`. Deliberately not
-  `phase_artifacts` (line 1063): at the first Hop that value is the
-  Commission-wide artifact projection the prompt needs, and a union must never
-  drive a filesystem effect. The legacy single-phase `--durable-artifact` input
-  belongs to the initial phase, i.e. to whichever phase executes the first Hop,
-  which is why it is admitted only at `run.hop_used == 0`.
+`own_phase_artifacts` (line 1075):: `artifact_map.get(phase_key, ()) if
+  artifact_map else (durable_artifacts if run.hop_used == 0 else ())`.
+  Deliberately not `phase_artifacts` (line 1063): at the first Hop that value is
+  the Commission-wide artifact projection the prompt needs, and a union must
+  never drive a filesystem effect. The two inputs are mutually exclusive at the
+  Front Door (`_prepare_operator_inputs` refuses WorkItem `durable_artifacts`
+  together with `--durable-artifact`), so the legacy single-phase list is read
+  only in legacy mode, where no per-phase mapping exists at all; there it
+  belongs to the initial phase, i.e. to whichever phase executes the first Hop
+  and against whose scope it was validated, which is why it is admitted only at
+  `run.hop_used == 0`. The condition is the presence of the mapping, not the
+  emptiness of one phase's entry: a phase whose own mapped set is empty declares
+  no artifact, and reading the Commission-wide list as a fallback for it would
+  let a Worker Hop prepare the reviewer's directory wherever the Worker's own
+  authorized scope happens to cover that path -- the invariant has to hold by
+  construction, not by a scope check that such a constellation passes.
 The call (lines 1091-1101):: wrapped so that any
   `execution_boundary.BoundaryConfigurationError` becomes a named
   `OperatorPreflightError` ("the declared durable artifact directories of the
@@ -208,6 +222,11 @@ Worker Hop prepares no review directory.
 (the Worker Hop's prompt projects the review artifact and the directory stays
 absent; fails if the call is given `phase_artifacts`),
 `::test_the_worker_hop_alone_prepares_no_review_directory`,
+`::test_a_worker_phase_that_declares_no_artifact_prepares_none_even_inside_its_scope`
+(the Worker phase's own scope covers the review artifact, so a scope check
+cannot catch the mistake; the directory must still stay absent. Fails -- by
+performing the forbidden effect, not by failing closed -- if the legacy list is
+read as a fallback for a phase with an empty own set),
 `test_execution_boundary_dispatch_preflight.py::test_a_worker_hop_prepares_no_other_phases_artifact_directory`
 (production path),
 `test_artifact_directory_preparation.py::test_no_artifact_paths_means_no_filesystem_effect_at_all`
@@ -358,10 +377,19 @@ is deliberate: a mode-dependent preparation would be a second mechanism.
   (Worker)*: `Informational: 82 unresolved links; 4 Project Memory source_path
   misses`, `catalog current`, with this report in place. Within the
   Commission's ceiling of 82 and 4.
-* `make check` (ruff, format check, pytest) -- *not executed*: the Worker
-  sandbox has neither `ruff` nor `pytest` installed and no network to obtain
-  them. This is an agent-local environmental limitation, not a product fact.
-  The Coordinator's task check runs the whole evidence command.
+* `ruff check .` -- *executed (Worker)* in `H003`: `All checks passed!`.
+* `pytest` -- partially *executed (Worker)* in `H003`: `tests/unit/test_operator.py`,
+  `test_execution_launcher.py`, `test_artifact_directory_preparation.py` and
+  `test_execution_boundary_dispatch_preflight.py` pass as a `--wfc-partial`
+  subset with no failure. The required suite could not run: there is no offline
+  test-inputs bundle in this sandbox, and every case that needs a real `bwrap`
+  user namespace or a writable `/tmp` fails environmentally here (all of
+  `tests/integration/test_execution_boundary_dispatch.py` except two, and
+  `tests/unit/test_claude_adapter_conformance.py`, which symlinks its
+  subprocess `TMPDIR` into the read-only `/tmp` of this sandbox). None of those
+  modules is touched by this change. This is an agent-local environmental
+  limitation, not a product fact; the Coordinator's task check runs the whole
+  evidence command.
 
 [#live]
 == What could not be tested here, and why
@@ -377,10 +405,9 @@ is deliberate: a mode-dependent preparation would be a second mechanism.
   only under the Coordinator's task check. The grant-shape assertions inside
   them (`("docs/reviews",)`, no creation grant) were checked separately in the
   unit module, which needs no namespace.
-* *The whole test suite.* No `pytest` in the sandbox; the behaviour claims were
-  driven directly against the product modules instead, which exercises the same
-  code but not the same assertions.
-* *`ruff`.* Not installed. Style was kept to the surrounding code by hand.
+* *The required test suite.* No offline test-inputs bundle is available here, so
+  only `--wfc-partial` subsets could run; see <<gate>> for which modules passed
+  and which fail for environmental reasons.
 * *A live Claude reviewer.* Explicitly not part of this Commission. The
   operator will run real `robust@v1` Runs with a Claude reviewer and an absent
   artifact directory, from a wheel built from the integrated change. Until that
@@ -392,6 +419,59 @@ is deliberate: a mode-dependent preparation would be a second mechanism.
   stable between validation and execution, and this is not for use with a
   hostile actor concurrently changing the mount tree -- applies here too; the
   descriptor discipline narrows that window rather than closing it.
+
+[#correction]
+== What the H003 correction changed, and why
+
+The `H002` broad review rejected the `H001` candidate with two blocking
+Findings. Both were reproduced before being corrected and are corrected at their
+cause, not at the symptom.
+
+=== Finding 1 -- the own-phase artifact set fell back to the Commission-wide list
+
+`own_phase_artifacts` read `artifact_map.get(phase_key, ()) or
+(durable_artifacts if run.hop_used == 0 else ())`. With `or`, an executing phase
+whose own mapped set is *empty* -- the normal shape of a Worker phase that
+declares no durable artifact -- substituted the legacy Commission-wide list.
+Mandatory invariant (1) then held only as far as the scope-coverage check
+reached: where the Worker's own authorized scope did not cover the reviewer's
+artifact the Hop failed closed with a named preflight refusal (which is what
+made the candidate's own
+`test_the_first_hops_artifact_union_is_projected_but_never_prepared` fail), and
+where it did cover it the Worker Hop performed the forbidden effect and created
+the review directory.
+
+The condition is now the *presence of the per-phase mapping*, not the emptiness
+of one phase's entry: `artifact_map.get(phase_key, ()) if artifact_map else
+(durable_artifacts if run.hop_used == 0 else ())`. The two inputs are mutually
+exclusive at the Front Door, so this keeps the documented legacy semantics
+exactly -- in legacy mode the single list still belongs to the initial phase --
+while making the invariant hold by construction in every mapped Commission. A
+phase that declares no artifact now prepares nothing, whatever its scope
+permits.
+
+`test_a_worker_phase_that_declares_no_artifact_prepares_none_even_inside_its_scope`
+encodes the case the scope check cannot catch: the same Commission with the
+Worker phase's own scope widened to cover the review artifact. *Executed
+(Worker)*: it passes with the fix and, with the `or` form restored, fails by
+creating `docs/reviews` during the Worker Hop -- the forbidden effect itself,
+not a fail-closed refusal. The pre-existing invariant-(1) case passes again.
+
+=== Finding 2 -- an undefined name in the Codex-compatibility test
+
+The last line of
+`test_codex_shaped_reviewer_is_unaffected_by_the_artifact_directory_preparation`
+asserted over a `checkout` name that does not exist in that test; it was
+copy-paste residue from the file-creation cases, where `tools/gen` belongs.
+`ruff check .` reported it as F821 and the test would have raised `NameError` on
+a host with a working `bwrap`. It is replaced by an assertion that belongs to
+this case: the neighbouring `docs/prior.adoc`, outside the prepared directory
+and therefore read-only under the derived grant, still holds its baseline
+content. *Executed (Worker)*: `ruff check .` reports `All checks passed!`.
+
+Nothing else changed. `execution_launcher.py`, `execution_boundary.py`, the
+adapters and `slice4.py` are untouched by this Hop, and no existing test was
+weakened, skipped or deleted.
 
 == Follow-up candidates, seen and not implemented
 

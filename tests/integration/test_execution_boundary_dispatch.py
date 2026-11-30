@@ -1316,4 +1316,4 @@ def test_codex_shaped_reviewer_is_unaffected_by_the_artifact_directory_preparati
     assert (repository / artifact).read_text() == "the broad review\n"
     assert _git(repository, "show", "--name-only", "--format=", "HEAD") == artifact
     assert _git(repository, "status", "--porcelain", "--untracked-files=all") == ""
-    assert sorted(p.name for p in (checkout / "tools").iterdir()) == ["gen"]
+    assert (repository / "docs" / "prior.adoc").read_text() == "a prior record\n"
