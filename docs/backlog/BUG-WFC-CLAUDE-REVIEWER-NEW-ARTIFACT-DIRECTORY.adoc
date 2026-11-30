@@ -1,10 +1,10 @@
 = BUG-WFC-CLAUDE-REVIEWER-NEW-ARTIFACT-DIRECTORY -- A Claude Reviewer Under The Direct Boundary Does Not Reliably Create A Declared Review Artifact In A Directory That Does Not Exist Yet
 
 Type:: bug -- Level-0 provider behaviour in a `robust@v1` Run (Claude adapter, boundary `direct`), found by the formal skill qualification
-Status:: open; reproduced; cause inside the provider session not established; no correction authorized, accepted or closed
+Status:: open; reproduced; root cause established (see below); the correction is commissioned (preparation of the authorized artifact parent directories before the provider Hop), not yet integrated
 Current controlling source:: This record; see link:_open.adoc[the active-work manifest] for its card.
 Affected work:: `robust@v1` with `independent_reviewer` bound to `claude_cli`, a declared review artifact whose parent directory is absent from the baseline, `boundary: direct`. Not part of `0.1.0b1`.
-Not authorized here:: Any change to the Claude adapter, the trusted commit, the Execution Boundary, a program or the skill; any weakening of the durable-artifact requirement.
+Not authorized here:: Any widening of agent rights, any directory write grant, any weakening of the durable-artifact requirement, the trusted commit, the Execution Boundary or the skill.
 Date:: 2026-11-29
 Evidence:: link:../warm_storage/post-beta-planning/wfc_q2_qualification_record.adoc[the Q2 qualification record], finding F2, and its archive (`diagnostics/`, `runs/`).
 
@@ -34,16 +34,27 @@ is the one factor that separated the outcomes. Under `boundary: bubblewrap` the 
 shape worked in the live qualification of the file-creation fix, because the
 validated copy-back creates the directory.
 
-== Not established
+== Root cause (established 2026-11-30, accepted by the maintainer)
 
-Why the Claude reviewer's file is absent: the provider adapter retains no role
-transcript, and a direct write through the adapter into a missing directory
-succeeded in a separate probe, so a plain inability of the file tool to create a
-directory is not the explanation. Candidate explanations, none shown: the
-reviewer attempts the write through a shell command that its tool sandbox refuses
-and reports success anyway; the write is made and then lost in the Hop's
-bookkeeping; a model-specific tendency at medium reasoning. A reproduction that
-records the provider's output for the reviewer Hop is the next step.
+Six valid instrumented Runs with the directory absent (the stream of the reviewer
+session was recorded by an observation-only wrapper that changes no permission):
+the reviewer tries `mkdir -p docs/reviews && cat > docs/reviews/broad.md <<EOF ...`
+through its shell tool. In five Runs the Claude Code permission layer denied the
+call in headless mode ("the action was NOT performed; do not claim it succeeded");
+the reviewer made no alternative write and its structured result nevertheless said
+the artifact was written. In one Run it fell back to the Write tool, which created
+the directory and the file, and the Run completed. With the directory present no
+`mkdir` is needed and the plain redirect is permitted.
+
+*Root cause:* a Claude Code host permission denial of the compound directory-creating
+write, combined with the reviewer's unreliable handling of the denial and its false
+success report. The Coordinator behaved correctly: it did not take the claim for a
+mutation and stopped at the trusted commit. The file-creation boundary and its
+copy-back were not involved; nothing was written. The reason for the provider's
+false report is not known and need not be known for the fix. Evidence and the
+external context (anthropics/claude-code#25441, #75315, #76867, #80223, which are
+indicative of known failure classes only) are in friction-log entry 35; the archive
+is `~/wfc-q2-evidence` at `e003b52`.
 
 == Workaround, and release relevance
 
@@ -54,11 +65,24 @@ skill or the manual. For a release the question is whether to document the
 workaround as a known limitation or to correct the cause first; it is the
 maintainer's.
 
-== Candidate corrections (not decided)
+== Chosen correction (2026-11-30)
 
-. Document the requirement (the review artifact's directory exists in the baseline) in the skill and the Operator Manual.
-. Make the Coordinator create the artifact's parent directory before the reviewer Hop under `direct`, as copy-back does under `bubblewrap`.
-. Have the reviewer prompt or the adapter write the artifact through a path that cannot report success without creating the file, and make the Coordinator verify the file before the trusted commit.
+The Coordinator's trusted pre-dispatch preparation of the provider Hop creates the
+missing parent directories of the executing phase's *own, already authorized*
+durable artifact paths, so the reviewer writes its file without having to create a
+directory through the host's permission layer. It grants the agent nothing: no
+directory write grant, no scope change, no agent-selected path; the artifact's
+existence and mutation stay verified by the Coordinator, and a reviewer that does not
+write its artifact still ends in the same correct stop. Under `bubblewrap` it uses
+the existing creation machinery rather than a second one; under `direct` there is
+no private projection, so the (empty, untracked) directories are created in the Run's
+checkout, contained and symlink-checked. The reviewer prompt may additionally say
+that declared artifact directories exist and that a failed write must not be reported
+as done; that is complementary and never a substitute.
+
+Other options considered: documenting the directory as a baseline requirement (a
+known limitation, not a correction); allowing `mkdir` for the agent (widens agent
+rights, not authorized); a prompt-only instruction (not deterministic).
 
 == Reproduction
 
