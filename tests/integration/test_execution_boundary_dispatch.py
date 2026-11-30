@@ -1175,6 +1175,7 @@ def test_worker_hop_creates_file_exact_scope_entries_below_missing_directories(t
     assert sorted(_git(checkout, "show", "--name-only", "--format=", "HEAD").splitlines()) == sorted(scope)
     assert _git(checkout, "status", "--porcelain", "--untracked-files=all") == ""
     assert sorted(p.name for p in (checkout / "src" / "game").iterdir()) == ["mod.rs", "score.rs"]
+    assert sorted(p.name for p in (checkout / "tools").iterdir()) == ["gen"]
 
 
 # -- WI-WFC-BETA2-RAD-001: BUG-WFC-CLAUDE-REVIEWER-NEW-ARTIFACT-DIRECTORY ----
@@ -1274,8 +1275,12 @@ def test_codex_shaped_reviewer_is_unaffected_by_the_artifact_directory_preparati
     (repository / "docs").mkdir()
     (repository / "docs" / "prior.adoc").write_text("a prior record\n")
     artifact = "docs/reviews/broad.adoc"
+    # `_review_result` leaves `summary` empty for the Claude-shaped fake, which
+    # fills it with its observations; the result contract requires a non-empty
+    # string, so this fake supplies one of its own.
+    result = dict(_review_result(artifact), summary="the broad review was written")
     envelope = json.dumps({"schema_version": 1, "run_id": "RUN-1", "hop_id": "H001",
-                           "invocation_id": "INV-1", "result": _review_result(artifact)})
+                           "invocation_id": "INV-1", "result": result})
     fake = _write_fake_provider(repository, f'''\
         import pathlib, sys
         sys.stdin.read()

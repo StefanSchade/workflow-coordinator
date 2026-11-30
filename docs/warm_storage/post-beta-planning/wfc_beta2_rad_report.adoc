@@ -3,10 +3,11 @@
 :toclevels: 2
 
 Authority:: informative. This is the Worker's report for `WI-WFC-BETA2-RAD-001`,
-Hops `H001` and `H003` (the correction of the two blocking Findings of the
-`H002` broad review; see <<correction>>). It accepts nothing. Acceptance comes
-only from the independent focused and broad reviews; closing the record is the
-maintainer's decision.
+Hops `H001`, `H003` (the correction of the two blocking Findings of the `H002`
+broad review; see <<correction>>) and `H005` (the correction after the
+Coordinator's task check failed at `H004`; see <<h005>>). It accepts nothing.
+Acceptance comes only from the independent focused and broad reviews; closing
+the record is the maintainer's decision.
 Updated:: 2026-11-30
 Subject:: link:../../backlog/BUG-WFC-CLAUDE-REVIEWER-NEW-ARTIFACT-DIRECTORY.adoc[BUG-WFC-CLAUDE-REVIEWER-NEW-ARTIFACT-DIRECTORY],
 with the file-creation boundary it deliberately does not touch
@@ -21,9 +22,13 @@ with the file-creation boundary it deliberately does not touch
   In `H003` `pytest` 9.2.0 and `ruff` 0.17.6 were installed into a throwaway
   virtual environment outside the checkout and the named test modules were run
   as `--wfc-partial` subsets; a partial subset is never required-suite
-  acceptance. In both Hops the sandbox's `bwrap` cannot create a user
-  namespace, so no real-`bwrap` case could run. All such runs are exploratory,
-  not Coordinator-trusted evidence.
+  acceptance. In `H005` the pinned offline test-inputs bundle
+  (`cp313-linux-x86_64`) could be fetched and verified, so the *whole* suite ran
+  twice -- once on the candidate and once on the Commission baseline `c6b90ab`
+  -- which is how the remaining failure was isolated; see <<h005>>. In all three
+  Hops the sandbox's `bwrap` cannot create a user namespace and `/tmp` is
+  read-only, so no real-`bwrap` case and no `ClaudeCliAdapter` dispatch could
+  run. All such runs are exploratory, not Coordinator-trusted evidence.
 *executed (Coordinator)*:: The Coordinator's task check executes `make
   check-docs`: lint, format check, the full suite including the real-`bwrap`
   integration cases, then the strict render of every `.adoc`. Its outcome is in
@@ -302,7 +307,8 @@ docs/reviews/broad.adoc`, the qualification's exact stop, while still reporting
 |No change to bubblewrap isolation, `.git` protection, CommitIntent
 verification or the file-creation authorization; existing FNC behaviour and
 tests stay green unchanged.
-|`execution_boundary.py` is unchanged and no existing test was touched. The
+|`execution_boundary.py` is unchanged, and after the `H005` restoration
+(<<h005>>) no existing test is changed. The
 real-`bwrap` case re-asserts the `.git` mask and the outside-refusal shell
 probes next to the new assertions; the FNC creation-grant cases
 (`test_codex_worker_creates_a_missing_file_below_a_missing_directory`,
@@ -315,7 +321,9 @@ are untouched and still exercise creation grants with
 provider-independent; creating a directory is idempotent and retry-safe and
 leaves nothing but empty directories if the Hop fails.
 |`test_execution_boundary_dispatch.py::test_codex_shaped_reviewer_is_unaffected_by_the_artifact_directory_preparation`
-(the same constellation through `CodexCliAdapter` and real `bwrap`),
+(the same constellation through `CodexCliAdapter` and real `bwrap`; its
+envelope, trusted commit and durable-artifact check were additionally
+re-executed under `direct` mode in `H005`, see <<h005>>),
 `test_artifact_directory_preparation.py::test_preparation_is_idempotent_across_a_retry_and_a_shared_new_directory`
 (a second call reports no creation and changes nothing) and
 `::test_nothing_is_created_when_any_one_artifact_path_is_unpreparable`.
@@ -371,25 +379,30 @@ is deliberate: a mode-dependent preparation would be a second mechanism.
 [#gate]
 == The gate, as far as the Worker could run it
 
-* `python3 scripts/wfc_docs_render.py docs` -- *executed (Worker)*: `677
-  file(s) rendered strictly, all passed`, with this report in place.
+* `python3 scripts/wfc_docs_render.py docs` -- *executed (Worker)* in `H005`:
+  `docs-render: 679 file(s) rendered strictly, all passed`, with this report in
+  place.
 * `python3 scripts/wfc_doc_catalog.py generate` then `check` -- *executed
-  (Worker)*: `Informational: 82 unresolved links; 4 Project Memory source_path
-  misses`, `catalog current`, with this report in place. Within the
-  Commission's ceiling of 82 and 4.
-* `ruff check .` -- *executed (Worker)* in `H003`: `All checks passed!`.
-* `pytest` -- partially *executed (Worker)* in `H003`: `tests/unit/test_operator.py`,
-  `test_execution_launcher.py`, `test_artifact_directory_preparation.py` and
-  `test_execution_boundary_dispatch_preflight.py` pass as a `--wfc-partial`
-  subset with no failure. The required suite could not run: there is no offline
-  test-inputs bundle in this sandbox, and every case that needs a real `bwrap`
-  user namespace or a writable `/tmp` fails environmentally here (all of
-  `tests/integration/test_execution_boundary_dispatch.py` except two, and
-  `tests/unit/test_claude_adapter_conformance.py`, which symlinks its
-  subprocess `TMPDIR` into the read-only `/tmp` of this sandbox). None of those
-  modules is touched by this change. This is an agent-local environmental
-  limitation, not a product fact; the Coordinator's task check runs the whole
-  evidence command.
+  (Worker)* in `H005`: `Informational: 82 unresolved links; 4 Project Memory
+  source_path misses`, `catalog current`, with this report in place. Within the
+  Commission's ceiling of 82 and 4, and at it.
+* `ruff check .` -- *executed (Worker)* in `H005`: `All checks passed!`.
+* `ruff format --check` on the five pinned files -- *executed (Worker)* in
+  `H005`: `5 files already formatted`.
+* `pytest`, whole suite -- *executed (Worker)* in `H005` against the verified
+  `cp313-linux-x86_64` offline bundle. 89 cases fail; 87 of them fail
+  identically on the Commission baseline `c6b90ab`, and all 89 fail for one of
+  two agent-local reasons: this sandbox's `bwrap` cannot create a user
+  namespace, and its `/tmp` is read-only, so the `ClaudeCliAdapter`'s short
+  `TMPDIR` symlink cannot be made. The two that are not in the baseline set are
+  this change's own two real-`bwrap` integration cases: the Claude-shaped one
+  fails at that symlink (`OSError: [Errno 30] Read-only file system`) and the
+  Codex-shaped one with `CodexCliError: execution boundary failed before the
+  provider started`, both before any assertion of theirs runs. Everything else
+  in the suite passes, so the change
+  introduces no observable regression in anything this sandbox can execute.
+  This is an agent-local environmental limitation, not a product fact; the
+  Coordinator's task check runs the whole evidence command.
 
 [#live]
 == What could not be tested here, and why
@@ -402,12 +415,18 @@ is deliberate: a mode-dependent preparation would be a second mechanism.
   `test_codex_shaped_reviewer_is_unaffected_by_the_artifact_directory_preparation`)
   are written against the existing real-`bwrap` seam in
   `tests/integration/test_execution_boundary_dispatch.py` and are authoritative
-  only under the Coordinator's task check. The grant-shape assertions inside
-  them (`("docs/reviews",)`, no creation grant) were checked separately in the
-  unit module, which needs no namespace.
-* *The required test suite.* No offline test-inputs bundle is available here, so
-  only `--wfc-partial` subsets could run; see <<gate>> for which modules passed
-  and which fail for environmental reasons.
+  only under the Coordinator's task check. Their grant-shape and preparation
+  steps (`("docs",)` before, `("docs/reviews",)` after, no creation grant,
+  idempotent second call) were re-executed in `H005` outside the test harness,
+  and the Codex case's result envelope, trusted commit, durable-artifact check
+  and clean worktree were re-executed through the real `CodexCliAdapter` and
+  `run_real_one_hop` under `direct` mode, where no namespace is needed; see
+  <<h005>>. What remains unexecuted here is only the `bwrap` confinement itself:
+  the `EROFS` refusals and the nested-sandbox shell observations.
+* *The `ClaudeCliAdapter` through any mode.* Its short `TMPDIR` symlink under
+  `/tmp` cannot be created in this sandbox, so `direct` mode is no fallback for
+  it either. That is why the Claude-shaped integration case could not be driven
+  here even partially.
 * *A live Claude reviewer.* Explicitly not part of this Commission. The
   operator will run real `robust@v1` Runs with a Claude reviewer and an absent
   artifact directory, from a wheel built from the integrated change. Until that
@@ -469,9 +488,74 @@ this case: the neighbouring `docs/prior.adoc`, outside the prepared directory
 and therefore read-only under the derived grant, still holds its baseline
 content. *Executed (Worker)*: `ruff check .` reports `All checks passed!`.
 
-Nothing else changed. `execution_launcher.py`, `execution_boundary.py`, the
-adapters and `slice4.py` are untouched by this Hop, and no existing test was
-weakened, skipped or deleted.
+Nothing else changed in `H003`: `execution_launcher.py`,
+`execution_boundary.py`, the adapters and `slice4.py` were untouched by that
+Hop.
+
+[#h005]
+== What the H005 correction changed, and why
+
+The Coordinator's task check (`make check-docs` plus the catalog ceiling) failed
+after `H004` with `exit 2`, which is `make` reporting a failed recipe -- lint,
+format check, the suite or the strict render -- not the catalog `grep`. `H005`
+located it by execution rather than by reading.
+
+=== How it was located
+
+The pinned offline test-inputs bundle for this host
+(`tests/fixtures/offline-test-inputs/cp313-linux-x86_64.json`) could be fetched
+and verified in `H005`, so the whole suite ran on the candidate `e42b2e1` and on
+the Commission baseline `c6b90ab`. Lint, format check, the strict render and the
+catalog check all pass (<<gate>>), and the candidate's failure set is the
+baseline's plus exactly this change's two new real-`bwrap` integration cases,
+both of which fail here in the adapter, before any assertion of theirs runs.
+(The baseline was exported
+with `git archive` into a plain directory, so it additionally fails one reducer
+case that shells out to `git rev-parse HEAD` in its own checkout -- an artifact
+of the export, not a baseline failure.) So the remaining failure had to be
+inside one of those two new cases, which no Hop of this Commission had ever been
+able to execute. Reading them against the result contract found it.
+
+=== The empty `summary` in the Codex-compatibility case
+
+`test_codex_shaped_reviewer_is_unaffected_by_the_artifact_directory_preparation`
+built its fake provider's envelope straight from the shared `_review_result`
+helper. That helper leaves `summary` empty on purpose: its only previous
+consumers are the Claude-shaped cases, whose fake overwrites it with its
+observations (`dict(PLAN["result"], summary=...)`). The result contract requires
+a non-empty string (`serialization._string`), so the envelope was invalid, the
+Hop produced no reduction at all, and the case's first assertion --
+`hop.reduction.run.status.value == "completed"` -- raised `AttributeError` on
+`None`. It could not pass on any host; in this sandbox it never got that far,
+because the boundary cannot start at all here.
+
+*Executed (Worker)*: `review_verdict_from_data` on the helper's payload raises
+`ValidationError: review verdict.summary must be a non-empty string`, and
+accepts it with a summary. Driven end to end through the real `CodexCliAdapter`
+and `run_real_one_hop` under `direct` mode (the one part of the case that needs
+no namespace): with the empty summary `hop.reduction` is `None` and the Run
+stops at `reconcile_requires_explicit_resume`; with a summary and the
+preparation the Hop ends `completed`, the trusted commit contains exactly
+`docs/reviews/broad.adoc`, `docs/prior.adoc` is unchanged and the worktree is
+clean; with a summary but the preparation disabled the same fake writes nothing
+and the Run stops with `required durable artifact was not changed in the trusted
+commit`. The fix is local to that test: the fake supplies its own summary, with
+a comment stating why the shared helper leaves it empty. The shared helper is
+left alone, so the Claude-shaped cases that depend on overwriting `summary` are
+unaffected. No product code changed.
+
+=== A restored assertion in an existing test
+
+`H001` had also removed the last assertion of the pre-existing
+`test_worker_hop_creates_file_exact_scope_entries_below_missing_directories`
+(`sorted(p.name for p in (checkout / "tools").iterdir()) == ["gen"]`) while
+appending the new cases after it, and `H003` repaired the copied `checkout`
+reference in the new case without putting the original line back. Removing an
+assertion weakens an existing test, which this Commission withholds, and it also
+dropped the proof that a stray file created next to `tools/gen/build.sh` never
+reaches the checkout. It is restored verbatim. The preparation plays no part in
+that case -- it dispatches `run_real_one_hop` with no declared durable artifact
+-- so the assertion holds exactly as it did on the baseline.
 
 == Follow-up candidates, seen and not implemented
 
