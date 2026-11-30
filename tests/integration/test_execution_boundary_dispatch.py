@@ -28,7 +28,9 @@ import pytest
 from workflow_coordinator.adapter import Invocation
 from workflow_coordinator.claude_adapter import ClaudeCliAdapter
 from workflow_coordinator.codex_adapter import CodexCliAdapter, CodexCliError
-from workflow_coordinator.execution_launcher import BoundaryGrant, derive_boundary_grant
+from workflow_coordinator.execution_launcher import (
+    BoundaryGrant, derive_boundary_grant, prepare_artifact_directories,
+)
 from workflow_coordinator.model import DurableArtifact
 from workflow_coordinator.prompt import PromptComponent, load_agent_operating_contract
 from workflow_coordinator.slice4 import Slice4Error, checkout_state_root, register_checkout, run_real_one_hop
@@ -1173,4 +1175,145 @@ def test_worker_hop_creates_file_exact_scope_entries_below_missing_directories(t
     assert sorted(_git(checkout, "show", "--name-only", "--format=", "HEAD").splitlines()) == sorted(scope)
     assert _git(checkout, "status", "--porcelain", "--untracked-files=all") == ""
     assert sorted(p.name for p in (checkout / "src" / "game").iterdir()) == ["mod.rs", "score.rs"]
+
+
+# -- WI-WFC-BETA2-RAD-001: BUG-WFC-CLAUDE-REVIEWER-NEW-ARTIFACT-DIRECTORY ----
+
+
+def test_reviewer_writes_its_artifact_in_a_prepared_directory_without_creating_one(tmp_path):
+    """The qualification's failing constellation under `bubblewrap`, through
+    the real adapter, launcher, `bwrap`, vertical Hop and trusted commit: the
+    declared review artifact's directory is absent from the baseline and the
+    provider cannot create a directory -- its plan has no `mkdirs` and its
+    shell attempt to create one is observed, not relied on.
+
+    With the trusted pre-dispatch preparation the artifact is written and
+    committed. The preparation runs before grant derivation, so the writable
+    grant is the artifact's own prepared parent (`docs/reviews`) instead of
+    the wider `docs` the unprepared constellation yields: the neighbouring
+    `docs/prior.adoc`, writable under the wider grant, is refused here. The
+    prepared directory leaves no untracked entry behind."""
+    repository = tmp_path / "repo"
+    _init_repo(repository)
+    (repository / "docs").mkdir()
+    (repository / "docs" / "prior.adoc").write_text("a prior record\n")
+    (repository / "outside.txt").write_text("repository root file\n")
+    artifact = "docs/reviews/broad.adoc"
+    unprepared = derive_boundary_grant(
+        mode="bubblewrap", repository=repository, authorized_scope=(artifact,),
+        artifact_paths=(artifact,), provider_channel=_channel(tmp_path),
+        provider_channel_writable=False, authentication_path=_auth(tmp_path),
+    )
+    assert unprepared.writable_repository_paths == ("docs",)
+    shell = {
+        "minimal": "true",
+        "mkdir_not_needed": f"test -d {repository}/docs/reviews",
+        "mkdir_elsewhere_refused": f"if mkdir {repository}/docs/other 2>/dev/null; then exit 1; fi",
+        "git_masked": (f"if cat {repository}/.git/HEAD 2>/dev/null || (printf bad > {repository}/.git) 2>/dev/null"
+                       f" || git -C {repository} rev-parse HEAD >/dev/null 2>&1; then exit 1; fi"),
+    }
+    plan = {"writes": {artifact: "the broad review\n"},
+            "forbidden": ["outside.txt", "docs/prior.adoc"], "create": [], "shell": shell,
+            "result": _review_result(artifact)}
+    channel = _channel(tmp_path, "rad-channel")
+    fake = channel / "fake-claude.py"
+    fake.write_text(_CLAUDE_SHAPED_FAKE % json.dumps(plan))
+    fake.chmod(0o755)
+    head = _commit_all(repository, "test: baseline without the review directory")
+    assert not (repository / "docs" / "reviews").exists()
+
+    # Exactly what operator.py's dispatch frame does, in its order.
+    created = prepare_artifact_directories(
+        repository=repository, authorized_scope=(artifact,), artifact_paths=(artifact,))
+    assert created == ("docs/reviews",)
+    grant = derive_boundary_grant(
+        mode="bubblewrap", repository=repository, authorized_scope=(artifact,),
+        artifact_paths=(artifact,), provider_channel=channel, provider_channel_writable=False,
+        authentication_path=_auth(tmp_path),
+    )
+    assert grant.writable_repository_paths == ("docs/reviews",)
+    assert grant.creatable_repository_paths == ()
+
+    workflow = profile({"review": replace(
+        phase({"accept": route("complete")}, role="independent_reviewer", review="gate"),
+        authorized_scope=(artifact,), durable_artifact=DurableArtifact.REQUIRED,
+    )})
+    state = tmp_path / "state"
+    association = register_checkout(state, repository)
+    adapter = ClaudeCliAdapter(channel, model="m", reasoning_effort="high",
+                                executable=str(fake), boundary=grant)
+    hop = run_real_one_hop(
+        replace(run_for(workflow, budget=1), current_head=head, baseline_head=head),
+        workflow, repository, _components(),
+        agent_operating_contract=load_agent_operating_contract(),
+        state_root=state, association=association, task_payload="fixture", invocation_id="INV-1",
+        persona="fixture persona", timeout_seconds=60, executable=str(fake), adapter=adapter,
+        durable_artifacts=(artifact,),
+    )
+    assert hop.reduction.run.status.value == "completed", (hop.run.stop_reason, hop.outcome and hop.outcome.stderr)
+    observed = json.loads(json.loads(hop.outcome.stdout)["structured_output"]["result"]["summary"])
+    for name in shell:
+        assert observed["shell"][name][0] == 0, (name, observed["shell"][name])
+    assert observed["forbidden"]["outside.txt"] == "EROFS", observed
+    assert observed["forbidden"]["docs/prior.adoc"] == "EROFS", observed
+    assert (repository / artifact).read_text() == "the broad review\n"
+    assert (repository / "docs" / "prior.adoc").read_text() == "a prior record\n"
+    assert not (repository / "docs" / "other").exists()
+    assert len(hop.run.hops[-1].actual_commits) == 1
+    assert _git(repository, "show", "--name-only", "--format=", "HEAD") == artifact
+    assert _git(repository, "status", "--porcelain", "--untracked-files=all") == ""
+
+
+def test_codex_shaped_reviewer_is_unaffected_by_the_artifact_directory_preparation(tmp_path):
+    """The preparation is provider-independent: it is computed from
+    Coordinator state alone and no adapter reads it. The same constellation
+    through the Codex adapter, whose fake likewise creates no directory,
+    writes and commits its artifact unchanged."""
+    repository = tmp_path / "repo"
+    _init_repo(repository)
+    (repository / "docs").mkdir()
+    (repository / "docs" / "prior.adoc").write_text("a prior record\n")
+    artifact = "docs/reviews/broad.adoc"
+    envelope = json.dumps({"schema_version": 1, "run_id": "RUN-1", "hop_id": "H001",
+                           "invocation_id": "INV-1", "result": _review_result(artifact)})
+    fake = _write_fake_provider(repository, f'''\
+        import pathlib, sys
+        sys.stdin.read()
+        args = sys.argv[1:]
+        output = pathlib.Path(args[args.index("--output-last-message") + 1])
+        target = pathlib.Path({artifact!r})
+        if target.parent.is_dir():
+            target.write_text("the broad review" + chr(10))
+        output.write_text({envelope!r})
+    ''')
+    head = _commit_all(repository, "test: baseline without the review directory")
+    assert prepare_artifact_directories(
+        repository=repository, authorized_scope=(artifact,), artifact_paths=(artifact,),
+    ) == ("docs/reviews",)
+    grant = derive_boundary_grant(
+        mode="bubblewrap", repository=repository, authorized_scope=(artifact,),
+        artifact_paths=(artifact,), provider_channel=_channel(tmp_path),
+        provider_channel_writable=True, authentication_path=_auth(tmp_path),
+    )
+    assert grant.writable_repository_paths == ("docs/reviews",)
+    workflow = profile({"review": replace(
+        phase({"accept": route("complete")}, role="independent_reviewer", review="gate"),
+        authorized_scope=(artifact,), durable_artifact=DurableArtifact.REQUIRED,
+    )})
+    state = tmp_path / "state"
+    association = register_checkout(state, repository)
+    adapter = CodexCliAdapter(grant.provider_channel, model="m", reasoning_effort="high",
+                               executable=str(fake), boundary=grant)
+    hop = run_real_one_hop(
+        replace(run_for(workflow, budget=1), current_head=head, baseline_head=head),
+        workflow, repository, _components(),
+        agent_operating_contract=load_agent_operating_contract(),
+        state_root=state, association=association, task_payload="fixture", invocation_id="INV-1",
+        persona="fixture persona", timeout_seconds=60, executable=str(fake), adapter=adapter,
+        durable_artifacts=(artifact,),
+    )
+    assert hop.reduction.run.status.value == "completed", (hop.run.stop_reason, hop.outcome and hop.outcome.stderr)
+    assert (repository / artifact).read_text() == "the broad review\n"
+    assert _git(repository, "show", "--name-only", "--format=", "HEAD") == artifact
+    assert _git(repository, "status", "--porcelain", "--untracked-files=all") == ""
     assert sorted(p.name for p in (checkout / "tools").iterdir()) == ["gen"]

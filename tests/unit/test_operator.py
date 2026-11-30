@@ -2897,6 +2897,210 @@ def test_pinned_text_reads_committed_revision_not_worktree_content(repository: P
     assert (repository / "task.txt").read_text() == "later committed task\n"
 
 
+# -- WI-WFC-BETA2-RAD-001: BUG-WFC-CLAUDE-REVIEWER-NEW-ARTIFACT-DIRECTORY ----
+
+RAD_ARTIFACT = "docs/reviews/broad.adoc"
+
+
+class _DirectoryBlindReviewer:
+    """The reported provider behaviour, reproduced exactly: its only write of
+    the review artifact is one that cannot create a directory, and it reports
+    the artifact as written whether or not that write happened.
+
+    The real reviewer issued ``mkdir -p docs/reviews && cat > ... <<EOF``
+    through its shell tool; Claude Code's headless permission layer denied the
+    compound call, the reviewer made no alternative write, and its structured
+    result still said "Review artifact written". This fake needs no provider,
+    no permission layer and no shell: "writes only when the directory already
+    exists, claims success regardless" is that behaviour's whole contract.
+    """
+
+    def __init__(self, repository: Path):
+        self.repository = repository
+        self.requests = []
+        self.wrote: list[str] = []
+
+    def execute(self, request):
+        self.requests.append(request)
+        invocation = request.invocation
+        work_item_id = request.prompt.split("work_item_id=", 1)[1].split("\n", 1)[0]
+        if invocation.hop_id == "H001":
+            self.repository.joinpath("PROOF.md").write_text("corrected\n")
+            result = {
+                "schema_version": 1, "status": "completed", "requested_route": "review",
+                "scope_changed": False, "requires_human": False, "escalation": None,
+                "findings": [], "claimed_commits": [],
+                "commit_intent": {"paths": ["PROOF.md"],
+                                  "subject": f"fix(workflow): {work_item_id} {invocation.hop_id} correction"},
+                "evidence_refs": [], "summary": "corrected",
+            }
+        else:
+            target = self.repository / RAD_ARTIFACT
+            if target.parent.is_dir():
+                target.write_text("the broad review\n")
+                self.wrote.append(RAD_ARTIFACT)
+            result = {
+                "schema_version": 1, "verdict": "accept", "requested_route": "accept",
+                "scope_changed": False, "requires_human": False, "escalation": None,
+                "findings": [], "claimed_commits": [],
+                "commit_intent": {"paths": [RAD_ARTIFACT],
+                                  "subject": f"docs(review): {work_item_id} {invocation.hop_id} broad review"},
+                "evidence_refs": [RAD_ARTIFACT], "summary": "Review artifact written",
+            }
+        envelope = {"schema_version": 1, "run_id": invocation.run_id, "hop_id": invocation.hop_id,
+                    "invocation_id": invocation.invocation_id, "result": result}
+        return AgentExecutionOutcome(json.dumps(envelope), 0, False, "", "")
+
+
+def _review_artifact_fixture(
+    repository: Path, tmp_path: Path, *, artifact: str = RAD_ARTIFACT, already_written: bool = False,
+):
+    """A worker Hop followed by a reviewer Hop whose required durable artifact
+    lies in a directory that is absent from the baseline -- the qualification's
+    failing constellation. With ``already_written`` the artifact and its
+    directory are part of the baseline instead (the repeated-review path)."""
+    from workflow_coordinator.model import DurableArtifact
+
+    (repository / "docs").mkdir()
+    (repository / "docs" / "prior.adoc").write_text("a prior record\n")
+    if already_written:
+        (repository / artifact).parent.mkdir(parents=True)
+        (repository / artifact).write_text("an older broad review\n")
+    baseline = commit(repository, "test: an existing docs directory")
+    scope = ("PROOF.md", artifact)
+    workflow = profile({
+        "prepare": replace(phase({"review": route("goto", "review")}),
+                           authorized_scope=("PROOF.md",), evidence=()),
+        "review": replace(
+            phase({"accept": route("complete")}, role="independent_reviewer", review="gate"),
+            authorized_scope=(artifact,), durable_artifact=DurableArtifact.REQUIRED, evidence=(),
+        ),
+    })
+    item = WorkItem(2, "WI-WFC-BETA2-RAD-001", "fixture", "profile.yml", "repo", scope, "prepare", 2,
+                    {WorkflowRole.WORKER: "fixture worker",
+                     WorkflowRole.INDEPENDENT_REVIEWER: "fixture reviewer"})
+    policy = RepositoryPolicy(3, "policy", "1", ("repo",), ("governance",), scope, 2, ("edit", "commit"), {})
+    run = new_run(item, workflow, policy, run_id="RUN-RAD", baseline_head=baseline)
+    state = tmp_path / "external"
+    association = register_checkout(state, repository)
+    components = {"worker": PromptComponent("worker", "worker", baseline, "worker"),
+                  "independent_reviewer": PromptComponent("independent_reviewer", "independent_reviewer",
+                                                          baseline, "reviewer"),
+                  "testing": PromptComponent("testing", "testing", baseline, "testing")}
+    return workflow, run, state, association, components
+
+
+def _run_review_artifact_hops(workflow, run, repository, components, state, association, adapter, **extra):
+    return run_serial_hops(
+        run, workflow, repository, components, state_root=state, association=association,
+        agent_operating_contract=load_agent_operating_contract(), task_payload="task", governing={},
+        timeout_seconds=1, personas=TWO_ROLE_PERSONAS, executable="local", adapter=adapter,
+        durable_artifacts_by_phase={"review": (RAD_ARTIFACT,)}, **extra,
+    )
+
+
+def test_a_provider_that_cannot_create_directories_still_writes_its_prepared_review_artifact(
+    repository: Path, tmp_path: Path,
+):
+    """The regression test for BUG-WFC-CLAUDE-REVIEWER-NEW-ARTIFACT-DIRECTORY:
+    with the trusted pre-dispatch preparation in place, a provider that can
+    only write into an existing directory writes the declared review artifact,
+    and the Run's durable-artifact check passes. The Worker Hop before it must
+    not have prepared that directory."""
+    adapter = _DirectoryBlindReviewer(repository)
+    workflow, run, state, association, components = _review_artifact_fixture(repository, tmp_path)
+    assert not (repository / "docs" / "reviews").exists()
+    final, _ = _run_review_artifact_hops(
+        workflow, run, repository, components, state, association, adapter)
+    assert len(adapter.requests) == 2 and adapter.wrote == [RAD_ARTIFACT]
+    assert final.status.value == "completed", (final.stop_reason, final.anomalies)
+    assert (repository / RAD_ARTIFACT).read_text() == "the broad review\n"
+    assert git(repository, "show", "--name-only", "--format=", "HEAD") == RAD_ARTIFACT
+    assert git(repository, "status", "--porcelain", "--untracked-files=all") == ""
+
+
+def test_without_the_preparation_the_same_provider_leaves_the_artifact_absent_and_the_stop_fires(
+    repository: Path, tmp_path: Path, monkeypatch,
+):
+    """The other half of the regression: with the preparation disabled, the
+    identical fake writes nothing, still reports the artifact as written, and
+    the Run ends in the correct mechanical stop -- an agent's claim is never a
+    mutation. This is also invariant (6): the stop must keep firing for an
+    unwritten artifact."""
+    adapter = _DirectoryBlindReviewer(repository)
+    workflow, run, state, association, components = _review_artifact_fixture(repository, tmp_path)
+    monkeypatch.setattr(
+        operator.execution_launcher, "prepare_artifact_directories", lambda **kwargs: (),
+    )
+    final, _ = _run_review_artifact_hops(
+        workflow, run, repository, components, state, association, adapter)
+    assert len(adapter.requests) == 2 and adapter.wrote == []
+    assert final.status.value != "completed"
+    assert final.stop_reason is not None and final.stop_reason.startswith("mechanical_preemption:")
+    assert any("commit intent path has no worktree mutation" in anomaly for anomaly in final.anomalies), (
+        final.anomalies)
+    assert any("required durable artifact was not changed in the trusted commit" in anomaly
+               for anomaly in final.anomalies), final.anomalies
+    assert not (repository / RAD_ARTIFACT).exists()
+
+
+def test_the_first_hops_artifact_union_is_projected_but_never_prepared(
+    repository: Path, tmp_path: Path,
+):
+    """Invariant (1) at its one divergent seam: the first Hop's
+    ``phase_artifacts`` is the Commission-wide artifact projection the prompt
+    needs, while the preparation uses the executing phase's own set. The
+    Worker Hop therefore sees the review artifact in its prompt and still
+    leaves the review directory absent; the reviewer Hop prepares it."""
+    adapter = _DirectoryBlindReviewer(repository)
+    workflow, run, state, association, components = _review_artifact_fixture(repository, tmp_path)
+    final, _ = _run_review_artifact_hops(
+        workflow, run, repository, components, state, association, adapter,
+        durable_artifacts=(RAD_ARTIFACT,),
+    )
+    worker_prompt, reviewer_prompt = (request.prompt for request in adapter.requests)
+    assert f"durable_artifacts={RAD_ARTIFACT}" in worker_prompt
+    assert f"durable_artifacts={RAD_ARTIFACT}" in reviewer_prompt
+    assert adapter.wrote == [RAD_ARTIFACT]
+    assert final.status.value == "completed", (final.stop_reason, final.anomalies)
+
+
+def test_the_worker_hop_alone_prepares_no_review_directory(repository: Path, tmp_path: Path):
+    """The same Commission stopped after its Worker Hop: nothing of the
+    reviewer's artifact path exists yet."""
+    class _WorkerOnly(_DirectoryBlindReviewer):
+        def execute(self, request):
+            outcome = super().execute(request)
+            payload = json.loads(outcome.candidate_result)
+            if request.invocation.hop_id == "H001":
+                payload["result"]["requested_route"] = "unknown"
+            return AgentExecutionOutcome(json.dumps(payload), 0, False, "", "")
+
+    adapter = _WorkerOnly(repository)
+    workflow, run, state, association, components = _review_artifact_fixture(repository, tmp_path)
+    final, _ = _run_review_artifact_hops(
+        workflow, run, repository, components, state, association, adapter)
+    assert len(adapter.requests) == 1 and final.hop_used == 1
+    assert not (repository / "docs" / "reviews").exists()
+    assert sorted(p.name for p in (repository / "docs").iterdir()) == ["prior.adoc"]
+
+
+def test_an_existing_review_artifact_is_updated_without_any_preparation(
+    repository: Path, tmp_path: Path,
+):
+    """The repeated-review path stays untouched: with the artifact already
+    present the preparation does nothing, and the reviewer still updates its
+    existing file."""
+    adapter = _DirectoryBlindReviewer(repository)
+    workflow, run, state, association, components = _review_artifact_fixture(
+        repository, tmp_path, already_written=True)
+    assert (repository / RAD_ARTIFACT).read_text() == "an older broad review\n"
+    final, _ = _run_review_artifact_hops(
+        workflow, run, repository, components, state, association, adapter)
+    assert final.status.value == "completed", (final.stop_reason, final.anomalies)
+    assert (repository / RAD_ARTIFACT).read_text() == "the broad review\n"
+
+
 def test_failing_boundary_probe_refuses_a_fresh_run_before_any_state_root_or_run_exists(
     repository: Path, tmp_path: Path, monkeypatch, capsys
 ):

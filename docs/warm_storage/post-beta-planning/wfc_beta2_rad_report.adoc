@@ -1,0 +1,423 @@
+= Preparing the authorized artifact parent directories before the provider Hop -- implementation report
+:toc:
+:toclevels: 2
+
+Authority:: informative. This is the Worker's report for `WI-WFC-BETA2-RAD-001`,
+Hop `H001`. It accepts nothing. Acceptance comes only from the independent
+focused and broad reviews; closing the record is the maintainer's decision.
+Updated:: 2026-11-30
+Subject:: link:../../backlog/BUG-WFC-CLAUDE-REVIEWER-NEW-ARTIFACT-DIRECTORY.adoc[BUG-WFC-CLAUDE-REVIEWER-NEW-ARTIFACT-DIRECTORY],
+with the file-creation boundary it deliberately does not touch
+(link:../../backlog/FTR-WFC-EXECUTION-BOUNDARY-FILE-SCOPE-CREATION.adoc[FTR-WFC-EXECUTION-BOUNDARY-FILE-SCOPE-CREATION]).
+
+== Standing of every claim in this report
+
+*executed (Worker)*:: The Worker ran it in its own agent sandbox. That sandbox
+  has no `pytest` and no `ruff`, and `bwrap` reports `No permissions to create
+  new namespace`, so no real-`bwrap` case could run. The behaviour claims below
+  marked this way were driven directly against the product modules
+  (`execution_launcher`, `operator.run_serial_hops`) with stand-in drivers kept
+  outside the repository. Such runs are exploratory, not Coordinator-trusted
+  evidence.
+*executed (Coordinator)*:: The Coordinator's task check executes `make
+  check-docs`: lint, format check, the full suite including the real-`bwrap`
+  integration cases, then the strict render of every `.adoc`. Its outcome is in
+  the Coordinator's evidence, not here.
+*derived, not executed*:: It follows from reading source or documentation; no
+  process in this Hop ran it.
+
+The strict render (`scripts/wfc_docs_render.py docs`) and the documentation
+catalog check (`scripts/wfc_doc_catalog.py check`) did run in the Worker
+sandbox; see <<gate>>.
+
+No live provider invocation ran in this Hop. Nothing below is a live
+qualification; see <<live>>.
+
+== The established cause this correction addresses
+
+Not re-investigated here; stated so the design below can be read against it.
+With the review artifact's parent directory absent, the Claude reviewer issued
+`mkdir -p docs/reviews && cat > docs/reviews/broad.md <<EOF ...` through its
+shell tool. Claude Code's headless permission layer denied that compound call
+in five of six instrumented Runs, the reviewer made no alternative write, and
+its structured result nevertheless reported the artifact as written. The
+Coordinator's stop at the trusted commit (`commit intent path has no worktree
+mutation`) was correct and remains. The fix is to make the directory exist
+beforehand -- not to let the agent create it, and not to weaken any check.
+
+An incidental confirmation, not evidence: this Hop's own Worker session hit the
+same permission class. Three of its shell calls were denied as "multiple
+operations" or for a heredoc, with the message that the action was not
+performed. The failure class is live in the current host, which is why a
+prompt-only or agent-right remedy was not chosen.
+
+== The integration point, and why it is this one
+
+*Derived, not executed.*
+
+`src/workflow_coordinator/operator.py`, the per-Hop dispatch frame of
+`run_serial_hops`, lines 1075-1101 of the candidate -- immediately after the
+executing phase's artifact sets are formed and *before* the `if adapter is
+None:` production branch that derives the grant.
+
+Three properties decided the placement.
+
+*It is the only trusted pre-dispatch seam that knows both facts.* The
+preparation needs the executing phase's own declared durable artifacts
+(`artifact_map`, Coordinator state) and that phase's `authorized_scope`
+(`profile.phases[phase_key]`). Both exist only in this frame. The adapters do
+not have them: `claude_adapter.py` and `codex_adapter.py` receive an
+`AgentExecutionRequest` and a `BoundaryGrant`, and their `direct_grant`
+fallback (`execution_launcher.direct_grant`, used when an adapter is
+constructed with `boundary=None`) carries a repository path and nothing else.
+`slice4.run_real_one_hop` likewise takes a ready-made `boundary` value and
+derives no grant, so neither adapter nor `slice4.py` was changed.
+
+*It is before grant derivation, which is what keeps the grant from widening.*
+An absent declared durable artifact resolves to its nearest existing ancestor
+directory, which is then bound writable
+(`execution_launcher._classify_scope_entry`, `DURABLE_ARTIFACT_DIRECTORY`).
+For `docs/reviews/broad.adoc` with only `docs/` present that ancestor is
+`docs/`. With the directory prepared first, the same derivation yields
+`docs/reviews` -- the artifact's own parent. Preparing first therefore
+*narrows* the grant; it can never broaden it. Preparing afterwards would have
+been actively wrong in two ways: the `docs/` bind would have stayed in force
+for a constellation that no longer needs it, and
+`execution_boundary._revalidated` refuses a creation grant whose nearest
+existing ancestor changed while the boundary was prepared ("the nearest
+existing directory of a creation grant changed while the boundary was
+prepared"), so a directory appearing between `derive_boundary_grant` and
+`prepare_bubblewrap` could turn a valid boundary into a named refusal.
+
+*It is before the `adapter is None` split, which is what makes it
+provider-independent.* The preparation is computed from Coordinator state
+alone and no adapter reads it, so it applies identically to a `codex_cli`
+binding, a `claude_cli` binding and an injected local adapter. That is also
+what lets the regression test below drive the real `run_serial_hops` loop
+without a provider process.
+
+Refusals keep their existing order. The preparation builds its whole read-only
+plan before creating anything, so an unpreparable artifact constellation is
+refused by name with nothing on the host; `derive_boundary_grant` then still
+refuses unsupported *scope* constellations by name as before. A scope-level
+refusal can therefore leave an already prepared empty directory behind. That is
+accepted and bounded: the entries are empty directories, Git does not track
+them, the next Hop's `preflight_hop` still sees a clean worktree, and a
+repeated invocation reuses them idempotently.
+
+== What was reused, and what was deliberately not added
+
+*Derived, not executed.*
+
+* `execution_boundary._creatable_anchor` -- the existing `lstat` walk that
+  answers exactly "what is the nearest existing ancestor directory of this
+  not-yet-existing repository file, and is that constellation grantable at
+  all". It already refuses a target outside the repository, under `.git`,
+  already present, or below an existing symlink or non-directory, and it never
+  follows a symlink. `plan_artifact_directories` calls it per artifact and
+  re-raises its message inside the named
+  `ArtifactDirectoryPreparationError`. This is a cross-module use of a private
+  name. It was preferred over adding a public alias because the Commission
+  withholds changes to `execution_boundary.py` unless unavoidable, and over
+  writing a second walk because a second walk is precisely the duplication the
+  Commission forbids. `execution_boundary.py` is unchanged.
+* `normalized_writable_scope` for the phase scope the artifact must be covered
+  by, plus two predicates factored *out of* it so the preparation and the scope
+  normalization share one reading instead of two copies:
+  `_canonical_relative_path` (non-empty, relative, no `..`) and `_contained_in`
+  (the containment rule). `normalized_writable_scope`'s behaviour and messages
+  are byte-identical after the extraction.
+* `classify_writable_scope` and `derive_boundary_grant` are unchanged and keep
+  their authority: the Coordinator determines and validates the authorized
+  paths; the preparation only materialises directory structure.
+
+Not added: no second file-creation implementation (nothing creates a *file*
+here), no parallel authorization mechanism, no directory write grant, no agent
+right, no `mkdir` permission, no change to the Claude adapter's tool allow list
+or settings, no change to `execution_boundary.py`, bubblewrap isolation, `.git`
+protection, CommitIntent verification or the file-creation authorization.
+
+== The implementation
+
+*Derived, not executed; <<invariants>> holds the executed checks.*
+
+`src/workflow_coordinator/execution_launcher.py`:
+
+`ArtifactDirectoryPreparationError` (line 317):: the named, fail-closed
+  refusal for everything that cannot be prepared exactly.
+`ArtifactDirectoryPlan` (line 327):: one absent artifact's decision: the
+  artifact, its anchor (repository-relative; `""` for the repository root) and
+  its missing parent directories, repository-relative and outermost first.
+  Never the artifact's own path -- it must stay creatable as a file.
+`plan_artifact_directories` (line 342):: read-only. Per artifact, in sorted
+  order: canonical-path check, coverage by the executing phase's normalized
+  authorized scope, then an `os.lstat` of the artifact path. If anything is
+  already there -- file, symlink, directory, anything -- the artifact yields no
+  plan and is not inspected further, which is what keeps a repeated review's
+  existing artifact untouched. Otherwise `_creatable_anchor` decides the anchor
+  or refuses.
+`_materialize_artifact_directories` (line 410):: opens the anchor with
+  `O_RDONLY | O_DIRECTORY | O_NOFOLLOW` and then creates each level with
+  `os.mkdir(name, 0o755, dir_fd=...)`, descending with another `O_NOFOLLOW`
+  directory descriptor each time. A level that already exists must be a real
+  directory (`os.stat(..., dir_fd=..., follow_symlinks=False)`) and is left
+  exactly as it is. Because every step is `dir_fd`-relative and never follows a
+  link, a component substituted after the plan was taken cannot redirect the
+  creation out of the repository; it is refused by name.
+`prepare_artifact_directories` (line 460):: builds the whole plan, then
+  materialises it, and returns the directories this call created.
+
+`src/workflow_coordinator/operator.py`, `run_serial_hops`:
+
+`own_phase_artifacts` (line 1075):: `artifact_map.get(phase_key, ()) or
+  (durable_artifacts if run.hop_used == 0 else ())`. Deliberately not
+  `phase_artifacts` (line 1063): at the first Hop that value is the
+  Commission-wide artifact projection the prompt needs, and a union must never
+  drive a filesystem effect. The legacy single-phase `--durable-artifact` input
+  belongs to the initial phase, i.e. to whichever phase executes the first Hop,
+  which is why it is admitted only at `run.hop_used == 0`.
+The call (lines 1091-1101):: wrapped so that any
+  `execution_boundary.BoundaryConfigurationError` becomes a named
+  `OperatorPreflightError` ("the declared durable artifact directories of the
+  executing phase could not be prepared: ..."), i.e. a not-started refusal
+  before the provider channel directory is created and before any dispatch.
+
+The comment at the implementation point states the why -- the headless
+permission denial, the false success report, that WFC therefore prepares only
+the authorized parent directories, that this grants the agent nothing, and that
+existence and mutation stay independently verified -- and references
+`WI-WFC-BETA2-RAD-001`, the BUG record, and `anthropics/claude-code` 76867 and
+25441 as indicative external context. It chronicles nothing.
+
+[#invariants]
+== The mandatory safety invariants and their tests
+
+Every row's test fails without the corresponding part of the change. The
+"fails without" column names what has to be removed or reverted for the case to
+fail, which is how each was checked where it could be checked at all.
+
+[cols="1,3,3",options="header"]
+|===
+|# |Invariant |Test, and what its failure depends on
+
+|1
+|Prepared only for already-authorized, concretely named artifact paths of the
+*executing* phase; the first Hop's artifact union must not drive it, so a
+Worker Hop prepares no review directory.
+|`test_operator.py::test_the_first_hops_artifact_union_is_projected_but_never_prepared`
+(the Worker Hop's prompt projects the review artifact and the directory stays
+absent; fails if the call is given `phase_artifacts`),
+`::test_the_worker_hop_alone_prepares_no_review_directory`,
+`test_execution_boundary_dispatch_preflight.py::test_a_worker_hop_prepares_no_other_phases_artifact_directory`
+(production path),
+`test_artifact_directory_preparation.py::test_no_artifact_paths_means_no_filesystem_effect_at_all`
+and `::test_an_artifact_outside_the_executing_phases_authorized_scope_is_refused`
+(fails if the scope-coverage check is dropped).
+
+|2
+|No general directory write grant, no implicit widening of the Commission
+scope or of any grant.
+|`test_artifact_directory_preparation.py::test_the_grant_derived_after_preparation_is_narrower_and_never_wider`
+(`docs` before, `docs/reviews` after; fails if the preparation runs after
+derivation),
+`::test_a_grant_validated_before_the_preparation_stays_valid_and_unchanged`
+(same mounts, still validatable),
+`::test_a_missing_top_level_parent_is_prepared_without_granting_the_repository_root`,
+`::test_an_artifact_outside_the_executing_phases_authorized_scope_is_refused`,
+and the real-`bwrap`
+`test_execution_boundary_dispatch.py::test_reviewer_writes_its_artifact_in_a_prepared_directory_without_creating_one`,
+where the neighbouring `docs/prior.adoc` -- writable under the unprepared
+`docs` grant -- is refused with `EROFS`.
+
+|3
+|Where a private projection exists it is used; under `direct` only empty
+directory structure in the Run's own checkout, never content.
+|`test_artifact_directory_preparation.py::test_direct_mode_needs_no_grant_and_gets_only_empty_directory_structure`
+(empty directory, no grant, no content) and
+`::test_one_missing_parent_level_is_prepared_as_an_empty_directory`;
+under `bubblewrap` the artifact file itself is still written through the
+grant/staged view in the real-`bwrap` case above.
+
+|4
+|No symlink redirection, no traversal, no `.git`, nothing outside the
+repository, nothing below an existing symlink or non-directory, no change to
+protected neighbours; an existing directory untouched; an existing artifact
+file or symlink untouched.
+|`test_artifact_directory_preparation.py::test_every_escape_attempt_is_refused_by_name_and_changes_nothing`
+(eight constellations: symlinked ancestor, `..` at the front, `..` inside,
+absolute, empty, `.git`, file in place of the directory, symlink in place of
+the directory -- each refused with the repository and the outside target
+byte-identical),
+`::test_an_artifact_path_that_already_exists_is_never_touched` (file, symlink,
+directory),
+`::test_an_existing_parent_directory_is_left_exactly_as_it_is`,
+`::test_a_component_substituted_between_the_plan_and_the_creation_is_refused`
+and `::test_a_symlinked_anchor_is_refused_when_the_descriptor_is_opened`
+(these two fail if `O_NOFOLLOW`/`dir_fd` descent is replaced by
+`mkdir(parents=True)`),
+`::test_nothing_is_created_when_any_one_artifact_path_is_unpreparable` (fails
+if planning and creation are interleaved),
+`test_execution_boundary_dispatch_preflight.py::test_an_unpreparable_artifact_directory_refuses_by_name_before_any_dispatch`
+(operator level: nothing created, no channel directory, no dispatch) and
+`::test_an_existing_review_artifact_keeps_its_file_grant_and_is_not_touched`,
+plus `test_operator.py::test_an_existing_review_artifact_is_updated_without_any_preparation`
+(the update path keeps working end to end).
+
+|5
+|No directory creation in a phase not authorized to write the artifact.
+|The scope-coverage refusal above, plus the two Worker-Hop cases in row 1: a
+phase whose own artifact set is empty prepares nothing, and an artifact outside
+the executing phase's `authorized_scope` is refused rather than prepared.
+
+|6
+|An agent's claim is never a mutation: a reviewer that does not write its
+artifact still ends in the same correct mechanical stop.
+|`test_operator.py::test_without_the_preparation_the_same_provider_leaves_the_artifact_absent_and_the_stop_fires`
+-- the identical fake, with the preparation disabled, produces
+`mechanical_preemption:required durable artifact was not changed in the trusted
+commit; trusted_commit:commit intent path has no worktree mutation:
+docs/reviews/broad.adoc`, the qualification's exact stop, while still reporting
+"Review artifact written".
+
+|7
+|No change to bubblewrap isolation, `.git` protection, CommitIntent
+verification or the file-creation authorization; existing FNC behaviour and
+tests stay green unchanged.
+|`execution_boundary.py` is unchanged and no existing test was touched. The
+real-`bwrap` case re-asserts the `.git` mask and the outside-refusal shell
+probes next to the new assertions; the FNC creation-grant cases
+(`test_codex_worker_creates_a_missing_file_below_a_missing_directory`,
+`test_worker_hop_creates_file_exact_scope_entries_below_missing_directories`)
+are untouched and still exercise creation grants with
+`artifact_paths=()`.
+
+|8
+|Codex and other providers stay compatible; the preparation is
+provider-independent; creating a directory is idempotent and retry-safe and
+leaves nothing but empty directories if the Hop fails.
+|`test_execution_boundary_dispatch.py::test_codex_shaped_reviewer_is_unaffected_by_the_artifact_directory_preparation`
+(the same constellation through `CodexCliAdapter` and real `bwrap`),
+`test_artifact_directory_preparation.py::test_preparation_is_idempotent_across_a_retry_and_a_shared_new_directory`
+(a second call reports no creation and changes nothing) and
+`::test_nothing_is_created_when_any_one_artifact_path_is_unpreparable`.
+|===
+
+=== The regression test for the original constellation
+
+`tests/unit/test_operator.py`, `_DirectoryBlindReviewer` with
+`_review_artifact_fixture`: a two-phase Commission whose reviewer phase
+requires `docs/reviews/broad.adoc` while only `docs/` exists in the baseline,
+and a provider fake whose entire contract is the reported behaviour -- it
+writes the artifact *only* when the directory already exists, and reports the
+artifact written either way. It needs no provider, no permission layer and no
+shell to be faithful to the cause.
+
+* `test_a_provider_that_cannot_create_directories_still_writes_its_prepared_review_artifact`:
+  with the preparation, the fake writes, the trusted commit lands exactly
+  `docs/reviews/broad.adoc`, the durable-artifact check passes, the Run
+  completes and the worktree is clean. *Executed (Worker)* against the real
+  `run_serial_hops` loop.
+* `test_without_the_preparation_the_same_provider_leaves_the_artifact_absent_and_the_stop_fires`:
+  with `prepare_artifact_directories` replaced by a no-op, the same fake writes
+  nothing and the Run stops with the qualification's exact text. *Executed
+  (Worker)*, output quoted in row 6 above.
+
+== Behaviour under each boundary mode
+
+*`direct`.* There is no private projection and no writable grant at all
+(`derive_boundary_grant` returns an empty `writable_repository_paths` and
+`creatable_repository_paths` for `direct`, and `prepare_direct` reads nothing
+from the grant). The missing parent directories are therefore created in the
+Run's own checkout, which *is* the provider's workspace in this mode. They are
+empty and Git-invisible; nothing but directory structure is created. This is
+the mode the reported failure occurred in and the mode the correction is aimed
+at.
+
+*`bubblewrap`.* The same preparation runs, in the same place, in the checkout.
+Because it runs before derivation, the artifact's grant becomes its own
+prepared parent directory instead of a higher ancestor -- strictly narrower --
+and the artifact file itself is still written by the provider through that
+grant, with the existing validated mechanisms. A grant derived and validated
+*before* the preparation also stays valid and names the same path afterwards,
+so the ordering is not load-bearing for validity, only for narrowness. The
+existing artifact-directory binding and the existing creation machinery are
+what act on the prepared directory; nothing new was added for this mode. The
+`BUBBLEWRAP` staging path (`prepare_bubblewrap`,
+`execution_boundary.stage`/`carry_back`) is untouched: a declared durable
+artifact is not a creation grant, so no staging decision changes.
+
+*Both modes* share one creation step, and the mode is not an input to it. That
+is deliberate: a mode-dependent preparation would be a second mechanism.
+
+[#gate]
+== The gate, as far as the Worker could run it
+
+* `python3 scripts/wfc_docs_render.py docs` -- *executed (Worker)*: `677
+  file(s) rendered strictly, all passed`, with this report in place.
+* `python3 scripts/wfc_doc_catalog.py generate` then `check` -- *executed
+  (Worker)*: `Informational: 82 unresolved links; 4 Project Memory source_path
+  misses`, `catalog current`, with this report in place. Within the
+  Commission's ceiling of 82 and 4.
+* `make check` (ruff, format check, pytest) -- *not executed*: the Worker
+  sandbox has neither `ruff` nor `pytest` installed and no network to obtain
+  them. This is an agent-local environmental limitation, not a product fact.
+  The Coordinator's task check runs the whole evidence command.
+
+[#live]
+== What could not be tested here, and why
+
+* *Every real-`bwrap` case.* `bwrap --ro-bind / / --tmpfs /tmp /bin/true` in
+  this sandbox fails with `bwrap: No permissions to create new namespace,
+  likely because the kernel does not allow non-privileged user namespaces`.
+  The two new integration cases
+  (`test_reviewer_writes_its_artifact_in_a_prepared_directory_without_creating_one`,
+  `test_codex_shaped_reviewer_is_unaffected_by_the_artifact_directory_preparation`)
+  are written against the existing real-`bwrap` seam in
+  `tests/integration/test_execution_boundary_dispatch.py` and are authoritative
+  only under the Coordinator's task check. The grant-shape assertions inside
+  them (`("docs/reviews",)`, no creation grant) were checked separately in the
+  unit module, which needs no namespace.
+* *The whole test suite.* No `pytest` in the sandbox; the behaviour claims were
+  driven directly against the product modules instead, which exercises the same
+  code but not the same assertions.
+* *`ruff`.* Not installed. Style was kept to the surrounding code by hand.
+* *A live Claude reviewer.* Explicitly not part of this Commission. The
+  operator will run real `robust@v1` Runs with a Claude reviewer and an absent
+  artifact directory, from a wheel built from the integrated change. Until that
+  passes, the BUG record stays open; this report claims no live qualification.
+* *A genuine concurrent substitution race.* The `O_NOFOLLOW`/`dir_fd` descent
+  is proven by occupying the position before the materialisation step runs
+  (`_materialize_artifact_directories` driven directly), not by winning a real
+  race. `execution_boundary.py`'s own standing assumption -- sources must remain
+  stable between validation and execution, and this is not for use with a
+  hostile actor concurrently changing the mount tree -- applies here too; the
+  descriptor discipline narrows that window rather than closing it.
+
+== Follow-up candidates, seen and not implemented
+
+None of these is part of this Commission; none was started.
+
+* *Record the provider result's `permission_denials` in Hop diagnostics.* The
+  Claude CLI's result payload carries denial information that WFC currently
+  drops. Surfacing it as untrusted operational notes beside the staging notes
+  (`AgentExecutionOutcome.diagnostics`) would have turned this investigation
+  from six instrumented Runs into one. Needs a decision on how much untrusted
+  provider text may enter diagnostics.
+* *A reviewer-prompt sentence.* Stating that declared artifact directories
+  already exist, and that a failed write must never be reported as done, is
+  complementary and cheap. It is never a substitute for the deterministic
+  preparation, and it touches the prompt components, which this Commission
+  withholds.
+* *An operator-visible note for an unprepared constellation.* An artifact whose
+  parent position is a symlink or a file is now a named preflight refusal. The
+  Operator Manual's failure-mode chapter does not yet list it by that name.
+* *The F5 interaction, for the record.* With the preparation in place, a
+  declared durable artifact whose only existing ancestor is the repository root
+  no longer reaches `AbsentWritableScopeEntryError` through the dispatch frame:
+  its top-level parent is prepared first and the grant becomes that directory,
+  never the repository root. The refusal itself is unchanged and still fires for
+  a direct `derive_boundary_grant` call (its unit test is untouched). Whether
+  the F5 wording in
+  link:../../backlog/FTR-WFC-EXECUTION-BOUNDARY-FILE-SCOPE-CREATION.adoc[the
+  file-scope-creation record] should be re-dated for this is the maintainer's
+  call, not a defect.

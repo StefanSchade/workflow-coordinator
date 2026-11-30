@@ -1065,6 +1065,41 @@ def run_serial_hops(
             if run.hop_used == 0 and durable_artifacts
             else artifact_map.get(run.phase, ())
         )
+        # The executing phase's OWN declared durable artifacts. Deliberately
+        # not `phase_artifacts` above: at the first Hop that value is the union
+        # of every phase's declared artifacts, which the prompt needs to
+        # project the whole Commission but which must never drive a filesystem
+        # effect -- a Worker Hop would otherwise prepare the reviewer's
+        # artifact directories. The legacy single-phase input belongs to the
+        # initial phase, i.e. to whichever phase executes the first Hop.
+        own_phase_artifacts = artifact_map.get(phase_key, ()) or (
+            durable_artifacts if run.hop_used == 0 else ()
+        )
+        # Claude Code's headless permission layer can deny a compound shell
+        # write that contains `mkdir`, and a reviewer can then report the
+        # artifact as written anyway. WFC therefore prepares ONLY the parent
+        # directories of this phase's own already-authorized artifact paths, in
+        # a trusted way, before the provider is launched; this grants the agent
+        # no write right, and existence and mutation of the artifact itself stay
+        # verified independently. It runs before grant derivation, so the
+        # derived grant sees the prepared constellation and an absent
+        # artifact's directory grant is its own parent rather than a higher
+        # ancestor -- narrower, never broader. Provider-independent by
+        # construction: it is computed from Coordinator state alone.
+        # WI-WFC-BETA2-RAD-001;
+        # docs/backlog/BUG-WFC-CLAUDE-REVIEWER-NEW-ARTIFACT-DIRECTORY.adoc;
+        # indicative external context: anthropics/claude-code 76867, 25441.
+        try:
+            execution_launcher.prepare_artifact_directories(
+                repository=repository,
+                authorized_scope=profile.phases[phase_key].authorized_scope,
+                artifact_paths=own_phase_artifacts,
+            )
+        except execution_boundary.BoundaryConfigurationError as error:
+            raise OperatorPreflightError(
+                "the declared durable artifact directories of the executing phase could not be "
+                f"prepared: {error}"
+            ) from error
         if adapter is None:
             if execution_configuration is None:
                 raise OperatorPreflightError(

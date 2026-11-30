@@ -22,6 +22,19 @@ against the checkout (existing file, existing directory, file to create,
 absent declared durable artifact); `derive_boundary_grant` builds the grant
 from it, and the Front Door uses it read-only to report and refuse an
 unconstructible boundary before a Run is admitted.
+
+`plan_artifact_directories`/`prepare_artifact_directories` are the trusted
+pre-dispatch preparation of the *parent directories* of the executing
+phase's own already-authorized durable artifact paths
+(`WI-WFC-BETA2-RAD-001`,
+`docs/backlog/BUG-WFC-CLAUDE-REVIEWER-NEW-ARTIFACT-DIRECTORY.adoc`). They
+create directory structure only, never content, and grant nothing: the
+Coordinator still decides and validates the paths, the provider still writes
+the file itself, and the artifact's existence and its mutation in the trusted
+commit stay independently verified. The Coordinator calls them before
+`derive_boundary_grant`, so the derived grant sees the prepared
+constellation -- which makes an absent artifact's directory grant narrower
+(its own parent instead of a higher ancestor), never broader.
 """
 from __future__ import annotations
 
@@ -111,6 +124,20 @@ def direct_grant(repository: Path) -> BoundaryGrant:
     return BoundaryGrant(mode=DIRECT, repository=repository)
 
 
+def _canonical_relative_path(entry: str) -> bool:
+    """The one reading of "canonical repository-relative path" (<<mounts>>):
+    non-empty, relative, and without a ``..`` component. Shared by the scope
+    normalization below and by the artifact-directory preparation, so the two
+    cannot drift."""
+    return bool(entry) and not PurePosixPath(entry).is_absolute() and '..' not in PurePosixPath(entry).parts
+
+
+def _contained_in(entry: str, other: str) -> bool:
+    """The one containment rule for canonical repository-relative paths: an
+    entry is covered by another when it is that entry or lies below it."""
+    return entry == other or entry.startswith(f"{other.rstrip('/')}/")
+
+
 def normalized_writable_scope(authorized_scope: Sequence[str]) -> tuple[str, ...]:
     """Drop any entry contained in another, sort the remainder, and refuse a
     scope list that cannot be normalized to a disjoint set (N15).
@@ -129,7 +156,7 @@ def normalized_writable_scope(authorized_scope: Sequence[str]) -> tuple[str, ...
     """
     deduplicated = sorted(set(authorized_scope))
     for entry in deduplicated:
-        if not entry or PurePosixPath(entry).is_absolute() or '..' in PurePosixPath(entry).parts:
+        if not _canonical_relative_path(entry):
             raise BoundaryConfigurationError(
                 f"authorized scope cannot be normalized to a disjoint set: {entry!r} is not a "
                 "canonical repository-relative path"
@@ -137,7 +164,7 @@ def normalized_writable_scope(authorized_scope: Sequence[str]) -> tuple[str, ...
     kept: list[str] = [
         entry for entry in deduplicated
         if not any(
-            entry != other and entry.startswith(f"{other.rstrip('/')}/")
+            entry != other and _contained_in(entry, other)
             for other in deduplicated
         )
     ]
@@ -285,6 +312,186 @@ def classify_writable_scope(
     every_entry = frozenset(authorized_scope)
     known_artifacts = frozenset(artifact_paths)
     return tuple(_classify_scope_entry(repository, entry, known_artifacts, every_entry) for entry in normalized)
+
+
+class ArtifactDirectoryPreparationError(BoundaryConfigurationError):
+    """Named, fail-closed refusal from the trusted pre-dispatch preparation of
+    a declared durable artifact's parent directories: the artifact path is not
+    a canonical repository-relative path, is not covered by the executing
+    phase's authorized scope, names the Git administration, leaves the
+    repository, passes through a symlink or a non-directory, or a parent
+    directory exists as something that is not a real directory."""
+
+
+@dataclass(frozen=True)
+class ArtifactDirectoryPlan:
+    """The read-only decision for one absent declared durable artifact.
+
+    ``anchor`` is the artifact's nearest existing ancestor directory,
+    repository-relative (``""`` for the repository root itself).
+    ``missing_directories`` are exactly that artifact's parent directories
+    that do not exist, repository-relative and outermost first -- never the
+    artifact's own path, which must stay creatable as a file.
+    """
+
+    artifact: str
+    anchor: str
+    missing_directories: tuple[str, ...]
+
+
+def plan_artifact_directories(
+    *,
+    repository: Path,
+    authorized_scope: Sequence[str],
+    artifact_paths: Sequence[str],
+) -> tuple[ArtifactDirectoryPlan, ...]:
+    """Decide, read-only, which parent directories the executing phase's own
+    declared durable artifacts still need; refuse every constellation that
+    cannot be prepared exactly, by name, before anything is created.
+
+    ``artifact_paths`` must be the executing phase's *own* declared durable
+    artifacts: the union the first Hop projects for the prompt would make a
+    Worker Hop prepare a reviewer's directories.
+
+    An artifact that already exists -- a file, a symlink, a directory,
+    anything -- yields no plan and is never inspected further, so an update of
+    an existing review artifact is untouched. For an absent artifact the
+    nearest existing ancestor is found by `execution_boundary._creatable_anchor`,
+    the one existing ``lstat`` walk for exactly this question (never following
+    a symlink, never below ``.git`` or a non-directory, never outside the
+    repository); adding a second walk here is precisely what this must not do.
+    """
+    if not artifact_paths:
+        # A phase with no declared durable artifact of its own -- every Worker
+        # Hop -- has nothing to prepare and nothing to read.
+        return ()
+    scope = normalized_writable_scope(authorized_scope)
+    plans: list[ArtifactDirectoryPlan] = []
+    for artifact in sorted(set(artifact_paths)):
+        if not _canonical_relative_path(artifact):
+            raise ArtifactDirectoryPreparationError(
+                f"declared durable artifact {artifact!r} is not a canonical repository-relative path; "
+                "no parent directory is prepared for it"
+            )
+        if not any(_contained_in(artifact, entry) for entry in scope):
+            raise ArtifactDirectoryPreparationError(
+                f"declared durable artifact {artifact!r} is not covered by the executing phase's "
+                "authorized scope; the preparation never widens the Commission scope"
+            )
+        target = repository / artifact
+        try:
+            os.lstat(target)
+        except (FileNotFoundError, NotADirectoryError):
+            # Not present; the ancestor walk below decides whether anything
+            # can be prepared and names the reason when it cannot (a
+            # not-a-directory ancestor is one of those reasons).
+            pass
+        except OSError as error:
+            raise ArtifactDirectoryPreparationError(
+                f"declared durable artifact {artifact!r} cannot be inspected: {error}"
+            ) from error
+        else:
+            # Already present -- a file, a symlink, a directory, anything. The
+            # preparation has nothing to do and touches nothing, so updating an
+            # existing review artifact keeps working.
+            continue
+        try:
+            anchor = execution_boundary._creatable_anchor(repository, target)
+        except BoundaryConfigurationError as error:
+            raise ArtifactDirectoryPreparationError(
+                f"no parent directory can be prepared for the declared durable artifact "
+                f"{artifact!r}: {error}"
+            ) from error
+        depth = len(anchor.parts) - len(repository.parts)
+        parts = PurePosixPath(artifact).parts
+        missing = tuple("/".join(parts[:index + 1]) for index in range(depth, len(parts) - 1))
+        if missing:
+            anchor_relative = "" if depth == 0 else anchor.relative_to(repository).as_posix()
+            plans.append(ArtifactDirectoryPlan(artifact, anchor_relative, missing))
+    return tuple(plans)
+
+
+def _materialize_artifact_directories(repository: Path, plan: ArtifactDirectoryPlan) -> tuple[str, ...]:
+    """Create one plan's missing directories, descending from its anchor with
+    ``O_DIRECTORY | O_NOFOLLOW`` directory descriptors and ``dir_fd``-relative
+    calls, so no component can be redirected through a symlink substituted
+    between the plan and the creation. An already existing component must be a
+    real directory and is left exactly as it is (idempotent retry)."""
+    anchor = repository / plan.anchor if plan.anchor else repository
+    created: list[str] = []
+    try:
+        descriptor = os.open(anchor, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as error:
+        raise ArtifactDirectoryPreparationError(
+            f"the existing ancestor directory of the declared durable artifact {plan.artifact!r} "
+            f"cannot be opened: {error}"
+        ) from error
+    try:
+        for relative in plan.missing_directories:
+            name = relative.rsplit("/", 1)[-1]
+            try:
+                os.mkdir(name, 0o755, dir_fd=descriptor)
+            except FileExistsError:
+                info = os.stat(name, dir_fd=descriptor, follow_symlinks=False)
+                if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+                    raise ArtifactDirectoryPreparationError(
+                        f"the parent directory {relative!r} of the declared durable artifact "
+                        f"{plan.artifact!r} exists and is not a real directory"
+                    ) from None
+            except OSError as error:
+                raise ArtifactDirectoryPreparationError(
+                    f"the parent directory {relative!r} of the declared durable artifact "
+                    f"{plan.artifact!r} could not be created: {error}"
+                ) from error
+            else:
+                created.append(relative)
+            try:
+                descendant = os.open(
+                    name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=descriptor,
+                )
+            except OSError as error:
+                raise ArtifactDirectoryPreparationError(
+                    f"the prepared parent directory {relative!r} of the declared durable artifact "
+                    f"{plan.artifact!r} is not a traversable real directory: {error}"
+                ) from error
+            os.close(descriptor)
+            descriptor = descendant
+    finally:
+        os.close(descriptor)
+    return tuple(created)
+
+
+def prepare_artifact_directories(
+    *,
+    repository: Path,
+    authorized_scope: Sequence[str],
+    artifact_paths: Sequence[str],
+) -> tuple[str, ...]:
+    """Materialise the missing parent directories of the executing phase's own
+    already-authorized durable artifact paths, and nothing else.
+
+    Why this exists: Claude Code's headless permission layer can deny a
+    compound shell write that contains ``mkdir``, and a reviewer may then
+    report the artifact as written anyway. WFC therefore prepares ONLY the
+    authorized parent directories in a trusted way, before the provider runs.
+    This grants the agent no write right and no directory write grant, and
+    creates no content; existence and mutation of the artifact itself stay
+    independently verified by the Coordinator. See `WI-WFC-BETA2-RAD-001` and
+    `docs/backlog/BUG-WFC-CLAUDE-REVIEWER-NEW-ARTIFACT-DIRECTORY.adoc`;
+    indicative external context: anthropics/claude-code issues 76867 and
+    25441.
+
+    Returns the repository-relative directories this call created, outermost
+    first. The whole read-only plan is built first, so an unpreparable
+    constellation is refused before any directory exists on the host; nothing
+    but empty directories is ever left behind.
+    """
+    created: list[str] = []
+    for plan in plan_artifact_directories(
+        repository=repository, authorized_scope=authorized_scope, artifact_paths=artifact_paths,
+    ):
+        created.extend(_materialize_artifact_directories(repository, plan))
+    return tuple(created)
 
 
 def derive_boundary_grant(

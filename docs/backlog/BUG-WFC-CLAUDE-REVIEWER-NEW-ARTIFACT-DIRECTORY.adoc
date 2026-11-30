@@ -1,7 +1,7 @@
 = BUG-WFC-CLAUDE-REVIEWER-NEW-ARTIFACT-DIRECTORY -- A Claude Reviewer Under The Direct Boundary Does Not Reliably Create A Declared Review Artifact In A Directory That Does Not Exist Yet
 
 Type:: bug -- Level-0 provider behaviour in a `robust@v1` Run (Claude adapter, boundary `direct`), found by the formal skill qualification
-Status:: open; reproduced; root cause established (see below); the correction is commissioned (preparation of the authorized artifact parent directories before the provider Hop), not yet integrated
+Status:: open; reproduced; root cause established (see below); the correction is *implemented* in Commission `wfc-beta2-rad-001` (see <<implementation>>), pending independent acceptance and live Claude qualification
 Current controlling source:: This record; see link:_open.adoc[the active-work manifest] for its card.
 Affected work:: `robust@v1` with `independent_reviewer` bound to `claude_cli`, a declared review artifact whose parent directory is absent from the baseline, `boundary: direct`. Not part of `0.1.0b1`.
 Not authorized here:: Any widening of agent rights, any directory write grant, any weakening of the durable-artifact requirement, the trusted commit, the Execution Boundary or the skill.
@@ -83,6 +83,51 @@ as done; that is complementary and never a substitute.
 Other options considered: documenting the directory as a baseline requirement (a
 known limitation, not a correction); allowing `mkdir` for the agent (widens agent
 rights, not authorized); a prompt-only instruction (not deterministic).
+
+[#implementation]
+== Implementation (Commission `wfc-beta2-rad-001`, WI-WFC-BETA2-RAD-001)
+
+Implemented, not yet independently accepted and not yet qualified against a
+live Claude reviewer. The operator will run real Runs from a wheel built from
+the integrated change; until then this record stays open.
+
+* `execution_launcher.plan_artifact_directories` decides, read-only, which
+  parent directories the executing phase's own declared durable artifacts
+  still need, and refuses by name every constellation that cannot be prepared
+  exactly (not a canonical repository-relative path, outside the phase's
+  authorized scope, `.git`, outside the repository, below a symlink or a
+  non-directory). It reuses `execution_boundary._creatable_anchor` -- the one
+  existing `lstat` walk for this question -- rather than adding a second one.
+* `execution_launcher.prepare_artifact_directories` materialises exactly those
+  directories, descending from the plan's anchor with
+  `O_DIRECTORY | O_NOFOLLOW` directory descriptors and `dir_fd`-relative
+  calls, so a component substituted after the plan cannot redirect it. It
+  creates directory structure only, never content, and is idempotent.
+* `operator.py`'s per-Hop dispatch frame calls it for
+  `own_phase_artifacts` -- the executing phase's own set, deliberately not the
+  Commission-wide `phase_artifacts` projection the first Hop's prompt
+  needs -- before `derive_boundary_grant`. Running first means the derived
+  grant sees the prepared constellation, so an absent artifact's directory
+  grant is its own parent instead of a higher ancestor: narrower, never
+  broader. No agent right, no directory write grant and no scope change is
+  introduced, and the artifact's existence and its mutation in the trusted
+  commit stay independently verified -- a reviewer that does not write its
+  artifact still ends in the same correct mechanical stop.
+* Provider-independent (computed from Coordinator state alone; no adapter
+  reads it) and mode-independent at the creation step: under `direct` there is
+  no private projection, so the empty, untracked directories are created in
+  the Run's own checkout, which is the provider's workspace by definition;
+  under `bubblewrap` the existing artifact-directory binding then applies to
+  the prepared directory.
+* Tests: `tests/unit/test_artifact_directory_preparation.py`,
+  the `WI-WFC-BETA2-RAD-001` cases in
+  `tests/unit/test_execution_boundary_dispatch_preflight.py`,
+  `tests/unit/test_operator.py` (the original failure constellation as a
+  regression, with and without the preparation) and
+  `tests/integration/test_execution_boundary_dispatch.py` (real `bwrap`,
+  Claude-shaped and Codex-shaped).
+* Report: link:../warm_storage/post-beta-planning/wfc_beta2_rad_report.adoc[the
+  implementation report].
 
 == Reproduction
 

@@ -17,6 +17,7 @@ from types import MappingProxyType
 import pytest
 
 from workflow_coordinator.model import (
+    DurableArtifact,
     ExecutionBinding,
     RepositoryPolicy,
     RunExecutionConfiguration,
@@ -413,3 +414,204 @@ def test_boundary_authentication_path_cannot_be_set_by_a_child_processs_own_envi
             os.environ.pop("WFC_BOUNDARY_AUTHENTICATION_PATH", None)
         else:
             os.environ["WFC_BOUNDARY_AUTHENTICATION_PATH"] = before
+
+
+# -- WI-WFC-BETA2-RAD-001: the artifact-directory preparation in the real
+# dispatch frame (BUG-WFC-CLAUDE-REVIEWER-NEW-ARTIFACT-DIRECTORY) -----------
+
+_RAD_ARTIFACT = "docs/reviews/broad.adoc"
+
+
+def _rad_configuration() -> RunExecutionConfiguration:
+    """Both roles bound, so a reviewer-phase Hop reaches grant derivation."""
+    return RunExecutionConfiguration(
+        schema_version=1,
+        bindings=MappingProxyType({
+            WorkflowRole.WORKER: ExecutionBinding("claude_cli", "fixture-model", "high"),
+            WorkflowRole.INDEPENDENT_REVIEWER: ExecutionBinding("claude_cli", "fixture-model", "high"),
+        }),
+        boundary="bubblewrap",
+    )
+
+
+def _reviewer_phase(scope: tuple[str, ...]):
+    return replace(
+        phase({"accept": route("complete")}, role="independent_reviewer", review="gate"),
+        authorized_scope=scope, durable_artifact=DurableArtifact.REQUIRED,
+    )
+
+
+def _rad_run(workflow, baseline: str, *, scope: tuple[str, ...], initial_phase: str):
+    return new_run(
+        WorkItem(
+            2, "WI-WFC-BETA2-RAD-001", "fixture", "profile.yml", "repo", scope, initial_phase, 2,
+            {WorkflowRole.WORKER: "fixture worker",
+             WorkflowRole.INDEPENDENT_REVIEWER: "fixture reviewer"},
+        ),
+        workflow,
+        RepositoryPolicy(3, "policy", "1", ("repo",), ("governance",), scope, 5, ("edit", "commit"), {}),
+        run_id="RUN-RAD",
+        baseline_head=baseline,
+        boundary="bubblewrap",
+    )
+
+
+_RAD_PERSONAS = {
+    WorkflowRole.WORKER: "fixture worker",
+    WorkflowRole.INDEPENDENT_REVIEWER: "fixture reviewer",
+}
+
+
+def _rad_serial_hops(run, workflow, repository, state, association, **extra):
+    return run_serial_hops(
+        run, workflow, repository, {},
+        state_root=state, association=association,
+        agent_operating_contract=load_agent_operating_contract(), task_payload="task",
+        governing={}, personas=_RAD_PERSONAS, timeout_seconds=1,
+        executable="fake-provider-never-reached",
+        execution_configuration=_rad_configuration(),
+        **extra,
+    )
+
+
+def test_the_reviewer_phases_own_artifact_directory_is_prepared_before_grant_derivation(
+    tmp_path, monkeypatch,
+):
+    """The ordering the correction depends on: the trusted preparation runs
+    before ``derive_boundary_grant``, so the grant is derived against the
+    prepared constellation (and an absent artifact's directory grant is its
+    own parent, not a higher ancestor). Observed by recording what the real
+    derivation saw, not by reading the source."""
+    repository = _repository(tmp_path)
+    (repository / "docs").mkdir()
+    (repository / "docs" / "prior.adoc").write_text("a prior record\n")
+    _git(repository, "add", ".")
+    _git(repository, "commit", "-m", "test: add docs")
+    baseline = _git(repository, "rev-parse", "HEAD")
+    workflow = profile({"review": _reviewer_phase((_RAD_ARTIFACT,))})
+    run = _rad_run(workflow, baseline, scope=(_RAD_ARTIFACT,), initial_phase="review")
+    state = tmp_path / "state"
+    association = register_checkout(state, repository)
+
+    from workflow_coordinator import operator as operator_module
+
+    observed: list[tuple[bool, tuple[str, ...]]] = []
+    real = operator_module.execution_launcher.derive_boundary_grant
+
+    def recording(**kwargs):
+        grant = real(**kwargs)
+        observed.append(((repository / "docs" / "reviews").is_dir(), grant.writable_repository_paths))
+        return grant
+
+    monkeypatch.setattr(operator_module.execution_launcher, "derive_boundary_grant", recording)
+    monkeypatch.setattr(operator_module.shutil, "which", lambda name: None)
+
+    with pytest.raises(OperatorPreflightError, match="bwrap"):
+        _rad_serial_hops(
+            run, workflow, repository, state, association,
+            durable_artifacts_by_phase={"review": (_RAD_ARTIFACT,)},
+        )
+    assert observed == [(True, ("docs/reviews",))]
+    assert (repository / "docs" / "reviews").is_dir()
+    assert list((repository / "docs" / "reviews").iterdir()) == []
+    assert not (repository / _RAD_ARTIFACT).exists()
+    assert _git(repository, "status", "--porcelain", "--untracked-files=all") == ""
+
+
+def test_a_worker_hop_prepares_no_other_phases_artifact_directory(tmp_path, monkeypatch):
+    """Invariant: only the *executing* phase's own declared artifacts are
+    prepared. The Worker Hop of a Commission whose reviewer phase declares a
+    review artifact must leave the review directory absent."""
+    repository = _repository(tmp_path)
+    (repository / "docs").mkdir()
+    (repository / "docs" / "prior.adoc").write_text("a prior record\n")
+    _git(repository, "add", ".")
+    _git(repository, "commit", "-m", "test: add docs")
+    baseline = _git(repository, "rev-parse", "HEAD")
+    workflow = profile({
+        "work": replace(phase({"review": route("goto", "review")}), authorized_scope=("src",)),
+        "review": _reviewer_phase((_RAD_ARTIFACT,)),
+    })
+    run = _rad_run(workflow, baseline, scope=("src", _RAD_ARTIFACT), initial_phase="work")
+    state = tmp_path / "state"
+    association = register_checkout(state, repository)
+
+    from workflow_coordinator import operator as operator_module
+    monkeypatch.setattr(operator_module.shutil, "which", lambda name: None)
+
+    with pytest.raises(OperatorPreflightError, match="bwrap"):
+        _rad_serial_hops(
+            run, workflow, repository, state, association,
+            durable_artifacts_by_phase={"review": (_RAD_ARTIFACT,)},
+        )
+    assert not (repository / "docs" / "reviews").exists()
+    assert sorted(p.name for p in (repository / "docs").iterdir()) == ["prior.adoc"]
+
+
+def test_an_unpreparable_artifact_directory_refuses_by_name_before_any_dispatch(tmp_path, monkeypatch):
+    """A declared artifact whose parent position is a symlink out of the
+    repository is a named, fail-closed preflight refusal: nothing is created,
+    the symlink target outside the repository is untouched, the per-invocation
+    channel directory is never created and no Hop is dispatched."""
+    repository = _repository(tmp_path)
+    outside = tmp_path / "outside-tree"
+    outside.mkdir()
+    (repository / "docs").mkdir()
+    (repository / "docs" / "reviews").symlink_to(outside, target_is_directory=True)
+    _git(repository, "add", ".")
+    _git(repository, "commit", "-m", "test: add a symlinked review directory")
+    baseline = _git(repository, "rev-parse", "HEAD")
+    workflow = profile({"review": _reviewer_phase((_RAD_ARTIFACT,))})
+    run = _rad_run(workflow, baseline, scope=(_RAD_ARTIFACT,), initial_phase="review")
+    state = tmp_path / "state"
+    association = register_checkout(state, repository)
+    monkeypatch.delenv("WFC_BOUNDARY_AUTHENTICATION_PATH", raising=False)
+
+    with pytest.raises(OperatorPreflightError, match="could not be prepared.*symlink"):
+        _rad_serial_hops(
+            run, workflow, repository, state, association,
+            durable_artifacts_by_phase={"review": (_RAD_ARTIFACT,)},
+        )
+    assert list(outside.iterdir()) == []
+    run_root = state / "checkouts" / association.checkout_id
+    assert not (run_root / "dispatch.json").exists()
+    channel_root = run_root / "provider-channel"
+    assert not channel_root.exists() or not any(channel_root.iterdir())
+
+
+def test_an_existing_review_artifact_keeps_its_file_grant_and_is_not_touched(tmp_path, monkeypatch):
+    """The repeated-review path must be unaffected: with the artifact already
+    present the preparation does nothing and the derived grant is still the
+    existing *file* (staged view, validated copy-back), not its directory."""
+    repository = _repository(tmp_path)
+    (repository / "docs" / "reviews").mkdir(parents=True)
+    (repository / _RAD_ARTIFACT).write_text("the previous review\n")
+    _git(repository, "add", ".")
+    _git(repository, "commit", "-m", "test: add an existing review artifact")
+    baseline = _git(repository, "rev-parse", "HEAD")
+    workflow = profile({"review": _reviewer_phase((_RAD_ARTIFACT,))})
+    run = _rad_run(workflow, baseline, scope=(_RAD_ARTIFACT,), initial_phase="review")
+    state = tmp_path / "state"
+    association = register_checkout(state, repository)
+
+    from workflow_coordinator import operator as operator_module
+
+    observed: list[tuple[str, ...]] = []
+    real = operator_module.execution_launcher.derive_boundary_grant
+
+    def recording(**kwargs):
+        grant = real(**kwargs)
+        observed.append(grant.writable_repository_paths)
+        return grant
+
+    monkeypatch.setattr(operator_module.execution_launcher, "derive_boundary_grant", recording)
+    monkeypatch.setattr(operator_module.shutil, "which", lambda name: None)
+
+    with pytest.raises(OperatorPreflightError, match="bwrap"):
+        _rad_serial_hops(
+            run, workflow, repository, state, association,
+            durable_artifacts_by_phase={"review": (_RAD_ARTIFACT,)},
+        )
+    assert observed == [(_RAD_ARTIFACT,)]
+    assert (repository / _RAD_ARTIFACT).read_text() == "the previous review\n"
+    assert _git(repository, "status", "--porcelain", "--untracked-files=all") == ""
