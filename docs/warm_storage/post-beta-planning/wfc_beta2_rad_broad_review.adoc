@@ -1,0 +1,286 @@
+= Preparing the authorized artifact parent directories before the provider Hop | Independent broad review
+
+Maturity::  review record
+Authority:: informative. The Finding proposals below are authoritative for this
+Run only once the Coordinator has allocated them. Review acceptance is
+acceptance at Run level. It is not publication, release approval, Runtime
+promotion, live qualification or closure of the BUG record; those stay with the
+maintainer and the operator.
+Owns::      The independent broad-review verdicts of `WI-WFC-BETA2-RAD-001`.
+
+[[pass-h002]]
+== H002 verdict
+
+Disposition:: *Changes required.* Two blocking findings, both reproduced by
+execution in this pass. The design is sound and every mandatory safety
+invariant that could be attacked here holds; the candidate nevertheless cannot
+pass its own gate.
+WorkItem:: `WI-WFC-BETA2-RAD-001`
+Run / Hop:: `RUN-275e36b575494f4ab883603c047bc757` / `H002` (`broad_review`,
+independent reviewer, gate, blocking-only, `finding_authority: [resolve]`)
+Invocation:: `INV-6cd37069e9504c3d9afc1c0a5f5b788e`
+Reviewed range:: `c6b90ab0c35ad3839cc7887bda846120cd769483..2e062e3c1aa8771de8d098df78ad3ba7acf91ac5`
+(the whole candidate, one commit), measured against the task text, the BUG
+record and `FTR-WFC-EXECUTION-BOUNDARY-FILE-SCOPE-CREATION`.
+Date:: 2026-11-30.
+Candidate:: 10 paths -- two source modules (`execution_launcher.py`,
+`operator.py`), four test modules (one new), three documentation records (the
+BUG record, its `_open` card, the technical-model component view) and the
+link:wfc_beta2_rad_report.adoc[implementation report]. No change to
+`execution_boundary.py`, the adapters, `slice4.py`, `.wfc/`, `.github/`,
+scripts, `Makefile`, `pyproject.toml`, the skill sources or the prompts.
+
+=== 1. How this pass was executed
+
+The agent sandbox has no `pytest`, no `ruff` and no offline test-inputs bundle,
+and `bwrap` cannot create user namespaces. Two of those limits were removed for
+this pass: `pytest` 9.2.0 and `ruff` 0.17.6 were installed into a throwaway
+virtual environment outside the checkout, so the suite and the linter did run
+here. They are exploratory results, not Coordinator-trusted evidence; the
+Coordinator's `make check-docs` remains the authority.
+
+To separate product failures from sandbox failures, the same subset was run
+against a clone of the Commission baseline `c6b90ab` and the failure sets were
+compared:
+
+[cols="3,1,1",options="header"]
+|===
+| Subset `tests/unit tests/integration tests/architecture` (`--wfc-partial`) | baseline `c6b90ab` | candidate `2e062e3`
+
+| failing node ids | 92 | 95
+|===
+
+All 92 baseline failures are environmental (no `bwrap` namespaces, no provider
+executables, no offline bundle for the wheel-build and installed-identity
+cases) and recur unchanged. Of the three candidate-only failures, two are the
+new real-`bwrap` cases in `tests/integration/test_execution_boundary_dispatch.py`
+and fail with the same `execution boundary failed before the provider started`
+as every pre-existing case in that module -- environmental, not assessed here.
+The third is a genuine product failure (finding 1).
+
+Beyond the suite, the preparation was attacked directly against
+`execution_launcher.prepare_artifact_directories` and
+`derive_boundary_grant`/`validate_grant`, and the dispatch frame was driven
+through the real `operator.run_serial_hops` loop.
+
+=== 2. Blocking findings
+
+[[rad-f-union]]
+==== Finding 1 (blocking) -- the executing phase's own artifact set is not what the preparation receives, and the candidate's own test for it fails
+
+`operator.py` selects the set to prepare as
+
+[source,python]
+----
+own_phase_artifacts = artifact_map.get(phase_key, ()) or (
+    durable_artifacts if run.hop_used == 0 else ()
+)
+----
+
+`or` makes the legacy, Commission-wide `durable_artifacts` list the fallback
+for *any* executing phase whose own mapped set is empty, not only for the
+legacy-input mode it is meant to serve. At Hop 0 a Worker phase that declares
+no artifact of its own therefore receives the *reviewer's* artifact -- exactly
+the union the task's NOTE forbids as the driver of a filesystem effect.
+
+Reproduced twice.
+
+. `tests/unit/test_operator.py::test_the_first_hops_artifact_union_is_projected_but_never_prepared`
+  -- the candidate's own test for this invariant -- fails deterministically,
+  in isolation and in the module, with
++
+[listing]
+----
+OperatorPreflightError: the declared durable artifact directories of the
+executing phase could not be prepared: declared durable artifact
+'docs/reviews/broad.adoc' is not covered by the executing phase's authorized
+scope; the preparation never widens the Commission scope
+----
++
+raised at `src/workflow_coordinator/operator.py:1099` during the *Worker* Hop.
+The scope-coverage check catches the artifact and the whole Run dies in
+preflight. Nothing environmental is involved, so the full suite in
+`make check-docs` cannot pass and the acceptance criteria "existing tests
+unchanged and green" and "the evidence command passes" are violated.
+
+. The same constellation with one change -- the Worker phase's own
+  `authorized_scope` covering `docs`, as a real Commission's worker scope
+  commonly does -- does not fail closed but *performs the forbidden effect*.
+  Driven through `operator.run_serial_hops` with the candidate's own
+  directory-blind fake, stopped after the Worker Hop:
++
+[listing]
+----
+hops executed: 1 hop_used: 1
+review directory created during the WORKER Hop: True
+docs listing after the worker Hop: ['prior.adoc', 'reviews']
+----
++
+That is a reproduced violation of mandatory safety invariant (1): "a Worker Hop
+must not cause the review directories to be created."
+
+Reachability, stated fairly: the production Front Door rejects
+`WorkItem.durable_artifacts` together with `--durable-artifact`
+(`operator.py:542`), and `wfc resume` passes `durable_artifacts=()`, so no
+current CLI path supplies both inputs at once. The defect sits at the
+`run_serial_hops` seam, which is the production serial driver and which the
+candidate's own test exercises in exactly this way. The blocking character does
+not rest on CLI reachability: a committed test fails, and the invariant the
+task made mandatory is demonstrably not established by construction.
+
+A materially simpler alternative, which makes the invariant hold by
+construction and keeps the legacy single-phase semantics the comment describes,
+is to let the legacy input apply only when there is no per-phase mapping at
+all, for example
+`artifact_map.get(phase_key, ()) if artifact_map else (durable_artifacts if run.hop_used == 0 else ())`.
+Whether the committed test or the expression is the thing to change is the
+correction Hop's call; both readings cannot be satisfied at once, and the
+report's own invariant-1 row cites this failing test as the proof of the
+invariant.
+
+[[rad-f-f821]]
+==== Finding 2 (blocking) -- `ruff check .` is not clean: undefined name in a new test
+
+[listing]
+----
+F821 Undefined name `checkout`
+  --> tests/integration/test_execution_boundary_dispatch.py:1319
+----
+
+`ruff check .` on the Commission baseline reports `All checks passed!`; on the
+candidate it reports this one error, so the lint step of the evidence command
+fails and the acceptance criterion "`ruff check .` is clean" is violated.
+
+The line is the last assertion of the new
+`test_codex_shaped_reviewer_is_unaffected_by_the_artifact_directory_preparation`:
+
+[source,python]
+----
+assert sorted(p.name for p in (checkout / "tools").iterdir()) == ["gen"]
+----
+
+`checkout` is a local of unrelated functions elsewhere in the module
+(lines 929-1110) and is not bound here; `tools/gen` belongs to the file-creation
+cases, not to this one. On a host where `bwrap` works, the test would reach this
+line and raise `NameError`, so the Codex-compatibility case does not actually
+assert what the report credits it with. The assertion appears to be copy-paste
+residue and has no meaning in this test.
+
+=== 3. What was verified and holds
+
+Each item below was executed in this pass, not read.
+
+Safety invariants under direct attack::
+`prepare_artifact_directories` was attacked with a symlinked ancestor pointing
+out of the repository, `..` at the front, an absolute path, a `.git` path, a
+`.git` path with an unrelated scope, a regular file in place of an ancestor
+directory, an artifact position already occupied by a file, a directory, a live
+symlink and a dangling symlink, an artifact outside the executing phase's
+scope, and a mixed batch whose unpreparable member sorts last. Every refusal is
+named and fail-closed; the outside target stays empty; `.git` stays intact; the
+in-place file keeps its content; an existing artifact of any type is not
+touched; an existing parent directory is left as it is; a repeated call creates
+nothing (`()`); only empty directories with mode `0755` are produced; and
+because the whole plan is built before any `mkdir`, the preparable member of a
+refused batch is not created either.
+No grant widening::
+Under `bubblewrap` the grant derived *after* the preparation is strictly
+narrower than the one derived before it -- `('docs',)` becomes
+`('docs/reviews',)`, `creatable_repository_paths` stays `()` -- and a grant
+derived *before* the preparation still validates afterwards with byte-identical
+mounts. The ordering choice (prepare, then derive) is therefore the correct
+one, and the preflight test observes it through the real derivation rather than
+by reading the source.
+Direct mode::
+`direct_grant` is unchanged and carries no repository paths; the preparation
+creates the empty directory in the Run's own checkout, which is the provider's
+workspace by definition, and leaves no content.
+Reuse, not a second mechanism::
+The preparation calls `execution_boundary._creatable_anchor` -- the one existing
+`lstat` walk -- and the containment and canonical-path predicates factored out
+of `normalized_writable_scope`. That refactor is behaviour-preserving:
+`entry != other and _contained_in(entry, other)` reduces to the original
+`entry != other and entry.startswith(other.rstrip('/') + '/')`, and the
+messages are unchanged. Creation descends with `O_DIRECTORY | O_NOFOLLOW`
+descriptors and `dir_fd`-relative calls; no second creation implementation and
+no parallel authorization mechanism was added.
+Integration point and provider independence::
+There is exactly one `derive_boundary_grant` call site (`operator.py:1130`) and
+the preparation sits above it, before the `adapter is None` split, so it is
+reached on the production and the injected-adapter path alike and no adapter
+reads it. `slice4.py` only forwards a grant; both adapters' `direct_grant`
+fallback is untouched.
+The unwritten-artifact stop::
+`test_operator.py::test_without_the_preparation_the_same_provider_leaves_the_artifact_absent_and_the_stop_fires`
+passes: the identical fake, with the preparation disabled, leaves the artifact
+absent, still reports it written, and the Run ends in
+`mechanical_preemption:` with both `commit intent path has no worktree
+mutation` and `required durable artifact was not changed in the trusted
+commit`. Invariant (6) holds.
+The regression constellation::
+`test_a_provider_that_cannot_create_directories_still_writes_its_prepared_review_artifact`
+and the update-path case pass. The directory-blind fake is a faithful encoding
+of the reported behaviour: it writes only when the directory already exists and
+claims success either way.
+No existing test weakened::
+The only change to an existing test file is one import line; 910 added lines,
+one deleted line, no test removed, skipped, renamed or relaxed.
+Scope and discipline::
+All 10 changed paths are inside the authorized scope; the index is untouched;
+no stray file was left in the checkout; `git status --short -uall` shows only
+the host sandbox's placeholder dotfiles. The CommitIntent of `H001` matches the
+change set exactly, one plain path per element.
+Comments and documentation::
+The comments at both implementation points state why the preparation exists
+(headless denial of a compound `mkdir` write, a reviewer reporting success
+anyway, trusted preparation granting nothing, independent verification kept)
+and reference `WI-WFC-BETA2-RAD-001`, the BUG record and the two indicative
+upstream issues, without chronicling the incident. The BUG record keeps its
+observed and root-cause sections and gains an implementation section with the
+correct status; the `_open` card and the component-view prose and table row are
+consistent with the code, including dropping the `pure` effects claim for
+`execution_launcher.py`.
+Documentation gates::
+`scripts/wfc_docs_render.py docs` reports `677 file(s) rendered strictly, all
+passed` for the candidate and `678 ... all passed` with this record added.
+`scripts/wfc_doc_catalog.py check` reports `82 unresolved links; 4 Project
+Memory source_path misses` in both states -- exactly the Commission ceiling, no
+additions. It reports `catalog current` for the candidate and `catalog drifted`
+once this record exists, with `added:` naming only this record; the catalog
+itself lives under the ignored `build/`, which is outside this Hop's authorized
+scope and was deliberately not regenerated.
+
+=== 4. Non-blocking observations
+
+. The two new real-`bwrap` integration cases call `prepare_artifact_directories`
+  themselves, with the comment "Exactly what operator.py's dispatch frame does,
+  in its order", because `run_real_one_hop` has no dispatch frame. The ordering
+  under `bubblewrap` is therefore proven at the unit and preflight level and
+  only simulated at the real-`bwrap` level. That is a reasonable use of the
+  existing seam, but the comment overstates it slightly.
+. Invariant (1)'s production-path proof rests on
+  `test_a_worker_hop_prepares_no_other_phases_artifact_directory`, which
+  exercises only the mapped-only constellation. The mixed constellation of
+  finding 1 has no passing test in either reading.
+. The report's "Standing of every claim" section is commendably honest that
+  `pytest` and `ruff` did not run in the Worker sandbox. Both findings above are
+  precisely what those two commands would have surfaced; it is worth noting that
+  `pytest` and `ruff` were obtainable in this sandbox from the package index,
+  which is the cheaper way to avoid a three-Hop correction next time.
+. `_materialize_artifact_directories` opens a descriptor on the deepest created
+  directory and immediately closes it in the `finally` block. Harmless, and it
+  does buy the "is a traversable real directory" check; mentioned only so it is
+  not mistaken for an oversight.
+. Follow-up candidates named in the report (recording `permission_denials` in
+  Hop diagnostics, an optional reviewer-prompt sentence) are correctly left
+  unimplemented.
+
+=== 5. What this pass could not establish
+
+* The required suite as a whole. No offline test-inputs bundle is present, so
+  `tests/conftest.py` refuses a required run; everything above is a
+  `--wfc-partial` subset.
+* Any real-`bwrap` behaviour. `bwrap` cannot create user namespaces in this
+  sandbox, which is why all 92 baseline failures and the two new integration
+  cases are reported as environmental rather than assessed.
+* Live Claude behaviour. Explicitly not part of this Commission.
