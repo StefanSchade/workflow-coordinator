@@ -165,7 +165,7 @@ def _yaml(data: Mapping[str, Any]) -> str:
 
 def _task_text(request: Any) -> str:
     task = request.task
-    escalation = task.escalation_default.rstrip("\n")
+    escalation = task.escalation_default.rstrip("\r\n")
     return (
         f"# {task.title}\n\n{task.body}\n\n## Acceptance\n\n{task.acceptance}\n\n"
         f"## Withheld authority\n\n{task.withheld_authority}\n\n## Default escalation\n\n{escalation}\n"

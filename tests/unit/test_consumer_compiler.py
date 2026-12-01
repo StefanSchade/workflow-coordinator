@@ -128,8 +128,16 @@ default_execution:
 """
 
 
-@pytest.mark.parametrize("escalation", ["Plain escalation.", "|\n    Literal escalation.\n", "|+\n    Literal escalation.\n\n"])
-def test_compiled_task_has_one_final_newline(repository: Path, escalation: str) -> None:
+@pytest.mark.parametrize(
+    ("escalation", "expected"),
+    [
+        ("Plain escalation.", "Plain escalation."),
+        ("|\n    Literal escalation.\n", "Literal escalation."),
+        ("|+\n    Literal escalation.\n\n", "Literal escalation."),
+        ('"First line.\\r\\nSecond line.\\r\\n\\r\\n"', "First line.\r\nSecond line."),
+    ],
+)
+def test_compiled_task_has_one_final_newline(repository: Path, escalation: str, expected: str) -> None:
     head = git(repository, "rev-parse", "HEAD")
     text = simple_request_text(head).replace(
         "Use a typed scope escalation when another path is needed.", escalation,
@@ -141,7 +149,7 @@ def test_compiled_task_has_one_final_newline(repository: Path, escalation: str) 
         "## Acceptance\n\nThe compiled bundle admits without a provider call.\n\n"
         "## Withheld authority\n\nNothing outside the requested scope is authorized.\n\n"
         "## Default escalation\n\n"
-        + ("Plain escalation." if escalation.startswith("Plain") else "Literal escalation.")
+        + expected
         + "\n"
     )
 
