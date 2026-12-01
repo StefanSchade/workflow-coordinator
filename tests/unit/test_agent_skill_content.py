@@ -207,7 +207,10 @@ def test_reference_files_are_linked_one_level_deep_and_line_bounded():
     for reference in REFERENCE_FILES:
         assert f"references/{reference.name}" in skill_text
         lines = reference.read_text(encoding="utf-8").splitlines()
-        assert len(lines) <= 200
+        # WI-WFC-DEPENDENCY-DISCOVERY-001 raised this ceiling from 200 to 225
+        # for setup.md's new dependency-discovery guidance; it is a bound,
+        # not a target, for every reference file.
+        assert len(lines) <= 225
         opening = "\n".join(lines[:6])
         assert "Operator Manual" in opening, f"{reference.name} must open citing the Operator Manual"
 
@@ -1024,3 +1027,80 @@ def test_the_clarification_is_host_neutral():
     for host in ("Claude", "Codex", "claude_cli", "codex_cli"):
         assert host not in authorization, f"the Authorization rules name the host {host!r}"
         assert host not in loop, f"the loop names the host {host!r}"
+
+
+# ==========================================================================
+# WI-WFC-DEPENDENCY-DISCOVERY-001: before a new consumer's first Run, the
+# skill must point at reading what the repository already documents --
+# never a guess -- and at a read-only, no-provider-Hop check of tool
+# visibility and executability, reported once to the maintainer rather than
+# discovered piecemeal across Hops. These guards pin the section's presence,
+# its sources, its boundary and its reuse of the existing preparation
+# mechanisms; none pins a whole sentence.
+# ==========================================================================
+
+DEPENDENCY_DISCOVERY_HEADING = "## Dependency discovery before a first Run"
+
+
+def _dependency_discovery_section() -> str:
+    return _setup_section(DEPENDENCY_DISCOVERY_HEADING)
+
+
+def test_dependency_discovery_section_exists_and_is_linked_from_the_loop():
+    skill_text = SKILL_FILE.read_text(encoding="utf-8")
+    assert "references/setup.md" in skill_text
+    setup_text = (SKILL_ROOT / "references/setup.md").read_text(encoding="utf-8")
+    assert DEPENDENCY_DISCOVERY_HEADING in setup_text
+
+
+def test_dependency_discovery_names_every_documented_source():
+    section = _dependency_discovery_section()
+    assert "Before a new consumer's first `wfc plan` or `wfc run`" in section
+    for source in (
+        "README",
+        "developer guide",
+        "build file",
+        "dependency manifest",
+        "CI configuration",
+        "`AGENTS.md`",
+        "`CLAUDE.md`",
+        "`docs/operator-notes.md`",
+    ):
+        assert source in section, f"dependency discovery drops the source {source!r}"
+
+
+def test_dependency_discovery_distinguishes_documented_from_assumed():
+    section = _dependency_discovery_section()
+    assert "read what it already documents instead of assuming it" in section
+    assert "distinct from your own assumption" in section
+
+
+def test_dependency_discovery_verification_is_read_only_and_no_hop():
+    section = _dependency_discovery_section()
+    assert "without a provider Hop" in section
+    assert "command -v TOOL" in section
+    assert "TOOL --version" in section
+    assert "read-only" in section
+    assert "cannot guarantee dispatch inside the Execution Boundary" in section
+
+
+def test_dependency_discovery_reuses_existing_mechanisms_not_a_new_one():
+    section = _dependency_discovery_section()
+    assert "checkout_preparation_hook" in section
+    assert "WFC_PREPARE_PATH_PREPEND" in section
+    assert "parallel dependency manager" in section
+    assert "Never install or change the host without authorization" in section
+
+
+def test_dependency_discovery_ends_in_one_aggregated_report():
+    section = _dependency_discovery_section()
+    assert "one report to the maintainer before the first Run" in section
+
+
+def test_dependency_discovery_section_names_no_consumer_specific_token():
+    """The generic-skill guard above already covers this across every file;
+    this is a tighter, section-scoped restatement so the guidance cannot
+    regress by naming this repository's own build tool or test runner."""
+    section = _dependency_discovery_section()
+    for token in CONSUMER_SPECIFIC_TOKENS:
+        assert token not in section, f"dependency discovery names consumer-specific token {token!r}"

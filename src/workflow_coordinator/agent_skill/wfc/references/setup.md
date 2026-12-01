@@ -81,6 +81,29 @@ and verify the path names a readable file or directory meeting the Runtime's mou
 requirements. Ask for missing configuration. Never guess a path or read or print credentials.
 Boundary preparation can still fail at dispatch.
 
+## Dependency discovery before a first Run
+
+Before a new consumer's first `wfc plan` or `wfc run`, read what it already
+documents instead of assuming it: README, developer guide, build file,
+dependency manifest, CI configuration, `AGENTS.md`, `CLAUDE.md`, and
+`docs/operator-notes.md` where present (*Consumer operator notes* below).
+Record a documented version, required executable or declared command as
+such, distinct from your own assumption.
+
+Verify only what the launch shell lets you check without a provider Hop:
+tool visibility (`command -v TOOL`) and executability (`TOOL --version`),
+read-only, in the actual host and launch environment -- it cannot guarantee
+dispatch inside the Execution Boundary.
+
+Prefer the repository's own bootstrap command -- a committed setup target,
+`uv sync`, Cargo or Gradle -- over a new one, and the committed
+`checkout_preparation_hook`/`WFC_PREPARE_PATH_PREPEND` (below) over a
+parallel dependency manager. Never install or change the host without
+authorization.
+
+Gather what this surfaces -- an undocumented dependency or missing
+prerequisite -- into one report to the maintainer before the first Run.
+
 ## `wfc init` and configuration
 
 No `.wfc/config.yaml` at the Git root: an uninitialised consumer -- start here,
