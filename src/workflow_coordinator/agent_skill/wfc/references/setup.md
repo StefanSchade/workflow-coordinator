@@ -10,9 +10,7 @@ Nothing here assumes a language or build tool: WFC runs the commands the reposit
   one -- and a `TMPDIR` outside that working tree.
 * An already-installed, already-authenticated provider CLI for the adapter
   in use: `codex` for `codex_cli`, `claude` for `claude_cli`.
-* The repository's own check commands, already committed, each exiting `0` on
-  today's clean tree without changing anything -- `wfc run` executes them
-  verbatim, in order, as a mandatory baseline probe and as the declared evidence.
+* The repository's committed evidence commands, passing on today's clean tree.
 * A Git identity in real Git configuration, and no content filter (Git LFS
   included) reachable from the repository -- see *Git identity and filters*.
 
@@ -35,47 +33,53 @@ not `absent` is `current`; else read `wfc skill show`.
 
 ## Host environment: tool `PATH` and tool network
 
-Separate preconditions: (A) this skill is installed for the host; (B) the WFC
-package is installed, preferably in its own virtual environment (executable
-`bin/wfc`); (C) the right Runtime is reachable from the **tool shells** you
-run commands in, by their effective `PATH`. Reading this file proves only (A).
+Separate preconditions: (A) the skill is installed, (B) WFC is installed, and
+(C) the accepted Runtime is reachable from the tool shell. Reading this file proves only (A).
 
-**Tool `PATH`.** `wfc: command not found` does not show that WFC is not
-installed. Diagnose read-only and report; install, change and switch nothing:
-compare `command -v wfc` with `bash -lc 'command -v wfc'`, and `echo "$PATH"`
-with `bash -lc 'echo "$PATH"'` -- a login shell may rebuild `PATH` -- and see
-whether the environment's `bin` directory (`VENV_BIN`) is in each. A successful
-preflight in one shell proves nothing about the next: whoever starts further
-shells or subprocesses answers for their environment. Select the accepted
-Runtime by its absolute installed `wfc`, never a bare `wfc` that could resolve
-to an unrelated or editable install. Codex's shell-environment policy may need
-`PATH` passed explicitly; the human starts the host that way:
+**Tool `PATH`.** If `wfc` is missing, diagnose read-only and report. Install,
+change and switch nothing. Compare `command -v wfc` with
+`bash -lc 'command -v wfc'`, and `echo "$PATH"` with `bash -lc 'echo "$PATH"'`.
+A login shell may rebuild `PATH`. Each shell or subprocess needs the correct
+environment. Codex's shell-environment policy may need `PATH` explicitly.
+The human starts the host that way:
 
 ```text
 export PATH="VENV_BIN:$PATH"
 codex -c "shell_environment_policy.set.PATH=\"$PATH\""
 ```
 
-**Tool network.** A passing preflight proves no provider environment: a
-provider Run also needs a valid Consumer Config and bindings, the provider
-executable and its resources, and network access to the provider from where
-the Run is *actually launched*. A host tool sandbox can block that for the
-provider WFC starts (a first Hop failing with `EAI_AGAIN`, for one).
+**Tool network.** A passing WFC preflight leaves provider reachability unchecked.
 
-* Check the network before a billed Hop or on the first matching error, from
-  the launching shell: `getent hosts PROVIDER_HOST` (the provider CLI's API
-  host; for Claude Code `api.anthropic.com`). No answer, while it resolves
-  outside the tool sandbox: the sandbox blocks the provider -- report, do not
-  launch; never blindly repeat a charged Hop (`wfc status`, `stops-and-evidence.md`).
-* Change no sandbox or network permission without authorization. Where the
-  host restricts the network, examine an explicitly authorized grant as
-  narrow as possible, limited to the WFC invocations. For Codex as Level-1
-  operator, authorized WFC calls outside its tool sandbox may be preferred:
-  WFC has its own authority, Git, Evidence and Execution Boundary contracts.
-  That is not a release of all shell actions; no blanket release is advised.
+* From the launch shell (the Codex Level-1 tool shell on Codex), test HTTPS to
+  the configured provider API host without credentials:
+  `curl -q -sS -I --max-time 10 -o /dev/null -w '%{http_code}\n' "https://PROVIDER_HOST/"`.
+  An HTTP response checks reachability only. Diagnose DNS with
+  `getent hosts PROVIDER_HOST`. If unreachable, report, do not launch. Never
+  blindly repeat a charged Hop (`wfc status`, `stops-and-evidence.md`).
+* Change no sandbox or network permission without authorization. Keep any
+  authorized outside-sandbox calls limited to the WFC invocations. For Codex
+  workspace-write, a possible human-authorized remedy is to start that session
+  with `codex -c 'sandbox_workspace_write.network_access=true'`. No blanket release.
 * `boundary: bubblewrap` protects the Level-0 providers only where enabled
   (the default is `direct`) and effective, never against the Level-1
   operator's own actions.
+
+## Bubblewrap readiness
+
+For `bubblewrap`, consult the installed Runtime's requirements. See *Bubblewrap
+and qualified platform* in the quickstart for 0.1.0b2. Verify visibility of the
+provider CLI and its runtime in the view. To check `bwrap` and unprivileged user
+namespaces for 0.1.0b2, run its no-provider probe with the selected Runtime's Python:
+
+```shell
+"RUNTIME_PYTHON" -c 'from shutil import which; from workflow_coordinator.execution_boundary import probe_system_view; raise SystemExit(probe_system_view(which("bwrap") or "bwrap").returncode)'
+```
+
+Check any required explicitly configured authentication path using metadata only.
+For 0.1.0b2, verify export via `printenv WFC_BOUNDARY_AUTHENTICATION_PATH >/dev/null`
+and verify the path names a readable file or directory meeting the Runtime's mount
+requirements. Ask for missing configuration. Never guess a path or read or print credentials.
+Boundary preparation can still fail at dispatch.
 
 ## `wfc init` and configuration
 
@@ -116,15 +120,11 @@ phase entry supplies at least one of `adapter`, `model` or `reasoning`; every
 provider-supported. WFC refuses unknown or unreachable phase keys, extra
 fields, incomplete bindings and invalid values.
 
-All effective bindings in a Run must use one adapter (`codex_cli` or
-`claude_cli`), and `wfc run --executable` must match it (`claude`, or `codex`,
-the default). WFC refuses an unambiguous cross-adapter mismatch before
-dispatch (a bare name resolving to the *other* adapter's own binary), never an
-explicit path or unrecognized name, so a provider wrapper is never blocked.
-Align them anyway. Read the effective bindings by phase in `wfc plan` before
-authorization; WFC pins the envelope and its digest through launch and resume.
-A committed `default_execution` role entry the selected program does not use
-is tolerated (`wfc plan` names it); an unused `--execution-override` is refused.
+All effective bindings must use one adapter. Before dispatch, WFC rejects a bare
+`--executable` resolving to the other adapter's known binary. Verify explicit paths
+and wrappers yourself. Read effective phase bindings in `wfc plan` before authorization.
+WFC pins the envelope through launch and resume. `wfc plan` names unused role defaults;
+WFC refuses unused `--execution-override` flags.
 
 ## Git identity and filters
 

@@ -501,8 +501,8 @@ def _all_skill_text() -> str:
     )
 
 
-def _skill_section(heading: str) -> str:
-    lines = SKILL_FILE.read_text(encoding="utf-8").splitlines()
+def _skill_section(heading: str, path: Path = SKILL_FILE) -> str:
+    lines = path.read_text(encoding="utf-8").splitlines()
     start = next(index for index, line in enumerate(lines) if line.startswith(heading))
     end = next(
         (index for index in range(start + 1, len(lines)) if lines[index].startswith("## ")),
@@ -624,6 +624,8 @@ LEVEL1_CHAPTER = (
     ROOT / "docs/operator_manual/ch10_level1_orchestration/01_operating_pattern.adoc"
 )
 HOST_ENVIRONMENT_HEADING = "## Host environment: tool `PATH` and tool network"
+LAUNCH_READINESS_HEADING = "## Launch readiness"
+LAUNCH_COMMAND = "`wfc run --request REQUEST --executable PROVIDER --yes`"
 
 
 def _word_count(path: Path) -> int:
@@ -631,13 +633,7 @@ def _word_count(path: Path) -> int:
 
 
 def _setup_section(heading: str) -> str:
-    lines = (SKILL_ROOT / "references/setup.md").read_text(encoding="utf-8").splitlines()
-    start = next(index for index, line in enumerate(lines) if line.startswith(heading))
-    end = next(
-        (index for index in range(start + 1, len(lines)) if lines[index].startswith("## ")),
-        len(lines),
-    )
-    return _normalized("\n".join(lines[start:end]))
+    return _normalized(_skill_section(heading, SKILL_ROOT / "references/setup.md"))
 
 
 def test_command_not_found_is_not_read_as_not_installed():
@@ -665,16 +661,15 @@ def test_host_environment_section_separates_tool_path_from_tool_network():
     # further shells are the agent's own responsibility, the host's policy.
     assert "Reading this file proves only (A)" in section
     assert "login shell may rebuild `PATH`" in section
-    assert "whoever starts further shells or subprocesses answers for their environment" in section
+    assert "Each shell or subprocess needs the correct environment" in section
     assert "shell-environment policy" in section
     assert "shell_environment_policy.set.PATH" in section
-    assert "absolute installed `wfc`" in section
     # Need B: a passing preflight is no provider environment; the contract.
-    assert "A passing preflight proves no provider environment" in section
-    assert "never blindly repeat a charged Hop" in section
+    assert "A passing WFC preflight leaves provider reachability unchecked" in section
+    assert "Never blindly repeat a charged Hop" in section
     assert "Change no sandbox or network permission without authorization" in section
     assert "limited to the WFC invocations" in section
-    assert "not a release of all shell actions" in section
+    assert "No blanket release" in section
     assert "the default is `direct`" in section
     assert "never against the Level-1 operator's own actions" in section
 
@@ -683,7 +678,59 @@ def test_entry_point_links_the_host_environment_section():
     skill = _normalized(SKILL_FILE.read_text(encoding="utf-8"))
     assert "references/setup.md`, *Host environment*" in skill
     loop = _normalized(_skill_section("## The loop"))
-    assert "Check the provider network (`references/setup.md`)" in loop
+    assert (
+        "Before the first `wfc run`, complete *Launch readiness* in `references/commission.md`"
+        in loop
+    )
+    assert loop.index("*Launch readiness*") < loop.index(LAUNCH_COMMAND)
+
+
+def test_launch_readiness_checks_the_actual_environment_against_the_preview():
+    section = _normalized(
+        _skill_section(LAUNCH_READINESS_HEADING, SKILL_ROOT / "references/commission.md")
+    )
+    assert "without consuming its lifecycle" in section
+    assert "actual launch shell, permissions and environment" in section
+    assert "same absolute installed `wfc` for status, preview and launch" in section
+    assert "source `launch-env.sh`" in section
+    assert "`--version --json` against the Runtime used for the authorized preview" in section
+    assert "Repeat `wfc plan` with the request inputs and launch overrides" in section
+    assert "authorized envelope digest and effective adapter, model and reasoning by phase" in section
+    assert "match `--executable` to the effective adapter (`codex` for `codex_cli`, `claude` for `claude_cli`)" in section
+    assert "command -v PROVIDER" in section
+    assert "Run each exact argv in plan order" in section
+    assert "Require exit `0`, unchanged `HEAD` and a still-clean tree" in section
+    assert "follow *Tool network* in `setup.md`" in section
+    assert "If enabled, complete *Bubblewrap readiness* in `setup.md`" in section
+
+
+def test_bubblewrap_readiness_uses_runtime_requirements_and_authentication_metadata():
+    section = _setup_section("## Bubblewrap readiness")
+    assert "For `bubblewrap`, consult the installed Runtime's requirements" in section
+    assert "unprivileged user namespaces" in section and "probe_system_view" in section
+    assert "authentication path using metadata only" in section
+    assert "printenv WFC_BOUNDARY_AUTHENTICATION_PATH >/dev/null" in section
+    assert "readable file or directory meeting the Runtime's mount requirements" in section
+    assert "Never guess a path or read or print credentials" in section
+    assert "Boundary preparation can still fail at dispatch" in section
+
+
+def test_proportional_commissioning_preserves_the_humans_choices():
+    section = _normalized(
+        _skill_section("## Program and model choices", SKILL_ROOT / "references/commission.md")
+    )
+    assert (
+        "small, low-risk tasks, consider `simple@v1` and inexpensive models as a starting point"
+        in section
+    )
+    assert (
+        "Justify proposing `robust@v1` or expensive frontier models "
+        "by the task's risk, complexity or assurance needs" in section
+    )
+    assert (
+        "Keep the human-authorized program and model bindings unless the human authorizes a change"
+        in section
+    )
 
 
 def test_codex_workaround_is_a_human_act_in_a_fragment_not_a_runnable_block():
@@ -693,10 +740,12 @@ def test_codex_workaround_is_a_human_act_in_a_fragment_not_a_runnable_block():
     for path in ALL_SKILL_FILES:
         for command in _shell_fence_commands(path.read_text(encoding="utf-8")):
             assert "shell_environment_policy" not in command, path.name
+            assert "sandbox_workspace_write.network_access" not in command, path.name
             assert not command.lstrip().startswith("export PATH"), path.name
     section = _setup_section(HOST_ENVIRONMENT_HEADING)
-    assert "the human starts the host that way" in section
+    assert "The human starts the host that way" in section
     assert "VENV_BIN" in section
+    assert "possible human-authorized remedy is to start that session with `codex -c 'sandbox_workspace_write.network_access=true'`" in section
 
 
 def test_skill_recommends_no_blanket_sandbox_release_or_automatic_environment_change():
@@ -712,8 +761,8 @@ def test_skill_recommends_no_blanket_sandbox_release_or_automatic_environment_ch
     ):
         assert forbidden not in combined, f"the skill must not recommend {forbidden!r}"
     section = _setup_section(HOST_ENVIRONMENT_HEADING)
-    assert "no blanket release is advised" in section
-    assert "install, change and switch nothing" in section
+    assert "No blanket release" in section
+    assert "Install, change and switch nothing" in section
 
 
 def test_shipped_skill_carries_no_installation_specific_path():
@@ -828,6 +877,9 @@ def test_failure_paths_name_the_codex_workaround_and_a_read_only_network_check()
     assert "never install, change `PATH` or switch `wfc` unasked" in preflight
     assert skill.count("shell_environment_policy.set.PATH") == 1
     section = _setup_section(HOST_ENVIRONMENT_HEADING)
+    assert "Codex Level-1 tool shell" in section
+    assert "test HTTPS to the configured provider API host without credentials" in section
+    assert '"https://PROVIDER_HOST/"' in section
     assert "getent hosts PROVIDER_HOST" in section
     assert "report, do not launch" in section
 
@@ -902,7 +954,7 @@ def test_the_loop_carries_a_pre_launch_self_check_before_the_launch_step():
     ):
         assert source in loop, f"the self-check does not name {source!r} as the human's words"
     assert "is undecided" in loop
-    assert loop.index(SELF_CHECK_HEADING) < loop.index("`wfc run --request ... --yes`"), (
+    assert loop.index(SELF_CHECK_HEADING) < loop.index(LAUNCH_COMMAND), (
         "the self-check must be read before the launch step, not after it"
     )
 

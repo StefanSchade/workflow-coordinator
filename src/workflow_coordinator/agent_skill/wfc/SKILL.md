@@ -143,9 +143,8 @@ decision.
    budget. Any they do not state is undecided: ask once, for all of them together (item
    2). All three stated: launch with no further approval turn (item 3); a binding at its
    committed role default is no ask (item 1).
-5. Check the provider network (`references/setup.md`), then launch in that fresh
-   checkout, task document and Consumer Request outside the repository:
-   `wfc run --request ... --yes`.
+5. Before the first `wfc run`, complete *Launch readiness* in `references/commission.md`.
+   From that checkout, with task and request outside: `wfc run --request REQUEST --executable PROVIDER --yes`.
 6. Monitor with `wfc status` at a sensible interval, reading `CLASSIFICATION`, never the
    exit code: legitimate stops like `awaiting_human` exit non-zero too.
 7. On `completed`, render with `wfc report`, verify independently against the declared

@@ -118,14 +118,15 @@ the moved paths -- an unlisted consumer stops the Run after the work is
 done. Derive that list mechanically: search the repository for the statement
 or path the work retires, before launching.
 
-## `simple@v1` versus `robust@v1`
+## Program and model choices
 
 `simple@v1`: a sole Worker self-checks and the Coordinator runs the evidence
 sequence; no independent review/correction loop. `robust@v1`: fresh
 independent review and, when warranted, correction and renewed broad
-review. Choose per package: a small, low-risk package is a reasonable
-`simple@v1` candidate; anything whose acceptance should rest on adversarial
-review belongs on `robust@v1`.
+review. For small, low-risk tasks, consider `simple@v1` and inexpensive models
+as a starting point. Justify proposing `robust@v1` or expensive frontier models
+by the task's risk, complexity or assurance needs. Keep the human-authorized
+program and model bindings unless the human authorizes a change.
 
 ## Hop budget
 
@@ -165,17 +166,29 @@ wrapper script) is still admitted as the degenerate one-element sequence, but
 it is no longer the rule: it reports one exit code for every gate and cannot
 fail fast at the cheap one.
 
-The identical sequence runs first, in the same order, before any provider
-starts, as a mandatory pre-launch baseline probe: every command must already
-be committed, exit `0` on today's clean tree, and leave the tree and `HEAD`
-unchanged. A non-zero exit, an unresolvable executable, a timeout, or any
-tree mutation refuses the whole Run before launch (`refused_probe`), naming
-the command, and still consumes this checkout's one lifecycle. A
-non-zero-exit refusal prints a bounded, explicitly untrusted tail of the
-stdout/stderr it already captured -- still run the commands by hand in the
-fresh checkout, with any required environment already prepared, before ever
-launching, rather than relying on that tail alone. Diagnosing and correcting
-a correctable cause -- a missing declared input, a misplaced scratch
-directory -- and repeating the probe in a fresh checkout is ordinary
-preparation, not a decision that needs asking first; see
-`stops-and-evidence.md` for the full table.
+The identical sequence runs as a mandatory baseline probe before any provider
+starts. Every command must already be committed. A failed, missing or timed-out
+command, or a tree mutation, yields `refused_probe` and consumes the lifecycle.
+A non-zero exit prints a bounded, untrusted stdout/stderr tail. Correcting a
+missing input or misplaced scratch directory and retrying in a fresh checkout
+is ordinary preparation. See `stops-and-evidence.md` for the full table.
+
+## Launch readiness
+
+Before the first `wfc run` in each checkout, check every prerequisite you can without consuming its
+lifecycle. Use the actual launch shell, permissions and environment. Use the same absolute installed
+`wfc` for status, preview and launch. Resolve failures under existing authorization before launching.
+
+1. In the checkout root, source `launch-env.sh`. Check `PATH`, writable external `TMPDIR`,
+   hook inputs, `git status --porcelain` (empty), *Git identity and filters* in `setup.md`,
+   and `wfc status --repository .` (`no_lifecycle`).
+2. Check `--version --json` against the Runtime used for the authorized preview. Repeat `wfc plan`
+   with the request inputs and launch overrides here. Match the authorized envelope digest and
+   effective adapter, model and reasoning by phase.
+3. Explicitly match `--executable` to the effective adapter (`codex` for `codex_cli`, `claude` for
+   `claude_cli`). Verify wrappers target that CLI. Resolve the name with `command -v PROVIDER` or
+   check the explicit path with `test -f "PROVIDER_PATH" && test -x "PROVIDER_PATH"`. Run its
+   `--version`, confirm existing authentication without inspecting credentials, and follow *Tool network* in `setup.md`.
+4. Resolve the declared evidence tools. Run each exact argv in plan order. Require exit `0`,
+   unchanged `HEAD` and a still-clean tree.
+5. If enabled, complete *Bubblewrap readiness* in `setup.md`.
