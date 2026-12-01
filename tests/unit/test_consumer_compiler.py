@@ -128,6 +128,24 @@ default_execution:
 """
 
 
+@pytest.mark.parametrize("escalation", ["Plain escalation.", "|\n    Literal escalation.\n", "|+\n    Literal escalation.\n\n"])
+def test_compiled_task_has_one_final_newline(repository: Path, escalation: str) -> None:
+    head = git(repository, "rev-parse", "HEAD")
+    text = simple_request_text(head).replace(
+        "Use a typed scope escalation when another path is needed.", escalation,
+    )
+    request = consumer_request_from_yaml(text)
+    compiled = compile_commission(request, consumer_config_from_yaml(config_text()), repository=repository)
+    assert compiled.texts[compiled.paths["task"]] == (
+        "# Consumer simple test\n\nCompile the consumer-neutral simple program.\n\n"
+        "## Acceptance\n\nThe compiled bundle admits without a provider call.\n\n"
+        "## Withheld authority\n\nNothing outside the requested scope is authorized.\n\n"
+        "## Default escalation\n\n"
+        + ("Plain escalation." if escalation.startswith("Plain") else "Literal escalation.")
+        + "\n"
+    )
+
+
 def commit_compiled(repository: Path, compiled, message: str = "test: materialize compiled Commission") -> str:
     compiled.write_to(repository)
     git(repository, "add", ".")
