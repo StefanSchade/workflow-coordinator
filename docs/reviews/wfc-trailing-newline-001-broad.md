@@ -45,3 +45,35 @@ escaped CRLF case to the compiler regression.
   strict rendering of all 683 AsciiDoc files passed. Focused compiler probes
   used pinned guidance and read-only Git operations. The full test gate is
   handled by the Coordinator as trusted evidence.
+
+## H005 renewed broad review
+
+H005 reviewed Development candidate `99be52679df6539e2eab539779665bae3d950145`
+against Commission baseline `9c7ac959c4c1c5ee70f2d9bc7cbd7f02ba1b73fa`
+for `WI-WFC-TRAILING-NEWLINE-001` in Run
+`RUN-406f95b3a0114509b13d908dbe68878e`. Verdict is **accept**.
+F001 remains resolved. No blocking findings remain.
+
+- The renderer trims terminal CR and LF from the escalation field and writes
+  one final LF. It preserves the four-section template, and literal-block
+  authoring still works with the same parser. The fix is confined to the final
+  field and adds no rendering abstraction.
+  [Renderer](../../src/workflow_coordinator/commissioning.py#L166)
+- All four committed compiler assertions passed in a local probe using pinned
+  checkout guidance in place of the disposable Git fixture. The clip, keep, and
+  escaped CRLF cases failed with the baseline renderer. Only the escaped CRLF
+  case failed with the renderer reviewed in H002. A separate materialization
+  probe compared the written bytes to the compiled text across five suffix
+  variants. Each ended in one LF and preserved internal CRLF, embedded blank
+  lines, and content spaces.
+  [Regression test](../../tests/unit/test_consumer_compiler.py#L131)
+- The full candidate diff covers the renderer, focused regression coverage,
+  both backlog records, and the prior review artifacts. Both backlog records
+  accurately record the Development implementation milestone and leave
+  acceptance pending. The old renderer excerpt and stale line references
+  in the bug record remain a nonblocking provenance note. The diff excludes
+  historical bundles, Runtime, configuration, and the execution boundary.
+  [Bug record](../backlog/BUG-WFC-COMMISSION-TASK-RENDER-TRAILING-NEWLINE.adoc)
+  [Active backlog card](../backlog/_open.adoc)
+- The Coordinator reports passing trusted evidence for `lint`,
+  `format-check`, `task-check`, and `docs-render`.
