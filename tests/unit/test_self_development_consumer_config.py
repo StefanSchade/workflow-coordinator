@@ -7,21 +7,10 @@ them against the real parser, per the BP7 cutover plan's C1 acceptance
 <<sequence>> C1). Every assertion below names an exact committed value so a
 change to that value -- not just a missing block -- fails the test.
 
-**Pending maintainer migration.** The committed file is still format 1, whose
-role-keyed ``default_execution`` selected a model by workflow role. Execution
-selection is now phase-only (format 2), so this Runtime refuses the committed
-file by name and with its migration text; ``test_committed_config_is_the
-_retired_format_and_names_its_migration`` is that refusal, measured on the
-real file. Editing ``.wfc/config.yaml`` is a maintainer decision outside any
-Commission's authority (WI-WFC-PHASE-MODEL-CHOICE-002 withholds it), so the
-every-value assertions below run against ``MIGRATED_CONFIG_TEXT``: the exact
-format-2 text the maintainer's one-commit migration produces, kept here so
-the intended edit is reviewable. The real committed file stays under test
-through ``test_the_proposed_migration_changes_only_the_execution_keys`` and
-``test_the_proposed_migration_preserves_every_committed_effective_binding``,
-which tie the two together key by key and binding by binding, so neither the
-committed file nor the proposal can drift unnoticed. Nothing in this module
-writes to ``.wfc``.
+The committed configuration is now format 2. The historical format-1 input
+is retained as a fixture for the migration and refusal checks; the live config
+is checked separately against the maintainer-authorized phase-independent
+Sonnet default and unchanged non-execution settings.
 """
 
 from __future__ import annotations
@@ -43,6 +32,8 @@ from workflow_coordinator.frontdoor.config import (
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _CONFIG_PATH = _REPO_ROOT / ".wfc" / "config.yaml"
 _GUIDANCE_PATH = _REPO_ROOT / ".wfc" / "governance" / "repository-policy.md"
+
+LEGACY_CONFIG_TEXT = 'schema_version: 1\nrepository_name: workflow-coordinator\ngovernance_dir: .wfc/governance\nwork_item_scope_ceiling:\n  - src\n  - tests\n  - scripts\n  - docs\n  - README.md\n  - pyproject.toml\n  - Makefile\n  - examples/consumer-demo\nmax_autonomous_hops: 32\ndefault_execution:\n  worker:\n    adapter: claude_cli\n    model: claude-sonnet-5\n    reasoning: high\n  independent_reviewer:\n    adapter: claude_cli\n    model: claude-opus-5\n    reasoning: high\nevidence:\n  repository: ../workflow-coordinator-run-evidence\n  raw: commit\n'
 
 # The proposed migration of the committed file, value for value: the format
 # number, one role-free default binding replacing the two role entries, and
@@ -78,13 +69,13 @@ def _load_config():
     return consumer_config_from_yaml(MIGRATED_CONFIG_TEXT)
 
 
-def test_committed_config_is_the_retired_format_and_names_its_migration():
-    """Measured on the real committed file: it is refused, by format number,
+def test_legacy_config_is_the_retired_format_and_names_its_migration():
+    """Measured on the historical fixture: it is refused, by format number,
     with the migration -- never silently reinterpreted under phase-only
     rules. Migrating it is the maintainer's own commit."""
 
     with pytest.raises(CommissionError) as error:
-        consumer_config_from_yaml(_CONFIG_PATH.read_text(encoding="utf-8"))
+        consumer_config_from_yaml(LEGACY_CONFIG_TEXT)
     message = str(error.value)
     assert "schema_version 1 is the retired role-keyed execution format" in message
     assert "this Runtime supports format 2 only" in message
@@ -96,11 +87,11 @@ _EXECUTION_KEYS = frozenset({"schema_version", "default_execution", "phase_execu
 
 
 def test_the_proposed_migration_changes_only_the_execution_keys():
-    """Measured against the real committed file, so it cannot drift unnoticed
+    """Measured against the historical fixture, so the example remains stable
     while the every-value assertions below read the proposal: strip the three
     execution keys and the two texts must describe the identical config."""
 
-    committed = yaml.safe_load(_CONFIG_PATH.read_text(encoding="utf-8"))
+    committed = yaml.safe_load(LEGACY_CONFIG_TEXT)
     proposed = yaml.safe_load(MIGRATED_CONFIG_TEXT)
     assert committed["schema_version"] == 1 and proposed["schema_version"] == 2
     assert "phase_execution" not in committed
@@ -116,7 +107,7 @@ def test_the_proposed_migration_preserves_every_committed_effective_binding():
     re-expression, not a re-decision -- which is why it is safe for the
     maintainer to apply in one commit."""
 
-    committed_roles = yaml.safe_load(_CONFIG_PATH.read_text(encoding="utf-8"))["default_execution"]
+    committed_roles = yaml.safe_load(LEGACY_CONFIG_TEXT)["default_execution"]
     template = commissioning._consumer_program_template("robust", "v1")
     phase_roles = {name: phase["role"] for name, phase in template["phases"].items()}
     # Every executing phase of the program, from the program itself.
@@ -133,6 +124,20 @@ def test_the_proposed_migration_preserves_every_committed_effective_binding():
             "model": bindings[name].model,
             "reasoning": bindings[name].reasoning,
         } == expected, name
+
+
+def test_committed_config_matches_authorized_migration():
+    committed = yaml.safe_load(_CONFIG_PATH.read_text(encoding="utf-8"))
+    legacy = yaml.safe_load(LEGACY_CONFIG_TEXT)
+    assert committed["schema_version"] == 2
+    assert committed["default_execution"] == {
+        "adapter": "claude_cli", "model": "claude-sonnet-5", "reasoning": "high",
+    }
+    assert "phase_execution" not in committed
+    assert {k: v for k, v in committed.items() if k not in _EXECUTION_KEYS} == {
+        k: v for k, v in legacy.items() if k not in _EXECUTION_KEYS
+    }
+    consumer_config_from_yaml(_CONFIG_PATH.read_text(encoding="utf-8"))
 
 
 def test_proposed_migration_parses_without_error():
