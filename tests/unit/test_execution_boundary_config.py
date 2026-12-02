@@ -1000,3 +1000,76 @@ def test_provider_executable_path_rejects_a_fifo(tmp_path: Path):
     scratch = Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)
     with pytest.raises(BoundaryConfigurationError, match='neither a regular file nor a directory'):
         validate(repo, [scratch], provider_executable_paths=(fifo,))
+
+
+# -- WI-WFC-PROVIDER-BOUNDARY-003 H003 (F001) --------------------------------
+#
+# Every guardrail above (the reserved-provider-config-name check, the whole-
+# home/``~/.local`` check, the repository-overlap check) is applied to a
+# path's literal string, while bwrap resolves that same string through the
+# host kernel. A symlinked *directory component* -- never the entry's own
+# final component, which legitimately may be a symlink -- lets the literal
+# string diverge from the inode actually bound, defeating each guardrail in
+# turn. These reproduce each bypass and confirm it is now refused by name.
+
+def test_provider_executable_path_cannot_alias_a_reserved_provider_config_name_via_a_symlinked_directory(
+    tmp_path: Path,
+):
+    repo = _repo(tmp_path)
+    real_config = tmp_path / '.claude' / 'local'
+    real_config.mkdir(parents=True)
+    (real_config / 'cli.js').write_text('// entry\n')
+    install = tmp_path / 'install'
+    install.mkdir()
+    (install / 'lib').symlink_to(real_config)
+    entry = install / 'bin' / 'claude'
+    entry.parent.mkdir(parents=True)
+    entry.symlink_to(os.path.relpath(install / 'lib' / 'cli.js', entry.parent))
+    scratch = Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)
+    with pytest.raises(BoundaryConfigurationError, match='symlinked directory component'):
+        validate(repo, [scratch], provider_executable_paths=(entry,))
+
+
+def test_provider_executable_path_cannot_alias_the_whole_home_directory_via_a_symlinked_directory(
+    tmp_path: Path, monkeypatch,
+):
+    repo = _repo(tmp_path)
+    home = tmp_path / 'home'
+    (home / '.local').mkdir(parents=True)
+    monkeypatch.setattr(Path, 'home', lambda: home)
+    install = tmp_path / 'install'
+    install.mkdir()
+    (install / 'h').symlink_to(home)
+    entry = install / 'h' / '.local'
+    scratch = Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)
+    with pytest.raises(BoundaryConfigurationError, match='symlinked directory component'):
+        validate(repo, [scratch], provider_executable_paths=(entry,))
+
+
+def test_provider_executable_path_cannot_alias_the_repository_via_a_symlinked_directory(tmp_path: Path):
+    repo = _repo(tmp_path)
+    install = tmp_path / 'install'
+    install.mkdir()
+    (install / 'r').symlink_to(repo)
+    entry = install / 'r' / '.git'
+    scratch = Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)
+    with pytest.raises(BoundaryConfigurationError, match='symlinked directory component'):
+        validate(repo, [scratch], provider_executable_paths=(entry,))
+
+
+def test_provider_executable_symlinked_final_component_still_accepted(tmp_path: Path):
+    """Control: the canonical-directory-component guardrail (F001) refuses
+    only a symlinked *directory* component. The entry's own final component
+    may legitimately be a symlink -- the version-manager shape
+    ``test_provider_executable_symlink_chain_is_recreated_and_only_the_final_target_bound``
+    already covers -- and is unaffected."""
+    repo = _repo(tmp_path)
+    real = tmp_path / 'install' / 'lib' / 'cli.js'
+    real.parent.mkdir(parents=True)
+    real.write_text('// entry\n')
+    entry = tmp_path / 'install' / 'bin' / 'codex'
+    entry.parent.mkdir(parents=True)
+    entry.symlink_to(real)
+    scratch = Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)
+    boundary = validate(repo, [scratch], provider_executable_paths=(entry,))
+    assert boundary.provider_executable_paths == (entry,)

@@ -310,6 +310,29 @@ def _resolve_host_symlink_chain(
         f"provider executable path has more than {max_hops} symlink hops: {entry}")
 
 
+def _check_canonical_directory_components(path: Path) -> None:
+    """Refuse a provider-executable path whose directory lies behind a
+    symlinked directory component (F001, WI-WFC-PROVIDER-BOUNDARY-003 H003).
+
+    Every other guardrail in this category -- the repository/system/mount
+    overlap checks and ``_check_provider_executable_not_broad`` -- is applied
+    to ``path`` as a literal string, while ``build_argv()`` hands that same
+    string to bwrap, which resolves it through the host kernel. If a
+    directory component of ``path`` is itself a symlink, the literal string
+    and the inode bwrap actually binds can diverge (a symlinked directory can
+    alias ``~/.local``, a reserved provider-configuration name, the
+    repository, or another mount). ``_resolve_host_symlink_chain`` only walks
+    each hop's own *last* component, so it does not catch this; this check
+    does, by requiring every directory component to already be its own
+    canonical form. The final component of ``path`` itself is deliberately
+    excluded: it may legitimately be a symlink (that is the chain
+    ``_resolve_host_symlink_chain`` walks and ``build_argv()`` recreates)."""
+    parent = path.parent
+    if Path(os.path.realpath(str(parent))) != parent:
+        raise BoundaryConfigurationError(
+            f"provider executable path has a symlinked directory component: {path}")
+
+
 def _check_provider_executable_not_broad(path: Path) -> None:
     """Fail-closed guardrails specific to the provider-executable category
     (never required of ``readable_host_paths``, whose breadth is the
@@ -503,7 +526,12 @@ def validate(
     # mount and designated path, outside the generated system view, and
     # additionally never the whole home directory, ``~/.local``, or a
     # reserved provider-configuration name -- narrower than
-    # ``readable_host_paths`` by design (F3 does not apply here).
+    # ``readable_host_paths`` by design (F3 does not apply here). Every one of
+    # those checks is applied to the path as a literal string, so each must
+    # also have a canonical (non-symlinked) directory component
+    # (``_check_canonical_directory_components``): otherwise the literal
+    # string these checks see and the inode bwrap actually resolves and binds
+    # could diverge (F001, WI-WFC-PROVIDER-BOUNDARY-003 H003).
     resolved_provider_executable_paths: list[Path] = []
     _provider_executable_involved: list[Path] = []
     for candidate in provider_executable_paths:
@@ -516,6 +544,7 @@ def validate(
                 seen_in_entry.add(path)
                 involved.append(path)
         for path in involved:
+            _check_canonical_directory_components(path)
             _check_provider_executable_not_broad(path)
             _check_no_overlap(path, repository, "provider executable path overlaps the repository")
             for root in system_roots:

@@ -185,7 +185,17 @@ def _preflight_boundary(grant: BoundaryGrant, binding: ExecutionBinding, executa
                 f"execution boundary selected but a configured provider-executable path could not be "
                 f"resolved: {error}"
             ) from error
-        if Path(resolved_executable) not in reachable:
+        target_path = Path(resolved_executable)
+        # A directory entry makes everything under it reachable (ch01), so
+        # membership alone (F003, WI-WFC-PROVIDER-BOUNDARY-003 H003) would
+        # wrongly refuse a resolved executable inside an authorized package
+        # directory even though `execution_boundary.build_argv` binds that
+        # whole subtree read-only; this grants nothing new.
+        covered = any(
+            target_path == target or (target.is_dir() and target_path.is_relative_to(target))
+            for target in reachable
+        )
+        if not covered:
             raise OperatorPreflightError(
                 "execution boundary selected but the provider executable is not reachable inside the view: "
                 f"{resolved_executable}; install the CLI and its runtime at a view-visible path "

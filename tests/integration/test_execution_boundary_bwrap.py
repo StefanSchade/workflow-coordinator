@@ -525,12 +525,17 @@ def test_provider_executable_symlink_entry_is_runnable_inside_the_view(tmp_path)
     assert result.returncode == 0, result.stderr
     assert result.stdout == b'codex ran'
     # Nothing else of the install tree is exposed: a sibling file next to the
-    # real script is unreachable, and the install root itself is absent.
+    # real script is unreachable, and listing the real script's own directory
+    # shows only the real script -- not the sibling (bwrap still materialises
+    # the empty directory skeleton leading to the bound entry and target, so
+    # the directories themselves are not literally absent).
     sibling = real.parent / 'package.json'
     sibling.write_text('{}')
-    result = run(boundary, ['/bin/sh', '-c', f'cat {sibling} 2>/dev/null; [ -d {install} ] && echo present'])
-    assert result.returncode == 0, result.stderr
+    result = run(boundary, ['/bin/sh', '-c', f'cat {sibling} 2>/dev/null'])
     assert result.stdout == b''
+    result = run(boundary, ['/bin/sh', '-c', f'ls {real.parent}'])
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split() == [b'cli.sh']
 
 
 def test_provider_executable_directory_grant_exposes_its_whole_tree_read_only(tmp_path):
@@ -555,10 +560,17 @@ def test_provider_executable_directory_grant_exposes_its_whole_tree_read_only(tm
     result = run(boundary, ['/bin/sh', '-c', f'echo bad > {package}/cli.js'])
     assert result.returncode != 0
     assert (package / 'cli.js').read_text() == 'entry'
+    # Still not the directory's own parent: a sibling package next to it on
+    # the host is not listed, and the parent shows only the authorized
+    # directory itself (bwrap still materialises the parent to carry the
+    # bind destination, so it is not literally absent either).
     parent = package.parent
-    result = run(boundary, ['/bin/sh', '-c', f'ls {parent} 2>/dev/null; echo "exit:$?"'])
+    sibling = parent / 'other-package'
+    sibling.mkdir()
+    (sibling / 'file.txt').write_text('other')
+    result = run(boundary, ['/bin/sh', '-c', f'ls {parent}'])
     assert result.returncode == 0, result.stderr
-    assert b'exit:0' not in result.stdout
+    assert result.stdout.split() == [package.name.encode()]
 
 
 def test_provider_executable_missing_runtime_dependency_fails_closed_inside_the_sandbox(tmp_path):
