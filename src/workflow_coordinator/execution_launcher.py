@@ -75,6 +75,13 @@ class BoundaryGrant:
     creatable_repository_paths: tuple[str, ...] = ()
     readable_host_paths: tuple[Path, ...] = ()
     writable_host_paths: tuple[Path, ...] = ()
+    # Operator-selected provider-executable entries (<<m7>>/<<m8>>'s fourth
+    # designated kind): each may itself be a symlink; see
+    # `execution_boundary._resolve_host_symlink_chain`. Separate from
+    # `readable_host_paths` (provider authentication), which stays
+    # unrestricted by design (F3); this field carries the narrower,
+    # fail-closed category instead.
+    provider_executable_paths: tuple[Path, ...] = ()
     provider_channel: Path | None = None
     # True only for an adapter whose provider writes into the channel
     # (Codex); a Claude-shaped invocation's channel stays read-only.
@@ -503,6 +510,7 @@ def derive_boundary_grant(
     provider_channel: Path | None = None,
     provider_channel_writable: bool = False,
     authentication_path: Path | None = None,
+    provider_executable_paths: Sequence[Path] = (),
     external_scratch: Path | None = None,
     tmp_size_bytes: int = execution_boundary.DEFAULT_TMP_SIZE_BYTES,
 ) -> BoundaryGrant:
@@ -539,6 +547,7 @@ def derive_boundary_grant(
         writable_repository_paths=normalized,
         creatable_repository_paths=creatable,
         readable_host_paths=readable_host_paths,
+        provider_executable_paths=tuple(provider_executable_paths) if mode == BUBBLEWRAP else (),
         provider_channel=provider_channel if mode == BUBBLEWRAP else None,
         provider_channel_writable=provider_channel_writable,
         external_scratch=external_scratch,
@@ -687,6 +696,7 @@ def validate_grant(
         tmp_size_bytes=grant.tmp_size_bytes,
         staging_root=staging_root,
         creatable=tuple(repository / relative for relative in grant.creatable_repository_paths),
+        provider_executable_paths=grant.provider_executable_paths,
     )
 
 

@@ -493,6 +493,95 @@ def test_readable_host_path_is_not_writable(tmp_path):
     assert auth.read_text() == 'secret-token'
 
 
+# -- WI-WFC-PROVIDER-BOUNDARY-003 --------------------------------------------
+#
+# Real `bwrap`: an explicitly operator-selected, ordinary host installation
+# of a provider CLI, outside the generated system view and outside the
+# repository -- the shape a version manager (`nvm`, `fnm`, a user-local npm
+# prefix) actually produces: a symlink `bin` entry pointing at the real
+# package file elsewhere, both read-only, read-write (writable), with
+# nothing else of the install tree exposed.
+
+def test_provider_executable_symlink_entry_is_runnable_inside_the_view(tmp_path):
+    """The positive case this category exists for: the operator names the
+    version-manager-shaped `bin` entry (a symlink); the boundary recreates
+    the chain and binds only the real script, which actually executes."""
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    (repo / '.git').mkdir()
+    install = tmp_path / 'install'
+    real = install / 'lib' / 'node_modules' / 'codex-cli' / 'cli.sh'
+    real.parent.mkdir(parents=True)
+    real.write_text('#!/bin/sh\nprintf "codex %s" "$1"\n')
+    real.chmod(0o755)
+    entry = install / 'bin' / 'codex'
+    entry.parent.mkdir(parents=True)
+    entry.symlink_to(os.path.relpath(real, entry.parent))
+    boundary = validate(
+        repo, [Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)],
+        provider_executable_paths=(entry,),
+    )
+    result = run(boundary, [str(entry), 'ran'])
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == b'codex ran'
+    # Nothing else of the install tree is exposed: a sibling file next to the
+    # real script is unreachable, and the install root itself is absent.
+    sibling = real.parent / 'package.json'
+    sibling.write_text('{}')
+    result = run(boundary, ['/bin/sh', '-c', f'cat {sibling} 2>/dev/null; [ -d {install} ] && echo present'])
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == b''
+
+
+def test_provider_executable_directory_grant_exposes_its_whole_tree_read_only(tmp_path):
+    """A `require()`-shaped runtime resource: the operator explicitly names
+    the package *directory* (not only its entry file), which is then
+    reachable and readable in full -- but still not writable, and still not
+    the directory's own parent."""
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    (repo / '.git').mkdir()
+    package = tmp_path / 'install' / 'lib' / 'node_modules' / 'codex-cli'
+    package.mkdir(parents=True)
+    (package / 'cli.js').write_text('entry')
+    (package / 'lib.js').write_text('dependency')
+    boundary = validate(
+        repo, [Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)],
+        provider_executable_paths=(package,),
+    )
+    result = run(boundary, ['/bin/sh', '-c', f'cat {package}/cli.js {package}/lib.js'])
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == b'entrydependency'
+    result = run(boundary, ['/bin/sh', '-c', f'echo bad > {package}/cli.js'])
+    assert result.returncode != 0
+    assert (package / 'cli.js').read_text() == 'entry'
+    parent = package.parent
+    result = run(boundary, ['/bin/sh', '-c', f'ls {parent} 2>/dev/null; echo "exit:$?"'])
+    assert result.returncode == 0, result.stderr
+    assert b'exit:0' not in result.stdout
+
+
+def test_provider_executable_missing_runtime_dependency_fails_closed_inside_the_sandbox(tmp_path):
+    """Assessed, accepted residual (D9-shaped): an install whose script needs
+    an interpreter the operator did not also authorize fails to start inside
+    the sandbox -- a visible, fail-closed availability failure, never a
+    silent fallback and never a security gap, because nothing outside the
+    one authorized file was exposed to make it work anyway."""
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    (repo / '.git').mkdir()
+    script = tmp_path / 'install' / 'bin' / 'codex'
+    script.parent.mkdir(parents=True)
+    script.write_text('#!/opt/does-not-exist/bin/missing-interpreter\nprint("unreachable")\n')
+    script.chmod(0o755)
+    boundary = validate(
+        repo, [Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)],
+        provider_executable_paths=(script,),
+    )
+    result = run(boundary, [str(script)])
+    assert result.returncode != 0
+
+
 # -- BUG-WFC-BOUNDARY-REVIEW-ARTIFACT-AND-NESTED-CLAUDE -----------------------
 #
 # Real `bwrap` and real Git checkouts: a normal clone (directory-form `.git`)

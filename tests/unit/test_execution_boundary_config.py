@@ -8,7 +8,8 @@ import pytest
 
 from workflow_coordinator.execution_boundary import (
     BoundaryConfigurationError, EXTERNAL_SCRATCH_DESTINATION, GIT_FILE_MASK_SOURCE, PROBE_COMMAND, Mount,
-    MountMode, build_argv, carry_back, discard_staging, probe_system_view_argv, run, stage, validate,
+    MountMode, build_argv, carry_back, discard_staging, probe_system_view_argv,
+    provider_executable_targets, run, stage, validate,
 )
 
 
@@ -785,3 +786,217 @@ def test_undesignated_mount_with_outside_repository_source_is_refused(tmp_path: 
     with pytest.raises(BoundaryConfigurationError, match='inside repository'):
         validate(repo, [scratch, Mount(outside, PurePosixPath(str(outside)), MountMode.WRITABLE)])
     assert outside.read_text() == 'data'
+
+
+# --------------------------------------------------------------------------
+# Provider-executable grant (<<m7>>/<<m8>>'s fourth designated kind,
+# WI-WFC-PROVIDER-BOUNDARY-003): an explicitly operator-selected ordinary
+# host installation of a provider CLI, outside the generated system view and
+# outside the repository, exposed narrowly and read-only.
+# --------------------------------------------------------------------------
+
+def _repo(tmp_path: Path) -> Path:
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    (repo / '.git').mkdir()
+    return repo
+
+
+def test_provider_executable_plain_file_is_bound_read_only_at_its_own_path(tmp_path: Path):
+    repo = _repo(tmp_path)
+    binary = tmp_path / 'install' / 'bin' / 'codex'
+    binary.parent.mkdir(parents=True)
+    binary.write_text('#!/bin/sh\necho codex\n')
+    scratch = Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)
+    boundary = validate(repo, [scratch], provider_executable_paths=(binary,))
+    assert boundary.provider_executable_paths == (binary,)
+    argv = build_argv(boundary, ['/bin/true'])
+    index = argv.index(str(binary))
+    assert argv[index - 1] == '--ro-bind'
+    assert argv[index + 1] == str(binary)
+
+
+def test_provider_executable_directory_entry_is_bound_read_only(tmp_path: Path):
+    repo = _repo(tmp_path)
+    package = tmp_path / 'install' / 'lib' / 'node_modules' / 'codex-cli'
+    package.mkdir(parents=True)
+    (package / 'cli.js').write_text('// entry\n')
+    scratch = Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)
+    boundary = validate(repo, [scratch], provider_executable_paths=(package,))
+    argv = build_argv(boundary, ['/bin/true'])
+    index = argv.index(str(package))
+    assert argv[index - 1] == '--ro-bind'
+
+
+def test_provider_executable_symlink_chain_is_recreated_and_only_the_final_target_bound(tmp_path: Path):
+    """A `npm`/version-manager-shaped install: the named entry is a symlink
+    (as an `nvm`-style ``bin/codex`` entry would be) to the real package
+    file elsewhere. Only the final, non-symlink file is actually bound;
+    the symlink hop is recreated with ``--symlink``, never followed on the
+    host beyond this one controlled walk."""
+    repo = _repo(tmp_path)
+    real = tmp_path / 'install' / 'lib' / 'node_modules' / 'codex-cli' / 'cli.js'
+    real.parent.mkdir(parents=True)
+    real.write_text('// entry\n')
+    entry = tmp_path / 'install' / 'bin' / 'codex'
+    entry.parent.mkdir(parents=True)
+    relative_target = os.path.relpath(real, entry.parent)
+    entry.symlink_to(relative_target)
+    scratch = Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)
+    boundary = validate(repo, [scratch], provider_executable_paths=(entry,))
+    assert boundary.provider_executable_paths == (entry,)
+    argv = build_argv(boundary, ['/bin/true'])
+    symlink_index = argv.index(str(entry))
+    assert argv[symlink_index - 2] == '--symlink'
+    assert argv[symlink_index - 1] == relative_target
+    bind_index = argv.index(str(real))
+    assert argv[bind_index - 1] == '--ro-bind'
+    assert argv[bind_index + 1] == str(real)
+
+
+def test_provider_executable_targets_reports_every_hop_and_the_final_target(tmp_path: Path):
+    real = tmp_path / 'install' / 'lib' / 'cli.js'
+    real.parent.mkdir(parents=True)
+    real.write_text('// entry\n')
+    entry = tmp_path / 'install' / 'bin' / 'codex'
+    entry.parent.mkdir(parents=True)
+    entry.symlink_to(real)
+    assert provider_executable_targets((entry,)) == frozenset({entry, real})
+
+
+def test_provider_executable_path_must_be_absolute(tmp_path: Path):
+    repo = _repo(tmp_path)
+    scratch = Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)
+    with pytest.raises(BoundaryConfigurationError, match='must be absolute'):
+        validate(repo, [scratch], provider_executable_paths=(Path('relative-codex'),))
+
+
+def test_provider_executable_path_requires_an_existing_path(tmp_path: Path):
+    repo = _repo(tmp_path)
+    scratch = Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)
+    with pytest.raises(BoundaryConfigurationError, match='cannot be inspected'):
+        validate(repo, [scratch], provider_executable_paths=(tmp_path / 'missing-codex',))
+
+
+def test_provider_executable_circular_symlink_is_rejected(tmp_path: Path):
+    repo = _repo(tmp_path)
+    a = tmp_path / 'a'
+    b = tmp_path / 'b'
+    a.symlink_to(b)
+    b.symlink_to(a)
+    scratch = Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)
+    with pytest.raises(BoundaryConfigurationError, match='circular symlink'):
+        validate(repo, [scratch], provider_executable_paths=(a,))
+
+
+def test_provider_executable_symlink_chain_longer_than_the_bound_is_rejected(tmp_path: Path):
+    repo = _repo(tmp_path)
+    final = tmp_path / 'final'
+    final.write_text('data')
+    current = final
+    # One hop more than the module's own bound, so the walk must refuse by
+    # name instead of eventually succeeding.
+    for index in range(41):
+        link = tmp_path / f'hop-{index}'
+        link.symlink_to(current)
+        current = link
+    scratch = Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)
+    with pytest.raises(BoundaryConfigurationError, match='more than .* symlink hops'):
+        validate(repo, [scratch], provider_executable_paths=(current,))
+
+
+def test_provider_executable_path_cannot_be_the_whole_home_directory_or_dot_local(tmp_path: Path, monkeypatch):
+    repo = _repo(tmp_path)
+    home = tmp_path / 'home'
+    home.mkdir()
+    (home / '.local').mkdir()
+    monkeypatch.setattr(Path, 'home', lambda: home)
+    scratch = Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)
+    with pytest.raises(BoundaryConfigurationError, match='whole home directory'):
+        validate(repo, [scratch], provider_executable_paths=(home,))
+    with pytest.raises(BoundaryConfigurationError, match='whole home directory'):
+        validate(repo, [scratch], provider_executable_paths=(home / '.local',))
+
+
+def test_provider_executable_narrow_subdirectory_of_home_is_accepted(tmp_path: Path, monkeypatch):
+    """The never-broad guardrail refuses exactly the whole home directory and
+    exactly ``~/.local``, not every path beneath them: a narrow,
+    explicitly-named install tree inside either is accepted, matching the
+    realistic version-manager install shape this category exists for."""
+    repo = _repo(tmp_path)
+    home = tmp_path / 'home'
+    install = home / '.local' / 'share' / 'codex' / 'bin' / 'codex'
+    install.parent.mkdir(parents=True)
+    install.write_text('data')
+    monkeypatch.setattr(Path, 'home', lambda: home)
+    scratch = Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)
+    boundary = validate(repo, [scratch], provider_executable_paths=(install,))
+    assert boundary.provider_executable_paths == (install,)
+
+
+@pytest.mark.parametrize('reserved', ('.claude', '.codex'))
+def test_provider_executable_path_cannot_pass_through_a_reserved_provider_config_name(tmp_path: Path, reserved):
+    repo = _repo(tmp_path)
+    install = tmp_path / reserved / 'bin' / 'codex'
+    install.parent.mkdir(parents=True)
+    install.write_text('data')
+    scratch = Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)
+    with pytest.raises(BoundaryConfigurationError, match='provider configuration directory'):
+        validate(repo, [scratch], provider_executable_paths=(install,))
+
+
+def test_provider_executable_path_cannot_overlap_the_provider_channel(tmp_path: Path):
+    repo = _repo(tmp_path)
+    channel = tmp_path / 'channel'
+    channel.mkdir()
+    install = channel / 'codex'
+    install.write_text('data')
+    scratch = Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)
+    with pytest.raises(BoundaryConfigurationError, match='provider channel directory'):
+        validate(repo, [scratch], provider_channel=channel, provider_executable_paths=(install,))
+
+
+def test_provider_executable_path_cannot_overlap_the_provider_authentication_path(tmp_path: Path):
+    repo = _repo(tmp_path)
+    auth = tmp_path / 'auth'
+    auth.write_text('token')
+    scratch = Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)
+    with pytest.raises(BoundaryConfigurationError, match='provider authentication path'):
+        validate(repo, [scratch], readable_host_paths=(auth,), provider_executable_paths=(auth,))
+
+
+def test_provider_executable_paths_cannot_overlap_one_another(tmp_path: Path):
+    repo = _repo(tmp_path)
+    install_dir = tmp_path / 'install'
+    install_dir.mkdir()
+    binary = install_dir / 'codex'
+    binary.write_text('data')
+    scratch = Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)
+    with pytest.raises(BoundaryConfigurationError, match='overlap one another'):
+        validate(repo, [scratch], provider_executable_paths=(install_dir, binary))
+
+
+def test_provider_executable_destination_cannot_overlap_the_generated_system_view(tmp_path: Path):
+    repo = _repo(tmp_path)
+    assert os.path.isdir('/etc')
+    scratch = Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)
+    with pytest.raises(BoundaryConfigurationError, match='generated system view'):
+        validate(repo, [scratch], provider_executable_paths=(Path('/etc/passwd'),))
+
+
+def test_provider_executable_path_cannot_be_inside_the_repository(tmp_path: Path):
+    repo = _repo(tmp_path)
+    inside = repo / 'codex'
+    inside.write_text('data')
+    scratch = Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)
+    with pytest.raises(BoundaryConfigurationError, match='overlaps the repository'):
+        validate(repo, [scratch], provider_executable_paths=(inside,))
+
+
+def test_provider_executable_path_rejects_a_fifo(tmp_path: Path):
+    repo = _repo(tmp_path)
+    fifo = tmp_path / 'codex-fifo'
+    os.mkfifo(fifo)
+    scratch = Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)
+    with pytest.raises(BoundaryConfigurationError, match='neither a regular file nor a directory'):
+        validate(repo, [scratch], provider_executable_paths=(fifo,))
