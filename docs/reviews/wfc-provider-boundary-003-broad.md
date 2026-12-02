@@ -1,5 +1,148 @@
 # Broad review of the provider-executable mount category
 
+## H005 — renewed broad review of the complete change: accept
+
+H005 re-reviewed the **whole** product of `WI-WFC-PROVIDER-BOUNDARY-003` —
+Commission baseline `95ed9384b17cf3e72d6f494ef9c0f149a4720007` through
+`829fc02fab21d4cd8ae09dd7444145cead95f8a4`, i.e. the H001 feature commit
+`6dafebe`, the H003 correction `bdb1642` and the H004 review record — not only
+the last correction. Verdict is **accept**; the route is `accept`. No blocking
+finding. All four declared gates (`lint`, `format-check`, `task-check`,
+`docs-render`) are reported passing as Coordinator-owned trusted evidence.
+
+The three H002 blocking findings (B1/B2/B3, carried as `F001`/`F002`/`F003`)
+are fixed, each by the minimal change the finding named, and each with a test
+that fails without the fix:
+
+- **F001 (symlinked directory component).** `validate()` now calls
+  `_check_canonical_directory_components`
+  ([boundary L313–L333](../../src/workflow_coordinator/execution_boundary.py#L313))
+  on the entry, every hop and the final target, before any of the
+  string-level guardrails
+  ([L544](../../src/workflow_coordinator/execution_boundary.py#L544)).
+  Independently reproduced in this checkout (direct
+  `validate()`/`build_argv()` calls, no `bwrap`, a canonical scratch base):
+  all three H002 bypasses are now refused by name — the `.claude/local`
+  alias, the whole-`~/.local` alias via `install/h -> $HOME`, and the
+  `install/r -> <repository>` alias of the otherwise masked `.git`. A fourth
+  shape I added, a *relative* hop target (`../real/alias/auth.json`) whose
+  `alias` component is a symlink into `~/.codex`, is refused the same way, so
+  the lexical-`normpath` divergence H002 listed separately is closed too. The
+  controls hold: the legitimate final-component symlink chain still
+  validates and still emits `--symlink` for the entry plus `--ro-bind` for
+  the real target; a directory entry still validates and binds its own
+  subtree; `'..'` inside an operator-named entry is now refused
+  (fail-closed). The exclusion of the path's own final component is correct
+  and is exactly what the feature needs.
+- **F002 (two unpassable `bwrap` cases).** Both now assert the property that
+  is actually guaranteed rather than a contradictory or false one: a sibling
+  file next to the grant yields empty stdout, and the carrier directory lists
+  exactly the one authorized name
+  ([L531–L537](../../tests/integration/test_execution_boundary_bwrap.py#L531),
+  [L569–L573](../../tests/integration/test_execution_boundary_bwrap.py#L569)).
+  The mutually exclusive `returncode == 0` / `stdout == b''` pair is gone, and
+  the "parent is absent" assertion is replaced by "parent shows nothing but
+  the grant", which matches the `bwrap` behaviour the module itself relies on
+  at [L1097](../../src/workflow_coordinator/execution_boundary.py#L1097). `ls`
+  is available in the view (`--ro-bind /usr /usr`,
+  [L1011](../../src/workflow_coordinator/execution_boundary.py#L1011)), so the
+  new `ls` observable is sound. `bwrap` still cannot be executed in this
+  review shell, so the passing of these two cases rests on the
+  Coordinator-owned `task-check` result, which is reported green.
+- **F003 (false "not reachable" refusal).** `_preflight_boundary` now tests
+  coverage instead of exact membership
+  ([operator L188–L199](../../src/workflow_coordinator/operator.py#L188)).
+  Reproduced that the exact prior refusal is gone: with the package directory
+  as the single entry, `<package>/cli.js` is now covered. This grants nothing
+  new — the subtree is already `--ro-bind`-ed — and the `is_dir()` guard keeps
+  a *file* entry on strict equality. The new unit case at
+  [preflight L469](../../tests/unit/test_execution_boundary_dispatch_preflight.py#L469)
+  fails without the fix; the negative case ("not covered by any grant") and
+  the unresolvable-configuration case are retained.
+
+Everything H002 verified as sound still holds and was re-checked at HEAD:
+authentication stays a separate decision (no credential read anywhere in the
+diff, `readable_host_paths` untouched, the authentication prerequisite still
+enforced independently); direct mode drops the field, with a test; the env
+var is read only from the Coordinator's own process environment; no run-long
+version pinning; the M7/M8 decision is extended by an explicitly named fourth
+category with separate-named-parameter discipline rather than a generic
+allowlist. Scope is unchanged and correct: only `execution_boundary.py`,
+`execution_launcher.py`, `operator.py`, four test modules, three scoped
+operator-manual pages and the two review artifacts. No test was weakened or
+deleted anywhere in the range — the only non-additive test lines in the whole
+diff are two import statements. No Git mutation by any agent.
+
+Real installation forms were re-checked against the guardrails: a user-local
+`npm` prefix (`<prefix>/bin/claude -> <prefix>/lib/node_modules/.../cli.js`)
+and the native-installer shape (`~/.local/bin/claude` into
+`~/.local/share/claude/<version>/`) both validate — `claude` and `codex`
+without a leading dot are not reserved names, and a narrow path inside `$HOME`
+or `~/.local` is explicitly allowed. The `claude migrate-installer` form
+(`~/.claude/local/claude`) remains categorically refused; that is the task's
+own instruction ("never … provider configuration") rather than an oversight,
+and both ch01 and the ch07 failure-mode row now state it, so the maintainer
+can see the trade-off.
+
+### Non-blocking observations (H005)
+
+- `_check_provider_executable_not_broad` compares against `Path.home()`
+  literally. On a host where `$HOME` is itself reached through a symlink
+  (`/home/u -> /export/home/u`), naming the *canonical* `~/.local`
+  (`/export/home/u/.local`) is accepted and bound whole — reproduced. Not
+  blocking: it needs the operator to name that path deliberately, and the
+  identical exposure is already available through the intentionally
+  unrestricted `readable_host_paths` (F3). One `os.path.realpath(home)`
+  comparison closes it, together with the `/home` gap H002 noted.
+- H002's first simplification observation stands unaddressed by choice: the
+  chain is walked three times (validate, `build_argv`, and
+  `provider_executable_targets`), so `ValidatedBoundary` does not determine
+  the mount set for this one category. The residual validate→argv window is
+  the same *kind* of TOCTOU every other category already has between
+  validation and kernel resolution at exec, and it is covered by the module's
+  standing stability assumption, so this is simplification, not a safety
+  requirement — but it is the one place where carrying the walked chain in
+  `ValidatedBoundary` would both remove a walk and give the new canonicality
+  rule a single enforcement point.
+- The new canonicality rule makes every *positive* provider-executable test
+  depend on `tmp_path` having no symlinked component. That holds on this
+  Linux host (and `task-check` is green), but it is worth knowing if the
+  suite is ever run where the temp root is reached through a symlink.
+- Two cosmetic defects H002 reported are still present: ch01 L70 breaks
+  mid-hyphenation ("designated external-" / "mount kind"), which AsciiDoc
+  renders as "external- mount kind"; and the header comment at
+  [test_execution_boundary_bwrap.py#L502](../../tests/integration/test_execution_boundary_bwrap.py#L502)
+  still reads "both read-only, read-write (writable)", which misstates the
+  read-only property the cases below it actually assert. Neither changes
+  behaviour; both are worth a line at the next touch of these files.
+- Naming a PATH symlink together with the package directory holding its final
+  target is still refused as "provider executable paths overlap one another"
+  (re-reproduced). Fail-closed and harmless, but it means an install needing
+  sibling runtime resources must enumerate subpaths; H002's suggestion to
+  decide this deliberately is unchanged.
+- The M8 row of
+  `docs/warm_storage/post-beta-planning/wfc_execution_boundary_planning_record.adoc`
+  still records "take the operator-side prerequisite, not a fourth mount
+  kind", with the proviso that the maintainer may decide otherwise. This
+  Commission is that decision, and the durable statement now correctly lives
+  in the Operator Manual, which `doc_conventions` makes the owner; the warm
+  planning record preserves the original reasoning at source. No change is
+  required, but the maintainer may wish to annotate that row.
+
+### Evidence limits of this review (H005)
+
+Unchanged from H002: this shell has no `pytest`
+(`ModuleNotFoundError: No module named 'pytest'`) and may not execute
+`bwrap`, so `lint`, `format-check`, `task-check` and `docs-render` were not
+run here and remain Coordinator-owned trusted evidence (all four reported
+passing). Every reproduction above was made by importing
+`workflow_coordinator.execution_boundary` directly with `python3 -I` in a
+canonical scratch directory and inspecting the argv the module builds, plus
+direct `_preflight_boundary` calls. The scratch script was removed again; the
+working tree carries no review-side changes outside this artifact.
+
+## H002 — initial broad review: changes_required
+
 H002 reviewed Development candidate `6dafebe550d10adc3c84ce34a3d7e8c79fdf977e`
 against Commission baseline `95ed9384b17cf3e72d6f494ef9c0f149a4720007` for
 `WI-WFC-PROVIDER-BOUNDARY-003` in Run `RUN-235081cb8dbb4b49bb886666f4ade8ce`.
@@ -19,9 +162,9 @@ dependencies. The blocking findings are about the strength of the new
 category's checks, two unpassable new tests, and a preflight refusal that
 contradicts the page the same commit writes — not about the design choice.
 
-## Blocking findings
+### Blocking findings (H002, all three resolved in `bdb1642`)
 
-### B1 — every check in the new category is applied to a literal path string, so a symlinked *directory component* defeats all of them
+#### B1 — every check in the new category is applied to a literal path string, so a symlinked *directory component* defeats all of them
 
 `_resolve_host_symlink_chain`
 ([boundary](../../src/workflow_coordinator/execution_boundary.py#L274)) walks
@@ -84,7 +227,7 @@ and the final target. The operator can always name the canonical path; the
 intended feature (a *final-component* symlink chain) is untouched, and no new
 mechanism or state is added.
 
-### B2 — two of the three new real-`bwrap` tests cannot pass, so `task-check` (`make test`) fails
+#### B2 — two of the three new real-`bwrap` tests cannot pass, so `task-check` (`make test`) fails
 
 `tests/integration/test_execution_boundary_bwrap.py` has no skip markers, so
 `make test` runs these cases on any host where the suite runs at all.
@@ -120,7 +263,7 @@ reproduction and its second case rests on documented `bwrap` behaviour that
 this module already depends on. The declared gates remain Coordinator-owned
 trusted evidence.
 
-### B3 — a directory entry containing the resolved executable is refused as "not reachable inside the view", contradicting the page this commit writes
+#### B3 — a directory entry containing the resolved executable is refused as "not reachable inside the view", contradicting the page this commit writes
 
 `_preflight_boundary` tests exact set membership,
 `Path(resolved_executable) not in reachable`
@@ -146,7 +289,7 @@ resolved.is_relative_to(target)`) rather than exact membership. That grants
 nothing new — the subtree is already bound — and it is the only
 reachability-shaped statement the preflight is making.
 
-## Non-blocking observations
+### Non-blocking observations (H002)
 
 - `build_argv` re-walks each chain after `_revalidated()` has already walked
   it ([L1084](../../src/workflow_coordinator/execution_boundary.py#L1084)),
@@ -186,7 +329,7 @@ reachability-shaped statement the preflight is making.
   reads "both read-only, read-write (writable)", which does not describe the
   cases below it.
 
-## What was verified as sound
+### What was verified as sound (H002)
 
 - The category is genuinely separate from authentication: no credential read
   anywhere in the diff, `readable_host_paths` untouched, and the preflight
@@ -207,7 +350,7 @@ reachability-shaped statement the preflight is making.
   what is missing is the aliased-directory-component negative case, which
   B1's fix should bring with it.
 
-## Evidence limits of this review
+### Evidence limits of this review (H002)
 
 This shell has no `pytest` (`ModuleNotFoundError: No module named 'pytest'`)
 and may not execute `bwrap`, so `lint`, `format-check`, `task-check` and
