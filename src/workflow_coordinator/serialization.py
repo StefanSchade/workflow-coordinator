@@ -1008,7 +1008,9 @@ def run_execution_configuration_from_yaml(text: str) -> RunExecutionConfiguratio
     The retired role-keyed format 1 is still parsed, so an archived Run's
     pinned envelope and a hand-authored engine-level envelope stay readable.
     Nothing produces it: ``frontdoor.config.resolve_execution`` resolves
-    format 2 only, and the Front Door refuses to launch a format-1 envelope.
+    format 2 only, and the Front Door refuses to start a provider on a
+    format-1 envelope on every path it has
+    (``frontdoor.lifecycle._pinned_configuration``).
     """
 
     context = "Run execution configuration"

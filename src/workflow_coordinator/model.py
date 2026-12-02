@@ -185,7 +185,9 @@ class RunExecutionConfiguration:
     is format 2 and fills ``phase_bindings``. ``bindings`` is the retired
     format-1 keying, kept readable for a hand-authored engine-level envelope
     and for an archived Run that recorded one; nothing produces it, and the
-    Front Door refuses to launch it (``frontdoor.lifecycle``). A workflow
+    Front Door refuses to start a provider on it on every path -- first
+    launch, resume, mechanical recovery and budget extension alike
+    (``frontdoor.lifecycle._pinned_configuration``). A workflow
     role still carries authorization, personas, reviewer independence, scope
     and Finding authority -- it selects no execution setting.
 

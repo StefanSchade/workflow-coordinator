@@ -12,6 +12,7 @@ reporting across a real process boundary.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import signal
 import subprocess
@@ -342,6 +343,69 @@ def test_crash_after_verify_before_launch_resume_continues_with_no_recommit(repo
     assert git(repository, "rev-parse", "HEAD") == head_after_commit
     commission_subjects = [line for line in git(repository, "log", "--oneline").splitlines() if "commission" in line]
     assert len(commission_subjects) == 1
+
+
+def _repin_role_keyed_envelope(checkout_dir: Path, journal: J.Journal) -> J.Journal:
+    """The retired role-keyed (format 1) pinned envelope a pre-phase-only
+    Runtime would have left behind, with the journal's recorded
+    ``envelope_digest`` rebuilt to match those bytes -- so the *format*, not
+    the drift check, is what has to refuse it. A genuinely legacy checkout
+    never trips the digest check either, for the same reason."""
+
+    role_keyed = (
+        "schema_version: 1\nbindings:\n"
+        "  worker:\n    adapter: codex_cli\n    model: fixture-model\n    reasoning: medium\n"
+    )
+    (checkout_dir / "commission" / "envelope.yaml").write_text(role_keyed, encoding="utf-8")
+    digest = hashlib.sha256(role_keyed.encode("utf-8")).hexdigest()
+    records = journal.read_all()
+    (checkout_dir / "journal.jsonl").unlink()
+    rebuilt = J.Journal(checkout_dir / "journal.jsonl")
+    for record in records:
+        data = dict(record.data)
+        if "envelope_digest" in data:
+            data["envelope_digest"] = digest
+        rebuilt.append(record.kind, data)
+    return rebuilt
+
+
+@pytest.mark.parametrize("crash_after", ["prelaunch", "verify"])
+def test_resume_from_a_partial_lifecycle_refuses_a_role_keyed_pinned_envelope(
+    repository: Path, tmp_path: Path, state_home: Path, crash_after: str,
+):
+    """``_advance`` re-enters a partially advanced lifecycle at the first
+    unrecorded step, so a resume from either of these crash positions re-runs
+    neither ``_do_prelaunch`` nor (past verify) ``_do_verify`` -- the two
+    steps a fresh launch makes the format-1 refusal in. These are exactly the
+    positions a checkout authorized by a pre-phase-only Runtime is resumed
+    from, so the refusal must hold here, ahead of ``_do_commit``: nothing
+    launches and no Commission is committed for a checkout that can never
+    launch."""
+
+    request_path = _write_request(repository, tmp_path / "request.yaml")
+    head_before = git(repository, "rev-parse", "HEAD")
+    checkout_dir, journal, authorized, lock = _authorize_only(repository, request_path)
+    L._do_prelaunch(repository, checkout_dir, journal, authorized)
+    if crash_after == "verify":
+        L._do_probe(repository, checkout_dir, journal, authorized)
+        commit_rec = L._do_commit(repository, checkout_dir, journal, authorized)
+        L._do_verify(repository, checkout_dir, journal, authorized, commit_rec)
+    J.release_lock(lock)
+    head_at_crash = git(repository, "rev-parse", "HEAD")
+    if crash_after == "prelaunch":
+        assert head_at_crash == head_before  # nothing committed yet
+
+    rebuilt = _repin_role_keyed_envelope(checkout_dir, journal)
+
+    os.environ["WFC_FAKE_ENGINE_MODE"] = "awaiting_human"
+    L._ENGINE_COMMAND = (sys.executable, str(FAKE_ENGINE))
+    with pytest.raises(L.LifecycleError) as excinfo:
+        L.resume_lifecycle(repository)
+    assert "role-keyed execution envelope (format 1)" in str(excinfo.value)
+    assert "execution selection is phase-only" in str(excinfo.value)
+    assert excinfo.value.classification == "refused_drift"
+    assert rebuilt.latest(("launch_intent",)) is None
+    assert git(repository, "rev-parse", "HEAD") == head_at_crash
 
 
 def test_launch_failed_no_engine_proves_no_engine_exists_and_bounds_relaunch(repository: Path, tmp_path: Path, state_home: Path):

@@ -354,9 +354,29 @@ def _pinned_configuration(checkout_dir: Path, authorized: JournalRecord):
     role-keyed one can only come from a checkout authorized before execution
     selection became phase-only. Such a checkout is refused rather than
     reinterpreted: deciding which phase a role's binding meant is exactly the
-    silent alteration the authority model forbids, and re-authorizing is one
-    ``wfc run`` away. (The engine still *reads* the retired shape for an
-    archived Run; see ``model.RunExecutionConfiguration``.)
+    silent alteration the authority model forbids. (The engine still *reads*
+    the retired shape for an archived Run; see
+    ``model.RunExecutionConfiguration``.)
+
+    Every path that can start a provider process on this checkout's pinned
+    envelope passes through here, so the refusal cannot be reached around,
+    and on each one it lands before that path's first mutation:
+
+    - a fresh first launch, through ``_do_prelaunch`` (``_envelope_adapter``)
+      and again at ``_do_verify``;
+    - a ``wfc resume`` that re-enters a partially advanced lifecycle, which
+      runs neither of those, through ``_advance``'s re-entry guard -- ahead
+      of ``_do_commit`` -- and finally at ``_engine_argv``, which also covers
+      a bounded no-engine launch retry (``_continue_after_launch``);
+    - a continuation of an already-classified Run, through
+      ``_continuation_engine_argv``, the seam both continuation callers
+      share, plus the pre-mutation check each of them makes
+      (``_attempt_mechanical_recovery`` and the recorded budget extension)
+      so they refuse by name rather than rewrite the Run and roll it back.
+
+    The digest check in ``_pinned_envelope_text`` is a different question and
+    would not catch this: a legacy checkout's recorded digest matches its own
+    legacy bytes.
     """
 
     configuration = run_execution_configuration_from_yaml(_pinned_envelope_text(checkout_dir, authorized))
@@ -809,7 +829,11 @@ def _do_verify(repository: Path, checkout_dir: Path, journal: Journal, authorize
 # --------------------------------------------------------------------------
 
 def _engine_argv(repository: Path, checkout_dir: Path, authorized: JournalRecord, prelaunch: JournalRecord, commit_rec: JournalRecord) -> list[str]:
-    _pinned_envelope_text(checkout_dir, authorized)
+    # ``_pinned_configuration``, not just the digest: the bounded no-engine
+    # launch retry in ``_continue_after_launch`` reaches this builder without
+    # passing ``_advance``'s re-entry guard or re-running prelaunch/verify,
+    # so the last check before a provider can start belongs here.
+    _pinned_configuration(checkout_dir, authorized)
     _, compiled = _cached_commission(repository, checkout_dir, authorized)
     envelope_cache_path = checkout_dir / "commission" / "envelope.yaml"
     return [
@@ -836,9 +860,15 @@ def _continuation_engine_argv(
     """B, WI-WFC-RECOVERY-ROUTING-001: identical to ``_engine_argv`` except
     ``--expected-head`` is the Run's own live current HEAD (never the
     original baseline) and ``--continue-existing`` selects the engine's
-    continuation admission path, which never creates a new Run."""
+    continuation admission path, which never creates a new Run.
 
-    _pinned_envelope_text(checkout_dir, authorized)
+    ``_pinned_configuration`` rather than ``_pinned_envelope_text``: a
+    continuation launches a provider on the pinned envelope exactly as the
+    first launch does, so it owes the same format refusal. This is the single
+    seam both continuation callers share; each also checks it pre-mutation, so
+    the refusal here is the backstop, not the ordinary diagnosis."""
+
+    _pinned_configuration(checkout_dir, authorized)
     _, compiled = _cached_commission(repository, checkout_dir, authorized)
     envelope_cache_path = checkout_dir / "commission" / "envelope.yaml"
     return [
@@ -1275,6 +1305,12 @@ def _attempt_mechanical_recovery(
     if not _recovery_commission_identity_ok(repository, checkout_dir, authorized):
         return _refused_recovery(run, "Commission or execution envelope identity changed since authorization")
     try:
+        # The pinned envelope's own format refusal, stated in its own words,
+        # pre-mutation: a checkout authorized with a role-keyed (format 1)
+        # envelope is not launchable here either, and saying so is clearer
+        # than letting the backstop in ``_continuation_engine_argv`` fire
+        # after the Run has been rewritten and rolled back again.
+        _pinned_configuration(checkout_dir, authorized)
         # Re-verify the provider executable is still present and unchanged
         # *before* any mutation below, so the one ordinary cause of a launch
         # failure here (a since-removed/changed executable) is a refusal
@@ -1758,6 +1794,11 @@ def extend_budget_lifecycle(
             "Commission or execution envelope identity changed since authorization", run,
         )
     try:
+        # Same pre-mutation format refusal as the mechanical-recovery path:
+        # a recorded budget extension continues the Run on its own pinned
+        # envelope, so a role-keyed (format 1) one is refused by name before
+        # the grant is recorded, not after.
+        _pinned_configuration(checkout_dir, authorized)
         _verify_identities_unchanged(prelaunch)
     except LifecycleError as error:
         return _refused_budget_extension(str(error), run)
@@ -1901,6 +1942,12 @@ def _advance(repository: Path, checkout_dir: Path, journal: Journal, *, authoriz
     try:
         prelaunch = journal.latest(("prelaunch_passed",))
         if prelaunch is not None:
+            # Re-entry here skips ``_do_prelaunch``, which is where a fresh
+            # lifecycle refuses a role-keyed (format 1) pinned envelope. Doing
+            # it again before the steps below keeps that refusal ahead of
+            # ``_do_commit``, so a checkout that can never launch is never the
+            # reason a Commission is committed.
+            _pinned_configuration(checkout_dir, authorized)
             _verify_identities_unchanged(prelaunch)
         if prelaunch is None:
             prelaunch = _do_prelaunch(repository, checkout_dir, journal, authorized)

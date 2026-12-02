@@ -14,6 +14,7 @@ pattern as ``test_lifecycle_crash_matrix.py``/``test_postrun_lifecycle.py``.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -155,6 +156,34 @@ def _checkout_dir_and_journal(repository: Path) -> tuple[Path, J.Journal]:
 
 def _run_json_path(result: L.LifecycleResult) -> Path:
     return Path(result.checkout_state_root) / "run.json"
+
+
+_ROLE_KEYED_ENVELOPE = (
+    "schema_version: 1\nbindings:\n"
+    "  worker:\n    adapter: codex_cli\n    model: fixture-model\n    reasoning: medium\n"
+)
+
+
+def _repin_role_keyed_envelope(checkout_dir: Path, journal: J.Journal) -> J.Journal:
+    """Replace the pinned envelope with the retired role-keyed (format 1)
+    shape a pre-phase-only Runtime would have written, and rebuild the
+    journal so its recorded ``envelope_digest`` matches those bytes.
+
+    Rebuilding the digest is the point: it isolates the *format* refusal from
+    the digest refusal, which a genuinely legacy checkout would never trip
+    because its recorded digest is the digest of its own legacy bytes."""
+
+    (checkout_dir / "commission" / "envelope.yaml").write_text(_ROLE_KEYED_ENVELOPE, encoding="utf-8")
+    digest = hashlib.sha256(_ROLE_KEYED_ENVELOPE.encode("utf-8")).hexdigest()
+    records = journal.read_all()
+    (checkout_dir / "journal.jsonl").unlink()
+    rebuilt = J.Journal(checkout_dir / "journal.jsonl")
+    for record in records:
+        data = dict(record.data)
+        if "envelope_digest" in data:
+            data["envelope_digest"] = digest
+        rebuilt.append(record.kind, data)
+    return rebuilt
 
 
 # --------------------------------------------------------------------------
@@ -449,6 +478,64 @@ def test_recovery_refuses_on_changed_commission_identity(repository: Path, tmp_p
     assert recovered.classification == "refused_not_recoverable"
     assert "Commission or execution envelope identity changed since authorization" in recovered.message
     assert run_path.read_bytes() == before_bytes
+
+
+def test_recovery_refuses_a_checkout_pinned_to_a_role_keyed_envelope(
+    repository: Path, tmp_path: Path, state_home: Path,
+):
+    """The stated compatibility limit holds on *this* path too: a checkout
+    authorized before execution selection became phase-only cannot be
+    continued, not just not first-launched.
+
+    Without the format check this path reaches ``_do_continuation_launch``
+    through ``_recovery_commission_identity_ok`` and
+    ``_continuation_engine_argv``, neither of which looks past the digest, so
+    a role-keyed envelope would be handed to an engine that still admits it
+    -- reinterpreting a human-authorized binding on a path where the first
+    launch refuses to."""
+
+    result = _run_with_fake_engine(repository, tmp_path, "mechanical_awaiting_human")
+    assert result.classification == "awaiting_human"
+    checkout_dir, journal = _checkout_dir_and_journal(repository)
+    rebuilt = _repin_role_keyed_envelope(checkout_dir, journal)
+    run_path = _run_json_path(result)
+    before_bytes = run_path.read_bytes()
+
+    os.environ["WFC_FAKE_ENGINE_CONTINUE_MODE"] = "completed_consistent"
+    recovered = L.resume_lifecycle(repository)
+
+    assert recovered.classification == "refused_not_recoverable"
+    assert "role-keyed execution envelope (format 1)" in recovered.message
+    assert "execution selection is phase-only" in recovered.message
+    # Refused pre-mutation: no continuation was launched and the Run is
+    # byte-identical, so nothing had to be rolled back.
+    assert rebuilt.latest(("mechanical_recovery_launch_intent",)) is None
+    assert rebuilt.latest(("mechanical_recovery_intent",)) is None
+    assert run_path.read_bytes() == before_bytes
+
+
+def test_continuation_argv_refuses_a_role_keyed_envelope_as_a_backstop(
+    repository: Path, tmp_path: Path, state_home: Path,
+):
+    """The shared continuation seam refuses it on its own, independently of
+    the pre-mutation check above, so a future continuation caller cannot
+    reach a provider launch around the limit."""
+
+    result = _run_with_fake_engine(repository, tmp_path, "mechanical_awaiting_human")
+    assert result.classification == "awaiting_human"
+    checkout_dir, journal = _checkout_dir_and_journal(repository)
+    rebuilt = _repin_role_keyed_envelope(checkout_dir, journal)
+    authorized = rebuilt.latest(("authorized",))
+    prelaunch = rebuilt.latest(("prelaunch_passed",))
+    assert authorized is not None and prelaunch is not None
+
+    with pytest.raises(L.LifecycleError) as excinfo:
+        L._continuation_engine_argv(
+            repository, checkout_dir, authorized, prelaunch,
+            current_head=git(repository, "rev-parse", "HEAD"),
+        )
+    assert "role-keyed execution envelope (format 1)" in str(excinfo.value)
+    assert excinfo.value.classification == "refused_drift"
 
 
 def test_recovery_refuses_on_incomplete_launch_provenance(

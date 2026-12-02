@@ -16,6 +16,7 @@ the same fake-engine fixture pattern as
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -497,6 +498,44 @@ def test_a_changed_commission_identity_is_refused(
     refused = _extend(repository)
     assert refused.classification == "refused_budget_extension"
     assert "Commission or execution envelope identity changed since authorization" in refused.message
+    assert _run_json_path(result).read_bytes() == before_bytes
+
+
+def test_a_role_keyed_pinned_envelope_is_refused_before_any_grant(
+    repository: Path, tmp_path: Path, state_home: Path,
+):
+    """A recorded budget extension continues the Run on its own pinned
+    envelope, so it owes the same format refusal the first launch makes: a
+    checkout authorized before execution selection became phase-only is
+    refused by name, with no grant recorded and the Run untouched."""
+
+    result = _budget_stopped(repository, tmp_path)
+    checkout_dir, journal = _checkout_dir_and_journal(repository)
+    role_keyed = (
+        "schema_version: 1\nbindings:\n"
+        "  worker:\n    adapter: codex_cli\n    model: fixture-model\n    reasoning: medium\n"
+    )
+    # The journal's recorded digest is rebuilt to match the legacy bytes, so
+    # the *format* is what refuses this, not the digest -- which a genuinely
+    # legacy checkout would never trip.
+    (checkout_dir / "commission" / "envelope.yaml").write_text(role_keyed, encoding="utf-8")
+    digest = hashlib.sha256(role_keyed.encode("utf-8")).hexdigest()
+    records = journal.read_all()
+    (checkout_dir / "journal.jsonl").unlink()
+    rebuilt = J.Journal(checkout_dir / "journal.jsonl")
+    for record in records:
+        data = dict(record.data)
+        if "envelope_digest" in data:
+            data["envelope_digest"] = digest
+        rebuilt.append(record.kind, data)
+    before_bytes = _run_json_path(result).read_bytes()
+
+    refused = _extend(repository)
+    assert refused.classification == "refused_budget_extension"
+    assert "role-keyed execution envelope (format 1)" in refused.message
+    assert "execution selection is phase-only" in refused.message
+    assert rebuilt.latest(("budget_extension_granted",)) is None
+    assert rebuilt.latest(("budget_extension_launch_intent",)) is None
     assert _run_json_path(result).read_bytes() == before_bytes
 
 
