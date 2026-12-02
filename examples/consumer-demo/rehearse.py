@@ -123,21 +123,26 @@ def _rehearsal_env(workspace: Path, script_path: Path) -> dict[str, str]:
     return env
 
 
-def _run_argv(wfc_bin: str, workspace: Path, worktree: Path, scenario: str, roles: list[str]) -> list[str]:
-    argv = [
+def _run_argv(wfc_bin: str, workspace: Path, worktree: Path, scenario: str) -> list[str]:
+    """One Run-wide execution binding for every executing phase.
+
+    Execution selection is phase-only, and the rehearsal wants the same
+    scripted provider everywhere, so this is one ``--execution-default``
+    triple rather than a flag per role or per phase. A scenario that wanted
+    distinct per-phase models would add ``--execution-override
+    PHASE.FIELD=VALUE`` on top.
+    """
+
+    return [
         wfc_bin, "run",
         "--repository", str(worktree),
         "--request", str(workspace / "requests" / f"{scenario}.request.yaml"),
         "--executable", str(SCRIPTED_PROVIDER),
+        "--execution-default", "adapter=codex_cli",
+        "--execution-default", f"model={REHEARSAL_MODEL}",
+        "--execution-default", "reasoning=medium",
+        "--hop-timeout-seconds", "60", "--yes",
     ]
-    for role in roles:
-        argv += [
-            "--execution-override", f"{role}.adapter=codex_cli",
-            "--execution-override", f"{role}.model={REHEARSAL_MODEL}",
-            "--execution-override", f"{role}.reasoning=medium",
-        ]
-    argv += ["--hop-timeout-seconds", "60", "--yes"]
-    return argv
 
 
 def _print_command(label: str) -> None:
@@ -184,7 +189,6 @@ def rehearse(workspace: Path, scenario: str, wfc_bin: str) -> int:
         return 2
 
     scenario_data = json.loads((SCENARIOS_DIR / f"{scenario}.json").read_text(encoding="utf-8"))
-    roles = scenario_data["roles"]
     expected_exit_code = scenario_data["expected_exit_code"]
     expected_classification = scenario_data["expected_classification"]
 
@@ -196,7 +200,7 @@ def rehearse(workspace: Path, scenario: str, wfc_bin: str) -> int:
         return 2
 
     env = _rehearsal_env(workspace, script_path)
-    argv = _run_argv(wfc_bin, workspace, worktree, scenario, roles)
+    argv = _run_argv(wfc_bin, workspace, worktree, scenario)
 
     print(BANNER)
     run = subprocess.run(argv, capture_output=True, text=True, env=env)

@@ -268,12 +268,14 @@ def _plan_args_for(requests_dir: Path, greeter: Path, name: str) -> list[str]:
     for token in request["evidence"]["argv"]:
         args += ["--evidence-argv", token]
     for role, persona in request["personas"].items():
-        args += [
-            "--persona", f"{role}={persona}",
-            "--execution-override", f"{role}.adapter=codex_cli",
-            "--execution-override", f"{role}.model=demo-model",
-            "--execution-override", f"{role}.reasoning=medium",
-        ]
+        args += ["--persona", f"{role}={persona}"]
+    # One Run-wide binding for every executing phase; a persona is a role
+    # fact and no longer carries an execution choice with it.
+    args += [
+        "--execution-default", "adapter=codex_cli",
+        "--execution-default", "model=demo-model",
+        "--execution-default", "reasoning=medium",
+    ]
     for phase, paths in request.get("durable_artifacts", {}).items():
         for path in paths:
             args += ["--durable-artifact", f"{phase}={path}"]
@@ -483,8 +485,20 @@ phase_execution:
     plan_args = _plan_args_for(requests, greeter, name)
     preview = subprocess.run(["wfc", "plan", *plan_args], capture_output=True, text=True)
     assert preview.returncode == 0, preview.stdout + preview.stderr
-    assert "broad_review (independent_reviewer): adapter=codex_cli model=broad-model reasoning=high" in preview.stdout
-    assert "focused_review (independent_reviewer): adapter=codex_cli model=focused-model reasoning=medium" in preview.stdout
+    # One reviewer role, two distinct review models -- chosen per phase, with
+    # the layer that decided each field named in the preview.
+    assert (
+        "  broad_review: adapter=codex_cli [cli:--execution-default] "
+        "model=broad-model [config:phase_execution] "
+        "reasoning=high [config:phase_execution]"
+    ) in preview.stdout
+    assert (
+        "  focused_review: adapter=codex_cli [cli:--execution-default] "
+        "model=focused-model [config:phase_execution] "
+        "reasoning=medium [cli:--execution-default]"
+    ) in preview.stdout
+    assert "  broad_review: independent_reviewer" in preview.stdout
+    assert "  focused_review: independent_reviewer" in preview.stdout
 
     script = tmp_path / "scenario.json"
     script.write_bytes((SCENARIOS_DIR / f"{name}.json").read_bytes())
@@ -507,7 +521,7 @@ raise SystemExit(subprocess.run([sys.executable, {str(KIT_DIR / 'scripted_provid
     provider.chmod(0o755)
     overrides = []
     for flag, value in zip(plan_args, plan_args[1:]):
-        if flag == "--execution-override":
+        if flag in ("--execution-override", "--execution-default"):
             overrides.extend((flag, value))
     run = subprocess.run([
         "wfc", "run", "--repository", str(greeter), "--request", str(requests / f"{name}.request.yaml"),
@@ -526,6 +540,10 @@ raise SystemExit(subprocess.run([sys.executable, {str(KIT_DIR / 'scripted_provid
     audit = json.loads((attempt / "audit.json").read_text())
     assert audit["governance"]["execution_envelope_sha256"] == digest
     assert audit["governance"]["phase_bindings"] == plan["phase_bindings"]
+    # A Run keyed by phase records and reports only that keying; the retired
+    # `role_bindings` key is read from older archives, never invented here.
+    assert "role_bindings" not in plan
+    assert "role_bindings" not in audit["governance"]
 
     expected = [
         ("implement", "worker", "demo-model", "medium"),

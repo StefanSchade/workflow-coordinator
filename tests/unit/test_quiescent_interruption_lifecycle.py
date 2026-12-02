@@ -134,7 +134,9 @@ def _write_request(repository: Path, path: Path) -> Path:
     return path
 
 
-_OVERRIDES = {"worker": {"adapter": "codex_cli", "model": "fixture-model", "reasoning": "medium"}}
+# Phase-keyed, like every execution input: simple@v1's one executing phase.
+# Unchanged effective binding, so the recovered Run is still the identical Run.
+_OVERRIDES = {"implement": {"adapter": "codex_cli", "model": "fixture-model", "reasoning": "medium"}}
 
 
 def _interrupted_run(repository: Path, tmp_path: Path, **environment: str) -> L.LifecycleResult:

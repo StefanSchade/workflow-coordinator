@@ -49,7 +49,8 @@ gate.
 
 ## Phase-specific models for the live `t2-farewell` task
 
-For `robust@v1`, set role defaults and add `phase_execution` in the live
+Execution is selected by executing phase, never by workflow role. For
+`robust@v1`, set one role-free default and add `phase_execution` in the live
 worktree's `.wfc/config.yaml`. `wfc init` wrote that file with an empty
 `default_execution: {}`; **replace that line** rather than appending the
 block below, or the file carries the key twice and every `wfc` command
@@ -58,26 +59,28 @@ default_execution`. Replace the sample model names with your approved
 provider choices and commit the config before launching.
 
 ```yaml
-default_execution:
-  worker: {adapter: codex_cli, model: worker-model, reasoning: medium}
-  independent_reviewer: {adapter: codex_cli, model: broad-model, reasoning: high}
+schema_version: 2
+default_execution: {adapter: codex_cli, model: worker-model, reasoning: medium}
 phase_execution:
-  broad_review: {model: broad-model}
+  broad_review: {model: broad-model, reasoning: high}
   focused_review: {model: focused-model, reasoning: medium}
 ```
 
 Both review phases keep the `independent_reviewer` role and use the same
-adapter and executable. `wfc plan` shows the binding for each phase (one
-`effective execution by phase` line per executing phase) and its envelope
-digest. Phase entries apply after role defaults and role CLI overrides.
+adapter and executable -- selecting by phase is exactly what lets the two of
+them run different models. `wfc plan` shows the binding for each phase (one
+`effective execution by phase` line per executing phase, each field tagged
+with the layer that decided it) and its envelope digest. Precedence, lowest
+first: `default_execution`, `--execution-default FIELD=VALUE`,
+`phase_execution.PHASE`, `--execution-override PHASE.FIELD=VALUE`.
 
 Use this fragment in a worktree dedicated to the live `t2-farewell` request,
-never in `greeter/` itself. An unused *role* default is tolerated and merely
-named in the preview, but an unused *phase* entry is refused: with
-`broad_review`/`focused_review` committed, the `simple@v1` scenarios
-`t1-hello-page` and `t3-scope-stop` are refused with `phase_execution names
-unknown or nonexecuting phases in the selected program` -- `wfc run` exits
-`22` and `wfc plan` exits `2`, before any provider starts.
+never in `greeter/` itself: an entry for a phase the selected program does
+not execute is refused. With `broad_review`/`focused_review` committed, the
+`simple@v1` scenarios `t1-hello-page` and `t3-scope-stop` are refused with
+`phase_execution names unknown or nonexecuting phases in the selected
+program` -- `wfc run` exits `22` and `wfc plan` exits `2`, before any
+provider starts.
 
 ## Further reading
 

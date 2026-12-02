@@ -3,7 +3,9 @@
 A ``ConsumerRequest`` is the task-shaped half of a BP2b compile input.  It
 deliberately carries no execution binding: no adapter, model, reasoning
 effort, or provider key is a legal field anywhere in this grammar.  Execution
-choices are resolved separately by ``frontdoor.config.resolve_execution``.
+choices are resolved separately, per executing phase, by
+``frontdoor.config.resolve_execution``; the ``personas`` key here is keyed by
+workflow *role*, which is an authority fact and selects no execution setting.
 ``evidence`` is an *ordered* list of named commands -- the sequence the
 Coordinator runs, in that order and fail-fast, as the pre-launch baseline
 probe and after every gated Hop (FTR-WFC-EVIDENCE-COMMAND-SEQUENCE).

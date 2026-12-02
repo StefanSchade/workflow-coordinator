@@ -488,6 +488,11 @@ def admit_parsed(
         )
     if work_item.initial_phase not in profile.phases:
         raise OperatorPreflightError(f"WorkItem.initial_phase is absent from supplied profile: {work_item.initial_phase}")
+    # Phase-keyed admission is the live path: the envelope must name exactly
+    # the phases reachable from this WorkItem's entry phase -- no unknown
+    # phase, no unreachable phase, none missing. The role-keyed branch below
+    # admits only the retired format-1 envelope, which no Front Door command
+    # produces or launches any more.
     if execution_configuration.schema_version == 2:
         expected_keys = set(profile.executing_phase_roles(work_item.initial_phase))
         bindings = execution_configuration.phase_bindings
@@ -2204,20 +2209,26 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "role_personas": {
                     role.value: persona for role, persona in item.personas.items()
                 },
-                "role_bindings": {
-                    role.value: asdict(binding)
-                    for role, binding in execution_configuration.bindings.items()
-                },
                 "max_autonomous_hops": item.max_autonomous_hops, "retry": False,
                 "agent_operating_contract": agent_operating_contract.provenance(),
                 "governing_inputs": governing,
                 "evidence": _prepared_evidence_plan(
                     prepared_evidence, evidence_environment
                 )}
+        # Exactly one of the two keys, naming how this Run's bindings were
+        # actually keyed: phase-keyed for every envelope the Front Door
+        # produces, role-keyed only for a hand-authored legacy envelope
+        # admitted below. An empty key of the other kind would misreport the
+        # Run to the audit projection, which reads whichever one is present.
         if execution_configuration.phase_bindings:
             plan["phase_bindings"] = {
                 phase: asdict(binding)
                 for phase, binding in execution_configuration.phase_bindings.items()
+            }
+        else:
+            plan["role_bindings"] = {
+                role.value: asdict(binding)
+                for role, binding in execution_configuration.bindings.items()
             }
         atomic_write_json(state_root / "operator-plan.json", plan)
     except SystemExit as error:

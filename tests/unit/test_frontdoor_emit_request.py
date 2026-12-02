@@ -97,9 +97,10 @@ def _shared_args(repository: Path, *, task_path: Path) -> list[str]:
         "--persona", "worker=Bounded worker persona.",
         "--evidence-argv", "sh", "--evidence-argv", "checks/check.sh",
         "--guidance-path", "GUIDANCE.md",
-        "--execution-override", "worker.adapter=codex_cli",
-        "--execution-override", "worker.model=model-a",
-        "--execution-override", "worker.reasoning=medium",
+        # Phase-only selection: simple@v1's one executing phase.
+        "--execution-override", "implement.adapter=codex_cli",
+        "--execution-override", "implement.model=model-a",
+        "--execution-override", "implement.reasoning=medium",
     ]
 
 

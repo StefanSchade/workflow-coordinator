@@ -1,20 +1,29 @@
 """Bounded consumer repository configuration and execution resolution (BP2b).
 
 ``ConsumerConfig`` is the durable, per-repository half of a BP2b compile
-input (governance target, scope ceiling, hop ceiling, and default execution
-bindings). ``resolve_execution`` combines the config and per-role CLI
-overrides against the executing phases of the chosen program, producing one
-``RunExecutionConfiguration`` with its own stable digest -- entirely outside
-the Commission's own immutable bytes, per C1.
+input (governance target, scope ceiling, hop ceiling, and the repository's
+default execution binding). ``resolve_execution`` combines the config and the
+CLI execution flags against the executing phases of the chosen program,
+producing one ``RunExecutionConfiguration`` with its own stable digest --
+entirely outside the Commission's own immutable bytes, per C1.
+
+Execution selection is **phase-only** (format 2). A model, adapter and
+reasoning level are chosen for an *executing phase*; a workflow role never
+selects an execution setting. Roles remain what they always were in the
+authority model -- authorization, personas, reviewer independence, scope and
+Finding authority -- and nothing here reads them. The retired format 1, whose
+``default_execution`` was a map of roles, is refused by
+``consumer_config_from_yaml`` with the migration diagnostic in
+``CONSUMER_CONFIG_MIGRATION``; see ``docs/operator_manual/ch03_running``.
 """
 
 from __future__ import annotations
 
 import math
 import os
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping
 
 import yaml
 
@@ -23,6 +32,25 @@ from ..model import RunExecutionConfiguration, WorkflowRole
 from ..serialization import ValidationError, execution_binding_value, run_execution_configuration_from_yaml
 
 _ADAPTERS = {"codex_cli", "claude_cli"}
+
+# One Consumer Config format number is supported at a time, and an
+# unsupported one is refused by name rather than silently reinterpreted
+# (``wfc_consumer_config_compatibility_design_note``, recommendations 1 and
+# 2). Format 1 is the retired role-keyed execution format: it is named
+# separately so its refusal can state the actual migration instead of a bare
+# "unsupported".
+CONSUMER_CONFIG_SCHEMA_VERSION = 2
+RETIRED_ROLE_KEYED_SCHEMA_VERSION = 1
+
+CONSUMER_CONFIG_MIGRATION = (
+    "execution selection is phase-only: set 'schema_version: 2', replace the role-keyed "
+    "'default_execution' map with one role-free binding of adapter/model/reasoning (or an "
+    "empty 'default_execution: {}'), and name every per-phase difference under "
+    "'phase_execution.<phase>' using phase names the selected program actually executes "
+    "(for robust@v1: implement, broad_review, correct, focused_review). Workflow roles "
+    "stay authorization-only and no longer select a model, so '--execution-override' now "
+    "takes PHASE.FIELD=VALUE and a Run-wide choice is '--execution-default FIELD=VALUE'."
+)
 
 EVIDENCE_RAW_CHOICES = ("local", "commit", "discard")
 _DEFAULT_EVIDENCE_RAW = "local"
@@ -44,13 +72,6 @@ def evidence_gitignore_block() -> str:
 
     lines = (EVIDENCE_GITIGNORE_MARKER_BEGIN, *EVIDENCE_GITIGNORE_PATTERNS, EVIDENCE_GITIGNORE_MARKER_END)
     return "\n".join(lines) + "\n"
-
-
-@dataclass(frozen=True)
-class ExecutionBindingValue:
-    adapter: str
-    model: str
-    reasoning: str
 
 
 @dataclass(frozen=True)
@@ -82,7 +103,10 @@ class ConsumerConfig:
     governance_dir: str
     work_item_scope_ceiling: tuple[str, ...]
     max_autonomous_hops: int
-    default_execution: Mapping[str, ExecutionBindingValue]
+    # One role-free, Run-wide default binding, as a field map that may be
+    # partial or empty (``wfc init`` writes it empty): only the *effective*
+    # per-phase binding has to be complete. Nothing keys this by role.
+    default_execution: Mapping[str, str]
     raw_text: str
     evidence: EvidenceConfigValue | None = None
     phase_execution: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
@@ -104,10 +128,11 @@ class ExecutionEnvelope:
     configuration: RunExecutionConfiguration
     text: str
     digest: str
-    # D2 Option A (FTR-WFC-UNUSED-ROLE-DEFAULT-TOLERANCE): role names the
-    # config's ``default_execution`` names but the selected program's phases
-    # do not use -- tolerated rather than refused, but never silent.
-    ignored_default_roles: tuple[str, ...] = ()
+    # Which precedence layer decided each effective field, per phase, so
+    # ``wfc plan`` and ``wfc run`` can show it: no binding is ever presented
+    # without the source that chose it. Never part of ``text``, so it cannot
+    # move ``digest``.
+    sources: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
 
 
 def _single_line_value(value: Any, *, context: str) -> str:
@@ -139,25 +164,61 @@ def _evidence_config_value(value: Any, *, context: str) -> EvidenceConfigValue:
     return EvidenceConfigValue(repository=repository, raw=raw)
 
 
-_EXECUTION_FIELDS = {"adapter", "model", "reasoning"}
+_EXECUTION_FIELD_ORDER = ("adapter", "model", "reasoning")
+_EXECUTION_FIELDS = set(_EXECUTION_FIELD_ORDER)
+
+# The four precedence layers, lowest first. Phase-specific beats Run-wide;
+# within each, the CLI beats the committed config. One rule, no interaction
+# with workflow roles, and nothing silently beats a more specific statement.
+LAYER_CONFIG_DEFAULT = "config:default_execution"
+LAYER_CLI_DEFAULT = "cli:--execution-default"
+LAYER_CONFIG_PHASE = "config:phase_execution"
+LAYER_CLI_PHASE = "cli:--execution-override"
+EXECUTION_PRECEDENCE = (LAYER_CONFIG_DEFAULT, LAYER_CLI_DEFAULT, LAYER_CONFIG_PHASE, LAYER_CLI_PHASE)
 
 
 def execution_overrides_from_flags(values: list[str]) -> dict[str, dict[str, str]]:
-    """Parse the role override flags shared by preview and authorization."""
+    """Parse the phase override flags shared by preview and authorization.
+
+    The key is an executing *phase*, never a workflow role: a role grants
+    authority and selects nothing here. The value is carried verbatim and
+    validated once, in ``resolve_execution``, so preview and authorization
+    cannot disagree about it.
+    """
 
     overrides: dict[str, dict[str, str]] = {}
     for item in values:
         dotted_key, equals, value = item.partition("=")
         if not equals:
-            raise CommissionError(f"--execution-override must be ROLE.FIELD=VALUE, got: {item}")
-        role, _, field = dotted_key.partition(".")
-        if not role or field not in _EXECUTION_FIELDS:
+            raise CommissionError(f"--execution-override must be PHASE.FIELD=VALUE, got: {item}")
+        phase, _, field_name = dotted_key.partition(".")
+        if not phase or field_name not in _EXECUTION_FIELDS:
             raise CommissionError(
-                f"--execution-override must be ROLE.FIELD=VALUE with FIELD one of "
+                f"--execution-override must be PHASE.FIELD=VALUE with FIELD one of "
                 f"adapter/model/reasoning, got: {item}"
             )
-        overrides.setdefault(role, {})[field] = value
+        overrides.setdefault(phase, {})[field_name] = value
     return overrides
+
+
+def execution_defaults_from_flags(values: list[str]) -> dict[str, str]:
+    """Parse the Run-wide ``--execution-default FIELD=VALUE`` flags.
+
+    One Run-wide choice for every executing phase, so a whole Commission can
+    be launched on one model without naming each phase, and without any role
+    standing in for "all of them".
+    """
+
+    defaults: dict[str, str] = {}
+    for item in values:
+        field_name, equals, value = item.partition("=")
+        if not equals or field_name not in _EXECUTION_FIELDS:
+            raise CommissionError(
+                f"--execution-default must be FIELD=VALUE with FIELD one of "
+                f"adapter/model/reasoning, got: {item}"
+            )
+        defaults[field_name] = value
+    return defaults
 
 
 def _execution_fields(value: Any, *, context: str, partial: bool) -> dict[str, str]:
@@ -177,6 +238,60 @@ def _execution_fields(value: Any, *, context: str, partial: bool) -> dict[str, s
     return fields
 
 
+def _check_schema_version(value: Any) -> None:
+    """Refuse an unsupported format by name, and format 1 with its migration.
+
+    A legacy, role-keyed Consumer Config is refused here -- loudly, before
+    anything else in the file is interpreted -- rather than reinterpreted
+    under phase-only rules: its ``default_execution`` means something this
+    Runtime no longer implements, and guessing a phase for a role would be
+    exactly the silent alteration of a human-authorized binding that the
+    authority model forbids.
+    """
+
+    # Numeric equality, so ``1.0`` is format 1 and earns the migration text
+    # rather than a bare "unsupported": the operator's mistake is the format,
+    # not the spelling. ``bool`` is excluded first -- YAML ``true`` equals 1
+    # in Python, and calling it "the retired role-keyed format" would name a
+    # migration the author never attempted.
+    if not isinstance(value, bool):
+        if value == CONSUMER_CONFIG_SCHEMA_VERSION:
+            return
+        if value == RETIRED_ROLE_KEYED_SCHEMA_VERSION:
+            raise CommissionError(
+                f"Consumer Config.schema_version {RETIRED_ROLE_KEYED_SCHEMA_VERSION} is the retired "
+                f"role-keyed execution format; this Runtime supports format "
+                f"{CONSUMER_CONFIG_SCHEMA_VERSION} only. Migrate the committed config: "
+                + CONSUMER_CONFIG_MIGRATION
+            )
+    raise CommissionError(
+        f"Consumer Config.schema_version has an unsupported format: {value!r}; this Runtime "
+        f"supports format {CONSUMER_CONFIG_SCHEMA_VERSION} only"
+    )
+
+
+def _refuse_role_keyed_default_execution(raw: Mapping[Any, Any]) -> None:
+    """Name the retired shape when a format-2 config still keys by role.
+
+    The generic "forbidden field" refusal would be true but unhelpful for the
+    one mistake a migration actually makes: bumping ``schema_version`` while
+    leaving the role map in place.
+    """
+
+    nested = sorted(str(key) for key, value in raw.items() if isinstance(value, dict))
+    if not nested:
+        return
+    roles = [name for name in nested if name in {role.value for role in WorkflowRole}]
+    detail = (
+        f"role-keyed entries: {', '.join(roles)}" if roles else f"nested entries: {', '.join(nested)}"
+    )
+    raise CommissionError(
+        "Consumer Config.default_execution must be one role-free binding of "
+        f"adapter/model/reasoning, not a map of bindings ({detail}). "
+        + CONSUMER_CONFIG_MIGRATION
+    )
+
+
 def consumer_config_from_yaml(text: str) -> ConsumerConfig:
     """Parse the deliberately small per-repository consumer-config vocabulary."""
 
@@ -193,8 +308,7 @@ def consumer_config_from_yaml(text: str) -> ConsumerConfig:
             "checkout_preparation_hook",
         },
     )
-    if data["schema_version"] != 1:
-        raise CommissionError("Consumer Config.schema_version must be 1")
+    _check_schema_version(data["schema_version"])
     boundary = data.get("boundary", "direct")
     if boundary not in {"direct", "bubblewrap"}:
         raise CommissionError("Consumer Config.boundary must be direct or bubblewrap")
@@ -210,17 +324,12 @@ def consumer_config_from_yaml(text: str) -> ConsumerConfig:
     default_execution_raw = data["default_execution"]
     if not isinstance(default_execution_raw, dict):
         raise CommissionError("Consumer Config.default_execution must be a mapping")
-    default_execution: dict[str, ExecutionBindingValue] = {}
-    for role_name, binding_value in default_execution_raw.items():
-        if not isinstance(role_name, str):
-            raise CommissionError("Consumer Config.default_execution keys must be strings")
-        try:
-            WorkflowRole(role_name)
-        except ValueError as error:
-            raise CommissionError(f"Consumer Config.default_execution names an unknown role: {role_name}") from error
-        default_execution[role_name] = ExecutionBindingValue(
-            **_execution_fields(binding_value, context=f"Consumer Config.default_execution.{role_name}", partial=False)
-        )
+    _refuse_role_keyed_default_execution(default_execution_raw)
+    # Partial (and legitimately empty, as ``wfc init`` writes it): only the
+    # effective per-phase binding has to be complete.
+    default_execution = _execution_fields(
+        default_execution_raw, context="Consumer Config.default_execution", partial=True,
+    )
     phase_execution_raw = data.get("phase_execution", {})
     if not isinstance(phase_execution_raw, dict) or not all(isinstance(key, str) for key in phase_execution_raw):
         raise CommissionError("Consumer Config.phase_execution must be a mapping with string keys")
@@ -246,7 +355,7 @@ def consumer_config_from_yaml(text: str) -> ConsumerConfig:
             data["checkout_preparation_hook"], context="Consumer Config.checkout_preparation_hook",
         )
     return ConsumerConfig(
-        schema_version=1,
+        schema_version=CONSUMER_CONFIG_SCHEMA_VERSION,
         repository_name=_text(data["repository_name"], context="Consumer Config.repository_name"),
         governance_dir=governance_dir,
         work_item_scope_ceiling=ceiling,
@@ -261,66 +370,100 @@ def consumer_config_from_yaml(text: str) -> ConsumerConfig:
     )
 
 
+def _unknown_phase_refusal(what: str, unknown: list[str], phases: tuple[str, ...]) -> CommissionError:
+    """One refusal text for every key that is not an executing phase.
+
+    When the unknown key happens to be a workflow role, say so: that is the
+    one mistake a reader of the retired format makes, and the fix is a phase
+    name, never a reinterpretation of the role.
+    """
+
+    roles = [name for name in unknown if name in {role.value for role in WorkflowRole}]
+    hint = (
+        f" ({', '.join(roles)} names a workflow role, not a phase: roles carry authorization only "
+        f"and select no execution setting)"
+        if roles else ""
+    )
+    return CommissionError(
+        f"{what} unknown or nonexecuting phases in the selected program: "
+        f"{', '.join(unknown)}{hint}; executing phases are: {', '.join(sorted(phases))}"
+    )
+
+
 def resolve_execution(
     config: ConsumerConfig,
     overrides: Mapping[str, Mapping[str, str]],
-    phase_roles: Mapping[str, WorkflowRole],
+    executing_phases: Iterable[str],
+    *,
+    defaults: Mapping[str, str] | None = None,
 ) -> ExecutionEnvelope:
-    """Resolve role defaults, role CLI overrides, then phase overrides."""
+    """Resolve one complete binding per executing phase, by phase alone.
 
-    required_roles = {role.value for role in phase_roles.values()}
-    unknown_roles = sorted(set(overrides) - required_roles)
-    if unknown_roles:
-        raise CommissionError(
-            "execution overrides name roles the selected program does not use: " + ", ".join(unknown_roles)
-        )
-    # D2 Option A: an unused *default* is tolerated (it is a standing
-    # repository fact several programs may legitimately share), unlike an
-    # unused *override* above, which is a per-Commission intent that cannot
-    # take effect and is refused as a real operator error. The caller (``wfc
-    # plan``) names these in its preview so the tolerance stays visible.
-    ignored_default_roles = tuple(sorted(set(config.default_execution) - required_roles))
-    unknown_phases = sorted(set(config.phase_execution) - set(phase_roles))
+    Precedence, field by field and lowest first: the config's role-free
+    ``default_execution``, then ``--execution-default FIELD=VALUE``, then the
+    config's ``phase_execution.<phase>``, then ``--execution-override
+    PHASE.FIELD=VALUE``. Phase-specific beats Run-wide; within each, the CLI
+    beats the committed config. ``executing_phases`` names every phase
+    reachable from the Commission's entry phase (a mapping is accepted and
+    only its keys are read: this resolver never sees a workflow role).
+
+    Fail-closed throughout: a key that is not an executing phase, an
+    incomplete effective binding, an invalid value and a mixed-adapter result
+    are each refused, never defaulted.
+    """
+
+    phases = tuple(dict.fromkeys(executing_phases))
+    if not phases:
+        raise CommissionError("execution resolution needs at least one executing phase")
+    cli_defaults = _execution_fields(
+        dict(defaults or {}), context="execution default", partial=True,
+    )
+    unknown_overrides = sorted(set(overrides) - set(phases))
+    if unknown_overrides:
+        raise _unknown_phase_refusal("execution overrides name", unknown_overrides, phases)
+    unknown_phases = sorted(set(config.phase_execution) - set(phases))
     if unknown_phases:
-        raise CommissionError(
-            "phase_execution names unknown or nonexecuting phases in the selected program: "
-            + ", ".join(unknown_phases)
-        )
-    role_defaults: dict[str, dict[str, str]] = {}
-    for role in sorted(required_roles):
-        base = config.default_execution.get(role)
-        role_defaults[role] = (asdict(base) if base is not None else {}) | _execution_fields(
-            dict(overrides.get(role, {})), context=f"execution override for role {role}", partial=True,
-        )
+        raise _unknown_phase_refusal("phase_execution names", unknown_phases, phases)
 
-    if config.phase_execution:
-        version, key, kind = 2, "phase_bindings", "phase"
-        resolved = {
-            phase: role_defaults[role.value] | config.phase_execution.get(phase, {})
-            for phase, role in phase_roles.items()
+    bindings: dict[str, dict[str, str]] = {}
+    sources: dict[str, dict[str, str]] = {}
+    for phase in sorted(phases):
+        # ``EXECUTION_PRECEDENCE`` is the single declared order; applying the
+        # layers by iterating it means the documented rule and the code
+        # cannot drift apart.
+        stated = {
+            LAYER_CONFIG_DEFAULT: dict(config.default_execution),
+            LAYER_CLI_DEFAULT: cli_defaults,
+            LAYER_CONFIG_PHASE: dict(config.phase_execution.get(phase, {})),
+            LAYER_CLI_PHASE: _execution_fields(
+                dict(overrides.get(phase, {})),
+                context=f"execution override for phase {phase}", partial=True,
+            ),
         }
-    else:
-        version, key, kind = 1, "bindings", "role"
-        resolved = role_defaults
-
-    bindings = {}
-    for name, fields in sorted(resolved.items()):
+        fields: dict[str, str] = {}
+        source: dict[str, str] = {}
+        for layer in EXECUTION_PRECEDENCE:
+            for field_name, value in stated[layer].items():
+                fields[field_name] = value
+                source[field_name] = layer
         missing = sorted(_EXECUTION_FIELDS - fields.keys())
         if missing:
             raise CommissionError(
-                f"execution binding for {kind} {name} is missing: " + ", ".join(missing)
+                f"execution binding for phase {phase} is missing: " + ", ".join(missing)
+                + " -- supply them in default_execution, phase_execution."
+                + f"{phase}, --execution-default or --execution-override {phase}.FIELD=VALUE"
             )
-        bindings[name] = {field: fields[field] for field in ("adapter", "model", "reasoning")}
+        bindings[phase] = {name: fields[name] for name in _EXECUTION_FIELD_ORDER}
+        sources[phase] = {name: source[name] for name in _EXECUTION_FIELD_ORDER}
     if len({binding["adapter"] for binding in bindings.values()}) != 1:
         raise CommissionError("mixed execution adapters are incompatible with the single scalar executable")
-    envelope: dict[str, object] = {"schema_version": version, key: bindings}
+    envelope: dict[str, object] = {"schema_version": 2, "phase_bindings": bindings}
     if config.boundary != "direct":
         envelope["boundary"] = config.boundary
     text = yaml.safe_dump(envelope, sort_keys=False, allow_unicode=True)
     configuration = run_execution_configuration_from_yaml(text)
     return ExecutionEnvelope(
-        configuration=configuration, text=text, digest=configuration.sha256,
-        ignored_default_roles=ignored_default_roles,
+        configuration=configuration, text=text, digest=configuration.sha256, sources=sources,
     )
 
 

@@ -30,6 +30,7 @@ import pytest
 import yaml
 
 from workflow_coordinator.frontdoor import archive as A
+from workflow_coordinator.frontdoor import audit as AU
 from workflow_coordinator.frontdoor import journal as J
 from workflow_coordinator.frontdoor import lifecycle as L
 from workflow_coordinator.frontdoor import postrun as PR
@@ -140,7 +141,8 @@ def _write_request(repository: Path, path: Path, *, commission_id: str = "bp6c")
     return path
 
 
-_OVERRIDES = {"worker": {"adapter": "codex_cli", "model": "fixture-model", "reasoning": "medium"}}
+# Phase-keyed, like every execution input: simple@v1's one executing phase.
+_OVERRIDES = {"implement": {"adapter": "codex_cli", "model": "fixture-model", "reasoning": "medium"}}
 
 
 def _inputs(repository: Path, request_path: Path) -> L.RunInputs:
@@ -180,9 +182,9 @@ def _cli_run_argv(repository: Path, request_path: Path) -> list[str]:
     return [
         "run", "--repository", str(repository), "--request", str(request_path),
         "--executable", str(FAKE_PROVIDER),
-        "--execution-override", "worker.adapter=codex_cli",
-        "--execution-override", "worker.model=fixture-model",
-        "--execution-override", "worker.reasoning=medium",
+        "--execution-override", "implement.adapter=codex_cli",
+        "--execution-override", "implement.model=fixture-model",
+        "--execution-override", "implement.reasoning=medium",
         "--yes",
     ]
 
@@ -797,6 +799,66 @@ def test_every_retention_mode_through_the_lifecycle(
         assert any(name.startswith("run/") for name in tracked_relative)
     else:
         assert tracked_relative == {"audit.json"}
+
+
+# --------------------------------------------------------------------------
+# Execution selection is phase-only, so every Run this Runtime archives is
+# keyed by phase. An archive written *before* that change recorded
+# ``role_bindings`` instead, and those reports must stay readable: the
+# projection reads whichever keying the archived plan actually carries and
+# invents neither.
+# --------------------------------------------------------------------------
+
+_BINDING = {"adapter": "codex_cli", "model": "archived-model", "reasoning": "high"}
+_RUN_DOC = {
+    "policy_id": "p", "policy_revision": "1", "profile_id": "f", "profile_revision": "1",
+    "hops": [{"hop_id": "H001", "sequence": 1, "role": "worker", "phase": "implement"}],
+}
+
+
+def _archived_plan(key: str, name: str) -> dict:
+    """An archived ``operator-plan.json`` keyed the way its own Run was."""
+
+    return {"schema_version": 2, "coordinator": "wfc", key: {name: _BINDING}}
+
+
+@pytest.mark.parametrize("key, name", [("phase_bindings", "implement"), ("role_bindings", "worker")])
+def test_the_audit_projection_reports_the_keying_its_archive_actually_carries(key: str, name: str):
+    """Execution selection is phase-only, so every Run this Runtime archives
+    records ``phase_bindings``. An archive written *before* that change
+    recorded ``role_bindings``, and its report stays readable: the projection
+    reports the keying it finds and invents neither. Reading an old report
+    needs no legacy machinery beyond this -- the projection was always
+    keying-tolerant; only the *writer* became phase-only."""
+
+    limits: list[str] = []
+    governance = AU._build_governance_section(_archived_plan(key, name), _RUN_DOC, limits)
+    assert governance[key] == {name: _BINDING}
+    other = "role_bindings" if key == "phase_bindings" else "phase_bindings"
+    assert other not in governance
+    assert limits == []
+
+
+@pytest.mark.parametrize("key, name", [("phase_bindings", "implement"), ("role_bindings", "worker")])
+def test_every_hop_resolves_its_binding_under_either_archived_keying(key: str, name: str):
+    """The per-Hop projection follows the same archived keying, so an old
+    report's Hops keep their bindings instead of silently emptying."""
+
+    hops, _, hop_roles = AU._build_hops_section(
+        _RUN_DOC, _archived_plan(key, name), None, None, [],
+    )
+    assert [{field: hop[field] for field in _BINDING} for hop in hops] == [_BINDING]
+    assert hop_roles == ["worker"]
+
+
+def test_an_archive_recording_no_bindings_at_all_states_that_rather_than_guessing():
+    """Neither keying present: the Hop's binding is empty, never defaulted to
+    the other keying's values or to an invented adapter."""
+
+    hops, _, _ = AU._build_hops_section(_RUN_DOC, {"schema_version": 2}, None, None, [])
+    assert [{field: hop[field] for field in _BINDING} for hop in hops] == [
+        {"adapter": None, "model": None, "reasoning": None},
+    ]
 
 
 # --------------------------------------------------------------------------

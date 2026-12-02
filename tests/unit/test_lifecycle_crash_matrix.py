@@ -102,7 +102,10 @@ def _write_request(repository: Path, path: Path, *, commission_id: str = "bp4-cr
     return path
 
 
-_OVERRIDES = {"worker": {"adapter": "codex_cli", "model": "fixture-model", "reasoning": "medium"}}
+# Phase-keyed, like every execution input: simple@v1's one executing phase.
+# The effective binding is the same one this matrix always used, so every
+# crash, resume and classification below still measures what it measured.
+_OVERRIDES = {"implement": {"adapter": "codex_cli", "model": "fixture-model", "reasoning": "medium"}}
 
 
 def _inputs(repository: Path, request_path: Path, *, commission_id: str = "bp4-crash") -> L.RunInputs:
@@ -375,7 +378,7 @@ from workflow_coordinator.frontdoor import lifecycle as L
 L._ENGINE_COMMAND = (sys.executable, {fake_engine!r})
 inputs = L.RunInputs(
     repository=Path({repository!r}), config_path=".wfc/config.yaml", request_path=Path({request_path!r}),
-    target_dir=None, overrides={{"worker": {{"adapter": "codex_cli", "model": "m", "reasoning": "medium"}}}},
+    target_dir=None, overrides={{"implement": {{"adapter": "codex_cli", "model": "m", "reasoning": "medium"}}}},
     executable={executable!r}, hop_timeout_seconds=600.0, confirm=lambda a, b: True,
 )
 result = L.run_lifecycle(inputs)

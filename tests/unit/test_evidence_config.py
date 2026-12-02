@@ -22,13 +22,12 @@ from workflow_coordinator.frontdoor.config import (
 
 
 def _base_config_text(*, evidence_block: str = "") -> str:
-    return f"""schema_version: 1
+    return f"""schema_version: 2
 repository_name: consumer-repo
 governance_dir: .wfc/commissions
 work_item_scope_ceiling: [src, tests]
 max_autonomous_hops: 5
-default_execution:
-  worker: {{adapter: codex_cli, model: model-a, reasoning: medium}}
+default_execution: {{adapter: codex_cli, model: model-a, reasoning: medium}}
 {evidence_block}"""
 
 
@@ -45,12 +44,13 @@ def test_config_without_evidence_block_parses_exactly_as_before_and_defaults_to_
 
 
 def test_config_without_evidence_block_digests_identically_to_the_pre_bp6b_shape():
-    """A config authored before BP6b existed must parse and digest unchanged."""
+    """A config without the optional evidence block must parse and digest
+    exactly as its own bytes: nothing here normalizes or rewrites it."""
 
     text = _base_config_text()
     config = consumer_config_from_yaml(text)
     assert hashlib.sha256(config.raw_text.encode("utf-8")).hexdigest() == hashlib.sha256(text.encode("utf-8")).hexdigest()
-    assert config.schema_version == 1
+    assert config.schema_version == 2
     assert config.repository_name == "consumer-repo"
     assert config.work_item_scope_ceiling == ("src", "tests")
 

@@ -33,7 +33,7 @@ import shutil
 import subprocess
 import sys
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
@@ -76,9 +76,15 @@ from ..serialization import (
     run_execution_configuration_from_yaml,
     workflow_profile_from_yaml,
 )
-from .config import ExecutionEnvelope, consumer_config_from_yaml, execution_overrides_from_flags, resolve_execution
+from .config import (
+    ExecutionEnvelope,
+    consumer_config_from_yaml,
+    execution_defaults_from_flags,
+    execution_overrides_from_flags,
+    resolve_execution,
+)
 from . import postrun, preservation
-from .plan import boundary_scope_report
+from .plan import boundary_scope_report, render_effective_execution_lines
 from .journal import (
     CanonicalCheckout,
     Journal,
@@ -255,10 +261,20 @@ class RunInputs:
     config_path: str
     request_path: Path
     target_dir: str | None
+    # ``--execution-override PHASE.FIELD=VALUE``: the per-phase layer, keyed
+    # by an executing phase of the selected program. Never by a workflow
+    # role, which carries authorization only.
     overrides: Mapping[str, Mapping[str, str]]
     executable: str
     hop_timeout_seconds: float
     confirm: Callable[[str, str], bool]
+    # ``--execution-default FIELD=VALUE``: the Run-wide layer, above the
+    # committed ``default_execution`` and below any per-phase statement.
+    execution_defaults: Mapping[str, str] = field(default_factory=dict)
+    # Where the launch ritual's human-readable statement of the resolved
+    # bindings goes. The CLI passes ``print``; the default discards it, so
+    # this controller writes to no stream of its own.
+    announce: Callable[[str], None] = lambda _line: None
 
 
 def _fsync_write_text(path: Path, text: str) -> None:
@@ -309,12 +325,12 @@ def _materials_digest(texts: Mapping[str, str], request_file_path: str, request_
 
 def _compile(
     repository: Path, config_text: str, request_text: str, *, target_dir: str | None,
-    overrides: Mapping[str, Mapping[str, str]],
+    overrides: Mapping[str, Mapping[str, str]], defaults: Mapping[str, str],
 ) -> tuple[Any, Any, Any, ExecutionEnvelope, str, str]:
     config = consumer_config_from_yaml(config_text)
     request = consumer_request_from_yaml(request_text)
     compiled = compile_commission(request, config, repository=repository, target_dir=target_dir)
-    envelope = resolve_execution(config, overrides, compiled.phase_roles)
+    envelope = resolve_execution(config, overrides, tuple(compiled.phase_roles), defaults=defaults)
     request_file_path = f"{compiled.target_dir}/request.yaml"
     digest = _materials_digest(compiled.texts, request_file_path, request.raw_text)
     return request, config, compiled, envelope, request_file_path, digest
@@ -329,6 +345,31 @@ def _pinned_envelope_text(checkout_dir: Path, authorized: JournalRecord) -> str:
     if hashlib.sha256(data).hexdigest() != authorized.data["envelope_digest"]:
         raise LifecycleError("execution envelope digest changed since authorization", classification="refused_drift")
     return text
+
+
+def _pinned_configuration(checkout_dir: Path, authorized: JournalRecord):
+    """The pinned envelope, parsed, with a pre-phase-only one refused by name.
+
+    The Front Door only ever writes a phase-keyed (format 2) envelope, so a
+    role-keyed one can only come from a checkout authorized before execution
+    selection became phase-only. Such a checkout is refused rather than
+    reinterpreted: deciding which phase a role's binding meant is exactly the
+    silent alteration the authority model forbids, and re-authorizing is one
+    ``wfc run`` away. (The engine still *reads* the retired shape for an
+    archived Run; see ``model.RunExecutionConfiguration``.)
+    """
+
+    configuration = run_execution_configuration_from_yaml(_pinned_envelope_text(checkout_dir, authorized))
+    if configuration.schema_version != 2 or not configuration.phase_bindings:
+        raise LifecycleError(
+            "this checkout was authorized with a role-keyed execution envelope (format "
+            f"{configuration.schema_version}), which this Runtime no longer launches: execution "
+            "selection is phase-only. Authorize the Commission again with `wfc run` (its bindings "
+            "come from default_execution/phase_execution and the --execution-default/"
+            "--execution-override flags)",
+            classification="refused_drift",
+        )
+    return configuration
 
 
 def _cached_commission(repository: Path, checkout_dir: Path, authorized: JournalRecord):
@@ -353,8 +394,14 @@ def _authorize(inputs: RunInputs, checkout_dir: Path, journal: Journal) -> tuple
     request_text = inputs.request_path.read_text(encoding="utf-8")
     config_text = (inputs.repository / inputs.config_path).read_text(encoding="utf-8")
     _, _, compiled, envelope, request_file_path, commission_digest = _compile(
-        inputs.repository, config_text, request_text, target_dir=inputs.target_dir, overrides=inputs.overrides,
+        inputs.repository, config_text, request_text, target_dir=inputs.target_dir,
+        overrides=inputs.overrides, defaults=inputs.execution_defaults,
     )
+    # The launch ritual states what it is about to launch, in the exact text
+    # ``wfc plan`` printed for the same inputs: the human authorizes bindings
+    # they can read, not only a digest.
+    for line in render_effective_execution_lines(envelope):
+        inputs.announce(line)
     if not inputs.confirm(commission_digest, envelope.digest):
         raise LifecycleError("authorization refused", classification="refused_unauthorized")
 
@@ -365,7 +412,8 @@ def _authorize(inputs: RunInputs, checkout_dir: Path, journal: Journal) -> tuple
     request_text_2 = inputs.request_path.read_text(encoding="utf-8")
     config_text_2 = (inputs.repository / inputs.config_path).read_text(encoding="utf-8")
     request, config, compiled_2, envelope_2, request_file_path_2, commission_digest_2 = _compile(
-        inputs.repository, config_text_2, request_text_2, target_dir=inputs.target_dir, overrides=inputs.overrides,
+        inputs.repository, config_text_2, request_text_2, target_dir=inputs.target_dir,
+        overrides=inputs.overrides, defaults=inputs.execution_defaults,
     )
     if commission_digest_2 != commission_digest or envelope_2.digest != envelope.digest:
         raise LifecycleError(
@@ -389,6 +437,7 @@ def _authorize(inputs: RunInputs, checkout_dir: Path, journal: Journal) -> tuple
         record = journal.append("authorized", {
             "commission_digest": commission_digest_2, "envelope_digest": envelope_2.digest,
             "target_dir": compiled_2.target_dir, "overrides": dict(inputs.overrides),
+            "execution_defaults": dict(inputs.execution_defaults),
             "request_file_path": request_file_path_2, "config_path": inputs.config_path,
             "commission_id": request.commission_id, "work_item_id": request.work_item_id,
             "executable_argument": inputs.executable, "hop_timeout_seconds": inputs.hop_timeout_seconds,
@@ -425,13 +474,10 @@ def _envelope_adapter(checkout_dir: Path, authorized: JournalRecord) -> str:
     """The single adapter the authorized envelope resolved to.
 
     ``resolve_execution`` already refuses a mixed-adapter envelope, so every
-    binding (role-keyed or phase-keyed) names the same adapter; any one of
-    them is representative.
+    phase binding names the same adapter; any one of them is representative.
     """
 
-    configuration = run_execution_configuration_from_yaml(_pinned_envelope_text(checkout_dir, authorized))
-    bindings = configuration.bindings if configuration.schema_version == 1 else configuration.phase_bindings
-    return next(iter(bindings.values())).adapter
+    return next(iter(_pinned_configuration(checkout_dir, authorized).phase_bindings.values())).adapter
 
 
 def _refuse_cross_adapter_executable_mismatch(executable_argument: str, executable_path: str, adapter: str) -> None:
@@ -463,7 +509,7 @@ def _refuse_unconstructible_initial_boundary(repository: Path, checkout_dir: Pat
     Later phases are not judged here: earlier Hops change the checkout, and
     every dispatch re-derives its grant."""
 
-    configuration = run_execution_configuration_from_yaml(_pinned_envelope_text(checkout_dir, authorized))
+    configuration = _pinned_configuration(checkout_dir, authorized)
     if configuration.boundary == "direct":
         return
     _, compiled = _cached_commission(repository, checkout_dir, authorized)
@@ -742,9 +788,9 @@ def _do_commit(repository: Path, checkout_dir: Path, journal: Journal, authorize
 
 def _do_verify(repository: Path, checkout_dir: Path, journal: Journal, authorized: JournalRecord, commit_rec: JournalRecord) -> JournalRecord:
     envelope_text = _pinned_envelope_text(checkout_dir, authorized)
-    execution_configuration = run_execution_configuration_from_yaml(envelope_text)
     envelope = ExecutionEnvelope(
-        configuration=execution_configuration, text=envelope_text, digest=authorized.data["envelope_digest"],
+        configuration=_pinned_configuration(checkout_dir, authorized), text=envelope_text,
+        digest=authorized.data["envelope_digest"],
     )
     journal.append("verify_intent", {})
     try:
@@ -2048,7 +2094,16 @@ def _parse_run_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--config", default=DEFAULT_CONFIG_PATH)
     parser.add_argument("--request", required=True, help="path to an already-authored Consumer Request YAML file")
     parser.add_argument("--target-dir", default=None)
-    parser.add_argument("--execution-override", action="append", default=[], metavar="ROLE.FIELD=VALUE")
+    parser.add_argument(
+        "--execution-default", action="append", default=[], metavar="FIELD=VALUE",
+        help="one Run-wide execution field (adapter/model/reasoning) for every executing "
+             "phase, above the committed default_execution (repeatable)",
+    )
+    parser.add_argument(
+        "--execution-override", action="append", default=[], metavar="PHASE.FIELD=VALUE",
+        help="one execution field for one executing phase; the highest precedence layer "
+             "(repeatable). PHASE is a program phase, never a workflow role",
+    )
     parser.add_argument("--executable", default=DEFAULT_EXECUTABLE)
     parser.add_argument(
         "--hop-timeout-seconds", type=float, default=None,
@@ -2234,11 +2289,13 @@ def cmd_run(argv: list[str]) -> int:
     try:
         repository = repository_identity(Path(args.repository))
         overrides = execution_overrides_from_flags(args.execution_override)
+        defaults = execution_defaults_from_flags(args.execution_default)
         hop_timeout_seconds = _resolve_hop_timeout_seconds(args.hop_timeout_seconds, repository, args.config)
         inputs = RunInputs(
             repository=repository, config_path=args.config, request_path=Path(args.request).resolve(),
             target_dir=args.target_dir, overrides=overrides, executable=args.executable,
             hop_timeout_seconds=hop_timeout_seconds, confirm=_make_confirm(yes=args.yes),
+            execution_defaults=defaults, announce=print,
         )
         result = run_lifecycle(inputs)
     except (LifecycleError, CommissionError, GitPreflightError, JournalError, OSError) as error:

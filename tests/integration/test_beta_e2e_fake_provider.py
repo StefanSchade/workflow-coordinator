@@ -63,11 +63,9 @@ FIXTURES = Path(__file__).resolve().parent.parent / "fixtures" / "bp9"
 WFC_ENTRY = FIXTURES / "wfc_entry.py"
 SCRIPTED_PROVIDER = FIXTURES / "scripted_provider.py"
 
-_BOTH_ROLE_OVERRIDES = {
-    "worker": {"adapter": "codex_cli", "model": "fixture-model", "reasoning": "medium"},
-    "independent_reviewer": {"adapter": "codex_cli", "model": "fixture-model", "reasoning": "medium"},
-}
-_WORKER_ONLY_OVERRIDES = {"worker": _BOTH_ROLE_OVERRIDES["worker"]}
+# One Run-wide binding, stated once: phase-only selection needs no role key
+# and no per-phase repetition for a Run that uses one model everywhere.
+_RUN_WIDE_EXECUTION = {"adapter": "codex_cli", "model": "fixture-model", "reasoning": "medium"}
 
 
 def git(repository: Path, *args: str) -> str:
@@ -200,11 +198,15 @@ def _write_script(tmp_path: Path, steps: list[dict], *, name: str = "script.json
     return script_path
 
 
-def _inputs(repo: Path, request_path: Path, *, overrides: dict, executable: Path = SCRIPTED_PROVIDER) -> L.RunInputs:
+def _inputs(
+    repo: Path, request_path: Path, *, overrides: dict | None = None,
+    defaults: dict | None = None, executable: Path = SCRIPTED_PROVIDER,
+) -> L.RunInputs:
     return L.RunInputs(
         repository=repo, config_path=L.DEFAULT_CONFIG_PATH, request_path=request_path,
-        target_dir=None, overrides=overrides, executable=str(executable),
+        target_dir=None, overrides=overrides or {}, executable=str(executable),
         hop_timeout_seconds=60.0, confirm=lambda a, b: True,
+        execution_defaults=_RUN_WIDE_EXECUTION if defaults is None else defaults,
     )
 
 
@@ -256,8 +258,9 @@ def test_happy_path_cli_init_plan_run_yes_status_audit_report_archives_automatic
          "--authority-source", "test authorizes this bounded lifecycle.", "--program", "simple@v1",
          "--persona", "worker=Bounded worker persona.",
          "--evidence-argv", "sh", "--evidence-argv", "checks/check.sh", "--guidance-path", "GUIDANCE.md",
-         "--execution-override", "worker.adapter=codex_cli", "--execution-override", "worker.model=fixture-model",
-         "--execution-override", "worker.reasoning=medium"],
+         "--execution-override", "implement.adapter=codex_cli",
+         "--execution-override", "implement.model=fixture-model",
+         "--execution-override", "implement.reasoning=medium"],
         text=True, capture_output=True,
     )
     assert plan.returncode == 0, plan.stderr
@@ -277,8 +280,9 @@ def test_happy_path_cli_init_plan_run_yes_status_audit_report_archives_automatic
 
     run = subprocess.run(
         [sys.executable, str(WFC_ENTRY), "run", "--repository", str(repo), "--request", str(request_path),
-         "--executable", str(SCRIPTED_PROVIDER), "--execution-override", "worker.adapter=codex_cli",
-         "--execution-override", "worker.model=fixture-model", "--execution-override", "worker.reasoning=medium",
+         "--executable", str(SCRIPTED_PROVIDER), "--execution-override", "implement.adapter=codex_cli",
+         "--execution-override", "implement.model=fixture-model",
+         "--execution-override", "implement.reasoning=medium",
          "--yes"],
         text=True, capture_output=True, env=env,
     )
@@ -418,7 +422,7 @@ def test_robust_v1_correction_and_review_cycle_resolves_finding_and_completes(
     _write_script(tmp_path, script)
     os.environ["WFC_BP9_SCRIPT"] = str(tmp_path / "script.json")
     try:
-        result = L.run_lifecycle(_inputs(repo, request_path, overrides=_BOTH_ROLE_OVERRIDES))
+        result = L.run_lifecycle(_inputs(repo, request_path))
     finally:
         os.environ.pop("WFC_BP9_SCRIPT", None)
 
@@ -469,7 +473,7 @@ def test_hop_ceiling_stop_is_classified_awaiting_human_budget_never_completed(
     _write_script(tmp_path, script)
     os.environ["WFC_BP9_SCRIPT"] = str(tmp_path / "script.json")
     try:
-        result = L.run_lifecycle(_inputs(repo, request_path, overrides=_BOTH_ROLE_OVERRIDES))
+        result = L.run_lifecycle(_inputs(repo, request_path))
     finally:
         os.environ.pop("WFC_BP9_SCRIPT", None)
 
@@ -500,7 +504,7 @@ def test_human_required_stop_is_classified_awaiting_human_never_completed(
     _write_script(tmp_path, script)
     os.environ["WFC_BP9_SCRIPT"] = str(tmp_path / "script.json")
     try:
-        result = L.run_lifecycle(_inputs(repo, request_path, overrides=_WORKER_ONLY_OVERRIDES))
+        result = L.run_lifecycle(_inputs(repo, request_path))
     finally:
         os.environ.pop("WFC_BP9_SCRIPT", None)
 
@@ -539,7 +543,7 @@ def test_archive_retry_after_interrupted_archive_is_idempotent_no_duplicate_comm
     checkout, checkout_dir, journal = L._prepare_checkout(repo)
 
     def authorize():
-        return L._authorize(_inputs(repo, request_path, overrides=_WORKER_ONLY_OVERRIDES), checkout_dir, journal)
+        return L._authorize(_inputs(repo, request_path), checkout_dir, journal)
 
     os.environ["WFC_BP9_SCRIPT"] = str(tmp_path / "script.json")
     try:
@@ -601,7 +605,7 @@ def test_failing_evidence_command_refuses_before_any_provider_or_commit(
     head_before = git(repo, "rev-parse", "HEAD")
 
     with pytest.raises(L.LifecycleError) as excinfo:
-        L.run_lifecycle(_inputs(repo, request_path, overrides=_WORKER_ONLY_OVERRIDES))
+        L.run_lifecycle(_inputs(repo, request_path))
     assert excinfo.value.classification == "refused_probe"
     assert L.EXIT_CODES["refused_probe"] == 23
 
@@ -626,7 +630,7 @@ def test_malformed_provider_output_is_never_accepted(
     _write_script(tmp_path, script)
     os.environ["WFC_BP9_SCRIPT"] = str(tmp_path / "script.json")
     try:
-        result = L.run_lifecycle(_inputs(repo, request_path, overrides=_WORKER_ONLY_OVERRIDES))
+        result = L.run_lifecycle(_inputs(repo, request_path))
     finally:
         os.environ.pop("WFC_BP9_SCRIPT", None)
 

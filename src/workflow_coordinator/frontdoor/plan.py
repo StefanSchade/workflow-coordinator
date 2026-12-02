@@ -49,7 +49,8 @@ from ..execution_boundary import BoundaryConfigurationError
 from ..execution_launcher import BUBBLEWRAP, classify_writable_scope
 from ..git_facts import GitPreflightError, repository_head, repository_identity
 from .config import (
-    ConsumerConfig, ExecutionEnvelope, consumer_config_from_yaml, execution_overrides_from_flags, resolve_execution,
+    ConsumerConfig, ExecutionEnvelope, consumer_config_from_yaml, execution_defaults_from_flags,
+    execution_overrides_from_flags, resolve_execution,
 )
 from .request import DEGENERATE_EVIDENCE_COMMAND_NAME, ConsumerRequest, consumer_request_from_yaml
 
@@ -374,19 +375,40 @@ def render_commission_preview_lines(
     manifest_digest = hashlib.sha256(json.dumps(compiled.manifest, sort_keys=True).encode("utf-8")).hexdigest()
     lines.append(f"projected Commission manifest digest: sha256:{manifest_digest}")
     lines.append("")
-    lines.append(
-        "role defaults ignored by this program: "
-        + (", ".join(envelope.ignored_default_roles) if envelope.ignored_default_roles else "(none)")
-    )
-    lines.append("resolved execution envelope (separate from the Commission; not published):")
-    for role in sorted(envelope.configuration.bindings, key=lambda value: value.value):
-        binding = envelope.configuration.bindings[role]
-        lines.append(f"  {role.value}: adapter={binding.adapter} model={binding.model} reasoning={binding.reasoning}")
-    lines.append("effective execution by phase:")
-    for phase, role in sorted(compiled.phase_roles.items()):
-        binding = envelope.configuration.binding_for(phase, role)
-        lines.append(f"  {phase} ({role.value}): adapter={binding.adapter} model={binding.model} reasoning={binding.reasoning}")
+    lines.extend(render_effective_execution_lines(envelope))
     lines.append(f"execution envelope digest: sha256:{envelope.digest}")
+    lines.append("")
+    lines.append(
+        "phase roles (authorization only -- a role never selects a model, adapter or "
+        "reasoning level):"
+    )
+    for phase, role in sorted(compiled.phase_roles.items()):
+        lines.append(f"  {phase}: {role.value}")
+    return lines
+
+
+def render_effective_execution_lines(envelope: ExecutionEnvelope) -> list[str]:
+    """The effective binding of every executing phase, with the layer that
+    chose each field. Selection is by phase alone, so this is the whole
+    resolved envelope and not a projection of some other keying; naming the
+    deciding layer is what keeps a default from being silent. Shared by ``wfc
+    plan``/``wfc request`` and the ``wfc run`` authorization ritual, so the
+    operator reads the same text in both."""
+
+    lines = [
+        "effective execution by phase (separate from the Commission; not published), "
+        "with the layer that decided each field:"
+    ]
+    for phase in sorted(envelope.configuration.phase_bindings):
+        binding = envelope.configuration.phase_bindings[phase]
+        sources = envelope.sources.get(phase, {})
+        fields = " ".join(
+            f"{name}={value} [{sources.get(name, 'unknown')}]"
+            for name, value in (
+                ("adapter", binding.adapter), ("model", binding.model), ("reasoning", binding.reasoning),
+            )
+        )
+        lines.append(f"  {phase}: {fields}")
     return lines
 
 
@@ -452,8 +474,12 @@ def add_plan_input_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--guidance-path", required=True)
     parser.add_argument("--guidance-commit", default=None,
                          help="40-character pinned commit SHA; defaults to the repository's current HEAD")
-    parser.add_argument("--execution-override", action="append", default=[], metavar="ROLE.FIELD=VALUE",
-                         help="override one resolved execution binding field (repeatable)")
+    parser.add_argument("--execution-default", action="append", default=[], metavar="FIELD=VALUE",
+                         help="one Run-wide execution field (adapter/model/reasoning) for every "
+                              "executing phase, above the committed default_execution (repeatable)")
+    parser.add_argument("--execution-override", action="append", default=[], metavar="PHASE.FIELD=VALUE",
+                         help="one execution field for one executing phase; the highest precedence "
+                              "layer (repeatable). PHASE is a program phase, never a workflow role")
     parser.add_argument("--target-dir", default=None,
                          help="defaults to '<governance_dir>/<commission-id>'")
 
@@ -519,7 +545,8 @@ def resolve_plan_inputs(args: argparse.Namespace) -> ResolvedPlanInputs:
         )
         compiled = compile_commission(request, config, repository=repository, target_dir=args.target_dir)
         overrides = execution_overrides_from_flags(args.execution_override)
-        envelope = resolve_execution(config, overrides, compiled.phase_roles)
+        defaults = execution_defaults_from_flags(args.execution_default)
+        envelope = resolve_execution(config, overrides, tuple(compiled.phase_roles), defaults=defaults)
     except (CommissionError, GitPreflightError) as error:
         raise PlanInputError(str(error)) from error
 

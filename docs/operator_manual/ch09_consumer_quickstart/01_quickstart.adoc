@@ -212,21 +212,22 @@ wfc init --repository . --scope-ceiling src --evidence-repository ../wfc-evidenc
 
 This writes `.wfc/config.yaml` (never commits it) and creates or adopts the
 named Evidence repository -- a separate, remote-less Git repository. The file
-it writes carries an empty `default_execution: {}`, and its own closing line
-says to fill that in. *Replace that line* with a binding for each role you
-will use -- do not append a second `default_execution:` block, which makes
+it writes carries `schema_version: 2` and an empty `default_execution: {}`,
+and its own closing line says to fill that in. *Replace that line* with one
+binding -- do not append a second `default_execution:` block, which makes
 the file two keys of the same name and refuses every later command with
 `invalid Consumer Config YAML: ... duplicate key: default_execution`:
 
 [source,yaml]
 ----
 default_execution:
-  worker:
-    adapter: codex_cli
-    model: <your model>
-    reasoning: medium
+  adapter: codex_cli
+  model: <your model>
+  reasoning: medium
 ----
 
+That one binding is role-free and applies to every phase your program
+executes: WFC selects execution by *executing phase*, never by workflow role.
 `adapter` must be `codex_cli` or `claude_cli`; no other value is accepted.
 Then commit the file yourself:
 
@@ -248,24 +249,28 @@ invocation, never a budget for ordinary work. `wfc run --hop-timeout-seconds`
 overrides it for one invocation; absent both the flag and the key, the
 built-in default is 14400 seconds (4 hours).
 
-A committed `default_execution` naming a role your chosen program does not
-use (for example an `independent_reviewer` default kept for `robust@v1`
-Commissions, in a repository that also runs `simple@v1`) is tolerated, not
-refused -- `simple@v1` resolves against the same committed
-`.wfc/config.yaml` unchanged, with no second config file. `wfc plan` names
-every ignored default in its preview (`role defaults ignored by this program:
-independent_reviewer`), so the tolerance stays visible rather than silent. An
-unused `--execution-override` is still refused: it is a per-Commission intent
-that cannot take effect, unlike a standing repository default.
+Because the committed default names no role and no phase, one
+`.wfc/config.yaml` serves every program the repository runs: `simple@v1` and
+`robust@v1` both resolve against the same file, with no second config and
+nothing to ignore. `wfc plan` prints the effective binding of each executing
+phase together with the layer that decided each field, so a committed value
+is never in force silently.
 
-The tolerance covers role defaults only. An optional `phase_execution` block
-naming a phase the selected program does not execute is *refused*: with
-`broad_review`/`focused_review` committed, a `simple@v1` Commission against
-that same config is refused by name with `phase_execution names unknown or
-nonexecuting phases in the selected program` -- `wfc plan` exits `2`,
-`wfc run` exits `22`, before any provider starts. Keep a phase-specific
-block in a repository, or a checkout, that only runs the program those
-phases belong to.
+An optional `phase_execution` block naming a phase the selected program does
+not execute is *refused*: with `broad_review`/`focused_review` committed, a
+`simple@v1` Commission against that same config is refused by name with
+`phase_execution names unknown or nonexecuting phases in the selected
+program` -- `wfc plan` exits `2`, `wfc run` exits `22`, before any provider
+starts. Keep a phase-specific block in a repository, or a checkout, that only
+runs the program those phases belong to. An `--execution-override` naming a
+phase the program does not execute is refused the same way; if the name you
+wrote is a workflow role (`worker`, `independent_reviewer`), the refusal says
+so and lists the phases you can name instead.
+
+A config still at `schema_version: 1`, with `default_execution` keyed by
+role, is the retired format: WFC refuses it and prints the migration. See
+link:{operator-docs}/operator_manual/ch03_running/01_preparation.adoc#config-format-migration[migrating
+a committed Consumer Config to format 2].
 
 [[quickstart-prepare-checkout]]
 === One prepared checkout per Run
@@ -438,7 +443,7 @@ wfc plan ../wfc-scratch/task.md --repository . --scope src \
   --persona worker="Bounded worker persona; implement the requested change within scope." \
   --evidence-argv sh --evidence-argv checks/check.sh \
   --guidance-path .wfc/governance/repository-policy.md \
-  --execution-override worker.adapter=codex_cli --execution-override worker.model=YOUR_MODEL
+  --execution-default adapter=codex_cli --execution-default model=YOUR_MODEL
 ----
 
 `wfc plan` is entirely read-only: it writes nothing, runs no project command,
@@ -471,7 +476,7 @@ wfc plan ../wfc-scratch/task.md --repository . --scope src \
   --evidence-command lint --evidence-argv LINT_ARGV0 --evidence-argv LINT_ARGV1 \
   --evidence-command task-check --evidence-argv sh --evidence-argv checks/check.sh \
   --guidance-path .wfc/governance/repository-policy.md \
-  --execution-override worker.adapter=codex_cli --execution-override worker.model=YOUR_MODEL
+  --execution-default adapter=codex_cli --execution-default model=YOUR_MODEL
 ----
 
 The preview numbers the gates in the order you declared them, with each
@@ -491,7 +496,7 @@ wfc request ../wfc-scratch/task.md --repository . --scope src \
   --persona worker="Bounded worker persona; implement the requested change within scope." \
   --evidence-argv sh --evidence-argv checks/check.sh \
   --guidance-path .wfc/governance/repository-policy.md \
-  --execution-override worker.adapter=codex_cli --execution-override worker.model=YOUR_MODEL \
+  --execution-default adapter=codex_cli --execution-default model=YOUR_MODEL \
   --output ../wfc-scratch/request.yaml
 ----
 
@@ -517,7 +522,7 @@ differently: see <<quickstart-status>>.
 [source,shell]
 ----
 wfc run --repository . --request ../wfc-scratch/request.yaml \
-  --execution-override worker.adapter=codex_cli --execution-override worker.model=YOUR_MODEL \
+  --execution-default adapter=codex_cli --execution-default model=YOUR_MODEL \
   --yes
 ----
 

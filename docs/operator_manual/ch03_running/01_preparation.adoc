@@ -458,7 +458,8 @@ wfc plan governance/work-items/WORK_ITEM_SLUG-task.txt \
 
 wfc run \
   --request governance/work-items/WORK_ITEM_SLUG-request.yaml \
-  --execution-override worker.adapter=YOUR_ADAPTER --execution-override worker.model=YOUR_MODEL \
+  --execution-default adapter=YOUR_ADAPTER --execution-default model=YOUR_MODEL \
+  --execution-override broad_review.model=YOUR_REVIEW_MODEL \
   --yes
 ----
 
@@ -487,41 +488,57 @@ prints the Commission digest and execution-envelope digest before
 authorizing (`--yes` accepts non-interactively; an interactive terminal
 without `--yes` prompts `y`/`N`). The canonical preflight (now
 `frontdoor.verify.verify_commission`) requires personas to match the
-program's roles exactly; `--execution-override` fields are `adapter`/
+program's roles exactly; the execution flags' fields are `adapter`/
 `model`/`reasoning`, never a project/path value.
 
 [[execution-bindings]]
 === Phase execution bindings
 
-In `.wfc/config.yaml`, `default_execution` supplies a complete binding for
-each role it names. Optional `phase_execution` entries supply one or more
-binding fields keyed by phase name. For each executing phase, WFC applies
-the phase's role default, then `--execution-override ROLE.FIELD=VALUE` for
-that role, then `phase_execution.<phase>`. Later sources win field by field.
-Use the same role flags for `wfc plan` and `wfc run`. Both commands preserve
-the value exactly, including surrounding spaces.
+Execution is selected by *executing phase*, and only by executing phase. A
+workflow role decides authority -- authorization, persona, reviewer
+independence, authorized scope and Finding rights -- and no model, adapter or
+reasoning level follows from it. Nothing in the resolution reads a role.
+
+In `.wfc/config.yaml` (`schema_version: 2`), `default_execution` is one
+role-free binding that applies to every executing phase; it may be partial,
+or empty as `wfc init` writes it. Optional `phase_execution` entries supply
+one or more binding fields keyed by phase name.
+
+For each executing phase, WFC applies four layers, field by field and
+lowest first:
+
+. `default_execution` in the committed config.
+. `--execution-default FIELD=VALUE` on the command line (Run-wide).
+. `phase_execution.<phase>` in the committed config.
+. `--execution-override PHASE.FIELD=VALUE` on the command line.
+
+In one sentence: a phase-specific statement beats a Run-wide one, and within
+each the command line beats the committed config. Use the same flags for
+`wfc plan` and `wfc run`; both preserve the value exactly, including
+surrounding spaces, and both print the effective binding of every phase with
+the layer that decided each field, so no value is ever in force silently.
 
 This fragment configures `robust@v1`. Replace the sample model names with
 your approved provider model IDs. Both reviews still use the
-`independent_reviewer` role and its existing authority.
+`independent_reviewer` role and its existing authority -- which is exactly
+why the two review *phases* can take two different models.
 
 [source,yaml]
 ----
-default_execution:
-  worker: {adapter: codex_cli, model: worker-model, reasoning: medium}
-  independent_reviewer: {adapter: codex_cli, model: broad-model, reasoning: high}
+schema_version: 2
+default_execution: {adapter: codex_cli, model: worker-model, reasoning: medium}
 phase_execution:
-  broad_review: {model: broad-model}
+  broad_review: {model: broad-model, reasoning: high}
   focused_review: {model: focused-model, reasoning: medium}
 ----
 
 The valid phase keys are those reachable from the selected program's entry
 through its declared `goto` routes, including the entry itself. WFC rejects
-unknown and unreachable phases, an `--execution-override` naming a role the
-program does not use, unknown fields, empty override entries, and
-incomplete effective bindings. A committed `default_execution` role entry
-the program does not use is tolerated, not refused -- `wfc plan` names it in
-the preview instead. `adapter` must be `codex_cli` or `claude_cli`. `model`
+unknown, unreachable and misspelled phases in `phase_execution` and in
+`--execution-override` alike (a role name is simply an unknown phase, and
+the refusal says so and lists the executing phases), unknown fields, empty
+override entries, and incomplete effective bindings. `adapter` must be
+`codex_cli` or `claude_cli`. `model`
 and `reasoning` are explicit nonempty, single-line strings encodable as
 UTF-8, with no NUL. Use values supported by the chosen provider. All
 effective bindings must name one adapter and use the single `wfc run
@@ -533,10 +550,12 @@ validates the bindings before provider execution and uses the admitted
 values for each Hop.
 
 `wfc plan` prints the effective binding for each phase and the envelope's
-SHA-256 digest. An omitted or empty `phase_execution` preserves the
-version-1 role-keyed envelope (`bindings`) and its existing digest for the
-same role choices. With overrides, the version-2 envelope contains a full
-`phase_bindings` map, sorted by phase name. The envelope digest covers its
+SHA-256 digest. Every resolved envelope is version 2: a full `phase_bindings`
+map, sorted by phase name, with one complete binding per executing phase. The
+retired version-1 role-keyed envelope (`bindings`) is still *read*, so an
+archived Run stays readable, but nothing produces it and `wfc run`/`wfc
+resume` refuse to launch a checkout pinned to one -- re-authorize such a
+Commission instead. The envelope digest covers its
 serialized bytes. The Commission manifest's `config.sha256` separately
 hashes the UTF-8 Consumer Config text after newline normalization. When
 WFC reads the config file, it converts CRLF and CR line endings to LF.
@@ -544,8 +563,37 @@ WFC reads the config file, it converts CRLF and CR line endings to LF.
 `wfc run` pins the envelope at authorization and verifies its digest at
 launch. Resume and launch reconciliation use the authorized envelope. An
 envelope digest mismatch prevents dispatch. The operator plan and archived
-audit record the envelope digest and binding map. Per-Hop execution evidence
-records the actual phase, role, adapter, model and reasoning.
+audit record the envelope digest and the `phase_bindings` map (an archived
+Run from before phase-only selection carries `role_bindings` instead; the
+audit projection reports whichever keying its Run actually recorded and
+invents neither). Per-Hop execution evidence records the actual phase, role,
+adapter, model and reasoning.
+
+[[config-format-migration]]
+=== Migrating a committed Consumer Config to format 2
+
+A config at `schema_version: 1`, whose `default_execution` was a map of
+workflow roles, is the retired format. This Runtime refuses it by format
+number and prints what to change; it never reinterprets it, because deciding
+which phase a role's binding meant would silently alter a human-authorized
+binding. The migration is one reviewable commit by the config's owner:
+
+. Set `schema_version: 2`.
+. Replace the role-keyed `default_execution` map with one role-free binding
+  (`adapter`, `model`, `reasoning`) -- typically the busiest role's -- or
+  with an empty `default_execution: {}`.
+. Add a `phase_execution` entry for every phase that needs something else,
+  using the executing phase names of the program you run (for `robust@v1`:
+  `implement`, `broad_review`, `correct`, `focused_review`).
+. Carry every other key over verbatim: scope ceiling, hop ceiling, evidence
+  block, `boundary`, `hop_timeout_seconds`, `checkout_preparation_hook`.
+. Replace each `--execution-override ROLE.FIELD=VALUE` in your own scripts
+  with `--execution-default FIELD=VALUE` (Run-wide) or
+  `--execution-override PHASE.FIELD=VALUE` (one phase).
+
+What is *not* preserved, deliberately: an authorized checkout pinned to a
+version-1 envelope cannot be resumed, and a Commission launched before the
+migration must be authorized again. Archived Runs stay readable.
 
 === Expected result
 

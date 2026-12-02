@@ -57,20 +57,25 @@ mutation-scope granularity].
 ==== Two roles
 
 `robust@v1` binds two personas separately: `worker` and
-`independent_reviewer`. The live command below supplies the role bindings
-through `--execution-override`. You can choose distinct models for
-`broad_review` and `focused_review` under `phase_execution` in
-`.wfc/config.yaml`. Both phases still use `independent_reviewer`.
+`independent_reviewer`. A role is an authority fact only: it decides who may
+do what, and it selects no model. The live command below supplies one
+Run-wide binding through `--execution-default`, and the four executing
+phases (`implement`, `broad_review`, `correct`, `focused_review`) each take
+it unless something more specific says otherwise. So you can give
+`broad_review` and `focused_review` distinct models -- per Run with
+`--execution-override broad_review.model=...`, or committed under
+`phase_execution` in `.wfc/config.yaml` -- even though both are the *same*
+`independent_reviewer` role. That is the whole point of selecting by phase.
 The Run uses one adapter and executable. The rehearsal uses the same scripted
-stand-in for both roles. See the
+stand-in for every phase. See the
 link:{operator-docs}/operator_manual/ch03_running/01_preparation.adoc#execution-bindings[phase binding example and rules].
 
 Commit a `phase_execution` block naming the review phases only in a worktree
-that runs `robust@v1`. Unlike an unused *role* default, which is tolerated
-and merely named in the preview, an unused *phase* entry is refused: with
-`broad_review`/`focused_review` committed, a `simple@v1` Commission against
-the same config is refused with `phase_execution names unknown or
-nonexecuting phases in the selected program: broad_review, focused_review`
+that runs `robust@v1`: an entry for a phase the selected program does not
+execute is refused. With `broad_review`/`focused_review` committed, a
+`simple@v1` Commission against the same config is refused with
+`phase_execution names unknown or nonexecuting phases in the selected
+program: broad_review, focused_review`
 -- `wfc plan` exits `2`, `wfc run` exits `22`, before any provider starts.
 Tutorials 1 and 3 use `simple@v1` in the same workspace, which is why the
 kit's own `greeter` config declares no phase bindings.
@@ -233,31 +238,34 @@ wfc plan ../requests/t2-farewell.task.md --repository . \
   --durable-artifact broad_review=docs/reviews/t2-farewell_broad_review.md \
   --durable-artifact focused_review=docs/reviews/t2-farewell_focused_review.md \
   --guidance-path .wfc/governance/repository-policy.md --guidance-commit KIT_GUIDANCE_COMMIT \
-  --execution-override worker.adapter=claude_cli \
-  --execution-override worker.model=YOUR_MODEL \
-  --execution-override worker.reasoning=medium \
-  --execution-override independent_reviewer.adapter=claude_cli \
-  --execution-override independent_reviewer.model=YOUR_MODEL \
-  --execution-override independent_reviewer.reasoning=medium   # read-only preview
+  --execution-default adapter=claude_cli \
+  --execution-default model=YOUR_MODEL \
+  --execution-default reasoning=medium \
+  --execution-override broad_review.model=YOUR_REVIEW_MODEL   # read-only preview
 wfc run --repository . --request ../requests/t2-farewell.request.yaml \
   --executable claude \
-  --execution-override worker.adapter=claude_cli \
-  --execution-override worker.model=YOUR_MODEL \
-  --execution-override worker.reasoning=medium \
-  --execution-override independent_reviewer.adapter=claude_cli \
-  --execution-override independent_reviewer.model=YOUR_MODEL \
-  --execution-override independent_reviewer.reasoning=medium
+  --execution-default adapter=claude_cli \
+  --execution-default model=YOUR_MODEL \
+  --execution-default reasoning=medium \
+  --execution-override broad_review.model=YOUR_REVIEW_MODEL
 ----
 
-The `wfc prepare-checkout` and `wfc plan` commands above were actually
-executed against a freshly built kit workspace and exited `0` -- `wfc plan`
-read-only, `wfc prepare-checkout` creating only the worktree, the branch and
-the scratch directory. The preview has the same shape as Tutorial 1's, with
-program `robust@v1`, both personas listed, both durable-artifact phases
-listed, and four `effective execution by phase` lines rather than one:
-`broad_review` and `focused_review` bound to `independent_reviewer`,
-`implement` and `correct` bound to `worker`. The live `wfc run` was *not*
-executed for this page.
+Three Run-wide flags cover all four executing phases, and the one
+`--execution-override` gives the broad review its own model without touching
+the committed config or the `independent_reviewer` role -- which still
+governs the focused review's authority identically.
+
+The `wfc prepare-checkout` and `wfc plan` commands above were executed
+against a freshly built kit workspace and exited `0` (see
+<<tutorial-program-change-verified>> for what the phase-only rewrite of the
+execution flags did and did not re-execute) -- `wfc plan` read-only, `wfc
+prepare-checkout` creating only the worktree, the branch and the scratch
+directory. The preview has the same shape as Tutorial 1's, with program
+`robust@v1`, both personas listed, both durable-artifact phases listed, and
+four `effective execution by phase` lines rather than one, plus a separate
+`phase roles` block showing `broad_review` and `focused_review` under
+`independent_reviewer` and `implement` and `correct` under `worker`. The
+live `wfc run` was *not* executed for this page.
 
 *What may differ:* a live independent reviewer may accept at once -- two
 Hops, as both recorded consumer smoke Runs did (see the
@@ -278,6 +286,15 @@ committed `phase_execution` block quoted under
 <<tutorial-program-change-roles>> was reproduced then too. The live `wfc run`
 with either adapter was not executed for this page; no claim is made about
 what a live Worker or reviewer would do.
+
+WI-WFC-PHASE-MODEL-CHOICE-002 rewrote the execution flags above for
+phase-only selection, and those exact flag *forms* were not re-executed
+against a live provider here. What is executed on every test run is their
+equivalent: `tests/integration/test_consumer_demo_kit.py` drives this same
+`t2-farewell` request through `wfc plan` and `wfc run` with
+`--execution-default` plus a committed `phase_execution` block, and asserts
+that the preview, the launched envelope, the provider's own `--model` per
+phase and the archived audit all agree.
 
 [[tutorial-program-change-next]]
 === Next

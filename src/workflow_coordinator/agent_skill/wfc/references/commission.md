@@ -49,9 +49,9 @@ wfc plan task.md --repository . \
 directory-scoped) mutation boundary. `--program` is `simple@v1` or
 `robust@v1` (`direct@v1` is withheld). `--persona` is repeatable, one per
 required program role. `--durable-artifact PHASE=PATH` is `robust@v1` only.
-`--execution-override ROLE.FIELD=VALUE` adjusts one resolved binding field;
-`setup.md` holds the precedence and the YAML shape, and the same
-one-adapter/`--executable` rule applies at launch.
+`--execution-default FIELD=VALUE` (Run-wide) and `--execution-override
+PHASE.FIELD=VALUE` (one phase) adjust a binding field; `setup.md` holds
+precedence and shape, with the same one-adapter/`--executable` rule at launch.
 
 The evidence flags declare an **ordered sequence of named commands**:
 `--evidence-command NAME` opens a gate, and the `--evidence-argv TOKEN`

@@ -118,7 +118,10 @@ def _write_request(repository: Path, path: Path, *, commission_id: str = "wfc-re
     return path
 
 
-_OVERRIDES = {"worker": {"adapter": "codex_cli", "model": "fixture-model", "reasoning": "medium"}}
+# Phase-keyed, like every execution input: simple@v1's one executing phase.
+# The effective binding is unchanged, so a recovery continuation still has to
+# reproduce the predecessor Attempt's pinned envelope byte for byte.
+_OVERRIDES = {"implement": {"adapter": "codex_cli", "model": "fixture-model", "reasoning": "medium"}}
 
 
 def _inputs(repository: Path, request_path: Path) -> L.RunInputs:

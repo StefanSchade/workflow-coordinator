@@ -48,9 +48,9 @@ WFC's authority model as rules, neither looser nor stricter than implemented and
 practised. This skill adds no approval step and no delegation object, file or flag of its
 own to grant one.
 
-1. **Authority facts.** The human decides scope, program, Hop budget and any binding
-   that differs from the role's committed `default_execution`. `--yes` asserts that
-   authorization; it never verifies the human gave it.
+1. **Authority facts.** The human decides scope, program, Hop budget and any execution
+   binding that differs from the committed `default_execution`/`phase_execution`.
+   `--yes` asserts that authorization; it never verifies the human gave it.
 2. **Initial authorization.** A decision covers exactly the facts it *states*: an
    instruction stating only the task decides none of scope, program and Hop budget and
    covers no launch. A value you derive or default to -- from the task, `wfc plan` or
@@ -59,15 +59,15 @@ own to grant one.
    undecided facts only.
 3. **Existing delegation.** A decision already made (task instruction, standing
    instruction, approved decomposition) covers a launch whose scope, program and Hop
-   budget lie inside the facts it states, whose bindings are approved or match their
-   committed role default: proceed with `--yes`, no further approval turn, report the
+   budget lie inside the facts it states, whose bindings are approved or match the
+   committed per-phase default: proceed with `--yes`, no further approval turn, report the
    digests and what was launched. It covers every launch inside it and persists across
    technical execution attempts, not only the first.
 4. **Narrow reading.** Ambiguity is not delegation: ask. The scope ceiling in
    `.wfc/config.yaml` bounds a Commission; it does not approve one.
 5. **Never delegated by a launch.** Each is a stop-and-ask, however routine it looks:
    judging a stop's disposition; widening scope, authority, program or Hop budget, or
-   binding a role to a model the human did not approve, also after a stop (a
+   binding a phase to a model the human did not approve, also after a stop (a
    budget-stopped Run's own `wfc extend-budget` included: it needs the maintainer's
    explicit instruction in the current session); a push, tag, publication or
    configuration change; a Runtime promotion or any change of the installed WFC version;
@@ -149,7 +149,7 @@ decision.
    standing instruction, an approved decomposition -- that state scope, program and Hop
    budget. Any they do not state is undecided: ask once, for all of them together (item
    2). All three stated: launch with no further approval turn (item 3); a binding at its
-   committed role default is no ask (item 1).
+   committed per-phase default is no ask (item 1).
 5. Before the first `wfc run`, complete *Launch readiness* in `references/commission.md`.
    From that checkout, with task and request outside: `wfc run --request REQUEST --executable PROVIDER --yes`.
 6. Monitor with `wfc status` at a sensible interval, reading `CLASSIFICATION`, never the

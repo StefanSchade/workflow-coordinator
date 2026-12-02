@@ -17,11 +17,16 @@ from pathlib import Path
 import pytest
 import yaml
 
+from workflow_coordinator import commissioning
 from workflow_coordinator.commissioning import CommissionError, compile_commission
-from workflow_coordinator.frontdoor.config import consumer_config_from_yaml, resolve_execution
+from workflow_coordinator.frontdoor.config import (
+    consumer_config_from_yaml,
+    execution_defaults_from_flags,
+    execution_overrides_from_flags,
+    resolve_execution,
+)
 from workflow_coordinator.frontdoor.request import consumer_request_from_yaml
 from workflow_coordinator.frontdoor.verify import verify_commission
-from workflow_coordinator.model import WorkflowRole
 from workflow_coordinator.serialization import run_execution_configuration_from_yaml
 from tests.support import phase, profile, route
 
@@ -113,18 +118,15 @@ guidance: {{path: GUIDANCE.md, source_commit: {head}}}
 """
 
 
-def config_text(*, scope: str = "src, tests, docs", roles: str = "worker") -> str:
-    bindings = "\n".join(
-        f"  {role}: {{adapter: codex_cli, model: model-a, reasoning: medium}}"
-        for role in roles.split(",")
-    )
-    return f"""schema_version: 1
+def config_text(*, scope: str = "src, tests, docs", default: str = "model: model-a") -> str:
+    """A format-2 Consumer Config: one role-free default binding, no role keys."""
+
+    return f"""schema_version: 2
 repository_name: consumer-repo
 governance_dir: .wfc/commissions
 work_item_scope_ceiling: [{scope}]
 max_autonomous_hops: 5
-default_execution:
-{bindings}
+default_execution: {{adapter: codex_cli, {default}, reasoning: medium}}
 """
 
 
@@ -287,7 +289,7 @@ def test_consumer_request_refuses_a_malformed_evidence_sequence(
 def test_consumer_compile_gives_every_gated_phase_the_identical_ordered_sequence(repository: Path) -> None:
     head = git(repository, "rev-parse", "HEAD")
     request = consumer_request_from_yaml(sequence_request_text(head, robust=True))
-    config = consumer_config_from_yaml(config_text(roles="worker,independent_reviewer"))
+    config = consumer_config_from_yaml(config_text())
     compiled = compile_commission(request, config, repository=repository)
 
     phases = yaml.safe_load(compiled.texts[compiled.paths["profile"]])["phases"]
@@ -385,10 +387,81 @@ def test_consumer_request_rejects_bad_sha_guidance(repository: Path) -> None:
         consumer_request_from_yaml(text)
 
 
-def test_consumer_config_rejects_unknown_role(repository: Path) -> None:
-    text = config_text().replace("worker:", "observer:")
-    with pytest.raises(CommissionError, match="unknown role"):
+def test_consumer_config_rejects_a_role_keyed_default_execution_with_the_migration(
+    repository: Path,
+) -> None:
+    """The one mistake a migration makes: format 2 with the retired role map."""
+
+    text = config_text().replace(
+        "default_execution: {adapter: codex_cli, model: model-a, reasoning: medium}",
+        "default_execution:\n  worker: {adapter: codex_cli, model: model-a, reasoning: medium}",
+    )
+    with pytest.raises(CommissionError) as error:
         consumer_config_from_yaml(text)
+    assert "not a map of bindings (role-keyed entries: worker)" in str(error.value)
+    assert "execution selection is phase-only" in str(error.value)
+
+
+def test_consumer_config_refuses_the_retired_role_keyed_format_with_the_migration(
+    repository: Path,
+) -> None:
+    """A whole committed format-1 config is refused by format number, naming
+    the migration -- never reinterpreted under phase-only rules."""
+
+    text = """schema_version: 1
+repository_name: consumer-repo
+governance_dir: .wfc/commissions
+work_item_scope_ceiling: [src]
+max_autonomous_hops: 5
+default_execution:
+  worker: {adapter: codex_cli, model: model-a, reasoning: medium}
+"""
+    with pytest.raises(CommissionError) as error:
+        consumer_config_from_yaml(text)
+    message = str(error.value)
+    assert "schema_version 1 is the retired role-keyed execution format" in message
+    assert "this Runtime supports format 2 only" in message
+    assert "'phase_execution.<phase>'" in message
+
+
+# ``true``/``false`` are in this list on purpose: YAML ``true`` *equals* 1 in
+# Python, and a bare boolean must not be mistaken for the retired format-1
+# config and handed a migration its author never attempted.
+@pytest.mark.parametrize("version", ["0", "3", "'2'", "null", "2.5", "true", "false"])
+def test_consumer_config_refuses_any_other_schema_version_by_name(version: str) -> None:
+    text = config_text().replace("schema_version: 2", f"schema_version: {version}")
+    with pytest.raises(CommissionError, match="unsupported format"):
+        consumer_config_from_yaml(text)
+
+
+@pytest.mark.parametrize("version", ["1.0", "1"])
+def test_consumer_config_treats_a_numerically_equal_version_as_that_format(version: str) -> None:
+    """``1.0`` is format 1, so it earns the migration text, not a bare
+    "unsupported": the operator's mistake is the format, not the spelling."""
+
+    text = config_text().replace("schema_version: 2", f"schema_version: {version}")
+    with pytest.raises(CommissionError, match="retired role-keyed execution format"):
+        consumer_config_from_yaml(text)
+
+
+def test_consumer_config_accepts_a_numerically_equal_supported_version() -> None:
+    """``2.0`` is format 2, and is normalized to the integer the rest of the
+    Runtime compares against."""
+
+    config = consumer_config_from_yaml(config_text().replace("schema_version: 2", "schema_version: 2.0"))
+    assert config.schema_version == 2
+
+
+def test_consumer_config_accepts_an_empty_default_execution(repository: Path) -> None:
+    """``wfc init`` writes it empty; only the *effective* binding must be complete."""
+
+    config = consumer_config_from_yaml(
+        config_text().replace(
+            "default_execution: {adapter: codex_cli, model: model-a, reasoning: medium}",
+            "default_execution: {}",
+        )
+    )
+    assert config.default_execution == {}
 
 
 # ---------------------------------------------------------------------------
@@ -426,7 +499,7 @@ def test_consumer_compile_simple_matches_v1_apart_from_guidance_and_component_pa
 def test_consumer_compile_robust_matches_v1_apart_from_guidance_and_component_paths(repository: Path) -> None:
     head = git(repository, "rev-parse", "HEAD")
     request = consumer_request_from_yaml(robust_request_text(head))
-    config = consumer_config_from_yaml(config_text(roles="worker,independent_reviewer"))
+    config = consumer_config_from_yaml(config_text())
     compiled = compile_commission(request, config, repository=repository)
 
     phases = yaml.safe_load(compiled.texts[compiled.paths["profile"]])["phases"]
@@ -508,52 +581,149 @@ def test_consumer_compile_rejects_tampered_package_resource(repository: Path, mo
 # ---------------------------------------------------------------------------
 
 
-_WORKER_PHASE = {"implement": WorkflowRole.WORKER}
-_TWO_ROLE_PHASES = {**_WORKER_PHASE, "assess": WorkflowRole.INDEPENDENT_REVIEWER}
+_WORKER_PHASE = ("implement",)
+_TWO_PHASES = ("implement", "assess")
 
 
-def test_resolve_execution_digest_differs_only_with_binding_and_not_with_role_order() -> None:
+def test_resolve_execution_digest_differs_only_with_binding_and_not_with_phase_order() -> None:
     config = consumer_config_from_yaml(config_text())
     envelope_a = resolve_execution(config, {}, _WORKER_PHASE)
-    envelope_b = resolve_execution(config, {"worker": {"model": "model-b"}}, _WORKER_PHASE)
+    envelope_b = resolve_execution(config, {"implement": {"model": "model-b"}}, _WORKER_PHASE)
     again_a = resolve_execution(config, {}, _WORKER_PHASE)
     assert envelope_a.digest == again_a.digest
     assert envelope_a.digest != envelope_b.digest
-    assert envelope_a.configuration.bindings != envelope_b.configuration.bindings
+    assert envelope_a.configuration.phase_bindings != envelope_b.configuration.phase_bindings
+    # Phase order is not identity: the envelope is sorted by phase name.
+    assert resolve_execution(config, {}, tuple(reversed(_TWO_PHASES))).text == resolve_execution(
+        config, {}, _TWO_PHASES,
+    ).text
 
 
-def test_resolve_execution_rejects_override_widening_beyond_the_program() -> None:
-    config = consumer_config_from_yaml(config_text())
-    with pytest.raises(CommissionError, match="execution overrides name roles the selected program does not use"):
-        resolve_execution(config, {"independent_reviewer": {"model": "x"}}, _WORKER_PHASE)
+def test_resolve_execution_binds_only_by_phase_and_never_by_role() -> None:
+    """The resolver is given phase names only; a role name in any position is
+    just an unknown phase, refused with the fact that roles select nothing."""
 
-
-def test_resolve_execution_tolerates_an_unused_config_default_and_names_it() -> None:
-    """D2 Option A (FTR-WFC-UNUSED-ROLE-DEFAULT-TOLERANCE): a program resolves
-    cleanly against a committed default it does not use, and names it."""
-
-    config = consumer_config_from_yaml(config_text(roles="worker,independent_reviewer"))
-    envelope = resolve_execution(config, {}, _WORKER_PHASE)
-    assert envelope.ignored_default_roles == ("independent_reviewer",)
-    assert set(envelope.configuration.bindings) == {WorkflowRole.WORKER}
-
-
-def test_resolve_execution_reports_no_ignored_defaults_when_every_default_is_used() -> None:
     config = consumer_config_from_yaml(config_text())
     envelope = resolve_execution(config, {}, _WORKER_PHASE)
-    assert envelope.ignored_default_roles == ()
+    assert set(envelope.configuration.phase_bindings) == {"implement"}
+    assert envelope.configuration.bindings == {}
+    with pytest.raises(CommissionError) as error:
+        resolve_execution(config, {"worker": {"model": "x"}}, _WORKER_PHASE)
+    message = str(error.value)
+    assert "worker names a workflow role, not a phase" in message
+    assert "executing phases are: implement" in message
 
 
-def test_resolve_execution_still_refuses_an_unknown_role_name_at_parse_time() -> None:
-    text = config_text().replace("worker:", "observer:")
-    with pytest.raises(CommissionError, match="unknown role"):
-        consumer_config_from_yaml(text)
-
-
-def test_resolve_execution_rejects_incomplete_binding() -> None:
+def test_resolve_execution_rejects_an_override_naming_a_nonexecuting_phase() -> None:
     config = consumer_config_from_yaml(config_text())
-    with pytest.raises(CommissionError, match="missing"):
-        resolve_execution(config, {}, _TWO_ROLE_PHASES)
+    with pytest.raises(CommissionError, match="unknown or nonexecuting phases.*broad_review"):
+        resolve_execution(config, {"broad_review": {"model": "x"}}, _WORKER_PHASE)
+
+
+def test_resolve_execution_rejects_incomplete_binding_naming_every_source() -> None:
+    config = consumer_config_from_yaml(
+        config_text().replace(
+            "default_execution: {adapter: codex_cli, model: model-a, reasoning: medium}",
+            "default_execution: {adapter: codex_cli}",
+        )
+    )
+    with pytest.raises(CommissionError) as error:
+        resolve_execution(config, {}, _TWO_PHASES)
+    message = str(error.value)
+    assert "execution binding for phase assess is missing: model, reasoning" in message
+    assert "--execution-override assess.FIELD=VALUE" in message
+
+
+def test_resolve_execution_applies_the_four_precedence_layers_and_names_each_source() -> None:
+    """One rule: phase-specific beats Run-wide, and inside each the CLI beats
+    the committed config -- field by field, with the deciding layer reported."""
+
+    config = consumer_config_from_yaml(
+        config_text() + "phase_execution:\n  assess: {model: config-phase-model}\n"
+    )
+    envelope = resolve_execution(
+        config,
+        {"assess": {"reasoning": "cli-phase-reasoning"}},
+        _TWO_PHASES,
+        defaults={"model": "cli-default-model"},
+    )
+    bindings = envelope.configuration.phase_bindings
+    assert bindings["implement"].model == "cli-default-model"
+    assert bindings["assess"].model == "config-phase-model"
+    assert bindings["assess"].reasoning == "cli-phase-reasoning"
+    assert bindings["implement"].reasoning == "medium"
+    assert envelope.sources["implement"] == {
+        "adapter": "config:default_execution",
+        "model": "cli:--execution-default",
+        "reasoning": "config:default_execution",
+    }
+    assert envelope.sources["assess"] == {
+        "adapter": "config:default_execution",
+        "model": "config:phase_execution",
+        "reasoning": "cli:--execution-override",
+    }
+
+
+def test_resolve_execution_gives_one_reviewer_role_two_distinct_review_models() -> None:
+    """The acceptance case: distinct broad/focused models for the single
+    independent_reviewer role, chosen per Run without touching the config."""
+
+    config = consumer_config_from_yaml(config_text())
+    phases = ("implement", "broad_review", "correct", "focused_review")
+    envelope = resolve_execution(
+        config,
+        {"broad_review": {"model": "broad-model"}, "focused_review": {"model": "focused-model"}},
+        phases,
+    )
+    bindings = envelope.configuration.phase_bindings
+    assert bindings["broad_review"].model == "broad-model"
+    assert bindings["focused_review"].model == "focused-model"
+    assert bindings["implement"].model == bindings["correct"].model == "model-a"
+    # Both review phases carry the same role, so a role-keyed model could not
+    # have expressed this at all.
+    workflow = commissioning._consumer_program_template("robust", "v1")
+    assert {workflow["phases"][name]["role"] for name in ("broad_review", "focused_review")} == {
+        "independent_reviewer",
+    }
+
+
+@pytest.mark.parametrize("flag", [
+    "implement.effort=high",    # not one of the three fields
+    ".model=x",                 # no phase
+    "implement.model",          # no value
+    "implement=model-a",        # no field
+])
+def test_execution_override_flag_shape_is_refused_by_name(flag: str) -> None:
+    with pytest.raises(CommissionError, match="must be PHASE.FIELD=VALUE"):
+        execution_overrides_from_flags([flag])
+
+
+def test_execution_override_flag_parsing_does_not_judge_the_phase_name() -> None:
+    """Shape here, meaning in the one resolver: ``worker.model=x`` is a
+    well-formed flag, and the single place that knows which phases execute is
+    the place that refuses it (see
+    ``test_resolve_execution_binds_only_by_phase_and_never_by_role``). Splitting
+    the judgement would let ``wfc plan`` and ``wfc run`` disagree."""
+
+    assert execution_overrides_from_flags(["worker.model=x"]) == {"worker": {"model": "x"}}
+
+
+@pytest.mark.parametrize("flag", ["effort=high", "model", "worker.model=x", ""])
+def test_execution_default_flag_shape_is_refused_by_name(flag: str) -> None:
+    with pytest.raises(CommissionError, match="must be FIELD=VALUE"):
+        execution_defaults_from_flags([flag])
+
+
+@pytest.mark.parametrize("value, message", [
+    ("model= ", "model must be a non-empty string"),
+    ('reasoning=a\nb', "single-line"),
+])
+def test_execution_default_values_are_validated_in_the_one_resolver(value: str, message: str) -> None:
+    config = consumer_config_from_yaml(config_text())
+    with pytest.raises(CommissionError, match=message):
+        resolve_execution(
+            config, {}, _WORKER_PHASE, defaults=execution_defaults_from_flags([value]),
+        )
 
 
 def test_consumer_config_boundary_key_is_optional_and_propagates_to_the_envelope() -> None:
@@ -596,10 +766,11 @@ def test_phase_bindings_follow_executing_topology_and_merge_field_by_field() -> 
         "revise": phase({"done": route("complete")}),
         "unused": phase({"done": route("complete")}),
     })
-    phase_roles = workflow.executing_phase_roles("draft")
-    overrides = {"worker": {"model": "cli-model", "reasoning": "high"}}
+    phases = tuple(workflow.executing_phase_roles("draft"))
+    assert set(phases) == {"draft", "revise"}  # "unused" is unreachable
+    defaults = {"model": "cli-model", "reasoning": "high"}
     text = config_text() + "phase_execution:\n  revise: {model: revision-model}\n"
-    envelope = resolve_execution(consumer_config_from_yaml(text), overrides, phase_roles)
+    envelope = resolve_execution(consumer_config_from_yaml(text), {}, phases, defaults=defaults)
     parsed = run_execution_configuration_from_yaml(envelope.text)
     assert parsed == envelope.configuration
     assert parsed.schema_version == 2
@@ -610,15 +781,26 @@ def test_phase_bindings_follow_executing_topology_and_merge_field_by_field() -> 
     ]
     with pytest.raises(TypeError):
         parsed.phase_bindings["draft"] = parsed.phase_bindings["revise"]
-    reordered = resolve_execution(consumer_config_from_yaml(text), overrides, dict(reversed(list(phase_roles.items()))))
-    changed = resolve_execution(consumer_config_from_yaml(text.replace("revision-model", "different")), overrides, phase_roles)
+    reordered = resolve_execution(
+        consumer_config_from_yaml(text), {}, tuple(reversed(phases)), defaults=defaults,
+    )
+    changed = resolve_execution(
+        consumer_config_from_yaml(text.replace("revision-model", "different")), {}, phases,
+        defaults=defaults,
+    )
     assert reordered.text == envelope.text
     assert envelope.digest == hashlib.sha256(envelope.text.encode()).hexdigest() != changed.digest
 
-    for key in ("unused", "continue", "done", "typo"):
+    # Unknown, unreachable and misspelled phase keys all fail closed, in the
+    # committed config and on the command line alike.
+    for key in ("unused", "continue", "done", "typo", "worker"):
         config = consumer_config_from_yaml(text.replace("revise:", f"{key}:"))
         with pytest.raises(CommissionError, match=f"unknown or nonexecuting phases.*{key}"):
-            resolve_execution(config, overrides, phase_roles)
+            resolve_execution(config, {}, phases, defaults=defaults)
+        with pytest.raises(CommissionError, match=f"unknown or nonexecuting phases.*{key}"):
+            resolve_execution(
+                consumer_config_from_yaml(text), {key: {"model": "x"}}, phases, defaults=defaults,
+            )
 
 
 @pytest.mark.parametrize("invalid, message", [
@@ -642,29 +824,43 @@ def test_config_refuses_invalid_phase_execution_values(invalid: str, message: st
 
 
 def test_phase_resolution_checks_effective_completeness_and_adapter_mix() -> None:
-    phases = {**_WORKER_PHASE, "amend": WorkflowRole.WORKER}
+    phases = ("implement", "amend")
     config = consumer_config_from_yaml(config_text() + "phase_execution: {amend: {adapter: claude_cli}}")
     with pytest.raises(CommissionError, match="mixed execution adapters"):
         resolve_execution(config, {}, phases)
     full = consumer_config_from_yaml(config_text() + "phase_execution: {implement: {adapter: claude_cli}, amend: {adapter: claude_cli}}")
     assert {binding.adapter for binding in resolve_execution(full, {}, phases).configuration.phase_bindings.values()} == {"claude_cli"}
+    # A Run-wide CLI adapter is one statement for every phase, so it cannot
+    # produce a mix on its own.
+    assert {
+        binding.adapter
+        for binding in resolve_execution(
+            consumer_config_from_yaml(config_text()), {}, phases, defaults={"adapter": "claude_cli"},
+        ).configuration.phase_bindings.values()
+    } == {"claude_cli"}
 
     config = dataclasses.replace(config, default_execution={})
     with pytest.raises(CommissionError, match="phase amend is missing: model, reasoning"):
         resolve_execution(config, {}, phases)
-    resolved = resolve_execution(config, {"worker": {"model": "cli-model", "reasoning": "high"}}, {"amend": WorkflowRole.WORKER})
+    resolved = resolve_execution(
+        config, {"amend": {"model": "cli-model", "reasoning": "high"}}, ("amend",),
+    )
     assert resolved.configuration.phase_bindings["amend"].model == "cli-model"
 
 
-def test_empty_phase_mapping_preserves_legacy_envelope_bytes() -> None:
-    legacy = (
-        "schema_version: 1\nbindings:\n"
-        "  worker:\n    adapter: codex_cli\n    model: model-a\n    reasoning: medium\n"
-    )
+def test_every_resolved_envelope_is_phase_keyed_format_two() -> None:
+    """No input shape produces the retired role-keyed envelope any more --
+    not an empty ``phase_execution``, not an absent one."""
+
     for config in (config_text(), config_text() + "phase_execution: {}\n"):
         envelope = resolve_execution(consumer_config_from_yaml(config), {}, _WORKER_PHASE)
-        assert envelope.text == legacy
-        assert envelope.digest == hashlib.sha256(legacy.encode()).hexdigest()
+        assert envelope.text == (
+            "schema_version: 2\nphase_bindings:\n"
+            "  implement:\n    adapter: codex_cli\n    model: model-a\n    reasoning: medium\n"
+        )
+        assert envelope.digest == hashlib.sha256(envelope.text.encode()).hexdigest()
+        assert envelope.configuration.schema_version == 2
+        assert envelope.configuration.bindings == {}
 
 
 # ---------------------------------------------------------------------------
@@ -680,7 +876,7 @@ def test_consumer_simple_end_to_end_admits_with_differing_execution_digests(repo
     expected_head = commit_compiled(repository, compiled)
 
     envelope_a = resolve_execution(config, {}, _WORKER_PHASE)
-    envelope_b = resolve_execution(config, {"worker": {"model": "model-b"}}, _WORKER_PHASE)
+    envelope_b = resolve_execution(config, {"implement": {"model": "model-b"}}, _WORKER_PHASE)
     assert envelope_a.digest != envelope_b.digest
 
     # Request/Config are supplied as separately committed inputs for `verify_commission`.
@@ -708,13 +904,13 @@ def test_consumer_simple_end_to_end_admits_with_differing_execution_digests(repo
 def test_consumer_robust_end_to_end_admits_both_roles(repository: Path) -> None:
     head = git(repository, "rev-parse", "HEAD")
     request = consumer_request_from_yaml(robust_request_text(head))
-    config = consumer_config_from_yaml(config_text(roles="worker,independent_reviewer"))
+    config = consumer_config_from_yaml(config_text())
     compiled = compile_commission(request, config, repository=repository)
     (repository / "docs/reviews/broad.md").write_text("broad review placeholder\n", encoding="utf-8")
     (repository / "docs/reviews/focused.md").write_text("focused review placeholder\n", encoding="utf-8")
     compiled.write_to(repository)
     (repository / "consumer-robust-test-request.yaml").write_text(robust_request_text(head), encoding="utf-8")
-    (repository / "consumer-robust-test-config.yaml").write_text(config_text(roles="worker,independent_reviewer"), encoding="utf-8")
+    (repository / "consumer-robust-test-config.yaml").write_text(config_text(), encoding="utf-8")
     git(repository, "add", ".")
     git(repository, "commit", "-q", "-m", "test: materialize compiled robust Commission")
     expected_head = git(repository, "rev-parse", "HEAD")
@@ -808,13 +1004,13 @@ def test_consumer_verify_rejects_dirty_or_mismatched_head(repository: Path) -> N
 def test_consumer_verify_rejects_binding_role_mismatch(repository: Path) -> None:
     head = git(repository, "rev-parse", "HEAD")
     request = consumer_request_from_yaml(robust_request_text(head))
-    config = consumer_config_from_yaml(config_text(roles="worker,independent_reviewer"))
+    config = consumer_config_from_yaml(config_text())
     compiled = compile_commission(request, config, repository=repository)
     (repository / "docs/reviews/broad.md").write_text("broad review placeholder\n", encoding="utf-8")
     (repository / "docs/reviews/focused.md").write_text("focused review placeholder\n", encoding="utf-8")
     compiled.write_to(repository)
     (repository / "consumer-robust-test-request.yaml").write_text(robust_request_text(head), encoding="utf-8")
-    (repository / "consumer-robust-test-config.yaml").write_text(config_text(roles="worker,independent_reviewer"), encoding="utf-8")
+    (repository / "consumer-robust-test-config.yaml").write_text(config_text(), encoding="utf-8")
     git(repository, "add", ".")
     git(repository, "commit", "-q", "-m", "test: materialize compiled robust Commission")
     expected_head = git(repository, "rev-parse", "HEAD")

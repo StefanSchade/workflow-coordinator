@@ -103,7 +103,9 @@ def _write_request(repository: Path, path: Path, *, commission_id: str = "bp4b")
     return path
 
 
-_OVERRIDES = {"worker": {"adapter": "codex_cli", "model": "fixture-model", "reasoning": "medium"}}
+# Phase-keyed, like every execution input: simple@v1's one executing phase.
+# Unchanged effective binding, so preservation still measures preservation.
+_OVERRIDES = {"implement": {"adapter": "codex_cli", "model": "fixture-model", "reasoning": "medium"}}
 
 
 def _inputs(repository: Path, request_path: Path) -> L.RunInputs:

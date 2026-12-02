@@ -109,11 +109,12 @@ def _write_request(
     return path
 
 
-_OVERRIDES = {"worker": {"adapter": "codex_cli", "model": "fixture-model", "reasoning": "medium"}}
+# Phase-keyed, like every execution input: simple@v1's one executing phase.
+_OVERRIDES = {"implement": {"adapter": "codex_cli", "model": "fixture-model", "reasoning": "medium"}}
 _CLI_WORKER_OVERRIDE_FLAGS = [
-    "--execution-override", "worker.adapter=codex_cli",
-    "--execution-override", "worker.model=fixture-model",
-    "--execution-override", "worker.reasoning=medium",
+    "--execution-override", "implement.adapter=codex_cli",
+    "--execution-override", "implement.model=fixture-model",
+    "--execution-override", "implement.reasoning=medium",
 ]
 
 
@@ -122,7 +123,8 @@ def _inputs(repository: Path, request_path: Path, *, confirm=lambda a, b: True, 
         repository=repository, config_path=L.DEFAULT_CONFIG_PATH, request_path=request_path,
         target_dir=kwargs.pop("target_dir", None), overrides=kwargs.pop("overrides", _OVERRIDES),
         executable=executable or str(FAKE_PROVIDER), hop_timeout_seconds=kwargs.pop("hop_timeout_seconds", 60.0),
-        confirm=confirm,
+        confirm=confirm, execution_defaults=kwargs.pop("execution_defaults", {}),
+        announce=kwargs.pop("announce", print),
     )
 
 
@@ -191,8 +193,14 @@ def test_phase_binding_drift_during_confirmation_is_refused(repository: Path, tm
         config.write_text(config.read_text().replace("pinned-model", "changed-model"))
         return True
 
+    # No model on the command line, so the edited phase entry is what the
+    # effective binding -- and therefore the envelope digest -- depends on.
+    inputs = _inputs(
+        repository, request_path, confirm=confirm, overrides={},
+        execution_defaults={"adapter": "codex_cli", "reasoning": "medium"},
+    )
     with pytest.raises(L.LifecycleError) as excinfo:
-        L.run_lifecycle(_inputs(repository, request_path, confirm=confirm))
+        L.run_lifecycle(inputs)
     assert excinfo.value.classification == "refused_drift"
     assert git(repository, "rev-parse", "HEAD") == head
     assert not J.checkout_directory(J.canonical_checkout(repository)).exists()
@@ -202,7 +210,7 @@ def test_phase_binding_drift_during_confirmation_is_refused(repository: Path, tm
     ("model", "phase_reasoning", "error"),
     [
         (" modèle ", '"mod\\u00E9r\\u00E9"', None),
-        ("model\n", "medium", "worker.model must be a single-line value"),
+        ("model\n", "medium", "phase implement.model must be a single-line value"),
         ("model", '"\\uD800"', "phase_execution.implement.reasoning must be valid UTF-8"),
     ],
 )
@@ -221,7 +229,8 @@ def test_plan_and_run_agree_on_execution_flags_and_config(
         encoding="utf-8",
     )
     execution_flags = [
-        "--execution-override", "worker.adapter=codex_cli", "--execution-override", f"worker.model={model}",
+        "--execution-override", "implement.adapter=codex_cli",
+        "--execution-override", f"implement.model={model}",
     ]
     confirmed = []
 
@@ -246,7 +255,15 @@ def test_plan_and_run_agree_on_execution_flags_and_config(
     if error is None:
         assert plan_code == 0, plan.err
         assert run_code == L.EXIT_CODES["refused_unauthorized"], run.err
-        assert f"implement (worker): adapter=codex_cli model={model} reasoning=modéré" in plan.out
+        effective = (
+            f"  implement: adapter=codex_cli [cli:--execution-override] "
+            f"model={model} [cli:--execution-override] "
+            f"reasoning=modéré [config:phase_execution]"
+        )
+        # The identical effective-binding text in the preview and in the
+        # launch ritual, for identical inputs -- not only equal digests.
+        assert effective in plan.out
+        assert effective in run.out
         assert len(confirmed) == 1
         assert f"execution envelope digest: sha256:{confirmed[0]}" in plan.out
     else:
@@ -524,7 +541,7 @@ def test_journal_root_not_disjoint_refuses_before_any_effect(repository: Path, t
 # before dispatch; an explicit path or an unrecognized bare name is not.
 # --------------------------------------------------------------------------
 
-_CLAUDE_OVERRIDES = {"worker": {"adapter": "claude_cli", "model": "fixture-model", "reasoning": "medium"}}
+_CLAUDE_OVERRIDES = {"implement": {"adapter": "claude_cli", "model": "fixture-model", "reasoning": "medium"}}
 
 
 def test_prelaunch_refuses_an_unambiguous_cross_adapter_executable_mismatch(
@@ -844,7 +861,12 @@ def test_resume_adopts_a_matching_commit_left_by_a_crash_after_commit(repository
     checkout = J.canonical_checkout(repository)
     checkout_dir = J.checkout_directory(checkout)
     journal = J.Journal(checkout_dir / "journal.jsonl")
-    inputs = _inputs(repository, request_path)
+    # No model on the command line, so the committed phase model is the
+    # effective one; the Run-wide flags supply only the other two fields.
+    inputs = _inputs(
+        repository, request_path, overrides={},
+        execution_defaults={"adapter": "codex_cli", "reasoning": "medium"},
+    )
 
     authorized, lock = L._authorize(inputs, checkout_dir, journal)
     L._do_prelaunch(repository, checkout_dir, journal, authorized)
@@ -890,7 +912,13 @@ def test_resume_after_verification_checks_cached_envelope_and_uses_pinned_phase_
     request_path = _write_request(repository, tmp_path / "request.yaml")
     checkout_dir = J.checkout_directory(J.canonical_checkout(repository))
     journal = J.Journal(checkout_dir / "journal.jsonl")
-    authorized, lock = L._authorize(_inputs(repository, request_path), checkout_dir, journal)
+    authorized, lock = L._authorize(
+        _inputs(
+            repository, request_path, overrides={},
+            execution_defaults={"adapter": "codex_cli", "reasoning": "medium"},
+        ),
+        checkout_dir, journal,
+    )
     L._do_prelaunch(repository, checkout_dir, journal, authorized)
     L._do_probe(repository, checkout_dir, journal, authorized)
     committed = L._do_commit(repository, checkout_dir, journal, authorized)
@@ -915,6 +943,99 @@ def test_resume_after_verification_checks_cached_envelope_and_uses_pinned_phase_
     plan = json.loads((Path(result.state_root) / "operator-plan.json").read_text())
     assert plan["phase_bindings"]["implement"]["model"] == "pinned-model"
     assert plan["execution_envelope_sha256"] == authorized.data["envelope_digest"]
+    # Phase-keyed only: no empty role map is recorded alongside it, so the
+    # archived audit cannot misreport how this Run was actually keyed.
+    assert "role_bindings" not in plan
+
+
+def test_a_checkout_pinned_to_a_role_keyed_envelope_is_refused_with_what_to_do(
+    repository: Path, tmp_path: Path, state_home: Path,
+):
+    """A Run authorized before execution selection became phase-only cannot
+    be launched or resumed: its role-keyed envelope is refused by name, not
+    reinterpreted into phases and not crashed on."""
+
+    request_path = _write_request(repository, tmp_path / "request.yaml")
+    checkout_dir = J.checkout_directory(J.canonical_checkout(repository))
+    journal = J.Journal(checkout_dir / "journal.jsonl")
+    authorized, lock = L._authorize(_inputs(repository, request_path), checkout_dir, journal)
+    J.release_lock(lock)
+
+    # Replace the pinned envelope with the retired role-keyed shape, and
+    # rebuild the journal so its recorded digest matches those bytes: the
+    # digest check must not be what refuses this.
+    legacy = (
+        "schema_version: 1\nbindings:\n"
+        "  worker:\n    adapter: codex_cli\n    model: fixture-model\n    reasoning: medium\n"
+    )
+    envelope = checkout_dir / "commission/envelope.yaml"
+    envelope.write_text(legacy, encoding="utf-8")
+    legacy_digest = hashlib.sha256(legacy.encode("utf-8")).hexdigest()
+    records = journal.read_all()
+    (checkout_dir / "journal.jsonl").unlink()
+    rebuilt = J.Journal(checkout_dir / "journal.jsonl")
+    for record in records:
+        data = dict(record.data)
+        if "envelope_digest" in data:
+            data["envelope_digest"] = legacy_digest
+        rebuilt.append(record.kind, data)
+
+    with pytest.raises(L.LifecycleError) as excinfo:
+        L.resume_lifecycle(repository)
+    message = str(excinfo.value)
+    assert "role-keyed execution envelope (format 1)" in message
+    assert "execution selection is phase-only" in message
+    assert "Authorize the Commission again with `wfc run`" in message
+    assert excinfo.value.classification == "refused_drift"
+    assert rebuilt.latest(("launch_intent",)) is None
+
+
+def test_run_refuses_a_role_keyed_execution_override_and_names_the_phases(
+    repository: Path, tmp_path: Path, state_home: Path, capsys,
+):
+    """The retired command-line spelling fails closed at `wfc run`, with the
+    same text `wfc plan` prints, and leaves no checkout behind."""
+
+    request_path = _write_request(repository, tmp_path / "request.yaml")
+    capsys.readouterr()
+    code = cli_main([
+        "run", "--repository", str(repository), "--request", str(request_path),
+        "--executable", str(FAKE_PROVIDER), "--yes",
+        "--execution-override", "worker.adapter=codex_cli",
+        "--execution-override", "worker.model=fixture-model",
+        "--execution-override", "worker.reasoning=medium",
+    ])
+    captured = capsys.readouterr()
+    assert code == L.EXIT_CODES["refused_prelaunch"]
+    assert "worker names a workflow role, not a phase" in captured.err
+    assert "executing phases are: implement" in captured.err
+    assert not state_home.exists()
+
+
+def test_run_accepts_one_run_wide_execution_default_for_every_phase(
+    repository: Path, tmp_path: Path, state_home: Path, capsys,
+):
+    """The directly usable form: three Run-wide flags, no phase repetition,
+    and the launch ritual prints the binding it is about to use."""
+
+    request_path = _write_request(repository, tmp_path / "request.yaml")
+    os.environ["WFC_FAKE_ENGINE_MODE"] = "completed_consistent"
+    L._ENGINE_COMMAND = (sys.executable, str(FAKE_ENGINE))
+    capsys.readouterr()
+    code = cli_main([
+        "run", "--repository", str(repository), "--request", str(request_path),
+        "--executable", str(FAKE_PROVIDER), "--yes",
+        "--execution-default", "adapter=codex_cli",
+        "--execution-default", "model=run-wide-model",
+        "--execution-default", "reasoning=medium",
+    ])
+    captured = capsys.readouterr()
+    assert code == 0, captured.err
+    assert (
+        "  implement: adapter=codex_cli [cli:--execution-default] "
+        "model=run-wide-model [cli:--execution-default] "
+        "reasoning=medium [cli:--execution-default]"
+    ) in captured.out
 
 
 def test_resume_refuses_when_head_moved_to_a_non_matching_commit(repository: Path, tmp_path: Path, state_home: Path):
@@ -1073,8 +1194,9 @@ def test_plan_still_runs_no_project_command_alongside_the_new_lifecycle_commands
             "--commission-id", "plan-smoke", "--work-item-id", "WI-PLAN-SMOKE",
             "--authority-source", "test", "--program", "simple@v1", "--persona", "worker=Bounded.",
             "--evidence-argv", "sh", "--evidence-argv", "checks/check.sh", "--guidance-path", "GUIDANCE.md",
-            "--execution-override", "worker.adapter=codex_cli", "--execution-override", "worker.model=m",
-            "--execution-override", "worker.reasoning=medium",
+            "--execution-override", "implement.adapter=codex_cli",
+            "--execution-override", "implement.model=m",
+            "--execution-override", "implement.reasoning=medium",
         ])
     assert code == 0
     assert not (repository / "MARKER_WAS_RUN").exists()

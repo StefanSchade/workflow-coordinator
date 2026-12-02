@@ -6,40 +6,147 @@ them against the real parser, per the BP7 cutover plan's C1 acceptance
 (``docs/cold_storage/backlog/post-0.1.0b1/beta1_bp7_cutover_plan.adoc``, <<config-recommendation>> and
 <<sequence>> C1). Every assertion below names an exact committed value so a
 change to that value -- not just a missing block -- fails the test.
+
+**Pending maintainer migration.** The committed file is still format 1, whose
+role-keyed ``default_execution`` selected a model by workflow role. Execution
+selection is now phase-only (format 2), so this Runtime refuses the committed
+file by name and with its migration text; ``test_committed_config_is_the
+_retired_format_and_names_its_migration`` is that refusal, measured on the
+real file. Editing ``.wfc/config.yaml`` is a maintainer decision outside any
+Commission's authority (WI-WFC-PHASE-MODEL-CHOICE-002 withholds it), so the
+every-value assertions below run against ``MIGRATED_CONFIG_TEXT``: the exact
+format-2 text the maintainer's one-commit migration produces, kept here so
+the intended edit is reviewable. The real committed file stays under test
+through ``test_the_proposed_migration_changes_only_the_execution_keys`` and
+``test_the_proposed_migration_preserves_every_committed_effective_binding``,
+which tie the two together key by key and binding by binding, so neither the
+committed file nor the proposal can drift unnoticed. Nothing in this module
+writes to ``.wfc``.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+import yaml
+
+from workflow_coordinator import commissioning
+from workflow_coordinator.commissioning import CommissionError
 from workflow_coordinator.frontdoor.config import (
     EvidenceSettings,
-    ExecutionBindingValue,
     consumer_config_from_yaml,
     resolve_evidence,
+    resolve_execution,
 )
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _CONFIG_PATH = _REPO_ROOT / ".wfc" / "config.yaml"
 _GUIDANCE_PATH = _REPO_ROOT / ".wfc" / "governance" / "repository-policy.md"
 
+# The proposed migration of the committed file, value for value: the format
+# number, one role-free default binding replacing the two role entries, and
+# the per-phase review choice the role map could not express. Every other key
+# is carried over verbatim.
+MIGRATED_CONFIG_TEXT = """schema_version: 2
+repository_name: workflow-coordinator
+governance_dir: .wfc/governance
+work_item_scope_ceiling:
+  - src
+  - tests
+  - scripts
+  - docs
+  - README.md
+  - pyproject.toml
+  - Makefile
+  - examples/consumer-demo
+max_autonomous_hops: 32
+default_execution:
+  adapter: claude_cli
+  model: claude-sonnet-5
+  reasoning: high
+phase_execution:
+  broad_review: {model: claude-opus-5}
+  focused_review: {model: claude-opus-5}
+evidence:
+  repository: ../workflow-coordinator-run-evidence
+  raw: commit
+"""
+
 
 def _load_config():
-    return consumer_config_from_yaml(_CONFIG_PATH.read_text(encoding="utf-8"))
+    return consumer_config_from_yaml(MIGRATED_CONFIG_TEXT)
 
 
-def test_committed_config_parses_without_error():
+def test_committed_config_is_the_retired_format_and_names_its_migration():
+    """Measured on the real committed file: it is refused, by format number,
+    with the migration -- never silently reinterpreted under phase-only
+    rules. Migrating it is the maintainer's own commit."""
+
+    with pytest.raises(CommissionError) as error:
+        consumer_config_from_yaml(_CONFIG_PATH.read_text(encoding="utf-8"))
+    message = str(error.value)
+    assert "schema_version 1 is the retired role-keyed execution format" in message
+    assert "this Runtime supports format 2 only" in message
+    assert "execution selection is phase-only" in message
+
+
+# The only three keys the migration is allowed to touch.
+_EXECUTION_KEYS = frozenset({"schema_version", "default_execution", "phase_execution"})
+
+
+def test_the_proposed_migration_changes_only_the_execution_keys():
+    """Measured against the real committed file, so it cannot drift unnoticed
+    while the every-value assertions below read the proposal: strip the three
+    execution keys and the two texts must describe the identical config."""
+
+    committed = yaml.safe_load(_CONFIG_PATH.read_text(encoding="utf-8"))
+    proposed = yaml.safe_load(MIGRATED_CONFIG_TEXT)
+    assert committed["schema_version"] == 1 and proposed["schema_version"] == 2
+    assert "phase_execution" not in committed
+    assert {key: value for key, value in committed.items() if key not in _EXECUTION_KEYS} == {
+        key: value for key, value in proposed.items() if key not in _EXECUTION_KEYS
+    }
+
+
+def test_the_proposed_migration_preserves_every_committed_effective_binding():
+    """No silent alteration of a human-authorized binding: for every phase
+    ``robust@v1`` executes, the migrated config resolves to exactly the
+    binding the committed role map gave that phase's role. The migration is a
+    re-expression, not a re-decision -- which is why it is safe for the
+    maintainer to apply in one commit."""
+
+    committed_roles = yaml.safe_load(_CONFIG_PATH.read_text(encoding="utf-8"))["default_execution"]
+    template = commissioning._consumer_program_template("robust", "v1")
+    phase_roles = {name: phase["role"] for name, phase in template["phases"].items()}
+    # Every executing phase of the program, from the program itself.
+    phases = tuple(name for name in phase_roles if name in {
+        "implement", "broad_review", "correct", "focused_review",
+    })
+    assert set(phases) == {"implement", "broad_review", "correct", "focused_review"}
+
+    bindings = resolve_execution(_load_config(), {}, phases).configuration.phase_bindings
+    for name in phases:
+        expected = committed_roles[phase_roles[name]]
+        assert {
+            "adapter": bindings[name].adapter,
+            "model": bindings[name].model,
+            "reasoning": bindings[name].reasoning,
+        } == expected, name
+
+
+def test_proposed_migration_parses_without_error():
     config = _load_config()
-    assert config.schema_version == 1
+    assert config.schema_version == 2
 
 
-def test_committed_config_repository_name_and_governance_dir():
+def test_proposed_migration_keeps_repository_name_and_governance_dir():
     config = _load_config()
     assert config.repository_name == "workflow-coordinator"
     assert config.governance_dir == ".wfc/governance"
 
 
-def test_committed_config_scope_ceiling_and_hop_limit():
+def test_proposed_migration_keeps_scope_ceiling_and_hop_limit():
     config = _load_config()
     assert config.work_item_scope_ceiling == (
         "src", "tests", "scripts", "docs", "README.md", "pyproject.toml", "Makefile",
@@ -48,15 +155,26 @@ def test_committed_config_scope_ceiling_and_hop_limit():
     assert config.max_autonomous_hops == 32
 
 
-def test_committed_config_default_execution_bindings():
+def test_proposed_migration_binds_execution_by_phase_only():
     config = _load_config()
     assert config.default_execution == {
-        "worker": ExecutionBindingValue(
-            adapter="claude_cli", model="claude-sonnet-5", reasoning="high"
-        ),
-        "independent_reviewer": ExecutionBindingValue(
-            adapter="claude_cli", model="claude-opus-5", reasoning="high"
-        ),
+        "adapter": "claude_cli", "model": "claude-sonnet-5", "reasoning": "high",
+    }
+    assert config.phase_execution == {
+        "broad_review": {"model": "claude-opus-5"},
+        "focused_review": {"model": "claude-opus-5"},
+    }
+    # Resolved against robust@v1's executing phases: the Worker phases keep
+    # the default model and both review phases take the reviewing one, with
+    # no role anywhere in the resolution.
+    envelope = resolve_execution(
+        config, {}, ("implement", "broad_review", "correct", "focused_review"),
+    )
+    assert {
+        phase: binding.model for phase, binding in envelope.configuration.phase_bindings.items()
+    } == {
+        "implement": "claude-sonnet-5", "correct": "claude-sonnet-5",
+        "broad_review": "claude-opus-5", "focused_review": "claude-opus-5",
     }
 
 
@@ -72,12 +190,13 @@ def test_resolve_evidence_resolves_to_the_sibling_evidence_repository_with_commi
     )
 
 
-def test_committed_config_text_contains_no_absolute_or_home_path():
-    text = _CONFIG_PATH.read_text(encoding="utf-8")
+@pytest.mark.parametrize("text", [MIGRATED_CONFIG_TEXT, None])
+def test_config_text_contains_no_absolute_or_home_path(text):
+    text = _CONFIG_PATH.read_text(encoding="utf-8") if text is None else text
     assert "/home/" not in text
     for line in text.splitlines():
         value = line.split(":", 1)[-1].strip().strip("'\"")
-        assert not value.startswith("/"), f"absolute path value in committed config: {line!r}"
+        assert not value.startswith("/"), f"absolute path value in config: {line!r}"
 
 
 def test_committed_guidance_document_exists_and_is_non_empty():

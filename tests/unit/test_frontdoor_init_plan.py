@@ -16,7 +16,13 @@ from pathlib import Path
 import pytest
 import yaml
 
+from workflow_coordinator.commissioning import CommissionError
 from workflow_coordinator.frontdoor.cli import main
+from workflow_coordinator.frontdoor.config import (
+    CONSUMER_CONFIG_SCHEMA_VERSION,
+    consumer_config_from_yaml,
+    resolve_execution,
+)
 
 
 def git(repository: Path, *args: str) -> str:
@@ -115,6 +121,31 @@ def test_init_writes_only_the_consumer_config_and_never_commits(repository: Path
     assert "refusing to overwrite" in err
 
 
+def test_init_writes_the_supported_format_with_a_role_free_default_to_fill_in(repository: Path):
+    """What ``wfc init`` writes must be exactly what this Runtime accepts: the
+    supported format number, and one role-free ``default_execution`` left
+    empty rather than guessed. A model is the maintainer's decision, and the
+    closing line says so."""
+
+    code, out, err = _run([
+        "init", "--repository", str(repository), "--scope-ceiling", "src", "--scope-ceiling", "tests",
+    ])
+    assert code == 0, err
+    text = (repository / ".wfc" / "config.yaml").read_text(encoding="utf-8")
+    assert f"schema_version: {CONSUMER_CONFIG_SCHEMA_VERSION}" in text
+    assert "default_execution: {}" in text
+    assert "worker" not in text and "independent_reviewer" not in text
+
+    config = consumer_config_from_yaml(text)
+    assert config.schema_version == CONSUMER_CONFIG_SCHEMA_VERSION
+    assert config.default_execution == {}
+    assert config.phase_execution == {}
+    # Incomplete on purpose, and refused by name rather than defaulted.
+    with pytest.raises(CommissionError, match="execution binding for phase implement is missing"):
+        resolve_execution(config, {}, ("implement",))
+    assert "fill in default_execution with one adapter/model/reasoning binding" in out
+
+
 def _assert_init_refused_before_any_mutation(
     repository: Path, *, config_path: str, head_before: str, outside_sentinel: Path, outside_sentinel_text: str,
     outside_escaped: Path,
@@ -209,9 +240,10 @@ def _plan_args(repository: Path, *, task_path: Path) -> list[str]:
         "--persona", "worker=Bounded worker persona.",
         "--evidence-argv", "sh", "--evidence-argv", "checks/check.sh",
         "--guidance-path", "GUIDANCE.md",
-        "--execution-override", "worker.adapter=codex_cli",
-        "--execution-override", "worker.model=model-a",
-        "--execution-override", "worker.reasoning=medium",
+        # Phase-only selection: the key is simple@v1's one executing phase.
+        "--execution-override", "implement.adapter=codex_cli",
+        "--execution-override", "implement.model=model-a",
+        "--execution-override", "implement.reasoning=medium",
     ]
 
 
@@ -324,16 +356,17 @@ def test_plan_never_runs_a_repository_configured_fsmonitor_helper(repository: Pa
     assert _tree_snapshot(repository) == tree_before
 
 
-def test_plan_names_an_unused_committed_role_default_instead_of_refusing(repository: Path):
-    """D2 Option A: a program ignores a committed role default it does not
-    use (FTR-WFC-UNUSED-ROLE-DEFAULT-TOLERANCE), and ``wfc plan`` names it."""
+def test_plan_shows_the_committed_default_and_the_layer_that_decided_it(repository: Path):
+    """There is nothing left to "ignore": one role-free default applies to
+    every executing phase, and the preview names the deciding layer per
+    field, so a committed value is never silently in force."""
 
     _run(["init", "--repository", str(repository), "--scope-ceiling", "src", "--scope-ceiling", "tests"])
     config_path = repository / ".wfc" / "config.yaml"
     config_path.write_text(
         config_path.read_text(encoding="utf-8").replace(
             "default_execution: {}\n",
-            "default_execution:\n  independent_reviewer: {adapter: codex_cli, model: review-model, reasoning: high}\n",
+            "default_execution: {adapter: codex_cli, model: committed-model, reasoning: high}\n",
         ),
         encoding="utf-8",
     )
@@ -343,21 +376,78 @@ def test_plan_names_an_unused_committed_role_default_instead_of_refusing(reposit
     task_path = repository / "task.md"
     task_path.write_text(_TASK_TEXT, encoding="utf-8")
 
-    code, out, err = _run(_plan_args(repository, task_path=task_path))
+    args = [
+        part for part in _plan_args(repository, task_path=task_path)
+        if not part.startswith("implement.") and part != "--execution-override"
+    ]
+    code, out, err = _run(args)
     assert code == 0, err
-    assert "role defaults ignored by this program: independent_reviewer" in out
+    assert (
+        "  implement: adapter=codex_cli [config:default_execution] "
+        "model=committed-model [config:default_execution] "
+        "reasoning=high [config:default_execution]"
+    ) in out
+    assert "role defaults ignored" not in out
 
 
-def test_plan_names_no_ignored_role_defaults_when_every_default_is_used(repository: Path):
+def test_plan_shows_one_run_wide_default_flag_applying_to_every_phase(repository: Path):
     _run(["init", "--repository", str(repository), "--scope-ceiling", "src", "--scope-ceiling", "tests"])
     git(repository, "add", ".")
     git(repository, "commit", "-q", "-m", "chore: commit Consumer Config")
     task_path = repository / "task.md"
     task_path.write_text(_TASK_TEXT, encoding="utf-8")
 
-    code, out, err = _run(_plan_args(repository, task_path=task_path))
+    args = [
+        part for part in _plan_args(repository, task_path=task_path)
+        if not part.startswith("implement.") and part != "--execution-override"
+    ] + [
+        "--execution-default", "adapter=codex_cli",
+        "--execution-default", "model=run-wide-model",
+        "--execution-default", "reasoning=medium",
+    ]
+    code, out, err = _run(args)
     assert code == 0, err
-    assert "role defaults ignored by this program: (none)" in out
+    assert (
+        "  implement: adapter=codex_cli [cli:--execution-default] "
+        "model=run-wide-model [cli:--execution-default] "
+        "reasoning=medium [cli:--execution-default]"
+    ) in out
+    assert "phase roles (authorization only" in out
+    assert "  implement: worker" in out
+
+
+def test_plan_refuses_an_execution_override_naming_a_role(repository: Path):
+    """The retired spelling fails closed and says what to write instead."""
+
+    _run(["init", "--repository", str(repository), "--scope-ceiling", "src", "--scope-ceiling", "tests"])
+    git(repository, "add", ".")
+    git(repository, "commit", "-q", "-m", "chore: commit Consumer Config")
+    task_path = repository / "task.md"
+    task_path.write_text(_TASK_TEXT, encoding="utf-8")
+
+    args = [
+        part.replace("implement.", "worker.")
+        for part in _plan_args(repository, task_path=task_path)
+    ]
+    code, out, err = _run(args)
+    assert code == 2
+    assert "worker names a workflow role, not a phase" in err
+    assert "executing phases are: implement" in err
+    assert out == ""
+
+
+def test_plan_shows_a_phase_override_as_the_highest_layer(repository: Path):
+    _run(["init", "--repository", str(repository), "--scope-ceiling", "src", "--scope-ceiling", "tests"])
+    git(repository, "add", ".")
+    git(repository, "commit", "-q", "-m", "chore: commit Consumer Config")
+    task_path = repository / "task.md"
+    task_path.write_text(_TASK_TEXT, encoding="utf-8")
+
+    code, out, err = _run([
+        *_plan_args(repository, task_path=task_path), "--execution-default", "model=run-wide-model",
+    ])
+    assert code == 0, err
+    assert "model=model-a [cli:--execution-override]" in out
 
 
 def test_plan_output_is_stable_across_repeated_calls(repository: Path):
@@ -440,11 +530,12 @@ def test_plan_reports_missing_execution_binding_clearly(repository: Path):
 
     args = [
         part for part in _plan_args(repository, task_path=task_path)
-        if not part.startswith("worker.") and part != "--execution-override"
+        if not part.startswith("implement.") and part != "--execution-override"
     ]
     code, out, err = _run(args)
     assert code != 0
-    assert "execution binding for role worker is missing" in err
+    assert "execution binding for phase implement is missing" in err
+    assert "--execution-override implement.FIELD=VALUE" in err
     assert out == ""
     assert git(repository, "rev-parse", "HEAD") == head_before
 
@@ -605,7 +696,6 @@ def test_plan_still_requires_at_least_one_evidence_argv(repository: Path, capsys
 
 def test_plan_matches_direct_bp2b_compile_and_resolve(repository: Path):
     from workflow_coordinator.commissioning import compile_commission
-    from workflow_coordinator.frontdoor.config import consumer_config_from_yaml, resolve_execution
     from workflow_coordinator.frontdoor.plan import consumer_request_from_plan_inputs, task_document_from_markdown
 
     _run(["init", "--repository", str(repository), "--scope-ceiling", "src", "--scope-ceiling", "tests"])
@@ -630,7 +720,9 @@ def test_plan_matches_direct_bp2b_compile_and_resolve(repository: Path):
     )
     compiled = compile_commission(request, config, repository=repository)
     envelope = resolve_execution(
-        config, {"worker": {"adapter": "codex_cli", "model": "model-a", "reasoning": "medium"}}, compiled.phase_roles
+        config,
+        {"implement": {"adapter": "codex_cli", "model": "model-a", "reasoning": "medium"}},
+        tuple(compiled.phase_roles),
     )
 
     for path, text in compiled.texts.items():

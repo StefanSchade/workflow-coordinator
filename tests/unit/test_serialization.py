@@ -689,6 +689,12 @@ def test_persona_shape_rejects_unknown_empty_multiline_and_oversized_values(
 
 
 def test_execution_binding_parser_is_strict_explicit_and_immutable():
+    """Format 1 is the retired role-keyed envelope: still *read*, so an
+    archived Run and a hand-authored engine-level envelope stay parseable.
+    Nothing in the Front Door produces it (see
+    ``test_consumer_compiler.test_every_resolved_envelope_is_phase_keyed_format_two``)
+    and ``frontdoor.lifecycle`` refuses to launch one."""
+
     parsed = run_execution_configuration_from_yaml(
         """schema_version: 1
 bindings:
@@ -700,6 +706,24 @@ bindings:
     assert parsed.bindings[WorkflowRole.INDEPENDENT_REVIEWER].reasoning == "high"
     with pytest.raises(TypeError):
         parsed.bindings[WorkflowRole.WORKER] = parsed.bindings[WorkflowRole.WORKER]
+
+
+def test_phase_keyed_configuration_resolves_by_phase_and_ignores_the_role():
+    """``binding_for`` reads the role only for a format-1 envelope: in format
+    2 the same role on two phases resolves to each phase's own binding, and
+    the role argument changes nothing."""
+
+    parsed = run_execution_configuration_from_yaml(
+        """schema_version: 2
+phase_bindings:
+  broad_review: {adapter: codex_cli, model: broad-model, reasoning: high}
+  focused_review: {adapter: codex_cli, model: focused-model, reasoning: medium}
+"""
+    )
+    assert parsed.bindings == {}
+    for role in (WorkflowRole.WORKER, WorkflowRole.INDEPENDENT_REVIEWER):
+        assert parsed.binding_for("broad_review", role).model == "broad-model"
+        assert parsed.binding_for("focused_review", role).model == "focused-model"
 
 
 def test_execution_configuration_boundary_key_is_optional_closed_and_run_wide():

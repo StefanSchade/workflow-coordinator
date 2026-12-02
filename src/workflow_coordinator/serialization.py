@@ -1003,7 +1003,13 @@ def workflow_profile_from_yaml(text: str) -> WorkflowProfile:
 
 
 def run_execution_configuration_from_yaml(text: str) -> RunExecutionConfiguration:
-    """Parse a complete role-keyed or phase-keyed execution envelope."""
+    """Parse a complete phase-keyed (format 2) execution envelope.
+
+    The retired role-keyed format 1 is still parsed, so an archived Run's
+    pinned envelope and a hand-authored engine-level envelope stay readable.
+    Nothing produces it: ``frontdoor.config.resolve_execution`` resolves
+    format 2 only, and the Front Door refuses to launch a format-1 envelope.
+    """
 
     context = "Run execution configuration"
     data = _yaml_mapping(text, context=context)

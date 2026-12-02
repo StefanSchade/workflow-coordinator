@@ -108,6 +108,36 @@ def test_phase_envelope_admission_requires_exact_executing_phases_and_one_adapte
         admit({**bindings, second: {**bindings[first], "adapter": "claude_cli"}})
 
 
+def test_two_phases_of_one_role_are_admitted_with_distinct_models(parsed_inputs):
+    """The property role-keyed selection could not express: two phases that
+    carry the *same* workflow role are admitted with different models, and
+    each phase's own binding is the one the engine resolves for it."""
+
+    _, inputs = parsed_inputs
+    workflow = inputs["profile"]
+    first = inputs["work_item"].initial_phase
+    existing = workflow.phases[first]
+    second = "second_same_role"
+    inputs["profile"] = replace(workflow, phases={
+        **workflow.phases,
+        first: replace(existing, routes={second: route("goto", second)}),
+        second: existing,
+    })
+    assert inputs["profile"].phases[second].role is existing.role
+    configuration = run_execution_configuration_from_yaml(yaml.safe_dump({
+        "schema_version": 2,
+        "phase_bindings": {
+            first: {"adapter": "codex_cli", "model": "first-model", "reasoning": "high"},
+            second: {"adapter": "codex_cli", "model": "second-model", "reasoning": "low"},
+        },
+    }))
+    admitted = operator.admit_parsed(**{**inputs, "execution_configuration": configuration})[-1]
+    role = existing.role
+    assert admitted.binding_for(first, role).model == "first-model"
+    assert admitted.binding_for(second, role).model == "second-model"
+    assert admitted.bindings == {}
+
+
 def test_engine_argv_digest_rejects_changed_phase_envelope_before_admission(parsed_inputs):
     namespace, inputs = parsed_inputs
     source = inputs["binding_source"]

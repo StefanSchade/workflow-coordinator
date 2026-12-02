@@ -53,8 +53,14 @@ STOP_TABLE_HEADER = "| Classification(s) | You may, on your own | A human decide
 # commission.md to 229 (Git pinning, the governance read/write split, the
 # optional qualification Commission). stops-and-evidence.md keeps the 225
 # default and is nowhere near it. Each is a bound, not a target.
+#
+# WI-WFC-PHASE-MODEL-CHOICE-002 moves setup.md to 253: stating phase-only
+# execution selection costs more than the role-keyed model it replaces (four
+# precedence layers instead of three, the role/phase distinction, the retired
+# format's refusal). Measured, not estimated, and only for the one file whose
+# contract changed.
 DEFAULT_REFERENCE_LINE_LIMIT = 225
-REFERENCE_LINE_LIMITS = {"setup.md": 247, "commission.md": 229}
+REFERENCE_LINE_LIMITS = {"setup.md": 253, "commission.md": 229}
 
 # One subcommand invoker per real CLI dispatch branch (``frontdoor/cli.py``),
 # so the drift guard runs each subcommand's own real argparse parser.
@@ -479,7 +485,7 @@ AUTHORITY_RULES = {
     ),
     "no self-initiated widening": (
         "widening scope, authority, program or Hop budget",
-        "binding a role to a model the human did not approve",
+        "binding a phase to a model the human did not approve",
     ),
     "no self-initiated budget extension": (
         "an agent never extends a budget on its own",
@@ -642,6 +648,16 @@ SKQ_BASELINE_SKILL_WORDS = 1675
 SKQ_BASELINE_TOTAL_WORDS = 6481
 SKQ_SKILL_GROWTH_BUDGET = 136
 SKQ_TOTAL_GROWTH_BUDGET = 1071
+
+# WI-WFC-PHASE-MODEL-CHOICE-002: its own named allowance rather than a larger
+# SKQ figure, because the SKQ budgets are another Commission's measured
+# targets and must stay readable as such. The whole allowance is the exact
+# measured cost of saying what phase-only execution selection is in
+# references/setup.md (+48 words) and naming the two flags in
+# references/commission.md (+1): four precedence layers instead of three, the
+# fact that a role selects nothing, and the retired format's refusal.
+# SKILL.md itself does not grow, so its own budget is untouched.
+PHASE_MODEL_CHOICE_TOTAL_ALLOWANCE = 49
 
 LEVEL1_CHAPTER = (
     ROOT / "docs/operator_manual/ch10_level1_orchestration/01_operating_pattern.adoc"
@@ -887,7 +903,9 @@ def test_skill_size_stays_inside_the_slice_skq_budget():
     skill_words = _word_count(SKILL_FILE)
     total_words = sum(_word_count(path) for path in ALL_SKILL_FILES)
     assert skill_words <= SKQ_BASELINE_SKILL_WORDS + SKQ_SKILL_GROWTH_BUDGET, skill_words
-    assert total_words <= SKQ_BASELINE_TOTAL_WORDS + SKQ_TOTAL_GROWTH_BUDGET, total_words
+    assert total_words <= (
+        SKQ_BASELINE_TOTAL_WORDS + SKQ_TOTAL_GROWTH_BUDGET + PHASE_MODEL_CHOICE_TOTAL_ALLOWANCE
+    ), total_words
 
 
 def test_failure_paths_name_the_codex_workaround_and_a_read_only_network_check():
@@ -1028,15 +1046,37 @@ def test_the_delegation_item_and_the_clarification_do_not_contradict():
     assert "(item 2)" in loop and "(item 3)" in loop
 
 
-def test_the_self_check_leaves_committed_role_default_bindings_alone():
-    """A binding that matches its committed role default is settled by the
-    configuration (item 1) and covered by an existing delegation (item 3);
+def test_the_self_check_leaves_committed_default_bindings_alone():
+    """A binding that matches the committed per-phase default is settled by
+    the configuration (item 1) and covered by an existing delegation (item 3);
     the self-check must not turn it into a fourth question."""
     loop = _normalized(_skill_section("## The loop"))
-    assert "a binding at its committed role default is no ask (item 1)" in loop
+    assert "a binding at its committed per-phase default is no ask (item 1)" in loop
     authorization = _normalized(_skill_section("## Authorization"))
-    assert "any binding that differs from the role's committed `default_execution`" in authorization
-    assert "whose bindings are approved or match their committed role default" in authorization
+    assert (
+        "any execution binding that differs from the committed "
+        "`default_execution`/`phase_execution`" in authorization
+    )
+    assert "whose bindings are approved or match the committed per-phase default" in authorization
+
+
+def test_setup_states_phase_only_execution_selection_and_its_precedence():
+    """The skill must teach the implemented model, not a role-keyed one: a
+    role selects no execution setting, the four layers are named in order,
+    and the retired format-1 config is named as something WFC refuses."""
+    section = _setup_section("## Execution bindings and adapters")
+    setup = _normalized(section)
+    assert "Execution is selected **by executing phase**, never by workflow role" in setup
+    assert "a role grants authority and selects no model, adapter or reasoning level" in setup
+    assert "`--execution-default FIELD=VALUE`" in setup
+    assert "`--execution-override PHASE.FIELD=VALUE`" in setup
+    assert "phase-specific beats Run-wide, and inside each the command line beats the committed config" in setup
+    assert "one `independent_reviewer` role can take two review models" in setup
+    assert "a role name is just an unknown phase" in setup
+    assert "with role-keyed `default_execution`, is retired: WFC refuses it" in setup
+    # No role-keyed binding example may survive in the skill.
+    assert "default_execution:\n  worker:" not in section
+    assert "ROLE.FIELD" not in _all_skill_text()
 
 
 def test_the_clarification_is_host_neutral():

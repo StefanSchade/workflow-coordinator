@@ -21,6 +21,7 @@ import yaml
 from ..commissioning import CommissionError
 from ..git_facts import GitPreflightError, repository_identity
 from .config import (
+    CONSUMER_CONFIG_SCHEMA_VERSION,
     EVIDENCE_RAW_CHOICES,
     consumer_config_from_yaml,
     evidence_gitignore_block,
@@ -181,11 +182,14 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     config_data = {
-        "schema_version": 1,
+        "schema_version": CONSUMER_CONFIG_SCHEMA_VERSION,
         "repository_name": args.repository_name or repository.name,
         "governance_dir": args.governance_dir,
         "work_item_scope_ceiling": list(args.scope_ceiling),
         "max_autonomous_hops": args.max_autonomous_hops,
+        # One empty, role-free default binding to fill in. Deliberately
+        # empty rather than guessed: a model is the maintainer's decision,
+        # and an unfilled binding is refused by name at `wfc plan`.
         "default_execution": {},
     }
     evidence_overrides: dict[str, str] = {}
@@ -208,8 +212,9 @@ def main(argv: list[str] | None = None) -> int:
     relative = destination.relative_to(repository) if destination.is_relative_to(repository) else destination
     print(f"wrote Consumer Config: {relative}")
     print(
-        "NEXT EXPLICIT ACTION: review this file, fill in default_execution for your "
-        "roles, and commit it yourself -- `wfc init` never commits it."
+        "NEXT EXPLICIT ACTION: review this file, fill in default_execution with one "
+        "adapter/model/reasoning binding (and phase_execution entries where a phase "
+        "differs), and commit it yourself -- `wfc init` never commits it."
     )
 
     if args.no_evidence_repository:

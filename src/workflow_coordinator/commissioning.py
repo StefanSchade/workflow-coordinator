@@ -185,8 +185,11 @@ def _tree_text(repository: Path, head: str, path: str, *, context: str) -> str:
 # ``implementation_identity.RESOURCE_DIGESTS``) and a consumer-authored
 # ``repository_policy`` guidance file already tracked in the consumer's own
 # repository.  Execution bindings are never read, written, or admitted here;
-# ``frontdoor.config.resolve_execution`` produces a separate envelope whose
-# identity is independent of these Commission bytes (C1).  Re-verification
+# ``frontdoor.config.resolve_execution`` produces a separate envelope, keyed
+# by executing phase, whose identity is independent of these Commission bytes
+# (C1).  ``CompiledCommission.phase_roles`` maps each executing phase to the
+# role that carries its *authority*; the resolver is given only the phase
+# names, so no execution choice can ever follow from a role.  Re-verification
 # and admission (``frontdoor.verify.verify_commission``) live in
 # ``frontdoor`` rather than here, since that is the only BP2b step that must
 # parse ``ConsumerRequest``/``ConsumerConfig`` text and the kernel

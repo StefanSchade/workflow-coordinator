@@ -308,8 +308,13 @@ def _build_governance_section(plan_doc: dict | None, run_doc: dict, limits: list
         "component_digests": component_digests,
         "executable": executable,
     }
+    # Whichever keying the Run actually recorded: ``phase_bindings`` for
+    # every Run the Front Door authorizes, ``role_bindings`` only for an
+    # archived Run from before execution selection became phase-only. Neither
+    # is invented when absent, so an archived report never claims a keying
+    # its Run did not have.
     for key in ("role_bindings", "phase_bindings"):
-        if key == "role_bindings" or key in plan_doc:
+        if key in plan_doc:
             section[key] = {
                 name: {field: binding.get(field) for field in ("adapter", "model", "reasoning")}
                 for name, binding in (plan_doc.get(key) or {}).items()

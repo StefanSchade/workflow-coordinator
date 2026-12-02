@@ -65,17 +65,16 @@ echo "this hook cannot prepare anything" >&2
 exit 7
 """
 
-CONFIG_TEMPLATE = """schema_version: 1
+CONFIG_TEMPLATE = """schema_version: 2
 repository_name: toy
 governance_dir: governance
 work_item_scope_ceiling:
   - src
 max_autonomous_hops: 4
 default_execution:
-  worker:
-    adapter: codex_cli
-    model: toy-model
-    reasoning: medium
+  adapter: codex_cli
+  model: toy-model
+  reasoning: medium
 """
 
 

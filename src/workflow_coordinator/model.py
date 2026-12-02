@@ -179,7 +179,15 @@ class ExecutionBinding:
 
 @dataclass(frozen=True)
 class RunExecutionConfiguration:
-    """Pinned execution choices, keyed by role in v1 and by phase in v2.
+    """Pinned execution choices, keyed by executing phase (format 2).
+
+    Execution selection is phase-only: every envelope the Front Door resolves
+    is format 2 and fills ``phase_bindings``. ``bindings`` is the retired
+    format-1 keying, kept readable for a hand-authored engine-level envelope
+    and for an archived Run that recorded one; nothing produces it, and the
+    Front Door refuses to launch it (``frontdoor.lifecycle``). A workflow
+    role still carries authorization, personas, reviewer independence, scope
+    and Finding authority -- it selects no execution setting.
 
     ``boundary`` is one Run-wide value, never per-role or per-phase: a
     security property that depends on which model a phase is bound to is a
@@ -193,6 +201,8 @@ class RunExecutionConfiguration:
     boundary: str = "direct"
 
     def binding_for(self, phase: str, role: WorkflowRole) -> ExecutionBinding:
+        """The binding of ``phase``; ``role`` is read only for a format-1 envelope."""
+
         if self.schema_version == 2:
             return self.phase_bindings[phase]
         return self.bindings[role]

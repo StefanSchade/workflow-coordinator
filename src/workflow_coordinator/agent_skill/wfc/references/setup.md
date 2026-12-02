@@ -131,8 +131,9 @@ prerequisite -- into one report to the maintainer before the first Run.
 ## `wfc init` and configuration
 
 No `.wfc/config.yaml` at the Git root: an uninitialised consumer -- start here,
-before any `wfc plan` or `wfc run`. Scope ceiling, Evidence repository, role
-bindings and Hop ceiling are the maintainer's decisions: ask, never choose.
+before any `wfc plan` or `wfc run`. Scope ceiling, Evidence repository,
+execution bindings and Hop ceiling are the maintainer's decisions: ask, never
+choose.
 
 ```shell
 wfc init --repository . --scope-ceiling src --evidence-repository ../wfc-evidence
@@ -142,36 +143,41 @@ This writes `.wfc/config.yaml` (never committing it) and creates or adopts
 the Evidence repository, a separate, remote-less Git repository.
 `--scope-ceiling` is repeatable and names every path a future Commission's
 scope may touch; a root-level file is listed individually, never implied by a
-sibling directory. The config then needs a `default_execution` binding per
-role and a commit -- the maintainer's own file, never edited on your own
+sibling directory. The config then needs one `default_execution` binding and a
+commit -- the maintainer's own file, never edited on your own
 initiative. Its optional `hop_timeout_seconds` key is the default per-Hop CAP,
 only to end a genuinely hung provider invocation; `wfc run
 --hop-timeout-seconds` overrides it once; absent both: 14400 seconds (4 hours).
 
 ## Execution bindings and adapters
 
+Execution is selected **by executing phase**, never by workflow role: a role grants
+authority and selects no model, adapter or reasoning level.
+
 ```yaml
-default_execution:
-  worker: {adapter: codex_cli, model: YOUR_MODEL, reasoning: medium}
+schema_version: 2
+default_execution: {adapter: codex_cli, model: YOUR_MODEL, reasoning: medium}
+phase_execution:
+  broad_review: {model: BROAD_REVIEW_MODEL}
 ```
 
-Precedence: `default_execution.ROLE`, then any
-`--execution-override ROLE.FIELD=VALUE` given to `wfc plan`/`wfc run` (the
-value is preserved exactly, surrounding spaces included), then the optional
-`phase_execution.PHASE` entry. For `robust@v1`, keep the
-`independent_reviewer` role binding and add per-phase models on top, for
-example `phase_execution: {broad_review: {model: BROAD_REVIEW_MODEL}}`, with
-exact phase names reachable from the program's entry through `goto` routes. A
-phase entry supplies at least one of `adapter`, `model` or `reasoning`; every
-*effective* binding needs all three, nonempty, single-line and
-provider-supported. WFC refuses unknown or unreachable phase keys, extra
-fields, incomplete bindings and invalid values.
+Precedence, lowest first and field by field: `default_execution` (role-free, every
+phase; partial or empty as `wfc init` writes it), `--execution-default FIELD=VALUE`,
+`phase_execution.PHASE`, `--execution-override PHASE.FIELD=VALUE`. So phase-specific
+beats Run-wide, and inside each the command line beats the committed config; values are
+preserved exactly, surrounding spaces included. `PHASE` is reachable from the entry
+through `goto` routes (`robust@v1`: `implement`, `broad_review`, `correct`,
+`focused_review`), so one `independent_reviewer` role can take two review models. Every
+*effective* binding needs all three fields, nonempty, single-line and
+provider-supported. WFC refuses unknown, unreachable or misspelled phase keys (a role
+name is just an unknown phase), extra fields, incomplete bindings and invalid values. A
+`schema_version: 1` config, with role-keyed `default_execution`, is retired: WFC refuses
+it and prints what to change.
 
 All effective bindings must use one adapter. Before dispatch, WFC rejects a bare
 `--executable` resolving to the other adapter's known binary. Verify explicit paths
-and wrappers yourself. Read effective phase bindings in `wfc plan` before authorization.
-WFC pins the envelope through launch and resume. `wfc plan` names unused role defaults;
-WFC refuses unused `--execution-override` flags.
+and wrappers yourself. Read the effective bindings and their deciding layer in
+`wfc plan`, which `wfc run` reprints. WFC pins the envelope through launch and resume.
 
 ## Git identity and filters
 
