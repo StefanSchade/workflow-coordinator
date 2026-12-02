@@ -45,6 +45,17 @@ PRESERVED_BOUNDARY_PHRASES = (
 )
 STOP_TABLE_HEADER = "| Classification(s) | You may, on your own | A human decides |"
 
+# Per-reference line bounds. WI-WFC-DEPENDENCY-DISCOVERY-001 raised the single
+# shared ceiling from 200 to 225 for setup.md's dependency-discovery guidance;
+# WI-WFC-BOUNDARIES-SKILL-A2-001 made the bounds per file instead, because one
+# file's need is not a reason to loosen the others. Only the two files that
+# gained guidance move: setup.md to 247 (the three stacked tool policies) and
+# commission.md to 229 (Git pinning, the governance read/write split, the
+# optional qualification Commission). stops-and-evidence.md keeps the 225
+# default and is nowhere near it. Each is a bound, not a target.
+DEFAULT_REFERENCE_LINE_LIMIT = 225
+REFERENCE_LINE_LIMITS = {"setup.md": 247, "commission.md": 229}
+
 # One subcommand invoker per real CLI dispatch branch (``frontdoor/cli.py``),
 # so the drift guard runs each subcommand's own real argparse parser.
 SUBCOMMAND_MAIN = {
@@ -197,9 +208,13 @@ def test_skill_md_body_order_and_line_limits():
     # about twelve lines of load-bearing text it did not have before.
     # Compressing the Authorization rules to stay under 80 would have been
     # the wrong trade.
+    # WI-WFC-BOUNDARIES-SKILL-A2-001 raised it again, from 95 to 98, for the
+    # seven lines section 1 now spends on the human above both levels and on
+    # a Hop's inability to widen its own projected authority. The first bound
+    # is untouched: "## Authorization" still begins inside its 45 lines.
     assert headings[1][0] <= 45
     fourth_heading_line_number = headings[3][0]
-    assert fourth_heading_line_number - 1 <= 95
+    assert fourth_heading_line_number - 1 <= 98
 
 
 def test_reference_files_are_linked_one_level_deep_and_line_bounded():
@@ -207,10 +222,8 @@ def test_reference_files_are_linked_one_level_deep_and_line_bounded():
     for reference in REFERENCE_FILES:
         assert f"references/{reference.name}" in skill_text
         lines = reference.read_text(encoding="utf-8").splitlines()
-        # WI-WFC-DEPENDENCY-DISCOVERY-001 raised this ceiling from 200 to 225
-        # for setup.md's new dependency-discovery guidance; it is a bound,
-        # not a target, for every reference file.
-        assert len(lines) <= 225
+        limit = REFERENCE_LINE_LIMITS.get(reference.name, DEFAULT_REFERENCE_LINE_LIMIT)
+        assert len(lines) <= limit, f"{reference.name}: {len(lines)} lines exceeds its own bound {limit}"
         opening = "\n".join(lines[:6])
         assert "Operator Manual" in opening, f"{reference.name} must open citing the Operator Manual"
 
@@ -618,10 +631,17 @@ def test_every_tag_pinned_skill_file_is_covered_by_the_release_bump_surface():
 # Word counts of the shipped skill before slice SKQ (`wc -w`), and the growth
 # the Commission allowed. These are ceilings, not targets: a later slice that
 # needs more has to raise them here, deliberately and with a reason.
+#
+# WI-WFC-BOUNDARIES-SKILL-A2-001 raised both growth budgets to the exact
+# measured size of the boundary/levels guidance it added (skill 60 -> 136,
+# total 450 -> 1071): the human above both levels and per-Hop projected
+# authority in SKILL.md, Git pinning, the governance read/write split and the
+# optional qualification Commission in commission.md, and the three stacked
+# tool policies in setup.md.
 SKQ_BASELINE_SKILL_WORDS = 1675
 SKQ_BASELINE_TOTAL_WORDS = 6481
-SKQ_SKILL_GROWTH_BUDGET = 60
-SKQ_TOTAL_GROWTH_BUDGET = 450
+SKQ_SKILL_GROWTH_BUDGET = 136
+SKQ_TOTAL_GROWTH_BUDGET = 1071
 
 LEVEL1_CHAPTER = (
     ROOT / "docs/operator_manual/ch10_level1_orchestration/01_operating_pattern.adoc"
@@ -1104,3 +1124,181 @@ def test_dependency_discovery_section_names_no_consumer_specific_token():
     section = _dependency_discovery_section()
     for token in CONSUMER_SPECIFIC_TOKENS:
         assert token not in section, f"dependency discovery names consumer-specific token {token!r}"
+
+
+# ==========================================================================
+# WI-WFC-BOUNDARIES-SKILL-A2-001: the skill must state WFC's actual
+# boundaries and whose responsibility each side is -- the human above both
+# levels, a Hop's inability to widen its own projected authority, governance
+# read but not written, Git-pinned versioned inputs, the consumer owner's
+# dependencies, and a qualification Commission that is a recommendation and
+# proves only what it tried. Each guard below checks a claim that is true of
+# the implemented contracts in this tree, not a wording.
+# ==========================================================================
+
+TOOL_POLICY_HEADING = "## Host toolchain, WFC boundary, provider tool policy"
+QUALIFICATION_HEADING = "## Qualifying a new environment"
+
+
+def _commission_section(heading: str) -> str:
+    return _normalized(_skill_section(heading, SKILL_ROOT / "references/commission.md"))
+
+
+def test_the_human_stands_above_both_levels_and_no_commit_replaces_an_approval():
+    """`--yes` and a Commission commit are records, not approvals
+    (`frontdoor/lifecycle.py` never verifies that the human spoke). The entry
+    file must say so where it introduces the two levels."""
+    what_this_is = _normalized(_skill_section("## What this is"))
+    assert "Above both is the human" in what_this_is
+    assert "neither holds nor replaces an approval the human must give" in what_this_is
+    assert "records a decision, never makes one" in what_this_is
+
+
+def test_a_hop_cannot_widen_its_own_projected_authority():
+    """Level 0 projects each Hop's scope, actions, routes and Finding rights,
+    and agents never write to Git: a Hop reports a `CommitIntent` and the
+    Coordinator commits (`git_facts.bounded_path_commit`)."""
+    what_this_is = _normalized(_skill_section("## What this is"))
+    assert "Level 0 projects each Worker or Reviewer Hop its own bounded authority" in what_this_is
+    assert "which that Hop cannot widen" in what_this_is
+    assert "the Coordinator commits" in what_this_is
+
+
+def test_governance_is_readable_from_a_run_but_never_writable_by_one():
+    """Two distinct refusals, both real: `commissioning.compile_commission`
+    refuses a Consumer Request scope inside the governance directory or at
+    the guidance path, and `operator._admit_a1` refuses a phase whose
+    `authorized_scope` overlaps the policy's `governance_paths`. The skill
+    must carry the read/write asymmetry and both refusals."""
+    entry = _normalized(_skill_section("## What this is"))
+    assert "Governance a Run reads is not governance it may write" in entry
+    section = _commission_section("## Scope and the scope ceiling")
+    assert "Governance is readable, never writable, from inside a Run" in section
+    assert "in every Hop's checkout" in section
+    assert "refuses a scope path at or inside the governance directory or the guidance path" in section
+    assert "authorized scope overlaps the policy's governance paths" in section
+    assert "Changing governance is the maintainer's own commit" in section
+
+
+def test_versioned_inputs_are_git_pinned_and_an_uncommitted_config_is_insufficient():
+    """`frontdoor/verify.verify_commission` re-reads the Request, the Consumer
+    Config and every compiled file with `_tree_text` at the Commission commit,
+    and the guidance both there and at its pinned `source_commit`; a mismatch
+    is `inconsistent`, raised after `_do_commit` spent the lifecycle. The
+    authored task document and the emitted request are plain filesystem paths
+    (`wfc run --request`), so the operator commits neither: `wfc run` commits
+    their compiled form inside the bundle."""
+    section = _commission_section("## Task document")
+    assert "Every versioned input is read from Git, not the working tree" in section
+    assert "at that Commission commit" in section
+    assert "every compiled file (work item, profile, policy, components, task)" in section
+    assert "the guidance also at its own pinned `source_commit`" in section
+    assert "The Consumer Config must therefore be committed there" in section
+    assert "an untracked or ignored working-tree copy" in section
+    assert "fails post-commit verification as `inconsistent`" in section
+    assert "lifecycle already spent" in section
+    assert "Neither the task document nor the emitted request is yours to commit" in section
+    assert "both are authored outside the repository (`wfc run --request`)" in section
+
+
+def test_three_tool_policies_are_distinguished_and_the_consumer_owns_its_stack():
+    """The host toolchain, WFC's own boundary and the provider CLI's tool
+    policy are separate; the consumer's owner is responsible for the complete
+    direct and transitive dependency set and for authorizing grants."""
+    section = _setup_section(TOOL_POLICY_HEADING)
+    assert "Three stacked policies; none implies another" in section
+    assert "The host toolchain is the consumer owner's" in section
+    for duty in (
+        "document tools, versions, bootstrap and checks",
+        "supply a reproducible environment",
+        "own the complete direct *and* transitive dependency set",
+        "expressly authorize any grant a stack needs",
+    ):
+        assert duty in section, f"the consumer owner's duty {duty!r} is not stated"
+    assert "The provider CLI then applies its own tool policy" in section
+    assert section.index("host toolchain") < section.index("The provider CLI then applies")
+
+
+def test_the_boundary_section_promises_no_isolation_and_no_sandboxed_evidence():
+    """No accidental security guarantee: `_system_view_args` unshares no
+    network namespace, and `evidence.ProductionEvidenceRunner` runs each
+    command with `subprocess.Popen` on the host, never inside the view."""
+    section = _setup_section(TOOL_POLICY_HEADING)
+    assert "WFC enforces its own authorized boundaries and only those" in section
+    assert "nor confinement of the network" in section
+    assert "nor that Coordinator evidence commands run inside the view" in section
+    assert "they run on the host, so a gate passing there proves nothing about a Hop's view" in section
+    assert "promises neither that a consumer's grants suffice for an arbitrary stack" in section
+    combined = _all_skill_text().lower()
+    for overclaim in ("fully isolated", "complete isolation", "guarantees isolation", "cannot escape"):
+        assert overclaim not in combined, f"the skill must not claim {overclaim!r}"
+
+
+def test_executable_visibility_grants_nothing_else_and_names_no_stack_specific_mount():
+    """`operator._preflight_boundary` checks only that the *provider*
+    executable resolves under a view-visible root; every other need of a tool
+    is a separate grant or host fact. The illustration must stay an
+    illustration: no mount, bind or path is prescribed for a stack."""
+    section = _setup_section(TOOL_POLICY_HEADING)
+    assert "Visibility of an executable is not a grant of what it needs" in section
+    for need in (
+        "project files outside the authorized scope",
+        "a writable working directory",
+        "a cache or home",
+        "the further programs it invokes",
+        "credentials and network are each separate",
+    ):
+        assert need in section, f"the visibility rule drops {need!r}"
+    assert "`npm init` can create `package.json`" in section
+    assert "other `npm` operations also want existing files, a writable cache and fetched resources" in section
+    assert "other stacks want the analogous things" in section
+    assert "never by installing anything or widening a sandbox" in section
+    for prescription in ("--ro-bind", "--bind", "node_modules", "mount it", "add a mount"):
+        assert prescription not in section, f"the section prescribes a stack-specific mount: {prescription!r}"
+
+
+def test_stable_repository_boundary_is_separated_from_each_runs_authorized_grant():
+    """`boundary:` and `checkout_preparation_hook:` are committed repository
+    facts; scope, program and Hop budget are per-Commission human decisions.
+    There is no resources or mounts DSL: `execution_launcher
+    .derive_boundary_grant` derives every writable path from the authorized
+    scope alone."""
+    section = _commission_section(QUALIFICATION_HEADING)
+    assert "stable, versioned repository facts" in section
+    assert "change only by the maintainer's own commit" in section
+    assert "scope, program and Hop budget are each Commission's own human-authorized grant" in section
+    assert "Widening either needs express authorization" in section
+    assert "there is no resources or mounts DSL to declare a grant in" in section
+    assert "Under `bubblewrap` a Hop's writable paths are derived from its authorized scope alone" in section
+    # `boundary: direct` is the committed default: no confinement at all, so
+    # the skill must not read the sandbox back into it.
+    assert "under `direct` nothing is confined and the post-Hop scope check" in section
+
+
+def test_the_qualification_commission_is_a_recommendation_not_an_admission_step():
+    """Nothing in `commissioning`/`operator` admission requires a prior
+    qualification Run, so the skill must propose one without inventing a
+    precondition -- and it is a real `simple@v1` provider invocation."""
+    section = _commission_section(QUALIFICATION_HEADING)
+    assert "For a first setup, or after a material boundary or toolchain change" in section
+    assert "*consider proposing*" in section
+    assert "a recommendation, never an admission step" in section
+    assert "bounded `simple@v1` Commission" in section
+    assert "a real provider invocation" in section
+    assert "the operations the maintainer picked as representative" in section
+    assert "recording what each needed and under what conditions" in section
+
+
+def test_qualification_proves_only_what_it_tried_and_nothing_is_automatic():
+    section = _commission_section(QUALIFICATION_HEADING)
+    assert "It qualifies only what it tried" in section
+    assert "no perfect isolation, no automatic qualification of an untried stack" in section
+
+
+def test_the_new_boundary_guidance_names_no_consumer_specific_token():
+    for section in (
+        _setup_section(TOOL_POLICY_HEADING),
+        _commission_section(QUALIFICATION_HEADING),
+    ):
+        for token in CONSUMER_SPECIFIC_TOKENS:
+            assert token not in section, f"the boundary guidance names consumer-specific token {token!r}"

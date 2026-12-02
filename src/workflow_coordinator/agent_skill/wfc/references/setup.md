@@ -81,6 +81,30 @@ and verify the path names a readable file or directory meeting the Runtime's mou
 requirements. Ask for missing configuration. Never guess a path or read or print credentials.
 Boundary preparation can still fail at dispatch.
 
+## Host toolchain, WFC boundary, provider tool policy
+
+Three stacked policies; none implies another. **The host toolchain is the
+consumer owner's**: they document tools, versions, bootstrap and checks,
+supply a reproducible environment, own the complete direct *and* transitive
+dependency set, and expressly authorize any grant a stack needs. **WFC
+enforces its own authorized boundaries and only those**: under `bubblewrap`
+the repository is read-only apart from the Commission's authorized scope, and
+nothing is granted that the Commission and the maintainer's configuration did
+not already authorize. It records Coordinator evidence, but promises neither
+that a consumer's grants suffice for an arbitrary stack, nor confinement of
+the network, nor that Coordinator evidence commands run inside the view --
+they run on the host, so a gate passing there proves nothing about a Hop's
+view. **The provider CLI then applies its own tool policy** in that view.
+
+Visibility of an executable is not a grant of what it needs: project files
+outside the authorized scope, a writable working directory, a cache or home,
+the further programs it invokes, credentials and network are each separate.
+With the containing directory or that exact file in scope, `npm init` can
+create `package.json`; other `npm` operations also want existing files, a
+writable cache and fetched resources, and other stacks want the analogous
+things -- so discover them as below, never by installing anything or widening
+a sandbox.
+
 ## Dependency discovery before a first Run
 
 Before a new consumer's first `wfc plan` or `wfc run`, read what it already

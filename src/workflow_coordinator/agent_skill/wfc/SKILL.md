@@ -35,6 +35,13 @@ where already authorized (`completed` alone authorizes none), cleanup of your ow
 resources, a report of what remains. Technical preparation and continuation inside that
 delegation are yours; every undelegated decision is the human's.
 
+**Above both is the human.** Level 1 neither holds nor replaces an approval the human
+must give: a commit, a `--yes` or an `authority_source` line records a decision, never
+makes one. Inside a Run, Level 0 projects each Worker or Reviewer Hop its own bounded
+authority -- scope, actions, routes, Finding rights -- which that Hop cannot widen: it
+reports a `CommitIntent`, the Coordinator commits. Governance a Run reads is not
+governance it may write (`references/commission.md`).
+
 ## Authorization
 
 WFC's authority model as rules, neither looser nor stricter than implemented and

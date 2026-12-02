@@ -15,6 +15,18 @@ Consumer Request's `guidance.path` from Git history at a pinned commit, never
 from the working tree, so the guidance file must already exist and be
 committed before planning.
 
+Every versioned input is read from Git, not the working tree: `wfc run`
+commits the compiled bundle, then re-reads the Consumer Request, the Consumer
+Config, every compiled file (work item, profile, policy, components, task)
+and the guidance at that Commission commit -- the guidance also at its own
+pinned `source_commit` -- and refuses unless all of them match.
+The Consumer Config must therefore be committed there: an untracked or
+ignored working-tree copy (under `tmp/`, say) passes authorization, then
+fails post-commit verification as `inconsistent`, lifecycle already spent.
+Neither the task document nor the emitted request is yours to commit: both
+are authored outside the repository (`wfc run --request`), and the bundle
+`wfc run` commits carries their compiled form.
+
 ## `wfc plan` preview
 
 Entirely read-only: no project command, provider, Commission write or Git
@@ -118,6 +130,12 @@ the moved paths -- an unlisted consumer stops the Run after the work is
 done. Derive that list mechanically: search the repository for the statement
 or path the work retires, before launching.
 
+Governance is readable, never writable, from inside a Run: the bundle, the
+policy and the guidance file are in every Hop's checkout, but compilation
+refuses a scope path at or inside the governance directory or the guidance
+path, and admission refuses a phase whose authorized scope overlaps the
+policy's governance paths. Changing governance is the maintainer's own commit.
+
 ## Program and model choices
 
 `simple@v1`: a sole Worker self-checks and the Coordinator runs the evidence
@@ -146,6 +164,23 @@ and widen the ceiling for a shape that has historically needed it (a
 retire-heavy change that removes a mechanism, its tests and the statements
 about it across documents). A figure measured once in one repository is an
 observation, not a rule for the next.
+
+## Qualifying a new environment
+
+Boundary and environment are stable, versioned repository facts -- `boundary:`
+and the committed hook change only by the maintainer's own commit -- while
+scope, program and Hop budget are each Commission's own human-authorized
+grant. Widening either needs express authorization; there is no resources or
+mounts DSL to declare a grant in. Under `bubblewrap` a Hop's writable paths
+are derived from its authorized scope alone; under `direct` nothing is
+confined and the post-Hop scope check is what holds the work inside it.
+
+For a first setup, or after a material boundary or toolchain change,
+*consider proposing* -- a recommendation, never an admission step -- one
+bounded `simple@v1` Commission whose work is a real provider invocation
+attempting the operations the maintainer picked as representative, recording
+what each needed and under what conditions. It qualifies only what it tried:
+no perfect isolation, no automatic qualification of an untried stack.
 
 ## The evidence commands and their baseline probe
 
