@@ -7,12 +7,232 @@ acceptance text. This record changes no product code and no test.
 WorkItem:: `WI-WFC-EVIDENCE-RECOVERY-R1-001`
 Run:: `RUN-4de1bdb22c0d45a2b081e9aa50a3c966`
 Hops recorded here:: `H002` (first broad review, changes required), `H005`
-(renewed broad review after the `H003` correction, changes required)
+(renewed broad review after the `H003` correction, changes required), `H008`
+(renewed broad review after the `H006` correction, accept)
 Baseline:: `persistence-checkpoint.adoc`, "Process liveness and descendant
 proof" (contract P1, P2, the signal table's own residue column, E5, E8, K5),
 plus `implementation-status.adoc` and the Commission's acceptance sentence
 Authority:: informative. This is a review record, not a contract. Finding
 state itself is dispositioned by the Coordinator.
+
+[[h008]]
+== Verdict — `H008`, renewed broad review: accept
+
+Invocation:: `INV-4b3b84af26de4918bbe7c1b217bf758a`
+Review base HEAD:: `fd3bd92a1348f185713e91ba88e348382a1b17a1`
+Under review:: the whole committed R-1 product, `cb72e56e..fd3bd92a` —
+`eea3f3d5` (implementation), `b7887588` (first correction), `3f5bf078`
+(second correction), plus the three review records; 9 files, +1682/-101
+Findings:: no new Finding. Both prior Findings (`F001`/<<b1>>, `F002`/<<b2>>)
+are already dispositioned resolved by the Coordinator; both were re-measured
+here against the whole product and remain closed (<<h008-measured>>). No new
+material evidence changes either disposition.
+
+*Accept.* The slice now satisfies both limbs of checkpoint P1/P2 and the
+Commission's acceptance sentence, re-measured end to end rather than inferred
+from the last diff. The engine-death matrix P2 names is closed on all four
+aimings, and every row is at least as good as the pre-slice baseline, so the
+regression P2 warned about ("Without P2, P1 is a regression") is not shipped:
+
+[cols="3,2,2,2",options="header"]
+|===
+|Engine death (real signal, real processes) |At `fd3bd92a` |At `cb72e56e`
+(pre-slice) |Closed by
+
+|`SIGKILL` to the engine pid |group gone after 3.0 s |leader + descendant
+*alive after 12.0 s* |the watcher
+|`SIGTERM` to the engine pid |group gone after 3.0 s |leader + descendant
+*alive after 12.0 s* |the watcher
+|`SIGINT` to the engine pid |group gone after 0.0 s |leader + descendant
+*alive after 12.0 s* |`observe`'s own `finally`
+|`SIGINT` to the engine's group (`Ctrl-C`) |group gone after 0.0 s |gone
+after 0.0 s (via the then-shared foreground group) |`observe`'s own `finally`
+|===
+
+Each row ran a real stand-in engine blocking inside
+`PRODUCTION_EVIDENCE_RUNNER.observe` on a 600-second command whose leader had
+itself spawned a `SIGTERM`-ignoring in-group descendant; containment was
+measured on all three live processes before the kill (`getpgid(leader) ==
+leader`, distinct from the engine's, `getsid(leader) == leader`, descendant in
+the leader's group) and both pids were polled for 12 s afterwards. The 3.0 s
+rows are the watcher's own stated `SIGTERM` → grace → `SIGKILL` escalation
+against a descendant that ignores `SIGTERM`; the 0.0 s rows are the `H006`
+correction acting before the watcher is handed its clean-handoff marker.
+
+[[h008-measured]]
+=== What was independently re-measured at `fd3bd92a`
+
+*Both prior Findings stay closed under the whole product.* The two descendant
+classes the signal table names were re-run directly against `observe` with a
+2-second command timeout: the in-group `SIGTERM`-ignoring descendant returns
+in *5.01 s* with that descendant dead; the escaped-session descendant holding
+the inherited pipe write ends returns in *8.01 s* — bounded, where `F001`'s
+defect did not return at all. Both carry `status=error`,
+`error_class=timeout`, 11/11 byte counts and the correct tails
+(`b'partial-out'`, `b'partial-err'`), and the escaped descendant is still
+alive afterwards, which is the checkpoint's own R-3 residue and is asserted as
+such rather than hidden. `F002`'s `SIGINT` limb is the third and fourth rows
+of the table above.
+
+*Observation fidelity, with boundary validation applied to every result.*
+Real subprocesses, `observation_error` → `None` in all seven cases: `pass` →
+`exit 0`, facts 2/0, *no* tail; `fail` exit 3 → facts 10/10, tails
+`b'oooooooooo'`/`b'eeeeeeeeee'`; a self-`SIGTERM` → `status=error`,
+`error_class=signal`, `signal=15`, `exit_code=None`, empty tails; a 2-second
+timeout → `error_class=timeout`, `exit_code`/`signal` both `None`, facts 7/0,
+tail `b'partial'`, returned at 2.01 s; a `fail` writing 40 000 bytes → tail
+exactly 16 384 bytes with `stdout_tail_truncated=True`; a `fail` writing
+nothing → facts 0/0 with empty tails; a `pass` writing nothing → no tail. The
+four outcome classes are distinguished as observations and none diagnoses a
+cause.
+
+*Fail-fast ordering and the verdict seam, through the real sequence.*
+`observe_required_evidence` over three real commands: all-pass reaches all
+three; a `fail` in the middle stops after two and yields
+`EvidenceVerdict(required_evidence_error=None, required_evidence_failed=True)`;
+a self-signal in the middle stops after two and yields
+`required_evidence_error='terminated by signal 15'`,
+`required_evidence_failed=False`. `evidence_verdict` is the only derivation of
+these two facts in the tree (`vertical.py:562-563` its only caller; no other
+module computes them), and the reducer's consumers
+(`reducer.py:496`, `:1915`, `:2037`, `:2063`, `:2096`) are untouched.
+
+*Reading compatibility, measured rather than argued.* `model.py`,
+`serialization.py` and `persistence.py` are not in `cb72e56e..fd3bd92a` at
+all. A pre-slice record with the `untrusted_diagnostic` key *absent* reads
+back with `untrusted_diagnostic=None`; the same record with the key explicitly
+`null` does too; a pre-slice timeout record (`status=error`, all six stream
+facts `null`, no tail) reads back unchanged and still passes
+`observation_error`. A current `fail` Observation round-trips through
+`observation_to_data` → JSON → `_observation` byte-equal to itself. The
+committed `test_serialization.py` cases that pin exactly this
+(`test_schema4_observation_tolerates_missing_untrusted_diagnostic_key`,
+`..._round_trips_untrusted_diagnostic_capture`) are untouched, as are the
+frozen BP5/BP7 archive summaries in `test_archive_equivalence.py`.
+
+*No lock, no privilege, no durable identity — measured at the descriptor
+level.* With a deliberately *inheritable* lock-like descriptor open in the
+engine, the watcher's own `/proc/<pid>/fd` is exactly
+`{0,1,2: /dev/null, 4: pipe}` — the engine's descriptor is not there — and an
+evidence command probing its whole low descriptor range does not find it
+either. So the checkpoint's D23 warning (an advisory lock belongs to the open
+file description, so any holder can release it for the engine) is respected on
+both new spawn paths. The watcher receives one process-group id, three scalars
+and one read descriptor; `killpg`/`getpgid` appear only in `evidence.py`,
+`evidence_supervisor.py` and the two pre-existing adapters; nothing about a
+process is persisted anywhere; no rerun path exists.
+
+*Resource hygiene across repeated observations.* Six consecutive `observe`
+calls leave an open-descriptor delta of *0* and no live child behind, so each
+command's watcher is really reaped by `stop` and the pipe write end really
+closed. A clean handoff is separately confirmed not to act: a watcher given
+the marker byte leaves a still-running `SIGTERM`-ignoring group leader alive
+well past the grace period.
+
+*Tests, as a body.* `+581/-35` lines across three test files. Every one of the
+six removed assertions belongs to the deliberately changed behavior
+(`os.getpgid(evidence_pid) == os.getpgid(engine.pid)`, the matching `getsid`,
+the orphan-survival `os.kill(evidence_pid, 0)`, and the pre-slice
+"timeout/signal Observation carries no facts and no tail" assertions), each
+replaced by a strictly stronger one, with the historical fact and the reason
+it no longer holds stated in the docstring — the inversion the checkpoint
+itself prescribes for its P2 test. No unrelated test was touched, and the
+backward-compatibility serialization cases are intact.
+
+*Simplicity, assessed against the alternatives rather than in the abstract.*
+The slice ships one kwarg (`start_new_session=True`), one 128-line module with
+roughly 60 lines of logic, a three-step bounded drain, and a two-line
+`finally`. Each piece is traceable to a requirement or a reproduced defect:
+the watcher is the checkpoint's own named mechanism, and the alternatives it
+rejected are still the right rejections (a parent-death signal reaches the
+leader only; the ownership lock must not be handed over). The `finally` kill
+and the watcher overlap in wording but cover disjoint cases — exits that run
+Python code versus exits that run none — so this is not redundant safeguarding.
+No step of `_terminate_and_drain` can be dropped without losing either the
+bound or the partial bytes. Nothing here is disproportionate.
+
+*Gates.* The Coordinator's separately executed trusted evidence for `lint`,
+`format-check`, `task-check` and `docs-render` is reported passing at this
+HEAD and is what covers the committed suite; `make docs-render` was also run
+in this agent shell and reports "705 file(s) rendered strictly, all passed".
+
+=== Non-blocking observations — `H008`
+
+. *The watcher's arming window.* `supervisor = evidence_supervisor.start(
+  process.pid)` sits *outside* the `try` whose `finally` ends the group, so an
+  interrupt delivered while `start` runs leaves the leader with neither a
+  watcher nor a cleanup. Reproduced by raising `KeyboardInterrupt` at exactly
+  that point — which is what a `SIGINT` there does — the engine exits 0 and the
+  leader is still alive after 10 s. Measured width of the window: *0.0003 to
+  0.0004 s* over five samples, against the Commission's own 900-second
+  per-command budget. A window of this kind cannot be removed — a signal can
+  land between `Popen` returning and any following statement, and CPython's
+  `Popen.__init__` closes the pipes but does not kill the child on an interrupt
+  inside `_execute_child` — so this is narrowable, not closable: initializing
+  `supervisor = None` and moving the `start` call inside the existing `try`
+  would reduce it to the irreducible part with no new mechanism. Not blocking:
+  it is not reachable with a real signal at any realistic rate, it is three
+  rows out of four still better than the pre-slice baseline even inside the
+  window, and the checkpoint reserves further liveness proof to R-3 (K5).
+. *`import signal` now shadows `_observation`'s `signal:` parameter.* The slice
+  added the module import to a namespace that already had a parameter of that
+  name. `_observation` happens not to need the module, so this is correct
+  today, but a future `signal.SIG*` use inside that function would bind to an
+  `int | None` instead, and neither selected ruff rule (`F` only) would catch
+  it.
+. *A descendant surviving a *normally completed* command is not ended.*
+  `finally`'s kill is guarded by `process.poll() is None`, so an in-group
+  descendant that closed the inherited pipes and kept running outlives a
+  command that exited `pass`/`fail`. This is outside P1/P2, which address
+  timeout, communication failure and engine death, and it matches the
+  pre-slice outcome for a completed command; ending the group on success
+  would be a new behavior change this slice is not authorized to make. Named
+  so the guarantee is not over-read.
+. *Carried forward, still open and still non-blocking:* `model.py:864`'s
+  `UntrustedDiagnosticCapture` docstring says "for a failed observation" while
+  the tail is attached for every non-`pass` outcome with a captured stream
+  (it reads correctly if "failed" is taken colloquially, which is why this is
+  noted rather than blocked); the silent degradation when
+  `evidence_supervisor.start` returns `None`, now *partly* mitigated, since
+  `observe`'s own `finally` covers the `SIGINT`/`BaseException` limb even with
+  no watcher, leaving only an engine `SIGKILL`/`SIGTERM` under resource
+  exhaustion uncovered; the process-group id reuse window between reaping and
+  `stop`; the same unbounded-drain and no-death-coupling defects in
+  `claude_adapter.py:388-395` and `codex_adapter.py:485-489`, both outside this
+  WorkItem's scope; and `implementation-status.adoc`, which still lists R-1
+  among the planned slices.
+. *Suite cost of real-process testing.* The new lifecycle file's scenarios are
+  genuinely slow by construction — the measured equivalents are 5.01 s, 8.01 s
+  and roughly 4.5 s, 3.0 s and 0.3 s, i.e. on the order of 20 to 25 s added to
+  `task-check`. That is the right trade for what they prove, and they are the
+  tests the acceptance text asks for; the number is recorded here so a future
+  suite-time budget discussion starts from a measurement.
+
+[[h008-method]]
+=== Method and evidence — `H008`
+
+Agent-side exploratory validation only; none of it is Coordinator-trusted
+evidence. `pytest` and `ruff` are still absent from this sandbox and there is
+no package network access, so the committed suite was not run through its own
+runner here. Every scenario above was driven from standalone scripts under
+`python3 -I` (`python3` 3.13.5) against `git archive` copies of `fd3bd92a` and
+`cb72e56e` outside the repository, calling the committed
+`prepare_evidence_commands`, `PRODUCTION_EVIDENCE_RUNNER.observe`,
+`observe_required_evidence`, `evidence_verdict`, `observation_error`,
+`evidence_supervisor` and `serialization._observation` directly, with real
+`subprocess.Popen` throughout and no mocking of the process machinery. The
+scripts lived under the repository's own ignored `tmp/` and were removed after
+measurement; every probe process, including the deliberately escaped
+descendants and the orphan the arming-window probe creates, was killed by its
+own harness afterwards.
+
+Reviewed as a whole product against the checkpoint contract and the acceptance
+sentence, not as the last correction's diff: P1 containment, P2 death coupling
+across all four aimings of the three signals P2 names, bounded cleanup against
+both descendant classes, diagnostics and their trust boundary, the verdict
+seam and its consumers, fail-fast ordering, schema and reading compatibility,
+descriptor and privilege containment, documentation accuracy, test strength
+and proportionality.
 
 [[h005]]
 == Verdict — `H005`, renewed broad review: changes required
