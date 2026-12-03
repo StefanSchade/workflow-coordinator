@@ -154,3 +154,115 @@ for it.
 
 This review record is not registered in the dossier's `README.adoc` or
 `implementation-status.adoc`, which are outside this Hop's authorized scope.
+
+[[h007]]
+== `H007` — re-review of the `H006` correction for Finding F002
+
+WorkItem:: `WI-WFC-EVIDENCE-RECOVERY-JOURNAL-001`
+Run and Hop:: `RUN-44d787d525114b83bebea0033d191a92`, `H007`
+Invocation:: `INV-374ec0a7cd08405c8d4615cbea731b1c`
+Review base HEAD:: `64a8a1d012483828f1f92ec0c483390fe8c811f1`
+Under review:: `64a8a1d0`, two files —
+`src/workflow_coordinator/frontdoor/journal.py` and
+`tests/unit/test_evidence_journal_durability.py` — the correction Hop `H006`
+of the same Run, responding to broad review `H005`'s blocking Finding F002
+(`journal-broad-review.adoc#b2`)
+Baseline:: broad review Finding F002 and its preferred remedy (option 2:
+serialize `Journal.append` under the journal file's own blocking, exclusive
+`flock`); the Commission task's "never discard valid records" and "keep
+writes and any necessary repair under the existing exclusive ownership
+contract"
+
+=== Verdict — accept; F002 resolved
+
+*Accept.* `H006` implements F002's own preferred remedy exactly: `append`
+now opens the journal once (`O_RDWR|O_CREAT|O_APPEND`), takes a blocking
+`fcntl.flock(LOCK_EX)` on that one descriptor, and runs repair, frame
+composition, the write and the `fsync` inside that single critical section
+before releasing the lock (`journal.py:390-406`). The length-only
+post-read recheck that F002 showed could miss a net-zero-length concurrent
+append was deleted outright rather than patched, so there is no longer a
+window between reading the file and truncating it in which any other
+writer — lock-holding or not — can act; `_repair_torn_tail`'s own docstring
+now states this correctly (`journal.py:342-362`), as does the module
+docstring (`:35-52`). The real, pre-existing lock-free call sites this
+module must tolerate (`preservation.py:105`, `:120`, `:126`;
+`lifecycle.py:1034`, `:2033`; five sites in `postrun.py`) all still call only
+`Journal.append`, so every one of them is now serialized by the same
+flock. As a side effect this also removes `_next_seq`'s separate
+`read_all()` call — `seq` is now derived directly from the records already
+read under the lock — closing broad review's non-blocking `N4` (double
+read per append) and `N8` (lock-free appenders could duplicate `seq`)
+without any further code change; both were non-blocking observations, not
+reopened here, and are noted only because this correction happens to
+remove their cause.
+
+==== Independently reproduced
+
+I exercised the exact F002 shape directly against the committed module
+(`python3 -I` against this working tree's `src/`, `pytest` being
+unavailable in this sandbox — see <<h007-evidence>>): a torn tail whose
+repair-truncate target length exactly equals a concurrent writer's
+complete frame length (the literal net-zero-length-delta case F002
+reproduced), run 50 times with two real threads racing a real
+`Journal.append` call each. All 50 attempts kept both the pre-existing
+record and both racing writers' records, with contiguous `seq` 1-3 and no
+exception. I separately re-ran the F001/B1 shape (a torn tail plus six
+concurrent lock-free appenders, none holding the checkout ownership lock)
+with six real threads: all six appends and the pre-existing record
+survived intact with contiguous `seq` 1-7. I also directly verified the
+serialization claim itself, not merely its absence of symptoms: a
+monkeypatch stalls one `append` call inside its critical section
+(after acquiring the flock, before composing its frame), confirms a
+second, concurrently-started `append` call makes no progress for 300ms
+while the first is stalled, then releases the first and confirms the
+second completes only afterwards, in order, with both records durable.
+All three checks passed. These are the same interleavings the committed
+regression tests
+(`test_second_appender_genuinely_blocks_until_the_first_releases_the_journal_lock`
+and
+`test_concurrent_appenders_never_lose_a_record_across_a_repaired_torn_tail`)
+exercise; I wrote my own harness rather than running the suite verbatim
+because `pytest` is not importable here, and confirmed the production
+module satisfies the same property the committed tests assert.
+
+`ruff check` on both changed files reports no issue. `ruff format --check`
+flags both files at several lines, but running the identical check against
+the unmodified `H006` parent (`0da8da9b`) flags the same lines in the same
+files with the same "extra-parameter to multi-line" pattern — pre-existing
+tool/config drift in this sandbox, not introduced by `H006`, consistent
+with the same note already on record from `H004`/`H005`.
+
+==== Disposition of Finding F002
+
+F002 ("the size-only recheck in `_repair_torn_tail` cannot distinguish a
+net-zero-length concurrent append from no change at all") is resolved by
+`H006`: the recheck it criticized no longer exists, replaced by the
+blocking-serialization remedy F002's own text named as preferred, and the
+destructive interleaving F002 reproduced is now independently reproduced
+as impossible, 50/50, including the exact net-zero-length shape. No
+residual gap from F002 remains open. *Resolved.*
+
+No new Finding is raised by this Hop.
+
+[[h007-evidence]]
+==== Method and limits of this review (`H007`)
+
+The full diff between `0da8da9b` and `64a8a1d0` was read (both changed
+files, in full). `git diff --name-status` confirms exactly the two files
+named above changed. The real journal-writer call sites cited in F001 and
+F002 were re-read in `preservation.py`, `lifecycle.py` and `postrun.py` to
+confirm none bypasses `Journal.append`. `pytest` remains unavailable as an
+importable module in this sandbox (confirmed again this Hop); a leftover
+venv from an earlier Hop in this sandbox has a `pytest` distribution with
+an empty package directory (bytecode cache only, no source), so it cannot
+run either — this is the same class of agent-local environment limitation
+already on record from `H002`, `H003` and `H005`, not a product defect.
+In its place I wrote and ran a small, non-pytest harness directly against
+the unmodified committed `journal.py`, described above. No power-loss
+behaviour was tested or claimed; every reproduction above only interleaves
+real threads after each writer's bytes were already `fsync`ed, consistent
+with dossier A2/E9. The Commission's required evidence for this phase —
+`lint`, `format-check`, `task-check`, `docs-render` — is prepared and
+executed by the Coordinator and is authoritative for those gates; nothing
+in this record substitutes for it.
