@@ -1,0 +1,156 @@
+= Existing lifecycle journal write durability — focused review of the correction
+
+Independent, adversarial check of the one-slice correction against broad
+review `H002`'s sole blocking Finding (`journal-broad-review.adoc#b1`), the
+Commission's acceptance text and the product's actual journal callers. This
+record changes no product code and no test.
+
+WorkItem:: `WI-WFC-EVIDENCE-RECOVERY-JOURNAL-001`
+Run and Hop:: `RUN-44d787d525114b83bebea0033d191a92`, `H004`
+Invocation:: `INV-6bcc6abb861841b4b98bd29ec23bed76`
+Review base HEAD:: `6acd59c436b02dbed492a9a439cd571f2b58393c`
+Under review:: `6acd59c4`, two files —
+`src/workflow_coordinator/frontdoor/journal.py` (+63/-16) and
+`tests/unit/test_evidence_journal_durability.py` (+55) — the correction Hop
+`H003` of the same Run, responding to broad review `H002`'s blocking Finding
+Baseline:: broad review Finding B1 (`journal-broad-review.adoc#b1`) and its
+preferred feasible remedy (option 1); the Commission task's "never discard
+valid records" and "keep writes and any necessary repair under the existing
+exclusive ownership contract"; the actual lock acquire/release boundaries in
+`frontdoor/preservation.py`, `frontdoor/lifecycle.py` and `frontdoor/postrun.py`
+Authority:: informative. This is a review record, not a contract. Finding
+state itself is dispositioned by the Coordinator.
+
+== Verdict — accept
+
+*Accept.* The correction closes B1 exactly as its preferred remedy described,
+with no weakening of any existing test and no product-code change outside
+`_repair_torn_tail` and its two now-corrected docstrings.
+
+The diff:
+
+* Both docstring claims that every journal writer "runs under the same
+  exclusive ownership lock" (`journal.py:35-37` and `:318-320` at the
+  reviewed base) are replaced with an accurate statement naming the actual
+  lock-free call sites.
+* `_repair_torn_tail` now opens the journal once with `O_RDWR`, reads through
+  that one descriptor (via the new `_read_all_from_fd`, which loops on a short
+  `os.read` exactly as `_write_all` already loops on a short `os.write`),
+  scans, and — immediately before `os.ftruncate` — requires
+  `os.fstat(fd).st_size == len(raw)`; if the file grew in that window it
+  raises `JournalError` instead of truncating.
+* One new regression test,
+  `test_repair_refuses_to_truncate_when_the_file_grew_since_it_was_read`,
+  hooks `_read_all_from_fd` to append a second, independently constructed
+  frame to the file right after the read, and asserts `JournalError` is
+  raised, `os.ftruncate` is never called, and the concurrent writer's bytes
+  survive unchanged on disk.
+
+[[reproduced]]
+== What was independently reproduced
+
+*The docstring's factual claim.* Read `preservation.py:96-107`: the
+`ext.preservation.refused` append at `:105` runs in the branch taken exactly
+when `try_acquire_lock` returned `None`, i.e. while another process holds the
+lock; the `:120`/`:126` appends run after `release_lock(lock)` in the
+preceding `finally`. Read `lifecycle.py:1972-1974` with `_finish_after_spawn`
+at `:1029`: `release_lock(lock)` happens first, then `_record_classification_if_new`
+appends `classified` with no lock held. Read `lifecycle.py:2030-2034`: the
+`launch_spawned` continuation calls `_record_classification_if_new` having
+never taken the lock in that branch. `postrun.py` has no reference to a lock
+function at all (`grep -n lock postrun.py` — no match), so every one of its
+five `journal.append` call sites (`:240`, `:250`, `:256`, `:270`, `:277`) is
+lock-free. The corrected docstrings match the product exactly.
+
+*The guard, by direct execution.* I ran the new test's own interleaving by
+hand against the committed `journal.py` in this sandbox (a scripted
+equivalent of the pytest body, since `pytest` is unavailable here — see
+<<evidence>>): a torn tail followed by a hooked `_read_all_from_fd` that
+appends and `fsync`s an independent, well-formed frame right after the read
+returns. `append` raised `JournalError` naming the exact byte-count growth,
+`os.ftruncate` was never called, and
+`path.read_bytes() == before + concurrent_frame` held — the concurrent
+record survived untouched.
+
+*The regression is real, not vacuous.* I ran the same interleaving (adapted
+to hook `Path.read_bytes`, since the pre-correction code has no
+`_read_all_from_fd` to hook) against the correction Hop's own parent,
+`4f5a5da3` — the code B1 was raised against. There, `append` raised no
+exception, returned normally, and the concurrent writer's complete, `fsync`ed
+record was silently destroyed: `read_all` afterward returned only
+`["alpha", "delta"]`, with the concurrent `"gamma"` record gone and no
+caller-visible sign. This confirms both that B1 described a real defect and
+that the correction removes it.
+
+== Disposition of Finding F001
+
+F001 (this Run's ledger: "the torn-tail repair introduced in `append()` never
+removes a complete, durable record, and the justification it is published
+under states the product's actual journal writers") stated the same gap as
+broad review B1, against this same commit's pre-correction state. The
+correction in `H003`: (a) corrects both docstring claims, naming the actual
+lock-free call sites instead of the false "same exclusive lock" premise, and
+(b) guards the truncate with the read-and-recheck-through-one-descriptor
+discipline F001's own remedy text proposed, raising `JournalError` rather
+than truncating when the file grew. Both halves were independently verified
+above, including a direct before/after reproduction showing the exact
+interleaving F001 named now refuses instead of silently destroying the
+concurrent record. No residual gap from F001 remains open. *Resolved.*
+
+== Non-blocking observations carried forward, unchanged
+
+N1 (two frame parsers), N2 (quadratic tail probe), N4 (append now reads and
+scans the journal twice per record — unchanged by this correction; the second
+read is `_next_seq`'s own `read_all`, not touched here), N5 (no operator
+remedy for the hard-refusal state) and N6 ("append-only" wording) from
+`journal-broad-review.adoc` concern the pre-existing mechanism or its
+surrounding documentation, none of which this correction touches; none is
+revisited here. N3 (caller-controlled payload bytes resembling a frame) is
+likewise unchanged. Withheld scope continues to be respected: no R-2
+implementation, no Hop record type, no config, dispatch or `run.json` change,
+and no Git mutation by the agent (the commit under review is the
+Coordinator's).
+
+[[evidence]]
+== Evidence and the limits of this review
+
+*Method.* The committed diff was read in full against the reviewed base HEAD.
+The three claimed lock-free call sites were independently traced by reading
+`preservation.py`, `lifecycle.py` and `postrun.py` at their cited lines and
+confirming the surrounding lock acquire/release boundaries, including a
+literal grep for `lock` in `postrun.py` returning no match. The new guard was
+exercised directly: `python3 -I` with `sys.path` pointed at the repository's
+`src/`, reproducing the test's own interleaving by monkeypatching
+`journal._read_all_from_fd` to append a second frame mid-repair, then
+asserting the raised `JournalError`, the absence of any `os.ftruncate` call,
+and the survival of the concurrent frame's bytes on disk — all three held.
+The same interleaving, adapted to hook `Path.read_bytes` for the
+pre-correction module (`4f5a5da3`), reproduced the original silent data loss
+B1/F001 described, confirming the regression test is not vacuous.
+`ruff check` on both changed files (via a leftover venv already present in
+this sandbox from an earlier Hop) reports no issue. `ruff format --check`
+flags both changed files, but flags the identical pattern at the identical
+pre-existing lines when run against the unmodified `2358ff8a` baseline of
+each file, including an existing test function with the same
+"extra-parameter → multi-line" shape as the one new test; this is a
+pre-existing tool-version/config drift in this sandbox's leftover `ruff`
+install, not a defect introduced by this correction, and the Commission's own
+`format-check` evidence is the Coordinator's, not this one.
+
+*Limit — agent-local environment.* `pytest` remains unavailable as an
+executable entry point in this sandbox (the one leftover venv with `pytest`
+installed has no working `pytest` console script or `pytest.main`), so the
+committed test suite was not run as this review's own evidence; the direct,
+non-pytest executions above substitute for it within this Hop's authorized
+scope, and the Coordinator's separately executed trusted evidence for
+`lint`, `format-check`, `task-check` and `docs-render` is authoritative for
+those gates, not this record. This is the same class of agent-local
+limitation already on record from `H002` and `H003`.
+
+*Trusted evidence.* The Commission's required evidence for this phase —
+`lint`, `format-check`, `task-check`, `docs-render` — is prepared and
+executed by the Coordinator for this Hop. Nothing in this record substitutes
+for it.
+
+This review record is not registered in the dossier's `README.adoc` or
+`implementation-status.adoc`, which are outside this Hop's authorized scope.
