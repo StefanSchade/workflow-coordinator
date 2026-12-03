@@ -175,11 +175,11 @@ def test_evidence_clean_failure_stops_without_a_route_and_clears_the_marker(
 ):
     """Plan 2.1 item 5 / 9.1: a clean non-zero exit is a conclusive ``fail``
     observation, not an exception. The Hop reduces normally through
-    ``reduce_result`` (``reducer.py:2053-2067``): charged with the ordinary
+    ``reduce_result`` (``reducer.py:2063-2085``): charged with the ordinary
     worker role, the trusted commit stands, and the dispatch marker is
-    cleared. Because this phase has no review and no
-    ``evidence_failure_route`` (that field does not exist on the unmodified
-    `Phase`; this plan section's own kernel fact, S-2, has not landed), the
+    cleared. Because this phase has no review and leaves the optional
+    ``evidence_failure_route`` unset (S-2's kernel fact landed the field
+    without this fixture, or any committed program, activating it), the
     Run stops ``awaiting_human`` with ``required_evidence_failed_without_
     route`` -- matches the plan.
     """

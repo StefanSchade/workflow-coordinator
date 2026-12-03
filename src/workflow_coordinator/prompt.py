@@ -139,6 +139,7 @@ def _header(
                 phase.convergence_role is ConvergenceRole.EVALUATOR
                 and key == phase.escape_route
             )
+            and key != phase.evidence_failure_route
         )
     )
     finding_authority = phase.review.finding_authority if phase.review is not None else ()

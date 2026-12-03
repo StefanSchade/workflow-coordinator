@@ -1025,6 +1025,78 @@ def test_vertical_clean_evidence_fail_without_route_stops_exactly(tmp_path):
     assert vertical.reduction.run.hops[-1].applied_route is None
 
 
+# --------------------------------------------------------------------------
+# S-2, WI-WFC-EVIDENCE-RECOVERY-S2-001: end-to-end vertical coverage for the
+# coordinator-reserved ``evidence_failure_route`` on a review-less Worker
+# phase. No committed program activates this field.
+# --------------------------------------------------------------------------
+
+class RecordingResultAdapter(ResultAdapter):
+    def __init__(self, result_value, mutate=None):
+        super().__init__(result_value, mutate)
+        self.last_request = None
+
+    def execute(self, request):
+        self.last_request = request
+        return super().execute(request)
+
+
+def _worker_evidence_failure_route_workflow():
+    return profile(
+        {
+            "work": replace(
+                phase({"done": route("complete"), "repair": route("goto", "work")}),
+                authorized_scope=("payload.txt",),
+                evidence=("fake_check",),
+                evidence_failure_route="repair",
+            ),
+        }
+    )
+
+
+def test_vertical_worker_evidence_failure_reroutes_to_the_reserved_route_and_hides_it_from_the_agent(tmp_path):
+    repository = fixture_repository(tmp_path)
+    baseline = commit_all(repository)
+    workflow = _worker_evidence_failure_route_workflow()
+    adapter = RecordingResultAdapter(base_result("done"))
+    vertical = run_one_hop(
+        replace(run_for(workflow, budget=2), current_head=baseline),
+        workflow,
+        repository,
+        adapter,
+        _components_for(baseline),
+        agent_operating_contract=load_agent_operating_contract(), persona="fixture persona", task_payload="task",
+        invocation_id="INV-WORKER-FAIL-ROUTE",
+        evidence_runner=FakeEvidenceRunner(status="fail"),
+        evidence_commands=prepared_evidence(repository, ("fake_check",)),
+    )
+    assert vertical.reduction.route_key == "repair"
+    assert vertical.reduction.run.phase == "work"
+    assert vertical.reduction.run.hops[-1].applied_route == "repair"
+    assert "repair" not in adapter.last_request.permitted_routes
+    assert "permitted_routes=done\n" in vertical.prompt.text
+
+
+def test_vertical_forged_worker_evidence_failure_route_selection_fails_closed(tmp_path):
+    repository = fixture_repository(tmp_path)
+    baseline = commit_all(repository)
+    workflow = _worker_evidence_failure_route_workflow()
+    vertical = run_one_hop(
+        replace(run_for(workflow, budget=2), current_head=baseline),
+        workflow,
+        repository,
+        ResultAdapter(base_result("repair")),
+        _components_for(baseline),
+        agent_operating_contract=load_agent_operating_contract(), persona="fixture persona", task_payload="task",
+        invocation_id="INV-WORKER-FORGED-ROUTE",
+        evidence_runner=FakeEvidenceRunner(status="pass"),
+        evidence_commands=prepared_evidence(repository, ("fake_check",)),
+    )
+    assert vertical.reduction.route_key is None
+    assert vertical.reduction.run.stop_reason == "mechanical_preemption:reserved_route:repair"
+    assert vertical.reduction.run.hops[-1].applied_route is None
+
+
 class DirectCommitResultAdapter(ResultAdapter):
     def execute(self, request):
         if self.mutate:

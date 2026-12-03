@@ -387,6 +387,130 @@ def test_v3_evaluator_await_human_failed_evidence_route_is_not_a_goto_key():
     assert parsed.phases["evaluate"].review.failed_evidence_route == "ask"
 
 
+# --------------------------------------------------------------------------
+# S-2, WI-WFC-EVIDENCE-RECOVERY-S2-001: ``Phase.evidence_failure_route``, the
+# coordinator-reserved failure route for a review-less phase. No existing
+# program uses this field; every case here is a fresh fixture mutation of
+# ``PROFILE_YAML``'s review-less ``implement`` phase.
+# --------------------------------------------------------------------------
+
+def _reviewless_worker_phase(*, evidence=("tests",), evidence_failure_route=None, extra_routes=None):
+    phase_dict = {
+        "role": "worker",
+        "components": {"role": ["implementer"], "modifiers": [], "repository_policy": ["testing"]},
+        "durable_artifact": "none",
+        "authorized_scope": ["scripts"],
+        "authorized_actions": ["edit", "commit"],
+        "human_gates": [],
+        "evidence": list(evidence),
+        "review": None,
+        "routes": {"done": {"effect": "complete"}, **(extra_routes or {})},
+    }
+    if evidence_failure_route is not None:
+        phase_dict["evidence_failure_route"] = evidence_failure_route
+    return phase_dict
+
+
+def test_evidence_failure_route_is_absent_by_default():
+    parsed = workflow_profile_from_yaml(PROFILE_YAML)
+    assert parsed.phases["implement"].evidence_failure_route is None
+
+
+def test_evidence_failure_route_accepts_a_self_loop_goto_on_a_reviewless_worker():
+    data = yaml.safe_load(PROFILE_YAML)
+    implement = data["phases"]["implement"]
+    implement["evidence_failure_route"] = "repair"
+    implement["routes"]["repair"] = {"effect": "goto", "target": "implement"}
+    parsed = workflow_profile_from_yaml(yaml.safe_dump(data, sort_keys=False))
+    assert parsed.phases["implement"].evidence_failure_route == "repair"
+    assert parsed.phases["implement"].routes["repair"].effect is RouteEffect.GOTO
+
+
+def test_evidence_failure_route_accepts_an_await_human_route():
+    data = yaml.safe_load(PROFILE_YAML)
+    data["phases"]["implement"]["evidence_failure_route"] = "ask"
+    parsed = workflow_profile_from_yaml(yaml.safe_dump(data, sort_keys=False))
+    assert parsed.phases["implement"].evidence_failure_route == "ask"
+
+
+@pytest.mark.parametrize(
+    ("mutation", "message"),
+    [
+        (
+            lambda data: data["phases"]["review"].update(evidence_failure_route="accept"),
+            "valid only for a review-less phase",
+        ),
+        (
+            lambda data: data["phases"]["implement"].update(evidence_failure_route="absent"),
+            "names unknown route",
+        ),
+        (
+            lambda data: data["phases"]["implement"].update(evidence_failure_route="finish"),
+            "non-supervisor goto or await_human route",
+        ),
+        (
+            lambda data: data["phases"]["implement"].update(evidence_failure_route="halt"),
+            "non-supervisor goto or await_human route",
+        ),
+        (
+            lambda data: (
+                data["phases"]["implement"]["routes"].update(
+                    repair={"effect": "goto", "target": "implement", "supervisor": True}
+                ),
+                data["phases"]["implement"].update(evidence_failure_route="repair"),
+            ),
+            "non-supervisor goto or await_human route",
+        ),
+        (
+            lambda data: data["phases"].update(
+                implement={
+                    **data["phases"]["implement"],
+                    "routes": {"repair": {"effect": "goto", "target": "implement"}},
+                    "evidence_failure_route": "repair",
+                }
+            ),
+            "must keep at least one other route",
+        ),
+        (
+            lambda data: (
+                data["phases"]["implement"]["routes"].update(
+                    repair={"effect": "goto", "target": "review"}
+                ),
+                data["phases"]["implement"].update(evidence_failure_route="repair"),
+            ),
+            "review-less Worker phase",
+        ),
+    ],
+)
+def test_evidence_failure_route_fail_closed_cases(mutation, message):
+    data = yaml.safe_load(PROFILE_YAML)
+    mutation(data)
+    with pytest.raises(ValidationError, match=message):
+        workflow_profile_from_yaml(yaml.safe_dump(data, sort_keys=False))
+
+
+def test_evidence_failure_route_rejects_goto_target_with_a_different_evidence_tuple():
+    data = yaml.safe_load(PROFILE_YAML)
+    data["phases"]["other"] = _reviewless_worker_phase(
+        evidence=("other-check",),
+        evidence_failure_route="loop",
+        extra_routes={"loop": {"effect": "goto", "target": "other"}},
+    )
+    data["phases"]["implement"]["routes"]["repair"] = {"effect": "goto", "target": "other"}
+    data["phases"]["implement"]["evidence_failure_route"] = "repair"
+    with pytest.raises(ValidationError, match="review-less Worker phase"):
+        workflow_profile_from_yaml(yaml.safe_dump(data, sort_keys=False))
+
+
+def test_evidence_failure_route_rejects_goto_target_lacking_its_own_route():
+    data = yaml.safe_load(PROFILE_YAML)
+    data["phases"]["other"] = _reviewless_worker_phase(evidence=("tests",))
+    data["phases"]["implement"]["routes"]["repair"] = {"effect": "goto", "target": "other"}
+    data["phases"]["implement"]["evidence_failure_route"] = "repair"
+    with pytest.raises(ValidationError, match="review-less Worker phase"):
+        workflow_profile_from_yaml(yaml.safe_dump(data, sort_keys=False))
+
+
 @pytest.mark.parametrize("limit", [True, 0, 1, COORDINATOR_HARD_MAX_AUTONOMOUS_HOPS + 1])
 def test_profile_v3_rejects_out_of_bounds_convergence_limit(limit):
     data = profile_v3_data()

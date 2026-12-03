@@ -1593,7 +1593,7 @@ def test_preflight_rejects_worker_required_evidence_before_provider(
     profile_path.write_text(profile_path.read_text().replace("evidence: []", "evidence: [local]"))
     commit(repository, "test: require evidence on worker")
     assert main(args(repository, tmp_path / "state", str(executable))) == 2
-    assert "required evidence but is not a gate review" in capsys.readouterr().err
+    assert "required evidence but no evidence_failure_route" in capsys.readouterr().err
 
 
 def test_export_salvage_does_not_apply_new_launch_evidence_admission(

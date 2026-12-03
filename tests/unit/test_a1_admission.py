@@ -86,8 +86,13 @@ def test_a1_admits_multiple_governing_files_exact_ceilings_and_equal_hops():
 
 def test_evidence_disposition_admission_requires_an_explicit_gate_disposition():
     worker_with_evidence = replace(workflow().phases["work"], evidence=("tests",))
-    with pytest.raises(OperatorPreflightError, match="not a gate review"):
+    with pytest.raises(OperatorPreflightError, match="no evidence_failure_route"):
         _admit_evidence_disposition(profile({"work": worker_with_evidence}))
+
+    advisory = phase({"accept": route("complete")}, role="independent_reviewer", review="advisory")
+    advisory_with_evidence = replace(advisory, evidence=("tests",))
+    with pytest.raises(OperatorPreflightError, match="not a gate review"):
+        _admit_evidence_disposition(profile({"work": advisory_with_evidence}))
 
     gate = phase({"accept": route("complete"), "correct": route("goto", "work")}, role="independent_reviewer", review="gate")
     gate_with_evidence = replace(gate, evidence=("tests",))
@@ -107,6 +112,16 @@ def test_evidence_disposition_admission_requires_an_explicit_gate_disposition():
         _admit_evidence_disposition(profile({"work": selected}))
 
     _admit_evidence_disposition(workflow())
+
+
+def test_evidence_disposition_admission_admits_the_reviewless_worker_evidence_failure_route_shape():
+    worker_with_route = replace(
+        workflow().phases["work"],
+        evidence=("tests",),
+        routes={"done": route("complete"), "repair": route("goto", "work")},
+        evidence_failure_route="repair",
+    )
+    _admit_evidence_disposition(profile({"work": worker_with_route}))
 
 
 @pytest.mark.historical_governance
@@ -152,7 +167,7 @@ def test_closed_terminal_worker_shape_is_the_only_reviewless_evidence_exception(
     )
     for candidate in invalid:
         rejected = profile({"implement": candidate})
-        with pytest.raises(OperatorPreflightError, match="not a gate review"):
+        with pytest.raises(OperatorPreflightError, match="no evidence_failure_route"):
             _admit_evidence_disposition(rejected)
         assert select_result_contract(rejected, candidate, run_for(rejected)) is ResultContractKind.WORK_RESULT
 
@@ -166,7 +181,7 @@ def test_closed_terminal_worker_shape_is_the_only_reviewless_evidence_exception(
     assert select_result_contract(ungated_profile, ungated, run_for(ungated_profile)) is ResultContractKind.WORK_RESULT
 
     extra_phase = profile({"implement": selected, "other": replace(selected, evidence=())})
-    with pytest.raises(OperatorPreflightError, match="not a gate review"):
+    with pytest.raises(OperatorPreflightError, match="no evidence_failure_route"):
         _admit_evidence_disposition(extra_phase)
 
 

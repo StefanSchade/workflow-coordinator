@@ -750,9 +750,9 @@ def workflow_profile_from_yaml(text: str) -> WorkflowProfile:
                 *({"convergence_role"} if profile_version == 3 else set()),
             },
             optional=(
-                {"normal_correction_route", "escape_route"}
+                {"normal_correction_route", "escape_route", "evidence_failure_route"}
                 if profile_version == 3
-                else set()
+                else {"evidence_failure_route"}
             ),
         )
         components = _fields(
@@ -810,6 +810,15 @@ def workflow_profile_from_yaml(text: str) -> WorkflowProfile:
             raise ValidationError(
                 f"{phase_context} convergence route declarations are evaluator-only"
             )
+        review_descriptor = _review(phase_data["review"], context=f"{phase_context}.review")
+        evidence_failure_route = _optional_string(
+            phase_data.get("evidence_failure_route"),
+            context=f"{phase_context}.evidence_failure_route",
+        )
+        if evidence_failure_route is not None and review_descriptor is not None:
+            raise ValidationError(
+                f"{phase_context}.evidence_failure_route is valid only for a review-less phase"
+            )
         phases[phase_key] = Phase(
             role=_enum(
                 WorkflowRole, phase_data["role"], context=f"{phase_context}.role"
@@ -831,11 +840,12 @@ def workflow_profile_from_yaml(text: str) -> WorkflowProfile:
             authorized_actions=authorized_actions,
             human_gates=_strings(phase_data["human_gates"], context=f"{phase_context}.human_gates"),
             evidence=evidence,
-            review=_review(phase_data["review"], context=f"{phase_context}.review"),
+            review=review_descriptor,
             routes=routes,
             convergence_role=convergence_role,
             normal_correction_route=normal_correction_route,
             escape_route=escape_route,
+            evidence_failure_route=evidence_failure_route,
         )
     for phase_key, phase in phases.items():
         for route_key, route in phase.routes.items():
@@ -853,6 +863,37 @@ def workflow_profile_from_yaml(text: str) -> WorkflowProfile:
                 raise ValidationError(
                     f"profile.phases.{phase_key}.review.failed_evidence_route must name a goto or await_human route"
                 )
+        if phase.evidence_failure_route is not None:
+            failure_route = phase.routes.get(phase.evidence_failure_route)
+            if failure_route is None:
+                raise ValidationError(
+                    f"profile.phases.{phase_key}.evidence_failure_route names unknown route"
+                )
+            if failure_route.supervisor or failure_route.effect not in {
+                RouteEffect.GOTO, RouteEffect.AWAIT_HUMAN,
+            }:
+                raise ValidationError(
+                    f"profile.phases.{phase_key}.evidence_failure_route must name a "
+                    "non-supervisor goto or await_human route"
+                )
+            if len(phase.routes) < 2:
+                raise ValidationError(
+                    f"profile.phases.{phase_key}.evidence_failure_route phase must keep "
+                    "at least one other route"
+                )
+            if failure_route.effect is RouteEffect.GOTO:
+                target = phases[failure_route.target]
+                if (
+                    target.review is not None
+                    or target.role is not WorkflowRole.WORKER
+                    or target.evidence != phase.evidence
+                    or target.evidence_failure_route is None
+                ):
+                    raise ValidationError(
+                        f"profile.phases.{phase_key}.evidence_failure_route goto target "
+                        "must be a review-less Worker phase with the same evidence tuple "
+                        "and its own evidence_failure_route"
+                    )
         if profile_version == 3:
             role = phase.convergence_role
             goto_targets = tuple(

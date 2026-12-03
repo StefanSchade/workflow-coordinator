@@ -219,7 +219,13 @@ def _admit_evidence_disposition(profile) -> None:
             continue
         if is_closed_terminal_worker_shape(profile, phase):
             continue
-        if phase.review is None or phase.review.authority is not ReviewAuthority.GATE:
+        if phase.review is None:
+            if phase.evidence_failure_route is None:
+                raise OperatorPreflightError(
+                    f"profile.phases.{phase_key} has required evidence but no evidence_failure_route"
+                )
+            continue
+        if phase.review.authority is not ReviewAuthority.GATE:
             raise OperatorPreflightError(
                 f"profile.phases.{phase_key} has required evidence but is not a gate review"
             )

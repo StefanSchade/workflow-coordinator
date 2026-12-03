@@ -1959,6 +1959,16 @@ def reduce_result(
                 f"mechanical_preemption:reserved_route:{result.requested_route}",
             )
         )
+    if (
+        phase.evidence_failure_route is not None
+        and result.requested_route == phase.evidence_failure_route
+    ):
+        return finish(
+            _stop_for_human(
+                run,
+                f"mechanical_preemption:reserved_route:{result.requested_route}",
+            )
+        )
     route = phase.routes.get(result.requested_route)
     if route is None:
         return finish(
@@ -2051,12 +2061,22 @@ def reduce_result(
         )
         return finish(_with_finding_delta_ids(reduction, hop_id, finding_delta_ids))
     if facts.required_evidence_failed:
-        failure_key = phase.review.failed_evidence_route if phase.review else None
+        if phase.review is not None:
+            failure_key = (
+                phase.review.failed_evidence_route
+                if phase.review.authority is ReviewAuthority.GATE
+                else None
+            )
+        else:
+            # Coordinator-reserved, review-less Worker routing (S-2): the
+            # agent can neither see nor select this route (permitted_route_
+            # keys and the prompt header exclude it; a forged selection is
+            # preempted above), so only a trusted required-evidence failure
+            # ever reaches it.
+            failure_key = phase.evidence_failure_route
         failure_route = phase.routes.get(failure_key) if failure_key else None
         if (
-            phase.review is None
-            or phase.review.authority is not ReviewAuthority.GATE
-            or failure_route is None
+            failure_route is None
             or failure_route.effect not in {RouteEffect.GOTO, RouteEffect.AWAIT_HUMAN}
         ):
             reduction = _stop_for_human(
@@ -2559,10 +2579,9 @@ def permitted_route_keys(run: Run, profile: WorkflowProfile) -> tuple[str, ...]:
         return ()
     if run.status is RunStatus.AWAITING_SUPERVISOR:
         return tuple(sorted(key for key, route in phase.routes.items() if route.supervisor))
-    reserved = (
-        {phase.escape_route}
-        if phase.convergence_role is ConvergenceRole.EVALUATOR
-        and phase.escape_route is not None
-        else set()
-    )
+    reserved: set[str] = set()
+    if phase.convergence_role is ConvergenceRole.EVALUATOR and phase.escape_route is not None:
+        reserved.add(phase.escape_route)
+    if phase.evidence_failure_route is not None:
+        reserved.add(phase.evidence_failure_route)
     return tuple(sorted(key for key in phase.routes if key not in reserved))

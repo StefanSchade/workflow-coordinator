@@ -281,6 +281,7 @@ class Phase:
     convergence_role: ConvergenceRole = ConvergenceRole.NONE
     normal_correction_route: str | None = None
     escape_route: str | None = None
+    evidence_failure_route: str | None = None
 
 
 @dataclass(frozen=True)
@@ -774,6 +775,7 @@ def is_closed_terminal_worker_shape(profile: WorkflowProfile, phase: Phase) -> b
         or phase.convergence_role is not ConvergenceRole.NONE
         or phase.normal_correction_route is not None
         or phase.escape_route is not None
+        or phase.evidence_failure_route is not None
         or set(phase.routes) != {"accept"}
     ):
         return False
