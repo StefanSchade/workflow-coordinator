@@ -32,9 +32,15 @@ progress) before it ever calls ``fsync``, so it never *itself* leaves a
 short-written, non-tail frame behind on an ordinary successful call, and
 (b) repairs a dangling torn tail left by a previous crash -- by truncating
 it away -- before composing a new frame, so a fresh record is never written
-directly after undigested garbage. Both run under the same exclusive
-ownership lock that already serializes every writer of one checkout's
-journal. Should a torn-and-then-appended-past state still reach a reader
+directly after undigested garbage. Not every caller that appends to this
+journal holds the checkout's exclusive ownership lock -- some append
+*because* the lock is held elsewhere (a refusal fact), others after already
+releasing it -- so the repair cannot assume it is the only writer: it reads,
+re-scans and re-checks the file's size through one open descriptor
+immediately before truncating, and raises ``JournalError`` instead of
+truncating if the file grew in that window, so a concurrent writer's
+complete, durable append is refused into visibility rather than silently
+discarded. Should a torn-and-then-appended-past state still reach a reader
 (for instance a file produced before this discipline existed, or inspected
 mid-repair), ``read_all`` fails closed: it will not silently drop what looks
 like a torn prefix if a fully valid, digest-matching record is recoverable
@@ -192,6 +198,25 @@ def _write_all(descriptor: int, data: bytes) -> None:
         written += count
 
 
+def _read_all_from_fd(descriptor: int, size: int) -> bytes:
+    """Read exactly ``size`` bytes from ``descriptor``, looping on a short read.
+
+    ``os.read`` is permitted to return fewer bytes than requested for a
+    regular file too (for example if interrupted); a single call is not
+    guaranteed to return everything ``fstat`` reported.
+    """
+
+    chunks: list[bytes] = []
+    remaining = size
+    while remaining > 0:
+        chunk = os.read(descriptor, remaining)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b"".join(chunks)
+
+
 @dataclass(frozen=True)
 class _ScanResult:
     records: tuple[JournalRecord, ...]
@@ -316,24 +341,46 @@ class Journal:
     def _repair_torn_tail(self) -> None:
         """Truncate away a dangling torn tail left by a previous crash.
 
-        Must run, under the caller's exclusive checkout lock, before any new
-        frame is composed: this file is ``O_APPEND``, so without this a new
-        record would land directly after undigested garbage, and a reader
-        could no longer tell "an honest crash tear" from "garbage that
-        happens to precede a real record" (see ``_tail_hides_a_recoverable_record``).
-        A genuinely corrupt (non-torn) journal is never repaired here --
-        ``_scan`` raises instead, and this propagates, refusing to write into
-        a journal whose existing contents cannot be trusted.
+        Must run before any new frame is composed: this file is
+        ``O_APPEND``, so without this a new record would land directly after
+        undigested garbage, and a reader could no longer tell "an honest
+        crash tear" from "garbage that happens to precede a real record"
+        (see ``_tail_hides_a_recoverable_record``). A genuinely corrupt
+        (non-torn) journal is never repaired here -- ``_scan`` raises
+        instead, and this propagates, refusing to write into a journal whose
+        existing contents cannot be trusted.
+
+        Not every writer of this journal holds the checkout's exclusive
+        ownership lock while it appends (``frontdoor.preservation`` appends a
+        refusal fact precisely *while another process holds the lock*, and
+        several post-launch append sites in ``frontdoor.lifecycle`` and
+        ``frontdoor.postrun`` run after the lock has already been released),
+        so a second writer's complete, already-``fsync``ed append can
+        legitimately land between this method reading the file and
+        truncating it. To turn that race into a refusal rather than silent
+        data loss, the read and the truncate happen through one open
+        descriptor and the file's size is re-checked immediately before
+        ``os.ftruncate``: if it no longer matches what was scanned, the file
+        grew after this method read it, so nothing is truncated and
+        ``JournalError`` is raised instead.
         """
 
         if not self.path.exists():
             return
-        raw = self.path.read_bytes()
-        result = _scan(raw, source=self.path)
-        if result.valid_length == len(raw):
-            return
-        descriptor = os.open(self.path, os.O_WRONLY)
+        descriptor = os.open(self.path, os.O_RDWR)
         try:
+            size = os.fstat(descriptor).st_size
+            raw = _read_all_from_fd(descriptor, size)
+            result = _scan(raw, source=self.path)
+            if result.valid_length == len(raw):
+                return
+            current_size = os.fstat(descriptor).st_size
+            if current_size != len(raw):
+                raise JournalError(
+                    f"refusing to repair {self.path}: it grew from {len(raw)} to "
+                    f"{current_size} bytes between reading it and repairing it "
+                    f"(another process appended to it concurrently)"
+                )
             os.ftruncate(descriptor, result.valid_length)
             os.fsync(descriptor)
         finally:

@@ -240,6 +240,61 @@ def test_repair_is_idempotent_across_repeated_recovery_attempts(tmp_path: Path):
     assert [record.kind for record in J.Journal(path).read_all()] == ["alpha", "gamma", "delta"]
 
 
+def test_repair_refuses_to_truncate_when_the_file_grew_since_it_was_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    """Not every real caller of ``Journal.append`` holds the checkout's
+    exclusive ownership lock while it appends: ``frontdoor.preservation``
+    appends an ``ext.preservation.refused`` fact precisely *while another
+    process holds the lock*, and several post-launch append sites in
+    ``frontdoor.lifecycle``/``frontdoor.postrun`` run after the lock has
+    already been released. So a second writer's complete, already-``fsync``ed
+    append can legitimately land between ``_repair_torn_tail`` reading the
+    file and truncating it. Reproduce that interleaving with a hook right
+    after the read, and assert the size guard turns it into a raised
+    ``JournalError`` with no ``os.ftruncate`` call at all -- never a silent
+    truncation of the concurrent writer's durable record."""
+
+    path = tmp_path / "journal.jsonl"
+    j = J.Journal(path)
+    j.append("alpha", {"x": 1})
+
+    torn = J._frame(J._record_bytes("beta", {"y": 2}, seq=2, ts=time.time()))[:4]
+    with open(path, "ab") as handle:
+        handle.write(torn)
+        handle.flush()
+        os.fsync(handle.fileno())
+    before = path.read_bytes()
+
+    concurrent_frame = J._frame(J._record_bytes("gamma", {"z": 3}, seq=2, ts=time.time()))
+    real_read_all_from_fd = J._read_all_from_fd
+    real_ftruncate = os.ftruncate
+    truncate_calls: list[tuple[int, int]] = []
+
+    def append_concurrently_right_after_the_read(descriptor: int, size: int) -> bytes:
+        data = real_read_all_from_fd(descriptor, size)
+        with open(path, "ab") as handle:
+            handle.write(concurrent_frame)
+            handle.flush()
+            os.fsync(handle.fileno())
+        return data
+
+    def recording_ftruncate(fd: int, length: int):
+        truncate_calls.append((fd, length))
+        return real_ftruncate(fd, length)
+
+    monkeypatch.setattr(J, "_read_all_from_fd", append_concurrently_right_after_the_read)
+    monkeypatch.setattr(os, "ftruncate", recording_ftruncate)
+    with pytest.raises(J.JournalError):
+        j.append("delta", {})
+    monkeypatch.undo()
+
+    assert truncate_calls == [], "a file that grew since it was read must never be truncated"
+    assert path.read_bytes() == before + concurrent_frame, (
+        "the concurrent writer's durable, fsynced record must survive the refused repair"
+    )
+
+
 def test_append_refuses_to_write_past_genuine_corruption_rather_than_repairing_it(
     tmp_path: Path,
 ):
