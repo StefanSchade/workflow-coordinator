@@ -1,0 +1,311 @@
+= S-2 coordinator-reserved phase evidence failure route — independent broad review
+
+Independent, adversarial assessment of the committed S-2 slice against the
+second committed architecture plan, this dossier and the Commission's own
+acceptance text. This record changes no product code and no test.
+
+WorkItem:: `WI-WFC-EVIDENCE-RECOVERY-S2-001`
+Run and Hop:: `RUN-c99a78502a854e9aa70bd1ba65ad4b70`, `H002`
+Invocation:: `INV-a0a1beea4bd140b9aab8312f182adc04`
+Review base HEAD:: `c789a1138608d417c33f65a5c6bbe59d063c4913`
+Under review:: `c789a11`, 11 files (5 product modules, 6 test modules),
++391/-22 lines; the Worker Hop `H001` of the same Run
+Baseline:: `docs/warm_storage/post-beta-planning/wfc-evidence-reducer-architecture-plan.md`
+sections 5.1, 5.2, 8 (slice 4) and 9, plus this dossier's
+`implementation-status.adoc` (S-2: "Coordinator-reservierte phasenbezogene
+Fehlerroute, zunächst ungenutzt")
+Authority:: informative. This is a review record, not a contract. It states
+one blocking Finding and five non-blocking observations; Finding state itself
+is dispositioned by the Coordinator.
+
+== Verdict
+
+*Changes required.* The implementation itself is sound: every admission rule,
+every reduction-order consequence and every reservation property named by plan
+sections 5.1 and 5.2 was independently reproduced on the committed source, and
+no committed program behavior changed (<<reproduced>>).
+
+The one blocking defect is in the test deliverable, not the mechanism. The
+Commission's acceptance sentence is that the new route "works only *under
+trusted failed evidence*", and its body names "fail/pass/error routing" among
+the required focused regressions. For the new phase shape only the *fail*
+verdict is guarded. No test holds the other two halves of that acceptance
+claim: that a *passing* required-evidence sequence still applies the agent's
+own requested route, and that an evidence *error* or timeout still stops
+mechanically without ever reaching the reserved route (<<b1>>). Both behaviors
+are correct today — this review measured them — so the correction is to pin
+them, not to change them.
+
+[[reproduced]]
+== What was independently reproduced
+
+All reproductions below were run directly against the committed source at
+`c789a11`; see <<evidence>> for method and its limits.
+
+=== Admission (plan 5.1)
+
+All five admission rules hold, and the refusals are specific:
+
+[cols="3,2",options="header"]
+|===
+| Case | Observed
+
+| Field on a gate-review phase (that is, both failure fields at once)
+| refused: `evidence_failure_route is valid only for a review-less phase`
+
+| Field naming a route the phase does not declare
+| refused: `names unknown route`
+
+| Field naming a `complete` route
+| refused: `must name a non-supervisor goto or await_human route`
+
+| Field naming a `supervisor` route
+| refused, same message
+
+| Reserved route is the phase's only route
+| refused: `must keep at least one other route`
+
+| `goto` target is a reviewer phase
+| refused: target `must be a review-less Worker phase with the same evidence
+  tuple and its own evidence_failure_route`
+
+| `goto` target is a review-less Worker with a *different* evidence tuple
+| refused, same message
+
+| `goto` target is a review-less Worker without its own field
+| refused, same message
+
+| Self-loop `goto` onto the declaring phase
+| admitted
+
+| Two review-less Worker phases pointing at each other, same evidence tuple,
+  each with its own field
+| admitted
+
+| `await_human` route
+| admitted
+
+| Review-less phase with required evidence and *no* field
+| parsed, then refused by `_admit_evidence_disposition`:
+  `has required evidence but no evidence_failure_route`
+
+| Review-less phase with required evidence *and* the field
+| admitted — the new, third admitted shape
+|===
+
+The closed-terminal Worker shape of `simple@v1` remains the only review-less
+exception that needs no field, and `is_closed_terminal_worker_shape` now also
+disqualifies a phase that declares the field, so the shape and the result
+contract it selects cannot be reached through the new key. An advisory review
+carrying required evidence is still refused with `not a gate review`.
+
+=== Reduction (plan 5.2)
+
+The consequence table of plan 5.2 reproduces row for row on a review-less
+Worker phase that declares the field:
+
+[cols="2,2,3",options="header"]
+|===
+| Result | Required evidence | Observed reduction
+
+| `completed`, ordinary route | pass | requested route applied, Run completes
+| `completed`, ordinary route | error | `mechanical_preemption:<error>`,
+  no route applied, the error recorded in `anomalies`
+| `completed`, ordinary route | fail | reserved route applied, Run stays
+  `ready` at the declaring phase
+| `completed`, ordinary route | fail, budget exhausted |
+  `awaiting_human_budget` / `autonomous_hop_budget_exhausted`, route *not*
+  applied
+| `completed`, ordinary route | fail, reserved route is `await_human` |
+  `awaiting_human`, `route:ask`, the route's own question projected
+| `blocked` | fail | `result_blocked`, no route applied
+| `failed` | fail | `result_failed`, no route applied
+|===
+
+Boundedness therefore rests, as plan D7 decided, on the existing Hop budget
+alone: each repair consumes exactly one Hop and a persistent failure ends in
+`awaiting_human_budget` with the route unapplied. A budget extension returns
+the Run `ready` at the same phase, so no additional cap is needed and none was
+added.
+
+=== Reservation and the agent boundary
+
+* `permitted_route_keys` excludes the key (reproduced: `('done',)` for a phase
+  whose routes are `done` and the reserved `repair`), and this is the single
+  source the dispatched request's `permitted_routes` is built from
+  (`vertical.py:342`); the structured-result `requested_route` enum is built
+  from that same tuple in both the generic and the OpenAI schema paths, so the
+  reserved key cannot appear in a projected schema.
+* The prompt header reproduces as `permitted_routes=done`.
+* `_review_route_semantics_block`, the only other place that enumerates a
+  phase's routes for the agent, is emitted exclusively for phases with a
+  review — which the field can never be combined with — so it cannot leak the
+  key either.
+* A forged `requested_route` naming the key is preempted as
+  `mechanical_preemption:reserved_route:<key>` before route resolution and
+  before any Finding delta is applied, with or without a genuine
+  required-evidence failure. The reserved key is also unreachable through
+  `confirm_supervisor_route`, which only admits a `supervisor` route, and
+  admission refuses a `supervisor` reserved route.
+
+=== Existing programs and the review path
+
+* All 107 committed profiles under `.wfc/governance/` still parse and still
+  pass `_admit_evidence_disposition`, and none of their phases declares the
+  new field. The `robust@v1` / `simple@v1` literals in `commissioning.py` are
+  untouched, so the compiled program bytes are unchanged by construction.
+* `robust@v1` behavior reproduced unchanged: a gate review's required-evidence
+  failure still applies `correction` and lands in `correct`; a passing gate
+  review still applies `accept` and completes.
+* `simple@v1` behavior reproduced unchanged: the closed-terminal Worker shape
+  is still recognized, and a required-evidence failure still stops with
+  `required_evidence_failed_without_route`.
+* The gate-review lookup is semantically byte-equal after the refactor: the
+  authority guard survives. An advisory review with required evidence that
+  fails still stops with `required_evidence_failed_without_route` even when a
+  `failed_evidence_route` is forced onto its descriptor in memory, and a phase
+  carrying *both* fields in memory still follows the review descriptor.
+* No Finding delta is created, changed or implied by the new path; a Worker
+  phase still receives `FindingAuthority.AGENT` with no permitted operations,
+  so agent results, independent review and Finding authority stay separate.
+* Evidence observation, ordering, fail-fast and timeouts were not touched:
+  `evidence.py` and `observe_required_evidence` are not in the commit, and
+  required evidence is observed for any phase that declares it, which is why
+  the new shape needs no new execution path.
+
+The S-1 characterization file was touched in its docstring only; its
+assertions are unchanged, and the one claim it had to correct ("that field
+does not exist on the unmodified `Phase`") is now accurate.
+
+[[b1]]
+== Blocking Finding B1 — the "only under trusted failed evidence" boundary is unguarded for `pass` and `error`
+
+*Invariant.* The reserved route is applied only on a Coordinator-trusted
+required-evidence *failure*: a passing sequence leaves the agent's requested
+route in force, and an `error`, timeout or malformed observation remains a
+mechanical stop that is never routed (plan 5.2, first and last table rows;
+plan 9.1, "An evidence `error` or timeout still stops mechanically and is not
+routed").
+
+*Reproduced gap.* `tests/unit/test_recovery_routing_reducer.py` and
+`tests/unit/test_slice5b.py` exercise the new shape with `required_evidence_
+failed=True` (reroute), with the field absent (stop), and with a forged
+selection (preempted, once under a genuine failure). Searching the suite for
+the field shows no case that combines it with a passing verdict and an
+ordinary route, and none that combines it with `required_evidence_error`. The
+Commission names "fail/pass/error routing" explicitly, so two of the three
+verdicts of its central acceptance claim have no regression guard on the only
+phase shape where the new key is consulted.
+
+*Why it matters beyond literal compliance.* The planned successors touch
+exactly this region: S-3 adds restart-stable failure context and R-3 adds
+`evidence_inconclusive: reconcile`, which deliberately changes when an `error`
+becomes conclusive. Without a pinned case, a later slice can make the reserved
+route fire on an inconclusive or erroring observation, or override a passing
+Hop's own route, with every existing test still green.
+
+*Feasible correction, inside the already-authorized scope.* Two short reducer
+cases in `tests/unit/test_recovery_routing_reducer.py`, on the fixture profile
+that file already builds:
+
+. field set, `MechanicalFacts()` (pass), ordinary `requested_route` — assert
+  the requested route is applied and the reserved key is neither the applied
+  route nor the phase's next permitted key;
+. field set, `MechanicalFacts(required_evidence_error=...)` — assert
+  `awaiting_human` with the `mechanical_preemption:` stop reason, `route_key
+  is None`, and no applied route.
+
+Both pass against the current implementation: this review measured exactly
+these two reductions (<<reproduced>>). The correction is a guard, not a
+behavior change, and needs no product-code edit.
+
+== Non-blocking observations
+
+[[o1]]
+=== O1 — owning documentation now contradicts the admitted mechanics
+
+`docs/technical_model/ch02_current_mechanics/02_admission_and_projection.adoc`
+states that `_admit_evidence_disposition` requires any phase with required
+evidence to be a gate review declaring a `failed_evidence_route`, "the single
+exception being the closed terminal Worker shape of `simple@v1`". After this
+commit there is a second admitted shape. Three further sites describe
+required-evidence substitution in terms of the review descriptor only
+(`docs/semantic_model/ch01_current_semantics/03_authority.adoc`,
+`.../04_evidence_and_verification.adoc`,
+`docs/technical_model/ch02_current_mechanics/03_reduction_git_evidence.adoc`).
+
+This is deliberately *not* raised as blocking: no documentation file is in the
+Commission's authorized scope, and plan section 8 assigns "documentation and
+skill text" to S-4, not to S-2. The inaccuracy is therefore planned and
+confined to the development branch, where integration to `main` is withheld.
+It must be closed before any `main` integration, with or without S-4.
+
+[[o2]]
+=== O2 — the reserved-key set is now derived at three independent sites
+
+`prompt._header`, `reducer.permitted_route_keys` and the preemption in
+`reducer.reduce_result` each rebuild "the keys this phase reserves", and the
+preemption now holds two nearly identical blocks that produce the same stop
+reason for the evaluator `escape_route` and for `evidence_failure_route`. Each
+site is individually tested, so there is no defect today; a single
+`reserved_route_keys(phase)` helper consumed by all three would remove the
+drift risk and shorten the change. Worth doing when S-3/S-4 next touch this
+region rather than as its own edit.
+
+[[o3]]
+=== O3 — the field is admitted on a phase without required evidence
+
+A phase that declares no evidence may still declare `evidence_failure_route`.
+The named route is then permanently unreachable *and* silently hidden from the
+agent — a profile-authoring footgun rather than a safety hole, since admission
+still guarantees at least one other, visible route. Plan 5.1 refuses exactly
+this for the sibling key `evidence_inconclusive` ("Refused on a phase without
+evidence") but does not list it for this one, so the implementation follows its
+baseline and no Finding is raised. Adding the symmetric refusal is cheap and is
+recommended for whichever slice activates the key.
+
+[[o4]]
+=== O4 — the reserved key appears as provenance in the next Hop's context
+
+After a mechanical reroute, the next Hop's Coordinator context block carries
+`prior_applied_route=<reserved key>` (`operator.py`). That is the same
+projection the gate-review failure route already produces; it is a
+Coordinator-derived historical fact, not an offer, and selection still fails
+closed. It is also the direction S-3 intends (projecting the failed-gate
+context into the repair Hop). Recorded only so that no later reader mistakes
+it for a leak of the reservation.
+
+[[o5]]
+=== O5 — withheld scope respected
+
+No `robust@v2`, no `evidence_inconclusive`, no journal, persistence or
+recovery design, no auto-acceptance, no runtime or config change, and no
+activation in any committed program. All 11 changed paths lie inside the
+Commission's `implement` scope. The Worker correctly left this review artifact
+and the focused-review artifact uncreated.
+
+[[evidence]]
+== Evidence and the limits of this review
+
+*Method.* Reproductions were direct Python probes executed against the
+committed worktree at `c789a11`: the YAML profile parser and
+`_admit_evidence_disposition` for the 13 admission cases; `reduce_result` with
+constructed `MechanicalFacts` for the seven reduction rows, the advisory and
+both-fields precedence cases and the forged selection; `permitted_route_keys`
+and `prompt._header` for the reservation; and a sweep of all 107 committed
+profiles under `.wfc/governance/` for admission and for the new field.
+
+*Limit — agent-local environment.* The execution sandbox for this Hop has
+neither `pytest` nor `ruff` installed and no package network access, so this
+review did *not* execute the repository test suite, the new test functions, or
+the declared gates. In particular the two new end-to-end `run_one_hop` cases in
+`tests/unit/test_slice5b.py` were read and reasoned about, not run; their
+claims about the dispatched request and the prompt text were instead
+reproduced through the same two functions those tests assert on
+(`permitted_route_keys`, `prompt._header`) and by confirming that
+`vertical.py:342` is the only producer of a request's `permitted_routes`. This
+is an agent-local limitation, not a product finding.
+
+*Trusted evidence.* The Commission's required evidence for this phase — `lint`,
+`format-check`, `task-check`, `docs-render` — is prepared and executed by the
+Coordinator for this Hop. Nothing in this record substitutes for it.
