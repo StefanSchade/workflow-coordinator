@@ -5,6 +5,65 @@
 - Current Hop: **H002 (first broad review)** over `47342a828cc883b9d1ea16b468ba5c4c538c511e` (H001)
 - Verdict: **changes_required** — one blocking finding (F001, below). Route: `correction`.
 
+## H005 (renewed broad review) — verdict: accept
+
+- Baseline for this Hop: `f1fa3f99b7f8d66d22fc273b746597fc430757fd` (H004 focused
+  review, F001 resolved). Reviewed the whole product against the task, not
+  only H003/H004's correction, per policy.
+- **Scope since H002's baseline (`47342a8`).** `git diff --stat 47342a8..f1fa3f9`
+  (excluding `docs/reviews/`) shows only `tests/unit/test_agent_skill_content.py`,
+  +39 lines (H003), confirmed against H004's own account. `SKILL.md`,
+  `references/commission.md`, code and consumer config are untouched since
+  H002, so none of H002's already-passed table rows (contradiction fix,
+  launch-grants-nothing wording, budget-extension wording, scope-discovery
+  generalization, Worker-contract-violation wording, monitoring cadence,
+  boundary preservation, no invented mechanism, item-numbering consistency,
+  exact size-cap arithmetic) can have regressed; independently re-read in
+  this Hop directly against the committed `SKILL.md` and `commission.md`
+  rather than re-trusted from H002's table, and found unchanged.
+- **F001 (the three named authorization scenarios lacked dedicated,
+  both-direction conformance-test coverage) — independently re-verified
+  resolved.** Read `tests/unit/test_agent_skill_content.py` lines 1428-1476
+  directly: `test_budget_extension_already_given_counts_but_is_still_never_self_granted`
+  (pre-existing), `test_scope_expansion_already_authorized_proceeds_but_unapproved_stays_an_ask`,
+  and `test_configuration_change_already_authorized_proceeds_but_unapproved_stays_an_ask`
+  each bind one Authorization item-5 phrase naming the scenario (`"widening
+  scope, authority, program or Hop budget"`; `"a push, tag, publication or
+  configuration change"`) to item 6's already-covers/no-second-ask clause and
+  its stays-a-new-ask clause, asserting document order. Recomputed all index
+  positions independently against the real, committed `SKILL.md` Authorization
+  section (not taken from H003's commit message or H004's offsets): order
+  holds for both new tests. No `SKILL.md`/`commission.md` prose was touched to
+  make this pass, matching H002's "additive to the test file only" remedy.
+  F001 is resolved; this is not a new Finding, consistent with the Run's
+  existing Finding ledger (`F001|state=resolved`).
+- **Exact size-cap arithmetic re-measured directly from the files** (not
+  trusted from either prior table): `SKILL.md` word count = 2066 =
+  `1675 + 136 + 255` (`SKQ_BASELINE_SKILL_WORDS + SKQ_SKILL_GROWTH_BUDGET +
+  FRICTION004_SKILL_ALLOWANCE`), exactly matching the test's own cap, no
+  slack. Total across all four skill files = `2066 + 2047 + 1909 + 1917 =
+  7939` = `6481 + 1071 + 49 + 338`, exactly matching the test's total cap.
+  Both caps are the measured need, not headroom; unchanged since H002
+  because no SKILL.md/reference prose moved in H003.
+- **New lines' compliance.** The three new/retained scenario tests
+  (1428-1476) stay under the project's 100-character `ruff` limit on manual
+  inspection; `python3 -m py_compile` on the file succeeds.
+- **No code, consumer config, `.wfc/` leaf, or runtime/installation change**
+  anywhere in `37ee28b..f1fa3f9`; the skill was not installed in this Hop.
+- **Housekeeping note (non-blocking).** Running a shell command from inside
+  the skill directory (`src/workflow_coordinator/agent_skill/wfc`) during
+  this Hop's independent word-count re-measurement created a transient,
+  git-ignored `.claude/` artifact under that path, as the task text warned;
+  removed before this Hop's commit. `git status --porcelain` shows no
+  working-tree change from this Hop other than this review artifact; the
+  handful of top-level untracked dotfiles (`.bash_profile`, `.claude/`,
+  `.gitconfig`, etc.) predate this Hop and are session/sandbox environment
+  mounts outside the repository's own tree, not product artifacts.
+- Coordinator-trusted evidence for this Hop: lint, format-check, task-check
+  and docs-render all pass (exit 0).
+- **Disposition.** No blocking Finding. Verdict **accept**, forward route
+  `accept` per policy (no blocking issue routes to `correction`).
+
 ## What was checked
 
 Reviewed range `37ee28b..47342a8`: 3 leaves changed (`SKILL.md`,
