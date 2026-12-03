@@ -687,6 +687,15 @@ PHASE_MODEL_CHOICE_TOTAL_ALLOWANCE = 49
 FRICTION004_SKILL_ALLOWANCE = 255
 FRICTION004_TOTAL_ALLOWANCE = 338
 
+# WI-WFC-PROVIDER-BOUNDARY-004: its own named allowance, the exact measured
+# cost of stating in references/setup.md's *Bubblewrap readiness* section
+# that an ordinary provider installation is now covered automatically from
+# the configured `--executable`, and that
+# `WFC_BOUNDARY_PROVIDER_EXECUTABLE_PATHS` remains only for a nonstandard one
+# the Runtime cannot derive on its own. SKILL.md, commission.md and
+# stops-and-evidence.md are untouched by this Work Item.
+PROVIDER_BOUNDARY004_TOTAL_ALLOWANCE = 11
+
 LEVEL1_CHAPTER = (
     ROOT / "docs/operator_manual/ch10_level1_orchestration/01_operating_pattern.adoc"
 )
@@ -938,6 +947,7 @@ def test_skill_size_stays_inside_the_slice_skq_budget():
         + SKQ_TOTAL_GROWTH_BUDGET
         + PHASE_MODEL_CHOICE_TOTAL_ALLOWANCE
         + FRICTION004_TOTAL_ALLOWANCE
+        + PROVIDER_BOUNDARY004_TOTAL_ALLOWANCE
     ), total_words
 
 

@@ -75,13 +75,27 @@ class BoundaryGrant:
     creatable_repository_paths: tuple[str, ...] = ()
     readable_host_paths: tuple[Path, ...] = ()
     writable_host_paths: tuple[Path, ...] = ()
-    # Operator-selected provider-executable entries (<<m7>>/<<m8>>'s fourth
-    # designated kind): each may itself be a symlink; see
+    # Explicit, operator-named provider-executable entries (<<m7>>/<<m8>>'s
+    # fourth designated kind): each may itself be a symlink; see
     # `execution_boundary._resolve_host_symlink_chain`. Separate from
     # `readable_host_paths` (provider authentication), which stays
     # unrestricted by design (F3); this field carries the narrower,
-    # fail-closed category instead.
+    # fail-closed category instead. Visible and explicit by construction --
+    # an operator wrote it -- and, since WI-WFC-PROVIDER-BOUNDARY-004, no
+    # longer required for an ordinary installation: it names only a
+    # nonstandard one the automatic derivation below does not cover.
     provider_executable_paths: tuple[Path, ...] = ()
+    # Coordinator-derived provider-executable entries (WI-WFC-PROVIDER-
+    # BOUNDARY-004): the already-selected provider's own resolved host path
+    # (see `automatic_provider_executable_paths`), plus every safely-
+    # determinable required resource that path's own final target fixes
+    # (`execution_boundary.derive_required_provider_resources`) -- narrow by
+    # construction, never an operator-named grant. Kept on its own field,
+    # distinct from `provider_executable_paths`, so the two origins never
+    # merge into one undifferentiated list before a caller can tell them
+    # apart; `validate_grant` is the one place that combines them for
+    # `execution_boundary.validate`.
+    provider_executable_automatic_paths: tuple[Path, ...] = ()
     provider_channel: Path | None = None
     # True only for an adapter whose provider writes into the channel
     # (Codex); a Claude-shaped invocation's channel stays read-only.
@@ -129,6 +143,39 @@ def direct_grant(repository: Path) -> BoundaryGrant:
     """The carrier an adapter builds for itself when constructed with
     ``boundary=None``. ``prepare_direct`` reads nothing from it."""
     return BoundaryGrant(mode=DIRECT, repository=repository)
+
+
+def automatic_provider_executable_paths(executable_path: Path | None) -> tuple[Path, ...]:
+    """The Coordinator-derived provider-executable entries for one ordinary
+    installation (<<m7>>/<<m8>>'s fourth designated kind, narrowed by
+    WI-WFC-PROVIDER-BOUNDARY-004): the already-selected provider's own
+    resolved host path, plus every safely-determinable required resource
+    that path's own final target fixes
+    (`execution_boundary.derive_required_provider_resources`) -- never
+    anything beyond that, and never a general dependency resolver.
+
+    ``executable_path`` is ``None`` when the provider resolves inside the
+    generated system view already (nothing to add) or does not resolve at
+    all (the boundary preflight names that separately); returns ``()`` in
+    either case. Deliberately distinct from `BoundaryGrant`'s own
+    `provider_executable_paths`, which carries only what an operator named
+    explicitly for a nonstandard installation -- an ordinary one needs none
+    of it.
+
+    When the resolved entry itself already lies inside a derived npm
+    package directory (an npm global install can put an executable PATH
+    resolves to directly under ``node_modules``, with no separate `bin`
+    symlink hop outside it), the entry is dropped from the returned set:
+    the package directory's own directory grant already makes it reachable
+    (a directory entry's whole subtree is bound read-only), and naming both
+    would otherwise make `validate()`'s own guardrail against the *operator*
+    naming two overlapping entries fire on this automatically-derived pair,
+    which is a containment, not an accidental double grant."""
+    if executable_path is None:
+        return ()
+    combined = {executable_path, *execution_boundary.derive_required_provider_resources((executable_path,))}
+    kept = [path for path in combined if not any(other != path and other in path.parents for other in combined)]
+    return tuple(sorted(kept))
 
 
 def _canonical_relative_path(entry: str) -> bool:
@@ -511,6 +558,7 @@ def derive_boundary_grant(
     provider_channel_writable: bool = False,
     authentication_path: Path | None = None,
     provider_executable_paths: Sequence[Path] = (),
+    automatic_provider_executable: Path | None = None,
     external_scratch: Path | None = None,
     tmp_size_bytes: int = execution_boundary.DEFAULT_TMP_SIZE_BYTES,
 ) -> BoundaryGrant:
@@ -526,6 +574,13 @@ def derive_boundary_grant(
     never named; a creation grant already inside a writable directory grant
     is dropped, since that directory grant covers it. Unsupported
     constellations are refused by name (`classify_writable_scope`).
+
+    ``automatic_provider_executable`` (WI-WFC-PROVIDER-BOUNDARY-004) is the
+    caller's already-resolved primary provider executable (``None`` when it
+    needs no provider-executable grant at all, e.g. already view-visible);
+    it seeds `automatic_provider_executable_paths`, kept on the grant's own
+    `provider_executable_automatic_paths` field, separate from the explicit
+    ``provider_executable_paths`` an operator named for a nonstandard case.
     """
     if mode not in BOUNDARY_MODES:
         raise BoundaryConfigurationError(f"unrecognised boundary mode: {mode!r}")
@@ -548,6 +603,9 @@ def derive_boundary_grant(
         creatable_repository_paths=creatable,
         readable_host_paths=readable_host_paths,
         provider_executable_paths=tuple(provider_executable_paths) if mode == BUBBLEWRAP else (),
+        provider_executable_automatic_paths=(
+            automatic_provider_executable_paths(automatic_provider_executable) if mode == BUBBLEWRAP else ()
+        ),
         provider_channel=provider_channel if mode == BUBBLEWRAP else None,
         provider_channel_writable=provider_channel_writable,
         external_scratch=external_scratch,
@@ -696,7 +754,15 @@ def validate_grant(
         tmp_size_bytes=grant.tmp_size_bytes,
         staging_root=staging_root,
         creatable=tuple(repository / relative for relative in grant.creatable_repository_paths),
-        provider_executable_paths=grant.provider_executable_paths,
+        # The automatic and explicit origins are distinct on the grant
+        # (`BoundaryGrant.provider_executable_automatic_paths` versus
+        # `provider_executable_paths`) but validated identically here: every
+        # guardrail of this category applies the same way regardless of why
+        # an entry is present. Deduplicated in case an operator explicitly
+        # named exactly what was already derived automatically.
+        provider_executable_paths=tuple(dict.fromkeys(
+            (*grant.provider_executable_automatic_paths, *grant.provider_executable_paths)
+        )),
     )
 
 

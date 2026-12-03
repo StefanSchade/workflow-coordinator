@@ -12,7 +12,8 @@ import pytest
 
 from workflow_coordinator.execution_boundary import (
     BoundaryConfigurationError, EXTERNAL_SCRATCH_DESTINATION, GIT_FILE_MASK_SOURCE, Mount, MountMode,
-    build_argv, carry_back, discard_staging, probe_system_view, run, stage, validate,
+    build_argv, carry_back, derive_required_provider_resources, discard_staging, probe_system_view, run, stage,
+    validate,
 )
 from workflow_coordinator.git_facts import TrustedCommitError, trusted_commit
 from workflow_coordinator.model import CommitIntent
@@ -591,6 +592,75 @@ def test_provider_executable_missing_runtime_dependency_fails_closed_inside_the_
         provider_executable_paths=(script,),
     )
     result = run(boundary, [str(script)])
+    assert result.returncode != 0
+
+
+# -- WI-WFC-PROVIDER-BOUNDARY-004 --------------------------------------------
+#
+# The real Node-based package launcher shape the task names (a version
+# manager's `bin` entry, symlinked into an npm `node_modules` package, whose
+# entry script's shebang names its interpreter): narrows the D9 residual
+# above by deriving both the entry's own symlink chain (already handled) and
+# its two additional safely-determinable required resources
+# (`derive_required_provider_resources`) -- never a dependency walk, and no
+# operator-named `WFC_BOUNDARY_PROVIDER_EXECUTABLE_PATHS` entry.
+
+def test_provider_executable_node_based_package_launcher_runs_with_derived_resources_only(tmp_path):
+    """The entry's own shebang interpreter (`node`, a real, unmocked
+    resolution) is already reachable through the generated system view --
+    `derive_required_provider_resources` correctly derives nothing for it --
+    so only the enclosing npm package directory needs deriving, letting the
+    entry's sibling module load through `require()`."""
+    if shutil.which('node') is None:
+        pytest.skip('no node interpreter available on this host')
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    (repo / '.git').mkdir()
+    package = tmp_path / 'install' / 'lib' / 'node_modules' / '@openai' / 'codex-cli'
+    package.mkdir(parents=True)
+    (package / 'lib.js').write_text("module.exports = 'dependency-value';\n")
+    real = package / 'bin' / 'codex.js'
+    real.parent.mkdir()
+    real.write_text("#!/usr/bin/env node\nconsole.log(require('../lib.js'));\n")
+    real.chmod(0o755)
+    entry = tmp_path / 'install' / 'bin' / 'codex'
+    entry.parent.mkdir(parents=True)
+    entry.symlink_to(os.path.relpath(real, entry.parent))
+
+    derived = derive_required_provider_resources((entry,))
+    assert derived == (package,), derived  # node itself is view-visible; only the package directory is derived
+
+    scratch = Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)
+    boundary = validate(repo, [scratch], provider_executable_paths=(entry, *derived))
+    result = run(boundary, [str(entry)])
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == b'dependency-value\n'
+
+
+def test_provider_executable_node_based_package_launcher_fails_without_the_derived_package_directory(tmp_path):
+    """Necessity, not just sufficiency: granting the entry's own symlink
+    chain alone -- the pre-WI-WFC-PROVIDER-BOUNDARY-004 category -- leaves
+    the sibling module `require()`s unreachable, so the same real launch
+    fails inside the sandbox exactly as the accepted D9 residual describes."""
+    if shutil.which('node') is None:
+        pytest.skip('no node interpreter available on this host')
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    (repo / '.git').mkdir()
+    package = tmp_path / 'install' / 'lib' / 'node_modules' / 'codex-cli'
+    package.mkdir(parents=True)
+    (package / 'lib.js').write_text("module.exports = 'dependency-value';\n")
+    real = package / 'bin' / 'codex.js'
+    real.parent.mkdir()
+    real.write_text("#!/usr/bin/env node\nconsole.log(require('../lib.js'));\n")
+    real.chmod(0o755)
+    entry = tmp_path / 'install' / 'bin' / 'codex'
+    entry.parent.mkdir(parents=True)
+    entry.symlink_to(os.path.relpath(real, entry.parent))
+
+    scratch = Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)
+    boundary = validate(repo, [scratch], provider_executable_paths=(entry,))
+    result = run(boundary, [str(entry)])
     assert result.returncode != 0
 
 

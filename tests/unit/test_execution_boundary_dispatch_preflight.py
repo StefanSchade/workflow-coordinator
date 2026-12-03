@@ -26,7 +26,8 @@ from workflow_coordinator.model import (
     new_run,
 )
 from workflow_coordinator.operator import (
-    OperatorPreflightError, _boundary_authentication_path, _boundary_provider_executable_paths, run_serial_hops,
+    OperatorPreflightError, _automatic_provider_executable_candidate, _boundary_authentication_path,
+    _boundary_provider_executable_paths, run_serial_hops,
 )
 from workflow_coordinator.prompt import load_agent_operating_contract
 from workflow_coordinator.slice4 import register_checkout
@@ -430,6 +431,116 @@ def test_boundary_provider_executable_paths_reads_only_the_coordinator_process_e
     assert _boundary_provider_executable_paths() == (
         Path("/opt/codex/bin/codex"), Path("/opt/codex/lib/node_modules/codex-cli"),
     )
+
+
+# -- WI-WFC-PROVIDER-BOUNDARY-004: narrow automatic derivation ---------------
+
+def test_automatic_provider_executable_candidate_is_none_for_a_view_visible_executable(monkeypatch):
+    from workflow_coordinator import operator as operator_module
+
+    monkeypatch.setattr(operator_module.shutil, "which", lambda name: "/usr/bin/codex")
+    assert _automatic_provider_executable_candidate("codex") is None
+
+
+def test_automatic_provider_executable_candidate_is_none_for_an_unresolvable_executable(monkeypatch):
+    from workflow_coordinator import operator as operator_module
+
+    monkeypatch.setattr(operator_module.shutil, "which", lambda name: None)
+    assert _automatic_provider_executable_candidate("codex") is None
+
+
+def test_automatic_provider_executable_candidate_is_the_resolved_path_outside_the_view(monkeypatch, tmp_path):
+    from workflow_coordinator import operator as operator_module
+
+    install = tmp_path / "install" / "bin" / "codex"
+    install.parent.mkdir(parents=True)
+    install.write_text("data")
+    monkeypatch.setattr(operator_module.shutil, "which", lambda name: str(install))
+    assert _automatic_provider_executable_candidate("codex") == install
+
+
+def test_preflight_boundary_reuses_a_supplied_resolution_instead_of_resolving_again(
+    tmp_path, monkeypatch,
+):
+    """Checked-to-executed identity (WI-WFC-PROVIDER-BOUNDARY-004's task):
+    the production call site resolves `executable` exactly once per Hop and
+    passes that resolution through; an update to the host's `PATH` between
+    two independent `shutil.which` calls could otherwise check one
+    executable identity while granting or dispatching another."""
+    from workflow_coordinator import operator as operator_module
+
+    repository = _repository(tmp_path)
+    channel = tmp_path / "channel"
+    channel.mkdir()
+    auth = tmp_path / "auth"
+    auth.write_text("token")
+    entry = tmp_path / "install" / "bin" / "codex"
+    entry.parent.mkdir(parents=True)
+    entry.write_text("#!/bin/sh\n")
+    entry.chmod(0o755)
+
+    monkeypatch.setattr(
+        operator_module.subprocess, "run",
+        lambda *a, **k: subprocess.CompletedProcess(a[0] if a else [], 0, b"", b""),
+    )
+
+    def poisoned_which(name):
+        if name == "bwrap":
+            return "/usr/bin/bwrap"
+        raise AssertionError(f"shutil.which must not be called again for {name!r}")
+
+    monkeypatch.setattr(operator_module.shutil, "which", poisoned_which)
+    grant = operator_module.BoundaryGrant(
+        mode="bubblewrap", repository=repository, provider_channel=channel,
+        readable_host_paths=(auth,), provider_executable_automatic_paths=(entry,),
+    )
+    operator_module._preflight_boundary(grant, binding=None, executable="codex", resolved_executable=str(entry))
+
+
+def test_preflight_boundary_accepts_an_ordinary_installation_with_no_explicit_configuration(
+    tmp_path, monkeypatch,
+):
+    """The acceptance scenario WI-WFC-PROVIDER-BOUNDARY-004 names: an
+    ordinary provider installation outside the generated system view must
+    work with no `WFC_BOUNDARY_PROVIDER_EXECUTABLE_PATHS` at all -- the
+    narrow automatic derivation alone covers it, through the real grant-
+    derivation call site (`derive_boundary_grant`), not a hand-built grant."""
+    from workflow_coordinator import execution_launcher, operator as operator_module
+
+    repository = _repository(tmp_path)
+    channel = tmp_path / "channel"
+    channel.mkdir()
+    auth = tmp_path / "auth"
+    auth.write_text("token")
+    real = tmp_path / "install" / "lib" / "node_modules" / "codex-cli" / "cli.sh"
+    real.parent.mkdir(parents=True)
+    real.write_text("#!/bin/sh\n")
+    entry = tmp_path / "install" / "bin" / "codex"
+    entry.parent.mkdir(parents=True)
+    entry.symlink_to(real)
+
+    monkeypatch.setattr(
+        operator_module.subprocess, "run",
+        lambda *a, **k: subprocess.CompletedProcess(a[0] if a else [], 0, b"", b""),
+    )
+    monkeypatch.setattr(
+        operator_module.shutil, "which",
+        lambda name: str(entry) if name == "codex" else "/usr/bin/bwrap",
+    )
+    monkeypatch.delenv("WFC_BOUNDARY_PROVIDER_EXECUTABLE_PATHS", raising=False)
+    automatic = operator_module._automatic_provider_executable_candidate("codex")
+    assert automatic == entry
+    grant = execution_launcher.derive_boundary_grant(
+        mode="bubblewrap", repository=repository, authorized_scope=(), provider_channel=channel,
+        authentication_path=auth, automatic_provider_executable=automatic,
+        provider_executable_paths=_boundary_provider_executable_paths(),
+    )
+    assert grant.provider_executable_paths == ()
+    # The entry plus the automatically-derived enclosing npm package
+    # directory (the `node_modules/codex-cli` shape the fixture already
+    # names): no operator configuration named either.
+    assert grant.provider_executable_automatic_paths == tuple(sorted((entry, real.parent)))
+    operator_module._preflight_boundary(grant, binding=None, executable="codex")
 
 
 def test_preflight_boundary_accepts_a_provider_executable_covered_by_its_own_symlink_chain(tmp_path, monkeypatch):

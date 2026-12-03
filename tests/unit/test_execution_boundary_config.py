@@ -6,10 +6,11 @@ from unittest.mock import patch
 
 import pytest
 
+from workflow_coordinator import execution_boundary as execution_boundary_module
 from workflow_coordinator.execution_boundary import (
     BoundaryConfigurationError, EXTERNAL_SCRATCH_DESTINATION, GIT_FILE_MASK_SOURCE, PROBE_COMMAND, Mount,
-    MountMode, build_argv, carry_back, discard_staging, probe_system_view_argv,
-    provider_executable_targets, run, stage, validate,
+    MountMode, build_argv, carry_back, derive_required_provider_resources, discard_staging,
+    probe_system_view_argv, provider_executable_targets, run, stage, validate,
 )
 
 
@@ -965,15 +966,40 @@ def test_provider_executable_path_cannot_overlap_the_provider_authentication_pat
         validate(repo, [scratch], readable_host_paths=(auth,), provider_executable_paths=(auth,))
 
 
-def test_provider_executable_paths_cannot_overlap_one_another(tmp_path: Path):
+def test_provider_executable_paths_may_nest_one_inside_another(tmp_path: Path):
+    """Changed deliberately with WI-WFC-PROVIDER-BOUNDARY-004 (was
+    ``..._cannot_overlap_one_another``): H002's own non-blocking suggestion
+    ("permitting a hop or final target nested inside another named
+    directory entry would make the primary target shape directly
+    expressible") is now the behavior -- naming a package directory
+    alongside a file inside it is containment, not an accidental double
+    grant: the directory entry's whole subtree is already reachable by
+    design (ch01's "for a directory, everything under it"), and this is
+    exactly the shape `derive_required_provider_resources` derives
+    automatically for a version-manager `bin` entry resolving into an npm
+    package. No longer refused; both are accepted and both appear in the
+    validated boundary."""
     repo = _repo(tmp_path)
     install_dir = tmp_path / 'install'
     install_dir.mkdir()
     binary = install_dir / 'codex'
     binary.write_text('data')
     scratch = Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)
-    with pytest.raises(BoundaryConfigurationError, match='overlap one another'):
-        validate(repo, [scratch], provider_executable_paths=(install_dir, binary))
+    boundary = validate(repo, [scratch], provider_executable_paths=(install_dir, binary))
+    assert boundary.provider_executable_paths == tuple(sorted((install_dir, binary), key=str))
+
+
+def test_provider_executable_paths_cannot_name_the_same_path_twice(tmp_path: Path):
+    """What the relaxation above does not permit: a literal duplicate --
+    the same path named twice -- is still refused by name, as a meaningless
+    repetition rather than a legitimate containment."""
+    repo = _repo(tmp_path)
+    binary = tmp_path / 'install' / 'codex'
+    binary.parent.mkdir(parents=True)
+    binary.write_text('data')
+    scratch = Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)
+    with pytest.raises(BoundaryConfigurationError, match='name the same path twice'):
+        validate(repo, [scratch], provider_executable_paths=(binary, binary))
 
 
 def test_provider_executable_destination_cannot_overlap_the_generated_system_view(tmp_path: Path):
@@ -1073,3 +1099,184 @@ def test_provider_executable_symlinked_final_component_still_accepted(tmp_path: 
     scratch = Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)
     boundary = validate(repo, [scratch], provider_executable_paths=(entry,))
     assert boundary.provider_executable_paths == (entry,)
+
+
+# -- WI-WFC-PROVIDER-BOUNDARY-004 --------------------------------------------
+#
+# The HOME-symlink bypass H005 recorded as a non-blocking observation
+# (`_check_provider_executable_not_broad` compared against the literal,
+# possibly-symlinked ``$HOME`` rather than its own canonical form), and the
+# narrow automatic derivation of a provider executable's own additionally
+# required host resources (a scripted entry's shebang interpreter, an npm
+# package's enclosing directory) that lets an ordinary installation work
+# without any operator-named `WFC_BOUNDARY_PROVIDER_EXECUTABLE_PATHS` entry.
+
+def test_provider_executable_path_cannot_alias_the_whole_home_directory_via_a_symlinked_home(
+    tmp_path: Path, monkeypatch,
+):
+    """WI-WFC-PROVIDER-BOUNDARY-003 H005's non-blocking observation, fixed
+    here: on a host where ``$HOME`` is itself reached through a symlink,
+    naming the *canonical* ``~/.local`` directly -- never through the
+    symlinked directory component itself, which
+    ``test_provider_executable_path_cannot_alias_the_whole_home_directory_via_a_symlinked_directory``
+    already refuses -- used to bypass the whole-home-directory guardrail
+    entirely, because it compared against the literal, unresolved
+    ``Path.home()`` rather than its own canonical form. It is the same inode
+    as the literal ``$HOME`` and must be refused the same way."""
+    repo = _repo(tmp_path)
+    real_home = tmp_path / 'export' / 'home' / 'u'
+    real_home.mkdir(parents=True)
+    (real_home / '.local').mkdir()
+    linked_home = tmp_path / 'home' / 'u'
+    linked_home.parent.mkdir(parents=True)
+    linked_home.symlink_to(real_home)
+    monkeypatch.setattr(Path, 'home', lambda: linked_home)
+    scratch = Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)
+    with pytest.raises(BoundaryConfigurationError, match='whole home directory'):
+        validate(repo, [scratch], provider_executable_paths=(real_home,))
+    with pytest.raises(BoundaryConfigurationError, match='whole home directory'):
+        validate(repo, [scratch], provider_executable_paths=(real_home / '.local',))
+
+
+def test_derive_required_provider_resources_resolves_an_absolute_shebang_interpreter(tmp_path: Path):
+    """The accepted D9 residual WI-WFC-PROVIDER-BOUNDARY-003 recorded (a
+    scripted launcher's interpreter is never auto-discovered) is narrowed
+    here: an absolute shebang interpreter outside the generated system view
+    is a safely-determinable required resource, named exactly as
+    ``execve(2)`` itself would resolve it -- never followed beyond that one
+    fact."""
+    interpreter = tmp_path / 'opt' / 'runtime' / 'bin' / 'interpreter'
+    interpreter.parent.mkdir(parents=True)
+    interpreter.write_text('fake interpreter')
+    interpreter.chmod(0o755)
+    entry = tmp_path / 'install' / 'bin' / 'codex'
+    entry.parent.mkdir(parents=True)
+    entry.write_text(f'#!{interpreter}\nprint("unreachable")\n')
+    entry.chmod(0o755)
+    assert derive_required_provider_resources((entry,)) == (interpreter,)
+
+
+def test_derive_required_provider_resources_resolves_an_env_indirected_interpreter(tmp_path: Path, monkeypatch):
+    """The ``#!/usr/bin/env NAME`` form (the real Codex/npm shape this
+    Commission's task names: a Node-based package launcher) is resolved by
+    name on the Coordinator's own ``PATH`` -- never the confined process's --
+    exactly as ``env`` itself would resolve it."""
+    interpreter = tmp_path / 'nvm' / 'versions' / 'node' / 'v22.23.2' / 'bin' / 'node'
+    interpreter.parent.mkdir(parents=True)
+    interpreter.write_text('fake node')
+    interpreter.chmod(0o755)
+    monkeypatch.setattr(
+        execution_boundary_module.shutil, 'which',
+        lambda name: str(interpreter) if name == 'node' else None,
+    )
+    entry = tmp_path / 'install' / 'bin' / 'codex'
+    entry.parent.mkdir(parents=True)
+    entry.write_text('#!/usr/bin/env node\nconsole.log("unreachable")\n')
+    entry.chmod(0o755)
+    assert derive_required_provider_resources((entry,)) == (interpreter,)
+
+
+def test_derive_required_provider_resources_skips_a_view_visible_interpreter(tmp_path: Path, monkeypatch):
+    """An interpreter that already resolves inside the generated system view
+    (the real, common case for ``python3``/``sh`` and often ``node`` too)
+    needs no provider-executable grant at all -- `validate()` would refuse
+    naming one there as overlapping the generated system view -- so it is
+    never returned as a candidate."""
+    monkeypatch.setattr(
+        execution_boundary_module.shutil, 'which',
+        lambda name: '/usr/bin/node' if name == 'node' else None,
+    )
+    entry = tmp_path / 'install' / 'bin' / 'codex'
+    entry.parent.mkdir(parents=True)
+    entry.write_text('#!/usr/bin/env node\nconsole.log("unreachable")\n')
+    entry.chmod(0o755)
+    assert derive_required_provider_resources((entry,)) == ()
+
+
+def test_derive_required_provider_resources_skips_an_interpreter_reachable_only_via_a_bin_symlink_alias(
+    tmp_path: Path, monkeypatch,
+):
+    """On a merged-``/usr`` host ``/bin`` is itself a symlink to ``/usr/bin``,
+    and `_system_view_args` recreates that symlink rather than a second
+    bind; a literal ``/bin/sh`` interpreter token is therefore already
+    reachable because its own realpath lies under the ``/usr`` bind, not
+    because ``/bin`` is separately one of the generated roots -- comparing
+    the literal candidate against the roots' own realpath would miss this."""
+    monkeypatch.setattr(execution_boundary_module.shutil, 'which', lambda name: '/bin/sh' if name == 'sh' else None)
+    entry = tmp_path / 'install' / 'bin' / 'codex'
+    entry.parent.mkdir(parents=True)
+    entry.write_text('#!/usr/bin/env sh\necho unreachable\n')
+    entry.chmod(0o755)
+    assert derive_required_provider_resources((entry,)) == ()
+
+
+def test_derive_required_provider_resources_skips_an_unresolvable_interpreter(tmp_path: Path):
+    """A shebang interpreter that cannot be resolved on this host at all
+    (the accepted D9 residual: the operator did not also authorize it) is
+    silently skipped here, not raised -- `validate()`'s own guardrails never
+    see a nonexistent candidate, and the launch still fails closed inside
+    the sandbox exactly as before, now for a genuinely unresolvable case."""
+    entry = tmp_path / 'install' / 'bin' / 'codex'
+    entry.parent.mkdir(parents=True)
+    entry.write_text('#!/opt/does-not-exist/bin/missing-interpreter\nprint("unreachable")\n')
+    entry.chmod(0o755)
+    assert derive_required_provider_resources((entry,)) == ()
+
+
+def test_derive_required_provider_resources_is_empty_for_a_plain_native_binary(tmp_path: Path):
+    """The other real installation shape this Commission's task names: a
+    native, versioned executable with no shebang and no ``node_modules``
+    path component needs no additional derived resource at all -- its own
+    symlink chain (already handled by `validate()`/`build_argv()` directly)
+    is everything an ordinary Claude-shaped install needs."""
+    entry = tmp_path / 'install' / 'bin' / 'claude'
+    entry.parent.mkdir(parents=True)
+    entry.write_bytes(b'\x7fELF fake native binary data')
+    entry.chmod(0o755)
+    assert derive_required_provider_resources((entry,)) == ()
+
+
+def test_derive_required_provider_resources_finds_the_enclosing_npm_package_directory(tmp_path: Path):
+    """npm's own fixed install-layout convention, including the scoped
+    form: the enclosing package directory -- never anything that package
+    itself ``require()``s -- is a safely-determinable required resource for
+    an entry resolving inside it."""
+    package = tmp_path / 'install' / 'lib' / 'node_modules' / '@openai' / 'codex-cli'
+    (package / 'bin').mkdir(parents=True)
+    entry = package / 'bin' / 'cli.js'
+    entry.write_text('// entry\n')
+    assert derive_required_provider_resources((entry,)) == (package,)
+
+
+def test_derive_required_provider_resources_does_not_derive_above_the_package_root_itself(tmp_path: Path):
+    """Naming the package root itself (or anything above it) derives
+    nothing further -- the rule only ever narrows to the one package the
+    entry already lies inside, never widens past it."""
+    package = tmp_path / 'install' / 'lib' / 'node_modules' / 'codex-cli'
+    package.mkdir(parents=True)
+    assert derive_required_provider_resources((package,)) == ()
+    above = package.parent
+    assert derive_required_provider_resources((above,)) == ()
+
+
+def test_derive_required_provider_resources_combines_interpreter_and_package_root(tmp_path: Path, monkeypatch):
+    """The realistic Node-based package launcher shape: both derived facts
+    at once, for the one entry naming the version-manager-shaped ``bin``
+    symlink into the package."""
+    interpreter = tmp_path / 'nvm' / 'versions' / 'node' / 'v22.23.2' / 'bin' / 'node'
+    interpreter.parent.mkdir(parents=True)
+    interpreter.write_text('fake node')
+    interpreter.chmod(0o755)
+    monkeypatch.setattr(
+        execution_boundary_module.shutil, 'which',
+        lambda name: str(interpreter) if name == 'node' else None,
+    )
+    package = tmp_path / 'install' / 'lib' / 'node_modules' / 'codex-cli'
+    package.mkdir(parents=True)
+    real = package / 'bin' / 'codex.js'
+    real.parent.mkdir()
+    real.write_text('#!/usr/bin/env node\nconsole.log("unreachable")\n')
+    entry = tmp_path / 'install' / 'bin' / 'codex'
+    entry.parent.mkdir(parents=True)
+    entry.symlink_to(real)
+    assert derive_required_provider_resources((entry,)) == tuple(sorted((interpreter, package)))

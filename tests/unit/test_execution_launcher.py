@@ -8,9 +8,9 @@ from workflow_coordinator.execution_boundary import BoundaryConfigurationError
 from workflow_coordinator.execution_launcher import (
     CREATE_FILE, DURABLE_ARTIFACT_DIRECTORY, EXISTING_DIRECTORY, EXISTING_FILE,
     AbsentWritableScopeEntryError, BoundaryGrant, LaunchPlan, StartedSignal, UnsupportedScopeEntryError,
-    classify_writable_scope, close_started_signal_write_end, derive_boundary_grant, direct_grant, finish,
-    normalized_writable_scope, open_started_signal, prepare, prepare_bubblewrap, prepare_direct, provider_started,
-    validate_grant,
+    automatic_provider_executable_paths, classify_writable_scope, close_started_signal_write_end,
+    derive_boundary_grant, direct_grant, finish, normalized_writable_scope, open_started_signal, prepare,
+    prepare_bubblewrap, prepare_direct, provider_started, validate_grant,
 )
 
 
@@ -279,6 +279,96 @@ def test_validate_grant_passes_provider_executable_paths_through_to_the_boundary
     )
     boundary = validate_grant(grant)
     assert boundary.provider_executable_paths == (install,)
+
+
+# -- WI-WFC-PROVIDER-BOUNDARY-004: narrow automatic derivation, distinct from --
+# -- the explicit, operator-named `provider_executable_paths` above. ---------
+
+def test_automatic_provider_executable_paths_is_empty_for_none():
+    """`None` means the caller already decided no grant is needed (an
+    already view-visible provider, or one that did not resolve at all,
+    which the boundary preflight names separately)."""
+    assert automatic_provider_executable_paths(None) == ()
+
+
+def test_automatic_provider_executable_paths_includes_the_entry_itself(tmp_path: Path):
+    install = tmp_path / "install" / "bin" / "claude"
+    install.parent.mkdir(parents=True)
+    install.write_bytes(b"\x7fELF fake native binary")
+    install.chmod(0o755)
+    assert automatic_provider_executable_paths(install) == (install,)
+
+
+def test_automatic_provider_executable_paths_adds_a_derived_npm_package_root(tmp_path: Path):
+    """The Node-based package launcher shape this Commission's task names,
+    reached through a separate `bin` symlink hop outside the package: the
+    automatic entry alone would leave sibling package resources
+    unreachable; the derived package root closes that."""
+    package = tmp_path / "install" / "lib" / "node_modules" / "codex-cli"
+    real = package / "bin" / "cli.js"
+    real.parent.mkdir(parents=True)
+    real.write_text("// entry\n")
+    entry = tmp_path / "install" / "bin" / "codex"
+    entry.symlink_to(real)
+    assert automatic_provider_executable_paths(entry) == tuple(sorted((entry, package)))
+
+
+def test_automatic_provider_executable_paths_drops_an_entry_already_covered_by_its_derived_package_root(
+    tmp_path: Path,
+):
+    """The npm-global-install shape with no separate `bin` symlink hop: the
+    resolved entry itself lies directly inside the derived package
+    directory. Naming both would make `validate()`'s own guardrail against
+    two *operator*-named overlapping entries fire on this automatically-
+    derived, purely-containing pair -- so the entry is dropped and the
+    package directory's own grant (whose whole subtree is already reachable)
+    covers it instead."""
+    package = tmp_path / "install" / "lib" / "node_modules" / "codex-cli"
+    package.mkdir(parents=True)
+    entry = package / "cli.js"
+    entry.write_text("// entry\n")
+    assert automatic_provider_executable_paths(entry) == (package,)
+
+
+def test_derive_boundary_grant_bubblewrap_mode_derives_automatic_provider_executable_paths(tmp_path: Path):
+    """Distinct from the explicit `provider_executable_paths` field: an
+    automatically-selected provider needs no operator-named entry at all."""
+    install = tmp_path / "install" / "bin" / "codex"
+    install.parent.mkdir(parents=True)
+    install.write_text("data")
+    grant = derive_boundary_grant(
+        mode="bubblewrap", repository=tmp_path, authorized_scope=(),
+        automatic_provider_executable=install,
+    )
+    assert grant.provider_executable_automatic_paths == (install,)
+    assert grant.provider_executable_paths == ()
+
+
+def test_derive_boundary_grant_direct_mode_carries_no_automatic_provider_executable_paths(tmp_path: Path):
+    install = tmp_path / "install" / "bin" / "codex"
+    install.parent.mkdir(parents=True)
+    install.write_text("data")
+    grant = derive_boundary_grant(
+        mode="direct", repository=tmp_path, authorized_scope=(),
+        automatic_provider_executable=install,
+    )
+    assert grant.provider_executable_automatic_paths == ()
+
+
+def test_validate_grant_combines_automatic_and_explicit_provider_executable_paths(tmp_path: Path):
+    (tmp_path / '.git').mkdir()
+    automatic = tmp_path.parent / "automatic" / "claude"
+    automatic.parent.mkdir(parents=True)
+    automatic.write_text("data")
+    explicit = tmp_path.parent / "explicit" / "codex"
+    explicit.parent.mkdir(parents=True)
+    explicit.write_text("data")
+    grant = BoundaryGrant(
+        mode="bubblewrap", repository=tmp_path,
+        provider_executable_automatic_paths=(automatic,), provider_executable_paths=(explicit,),
+    )
+    boundary = validate_grant(grant)
+    assert set(boundary.provider_executable_paths) == {automatic, explicit}
 
 
 def test_prepare_bubblewrap_refuses_a_populated_writable_host_paths(tmp_path: Path):
