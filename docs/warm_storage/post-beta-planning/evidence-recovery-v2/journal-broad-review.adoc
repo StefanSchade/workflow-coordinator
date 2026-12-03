@@ -7,8 +7,9 @@ This record changes no product code and no test.
 
 WorkItem:: `WI-WFC-EVIDENCE-RECOVERY-JOURNAL-001`
 Run:: `RUN-44d787d525114b83bebea0033d191a92`
-Hops recorded here:: `H002` (broad review, changes required) and `H005` (renewed
-broad review of the whole slice, changes required)
+Hops recorded here:: `H002` (broad review, changes required), `H005` (renewed
+broad review of the whole slice, changes required) and `H008` (renewed broad
+review of the whole slice, accept)
 Baseline:: the Commission task and acceptance text; this dossier's
 `persistence-checkpoint.adoc` (the `Journal.append` exposure row, the durability
 ordering rules O1 and O2, and assumption A1); the pre-existing published
@@ -487,3 +488,183 @@ to A5, E1 to E9; the `JournalError` catch sites and `.seq` consumers in
 and `frontdoor/prepare_checkout.py`; `git diff --name-status 726d09d3..08e8db83`,
 which confirms the slice changed exactly `journal.py`, the new test file and the
 two review records, and touched no existing test.
+
+[[h008]]
+== Verdict — `H008`, renewed broad review: accept
+
+Invocation:: `INV-e296b2287a7e409f95fbf5796da96c7a`
+Review base HEAD:: `704f0c270687182c1fb89f34a9f8227d9b7c5aa4`
+Under review:: the whole slice, `726d09d3..704f0c27` — `frontdoor/journal.py`
+(+254/-64), the new `tests/unit/test_evidence_journal_durability.py` (+534) and
+the two review records — not only `H006`'s correction
+Findings:: no blocking Finding. `H002`'s <<b1>> and `H005`'s <<b2>> are both
+confirmed corrected, by execution. Two new non-blocking observations
+(<<n9>>, <<n10>>); `N1` to `N3` and `N5` to `N7` stand; `N4` and `N8` are
+materially closed by `H006` as a side effect (<<h008-residue>>)
+Method:: targeted execution against the committed module, including real
+multi-process concurrency (<<h008-evidence>>)
+
+*Accept.* `H006` implemented <<b2>>'s remedy 2 — the one this record recommended
+as the better lasting result — rather than its minimum remedy 1, and it
+implemented it as described: `append` opens the journal once
+(`journal.py:391`), takes a blocking exclusive `flock` on that one descriptor
+(`:393`), and performs the repair-read, the scan, the truncate, the frame write
+and the `fsync` inside that one critical section (`:395-401`), releasing in
+`finally` (`:403`) and closing in an outer `finally` (`:405`). The size-recheck
+guard whose published guarantee <<b2>> reproduced to be false is gone, the
+second descriptor is gone, and the docstrings (`:35-52`, `:356-361`, `:374-388`)
+now claim exactly what the lock delivers: not "the race is detected" but "the
+race cannot occur". That is a smaller mechanism than what it replaced, not a
+larger one, and it makes "only the physically last record may be torn"
+structural instead of probabilistic.
+
+What I verified by running it, not by reading it (details in
+<<h008-evidence>>): twelve two-thread trials of <<b2>>'s destructive shape (one
+complete record, a crash-torn tail, two appenders racing the repair) kept every
+record in every trial, with unique contiguous `seq`; *six real, separately
+forked processes* appending across a torn tail kept all six plus the
+pre-existing record, `seq` 1 to 7, the tail repaired exactly once; `append`
+genuinely waits on a journal `flock` held by an independent open file
+description and performs *no* truncate while it waits; and a `SIGKILL`ed holder
+releases the lock, so the new blocking wait introduces no stale-lock deadlock
+after the crash this slice exists for. I could not produce any interleaving in
+which a complete, acknowledged record was lost.
+
+Everything the two earlier verdicts found sound is unchanged: the on-disk
+format, the external API, the `seq`/`ts` semantics, the lock functions and the
+ownership-lock contract, the read rule's discrimination between a torn tail and
+corruption, and the pre-existing `test_lifecycle_journal.py`, which the slice
+still does not touch. `git diff --name-status 726d09d3..704f0c27` is exactly
+`journal.py`, the new test file and the two review records. No Hop record
+schema is decided anywhere in the slice, and no withheld authority was used.
+
+[[h008-residue]]
+== Standing observations after `H006`
+
+`N4` (`append` read and scanned the journal twice per record) is *closed*: the
+locked repair-read now also supplies the record count, so `seq` is
+`len(records) + 1` from that one read (`journal.py:395-396`) and `_next_seq` is
+gone. `N8` (two lock-free appenders can stamp the same `seq`) is closed for
+concurrent appenders as a side effect of the same change: `seq` is now derived
+and written inside one exclusive critical section, which the six-process run
+confirms (`seq` 1 to 7, no duplicate). The residue `N8` named is narrower and
+pre-existing — a `seq` value belonging to a *torn, never-acknowledged* record is
+reused by the next append, which no reader ever replayed.
+
+`N1` (two parsers for one frame grammar), `N2` (the tail probe is quadratic in
+an unparsable tail), `N3` (caller-controlled payloads can in principle contain
+frame-looking bytes), `N5` (no operator remedy documented for the hard-refusal
+state) and `N6` (the Operator Manual's "append-only" wording) stand as written;
+none is a defect in this slice and `N5`/`N6` are outside its scope. `N7` stands
+and I re-confirmed both halves of it at this HEAD: a high-bit flip inside the
+digest field still raises a bare `UnicodeDecodeError` from `journal.py:303`
+rather than a `JournalError`, and `git show 726d09d3:…/journal.py` carries the
+identical unguarded `decode("ascii")` at its line 208 — pre-existing, not
+widened, still a loud refusal that loses no record, with a one-line remedy for
+whoever next owns this module.
+
+== New non-blocking observations (`H008`)
+
+[[n9]]
+*N9 — the repair ends the "nothing already written ever changes" property that
+made lock-free readers safe.* `read_all` takes no lock (`journal.py:409-416`),
+and `Path.read_bytes` reaches the file through at least two `read` syscalls (a
+sized read, then an EOF-confirming read). Before this slice no writer ever
+shortened or rewrote a byte, so any such split read could only ever yield a
+*prefix-consistent* view, and a reader was therefore safe without a lock. The
+torn-tail repair breaks that: bytes at and after `valid_length` can now be
+truncated and rewritten under a reader's feet. Reproduced at this HEAD: with one
+complete record plus a crash-torn tail on disk, a reader that performs exactly
+those two reads with one repairing `append` in between obtains a 346-byte splice
+of pre-repair and post-repair content, and `read_all`'s scan of it raises
+`JournalCorruptionError: missing record terminator` — while the file on disk is
+perfectly healthy and scans to `['alpha', 'gamma']`.
+
+Why this is an observation and not a Finding: the direction is fail-closed, not
+loss. The valid prefix below `valid_length` is never rewritten, so every
+*acknowledged* record is always returned correctly or not at all; the only bytes
+a reader can misread are a torn tail no reader would have replayed and a frame
+whose `append` has not yet returned — and missing an in-flight record is
+baseline behaviour for an unlocked reader, unchanged by this slice. The module
+docstring (`:46-52`) already names this case ("or inspected mid-repair") and
+states that `read_all` fails closed in it, so nothing is published that the code
+does not do. The cost is a transient, spurious corruption refusal in a narrow
+window (a crash-torn tail must exist, a repairing `append` must be in flight,
+and the reader's two reads must straddle it) and it needs no new mechanism to
+remove: `read_all` could take `LOCK_SH` on the same descriptor it reads, which
+would restore the old property exactly and delete this whole paragraph's
+reasoning. That is a change of its own, with its own test, and the task's
+acceptance criteria do not ask for it; it belongs to the R-2 reuse decision,
+which will multiply both readers and writers.
+
+[[n10]]
+*N10 — the wait is now unbounded where it used to be absent.* Every `append`
+takes a blocking `LOCK_EX`, so a holder that stalls inside the critical section
+(a stopped process, a hung `fsync`) blocks every other appender of that
+checkout's journal for as long as it stalls, where before each appender always
+proceeded. This is the right trade — `LOCK_NB`-and-refuse would discard a
+journal fact to avoid a wait, which is the opposite of what this WorkItem is
+for — and `H006` made the choice explicitly and documented it (`:383-387`). It
+is also crash-safe, which I checked rather than assumed: a `SIGKILL`ed holder's
+lock is released by the kernel and the next appender proceeds. Two properties
+bound the exposure and are worth having on the record: the critical section
+contains no `subprocess` call and no ownership-lock acquisition, so no lock
+ordering and no engine lifetime is involved; and the descriptor is
+non-inheritable (PEP 446, confirmed), so a spawned child cannot carry the
+journal lock away even if one were spawned. Both stop being self-evident if
+Hop records add appenders or longer critical sections, which is why this is
+written down here.
+
+[[h008-evidence]]
+== Method and limits of this review (`H008`)
+
+*Executed against the committed module at `704f0c27`,* through single-command
+Python invocations importing `frontdoor.journal` unchanged from the working
+tree, with all scratch files outside the repository:
+
+* <<b2>>'s shape, twelve two-thread trials: one complete record, a crash-torn
+  tail (a full frame minus seven bytes), then two threads calling `append`
+  concurrently. All twelve kept `[('alpha',1),('beta',2),('gamma',3)]` up to the
+  expected ordering of the two racing records; no trial lost a record, raised,
+  or produced a duplicate `seq`.
+* *Real multi-process concurrency,* six `fork`ed children appending across the
+  same torn tail: result `[('alpha',1),('w0',2),…,('w5',7)]` — all seven
+  records, unique contiguous `seq`, the torn tail repaired exactly once. This is
+  the deployment shape (separate processes, separate open file descriptions),
+  not only threads.
+* *The lock is load-bearing, not incidental.* Holding `LOCK_EX` on the journal
+  from an independent descriptor while a concurrent `append` runs: the appender
+  does not complete (`blocked=True`) *and* the torn tail is still untruncated
+  (`size unchanged=True`) for the whole time the lock is held; on release it
+  repairs and appends correctly. So serialization is proved, not merely
+  observed not to have raced.
+* *Crash of a lock holder.* A `fork`ed holder of the journal `flock`, `SIGKILL`ed
+  while an `append` is blocked on it: the lock is released and the blocked
+  `append` completes, `[('alpha',1),('beta',2)]`.
+* *<<n9>>'s reader splice,* as described in <<n9>> — the one new exposure this
+  review found, reproduced.
+* *<<n7>> at this HEAD and at the `726d09d3` baseline,* as described in
+  <<h008-residue>>.
+
+*Not executed.* `pytest` is still not importable in this sandbox, so the new
+test module was again read rather than run as a suite (`H005` ran all 17 of its
+tests through a shim at `08e8db83`; `H006` added two more, and I read both).
+Writing a multi-statement harness file was refused by this session's approval
+gate, so the probes above are single-command invocations, which is why they are
+targeted rather than broad. The Commission's declared gates — `lint`,
+`format-check`, `task-check`, `docs-render` — are prepared and executed by the
+Coordinator and are authoritative for those gates; nothing in this record
+substitutes for them, and this file's AsciiDoc markup was checked by reading.
+No power-loss behaviour was tested or claimed (dossier A2, E9): every
+reproduction above kills or interleaves processes only, after the bytes in
+question were already `fsync`ed. Nothing in the product tree was modified by
+this review.
+
+*Read in full at `704f0c27`.* `frontdoor/journal.py`; the whole new test module;
+both review records; `git diff 726d09d3..704f0c27` in all four files; every
+journal writer and reader in the product (`grep` for `journal_path`,
+`journal.jsonl`, `Journal(` across `src/` — `lifecycle.py:2046`,
+`postrun.py:289`, `preservation.py:142` construct one, `prepare_checkout.py:658`
+only tests existence, and nothing anywhere writes the file except
+`Journal.append`, which is what makes the new lock complete rather than
+partial); and `tests/unit/test_lifecycle_journal.py`, unchanged by the slice.
