@@ -7,7 +7,8 @@ This record changes no product code and no test.
 
 WorkItem:: `WI-WFC-EVIDENCE-RECOVERY-JOURNAL-001`
 Run:: `RUN-44d787d525114b83bebea0033d191a92`
-Hops recorded here:: `H002` (broad review, changes required)
+Hops recorded here:: `H002` (broad review, changes required) and `H005` (renewed
+broad review of the whole slice, changes required)
 Baseline:: the Commission task and acceptance text; this dossier's
 `persistence-checkpoint.adoc` (the `Journal.append` exposure row, the durability
 ordering rules O1 and O2, and assumption A1); the pre-existing published
@@ -288,3 +289,201 @@ markup was checked by reading only.
 
 This review record is not registered in the dossier's `README.adoc` or
 `implementation-status.adoc`, which are outside this Hop's authorized scope.
+
+[[h005]]
+== Verdict — `H005`, renewed broad review: changes required
+
+Invocation:: `INV-4bd02316fb704447935fbb5645aea36a`
+Review base HEAD:: `08e8db8331948d775802242ba7b7bdf9083f3d5e`
+Under review:: the whole slice, `726d09d3..08e8db83` — `frontdoor/journal.py`
+(+299/-56), the new `tests/unit/test_evidence_journal_durability.py` (+455) and
+the two review records — not only `H003`'s correction
+Findings:: one blocking Finding (<<b2>>) and two new non-blocking observations
+(<<n7>>, <<n8>>); `H002`'s <<b1>> is confirmed corrected, `N1` to `N6` stand
+Method:: unlike `H002` and the focused review, this Hop *executed* the committed
+code and tests (<<h005-evidence>>)
+
+*Changes required*, on a narrower point than `H002`'s and with a smaller
+minimum remedy.
+
+What is now settled by execution rather than by reading. Both journal test
+modules pass in full against the committed `journal.py` — the 17 new durability
+tests, including the real `SIGKILL`ed subprocess, and the 17 pre-existing
+`test_lifecycle_journal.py` tests, which the slice never touched — as do
+`test_lifecycle_crash_matrix.py` (22) and `test_candidate_preservation.py` (18),
+the two modules that exercise the lifecycle's own crash and lock-free-append
+paths. `H002`'s <<b1>> is genuinely corrected: with a concurrent appender hooked
+in between the repair's read and its truncate, `append` raises `JournalError`,
+calls no `os.ftruncate`, and the concurrent record survives (reproduced
+directly, and again through the committed regression test). A 3000-case
+mutation fuzz of a three-record journal found no non-termination and, decisively
+for the acceptance text, *no case in which a record that `read_all` had just
+replayed was missing after a subsequent `append`* — the "never discard valid
+records" property holds for every single-writer shape I could generate.
+
+The blocking defect is what remains of <<b1>>'s invariant under concurrency.
+`H002` recommended the size-recheck guard and asserted that its "residual
+outcome becomes a refusal instead of silent destruction". That assertion is
+wrong, and the committed docstrings publish it as a guarantee
+(`journal.py:41-43`, `:360-365`). A check-then-truncate cannot be made safe by
+re-reading a *size*: the guard refuses whenever the concurrent writer changed
+the file's net length, and silently destroys that writer's complete, `fsync`ed,
+already-acknowledged record whenever the net change happens to be zero — which
+is exactly what a second appender performing the same torn-tail repair and then
+appending a frame as long as the torn tail does. I reproduced that case against
+the committed code (<<b2>>). Nothing else in the slice is in question.
+
+[[b2]]
+== Blocking finding — the repair's safety claim is false for a net-size-neutral concurrent writer
+
+*Invariant.* The torn-tail repair never silently removes a complete, durable
+record (task: "never discard valid records"; acceptance: "without data loss";
+dossier O2, `persistence-checkpoint.adoc:324-326`: "No complete record is ever
+removed or rewritten"), and the guarantee the repair is published under states
+what the code actually guarantees.
+
+*What the code claims.* The module docstring (`journal.py:35-43`) states that
+because not every appender holds the ownership lock, "the repair cannot assume
+it is the only writer: it reads, re-scans and re-checks the file's size through
+one open descriptor immediately before truncating, and raises `JournalError`
+instead of truncating if the file grew in that window, *so a concurrent
+writer's complete, durable append is refused into visibility rather than
+silently discarded*". `_repair_torn_tail` repeats it (`:360-365`): "To turn
+that race into a refusal rather than silent data loss...".
+
+*What it does.* `:377-383` compares `os.fstat(fd).st_size` against `len(raw)`
+and refuses on any difference; `:384` truncates otherwise. The comparison is a
+length, not an identity, and `os.ftruncate` is unconditional. A concurrent
+writer whose *net* effect on the file length is zero passes the guard
+unnoticed.
+
+*Reproduced* (committed code at `08e8db83`, scheduling hook on
+`_read_all_from_fd` — the same hook point the committed regression test uses):
+journal holding one complete record (`alpha`, 131 bytes) plus a 126-byte
+crash-torn tail. Writer B does what any second appender does today: repairs the
+same torn tail (`ftruncate` to 131), then appends its own complete 126-byte
+`gamma` frame and `fsync`s it; file size returns to 257. Writer A, which read
+the file before B ran, then re-`fstat`s (257 == 257, guard satisfied) and
+truncates to 131. Result: `append` returned *normally*, and `read_all`
+afterwards returns `['alpha', 'delta']` — B's complete, durable, already
+acknowledged `gamma` record is gone with no error anywhere. The control case
+confirms the guard is doing its job otherwise: make B's frame 7 bytes shorter
+than the torn tail and the identical interleaving refuses with `JournalError`,
+leaving `['alpha', 'gamma']` intact.
+
+*Why this is blocking rather than an observation.* The compound precondition
+makes the occurrence rare — a torn tail, two concurrent appenders, writer A
+descheduled across the whole of B's repair-and-append, and B's frame exactly as
+long as the torn tail — and I say plainly that the slice is a large net
+improvement over the baseline, where silent loss needed only a short write. But
+the Finding is not the probability; it is that the one destructive operation in
+this module is published with a safety guarantee that I reproduced to be false,
+about the exact failure class this WorkItem exists to remove, in the same
+docstring whose previous false claim was `H002`'s blocking Finding. This slice
+is the maintainer's prerequisite for deciding whether R-2 Hop persistence may
+reuse this journal; "a concurrent writer's complete append is refused rather
+than discarded" is precisely the premise such a decision would inherit.
+
+*Feasible remedies.* Either clears it; both are bounded and neither changes the
+external API, the on-disk format or any caller:
+
+. *State the truth and leave the model to the maintainer.* Correct
+  `journal.py:41-43` and `:360-365` to say what the guard does — it refuses
+  every interleaving in which the file's length changed, and a concurrent
+  writer whose net length change is zero is not detected — and escalate the
+  journal-writer serialization question, per the task's "stop rather than
+  improvise". This is a comment-only change; the residual stays, named.
+. *Or make the repair actually exclusive, which is also simpler.* Serialize
+  journal writers against each other inside `Journal.append`: one
+  `os.open(path, O_RDWR | O_CREAT)`, `fcntl.flock(fd, LOCK_EX)`, then repair,
+  write and `fsync` through that descriptor, releasing by closing it. The
+  size guard, the second descriptor and `_read_all_from_fd`'s separate role
+  then all disappear, and "only the physically last record may be torn"
+  becomes provable instead of probable. This adds no new platform assumption
+  (dossier A1 already assumes working advisory locks, and this module already
+  uses `flock` on the same filesystem), needs no caller change, and does not
+  touch the per-checkout *ownership* lock or its contract — it is a different
+  file and a different question. A crash while holding it releases it. It does
+  need its own regression test and an explicit decision on blocking versus
+  `LOCK_NB`-and-refuse.
+
+Minimum to clear this Finding: remedy 1. Remedy 2 is the better lasting result
+and is the one I would recommend to the maintainer.
+
+== New non-blocking observations (`H005`)
+
+[[n7]]
+*N7 — a corrupt digest field escapes the journal's own error type.* Of 3000
+mutations, 283 made `read_all` raise a bare `UnicodeDecodeError` instead of
+`JournalCorruptionError`: `_scan` decodes the digest field with
+`raw[first_space + 1:second_space].decode("ascii")` (`journal.py:299`) and
+nothing catches it, so a single high-bit byte flip inside the 64-character
+digest — an entirely ordinary media-corruption shape — bypasses the module's
+declared error contract and the `except (... JournalError, OSError)` handlers at
+every CLI entry point (`lifecycle.py:2348`, `:2394`, `:2415`, `:2435`),
+surfacing as a traceback rather than a named refusal. Non-blocking because it is
+exactly as reachable in the pre-slice baseline: I ran the same input against
+`726d09d3`'s module and both `read_all` and `append` raise the identical
+`UnicodeDecodeError` there (`append` reaches it through `_next_seq`), so the
+slice neither introduced it nor widened it, and the behaviour is still a loud
+refusal that loses no record. It is nonetheless a real defect in the corruption
+detection this slice owns, with a one-line remedy inside the function the slice
+already rewrote (wrap the decode as the JSON decode at `:309-312` already is) —
+and `N1`'s divergence is visible here: the new `_is_valid_frame_at` handles this
+very byte class with `errors="replace"` (`:248`) while `_scan` does not. Worth
+folding into whichever Hop addresses <<b2>>, or a follow-up WorkItem.
+
+[[n8]]
+*N8 — `seq` is derived from a record count, and concurrent appenders can
+duplicate it.* `_next_seq` is `len(self.read_all()) + 1` (`:331-332`),
+unchanged by this slice, so two lock-free appenders — the writers this slice now
+documents as real — can stamp the same `seq`. `preservation.py:52`, `:99` and
+`postrun.py:115`, `:216`, `:222`, `:254` all use `record.seq > min_seq` as an
+ordering predicate, which mis-filters a record sharing the boundary record's
+`seq`. Pre-existing and out of this slice's enumerated scope, so not blocking;
+but the slice's own finding — that journal writers are not serialized — is what
+makes it worth stating before the R-2 reuse decision, which would multiply the
+number of appenders.
+
+[[h005-evidence]]
+== Method and limits of this review (`H005`)
+
+*Executed.* Unlike `H002`, this Hop ran code. Python 3.13 is available in this
+sandbox; `pytest` is not importable, so the test modules were executed through a
+small harness written outside the repository that supplies only the pytest API
+these modules use (`mark.parametrize`, `raises`, `MonkeyPatch`, `fixture`,
+`tmp_path`) and imports each module unchanged from the working tree. Results:
+`tests/unit/test_evidence_journal_durability.py` 17/17 passed,
+`tests/unit/test_lifecycle_journal.py` 17/17 passed,
+`tests/unit/test_lifecycle_crash_matrix.py` 22/22 passed,
+`tests/unit/test_candidate_preservation.py` 18/18 passed.
+`test_lifecycle_controller.py` and `test_evidence_recovery_characterization_s1.py`
+could not be run by the harness (they need `capsys` and the `tests` package on
+`sys.path`); that is a harness limit, not a product result.
+
+*Fuzz.* 3000 single-mutation variants of a three-record journal (truncate,
+byte flip, insertion, deletion, splice of valid bytes), each `read_all`ed and
+then `append`ed to under a 3-second alarm: 0 non-terminations, 0 cases of a
+replayed record missing after the append, 2029 `JournalCorruptionError`, 688
+clean appends, 283 `UnicodeDecodeError` (<<n7>>).
+
+*Targeted reproductions.* The <<b2>> interleaving and its length-differing
+control, both against the committed module; the <<n7>> input against both the
+committed and the `726d09d3` baseline module.
+
+*Not executed.* The Commission's required evidence — `lint`, `format-check`,
+`task-check`, `docs-render` — is prepared and executed by the Coordinator and is
+authoritative for those gates; nothing here substitutes for it, and this file's
+AsciiDoc markup was again checked by reading only. No power-loss behaviour was
+tested or claimed (dossier A2, E9): every reproduction above kills or interleaves
+processes only, after the bytes in question were already `fsync`ed. Nothing in
+the product tree was modified by this review, and the harness lives outside the
+repository.
+
+*Read in full at `08e8db83`.* `frontdoor/journal.py`; the new test module; both
+review records; `persistence-checkpoint.adoc`'s exposure rows, O1 to O8 and A1
+to A5, E1 to E9; the `JournalError` catch sites and `.seq` consumers in
+`frontdoor/lifecycle.py`, `frontdoor/postrun.py`, `frontdoor/preservation.py`
+and `frontdoor/prepare_checkout.py`; `git diff --name-status 726d09d3..08e8db83`,
+which confirms the slice changed exactly `journal.py`, the new test file and the
+two review records, and touched no existing test.
