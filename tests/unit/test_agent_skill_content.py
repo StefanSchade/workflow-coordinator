@@ -65,8 +65,14 @@ STOP_TABLE_HEADER = "| Classification(s) | You may, on your own | A human decide
 # that the escalation/CommitIntent reminder is necessary preparation and not a
 # proven remedy, and clarifying that an already-given instruction settles a
 # Hop-budget extension. setup.md is untouched by this Work Item.
+#
+# WI-WFC-PROVIDER-BOUNDARY-004 moves setup.md to 255: stating that an ordinary
+# provider installation is covered automatically from the configured
+# `--executable`, and that `WFC_BOUNDARY_PROVIDER_EXECUTABLE_PATHS` names only
+# a nonstandard one the Runtime cannot derive on its own. commission.md is
+# untouched by this Work Item.
 DEFAULT_REFERENCE_LINE_LIMIT = 225
-REFERENCE_LINE_LIMITS = {"setup.md": 253, "commission.md": 236}
+REFERENCE_LINE_LIMITS = {"setup.md": 255, "commission.md": 236}
 
 # One subcommand invoker per real CLI dispatch branch (``frontdoor/cli.py``),
 # so the drift guard runs each subcommand's own real argparse parser.
