@@ -9,10 +9,15 @@ observation matches or contradicts that section's prediction.
 
 Five groups, in two execution layers:
 
-* Group 1 (``run_one_hop``/``run_real_one_hop`` directly, real evidence
-  subprocesses, no provider involved beyond a tiny fake worker script that
-  writes one file): a clean evidence ``fail``, a real timeout and a real
-  signal both classified ``error`` -- pins plan 2.1 item 5, 2.7, 9.1, 9.3.
+* Group 1 (``run_real_one_hop`` directly -- which itself drives the
+  unmodified ``run_one_hop``, never called by this file itself -- real
+  evidence subprocesses, no provider involved beyond a tiny fake worker
+  script that writes one file): a clean evidence ``fail``, a real timeout
+  and a real signal both classified ``error``, a clean evidence ``pass``
+  as the discriminating control for Groups 3-4's crash paths below, and a
+  real timeout on a *gate-review* Hop whose provider proposes a Finding
+  delta -- pins plan 2.1 item 5, 2.7, 9.1, 9.3, and section 12
+  deliverable 3's reviewer-Finding-delta case.
 * Group 2 (same layer, an in-process exception raised *while* the evidence
   runner is executing, after the trusted commit has landed): pins plan 2.5
   M1, 2.6, 9.5's "during an evidence command, inject raise" row.
@@ -51,11 +56,20 @@ catch the real frontdoor-launched engine subprocess at that precise point
 would be a materially larger undertaking than this bounded slice (it is not
 exercised by any committed test today either); Group 3 instead drives the
 real engine-side code that owns the trusted commit and the evidence sequence
-directly, which is where the behavior in question actually lives.
+directly, which is where the behavior in question actually lives. Group 3
+does classify the real post-kill state it builds through production's own,
+unmodified, read-only ``frontdoor.lifecycle._classify_from_state_root`` --
+not a reimplementation of that predicate. Driving the further, full
+``wfc resume`` journal/preservation/postrun ritual against that same state
+would need a fabricated Commission/request this checkout never actually
+authorized, which is exactly the kind of overclaiming this file avoids; that
+remains out of scope here, alongside the real frontdoor-launched-engine gap
+the paragraph above already states.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import signal
 import subprocess
@@ -70,8 +84,12 @@ import yaml
 from workflow_coordinator.evidence import PRODUCTION_EVIDENCE_RUNNER, prepare_evidence_commands
 from workflow_coordinator.frontdoor import lifecycle as L
 from workflow_coordinator.frontdoor.cli import main as cli_main
-from workflow_coordinator.model import EvidenceCommand
+from workflow_coordinator.model import EvidenceCommand, ResultContractKind
 from workflow_coordinator.prompt import PromptComponent, load_agent_operating_contract
+from workflow_coordinator.reducer import (
+    MECHANICAL_PREEMPTION_PREFIX,
+    diagnose_quiescent_interruption_recovery_eligibility,
+)
 from workflow_coordinator.serialization import load_run
 from workflow_coordinator.slice4 import register_checkout, run_real_one_hop
 from tests.support import phase, profile, route, run_for
@@ -254,6 +272,136 @@ def test_evidence_timeout_and_signal_are_both_classified_error_and_stop_terminal
     assert not (run_root / "dispatch.json").exists()
 
 
+def test_evidence_clean_pass_checkpoint_carries_the_full_observation(
+    repository: Path, tmp_path: Path,
+):
+    """Discriminating control for the crash paths in Groups 3-4 below. The
+    independent review (``s1-independent-review.adoc``'s <<vacuous>> check
+    D) found their original ``execution-evidence.json``-absence assertion
+    vacuous: that file is published only for a schema-3 Run's staged
+    attempt (``vertical.py:471``, ``:525-532``; ``publish_execution_evidence``
+    via ``publish_staged``), and every Run this file builds is schema 2
+    (``commissioning.py:362``), so the file is absent whether or not a crash
+    happened -- measured directly on *this* clean, uninterrupted, evidence-
+    ``pass`` Hop too. The actually discriminating fact already sits in
+    ``checkpoint.json``'s own ``evidence`` section: non-empty with
+    ``"status": "pass"`` here, and empty (``[]``) on both crash paths below,
+    because ``slice4.py``'s reconciling branches call ``checkpoint_projection``
+    without ever passing ``observations=``.
+    """
+
+    state = tmp_path / "external"
+    association = register_checkout(state, repository)
+    executable = _fake(tmp_path, _COMMIT_SCRIPT)
+    workflow = _worker_only_evidence_profile(("check",))
+    head = git(repository, "rev-parse", "HEAD")
+    run = replace(run_for(workflow, budget=1), current_head=head, baseline_head=head)
+    prepared = prepare_evidence_commands(
+        ("check",), {"check": EvidenceCommand((sys.executable, "-c", "import sys; sys.exit(0)"), 10)},
+        repository,
+    )
+    commands = {command.command_name: command for command in prepared}
+
+    outcome = run_real_one_hop(
+        run, workflow, repository, _components(), state_root=state, association=association,
+        agent_operating_contract=load_agent_operating_contract(), persona="fixture persona",
+        task_payload="fixture", invocation_id="INV-1", timeout_seconds=2,
+        model="explicit-test-model", reasoning_effort="high", executable=str(executable),
+        evidence_runner=PRODUCTION_EVIDENCE_RUNNER, evidence_commands=commands,
+    )
+
+    run_root = state / "checkouts" / association.checkout_id
+    assert outcome.vertical is not None
+    assert outcome.run.status.value == "completed"
+    checkpoint = json.loads((run_root / "checkpoint.json").read_text(encoding="utf-8"))
+    assert not (run_root / "execution-evidence.json").exists(), (
+        "absent on a clean pass too -- this file alone proves nothing about a crash"
+    )
+    assert len(checkpoint["evidence"]) == 1
+    assert checkpoint["evidence"][0]["status"] == "pass"
+
+
+def test_evidence_error_on_a_gate_review_hop_discards_the_reviewers_finding_delta(
+    repository: Path, tmp_path: Path,
+):
+    """Plan section 12 deliverable 3 / the independent review's
+    <<gap-review-hop>>: ``robust@v1`` declares evidence only on its gate-
+    review phases (``commissioning.py``'s ``_robust_template``), so the
+    consequence that matters -- a reviewer's verdict and Finding deltas
+    destroyed by an evidence ``error`` -- can only occur on a review Hop,
+    never on the worker-phase shape the rest of this file exercises. Here
+    the reviewer's provider genuinely runs and genuinely proposes a new
+    blocking Finding, but the phase's own evidence command then really
+    times out (the identical real-timeout technique proven above), which
+    reduces through ``reducer.py``'s ``mechanical_errors`` loop
+    (``:1909-1931``) -- strictly *before* ``_apply_finding_deltas`` is ever
+    called (``:1986-1995``). The Hop is charged ``independent_reviewer``/
+    ``changes_required`` and stops ``mechanical_preemption:...``, but the
+    proposed Finding is discarded: it never reaches ``run.findings``, and
+    the Hop's own ``finding_delta_ids`` stays empty -- the independent
+    Finding-application machinery was never invoked at all, not invoked and
+    then overridden.
+    """
+
+    state = tmp_path / "external"
+    association = register_checkout(state, repository)
+    script = '''import json, pathlib, sys
+args = sys.argv[1:]
+output = pathlib.Path(args[args.index("--output-last-message") + 1])
+output.write_text(json.dumps({
+    "schema_version": 1, "run_id": "RUN-1", "hop_id": "H001", "invocation_id": "INV-1",
+    "result": {
+        "schema_version": 1, "verdict": "changes_required", "requested_route": "accept",
+        "scope_changed": False, "requires_human": False, "escalation": None,
+        "findings": [{
+            "finding_id": None, "invariant": "a real invariant the reviewer claims to find",
+            "blocking": True, "proposed_state": "open", "evidence_refs": [],
+            "successor_ref": None, "new_material_evidence": True,
+        }],
+        "claimed_commits": [], "commit_intent": None,
+        "evidence_refs": [], "summary": "found a blocking issue",
+    },
+}))
+'''
+    executable = _fake(tmp_path, script)
+    review_phase = replace(
+        phase(
+            {"accept": route("complete")}, role="independent_reviewer", review="gate",
+            finding_authority=("resolve",),
+        ),
+        authorized_scope=("PROOF.md",), evidence=("check",),
+    )
+    workflow = profile({"review": review_phase})
+    head = git(repository, "rev-parse", "HEAD")
+    run = replace(run_for(workflow, budget=1), current_head=head, baseline_head=head)
+    prepared = prepare_evidence_commands(
+        ("check",), {"check": EvidenceCommand((sys.executable, "-c", "import time; time.sleep(30)"), 1)},
+        repository,
+    )
+    commands = {command.command_name: command for command in prepared}
+
+    outcome = run_real_one_hop(
+        run, workflow, repository,
+        {**_components(), "independent_reviewer": PromptComponent(
+            "independent_reviewer", "reviewer.txt", "PIN", "reviewer",
+        )},
+        state_root=state, association=association,
+        agent_operating_contract=load_agent_operating_contract(), persona="fixture independent reviewer",
+        task_payload="fixture", invocation_id="INV-1", timeout_seconds=2,
+        model="explicit-test-model", reasoning_effort="high", executable=str(executable),
+        evidence_runner=PRODUCTION_EVIDENCE_RUNNER, evidence_commands=commands,
+    )
+
+    assert outcome.vertical is not None, "a real error observation must not be a boundary exception"
+    assert outcome.run.stop_reason == f"{MECHANICAL_PREEMPTION_PREFIX}timeout after 1s"
+    assert outcome.run.status.value == "awaiting_human"
+    hop = outcome.run.hops[-1]
+    assert (hop.role, hop.outcome) == ("independent_reviewer", "changes_required")
+    assert hop.result_contract_kind is ResultContractKind.REVIEW_VERDICT
+    assert hop.finding_delta_ids == ()
+    assert outcome.run.findings == (), "the reviewer's proposed Finding never reaches run.findings"
+
+
 # --------------------------------------------------------------------------
 # Group 2: an in-process exception while evidence is running, after the
 # trusted commit landed (M1). Plan 2.5, 2.6, 9.5.
@@ -272,11 +420,26 @@ def test_exception_during_evidence_after_trusted_commit_charges_an_uncertain_hop
     commit, the Run becomes ``reconcile_required``, and -- contrary to a
     naive reading of "the marker stays" -- the dispatch marker is *not*
     removed by this first reconciling call either (no ``unlink`` in
-    ``slice4.py:278-297``). A second call (the engine-level equivalent of
-    `wfc resume`, i.e. the next real dispatch attempt finding the same
-    marker) finds the now-matching charged Hop and only then clears the
-    marker (``slice4.py:239-246``) -- without ever invoking the provider or
-    the evidence runner again.
+    ``slice4.py:278-297``).
+
+    Plan deliverable 4's requested second half -- "and resume refuses by
+    name" -- is real and is pinned below directly against the reducer's own
+    predicate, ``diagnose_quiescent_interruption_recovery_eligibility``: for
+    a Hop that landed a commit, the answer is a named refusal, not a
+    reconciliation. No production dispatch loop ever re-enters this engine
+    call for this Run: ``operator.run_serial_hops`` dispatches only
+    ``while run.status is RunStatus.READY`` and this Run is
+    ``reconcile_required``, and production's own resume path
+    (``lifecycle.py:1406-1411``) retires the marker itself before relaunch,
+    specifically to avoid the sequence below. The second
+    ``run_real_one_hop`` call below is not that resume path and is not its
+    engine-level equivalent; it is the one case the real resume path is
+    built to never reach for this Run shape: a repeat call finds the
+    already-charged, now-matching Hop and takes ``slice4.py``'s legacy
+    schema-2 branch (``:239-246``), which does not consult the charged
+    Hop's role, outcome or evidence at all -- it unconditionally unlinks the
+    marker and returns the Run unchanged -- without ever invoking the
+    provider or the evidence runner again.
     """
 
     state = tmp_path / "external"
@@ -320,13 +483,24 @@ def test_exception_during_evidence_after_trusted_commit_charges_an_uncertain_hop
     assert outcome.run.status.value == "reconcile_required"
     assert (run_root / "dispatch.json").exists(), "the marker is not cleared by the first reconciling call"
 
+    charged_hop = outcome.run.hops[-1]
+    refused_hop_id, refusal = diagnose_quiescent_interruption_recovery_eligibility(outcome.run)
+    assert refused_hop_id is None
+    assert refusal == (
+        f"the interrupted invocation left a commit at Hop {charged_hop.hop_id}: "
+        + ", ".join(charged_hop.actual_commits)
+    ), "the real answer is a named refusal, not the reconciliation below"
+
     settled = run_real_one_hop(
         outcome.run, workflow, repository, _components(), state_root=state, association=association,
         agent_operating_contract=load_agent_operating_contract(), persona="fixture persona",
         task_payload="fixture", invocation_id="INV-should-not-be-used", timeout_seconds=2,
         executable="/nonexistent/should-never-be-invoked",
     )
-    assert settled.run == outcome.run
+    assert settled.vertical is None, "settling the charged Hop must not re-invoke the provider"
+    assert load_run(run_root / "run.json") == outcome.run, (
+        "the legacy branch returns the Run unchanged without rewriting its snapshot"
+    )
     assert not (run_root / "dispatch.json").exists()
     assert runner.calls == 1, "settling the charged Hop must not re-run evidence"
 
@@ -396,22 +570,30 @@ def test_real_engine_process_death_during_evidence_after_trusted_commit(
     command that blocks. Once that evidence command's own sentinel proves
     it has started -- which can only happen after the trusted commit landed
     -- the engine process itself is killed with ``SIGKILL`` (a real process
-    death, not a simulated exception). This pins:
+    death, verified below by its own exit status, not a simulated
+    exception). This pins:
 
     * the commit stands; nothing records the Hop as complete (no
-      ``checkpoint.json``, no ``execution-evidence.json``); the dispatch
-      marker and the pre-Hop ``run.json`` are exactly as P1 left them;
-    * L11: the evidence child is not contained in the engine's own process
-      group and survives the engine's death as a live orphan;
-    * the engine *library* itself, called again directly (the lowest-level
-      equivalent of the next dispatch attempt / `wfc resume`), reconciles
-      the marker to a charged ``uncertain_dispatch`` Hop carrying the
-      already-landed commit, in exactly the same two-call shape as Group 2 --
-      without ever invoking the provider. The plan's own point stands
-      alongside this: no *production* path takes this route for a dead
-      engine, because the frontdoor classifies any Run with a live marker
-      as ``interrupted`` before anything like this is ever invoked again
-      (pinned separately in ``tests/unit/test_lifecycle_crash_matrix.py``).
+      ``checkpoint.json``); the dispatch marker and the pre-Hop ``run.json``
+      are exactly as P1 left them;
+    * L11, correctly stated: the evidence child *inherits* the engine's own
+      process group and session (asserted directly below, before the kill,
+      not inferred from survival alone) -- ``ProductionEvidenceRunner``
+      calls ``subprocess.Popen`` with neither ``start_new_session`` nor
+      ``process_group`` (``evidence.py:329-337``) -- and survives the
+      engine's ``SIGKILL`` as a live orphan precisely because that signal
+      was sent to one PID, not to the shared process group;
+    * the real post-kill state is classified by production's own, unmodified
+      ``frontdoor.lifecycle._classify_from_state_root`` as ``interrupted``
+      -- the W4 row's "expected today" the plan actually asks for, pinned
+      through the front door's own predicate rather than reconstructed from
+      reading ``_classify``'s source -- and a second read of the identical
+      state answers identically without mutating anything;
+    * *separately*, the engine *library* itself, called again directly (not
+      through the front door, and not any production path for this Run --
+      see above), reconciles the marker to a charged ``uncertain_dispatch``
+      Hop carrying the already-landed commit, in exactly the same two-call
+      shape as Group 2, without ever invoking the provider.
     """
 
     state = tmp_path / "external"
@@ -453,10 +635,17 @@ def test_real_engine_process_death_during_evidence_after_trusted_commit(
         # the time the sentinel exists, the commit is already landed.
         assert git(repository, "rev-parse", "HEAD") != head
 
+        # L11, measured while both processes are still alive: the evidence
+        # child shares the engine's process group and session, not a
+        # contained group of its own.
+        assert os.getpgid(evidence_pid) == os.getpgid(engine.pid)
+        assert os.getsid(evidence_pid) == os.getsid(engine.pid)
+
         os.kill(engine.pid, signal.SIGKILL)
         engine.wait(timeout=10)
+        assert engine.returncode == -signal.SIGKILL, "the engine must really have died from the kill"
 
-        os.kill(evidence_pid, 0)  # L11: does not raise -- still alive, orphaned.
+        os.kill(evidence_pid, 0)  # still alive, orphaned -- a consequence of L11, not a proof of it.
 
         association = register_checkout(state, repository)
         run_root = state / "checkouts" / association.checkout_id
@@ -464,8 +653,26 @@ def test_real_engine_process_death_during_evidence_after_trusted_commit(
         pre_hop_run = load_run(run_root / "run.json")
         assert pre_hop_run.hop_used == 0
         assert not (run_root / "checkpoint.json").exists()
-        assert not (run_root / "execution-evidence.json").exists()
         assert git(repository, "rev-list", "--count", f"{head}..HEAD") == "1"
+
+        # Classify this exact W4 state through the real, unmodified front
+        # door predicate -- not a reimplementation of it -- and confirm a
+        # second read answers identically without mutating anything, which
+        # is the no-op a resume sees for this classification before it ever
+        # reaches the mechanical-/quiescent-recovery predicates (those are
+        # scoped to "reconcile_required"/"awaiting_human", never
+        # "interrupted"; see ``_recovery_candidate_run``). Driving the full
+        # ``wfc resume`` journal/preservation ritual end to end would need a
+        # fabricated Commission/request this checkout never actually
+        # authorized -- exactly the kind of overclaiming this file avoids;
+        # that remains part of Group 5's own stated limitation above.
+        classification, classified_run = L._classify_from_state_root(repository, state)
+        assert classification == "interrupted"
+        assert classified_run == pre_hop_run
+        second_classification, _ = L._classify_from_state_root(repository, state)
+        assert second_classification == "interrupted"
+        assert load_run(run_root / "run.json") == pre_hop_run
+        assert (run_root / "dispatch.json").exists()
 
         workflow = _worker_only_evidence_profile(("block",))
         recovered = run_real_one_hop(
@@ -488,8 +695,15 @@ def test_real_engine_process_death_during_evidence_after_trusted_commit(
             task_payload="fixture", invocation_id="INV-should-not-be-used-2", timeout_seconds=2,
             executable="/nonexistent/should-never-be-invoked",
         )
-        assert settled.run == recovered.run
+        assert settled.vertical is None, "settling the charged Hop must not re-invoke the provider"
+        assert load_run(run_root / "run.json") == recovered.run, (
+            "the legacy branch returns the Run unchanged without rewriting its snapshot"
+        )
         assert not (run_root / "dispatch.json").exists()
+        checkpoint = json.loads((run_root / "checkpoint.json").read_text(encoding="utf-8"))
+        assert checkpoint["evidence"] == [], (
+            "contrast with the clean-pass control above: no observation survives this crash path"
+        )
     finally:
         if engine.poll() is None:
             engine.kill()
@@ -516,9 +730,13 @@ def test_passing_evidence_observation_is_lost_when_the_crash_precedes_persistenc
     evidence has returned, ``vertical.py:438``) is caught by the same
     outer ``except Exception`` as Group 2, so the Hop is charged
     ``uncertain_dispatch`` from Git facts alone. The pass is nowhere
-    durable (no ``execution-evidence.json``), matching the plan's "lost;
-    the Hop cannot be completed" -- and, as in Group 2, settling the
-    charged Hop never re-runs the lost evidence.
+    durable, matching the plan's "lost; the Hop cannot be completed" --
+    not because ``execution-evidence.json`` is absent (that file is absent
+    on this schema-2 Run's clean passes too; see the discriminating control
+    above) but because ``checkpoint.json``'s own ``evidence`` section,
+    which *does* carry the full Observation on a clean pass, is ``[]`` here
+    -- and, as in Group 2, settling the charged Hop never re-runs the lost
+    evidence and never rewrites the settled Run's own snapshot.
     """
 
     state = tmp_path / "external"
@@ -560,7 +778,10 @@ def test_passing_evidence_observation_is_lost_when_the_crash_precedes_persistenc
     assert outcome.vertical is None
     assert outcome.run.hops[-1].role == "uncertain_dispatch"
     assert outcome.run.hops[-1].outcome == "uncertain"
-    assert not (run_root / "execution-evidence.json").exists(), "the pass is nowhere durable"
+    checkpoint = json.loads((run_root / "checkpoint.json").read_text(encoding="utf-8"))
+    assert checkpoint["evidence"] == [], (
+        "the pass is nowhere durable -- contrast with the non-empty clean-pass control above"
+    )
     assert (run_root / "dispatch.json").exists()
 
     evidence_ran.unlink()
@@ -570,9 +791,12 @@ def test_passing_evidence_observation_is_lost_when_the_crash_precedes_persistenc
         task_payload="fixture", invocation_id="INV-should-not-be-used", timeout_seconds=2,
         executable="/nonexistent/should-never-be-invoked",
     )
+    assert settled.vertical is None, "settling the charged Hop must not re-invoke the provider"
     assert not evidence_ran.exists(), "settling the charged Hop must not re-run the lost evidence"
     assert not (run_root / "dispatch.json").exists()
-    assert settled.run == outcome.run
+    assert load_run(run_root / "run.json") == outcome.run, (
+        "the legacy branch returns the Run unchanged without rewriting its snapshot"
+    )
 
 
 # --------------------------------------------------------------------------
@@ -672,22 +896,30 @@ def test_wfc_resume_refuses_an_evidence_error_mechanical_stop_by_name(
     """Plan 12 deliverable 3 / 9.1's "an evidence error or timeout still
     stops mechanically and is not routed": ``mechanical_preemption:`` is the
     exact prefix Group 1's real timeout/signal tests prove the reducer
-    writes. Fed into the real frontdoor classification/resume path (via the
-    existing fake-engine fixture, used exactly as the already-committed
-    ``test_mechanical_recovery_lifecycle.py`` uses it for its own non-
-    recoverable-anomaly case), `wfc resume` recognizes the prefix, finds the
-    anomaly text is not in the small recoverable durable-artifact class, and
-    refuses by name -- it does not silently reclassify or mutate anything.
+    writes -- joined here to ``reducer.MECHANICAL_PREEMPTION_PREFIX``
+    itself, not a hand-copied literal. Fed into the real frontdoor
+    classification/resume path (via the existing fake-engine fixture, used
+    exactly as the already-committed ``test_mechanical_recovery_lifecycle.
+    py`` uses it for its own non-recoverable-anomaly case), `wfc resume`
+    recognizes the prefix, finds the anomaly text is not in the small
+    recoverable durable-artifact class, and refuses by name -- asserted
+    below as an actual byte-identical ``run.json`` and HEAD across the
+    call, not merely claimed in prose.
     """
 
     result = _run_mechanical_fake_engine(
-        consumer_repository, tmp_path, stop_reason="mechanical_preemption:timeout after 900s",
+        consumer_repository, tmp_path, stop_reason=f"{MECHANICAL_PREEMPTION_PREFIX}timeout after 900s",
     )
     assert result.classification == "awaiting_human"
+    run_json_path = Path(result.checkout_state_root) / "run.json"
+    before_bytes = run_json_path.read_bytes()
+    before_head = git(consumer_repository, "rev-parse", "HEAD")
 
     recovered = L.resume_lifecycle(consumer_repository)
     assert recovered.classification == "refused_not_recoverable"
     assert "recoverable durable-artifact anomaly class" in recovered.message
+    assert run_json_path.read_bytes() == before_bytes, "a named refusal must not mutate the Run snapshot"
+    assert git(consumer_repository, "rev-parse", "HEAD") == before_head, "a named refusal must not mutate HEAD"
 
 
 def test_wfc_resume_treats_a_clean_evidence_failure_without_route_as_an_ordinary_human_stop(
@@ -703,14 +935,20 @@ def test_wfc_resume_treats_a_clean_evidence_failure_without_route_as_an_ordinary
     named refusal. The two conclusive evidence outcomes the reducer can
     produce are consequently resumed quite differently today, even though
     neither recovers the Run -- a distinction the plan does not itself
-    draw out.
+    draw out. Asserted below as an actual byte-identical ``run.json`` and
+    HEAD across the call, not merely claimed in prose.
     """
 
     result = _run_mechanical_fake_engine(
         consumer_repository, tmp_path, stop_reason="required_evidence_failed_without_route",
     )
     assert result.classification == "awaiting_human"
+    run_json_path = Path(result.checkout_state_root) / "run.json"
+    before_bytes = run_json_path.read_bytes()
+    before_head = git(consumer_repository, "rev-parse", "HEAD")
 
     recovered = L.resume_lifecycle(consumer_repository)
     assert recovered.classification == "awaiting_human"
     assert recovered.message == "lifecycle already classified (no-op)"
+    assert run_json_path.read_bytes() == before_bytes, "a no-op must not mutate the Run snapshot"
+    assert git(consumer_repository, "rev-parse", "HEAD") == before_head, "a no-op must not mutate HEAD"
