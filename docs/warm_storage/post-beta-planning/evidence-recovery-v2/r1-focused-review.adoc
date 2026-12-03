@@ -1,0 +1,126 @@
+= R-1 evidence observation fidelity and process control — focused review of the correction
+
+Independent, adversarial check of the one-area correction against the broad
+review's sole blocking Finding (agent-attributed `F001`, `r1-broad-review.
+adoc#b1`), the persistence checkpoint's signal table and the Commission's
+acceptance text. This record changes no product code and no test.
+
+WorkItem:: `WI-WFC-EVIDENCE-RECOVERY-R1-001`
+Run and Hop:: `RUN-4de1bdb22c0d45a2b081e9aa50a3c966`, `H004`
+Invocation:: `INV-2902e71528154beb987b0ab68e990f66`
+Review base HEAD:: `b7887588cebc92020bbe3f8d49f6df5265d94b4b`
+Under review:: correction Hop `H003`, `1c029ca5..b7887588` — three files
+(`docs/technical_model/ch02_current_mechanics/03_reduction_git_evidence.adoc`,
+`src/workflow_coordinator/evidence.py`, `tests/unit/
+test_evidence_process_lifecycle.py`; +98/-6), responding to broad review
+`H002`'s blocking Finding
+Baseline:: `r1-broad-review.adoc#b1`'s reproduction and its named feasible
+correction; `persistence-checkpoint.adoc`, "Process liveness and descendant
+proof" (the signal table's escaped-session blind spot); the Commission's
+"preserve per-command timeouts" / "bounded cleanup" / "no hangs" acceptance
+text
+Authority:: informative. This is a review record, not a contract. Finding
+state itself is dispositioned by the Coordinator.
+
+== Verdict
+
+*Accept.* The correction closes the broad review's one blocking gap exactly
+as the feasible correction it named, with no new mechanism, no behavior
+change outside `_terminate_and_drain`, and no weakening of any existing test.
+
+The diff bounds both `process.communicate()` calls in `_terminate_and_drain`
+with the existing `GROUP_TERMINATION_GRACE_SECONDS`, keeps whatever partial
+`stdout`/`stderr` either `subprocess.TimeoutExpired` carries, and — if the
+second bounded drain also times out, which is exactly what an escaped-session
+descendant holding the inherited pipe write ends produces — falls back to the
+pre-containment sequence: a bounded `wait()` on the already-signaled leader,
+then closing the pipes directly rather than reading them. This is the single
+unbounded wait the broad review identified, and nothing else in the function
+changed.
+
+[[reproduced]]
+== What was independently reproduced
+
+Both named scenarios were reproduced directly against the committed
+`PRODUCTION_EVIDENCE_RUNNER.observe`, run from standalone scripts outside the
+repository under `python3 -I` (no `conftest.py`, no package code from this
+tree other than the explicit `sys.path` insert), since `pytest` remains
+absent from this sandbox (see <<limits>>):
+
+* *Escaped-session descendant* (the defect `r1-broad-review.adoc#b1`
+  reproduced hanging at `eea3f3d5`, and the scenario the new
+  `test_timeout_does_not_hang_on_a_descendant_that_escaped_the_group_holding_
+  the_pipe` pins): a `timeout_seconds=2` leader spawns a `start_new_session=
+  True` descendant that inherits the evidence pipes, writes `partial-out`/
+  `partial-err`, then sleeps. `observe()` returned in *8.0 s* (bounded, well
+  under the test's own 20 s margin and the prior unbounded hang) with
+  `status=error`, `error_class=timeout`, the correct byte counts and tail
+  (`b'partial-out'`, `b'partial-err'`), and the escaped descendant correctly
+  left alive — this review does not treat that liveness as a defect; the
+  checkpoint names it as residue reserved for R-3, and asserting death here
+  would be a false claim, not a stronger test.
+* *In-group `SIGTERM`-ignoring descendant* (the case the first, pre-existing
+  test already pinned, re-run here against the corrected code to confirm the
+  bounding of the second `communicate()` introduced no regression on the
+  path where the group's own `SIGKILL` closes every pipe): returned in
+  *5.0 s* with `status=error`, `error_class=timeout`, correct byte counts,
+  and the in-group descendant confirmed dead — the `SIGKILL` escalation ran
+  and the now-bounded second drain still collects it in the ordinary case
+  where it completes well inside its grace period.
+
+`python3 -I -m py_compile` on both changed Python files succeeds. `asciidoctor`
+rendered the edited documentation section cleanly. `git diff 1c029ca5..
+b7887588 --stat` shows exactly the three files and the line counts the Hop
+reports, and the diff touches only `_terminate_and_drain`'s body and
+docstring — `ProductionEvidenceRunner.observe`'s own branches,
+`evidence_verdict`, `observation_error`, `observe_required_evidence`,
+`model.py` and `serialization.py` are untouched, matching the Hop's own claim.
+
+== Disposition of Finding F001
+
+Agent-attributed Finding `F001` (`r1-broad-review.adoc#b1`) stated that
+`_terminate_and_drain`'s final, unbounded `process.communicate()` let an
+escaped-session descendant holding the inherited pipes hang `observe()`
+indefinitely, losing the per-command timeout the acceptance text requires be
+preserved, and that the regression test for exactly that class was missing.
+Both halves are now independently reproduced as closed: the drain is bounded
+in both attempts with a bounded fallback, the escaped-session scenario
+returns well inside its stated margin with the correct partial diagnostic
+tail, and the dedicated regression test for that exact scenario is present
+and passes under direct reproduction. The defect `F001` named no longer
+exists. Proposed disposition: resolved.
+
+== Non-blocking observations
+
+O1 (carried from `r1-broad-review.adoc`, "Scope note"): the same unbounded
+final-drain shape this correction removed from `evidence.py` still exists at
+`claude_adapter.py:395` and in `codex_adapter.py`, both outside this
+WorkItem's scope. Unchanged by this Hop; still worth a future, separately
+scoped fix.
+O2: the corrected `_terminate_and_drain` now performs up to three bounded
+waits (`GRACE` + `GRACE` + `GRACE`) plus two pipe closes on the fully-escaped
+path, versus the original two; this is the minimum needed to keep partial
+bytes from both attempts while bounding each, and no simpler shape was
+found that does not lose either property.
+
+[[limits]]
+== Evidence and the limits of this review
+
+*Method.* Both scenarios were reproduced by calling
+`PRODUCTION_EVIDENCE_RUNNER.observe` directly against a `PreparedEvidenceCommand`
+built with the committed `prepare_evidence_commands`, using real
+`subprocess.Popen` throughout (no mocking), matching the construction the
+committed `test_evidence_process_lifecycle.py` uses for the same two
+scenarios.
+
+*Limit — agent-local environment.* `pytest` and `ruff` remain absent from this
+sandbox with no package network access, so the committed test suite, `lint`,
+`format-check` and `docs-render` were not executed as this review's own
+evidence; the Coordinator's separately executed trusted evidence for `lint`,
+`format-check`, `task-check` and `docs-render` is authoritative for those
+gates, not this record. This is the same agent-local limitation already on
+record from `H002` and `H003`.
+
+*Trusted evidence.* The Commission's required evidence for this phase —
+`lint`, `format-check`, `task-check`, `docs-render` — is prepared and executed
+by the Coordinator for this Hop. Nothing in this record substitutes for it.
