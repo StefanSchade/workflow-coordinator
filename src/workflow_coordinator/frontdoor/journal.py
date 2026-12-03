@@ -35,12 +35,16 @@ it away -- before composing a new frame, so a fresh record is never written
 directly after undigested garbage. Not every caller that appends to this
 journal holds the checkout's exclusive ownership lock -- some append
 *because* the lock is held elsewhere (a refusal fact), others after already
-releasing it -- so the repair cannot assume it is the only writer: it reads,
-re-scans and re-checks the file's size through one open descriptor
-immediately before truncating, and raises ``JournalError`` instead of
-truncating if the file grew in that window, so a concurrent writer's
-complete, durable append is refused into visibility rather than silently
-discarded. Should a torn-and-then-appended-past state still reach a reader
+releasing it -- so repair cannot assume it is the only writer. Rather than
+try to detect a concurrent writer after the fact (a length check cannot
+tell "nothing changed" apart from "a same-length record was appended and
+removed again"), ``append`` holds a blocking, exclusive ``flock`` on the
+journal file itself for the entire read-repair-write critical section, on
+the one descriptor used for all three steps; every call to ``append`` takes
+the same lock, so two writers can never observe or mutate the file at the
+same time and the "only the last record may be torn" invariant is actually
+true, not merely checked, while repair runs. Should a
+torn-and-then-appended-past state still reach a reader
 (for instance a file produced before this discipline existed, or inspected
 mid-repair), ``read_all`` fails closed: it will not silently drop what looks
 like a torn prefix if a fully valid, digest-matching record is recoverable
@@ -328,9 +332,6 @@ class Journal:
     def __init__(self, path: Path):
         self.path = path
 
-    def _next_seq(self) -> int:
-        return len(self.read_all()) + 1
-
     def _fsync_directory(self) -> None:
         directory = os.open(self.path.parent, os.O_RDONLY)
         try:
@@ -338,66 +339,68 @@ class Journal:
         finally:
             os.close(directory)
 
-    def _repair_torn_tail(self) -> None:
-        """Truncate away a dangling torn tail left by a previous crash.
+    def _repair_torn_tail(self, descriptor: int) -> tuple[JournalRecord, ...]:
+        """Truncate away a dangling torn tail left by a previous crash, and
+        return the valid records that remain.
 
-        Must run before any new frame is composed: this file is
-        ``O_APPEND``, so without this a new record would land directly after
-        undigested garbage, and a reader could no longer tell "an honest
-        crash tear" from "garbage that happens to precede a real record"
-        (see ``_tail_hides_a_recoverable_record``). A genuinely corrupt
-        (non-torn) journal is never repaired here -- ``_scan`` raises
-        instead, and this propagates, refusing to write into a journal whose
-        existing contents cannot be trusted.
+        Must run, and the truncation (if any) must land on disk, before any
+        new frame is composed: this journal is written ``O_APPEND``, so
+        without this a new record would land directly after undigested
+        garbage, and a reader could no longer tell "an honest crash tear"
+        from "garbage that happens to precede a real record" (see
+        ``_tail_hides_a_recoverable_record``). A genuinely corrupt (non-torn)
+        journal is never repaired here -- ``_scan`` raises instead, and this
+        propagates, refusing to write into a journal whose existing contents
+        cannot be trusted.
 
-        Not every writer of this journal holds the checkout's exclusive
-        ownership lock while it appends (``frontdoor.preservation`` appends a
-        refusal fact precisely *while another process holds the lock*, and
-        several post-launch append sites in ``frontdoor.lifecycle`` and
-        ``frontdoor.postrun`` run after the lock has already been released),
-        so a second writer's complete, already-``fsync``ed append can
-        legitimately land between this method reading the file and
-        truncating it. To turn that race into a refusal rather than silent
-        data loss, the read and the truncate happen through one open
-        descriptor and the file's size is re-checked immediately before
-        ``os.ftruncate``: if it no longer matches what was scanned, the file
-        grew after this method read it, so nothing is truncated and
-        ``JournalError`` is raised instead.
+        Called only from ``append``, on the descriptor on which ``append``
+        already holds this journal's exclusive, blocking ``flock`` for the
+        whole read-repair-write critical section: no other writer can be
+        reading or mutating the file while this runs, so there is no window
+        in which a concurrent append could land between the read and the
+        truncate, and nothing here needs to re-check the file's size.
         """
 
-        if not self.path.exists():
-            return
-        descriptor = os.open(self.path, os.O_RDWR)
-        try:
-            size = os.fstat(descriptor).st_size
-            raw = _read_all_from_fd(descriptor, size)
-            result = _scan(raw, source=self.path)
-            if result.valid_length == len(raw):
-                return
-            current_size = os.fstat(descriptor).st_size
-            if current_size != len(raw):
-                raise JournalError(
-                    f"refusing to repair {self.path}: it grew from {len(raw)} to "
-                    f"{current_size} bytes between reading it and repairing it "
-                    f"(another process appended to it concurrently)"
-                )
+        size = os.fstat(descriptor).st_size
+        raw = _read_all_from_fd(descriptor, size)
+        result = _scan(raw, source=self.path)
+        if result.valid_length != len(raw):
             os.ftruncate(descriptor, result.valid_length)
             os.fsync(descriptor)
-        finally:
-            os.close(descriptor)
-        self._fsync_directory()
+            self._fsync_directory()
+        return result.records
 
     def append(self, kind: str, data: Mapping[str, Any] | None = None) -> JournalRecord:
+        """Append one durable record, serialized against every other
+        appender of this journal.
+
+        Not every caller holds the checkout's exclusive ownership lock while
+        it appends (``frontdoor.preservation`` appends a refusal fact
+        precisely *while another process holds the lock*, and several
+        post-launch append sites in ``frontdoor.lifecycle`` and
+        ``frontdoor.postrun`` run after that lock has already been
+        released), so this method cannot assume it is the only writer. It
+        takes its own blocking, exclusive ``flock`` on the journal file for
+        the entire repair-then-write critical section -- on one descriptor,
+        opened once -- so two concurrent calls to ``append`` (in this or any
+        other process) can never interleave: the second always waits for the
+        first to finish, fsync included, before it can even read the file.
+        """
+
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._repair_torn_tail()
-        seq = self._next_seq()
-        ts = time.time()
-        payload = _record_bytes(kind, data or {}, seq=seq, ts=ts)
-        frame = _frame(payload)
-        descriptor = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+        descriptor = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o644)
         try:
-            _write_all(descriptor, frame)
-            os.fsync(descriptor)
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
+            try:
+                records = self._repair_torn_tail(descriptor)
+                seq = len(records) + 1
+                ts = time.time()
+                payload = _record_bytes(kind, data or {}, seq=seq, ts=ts)
+                frame = _frame(payload)
+                _write_all(descriptor, frame)
+                os.fsync(descriptor)
+            finally:
+                fcntl.flock(descriptor, fcntl.LOCK_UN)
         finally:
             os.close(descriptor)
         self._fsync_directory()

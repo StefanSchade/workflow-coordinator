@@ -26,6 +26,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -240,7 +241,7 @@ def test_repair_is_idempotent_across_repeated_recovery_attempts(tmp_path: Path):
     assert [record.kind for record in J.Journal(path).read_all()] == ["alpha", "gamma", "delta"]
 
 
-def test_repair_refuses_to_truncate_when_the_file_grew_since_it_was_read(
+def test_second_appender_genuinely_blocks_until_the_first_releases_the_journal_lock(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ):
     """Not every real caller of ``Journal.append`` holds the checkout's
@@ -248,51 +249,129 @@ def test_repair_refuses_to_truncate_when_the_file_grew_since_it_was_read(
     appends an ``ext.preservation.refused`` fact precisely *while another
     process holds the lock*, and several post-launch append sites in
     ``frontdoor.lifecycle``/``frontdoor.postrun`` run after the lock has
-    already been released. So a second writer's complete, already-``fsync``ed
-    append can legitimately land between ``_repair_torn_tail`` reading the
-    file and truncating it. Reproduce that interleaving with a hook right
-    after the read, and assert the size guard turns it into a raised
-    ``JournalError`` with no ``os.ftruncate`` call at all -- never a silent
-    truncation of the concurrent writer's durable record."""
+    already been released. ``append`` must not rely on detecting a
+    concurrent writer after the fact (a length-only check cannot tell "a
+    same-length record was appended and removed again" from "nothing
+    happened"); it must make the interleaving impossible by holding its own
+    blocking, exclusive ``flock`` on the journal file for the whole
+    repair-then-write critical section. Prove that directly: hold one
+    appender inside that critical section, confirm a second, concurrent
+    appender has not merely "happened" not to race it but is actually
+    blocked unable to proceed, then release the first and confirm the
+    second completes only afterwards, with both records intact."""
 
     path = tmp_path / "journal.jsonl"
     j = J.Journal(path)
-    j.append("alpha", {"x": 1})
+    j.append("alpha", {})
 
-    torn = J._frame(J._record_bytes("beta", {"y": 2}, seq=2, ts=time.time()))[:4]
-    with open(path, "ab") as handle:
-        handle.write(torn)
-        handle.flush()
-        os.fsync(handle.fileno())
-    before = path.read_bytes()
+    entered = threading.Event()
+    release = threading.Event()
+    real_record_bytes = J._record_bytes
 
-    concurrent_frame = J._frame(J._record_bytes("gamma", {"z": 3}, seq=2, ts=time.time()))
-    real_read_all_from_fd = J._read_all_from_fd
-    real_ftruncate = os.ftruncate
-    truncate_calls: list[tuple[int, int]] = []
+    def slow_record_bytes(kind, data, *, seq, ts):
+        if kind == "slow":
+            entered.set()
+            release.wait(timeout=5.0)
+        return real_record_bytes(kind, data, seq=seq, ts=ts)
 
-    def append_concurrently_right_after_the_read(descriptor: int, size: int) -> bytes:
-        data = real_read_all_from_fd(descriptor, size)
-        with open(path, "ab") as handle:
-            handle.write(concurrent_frame)
-            handle.flush()
-            os.fsync(handle.fileno())
-        return data
+    monkeypatch.setattr(J, "_record_bytes", slow_record_bytes)
 
-    def recording_ftruncate(fd: int, length: int):
-        truncate_calls.append((fd, length))
-        return real_ftruncate(fd, length)
+    order: list[str] = []
+    order_lock = threading.Lock()
 
-    monkeypatch.setattr(J, "_read_all_from_fd", append_concurrently_right_after_the_read)
-    monkeypatch.setattr(os, "ftruncate", recording_ftruncate)
-    with pytest.raises(J.JournalError):
-        j.append("delta", {})
+    def append_slow():
+        j.append("slow", {})
+        with order_lock:
+            order.append("slow")
+
+    first = threading.Thread(target=append_slow)
+    first.start()
+    assert entered.wait(timeout=5.0), "the slow appender never reached its critical section"
+
+    second_started = threading.Event()
+
+    def append_fast():
+        second_started.set()
+        j.append("fast", {})
+        with order_lock:
+            order.append("fast")
+
+    second = threading.Thread(target=append_fast)
+    second.start()
+    assert second_started.wait(timeout=5.0)
+    time.sleep(0.2)
+    with order_lock:
+        assert order == [], (
+            "a second appender completed while the first still held the journal lock"
+        )
+
+    release.set()
+    first.join(timeout=5.0)
+    second.join(timeout=5.0)
     monkeypatch.undo()
 
-    assert truncate_calls == [], "a file that grew since it was read must never be truncated"
-    assert path.read_bytes() == before + concurrent_frame, (
-        "the concurrent writer's durable, fsynced record must survive the refused repair"
-    )
+    assert order == ["slow", "fast"]
+    records = J.Journal(path).read_all()
+    assert [(record.kind, record.seq) for record in records] == [
+        ("alpha", 1), ("slow", 2), ("fast", 3),
+    ]
+
+
+def test_concurrent_appenders_never_lose_a_record_across_a_repaired_torn_tail(
+    tmp_path: Path,
+):
+    """The destructive shape this guards against: one appender finds a
+    crash-torn tail and must repair (truncate) it before writing, while a
+    second, independent appender is trying to write at the same moment. A
+    length-only recheck of the file's size cannot always tell these two
+    writers apart -- if the second writer's complete frame happens to be
+    exactly as long as the torn tail the first is repairing away, the
+    file's length before and after the second writer's append is
+    identical, so a guard that only compares lengths would see nothing
+    wrong and truncate the second writer's durable record away. Blocking
+    serialization makes the actual lengths irrelevant: run many real,
+    concurrent, two-thread attempts (whatever lengths they happen to
+    produce) and require every one to keep both complete, already-fsynced
+    records."""
+
+    for attempt in range(25):
+        path = tmp_path / f"journal-{attempt}.jsonl"
+        j = J.Journal(path)
+        j.append("alpha", {})
+
+        tail_frame = J._frame(J._record_bytes("torn", {}, seq=2, ts=time.time()))
+        torn = tail_frame[: len(tail_frame) - 7]
+        with open(path, "ab") as handle:
+            handle.write(torn)
+            handle.flush()
+            os.fsync(handle.fileno())
+
+        outcomes: dict[str, Exception | None] = {}
+
+        def run(label: str, kind: str) -> None:
+            try:
+                j.append(kind, {})
+            except Exception as error:
+                outcomes[label] = error
+            else:
+                outcomes[label] = None
+
+        first = threading.Thread(target=run, args=("A", "beta"))
+        second = threading.Thread(target=run, args=("B", "gamma"))
+        first.start()
+        second.start()
+        first.join(timeout=5.0)
+        second.join(timeout=5.0)
+
+        assert outcomes == {"A": None, "B": None}, outcomes
+        records = J.Journal(path).read_all()
+        kinds = [record.kind for record in records]
+        assert kinds[0] == "alpha"
+        assert set(kinds[1:]) == {"beta", "gamma"}, (
+            f"attempt {attempt}: a concurrent appender's durable record was lost: {kinds}"
+        )
+        assert len(records) == 3
+        assert [record.seq for record in records] == [1, 2, 3]
 
 
 def test_append_refuses_to_write_past_genuine_corruption_rather_than_repairing_it(
