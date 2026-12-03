@@ -16,11 +16,30 @@ The on-disk journal format is deliberately not "one JSON object per line":
 each record is framed with its own encoded byte length and a SHA-256 digest
 of those bytes, so a reader can tell a record that was *fully* written from
 one truncated mid-``write`` by a crash.  Only the physically last record in
-the file may ever be torn (an ``fsync``-before-append discipline guarantees
-every earlier record was durable before the next one began); a torn last
-record is silently dropped, but any other framing or digest mismatch is
-reported as corruption and refuses the whole journal, since that cannot be
-explained by an ordinary crash.
+the file may ever be torn; a torn last record is silently dropped, but any
+other framing or digest mismatch is reported as corruption and refuses the
+whole journal, since that cannot be explained by an ordinary crash.
+
+That "only the last record may be torn" invariant has to be actively
+maintained, not merely assumed: ``os.write`` is permitted by POSIX to write
+fewer bytes than it was given (a short count, including a legitimate zero,
+"no progress" count), and this file is opened ``O_APPEND`` so a later
+``append`` always lands at the true end of the file -- immediately after
+whatever bytes, complete or not, physically ended up there. ``append``
+therefore (a) loops until every byte of its own frame has actually been
+written (surfacing, rather than swallowing, a write that cannot make
+progress) before it ever calls ``fsync``, so it never *itself* leaves a
+short-written, non-tail frame behind on an ordinary successful call, and
+(b) repairs a dangling torn tail left by a previous crash -- by truncating
+it away -- before composing a new frame, so a fresh record is never written
+directly after undigested garbage. Both run under the same exclusive
+ownership lock that already serializes every writer of one checkout's
+journal. Should a torn-and-then-appended-past state still reach a reader
+(for instance a file produced before this discipline existed, or inspected
+mid-repair), ``read_all`` fails closed: it will not silently drop what looks
+like a torn prefix if a fully valid, digest-matching record is recoverable
+anywhere later in the same unparsed tail, since an ordinary crash can never
+produce durable, verifiable bytes *after* the point it cut a write short.
 """
 
 from __future__ import annotations
@@ -146,6 +165,138 @@ def _frame(payload: bytes) -> bytes:
     return header + payload + b"\n"
 
 
+def _write_all(descriptor: int, data: bytes) -> None:
+    """Write every byte of ``data``, never trusting a single ``os.write``.
+
+    ``os.write`` may legitimately return fewer bytes than requested
+    (including a zero "no progress" count that is not EOF, since this is a
+    write, not a read). Looping until the full buffer is written is what
+    turns that POSIX allowance into "the whole frame or a raised error" --
+    without this, a short count would leave a non-tail record silently torn
+    on disk with no caller-visible sign anything was wrong.
+    """
+
+    view = memoryview(data)
+    written = 0
+    total = len(view)
+    while written < total:
+        try:
+            count = os.write(descriptor, view[written:])
+        except InterruptedError:
+            continue
+        if count <= 0:
+            raise JournalError(
+                f"os.write made no progress while appending a journal record "
+                f"({written} of {total} bytes written)"
+            )
+        written += count
+
+
+@dataclass(frozen=True)
+class _ScanResult:
+    records: tuple[JournalRecord, ...]
+    valid_length: int
+
+
+def _is_valid_frame_at(raw: bytes, start: int, end: int) -> bool:
+    """Whether a complete, digest-matching frame begins exactly at ``start``.
+
+    Used only to prove a prefix is *not* an honest crash-torn tail: an
+    ordinary crash can truncate a write, but it cannot also leave a later,
+    fully valid, verifiable frame durably present after the point it cut
+    the write short.
+    """
+
+    sep = _RECORD_HEADER_SEP.encode("ascii")
+    first_space = raw.find(sep, start, end)
+    if first_space == -1:
+        return False
+    second_space = raw.find(sep, first_space + 1, end)
+    if second_space == -1:
+        return False
+    try:
+        declared_len = int(raw[start:first_space].decode("ascii"))
+    except ValueError:
+        return False
+    if declared_len < 0:
+        return False
+    digest_hex = raw[first_space + 1:second_space].decode("ascii", errors="replace")
+    payload_start = second_space + 1
+    payload_end = payload_start + declared_len
+    if payload_end + 1 > end:
+        return False
+    if raw[payload_end:payload_end + 1] != b"\n":
+        return False
+    payload = raw[payload_start:payload_end]
+    if hashlib.sha256(payload).hexdigest() != digest_hex:
+        return False
+    try:
+        json.loads(payload.decode("utf-8"))
+    except (ValueError, UnicodeError):
+        return False
+    return True
+
+
+def _tail_hides_a_recoverable_record(raw: bytes, offset: int, length: int) -> bool:
+    return any(_is_valid_frame_at(raw, start, length) for start in range(offset + 1, length))
+
+
+def _scan(raw: bytes, *, source: Path) -> _ScanResult:
+    """Replay every durable record, dropping only a genuinely torn tail.
+
+    A crash can only ever shorten the file below what the record being
+    appended would require (an incomplete header, or a complete header
+    whose declared payload length and trailing newline are not fully
+    present) -- that shape is indistinguishable from an ordinary torn
+    write and is silently dropped, *provided* nothing recoverable sits
+    later in that same unparsed tail (see ``_tail_hides_a_recoverable_record``).
+    A record whose declared length and trailing newline *are* fully present
+    but whose digest (or JSON) does not match cannot be produced by a crash
+    during a single ``write()``; that is reported as corruption instead,
+    wherever in the file it is.
+    """
+
+    records: list[JournalRecord] = []
+    offset = 0
+    length = len(raw)
+    sep = _RECORD_HEADER_SEP.encode("ascii")
+    while offset < length:
+        first_space = raw.find(sep, offset)
+        if first_space == -1:
+            break  # torn: header itself was cut off before completion.
+        second_space = raw.find(sep, first_space + 1)
+        if second_space == -1:
+            break  # torn: digest field was cut off before completion.
+        try:
+            declared_len = int(raw[offset:first_space].decode("ascii"))
+        except ValueError as error:
+            raise JournalCorruptionError(f"journal corruption in {source}: {error}") from error
+        digest_hex = raw[first_space + 1:second_space].decode("ascii")
+        payload_start = second_space + 1
+        payload_end = payload_start + declared_len
+        if payload_end + 1 > length:
+            break  # torn: payload (and/or its trailing newline) was cut off.
+        if raw[payload_end:payload_end + 1] != b"\n":
+            raise JournalCorruptionError(f"journal corruption in {source}: missing record terminator")
+        payload = raw[payload_start:payload_end]
+        if hashlib.sha256(payload).hexdigest() != digest_hex:
+            raise JournalCorruptionError(f"journal corruption in {source}: digest mismatch")
+        try:
+            parsed = json.loads(payload.decode("utf-8"))
+        except (ValueError, UnicodeError) as error:
+            raise JournalCorruptionError(f"journal corruption in {source}: {error}") from error
+        records.append(JournalRecord(
+            kind=parsed["kind"], data=parsed["data"], seq=parsed["seq"], ts=parsed["ts"],
+        ))
+        offset = payload_end + 1
+    if offset < length and _tail_hides_a_recoverable_record(raw, offset, length):
+        raise JournalCorruptionError(
+            f"journal corruption in {source}: a valid record follows an unreadable prefix "
+            f"(cannot be an ordinary torn write)"
+        )
+    return _ScanResult(records=tuple(records), valid_length=offset)
+
+
 class Journal:
     """One append-only, fsync-durable record log for a single checkout."""
 
@@ -155,75 +306,64 @@ class Journal:
     def _next_seq(self) -> int:
         return len(self.read_all()) + 1
 
+    def _fsync_directory(self) -> None:
+        directory = os.open(self.path.parent, os.O_RDONLY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+
+    def _repair_torn_tail(self) -> None:
+        """Truncate away a dangling torn tail left by a previous crash.
+
+        Must run, under the caller's exclusive checkout lock, before any new
+        frame is composed: this file is ``O_APPEND``, so without this a new
+        record would land directly after undigested garbage, and a reader
+        could no longer tell "an honest crash tear" from "garbage that
+        happens to precede a real record" (see ``_tail_hides_a_recoverable_record``).
+        A genuinely corrupt (non-torn) journal is never repaired here --
+        ``_scan`` raises instead, and this propagates, refusing to write into
+        a journal whose existing contents cannot be trusted.
+        """
+
+        if not self.path.exists():
+            return
+        raw = self.path.read_bytes()
+        result = _scan(raw, source=self.path)
+        if result.valid_length == len(raw):
+            return
+        descriptor = os.open(self.path, os.O_WRONLY)
+        try:
+            os.ftruncate(descriptor, result.valid_length)
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+        self._fsync_directory()
+
     def append(self, kind: str, data: Mapping[str, Any] | None = None) -> JournalRecord:
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._repair_torn_tail()
         seq = self._next_seq()
         ts = time.time()
         payload = _record_bytes(kind, data or {}, seq=seq, ts=ts)
         frame = _frame(payload)
         descriptor = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
         try:
-            os.write(descriptor, frame)
+            _write_all(descriptor, frame)
             os.fsync(descriptor)
         finally:
             os.close(descriptor)
-        directory = os.open(self.path.parent, os.O_RDONLY)
-        try:
-            os.fsync(directory)
-        finally:
-            os.close(directory)
+        self._fsync_directory()
         return JournalRecord(kind=kind, data=data or {}, seq=seq, ts=ts)
 
     def read_all(self) -> tuple[JournalRecord, ...]:
-        """Replay every durable record, dropping only a genuinely torn tail.
-
-        A crash can only ever shorten the file below what the record being
-        appended would require (an incomplete header, or a complete header
-        whose declared payload length and trailing newline are not fully
-        present) -- that shape is indistinguishable from an ordinary torn
-        write and is silently dropped. A record whose declared length and
-        trailing newline *are* fully present but whose digest (or JSON) does
-        not match cannot be produced by a crash during a single ``write()``;
-        that is reported as corruption instead, wherever in the file it is.
-        """
+        """Replay every durable record; see ``_scan`` for the precise rule
+        distinguishing a silently-dropped torn tail from reported corruption."""
 
         if not self.path.exists():
             return ()
         raw = self.path.read_bytes()
-        records: list[JournalRecord] = []
-        offset = 0
-        length = len(raw)
-        sep = _RECORD_HEADER_SEP.encode("ascii")
-        while offset < length:
-            first_space = raw.find(sep, offset)
-            if first_space == -1:
-                break  # torn: header itself was cut off before completion.
-            second_space = raw.find(sep, first_space + 1)
-            if second_space == -1:
-                break  # torn: digest field was cut off before completion.
-            try:
-                declared_len = int(raw[offset:first_space].decode("ascii"))
-            except ValueError as error:
-                raise JournalCorruptionError(f"journal corruption in {self.path}: {error}") from error
-            digest_hex = raw[first_space + 1:second_space].decode("ascii")
-            payload_start = second_space + 1
-            payload_end = payload_start + declared_len
-            if payload_end + 1 > length:
-                break  # torn: payload (and/or its trailing newline) was cut off.
-            if raw[payload_end:payload_end + 1] != b"\n":
-                raise JournalCorruptionError(f"journal corruption in {self.path}: missing record terminator")
-            payload = raw[payload_start:payload_end]
-            if hashlib.sha256(payload).hexdigest() != digest_hex:
-                raise JournalCorruptionError(f"journal corruption in {self.path}: digest mismatch")
-            try:
-                parsed = json.loads(payload.decode("utf-8"))
-            except (ValueError, UnicodeError) as error:
-                raise JournalCorruptionError(f"journal corruption in {self.path}: {error}") from error
-            records.append(JournalRecord(
-                kind=parsed["kind"], data=parsed["data"], seq=parsed["seq"], ts=parsed["ts"],
-            ))
-            offset = payload_end + 1
-        return tuple(records)
+        return _scan(raw, source=self.path).records
 
     def latest(self, kinds: tuple[str, ...] | None = None) -> JournalRecord | None:
         records = self.read_all()
