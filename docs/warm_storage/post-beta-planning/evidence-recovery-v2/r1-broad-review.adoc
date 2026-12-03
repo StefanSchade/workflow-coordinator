@@ -1,0 +1,263 @@
+= R-1 evidence observation fidelity and process control — independent broad review
+
+Independent, adversarial assessment of the committed R-1 slice against the
+committed persistence checkpoint, this dossier and the Commission's own
+acceptance text. This record changes no product code and no test.
+
+WorkItem:: `WI-WFC-EVIDENCE-RECOVERY-R1-001`
+Run:: `RUN-4de1bdb22c0d45a2b081e9aa50a3c966`
+Hops recorded here:: `H002` (first broad review, changes required)
+Baseline:: `persistence-checkpoint.adoc`, "Process liveness and descendant
+proof" (contract P1, P2, the signal table's own residue column, E5, E8, K5),
+plus `implementation-status.adoc` and the Commission's acceptance sentence
+Authority:: informative. This is a review record, not a contract. Finding
+state itself is dispositioned by the Coordinator.
+
+[[h002]]
+== Verdict — `H002`, broad review: changes required
+
+Invocation:: `INV-7f9e899b8c2f441090bc1e74cd9888ea`
+Review base HEAD:: `eea3f3d50476cbce9994ed2f0060d5e2a11af132`
+Under review:: the whole committed R-1 product, `cb72e56e..eea3f3d5` —
+`eea3f3d5` (implementation, 7 files, +726/-101)
+Findings:: one new blocking Finding, <<b1>>. No prior Finding exists in this
+Run; the historical labels cited below (E5, L11, P1, P2, K5) are checkpoint
+provenance, not Finding identifiers.
+
+*Changes required.* Most of the slice holds and is well-argued: containment,
+death coupling, the diagnostic tail for every non-`pass` outcome with captured
+bytes, the extracted pure verdict, and the inverted S-1 characterization are
+all real, measured and honestly documented (<<holds>>). One reproduced defect
+blocks: the new timeout and communication-failure cleanup path ends in an
+*unbounded* wait, so an evidence command whose descendant left the evidence
+session while still holding the inherited `stdout`/`stderr` pipe makes
+`ProductionEvidenceRunner.observe` never return. That is a hang where the
+pre-change code returned in 0.00 s, and it defeats the per-command timeout
+the Commission requires be preserved.
+
+[[b1]]
+=== Blocking: the new group cleanup can wait forever, losing the per-command timeout
+
+Where:: `src/workflow_coordinator/evidence.py`, `_terminate_and_drain`
+(the final `process.communicate()` with no timeout), reached from both the
+`subprocess.TimeoutExpired` and the generic communication-failure branches of
+`ProductionEvidenceRunner.observe`.
+
+What the acceptance text requires:: "Preserve fail-fast ordering and
+per-command timeouts"; "a reliable *bounded* cleanup"; and regression tests for
+"bounded process-group cleanup and actual engine death, including descendant
+survivors and *no hangs*".
+
+The defect:: `_terminate_and_drain` signals the group `SIGTERM`, drains with a
+3-second bound, then signals `SIGKILL` and calls `process.communicate()` *with
+no timeout*. `communicate` returns only at end-of-file on both pipes.
+`SIGKILL` to the evidence leader's process group does not reach a descendant
+that put itself in its own session, and such a descendant keeps the inherited
+write ends of the very pipes `communicate` is reading. The call therefore
+blocks for as long as that descendant lives — in the worst case forever. No
+Observation is returned, no `error_class=timeout` is recorded, the Hop does not
+reduce, and the engine is stuck inside a path whose entire purpose is to
+enforce a bound.
+
+This is the inverse of the change's own stated goal. The checkpoint's signal
+table names exactly this class — "Process group of a recorded evidence leader
+is empty … *Does not cover:* a descendant that started its own session" — as
+the residue P1 and P2 deliberately leave to R-3. Leaving its *liveness*
+unproven is in scope and correctly reserved; blocking the engine on it is not.
+
+Reproduction (measured at `eea3f3d5`):: a prepared evidence command with
+`timeout_seconds=2` whose leader does
+`subprocess.Popen([sys.executable, escapee], start_new_session=True)` (default
+`stdout`/`stderr`, i.e. the inherited evidence pipes), writes `partial-out`,
+and sleeps; `escapee` records its pid and sleeps 600 s.
++
+* `PRODUCTION_EVIDENCE_RUNNER.observe(prepared)` had not returned after 90 s
+  and was killed externally (`timeout 90 …` -> exit 124). The escaped
+  descendant was alive throughout.
+* The identical scenario driven through the *pre-change* cleanup sequence
+  (`process.kill()`; `process.wait()`; close both pipes), reproduced directly
+  on `subprocess.Popen` without touching repository source, returned in
+  *0.00 s* with the escaped descendant alive. So this is a regression
+  introduced by this slice, not a pre-existing property of the evidence path.
+* A control run of the same probe in which the descendant exits immediately
+  returned normally in 2.0 s with `status=error`, `error_class=timeout`, and a
+  correct tail (`b'partial-out'`, plus the descendant's own `stderr`), which
+  also confirms the probe exercises the intended branch and that the new tail
+  capture works.
+
+Why the realism is not hypothetical:: this repository's own declared
+`task-check` is `python -m pytest -q`, and its own test suite spawns
+`start_new_session=True` children that inherit the test process's
+`stdout`/`stderr` (for example `tests/unit/test_evidence_process_lifecycle.py`
+and `tests/unit/test_evidence_recovery_characterization_s1.py`, each of which
+leaves session-leader subprocesses alive while they run). A `task-check`
+timeout — the case `BUG-WFC-EVIDENCE-TIMEOUT-DIAGNOSTICS` was opened for, at a
+900-second budget — is therefore a plausible trigger, and its consequence
+changes from "a timeout Observation with no output" to "no Observation at
+all".
+
+Feasible, strictly simpler correction:: keep the bound and keep the partial
+bytes, with no new mechanism. `subprocess.TimeoutExpired` raised by
+`Popen.communicate` already carries the partial streams: measured on this
+interpreter (CPython 3.13), both the first timeout and a second bounded drain
+raised `TimeoutExpired(output=b'partial-out', stderr=b'partial-err')`. So the
+final step can be a *bounded* `communicate`, taking `error.output` /
+`error.stderr` on expiry and then falling back to the pre-change bounded
+`process.wait()` plus pipe close. That removes the only unbounded wait,
+preserves every byte the current code preserves, and needs no additional
+state. (It also makes the second drain's partial output available on the path
+where it is currently discarded by `return None, None`.)
+
+Required regression test:: the missing case is the one that hangs — a
+descendant that leaves the evidence *session* while holding the inherited
+pipes. `test_evidence_process_lifecycle.py` currently covers only an in-group
+`SIGTERM`-ignoring descendant, which cannot exhibit the defect because
+`SIGKILL` to the group closes its pipe ends. A test asserting that `observe`
+returns within a stated bound in the escaped-session case would have failed
+against `eea3f3d5`.
+
+Scope note:: the correction is entirely inside `src/workflow_coordinator/
+evidence.py` and `tests/unit/test_evidence_process_lifecycle.py`, both already
+in the slice. The same unbounded tail exists in `claude_adapter.py:395` and
+`codex_adapter.py`, which this slice copied; those are *outside* this
+WorkItem's scope and are reported here, not changed.
+
+[[holds]]
+=== What was independently verified and holds
+
+*P1, containment.* Measured on live processes, not inferred: the evidence
+leader is its own session and process group leader, distinct from the engine's,
+and its own descendant shares the leader's group
+(`test_evidence_recovery_characterization_s1.py`, Group 3, re-run here and
+passing). A real 2-second timeout with an in-group `SIGTERM`-ignoring
+descendant returns in well under the asserted bound with that descendant
+actually dead, which proves the `SIGKILL` escalation ran rather than a
+`SIGTERM` the leader alone would have obeyed.
+
+*P2, death coupling, with a real `SIGKILL`.* The watcher mechanism is sound and
+the test is faithful: the driver is really killed with `SIGKILL` (verified by
+its own exit status) rather than simulating the condition by closing a
+descriptor while staying alive, and both the leader and its `SIGTERM`-ignoring
+descendant are gone within the stated grace bound. The clean-handoff path is
+separately pinned to *not* act well past that bound. The pipe-marker design is
+correct for the stated threat: a lost write end without the marker byte is
+reachable only by real death of the one process that held it, and
+`os.pipe()` descriptors are non-inheritable, with `pass_fds` carrying only the
+read end into the watcher, so no evidence command and no watcher can withdraw
+or forge the signal.
+
+*No lock, no privileges, no durable identity.* The watcher is spawned with
+default `close_fds`, so neither it nor any evidence command inherits the
+ownership-lock descriptor the frontdoor passes into the engine
+(`frontdoor/lifecycle.py:903`, `:1195`) — the checkpoint's D23 warning about an
+advisory lock belonging to the open file description is respected. The watcher
+is handed exactly one process-group id, three scalars and one read descriptor;
+its streams are `DEVNULL`; it only ever calls `os.killpg` on the group the
+engine itself created. Nothing about a process is persisted: `persistence.py`
+and `serialization.py` are not in the commit range, and no new field is
+written.
+
+*Diagnostics (E5) and reading compatibility.* The tail is now attached for
+every non-`pass` outcome where a stream was actually captured and never
+fabricated where none was (resolution and spawn errors keep
+`untrusted_diagnostic=None` and null stream facts). It remains outside trusted
+evidence: not digested, not an identity or outcome fact, consulted by no
+routing decision. Backward reading is intact by construction —
+`serialization.py:1843-1844` already treats `untrusted_diagnostic` as the one
+optional `Observation` field, and `observation_error`'s stream-fact rule
+already admitted present-or-absent facts for `error`/`not_run` (the signal
+branch already supplied them before this slice), so no old persisted
+Observation becomes unreadable and no old one changes meaning.
+
+*Verdict extraction.* `evidence.evidence_verdict` is a faithful, pure
+extraction: same `error`/`not_run` first-summary selection, same
+unconditional override by the first boundary-validation error, same
+independent `fail` disjunction, and `vertical.py` is its only caller. No new
+verdict value, no new route, no change to `MechanicalFacts`. The four added
+unit tests pin exactly the priority rules that could silently invert.
+
+*Fail-fast ordering.* `observe_required_evidence` is unchanged: still a strict
+in-order prefix that stops at the first boundary error or first non-`pass`, and
+still gives an unreached command no Observation.
+
+*S-1 characterization.* The Group 3 L11 assertions are inverted, not deleted or
+weakened, and the inversion is the one the checkpoint itself prescribes
+("Test: the S-1 Group 3 driver, with its survival assertion inverted"). The
+docstring states the old fact, why it no longer holds, and why it had to be
+superseded. The test became *stronger*: it now measures group and session
+identity on three live processes and adds a bounded post-death cleanup
+assertion. No unrelated test was touched.
+
+*Documentation.* The owning section
+(`docs/technical_model/ch02_current_mechanics/03_reduction_git_evidence.adoc`)
+is updated, names the residue honestly ("proves only that no process which
+stayed in the evidence leader's own process group is alive afterward"), and
+claims no new status, route or persisted identity. It will need one sentence
+corrected together with <<b1>>: it presently asserts the cleanup is bounded.
+
+[[nonblocking]]
+=== Non-blocking observations
+
+. *Degraded death coupling is silent.* `evidence_supervisor.start` returns
+  `None` if `os.pipe` or the watcher spawn fails, and `observe` then proceeds
+  with P1 isolation and no P2 coupling — by the change's own analysis, strictly
+  worse than before the slice for an engine death. The window is a
+  resource-exhaustion condition and the tradeoff is documented in the module,
+  so this does not block; a later slice may prefer to end the group and return
+  an `error` Observation instead of running evidence with the regression
+  active.
+. *Process-group id reuse window.* Between the moment `communicate` reaps the
+  leader and the moment `stop` writes the marker byte, the group id is free for
+  reuse, and a watcher that observed the engine's death in that window would
+  `killpg` whatever holds the id. The window is microseconds and requires pid
+  wraparound inside it, so this is noted rather than blocking.
+. *Double close of the read descriptor.* In `start`'s `OSError` branch
+  `read_fd` is closed explicitly and again by the `finally` (suppressed). It is
+  harmless single-threaded but is the kind of pattern that becomes a real
+  descriptor race if the engine ever grows a thread; a single close site would
+  be clearer.
+. *Empty tail versus "bytes actually available".* The condition is "a stream was
+  captured", so a non-`pass` outcome with two empty streams gets an
+  `UntrustedDiagnosticCapture` with empty tails rather than `None`. This
+  matches the pre-existing `fail` behavior and is the more informative
+  encoding, but the new documentation sentence says "whenever real bytes were
+  actually captured", which is slightly narrower than the code.
+. *Mock selected by a keyword name.* The communication-failure test now
+  distinguishes the leader's `Popen` from the watcher's by `"cwd" in kwargs`.
+  It works and is explained, but it couples the test to an argument-passing
+  detail; patching the bound call site would be more durable.
+. *`implementation-status.adoc` still describes R-1 as planned.* Updating it is
+  outside this Hop's authorized scope and is reported, not done.
+
+[[m002]]
+=== Method and evidence
+
+Agent-side exploratory validation only; none of this is Coordinator-trusted
+evidence. A throwaway virtual environment outside the repository was used
+(`pytest`, `ruff`, `build`, and the package installed editable); the required
+offline input bundle is not present on this host, so every suite run was an
+explicit partial subset (`--wfc-partial`), never required-suite acceptance.
+
+* `tests/unit/test_evidence_process_lifecycle.py` and
+  `tests/unit/test_a2_evidence_commands.py`: 67 passed.
+* `tests/unit/test_evidence_recovery_characterization_s1.py`: 10 passed,
+  including the real-engine-`SIGKILL` Group 3 case.
+* `tests/architecture/test_package_boundaries.py`: 6 passed — the new
+  `evidence_supervisor` module does not breach the declared layering.
+* `tests/unit` as a whole: the only failures are 24 pre-existing,
+  environment-caused ones in the unmodified `test_claude_adapter_conformance.py`
+  (`ClaudeCliError: local pre-acceptance executable launch failure` — a nested
+  `bubblewrap` launch that this sandbox refuses). `tests/architecture`
+  additionally fails two cases for a missing `build` module in the throwaway
+  environment, which pass once it is installed.
+* `ruff check .` clean; `ruff format --check` clean on the five files the
+  `format-check` gate names.
+* The <<b1>> probes were host-local scratch under the repository's ignored
+  `tmp/` and were removed after measurement; the reproduction recipe in
+  <<b1>> is self-contained. Both escaped descendants the probes created were
+  confirmed terminated afterwards.
+
+Reviewed as a whole product, not only as a diff: containment, death coupling,
+diagnostics, verdict extraction, fail-fast, trust boundaries, privileges,
+schema and reading compatibility, documentation and test strength were each
+checked against the checkpoint and the acceptance sentence.
