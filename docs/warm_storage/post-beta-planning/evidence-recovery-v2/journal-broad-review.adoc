@@ -1,0 +1,290 @@
+= Existing lifecycle journal write durability — independent broad review
+
+Independent, adversarial assessment of the committed journal-hardening slice
+against the Commission's task and acceptance text, the `persistence-checkpoint`
+dossier's ordering contract (O1, O2) and the product's actual journal callers.
+This record changes no product code and no test.
+
+WorkItem:: `WI-WFC-EVIDENCE-RECOVERY-JOURNAL-001`
+Run:: `RUN-44d787d525114b83bebea0033d191a92`
+Hops recorded here:: `H002` (broad review, changes required)
+Baseline:: the Commission task and acceptance text; this dossier's
+`persistence-checkpoint.adoc` (the `Journal.append` exposure row, the durability
+ordering rules O1 and O2, and assumption A1); the pre-existing published
+contract in `src/workflow_coordinator/frontdoor/journal.py` and
+`tests/unit/test_lifecycle_journal.py`
+Authority:: informative. This is a review record, not a contract. Finding state
+itself is dispositioned by the Coordinator.
+
+[[h002]]
+== Verdict — `H002`, broad review: changes required
+
+Invocation:: `INV-238d4aa6f6a94e15ac775baa2d2aa38e`
+Review base HEAD:: `4f5a5da31a731e2d5c65429e4c12d0a4895435e8`
+Under review:: `4f5a5da3`, two files — `frontdoor/journal.py` (+252/-56) and the
+new `tests/unit/test_evidence_journal_durability.py` (+400) — the Worker Hop
+`H001` of the same Run
+Findings:: one blocking Finding (<<b1>>) and six non-blocking observations
+(<<n1>> to <<n6>>)
+
+*Changes required.* The diagnosis and most of the slice are right, and they
+match what the dossier asked for. The short-write loop is O1 as written
+(`journal.py:168-192`), the read rule that refuses a torn-looking prefix when a
+digest-verifiable record is recoverable later in the same unparsed tail
+(`journal.py:240-296`) closes the reported silent-loss shape in every torn
+position I could construct by reading (<<checked>>), the on-disk format, the
+public surface and the pre-existing silent-drop behaviour for a genuine torn
+tail are unchanged, and no pre-existing test was weakened or deleted — the
+commit touches no existing test file at all.
+
+The blocking defect is in the one new *destructive* operation. `append` now
+truncates a dangling torn tail before composing a frame (`journal.py:316-345`),
+which is dossier rule O2, and O2's own words are "no complete record is ever
+removed or rewritten". The implementation justifies the truncate by asserting
+that it and the write "run under the same exclusive ownership lock that already
+serializes every writer of one checkout's journal" (`journal.py:35-37`, repeated
+at `journal.py:318-320`). That assertion does not hold for this product: four
+existing `Journal.append` call sites write the journal without holding the
+ownership lock, and one of them writes it *precisely* when another process holds
+it. Because the repair is a read, a scan and a separate `os.ftruncate` with
+nothing re-checked in between, a second writer's complete, already-`fsync`ed
+record that lands in that window is truncated away silently, after that writer's
+own `append` returned successfully (<<b1>>). Before this commit, two concurrent
+appenders could not destroy each other's bytes at all: every writer was
+`O_APPEND`-only and nothing ever shortened the file.
+
+That is the same failure class the WorkItem exists to remove — a complete,
+`fsync`ed record lost with no caller-visible sign — re-introduced in a narrower
+shape, and it contradicts both the task's "never discard valid records" and its
+"keep writes and any necessary repair under the existing exclusive ownership
+contract". It is also material beyond this slice: this slice is the explicit
+prerequisite for deciding whether R-2 Hop persistence may reuse this journal,
+and "every writer is serialized by the ownership lock" is exactly the kind of
+premise that would be inherited by that decision.
+
+[[b1]]
+== Blocking finding — a false serialization premise under an unguarded truncate
+
+*Invariant.* The torn-tail repair never removes a complete, durable record, and
+the justification it is published under states the product's actual journal
+writers.
+
+*What the code does.* `_repair_torn_tail` (`journal.py:316-341`) reads the whole
+file (`:331`), scans it (`:332`), returns early if the file is already fully
+valid (`:333-334`), then opens a second descriptor (`:335`) and truncates
+to the scanned `valid_length` with `os.ftruncate` (`:337`). Nothing between the
+read and the truncate re-establishes that the file is still the file that was
+scanned. Everything after `valid_length` is removed, whatever it is.
+
+*Why the premise is false.* Journal writers that do not hold the ownership lock
+exist today, by design:
+
+* `preservation.py:103-107` — when `try_acquire_lock` returns `None`, that is,
+  *while another process holds the exclusive lock*, this process appends
+  `ext.preservation.refused`. This is the decisive case: two processes append to
+  one journal at the same time and one of them is, by construction, not the lock
+  holder.
+* `preservation.py:120-131` — `ext.preservation.not_needed` /
+  `ext.preservation.result` are appended after `release_lock`.
+* `lifecycle.py:1972-1974` with `1029-1037` — `release_lock` happens first, then
+  `_finish_after_spawn` appends `classified`.
+* `lifecycle.py:2030-2034` — the `launch_spawned` continuation path appends
+  `classified` having never taken the lock.
+* `lifecycle.py:2074-2075` and `2106-2111` — `run_pending_preservation` /
+  `run_pending_postrun` run after `_advance` released the lock;
+  `postrun.py:240`, `:250`, `:256`, `:270`, `:277` all append there.
+
+*The loss.* Precondition: a torn tail left by an earlier crash mid-`append`
+(exactly the state this slice was commissioned for) and any second appender.
+Process B repairs: reads, scans, computes `valid_length = L`. Process A — for
+example a lock-holding lifecycle appending an intent record, or any of the
+lock-free sites above — appends a complete frame and `fsync`s it; A's `append`
+returns and A's caller is entitled to treat the record as durable. B then
+`ftruncate`s to `L`. A's record is gone, no error is raised anywhere, and the
+caller was already told it was written. The reverse interleaving is worse: if B
+truncates while A is still inside `_write_all`, A's remaining bytes land at the
+new end, so A completes and `fsync`s a frame that is now a severed fragment, and
+the next append past it makes the journal refuse itself.
+
+*Why this is blocking rather than an observation.* The precondition is
+compound, but it is not hypothetical in the sense the reviewer brief excludes:
+the concurrent lock-free appender is a committed code path, not a scenario I
+invented, and the implementation's own safety argument for the destructive
+operation is the thing that is wrong. The acceptance text names "without data
+loss" and the task names "never discard valid records" and the ownership
+contract explicitly.
+
+*Feasible remedies, in order of preference.* Either is bounded and adds no
+abstraction or state:
+
+. Correct the two docstring claims (`journal.py:35-37`, `:318-320`) so they
+  state what actually serializes journal writers, and guard the truncate:
+  open the journal once with `O_RDWR`, read through *that* descriptor, scan,
+  and immediately before `os.ftruncate` require `os.fstat(fd).st_size ==
+  len(raw)`; if the file grew, do not truncate — raise `JournalError`, because
+  unexplained growth during a repair means another writer is active. The
+  residual window shrinks to two adjacent syscalls and its residual outcome
+  becomes a refusal instead of silent destruction. A second process performing
+  the identical repair concurrently still truncates to the same `valid_length`,
+  so repair stays idempotent.
+. Or, if the maintainer wants the literal reading of the task — repair only
+  where exclusive ownership is *proved* — that means threading the ownership
+  proof into `append`, which touches `lifecycle.py`, `postrun.py` and
+  `preservation.py` and changes the locking model. That is outside this slice's
+  authorized scope; per the task's "stop rather than improvise", escalate it
+  instead of implementing it here.
+
+Minimum to clear this Finding: the docstring correction plus either the guard or
+a recorded escalation of the locking question. A regression test for the
+interleaving (a hook between the scan and the truncate, in the new scoped test
+file) is the natural companion; the current suite has no test in which a second
+writer exists at all.
+
+[[checked]]
+== What was independently checked
+
+By reading the committed source at `4f5a5da3`; see <<evidence>> for method and
+its limits.
+
+*The reported defect is real and was correctly characterized.* Pre-`4f5a5da3`,
+`append` used the return value of a single `os.write` as if it were the whole
+frame, and the file is `O_APPEND`, so a short count left a non-tail torn frame
+behind while the caller was told the record was appended. The dossier's
+`Journal.append` exposure row and E6 describe the same thing. `_write_all`
+(`:168-192`) now loops, retries `InterruptedError`, and raises `JournalError` on
+a genuine no-progress count; `JournalError` is caught at every CLI entry point
+(`lifecycle.py:2348`, `:2394`, `:2415`, `:2435`), so it surfaces as a named
+refusal and a nonzero exit, not a traceback.
+
+*The read rule is sound for the shapes a crash can and cannot produce.* `_scan`
+(`:244-297`) keeps the pre-existing discrimination byte for byte — an incomplete
+header, an incomplete digest field, or a declared payload/terminator that runs
+past end-of-file break as "torn"; a present terminator with a mismatching digest
+or non-JSON payload raises wherever it sits — and adds the fail-closed rule only
+on the final unparsed tail. I could not construct a torn prefix that escapes it:
+if the tear is before the first separator, inside the digest, inside the payload
+or exactly at the missing newline, the following valid frame is still found by
+`_tail_hides_a_recoverable_record` (`:240-241`) at some offset; and if a torn
+header's declared length happens to span into a following record, the digest
+check in `_scan` raises first. The claim that a crash cannot produce durable,
+verifiable bytes after the point it cut a write short is correct, which is what
+makes the rule safe rather than merely strict.
+
+*Repair, in the single-writer case, removes nothing valid.* `valid_length` is
+`_scan`'s offset after the last fully validated record, so the truncate can only
+remove bytes that no reader would have replayed. A genuinely corrupt (non-torn)
+journal is never repaired: `_scan` raises inside `_repair_torn_tail` and that
+propagates out of `append`, so no record is written past untrusted content.
+Repeated repair is idempotent. A crash between the truncate and the new frame
+leaves a consistent, fully valid file.
+
+*Ordering.* Write-until-complete, `fsync(file)`, close, `fsync(directory)` —
+O1's order. The directory `fsync` happens on every append, not only on the
+append that created the file; that is stricter than O1 requires and pre-existing.
+
+*Preserved as required.* On-disk framing, `read_all` compatibility with existing
+journal bytes, record ordering, `seq`/`ts` semantics, the external API
+(`Journal`, `append`, `read_all`, `latest`, `count`, the error classes, the lock
+functions) and the lock functions themselves are untouched. No lifecycle
+semantics changed: no new record kind, no change to `classified`, dispatch or
+`run.json` authority. The withheld authority was respected — no R-2
+implementation, no config, no Git mutation by the agent in this Run's Worker Hop
+(the commit is the Coordinator's).
+
+*Tests.* The new file is in the dossier's dedicated-file slot and covers the
+reproduced shape (torn header at five cut offsets, torn payload, missing
+terminator, each followed by a real append), the control case that a genuine
+torn tail with nothing after it is still silently dropped, short-write
+completion, zero-progress refusal with the file unchanged, repair-before-append,
+repair idempotency, refusal to repair genuine corruption with the bytes left
+untouched, an exception mid-write followed by a successful append, the effect
+trace of the `write`/`fsync`/`fsync` order by fd role, and one real `SIGKILL`ed
+subprocess. The header is explicit that this is process-crash recovery and not a
+power-loss claim, which is the honest statement given E9 and A2. Each test fails
+without the production change except the two control cases, which is the right
+shape. The gaps I would name are <<b1>>'s missing interleaving test and <<n4>>.
+
+== Non-blocking observations
+
+[[n1]]
+*N1 — one format, two parsers.* `_is_valid_frame_at` (`:201-237`) re-implements
+the frame grammar that `_scan` (`:244-297`) already parses, with deliberately
+different leniency (`errors="replace"`, an explicit negative-length check, and
+no corruption raise). Two parsers of one format must now be kept in step by
+hand, and they already disagree on which inputs are "not a frame" versus
+"corruption". A single helper that classifies one frame at an offset as
+valid/torn/corrupt, used by both the replay loop and the tail probe, would carry
+the same guarantees with one grammar. Worth folding in while <<b1>> is being
+corrected, not a defect on its own.
+
+[[n2]]
+*N2 — the tail probe is quadratic in the tail.* `_tail_hides_a_recoverable_record`
+tries every byte offset, and each attempt may `find` to end-of-file. On a torn
+tail this is bounded by one frame and irrelevant; on a journal that carries
+unparsable bytes early in the file (a file produced before this discipline, or
+real corruption whose first symptom is a break) it is quadratic in the whole
+remainder. Journals are small today, so this is a note for the R-2 reuse
+decision rather than a current cost.
+
+[[n3]]
+*N3 — record payloads are caller-controlled text.* A payload may contain
+anything the caller puts in `data`, so a frame-looking byte sequence can in
+principle occur *inside* a record. The probe then turns what is actually a
+genuine torn tail into a hard refusal. The direction is fail-closed and the
+probability is negligible today, but R-2 records would carry much richer
+payloads, so the property is worth stating before reuse.
+
+[[n4]]
+*N4 — `append` now reads and scans the journal twice per record.*
+`_repair_torn_tail` reads and scans the whole file, then `_next_seq`
+(`:306-307`) reads and scans it again. Appending is now `O(n)` twice per record
+and `O(n^2)` over a lifecycle. Acceptable at lifecycle record counts; it is the
+first thing that stops being acceptable if Hop records are added.
+
+[[n5]]
+*N5 — no operator remedy for the new hard-refusal state.* A journal in the
+torn-then-valid shape now refuses both `read_all` and `append`, and the Operator
+Manual tells operators never to hand-edit a checkout's journal
+(`ch03_running/01_preparation.adoc:623`). Fail-closed is what the task asked
+for, so this is not a defect; but if the state is reachable at all, ch06 should
+eventually say what the operator does with it.
+
+[[n6]]
+*N6 — "append-only" wording in the Operator Manual.* `ch06_recovery/01_outcomes.adoc:161`
+says "the journal stays append-only; nothing already written is rewritten or
+deleted". Repair deletes only an incomplete tail, never a record, so the
+statement holds for records and matches O2's intent; the sentence is now less
+literal than it reads. Not worth a documentation change on its own, and
+`ch06` is outside this WorkItem's scope either way.
+
+[[evidence]]
+== Method and limits of this review
+
+Read in full: the commit `4f5a5da3` in both files, the whole of
+`frontdoor/journal.py` at that HEAD, every `Journal` call site in
+`frontdoor/lifecycle.py`, `frontdoor/postrun.py` and
+`frontdoor/preservation.py` (including each lock acquire/release boundary around
+them), this dossier's `persistence-checkpoint.adoc` (the exposure rows, O1 to
+O8, A1 to A5 and E1 to E9), and the journal statements in
+`docs/developer_guide/ch02_code_navigation.adoc`,
+`docs/operator_manual/ch01_orientation/01_model.adoc`,
+`docs/operator_manual/ch03_running/01_preparation.adoc` and
+`docs/operator_manual/ch06_recovery/01_outcomes.adoc`.
+
+*Nothing was executed.* This sandbox has no `pytest`, and every attempt to run
+a Python interpreter — including a scratch reproduction prepared outside the
+repository for <<b1>>'s interleaving and a re-run of the two journal test
+modules — was refused by the agent shell's approval gate, which has no approval
+surface in this session. So: the new test module was read and reasoned about,
+not run; the `H001` report's own statement that the suites and `ruff` pass is
+neither confirmed nor contradicted here; and every statement in this record,
+including <<b1>>, is code reading with exact citations rather than an executed
+reproduction. This is an agent-local limitation, not a product finding — the
+same limitation the `persistence-checkpoint` Hop recorded for E6 and E7. The
+Commission's required evidence for this phase — `lint`, `format-check`,
+`task-check`, `docs-render` — is prepared and executed by the Coordinator, and
+nothing in this record substitutes for it; in particular this file's AsciiDoc
+markup was checked by reading only.
+
+This review record is not registered in the dossier's `README.adoc` or
+`implementation-status.adoc`, which are outside this Hop's authorized scope.
