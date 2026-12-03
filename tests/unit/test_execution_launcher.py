@@ -309,6 +309,7 @@ def test_automatic_provider_executable_paths_adds_a_derived_npm_package_root(tmp
     real.parent.mkdir(parents=True)
     real.write_text("// entry\n")
     entry = tmp_path / "install" / "bin" / "codex"
+    entry.parent.mkdir(parents=True)
     entry.symlink_to(real)
     assert automatic_provider_executable_paths(entry) == tuple(sorted((entry, package)))
 
