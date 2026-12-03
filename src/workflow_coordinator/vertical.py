@@ -24,6 +24,7 @@ from .evidence import (
     EvidenceRunner,
     FAIL_CLOSED_EVIDENCE_RUNNER,
     PreparedEvidenceCommand,
+    evidence_verdict,
     observe_required_evidence,
 )
 from .git_facts import (
@@ -445,17 +446,7 @@ def run_one_hop(
         post_evidence_anomalies += (
             "post-evidence worktree is not clean with resolved submodules",
         )
-    required_error = next(
-        (
-            item.summary
-            for item in observations
-            if item.status in {"error", "not_run"}
-        ),
-        None,
-    )
-    if observation_errors:
-        required_error = observation_errors[0]
-    required_failed = any(item.status == "fail" for item in observations)
+    verdict = evidence_verdict(observations, observation_errors)
     required_plan = tuple(
         RequiredEvidenceIdentity(
             command_name=authorized_evidence[name].command_name,
@@ -568,8 +559,8 @@ def run_one_hop(
                 (*delta.anomalies, *post_acceptance_anomalies, *post_evidence_anomalies,
                  f"trusted_commit:{trusted_commit_error}" if trusted_commit_error else "")
             ).strip("; ") or None,
-            required_evidence_error=required_error,
-            required_evidence_failed=required_failed,
+            required_evidence_error=verdict.required_evidence_error,
+            required_evidence_failed=verdict.required_evidence_failed,
         ),
         trusted_qualification_index=(
             qualification_index if attempt is not None else None

@@ -89,16 +89,42 @@ timeout, signal or communication failure) or `not_run`. Stream bodies are
 reduced to byte counts and SHA-256 digests. A bounded stdout/stderr tail may be
 attached as `UntrustedDiagnosticCapture`, which `model.py` documents as never
 trusted A2 evidence: not digested, not an identity or outcome fact, and not
-consulted by any routing decision.
+consulted by any routing decision. The tail is attached whenever real bytes
+were actually captured for a non-`pass` outcome -- a clean `fail`, a signal, or
+a timeout or communication failure whose pipes were drained -- never
+fabricated when no stream was ever captured (a resolution or spawn error, where
+no process ever ran).
+
+Each command leads its own session and process group
+(`subprocess.Popen(..., start_new_session=True)`), detached from the engine's
+own foreground group. A timeout or a communication failure ends the whole
+group, `SIGTERM` then `SIGKILL` after a bounded grace period, and drains
+whatever stdout/stderr the group's leader had already written before
+returning the `error` Observation -- so neither outcome discards output a
+clean `fail` would have kept. A small, independent watcher process
+(`evidence_supervisor.py`), holding a pipe whose write end only the engine
+process itself keeps open, additionally ends that same group if the engine
+dies by any means that closes its descriptors, including `SIGKILL`, before it
+ever reaches its own cleanup; a clean return instead hands the watcher one
+marker byte and it exits without acting. This proves only that no process
+which stayed in the evidence leader's own process group is alive afterward --
+not that every descendant is gone (one that escaped into its own session is
+unproven, named residue, left for a later recovery slice) -- and it changes no
+status in the vocabulary above, no routing, and persists no process identity
+anywhere.
 
 `evidence.py:observation_error` then re-validates the returned Observation
 against the prepared command -- provider/command-name identity, status
 membership, argv digest, authored `argv[0]`, executed argv tail, timeout,
 exit-code/signal coherence per status and the stream-fact invariants -- so a
 runner cannot report a passing observation belonging to a different command.
-Any such error becomes `MechanicalFacts.required_evidence_error`, and a `fail`
-becomes `required_evidence_failed`, which the reducer turns into the declared
-failure route or a stop.
+`evidence.py:evidence_verdict` is the one, pure derivation of
+`MechanicalFacts.required_evidence_error` and `required_evidence_failed` from
+a Hop's Observations and any such boundary-validation errors: a validation
+error always takes priority over a real `error`/`not_run` Observation's own
+summary, and a clean `fail` is independent of either. The reducer turns these
+two facts into the declared failure route or a stop, exactly as before this
+Observation-fidelity work; no new verdict value and no new route exist yet.
 
 *Which phases* owe evidence is fixed by the program; *which commands* those
 are is the Commission's own ordered declaration (`WI-WFC-BETA2-O7-001`,

@@ -1,0 +1,253 @@
+"""WI-WFC-EVIDENCE-RECOVERY-R1-001: real-subprocess regression coverage for
+the evidence process group's own containment and death-coupled cleanup
+(checkpoint P1/P2, `docs/warm_storage/post-beta-planning/evidence-recovery-
+v2/persistence-checkpoint.adoc`, "Process liveness and descendant proof").
+
+A full Hop driven through a real, separately killed engine process already
+characterizes the end-to-end consequence in
+`test_evidence_recovery_characterization_s1.py`'s Group 3. This file isolates
+the two mechanisms that test depends on, with real subprocesses throughout
+and no mocking of `subprocess.Popen`:
+
+* `ProductionEvidenceRunner.observe`'s own group containment on a real
+  timeout, including a descendant that ignores `SIGTERM`, and the partial
+  stdout/stderr it drains rather than abandons (P1).
+* `evidence_supervisor`'s death-coupling directly: a clean handoff leaves the
+  group alone; losing the write end without the marker byte ends it,
+  `SIGTERM` then `SIGKILL`, bounded and without hanging, even against a
+  leader that itself ignores `SIGTERM` (P2).
+"""
+
+from __future__ import annotations
+
+import base64
+import contextlib
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from workflow_coordinator import evidence_supervisor
+from workflow_coordinator.evidence import PRODUCTION_EVIDENCE_RUNNER, prepare_evidence_commands
+from workflow_coordinator.model import EvidenceCommand
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+# ---------------------------------------------------------------------------
+# P1: the runner's own group containment on a real timeout.
+# ---------------------------------------------------------------------------
+
+
+def test_timeout_ends_a_sigterm_ignoring_descendant_and_drains_partial_output(tmp_path):
+    child_sentinel = tmp_path / "child.pid"
+    child_script = tmp_path / "child.py"
+    child_script.write_text(
+        "import os, pathlib, signal, time\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        f"pathlib.Path({str(child_sentinel)!r}).write_text(str(os.getpid()))\n"
+        "time.sleep(600)\n",
+        encoding="utf-8",
+    )
+    code = (
+        "import subprocess, sys, time\n"
+        f"subprocess.Popen([sys.executable, {str(child_script)!r}])\n"
+        "sys.stdout.buffer.write(b'partial-out'); sys.stdout.buffer.flush()\n"
+        "sys.stderr.buffer.write(b'partial-err'); sys.stderr.buffer.flush()\n"
+        "time.sleep(600)\n"
+    )
+    prepared = prepare_evidence_commands(
+        ("slow",), {"slow": EvidenceCommand((sys.executable, "-c", code), 2)}, tmp_path,
+    )[0]
+
+    started = time.monotonic()
+    observation = PRODUCTION_EVIDENCE_RUNNER.observe(prepared)
+    elapsed = time.monotonic() - started
+
+    assert observation.status == "error" and observation.error_class == "timeout"
+    # The whole group is signaled, not just the leader -- but that alone
+    # must not make a bounded command hang indefinitely.
+    assert elapsed < 20, "a SIGTERM-ignoring descendant must not hang the Observation"
+
+    # The partial output the leader actually wrote is drained, not lost --
+    # the fix for the checkpoint's missing proof E5 ("a timeout Observation
+    # carrying no stream facts and no tail").
+    assert observation.stdout_byte_count == len(b"partial-out")
+    assert observation.stderr_byte_count == len(b"partial-err")
+    assert observation.untrusted_diagnostic is not None
+    assert base64.b64decode(observation.untrusted_diagnostic.stdout_tail_base64) == b"partial-out"
+    assert base64.b64decode(observation.untrusted_diagnostic.stderr_tail_base64) == b"partial-err"
+
+    # The descendant, which ignores SIGTERM, must be gone by the time the
+    # Observation is returned: the escalation to SIGKILL actually ran, not
+    # merely the harmless SIGTERM the leader alone would have obeyed.
+    assert child_sentinel.exists(), "the descendant never started"
+    child_pid = int(child_sentinel.read_text())
+    assert not _alive(child_pid)
+
+
+# ---------------------------------------------------------------------------
+# P2: evidence_supervisor's death-coupling, directly and in isolation.
+# ---------------------------------------------------------------------------
+
+
+# Both supervisor tests below drive `evidence_supervisor` from inside a
+# throwaway *driver* subprocess, exactly as
+# ``test_evidence_recovery_characterization_s1.py``'s Group 3 drives the
+# engine-side code it exercises: the mechanism under test spawns its own
+# session-leader children and must be observed from a real, separate OS
+# process tree, not from pytest's own process.
+_SRC_DIR = str(Path(__file__).resolve().parents[2] / "src")
+
+_SUPERVISOR_DRIVER_TEMPLATE = """
+import os, pathlib, subprocess, sys, time
+sys.path.insert(0, {src!r})
+from workflow_coordinator import evidence_supervisor
+
+leader_script = {leader_script!r}
+pathlib.Path(leader_script).write_text({leader_script_text!r})
+leader = subprocess.Popen([sys.executable, leader_script], start_new_session=True)
+deadline = time.monotonic() + 10
+while not pathlib.Path({leader_sentinel!r}).exists() and time.monotonic() < deadline:
+    time.sleep(0.02)
+pathlib.Path({leader_pid_file!r}).write_text(str(leader.pid))
+
+supervisor = evidence_supervisor.start(leader.pid)
+assert supervisor is not None
+{body}
+"""
+
+
+def _sigterm_ignoring_leader_script(sentinel: Path) -> str:
+    return (
+        "import os, pathlib, signal, time\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        f"pathlib.Path({str(sentinel)!r}).write_text(str(os.getpid()))\n"
+        "time.sleep(600)\n"
+    )
+
+
+def _wait_for_line(path: Path, *, deadline: float) -> str:
+    while time.monotonic() < deadline:
+        if path.exists():
+            text = path.read_text(encoding="utf-8").strip()
+            if text:
+                return text
+        time.sleep(0.02)
+    raise TimeoutError(f"{path} never received its result line")
+
+
+def test_supervisor_clean_handoff_leaves_the_group_running(tmp_path):
+    leader_sentinel = tmp_path / "leader-started"
+    leader_pid_file = tmp_path / "leader.pid"
+    result_file = tmp_path / "result"
+    driver = tmp_path / "driver_clean.py"
+    driver.write_text(
+        _SUPERVISOR_DRIVER_TEMPLATE.format(
+            src=_SRC_DIR,
+            leader_script=str(tmp_path / "leader.py"),
+            leader_script_text=_sigterm_ignoring_leader_script(leader_sentinel),
+            leader_sentinel=str(leader_sentinel),
+            leader_pid_file=str(leader_pid_file),
+            body=(
+                "evidence_supervisor.stop(supervisor)\n"
+                "time.sleep(evidence_supervisor.GROUP_TERMINATION_GRACE_SECONDS + 1)\n"
+                "try:\n"
+                "    os.kill(leader.pid, 0)\n"
+                f"    pathlib.Path({str(result_file)!r}).write_text('alive')\n"
+                "except ProcessLookupError:\n"
+                f"    pathlib.Path({str(result_file)!r}).write_text('dead')\n"
+            ),
+        ),
+        encoding="utf-8",
+    )
+
+    driver_process = subprocess.Popen([sys.executable, str(driver)])
+    leader_pid: int | None = None
+    try:
+        driver_process.wait(timeout=20)
+        leader_pid = int(_wait_for_line(leader_pid_file, deadline=time.monotonic() + 5))
+        result = _wait_for_line(result_file, deadline=time.monotonic() + 5)
+
+        # A clean handoff (the marker byte) must never act: the group is
+        # still running well past the grace period the death path uses.
+        assert result == "alive"
+    finally:
+        if leader_pid is not None:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(leader_pid, signal.SIGKILL)
+
+
+def test_supervisor_ends_the_group_after_a_real_sigkill_of_its_own_process(tmp_path):
+    """The write end closes without the marker byte only because the
+    process holding it is really gone -- exactly how a real ``SIGKILL`` of
+    the engine would leave it, since that signal runs no Python code at
+    all. A driver that stays alive and merely ``os.close()``s its own write
+    end while continuing to run is not an equivalent simulation of that: a
+    live process remains the ancestor of the group either way, which this
+    environment's own sandboxing distinguishes from a process that is
+    actually dead. The engine's own real death is exactly what checkpoint
+    P2 is about, so killing the driver for real, as
+    ``test_evidence_recovery_characterization_s1.py``'s Group 3 already
+    does for the full Hop, is the faithful proof, not a simplification.
+    """
+
+    leader_sentinel = tmp_path / "leader-started"
+    leader_pid_file = tmp_path / "leader.pid"
+    driver_started = tmp_path / "driver-started"
+    driver = tmp_path / "driver_death.py"
+    driver.write_text(
+        _SUPERVISOR_DRIVER_TEMPLATE.format(
+            src=_SRC_DIR,
+            leader_script=str(tmp_path / "leader.py"),
+            leader_script_text=_sigterm_ignoring_leader_script(leader_sentinel),
+            leader_sentinel=str(leader_sentinel),
+            leader_pid_file=str(leader_pid_file),
+            body=(
+                f"pathlib.Path({str(driver_started)!r}).write_text('1')\n"
+                "time.sleep(600)\n"
+            ),
+        ),
+        encoding="utf-8",
+    )
+
+    driver_process = subprocess.Popen([sys.executable, str(driver)])
+    leader_pid: int | None = None
+    try:
+        deadline = time.monotonic() + 10
+        while not driver_started.exists() and time.monotonic() < deadline:
+            if driver_process.poll() is not None:
+                break
+            time.sleep(0.02)
+        assert driver_started.exists(), "the driver never reached the supervised state"
+        leader_pid = int(_wait_for_line(leader_pid_file, deadline=time.monotonic() + 5))
+
+        os.kill(driver_process.pid, signal.SIGKILL)
+        driver_process.wait(timeout=10)
+        assert driver_process.returncode == -signal.SIGKILL, "the driver must really have died"
+
+        start = time.monotonic()
+        bound = start + evidence_supervisor.GROUP_TERMINATION_GRACE_SECONDS + 10
+        while time.monotonic() < bound and _alive(leader_pid):
+            time.sleep(0.02)
+        elapsed = time.monotonic() - start
+
+        assert not _alive(leader_pid), (
+            "the watcher must end the group on its own, including a SIGTERM-ignoring leader"
+        )
+        assert elapsed < evidence_supervisor.GROUP_TERMINATION_GRACE_SECONDS + 10, "bounded, not hanging"
+    finally:
+        if driver_process.poll() is None:
+            driver_process.kill()
+            driver_process.wait(timeout=10)
+        if leader_pid is not None:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(leader_pid, signal.SIGKILL)

@@ -375,6 +375,56 @@ def test_required_evidence_stops_at_a_malformed_observation_and_names_it(tmp_pat
     assert errors == ("malformed trusted evidence: authored argv digest mismatch",)
 
 
+def test_evidence_verdict_matches_a_clean_pass(tmp_path):
+    names, commands = _sequence(tmp_path, "lint", "task-check")
+    observations, errors = evidence.observe_required_evidence(names, commands, _RecordingRunner({}))
+
+    verdict = evidence.evidence_verdict(observations, errors)
+
+    assert verdict == evidence.EvidenceVerdict(
+        required_evidence_error=None, required_evidence_failed=False
+    )
+
+
+def test_evidence_verdict_a_clean_fail_is_independent_of_an_absent_error(tmp_path):
+    names, commands = _sequence(tmp_path, "lint", "task-check")
+    runner = _RecordingRunner({"lint": "fail"})
+    observations, errors = evidence.observe_required_evidence(names, commands, runner)
+
+    verdict = evidence.evidence_verdict(observations, errors)
+
+    assert verdict.required_evidence_failed is True
+    assert verdict.required_evidence_error is None
+
+
+@pytest.mark.parametrize("status", ["error", "not_run"])
+def test_evidence_verdict_an_observation_level_error_or_not_run_is_the_error_summary(tmp_path, status):
+    names, commands = _sequence(tmp_path, "lint", "task-check")
+    runner = _RecordingRunner({"lint": status})
+    observations, errors = evidence.observe_required_evidence(names, commands, runner)
+
+    verdict = evidence.evidence_verdict(observations, errors)
+
+    assert verdict.required_evidence_error == f"scripted {status}"
+    assert verdict.required_evidence_failed is False
+
+
+def test_evidence_verdict_a_boundary_validation_error_always_takes_priority(tmp_path):
+    names, commands = _sequence(tmp_path, "lint", "task-check")
+
+    class ForgingRunner:
+        def observe(self, command):
+            return replace(simulated_observation(command, status="error"), argv_digest="0" * 64)
+
+    observations, errors = evidence.observe_required_evidence(names, commands, ForgingRunner())
+    assert errors, "the boundary validator must actually have rejected this Observation"
+
+    verdict = evidence.evidence_verdict(observations, errors)
+
+    assert verdict.required_evidence_error == errors[0]
+    assert verdict.required_evidence_error != observations[0].summary
+
+
 def test_valid_production_and_simulated_observations_pass_boundary_validation(tmp_path):
     prepared = prepare_evidence_commands(
         ("valid",), {"valid": EvidenceCommand((sys.executable, "-c", "pass"), 10)}, tmp_path
@@ -418,8 +468,12 @@ def test_signal_is_error_with_complete_streams(tmp_path):
     assert observation.status == "error" and observation.signal == signal.SIGTERM
     assert observation.error_class == "signal" and observation.exit_code is None
     assert observation.stdout_byte_count == 0
-    # No fabricated diagnostic capture for an "error" status.
-    assert observation.untrusted_diagnostic is None
+    # R-1: a signal still delivers complete (here: empty) streams, so it now
+    # carries the same bounded untrusted capture a "fail" always has -- an
+    # "error" status is no longer, by itself, a reason to withhold the tail.
+    assert observation.untrusted_diagnostic is not None
+    assert observation.untrusted_diagnostic.stdout_tail_base64 == ""
+    assert observation.untrusted_diagnostic.stderr_tail_base64 == ""
 
 
 def test_runtime_resolution_failure_has_unavailable_streams(tmp_path):
@@ -460,11 +514,15 @@ def test_subprocess_communication_failure_is_infrastructure_error(tmp_path, monk
     )[0]
 
     class BrokenProcess:
+        # An improbable pid: real enough for `os.killpg`/`evidence_supervisor`
+        # to treat it as an ordinary (here: already-gone) process group,
+        # never a collision with a real one in this test.
+        pid = 2**30 - 1
         returncode = 0
         stdout = None
         stderr = None
 
-        def communicate(self, *, timeout):
+        def communicate(self, timeout=None):
             raise RuntimeError("broken pipe machinery")
 
         def poll(self):
@@ -473,7 +531,15 @@ def test_subprocess_communication_failure_is_infrastructure_error(tmp_path, monk
         def wait(self):
             return 0
 
-    monkeypatch.setattr(evidence.subprocess, "Popen", lambda *args, **kwargs: BrokenProcess())
+    # Mock only the evidence leader's own `Popen` call (identified by the
+    # `cwd` kwarg this runner alone passes): `subprocess` is one shared
+    # module object, so a blanket patch would also replace the real
+    # `evidence_supervisor` watcher's unrelated `Popen` call below it.
+    real_popen = evidence.subprocess.Popen
+    monkeypatch.setattr(
+        evidence.subprocess, "Popen",
+        lambda *args, **kwargs: BrokenProcess() if "cwd" in kwargs else real_popen(*args, **kwargs),
+    )
     observation = PRODUCTION_EVIDENCE_RUNNER.observe(prepared)
     assert observation.status == "error"
     assert observation.error_class == "communication:RuntimeError"
@@ -490,8 +556,14 @@ def test_timeout_kills_and_reaps_direct_child(tmp_path):
     observation = PRODUCTION_EVIDENCE_RUNNER.observe(prepared)
     pid = int(pid_file.read_text())
     assert observation.status == "error" and observation.error_class == "timeout"
-    assert observation.stdout_byte_count is None
-    assert observation.untrusted_diagnostic is None
+    # R-1/E5: the killed child's own pipes are drained, not abandoned, so a
+    # timeout Observation now carries complete (here: empty, since the
+    # child only slept) stream facts and the same bounded capture any other
+    # non-pass status gets.
+    assert observation.stdout_byte_count == 0
+    assert observation.stdout_sha256 == hashlib.sha256(b"").hexdigest()
+    assert observation.untrusted_diagnostic is not None
+    assert observation.untrusted_diagnostic.stdout_tail_base64 == ""
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
 

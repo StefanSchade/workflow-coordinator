@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import json
 import os
+import signal
 import stat
 import subprocess
 from dataclasses import dataclass
@@ -13,6 +15,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping, Protocol, Sequence
 
+from . import evidence_supervisor
 from .model import (
     COORDINATOR_HARD_MAX_EVIDENCE_TIMEOUT_SECONDS,
     EvidenceCommand,
@@ -272,10 +275,20 @@ def _observation(
     error_class: str | None = None,
     stdout: bytes | None = None,
     stderr: bytes | None = None,
-    untrusted_diagnostic: UntrustedDiagnosticCapture | None = None,
 ) -> Observation:
     stdout_facts = (None, None, None) if stdout is None else _stream_facts(stdout)
     stderr_facts = (None, None, None) if stderr is None else _stream_facts(stderr)
+    # Whenever real bytes were actually captured for a non-pass outcome --
+    # whatever the status: a clean fail, a timeout or a signal that still
+    # left a drainable pipe, or a communication failure drained after the
+    # fact -- attach the bounded untrusted tail. Never for "pass", and never
+    # fabricated when no stream was ever captured (stdout and stderr both
+    # None, e.g. a resolution or spawn error).
+    untrusted_diagnostic = (
+        _untrusted_diagnostic_capture(stdout or b"", stderr or b"")
+        if status != "pass" and (stdout is not None or stderr is not None)
+        else None
+    )
     return Observation(
         provider=command.command_name,
         status=status,
@@ -306,6 +319,47 @@ def _observation(
     )
 
 
+def _terminate_group(pid: int) -> None:
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(pid, signal.SIGTERM)
+
+
+def _kill_group(pid: int) -> None:
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(pid, signal.SIGKILL)
+
+
+def _terminate_and_drain(process: subprocess.Popen[bytes]) -> tuple[bytes | None, bytes | None]:
+    """End the whole process group (checkpoint P1: own session, own group;
+    a timeout or a communication failure signals the whole group) and drain
+    whatever stdout/stderr bytes are actually available -- never claiming
+    the group is empty afterward, only that it was signaled.
+
+    ``SIGTERM`` first, ``SIGKILL`` after a bounded grace period, exactly the
+    escalation ``claude_adapter.py``/``codex_adapter.py`` already use for
+    their own single-process case. ``Popen.communicate`` is used, not a bare
+    ``wait``, so a descendant holding a pipe open does not deadlock this
+    call and so output read before the first ``communicate`` call timed out
+    is not lost.
+    """
+
+    _terminate_group(process.pid)
+    try:
+        return process.communicate(timeout=evidence_supervisor.GROUP_TERMINATION_GRACE_SECONDS)
+    except subprocess.TimeoutExpired:
+        pass
+    except Exception:
+        pass
+    _kill_group(process.pid)
+    try:
+        return process.communicate()
+    except Exception:
+        pass
+    with contextlib.suppress(Exception):
+        process.wait()
+    return None, None
+
+
 class ProductionEvidenceRunner:
     """Execute an already-authorized prepared command without name authority."""
 
@@ -334,6 +388,14 @@ class ProductionEvidenceRunner:
                 env=command.environment.values,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
+                # Checkpoint P1: each evidence command leads its own session
+                # and process group, so it is contained and killable as a
+                # whole, and so it no longer shares the engine's own
+                # foreground group (e.g. a terminal SIGINT). Alone, this
+                # makes an engine SIGKILL *worse* (nothing left in the
+                # engine's own group to receive a signal); P2 closes that
+                # gap below.
+                start_new_session=True,
             )
         except (OSError, ValueError) as error:
             return _observation(
@@ -344,62 +406,65 @@ class ProductionEvidenceRunner:
                 resolution=resolution,
                 error_class=f"spawn:{type(error).__name__}",
             )
+        # Checkpoint P2: a small, independent watcher that ends this whole
+        # group if this engine process itself dies before reaching `finally`
+        # below -- including by `SIGKILL`, which runs no Python code at all.
+        # Best-effort: `start` degrades to no death-coupling rather than
+        # refusing to run evidence that would otherwise run correctly.
+        supervisor = evidence_supervisor.start(process.pid)
         try:
-            stdout, stderr = process.communicate(timeout=command.timeout_seconds)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait()
-            if process.stdout is not None:
-                process.stdout.close()
-            if process.stderr is not None:
-                process.stderr.close()
+            try:
+                stdout, stderr = process.communicate(timeout=command.timeout_seconds)
+            except subprocess.TimeoutExpired:
+                stdout, stderr = _terminate_and_drain(process)
+                return _observation(
+                    command,
+                    status="error",
+                    executed_argv=executed,
+                    summary=f"timeout after {command.timeout_seconds}s",
+                    resolution=resolution,
+                    error_class="timeout",
+                    stdout=stdout,
+                    stderr=stderr,
+                )
+            except Exception as error:
+                stdout, stderr = _terminate_and_drain(process)
+                return _observation(
+                    command,
+                    status="error",
+                    executed_argv=executed,
+                    summary=f"communication_error:{type(error).__name__}",
+                    resolution=resolution,
+                    error_class=f"communication:{type(error).__name__}",
+                    stdout=stdout,
+                    stderr=stderr,
+                )
+            returncode = process.returncode
+            if returncode < 0:
+                return _observation(
+                    command,
+                    status="error",
+                    executed_argv=executed,
+                    summary=f"terminated by signal {-returncode}",
+                    resolution=resolution,
+                    signal=-returncode,
+                    error_class="signal",
+                    stdout=stdout,
+                    stderr=stderr,
+                )
+            status = "pass" if returncode == 0 else "fail"
             return _observation(
                 command,
-                status="error",
+                status=status,
                 executed_argv=executed,
-                summary=f"timeout after {command.timeout_seconds}s",
+                summary=f"exit {returncode}",
                 resolution=resolution,
-                error_class="timeout",
-            )
-        except Exception as error:
-            if process.poll() is None:
-                process.kill()
-            process.wait()
-            return _observation(
-                command,
-                status="error",
-                executed_argv=executed,
-                summary=f"communication_error:{type(error).__name__}",
-                resolution=resolution,
-                error_class=f"communication:{type(error).__name__}",
-            )
-        returncode = process.returncode
-        if returncode < 0:
-            return _observation(
-                command,
-                status="error",
-                executed_argv=executed,
-                summary=f"terminated by signal {-returncode}",
-                resolution=resolution,
-                signal=-returncode,
-                error_class="signal",
+                exit_code=returncode,
                 stdout=stdout,
                 stderr=stderr,
             )
-        status = "pass" if returncode == 0 else "fail"
-        return _observation(
-            command,
-            status=status,
-            executed_argv=executed,
-            summary=f"exit {returncode}",
-            resolution=resolution,
-            exit_code=returncode,
-            stdout=stdout,
-            stderr=stderr,
-            untrusted_diagnostic=(
-                _untrusted_diagnostic_capture(stdout, stderr) if status == "fail" else None
-            ),
-        )
+        finally:
+            evidence_supervisor.stop(supervisor)
 
 
 PRODUCTION_EVIDENCE_RUNNER = ProductionEvidenceRunner()
@@ -512,3 +577,45 @@ def observation_error(
         ):
             return f"malformed trusted evidence: incomplete or invalid {stream} facts"
     return None
+
+
+@dataclass(frozen=True)
+class EvidenceVerdict:
+    """The two coordinator-owned evidence facts ``MechanicalFacts`` carries.
+
+    This is the bounded R-1 slice of the architecture plan's ``evidence_
+    verdict`` (section 5.5): it names today's derivation explicitly instead
+    of leaving it inlined, and preserves its exact meaning and routing for
+    every committed program. The fuller five-value verdict vocabulary
+    (``passed``/``failed``/``inconclusive``/``integrity_error``/``not_
+    required``) and the dispositions keyed on it are R-2 decisions this slice
+    does not prejudge; no route depends on this type.
+    """
+
+    required_evidence_error: str | None
+    required_evidence_failed: bool
+
+
+def evidence_verdict(
+    observations: Sequence[Observation], observation_errors: Sequence[str]
+) -> EvidenceVerdict:
+    """Pure classification of a Hop's evidence Observations and boundary-
+    validation errors into the two facts ``reduce_result`` already consumes.
+
+    A boundary-validation error (a runner returning an Observation that does
+    not match its prepared authority) always takes priority over a real
+    ``error``/``not_run`` Observation's own summary, exactly as today. A
+    clean ``fail`` is independent of either and is never upgraded to an
+    error merely because one is also present.
+    """
+
+    required_error = next(
+        (item.summary for item in observations if item.status in {"error", "not_run"}),
+        None,
+    )
+    if observation_errors:
+        required_error = observation_errors[0]
+    required_failed = any(item.status == "fail" for item in observations)
+    return EvidenceVerdict(
+        required_evidence_error=required_error, required_evidence_failed=required_failed
+    )

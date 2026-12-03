@@ -560,29 +560,41 @@ run_real_one_hop(
 def test_real_engine_process_death_during_evidence_after_trusted_commit(
     repository: Path, tmp_path: Path,
 ):
-    """Plan 2.4 (P4 precedes P6), 2.5 M2 / the W4 row of its table, L11, and
-    5.7's "the library can reconcile such a marker... but no production
-    path calls it for a dead engine".
+    """Plan 2.4 (P4 precedes P6), 2.5 M2 / the W4 row of its table, and 5.7's
+    "the library can reconcile such a marker... but no production path calls
+    it for a dead engine".
 
     A real, separate OS process runs the unmodified engine-side Hop code
     (``run_real_one_hop`` -> ``run_one_hop``) against a disposable
     repository: it makes its trusted commit, then starts a real evidence
-    command that blocks. Once that evidence command's own sentinel proves
-    it has started -- which can only happen after the trusted commit landed
-    -- the engine process itself is killed with ``SIGKILL`` (a real process
-    death, verified below by its own exit status, not a simulated
-    exception). This pins:
+    command that blocks and has itself already spawned a real descendant
+    that ignores ``SIGTERM``. Once both sentinels prove they have started --
+    which can only happen after the trusted commit landed -- the engine
+    process itself is killed with ``SIGKILL`` (a real process death,
+    verified below by its own exit status, not a simulated exception). This
+    pins:
 
     * the commit stands; nothing records the Hop as complete (no
       ``checkpoint.json``); the dispatch marker and the pre-Hop ``run.json``
       are exactly as P1 left them;
-    * L11, correctly stated: the evidence child *inherits* the engine's own
-      process group and session (asserted directly below, before the kill,
-      not inferred from survival alone) -- ``ProductionEvidenceRunner``
-      calls ``subprocess.Popen`` with neither ``start_new_session`` nor
-      ``process_group`` (``evidence.py:329-337``) -- and survives the
-      engine's ``SIGKILL`` as a live orphan precisely because that signal
-      was sent to one PID, not to the shared process group;
+    * checkpoint P1, measured while all three processes are still alive: the
+      evidence leader now runs in its own session and process group,
+      distinct from the engine's, and its own descendant shares *that* group,
+      not the engine's -- L11's old fact (the evidence child inherited the
+      engine's own group and session, and so survived the engine's
+      ``SIGKILL`` as a live orphan, because that signal reached one PID, not
+      the shared group) no longer holds: this is the deliberately changed
+      behavior the checkpoint names, not a forgotten regression -- superseded
+      precisely because, taken alone, it would make an engine death *worse*
+      (nothing in the engine's own group left to signal the now-isolated
+      evidence group at all);
+    * checkpoint P2: within a bounded grace period after the engine's real
+      death, both the evidence leader and its ``SIGTERM``-ignoring
+      descendant are gone -- the small, independent watcher
+      ``evidence_supervisor`` spawned for this one command, holding a pipe
+      whose only write end was the engine's, sees that end close without the
+      marker byte and ends the whole group itself, ``SIGTERM`` then
+      ``SIGKILL``;
     * the real post-kill state is classified by production's own, unmodified
       ``frontdoor.lifecycle._classify_from_state_root`` as ``interrupted``
       -- the W4 row's "expected today" the plan actually asks for, pinned
@@ -599,10 +611,20 @@ def test_real_engine_process_death_during_evidence_after_trusted_commit(
     state = tmp_path / "external"
     executable = _fake(tmp_path, _COMMIT_SCRIPT)
     sentinel = tmp_path / "evidence-started.pid"
+    child_sentinel = tmp_path / "evidence-child-started.pid"
+    child_script = tmp_path / "child_ignores_sigterm.py"
+    child_script.write_text(
+        "import os, pathlib, signal, time\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        f"pathlib.Path({str(child_sentinel)!r}).write_text(str(os.getpid()))\n"
+        "time.sleep(600)\n",
+        encoding="utf-8",
+    )
     evidence_code = (
-        "import os, pathlib, time\n"
+        "import os, pathlib, subprocess, sys, time\n"
+        f"subprocess.Popen([sys.executable, {str(child_script)!r}])\n"
         f"pathlib.Path({str(sentinel)!r}).write_text(str(os.getpid()))\n"
-        "time.sleep(60)\n"
+        "time.sleep(600)\n"
     )
     driver = tmp_path / "driver.py"
     driver.write_text(
@@ -614,13 +636,21 @@ def test_real_engine_process_death_during_evidence_after_trusted_commit(
     )
     head = git(repository, "rev-parse", "HEAD")
 
+    def alive(pid: int) -> bool:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        return True
+
     engine = subprocess.Popen(
         [sys.executable, str(driver)], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
     )
     evidence_pid: int | None = None
+    child_pid: int | None = None
     try:
         deadline = time.monotonic() + 20
-        while not sentinel.exists() and time.monotonic() < deadline:
+        while not (sentinel.exists() and child_sentinel.exists()) and time.monotonic() < deadline:
             if engine.poll() is not None:
                 out, err = engine.communicate(timeout=5)
                 pytest.fail(
@@ -629,23 +659,40 @@ def test_real_engine_process_death_during_evidence_after_trusted_commit(
                 )
             time.sleep(0.05)
         assert sentinel.exists(), "the evidence command never started before the deadline"
+        assert child_sentinel.exists(), "the evidence command's own descendant never started"
         evidence_pid = int(sentinel.read_text())
+        child_pid = int(child_sentinel.read_text())
 
         # Evidence (P6) runs strictly after the trusted commit (P4), so by
         # the time the sentinel exists, the commit is already landed.
         assert git(repository, "rev-parse", "HEAD") != head
 
-        # L11, measured while both processes are still alive: the evidence
-        # child shares the engine's process group and session, not a
-        # contained group of its own.
-        assert os.getpgid(evidence_pid) == os.getpgid(engine.pid)
-        assert os.getsid(evidence_pid) == os.getsid(engine.pid)
+        # Checkpoint P1, measured while all three processes are still alive:
+        # the evidence leader is its own session and group leader, distinct
+        # from the engine's -- not inherited from it as L11 found before
+        # this change -- and its own descendant shares the leader's group.
+        assert os.getpgid(evidence_pid) == evidence_pid
+        assert os.getpgid(evidence_pid) != os.getpgid(engine.pid)
+        assert os.getsid(evidence_pid) == evidence_pid
+        assert os.getsid(evidence_pid) != os.getsid(engine.pid)
+        assert os.getpgid(child_pid) == os.getpgid(evidence_pid)
 
         os.kill(engine.pid, signal.SIGKILL)
         engine.wait(timeout=10)
         assert engine.returncode == -signal.SIGKILL, "the engine must really have died from the kill"
 
-        os.kill(evidence_pid, 0)  # still alive, orphaned -- a consequence of L11, not a proof of it.
+        # Checkpoint P2: death-coupled group cleanup, not a parent-death
+        # signal reaching the leader alone -- within the bounded grace
+        # period both the leader and its SIGTERM-ignoring descendant are
+        # gone, escalated to SIGKILL by the watcher once SIGTERM proved
+        # insufficient.
+        cleanup_deadline = time.monotonic() + 15
+        while time.monotonic() < cleanup_deadline and (alive(evidence_pid) or alive(child_pid)):
+            time.sleep(0.05)
+        with pytest.raises(ProcessLookupError):
+            os.kill(evidence_pid, 0)
+        with pytest.raises(ProcessLookupError):
+            os.kill(child_pid, 0)
 
         association = register_checkout(state, repository)
         run_root = state / "checkouts" / association.checkout_id
@@ -708,11 +755,12 @@ def test_real_engine_process_death_during_evidence_after_trusted_commit(
         if engine.poll() is None:
             engine.kill()
             engine.wait(timeout=10)
-        if evidence_pid is not None:
-            try:
-                os.kill(evidence_pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+        for pid in (evidence_pid, child_pid):
+            if pid is not None:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
 
 
 # --------------------------------------------------------------------------
