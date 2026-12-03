@@ -94,6 +94,66 @@ def test_timeout_ends_a_sigterm_ignoring_descendant_and_drains_partial_output(tm
     assert not _alive(child_pid)
 
 
+def test_timeout_does_not_hang_on_a_descendant_that_escaped_the_group_holding_the_pipe(tmp_path):
+    """The signal table's own named blind spot (`persistence-checkpoint.adoc`,
+    "Process liveness and descendant proof": "a descendant that started its
+    own session") is not reachable by killing the evidence leader's process
+    group, and it still holds the leader's inherited stdout/stderr pipe
+    write ends open after the group is killed. The prior ``_terminate_and_
+    drain`` ended its second, post-``SIGKILL`` drain with an unbounded
+    ``communicate()``, which waits for an EOF that can only come from this
+    descendant closing its end -- so ``observe()`` never returned (the per-
+    command timeout the acceptance text requires be preserved was lost). The
+    bounded fallback must return within the stated grace periods regardless,
+    carrying whatever partial bytes the leader itself already wrote before
+    being killed. This does not claim the escaped descendant is reaped --
+    that remains the checkpoint's own residue, left for R-3.
+    """
+
+    child_sentinel = tmp_path / "escaped-child.pid"
+    child_script = tmp_path / "escaped_child.py"
+    child_script.write_text(
+        "import os, pathlib, time\n"
+        f"pathlib.Path({str(child_sentinel)!r}).write_text(str(os.getpid()))\n"
+        "time.sleep(600)\n",
+        encoding="utf-8",
+    )
+    code = (
+        "import subprocess, sys, time\n"
+        f"subprocess.Popen([sys.executable, {str(child_script)!r}], start_new_session=True)\n"
+        "sys.stdout.buffer.write(b'partial-out'); sys.stdout.buffer.flush()\n"
+        "sys.stderr.buffer.write(b'partial-err'); sys.stderr.buffer.flush()\n"
+        "time.sleep(600)\n"
+    )
+    prepared = prepare_evidence_commands(
+        ("slow",), {"slow": EvidenceCommand((sys.executable, "-c", code), 2)}, tmp_path,
+    )[0]
+
+    started = time.monotonic()
+    observation = PRODUCTION_EVIDENCE_RUNNER.observe(prepared)
+    elapsed = time.monotonic() - started
+
+    assert observation.status == "error" and observation.error_class == "timeout"
+    assert elapsed < 20, "a descendant that escaped the group must not hang the Observation"
+
+    assert observation.stdout_byte_count == len(b"partial-out")
+    assert observation.stderr_byte_count == len(b"partial-err")
+    assert observation.untrusted_diagnostic is not None
+    assert base64.b64decode(observation.untrusted_diagnostic.stdout_tail_base64) == b"partial-out"
+    assert base64.b64decode(observation.untrusted_diagnostic.stderr_tail_base64) == b"partial-err"
+
+    assert child_sentinel.exists(), "the escaped descendant never started"
+    child_pid = int(child_sentinel.read_text())
+    try:
+        assert _alive(child_pid), (
+            "the escaped descendant sits outside the evidence group and is not "
+            "reachable by this cleanup -- the checkpoint's own named blind spot"
+        )
+    finally:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(child_pid, signal.SIGKILL)
+
+
 # ---------------------------------------------------------------------------
 # P2: evidence_supervisor's death-coupling, directly and in isolation.
 # ---------------------------------------------------------------------------

@@ -341,23 +341,48 @@ def _terminate_and_drain(process: subprocess.Popen[bytes]) -> tuple[bytes | None
     ``wait``, so a descendant holding a pipe open does not deadlock this
     call and so output read before the first ``communicate`` call timed out
     is not lost.
+
+    Both drain attempts are themselves bounded: a descendant that left the
+    group for its own session (the signal table's own named blind spot --
+    ``persistence-checkpoint.adoc``, "Process liveness and descendant
+    proof") still holds the inherited stdout/stderr pipe write ends open
+    even after ``SIGKILL`` of the group, so an unbounded ``communicate()``
+    would wait for an EOF that never comes. If the second attempt also times
+    out, this falls back to the pre-containment sequence -- a bounded
+    ``wait`` for the leader itself (already signaled, so this does not wait
+    on the pipe) followed by closing the pipes directly rather than reading
+    them -- keeping whatever partial bytes either ``communicate()`` call
+    already captured via ``TimeoutExpired.stdout``/``.stderr``.
     """
 
     _terminate_group(process.pid)
+    stdout: bytes | None = None
+    stderr: bytes | None = None
     try:
         return process.communicate(timeout=evidence_supervisor.GROUP_TERMINATION_GRACE_SECONDS)
-    except subprocess.TimeoutExpired:
-        pass
+    except subprocess.TimeoutExpired as expired:
+        stdout, stderr = expired.stdout, expired.stderr
     except Exception:
         pass
     _kill_group(process.pid)
     try:
-        return process.communicate()
+        return process.communicate(timeout=evidence_supervisor.GROUP_TERMINATION_GRACE_SECONDS)
+    except subprocess.TimeoutExpired as expired:
+        if expired.stdout is not None:
+            stdout = expired.stdout
+        if expired.stderr is not None:
+            stderr = expired.stderr
     except Exception:
         pass
     with contextlib.suppress(Exception):
-        process.wait()
-    return None, None
+        process.wait(timeout=evidence_supervisor.GROUP_TERMINATION_GRACE_SECONDS)
+    with contextlib.suppress(Exception):
+        if process.stdout is not None:
+            process.stdout.close()
+    with contextlib.suppress(Exception):
+        if process.stderr is not None:
+            process.stderr.close()
+    return stdout, stderr
 
 
 class ProductionEvidenceRunner:
