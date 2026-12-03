@@ -489,6 +489,16 @@ class ProductionEvidenceRunner:
                 stderr=stderr,
             )
         finally:
+            # Checkpoint P2 also covers an engine death by ``SIGINT``: unlike
+            # ``SIGKILL``/``SIGTERM``, ``SIGINT``'s default disposition runs
+            # Python code (raises ``KeyboardInterrupt``), a ``BaseException``
+            # that matches neither ``except`` clause above and so reaches
+            # this ``finally`` with the evidence group still alive. Ending
+            # the group here, before handing the watcher the clean-handoff
+            # marker, closes that gap for every such exit -- not only
+            # ``KeyboardInterrupt`` -- without weakening the watcher itself.
+            if process.poll() is None:
+                _kill_group(process.pid)
             evidence_supervisor.stop(supervisor)
 
 

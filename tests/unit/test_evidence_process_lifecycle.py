@@ -6,8 +6,8 @@ v2/persistence-checkpoint.adoc`, "Process liveness and descendant proof").
 A full Hop driven through a real, separately killed engine process already
 characterizes the end-to-end consequence in
 `test_evidence_recovery_characterization_s1.py`'s Group 3. This file isolates
-the two mechanisms that test depends on, with real subprocesses throughout
-and no mocking of `subprocess.Popen`:
+the mechanisms that test depends on, with real subprocesses throughout and no
+mocking of `subprocess.Popen`:
 
 * `ProductionEvidenceRunner.observe`'s own group containment on a real
   timeout, including a descendant that ignores `SIGTERM`, and the partial
@@ -16,6 +16,10 @@ and no mocking of `subprocess.Popen`:
   group alone; losing the write end without the marker byte ends it,
   `SIGTERM` then `SIGKILL`, bounded and without hanging, even against a
   leader that itself ignores `SIGTERM` (P2).
+* `observe` itself, driven from a real separate "engine" process, against an
+  engine death by `SIGINT` -- the one checkpoint P2 signal whose default
+  disposition runs Python code inside `observe`'s own blocking call, so it
+  cannot be reduced to the watcher's death-coupling alone (P2).
 """
 
 from __future__ import annotations
@@ -308,6 +312,115 @@ def test_supervisor_ends_the_group_after_a_real_sigkill_of_its_own_process(tmp_p
         if driver_process.poll() is None:
             driver_process.kill()
             driver_process.wait(timeout=10)
+        if leader_pid is not None:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(leader_pid, signal.SIGKILL)
+
+
+# ---------------------------------------------------------------------------
+# P2 extension: an engine death by SIGINT during `observe` itself.
+# ---------------------------------------------------------------------------
+
+
+_ENGINE_DRIVER_TEMPLATE = """
+import sys
+sys.path.insert(0, {src!r})
+from pathlib import Path
+
+from workflow_coordinator.evidence import PRODUCTION_EVIDENCE_RUNNER, prepare_evidence_commands
+from workflow_coordinator.model import EvidenceCommand
+
+prepared = prepare_evidence_commands(
+    ("slow",),
+    {{"slow": EvidenceCommand((sys.executable, "-c", {evidence_code!r}), 30)}},
+    Path({repository!r}),
+)[0]
+PRODUCTION_EVIDENCE_RUNNER.observe(prepared)
+"""
+
+
+def test_engine_sigint_during_observe_ends_the_evidence_group(tmp_path):
+    """Checkpoint P2 names `SIGKILL`, `SIGTERM` *and* `SIGINT` as the engine-
+    death signals after which no member of the evidence group may survive.
+    `SIGINT` is the one of the three whose default disposition runs Python
+    code: it raises `KeyboardInterrupt` inside `observe`'s own blocking
+    `communicate()`, a `BaseException` that matches neither of `observe`'s
+    `except` clauses, so it reaches `observe`'s own `finally` -- not only the
+    separate watcher -- with the evidence leader and its own descendant
+    still alive. A real, separate "engine" process runs `observe` directly
+    (not through `evidence_supervisor` alone) and blocks in `communicate()`;
+    a real `SIGINT` sent to it -- the ordinary consequence of an interactive
+    Ctrl-C aimed at a long-running evidence command -- must still end the
+    whole evidence group promptly, not leave it as a live orphan once the
+    engine process itself exits via the uncaught `KeyboardInterrupt`.
+    """
+
+    leader_sentinel = tmp_path / "leader.pid"
+    child_sentinel = tmp_path / "child.pid"
+    child_script = tmp_path / "child.py"
+    child_script.write_text(
+        "import os, pathlib, signal, time\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        f"pathlib.Path({str(child_sentinel)!r}).write_text(str(os.getpid()))\n"
+        "time.sleep(600)\n",
+        encoding="utf-8",
+    )
+    evidence_code = (
+        "import os, pathlib, subprocess, sys, time\n"
+        f"subprocess.Popen([sys.executable, {str(child_script)!r}])\n"
+        f"pathlib.Path({str(leader_sentinel)!r}).write_text(str(os.getpid()))\n"
+        "time.sleep(600)\n"
+    )
+    driver = tmp_path / "engine_driver.py"
+    driver.write_text(
+        _ENGINE_DRIVER_TEMPLATE.format(
+            src=_SRC_DIR, evidence_code=evidence_code, repository=str(tmp_path),
+        ),
+        encoding="utf-8",
+    )
+
+    engine = subprocess.Popen(
+        [sys.executable, str(driver)], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    leader_pid: int | None = None
+    try:
+        deadline = time.monotonic() + 20
+        while not (leader_sentinel.exists() and child_sentinel.exists()):
+            if engine.poll() is not None:
+                out, err = engine.communicate(timeout=5)
+                raise AssertionError(
+                    "the engine driver exited before evidence started: "
+                    f"returncode={engine.returncode} stdout={out!r} stderr={err!r}"
+                )
+            if time.monotonic() >= deadline:
+                raise AssertionError("the evidence leader never started before the deadline")
+            time.sleep(0.02)
+        leader_pid = int(leader_sentinel.read_text())
+        child_pid = int(child_sentinel.read_text())
+
+        os.kill(engine.pid, signal.SIGINT)
+
+        start = time.monotonic()
+        bound = start + 10
+        while time.monotonic() < bound and (_alive(leader_pid) or _alive(child_pid)):
+            time.sleep(0.02)
+        elapsed = time.monotonic() - start
+
+        assert not _alive(leader_pid), (
+            "an engine SIGINT must end the evidence leader too -- checkpoint P2 names "
+            "SIGINT alongside SIGKILL/SIGTERM, and the KeyboardInterrupt it raises inside "
+            "observe's communicate() is a BaseException neither of observe's own except "
+            "clauses catches"
+        )
+        assert not _alive(child_pid), "the whole group must end, not only the leader"
+        assert elapsed < 10, "bounded, not hanging"
+
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            engine.wait(timeout=5)
+    finally:
+        if engine.poll() is None:
+            engine.kill()
+            engine.wait(timeout=10)
         if leader_pid is not None:
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(leader_pid, signal.SIGKILL)
