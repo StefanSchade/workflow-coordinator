@@ -1,0 +1,752 @@
+= Evidence recovery v2: persistence and recovery architecture checkpoint
+
+A bounded decision analysis for the maintainer. It compares three persistence
+models for Hop-completion recovery and states the durability, commit
+reconciliation, liveness and repeatability contracts a later slice would have to
+prove. It decides nothing, authorizes no implementation and does not replace
+link:../wfc-evidence-reducer-architecture-plan.md[the architecture plan], whose
+section numbers and labels (W0 to W7, L1 to L12, I1 to I12, J1 to J7, D1 to D23,
+R-1 to R-5, S-1 to S-4) are used here unchanged.
+
+WorkItem:: `WI-WFC-EVIDENCE-RECOVERY-CHECKPOINT-001`
+Run and Hop:: `RUN-c39049a9d37540e897b6dd0569fb909b`, `H001`
+Invocation:: `INV-0d10c01b57134e8dac719fc1495111c3`
+Base HEAD:: `58b70a6`
+Inputs:: the plan at `9a52304`; the S-1 tests at `943a8d5`
+(`tests/unit/test_evidence_recovery_characterization_s1.py`);
+link:s1-independent-review.adoc[the first] and
+link:s1-correction-review.adoc[the second] review record; current source.
+Authority:: exploratory. Every recommendation is a proposal. Each choice in
+<<decisions>> stays open until the maintainer records it.
+
+Line numbers refer to the base HEAD. Where a line drifts, the named symbol
+governs.
+
+== Result in brief
+
+. *Model 1* (pending-Hop state inside `run.json`) is not recommended. It puts an
+  unreduced, agent-authored result into the object that every reducer path
+  treats as reduced truth, and it gains nothing the other two lack.
+. *Models 2 and 3* can both be made crash-consistent. The recommendation is the
+  *record model of model 3*, reduced to five record kinds, because it is the only
+  one that leaves the marker, `run.json`, the checkpoint and the archived
+  evidence schema byte-identical. The choice is not free of cost; see point 3.
+. *Reusing the existing journal machinery is not free.* By code reading,
+  `Journal.append` ignores short writes and appends behind a torn tail, after
+  which a later read either refuses the journal as corrupt or hides the new
+  record. The container is therefore a separate open choice (K2).
+. A completable Hop needs four facts that are not durable today: the accepted
+  result, the commit plan, the observed commit id and the evidence attempts.
+  Everything else is a projection.
+. The Git commit and Coordinator state cannot be made one transaction. The
+  window is closed by a write-ahead commit plan and a recorded commit id. Adopting
+  a commit that no record names is optional and is a security choice (K4).
+. Coordinator state is fsynced. Git, by default, is not. After a power loss a
+  record can outlive its commit; the contract below refuses that state and never
+  recommits (K3).
+. The ownership lock proves that the engine is gone, not that an evidence
+  process is gone. R-1's "own session" alone would make an interactive
+  interruption leave *more* orphans than today (K5).
+. Repeating evidence is safe only as one whole new attempt under a repeatability
+  contract that no normative document states yet (K6).
+. A Front-Door-launched engine dying mid-evidence, and `wfc resume` on that
+  state, remain unproven end to end. Several S-1 test shapes are not shapes a
+  Commission can produce.
+. S-2 and a bounded R-1 can proceed now. R-2 needs K1 to K3. R-3 needs K4 to K6.
+
+== What is established, and by what
+
+Basis: *T* a committed S-1 test; *X* a reviewer experiment recorded in a review
+but not committed; *C* code reading in this checkpoint. This checkpoint executed
+no product code (<<limits>>).
+
+[cols="5,2,4",options="header"]
+|===
+|Fact |Basis |Limit
+
+|Nothing learned inside a Hop is durable before the reduced `run.json`:
+`checkpoint.json` holds the passing Observation on a clean Hop and `[]` on both
+crash paths
+|T
+|Entered at `slice4.run_real_one_hop`; the operator frame (P0, P12, P13) never
+runs. The Worker-evidence profile is refused by
+`operator._admit_evidence_disposition`
+
+|An evidence `error` discards a gate reviewer's Finding delta before Finding
+processing; a conclusive `fail` keeps it and takes the correction route
+|T for the timeout; X for `fail` and for an admissible profile (second review,
+checks B and G)
+|The committed profile is not admissible. A signal on a gate review is untested
+
+|An exception after the trusted commit charges an `uncertain_dispatch` Hop that
+carries the commit; the quiescent predicate refuses it by name
+(`reducer.py:633-637`)
+|T
+|Pure predicate only; `wfc resume` is not driven on that Run. The exception is
+raised at the runner call, so no evidence process exists
+
+|A real `SIGKILL` after the commit, with an evidence child blocked: the commit
+stands, `run.json` is the pre-Hop snapshot, the marker is present and
+`_classify_from_state_root` answers `interrupted`, repeatably
+|T
+|The killed process is a bespoke driver, not `lifecycle._ENGINE_COMMAND`. One of
+the plan's four M2 points
+
+|The evidence child shares the engine's process group and session and survives
+the engine's `SIGKILL`
+|T
+|Survival of a *timed-out* command's descendant is untested
+
+|`wfc resume` answers `refused_not_recoverable` for an evidence-timeout stop and
+a no-op for `required_evidence_failed_without_route`; `run.json` and HEAD are
+unchanged
+|T
+|A fake engine synthesizes both stop reasons
+
+|The schema-2 stale-marker branch (`slice4.py:239-246`) removes the marker
+without consulting role, outcome or evidence
+|X (second review, check D)
+|Production resume retires the marker first (`lifecycle.py:1406-1411`)
+
+|`interrupted` makes `wfc resume` a no-op
+|T for the generic marker shape with a fake engine
+(`test_lifecycle_crash_matrix.py:138`, `:167-173`); C for W4
+|Resume then runs preservation and postrun (`lifecycle.py:2109-2112`). By
+reading, in W4 preservation refuses with "unexpected HEAD movement since
+classification", because the classified `end_head` is the pre-Hop HEAD
+(`git_facts.py:1026-1027`), and postrun archives the attempt. Never executed
+
+|`atomic_write_text` writes a temporary file, fsyncs it, renames it and fsyncs
+the directory (`persistence.py:98-119`)
+|C
+|Only the interrupted-rename half is tested (`test_persistence.py:124`). No test
+observes an fsync call
+
+|No marker removal is followed by a directory fsync (`slice4.py:245`, `:276`,
+`:413`, `:416`, `:429`; `lifecycle.py:1407`)
+|C
+|A removed marker can reappear after a power loss
+
+|`Journal.append` (`frontdoor/journal.py:155-175`) ignores the byte count
+`os.write` returns, re-reads the whole file to number each record, stamps
+wall-clock time, and never cuts a torn tail off. A later append therefore lands
+behind the torn bytes; by reading `read_all` (`:197-226`) the next read then
+raises `JournalCorruptionError` or silently treats the new record as torn
+|C
+|Existing tests read a torn tail but never append after one
+(`test_lifecycle_journal.py:59-79`). Not executed here. The lifecycle journal
+has the same exposure today
+
+|The engine inherits the ownership-lock descriptor (`lifecycle.py:903`,
+`:1195`). Evidence and provider children do not: `evidence.py:329-337` passes no
+descriptors and both adapters pass only the started-signal descriptor
+|C
+|Not measured
+
+|The trusted Git helper pins hooks, signing and fsmonitor only
+(`git_facts.py:293-300`). It sets no fsync policy
+|C
+|Git's own default is assumption A3
+
+|The Run and marker wire formats are closed (`serialization.py:218-232`,
+`:2440-2446`, `:2549-2551`). The Run has two optional keys that are absent by
+default
+|C
+|
+
+|The engine installs no signal handler, and `except Exception`
+(`slice4.py:418`) does not catch `KeyboardInterrupt`
+|C
+|`SIGINT` and `SIGTERM` behavior is not pinned by any test
+|===
+
+== Durable truth and authority
+
+Four facts are needed to complete an accepted Hop without invoking the agent
+again. None is durable today.
+
+[cols="1,5,3,4",options="header"]
+|===
+| |Fact |Established |Needed for
+
+|A
+|Accepted result: the canonical validated result and its SHA-256, the result
+contract kind and version, Run, Hop, sequence and invocation identity, base HEAD
+|P3 (`vertical.py:345-360`)
+|Reduction: outcome, requested route, Finding deltas, escalation,
+`scope_changed`
+
+|B
+|Commit plan: subject; per path the file mode and blob id, or a deletion mark;
+the resulting tree id
+|after the pre-staging checks of `trusted_commit` (`git_facts.py:779-804`),
+before `git add` (`:807`)
+|Proving that a later worktree, index or commit is the validated one
+
+|C
+|Observed commit id
+|P4 and P5 (`vertical.py:402-433`)
+|Identifying the Hop's commit by identity rather than by content; binding
+evidence to one HEAD
+
+|D
+|Evidence attempts: ordinal, HEAD, plan identity, each Observation, completion
+|P6 (`vertical.py:434-437`)
+|I8, I12, L10 and the restart-stable context of S-3
+|===
+
+Standing of each artifact, the same in all three models:
+
+[cols="2,5",options="header"]
+|===
+|Artifact |Standing
+
+|Git commits, index, worktree
+|Authoritative for repository content. Read during recovery; never the
+Coordinator's log (I9)
+
+|`run.json`
+|Authoritative for everything reduced. Never a source for an unreduced result
+
+|Marker `dispatch.json`
+|Authoritative for "this Hop was dispatched and is charged or owed": identity,
+base HEAD, reservation (`model.py:924-932`)
+
+|Hop records (container depends on the model)
+|Authoritative for A to D of the Hop in flight
+
+|Evidence verdict, permitted routes, attempt count, "pending"
+|Derived and recomputed. A `verdict` field in `evidence_attempt_completed`
+(plan 5.6) would contradict plan 5.5; the record should carry none
+
+|`checkpoint.json`, `execution-evidence.json`, `usage.json`,
+`operator-summary.json`, the lifecycle `classified` record
+|Projections. Reproducible; never a recovery input
+
+|A pending status in `run.json` (`hop_completion_pending`)
+|A projection for classification. Whether it is written at all, or pending is
+represented by marker plus records alone, is an R-3 choice that R-2 does not
+prejudge
+|===
+
+== The three models
+
+[cols="2,4,4,4",options="header"]
+|===
+| |1: pending state in `run.json` |2: extended marker |3: separate Hop records
+
+|Write
+|Optional `pending_hop` key; whole-file atomic rewrite per stage
+|Marker schema 2 with stage fields; whole-file atomic rewrite per stage. The
+schema-3 anchor rewrite is the precedent (`slice4.py:376-386`)
+|One durable write per record, in the run root
+
+|Existing bytes or meaning changed
+|`run.json` for every Hop in flight. The checkpoint goes stale at every stage,
+because it binds `run_json_sha256` (`persistence.py:426`, `:637`)
+|The marker's meaning grows from "charged, never replayed" to "and holds the
+only copy of the accepted result". Six removal sites and one restore site
+(`lifecycle.py:1429`) must each become safe
+|None. Marker, `run.json` and checkpoint are byte-identical with and without the
+records (plan 9.7)
+
+|Partial states
+|None
+|None
+|A torn tail in a framed file; none with one file per record (K2)
+
+|New consistency rules
+|Pending state against marker identity; checkpoint re-projection per stage;
+plan section 6, "`run.json` gains no key", no longer holds
+|A result-bearing marker is never removed before its Hop is reduced; J4 becomes
+mandatory
+|Record identity equals marker identity; a prefix grammar; records against Git;
+tail handling
+
+|History after reduction
+|Gone, unless the Hop schema grows and `v1` bytes change
+|Gone with the marker. Several evidence attempts per Hop do not fit the evidence
+document, which the audit reads as one row per Hop
+(`frontdoor/audit.py:501-506`)
+|Kept. The attempt count is a record count (I12). One new archive allow-list
+entry
+
+|Reduction boundary
+|One atomic write
+|Two writes in today's order (J5); the state between them is decidable from
+`run.json`
+|As model 2
+
+|Worst plausible defect
+|An unreduced result is read as reduced truth by a reducer path, a replay
+fixture or an audit closed set
+|An existing removal destroys the accepted result. S-1 showed that
+`slice4.py:239-246` removes the marker unconditionally
+|A reading-rule gap lets an unverified record drive recovery; bounded by the
+digest and by `refuse` as the default plan
+|===
+
+*Assessment.* Model 1 is dominated: its one advantage, reduction and clearing in
+a single write, removes a state that is already decidable and harmless (marker
+present, Hop reduced). Model 2 is the smallest in new files and has no partial
+states, but it changes the meaning of the most safety-critical existing record
+and cannot keep an honest record of "inconclusive once, passed on the re-run"
+without changing an archived schema. Model 3 has the most reading rules but is
+purely additive.
+
+*Recommendation.* Model 3's record model, with these five record kinds:
+`hop_accepted` for facts A and B, `commit_observed` for fact C, and
+`evidence_attempt_started`, `evidence_command_observed` and
+`evidence_attempt_completed` for fact D. Two kinds of
+plan 5.6 can be dropped, because no decision depends on them:
+`evidence_command_started`, unless K5 needs it, and `hop_reduced`, which
+duplicates `run.json` and adds a cross-file digest rule.
+
+*Where the tradeoff stays non-obvious.* If the maintainer values "no new file and
+no reading grammar" above "no changed existing record", model 2 is defensible,
+provided J4 is implemented and every removal site is guarded. That is K1. R-2 as
+planned is write-only, so the choice becomes binding at R-3, not earlier.
+
+== Durability ordering contract
+
+Each rule is testable in two ways: an *effect trace* (a test shim records the
+order of `os.write`, `os.fsync`, `os.replace`, `os.unlink` and every Git and
+evidence spawn) and *crash points* (a `BaseException` raised at each effect
+boundary, which `slice4.py:418` does not catch, plus the real-kill driver of S-1
+Group 3 for a subset). A test can prove call order. It cannot prove that an
+fsync survives a power loss; that is assumption A2.
+
+. *O1, record write.* Framed append: write the complete frame, repeating until
+  every byte is written; fsync the file; fsync the directory when the append
+  created the file; only then continue. Atomic file: today's
+  `atomic_write_text` order. A write that cannot be completed means the record
+  does not exist and no later effect of the Hop starts.
+. *O2, torn tail.* Before an append, an incomplete tail is cut back to the end
+  of the last complete record and the file is fsynced. No complete record is
+  ever removed or rewritten; that is the precise form of J6.
+. *O3, accepted before Git.* `hop_accepted` is durable before the first mutating
+  Git command of `trusted_commit`. The plan in it is computed from the content
+  that is then staged; the tree of the resulting commit must equal the plan's
+  tree, otherwise the Hop ends in a trusted-commit error.
+. *O4, commit before evidence.* `commit_observed` is durable before the first
+  evidence command is spawned. From then on the recorded commit id, not a
+  content comparison, identifies the Hop's commit.
+. *O5, evidence.* `evidence_attempt_started` is durable before the first spawn
+  of the attempt; each Observation before the next spawn; completion before O6.
+. *O6, projection before route.* The evidence row is published, idempotently by
+  equality, before the reduced `run.json`, or is reproducible from the records
+  (J4). All three models need this to close L10.
+. *O7, reduction before retirement.* The reduced `run.json` is durable before
+  the marker is removed (J5, today's order). A marker that reappears, or was
+  never removed, for a Hop that `run.json` shows reduced is retired without any
+  other effect.
+. *O8, refusal.* A refusal writes nothing to `run.json`, the marker, the Hop
+  records or Git. O2 repair happens only on a write path.
+
+[#git-window]
+=== The Git commit and the persisted state
+
+Rows are evaluated top to bottom; the first match decides. "Clean" means index
+and worktree equal HEAD, no untracked non-ignored path and no unresolved
+submodule.
+
+[cols="1,3,5,4",options="header"]
+|===
+| |Records |Live Git |Action
+
+|G0
+|`hop_accepted`, plan null
+|HEAD equals base; clean
+|No commit was owed; continue
+
+|G1
+|`hop_accepted` with a plan; no `commit_observed`
+|HEAD equals base; index equals HEAD; the worktree differs from HEAD in exactly
+the plan's paths, each with the plan's mode and blob id
+|The Coordinator runs the unchanged `trusted_commit` with the stored intent,
+then O4
+
+|G2
+|as G1
+|HEAD equals base; the index differs from HEAD in exactly the plan's entries;
+the worktree equals the index
+|K4: restore a clean index for exactly these paths, as
+`lifecycle.py:722-753` does, then G1; or refuse
+
+|G3
+|as G1
+|HEAD is exactly one non-merge commit above base, and the conditions of
+<<adoption>> hold
+|K4: adopt and write `commit_observed`; or refuse
+
+|G4
+|`commit_observed` naming commit X
+|HEAD equals X; clean
+|Continue with evidence resolution
+
+|G5
+|`commit_observed` naming commit X
+|HEAD differs from X in any way, including HEAD equal to base or X missing
+|Refuse. Never recommit: Observations and any external effect are bound to X
+
+|G6
+|any
+|A lock file under the Git directory; an unmerged or partly staged index;
+anything else
+|Refuse
+|===
+
+[#adoption]
+=== Conditions for adopting a landed commit or completing a prepared one
+
+All of the following must hold. Each is a single read-only check.
+
+Record side:
+
+* The `hop_accepted` payload matches its SHA-256, and its Run, Hop, sequence,
+  invocation and base HEAD equal the marker's.
+* `run.json` holds no Hop with that id, or holds it in the pending shape. A Hop
+  already charged as `uncertain_dispatch` is never converted; that state is
+  refused (I4).
+* Commission identity, implementation identity and provider executable are
+  unchanged, and the ownership lock is acquired, as for the two existing classes
+  (`lifecycle.py:1293-1366`).
+
+Git side, for adoption (G3):
+
+* Exactly one commit lies between base and HEAD; it is not a merge; its only
+  parent is base.
+* Its *whole* message equals the plan's subject line. Comparing the subject
+  alone, as `lifecycle.py:687` does for the Commission commit, would admit an
+  agent-written body or trailer.
+* Its tree id equals the plan's tree id. This also covers file modes, which a
+  comparison of blob ids per path (plan 5.7) would miss.
+* The repository is clean and no lock file exists.
+
+Git side, for completion (G1): the unchanged checks of `trusted_commit`
+(`git_facts.py:779-804`) and, in addition, mode and blob id of every plan path as
+Git would stage it.
+
+Not provable by any of this, and to be stated as such: who created an adopted
+commit, and its author, committer and timestamps (plan 2.6).
+
+== Process liveness and descendant proof
+
+What each available signal proves:
+
+[cols="3,4,4",options="header"]
+|===
+|Signal |Proves |Blind spot
+
+|Ownership lock acquired (`frontdoor/journal.py:273-311`)
+|No engine and no controller of this checkout is alive
+|Evidence and provider processes never hold it. The lock's own documentation
+calls it "not a quiescence proof"
+
+|Process group of a recorded evidence leader is empty
+|No process that stayed in that group is alive. A group id is not reused while
+the group has members
+|A descendant that started its own session; a command spawned but not yet
+recorded
+
+|A dedicated liveness lock inherited by evidence commands is free
+|No process that kept the descriptor is alive; needs no record after the spawn
+|A descendant that closes inherited descriptors, as Python's `subprocess` does
+by default
+
+|Worktree clean and HEAD unchanged before and after evidence
+(`vertical.py:438-447`)
+|A leaked process has not visibly changed the repository so far
+|Ignored paths and effects outside Git
+|===
+
+Contract:
+
+. *P1, containment (R-1).* Each evidence command leads its own session and
+  process group. A timeout or a communication failure signals the whole group,
+  first `SIGTERM`, then `SIGKILL`, as both adapters do
+  (`claude_adapter.py:388-395`). Test: a descendant that ignores `SIGTERM` is
+  gone when the Observation is returned.
+. *P2, death coupling (R-1).* When the engine dies by `SIGKILL`, `SIGTERM` or
+  `SIGINT`, no member of the evidence group survives beyond a stated bound.
+  Without P2, P1 is a regression. By reading, an interactive `SIGINT` reaches
+  the evidence child today, because it shares the engine's foreground group; in
+  its own session it would not (E8). The mechanism is open. A parent-death signal covers the
+  leader only; a small Coordinator-owned supervisor that kills the group when
+  its pipe to the engine closes covers the group. Test: the S-1 Group 3 driver,
+  with its survival assertion inverted.
+. *P3, proof before a new attempt (R-3).* A new evidence attempt starts only if
+  the ownership lock is acquired *and* every signal that K5 requires reports
+  "nothing alive". A signal that cannot be evaluated counts as "alive". The
+  refusal names the process group and command.
+. *P4, the provider.* Hop completion invokes no agent, so provider quiescence is
+  not a precondition of it. A live provider descendant can still change the
+  worktree; G1 to G6 and the cleanliness checks are the only control. That is the
+  unchanged gap the atomic-recovery record names.
+
+The Python floor is 3.10 (`pyproject.toml`), so `start_new_session`, which the
+adapters already use, is available and the `process_group` argument is not.
+
+Handing the *ownership* lock itself to evidence commands (the candidate in D23)
+is not recommended: an advisory lock belongs to the open file description, so any
+holder of the descriptor can release it for the engine as well.
+
+== Repeating evidence
+
+[cols="1,6,4",options="header"]
+|===
+|Class |Case |Basis
+
+|Safe
+|Using a complete `passed` or `failed` attempt on the same HEAD as recorded
+|No repetition (I8, D16)
+
+|Safe under K6
+|One whole new attempt of the full sequence: same argv digests and timeouts as
+the Commission, same HEAD, clean worktree, P3 satisfied, attempt cap not
+reached, started by an explicit `wfc resume` whose preview names every command
+|Every command already runs at the baseline probe and after every gated Hop
+(`lifecycle.py:621-668`). The contract "repeatable any number of times" is a
+proposal (plan 5.8), stated in no normative document
+
+|Proposed: permitted and recorded
+|A changed executable fingerprint or `PATH` at the re-run. Repairing the
+environment is the purpose of resuming after a resolution error
+|A continuation prepares the commands again (`operator.py:2053`), and each
+Observation records its own resolution facts (`persistence.py:49-95`); the
+preview would show the difference
+
+|Unproven
+|Re-running after a command was *killed mid-run*. The probe shows that a
+command can run twice, not that it tolerates interruption: a half-written cache
+or a half-sent upload may remain
+|K6 must say whether the contract includes interruption
+
+|Unproven
+|Any effect outside Git and outside the worktree: uploads, deployments,
+notifications, quota. Nothing observes them; `EvidenceCommand` is an argv and a
+timeout (`model.py:229-231`)
+|K6; no enforcement exists (L12, D20)
+
+|Forbidden
+|Re-running a conclusive attempt ("retry until green"); mixing Observations of
+two attempts or resuming a sequence in the middle; a re-run on a moved HEAD or a
+dirty worktree; a re-run past the cap; a re-run after a malformed Observation; an
+automatic re-run without `wfc resume` (D15); any re-run on a `stop` phase or a
+`v1` profile (D17)
+|I8, I10, I12; plan 5.5 and 5.7
+|===
+
+The attempt cap counts `evidence_attempt_started` records. Because O5 makes that
+record durable before the spawn, a crash between record and spawn spends the
+attempt. That is the conservative direction.
+
+== Invariants and the check for each
+
+[cols="3,5,4",options="header"]
+|===
+|Invariant |How it is kept |Check
+
+|No second agent invocation
+|Unchanged mechanics: the marker's Hop is charged before any dispatch; a fresh
+`invocation_id`; the channel directory refuses to pre-exist
+(`operator.py:1155-1161`); `record_hop` refuses a duplicate id
+(`model.py:1163`). Recovery adds no adapter call
+|Adapter call count is 1 per Hop id in every crash row
+
+|No second commit
+|G1 requires HEAD equal to base; G4 and G5 never commit; `trusted_commit` caps
+at one commit (`git_facts.py:824`)
+|Commit count over base is at most 1 in every row
+
+|No invented success
+|Unknown is neither pass nor fail (I8). G5 and P3 refuse
+|No Run completes without a durable `passed` attempt on its completing HEAD
+
+|Finding authority
+|Deltas come only from the stored validated result of a gate review and are
+applied only by the unchanged `reduce_result`. Recovery writes no Finding
+|Finding state after a completed Hop equals that of the uninterrupted Hop
+
+|Bounded retries
+|Attempt cap from durable records; Hop budget untouched; completion charges no
+Hop
+|The cap survives a kill between two attempts
+
+|`robust@v1` semantics
+|Recovery is gated by the profile key (D17). With model 3 no existing file
+changes. Writing records for every Run still adds fsynced writes between P3 and
+P8, where a schema-2 Run writes nothing today; a failed record write then stops
+a `v1` Hop that would have continued
+|S-1 digests and `v1` `run.json`, marker and checkpoint bytes are identical
+with and without records
+
+|No consumer bookkeeping commit
+|Records live in Coordinator state and reach the Evidence repository through
+the archive allow-list (`frontdoor/archive.py:96-104`)
+|The consumer repository gains only the Hop's one commit
+
+|No scope expansion
+|G1 re-enters `trusted_commit` with the phase's unchanged `authorized_scope`
+|An out-of-scope plan path is refused exactly as today
+|===
+
+[#decisions]
+== Decisions for the maintainer
+
+None of these is decided here. "Blocks" names the first slice that cannot be
+designed without the answer.
+
+[cols="1,4,7,4,1",options="header"]
+|===
+| |Question |Options and consequences |Recommendation |Blocks
+
+|K1
+|Which persistence model?
+|*Model 3:* additive; history kept; the most reading rules. *Model 2:* no new
+file and no partial state; changes the marker's meaning and seven sites; loses
+attempt history unless an archived schema changes. *Model 1:* changes `run.json`
+and contradicts plan section 6
+|Model 3 with five record kinds
+|R-2
+
+|K2
+|Which container for the records?
+|*Framed append file* using the lifecycle journal's framing: one archived file
+and a known reading discipline; requires moving that code into the core, since
+`frontdoor` imports the core and not the reverse, and requires O1 and O2, which
+the current `Journal` does not meet. *One atomic file per record* through
+`atomic_write_text`: no partial state and no existing code touched; needs
+ordered file names, a create-only publication and a directory entry in the
+archive allow-list
+|The framed file, as the plan prefers, with O1 and O2 as the first deliverable
+of R-2. If R-2 must not touch the lifecycle journal module, one file per record
+|R-2
+
+|K3
+|Which crash is the durability claim about?
+|*Process death only:* provable by kill tests. *Also power loss:* provable only
+as call order; Git may lose a commit that a record names (A3), which G5 turns
+into a refusal. Hardening the trusted Git commands with an fsync policy would
+make that refusal rare but changes the execution policy of `trusted_commit`
+|Claim consistency for process death and fail-closed behavior for power loss.
+No Git policy change now
+|R-2
+
+|K4
+|May recovery act on a Git state that no record names (G2, G3)?
+|*Yes, on exact equality:* covers two windows of milliseconds; adopts a commit
+whose content is proven and whose author is not. *No:* both windows end in a
+refusal and salvage; no adoption code and no adoption risk; the long windows W4
+and W5 are unaffected, because `commit_observed` covers them
+|No for the first R-3; keep <<adoption>> as the specified conditions of a later,
+separately accepted extension. This is narrower than plan 5.7
+|R-3
+
+|K5
+|What proves that no evidence process of the Hop is alive?
+|*Process group plus liveness lock:* portable; blind to a descendant that both
+leaves the group and closes the descriptor. *Containment that cannot be left*,
+such as a process-id namespace: complete, but changes how evidence runs for
+every program, including the baseline probe, and needs host support. *Accept
+the residue:* the first option, with the blind spot named in the preview and
+bounded by K6 and the cleanliness checks
+|The first option with the residue stated. P1 and P2 are needed under every
+answer
+|R-3
+
+|K6
+|Is "an evidence command may be killed at any point and run again, any number of
+times, on any HEAD of the Run" a contract consumers must meet?
+|*Yes, documented:* no new mechanism; a Commission with a non-repeatable effect
+is outside the contract and WFC cannot detect it. *Yes, plus a declared
+never-repeat attribute:* enforceable refusal; a new Commission field and
+admission rule. *No:* no evidence re-run at all; an inconclusive verdict stays
+terminal
+|Documented, including interruption; no attribute now (D20 unchanged)
+|R-3
+|===
+
+Plan decisions D11, D13, D15, D17 and D19 are untouched and remain the
+maintainer's. K1 and K2 refine D14, K5 refines D23, K6 refines D20.
+
+== Work that does not depend on these decisions
+
+* *S-2* in full: the reserved `evidence_failure_route`, its admission and the
+  reducer lookup (plan 5.1 first part, 5.2). It must not add
+  `evidence_inconclusive`; that key belongs to R-3.
+* *R-1, bounded to:* the pure `evidence_verdict` feeding the two existing reducer
+  facts; the bounded tail for every non-pass Observation, which
+  `observation_error` (`evidence.py:441-514`) does not forbid; P1 and P2
+  together. R-1 must not pass the ownership lock to evidence commands, write
+  process identities into any new durable file, or make any route depend on the
+  verdict. Each of these would prejudge K1, K5 or R-3.
+* *Characterization, tests only:* the missing proofs E1 to E7 below. E1 is the
+  precondition for admitting recovery from `interrupted` at all.
+* *Outside this dossier:* the short-write and torn-tail exposure of the
+  lifecycle journal exists independently of K2. It needs its own WorkItem; this
+  checkpoint only reports it.
+
+Waiting: R-2 on K1 to K3; S-3 on K1, because its context source is either the
+records or the reordered evidence row; R-3 on K4 to K6; S-4 on all of them.
+
+== Assumptions and missing proofs
+
+Assumptions:
+
+* *A1.* The engine state root and the lifecycle state home are on a local POSIX
+  filesystem with atomic rename and working advisory locks. Network filesystems
+  are not considered.
+* *A2.* A completed fsync of a file and of its directory survives a power loss.
+* *A3.* Git's documented default `core.fsync` set does not cover loose objects
+  or references, so a commit that just landed can be lost in a power loss.
+  `core.fsync` is unset in this checkout (Git 2.47.3). Taken from Git's
+  documentation, not tested.
+* *A4.* Evidence commands are not adversarial. They already run unconfined as
+  the engine's user and can write the state root directly, so no liveness
+  mechanism is designed against a hostile command.
+* *A5.* A descriptor that is not passed explicitly is closed in a child that
+  Python's `subprocess` starts.
+
+Missing proofs, none of which this checkpoint supplies:
+
+* *E1.* A Front-Door-launched engine (`lifecycle._ENGINE_COMMAND`, through
+  `operator.run_serial_hops`) killed after its commit and during evidence, then
+  `wfc status` and `wfc resume` end to end: the `classified` record, the
+  preservation outcome, the postrun archive, the exit code, and byte identity of
+  `run.json`, the marker and HEAD.
+* *E2.* The other three M2 points (agent running; reduced `run.json` with the
+  marker present; marker removed with the evidence row absent) and the audit
+  projection of L10.
+* *E3.* A committed characterization of a gate review's conclusive `fail`, and
+  of a signal on a gate review.
+* *E4.* Characterizations on profiles compiled from `robust@v1` and
+  `simple@v1`, and their golden digests.
+* *E5.* A timed-out command's descendant surviving; a timeout Observation
+  carrying no stream facts and no tail.
+* *E6.* An append after a torn tail, and a short write, in the lifecycle
+  journal.
+* *E7.* The ownership lock being free while an orphaned evidence child lives.
+* *E8.* The engine's behavior on `SIGINT` and `SIGTERM`.
+* *E9.* Any power-loss behavior. Only the call order of O1 to O7 is testable.
+
+[#limits]
+== Method and limits of this checkpoint
+
+Read in full: the plan, the S-1 test module header and test list, both review
+records, and the source cited above (`persistence.py`, `slice4.py`,
+`vertical.py`, `evidence.py`, `frontdoor/journal.py`, `frontdoor/preservation.py`;
+the commit, recovery and classification parts of `git_facts.py`,
+`frontdoor/lifecycle.py`, `operator.py`, `reducer.py`, `serialization.py`,
+`model.py`).
+
+Nothing was executed against product code and no test was run. Two small scratch
+experiments, for E6 and E7, were prepared outside the repository; the agent
+shell declined to run them, so both statements stand as code reading and are
+listed as missing proofs. The agent shell also declined a strict AsciiDoc render
+of this file, so its markup was checked by reading only; the Coordinator's
+`docs-render` gate is the first actual render.
+
+This document changes no product code, test, configuration or plan, and is not
+registered in the dossier's `README.adoc` or `implementation-status.adoc`, which
+are outside this Hop's scope.
