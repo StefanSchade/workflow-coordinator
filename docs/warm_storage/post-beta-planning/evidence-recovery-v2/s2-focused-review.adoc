@@ -1,0 +1,124 @@
+= S-2 coordinator-reserved phase evidence failure route — focused review of the correction
+
+Independent, adversarial check of the one-file test-only correction against
+the broad review's sole blocking Finding, the Commission's acceptance text and
+the committed reducer. This record changes no product code and no test.
+
+WorkItem:: `WI-WFC-EVIDENCE-RECOVERY-S2-001`
+Run and Hop:: `RUN-c99a78502a854e9aa70bd1ba65ad4b70`, `H004`
+Invocation:: `INV-1ecd3f62417c4707aa417d13177f4f82`
+Review base HEAD:: `fca7af1e8ba9423c73ae5a6a4e9bacec663eb564`
+Under review:: `fca7af1`, one file
+(`tests/unit/test_recovery_routing_reducer.py`, +35/-0); the correction Hop
+`H003` of the same Run, responding to broad review `H002`'s blocking Finding
+Baseline:: the broad review's Finding B1 (`s2-broad-review.adoc#b1`) and its
+named feasible correction; the Commission's acceptance sentence "works only
+under trusted failed evidence" and its "fail/pass/error routing" regression
+requirement
+Authority:: informative. This is a review record, not a contract. Finding
+state itself is dispositioned by the Coordinator.
+
+== Verdict
+
+*Accept.* The correction closes the broad review's one blocking gap exactly as
+proposed, with no product-code change and no weakening of any existing test.
+
+The diff is two new functions in the same fixture profile the file already
+built, pinning the two reductions the broad review found unguarded:
+
+* `test_reviewless_worker_field_set_but_evidence_passes_keeps_requested_route`
+ — `evidence_failure_route` set, `MechanicalFacts()` (no evidence failure),
+ ordinary requested route `done`: asserts `RunStatus.COMPLETED`,
+ `route_key == "done"`, `applied_route == "done"`.
+* `test_reviewless_worker_field_set_but_required_evidence_error_stays_unrouted`
+ — same profile, `MechanicalFacts(required_evidence_error=...)`: asserts
+ `RunStatus.AWAITING_HUMAN`, `stop_reason ==
+ "mechanical_preemption:evidence command timed out"`, `route_key is None`,
+ `applied_route is None`.
+
+I reproduced both assertions directly against the committed reducer in this
+sandbox (<<evidence>>); both hold. Reading `reducer.py:2035-2086` confirms why
+they must: the pass case never enters the `if facts.required_evidence_failed:`
+block at all, so `route_key` stays `result.requested_route` from line 2035
+onward; the error case is caught by the unconditional `mechanical_errors` loop
+at `reducer.py:1909-1933`, which returns on `required_evidence_error` before
+the function ever reaches the outcome/route logic where the reserved key is
+read. The two new tests pin exactly that control flow, so a later slice (S-3's
+restart-stable failure context, R-3's `evidence_inconclusive: reconcile`)
+cannot silently route an erroring or inconclusive observation, or override a
+passing Hop's own route, without turning one of these two tests red — which
+was precisely B1's concern.
+
+[[reproduced]]
+== What was independently reproduced
+
+Both new assertions were reproduced by calling `reduce_result` directly with
+the same `tests/support` fixtures the new tests use (`charge_hop`, `phase`,
+`profile`, `result`, `route`, `run_for`), against the unmodified, review-less
+Worker profile `_worker_profile_with_evidence_failure_route()` already defined
+in the file:
+
+* pass case: `RunStatus.COMPLETED`, `route_key == "done"`,
+ `hops[-1].applied_route == "done"` — matches.
+* error case: `RunStatus.AWAITING_HUMAN`, `stop_reason ==
+ "mechanical_preemption:evidence command timed out"`, `route_key is None`,
+ `hops[-1].applied_route is None` — matches.
+
+`python3 -m py_compile` on the changed file succeeds, the full `git diff
+08be1c1..fca7af1 --stat` shows exactly the one file and the 35 added lines the
+Hop reports, and a name scan of the file's 19 `test_` functions found no
+collision and no touched or removed existing case. Because the correction
+Hop's own diff contains no product-code change, every behavior the broad
+review already measured against `c789a11` — the admission rules of plan 5.1,
+the reduction table of plan 5.2, the reservation and agent-boundary properties,
+and the unchanged `robust@v1`/`simple@v1` bytes and behavior — is unaffected
+by construction and is not re-measured here.
+
+== Disposition of Finding B1
+
+Broad review Finding B1 (`s2-broad-review.adoc#b1`) stated that the "only
+under trusted failed evidence" boundary was unguarded for the `pass` and
+`error` halves of the Commission's named "fail/pass/error routing"
+requirement, for the new review-less Worker phase shape. Both halves now have
+a dedicated regression, each independently reproduced in this Hop against the
+unmodified reducer, with no behavior change. The gap B1 named no longer
+exists. No new current-Run Finding is raised; Finding disposition authority is
+not projected to this Hop, so this record states this correction's own
+evidence in the fields above rather than any Finding-ledger operation.
+
+== Non-blocking observations carried forward, unchanged
+
+O1 (owning documentation now contradicts admitted mechanics), O2 (the
+reserved-key set is derived at three sites), O3 (the field is admitted on a
+phase without required evidence) and O4 (the reserved key appears as
+provenance in the next Hop's context) from `s2-broad-review.adoc` concern the
+`c789a11` mechanism itself, which this correction does not touch; none is
+revisited here. O5 (withheld scope respected) continues to hold: the
+correction adds exactly one test-only file inside the already-authorized
+scope, with no `robust@v2`, no `evidence_inconclusive`, no persistence or
+recovery design, no runtime or config change and no activation in any
+committed program.
+
+[[evidence]]
+== Evidence and the limits of this review
+
+*Method.* Both new reductions were reproduced by direct calls to
+`reduce_result` against the unmodified fixture profile the test file already
+defines, run from a script outside the repository, passing the same
+constructed `MechanicalFacts` the committed tests pass. The controlling
+reducer branches were read at `reducer.py:1909-1933` (unconditional mechanical
+errors, including `required_evidence_error`) and `:2035-2086` (route
+selection, including the `facts.required_evidence_failed` gate that the S-2
+reservation only reaches on a genuine failure).
+
+*Limit — agent-local environment.* `pytest` and `ruff` remain absent from this
+sandbox with no package network access, so the committed test suite, `lint`,
+`format-check` and `docs-render` were not executed as this review's own
+evidence; the Coordinator's separately executed trusted evidence for `lint`,
+`format-check`, `task-check` and `docs-render` is authoritative for those
+gates, not this record. This is the same agent-local limitation already on
+record from `H002` and `H003`.
+
+*Trusted evidence.* The Commission's required evidence for this phase —
+`lint`, `format-check`, `task-check`, `docs-render` — is prepared and executed
+by the Coordinator for this Hop. Nothing in this record substitutes for it.
