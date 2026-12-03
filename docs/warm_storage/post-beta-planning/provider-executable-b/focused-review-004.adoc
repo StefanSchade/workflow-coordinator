@@ -1,0 +1,96 @@
+= Focused review: F001 correction (node-shape provider resource derivation test)
+:toc:
+:toclevels: 2
+
+Authority:: informative review record. No acceptance, no integration
+authority. Independent acceptance and product closure are the maintainer's.
+
+Owns:: the independent Focused Review verdicts for
+`WI-WFC-PROVIDER-BOUNDARY-004`.
+
+== H004 -- focused review of the H003 correction: accept
+
+H004 independently re-tested the H003 correction commit `53960a95` against
+blocking finding F001 (opened at H002, recorded in
+`broad-review-004.adoc#b1-...`), and against the Work Item's own acceptance
+criteria for the touched area. Verdict is *accept*; F001 is resolved.
+Requested route is `renew_broad_review`, because a correction Hop fixes one
+reported defect but a Broad Review checks the whole product against its
+baseline, not only the last correction.
+
+=== F001 verification
+
+F001 held that
+`tests/integration/test_execution_boundary_bwrap.py#L608`
+(`test_provider_executable_node_based_package_launcher_runs_with_derived_resources_only`)
+asserted a host-dependent equality (`derived == (package,)`), which fails on
+an `nvm`-managed `node` host -- the shape the task itself names -- and that
+its sibling necessity case (`#L640`) granted no interpreter, so its failure
+would no longer demonstrate the necessity it documents on such a host.
+
+H003's correction, confirmed unchanged at `53960a95` (`git diff be9b68f1
+53960a95 -- src/` is empty; only the test file was touched):
+
+* the sufficiency case now asserts `package in derived` (containment), which
+  holds regardless of whether the shebang interpreter is itself view-visible;
+* the necessity case now derives first, asserts the same containment, and
+  withholds only the package directory from the grant (`non_package_grants =
+  tuple(path for path in derived if path != package)`), granting whatever
+  interpreter `derive_required_provider_resources` itself reports as
+  required, so the asserted failure is attributable to the withheld package
+  directory and not to an unreachable interpreter.
+
+Independently reproduced against the real, unmocked
+`workflow_coordinator.execution_boundary` module with `python3 -I` (no
+`pytest` in this agent shell, the same limitation H002/H003 recorded), on
+both host shapes:
+
+* This review sandbox's actual shape (`/usr/bin/node`, view-visible):
+  `derive_required_provider_resources` returns exactly `(package,)`;
+  containment and the prior equality agree here, so this host alone could
+  not have disproved F001 -- consistent with H002's own observation.
+* The task's own named shape, reproduced by placing a real `node` binary
+  under a scratch `.../nvm/v22.23.2/bin` prefix prepended to `PATH` (not
+  under `/usr`): `derive_required_provider_resources` returns
+  `(package, interpreter)`. `package in derived` holds;
+  `non_package_grants` isolates to `(interpreter,)`, so the necessity case's
+  grant is exactly "entry + interpreter, package withheld" -- the failure it
+  asserts is attributable only to the missing package directory.
+
+Actually executing `bwrap` end-to-end was not possible in this agent shell
+either way: unlike H002's "execution refused outright", this session's
+`bwrap` runs far enough to report "No permissions to create new namespace,
+likely because the kernel does not allow non-privileged user namespaces" --
+a different failure mode, but the same practical limitation (no real sandbox
+execution available here). The task's own named host entries live under the
+operator's home directory, outside this session's filesystem view, as H002
+also recorded. The derivation-and-grant-construction logic above is
+therefore verified directly against the unmocked module rather than through
+a full `bwrap` run; real
+`bwrap --version` smokes remain the maintainer's to perform on the actual
+host, as already recorded in `broad-review-004.adoc`.
+
+No other call site of `derive_required_provider_resources` in the test
+module shares the host-dependent premise (checked by search); the only two
+sites are the ones F001 named, and both are corrected.
+
+=== Disposition
+
+Finding `F001`: *resolved*, on the evidence above.
+
+=== Non-blocking observations
+
+None new. H002's non-blocking observations
+(`broad-review-004.adoc#non-blocking-observations`) were out of scope for
+this correction and remain for the next Broad Review to carry forward or
+close.
+
+=== Evidence limits
+
+`pytest` and `ruff` are absent from this agent shell
+(`ModuleNotFoundError: No module named 'pytest'`; `ruff: command not found`),
+so `lint`, `format-check`, `task-check` and `docs-render` were not run here
+and remain Coordinator-owned trusted evidence, consistent with every prior
+Hop on this lineage. `ruff`'s configured lint selection is `F` only (pyflakes;
+`pyproject.toml` `[tool.ruff.lint]`), so it would not have spoken to F001
+regardless. The changed test file compiles (`python3 -I -m py_compile`).
