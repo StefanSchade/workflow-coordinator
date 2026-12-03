@@ -1,0 +1,514 @@
+= S-1 corrected crash characterizations — second independent review
+
+Independent, adversarial assessment of the *corrected* S-1 characterization
+tests against the first independent review, the committed architecture plan and
+the actual product code. This record states what the corrected file now really
+establishes, what it only appears to establish, and what remains untested. It
+changes no test and no product code.
+
+WorkItem:: `WI-WFC-EVIDENCE-RECOVERY-S1-REVIEW-002`
+Run and Hop:: `RUN-ba97b7333fe24aeaafa31185a8af98c2`, `H001`
+Invocation:: `INV-1123fcbc1e0e4d64ab2fa528cd9f8d07`
+Review base HEAD:: `4088523`
+Under review:: `943a8d5`,
+`tests/unit/test_evidence_recovery_characterization_s1.py` (954 lines, 9 test
+functions in 5 groups, 10 executed cases; the correction commit touches
+nothing else: +280/-42 on that one file)
+Prior review:: `s1-independent-review.adoc` at `6cd048d`
+(`WI-WFC-EVIDENCE-RECOVERY-S1-REVIEW-001`), which returned *changes required*
+on five counts
+Baseline hypothesis:: `docs/warm_storage/post-beta-planning/wfc-evidence-reducer-architecture-plan.md`
+at `9a52304`, section 12's seven S-1 deliverables, narrowed by this dossier's
+`implementation-status.adoc` to five subjects: exception after the trusted
+commit, engine death, lost observation, result kinds, resume
+Authority:: informative. This is a new independent assessment, not a WFC
+Finding resolution. No Finding state is dispositioned here.
+
+== Verdict
+
+*Accept,* with the residual limitations recorded below.
+
+Every blocker the first review raised is addressed, and addressed by
+strengthening rather than by weakening: the correction removed exactly five
+assertions — three tautologies and two non-probative ones — and added
+discriminating assertions, a new control test and a new gate-review test in
+their place. No existing test was touched, no product code was changed, and no
+assertion in the file is now false. All 10 committed cases execute and pass on
+the unchanged runtime (<<evidence>>).
+
+Two qualifications, both non-blocking:
+
+* the file still characterizes *profile shapes that production's own operator
+  preflight would refuse* (<<n1>>). This is new material the first review did
+  not find. I confirmed by execution that the central new conclusion survives
+  on an admissible shape, so it is a fidelity limitation, not a wrong result;
+* the remaining deliverable gaps are completeness gaps. The file discloses most
+  of them itself; <<coverage>> lists all of them, including the two it does not.
+
+No product defect was found. The runtime behaved exactly as the plan predicts
+everywhere this review could measure it, including in the three places the
+first review could not reach.
+
+== Disposition of each original blocker
+
+[cols="1,1,3",options="header"]
+|===
+| Original blocker | Disposition | Basis, and what is left
+
+| *1a.* `execution-evidence.json` absence asserted on crash paths where it is
+  absent anyway (vacuous)
+| *Resolved*
+| Both crash-path assertions are gone. The assertion survives only inside the
+  new clean-pass control, where its own message says it "proves nothing about a
+  crash". The discriminating pair the first review proposed is now asserted on
+  all three paths: `checkpoint.json`'s `evidence` section holds one observation
+  with `"status": "pass"` on the clean Hop and is `[]` on both crash paths.
+  Verified by execution (checks A, C) and by code: `slice4`'s reconciling
+  branches call `checkpoint_projection` without `observations=`, the clean path
+  passes `observations=vertical.observations` (`slice4.py:420-427`).
+
+| *1b.* `assert settled.run == outcome.run` is a tautology
+| *Resolved*
+| Replaced in all three places by `load_run(run_root / "run.json") ==
+  outcome.run`. This is not vacuous: it reads the persisted snapshot and would
+  fail on any rewrite with changed content. Measured (check D): during the
+  settling call `write_run_snapshot` is invoked 0 times and
+  `recover_uncertain_dispatch` 0 times, and `run.json` is byte-identical across
+  the call. The old form would still pass — `settled.run is outcome.run` is
+  still `True` — so the first review's objection was correct.
+  *Residual:* the new form cannot distinguish "not written" from "rewritten
+  with identical bytes"; only the instrumentation above separates those.
+
+| *2a.* Misdescribed marker-clearing mechanism on the second call
+| *Resolved*
+| The docstring now names the legacy schema-2 branch (`slice4.py:239-246`),
+  says it consults neither role, outcome nor evidence, and unlinks
+  unconditionally. Code reading confirms the branch is guarded by `existing is
+  not None` (so "finds the now-matching Hop" is accurate), that the
+  `existing.role == "uncertain_dispatch"` test is gated behind
+  `run.schema_version == 3`, and that the schema-3 branch never unlinks.
+  Instrumentation (check D) confirms the branch taken.
+
+| *2b.* Group 2 called the second library call "the engine-level equivalent of
+  `wfc resume`"
+| *Resolved*
+| The docstring now states the opposite explicitly: the call "is not that
+  resume path and is not its engine-level equivalent", names
+  `operator.run_serial_hops`'s `while run.status is RunStatus.READY` gate and
+  `lifecycle.py:1406-1411`'s marker retirement as the reason production never
+  reaches it. Both citations check out.
+
+| *2c.* Inverted L11 claim ("the evidence child is not contained in the
+  engine's own process group")
+| *Resolved*
+| Corrected to *inherits*, and now *asserted* rather than narrated:
+  `os.getpgid(evidence_pid) == os.getpgid(engine.pid)` and the same for
+  `getsid`, both taken while the two processes are alive and before the kill.
+  Matches `evidence.py`'s `Popen` call, which passes neither
+  `start_new_session` nor `process_group`. The module docstring's earlier
+  misstatement that `run_one_hop` is called directly is also corrected.
+
+| *3.* The plan's "and resume refuses by name" half of M1-after-commit was
+  missing, and the real answer contradicted the docstring
+| *Resolved*
+| Group 2 now asserts `diagnose_quiescent_interruption_recovery_eligibility`
+  returns `(None, "the interrupted invocation left a commit at Hop H001:
+  <sha>")`, built from the charged Hop's own `actual_commits` rather than a
+  pasted literal. Reproduced independently (check E), together with
+  `diagnose_mechanical_recovery_eligibility` → `(None, None)`. The product
+  string is `", ".join(hop.actual_commits) or "<base> -> <end>"`
+  (`reducer.py:633-637`); since the test also asserts `actual_commits` is
+  non-empty, the comparison is exact, not accidentally equal.
+  *Residual:* this is the pure reducer predicate, called directly. `wfc
+  resume` itself is not driven on this Run. The file says so.
+
+| *4.* "Real SIGKILL" was not self-verifying, and the killed process was not
+  the Front-Door engine; the W4 state built was never classified
+| *Partially resolved — the measurable part fully, the layer gap by disclosure*
+| Added: `assert engine.returncode == -signal.SIGKILL`, so the central
+  real-process-death claim is now self-verifying; and classification of the
+  real post-kill state through production's own read-only
+  `lifecycle._classify_from_state_root` → `"interrupted"`, re-read a second
+  time with `run.json` and the marker unchanged. That predicate is the same one
+  `_evaluate` and `_finish_after_spawn` use (`lifecycle.py:1016`, `:1992`), not
+  a reimplementation, and the answer matches the plan's W4 row and its finding
+  2. The test's `register_checkout` call before classifying is idempotent
+  validation, not a mutation (`slice4.py:97-108`), so the no-mutation claim
+  holds. *Residual:* see <<r-m2>>. The killed process is still a bespoke
+  `driver.py` calling `slice4.run_real_one_hop`, not `lifecycle._ENGINE_COMMAND`
+  and not `operator.py`'s dispatch frame; three of the plan's four M2 points
+  are still absent; `wfc resume` is not driven against the state.
+
+| *5.* Evidence never ran on a gate-review Hop, so the discarded-Finding-delta
+  consequence was untested
+| *Resolved, and this is the strongest addition in the correction*
+| The new test drives a real reviewer provider that really proposes a new
+  blocking Finding, then a real 1 s evidence timeout, and asserts
+  `mechanical_preemption:timeout after 1s`, `independent_reviewer` /
+  `changes_required`, `ResultContractKind.REVIEW_VERDICT`,
+  `hop.finding_delta_ids == ()` and `run.findings == ()`. I built the control
+  the test lacks (check B): with the *same* reviewer result and *passing*
+  evidence, the identical phase applies the Finding — `run.findings` carries
+  `F001` open and blocking and `finding_delta_ids == ('F001',)`. The assertion
+  is therefore genuinely discriminating, and the mechanism is as the docstring
+  says: `reducer.py`'s `mechanical_errors` loop returns at `:1933`, before
+  `_apply_finding_deltas` is reached. *Residual:* only the timeout, not the
+  signal (plan deliverable 3 asks for both); the profile is not admissible
+  (<<n1>>); the uncertain-Hop groups still carry no Finding deltas, so L7's
+  cost is still not shown.
+
+| *6.* Group 5 claimed non-mutation in prose and joined the reducer by a
+  hand-copied literal
+| *Resolved*
+| Both tests now read `run.json` bytes and HEAD before the resume call and
+  assert both unchanged afterwards, and the mechanical stop reason is built
+  from `reducer.MECHANICAL_PREEMPTION_PREFIX`. *Residual:* only the prefix is
+  joined to the reducer; the suffix `timeout after 900s` is still synthesized
+  by the fake engine, and the byte comparison covers `run.json` and HEAD, not
+  the journal or the marker.
+|===
+
+== New observations
+
+[#n1]
+=== N1. Every profile in the file is refused by production's operator preflight
+
+This is new material. `operator._admit_evidence_disposition` requires that any
+phase declaring required evidence be either a gate review carrying a
+`failed_evidence_route`, or the closed terminal Worker shape. Executing that
+function against the file's own profiles (check F):
+
+* the Groups 1–4 worker-evidence profile → `OperatorPreflightError:
+  profile.phases.work has required evidence but is not a gate review`;
+* the new gate-review profile → `OperatorPreflightError:
+  profile.phases.review has required evidence but no failed_evidence_route`.
+
+Both tests enter at `slice4.run_real_one_hop`, below that admission, so the
+refusals never fire. Consequences, stated precisely:
+
+* `is_closed_terminal_worker_shape` additionally requires
+  `modifier_components == ("simple-self-check",)` and `routes == {"accept"}`,
+  which `simple@v1`'s `implement` phase satisfies and the file's `work` phase
+  does not. That predicate also selects the result contract
+  (`model.py:812-815`): the admissible analogue of the file's worker phase
+  returns `GENERIC_ROUTING_RESULT`, whereas the shape under test returns
+  `WORK_RESULT`. So Group 1 pins `required_evidence_failed_without_route` on a
+  Hop shape that no Commission can produce, with a result envelope the
+  admissible analogue would reject. The reducer branch keys on
+  `facts.required_evidence_failed` and `phase.review is None`
+  (`reducer.py:2053-2065`) and not on the contract kind, so the conclusion does
+  transfer to `simple@v1` — but by code reading, not by my measurement: my own
+  attempts to drive the admissible shape failed on the generic-routing envelope
+  my harness built, which is a limitation of the harness, not a product fact.
+* For the gate-review case the transfer *is* measured. On an admissible profile
+  (gate review, `failed_evidence_route="correct"`, a `goto` correction phase,
+  accepted by `_admit_evidence_disposition`), the same real timeout reproduces
+  the new test's conclusion exactly: `mechanical_preemption:timeout after 1s`,
+  `applied_route` `None`, `finding_delta_ids ()`, `run.findings []` (check G).
+  The correction's most consequential claim therefore holds on a shape that
+  could really be commissioned.
+
+Not a product defect, and not a false claim in the file. It is a
+characterization-fidelity limitation that belongs in the record, because S-1's
+purpose is to pin `v1` as it actually runs.
+
+[#n2]
+=== N2. A small real race on the Group 3 sentinel
+
+The driver's evidence command does
+`pathlib.Path(sentinel).write_text(str(os.getpid()))`, and the test treats
+`sentinel.exists()` as "the PID is readable". `write_text` creates the file
+before writing it, so `int(sentinel.read_text())` can in principle observe an
+empty file and raise `ValueError`. The window is microseconds against a 0.05 s
+poll interval, so this will essentially never fire; it is still the only
+genuine race I found. Writing to a temporary name and renaming, or retrying on
+`ValueError`, would remove it.
+
+=== N3. One line citation drifted
+
+The gate-review docstring cites `_apply_finding_deltas` at
+`reducer.py:1986-1995`; the call is at `:1996-2004` (`:1986` is the end of the
+authority-selection block). The `mechanical_errors` citation `:1909-1931` is
+right, and so is every other citation I checked: `evidence.py`'s `Popen`,
+`vertical.py:438` (`post_evidence = observe_repository(repository)`, the first
+call after evidence), `vertical.py:471` and `:525-532` (the schema-3 gate and
+the staged publication), `slice4.py:239-246`, `lifecycle.py:1406-1411`,
+`reducer.py:633-637`. Since accurate docstrings are this slice's deliverable,
+the drift is worth noting; it is cosmetic.
+
+=== N4. Carried over, unchanged and now peripheral
+
+`os.kill(evidence_pid, 0)` still cannot distinguish the original child from a
+reused PID. It matters less than before: containment is now asserted directly
+from `getpgid`/`getsid` before the kill, and the comment correctly calls
+survival "a consequence of L11, not a proof of it".
+
+=== N5. Pre-existing fixture practice, reproduced faithfully
+
+`_clear_fake_engine_env` pops the three fake-engine variables instead of
+restoring their prior values, and `consumer_repository` is resolved before
+`state_home`, so `wfc init` runs under the ambient `XDG_STATE_HOME`. Neither is
+a problem here: `wfc init` does not consult the state home (no `state_home`
+use in `frontdoor/cli.py`; its effects are the Consumer Config and the Evidence
+repository), and both patterns are copied verbatim from the committed
+`test_mechanical_recovery_lifecycle.py:48-69`. Recorded so that a later cleanup
+treats them as repository-wide, not as this file's invention.
+
+== Simulated versus real, stated plainly
+
+[cols="1,3",options="header"]
+|===
+| Layer | Cases
+
+| *Real subprocess, real signal, real kill*
+| Group 1's non-zero exit, 1 s timeout against a 30 s sleep, and self-sent
+  `SIGTERM`; the new gate-review timeout; Group 3's `SIGKILL` of a real OS
+  process (now verified by `returncode == -SIGKILL`) and the real orphaned
+  evidence child; Group 4's evidence command, which really runs and really
+  would pass; the clean-pass control's evidence command.
+
+| *Fake provider script*
+| Every provider invocation in Groups 1–4: a small Python script the test
+  writes, which writes the worktree file and the result envelope. The trusted
+  commit itself is the product's own (`vertical` P4, `git_facts`).
+
+| *Injected in-process exception*
+| Group 2 (a stub `evidence_runner` whose `observe` raises — injected through
+  the product's own parameter, at the runner call, so no evidence subprocess
+  ever exists in that test); Group 4 (`monkeypatch` on
+  `vertical.observe_repository`).
+
+| *Direct engine library API, not the Front Door*
+| Every call in Groups 1–4, and the process killed in Group 3. The front-door
+  *predicate* `_classify_from_state_root` is called directly on the post-kill
+  state; the front-door *ritual* (journal, resume, preservation, postrun) is
+  not driven there.
+
+| *Front-door lifecycle with a fake engine*
+| Group 5 only. The stop reasons it resumes are synthesized by
+  `tests/fixtures/bp4/fake_engine.py`, not produced by the reducer; only the
+  `mechanical_preemption:` prefix is joined to the real constant.
+
+| *Pure predicate, no I/O*
+| Group 2's resume answer (`diagnose_quiescent_interruption_recovery_eligibility`).
+|===
+
+No test in this file drives a real, Front-Door-launched `wfc` engine
+subprocess that is killed mid-evidence. The file states this limitation in its
+module docstring, and it remains the single largest gap between what S-1
+measures and what the plan's M2 row describes.
+
+[#r-m2]
+== Residual limitations, precisely
+
+. *M2 is pinned at one point and one layer.* Of the plan's four M2 points, only
+  "commit landed, evidence pending" exists, driven through a bespoke driver.
+  The committed `test_lifecycle_crash_matrix.py:138,168` already pins the
+  generic marker-present shape (`dispatch_then_crash` → `interrupted`) through
+  the real front door with a fake engine, and Group 3 now pins the W4
+  specificity through the real classification predicate. Nothing joins the two:
+  no test classifies a *front-door-launched* engine killed after its commit
+  with evidence pending, and none drives `wfc resume` on such a state.
+. *"Resume is a no-op for `interrupted`" is inferred, not measured.* Group 3's
+  comment is consistent with the plan's own finding 2 and with the code —
+  `_recovery_candidate_run` returns `None` for every classification outside
+  `reconcile_required`/`awaiting_human`, `"interrupted"` is in
+  `_TERMINAL_CLASSIFICATIONS`, so a real resume reaches `_evaluate`'s
+  "lifecycle already classified (no-op)". But `resume_lifecycle` also runs
+  pending preservation and postrun after `_advance`, so "resume changes
+  nothing" is not established end to end by this file. What *is* established is
+  narrower and true: the classification read is repeatable and mutates nothing.
+. *Plan deliverable 2's first half is still absent,* and I measured what it
+  would say. On the admissible gate review, a *conclusive* evidence `fail`
+  routes to `correct`, moves the Run to phase `fix` and status `ready`, and
+  *preserves* the reviewer's Finding (`F001` open, blocking,
+  `finding_delta_ids == ('F001',)`) — check G. Against the error case's empty
+  Finding state this is the sharpest statement of plan 2.7 available, and it is
+  one assertion away.
+. *Deliverable 3 is half-covered:* the gate-review timeout is pinned, the
+  gate-review signal is not (the signal case runs on the worker phase).
+. *Group 5 remains fake-engine-only* for the stop-reason text, and its first
+  test stays structurally close to the committed
+  `test_mechanical_recovery_lifecycle.py:401`; its added value is still the
+  documented contrast between a named refusal and a silent no-op.
+. *Deliverables 1, 6 (stream facts and tail) and 7 (L10 audit projection) are
+  untouched,* and lie outside this dossier's five S-1 subjects. They should be
+  scoped deliberately rather than assumed missing.
+. *Lint and format conformance are unverified:* `ruff` is absent. `ruff lint`
+  selects only `F` in this repository, and I found no unused import or
+  undefined name by reading; `ruff format` was not run.
+
+[#coverage]
+== Coverage against plan section 12
+
+[cols="3,2",options="header"]
+|===
+| Deliverable | State after the correction
+
+| 1. Golden `robust@v1`/`simple@v1` digests
+| Absent; outside this dossier's five subjects.
+| 2. Both `v1` evidence-failure paths
+| Half. `simple@v1`-shaped `fail` →
+  `required_evidence_failed_without_route` is pinned, on a non-admissible
+  shape (<<n1>>). Gate-review `fail` → `correction` is absent.
+| 3. `error` on a gate-review Hop: timeout and signal, no Finding delta, resume
+  `refused_not_recoverable`
+| Timeout: yes, control-verified. Signal: no. Resume refusal: yes, fake engine.
+| 4. M1 after a commit, with resume refusing by name
+| Yes, both halves. The strongest, cheapest fix in the correction.
+| 5. M2 at four points through the lifecycle with a fake engine
+| One of four, through a driver rather than the lifecycle; now classified by
+  the real predicate.
+| 6. Observation fidelity: no stream facts or tail on a timeout; descendant
+  survives
+| Descendant survival is shown for the *engine* kill, not for a timed-out
+  command. Stream facts and tail: absent.
+| 7. L10 audit projection
+| Absent.
+|===
+
+== Determinism, races, cleanup and masking
+
+Determinism is good and the margins are wide. Measured on this machine
+(check H), the whole file runs in 6.6 s wall time; the slowest case is Group
+1's timeout at 1.3 s; Group 3 — whose sentinel wait allows 20 s — completes in
+0.59 s end to end, a margin above 30x. Group 1's timeout case sleeps 30 s
+against a 1 s bound, and the new gate-review case does the same. Ordering in
+Group 3 is checked, not assumed: the test verifies HEAD actually moved before
+killing, so "evidence started implies the commit landed" is confirmed.
+
+The one real race is <<n2>>. The narrowest margins remain the provider timeouts
+(2 s, and 5 s inside the driver), which would be the first to suffer on a
+heavily loaded machine.
+
+Process cleanup is sound. Group 3's `finally` kills the engine if it still
+lives and `SIGKILL`s the orphaned evidence child, tolerating
+`ProcessLookupError`; after the full run I found no surviving `sleep`
+process. All Git mutation is the product's own inside disposable `tmp_path`
+repositories; nothing is written into the repository under review; no absolute
+home paths or secrets appear in the file.
+
+Nothing masks product behavior. No product code is modified. The two injection
+points are the product's own `evidence_runner` parameter and one `monkeypatch`
+of `vertical.observe_repository`, each named in its docstring. The settling
+calls pass `executable="/nonexistent/should-never-be-invoked"`, so a provider
+re-invocation would fail loudly rather than pass quietly — the same fail-loud
+discipline applies to the `INV-should-not-be-used` invocation ids. The
+correction deleted five assertions and added many; it weakened nothing, and it
+touched no other test.
+
+== Conclusions safe for the architecture checkpoint
+
+Safe to carry, each measured here on the unchanged runtime:
+
+* *A conclusive evidence `fail` and an evidence `error` are not merely
+  different stops; they differ in what survives.* On the same admissible gate
+  review, a `fail` applies the reviewer's Finding and takes the correction
+  route, while an `error` destroys the verdict and the Finding delta before the
+  Finding machinery is ever invoked. Plan 2.7 is right, and the asymmetry — not
+  just the stop — is the thing a new persistence model must address.
+* *For a Hop that landed a commit, today's resume is a deliberate refusal,* by
+  name, from `reducer.py:633-637`. Every "recovery" discussed for W4/W5 starts
+  from that refusal, not from a gap.
+* *Engine death after the commit with evidence pending classifies
+  `interrupted`* through production's own predicate, and the classification
+  read is repeatable and non-mutating. The plan's W4 "expected today" cell
+  holds.
+* *Nothing the Coordinator learns inside a Hop is durable before reduction.*
+  The `checkpoint.json` `evidence` pair now proves this directly: a full
+  passing Observation on a clean Hop, `[]` on both crash paths.
+* *The evidence child shares the engine's process group and session,* so a
+  group-scoped kill would take it, and a single-PID kill orphans it. R-1's
+  "own session and group" work starts from measured fact.
+* *The marker's lifetime is coupled to the recovery class:* the schema-3 stale
+  marker branch never unlinks, and `lifecycle.py:1387-1411` compensates by
+  retiring the marker before relaunch. Any new persistence model inherits this.
+
+Not safe to treat as settled:
+
+* anything about a *Front-Door-launched* engine dying mid-evidence, including
+  what `wfc resume` then does end to end;
+* the three unpinned M2 points and the L10 audit projection;
+* the exact `v1` behavior of a gate-review conclusive `fail` *as a committed
+  characterization* — I measured it, but no test pins it;
+* any claim that the characterized Hop shapes are the shapes a Commission
+  produces (<<n1>>).
+
+[#evidence]
+== Evidence for this review
+
+`pytest` is still absent from this environment and no dependency may be
+downloaded, so the file could not be run under `pytest`. Instead I executed the
+*committed test functions themselves* through a small purpose-built stand-in
+for the parts of `pytest` the file uses — `fixture` (including generator and
+autouse fixtures), `mark.parametrize`, `param`, `fail`, `MonkeyPatch`, plus
+`tmp_path` — constructed in memory outside the repository, resolving autouse
+fixtures first and then the test signature in order. All further checks drove
+the same unchanged product code.
+
+[cols="1,4",options="header"]
+|===
+| Check | Result
+
+| A | All 10 committed cases execute and *pass*: clean `fail`; timeout; signal;
+  clean-pass control; gate-review Finding discard; M1 exception; real `SIGKILL`;
+  lost observation; both resume cases. `pass=10 fail=0`.
+| B | *Control for the new gate-review test.* Same reviewer result, same phase,
+  evidence `exit 0`: `run.findings == [('F001', 'open', True)]`,
+  `finding_delta_ids == ('F001',)`, stop `changes_required_cannot_complete`.
+  With the real timeout: both empty. The assertion discriminates.
+| C | Clean pass: `checkpoint.json` `evidence` has one row, `"status": "pass"`.
+  Both crash paths: `[]`. `execution-evidence.json` absent in all three.
+| D | Group 2 instrumented. First call: `write_run_snapshot` 2,
+  `recover_uncertain_dispatch` 1. Second call: 0, 0, one
+  `checkpoint_projection`; `run.json` byte-identical; `run.json` already equals
+  the charged Run before the call; `settled.run is outcome.run` still `True`.
+| E | On the real Group 2 Run: `diagnose_quiescent_interruption_recovery_eligibility`
+  → `(None, "the interrupted invocation left a commit at Hop H001: 4284777…")`;
+  `diagnose_mechanical_recovery_eligibility` → `(None, None)`.
+| F | `operator._admit_evidence_disposition` refuses both of the file's
+  profiles, with the two messages quoted in <<n1>>; the `simple@v1`-shaped
+  closed terminal Worker profile is admitted.
+| G | Admissible gate review (`failed_evidence_route="correct"`): evidence
+  timeout → `mechanical_preemption:timeout after 1s`, no route, no Finding;
+  evidence `exit 1` → `applied_route="correct"`, phase `fix`, status `ready`,
+  `F001` open and blocking retained.
+| H | Timings: whole file 6.6 s; slowest case 1.3 s; Group 3 0.59 s against its
+  own 20 s deadline. No `sleep` process survived the run.
+| I | `make docs-render` equivalent (`scripts/wfc_docs_render.py docs`): 696
+  files rendered strictly, all passed, before and after this document was
+  added.
+|===
+
+Limitations of this review, reported rather than hidden:
+
+* The committed file was not run under real `pytest`. A green run on my
+  stand-in is strong evidence that the test bodies and their assertions hold on
+  this runtime, and weaker evidence that `pytest -q` is green: collection,
+  fixture scoping beyond function scope, parametrization ids and plugin
+  behavior are approximated, not reproduced.
+* `ruff` is absent, so lint and format conformance were not checked.
+* I could not drive the admissible `simple@v1`-shaped closed terminal Worker
+  shape to a reduction; my generic-routing result envelope was rejected by the
+  product's own validator. The transfer of Group 1's conclusion to that shape
+  therefore rests on reading `reducer.py:2053-2065`, not on measurement.
+* Measurements come from one Linux container; timing margins elsewhere may
+  differ, though they are large.
+* No `robust@v1` Commission was compiled end to end; <<n1>>'s admissibility
+  results come from calling `operator._admit_evidence_disposition` directly on
+  the profiles in question.
+
+== If a further correction is commissioned
+
+Not authorized here, and ordered by value per line changed. All are test-only.
+
+. Add the gate-review conclusive-`fail` case (plan deliverable 2, first half):
+  route `correct`, Finding retained — the direct counterpart to the new
+  discard test, and the single most useful remaining assertion.
+. Give the two evidence-bearing profiles shapes that
+  `operator._admit_evidence_disposition` admits, or state in the docstrings
+  that they are below that admission.
+. Add the gate-review *signal* case, completing deliverable 3.
+. Remove the sentinel race (<<n2>>) and fix the one drifted citation (N3).
+. Only then the larger items: a Front-Door-launched engine killed mid-evidence,
+  the remaining three M2 points, and deliverable 7's L10 projection.
