@@ -124,3 +124,115 @@ record from `H002` and `H003`.
 *Trusted evidence.* The Commission's required evidence for this phase —
 `lint`, `format-check`, `task-check`, `docs-render` — is prepared and executed
 by the Coordinator for this Hop. Nothing in this record substitutes for it.
+
+[[h007]]
+== H007 — focused review of the SIGINT correction (Finding F002)
+
+WorkItem:: `WI-WFC-EVIDENCE-RECOVERY-R1-001`
+Run and Hop:: `RUN-4de1bdb22c0d45a2b081e9aa50a3c966`, `H007`
+Invocation:: `INV-ff35a59961bf499eb7b2f5fac5c279be`
+Review base HEAD:: `3f5bf07857ec60c3f1e6b2dec40dd65904a9e9cd`
+Under review:: correction Hop `H006`, `312dc3a6..3f5bf078` — three files
+(`docs/technical_model/ch02_current_mechanics/03_reduction_git_evidence.adoc`,
+`src/workflow_coordinator/evidence.py`,
+`tests/unit/test_evidence_process_lifecycle.py`; +133/-3), responding to the
+renewed broad review `H005`'s blocking Finding `F002`
+(`r1-broad-review.adoc#b2`): checkpoint P2's missing `SIGINT` limb.
+
+=== Verdict
+
+*Accept.* `ProductionEvidenceRunner.observe`'s `finally` now runs
+`if process.poll() is None: _kill_group(process.pid)` before handing
+`evidence_supervisor` the clean-handoff marker. This directly closes the gap
+`F002` named: an engine `SIGINT` raises `KeyboardInterrupt` inside `observe`'s
+own blocking `communicate()`, a `BaseException` that matches neither
+`except subprocess.TimeoutExpired` nor `except Exception`, so pre-correction
+it reached `finally` with the evidence group untouched and the watcher
+actively disarmed. The change adds no new mechanism beyond the existing
+`_kill_group` helper and is a no-op on every path that already reaped the
+process (plain pass/fail, timeout, and ordinary communication-error paths all
+leave `process.poll()` non-`None` by the time `finally` runs).
+
+=== What was independently reproduced
+
+Reproduced directly against the committed code, outside `pytest` (absent
+from this sandbox, see <<limits>>), using a real separate "engine" process
+driving `PRODUCTION_EVIDENCE_RUNNER.observe` with a real evidence leader and
+a `SIGTERM`-ignoring descendant, matching the committed
+`test_engine_sigint_during_observe_ends_the_evidence_group` construction:
+
+* *At `3f5bf078` (with the correction):* a real `SIGINT` to the engine
+  process ends the leader and its descendant in *0.26 s* — well inside the
+  test's 10 s bound.
+* *At `9ec59a5b` (immediately before the correction, isolating only this
+  change):* the identical scenario leaves both the leader and its descendant
+  alive past the full 10 s bound (observed elapsed `10.0004 s`,
+  `leader_alive=True`, `child_alive=True`) — reproducing `F002`'s reported
+  defect and confirming the committed regression test fails without the
+  fix.
+
+`python3 -I -m py_compile` on `evidence.py` and the test file succeeds.
+`asciidoctor` rendered the edited documentation section cleanly. `git diff
+312dc3a6..3f5bf078 --stat` shows exactly the three files and line counts the
+Hop reports, matching `prior_changed_paths`.
+
+=== Disposition of Finding F002
+
+Agent-attributed Finding `F002` (`r1-broad-review.adoc#b2`) stated that an
+engine death by `SIGINT` left the evidence process group alive indefinitely,
+because `KeyboardInterrupt` bypasses both of `observe`'s `except` clauses and
+reaches `finally` with the group untouched, while `evidence_supervisor.stop`
+still runs and disarms the watcher. This is now independently reproduced as
+closed: the correction kills the group directly in `finally` whenever it is
+still alive, before the watcher is disarmed; the committed real-subprocess
+regression test for an engine `SIGINT` passes at `3f5bf078` and fails at the
+immediately preceding commit. No change to Observation status vocabulary,
+routing, process identity durability, or lock ownership; the `SIGKILL`/
+`SIGTERM` engine-death path and existing timeout/descendant behavior are
+unaffected, since `process.poll()` is already non-`None` on those paths by
+the time `finally` runs. The defect `F002` named no longer exists. Proposed
+disposition: resolved. The `SIGKILL`/`SIGTERM` engine-death path and
+existing timeout/descendant behavior are unaffected in the ordinary case,
+since `process.poll()` is already non-`None` by the time `finally` runs
+there; in the rare case where a bounded drain's own `wait()` has not yet
+observed reaping, the added call is at most a harmless repeat `SIGKILL` on
+an already-dead group, not a new failure mode.
+
+=== Non-blocking observations
+
+O3: the added `_kill_group` call in `finally` sends `SIGKILL` directly with
+no intervening `SIGTERM`, unlike `_terminate_and_drain`'s own escalation.
+This is appropriate here — the engine is already dying or gone, so there is
+no further communication to preserve and no reason to wait out a grace
+period — but it is a deliberate asymmetry worth naming for a future reader
+comparing the two cleanup paths.
+O4: after the added `_kill_group` call, nothing calls `process.wait()`, so
+the evidence leader can remain an unreaped zombie under the engine process
+until the engine itself exits (at which point `init`/a subreaper reparents
+and reaps it). This is harmless for the liveness guarantee checkpoint P2
+states (the group is signaled and its members die promptly) and matches the
+pre-existing fallback path in `_terminate_and_drain`, but it is not a durable
+process-identity concern and is noted only for completeness.
+
+=== Evidence and the limits of this review
+
+*Method.* The `SIGINT` scenario was reproduced by driving `observe` from a
+real, separate Python "engine" process (not through `evidence_supervisor`
+alone) and sending that process a real `SIGINT`, matching the committed
+test's own construction; the comparison run against `9ec59a5b` used an
+isolated copy of `evidence.py` from that commit with the rest of the package
+unchanged, to isolate exactly the one diff under review.
+
+*Limit — agent-local environment.* `pytest` and `ruff` remain absent from
+this sandbox with no package network access, so the committed test suite,
+`lint`, `format-check` and `docs-render` were not executed through the
+committed test runner as this review's own evidence; the Coordinator's
+separately executed trusted evidence for `lint`, `format-check`,
+`task-check` and `docs-render` is authoritative for those gates, not this
+record. This is the same agent-local limitation already on record from
+`H002`, `H003` and `H004`.
+
+*Trusted evidence.* The Commission's required evidence for this phase —
+`lint`, `format-check`, `task-check`, `docs-render` — is prepared and
+executed by the Coordinator for this Hop. Nothing in this record substitutes
+for it.
