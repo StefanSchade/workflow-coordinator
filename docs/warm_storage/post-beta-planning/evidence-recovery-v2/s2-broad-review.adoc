@@ -5,20 +5,137 @@ second committed architecture plan, this dossier and the Commission's own
 acceptance text. This record changes no product code and no test.
 
 WorkItem:: `WI-WFC-EVIDENCE-RECOVERY-S2-001`
-Run and Hop:: `RUN-c99a78502a854e9aa70bd1ba65ad4b70`, `H002`
-Invocation:: `INV-a0a1beea4bd140b9aab8312f182adc04`
-Review base HEAD:: `c789a1138608d417c33f65a5c6bbe59d063c4913`
-Under review:: `c789a11`, 11 files (5 product modules, 6 test modules),
-+391/-22 lines; the Worker Hop `H001` of the same Run
+Run:: `RUN-c99a78502a854e9aa70bd1ba65ad4b70`
+Hops recorded here:: `H002` (first broad review, changes required), `H005`
+(renewed broad review, accept)
 Baseline:: `docs/warm_storage/post-beta-planning/wfc-evidence-reducer-architecture-plan.md`
 sections 5.1, 5.2, 8 (slice 4) and 9, plus this dossier's
 `implementation-status.adoc` (S-2: "Coordinator-reservierte phasenbezogene
 Fehlerroute, zunächst ungenutzt")
-Authority:: informative. This is a review record, not a contract. It states
-one blocking Finding and five non-blocking observations; Finding state itself
-is dispositioned by the Coordinator.
+Authority:: informative. This is a review record, not a contract. Finding
+state itself is dispositioned by the Coordinator.
 
-== Verdict
+[[h005]]
+== Verdict — `H005`, renewed broad review: accept
+
+Invocation:: `INV-19c98ad78c41463c803fa0072bfa94ab`
+Review base HEAD:: `ffd2cae3ce3a0e1e17648c2757aea46cbff9a6be`
+Under review:: the whole committed S-2 product, `7696e50..ffd2cae` — `c789a11`
+(implementation, 11 files), `fca7af1e` (`H003` correction, tests only) and the
+two review records
+Findings:: no new Finding. The blocking defect of `H002` (<<b1>>, carried as
+run-local `F001`) is closed and already dispositioned `resolved` in the
+Coordinator's ledger; this Hop proposes no Finding delta.
+
+*Accept.* This Hop re-measured the whole product against the Commission's
+acceptance sentence, not only the `H003` correction, with fresh probes against
+the committed source at `ffd2cae3` (<<m005>>). Every property holds:
+
+* *Admission.* All thirteen admission cases of <<reproduced>> reproduce
+  unchanged, with the same specific refusals; a non-string value is refused as
+  `must be a non-empty string`, and a near-miss key (`evidence_failure_rout`)
+  is still refused as an unknown phase field. The `goto`-target lookup cannot
+  raise `KeyError` instead of `ValidationError`: route targets are proved to
+  exist earlier in the same loop iteration (`serialization.py:850-855`), and
+  `_route` makes a target mandatory for, and exclusive to, `goto`.
+* *Only trusted failed evidence routes.* `required_evidence_failed` has exactly
+  one producer, `vertical.py:458` — `any(item.status == "fail" for item in
+  observations)` over the Coordinator-run `observe_required_evidence` result.
+  No agent field, including `evidence_refs`, reaches it. That producer is not
+  in the commit range.
+* *Fail / pass / error.* Re-measured directly: `fail` applies the reserved
+  route and keeps the Run `ready` at the declaring phase; `pass` leaves the
+  agent's own `done` in force and completes; `required_evidence_error` stops
+  `awaiting_human` as `mechanical_preemption:<error>` with `route_key is None`
+  and no applied route. The two guards `H003` added assert exactly these last
+  two reductions, so the correction pins measured behavior and changed no
+  product code (`fca7af1e`: one test file, +35/-0).
+* *Preemption.* `blocked`, `failed`, `requires_human`, `scope_changed` and a
+  repository anomaly each still preempt a genuine failure with their own
+  existing stop reason and no applied route; a forged selection of the
+  reserved key is refused as `mechanical_preemption:reserved_route:repair`
+  with and without a real failure.
+* *Reservation.* `permitted_route_keys` and `prompt._header` both project
+  `('done',)` / `permitted_routes=done` for a phase whose routes are `done`
+  and the reserved `repair`; `projected_result_schema` derives the
+  `requested_route` enum from that same tuple, and `vertical.py:342` is its
+  only producer.
+* *Legacy programs.* All 107 committed profiles under `.wfc/governance/` parse
+  and pass `_admit_evidence_disposition` at this HEAD, and none declares the
+  new field. `commissioning.py` — the sole producer of compiled program text,
+  via `yaml.safe_dump` over the `robust@v1` / `simple@v1` literals — is not in
+  the commit range, so compiled bytes are unchanged by construction. The
+  `robust@v1` Worker phases carry `evidence: []` and are untouched by the new
+  admission branch; `simple@v1`'s `implement` is still recognized as the closed
+  terminal Worker shape and still admitted with required evidence and no
+  reserved route.
+* *Review gate.* A gate review's required-evidence failure still applies its
+  `failed_evidence_route`; an advisory review carrying required evidence that
+  fails still stops `required_evidence_failed_without_route`. The refactored
+  lookup preserves the authority guard.
+* *Separation.* The new path creates, changes and implies no Finding delta: a
+  review-less Worker phase still receives `FindingAuthority.AGENT` with no
+  permitted operations.
+* *Scope.* All thirteen changed paths of the range lie inside the Commission's
+  declared scope; no product file outside it was touched, and the withheld
+  authority (no `robust@v2`, no `evidence_inconclusive`, no persistence or
+  journal design, no activation, no Git mutation by an agent) is respected.
+
+*Boundedness* still rests on the existing Hop budget alone, as plan D7
+decided; this Hop re-measured the budget row (`awaiting_human_budget`,
+`autonomous_hop_budget_exhausted`, route *not* applied). A reserved-route
+cycle between two review-less Worker phases remains admissible and remains
+budget-bounded. One further containment was checked this Hop: in a
+`schema_version: 3` profile the combination "convergence corrector + `goto`
+reserved route" is statically impossible, because a corrector's `goto` targets
+must be evaluators (`serialization.py:904-910`) while a reserved `goto` target
+must be a review-less Worker (`serialization.py:884-896`) and an evaluator must
+be an independent gate review (`serialization.py:911-919`). A convergence
+program therefore cannot use the reserved route to skip qualified-cycle
+counting; no committed program is `schema_version: 3` in any case.
+
+*Simplicity.* No materially simpler solution with the same guarantees was
+found: the mechanism is one optional field, one admission block, one
+preemption and one lookup branch, and every admission conjunct is a plan 5.1
+rule rather than reviewer-invented mechanism. <<o2>> (the reserved-key set is
+derived at three sites) is reaffirmed as the one real maintenance cost and
+stays non-blocking: each site is independently tested, the duplication
+predates S-2 for the evaluator `escape_route`, and the plan itself assigns the
+unification to the slice that next touches this region. <<o1>>, <<o3>>,
+<<o4>> and <<o5>> carry forward unchanged; <<o1>> remains a precondition for
+any `main` integration.
+
+[[m005]]
+=== Method and limits of `H005`
+
+Fresh Python probes were executed against the committed worktree at
+`ffd2cae3`: the YAML parser plus `_admit_evidence_disposition` for fourteen
+admission cases including the two new negative ones; `reduce_result` with
+constructed `MechanicalFacts` for twelve reduction cases (the plan 5.2 rows,
+the `await_human` reserved route, the exhausted budget, the advisory and gate
+review paths and both forged selections); `permitted_route_keys`,
+`prompt._header` and `projected_result_schema` for the reservation; the live
+`robust@v1` profile of this Run and a reconstructed `simple@v1` phase for the
+legacy shapes; and a sweep of all 107 committed profiles.
+
+As in `H002`, this Hop's sandbox has no `pytest` and no package network
+access, so the repository suite, the new test functions and the declared gates
+were *not* executed here; the two `run_one_hop` cases in
+`tests/unit/test_slice5b.py` were read and reasoned about, and their two
+assertions were instead reproduced through the functions they assert on. This
+is an agent-local limitation, not a product finding. The Commission's required
+evidence for this phase — `lint`, `format-check`, `task-check`, `docs-render`
+— is prepared and executed by the Coordinator; nothing in this record
+substitutes for it.
+
+== Verdict — `H002`, first broad review: changes required
+
+Invocation:: `INV-a0a1beea4bd140b9aab8312f182adc04`
+Review base HEAD:: `c789a1138608d417c33f65a5c6bbe59d063c4913`
+Under review:: `c789a11`, 11 files (5 product modules, 6 test modules),
++391/-22 lines; the Worker Hop `H001` of the same Run
+Findings:: one blocking Finding (<<b1>>, closed by `H003`) and five
+non-blocking observations
 
 *Changes required.* The implementation itself is sound: every admission rule,
 every reduction-order consequence and every reservation property named by plan
@@ -219,6 +336,13 @@ Both pass against the current implementation: this review measured exactly
 these two reductions (<<reproduced>>). The correction is a guard, not a
 behavior change, and needs no product-code edit.
 
+*Closed.* `H003` added exactly those two reducer cases
+(`tests/unit/test_recovery_routing_reducer.py`, +35/-0, no product code and no
+existing test touched), `H004` verified them focusedly, and `H005`
+independently re-measured both reductions against the committed source
+(<<h005>>). The run-local Finding `F001` that carries this item is
+dispositioned `resolved` in the Coordinator's ledger.
+
 == Non-blocking observations
 
 [[o1]]
@@ -285,7 +409,7 @@ Commission's `implement` scope. The Worker correctly left this review artifact
 and the focused-review artifact uncreated.
 
 [[evidence]]
-== Evidence and the limits of this review
+== Evidence and the limits of the `H002` review
 
 *Method.* Reproductions were direct Python probes executed against the
 committed worktree at `c789a11`: the YAML profile parser and
