@@ -112,6 +112,21 @@ def _boundary_authentication_path() -> Path | None:
     return Path(value) if value else None
 
 
+def _boundary_provider_executable_paths() -> tuple[Path, ...]:
+    """The operator-configured provider-executable entries (<<m7>>/<<m8>>'s
+    fourth designated kind, extended by WI-WFC-PROVIDER-BOUNDARY-003): a
+    ``os.pathsep``-separated list of absolute host paths, each resolved and
+    validated by `execution_boundary` itself (an entry may be a symlink; see
+    `execution_boundary._resolve_host_symlink_chain`). Empty by default -- a
+    provider CLI installed at a view-visible path (`_VIEW_VISIBLE_ROOTS`)
+    needs none of this; it is only for an explicitly selected ordinary host
+    installation that resolves outside that view."""
+    value = os.environ.get("WFC_BOUNDARY_PROVIDER_EXECUTABLE_PATHS")
+    if not value:
+        return ()
+    return tuple(Path(entry) for entry in value.split(os.pathsep) if entry)
+
+
 _VIEW_VISIBLE_ROOTS = ("/usr", "/bin", "/sbin", "/lib", "/lib64")
 
 
@@ -163,11 +178,31 @@ def _preflight_boundary(grant: BoundaryGrant, binding: ExecutionBinding, executa
     if not resolved_executable:
         raise OperatorPreflightError(f"execution boundary selected but the provider executable does not resolve: {executable}")
     if not any(resolved_executable == root or resolved_executable.startswith(f"{root}/") for root in _VIEW_VISIBLE_ROOTS):
-        raise OperatorPreflightError(
-            "execution boundary selected but the provider executable is not reachable inside the view: "
-            f"{resolved_executable}; install the CLI and its runtime at a view-visible path "
-            "(for example under /usr/local/bin, with its runtime likewise under /usr)"
+        try:
+            reachable = execution_boundary.provider_executable_targets(grant.provider_executable_paths)
+        except execution_boundary.BoundaryConfigurationError as error:
+            raise OperatorPreflightError(
+                f"execution boundary selected but a configured provider-executable path could not be "
+                f"resolved: {error}"
+            ) from error
+        target_path = Path(resolved_executable)
+        # A directory entry makes everything under it reachable (ch01), so
+        # membership alone (F003, WI-WFC-PROVIDER-BOUNDARY-003 H003) would
+        # wrongly refuse a resolved executable inside an authorized package
+        # directory even though `execution_boundary.build_argv` binds that
+        # whole subtree read-only; this grants nothing new.
+        covered = any(
+            target_path == target or (target.is_dir() and target_path.is_relative_to(target))
+            for target in reachable
         )
+        if not covered:
+            raise OperatorPreflightError(
+                "execution boundary selected but the provider executable is not reachable inside the view: "
+                f"{resolved_executable}; install the CLI and its runtime at a view-visible path "
+                "(for example under /usr/local/bin, with its runtime likewise under /usr), or name it and its "
+                "demonstrably required runtime resources explicitly in "
+                "WFC_BOUNDARY_PROVIDER_EXECUTABLE_PATHS"
+            )
 
 
 def _git(repository: Path, *args: str) -> str:
@@ -1146,6 +1181,7 @@ def run_serial_hops(
                     provider_channel=channel_dir,
                     provider_channel_writable=(resolved_binding.adapter == "codex_cli"),
                     authentication_path=_boundary_authentication_path(),
+                    provider_executable_paths=_boundary_provider_executable_paths(),
                 )
             except execution_boundary.BoundaryConfigurationError as error:
                 raise OperatorPreflightError(

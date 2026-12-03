@@ -25,7 +25,9 @@ from workflow_coordinator.model import (
     WorkItem,
     new_run,
 )
-from workflow_coordinator.operator import OperatorPreflightError, _boundary_authentication_path, run_serial_hops
+from workflow_coordinator.operator import (
+    OperatorPreflightError, _boundary_authentication_path, _boundary_provider_executable_paths, run_serial_hops,
+)
 from workflow_coordinator.prompt import load_agent_operating_contract
 from workflow_coordinator.slice4 import register_checkout
 from tests.support import phase, profile, route
@@ -414,6 +416,144 @@ def test_boundary_authentication_path_cannot_be_set_by_a_child_processs_own_envi
             os.environ.pop("WFC_BOUNDARY_AUTHENTICATION_PATH", None)
         else:
             os.environ["WFC_BOUNDARY_AUTHENTICATION_PATH"] = before
+
+
+# -- WI-WFC-PROVIDER-BOUNDARY-003: the fourth designated mount kind --------
+
+def test_boundary_provider_executable_paths_reads_only_the_coordinator_process_environment(monkeypatch):
+    monkeypatch.delenv("WFC_BOUNDARY_PROVIDER_EXECUTABLE_PATHS", raising=False)
+    assert _boundary_provider_executable_paths() == ()
+    monkeypatch.setenv(
+        "WFC_BOUNDARY_PROVIDER_EXECUTABLE_PATHS",
+        os.pathsep.join(["/opt/codex/bin/codex", "/opt/codex/lib/node_modules/codex-cli"]),
+    )
+    assert _boundary_provider_executable_paths() == (
+        Path("/opt/codex/bin/codex"), Path("/opt/codex/lib/node_modules/codex-cli"),
+    )
+
+
+def test_preflight_boundary_accepts_a_provider_executable_covered_by_its_own_symlink_chain(tmp_path, monkeypatch):
+    """The new, narrower mount category: a provider CLI resolving outside
+    the generated system view is accepted once its resolved path is covered
+    by an authorized provider-executable entry's own chain -- without
+    touching the unrestricted authentication category at all."""
+    from workflow_coordinator import operator as operator_module
+
+    repository = _repository(tmp_path)
+    channel = tmp_path / "channel"
+    channel.mkdir()
+    auth = tmp_path / "auth"
+    auth.write_text("token")
+    real = tmp_path / "install" / "lib" / "node_modules" / "codex-cli" / "cli.sh"
+    real.parent.mkdir(parents=True)
+    real.write_text("#!/bin/sh\n")
+    entry = tmp_path / "install" / "bin" / "codex"
+    entry.parent.mkdir(parents=True)
+    entry.symlink_to(real)
+
+    monkeypatch.setattr(
+        operator_module.subprocess, "run",
+        lambda *a, **k: subprocess.CompletedProcess(a[0] if a else [], 0, b"", b""),
+    )
+    monkeypatch.setattr(
+        operator_module.shutil, "which",
+        lambda name: str(entry) if name == "codex" else "/usr/bin/bwrap",
+    )
+    grant = operator_module.BoundaryGrant(
+        mode="bubblewrap", repository=repository, provider_channel=channel,
+        readable_host_paths=(auth,), provider_executable_paths=(entry,),
+    )
+    operator_module._preflight_boundary(grant, binding=None, executable="codex")
+
+
+def test_preflight_boundary_accepts_a_provider_executable_inside_an_authorized_directory_grant(
+    tmp_path, monkeypatch,
+):
+    """F003, WI-WFC-PROVIDER-BOUNDARY-003 H003: a directory entry makes
+    everything under it reachable (ch01, and `build_argv` binds the whole
+    subtree read-only), so a resolved executable strictly inside the
+    authorized package directory -- never named itself as an entry, hop or
+    final target -- must not be refused as 'not reachable inside the view'."""
+    from workflow_coordinator import operator as operator_module
+
+    repository = _repository(tmp_path)
+    channel = tmp_path / "channel"
+    channel.mkdir()
+    auth = tmp_path / "auth"
+    auth.write_text("token")
+    package = tmp_path / "install" / "lib" / "node_modules" / "codex-cli"
+    package.mkdir(parents=True)
+    resolved_executable = package / "cli.js"
+    resolved_executable.write_text("// entry\n")
+
+    monkeypatch.setattr(
+        operator_module.subprocess, "run",
+        lambda *a, **k: subprocess.CompletedProcess(a[0] if a else [], 0, b"", b""),
+    )
+    monkeypatch.setattr(
+        operator_module.shutil, "which",
+        lambda name: str(resolved_executable) if name == "codex" else "/usr/bin/bwrap",
+    )
+    grant = operator_module.BoundaryGrant(
+        mode="bubblewrap", repository=repository, provider_channel=channel,
+        readable_host_paths=(auth,), provider_executable_paths=(package,),
+    )
+    operator_module._preflight_boundary(grant, binding=None, executable="codex")
+
+
+def test_preflight_boundary_refuses_a_provider_executable_not_covered_by_any_grant(tmp_path, monkeypatch):
+    from workflow_coordinator import operator as operator_module
+
+    repository = _repository(tmp_path)
+    channel = tmp_path / "channel"
+    channel.mkdir()
+    auth = tmp_path / "auth"
+    auth.write_text("token")
+    install = tmp_path / "install" / "codex"
+    install.parent.mkdir(parents=True)
+    install.write_text("#!/bin/sh\n")
+
+    monkeypatch.setattr(
+        operator_module.subprocess, "run",
+        lambda *a, **k: subprocess.CompletedProcess(a[0] if a else [], 0, b"", b""),
+    )
+    monkeypatch.setattr(
+        operator_module.shutil, "which",
+        lambda name: str(install) if name == "codex" else "/usr/bin/bwrap",
+    )
+    grant = operator_module.BoundaryGrant(
+        mode="bubblewrap", repository=repository, provider_channel=channel, readable_host_paths=(auth,),
+    )
+    with pytest.raises(OperatorPreflightError, match="not reachable inside the view"):
+        operator_module._preflight_boundary(grant, binding=None, executable="codex")
+
+
+def test_preflight_boundary_refuses_an_unresolvable_provider_executable_configuration(tmp_path, monkeypatch):
+    from workflow_coordinator import operator as operator_module
+
+    repository = _repository(tmp_path)
+    channel = tmp_path / "channel"
+    channel.mkdir()
+    auth = tmp_path / "auth"
+    auth.write_text("token")
+    install = tmp_path / "install" / "codex"
+    install.parent.mkdir(parents=True)
+    install.write_text("#!/bin/sh\n")
+
+    monkeypatch.setattr(
+        operator_module.subprocess, "run",
+        lambda *a, **k: subprocess.CompletedProcess(a[0] if a else [], 0, b"", b""),
+    )
+    monkeypatch.setattr(
+        operator_module.shutil, "which",
+        lambda name: str(install) if name == "codex" else "/usr/bin/bwrap",
+    )
+    grant = operator_module.BoundaryGrant(
+        mode="bubblewrap", repository=repository, provider_channel=channel, readable_host_paths=(auth,),
+        provider_executable_paths=(tmp_path / "install" / "missing-entry",),
+    )
+    with pytest.raises(OperatorPreflightError, match="could not be resolved"):
+        operator_module._preflight_boundary(grant, binding=None, executable="codex")
 
 
 # -- WI-WFC-BETA2-RAD-001: the artifact-directory preparation in the real

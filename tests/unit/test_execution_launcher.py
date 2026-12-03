@@ -10,6 +10,7 @@ from workflow_coordinator.execution_launcher import (
     AbsentWritableScopeEntryError, BoundaryGrant, LaunchPlan, StartedSignal, UnsupportedScopeEntryError,
     classify_writable_scope, close_started_signal_write_end, derive_boundary_grant, direct_grant, finish,
     normalized_writable_scope, open_started_signal, prepare, prepare_bubblewrap, prepare_direct, provider_started,
+    validate_grant,
 )
 
 
@@ -76,6 +77,14 @@ def test_derive_boundary_grant_direct_mode_carries_no_scope_or_channel(tmp_path:
     assert grant.mode == "direct"
     assert grant.writable_repository_paths == ()
     assert grant.provider_channel is None
+
+
+def test_derive_boundary_grant_direct_mode_carries_no_provider_executable_paths(tmp_path: Path):
+    grant = derive_boundary_grant(
+        mode="direct", repository=tmp_path, authorized_scope=(),
+        provider_executable_paths=(tmp_path / "install" / "bin" / "codex",),
+    )
+    assert grant.provider_executable_paths == ()
 
 
 def test_derive_boundary_grant_resolves_a_not_yet_existing_artifact_to_its_existing_parent(tmp_path: Path):
@@ -247,6 +256,29 @@ def test_derive_boundary_grant_bubblewrap_mode_normalizes_scope_and_auth(tmp_pat
     assert grant.provider_channel == channel
     assert grant.provider_channel_writable is True
     assert grant.readable_host_paths == (auth,)
+
+
+def test_derive_boundary_grant_bubblewrap_mode_carries_provider_executable_paths(tmp_path: Path):
+    install = tmp_path / "install" / "bin" / "codex"
+    install.parent.mkdir(parents=True)
+    install.write_text("data")
+    grant = derive_boundary_grant(
+        mode="bubblewrap", repository=tmp_path, authorized_scope=(),
+        provider_executable_paths=(install,),
+    )
+    assert grant.provider_executable_paths == (install,)
+
+
+def test_validate_grant_passes_provider_executable_paths_through_to_the_boundary(tmp_path: Path):
+    (tmp_path / '.git').mkdir()
+    install = tmp_path.parent / "install" / "codex"
+    install.parent.mkdir(parents=True)
+    install.write_text("data")
+    grant = BoundaryGrant(
+        mode="bubblewrap", repository=tmp_path, provider_executable_paths=(install,),
+    )
+    boundary = validate_grant(grant)
+    assert boundary.provider_executable_paths == (install,)
 
 
 def test_prepare_bubblewrap_refuses_a_populated_writable_host_paths(tmp_path: Path):
