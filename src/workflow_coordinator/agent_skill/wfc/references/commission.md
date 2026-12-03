@@ -118,7 +118,10 @@ of its own.
   combined with any of them it stops the Run mechanically before task-check
   and review, and the candidate then needs salvage and a successor. Say in
   the task text that a stale or out-of-scope statement the work uncovers is
-  reported as a note in a `completed` result.
+  reported as a note in a `completed` result. Stating this is necessary
+  preparation, not a proven remedy -- a Worker may still combine them; expect
+  the stop and work it through `stops-and-evidence.md`'s recovery table
+  rather than treat repeating the instruction as having fixed it.
 
 ## Scope and the scope ceiling
 
@@ -128,7 +131,10 @@ individually, never implied by a sibling directory. A Commission that moves
 or deletes many files must list every directory or file holding a link into
 the moved paths -- an unlisted consumer stops the Run after the work is
 done. Derive that list mechanically: search the repository for the statement
-or path the work retires, before launching.
+or path the work retires, before launching. The same tracing applies to a
+behaviour change that is not a move or delete: search for every caller and
+coupled test the change affects, not only a retired phrase or path, before
+fixing the scope.
 
 Governance is readable, never writable, from inside a Run: the bundle, the
 policy and the guidance file are in every Hop's checkout, but compilation
@@ -153,10 +159,11 @@ estimate of expected Run length -- the single most commonly misapplied
 piece of operator judgment. A too-tight ceiling converts healthy
 review/correction convergence into an unnecessary `awaiting_human_budget`
 stop. Such a Run can be continued in place with `wfc extend-budget`, but
-only on the maintainer's explicit instruction in the current session and
-within its bounds (at most four Hops per call, in total at most half the
-ceiling this Commission admitted) -- *an agent never extends a budget on its
-own* (`stops-and-evidence.md`). Plan the ceiling so you never need it.
+only on the maintainer's explicit instruction in the current session --
+already given counts, a launch never substitutes for it -- and within its
+bounds (at most four Hops per call, in total at most half the ceiling this
+Commission admitted) -- *an agent never extends a budget on its own*
+(`stops-and-evidence.md`). Plan the ceiling so you never need it.
 
 Budget from convergence actually observed in this repository -- its own
 operator notes are where such figures belong -- not from the expected count,

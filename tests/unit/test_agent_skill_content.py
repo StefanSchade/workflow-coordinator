@@ -59,8 +59,14 @@ STOP_TABLE_HEADER = "| Classification(s) | You may, on your own | A human decide
 # precedence layers instead of three, the role/phase distinction, the retired
 # format's refusal). Measured, not estimated, and only for the one file whose
 # contract changed.
+#
+# WI-WFC-SKILL-AUTONOMY-FRICTION-004 moves commission.md to 236: generalizing
+# scope discovery beyond moves/deletes to coupled callers and tests, stating
+# that the escalation/CommitIntent reminder is necessary preparation and not a
+# proven remedy, and clarifying that an already-given instruction settles a
+# Hop-budget extension. setup.md is untouched by this Work Item.
 DEFAULT_REFERENCE_LINE_LIMIT = 225
-REFERENCE_LINE_LIMITS = {"setup.md": 253, "commission.md": 229}
+REFERENCE_LINE_LIMITS = {"setup.md": 253, "commission.md": 236}
 
 # One subcommand invoker per real CLI dispatch branch (``frontdoor/cli.py``),
 # so the drift guard runs each subcommand's own real argparse parser.
@@ -218,9 +224,15 @@ def test_skill_md_body_order_and_line_limits():
     # seven lines section 1 now spends on the human above both levels and on
     # a Hop's inability to widen its own projected authority. The first bound
     # is untouched: "## Authorization" still begins inside its 45 lines.
+    #
+    # WI-WFC-SKILL-AUTONOMY-FRICTION-004 raises the second bound again, from
+    # 98 to 113: Authorization gained a distinguishing rule (item 4) and a new
+    # item 6 on consequence-tracing and already-given instructions, addressing
+    # the accumulated-authorization friction of friction-log entries 37/38/41.
+    # "## Authorization" itself still begins inside its own untouched 45 lines.
     assert headings[1][0] <= 45
     fourth_heading_line_number = headings[3][0]
-    assert fourth_heading_line_number - 1 <= 98
+    assert fourth_heading_line_number - 1 <= 113
 
 
 def test_reference_files_are_linked_one_level_deep_and_line_bounded():
@@ -659,6 +671,22 @@ SKQ_TOTAL_GROWTH_BUDGET = 1071
 # SKILL.md itself does not grow, so its own budget is untouched.
 PHASE_MODEL_CHOICE_TOTAL_ALLOWANCE = 49
 
+# WI-WFC-SKILL-AUTONOMY-FRICTION-004: its own named allowances, exact measured
+# cost of addressing friction-log entries 37/38/41. SKILL.md (+255 words):
+# Authorization item 4 names the four things an undecided fact can be (an
+# actual limit, an existing delegation, Level 1's own interpretation, or an
+# explicit skill requirement), a new item 6 states that a launch grants
+# nothing by itself while an instruction already given is not re-asked, and
+# the monitoring step states the 15-minute default interval and that a
+# monitor or session can stop. references/commission.md (+83 words, the
+# remaining total): scope discovery generalized to coupled callers/tests, the
+# escalation/CommitIntent reminder named as necessary preparation rather than
+# a proven remedy, and the Hop-budget-extension clause naming that an
+# already-given instruction settles it. setup.md and stops-and-evidence.md are
+# untouched by this Work Item.
+FRICTION004_SKILL_ALLOWANCE = 255
+FRICTION004_TOTAL_ALLOWANCE = 338
+
 LEVEL1_CHAPTER = (
     ROOT / "docs/operator_manual/ch10_level1_orchestration/01_operating_pattern.adoc"
 )
@@ -902,9 +930,14 @@ def test_skill_size_stays_inside_the_slice_skq_budget():
     stated targets over the measured pre-SKQ baseline (see the SKQ report)."""
     skill_words = _word_count(SKILL_FILE)
     total_words = sum(_word_count(path) for path in ALL_SKILL_FILES)
-    assert skill_words <= SKQ_BASELINE_SKILL_WORDS + SKQ_SKILL_GROWTH_BUDGET, skill_words
+    assert skill_words <= (
+        SKQ_BASELINE_SKILL_WORDS + SKQ_SKILL_GROWTH_BUDGET + FRICTION004_SKILL_ALLOWANCE
+    ), skill_words
     assert total_words <= (
-        SKQ_BASELINE_TOTAL_WORDS + SKQ_TOTAL_GROWTH_BUDGET + PHASE_MODEL_CHOICE_TOTAL_ALLOWANCE
+        SKQ_BASELINE_TOTAL_WORDS
+        + SKQ_TOTAL_GROWTH_BUDGET
+        + PHASE_MODEL_CHOICE_TOTAL_ALLOWANCE
+        + FRICTION004_TOTAL_ALLOWANCE
     ), total_words
 
 
@@ -1342,3 +1375,109 @@ def test_the_new_boundary_guidance_names_no_consumer_specific_token():
     ):
         for token in CONSUMER_SPECIFIC_TOKENS:
             assert token not in section, f"the boundary guidance names consumer-specific token {token!r}"
+
+
+# ==========================================================================
+# WI-WFC-SKILL-AUTONOMY-FRICTION-004: friction-log entries 37/38/41 showed
+# accumulated authorization rules impairing delegated autonomy (repeated asks
+# for a config migration and a Hop-budget extension an already-given
+# instruction covered), a distinct scope-discovery gap, a Worker contract
+# violation that repeating an instruction does not reliably prevent, and
+# monitoring cadence left unquantified. These guards pin the resolved wording
+# -- never weakening item 5's actual, never-delegated limits -- and the three
+# authorized-consequence-vs-unapproved-equivalent scenarios the maintainer
+# asked to be distinguished: config migration, scope expansion and budget
+# extension.
+# ==========================================================================
+
+
+def test_narrow_reading_names_the_four_kinds_of_undecided_fact():
+    authorization = _normalized(_skill_section("## Authorization"))
+    assert "name which of" in authorization
+    assert "an actual limit item 5 never delegates" in authorization
+    assert "a decision the human already gave (item 3)" in authorization
+    assert "Level 1's own proposal or interpretation" in authorization
+    assert "a requirement this skill itself states" in authorization
+
+
+def test_a_launch_grants_nothing_but_an_already_given_instruction_is_not_reasked():
+    authorization = _normalized(_skill_section("## Authorization"))
+    assert "A launch grants nothing by itself; an instruction already given is not re-asked." in authorization
+    assert "never itself authorizes an item-5 act" in authorization
+    assert "needs no second ask when" in authorization
+    assert "raise every genuinely undecided one together, not one at a time" in authorization
+
+
+def test_an_item_5_act_the_human_never_addressed_stays_a_new_ask():
+    """The other half of item 6: tracing a likely consequence early never
+    turns Level 1's own judgement that it is probably wanted into the human's
+    decision -- an unapproved scope expansion or migration is still asked."""
+    authorization = _normalized(_skill_section("## Authorization"))
+    assert (
+        "An item-5 act the human never actually addressed stays a new ask, "
+        "however strongly the broader goal seems to need it" in authorization
+    )
+    assert "Level 1's own judgement that it is probably wanted is never the human's decision" in authorization
+    # Item 5's actual limits are not weakened by item 6 standing next to them.
+    assert "widening scope, authority, program or Hop budget" in authorization
+    assert authorization.index("Never delegated by a launch") < authorization.index(
+        "A launch grants nothing by itself"
+    )
+
+
+def test_budget_extension_already_given_counts_but_is_still_never_self_granted():
+    """The budget-extension scenario: an already-given instruction settles a
+    later `wfc extend-budget`, but the agent still never grants it itself and
+    an instruction that was never given is still a new ask."""
+    commission = _normalized((SKILL_ROOT / "references/commission.md").read_text(encoding="utf-8"))
+    assert (
+        "only on the maintainer's explicit instruction in the current session -- "
+        "already given counts, a launch never substitutes for it" in commission
+    )
+    assert "an agent never extends a budget on its own" in commission
+
+
+def test_monitoring_cadence_states_a_15_minute_default_and_that_sessions_can_stop():
+    loop = _normalized(_skill_section("## The loop"))
+    assert "about 15 minutes by default" in loop
+    assert "adjustable to what the human asks" in loop
+    assert "never a one-minute poll" in loop
+    assert "A monitor or this session can stop before the Run does" in loop
+    assert "re-read `wfc status` instead of assuming either is still active" in loop
+
+
+def test_scope_discovery_generalizes_beyond_moves_and_deletes():
+    """Friction-log entry 37: the scope-discovery error omitted test files a
+    behaviour change needed, which is not a move or a delete, so the existing
+    retired-phrase search is not the whole rule."""
+    section = _commission_section("## Scope and the scope ceiling")
+    assert "The same tracing applies to a behaviour change that is not a move or delete" in section
+    assert "search for every caller and coupled test the change affects" in section
+
+
+def test_worker_contract_violation_reminder_is_named_as_preparation_not_a_proven_remedy():
+    """Friction-log entry 37: a Worker combining an escalation with a
+    CommitIntent is a Worker contract violation, and repeating the task-text
+    instruction is not an established remedy for it."""
+    commission = _normalized((SKILL_ROOT / "references/commission.md").read_text(encoding="utf-8"))
+    assert (
+        "Stating this is necessary preparation, not a proven remedy -- a Worker "
+        "may still combine them" in commission
+    )
+    assert "work it through `stops-and-evidence.md`'s recovery table" in commission
+    assert "rather than treat repeating the instruction as having fixed it" in commission
+
+
+def test_authorization_item_numbering_stays_internally_consistent_after_the_new_item():
+    """Inserting item 6 renumbers the two trailing items; every internal
+    cross-reference must point at the item that now actually holds that
+    rule, with no stale reference left behind."""
+    authorization = _normalized(_skill_section("## Authorization"))
+    assert "7. **The record.**" in authorization
+    assert "8. **The reserved go.**" in authorization
+    assert "9. **Own-worktree cleanup.**" in authorization
+    skill = _normalized(SKILL_FILE.read_text(encoding="utf-8"))
+    assert "(Authorization item 9)" in skill
+    assert "(Authorization item 8)" not in skill
+    # Item 5 keeps its number and its own self-reference in item 9.
+    assert "Not withheld by item 5" in authorization

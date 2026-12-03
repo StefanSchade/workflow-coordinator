@@ -63,7 +63,11 @@ own to grant one.
    committed per-phase default: proceed with `--yes`, no further approval turn, report the
    digests and what was launched. It covers every launch inside it and persists across
    technical execution attempts, not only the first.
-4. **Narrow reading.** Ambiguity is not delegation: ask. The scope ceiling in
+4. **Narrow reading.** Ambiguity is not delegation: ask. Before asking, name which of
+   four things the undecided fact actually is: an actual limit item 5 never delegates, a
+   decision the human already gave (item 3), Level 1's own proposal or interpretation
+   (item 2), or a requirement this skill itself states (Preflight, `## Never`); ask only
+   when none of the first three already resolves it. The scope ceiling in
    `.wfc/config.yaml` bounds a Commission; it does not approve one.
 5. **Never delegated by a launch.** Each is a stop-and-ask, however routine it looks:
    judging a stop's disposition; widening scope, authority, program or Hop budget, or
@@ -73,11 +77,22 @@ own to grant one.
    configuration change; a Runtime promotion or any change of the installed WFC version;
    installing or reinstalling this skill; discarding a branch, worktree, stash or
    preserved ref this session did not itself create for this task.
-6. **The record.** `authority_source` names truthfully who authorized the Commission and
+6. **A launch grants nothing by itself; an instruction already given is not re-asked.**
+   Starting, resuming or completing a Run never itself authorizes an item-5 act -- each
+   still needs the human's own explicit instruction. That instruction can already exist
+   -- a standing instruction, an approved decomposition, or this session's own earlier
+   words covering the later act, such as a necessary follow-up step an authorized task
+   already requires or an extension a stated delegation already covers -- and then needs
+   no second ask when the later act actually falls inside what was said. Trace such
+   consequences when the task is accepted and raise every genuinely undecided one
+   together, not one at a time as each is reached. An item-5 act the human never actually
+   addressed stays a new ask, however strongly the broader goal seems to need it: Level
+   1's own judgement that it is probably wanted is never the human's decision.
+7. **The record.** `authority_source` names truthfully who authorized the Commission and
    by which instruction.
-7. **The reserved go.** When the human keeps the launch decision, prepare everything,
+8. **The reserved go.** When the human keeps the launch decision, prepare everything,
    hand over the exact `wfc run` command and wait for the instruction to launch.
-8. **Own-worktree cleanup.** Not withheld by item 5: once a Run is archived and
+9. **Own-worktree cleanup.** Not withheld by item 5: once a Run is archived and
    integrated or otherwise dispositioned, remove the worktree and scratch directory this
    session itself created for it, without a further ask.
 
@@ -152,12 +167,15 @@ decision.
    committed per-phase default is no ask (item 1).
 5. Before the first `wfc run`, complete *Launch readiness* in `references/commission.md`.
    From that checkout, with task and request outside: `wfc run --request REQUEST --executable PROVIDER --yes`.
-6. Monitor with `wfc status` at a sensible interval, reading `CLASSIFICATION`, never the
-   exit code: legitimate stops like `awaiting_human` exit non-zero too.
+6. Monitor with `wfc status` at a sensible interval -- about 15 minutes by default,
+   adjustable to what the human asks, never a one-minute poll that spends context on no
+   new fact -- reading `CLASSIFICATION`, never the exit code: legitimate stops like
+   `awaiting_human` exit non-zero too. A monitor or this session can stop before the Run
+   does; on return, re-read `wfc status` instead of assuming either is still active.
 7. On `completed`, render with `wfc report`, verify independently against the declared
    scope and the review verdict, and check the Evidence was archived -- never archive it
    again. Integrate only where the delegation covers it, remove this Run's own worktree
-   and scratch directory (Authorization item 8), report what remains. On anything else,
+   and scratch directory (Authorization item 9), report what remains. On anything else,
    `references/stops-and-evidence.md`: act on your own wherever its table says so; bring
    the human only a stop that genuinely needs a new authorization decision.
 
