@@ -275,3 +275,319 @@ that a green `task-check` in a `/usr`-Node environment would not cover the
 named host either. Both need maintainer-side verification on the real host
 before an integration recommendation. The live provider runtime still needs
 separate authentication and is not authorized by a version smoke.
+
+== H009 -- renewed broad review after the three corrections: accept
+
+H009 re-reviewed the whole product of `WI-WFC-PROVIDER-BOUNDARY-004` -- the
+Commission baseline `5d1fce72b2def86c7ae294009cb13e85732d75b8` through the
+current head `57f6d0a4afa4de23cb40a977413ac98c2e7abde9`, i.e. the H001
+feature commit plus the three corrections H003 (`53960a95`), H005
+(`bb2d9aa8`) and H007 (`02d8c173`) -- against the accepted B baseline and
+its prior independent reviews, not only the last correction. Verdict is
+*accept*; the route is `accept`. No blocking finding.
+
+All four Coordinator-owned gates pass (`lint`, `format-check`,
+`task-check`, `docs-render`). `docs-render` was additionally reproduced in
+this agent shell with the real toolchain: `python3 scripts/wfc_docs_render.py
+docs` reports `docs-render: 696 file(s) rendered strictly, all passed`,
+exit 0.
+
+The twelve product leaves plus the two review artifacts are all inside the
+Work Item's declared `scope` in `work-item.yaml`; nothing outside it was
+touched, the working tree is clean, and every commit in the range is a
+Coordinator commit. No agent Git mutation occurred.
+
+=== Old findings
+
+`F001` (opened at H002, corrected at H003, resolved at H004) is still fixed
+and was not disturbed by H005 or H007. The sufficiency case at
+`tests/integration/test_execution_boundary_bwrap.py#L635` asserts
+`package in derived`; the necessity case at `#L669` asserts the same
+containment and then withholds *only* the package directory
+(`non_package_grants`), granting whatever interpreter the derivation itself
+reports. Both host shapes were re-reproduced directly against the unmocked
+module (see _Reproductions_ C and D below): a `/usr`-Node host derives
+exactly the package directory, a version-manager Node host derives the
+package directory *and* the interpreter, and containment holds on both. The
+H005 and H007 corrections touch a different Operator Manual leaf, the skill
+line-limit table and one test-fixture line respectively, and carry no
+production-code change at all: `git diff be9b68f1 57f6d0a4 -- src/` is
+empty, so every line of production behaviour reviewed here is the H001
+commit's own.
+
+The two correction Hops after H003 each fixed a `task-check` regression
+rather than a product defect. Both are now covered by the green gates, and
+the measured bounds they changed are exact: `setup.md` is 255 lines, and
+`REFERENCE_LINE_LIMITS["setup.md"]` is 255.
+
+The older `WI-WFC-PROVIDER-BOUNDARY-003` H005 HOME-symlink bypass is fixed
+and fixed in the stronger direction (reproduction A).
+
+=== Reproductions
+
+`bwrap` cannot be executed in this agent shell (see _Evidence limits_), so
+every reproduction below imports the real, unmocked
+`workflow_coordinator.execution_boundary`, `execution_launcher` and
+`operator` modules with `python3 -I` from a canonical scratch directory
+outside the repository, and inspects the argv the modules build. 56 named
+checks, all passing, no failures. `<scratch>` stands for that directory and
+`<home>` for the scratch `$HOME` inside it, reached through a symlink
+(`<scratch>/home/u -> <scratch>/export/home/u`) so the alias cases are real.
+
+*A -- HOME and `~/.local` aliasing (4 checks).* All four spellings are
+refused by name: the canonical home and the canonical `~/.local` by
+`_check_provider_executable_not_broad` against `realpath(Path.home())`
+("must not be the whole home directory or ~/.local"); the literal `$HOME`
+likewise, because `_resolve_host_symlink_chain` walks the entry itself and
+its final target is the canonical home; the literal `$HOME/.local` by
+`_check_canonical_directory_components` ("has a symlinked directory
+component"). A control case -- a narrow regular file directly inside the
+same home -- is accepted, so the refusals are the guard's and not an
+artifact of the fixture.
+
+*B -- native versioned executable, the `~/.local/bin/claude` shape (5
+checks).* The automatic set is exactly the one `bin` entry; the derivation
+adds nothing. The emitted argv recreates one hop,
+`--symlink ../share/claude/1.2.3/claude <home>/.local/bin/claude`, and
+read-only binds exactly one path, the versioned binary itself. No parent
+directory, no `$HOME`, no `~/.local`, no `.claude`/`.codex` path appears
+anywhere in the argv.
+
+*C -- Node-based npm package launcher, the `~/.nvm/.../bin/codex` shape (5
+checks).* `derive_required_provider_resources` returns the enclosing
+`lib/node_modules/@openai/codex` package directory; the automatic set is
+that directory plus the `bin` entry. The argv recreates the one hop with its
+literal relative target and read-only binds the package directory. None of
+`$HOME`, `~/.local`, `~/.nvm`, the Node prefix, its `lib`, or the
+`node_modules` root is named.
+
+*D -- the same shape with a version-managed, non-view-visible Node (4
+checks).* With a real `node` placed under a scratch `.../nvm/.../bin` prefix
+prepended to `PATH`, the derivation adds the interpreter as well; the
+automatic set is three narrow paths (entry, package directory,
+interpreter). The interpreter is bound read-only at its own path and its
+enclosing `bin` directory is not bound.
+
+*E -- credentials (3 checks).* A path through `~/.claude` or `~/.codex` is
+refused by name ("must not pass through a provider configuration
+directory"), including the `~/.claude/local/claude` nested-install shape.
+The automatic set never contains a `.claude`, `.codex` or `.ssh` component
+in either reproduced shape.
+
+*F -- the relaxed same-category overlap guard (12 checks).* Still refused:
+a provider-executable path inside the authentication path, and the
+mirror-image case of naming a directory that encloses it; a path inside the
+repository; the directory that contains the repository; a system-root path;
+a path at the private `/tmp` scratch destination; the provider channel; a
+path inside the external scratch root; and a literal duplicate ("name the
+same path twice"). Accepted, in either order: a package directory together
+with the `bin` entry that resolves inside it -- exactly the shape the
+automatic derivation produces. The cross-category destination-overlap check
+is therefore intact; only same-category nesting was relaxed, and the
+exposure of naming a directory plus a path inside it is identical to naming
+the directory alone, which was already permitted.
+
+The relaxation is also load-bearing for *backward* compatibility, which
+H002 did not note: an operator who, before this Commission, named a
+*directory* containing the resolved executable would otherwise now be
+refused, because the automatic origin adds that resolved executable itself
+and the two necessarily nest. Reproduced: automatic entry plus an
+explicitly named enclosing `bin` directory validates. Every other pre-004
+constellation was then walked through `_preflight_boundary`'s own coverage
+test by reading: none that worked before this Commission is refused after
+it, and the two constellations H002's observations call out as confusingly
+refused (an explicit entry equal to an automatic entry's final target --
+reproduced again here, still reported as "name the same path twice"; a
+symlinked directory component) were already refused before it, for a
+different stated reason.
+
+*G/H -- canonicalization cannot widen an automatic grant (4 checks).* For an
+entry behind a symlinked directory component (the dotfile-manager layout),
+the automatic set is still the single literal entry -- the code never
+canonicalizes it into its broader real location -- and `validate()` refuses
+it by name. For the npm-global layout where the resolved entry lies *inside*
+its own derived package directory, the automatic set collapses to the
+package directory alone, and the argv binds only that directory: not
+`node_modules`, not `lib`, not `~/.local`.
+
+*I/J -- the two origins and the single-resolution seam (10 checks).*
+`provider_executable_automatic_paths` holds only the derived set and
+`provider_executable_paths` only what the operator named; `direct` mode
+drops both; `validate_grant` merges and deduplicates them, so an operator
+who names exactly what was derived is not refused as a duplicate.
+`_automatic_candidate_from_resolved` returns `None` for a view-visible or
+unresolvable executable, the path itself otherwise, and does not treat a
+`/usrx/...` lookalike as view-visible.
+
+*K -- checked-to-executed identity (5 checks).* `run_serial_hops` resolves
+`executable` exactly once (`operator.py#L1235`) and passes that single
+resolution to both `derive_boundary_grant` and `_preflight_boundary`;
+confirmed by search to be the only production call site of either, and the
+same `grant` object flows on into `_execution_adapter`, so no dispatch path
+constructs a second grant. Reproduced on the symlink-swap side: an
+already-built argv is byte-identical after a host-side repoint of the entry;
+a rebuild re-walks and carries the *new* literal target, so the swapped
+target is re-checked rather than assumed; a swap that repoints the entry at
+the whole home directory is refused on revalidation; and a swap to another
+admissible target is recreated as `--symlink` and bound only at its own real
+path, with no bind of the swapped-away original left behind. No full-run
+version pin was added, as the task required.
+
+*L -- bounded provider-output handling (4 checks).* The shebang read is
+bounded at 512 bytes and one line: a 200 KB file yields only `node`, a
+600-byte token is truncated to 510 bytes (and then fails to resolve,
+fail-closed), a non-script yields no token, a directory entry derives
+nothing, and a FIFO entry is refused. The derivation reads the provider
+executable and nothing else; `readable_host_paths` is untouched and the
+authentication prerequisite is still enforced independently.
+
+=== Regression coverage
+
+Four of the five test categories the task names are present and
+meaningful: canonical path aliases
+(`test_provider_executable_path_cannot_alias_the_whole_home_directory_via_a_symlinked_home`
+and its siblings for a reserved name, the repository and an accepted
+symlinked final component), overlap (the nesting and literal-duplicate
+pair), missing dependencies (the necessity case that withholds only the
+derived package directory), and explicit authorization
+(`test_validate_grant_combines_automatic_and_explicit_provider_executable_paths`,
+plus the direct-mode drop).
+
+The fifth, *symlink swaps*, is covered in its update-race form --
+`test_preflight_boundary_reuses_a_supplied_resolution_instead_of_resolving_again`
+poisons `shutil.which` after the first call and so actually proves the
+single resolution rather than asserting it -- and in its mechanism form, by
+`test_provider_executable_symlink_chain_is_recreated_and_only_the_final_target_bound`.
+There is no dedicated case that repoints a provider-executable entry
+*between* validation and launch, so reproduction K above exercises that
+property directly rather than through a committed test. The property holds
+on every path tried, and `run()` revalidates before `build_argv()`, so this
+is a coverage gap rather than a defect; it is recorded as a non-blocking
+observation below.
+
+The integration module has no `bwrap` availability guard and `pyproject.toml`
+deselects nothing, so the green Coordinator-owned `task-check` means the two
+new real-`bwrap` cases did execute: a real Node-based package launcher was
+launched under `bwrap` with *derived resources only* and printed its
+sibling-module value, and the same launch failed with only the package
+directory withheld. That is a real end-to-end sandbox smoke of the shape
+this Commission exists for -- with a synthetic provider, not the installed
+CLIs (see _Evidence limits_).
+
+=== Skill and docs
+
+The three scoped Operator Manual pages and the shared Level-1
+`references/setup.md` describe the behaviour reproduced above, including the
+two origins, the derivation's two determinable resources, the legitimate
+nesting, and the canonical-form home comparison. `stops-and-evidence.md`
+was correctly left untouched.
+
+The skill adjustment is the smallest that admits the change, re-measured
+here rather than taken on report: `setup.md` goes from 1909 to 1920 words
+(delta 11) and from 253 to 255 lines; `PROVIDER_BOUNDARY004_TOTAL_ALLOWANCE`
+is 11; the four skill files total 7950 words against a ceiling of exactly
+7950. `REFERENCE_LINE_LIMITS["setup.md"]` is the file's actual length.
+
+=== Residual risk and evidence limits
+
+*Real provider smokes with the installed CLIs remain unperformed, and are
+still not performable in an agent shell.* Reported rather than claimed:
+
+* Executing `bwrap` requires an approval this session cannot obtain, so the
+  attempted probe
+  `bwrap --ro-bind /usr /usr --dev /dev --proc /proc -- /bin/true` was
+  denied before it ran. Every prior Hop on this lineage recorded the same
+  class of limitation.
+* Neither `claude` nor `codex` is on this session's `PATH`, and the task's
+  named host entries live outside this session's filesystem view.
+* `pytest` and `ruff` are absent (`importlib.util.find_spec` finds neither),
+  so `lint`, `format-check` and `task-check` were not run here and remain
+  Coordinator-owned trusted evidence. `docs-render` was reproduced (above).
+
+The acceptance criterion "real provider executable smokes ... pass" is
+therefore satisfied for a real `bwrap` launch of the realistic *shape*
+(through `task-check`), but not for the two actually installed provider
+CLIs and their real resources. That verification remains the maintainer's,
+on the real host. The live provider runtime still needs separate
+authentication and is not authorized by a version smoke.
+
+=== Non-blocking observations
+
+H002's observations all still hold -- each either re-reproduced here or
+re-confirmed by reading the code it names; none has become blocking, and
+none is a reproduced violation of an acceptance criterion. Carried forward
+with this Hop's own evidence, plus two new ones:
+
+* `env -S` shebangs yield the token `-S`, which resolves to `None`, so no
+  interpreter is derived -- fail-closed, and the explicit variable remains
+  available. Skipping a leading `-S` would cover the form without widening
+  anything.
+* A bare `#!node` and a CRLF-terminated shebang both yield `node`, which the
+  kernel would not resolve that way; the effect is at most one unused narrow
+  read-only grant, but the docstring's "exactly as `execve(2)`/`env` would
+  resolve it" is slightly stronger than the code.
+* A provider path with a symlinked *directory* component leaves
+  `bubblewrap` mode unusable with no operator workaround, because the
+  automatic entry is always added and always refused. Confirmed not a
+  regression (pre-004 refused the same host through the coverage check), and
+  `ch07` names the cause for both origins, but its remedy column points only
+  at the explicit variable, which cannot resolve this cause; one clause
+  naming "make the path canonical" would close the gap.
+* An explicit entry equal to an automatic entry's resolved *final target* is
+  refused as "name the same path twice", naming a path the operator did not
+  configure. Fail-closed, not a regression; the message is misleading.
+* `_npm_package_root` on a path inside `node_modules/.bin` returns `.bin`
+  itself (re-confirmed in isolation), but the chain walk follows `.bin`
+  symlinks into the real package before the match runs, so the final target
+  is never inside `.bin`; and a bound `.bin` directory's own symlinks would
+  point at unbound paths.
+* `_automatic_provider_executable_candidate` is reachable only from tests;
+  production uses `_automatic_candidate_from_resolved`. The two agree by
+  construction (re-confirmed), so the three tests do exercise the production
+  decision, but one of the two functions is dead production code.
+* The `ch01` view-visible roots (`/usr`, `/bin`, `/sbin`, `/lib`, `/lib64`,
+  matching `operator._VIEW_VISIBLE_ROOTS`) and the derivation's own skip
+  test (`execution_boundary._system_roots()`, `/usr` and its subdirectories)
+  are two definitions of "view-visible" in one feature. They agree on a
+  merged-`/usr` host; re-printed both here.
+* The Node-shape argv binds the package directory and, redundantly, the
+  final target inside it. Harmless; one bind could be dropped.
+* The validate-to-argv re-walk is unchanged: `run()` revalidates and then
+  `build_argv()` walks again, so the last walk can in principle diverge from
+  the checked one. In-process, sub-millisecond, the same class the module's
+  standing stability assumption already covers, and accepted as
+  simplification at `WI-WFC-PROVIDER-BOUNDARY-003` H005. Carrying the walked
+  chain in `ValidatedBoundary` remains the one change that would both remove
+  a walk and give the category a single enforcement point.
+* No committed test repoints a provider-executable symlink between
+  validation and launch, although the task names symlink swaps among the
+  regression categories. The property was reproduced directly (K above) and
+  the two mechanisms that carry it are each tested on their own, so the gap
+  is in coverage, not behaviour; one case that rebuilds the argv after a
+  repoint and asserts the newly checked target would close it.
+* `RESERVED_PROVIDER_CONFIG_NAMES` is `.claude` and `.codex` only, so an
+  explicitly operator-named `~/.ssh` path is accepted as a narrow read-only
+  provider-executable entry (reproduced). This is baseline behaviour, not
+  introduced here; the task names `.ssh` among the locations to protect, and
+  the *automatic* origin can never reach it, while the explicit origin is by
+  design the operator's own visible decision (F3). No document claims
+  otherwise. Worth a maintainer decision rather than a change under this
+  Commission's scope.
+* The `execution_launcher.derive_boundary_grant` docstring still names
+  `slice4.run_real_one_hop` as a second construction site; that function
+  only accepts an already-built `BoundaryGrant`. Pre-existing and
+  cosmetic.
+
+=== Maintainability
+
+The change is proportionate to the objective and adds no mount-policy
+engine. Its three new pieces each carry their own weight: a single pattern
+match on the final target's own components (`_npm_package_root`), a bounded
+one-line read (`_shebang_interpreter_token`), and one extra grant field so
+the two origins never merge before `validate_grant`. The one *removed*
+safeguard -- the same-category overlap refusal -- is shown above to be
+necessary rather than cosmetic and to grant nothing that was not already
+reachable. The only lasting-complexity item worth naming is the duplicated
+view-visible definition and the dead `_automatic_provider_executable_candidate`
+wrapper; both are small, both are listed above, and neither justifies
+another correction Hop on its own.
