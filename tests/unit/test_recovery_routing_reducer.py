@@ -259,6 +259,41 @@ def test_reviewless_worker_required_evidence_failure_uses_its_own_reserved_route
     assert reduced.run.hops[-1].applied_route == "repair"
 
 
+def test_reviewless_worker_field_set_but_evidence_passes_keeps_requested_route():
+    """A passing required-evidence sequence leaves the agent's own requested
+    route in force: the field being set does not, by itself, redirect
+    anything. The reserved key is neither applied nor available here --
+    ``done`` is the field's own normal route, never ``repair``."""
+
+    workflow = _worker_profile_with_evidence_failure_route()
+    run, hop_id = charge_hop(run_for(workflow))
+    reduced = reduce_result(
+        run, result("done", outcome="completed"), workflow, hop_id=hop_id,
+        facts=MechanicalFacts(),
+    )
+    assert reduced.run.status is RunStatus.COMPLETED
+    assert reduced.route_key == "done"
+    assert reduced.run.hops[-1].applied_route == "done"
+
+
+def test_reviewless_worker_field_set_but_required_evidence_error_stays_unrouted():
+    """An evidence error or timeout is a mechanical, unrouted stop, not a
+    routed failure: the reserved route exists only for a genuine required-
+    evidence *failure* (``required_evidence_failed``), never for an error or
+    timeout observation (``required_evidence_error``)."""
+
+    workflow = _worker_profile_with_evidence_failure_route()
+    run, hop_id = charge_hop(run_for(workflow))
+    reduced = reduce_result(
+        run, result("done", outcome="completed"), workflow, hop_id=hop_id,
+        facts=MechanicalFacts(required_evidence_error="evidence command timed out"),
+    )
+    assert reduced.run.status is RunStatus.AWAITING_HUMAN
+    assert reduced.run.stop_reason == "mechanical_preemption:evidence command timed out"
+    assert reduced.route_key is None
+    assert reduced.run.hops[-1].applied_route is None
+
+
 def test_reviewless_worker_without_the_field_still_stops_without_a_route():
     """Preserves today's safeguard: a review-less phase that declares no
     ``evidence_failure_route`` is unaffected by S-2 and still refuses to
