@@ -606,11 +606,15 @@ def test_provider_executable_missing_runtime_dependency_fails_closed_inside_the_
 # operator-named `WFC_BOUNDARY_PROVIDER_EXECUTABLE_PATHS` entry.
 
 def test_provider_executable_node_based_package_launcher_runs_with_derived_resources_only(tmp_path):
-    """The entry's own shebang interpreter (`node`, a real, unmocked
-    resolution) is already reachable through the generated system view --
-    `derive_required_provider_resources` correctly derives nothing for it --
-    so only the enclosing npm package directory needs deriving, letting the
-    entry's sibling module load through `require()`."""
+    """The enclosing npm package directory is always derived, letting the
+    entry's sibling module load through `require()`. The entry's own
+    shebang interpreter (`node`, a real, unmocked resolution) is derived
+    too whenever it is not already reachable through the generated system
+    view -- e.g. an nvm-managed `node` on `PATH` is not under `/usr` and so
+    is derived, while a `/usr`-installed `node` is view-visible and derives
+    to nothing -- so this asserts containment, not host-dependent equality:
+    `derive_required_provider_resources` must derive at least the package
+    directory, on every host shape."""
     if shutil.which('node') is None:
         pytest.skip('no node interpreter available on this host')
     repo = tmp_path / 'repo'
@@ -628,7 +632,7 @@ def test_provider_executable_node_based_package_launcher_runs_with_derived_resou
     entry.symlink_to(os.path.relpath(real, entry.parent))
 
     derived = derive_required_provider_resources((entry,))
-    assert derived == (package,), derived  # node itself is view-visible; only the package directory is derived
+    assert package in derived, derived
 
     scratch = Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)
     boundary = validate(repo, [scratch], provider_executable_paths=(entry, *derived))
@@ -638,8 +642,11 @@ def test_provider_executable_node_based_package_launcher_runs_with_derived_resou
 
 
 def test_provider_executable_node_based_package_launcher_fails_without_the_derived_package_directory(tmp_path):
-    """Necessity, not just sufficiency: granting the entry's own symlink
-    chain alone -- the pre-WI-WFC-PROVIDER-BOUNDARY-004 category -- leaves
+    """Necessity, not just sufficiency: withholding only the derived package
+    directory -- while still granting the entry's own symlink chain and
+    whatever interpreter grant `derive_required_provider_resources` itself
+    reports as required on this host, so the failure below isolates the
+    package directory and is not merely an unreachable interpreter -- leaves
     the sibling module `require()`s unreachable, so the same real launch
     fails inside the sandbox exactly as the accepted D9 residual describes."""
     if shutil.which('node') is None:
@@ -658,8 +665,12 @@ def test_provider_executable_node_based_package_launcher_fails_without_the_deriv
     entry.parent.mkdir(parents=True)
     entry.symlink_to(os.path.relpath(real, entry.parent))
 
+    derived = derive_required_provider_resources((entry,))
+    assert package in derived, derived
+    non_package_grants = tuple(path for path in derived if path != package)
+
     scratch = Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)
-    boundary = validate(repo, [scratch], provider_executable_paths=(entry,))
+    boundary = validate(repo, [scratch], provider_executable_paths=(entry, *non_package_grants))
     result = run(boundary, [str(entry)])
     assert result.returncode != 0
 
