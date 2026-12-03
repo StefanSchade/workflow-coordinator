@@ -1437,6 +1437,45 @@ def test_budget_extension_already_given_counts_but_is_still_never_self_granted()
     assert "an agent never extends a budget on its own" in commission
 
 
+def test_scope_expansion_already_authorized_proceeds_but_unapproved_stays_an_ask():
+    """The scope-expansion scenario: item 5 lists widening scope as never
+    delegated by a launch alone, item 6's 'an extension a stated delegation
+    already covers' lets an already-authorized widening proceed with no
+    second ask, and its other half still makes an unaddressed widening a new
+    ask -- in that document order."""
+    authorization = _normalized(_skill_section("## Authorization"))
+    never_delegated = authorization.index("widening scope, authority, program or Hop budget")
+    already_covers = authorization.index("an extension a stated delegation already covers")
+    no_second_ask = authorization.index(
+        "needs no second ask when the later act actually falls inside what was said"
+    )
+    stays_new_ask = authorization.index(
+        "An item-5 act the human never actually addressed stays a new ask"
+    )
+    assert never_delegated < already_covers < no_second_ask < stays_new_ask
+
+
+def test_configuration_change_already_authorized_proceeds_but_unapproved_stays_an_ask():
+    """The config-migration scenario: item 5 lists a configuration change as
+    never delegated by a launch alone, item 6's already-given-instruction
+    clause lets a previously authorized configuration change proceed with no
+    second ask, and its other half still makes an unaddressed configuration
+    change a new ask -- in that document order."""
+    authorization = _normalized(_skill_section("## Authorization"))
+    never_delegated = authorization.index("a push, tag, publication or configuration change")
+    already_given = authorization.index(
+        "a standing instruction, an approved decomposition, or this session's "
+        "own earlier words covering the later act"
+    )
+    no_second_ask = authorization.index(
+        "needs no second ask when the later act actually falls inside what was said"
+    )
+    stays_new_ask = authorization.index(
+        "An item-5 act the human never actually addressed stays a new ask"
+    )
+    assert never_delegated < already_given < no_second_ask < stays_new_ask
+
+
 def test_monitoring_cadence_states_a_15_minute_default_and_that_sessions_can_stop():
     loop = _normalized(_skill_section("## The loop"))
     assert "about 15 minutes by default" in loop
