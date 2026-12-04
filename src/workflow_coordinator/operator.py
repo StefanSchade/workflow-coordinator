@@ -125,7 +125,57 @@ def _boundary_authentication_path() -> Path | None:
     return Path(value) if value else None
 
 
+def _boundary_provider_executable_paths() -> tuple[Path, ...]:
+    """The operator's own *explicit* provider-executable entries (<<m7>>/
+    <<m8>>'s fourth designated kind, extended by WI-WFC-PROVIDER-BOUNDARY-003
+    and narrowed by WI-WFC-PROVIDER-BOUNDARY-004): a ``os.pathsep``-separated
+    list of absolute host paths, each resolved and validated by
+    `execution_boundary` itself (an entry may be a symlink; see
+    `execution_boundary._resolve_host_symlink_chain`). Empty by default.
+
+    An ordinary supported installation (a provider CLI installed at a
+    view-visible path, `_VIEW_VISIBLE_ROOTS`, or an otherwise ordinary host
+    installation the already-selected ``--executable``/configuration
+    resolves to) needs none of this: `_automatic_provider_executable_candidate`
+    and `execution_launcher.automatic_provider_executable_paths` derive it,
+    narrowly, without operator configuration. This variable remains the
+    explicitly operator-authorized fallback for a nonstandard installation
+    that automatic derivation does not cover."""
+    value = os.environ.get("WFC_BOUNDARY_PROVIDER_EXECUTABLE_PATHS")
+    if not value:
+        return ()
+    return tuple(Path(entry) for entry in value.split(os.pathsep) if entry)
+
+
 _VIEW_VISIBLE_ROOTS = ("/usr", "/bin", "/sbin", "/lib", "/lib64")
+
+
+def _automatic_candidate_from_resolved(resolved: str | None) -> Path | None:
+    """`_automatic_provider_executable_candidate`'s own decision, taking an
+    already-resolved path rather than re-resolving it: ``None`` when
+    ``resolved`` is falsy or already reachable through the generated system
+    view, else that path. Factored out so `run_serial_hops` can resolve
+    ``executable`` exactly once per Hop and reuse that single resolution for
+    both the automatic grant and the `_preflight_boundary` reachability
+    check below -- an update to the host's `PATH` between the two can never
+    silently check one executable identity and grant or dispatch another."""
+    if not resolved:
+        return None
+    if any(resolved == root or resolved.startswith(f"{root}/") for root in _VIEW_VISIBLE_ROOTS):
+        return None
+    return Path(resolved)
+
+
+def _automatic_provider_executable_candidate(executable: str) -> Path | None:
+    """The already-selected provider's own resolved host path, when it is
+    not already reachable through the generated system view -- the seed for
+    narrow automatic provider-executable derivation
+    (`execution_launcher.automatic_provider_executable_paths`), so an
+    ordinary installation needs no operator configuration at all
+    (WI-WFC-PROVIDER-BOUNDARY-004). Returns ``None`` when ``executable``
+    does not resolve at all or is already view-visible; `_preflight_boundary`
+    names an unresolved executable separately, as a not-started refusal."""
+    return _automatic_candidate_from_resolved(shutil.which(executable))
 
 
 def _probe_boundary_system_view() -> None:
@@ -149,11 +199,22 @@ def _probe_boundary_system_view() -> None:
         )
 
 
-def _preflight_boundary(grant: BoundaryGrant, binding: ExecutionBinding, executable: str) -> None:
+def _preflight_boundary(
+    grant: BoundaryGrant, binding: ExecutionBinding, executable: str,
+    *, resolved_executable: str | None = None,
+) -> None:
     """Named, fail-closed checks run only when the boundary is selected.
 
     Every failure here is a not-started refusal before any provider
     dispatch: it proves the execution port was never entered.
+
+    ``resolved_executable``, when given, is reused instead of calling
+    ``shutil.which(executable)`` again here (WI-WFC-PROVIDER-BOUNDARY-004):
+    the production call site resolves ``executable`` exactly once per Hop
+    and passes that same resolution both to the automatic grant and to this
+    check, so the two can never diverge. ``None`` (the default) self-resolves,
+    for a caller -- direct tests included -- that has no earlier resolution
+    to reuse.
     """
     if grant.mode == "direct":
         return
@@ -172,15 +233,44 @@ def _preflight_boundary(grant: BoundaryGrant, binding: ExecutionBinding, executa
             "execution boundary selected but no provider authentication location is configured "
             "(set WFC_BOUNDARY_AUTHENTICATION_PATH to a view-visible, operator-prepared path)"
         )
-    resolved_executable = shutil.which(executable)
+    if resolved_executable is None:
+        resolved_executable = shutil.which(executable)
     if not resolved_executable:
         raise OperatorPreflightError(f"execution boundary selected but the provider executable does not resolve: {executable}")
     if not any(resolved_executable == root or resolved_executable.startswith(f"{root}/") for root in _VIEW_VISIBLE_ROOTS):
-        raise OperatorPreflightError(
-            "execution boundary selected but the provider executable is not reachable inside the view: "
-            f"{resolved_executable}; install the CLI and its runtime at a view-visible path "
-            "(for example under /usr/local/bin, with its runtime likewise under /usr)"
+        try:
+            # Both origins (WI-WFC-PROVIDER-BOUNDARY-004): the Coordinator's
+            # own automatic derivation from the already-selected executable,
+            # and whatever the operator additionally named explicitly for a
+            # nonstandard installation. An ordinary installation is covered
+            # by the first alone.
+            reachable = execution_boundary.provider_executable_targets(
+                (*grant.provider_executable_automatic_paths, *grant.provider_executable_paths)
+            )
+        except execution_boundary.BoundaryConfigurationError as error:
+            raise OperatorPreflightError(
+                f"execution boundary selected but a provider-executable path could not be "
+                f"resolved: {error}"
+            ) from error
+        target_path = Path(resolved_executable)
+        # A directory entry makes everything under it reachable (ch01), so
+        # membership alone (F003, WI-WFC-PROVIDER-BOUNDARY-003 H003) would
+        # wrongly refuse a resolved executable inside an authorized package
+        # directory even though `execution_boundary.build_argv` binds that
+        # whole subtree read-only; this grants nothing new.
+        covered = any(
+            target_path == target or (target.is_dir() and target_path.is_relative_to(target))
+            for target in reachable
         )
+        if not covered:
+            raise OperatorPreflightError(
+                "execution boundary selected but the provider executable is not reachable inside the view: "
+                f"{resolved_executable}; its own narrow automatic derivation (its symlink chain, a scripted "
+                "entry's shebang interpreter, and an npm package's enclosing directory) did not cover it -- "
+                "install the CLI and its runtime at a view-visible path (for example under /usr/local/bin, "
+                "with its runtime likewise under /usr), or name it and its demonstrably required runtime "
+                "resources explicitly in WFC_BOUNDARY_PROVIDER_EXECUTABLE_PATHS for this nonstandard case"
+            )
 
 
 def _git(repository: Path, *args: str) -> str:
@@ -1259,6 +1349,12 @@ def run_serial_hops(
             # its only lifecycle end is the checkout's own (unmanaged
             # here).
             channel_dir = run_root / "provider-channel" / invocation_id
+            # Resolved exactly once for this Hop and reused below for the
+            # preflight reachability check (WI-WFC-PROVIDER-BOUNDARY-004):
+            # an update to the host's `PATH` between two separate
+            # `shutil.which` calls could otherwise check one executable
+            # identity while granting or dispatching another.
+            resolved_executable = shutil.which(executable)
             try:
                 grant = execution_launcher.derive_boundary_grant(
                     mode=execution_configuration.boundary,
@@ -1268,6 +1364,8 @@ def run_serial_hops(
                     provider_channel=channel_dir,
                     provider_channel_writable=(resolved_binding.adapter == "codex_cli"),
                     authentication_path=_boundary_authentication_path(),
+                    provider_executable_paths=_boundary_provider_executable_paths(),
+                    automatic_provider_executable=_automatic_candidate_from_resolved(resolved_executable),
                 )
             except execution_boundary.BoundaryConfigurationError as error:
                 raise OperatorPreflightError(
@@ -1281,7 +1379,7 @@ def run_serial_hops(
                     f"provider channel directory already exists for invocation {invocation_id}: "
                     f"{channel_dir}"
                 ) from error
-            _preflight_boundary(grant, resolved_binding, executable)
+            _preflight_boundary(grant, resolved_binding, executable, resolved_executable=resolved_executable)
             if grant.mode != "direct":
                 # Checks 4, 7 and 8 of (e): the normalized grant set, the
                 # channel/scratch disjointness and run-state exclusion, and

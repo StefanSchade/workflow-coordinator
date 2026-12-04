@@ -12,7 +12,8 @@ import pytest
 
 from workflow_coordinator.execution_boundary import (
     BoundaryConfigurationError, EXTERNAL_SCRATCH_DESTINATION, GIT_FILE_MASK_SOURCE, Mount, MountMode,
-    build_argv, carry_back, discard_staging, probe_system_view, run, stage, validate,
+    build_argv, carry_back, derive_required_provider_resources, discard_staging, probe_system_view, run, stage,
+    validate,
 )
 from workflow_coordinator.git_facts import TrustedCommitError, trusted_commit
 from workflow_coordinator.model import CommitIntent
@@ -491,6 +492,292 @@ def test_readable_host_path_is_not_writable(tmp_path):
     result = run(boundary, ['/bin/sh', '-c', f'echo bad > {auth}'])
     assert result.returncode != 0
     assert auth.read_text() == 'secret-token'
+
+
+# -- WI-WFC-PROVIDER-BOUNDARY-003 --------------------------------------------
+#
+# Real `bwrap`: an explicitly operator-selected, ordinary host installation
+# of a provider CLI, outside the generated system view and outside the
+# repository -- the shape a version manager (`nvm`, `fnm`, a user-local npm
+# prefix) actually produces: a symlink `bin` entry pointing at the real
+# package file elsewhere, both read-only, read-write (writable), with
+# nothing else of the install tree exposed.
+
+def test_provider_executable_symlink_entry_is_runnable_inside_the_view(tmp_path):
+    """The positive case this category exists for: the operator names the
+    version-manager-shaped `bin` entry (a symlink); the boundary recreates
+    the chain and binds only the real script, which actually executes."""
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    (repo / '.git').mkdir()
+    install = tmp_path / 'install'
+    real = install / 'lib' / 'node_modules' / 'codex-cli' / 'cli.sh'
+    real.parent.mkdir(parents=True)
+    real.write_text('#!/bin/sh\nprintf "codex %s" "$1"\n')
+    real.chmod(0o755)
+    entry = install / 'bin' / 'codex'
+    entry.parent.mkdir(parents=True)
+    entry.symlink_to(os.path.relpath(real, entry.parent))
+    boundary = validate(
+        repo, [Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)],
+        provider_executable_paths=(entry,),
+    )
+    result = run(boundary, [str(entry), 'ran'])
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == b'codex ran'
+    # Nothing else of the install tree is exposed: a sibling file next to the
+    # real script is unreachable, and listing the real script's own directory
+    # shows only the real script -- not the sibling (bwrap still materialises
+    # the empty directory skeleton leading to the bound entry and target, so
+    # the directories themselves are not literally absent).
+    sibling = real.parent / 'package.json'
+    sibling.write_text('{}')
+    result = run(boundary, ['/bin/sh', '-c', f'cat {sibling} 2>/dev/null'])
+    assert result.stdout == b''
+    result = run(boundary, ['/bin/sh', '-c', f'ls {real.parent}'])
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split() == [b'cli.sh']
+
+
+def test_provider_executable_directory_grant_exposes_its_whole_tree_read_only(tmp_path):
+    """A `require()`-shaped runtime resource: the operator explicitly names
+    the package *directory* (not only its entry file), which is then
+    reachable and readable in full -- but still not writable, and still not
+    the directory's own parent."""
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    (repo / '.git').mkdir()
+    package = tmp_path / 'install' / 'lib' / 'node_modules' / 'codex-cli'
+    package.mkdir(parents=True)
+    (package / 'cli.js').write_text('entry')
+    (package / 'lib.js').write_text('dependency')
+    boundary = validate(
+        repo, [Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)],
+        provider_executable_paths=(package,),
+    )
+    result = run(boundary, ['/bin/sh', '-c', f'cat {package}/cli.js {package}/lib.js'])
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == b'entrydependency'
+    result = run(boundary, ['/bin/sh', '-c', f'echo bad > {package}/cli.js'])
+    assert result.returncode != 0
+    assert (package / 'cli.js').read_text() == 'entry'
+    # Still not the directory's own parent: a sibling package next to it on
+    # the host is not listed, and the parent shows only the authorized
+    # directory itself (bwrap still materialises the parent to carry the
+    # bind destination, so it is not literally absent either).
+    parent = package.parent
+    sibling = parent / 'other-package'
+    sibling.mkdir()
+    (sibling / 'file.txt').write_text('other')
+    result = run(boundary, ['/bin/sh', '-c', f'ls {parent}'])
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split() == [package.name.encode()]
+
+
+def test_provider_executable_missing_runtime_dependency_fails_closed_inside_the_sandbox(tmp_path):
+    """Assessed, accepted residual (D9-shaped): an install whose script needs
+    an interpreter the operator did not also authorize fails to start inside
+    the sandbox -- a visible, fail-closed availability failure, never a
+    silent fallback and never a security gap, because nothing outside the
+    one authorized file was exposed to make it work anyway."""
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    (repo / '.git').mkdir()
+    script = tmp_path / 'install' / 'bin' / 'codex'
+    script.parent.mkdir(parents=True)
+    script.write_text('#!/opt/does-not-exist/bin/missing-interpreter\nprint("unreachable")\n')
+    script.chmod(0o755)
+    boundary = validate(
+        repo, [Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)],
+        provider_executable_paths=(script,),
+    )
+    result = run(boundary, [str(script)])
+    assert result.returncode != 0
+
+
+# -- WI-WFC-PROVIDER-BOUNDARY-004 --------------------------------------------
+#
+# The real Node-based package launcher shape the task names (a version
+# manager's `bin` entry, symlinked into an npm `node_modules` package, whose
+# entry script's shebang names its interpreter): narrows the D9 residual
+# above by deriving both the entry's own symlink chain (already handled) and
+# its two additional safely-determinable required resources
+# (`derive_required_provider_resources`) -- never a dependency walk, and no
+# operator-named `WFC_BOUNDARY_PROVIDER_EXECUTABLE_PATHS` entry.
+
+def test_provider_executable_node_based_package_launcher_runs_with_derived_resources_only(tmp_path):
+    """The enclosing npm package directory is always derived, letting the
+    entry's sibling module load through `require()`. The entry's own
+    shebang interpreter (`node`, a real, unmocked resolution) is derived
+    too whenever it is not already reachable through the generated system
+    view -- e.g. an nvm-managed `node` on `PATH` is not under `/usr` and so
+    is derived, while a `/usr`-installed `node` is view-visible and derives
+    to nothing -- so this asserts containment, not host-dependent equality:
+    `derive_required_provider_resources` must derive at least the package
+    directory, on every host shape."""
+    if shutil.which('node') is None:
+        pytest.skip('no node interpreter available on this host')
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    (repo / '.git').mkdir()
+    package = tmp_path / 'install' / 'lib' / 'node_modules' / '@openai' / 'codex-cli'
+    package.mkdir(parents=True)
+    (package / 'lib.js').write_text("module.exports = 'dependency-value';\n")
+    real = package / 'bin' / 'codex.js'
+    real.parent.mkdir()
+    real.write_text("#!/usr/bin/env node\nconsole.log(require('../lib.js'));\n")
+    real.chmod(0o755)
+    entry = tmp_path / 'install' / 'bin' / 'codex'
+    entry.parent.mkdir(parents=True)
+    entry.symlink_to(os.path.relpath(real, entry.parent))
+
+    derived = derive_required_provider_resources((entry,))
+    assert package in derived, derived
+
+    scratch = Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)
+    boundary = validate(repo, [scratch], provider_executable_paths=(entry, *derived))
+    result = run(boundary, [str(entry)])
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == b'dependency-value\n'
+
+
+def test_provider_executable_node_based_package_launcher_fails_without_the_derived_package_directory(tmp_path):
+    """Necessity, not just sufficiency: withholding only the derived package
+    directory -- while still granting the entry's own symlink chain and
+    whatever interpreter grant `derive_required_provider_resources` itself
+    reports as required on this host, so the failure below isolates the
+    package directory and is not merely an unreachable interpreter -- leaves
+    the sibling module `require()`s unreachable, so the same real launch
+    fails inside the sandbox exactly as the accepted D9 residual describes."""
+    if shutil.which('node') is None:
+        pytest.skip('no node interpreter available on this host')
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    (repo / '.git').mkdir()
+    package = tmp_path / 'install' / 'lib' / 'node_modules' / 'codex-cli'
+    package.mkdir(parents=True)
+    (package / 'lib.js').write_text("module.exports = 'dependency-value';\n")
+    real = package / 'bin' / 'codex.js'
+    real.parent.mkdir()
+    real.write_text("#!/usr/bin/env node\nconsole.log(require('../lib.js'));\n")
+    real.chmod(0o755)
+    entry = tmp_path / 'install' / 'bin' / 'codex'
+    entry.parent.mkdir(parents=True)
+    entry.symlink_to(os.path.relpath(real, entry.parent))
+
+    derived = derive_required_provider_resources((entry,))
+    assert package in derived, derived
+    non_package_grants = tuple(path for path in derived if path != package)
+
+    scratch = Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)
+    boundary = validate(repo, [scratch], provider_executable_paths=(entry, *non_package_grants))
+    result = run(boundary, [str(entry)])
+    assert result.returncode != 0
+
+
+# -- WI-WFC-PROVIDER-BOUNDARY-005 --------------------------------------------
+#
+# The H009 broad review's own named coverage gap (WI-WFC-PROVIDER-BOUNDARY-004):
+# no committed regression repointed a provider-executable symlink between
+# validation and launch. These three cases close it with a real `bwrap`
+# launch: `validate()` and `run()`/`build_argv()` never share a cached
+# resolution, so the kernel actually execs whatever the entry currently
+# resolves to, never a resolution frozen at `validate()` time -- and a
+# repoint landing somewhere `validate()` has always refused is refused again,
+# fail-closed, rather than executed. The third case documents the layering
+# boundary this category relies on: content identity at a fixed path is the
+# Front Door's own job (`frontdoor.lifecycle._verify_identities_unchanged`),
+# never this one's -- see `tests/unit/test_lifecycle_controller.py`'s
+# `test_resolved_executable_through_a_symlink_entry_pins_the_dereferenced_target_not_the_entry`.
+
+def test_provider_executable_symlink_retargeted_between_validate_and_run_executes_the_new_target(tmp_path):
+    """An automatic provider update landing between preparation and
+    execution: the entry is repointed at a different, equally admissible
+    target after `validate()` has already run, before `run()` dispatches.
+    The kernel execs the newly checked target, never the stale one
+    `validate()` saw."""
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    (repo / '.git').mkdir()
+    first = tmp_path / 'install' / 'v1' / 'codex'
+    first.parent.mkdir(parents=True)
+    first.write_text('#!/bin/sh\necho first\n')
+    first.chmod(0o755)
+    second = tmp_path / 'install' / 'v2' / 'codex'
+    second.parent.mkdir(parents=True)
+    second.write_text('#!/bin/sh\necho second\n')
+    second.chmod(0o755)
+    entry = tmp_path / 'install' / 'bin' / 'codex'
+    entry.parent.mkdir(parents=True)
+    entry.symlink_to(first)
+    boundary = validate(
+        repo, [Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)],
+        provider_executable_paths=(entry,),
+    )
+
+    entry.unlink()
+    entry.symlink_to(second)
+
+    result = run(boundary, [str(entry)])
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == b'second\n'
+
+
+def test_provider_executable_symlink_retargeted_to_a_refused_location_fails_closed_before_dispatch(tmp_path):
+    """The fail-closed half of the same property: a repoint that lands
+    somewhere `validate()` has always refused -- here, inside the
+    repository -- is refused at `run()` exactly as if the operator had
+    named it directly. `validate()`'s earlier pass on the original target
+    carries no weight: nothing unchecked is ever bound or executed."""
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    (repo / '.git').mkdir()
+    real = tmp_path / 'install' / 'codex-real'
+    real.parent.mkdir(parents=True)
+    real.write_text('#!/bin/sh\necho real\n')
+    real.chmod(0o755)
+    forbidden = repo / 'forbidden-codex'
+    forbidden.write_text('#!/bin/sh\necho should-not-run\n')
+    forbidden.chmod(0o755)
+    entry = tmp_path / 'install' / 'bin' / 'codex'
+    entry.parent.mkdir(parents=True)
+    entry.symlink_to(real)
+    boundary = validate(
+        repo, [Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)],
+        provider_executable_paths=(entry,),
+    )
+
+    entry.unlink()
+    entry.symlink_to(forbidden)
+
+    with pytest.raises(BoundaryConfigurationError, match='overlaps the repository'):
+        run(boundary, [str(entry)])
+
+
+def test_provider_executable_same_path_content_replacement_executes_the_new_content(tmp_path):
+    """Content identity is deliberately not this layer's job: an in-place
+    rewrite at the same authorized path, between `validate()` and `run()`,
+    with no symlink involved, is bound and executed as-is -- the documented
+    boundary with the Front Door's own `executable_sha256` pin, which is the
+    one check that catches this (see `tests/unit/test_lifecycle_controller.py`)."""
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    (repo / '.git').mkdir()
+    binary = tmp_path / 'install' / 'codex'
+    binary.parent.mkdir(parents=True)
+    binary.write_text('#!/bin/sh\necho original\n')
+    binary.chmod(0o755)
+    boundary = validate(
+        repo, [Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)],
+        provider_executable_paths=(binary,),
+    )
+
+    binary.write_text('#!/bin/sh\necho replaced\n')
+    binary.chmod(0o755)
+
+    result = run(boundary, [str(binary)])
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == b'replaced\n'
 
 
 # -- BUG-WFC-BOUNDARY-REVIEW-ARTIFACT-AND-NESTED-CLAUDE -----------------------

@@ -67,9 +67,11 @@ codex -c "shell_environment_policy.set.PATH=\"$PATH\""
 ## Bubblewrap readiness
 
 For `bubblewrap`, consult the installed Runtime's requirements. See *Bubblewrap
-and qualified platform* in the quickstart for 0.1.0b2. Verify visibility of the
-provider CLI and its runtime in the view. To check `bwrap` and unprivileged user
-namespaces for 0.1.0b2, run its no-provider probe with the selected Runtime's Python:
+and qualified platform* in the quickstart for 0.1.0b2. An ordinary provider
+installation is covered automatically from the configured `--executable`;
+`WFC_BOUNDARY_PROVIDER_EXECUTABLE_PATHS` names a nonstandard one the Runtime
+cannot derive on its own. To check `bwrap` and unprivileged user namespaces
+for 0.1.0b2, run its no-provider probe with the selected Runtime's Python:
 
 ```shell
 "RUNTIME_PYTHON" -c 'from shutil import which; from workflow_coordinator.execution_boundary import probe_system_view; raise SystemExit(probe_system_view(which("bwrap") or "bwrap").returncode)'

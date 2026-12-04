@@ -62,9 +62,84 @@ Execution Boundary record] for its guarantees and standing. When selected,
 its private `/tmp` tmpfs is capped at 256 MiB per invocation (a scratch-abuse
 bound, stated here rather than left implicit), and it requires an
 operator-configured provider authentication location
-(`WFC_BOUNDARY_AUTHENTICATION_PATH`) and the provider CLI installed at a
-view-visible path; each unmet prerequisite is a named preflight refusal,
-never a silent fallback to unisolated dispatch.
+(`WFC_BOUNDARY_AUTHENTICATION_PATH`) and a provider CLI reachable inside the
+view -- either installed at a view-visible path, automatically covered by
+the narrow derivation below, or named explicitly through
+`WFC_BOUNDARY_PROVIDER_EXECUTABLE_PATHS` for a nonstandard case; each unmet
+prerequisite is a named preflight refusal, never a silent fallback to
+unisolated dispatch.
+
+The fourth designated external-mount kind
+(link:{operator-docs}/warm_storage/post-beta-planning/wfc_execution_boundary_planning_record.adoc#m7[M7]/link:{operator-docs}/warm_storage/post-beta-planning/wfc_execution_boundary_planning_record.adoc#m8[M8])
+has two distinct
+origins, both narrow, both read-only, and both checked by every guardrail
+below identically -- WI-WFC-PROVIDER-BOUNDARY-004 added the first so an
+*ordinary* supported installation needs no operator action at all:
+
+* **Automatic** (narrow, never operator-configured): the already-selected
+  `--executable`/adapter-binding's own resolved host path, when it does not
+  already resolve under `/usr`, `/bin`, `/sbin`, `/lib` or `/lib64` -- the
+  realistic shape a version manager (`nvm`, `fnm`), a user-local `npm`
+  prefix, or a native per-user install (for example `~/.local/bin/claude`)
+  actually produces. WFC additionally derives, from facts the resolved
+  entry's own final target already fixes -- never a general dependency
+  walk -- every safely-determinable required resource that entry itself
+  needs to actually run: a scripted entry's shebang interpreter (resolved
+  exactly as `execve(2)`/`env` would resolve it; skipped, not granted, when
+  it is itself already view-visible), and, when that final target's path
+  lies inside an `npm` `node_modules` directory, the enclosing package
+  directory, by npm's own fixed layout convention (`node_modules/<name>` or
+  the scoped `node_modules/@scope/<name>`) -- so a Node-based package
+  launcher's own sibling resources are reachable, without following what
+  that package itself `require()`s.
+* **Explicit** (visible, operator-authorized, for a nonstandard case the
+  automatic derivation above does not cover): `WFC_BOUNDARY_PROVIDER_EXECUTABLE_PATHS`,
+  an `os.pathsep`-separated list of absolute host paths (files or
+  directories) the operator names directly.
+
+Every entry of either origin, and each resource WFC itself derives from it,
+is read-only, and each may itself be a symlink -- WFC follows that chain
+itself, one host `readlink` at a time, bounded and cycle-safe, and recreates
+every hop inside the view so the exact entry resolves the same way it would
+on the host. Only the entry (and, for a directory, everything under it)
+becomes reachable; nothing else of the install tree, and no parent
+directory, is exposed. One entry's resolved hop or final target may lie
+inside another entry's directory -- the directory's own grant already
+reaches it, so this is a legitimate nesting, not a conflict (the realistic
+shape the automatic derivation above produces: the version-manager `bin`
+entry together with its derived enclosing `npm` package directory); only
+naming the exact same path twice is refused. Every *directory component*
+leading to the entry,
+each hop and the final target must already be its own canonical,
+non-symlinked path; a symlinked directory component is refused by name
+rather than silently resolved, because every guardrail below is checked
+against the literal path WFC is given, and a symlinked directory could
+otherwise make that literal path resolve to a different inode than the one
+actually checked. Only the named entry's own final component may be a
+symlink. Unlike `WFC_BOUNDARY_AUTHENTICATION_PATH`, this category is *not*
+the operator's unrestricted responsibility: WFC itself refuses an entry that
+is exactly the whole home directory (by its own canonical form, even when
+`$HOME` itself is reached through a symlink), exactly `~/.local`, or that
+passes through a reserved provider-configuration directory name (`.claude`,
+`.codex`) -- the one mount kind that must never become a side channel into
+provider settings or credentials. A narrower path inside either location
+(the actual install tree) is unaffected. Authentication stays a wholly
+separate decision; naming or deriving an executable here grants no read of
+provider configuration or credentials, and WFC never reads either on the
+operator's behalf.
+
+A CLI resolving outside the view at launch, and not covered by either
+origin of this category, is a named not-started refusal (see
+link:{operator-docs}/operator_manual/ch07_diagnostics/02_failure_modes.adoc[failure-mode
+diagnosis]). No version pinning across separate `wfc run`/`resume`
+invocations is required or enforced: a later invocation can pick up an
+updated installation at the same path, re-deriving and re-checking it from
+scratch. A required runtime dependency this narrow derivation cannot
+determine (for example an interpreter reached through anything other than a
+direct or `env`-indirected shebang) is not auto-discovered or auto-granted
+unless the operator also names it explicitly; it fails the same way inside
+the sandbox -- a visible, fail-closed availability failure, never a silent
+fallback and never a widened grant.
 
 `WFC_BOUNDARY_AUTHENTICATION_PATH` names an *explicit extension of the
 read authority* the dispatched provider process gets inside the view, bound

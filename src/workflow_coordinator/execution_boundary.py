@@ -79,6 +79,20 @@ RUN_STATE_FILE_NAMES = frozenset({
     'run.json', 'checkpoint.json', 'dispatch.json', 'execution-evidence.json', 'usage.json',
 })
 
+# Upper bound on the symlink chain a provider-executable path is followed
+# through (<<m7>>/<<m8>>'s fourth designated kind): a controlled, bounded
+# resolution done by this module itself, never ``Path.resolve()``, so a
+# cycle or an absurd chain is refused by name instead of hanging or silently
+# adopting whatever the host eventually resolves to.
+_MAX_PROVIDER_EXECUTABLE_SYMLINK_HOPS = 40
+
+# Directory/file names this module never exposes through the
+# provider-executable mount category, regardless of what an operator names:
+# these are provider *configuration* locations (credentials, settings), and
+# authentication is a separate, explicit decision (`readable_host_paths`),
+# never this one.
+RESERVED_PROVIDER_CONFIG_NAMES: frozenset[str] = frozenset({'.claude', '.codex'})
+
 # Read-only source masking a file-form `.git` (a linked worktree's or a
 # submodule's gitdir pointer). It is a live host inode, so a nested sandbox
 # -- Claude Code's own bwrap binds `<cwd>/.git` onto itself -- can bind the
@@ -127,6 +141,11 @@ class ValidatedBoundary:
     # grant is present (see stage()).
     staging_root: Path | None = None
     creatable: tuple[CreatableFile, ...] = ()
+    # The operator-selected provider-executable entries (<<m7>>/<<m8>>'s
+    # fourth designated kind): each may itself be a symlink; build_argv()
+    # recreates its whole chain and binds only the final file or directory
+    # read-only. See _resolve_host_symlink_chain().
+    provider_executable_paths: tuple[Path, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -252,6 +271,94 @@ def _creatable_anchor(repository: Path, target: Path) -> Path:
     raise BoundaryConfigurationError(f"creation grant target already exists: {target}")  # pragma: no cover
 
 
+def _resolve_host_symlink_chain(
+    entry: Path, *, max_hops: int = _MAX_PROVIDER_EXECUTABLE_SYMLINK_HOPS,
+) -> tuple[tuple[tuple[Path, str], ...], Path]:
+    """Walk ``entry`` through its own symlink chain, one host ``lstat``/
+    ``readlink`` at a time -- the controlled alternative to ``Path.resolve()``,
+    which this module never calls on an operator-supplied provider-executable
+    path. Returns every hop walked, in order (each hop's own absolute path
+    and its literal, unfollowed target string -- what build_argv() recreates
+    with ``--symlink``), and the final non-symlink path, which must be a
+    regular file or a directory. Refuses a cycle or a chain longer than
+    ``max_hops`` rather than hang or silently adopt an unbounded resolution.
+    """
+    if not entry.is_absolute():
+        raise BoundaryConfigurationError(f"provider executable path must be absolute: {entry}")
+    hops: list[tuple[Path, str]] = []
+    visited: set[Path] = set()
+    current = entry
+    for _ in range(max_hops):
+        try:
+            info = current.lstat()
+        except OSError as exc:
+            raise BoundaryConfigurationError(f"provider executable path cannot be inspected: {current}") from exc
+        if not stat.S_ISLNK(info.st_mode):
+            if not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)):
+                raise BoundaryConfigurationError(
+                    f"provider executable path is neither a regular file nor a directory: {current}")
+            return tuple(hops), current
+        if current in visited:
+            raise BoundaryConfigurationError(f"provider executable path has a circular symlink: {entry}")
+        visited.add(current)
+        raw_target = os.readlink(current)
+        target = PurePosixPath(raw_target)
+        next_path = Path(target) if target.is_absolute() else current.parent / target
+        hops.append((current, raw_target))
+        current = Path(os.path.normpath(str(next_path)))
+    raise BoundaryConfigurationError(
+        f"provider executable path has more than {max_hops} symlink hops: {entry}")
+
+
+def _check_canonical_directory_components(path: Path) -> None:
+    """Refuse a provider-executable path whose directory lies behind a
+    symlinked directory component (F001, WI-WFC-PROVIDER-BOUNDARY-003 H003).
+
+    Every other guardrail in this category -- the repository/system/mount
+    overlap checks and ``_check_provider_executable_not_broad`` -- is applied
+    to ``path`` as a literal string, while ``build_argv()`` hands that same
+    string to bwrap, which resolves it through the host kernel. If a
+    directory component of ``path`` is itself a symlink, the literal string
+    and the inode bwrap actually binds can diverge (a symlinked directory can
+    alias ``~/.local``, a reserved provider-configuration name, the
+    repository, or another mount). ``_resolve_host_symlink_chain`` only walks
+    each hop's own *last* component, so it does not catch this; this check
+    does, by requiring every directory component to already be its own
+    canonical form. The final component of ``path`` itself is deliberately
+    excluded: it may legitimately be a symlink (that is the chain
+    ``_resolve_host_symlink_chain`` walks and ``build_argv()`` recreates)."""
+    parent = path.parent
+    if Path(os.path.realpath(str(parent))) != parent:
+        raise BoundaryConfigurationError(
+            f"provider executable path has a symlinked directory component: {path}")
+
+
+def _check_provider_executable_not_broad(path: Path) -> None:
+    """Fail-closed guardrails specific to the provider-executable category
+    (never required of ``readable_host_paths``, whose breadth is the
+    operator's own responsibility, F3): refuse the whole home directory or
+    the whole ``~/.local`` named outright, and refuse any path passing
+    through a reserved provider *configuration* directory name. A narrower
+    path inside either location -- the actual install tree -- is unaffected.
+
+    ``home`` is ``Path.home()``'s own canonical form (WI-WFC-PROVIDER-
+    BOUNDARY-003 H005 non-blocking observation): every involved path this
+    category checks is already canonical by the time it reaches here
+    (``_check_canonical_directory_components`` runs first), so comparing it
+    against the literal, possibly-symlinked ``$HOME`` would let an operator
+    reach the same inode by naming its canonical form directly -- on a host
+    where ``$HOME`` itself is reached through a symlink, that canonical form
+    is a different string, and the literal comparison below would silently
+    miss it."""
+    home = Path(os.path.realpath(Path.home()))
+    if path in (home, home / '.local'):
+        raise BoundaryConfigurationError(
+            f"provider executable path must not be the whole home directory or ~/.local: {path}")
+    if set(path.parts) & RESERVED_PROVIDER_CONFIG_NAMES:
+        raise BoundaryConfigurationError(
+            f"provider executable path must not pass through a provider configuration directory: {path}")
+
+
 def _check_channel_not_run_state(channel: Path) -> None:
     try:
         with os.scandir(channel) as entries:
@@ -278,6 +385,7 @@ def validate(
     tmp_size_bytes: int = DEFAULT_TMP_SIZE_BYTES,
     staging_root: Path | None = None,
     creatable: Sequence[Path] = (),
+    provider_executable_paths: Sequence[Path] = (),
 ) -> ValidatedBoundary:
     executable = shutil.which(binary)
     if not executable or not os.path.isfile(executable) or not os.access(executable, os.X_OK):
@@ -418,6 +526,81 @@ def validate(
         destinations.append(dest)
         resolved_readable_host_paths.append(resolved)
 
+    # Provider-executable grant (<<m7>>/<<m8>>'s fourth designated kind,
+    # extended by WI-WFC-PROVIDER-BOUNDARY-003 and again by this Commission,
+    # which adds `derive_required_provider_resources` so the launcher can
+    # name a safely-determinable shebang interpreter or npm package
+    # directory alongside an entry, without this function knowing the
+    # difference): unlike every mount above, an entry here may itself be a
+    # symlink -- the one place this module performs its own controlled
+    # resolution rather than requiring an already-canonical real path. Every
+    # path the chain actually touches (the entry, each hop, and the final
+    # target) is checked exactly like an external mount source:
+    # outside the repository, outside the system roots, outside every other
+    # mount and designated path, outside the generated system view, and
+    # additionally never the whole home directory, ``~/.local``, or a
+    # reserved provider-configuration name -- narrower than
+    # ``readable_host_paths`` by design (F3 does not apply here). Every one of
+    # those checks is applied to the path as a literal string, so each must
+    # also have a canonical (non-symlinked) directory component
+    # (``_check_canonical_directory_components``): otherwise the literal
+    # string these checks see and the inode bwrap actually resolves and binds
+    # could diverge (F001, WI-WFC-PROVIDER-BOUNDARY-003 H003).
+    resolved_provider_executable_paths: list[Path] = []
+    _provider_executable_involved: list[Path] = []
+    _provider_executable_destinations: set[PurePosixPath] = set()
+    for candidate in provider_executable_paths:
+        entry = Path(candidate)
+        hops, final = _resolve_host_symlink_chain(entry)
+        involved: list[Path] = []
+        seen_in_entry: set[Path] = set()
+        for path in (entry, *(hop for hop, _ in hops), final):
+            if path not in seen_in_entry:
+                seen_in_entry.add(path)
+                involved.append(path)
+        for path in involved:
+            _check_canonical_directory_components(path)
+            _check_provider_executable_not_broad(path)
+            _check_no_overlap(path, repository, "provider executable path overlaps the repository")
+            for root in system_roots:
+                _check_no_overlap(path, root, "provider executable path overlaps a system mount")
+            for mount in checked:
+                if mount.source is not None:
+                    _check_no_overlap(path, mount.source, "provider executable path overlaps another mount's source")
+            if resolved_external_scratch is not None:
+                _check_no_overlap(path, resolved_external_scratch,
+                                   "provider executable path overlaps the external scratch root")
+            if resolved_provider_channel is not None:
+                _check_no_overlap(path, resolved_provider_channel,
+                                   "provider executable path overlaps the provider channel directory")
+            for already in resolved_readable_host_paths:
+                _check_no_overlap(path, already, "provider executable path overlaps the provider authentication path")
+            # Two entries of this one category may legitimately nest -- a
+            # directory entry's whole subtree, including another entry's
+            # own resolved hop or final target, is already reachable by
+            # design (ch01's "for a directory, everything under it"); an
+            # operator naming a package directory alongside the version-
+            # manager `bin` entry that resolves inside it (H002's own
+            # non-blocking suggestion, and exactly the shape
+            # `derive_required_provider_resources` now derives
+            # automatically) is containment, not an accidental double
+            # grant. Only a literal duplicate -- the same path named twice
+            # -- is refused, as a meaningless repetition.
+            if path in _provider_executable_involved:
+                raise BoundaryConfigurationError(f"provider executable paths name the same path twice: {path}")
+            dest = PurePosixPath(str(path))
+            if any(
+                (dest == other or dest in other.parents or other in dest.parents)
+                for other in destinations
+                if other not in _provider_executable_destinations
+            ):
+                raise BoundaryConfigurationError(f"provider executable destination overlaps another mount: {dest}")
+            _check_not_in_generated_system_view(dest, system_roots, context="provider executable path")
+            destinations.append(dest)
+            _provider_executable_involved.append(path)
+            _provider_executable_destinations.add(dest)
+        resolved_provider_executable_paths.append(entry)
+
     resolved_staging_root: Path | None = None
     if staging_root is not None:
         if Path(staging_root).is_symlink():
@@ -427,7 +610,8 @@ def validate(
             raise BoundaryConfigurationError("staging root must be a directory")
         for other, kind in ((resolved_external_scratch, "external scratch root"),
                             (resolved_provider_channel, "provider channel directory"),
-                            *((path, "provider authentication path") for path in resolved_readable_host_paths)):
+                            *((path, "provider authentication path") for path in resolved_readable_host_paths),
+                            *((path, "provider executable path") for path in _provider_executable_involved)):
             if other is not None:
                 _check_no_overlap(resolved_staging_root, other, f"staging root overlaps the {kind}")
 
@@ -436,6 +620,7 @@ def validate(
         resolved_provider_channel, bool(provider_channel_writable),
         tuple(resolved_readable_host_paths), tmp_size_bytes, resolved_staging_root,
         tuple(sorted(resolved_creatable, key=lambda item: str(item.target))),
+        tuple(sorted(resolved_provider_executable_paths, key=str)),
     )
 
 
@@ -453,6 +638,7 @@ def _revalidated(boundary: ValidatedBoundary) -> ValidatedBoundary:
         tmp_size_bytes=boundary.tmp_size_bytes,
         staging_root=boundary.staging_root,
         creatable=tuple(item.target for item in boundary.creatable),
+        provider_executable_paths=boundary.provider_executable_paths,
     )
     if revalidated.creatable != tuple(sorted(boundary.creatable, key=lambda item: str(item.target))):
         raise BoundaryConfigurationError(
@@ -483,6 +669,147 @@ def _staged_views(
 
 def _staged_view_path(staging_root: Path, index: int) -> Path:
     return staging_root / f"view-{index}"
+
+
+def provider_executable_targets(entries: Sequence[Path]) -> frozenset[Path]:
+    """Every host path a provider-executable grant makes reachable, at its
+    own path, inside a launch: each entry itself, every symlink hop it
+    chains through, and the final, non-symlink target. Lets a caller check
+    whether one specific resolved executable path is covered by the grant
+    without re-implementing `_resolve_host_symlink_chain`. Raises exactly
+    what `validate()` would raise for the same entries; it does not itself
+    narrow or widen what `validate()` accepts."""
+    reachable: set[Path] = set()
+    for entry in entries:
+        hops, final = _resolve_host_symlink_chain(entry)
+        reachable.add(entry)
+        reachable.update(hop for hop, _ in hops)
+        reachable.add(final)
+    return frozenset(reachable)
+
+
+# Bounded read of a provider-executable entry's possible shebang line,
+# matching the kernel's own binfmt_script limit in spirit (a fixed, small
+# prefix, never the whole file and never more than one line).
+_SHEBANG_HEADER_MAX_BYTES = 512
+
+# npm's own fixed install-layout convention: a package directory is named
+# either ``node_modules/<name>`` or, scoped, ``node_modules/@scope/<name>``.
+_NODE_MODULES_SEGMENT = 'node_modules'
+
+
+def _shebang_interpreter_token(path: Path) -> str | None:
+    """The literal interpreter token of ``path``'s shebang line, read
+    exactly as ``execve(2)`` itself would see it (a bounded prefix, first
+    line only) -- ``None`` when ``path`` does not start with ``#!`` or
+    cannot be read. For the ``env`` indirection form
+    (``#!/usr/bin/env NAME``) returns ``NAME``, so the caller resolves it
+    the same way ``env`` would."""
+    try:
+        with open(path, 'rb') as handle:
+            header = handle.read(_SHEBANG_HEADER_MAX_BYTES)
+    except OSError:
+        return None
+    if not header.startswith(b'#!'):
+        return None
+    line = header.split(b'\n', 1)[0][2:]
+    tokens = line.split()
+    if not tokens:
+        return None
+    first = tokens[0].decode('utf-8', 'surrogateescape')
+    if os.path.basename(first) == 'env' and len(tokens) > 1:
+        return tokens[1].decode('utf-8', 'surrogateescape')
+    return first
+
+
+def _resolve_shebang_interpreter(token: str) -> Path | None:
+    """Resolve one shebang interpreter token to an absolute host path,
+    exactly as the kernel (an absolute token) or ``env`` (a bare name,
+    searched on the Coordinator's own ``PATH`` -- never the confined
+    process's) would -- ``None`` when it cannot be resolved on this host."""
+    if not token:
+        return None
+    if '/' in token:
+        candidate = Path(token)
+        return candidate if candidate.is_absolute() and candidate.exists() else None
+    found = shutil.which(token)
+    return Path(found) if found else None
+
+
+def _npm_package_root(path: Path) -> Path | None:
+    """The npm package directory enclosing ``path``, by npm's own fixed
+    install-layout convention -- a single pattern match on ``path``'s own
+    components, never a dependency walk: it can only ever name the one
+    package ``path`` already lies inside, never anything that package
+    itself requires. ``None`` when ``path`` does not lie inside a
+    ``node_modules`` directory, or is itself the package root or above."""
+    parts = path.parts
+    for index, part in enumerate(parts):
+        if part != _NODE_MODULES_SEGMENT:
+            continue
+        name_index = index + 1
+        if name_index >= len(parts):
+            continue
+        if parts[name_index].startswith('@') and name_index + 1 < len(parts):
+            name_index += 1
+        if name_index >= len(parts) - 1:
+            continue  # path IS the package root (or above it); nothing further to derive
+        return Path(*parts[:name_index + 1])
+    return None
+
+
+def derive_required_provider_resources(entries: Sequence[Path]) -> tuple[Path, ...]:
+    """Every additional host path the given provider-executable entries need
+    beyond their own symlink chain, derived only from facts the final
+    (non-symlink) target of each chain already fixes -- never a general
+    dependency resolver, never HOME or a credential location:
+
+    * its shebang interpreter (the accepted D9 residual WI-WFC-PROVIDER-
+      BOUNDARY-003 recorded: a scripted launcher otherwise fails closed
+      inside the sandbox because its interpreter is unreachable), resolved
+      exactly as ``execve(2)``/``env`` would resolve it on this host;
+    * when its path lies inside an ``npm`` ``node_modules`` directory, the
+      enclosing package directory, by npm's own fixed layout convention --
+      so a package's own sibling resources (its ``package.json``, bundled
+      native binaries) are reachable, without following what that package
+      itself ``require()``s.
+
+    A candidate already reachable through the generated system view (the
+    whole-``/usr``/``/bin``/``/sbin``/``/lib``/``/lib64`` binds
+    `_system_view_args` always adds) is never returned: it needs no
+    provider-executable grant, and `validate()` itself refuses naming one
+    there as overlapping the generated system view.
+
+    Every path returned is otherwise unvalidated; `validate()` applies
+    every other guardrail of this category to it exactly as it does to an
+    operator-named entry -- this function only names candidates, never
+    authorizes them. Raises exactly what `_resolve_host_symlink_chain`
+    raises for an entry that cannot itself be resolved."""
+    system_roots = _system_roots()
+
+    def _view_visible(path: Path) -> bool:
+        # Compared by its own realpath, not the literal candidate: on a
+        # merged-/usr host `/bin` (among the roots) is itself a symlink to
+        # `/usr/bin`, which `_system_view_args` recreates as a symlink
+        # rather than a second bind, so a literal `/bin/sh` candidate is
+        # reachable precisely because its realpath already lies under the
+        # `/usr` bind -- not because `/bin` is separately one of the roots.
+        resolved = Path(os.path.realpath(path))
+        return any(resolved == root or root in resolved.parents for root in system_roots)
+
+    derived: set[Path] = set()
+    for entry in entries:
+        _, final = _resolve_host_symlink_chain(entry)
+        if final.is_file():
+            token = _shebang_interpreter_token(final)
+            if token:
+                interpreter = _resolve_shebang_interpreter(token)
+                if interpreter is not None and not _view_visible(interpreter):
+                    derived.add(interpreter)
+        package_root = _npm_package_root(final)
+        if package_root is not None and not _view_visible(package_root):
+            derived.add(package_root)
+    return tuple(sorted(derived))
 
 
 def requires_staging(boundary: ValidatedBoundary) -> bool:
@@ -933,6 +1260,20 @@ def build_argv(boundary: ValidatedBoundary, command: Sequence[str], *, status_fd
         args += ['--bind' if boundary.provider_channel_writable else '--ro-bind', channel, channel]
     for path in boundary.readable_host_paths:
         args += ['--ro-bind', str(path), str(path)]
+    # Provider-executable grant: each entry's own symlink chain (walked
+    # fresh here, exactly as validate() already walked and checked it) is
+    # recreated hop by hop with --symlink -- never followed on the host
+    # beyond that walk -- and only the final, non-symlink file or directory
+    # is actually bound, read-only, at its own real path.
+    provider_executable_mounts: dict[str, tuple[str, str]] = {}
+    for entry in boundary.provider_executable_paths:
+        hops, final = _resolve_host_symlink_chain(entry)
+        for hop_path, raw_target in hops:
+            provider_executable_mounts[str(hop_path)] = ('--symlink', raw_target)
+        provider_executable_mounts[str(final)] = ('--ro-bind', str(final))
+    for dest in sorted(provider_executable_mounts):
+        flag, source = provider_executable_mounts[dest]
+        args += [flag, source, dest]
     # Appended after the mounts loop so this bind always lands strictly after
     # the private /tmp tmpfs mount, regardless of that mount's position above.
     if boundary.external_scratch is not None:

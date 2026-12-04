@@ -1,0 +1,17 @@
+# Verify provider identity across preparation and launch
+
+Use the completed previous B candidate and its broad/focused review records on this committed baseline. The maintainer requires that an automatic provider update between preparation and execution cannot silently substitute a different executable from the one actually checked; no blanket run-long version pin is requested. The H009 broad review explicitly states that no committed regression repoints a provider-executable symlink between validation and launch. Close that concrete coverage gap with meaningful deterministic tests covering both symlink retargeting and same-path executable replacement at the relevant actual Front-Door-to-operator and mount/dispatch boundaries. Distinguish what the existing front-door hash pins, what operator preflight checks, which symlink target is mounted, what the provider actually executes, and any unavoidable race between final verification and kernel execution. Do not equate merely rechecking that a new target is an allowed path with proving it has the identity previously checked. The correct result can be a named fail-closed refusal or a new explicit check of the actual launched identity; never silently execute an unchecked replacement. Preserve legitimate provider updates for new launches and no run-long pin beyond existing requirements. If the requirement cannot be met within this bounded scope without a new trust boundary or major architecture, stop with concrete evidence and options rather than claim success.
+
+Retain the independently executed credential-free real Bubblewrap version smokes from the operator record: using the candidate automatic BoundaryGrant derivation, empty explicit grant list and the actual host executables, Claude /home/stefan/.local/bin/claude -> 2.1.322 and Codex /home/stefan/.nvm/versions/node/v22.23.2/bin/codex -> codex-cli 0.172.0 both returned exit 0. The automatically derived Codex grants were the codex entry, its Node executable and its @openai/codex package. Codex emitted a warning about read-only PATH aliases. These version smokes did not read credentials or test authenticated provider work. If unable to re-run from the worker environment, do not claim independent repetition. Add only necessary tests and minimal code changes, preserve previous security boundaries and documented skill budget. The broad reviewer must independently assess symlink race tests, actual execution identity, compatibility and the credibility of smoke evidence. No Git mutations by agent; return exact CommitIntent with WI-WFC-PROVIDER-BOUNDARY-005 and actual Hop ID in subject.
+
+## Acceptance
+
+Deterministic regression tests exercise symlink retarget and same-path replacement across actual relevant checks/launch; the selected checked identity cannot silently change; existing allowed updates remain available to new launches; no broader implicit mounts; all gates and independent security review pass. Real host version smokes remain honestly recorded with limitations.
+
+## Withheld authority
+
+No broad implicit host or credential access, no full-run version pin absent demonstrated necessity, no unrelated product changes, paid provider smoke, push, tag, release, runtime promotion, main integration or Git mutations by agents.
+
+## Default escalation
+
+Stop on material architecture/security tradeoff, unprovable guarantee or necessary out-of-scope change.
