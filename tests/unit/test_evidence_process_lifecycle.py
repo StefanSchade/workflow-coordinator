@@ -55,6 +55,20 @@ def _alive(pid: int) -> bool:
     return True
 
 
+def _wait_past_zombie_transition(pid: int) -> None:
+    """Tolerate the kernel's own, unstoppable zombie-transition bookkeeping
+    for a PID this test does not parent (and so cannot reap) after `observe`
+    has already blocked on `communicate()` until that descendant's SIGKILL-
+    triggered file-descriptor teardown produced EOF -- the signal itself is
+    not in question at the call sites below, only its last, scheduling-
+    dependent tail. A short bound tolerates that transient tail without
+    tolerating a genuinely still-running descendant.
+    """
+    bound = time.monotonic() + 2
+    while time.monotonic() < bound and _alive(pid):
+        time.sleep(0.02)
+
+
 # ---------------------------------------------------------------------------
 # P1: the runner's own group containment on a real timeout.
 # ---------------------------------------------------------------------------
@@ -104,6 +118,7 @@ def test_timeout_ends_a_sigterm_ignoring_descendant_and_drains_partial_output(tm
     # merely the harmless SIGTERM the leader alone would have obeyed.
     assert child_sentinel.exists(), "the descendant never started"
     child_pid = int(child_sentinel.read_text())
+    _wait_past_zombie_transition(child_pid)
     assert not _alive(child_pid)
 
 
@@ -669,6 +684,7 @@ def test_observe_fails_closed_and_ends_a_sigterm_ignoring_group_when_supervisor_
 
     assert child_sentinel.exists(), "the descendant never started"
     child_pid = int(child_sentinel.read_text())
+    _wait_past_zombie_transition(child_pid)
     assert not _alive(child_pid), (
         "a supervisor that cannot be confirmed armed must fail the command closed: the "
         "already-spawned group, including a SIGTERM-ignoring descendant, is ended rather "
