@@ -368,8 +368,16 @@ def test_append_genuinely_blocks_until_a_concurrent_read_all_releases_its_shared
     real_read_all_from_fd = J._read_all_from_fd
     reader_locked = threading.Event()
     release_reader = threading.Event()
+    reader_thread = threading.Thread(target=j.read_all)
 
     def slow_read_all_from_fd(descriptor, size):
+        # _repair_torn_tail (inside a concurrent append) reads through this
+        # same module global. Stalling every caller on release_reader would
+        # make the appender wait on this hook instead of on the real flock,
+        # so the 0.2 s assertion below would hold even with the lock
+        # deleted. Only the reader thread may be parked here.
+        if threading.get_ident() != reader_thread.ident:
+            return real_read_all_from_fd(descriptor, size)
         reader_locked.set()
         release_reader.wait(timeout=5.0)
         return real_read_all_from_fd(descriptor, size)
@@ -382,7 +390,6 @@ def test_append_genuinely_blocks_until_a_concurrent_read_all_releases_its_shared
         j.append("gamma", {})
         appended.set()
 
-    reader_thread = threading.Thread(target=j.read_all)
     reader_thread.start()
     assert reader_locked.wait(timeout=5.0), "the reader never reached its held-lock window"
 
