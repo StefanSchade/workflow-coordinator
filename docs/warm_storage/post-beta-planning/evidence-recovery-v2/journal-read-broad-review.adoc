@@ -1,0 +1,312 @@
+= Consistent journal reads during tail repair — independent broad review
+
+Independent, adversarial assessment of the committed read-consistency slice for
+the existing lifecycle journal, read against this Commission's task and
+acceptance text, observation `N9` of
+link:journal-broad-review.adoc#n9[`journal-broad-review.adoc`], and the
+published read/append contract in
+`src/workflow_coordinator/frontdoor/journal.py`. This record changes no product
+code and no test.
+
+WorkItem:: `WI-WFC-EVIDENCE-RECOVERY-JOURNAL-005`
+Run:: `RUN-5e604bfb3018426685f470009c3ba676`
+Hops recorded here:: `H002` (broad review, changes required)
+Baseline:: this Commission's task and acceptance text; `N9` in
+`journal-broad-review.adoc`; the journal's existing framing, repair and writer
+locking discipline (`journal.py`, `tests/unit/test_lifecycle_journal.py`,
+`tests/unit/test_evidence_journal_durability.py`); `persistence-checkpoint.adoc`
+(the `Journal.append` exposure row and the durability ordering rules O1, O2)
+Authority:: informative. This is a review record, not a contract. Finding state
+itself is dispositioned by the Coordinator.
+
+[[h002]]
+== Verdict — `H002`, broad review: changes required
+
+Invocation:: `INV-54dbee6bd8bb4e198413843133ae4758`
+Review base HEAD:: `65a076c52d6391d43110bf51a20a2fd7f019b3f2`
+Under review:: `9e23f86b..65a076c5` — one commit, `65a076c5`, two files:
+`frontdoor/journal.py` (+47/-10, all of it in `read_all` and the module/method
+docstrings) and `tests/unit/test_evidence_journal_durability.py` (+272/-5: five
+new tests and a rewritten assertion in
+`test_append_repairs_a_preexisting_torn_tail_before_writing_a_new_record`)
+Findings:: one new blocking Finding proposed (<<h002-b1>>) and six non-blocking
+observations (<<h002-nb>>). This Run projects no prior authoritative Finding
+state, so nothing is dispositioned here; `N9` above is cited as provenance, not
+as a current-Run Finding.
+
+*Changes required — for the test material only.* The production change is
+right, minimal and does what it claims: the premise reproduces, the fix closes
+it, corruption still fails closed, the record format, the write/fsync ordering
+and the writer lock are untouched, and I could not find a deadlock or a
+starvation path. What does not hold is the delivered *proof*. One of the two
+tests the implementing Hop presented as a direct, non-vacuity-checked proof of
+the serialization —
+`test_append_genuinely_blocks_until_a_concurrent_read_all_releases_its_shared_lock`
+(test file lines 351–403) — cannot fail for the reason it asserts: its own
+instrument stalls the appender it is supposed to observe. Deleting the entire
+shared lock from `read_all` leaves that test green. The operative direction of
+the fix — an in-flight reader holds a repairing `append` off — therefore has no
+test that fails without the lock, while the test's docstring, its assertion
+message and the commit message all state that it proves exactly that. The
+remedy is four lines and is demonstrated below.
+
+[[h002-premise]]
+=== The premise, independently reproduced without touching product code
+
+. *A reader really does read past the size it first saw.* `Path.read_bytes`
+  (the baseline `read_all`, `9e23f86b:journal.py:413-416`) does not stop at the
+  size it `fstat`ed: against a 64 MiB file being appended to by a separate
+  process, 12 of 12 `read_bytes` calls returned more bytes than the size
+  present when the call started. No hook, patch or fault injection — plain
+  CPython behavior.
+
+. *The resulting byte sequence is reported as corruption although the file was
+  healthy at every instant.* Pre-repair content (one complete record plus a
+  70-byte crash-torn tail, scanning to `['alpha']`) followed by the bytes a
+  repairing `append` wrote after truncating that tail (file then scanning to
+  `['alpha', 'gamma']`) gives 324 bytes that `_scan` refuses with
+  `JournalCorruptionError: ... missing record terminator`. That is `N9`'s
+  reported symptom, obtained from the two real on-disk states rather than from
+  a constructed buffer.
+
+. *How wide the window is, stated honestly.* Driving the baseline with real
+  processes and no in-process hooks — one process writing legitimate torn tails
+  under the journal's own exclusive `flock`, one process repairing and appending
+  through `Journal.append`, three processes looping `read_all` on a 624 KB
+  journal — produced 0 spurious refusals in 854 reads across 113 torn tails and
+  114 repairing appends.
+  The vulnerable interval is the microseconds between `readall`'s sized read and
+  its end-of-file confirmation, so a natural race needs far more attempts than
+  that to land. The defect is real (points 1 and 2); its *rate* under ordinary
+  load is low. This bounds severity; it does not excuse the shape, since the
+  refusal it produces is exactly the fail-closed path the product uses to stop.
+
+[[h002-fix]]
+=== What holds at `65a076c5`
+
+. *Two complementary mechanisms, not one.* `read_all` (`journal.py:416-453`)
+  now (a) reads a `fstat`-bounded byte count through the pre-existing
+  `_read_all_from_fd` helper, so it can never read past the size it saw, and
+  (b) holds a blocking shared `flock` on the journal file across that read, so
+  no `append` can truncate or write under it. (a) alone kills the specific
+  grow-splice of <<h002-premise>> 2; only (b) makes the documented guarantee —
+  the bytes are a single real on-disk state — true in general, because without
+  it a reader's prefix and suffix can still come from different states of the
+  same offsets. The docstring claims (b)'s guarantee, so (b) is load-bearing.
+
+. *Corruption still fails closed, and the scan is outside the lock.* `_scan` is
+  unchanged and now runs after the lock is released (`journal.py:450-453`), so
+  a refusal cannot hold the journal. Measured at HEAD: a digest-mismatching
+  record, a valid record behind an unreadable prefix, a torn payload and a torn
+  terminator all still raise `JournalCorruptionError`, and a subsequent
+  `append` is refused by the same check rather than blocked.
+
+. *Nothing else changed.* `append`, `_write_all`, `_repair_torn_tail`, the frame
+  format, the write→file-fsync→directory-fsync order and the per-checkout
+  ownership lock are byte-identical to `9e23f86b`. No new record kind, no schema,
+  no recovery policy, no configuration or runtime surface.
+
+. *No deadlock path exists today, and the hazard is bounded by inspection.*
+  Two descriptors on the same file conflict even inside one process (measured:
+  `LOCK_EX` on a second descriptor while `LOCK_SH` is held returns `EWOULDBLOCK`),
+  so a `read_all` nested inside `append`'s critical section would self-deadlock
+  with no timeout. There is no such path: `append`'s critical section calls only
+  `_repair_torn_tail`, `_scan`, `_record_bytes`, `_frame`, `_write_all` and
+  `os.fsync`, all module-local, and `_repair_torn_tail` reads through the
+  descriptor `append` already holds. All 30 journal-read call sites in
+  `frontdoor/{lifecycle,postrun,preservation}.py` are outside any journal lock;
+  `prepare_checkout.py:658` only tests existence and never reads content; no
+  Python signal handler in `src/` appends. Lock ordering against the ownership
+  lock cannot cycle either, since `try_acquire_lock` is non-blocking and
+  `append` never takes it. Descriptors are non-inheritable (`os.open` sets
+  `O_CLOEXEC`; verified), so no spawned engine child can carry the journal lock
+  past its creator.
+
+. *Readers do not starve the writer.* Six separate reader processes looping
+  `read_all` on a 40-record journal with a torn tail (≈2900 reads each over the
+  run) left the appender fully live: 322 appends in a 3 s window, mean latency
+  9 ms, maximum 18 ms, and the resulting sequence numbers were dense and ordered
+  (`1..362`, no gap, no duplicate). The committed real-process test
+  (lines 539–584) covers the same liveness question with one reader and a
+  bounded deadline.
+
+. *The lock is advisory, which is sufficient here.* Only callers that take it
+  are serialized, and every content read and every write of a journal file in
+  `src/` goes through `Journal`. Test-side byte surgery that appends directly is
+  deliberately outside that discipline and stays so.
+
+[[h002-b1]]
+=== Blocking: the hook test cannot fail for the reason it asserts
+
+`test_append_genuinely_blocks_until_a_concurrent_read_all_releases_its_shared_lock`
+patches the module-global `_read_all_from_fd` (line 377) to park the reader
+inside its locked window, then asserts that a concurrent repairing `append` has
+not completed 0.2 s later (line 392). But `_repair_torn_tail` reads through that
+same module global, so the appender enters the test's own hook and waits on the
+same `release_reader` event. The assertion is satisfied by the instrument, not
+by the lock.
+
+Measured four ways, with the shared lock as the only variable:
+
+[cols="3,2,3",options="header"]
+|===
+|Variant of `read_all` |Journal durability module |Interpretation
+
+|As committed
+|23 of 23 pass
+|—
+
+|`fcntl.flock(..., LOCK_SH)` and its `LOCK_UN` deleted, everything else
+identical
+|22 of 23 pass; the only failure is
+`test_read_all_genuinely_blocks_until_a_concurrent_append_releases_its_exclusive_lock`
+(line 406)
+|The lock's *existence* is covered, by that one test only. The test under
+discussion stays green with the fix removed.
+
+|Lock narrowed to the `fstat` and released before the read — the reader reads
+unlocked again
+|23 of 23 pass
+|No committed test covers the direction the fix is for: an in-flight reader
+holding a repairing `append` off.
+
+|Pre-fix baseline `9e23f86b`
+|21 of 23 pass
+|Both hook tests fail, but this one fails at
+`assert reader_locked.wait(...)` — the patched helper is not called at all in
+the baseline — not at the assertion it is written to make.
+|===
+
+Instrumenting the lock-removed variant with the test's own scenario shows the
+mechanism directly: within the 0.2 s window the hook is entered by
+`['reader', 'appender']` and `appended.is_set()` is `False` at exactly the
+moment the test asserts it. At HEAD the hook is entered by `['reader']` only,
+because the appender is parked on the `flock` instead. Same assertion outcome,
+opposite mechanism; the test cannot tell them apart.
+
+*Feasible remedy, verified.* Gate the stall on the reader thread: record the
+reader thread's `threading.get_ident()` before calling `read_all` and have
+`slow_read_all_from_fd` park only that thread, passing every other caller
+straight through to the real helper. Four lines, no new helper, no change to
+`journal.py`. Prototyped against an unmodified copy of the test file: 5 of 5
+repeats pass at HEAD, and the lock-removed variant fails at the intended
+assertion with the intended message ("a repairing append completed while
+read_all still held the shared lock").
+
+*Not claimed.* I did not construct a reader-visible wrong answer from the
+narrowed-lock variant: in 20 forced-split trials its prefix/suffix mixtures all
+degraded to a benign "looks torn" view, because the `fstat`-bounded read keeps
+the mixture inside the old size. The blocking issue is not "the product is
+broken" — it is that the delivered test asserts a guarantee it cannot observe,
+and the one guarantee direction the fix exists for is consequently unverified
+while the committed text says it is proved.
+
+[[h002-flaky]]
+=== The prior intermittent baseline failure: diagnosis independently confirmed
+
+The replaced assertion in
+`test_append_repairs_a_preexisting_torn_tail_before_writing_a_new_record` was
+`path.stat().st_size < size_with_garbage + len(frame)`, where `frame` was the
+synthesized *beta* frame and never the record actually appended. After a
+correct repair the file is exactly `len(alpha_frame) + len(gamma_frame)`, so the
+assertion reduced to `len(gamma_frame) < len(beta_frame) + 3`, a margin that
+depends only on how `json.dumps` happens to render two independent
+`time.time()` floats (shortest-round-trip `repr`, variable length) plus the one
+extra character in `"gamma"` over `"beta"`.
+
+Measured over 50 000 trials of the two frame constructions: the margin
+`len(beta_frame) + 3 - len(gamma_frame)` was `2` in 32 299 cases but reached
+`0` in 706, `-1` in 83 and `-2` in 9 — 798 of 50 000, *1.60 %*, in which a
+perfectly correct repair fails the old assertion. That matches the implementing
+Hop's reported ≈2 % (59 of 3000) and confirms its explanation as measurement
+rather than speculation: the failure was an artifact of the oracle, not of the
+repair. No production defect is implicated, and none was changed for it.
+
+The replacement is both exact and stronger — it reconstructs each frame from the
+`JournalRecord` that `append` returned (real `seq`, real `ts`, byte-identical
+because `_record_bytes` is deterministic) and demands the file be *exactly*
+`alpha + gamma` with nothing else. 300 consecutive repeats of that test passed.
+
+[[h002-nb]]
+=== Non-blocking observations — `H002`
+
+. *Three of the five new tests do not discriminate the fix.*
+  `test_concurrent_readers_never_observe_a_spliced_torn_tail_repair` (456),
+  `test_a_real_concurrent_process_repairing_and_appending_is_never_seen_as_corrupt_by_a_reader`
+  (539) and `test_read_all_releases_its_lock_after_a_corruption_refusal` (503)
+  all pass unchanged against the pre-fix baseline, as <<h002-premise>> 3
+  predicts for a natural race. They are worth keeping — the real-process one is
+  the suite's only cross-process liveness check, and the refusal one guards a
+  future refactor that would scan under the lock — but they are symptom-absence
+  checks, not regression detectors, and the record should not count them as
+  proof of the serialization.
+
+. *`read_all` now raises where it used to return `()`.* `Path.exists()` swallows
+  `ENOTDIR` and `ELOOP`; `os.open` does not. Measured difference between
+  `9e23f86b` and HEAD: a journal path whose parent component is a regular file
+  now raises `NotADirectoryError`, and a self-referential symlink now raises
+  `OSError: [Errno 40]`, where both previously read as "no journal yet, no
+  records". Everything a caller can actually reach is unchanged (missing file,
+  missing parent directory, empty file, healthy records, a directory, an
+  unreadable file, and every corruption shape all behave identically). The new
+  direction is the safer one — "no records" is the more dangerous answer for a
+  resume — but, like `N7` in the prior review, it surfaces as a bare `OSError`
+  rather than a `JournalError`. Recorded for whoever next owns this module.
+
+. *The self-deadlock hazard is now one call away and nothing marks it.* By
+  <<h002-fix>> 4 the hazard is unreachable today, but the thing that keeps it
+  unreachable is a property of `append`'s critical section that no test asserts
+  and only the docstring states. A future helper that reads the journal "just to
+  check something" from inside `append` would hang with no diagnostic. Not
+  proposed as a requirement; noted because the cost of discovering it later is
+  a silent hang.
+
+. *The new child process locates the package by relative path.*
+  `test_a_real_concurrent_process_...` builds its child script with
+  `sys.path.insert(0, Path("src").resolve())` (line 561), which assumes the
+  working directory is the repository root, whereas the pre-existing
+  `test_a_real_process_kill_mid_append_is_safely_recovered` (763) relies on the
+  inherited environment. Under `make test` both work, and the new form degrades
+  gracefully (a nonexistent path on `sys.path` falls through to the installed
+  package), so this is consistency, not breakage.
+
+. *The committed test docstring forward-references this document* for the
+  reproduced failure rate of the de-flaked assertion. <<h002-flaky>> supplies
+  it, so the reference resolves; a reader following it finds a measured rate,
+  not a claim.
+
+. *The docstrings now carry a long rationale for a fourteen-line method.*
+  `read_all`'s
+  docstring is longer than the whole locking change and restates what the module
+  docstring already says two paragraphs above. Nothing in it is wrong, and this
+  repository deliberately documents invariants at the seam, so this is noted as
+  a maintenance cost, not a defect: the module-level paragraph is the better home
+  for the CPython buffered-I/O detail, and the method could keep the two
+  sentences that state its own contract.
+
+=== Gates and what this review could not execute
+
+Trusted evidence (`lint`, `format-check`, `task-check`, `docs-render`) is
+Coordinator-owned and executed separately; nothing in this record substitutes
+for it. `pytest` is not installed in this worktree and no network was available
+to obtain it, so every measurement above was taken by importing the committed
+test modules and calling their test functions directly through a disposable
+non-`pytest` harness (a minimal `monkeypatch`/`raises` stand-in and a
+`tmp_path`/`parametrize` driver) kept outside the committed tree, together with
+purpose-written probes run against unmodified copies of `journal.py` from
+`9e23f86b`, from HEAD, and from HEAD with the shared lock removed or narrowed.
+Those are agent-local exploratory results, not trusted evidence. Both journal
+modules were run eight times through that harness at HEAD (184 of 184 and 136 of
+136 individual cases) with no flake; the journal-consuming lifecycle modules
+(`test_preservation_lifecycle.py`, `test_mechanical_recovery_lifecycle.py`,
+`test_lifecycle_crash_matrix.py`) could not be run at all, because they need
+`conftest` fixtures such as `state_home` that the harness does not provide —
+that is a harness limitation, not a result. `ruff` is likewise
+absent: checked statically instead, the commit adds no import to either file,
+`select = ["F"]` means no style rule applies, and `line-length = 100` reaches
+only `ruff format --check`'s explicit file list, which includes neither file. The
+one line the commit adds that exceeds 100 characters (test file `535`, 103) is
+therefore outside every configured gate, as are the three pre-existing ones
+(`journal.py:155` and `:316`, test file `195`). `asciidoctor` is present and this
+document renders clean under the repository's own `scripts/wfc_docs_render.py`
+invocation.
