@@ -200,22 +200,43 @@ def test_append_repairs_a_preexisting_torn_tail_before_writing_a_new_record(tmp_
     """Simulate a previous crash that left a torn (non-final, by construction
     of this test) record on disk, then append through the normal API: the
     garbage must be truncated away first, so the new record never lands
-    directly after it (which would reproduce the silent-loss shape above)."""
+    directly after it (which would reproduce the silent-loss shape above).
+
+    The exact final size is checked against the *actual* new frame
+    (reconstructed from the ``JournalRecord`` ``append`` returns, so it uses
+    the real ``seq``/``ts`` that were actually written) rather than against
+    some other, unrelated record's frame: comparing to an unrelated frame
+    was the prior version of this test, and it was intermittently flaky,
+    because ``json.dumps`` renders a ``float`` timestamp with Python's
+    shortest-round-trip ``repr``, whose length varies by a few characters
+    from one call to ``time.time()`` to the next. That made the garbage-sized
+    margin this test compared against occasionally too small by sheer
+    timestamp-length coincidence, independent of whether the repair was
+    correct. See ``docs/warm_storage/post-beta-planning/evidence-recovery-v2/
+    journal-read-broad-review.adoc`` for the reproduced failure rate."""
 
     path = tmp_path / "journal.jsonl"
     j = J.Journal(path)
-    j.append("alpha", {"x": 1})
+    alpha_record = j.append("alpha", {"x": 1})
+    alpha_frame_length = len(J._frame(J._record_bytes(
+        alpha_record.kind, alpha_record.data, seq=alpha_record.seq, ts=alpha_record.ts,
+    )))
 
     frame = J._frame(J._record_bytes("beta", {"y": 2}, seq=2, ts=time.time()))
     with open(path, "ab") as handle:
         handle.write(frame[:3])
         handle.flush()
         os.fsync(handle.fileno())
-    size_with_garbage = path.stat().st_size
 
-    j.append("gamma", {"z": 3})
+    gamma_record = j.append("gamma", {"z": 3})
+    gamma_frame_length = len(J._frame(J._record_bytes(
+        gamma_record.kind, gamma_record.data, seq=gamma_record.seq, ts=gamma_record.ts,
+    )))
 
-    assert path.stat().st_size < size_with_garbage + len(frame)
+    assert path.stat().st_size == alpha_frame_length + gamma_frame_length, (
+        "the torn 3-byte garbage must be fully truncated away, leaving exactly "
+        "the alpha and gamma frames and nothing else"
+    )
     records = J.Journal(path).read_all()
     assert [(record.kind, record.seq) for record in records] == [("alpha", 1), ("gamma", 2)]
 
@@ -315,6 +336,252 @@ def test_second_appender_genuinely_blocks_until_the_first_releases_the_journal_l
     assert [(record.kind, record.seq) for record in records] == [
         ("alpha", 1), ("slow", 2), ("fast", 3),
     ]
+
+
+# --------------------------------------------------------------------------
+# read_all() versus a concurrent repairing append: before the fix, an
+# unlocked read_all could straddle a repairing append's truncate-then-write
+# and observe a splice of the pre-repair and post-repair bytes -- a state
+# the file was never actually in -- which could raise a spurious
+# JournalCorruptionError on a perfectly healthy journal (N9 in
+# journal-broad-review.adoc). read_all now takes the same file's lock,
+# shared rather than exclusive, for the whole of its own read.
+# --------------------------------------------------------------------------
+
+def test_append_genuinely_blocks_until_a_concurrent_read_all_releases_its_shared_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    """Prove the serialization directly, not merely the absence of symptoms:
+    hold ``read_all`` inside its locked read, confirm a concurrent repairing
+    ``append`` genuinely cannot proceed meanwhile, then release and confirm
+    the append completes correctly afterward."""
+
+    path = tmp_path / "journal.jsonl"
+    j = J.Journal(path)
+    j.append("alpha", {})
+    tail_frame = J._frame(J._record_bytes("torn", {}, seq=2, ts=time.time()))
+    with open(path, "ab") as handle:
+        handle.write(tail_frame[: len(tail_frame) - 7])
+        handle.flush()
+        os.fsync(handle.fileno())
+
+    real_read_all_from_fd = J._read_all_from_fd
+    reader_locked = threading.Event()
+    release_reader = threading.Event()
+
+    def slow_read_all_from_fd(descriptor, size):
+        reader_locked.set()
+        release_reader.wait(timeout=5.0)
+        return real_read_all_from_fd(descriptor, size)
+
+    monkeypatch.setattr(J, "_read_all_from_fd", slow_read_all_from_fd)
+
+    appended = threading.Event()
+
+    def repair_append():
+        j.append("gamma", {})
+        appended.set()
+
+    reader_thread = threading.Thread(target=j.read_all)
+    reader_thread.start()
+    assert reader_locked.wait(timeout=5.0), "the reader never reached its held-lock window"
+
+    appender_thread = threading.Thread(target=repair_append)
+    appender_thread.start()
+    time.sleep(0.2)
+    assert not appended.is_set(), (
+        "a repairing append completed while read_all still held the shared lock"
+    )
+
+    release_reader.set()
+    reader_thread.join(timeout=5.0)
+    appender_thread.join(timeout=5.0)
+    monkeypatch.undo()
+
+    assert appended.is_set()
+    records = J.Journal(path).read_all()
+    assert [(record.kind, record.seq) for record in records] == [("alpha", 1), ("gamma", 2)]
+
+
+def test_read_all_genuinely_blocks_until_a_concurrent_append_releases_its_exclusive_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    """The reverse direction: a ``read_all`` that starts while an ``append``
+    holds the file's exclusive lock for its repair-then-write critical
+    section must wait for it, not race it."""
+
+    path = tmp_path / "journal.jsonl"
+    j = J.Journal(path)
+    j.append("alpha", {})
+
+    real_record_bytes = J._record_bytes
+    appender_locked = threading.Event()
+    release_appender = threading.Event()
+
+    def slow_record_bytes(kind, data, *, seq, ts):
+        if kind == "slow":
+            appender_locked.set()
+            release_appender.wait(timeout=5.0)
+        return real_record_bytes(kind, data, seq=seq, ts=ts)
+
+    monkeypatch.setattr(J, "_record_bytes", slow_record_bytes)
+
+    appender_thread = threading.Thread(target=lambda: j.append("slow", {}))
+    appender_thread.start()
+    assert appender_locked.wait(timeout=5.0), "the appender never reached its held-lock window"
+
+    read_done = threading.Event()
+    result: dict[str, list[tuple[str, int]]] = {}
+
+    def do_read():
+        result["records"] = [(record.kind, record.seq) for record in j.read_all()]
+        read_done.set()
+
+    reader_thread = threading.Thread(target=do_read)
+    reader_thread.start()
+    time.sleep(0.2)
+    assert not read_done.is_set(), (
+        "read_all completed while append still held its exclusive lock"
+    )
+
+    release_appender.set()
+    appender_thread.join(timeout=5.0)
+    reader_thread.join(timeout=5.0)
+    monkeypatch.undo()
+
+    assert read_done.is_set()
+    assert result["records"] == [("alpha", 1), ("slow", 2)]
+
+
+def test_concurrent_readers_never_observe_a_spliced_torn_tail_repair(tmp_path: Path):
+    """Stress the actual public API: many real concurrent ``read_all`` calls
+    racing a single repairing ``append`` must never raise
+    ``JournalCorruptionError`` on what is, on disk, always either the
+    pre-repair or the post-repair healthy state -- never a splice of the
+    two -- across many attempts."""
+
+    for attempt in range(25):
+        path = tmp_path / f"journal-{attempt}.jsonl"
+        j = J.Journal(path)
+        j.append("alpha", {})
+        tail_frame = J._frame(J._record_bytes("torn", {}, seq=2, ts=time.time()))
+        with open(path, "ab") as handle:
+            handle.write(tail_frame[: len(tail_frame) - 7])
+            handle.flush()
+            os.fsync(handle.fileno())
+
+        errors: list[BaseException] = []
+        errors_lock = threading.Lock()
+
+        def reader() -> None:
+            try:
+                for _ in range(10):
+                    J.Journal(path).read_all()
+            except BaseException as error:  # noqa: BLE001 - surfaced via the assertion below
+                with errors_lock:
+                    errors.append(error)
+
+        def appender() -> None:
+            try:
+                j.append("gamma", {})
+            except BaseException as error:  # noqa: BLE001
+                with errors_lock:
+                    errors.append(error)
+
+        threads = [threading.Thread(target=reader) for _ in range(3)]
+        threads.append(threading.Thread(target=appender))
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=5.0)
+
+        assert errors == [], f"attempt {attempt}: {errors}"
+        records = J.Journal(path).read_all()
+        assert [(record.kind, record.seq) for record in records] == [("alpha", 1), ("gamma", 2)]
+
+
+def test_read_all_releases_its_lock_after_a_corruption_refusal(tmp_path: Path):
+    """A ``read_all`` that fails closed on genuine corruption must still
+    release its shared lock -- otherwise one corrupt-looking read could
+    permanently stall every future ``append`` of the same journal."""
+
+    path = tmp_path / "journal.jsonl"
+    j = J.Journal(path)
+    j.append("alpha", {"x": 1})
+    raw = bytearray(path.read_bytes())
+    first_space = raw.index(b" ")
+    second_space = raw.index(b" ", first_space + 1)
+    raw[second_space + 3] ^= 0xFF
+    path.write_bytes(bytes(raw))
+
+    with pytest.raises(J.JournalCorruptionError):
+        J.Journal(path).read_all()
+
+    # A fresh append must not be blocked by a lock the failed read neglected
+    # to release; it is still refused, but by the same corruption check, not
+    # by a stuck lock -- confirmed by bounding the attempt with a timeout.
+    done = threading.Event()
+
+    def try_append() -> None:
+        try:
+            j.append("beta", {})
+        except J.JournalCorruptionError:
+            pass
+        finally:
+            done.set()
+
+    thread = threading.Thread(target=try_append)
+    thread.start()
+    assert done.wait(timeout=5.0), "append never returned -- the failed read's lock was never released"
+    thread.join(timeout=5.0)
+
+
+def test_a_real_concurrent_process_repairing_and_appending_is_never_seen_as_corrupt_by_a_reader(
+    tmp_path: Path,
+):
+    """Real multi-process concurrency, not only threads (the deployment
+    shape: separate processes, separate open file descriptions). A
+    separate, independently-launched process repairs a torn tail and
+    appends while this process busy-polls ``read_all``; the reader must
+    never raise ``JournalCorruptionError`` on what is, on disk, always a
+    genuinely healthy state, and the appending process must not be made to
+    wait on the reader indefinitely."""
+
+    path = tmp_path / "journal.jsonl"
+    j = J.Journal(path)
+    j.append("alpha", {})
+    tail_frame = J._frame(J._record_bytes("torn", {}, seq=2, ts=time.time()))
+    with open(path, "ab") as handle:
+        handle.write(tail_frame[: len(tail_frame) - 7])
+        handle.flush()
+        os.fsync(handle.fileno())
+
+    child_script = f"""
+import sys, time
+sys.path.insert(0, {str(Path("src").resolve())!r})
+from pathlib import Path
+from workflow_coordinator.frontdoor import journal as J
+
+time.sleep(0.2)
+J.Journal(Path({str(path)!r})).append("gamma", {{}})
+"""
+    child = subprocess.Popen([sys.executable, "-c", child_script])
+    try:
+        seen_counts: set[int] = set()
+        deadline = time.time() + 10
+        while child.poll() is None and time.time() < deadline:
+            records = J.Journal(path).read_all()  # must never raise
+            seen_counts.add(len(records))
+        child.wait(timeout=10)
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=10)
+
+    assert child.returncode == 0, "the appending child process did not exit cleanly"
+    assert seen_counts <= {1, 2}, f"an impossible record count was observed: {seen_counts}"
+    records = J.Journal(path).read_all()
+    assert [(record.kind, record.seq) for record in records] == [("alpha", 1), ("gamma", 2)]
 
 
 def test_concurrent_appenders_never_lose_a_record_across_a_repaired_torn_tail(

@@ -43,13 +43,20 @@ journal file itself for the entire read-repair-write critical section, on
 the one descriptor used for all three steps; every call to ``append`` takes
 the same lock, so two writers can never observe or mutate the file at the
 same time and the "only the last record may be torn" invariant is actually
-true, not merely checked, while repair runs. Should a
-torn-and-then-appended-past state still reach a reader
-(for instance a file produced before this discipline existed, or inspected
-mid-repair), ``read_all`` fails closed: it will not silently drop what looks
-like a torn prefix if a fully valid, digest-matching record is recoverable
-anywhere later in the same unparsed tail, since an ordinary crash can never
-produce durable, verifiable bytes *after* the point it cut a write short.
+true, not merely checked, while repair runs. ``read_all`` takes the same
+file's lock too, shared rather than exclusive, for the whole of its own
+read; a shared lock still lets any number of readers run together, but it
+blocks until no ``append`` is inside its repair-then-write critical section,
+and it blocks a later ``append`` from starting until the read is done. Before
+this, a reader's read could straddle a repairing ``append`` -- the read is
+not guaranteed to be one ``os.read`` either -- and come back a splice of the
+pre-repair and post-repair bytes, a state the file was never actually in.
+Should a torn-and-then-appended-past state still reach a reader (for
+instance a file produced before this discipline existed), ``read_all`` fails
+closed: it will not silently drop what looks like a torn prefix if a fully
+valid, digest-matching record is recoverable anywhere later in the same
+unparsed tail, since an ordinary crash can never produce durable, verifiable
+bytes *after* the point it cut a write short.
 """
 
 from __future__ import annotations
@@ -408,11 +415,41 @@ class Journal:
 
     def read_all(self) -> tuple[JournalRecord, ...]:
         """Replay every durable record; see ``_scan`` for the precise rule
-        distinguishing a silently-dropped torn tail from reported corruption."""
+        distinguishing a silently-dropped torn tail from reported corruption.
 
-        if not self.path.exists():
+        Takes a blocking, shared ``flock`` on the journal file for the
+        duration of the read. Before this, nothing stopped a repairing
+        ``append`` (which truncates a torn tail, then writes a new frame)
+        from running *while* an unlocked reader's read of the file was still
+        in flight; the read can take more than one ``os.read`` internally
+        (CPython's buffered I/O sizes the read from an initial ``fstat``
+        and loops if that undershoots), so a reader could observe some bytes
+        from before the repair and some from after, a splice neither state
+        of the file ever actually was. The shared lock closes that: it
+        blocks until no ``append`` holds the file's exclusive lock, and an
+        ``append`` that starts afterward blocks until this read (and every
+        other concurrent shared-lock reader) releases, so the bytes read
+        here are always a single, real on-disk state -- never a splice of
+        two. A shared lock still lets any number of concurrent readers
+        proceed together; only a writer excludes them. Nothing in ``append``
+        calls back into ``read_all`` (it reads through its own already-held
+        descriptor via ``_read_all_from_fd``), so this cannot deadlock
+        against ``append``'s own exclusive lock.
+        """
+
+        try:
+            descriptor = os.open(self.path, os.O_RDONLY)
+        except FileNotFoundError:
             return ()
-        raw = self.path.read_bytes()
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_SH)
+            try:
+                size = os.fstat(descriptor).st_size
+                raw = _read_all_from_fd(descriptor, size)
+            finally:
+                fcntl.flock(descriptor, fcntl.LOCK_UN)
+        finally:
+            os.close(descriptor)
         return _scan(raw, source=self.path).records
 
     def latest(self, kinds: tuple[str, ...] | None = None) -> JournalRecord | None:
