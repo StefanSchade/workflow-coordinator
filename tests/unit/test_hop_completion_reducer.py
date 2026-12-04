@@ -128,10 +128,12 @@ def test_an_unknown_value_is_refused():
         _parse(_profile_document(evidence_inconclusive="retry"))
 
 
-def test_no_offered_program_declares_the_key():
-    """S-4 is where ``robust@v2`` would. Until then, every Commission the
-    consumer compiler can produce keeps ``stop``, which is today's behaviour
-    (decision D17 is what makes that enough)."""
+def test_v1_programs_keep_stop_and_robust_v2_declares_reconcile_on_every_phase():
+    """``simple@v1`` and ``robust@v1`` keep ``stop`` unchanged (decision D17
+    is what makes that enough; the D17 regression this guards). S-4,
+    WI-WFC-EVIDENCE-RECOVERY-S4-002: ``robust@v2`` is the first and, today,
+    only offered program that declares ``evidence_inconclusive: reconcile``,
+    and it does so on every one of its phases."""
 
     from workflow_coordinator.commissioning import _consumer_program_template
 
@@ -139,6 +141,10 @@ def test_no_offered_program_declares_the_key():
         template = _consumer_program_template(*program)
         for phase_data in template["phases"].values():
             assert "evidence_inconclusive" not in phase_data
+
+    template = _consumer_program_template("robust", "v2")
+    for phase_data in template["phases"].values():
+        assert phase_data["evidence_inconclusive"] == "reconcile"
 
 
 # --------------------------------------------------------------------------

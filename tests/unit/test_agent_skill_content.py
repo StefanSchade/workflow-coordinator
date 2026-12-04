@@ -664,6 +664,15 @@ SKQ_TOTAL_GROWTH_BUDGET = 1071
 # SKILL.md itself does not grow, so its own budget is untouched.
 PHASE_MODEL_CHOICE_TOTAL_ALLOWANCE = 49
 
+# WI-WFC-EVIDENCE-RECOVERY-S4-002: its own named allowance, for the same
+# reason as the one above. The whole allowance is the exact measured cost of
+# naming `robust@v2` and stating its Worker-side evidence and self-repair
+# route in references/commission.md (+88 words) and stating the third
+# `wfc resume` recovery class and the restart-safe evidence-command contract
+# in references/stops-and-evidence.md (+162 words). SKILL.md and setup.md do
+# not grow, so their own budgets are untouched.
+S4_EVIDENCE_RECOVERY_TOTAL_ALLOWANCE = 250
+
 LEVEL1_CHAPTER = (
     ROOT / "docs/operator_manual/ch10_level1_orchestration/01_operating_pattern.adoc"
 )
@@ -909,7 +918,10 @@ def test_skill_size_stays_inside_the_slice_skq_budget():
     total_words = sum(_word_count(path) for path in ALL_SKILL_FILES)
     assert skill_words <= SKQ_BASELINE_SKILL_WORDS + SKQ_SKILL_GROWTH_BUDGET, skill_words
     assert total_words <= (
-        SKQ_BASELINE_TOTAL_WORDS + SKQ_TOTAL_GROWTH_BUDGET + PHASE_MODEL_CHOICE_TOTAL_ALLOWANCE
+        SKQ_BASELINE_TOTAL_WORDS
+        + SKQ_TOTAL_GROWTH_BUDGET
+        + PHASE_MODEL_CHOICE_TOTAL_ALLOWANCE
+        + S4_EVIDENCE_RECOVERY_TOTAL_ALLOWANCE
     ), total_words
 
 

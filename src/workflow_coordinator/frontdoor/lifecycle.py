@@ -226,7 +226,8 @@ RECOVERY_CLASS_QUIESCENT_INTERRUPTION = "quiescent_interruption"
 # mutation, unchanged Commission and implementation identity, the ownership
 # lock, a journaled intent, ``wfc resume --preview``, and a named refusal
 # that mutates nothing. It is reachable only for a phase declaring
-# ``evidence_inconclusive: reconcile``, which no offered program does.
+# ``evidence_inconclusive: reconcile`` -- S-4, WI-WFC-EVIDENCE-RECOVERY-S4-002:
+# every phase of ``robust@v2`` declares it; no other offered program does.
 RECOVERY_CLASS_HOP_COMPLETION = "hop_completion"
 
 # BP6c (additive; every value in EXIT_CODES above is frozen and unchanged):

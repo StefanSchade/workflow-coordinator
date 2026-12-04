@@ -355,8 +355,11 @@ def test_inconclusive_worker_evidence_is_recovered_by_resume_then_continues(
     assert run.hops[1].applied_route == "accept"
     assert _evidence_invocations(counter) == 4
     kinds = [record.kind for record in read_hop_journal(hop_journal_path(Path(result.checkout_state_root)))]
-    assert kinds.count(EVIDENCE_ATTEMPT_STARTED) == 2  # the interrupted attempt and the resumed one.
-    assert kinds.count(EVIDENCE_ATTEMPT_COMPLETED) == 2
+    # Three pairs: the interrupted implement attempt, the resumed implement
+    # attempt, and the continuing broad_review Hop's own attempt. The probe
+    # is not an "attempt" in this journal sense.
+    assert kinds.count(EVIDENCE_ATTEMPT_STARTED) == 3
+    assert kinds.count(EVIDENCE_ATTEMPT_COMPLETED) == 3
 
 
 # ==========================================================================
