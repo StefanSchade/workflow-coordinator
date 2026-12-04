@@ -1,8 +1,9 @@
 """Closed-program, non-authoritative Commission compilation.
 
 This module deliberately has no reducer integration and makes no provider
-selection.  It turns the small ``simple@v1``/``robust@v1`` Consumer Request
-vocabulary into ordinary WFC governing files for the product Front Door;
+selection.  It turns the small ``simple@v1``/``robust@v1``/``robust@v2``
+Consumer Request vocabulary into ordinary WFC governing files for the
+product Front Door;
 re-verification and admission of those files live in
 ``frontdoor.verify.verify_commission`` rather than here.
 """
@@ -147,6 +148,73 @@ def _robust_template() -> dict[str, Any]:
     }
 
 
+def _robust_v2_template() -> dict[str, Any]:
+    """The closed robust@v2 literal: Worker-side evidence with a reserved
+    self-loop repair route and resumable inconclusive evidence (plan 5.3).
+
+    Kept beside, not derived from, ``_robust_template``: the two revisions
+    are frozen independently (D2), and a shared helper would make a future
+    edit of one literal silently reach the other.
+    """
+
+    return {
+        "schema_version": 1, "program_id": "robust", "revision": "v2",
+        "roles": ["worker", "independent_reviewer"], "scope_slot": "S", "artifact_scope_slot": "A",
+        "evidence_slot": "E",
+        "phases": {
+            "implement": {
+                "role": "worker", "components": {"role": ["worker"], "modifiers": [], "repository_policy": []},
+                "durable_artifact": "none", "scope": "S", "artifact_key": None,
+                "authorized_actions": ["edit", "commit"], "human_gates": [], "evidence": "E", "review": None,
+                "evidence_failure_route": "evidence_repair", "evidence_inconclusive": "reconcile",
+                "routes": {
+                    "broad_review": {"effect": "goto", "target": "broad_review"},
+                    "evidence_repair": {"effect": "goto", "target": "implement"},
+                },
+            },
+            "broad_review": {
+                "role": "independent_reviewer", "components": {"role": ["reviewer"], "modifiers": [], "repository_policy": []},
+                "durable_artifact": "required", "scope": "A", "artifact_key": "broad_review",
+                "authorized_actions": ["review", "edit", "commit"], "human_gates": [], "evidence": "E",
+                "evidence_inconclusive": "reconcile",
+                "review": {
+                    "purpose": "independent adversarial full-scope review of the rendered Commission",
+                    "breadth": "broad", "authority": "gate", "context": "fresh", "blocking_policy": "blocking_only",
+                    "trigger": "profile_selected", "exit": "declared_route", "finding_authority": ["resolve"],
+                    "failed_evidence_route": "correction",
+                },
+                "routes": {"accept": {"effect": "complete"}, "correction": {"effect": "goto", "target": "correct"}},
+            },
+            "correct": {
+                "role": "worker", "components": {"role": ["worker"], "modifiers": [], "repository_policy": []},
+                "durable_artifact": "none", "scope": "S", "artifact_key": None,
+                "authorized_actions": ["edit", "commit"], "human_gates": [], "evidence": "E", "review": None,
+                "evidence_failure_route": "evidence_repair", "evidence_inconclusive": "reconcile",
+                "routes": {
+                    "focused_review": {"effect": "goto", "target": "focused_review"},
+                    "evidence_repair": {"effect": "goto", "target": "correct"},
+                },
+            },
+            "focused_review": {
+                "role": "independent_reviewer", "components": {"role": ["reviewer"], "modifiers": [], "repository_policy": []},
+                "durable_artifact": "required", "scope": "A", "artifact_key": "focused_review",
+                "authorized_actions": ["review", "edit", "commit"], "human_gates": [], "evidence": "E",
+                "evidence_inconclusive": "reconcile",
+                "review": {
+                    "purpose": "independent focused verification of correction and disposition of the prior broad/focused Findings",
+                    "breadth": "focused", "authority": "gate", "context": "fresh", "blocking_policy": "blocking_only",
+                    "trigger": "profile_selected", "exit": "declared_route", "finding_authority": ["resolve"],
+                    "failed_evidence_route": "correction",
+                },
+                "routes": {
+                    "correction": {"effect": "goto", "target": "correct"},
+                    "renew_broad_review": {"effect": "goto", "target": "broad_review"},
+                },
+            },
+        },
+    }
+
+
 def _simple_template() -> dict[str, Any]:
     """The accepted simple@v1 literal record, excluding catalogue provenance."""
 
@@ -221,7 +289,8 @@ def _package_resource_text(relative: str) -> str:
 
 
 def _consumer_program_template(program_id: str, program_revision: str) -> dict[str, Any]:
-    """Return the closed simple@v1/robust@v1 literal with repository_policy filled.
+    """Return the closed simple@v1/robust@v1/robust@v2 literal with
+    repository_policy filled.
 
     ``direct@v1`` is deliberately withheld from the consumer compiler.  The
     `repository_policy` slot every phase already declares (and leaves empty
@@ -233,9 +302,11 @@ def _consumer_program_template(program_id: str, program_revision: str) -> dict[s
         template = _simple_template()
     elif (program_id, program_revision) == ("robust", "v1"):
         template = _robust_template()
+    elif (program_id, program_revision) == ("robust", "v2"):
+        template = _robust_v2_template()
     else:
         raise CommissionError(
-            "only the closed simple@v1 and robust@v1 programs are supported by the consumer compiler"
+            "only the closed simple@v1, robust@v1 and robust@v2 programs are supported by the consumer compiler"
         )
     template = json.loads(json.dumps(template))
     for phase in template["phases"].values():

@@ -23,14 +23,16 @@ from typing import Any, Mapping
 from ..commissioning import CommissionError, TaskBinding, _SHA, _mapping, _path, _text, _within, _yaml_load
 from ..model import COORDINATOR_HARD_MAX_EVIDENCE_TIMEOUT_SECONDS
 
-_SUPPORTED_PROGRAMS = {("simple", "v1"), ("robust", "v1")}
+_SUPPORTED_PROGRAMS = {("simple", "v1"), ("robust", "v1"), ("robust", "v2")}
 _REQUIRED_PERSONAS = {
     ("simple", "v1"): {"worker"},
     ("robust", "v1"): {"worker", "independent_reviewer"},
+    ("robust", "v2"): {"worker", "independent_reviewer"},
 }
 _REQUIRED_ARTIFACTS = {
     ("simple", "v1"): frozenset(),
     ("robust", "v1"): frozenset({"broad_review", "focused_review"}),
+    ("robust", "v2"): frozenset({"broad_review", "focused_review"}),
 }
 
 
@@ -161,7 +163,9 @@ def _program_ref(value: Any, *, context: str) -> ProgramRef:
     data = _mapping(value, context=context, required={"id", "revision"})
     program = ProgramRef(_text(data["id"], context=f"{context}.id"), _text(data["revision"], context=f"{context}.revision"))
     if (program.id, program.revision) not in _SUPPORTED_PROGRAMS:
-        raise CommissionError("only the closed simple@v1 and robust@v1 programs are supported by the consumer compiler")
+        raise CommissionError(
+            "only the closed simple@v1, robust@v1 and robust@v2 programs are supported by the consumer compiler"
+        )
     return program
 
 

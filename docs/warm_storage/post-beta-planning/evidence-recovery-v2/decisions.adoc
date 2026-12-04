@@ -20,53 +20,89 @@ Schema sind *nicht* beschlossen; sie werden in der Arbeit an R-2 bestimmt.
 Quelle:: Maintainerentscheidung im Level-1-Auftrag; Analyse und Alternativen in link:persistence-checkpoint.adoc[Persistenz-Checkpoint], K1 und K2.
 Offen:: konkrete Journalgarantien und -records, Commit-Reconciliation, Prozess-Liveness und Evidence-Wiederholbarkeit; keine implizite Entscheidung über K3–K6.
 
-== K3–K6: vorläufige Level-1-Entscheidungen (R-3)
+== K3–K6: vom Maintainer RATIFIZIERT (2026-12-04)
 
-*Nicht vom Maintainer entschieden.* Diese vier Antworten wurden im
-Level-1-Auftrag von `WI-WFC-EVIDENCE-RECOVERY-R3-001` festgelegt, weil der
-Maintainer nicht verfügbar war. Sie sind jeweils die *engste* fail-closed
-Lesart und entsprechen den Empfehlungen des Checkpoints selbst. Sie stehen
-unter Vorbehalt der Ratifikation durch den Maintainer; bis dahin sind sie
-implementierte Vorläufigkeit, keine beschlossene Architektur. Was R-3
-daraufhin tatsächlich gebaut hat -- und was nicht --, steht in
-link:r3-implementation.adoc[R-3-Implementierungsbericht].
+*Vom Maintainer entschieden.* Diese vier Antworten wurden im Level-1-Auftrag
+von `WI-WFC-EVIDENCE-RECOVERY-R3-001` als die *engste* fail-closed Lesart
+vorläufig festgelegt, weil der Maintainer nicht verfügbar war. Der Maintainer
+hat sie am 2026-12-04 im Auftrag von `WI-WFC-EVIDENCE-RECOVERY-S4-002`
+ratifiziert: sie sind jetzt beschlossene Architektur, nicht mehr
+implementierte Vorläufigkeit. Diese Ratifikation ersetzt die vorläufige
+Formulierung hier, in link:r3-implementation.adoc[R-3-Implementierungsbericht]
+und in den Status-/README-Dossierdateien; was R-3 daraufhin tatsächlich
+gebaut hat -- und was nicht --, bleibt im Implementierungsbericht
+unverändert beschrieben.
 
-K3 (Welcher Crash ist gemeint?):: Konsistenz wird für *Prozesstod*
-behauptet; bei Stromausfall gilt fail-closed Verhalten. Keine empirische
-Behauptung zu Stromausfall: getestet ist ausschließlich die Aufrufreihenfolge
-(Bytes geschrieben, Datei `fsync`, Verzeichnis `fsync`, vor Rückkehr). Die
-Git-Durability-Policy wird *nicht* geändert, also bleibt der Fall möglich,
-dass ein `commit_observed`-Record einen Commit nennt, den das Repository
-verloren hat; dieser Zustand wird verweigert, nie adoptiert.
+K3 (Welcher Crash ist gemeint?):: Konsistenz wird *ausschließlich* für
+*Prozesstod* behauptet; bei Stromausfall gilt fail-closed Verhalten. Keine
+empirische Behauptung zu Stromausfall: getestet ist ausschließlich die
+Aufrufreihenfolge (Bytes geschrieben, Datei `fsync`, Verzeichnis `fsync`, vor
+Rückkehr). Die Git-Durability-Policy wird *nicht* geändert, also bleibt der
+Fall möglich, dass ein `commit_observed`-Record einen Commit nennt, den das
+Repository verloren hat; dieser Zustand wird verweigert, nie adoptiert.
 
-K4 (Darf Recovery auf einen Git-Zustand wirken, den kein Record nennt?):: *Nein.*
-Recovery wirkt nur auf Git-Zustände, die ein Record benennt
-(`commit_observed`, oder ein `hop_accepted` mit leerem Commit-Plan). Die
-beiden Fenster „Commit vorbereitet“ und „Commit gelandet, aber unbenannt“
-(G1–G3 des Checkpoints) enden in einer benannten Verweigerung und in
-Salvage. Es existiert *kein* Adoptions- und kein Nachcommit-Code, also auch
-kein Adoptionsrisiko; die spezifizierten Bedingungen bleiben als Grundlage
-einer späteren, separat abzunehmenden Erweiterung im Checkpoint stehen.
+K4 (Darf Recovery auf einen Git-Zustand wirken, den kein Record nennt?):: *Nein,
+keine Adoption.* Ein Git-Commit, den kein Journal-Record benennt, wird
+verweigert; manuelle Salvage ist der akzeptierte Weg (eine wirtschaftliche
+Entscheidung, keine technische Lücke). Recovery wirkt nur auf Git-Zustände,
+die ein Record benennt (`commit_observed`, oder ein `hop_accepted` mit leerem
+Commit-Plan). Die beiden Fenster „Commit vorbereitet“ und „Commit gelandet,
+aber unbenannt“ (G1–G3 des Checkpoints) enden in einer benannten Verweigerung
+und in Salvage. Es existiert *kein* Adoptions- und kein Nachcommit-Code, also
+auch kein Adoptionsrisiko; die spezifizierten Bedingungen bleiben als
+Grundlage einer späteren, separat abzunehmenden Erweiterung im Checkpoint
+stehen.
 
 K5 (Was beweist, dass kein Evidence-Prozess mehr lebt?):: Prozessgruppe plus
-*Liveness-Lock*, mit ausdrücklich genanntem Residuum. Implementiert ist das
-Liveness-Lock (eine leere Datei je Run, exklusiv gehalten, deren Deskriptor
-jedes Evidence-Kommando erbt) zusammen mit dem Ownership-Lock; ein Signal,
-das nicht auswertbar ist, gilt als „lebt“. Das Residuum -- ein Nachfahre, der
-die Prozessgruppe verlässt *und* den geerbten Deskriptor schließt -- ist in
-`wfc resume --preview` und im Implementierungsbericht genannt, nicht
-weggeredet. Für Baseline-Probe und alle anderen Programme ändert sich nichts
-an der Ausführung von Evidence; die Abweichung zur Checkpoint-Formulierung
-(kein separates Prozessgruppen-Signal) ist im Implementierungsbericht
-begründet.
+*Liveness-Lock*, mit ihren bekannten Grenzen akzeptiert. Evidence-Kommandos
+sind vom Konsumenten bereitgestellte, vertraute Prüfungen ("trusted
+consumer-provided checks"); WFC verwaltet die Prozesse, die es selbst
+startet, und verweigert Recovery bei sichtbarer laufender Ausführung, *ohne
+zu garantieren, dass alle Nachfahren tot sind*. Der Konsument ist dafür
+verantwortlich, dass seine Kommandos keine unkontrollierten Prozesse oder
+schädlichen Wechselwirkungen hinterlassen; diese Grenze ist zu kommunizieren,
+nicht zu verschweigen. Aus K5 folgt *keine* weitere Containment- oder
+PID-Namespace-Arbeit. Implementiert ist das Liveness-Lock (eine leere Datei
+je Run, exklusiv gehalten, deren Deskriptor jedes Evidence-Kommando erbt)
+zusammen mit dem Ownership-Lock; ein Signal, das nicht auswertbar ist, gilt
+als „lebt“. Das stehende Residuum -- ein Nachfahre, der die Prozessgruppe
+verlässt *und* den geerbten Deskriptor schließt -- ist in `wfc resume
+--preview` und im Implementierungsbericht genannt, nicht weggeredet. Für
+Baseline-Probe und alle anderen Programme ändert sich nichts an der
+Ausführung von Evidence; die Abweichung zur Checkpoint-Formulierung (kein
+separates Prozessgruppen-Signal) ist im Implementierungsbericht begründet.
 
-K6 (Ist Wiederholbarkeit eine Zusage der Konsumenten?):: *Ja, dokumentiert,
-einschließlich Unterbrechung*, ohne neues Commission-Feld (D20 unverändert).
-Vertrag: Ein Evidence-Kommando ist eine Beobachtung, die abgebrochen und auf
-jedem HEAD des Runs beliebig oft erneut ausgeführt werden darf. WFC kann eine
-Commission mit nicht wiederholbarer Wirkung nicht erkennen; die Wiederholung
-geschieht ausschließlich nach ausdrücklichem `wfc resume`, dessen Vorschau
-jedes Kommando nennt, das erneut laufen würde.
+K6 (Ist Wiederholbarkeit eine Zusage der Konsumenten?):: *Ja, als dokumentierter
+Konsumentenvertrag, ohne neues Commission-Feld und ohne ein
+`never_repeat`-Attribut*, bis ein konkreter Anwendungsfall eines verlangt
+(D20 unverändert). Die ratifizierte, präzise Formulierung lautet
+(Maintainerentscheidung, wörtlich):
++
+____
+Evidence commands need NOT be side-effect free, idempotent or deterministic;
+they must be RESTART SAFE after a possibly partial execution: a re-run after
+interruption is permitted; leftovers or side effects of an earlier execution
+do not impair the meaning of the new check; the returned result is
+attributable to the checked candidate. Example: a SonarQube analysis followed
+by a quality-gate check. WFC builds no integrations for external check
+systems. Guideline: WFC owns the recovery of its own execution state, the
+consumer owns the recoverability of its checks; WFC is neither a universal
+process supervisor nor a distributed transaction coordinator; prefer simple
+pragmatic solutions with stated limits.
+____
++
+Vertrag, deutsch zusammengefasst: Ein Evidence-Kommando ist eine Beobachtung,
+die abgebrochen und auf jedem HEAD des Runs beliebig oft erneut ausgeführt
+werden darf; es muss *restart-sicher* sein, nicht seiteneffektfrei,
+idempotent oder deterministisch. WFC kann eine Commission mit nicht
+restart-sicherer Wirkung nicht erkennen; die Wiederholung geschieht
+ausschließlich nach ausdrücklichem `wfc resume`, dessen Vorschau jedes
+Kommando nennt, das erneut laufen würde.
 
-Quelle:: Level-1-Auftrag von `WI-WFC-EVIDENCE-RECOVERY-R3-001`; Empfehlungen in link:persistence-checkpoint.adoc[Persistenz-Checkpoint], K3–K6.
-Offen:: Ratifikation durch den Maintainer; `robust@v2` (S-4) und jede Adoption eines unbenannten Git-Zustands bleiben unentschieden.
+Quelle:: Level-1-Auftrag von `WI-WFC-EVIDENCE-RECOVERY-R3-001` (vorläufige
+Fassung); Maintainer-Ratifikation 2026-12-04 im Auftrag von
+`WI-WFC-EVIDENCE-RECOVERY-S4-002`; Empfehlungen in
+link:persistence-checkpoint.adoc[Persistenz-Checkpoint], K3–K6.
+Offen:: jede Adoption eines unbenannten Git-Zustands bleibt explizit
+unentschieden und unimplementiert (K4); `robust@v2` selbst ist durch S-4
+umgesetzt (siehe link:s4-implementation.adoc[S-4-Implementierungsbericht]).

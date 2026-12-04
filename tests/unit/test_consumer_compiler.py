@@ -370,7 +370,7 @@ def test_consumer_sequence_end_to_end_admits_every_command(repository: Path) -> 
 def test_consumer_request_rejects_direct_program(repository: Path) -> None:
     head = git(repository, "rev-parse", "HEAD")
     text = simple_request_text(head).replace("program: {id: simple, revision: v1}", "program: {id: direct, revision: v1}")
-    with pytest.raises(CommissionError, match="simple@v1 and robust@v1"):
+    with pytest.raises(CommissionError, match="simple@v1, robust@v1 and robust@v2"):
         consumer_request_from_yaml(text)
 
 

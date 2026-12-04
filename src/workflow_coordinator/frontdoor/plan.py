@@ -447,7 +447,7 @@ def add_plan_input_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--commission-id", required=True)
     parser.add_argument("--work-item-id", required=True)
     parser.add_argument("--authority-source", required=True)
-    parser.add_argument("--program", required=True, help="ID@REVISION, e.g. simple@v1 or robust@v1")
+    parser.add_argument("--program", required=True, help="ID@REVISION, e.g. simple@v1, robust@v1 or robust@v2")
     parser.add_argument("--persona", action="append", default=[], required=True, metavar="ROLE=PERSONA",
                          help="persona text for one program role (repeatable, one per required role)")
     # One ordered accumulator for the three evidence flags: the gates run in
@@ -470,7 +470,7 @@ def add_plan_input_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--max-autonomous-hops", type=int, default=None,
                          help="defaults to the Consumer Config's own ceiling")
     parser.add_argument("--durable-artifact", action="append", default=[], metavar="PHASE=PATH",
-                         help="required-artifact path for a review phase (repeatable; robust@v1 only)")
+                         help="required-artifact path for a review phase (repeatable; robust@v1/robust@v2 only)")
     parser.add_argument("--guidance-path", required=True)
     parser.add_argument("--guidance-commit", default=None,
                          help="40-character pinned commit SHA; defaults to the repository's current HEAD")

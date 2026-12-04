@@ -25,7 +25,8 @@ What each *is*; what you may do about it is the table below.
   question is present, open Findings and the last phase.
 * `awaiting_human_budget` -- the Hop budget is exhausted.
 * `reconcile_required` -- current reality must be validated before the Run
-  continues.
+  continues; under `robust@v2` this also covers an already-charged Hop
+  whose evidence could not answer, waiting for `wfc resume` (below).
 * `refused_not_recoverable` / `refused_budget_extension` -- a continuation
   command re-verified its own predicate against the live Run and checkout and
   it does not hold; the printed reason names the element. It changed nothing
@@ -74,7 +75,7 @@ table says the mandate covers the next step, take it and report what you did.
 | `refused_prelaunch` / `refused_probe` / `refused_identity_changed` / `refused_launch_exhausted` | Diagnose the reported fact -- including preparing or correcting the declared evidence command's own environment -- and either `wfc resume` the same checkout or prepare a fresh one and retry, per the printed message; repeating a probe that just failed, once corrected, is ordinary preparation. | Widening scope, authority, program or Hop budget to make the probe pass. |
 | `refused_no_lifecycle` / `refused_active_lifecycle` | Prepare a fresh checkout and launch there. | -- |
 | `awaiting_human_budget` | Prepare a successor Commission at the same scope, program and an unwidened Hop budget, and report the stop. | Raising the Hop budget -- including the in-place `wfc extend-budget`, which you run only on the maintainer's explicit instruction in the current session and then report. |
-| `reconcile_required` (either recoverable class, below) / `awaiting_human` with a `mechanical_preemption:` stop reason | `wfc resume --preview` to see the decision, then `wfc resume` the same checkout; read the new `CLASSIFICATION`. | -- |
+| `reconcile_required` (any recoverable class, below) / `awaiting_human` with a `mechanical_preemption:` stop reason / `interrupted` with a durably journaled accepted Hop (`robust@v2`) | `wfc resume --preview` to see the decision, then `wfc resume` the same checkout; read the new `CLASSIFICATION`. | -- |
 | `refused_not_recoverable` / `refused_budget_extension` | Report the printed reason. Where the Run cannot be continued, treat it like the stop it came from. | Whether to salvage, integrate by maintainer decision or discard; any widened authority. The identity invariant is not bypassed. |
 | `reconcile_required` / `stopped` / `interrupted` | Investigate the stop; where the preserved candidate is unambiguous and in-scope, prepare a successor Commission carrying the same already-decided scope, program and Hop budget forward. | Judging whether the candidate is worth salvaging, needs only forensic preservation, or should be discarded; any widened authority. |
 | `uncertain_launch` | Report the fact. | Any relaunch -- never treated as safe. |
@@ -82,17 +83,30 @@ table says the mandate covers the next step, take it and report what you did.
 
 ## Continuing a stopped Run: the three real channels
 
-**`wfc resume`** (also the retry of a pending archive) covers exactly two
+**`wfc resume`** (also the retry of a pending archive) covers exactly three
 recoverable classes, decided from the Coordinator's own records and never an
 agent's claim: a mechanical, post-acceptance durable-artifact anomaly (stop
-reason beginning with `mechanical_preemption:`), and a proven-quiescent
+reason beginning with `mechanical_preemption:`); a proven-quiescent
 post-dispatch interruption (reconcile reason `interruption`: no commit, no HEAD
 movement, no recorded anomaly, no staged evidence; the interrupted Hop stays
-charged and is never replayed). An interruption that left an uncommitted candidate is refused by
-name -- that candidate is salvage material and a maintainer judgement, never
-something a resume adopts or cleans away. `--preview` changes nothing. Resume
-covers neither a budget stop nor an `awaiting_human` stop with a question;
-neither is a dead end.
+charged and is never replayed); and, `robust@v2` only, a durably journaled
+accepted Hop whose evidence is pending or was interrupted (reconcile reason
+`hop_completion_pending`, or classification `interrupted`) -- resume
+re-verifies live Git, then completes that Hop from the recorded accepted
+result: a complete recorded attempt is reused as recorded, otherwise the
+whole declared sequence runs once more, with no second provider call,
+commit or charge;
+`--preview` names every command it would run again, the last recorded
+attempt, and the liveness residue (a descendant that left its process group
+*and* closed every inherited descriptor is the one case a live command can
+still hide from it). An interruption that left an uncommitted candidate is
+refused by name -- that candidate is salvage material and a maintainer
+judgement, never something a resume adopts or cleans away. An evidence
+command may be killed and resumed any number of times on any HEAD of the
+Run; it need not be side-effect free, idempotent or deterministic, but its
+author's contract is that it is restart safe. `--preview` changes nothing.
+Resume covers neither a budget stop nor an `awaiting_human` stop with a
+question; neither is a dead end.
 
 **`wfc extend-budget`** is the only channel for an exhausted Hop budget. It
 raises *that Run's* Hop ceiling by a recorded amount and continues the same

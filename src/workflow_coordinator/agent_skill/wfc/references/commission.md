@@ -46,9 +46,9 @@ wfc plan task.md --repository . \
 ```
 
 `--scope` is repeatable: a bounded, file-exact (or deliberately
-directory-scoped) mutation boundary. `--program` is `simple@v1` or
-`robust@v1` (`direct@v1` is withheld). `--persona` is repeatable, one per
-required program role. `--durable-artifact PHASE=PATH` is `robust@v1` only.
+directory-scoped) mutation boundary. `--program` is `simple@v1`, `robust@v1`
+or `robust@v2` (`direct@v1` is withheld). `--persona` is repeatable, one per
+required program role. `--durable-artifact PHASE=PATH` is `robust@v1`/`robust@v2` only.
 `--execution-default FIELD=VALUE` (Run-wide) and `--execution-override
 PHASE.FIELD=VALUE` (one phase) adjust a binding field; `setup.md` holds
 precedence and shape, with the same one-adapter/`--executable` rule at launch.
@@ -141,10 +141,18 @@ policy's governance paths. Changing governance is the maintainer's own commit.
 `simple@v1`: a sole Worker self-checks and the Coordinator runs the evidence
 sequence; no independent review/correction loop. `robust@v1`: fresh
 independent review and, when warranted, correction and renewed broad
-review. For small, low-risk tasks, consider `simple@v1` and inexpensive models
-as a starting point. Justify proposing `robust@v1` or expensive frontier models
-by the task's risk, complexity or assurance needs. Keep the human-authorized
-program and model bindings unless the human authorizes a change.
+review. `robust@v2`: like `robust@v1`, but `implement` and `correct` each
+also run the evidence sequence; a failure there is a bounded, Coordinator-
+reserved repair of the same Hop (never a route you request) before any
+reviewer runs, and a check that could not answer (a timeout or a signal, not
+a clean failure) leaves the Hop pending for an explicit `wfc resume` rather
+than stopping it (`stops-and-evidence.md`). Prefer `robust@v2` once the
+repository's own deterministic gates are a signal the Worker should meet
+before the reviewer, not only after it. For small, low-risk tasks, consider
+`simple@v1` and inexpensive models as a starting point. Justify proposing
+`robust@v1`/`robust@v2` or expensive frontier models by the task's risk,
+complexity or assurance needs. Keep the human-authorized program and model
+bindings unless the human authorizes a change.
 
 ## Hop budget
 

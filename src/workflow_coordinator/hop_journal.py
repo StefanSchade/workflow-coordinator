@@ -46,9 +46,9 @@ What this is *not*, and what may read it:
   re-validating the recorded result against the phase's own selected
   contract and the marker's invocation identity. The maintainer decisions
   K4 to K6 that gated this consumption are answered in the R-3 dossier's
-  ``decisions.adoc`` as *provisional* Level-1 readings, pending
-  ratification. Both readers fail closed rather than guess when the journal
-  cannot name the Hop they are asked about.
+  ``decisions.adoc``, ratified by the maintainer on 2026-12-04. Both readers
+  fail closed rather than guess when the journal cannot name the Hop they
+  are asked about.
 * It carries no verdict. "Evidence passed/failed", "permitted routes",
   "attempt count" and "pending" stay derived: a verdict stored beside the
   Observations it is derived from is a second truth that can disagree with
@@ -1182,10 +1182,10 @@ class HopJournalWriter:
 # evidence is repeated here. The boundary that acts on a plan
 # (``slice4.complete_accepted_hop``) re-observes every live fact first.
 #
-# Two decisions of the checkpoint are implemented here as stated, and both
-# are *provisional* Level-1 readings pending maintainer ratification (see
-# ``docs/warm_storage/post-beta-planning/evidence-recovery-v2/
-# r3-implementation.adoc``):
+# Two decisions of the checkpoint are implemented here as stated. Both were
+# provisional Level-1 readings and are now ratified by the maintainer
+# (2026-12-04, see ``docs/warm_storage/post-beta-planning/evidence-recovery-v2/
+# decisions.adoc``):
 #
 # * **K4, no adoption.** Recovery acts only on a Git state that a record
 #   names: ``commit_observed`` naming the end HEAD, or ``hop_accepted`` with
@@ -1193,12 +1193,14 @@ class HopJournalWriter:
 #   even landed, without a record naming its outcome (G1 to G3 of the
 #   checkpoint) end in a refusal and salvage. No adoption code exists, so no
 #   adoption risk does.
-# * **K6, documented repeatability.** A new attempt re-runs the phase's whole
-#   declared sequence, with the argv digests and timeouts the Commission
-#   admitted, on the HEAD a record names. That an evidence command tolerates
-#   being killed and run again is a contract its author must meet; nothing
-#   here can detect a command that does not, and no Commission field
-#   declares it (D20 unchanged).
+# * **K6, documented restart safety.** A new attempt re-runs the phase's
+#   whole declared sequence, with the argv digests and timeouts the
+#   Commission admitted, on the HEAD a record names. An evidence command
+#   need not be side-effect free, idempotent or deterministic; it must be
+#   restart safe -- a re-run after interruption is permitted, and the
+#   result it returns is attributable to the checked candidate. That
+#   contract is its author's to meet; nothing here can detect a command
+#   that does not, and no Commission field declares it (D20 unchanged).
 # --------------------------------------------------------------------------
 
 #: The closed plan set of plan 5.7. ``charge_uncertain`` and ``none`` are
@@ -1682,7 +1684,7 @@ def plan_hop_recovery(
             )
         completing_head = marker.base_head
     else:
-        # K4, provisional: the prepared-but-unrecorded windows (G1 to G3 of
+        # K4, ratified: the prepared-but-unrecorded windows (G1 to G3 of
         # the checkpoint) end here, whatever Git now looks like. Completing
         # or adopting such a commit is specified but deliberately not
         # implemented, so no state no record names is ever acted on.

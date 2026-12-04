@@ -1,0 +1,246 @@
+= Evidence recovery v2, S-4: `robust@v2` and the ratified K3-K6 decisions, as implemented
+
+What this slice actually built, which rule each surface meets, the
+conformance review K3-K6's ratification required, and what it does *not*
+prove. It implements plan sections 5.3 (and, by reference, 5.1/5.2, 6, 7, 9
+and 12) on top of the accepted S-2, S-3 and R-3 slices.
+
+WorkItem:: `WI-WFC-EVIDENCE-RECOVERY-S4-002`
+Base HEAD:: `eabe602a`
+Inputs:: the Level-1 task; link:decisions.adoc[the decisions] (K3 to K6
+ratified 2026-12-04); the architecture plan sections named above; the
+integrated slices S-1, S-2, R-1, R-2, S-3, R-3 and their dossiers.
+Authority:: implementation of the authorized slice. It offers `robust@v2`
+end to end; it promotes no runtime, authorizes no provider and mutates no
+Git by agent.
+
+== What was built
+
+[cols="2,5",options="header"]
+|===
+|Surface |Change
+
+|`commissioning.py`
+|`_robust_v2_template` -- the closed `robust@v2` literal (plan 5.3): four
+phases, Worker-side evidence on `implement`/`correct` with the reserved
+self-loop `evidence_repair` and `evidence_inconclusive: reconcile`, and
+`evidence_inconclusive: reconcile` added to the two unchanged review-gate
+phases. `_consumer_program_template` admits `("robust", "v2")` beside the
+two untouched `v1` literals.
+
+|`frontdoor/request.py`
+|`_SUPPORTED_PROGRAMS`, `_REQUIRED_PERSONAS`, `_REQUIRED_ARTIFACTS` admit
+`("robust", "v2")` with the same personas and durable-artifact phases as
+`v1`; the refusal message for an unsupported program names all three.
+
+|`frontdoor/plan.py`
+|`--program` and `--durable-artifact` help text name `robust@v2`.
+
+|Skill (`references/commission.md`, `references/stops-and-evidence.md`)
+|`robust@v2` in the program/model-choice guidance and the `--program`/
+`--durable-artifact` flag text; the third `wfc resume` recovery class, the
+`hop_completion_pending` reconcile reason, and K6's restart-safety contract
+in the recovery-channel guidance.
+
+|`docs/technical_model/.../03_reduction_git_evidence.adoc`, `hop_journal.py`
+|The "no offered program declares the key" statement corrected now that
+`robust@v2` does; K3-K6 cross-references changed from provisional to
+ratified (2026-12-04); K5's stated limit (no all-descendants guarantee, no
+containment work) restated at the top of its own section; K6's technical
+summary tightened to the ratified restart-safety wording (not
+side-effect-free, idempotent or deterministic).
+
+|`decisions.adoc`, `r3-implementation.adoc`, `implementation-status.adoc`
+|K3-K6 recorded as ratified by the maintainer (2026-12-04), with K6's
+precise ratified wording quoted verbatim; an S-4 status section added.
+
+|`tests/unit/test_robust_v2_program.py`
+|New: the literal's shape, its Front-Door compilation (byte-for-byte
+against a real non-Python repository), admission through the unchanged
+`operator._admit_evidence_disposition`, the reserved route's exclusion from
+`permitted_route_keys` and the prompt header, and a golden-digest regression
+pinning `robust@v1`/`simple@v1` unchanged.
+
+|`tests/integration/test_robust_v2_e2e_fake_provider.py`
+|New: four realistic fake-provider end-to-end scenarios through the real
+Front Door, the real engine and a real shell evidence command (below).
+
+|`tests/unit/test_consumer_compiler.py`
+|One pre-existing assertion's expected refusal text widened from "simple@v1
+and robust@v1" to the three-program message, since the message itself
+legitimately changed; no assertion was weakened.
+
+|`tests/unit/test_agent_skill_content.py`
+|`REFERENCE_LINE_LIMITS["commission.md"]` raised from 229 to 237 (measured,
+for the new program/model-choice paragraph and flag text); one existing
+assertion widened to the three-program `robust@v1`/`robust@v2` phrase, for
+the same reason as the compiler test above.
+|===
+
+Nothing else changed. `model.py`, `serialization.py`, `reducer.py` and
+`prompt.py` needed no edit: S-2 already ships `Phase.evidence_failure_route`
+and the reserved-route reservation, and R-3 already ships
+`Phase.evidence_inconclusive`, the pending reduction, the third recovery
+class and the attempt cap, all keyed off the profile a program declares --
+`robust@v2` is the first program that declares them, not a reason to add a
+new mechanism. `operator.py`, `evidence.py`, `vertical.py`, `slice4.py`,
+`hop_journal.py` (besides the three comment corrections above),
+`git_facts.py`, `evidence_supervisor.py`, `frontdoor/lifecycle.py`,
+`frontdoor/audit.py`, `frontdoor/report.py` and `frontdoor/config.py` are
+untouched: the Worker-side evidence execution path, the pending stop, the
+recovery class, the audit's closed `reconcile_reason` set and the report's
+next-action line were already generic over any phase and any program before
+this slice.
+
+== The four end-to-end scenarios, and what each proves
+
+Driven through `frontdoor.lifecycle.run_lifecycle`/`resume_lifecycle` with
+the real engine re-entered as a real subprocess
+(`tests/fixtures/bp9/wfc_entry.py`), the real reducer, the real Hop journal,
+real Git and a real shell evidence command. Only the provider is the
+scripted fixture; the profile compiled, committed, re-verified and read by
+the engine is the shipped `robust@v2` literal, not a hand-patched one (R-3's
+own tests patch the compiler's `simple@v1` literal for lack of an offered
+`reconcile` program; S-4 removes that necessity).
+
+[cols="1,4",options="header"]
+|===
+|Scenario |What it proves
+
+|(a) implement fails, self-loops, passes, reviews, completes
+|A Worker-side evidence failure on `implement` takes the reserved
+`evidence_repair` route (never the route the agent itself requested) and
+repeats the same phase; once the check passes the Run proceeds to
+`broad_review` and completes. `hop_used == 3`; the scripted provider's own
+invocation count matches exactly (one per real Hop); no route the agent
+requested was honoured over the mechanical substitution.
+
+|(b) persistent gate failure, budget stop
+|With a one-Hop budget, a Worker-side failure that cannot repair within it
+ends in `awaiting_human_budget` with `stop_reason ==
+autonomous_hop_budget_exhausted`, never `completed`; no repair Hop is ever
+dispatched (provider invocation count stays 1).
+
+|(c) inconclusive Worker evidence, resumed, continues
+|A signalled (not killed) evidence command on `implement` leaves the Hop
+charged and pending (`reconcile_required`, reason `hop_completion_pending`);
+one `wfc resume` completes it from the recorded accepted result with no
+second provider call, no second commit and no second charge for that Hop,
+then the Run continues normally into `broad_review` and completes. The Hop
+journal shows exactly two `evidence_attempt_started`/`_completed` pairs: the
+interrupted one and the resumed one.
+
+|(d) real engine kill during Worker evidence, resumed
+|The same real-`SIGKILL` technique `tests/unit/test_hop_completion_lifecycle.py`
+proves for a hand-patched program, now against the shipped `robust@v2`
+literal: the engine is killed while `implement`'s evidence blocks, before
+anything is charged; `wfc resume` normalizes the charge from the journal,
+completes the Hop exactly once (no second provider call), and the Run then
+continues into `broad_review` and completes.
+|===
+
+Properties asserted across all four: the scripted provider's own invocation
+counter is read from its on-disk cursor file, never assumed; the evidence
+command's own invocation counter is read the same way; HEAD and commit
+counts are checked where a scenario claims "no second commit"; and no
+scenario ever makes a real provider call.
+
+== Conformance review of R-3 and S-4 (the Commission's own requirement)
+
+Searched `src/workflow_coordinator/evidence.py`,
+`evidence_supervisor.py`, `hop_journal.py`, `slice4.py`, the technical-model
+chapter and both touched skill reference files for an unjustified guarantee
+(a claim that every descendant is stopped, that evidence reruns are
+generally safe, or that implements more than K3-K6 require) or stale
+"provisional" wording now that K3-K6 are ratified.
+
+Found and corrected:
+
+* `hop_journal.py` carried three comments stating K4/K6 were provisional
+  Level-1 readings "pending ratification". Corrected to state the 2026-12-04
+  ratification; no code changed, because the ratified decisions match what
+  was already implemented byte for byte.
+* `docs/technical_model/.../03_reduction_git_evidence.adoc` stated "No
+  program WFC offers declares the key, so no offered program reaches any of
+  this" -- true when R-3 wrote it, false now that `robust@v2` exists.
+  Corrected to name `robust@v2` as the one program that does.
+* The same chapter's K6 paragraph stated the repeatability contract as "an
+  evidence command is an observation that may be killed and run again, any
+  number of times" without the ratified distinction that it need not be
+  side-effect free, idempotent or deterministic -- only restart safe.
+  Tightened to the ratified wording, and the two "recorded as provisional"
+  cross-references to K4/K6 corrected to name the ratification.
+* The same chapter's K5 (evidence-process liveness) section opened with the
+  mechanism before the limit. A sentence was added naming the ratified K5
+  limit first: WFC manages only the processes it starts, does not guarantee
+  every descendant is dead, and derives no containment or PID-namespace
+  work from that limit.
+
+Not found: no statement in the searched surfaces claimed all descendants
+are stopped, claimed an evidence command is generally safe to repeat
+without the restart-safety qualification, or implemented adoption of an
+unnamed Git state (K4) -- the planner's own refusal-by-name behaviour for
+that case is unchanged by this slice and remains correct under the ratified
+K4. No code implements more than K3-K6 require; the liveness lock, the
+process-group handling and the planner's refusals are exactly R-3's
+existing implementation, unchanged by ratification.
+
+== What is not proven
+
+* *No power-loss behaviour is tested, and none is claimed* -- unchanged from
+  R-3; every kill test here ends a real process, and the bytes asserted
+  afterward had already been `fsync`ed.
+* *The liveness residue is real* -- unchanged from R-3; this slice adds no
+  new evidence-process liveness mechanism and re-exercises the existing one
+  only through the `hang`/real-kill scenario (d), not the `escape` scenario
+  R-3's own suite already covers for the mechanism itself.
+* *The attempt cap, the pending state and the recovery class are R-3's,
+  reused, not reproven here* -- S-4's end-to-end suite exercises one
+  interruption and one inconclusive-evidence path through the real engine,
+  not R-3's full crash matrix (attempt cap exhaustion, a resumed gate
+  review's stored Finding deltas, a corrupt journal, a changed
+  implementation identity). Those remain proven by
+  `tests/unit/test_hop_completion_lifecycle.py` against a hand-built
+  `reconcile` profile; `robust@v2` is one more program that reaches the same
+  already-proven mechanism, not a new mechanism needing its own copy of
+  that matrix.
+* *Agent-local test environment.* `pytest` is not installed in the agent
+  shell and there is no network to install it from. Every new and modified
+  test in this slice was instead exercised by driving the identical
+  production call sequence (`compile_commission`, `operator._admit_evidence_
+  disposition`, `permitted_route_keys`, `prompt.assemble_prompt`,
+  `frontdoor.lifecycle.run_lifecycle`/`resume_lifecycle`/`status_lifecycle`)
+  from small standalone scripts in the repository's gitignored `tmp/`
+  scratch directory against the real, unmodified package -- not pytest,
+  and not committed. Scenarios (a) through (d) were each driven once this
+  way and produced exactly the classifications, Hop counts, provider- and
+  evidence-invocation counts and journal-record counts the committed test
+  file asserts. The Coordinator's own gates remain the authoritative run;
+  nothing above is offered as trusted evidence.
+
+== Withheld, and untouched
+
+No consumer configuration, no runtime promotion, no push, tag or release,
+and no Git mutation by agent. Provider authorization is unchanged. Profile
+schema stays 2; `robust@v2` emits `evidence_failure_route` and
+`evidence_inconclusive` only on its own four phases, exactly as plan 6
+specifies. `run.json`, `dispatch.json`, `checkpoint.json` and `usage.json`
+keep their schema. `trusted_commit`, the three recovery classes and their
+predicates are untouched by this slice; only `robust@v2` newly reaches the
+third one, through the unchanged gate `reducer.hop_completion_admitted`.
+
+== Reported, not made: changes outside this slice's scope
+
+* The Semantic Model's "trusted evidence" state table, the ADR's enumerated
+  program surface, the Operator Manual's evidence/troubleshooting/recovery
+  chapters, and `docs/backlog/FTR-WFC-ATOMIC-HOP-RECOVERY.adoc`'s Design
+  section still describe only `robust@v1`/`simple@v1` and (for the last) two
+  of three `wfc resume` recovery classes. R-3 already reported the same gap
+  for its own third class; `robust@v2` widens it to "and the one program
+  that reaches it." All four are outside this Commission's authorized
+  scope, as R-3's own dossier already recorded.
+* `references/setup.md` is explicitly withheld to the provider-boundary
+  work B per the Commission.
+* `docs/developer_guide/ch02_code_navigation.adoc` still omits
+  `hop_journal.py` from the core modules a reader should start from --
+  reported by R-2, still outside this WorkItem's scope.

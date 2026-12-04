@@ -59,8 +59,13 @@ STOP_TABLE_HEADER = "| Classification(s) | You may, on your own | A human decide
 # precedence layers instead of three, the role/phase distinction, the retired
 # format's refusal). Measured, not estimated, and only for the one file whose
 # contract changed.
+#
+# WI-WFC-EVIDENCE-RECOVERY-S4-002 moves commission.md to 237: the new
+# `robust@v2` program literal (self-repair route, pending inconclusive
+# evidence) needs one `--program`/`--durable-artifact` line edit and one new
+# paragraph in "Program and model choices"; measured, not estimated.
 DEFAULT_REFERENCE_LINE_LIMIT = 225
-REFERENCE_LINE_LIMITS = {"setup.md": 253, "commission.md": 229}
+REFERENCE_LINE_LIMITS = {"setup.md": 253, "commission.md": 237}
 
 # One subcommand invoker per real CLI dispatch branch (``frontdoor/cli.py``),
 # so the drift guard runs each subcommand's own real argparse parser.
@@ -763,7 +768,7 @@ def test_proportional_commissioning_preserves_the_humans_choices():
         in section
     )
     assert (
-        "Justify proposing `robust@v1` or expensive frontier models "
+        "Justify proposing `robust@v1`/`robust@v2` or expensive frontier models "
         "by the task's risk, complexity or assurance needs" in section
     )
     assert (
