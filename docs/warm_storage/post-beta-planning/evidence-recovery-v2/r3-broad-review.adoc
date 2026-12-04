@@ -9,7 +9,8 @@ link:r3-implementation.adoc[the R-3 implementation record]. This record
 changes no product code.
 
 WorkItem:: `WI-WFC-EVIDENCE-RECOVERY-R3-001`
-Hops recorded here:: `H002` (broad review, changes required)
+Hops recorded here:: `H002` (broad review, changes required), `H005` (renewed
+broad review, accept)
 Baseline:: the whole slice against its governing documents, not only the
 diff. Read in full: `hop_journal.py`'s new planner section
 (`plan_hop_recovery`, `hop_journal_facts`, `JournalAttempt`, `LiveGitState`,
@@ -31,9 +32,11 @@ Also read for scope and compatibility questions:
 `frontdoor/archive.py`'s allow lists, `evidence.observation_error`,
 `model.Hop`, and the `simple@v1`/`robust@v1`/`direct@v1` program literals.
 Authority:: informative. This is a review record, not a contract. Finding
-state itself is dispositioned by the Coordinator. This Run projects no
-authoritative Finding state to disposition; the one blocking item below is
-proposed as a new Finding.
+state itself is dispositioned by the Coordinator. At `H002` this Run
+projected no authoritative Finding state, so the one blocking item below was
+proposed as a new Finding; the Coordinator allocated it as `F001` and
+recorded it resolved at `H004`. `H005` below therefore dispositions nothing
+and proposes nothing.
 
 [[h002]]
 == Verdict — `H002`, broad review: changes required
@@ -316,3 +319,168 @@ secret and no absolute home-directory path. K3 to K6 are recorded in
 required, and `r3-implementation.adoc` states the crash windows, the
 self-deadlock analysis and a "what is not proven" section that matches what I
 could and could not reproduce.
+
+[[h005]]
+== Verdict — `H005`, renewed broad review: accept
+
+Under review:: `1b1ea5aa..55c320cc` — the whole slice as it now stands, not
+only the correction: `6a66845c` (the implementation), `b06ac117` (the `H003`
+prose correction of `F001`) and the two review records `9187cfc3` and
+`55c320cc`. Twenty-four files, +6557/-141 against the Commission commit.
+Run and Hop:: `RUN-642cc80e3ce7473fa0a89c20d16641c5`, `H005`
+Invocation:: `INV-9d6136f4167f4abfb1d0dec25c4d6bb2`
+Review base HEAD:: `55c320ccfb1cd727e2b089f1978f351674f171af`
+
+*Accept.* No blocking issue remains. `F001` (`<<b1,B-1>>`) is the only
+blocking item this review ever raised; the Coordinator records it resolved at
+`H004`, and I re-derived that conclusion from the committed sources rather
+than from either earlier record. Everything `<<h002,H002>>` verified still
+holds in the current tree, and the re-verification below found nothing new
+that blocks.
+
+=== What this Hop re-verified, independently
+
+Not a re-read of `H002`'s own account: the claims below were re-derived from
+the committed code in this Hop.
+
+*The correction's new text is true of the code it describes.* The exhaustive
+caller set of `read_hop_journal` is `operator.py:704`, `slice4.py:354` and
+`frontdoor/lifecycle.py:1374` and nothing else; the two interpreting readers
+in the module are `last_completed_evidence_observations` and
+`plan_hop_recovery`; `plan_hop_recovery` takes `LiveGitState` as an argument
+and runs no Git command itself, so "it decides, performs nothing, writes
+nothing" is a property of its signature; and the lost-commit inconsistency
+the new paragraph now says it refuses is refused at the `commit_observed`
+conjunct (live HEAD *and* the commits above the base compared against the
+recorded ones). `tests/unit/test_s3_restart_context.py` and the
+`test_hop_completion_*` modules the corrected test header defers to all
+exist and pass. No falsified phrase from `F001` survives.
+
+*The exactly-once chain, re-walked at the seams rather than summarized.* The
+charge is normalized durably before anything else and only when the Run is
+not already pending, so a crash at any point in `complete_accepted_hop`
+re-enters either the untouched pre-Hop shape or the ordinary pending shape;
+`resume_pending_hop` is the only way back to `running` and
+`diagnose_hop_completion_recovery_eligibility` admits exactly one Hop for it;
+`reduce_result` is called once, after that transition, and the marker is
+unlinked last. No adapter, dispatch, staging or commit code is reachable from
+this path.
+
+*One construction I set out to break, and could not.* If a reused
+*inconclusive* attempt could be a passing prefix with no `error` status, the
+spent-allowance branch would reduce it through `evidence_verdict` with
+`required_evidence_error=None` — that is, as if the declared sequence had
+passed, on a sequence that never finished, falsifying the planner's own "the
+Hop is reduced with `required_evidence_error`" claim. It is unreachable, and
+structurally so: `observe_required_evidence` is fail-fast, so a *completed*
+attempt with fewer Observations than planned always ends in `fail`, `error`
+or `not_run`; `fail` is conclusive, `not_run` and any boundary error are
+`integrity_error` and refused by name, and `error` is exactly the status that
+makes `evidence_verdict` name the stop. An attempt with no completion record
+is `completed=False`, which the spent-allowance branch refuses rather than
+reduces. Each of the four legs is a separate conjunct, so the property does
+not rest on one check.
+
+*Liveness, re-read at the primitive.* `acquire_evidence_liveness_lock` is an
+open-file-description `flock` released only by `close`, and
+`evidence_processes_provably_absent` opens its own fresh description, so the
+preview's probe cannot release a living descendant's lock and cannot create
+the file. The engine arms the lock for every Run but refuses an unavailable
+one only for a declaring phase (`slice4.py:1006-1012`), which is what the
+technical model and the dossier both state.
+
+*`v1` non-interference, re-checked from the gate inwards.* No file under
+`governance/` and no compiler literal mentions `evidence_inconclusive`, and
+every new path is behind `hop_completion_admitted`: the planner's scope
+section, `run_real_one_hop`'s new marker branch, `vertical.run_one_hop`'s
+pending disposition, the Front Door class, and the liveness refusal. The
+schema-2 restriction is pinned by its own test.
+
+*Tests, agent-local.* `pytest` is still unavailable in this shell and there
+is no network to install it, so the committed suites were exercised through
+the same gitignored agent-local runner under `tmp/` (not pytest, not
+committed, not part of the product). All R-3 suites pass against the
+committed sources: planner 48, reducer 37, end-to-end lifecycle 16
+(including the real `SIGKILL` of the Front-Door-launched engine during
+evidence followed by `wfc resume`, the escaped-descendant refusal, repeated
+resume, the attempt cap and `v1` non-interference), evidence-process
+lifecycle 17, Hop journal 52, S-3 restart context 7. The full `tests/unit`
+run reports failures in exactly the fourteen modules the implementation
+record names as environmental, with the same distribution; the one failure in
+`test_operator.py` is in successor-descriptor publication and touches nothing
+this slice changed. The Coordinator's own `lint`, `format-check`,
+`task-check` and `docs-render` are the authoritative run; nothing here is
+offered as trusted evidence.
+
+=== Acceptance criteria, item by item
+
+[cols="3,4",options="header"]
+|===
+|Criterion |Finding
+
+|Completed exactly once, no second provider call, commit, charge or reduction
+|Holds, structurally and under the real kill/resume test with the provider's
+own invocation count asserted.
+
+|Every unsafe or doubtful state refused by name without mutation
+|Holds. Every exit of the in-scope section is a named `refuse`, and both
+callers raise before their first write.
+
+|Preview states the decision and the residue
+|Holds. `_hop_completion_preview_lines` prints the plan, the completing HEAD,
+the commands that would run again, the last attempt and `_LIVENESS_RESIDUE`
+whenever a new attempt would run; it writes nothing.
+
+|`v1` programs and existing recovery classes unchanged
+|Holds. No offered program declares the key; the two existing predicates,
+their refusals and `trusted_commit` are byte-identical.
+
+|Real kill/resume tests, coordinator gates, independent security review
+|Kill/resume tests pass here; the four gates are the Coordinator's and are
+reported passing; this record is the independent review.
+
+|Provisional decisions and limits stated accurately
+|Holds. `decisions.adoc` marks K3 to K6 provisional and unratified;
+`r3-implementation.adoc` states W1 to W7, the self-deadlock analysis and a
+"what is not proven" section that matches what I could reproduce, including
+the fourteen environmental modules.
+|===
+
+=== Non-blocking observations
+
+`<<r3-nb,NB-1>>` to `NB-8` above all still stand as written; `NB-3` (the raw
+marker parse error in `operator._continue_existing_run`) and `NB-4` (the
+liveness lock opened `O_RDWR`) are unchanged in the code. Three further
+observations from this Hop, none blocking:
+
+* *NB-9.* `serialization.workflow_profile_from_yaml` admits
+  `evidence_inconclusive` on a schema-3 profile, where `hop_completion_
+  admitted`'s schema-2 conjunct makes it inert: such a phase would declare
+  `reconcile` and silently get `stop`. The direction is fail-closed, the
+  behaviour is pinned by a test and explained in the technical model, and no
+  offered program is affected — but a declaration that cannot take effect is
+  a candidate for a validation refusal when `robust@v2` (S-4) makes the key
+  real.
+* *NB-10.* `persistence.observation_from_data`'s docstring says anything
+  missing raises `ValueError`; a missing *nested* `stat_fingerprint` or
+  `untrusted_diagnostic` key raises `KeyError` instead. Harmless —
+  `slice4._recorded_observations` catches `KeyError`, `TypeError` and
+  `ValueError` alike and converts all three into one named refusal — so the
+  functional claim ("never a half-built Observation") holds and only the
+  exception name in the prose is loose.
+* *NB-11.* `hop_journal.py`'s corrected docstring says that unless the phase
+  declares the key "every state returns one of the plans that mean 'not this
+  class's business'". A Run already in the pending state whose phase does not
+  declare the key is in scope and gets a named *refusal* instead. That state
+  is unreachable for any offered program (only a declaring phase can create
+  it, and the Commission identity is re-verified before a resume), and the
+  refusal is the right answer, so the sentence is true of every reachable
+  state; the precise reading is worth a half-clause if the paragraph is ever
+  touched again.
+
+=== Scope and authority of this Hop
+
+This Hop changed exactly this file and no other. It mutated no Git state, ran
+no mutating Git command, and proposes no Finding operation: `F001` is already
+recorded resolved, so there is nothing left for this review to disposition.
+The `CommitIntent` names this artifact alone.
