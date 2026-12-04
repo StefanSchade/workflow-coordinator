@@ -178,7 +178,21 @@ a Hop's Observations and any such boundary-validation errors: a validation
 error always takes priority over a real `error`/`not_run` Observation's own
 summary, and a clean `fail` is independent of either. The reducer turns these
 two facts into the declared failure route or a stop, exactly as before this
-Observation-fidelity work; no new verdict value and no new route exist yet.
+Observation-fidelity work; no route depends on anything else.
+
+`evidence.py:evidence_outcome` classifies the same attempt into the closed
+`EvidenceOutcome` vocabulary -- `not_required`, `passed`, `failed`,
+`inconclusive`, `integrity_error` -- from primitives: the observed statuses,
+whether any Observation failed its boundary validation, and the *planned*
+command count, which is what tells "every planned command passed" apart from
+"a passing prefix of a sequence that never finished". An integrity error
+outranks every other reading, then a clean `fail` (the check ran and said
+no), then a non-answer. It is derived state, recomputed whenever needed and
+never stored: `observed_evidence_outcome` projects a just-observed attempt
+and `hop_journal.JournalAttempt.outcome` a recorded one, through the same
+single implementation. It sits beside, not inside, `EvidenceVerdict`, so the
+two facts the reducer consumes keep their exact meaning and shape. The one
+disposition keyed on it is the pending state below; no route is.
 
 *Which phases* owe evidence is fixed by the program; *which commands* those
 are is the Commission's own ordered declaration (`WI-WFC-BETA2-O7-001`,
@@ -252,20 +266,25 @@ error
 
 Four properties make it a record and not a second authority.
 
-*It decides nothing.* `run.json` stays authoritative for everything reduced,
+*It restates nothing.* `run.json` stays authoritative for everything reduced,
 `dispatch.json` for "this Hop was dispatched and is charged or owed", Git for
 repository content. No record restates a route, status, verdict or Finding --
-"evidence passed", "permitted routes" and the attempt count stay derived -- and
-no reduction, routing or recovery path reads the file. One Run executed with
-and without a journal reduces to byte-identical `run.json`; the Run root gains
-exactly one file and no existing artifact refers to it. The one exception is
-read, not decision: `hop_journal.last_completed_evidence_observations`
-projects a Hop's last completed evidence attempt's name, status and summary
-(never the untrusted output tail) into its successor's prompt context, so the
-repair Hop's context survives a restart that a process-local variable could
-not (`operator._restart_stable_failed_gate_context`, S-3). It chooses no
-route and reduces nothing; a journal that cannot name the Hop it is asked
-about is refused rather than read as empty.
+"evidence passed", "permitted routes" and the attempt count stay derived. One
+Run executed with and without a journal reduces to byte-identical `run.json`,
+and no existing artifact refers to the file.
+
+Two paths *read* it, both narrow and neither a second authority.
+`hop_journal.last_completed_evidence_observations` projects a Hop's last
+completed evidence attempt's name, status and summary (never the untrusted
+output tail) into its successor's prompt context, so a repair Hop's context
+survives a restart that a process-local variable could not
+(`operator._restart_stable_failed_gate_context`, S-3): it chooses no route
+and reduces nothing. `hop_journal.plan_hop_recovery` reads the records of one
+interrupted Hop to decide whether that Hop can be completed, which is the
+subject of the next section; it decides, but performs nothing, and it is
+reachable only for a phase that declares `evidence_inconclusive: reconcile`.
+Both refuse a journal that cannot name the Hop they are asked about rather
+than read it as empty.
 
 *It is ordered, and the order is checked against the disk.* Each append
 validates, inside the same exclusive `flock` the append itself holds, that the
@@ -299,3 +318,210 @@ created owner-only, the mode `atomic_write_text` already gives `run.json`,
 not the lifecycle journal's `0644`. `frontdoor/archive.py`'s `CHECKOUT_ALLOW`
 carries it to the Evidence repository with the Run; the consumer repository
 gains only the Hop's own one commit.
+
+== Bounded Hop-completion recovery
+
+An interrupted Hop whose accepted result is durably journaled can be
+completed by an explicit `wfc resume` -- exactly once, with no further
+provider call, commit, charged Hop or reduction. Nothing here is automatic:
+there is no timer, no retry loop and no path from `wfc run` into it.
+
+=== What a phase must declare
+
+`Phase.evidence_inconclusive` is the second optional key of profile schema 2,
+with the closed values `stop` and `reconcile` and the default `stop`. It is
+admitted on any phase that has evidence, review or not, and refused on a
+phase with none. `stop` is the behaviour every profile had before the key
+existed: an inconclusive verdict reduces through the unchanged
+`required_evidence_error` mechanical stop. `reconcile` declares that such a
+Hop *waits* instead.
+
+`reducer.hop_completion_admitted` is the one gate every path below consults
+first: the phase must declare `reconcile` *and* the Run and profile must be
+schema 2. No program WFC offers declares the key, so no offered program
+reaches any of this (that is what keeps `robust@v1` and `simple@v1`
+unchanged, decision D17). The schema-2 restriction is deliberate and
+fail-closed: a schema-3 Hop publishes a staged qualification attempt and
+reduces through the trusted qualification index, which this recovery does not
+reconstruct, so such a phase keeps the unchanged stop rather than becoming a
+pending Hop nothing could finish.
+
+=== The pending state
+
+When an accepted Hop's evidence is `inconclusive`, the phase declares
+`reconcile`, the journal recorded the attempt, no repository anomaly is
+outstanding and the attempt allowance is not spent, `vertical.run_one_hop`
+charges the Hop with the unchanged `record_hop` and does *not* reduce it
+(`reducer.stop_for_hop_completion_pending`). The Run stops
+`reconcile_required` with the new `reconcile_reason` value
+`hop_completion_pending` -- one new value of an existing key; `run.json`
+gains no field -- and the Hop sits in `run.hops` with no applied route, no
+stop reason of its own and no Finding delta. Its dispatch marker stays in
+place, because it is the only record that correlates the Run with the
+journal's Hop. A repository anomaly or an `integrity_error` verdict still
+preempts every evidence disposition and reaches today's stop, unchanged.
+
+=== The planner
+
+`hop_journal.plan_hop_recovery` is pure: a function of the persisted Run, the
+marker, that Hop's records, one live Git observation (`LiveGitState`) and the
+profile, returning exactly one plan from a closed set.
+
+[cols="2,5",options="header"]
+|===
+|Plan |Meaning
+
+|`none`
+|No marker and no pending Hop: nothing of a Hop is in flight.
+
+|`charge_uncertain`
+|Today's unchanged `recover_uncertain_dispatch` path owns this state: no
+record names the marker's Hop (the invocation never reached acceptance), the
+Hop is already charged as an uncertain dispatch (never converted, I4), or the
+phase does not declare the disposition.
+
+|`finish_reduced`
+|The marker's Hop is already reduced in `run.json`. Named, so a reader sees
+the state; not acted on by this class -- retiring a reduced Hop's marker for
+a dead engine is a separate, optional slice (R-4).
+
+|`complete_accepted`
+|Every condition below holds; the Hop can be completed.
+
+|`refuse`
+|A named reason. Nothing is mutated, by this planner or by its caller.
+|===
+
+`complete_accepted` requires all of: the journal readable and internally
+consistent; exactly one `hop_accepted` record for the marker's four identity
+fields, whose recorded result bytes match the digest recorded with them and
+are present (an omitted oversized result is a refusal); the recorded base
+HEAD and phase equal to the marker's and the Run's; the Run in exactly one of
+two shapes -- the charged pending shape its own predicate
+(`reducer.diagnose_hop_completion_recovery_eligibility`) admits, or the
+pre-Hop `READY` shape at the marker's base HEAD with the budget to charge it;
+a clean worktree with no Git lock file and no anomalous range; a Git state a
+record *names*; and an evidence resolution.
+
+*The commit, and only a state a record names.* Either `commit_observed` names
+the end HEAD and live HEAD and the commits above the base are exactly that,
+or the commit plan is null and live HEAD is still the base. A commit that was
+*prepared*, or even landed, with no `commit_observed` record naming its
+outcome is refused -- whatever Git now shows. No adoption and no re-commit
+code exists, so neither risk does; the specified conditions for a later,
+separately accepted extension stay in the persistence checkpoint (its G1 to
+G3, decision K4, recorded as provisional).
+
+*The evidence.* A completed attempt whose verdict is `passed` or `failed` on
+the completing HEAD is a durable fact and is used as recorded (I8) -- nothing
+runs again. An attempt with no completion record is *unknown*: neither a pass
+nor a fail, so the whole declared sequence runs again as one new attempt, and
+results are never mixed across attempts. A recorded `integrity_error` is
+never resumed by this class. The number of attempts per Hop is capped by the
+Coordinator constant `COORDINATOR_MAX_EVIDENCE_ATTEMPTS_PER_HOP` (3), counted
+from the durable `evidence_attempt_started` records, so no crash can reset it
+(I12).
+
+When the allowance is spent the Hop is *reduced* with
+`required_evidence_error` -- today's terminal stop -- from the recorded
+attempt, and no command runs again. That matters for one narrow window: a
+crash between the last attempt's completion record and the reduction leaves a
+pending Hop whose allowance is already spent, and refusing it would leave a
+Hop with no path left to finish it, which is a dead end rather than
+fail-closed. The refusal is reserved for the case where the allowance is
+spent *and* no completed attempt on the completing HEAD remains to reduce
+from. Past the terminal stop the Hop is reduced, so this class is not in
+scope for it at all and a further `wfc resume` behaves exactly as it does for
+any other mechanical stop.
+
+=== The third recovery class
+
+`wfc resume` gains a third class beside the durable-artifact and
+quiescent-interruption classes, decided by its own predicate and dispatched
+where the other two are (`frontdoor/lifecycle.py`). It differs in exactly
+three ways: it needs no free Hop, because completing an accepted Hop invokes
+no agent and charges nothing new; it returns the Run to `running` for that
+same pending Hop rather than to `ready`, through `reducer.resume_pending_hop`
+(`reduce_result` requires exactly that state and exactly that correlated
+Hop); and it is admitted from the `interrupted` classification too, for a Hop
+whose `hop_accepted` record verifies.
+
+It shares everything else: live HEAD and worktree re-verified before any
+mutation, unchanged Commission and execution-envelope identity, unchanged
+implementation identity, the checkout's ownership lock, a journaled intent
+recording what was proven, `wfc resume --preview`, and a named refusal that
+mutates nothing. It writes no Run state of its own -- both the normalization
+of an uncharged accepted Hop and the `reconcile_required`-to-`running`
+transition happen inside the engine it starts, in the one process that then
+reduces the Hop -- so there is nothing to roll back if the launch fails.
+
+The engine side is `slice4.complete_accepted_hop`, reached from the
+continuation's pre-loop step (`operator.run_serial_hops`) for a pending Run
+and from `run_real_one_hop`'s marker branch for the pre-Hop shape. In order:
+read the records, observe live Git, take the pure plan, re-validate the
+stored result against the same contract and the same invocation identity,
+normalize the charge *durably* (so a crash leaves the ordinary pending
+shape), prove no evidence process of this Hop is alive, reuse or run exactly
+one attempt, then reduce at most once -- and only then retire the marker.
+Every refusal is raised before the first write.
+
+=== Evidence-process liveness
+
+A new attempt starts only on a positive "nothing of this Hop is alive"
+signal; a signal that cannot be evaluated counts as alive (checkpoint P3).
+The signal is the *evidence liveness lock*: one empty, owner-only
+`evidence-liveness.lock` per Run in the Run root, exclusively `flock`ed by
+the engine for the whole Hop, with the descriptor inherited by every evidence
+command it spawns. A POSIX `flock` belongs to the open file description,
+which a child inherits, so the lock stays held while any process that kept
+that descriptor lives -- including an orphan whose engine is already dead,
+and including one that left the process group, which the group signal alone
+cannot catch. Releasing is a plain `close`, never an explicit unlock, which
+would release the lock on behalf of a living descendant too. The file is not
+archived and is never read; only its lock state is a fact.
+
+The residue is stated rather than closed: a descendant that both leaves the
+process group *and* closes the inherited descriptor is invisible to this
+signal, as it is to the group signal. `wfc resume --preview` prints that
+residue whenever it would re-run evidence, together with every command it
+would run again and what the last attempt recorded. What bounds it is the
+documented repeatability contract -- *an evidence command is an observation
+that may be killed and run again, any number of times, on any HEAD of the
+Run* (checkpoint K6, recorded as provisional; no Commission field declares
+otherwise and nothing can detect a command that does not meet it) -- plus the
+unchanged HEAD and worktree checks before and after evidence.
+
+The lock is armed for every Run of the package, not only for a phase that
+declares `reconcile` -- like the journal writes and the process-group
+handling, this is an engine-wide change and not a program change: it moves
+no byte of any artifact, no status and no route, and it adds one empty,
+unarchived file to the Run root. What differs by phase is only what happens
+when the engine *cannot* take the lock, which means a process that inherited
+it may still be running: a phase that declares `reconcile` refuses before
+dispatching at all, because the signal that Hop would later need is already
+compromised, while every other phase proceeds without a descriptor exactly as
+it did before this slice -- no recovery will ever consult the signal there,
+and refusing a dispatch that used to work would be a behaviour change for a
+program this slice must not touch. The baseline probe and the shared
+module-level `PRODUCTION_EVIDENCE_RUNNER` carry no descriptor and are
+byte-identical to before.
+
+=== What is reported, and what remains open
+
+`reconcile_reason: hop_completion_pending` joins the audit's closed set and
+gets its own next-action line in `wfc report`, naming `wfc resume --preview`
+first. The completed Hop's evidence row is republished into
+`execution-evidence.json` from the journal's own facts, marked
+`context: resumed` with the attempt it used, whether that attempt was reused
+and what it concluded; it replaces that Hop's earlier row rather than
+duplicating it, because the document is a projection with one row per Hop and
+the journal keeps every attempt. No usage record is written, because no
+provider ran.
+
+Remaining crash windows, stated plainly: a crash between a journal record and
+the effect it precedes leaves the earlier state, which is the resumable one;
+a crash after the reduced `run.json` and before the marker is retired leaves
+`finish_reduced`, which this class names but does not act on (R-4); a power
+cut can still leave a `commit_observed` record naming a commit Git lost,
+which is refused, not adopted. The durability claim remains *process death*
+only.

@@ -15,6 +15,7 @@ from .model import (
     CorrectionObligation,
     CorrectionObligationOwner,
     CoverageDisposition,
+    EvidenceInconclusive,
     Finding,
     FindingAuthority,
     FindingCitation,
@@ -100,6 +101,34 @@ UNCERTAIN_DISPATCH_ROLE = "uncertain_dispatch"
 UNCERTAIN_DISPATCH_OUTCOME = "uncertain"
 UNCERTAIN_DISPATCH_HOP_STOP_REASON = "interrupted_after_dispatch_marker"
 UNCERTAIN_DISPATCH_ATTRIBUTION = "coordinator"
+
+# R-3, WI-WFC-EVIDENCE-RECOVERY-R3-001: the pending state of an accepted Hop
+# that cannot be reduced yet (plan 5.7). One new ``reconcile_reason`` value
+# and no new key, in ``run.json`` or anywhere else. The Hop is charged, in
+# ``run.hops``, with no applied route; the Run waits for an explicit
+# ``wfc resume``, which is why it shares the neutral explicit-resume stop
+# reason with the two other reconcile reasons rather than inventing one.
+#
+# Written only for a phase declaring ``evidence_inconclusive: reconcile``
+# (decision D17), so no ``v1`` program can ever reach it.
+HOP_COMPLETION_RECONCILE_REASON = "hop_completion_pending"
+HOP_COMPLETION_RECONCILE_QUESTION = (
+    "Validate current reality and explicitly authorize completing the pending Hop."
+)
+#: ``Hop.invocation_status`` of an accepted invocation, and the attribution
+#: it carries -- the two values ``vertical.run_one_hop`` writes for every
+#: accepted Hop, named here so the completion path can write the identical
+#: Hop record and the predicate below can recognize it.
+ACCEPTED_INVOCATION_STATUS = "accepted"
+AGENT_ATTRIBUTION = "agent"
+
+#: The Coordinator's own cap on evidence attempts per Hop (plan 5.7, D15).
+#: Counted from durable ``evidence_attempt_started`` records, so no crash can
+#: reset it (I12): the first, ordinary attempt plus at most two explicitly
+#: resumed re-runs. Scenario 3 of plan 5.8 is the bound's rationale -- a
+#: repeat with the same signal exhausts the allowance and ends in the
+#: unchanged mechanical stop, rather than retrying until green.
+COORDINATOR_MAX_EVIDENCE_ATTEMPTS_PER_HOP = 3
 
 
 def trusted_evaluator_qualification(
@@ -646,6 +675,129 @@ def diagnose_quiescent_interruption_recovery_eligibility(
             "the interrupted invocation published a staged qualification attempt at "
             f"Hop {hop.hop_id}"
         )
+    return hop.hop_id, None
+
+
+def hop_completion_admitted(run: Run, profile: WorkflowProfile) -> bool:
+    """Whether this Run's current phase declares the pending disposition.
+
+    The one gate every R-3 path consults before it changes anything at all,
+    so a program that does not declare ``evidence_inconclusive: reconcile``
+    -- which is every program WFC offers today -- reaches no new code path,
+    no new state and no new refusal (decision D17).
+
+    Deliberately also closed against the convergence schema: a schema-3 Run
+    publishes a staged qualification attempt and reduces through the trusted
+    qualification index, and completing such a Hop from the journal would
+    have to reconstruct that attempt. R-3 does not, so it must not leave a
+    schema-3 Hop pending either -- such a phase keeps the unchanged
+    mechanical stop. Every Commission the Front Door compiles is schema 2.
+    """
+
+    phase = profile.phases.get(run.phase)
+    return (
+        phase is not None
+        and phase.evidence_inconclusive is EvidenceInconclusive.RECONCILE
+        and run.schema_version == 2
+        and profile.schema_version == 2
+    )
+
+
+def stop_for_hop_completion_pending(run: Run) -> Reduction:
+    """The pending stop of an accepted Hop that cannot be reduced yet.
+
+    ``run`` is the Run with the accepted Hop already charged by
+    ``record_hop`` (so the invocation is charged exactly once and keeps its
+    Hop id) and with no route applied to it. Nothing here reads or writes a
+    Finding, a route, or an evidence fact: the Hop's own result is untouched
+    in the Hop journal, and the only decision taken is "not yet".
+    """
+
+    return Reduction(
+        run=require_reconcile(
+            run,
+            reason=HOP_COMPLETION_RECONCILE_REASON,
+            current_head=run.current_head,
+        ),
+        route_key=None,
+        autonomous_route=False,
+        supervisor_required=False,
+    )
+
+
+def diagnose_hop_completion_recovery_eligibility(
+    run: Run,
+) -> tuple[str | None, str | None]:
+    """Decide R-3's pending-Hop eligibility over the persisted Run alone.
+
+    The third predicate, in the same shape and with the same split of
+    concerns as the two existing ones: ``(hop_id, None)`` when every
+    Run-side conjunct holds, ``(None, reason)`` once a named reason is
+    known, ``(None, None)`` for the scope gate -- this Run never reached the
+    pending state, so a caller must fall back to its own unrelated
+    behaviour rather than naming a refusal for a predicate that was never in
+    play.
+
+    It decides only what the Run record itself can decide. Everything the
+    journal, the dispatch marker and live Git must agree on is
+    ``hop_journal.plan_hop_recovery``'s, and every live fact (HEAD, the
+    worktree, Commission and implementation identity, the ownership lock,
+    evidence-process liveness) stays a boundary concern layered on top.
+
+    An open blocking Finding is deliberately not a refusal here, for the
+    same reason it is not one for the quiescent-interruption class: nothing
+    on this path reads, writes or disposes of a Finding, and the pending
+    Hop's own stored result applies its deltas through the unchanged
+    ``reduce_result`` when, and only when, the Hop is finally reduced.
+    """
+
+    if (
+        run.status is not RunStatus.RECONCILE_REQUIRED
+        or run.reconcile_reason != HOP_COMPLETION_RECONCILE_REASON
+    ):
+        return None, None
+
+    # In scope from here on: every exit below names its own refusal.
+    if run.stop_reason != EXPLICIT_RESUME_STOP_REASON:
+        return None, (
+            "the Run's stop reason is not the pending-Hop reconcile reason: "
+            f"{run.stop_reason}"
+        )
+    if run.human_question != HOP_COMPLETION_RECONCILE_QUESTION:
+        return None, "the Run has an open human question of its own"
+    if run.semantic_stop is not None:
+        return None, "the Run has an open semantic stop"
+    if run.anomalies:
+        return None, (
+            "the pending Hop left recorded repository anomalies: " + "; ".join(run.anomalies)
+        )
+    if not run.hops:
+        return None, "the Run has no recorded Hop outcome"
+    hop = run.hops[-1]
+    if (
+        hop.role == UNCERTAIN_DISPATCH_ROLE
+        or hop.outcome == UNCERTAIN_DISPATCH_OUTCOME
+        or hop.attribution != AGENT_ATTRIBUTION
+    ):
+        # I4: a Hop charged as an uncertain dispatch is never converted into
+        # a completable accepted Hop, whatever the journal holds. The compact
+        # Run summary drops ``invocation_status``, so the recorded shape is
+        # identified by exactly the three fields the quiescent-interruption
+        # predicate uses to recognize its own charge.
+        return None, (
+            f"the Run's last Hop {hop.hop_id} is not an accepted agent invocation: "
+            f"{hop.role}/{hop.outcome}/{hop.attribution}"
+        )
+    if hop.applied_route is not None or hop.stop_reason is not None:
+        return None, f"the pending Hop {hop.hop_id} is already reduced"
+    if hop.end_head != run.current_head or run.reconcile_anchor != run.current_head:
+        return None, (
+            "HEAD moved after the pending Hop was charged: Hop "
+            f"{hop.hop_id} ended at {hop.end_head}, reconciled at "
+            f"{run.reconcile_anchor}, recorded end HEAD {run.current_head}"
+        )
+    if run.hop_used < hop.sequence:
+        return None, f"the pending Hop {hop.hop_id} is not charged"
     return hop.hop_id, None
 
 
@@ -2269,6 +2421,7 @@ def require_reconcile(
 
     if reason not in {
         INTERRUPTION_RECONCILE_REASON, "prerequisite_return", "mechanical_recoverable",
+        HOP_COMPLETION_RECONCILE_REASON,
     }:
         raise ReductionError(f"unknown reconcile reason: {reason}")
     allowed_statuses = {
@@ -2279,6 +2432,11 @@ def require_reconcile(
         },
         "prerequisite_return": {RunStatus.SUSPENDED},
         "mechanical_recoverable": {RunStatus.RUNNING, RunStatus.AWAITING_HUMAN},
+        # R-3: reachable only from the moment ``record_hop`` has charged the
+        # accepted invocation, which is exactly ``RUNNING``. Never from a
+        # terminal or human-authority status, so no decided Run can be
+        # reclassified as a pending Hop.
+        HOP_COMPLETION_RECONCILE_REASON: {RunStatus.RUNNING},
     }
     idempotent_reentry = (
         run.status is RunStatus.RECONCILE_REQUIRED and run.reconcile_reason == reason
@@ -2297,7 +2455,12 @@ def require_reconcile(
     )
     human_question = (
         None if reason == "mechanical_recoverable"
-        else run.human_question or INTERRUPTION_RECONCILE_QUESTION
+        else run.human_question
+        or (
+            HOP_COMPLETION_RECONCILE_QUESTION
+            if reason == HOP_COMPLETION_RECONCILE_REASON
+            else INTERRUPTION_RECONCILE_QUESTION
+        )
     )
     return replace(
         run,
@@ -2335,6 +2498,46 @@ def resume_after_reconcile(run: Run, profile: WorkflowProfile, *, current_head: 
     return replace(
         run,
         status=RunStatus.READY,
+        stop_reason=None,
+        human_question=None,
+    )
+
+
+def resume_pending_hop(run: Run, profile: WorkflowProfile, *, current_head: str) -> Run:
+    """Return a pending Hop's Run to ``RUNNING``, for that same Hop (R-3).
+
+    ``RUNNING``, not ``READY``: the Hop is already charged and its accepted
+    result is already stored, so what follows is that Hop's own reduction,
+    and ``reduce_result`` requires exactly this state and exactly this
+    correlated last Hop. A pending Hop therefore needs no free Hop budget --
+    completing it invokes no agent and charges nothing new -- which is the
+    one way this function differs from ``resume_after_reconcile`` beyond its
+    target status.
+
+    Pure and total, like its neighbour: every refusal is a ``ReductionError``
+    before any effect, and nothing here reads or writes a route, a Finding or
+    an evidence fact.
+    """
+
+    hop_id, refusal = diagnose_hop_completion_recovery_eligibility(run)
+    if hop_id is None:
+        raise ReductionError(
+            refusal or "Run does not hold a pending Hop awaiting completion"
+        )
+    if not hop_completion_admitted(run, profile):
+        raise ReductionError(
+            f"phase {run.phase} does not declare the pending-Hop disposition"
+        )
+    _, error = _profile_phase(run, profile)
+    if error:
+        raise ReductionError(error)
+    if current_head != run.current_head:
+        raise ReductionError("current HEAD changed after reconciliation")
+    if run.hop_used > run.hop_limit:
+        raise ReductionError("Hop limit cannot be below used Hops")
+    return replace(
+        run,
+        status=RunStatus.RUNNING,
         stop_reason=None,
         human_question=None,
     )

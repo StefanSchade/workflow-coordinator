@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -11,6 +12,7 @@ import signal
 import stat
 import subprocess
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from types import MappingProxyType
 from typing import Callable, Mapping, Protocol, Sequence
@@ -385,8 +387,157 @@ def _terminate_and_drain(process: subprocess.Popen[bytes]) -> tuple[bytes | None
     return stdout, stderr
 
 
+# --------------------------------------------------------------------------
+# Checkpoint K5/P3: the evidence liveness lock.
+#
+# One file per Run beside ``run.json``. The engine holds an exclusive
+# ``flock`` on it for as long as it is running that Run's evidence, and
+# passes the *descriptor* to every evidence command it spawns. A POSIX
+# ``flock`` belongs to the open file description, which a child inherits, so
+# the lock stays held while any process that kept that descriptor is alive --
+# including an orphan whose engine has already died. Recovery therefore has
+# one positive liveness signal that needs no durable process identity (and
+# so cannot be blind to a command that was spawned but not yet recorded):
+# if the lock can be taken, no process holding an inherited descriptor
+# lives; if it cannot, one may.
+#
+# The residue K5 names is real and is not closed here: a descendant that
+# both leaves the process group *and* closes the inherited descriptor is
+# invisible to this signal, as it is to the group signal. It is stated in
+# ``wfc resume --preview`` and in the R-3 dossier rather than papered over,
+# and it is bounded by K6's repeatability contract and by the unchanged
+# HEAD/worktree cleanliness checks.
+#
+# Nothing about the baseline probe or any other existing caller changes: the
+# module-level ``PRODUCTION_EVIDENCE_RUNNER`` carries no descriptor and
+# therefore spawns exactly the argv, environment and descriptor set it
+# always did.
+# --------------------------------------------------------------------------
+
+EVIDENCE_LIVENESS_FILENAME = "evidence-liveness.lock"
+
+#: Owner-only, like the Run snapshot beside it. The file has no content and
+#: is never read, archived or published; only its lock state is a fact.
+EVIDENCE_LIVENESS_CREATE_MODE = 0o600
+
+
+def evidence_liveness_path(run_root: Path) -> Path:
+    return run_root / EVIDENCE_LIVENESS_FILENAME
+
+
+class EvidenceLivenessLock:
+    """An acquired evidence liveness lock, and the descriptor to pass on."""
+
+    def __init__(self, descriptor: int, path: Path):
+        self.descriptor = descriptor
+        self.path = path
+
+    def release(self) -> None:
+        """Close this engine's own descriptor, and *only* that.
+
+        Deliberately not an explicit ``LOCK_UN``: the lock belongs to the
+        open file description, which every inherited copy shares, so
+        unlocking here would release it on behalf of a still-living evidence
+        descendant too -- turning the signal into a guarantee it cannot
+        make. Closing releases the lock exactly when the last descriptor
+        referring to that description is gone, which is the fact a recovery
+        needs. (It is the same property that makes handing evidence the
+        *ownership* lock unsafe, which this product does not do.)
+        """
+
+        with contextlib.suppress(OSError):
+            os.close(self.descriptor)
+
+
+def acquire_evidence_liveness_lock(path: Path) -> EvidenceLivenessLock | None:
+    """Take the lock without blocking, or report that something holds it.
+
+    ``None`` means exactly one thing: a process holding an inherited
+    descriptor of this file may still be alive. It never means "the lock
+    does not exist" -- the file is created on demand -- and it is never
+    upgraded to a blocking wait, because a caller's only safe reading of
+    "someone may be alive" is to refuse rather than to wait for an unbounded
+    period on a process it cannot name.
+    """
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        descriptor = os.open(
+            path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, EVIDENCE_LIVENESS_CREATE_MODE
+        )
+    except OSError:
+        return None
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.close(descriptor)
+        return None
+    return EvidenceLivenessLock(descriptor, path)
+
+
+def evidence_processes_provably_absent(path: Path) -> bool:
+    """Probe the liveness signal without creating or changing anything.
+
+    ``True`` is the proof P3 wants ("nothing that kept the descriptor is
+    alive"); ``False`` is the conservative answer for both "something holds
+    it" and "the signal could not be evaluated at all", which K5's own rule
+    counts as alive.
+
+    Deliberately does *not* create the file, unlike
+    ``acquire_evidence_liveness_lock``: ``wfc resume --preview`` calls this
+    and must leave the filesystem exactly as it found it. An absent file is
+    an honest ``True`` -- no descriptor of it was ever handed to any
+    command, so no command can be holding one -- and a file that appears
+    between the two steps below yields the same answer.
+    """
+
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    try:
+        # This descriptor is a *fresh* open file description that nothing
+        # inherited, so closing it below releases only this probe's own
+        # lock; no explicit unlock is needed, and none is performed (see
+        # ``EvidenceLivenessLock.release``).
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    else:
+        return True
+    finally:
+        with contextlib.suppress(OSError):
+            os.close(descriptor)
+
+
 class ProductionEvidenceRunner:
-    """Execute an already-authorized prepared command without name authority."""
+    """Execute an already-authorized prepared command without name authority.
+
+    ``liveness_descriptor``, when given, is passed to every spawned command
+    so the engine's evidence liveness lock (above) is held for as long as any
+    descendant keeps it. It grants nothing: the descriptor refers to an empty
+    Coordinator-owned file in the Run root, never to the ownership lock,
+    which is deliberately never handed to evidence (an advisory lock belongs
+    to the open file description, so any holder could release it for the
+    engine too).
+    """
+
+    def __init__(self, *, liveness_descriptor: int | None = None):
+        self.liveness_descriptor = liveness_descriptor
+
+    def with_liveness_descriptor(self, descriptor: int | None) -> "ProductionEvidenceRunner":
+        """A runner identical to this one but passing ``descriptor`` on.
+
+        Returns a new instance rather than mutating this one: the module
+        level ``PRODUCTION_EVIDENCE_RUNNER`` is shared by the baseline probe
+        and every engine, and one Hop's liveness descriptor must never
+        become another's.
+        """
+
+        return ProductionEvidenceRunner(liveness_descriptor=descriptor)
 
     def observe(self, command: PreparedEvidenceCommand) -> Observation:
         try:
@@ -421,6 +572,15 @@ class ProductionEvidenceRunner:
                 # engine's own group to receive a signal); P2 closes that
                 # gap below.
                 start_new_session=True,
+                # Checkpoint K5/P3: the inherited liveness descriptor, when
+                # this runner was given one. ``pass_fds`` implies
+                # ``close_fds=True``, which is already the default, so a
+                # runner without one spawns the identical descriptor set it
+                # always did.
+                pass_fds=(
+                    () if self.liveness_descriptor is None
+                    else (self.liveness_descriptor,)
+                ),
             )
         except (OSError, ValueError) as error:
             return _observation(
@@ -529,6 +689,22 @@ class ProductionEvidenceRunner:
 
 
 PRODUCTION_EVIDENCE_RUNNER = ProductionEvidenceRunner()
+
+
+def runner_with_liveness_descriptor(runner: EvidenceRunner, descriptor: int | None):
+    """Arm ``runner`` with the engine's liveness descriptor where it can hold one.
+
+    Duck-typed on purpose: only a runner that actually spawns a process can
+    leak one, and ``EvidenceRunner`` is a two-line Protocol that must not
+    grow a mandatory method for every caller (the fail-closed runner, the
+    fakes, a consumer's own). A runner without the optional hook is returned
+    unchanged, which is exactly today's behaviour.
+    """
+
+    arm = getattr(runner, "with_liveness_descriptor", None)
+    if descriptor is None or arm is None:
+        return runner
+    return arm(descriptor)
 
 
 def observe_required_evidence(
@@ -653,6 +829,89 @@ def observation_error(
     return None
 
 
+class EvidenceOutcome(str, Enum):
+    """The five-value verdict vocabulary of the architecture plan's 5.5.
+
+    R-3 adds it beside, not inside, ``EvidenceVerdict``: those two fields are
+    the facts ``reduce_result`` consumes and their meaning must not move, so
+    this classification is a separate derivation that no ``v1`` path reads.
+    It is derived state -- recomputed from Observations (or from the Hop
+    journal's record of them) whenever needed, never stored as truth.
+
+    ``INCONCLUSIVE`` means the sequence did not deliver an answer: the first
+    non-pass command returned an ``error`` (not started, timeout, signal,
+    communication failure), or the sequence was cut short before every
+    planned command had an Observation. ``INTEGRITY_ERROR`` means the
+    Coordinator's own evidence machinery contradicts itself (a malformed
+    Observation, or the ``not_run`` status no runner may produce); it is
+    never ``INCONCLUSIVE`` and never resumable.
+    """
+
+    NOT_REQUIRED = "not_required"
+    PASSED = "passed"
+    FAILED = "failed"
+    INCONCLUSIVE = "inconclusive"
+    INTEGRITY_ERROR = "integrity_error"
+
+
+def evidence_outcome(
+    statuses: Sequence[str],
+    *,
+    integrity_error: bool,
+    planned_command_count: int,
+) -> EvidenceOutcome:
+    """Classify one attempt from primitives, purely and totally.
+
+    Deliberately over the observed *statuses* rather than over Observations:
+    the same attempt is classified twice in this product -- once from the
+    Observations an attempt just produced, and once from the Hop journal's
+    records of an attempt that an earlier process produced -- and two
+    implementations of one closed vocabulary would be two things to keep
+    agreeing. ``observed_evidence_outcome`` below is the Observation-side
+    projection; ``hop_journal`` holds the record-side one.
+
+    ``planned_command_count`` is the phase's declared sequence length, which
+    is what distinguishes "every planned command passed" from "the sequence
+    was interrupted after a passing prefix" -- the difference an
+    ``INCONCLUSIVE`` attempt turns on and which the statuses alone cannot
+    show.
+
+    The order of the tests is the plan's: an integrity error outranks every
+    other reading of the same attempt, then a clean ``fail`` (the check ran
+    and said no), then a non-answer. Nothing here looks at an output tail, an
+    exit code's value, a signal number or a summary's text.
+    """
+
+    if integrity_error or any(status == "not_run" for status in statuses):
+        return EvidenceOutcome.INTEGRITY_ERROR
+    if any(status == "fail" for status in statuses):
+        return EvidenceOutcome.FAILED
+    if any(status == "error" for status in statuses):
+        return EvidenceOutcome.INCONCLUSIVE
+    if len(statuses) < planned_command_count:
+        # A passing prefix of a sequence that never finished: no command said
+        # no, and the remaining gates were never asked.
+        return EvidenceOutcome.INCONCLUSIVE
+    if not planned_command_count:
+        return EvidenceOutcome.NOT_REQUIRED
+    return EvidenceOutcome.PASSED
+
+
+def observed_evidence_outcome(
+    observations: Sequence[Observation],
+    observation_errors: Sequence[str],
+    *,
+    planned_command_count: int,
+) -> EvidenceOutcome:
+    """``evidence_outcome`` for an attempt this process just observed."""
+
+    return evidence_outcome(
+        tuple(item.status for item in observations),
+        integrity_error=bool(observation_errors),
+        planned_command_count=planned_command_count,
+    )
+
+
 @dataclass(frozen=True)
 class EvidenceVerdict:
     """The two coordinator-owned evidence facts ``MechanicalFacts`` carries.
@@ -660,10 +919,11 @@ class EvidenceVerdict:
     This is the bounded R-1 slice of the architecture plan's ``evidence_
     verdict`` (section 5.5): it names today's derivation explicitly instead
     of leaving it inlined, and preserves its exact meaning and routing for
-    every committed program. The fuller five-value verdict vocabulary
-    (``passed``/``failed``/``inconclusive``/``integrity_error``/``not_
-    required``) and the dispositions keyed on it are R-2 decisions this slice
-    does not prejudge; no route depends on this type.
+    every committed program. The fuller five-value verdict vocabulary is
+    ``EvidenceOutcome`` above; it is deliberately not a field here, so that
+    the facts the reducer consumes -- and the equality shape this type has
+    published since R-1 -- stay exactly what they were. No route depends on
+    either type.
     """
 
     required_evidence_error: str | None

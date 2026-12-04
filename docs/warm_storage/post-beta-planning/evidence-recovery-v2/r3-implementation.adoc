@@ -1,0 +1,441 @@
+= Evidence recovery v2, R-3: bounded Hop-completion recovery as implemented
+
+What this slice actually built, which of the plan's and the checkpoint's rules
+it meets as stated, where it deviates and why, and -- stated as plainly as the
+rest -- what it does *not* prove. It implements section 5.7 of
+link:../wfc-evidence-reducer-architecture-plan.md[the architecture plan] on top
+of the accepted R-1, R-2, S-2 and S-3 slices, and the *provisional* Level-1
+answers to K3 to K6 recorded in link:decisions.adoc[Entscheidungen].
+
+WorkItem:: `WI-WFC-EVIDENCE-RECOVERY-R3-001`
+Base HEAD:: `1b1ea5aa`
+Inputs:: the Level-1 task; link:decisions.adoc[the decisions] (K1 by the
+maintainer, K3 to K6 provisional); link:persistence-checkpoint.adoc[the
+persistence checkpoint] (G0 to G6, O1 to O8, P1 to P4, I4/I8/I12); plan
+sections 5.1, 5.2, 5.5, 5.6, 5.7, 6, 7, 8 and 9.5 to 9.7; the integrated
+slices and their review observations.
+Authority:: implementation of the authorized slice. It offers no `robust@v2`
+(S-4), promotes no runtime, changes no provider authorization and mutates no
+Git by agent.
+
+== What was built
+
+[cols="2,5",options="header"]
+|===
+|Surface |Change
+
+|`model.py`
+|`EvidenceInconclusive` (`stop`/`reconcile`) and `Phase.evidence_inconclusive`,
+defaulting to `stop`.
+
+|`serialization.py`
+|The second optional key of profile schema 2, parsed into the closed enum and
+refused on a phase without evidence.
+
+|`evidence.py`
+|`EvidenceOutcome` and the single `evidence_outcome` classification (plan 5.5),
+with `observed_evidence_outcome` as its Observation-side projection; the
+evidence liveness lock (`acquire_evidence_liveness_lock`,
+`evidence_processes_provably_absent`, `evidence_liveness_path`) and the
+optional inherited descriptor on `ProductionEvidenceRunner`.
+
+|`reducer.py`
+|`hop_completion_admitted`; the pending reduction
+`stop_for_hop_completion_pending`; the new `reconcile_reason` value and its
+question in `require_reconcile`; the third pure predicate
+`diagnose_hop_completion_recovery_eligibility`; `resume_pending_hop`; the
+attempt cap constant.
+
+|`hop_journal.py`
+|The pure planner `plan_hop_recovery` with its closed plan set, the record
+projection `hop_journal_facts`/`JournalAttempt`, and `LiveGitState`; one
+narrowed write-time rule (below).
+
+|`git_facts.py`
+|Read-only `git_lock_files` (checkpoint G6). `trusted_commit` is untouched.
+
+|`persistence.py`
+|`observation_from_data`, the lossless inverse needed to use a *recorded*
+complete attempt as recorded (I8).
+
+|`vertical.py`
+|The pending disposition and `VerticalRun.hop_completion_pending`; the
+inherited liveness descriptor.
+
+|`slice4.py`
+|`complete_accepted_hop` -- the engine-side completion -- plus the marker
+branch that consults the planner, the per-Hop liveness lock, and keeping a
+pending Hop's marker in place.
+
+|`operator.py`
+|The continuation admits a pending Run and the one named HEAD exception for an
+uncharged accepted Hop; the pre-loop completion step; the completed Hop's
+evidence row.
+
+|`frontdoor/lifecycle.py`
+|The third recovery class, its own read-only diagnosis, `interrupted` admitted
+as a candidate classification, and the preview block.
+
+|`frontdoor/audit.py`, `frontdoor/report.py`
+|The new `reconcile_reason` value in the closed set and its own next-action
+line.
+|===
+
+The mechanics themselves are documented where they are owned, in
+`docs/technical_model/ch02_current_mechanics/03_reduction_git_evidence.adoc`
+("Bounded Hop-completion recovery"); this document does not restate them.
+
+== The rules, as met
+
+[cols="1,6",options="header"]
+|===
+|Rule |How it is met
+
+|No second agent invocation
+|No adapter is constructed on the completion path at all. The accepted result
+is read from the journal and re-validated against the same contract *and* the
+same invocation identity. Unchanged mechanics still hold underneath: the
+marker's Hop is charged before any further dispatch, every dispatch takes a
+fresh invocation id, the channel directory refuses to pre-exist, and
+`record_hop` refuses a duplicate Hop id. Pinned by test: the scripted
+provider's own invocation count stays 1 across the kill, the resume and a
+repeated resume.
+
+|No second commit
+|K4: the commit state must be one a record names. Nothing on this path stages,
+commits or completes a commit; `trusted_commit` is not called, not even with a
+stored intent. Pinned by test: HEAD and the commit count are unchanged by the
+resume, and the prepared-but-unrecorded windows refuse whatever Git shows.
+
+|No second charge
+|Either the Hop is already charged (it keeps its id) or `record_hop` charges it
+once, and that function refuses a duplicate id itself. `hop_used` is 1 before
+and after the completion in every end-to-end test.
+
+|No second reduction, no mixed attempt
+|A complete `passed`/`failed` attempt on the completing HEAD is used as
+recorded -- after each of its recorded Observations passes the same boundary
+validation a freshly observed one does, against the command authority this
+continuation prepared. Anything else runs the whole declared sequence again
+as one new attempt. The reduction happens once, in the engine, through the
+unchanged `reduce_result`.
+
+|Every doubt fails closed
+|Unknown Git state, a stale Git lock file, an anomalous range, a corrupt or
+inconsistent journal, a journal of another Run or another invocation of the
+same Hop id, a result whose bytes do not match their digest, an omitted
+oversized result, a moved HEAD, a dirty worktree, an uncertain charge (I4), a
+live or unprovable evidence process, a spent attempt allowance: each is a
+named refusal that writes nothing. Pinned by the planner suite, one conjunct
+at a time, and through the real `wfc resume` for the journal-corruption and
+identity cases.
+
+|Live facts re-verified before any mutation
+|The class re-observes HEAD, the worktree, Git locks and the range; then the
+Commission and envelope identity, the pinned envelope format, the
+implementation identity, evidence-process liveness, the engine's availability
+and the ownership lock -- all before the engine starts, and the engine's own
+planner re-observes Git again before its first write.
+
+|Ownership lock, journaled intent, no competing truth
+|The class takes the checkout's ownership lock and records a
+`mechanical_recovery_intent` naming the class, the Hop and what was proven,
+exactly as the other two classes do. `run.json` stays the only authority for
+reduced state; the journal gains no verdict, route or status.
+
+|`robust@v1` semantics unchanged
+|`hop_completion_admitted` gates every path, and no offered program declares
+the key. Pinned by test: the same interrupted-evidence Hop on an undeclared
+phase reaches today's terminal mechanical stop with today's stop reason, no
+pending state and no new recovery class, and `wfc resume` behaves exactly as
+before (the pre-existing durable-artifact predicate refuses by name).
+
+|Observation, diagnosis and disposition stay apart
+|The Coordinator records what it observed (the journal), derives a verdict
+(`evidence_outcome`) and applies what the profile declares. No cause is
+classified anywhere: the only diagnosis is a human's, expressed by resuming or
+by choosing salvage.
+|===
+
+== Deviations, and why
+
+*D-1. The planner lives in `hop_journal.py`, not `persistence.py`.* Plan
+section 7 lists `plan_hop_recovery` under `persistence.py`, which was written
+before R-2 moved the records into their own module. The planner is a function
+of those records; putting it beside them avoids a module-level import cycle
+(`hop_journal` imports `persistence` only lazily) and keeps the record
+projection private to one module.
+
+*D-2. `EvidenceOutcome` is beside `EvidenceVerdict`, not inside it.* Plan 5.5
+describes one verdict function. R-1 already shipped `EvidenceVerdict` as the
+two facts `MechanicalFacts` carries, and its equality shape is pinned by a test
+module outside this WorkItem's authorized scope. Adding a field would have
+changed that published shape; the classification is therefore a separate
+derivation over primitives, with one implementation and two thin projections
+(live Observations, journal records), and a test that pins their agreement.
+
+*D-3. Only schema-2 Runs can go pending.* Plan 5.7 does not restrict the
+pending state by schema. A schema-3 (convergence) Hop publishes a staged
+qualification attempt and reduces through the trusted qualification index;
+reconstructing that from the journal is work this slice did not do and must not
+pretend to. Rather than leave a schema-3 Hop pending with nothing able to
+finish it, such a phase keeps the unchanged mechanical stop. Every Commission
+the Front Door compiles is schema 2, so this costs `robust@v2` (S-4) nothing.
+
+*D-4. K5 is implemented as the liveness lock plus the ownership lock, without a
+separate process-group signal.* The checkpoint's first option is "process group
+plus liveness lock". The group signal needs a durable process identity that no
+record holds: R-2 deliberately wrote none, and a pid cannot be recorded before
+the spawn it describes. Adding it would mean a new record kind *and* a new
+runner callback after `Popen`, and it would still be blind to exactly the case
+the lock covers for free -- a command spawned but not yet recorded. The lock is
+therefore the implemented signal; the residue is identical under both options
+and is stated, and P3's rule ("a signal that cannot be evaluated counts as
+alive") is applied to it. This is a narrower implementation than the
+checkpoint's wording and is recorded here as such.
+
+*D-5. One write-time journal rule was narrowed.* `record_evidence_attempt_
+started` refused any attempt while the previous one had no completion record.
+An interrupted attempt is *unknown* and will never be completed, so that rule
+made the very state R-3 exists for unrecoverable. It now refuses an `initial`
+attempt over an open one -- no in-process path may start a second attempt over
+its own -- and admits a `resume`-triggered one. What proves the dead attempt's
+commands are gone is not this check (it never could be): it is the caller's P3
+liveness proof plus the ownership lock. The ordinal rule is unchanged for both
+triggers.
+
+*D-6. One named HEAD exception in the continuation.* A Hop interrupted after
+its trusted commit but before the engine could charge it leaves the *pre-Hop*
+Run, whose recorded HEAD is the marker's base, while live HEAD is that commit.
+`_continue_existing_run`'s generic "recorded HEAD equals expected HEAD" check
+would refuse exactly that window. It is relaxed only when the marker's Hop is
+uncharged, the Run sits at the marker's base and the phase declares the
+disposition -- and the completion's own planner then compares live HEAD against
+the HEAD a record *names*, which is strictly stronger.
+
+*D-7. The completed Hop's evidence row replaces that Hop's earlier row.* A Hop
+interrupted after its provider returned already has a row carrying the
+interrupted attempt. `execution-evidence.json` is a projection with one row per
+Hop, which the audit reads as such, so two rows for one Hop id would make one
+invocation look like two. The row is replaced in place, marked
+`context: resumed` with the attempt used, whether it was reused and what it
+concluded. Nothing is lost: the journal keeps every attempt, is append-only and
+is archived with the Run.
+
+*D-8. Two new leaves in the Run root, not one.* R-2's "the Run root gains
+exactly one file" becomes exactly two: the journal and the empty
+`evidence-liveness.lock`. The lock file is never read, never archived
+(`CHECKOUT_ALLOW` does not name it) and mentioned by no other artifact; only
+its lock state is a fact. The R-2 test that pinned the file set was tightened
+to the new exact set rather than loosened.
+
+*D-9. A spent allowance reduces rather than refusing.* Plan 5.7 says both
+"when the cap is reached the Hop is reduced with `required_evidence_error`"
+and "a further `wfc resume` refuses by name". Both are implemented, but the
+boundary between them had to be drawn: a crash between the last attempt's
+completion record and the reduction leaves a *pending* Hop whose allowance is
+already spent, and refusing that would leave a Hop with no path left to
+finish it -- a dead end, not fail-closed. Such a Hop is therefore reduced
+from the recorded attempt, running no command and opening no further
+attempt. The refusal is reserved for the case where the allowance is spent
+*and* no completed attempt on the completing HEAD remains to reduce from.
+Past the terminal stop the Hop is reduced, so the class is not in scope at
+all and a further resume behaves as it does for any other mechanical stop.
+
+*D-10. `finish_reduced` is named but not acted on.* The plan's closed plan set
+includes it, and the planner returns it, so a reader (and the preview) sees the
+state. Retiring a reduced Hop's marker for a *dead* engine is the optional R-4
+slice; acting on it here would widen this class beyond its Commission.
+
+*D-11. `wfc resume --preview` prints its ordinary block for an `interrupted`
+checkout.* Admitting `interrupted` as a *candidate* classification (which plan
+5.7 requires) means the preview now reaches its standard block there instead
+of the one-line "this classification admits no same-Run recovery". Nothing it
+reports changed and no Run that matches no class became recoverable: such a
+Run still prints "none -- not a recovery class" and "nothing
+recovery-related", and `wfc resume` still no-ops for it. The class's own
+cheap candidate test (a dispatch marker or the pending reason) runs before the
+governing profile is re-derived, so an ordinary no-op resume costs what it
+always did.
+
+== Crash windows, and what each leaves
+
+[cols="1,3,4",options="header"]
+|===
+|Window |On-disk state |Outcome
+
+|W1, before acceptance
+|marker, no record of the Hop
+|`charge_uncertain`: today's unchanged path. R-3 adds nothing.
+
+|W2, accepted, commit prepared
+|`hop_accepted` with a plan, no `commit_observed`
+|Refused by name (K4). Salvage, not adoption.
+
+|W3, commit landed, unrecorded
+|as W2, with the commit in Git
+|Refused by name (K4), whatever Git shows.
+
+|W4, during evidence
+|`commit_observed`, an attempt with no completion
+|`complete_accepted`: the attempt is *unknown*, the whole sequence runs again
+as one new attempt, under the cap and after the liveness proof.
+
+|W4', an evidence process still alive
+|as W4, liveness lock held
+|Refused by name. Pinned with a real descendant that left the process group
+while keeping the inherited descriptor.
+
+|W5, after a complete attempt
+|a conclusive attempt on the completing HEAD
+|`complete_accepted`: used as recorded; no command runs again.
+
+|W5', the allowance spent before the reduction
+|three recorded attempts, the last completed and inconclusive, still pending
+|`complete_accepted`: reduced from the recorded attempt to the unchanged
+terminal mechanical stop; no command runs again (D-9).
+
+|W6, reduced, marker present
+|reduced `run.json`, marker
+|`finish_reduced`: named, not acted on (R-4).
+
+|W7, marker retired, row missing
+|reduced `run.json`, no marker
+|Outside this class; the row is reconstructible from the journal, and the
+completion path republishes it when it is the one completing the Hop.
+|===
+
+The *self-deadlock risk of a nested read under an exclusive lock*, stated
+accurately: `Journal.append` holds the file's exclusive `flock` across its
+whole read-repair-write section and reads through its own already-held
+descriptor; nothing it calls re-enters `read_all`. The planner and the
+completion path read the journal through `read_hop_journal` *before* taking any
+write path and never from inside an append's precondition, so no path in this
+slice takes the shared lock while holding the exclusive one. The write-time
+preconditions this slice adds are evaluated on the records `append` already
+replayed, exactly as R-2's are.
+
+== Where each claim is proven
+
+[cols="2,5",options="header"]
+|===
+|Module |What it proves
+
+|`tests/unit/test_hop_completion_planner.py`
+|The pure planner over every Run shape, every Git state and *every prefix* of
+one Hop's record sequence (a dropped torn tail is a prefix), plus every
+refusal one conjunct at a time: corrupt, foreign, second-invocation,
+digest-mismatched, oversized-omitted and inconsistent journals; moved HEAD;
+dirty worktree; stale Git lock; anomalous range; unobservable Git; the
+prepared-but-unnamed commit windows (K4); the uncertain charge (I4); an
+undeclared phase (D17); a schema-3 Run; a spent allowance with and without
+something to reduce from (I12). It also pins that the record-side and
+Observation-side classifications of one attempt agree.
+
+|`tests/unit/test_hop_completion_reducer.py`
+|The profile key (its closed values, its default, the one shape it is refused
+on, and that no offered program emits it), the pending reduction and what it
+does not touch, the statuses the new reconcile reason is reachable from, the
+third predicate's own conjuncts, `resume_pending_hop` (including that it
+needs no free Hop budget), and the mutual exclusion of all three recovery
+predicates.
+
+|`tests/unit/test_hop_completion_lifecycle.py`
+|The whole slice end to end through the *real* engine, the real reducer, real
+Git and a real shell evidence command, with the provider's own invocation
+count as an assertion: the pending stop; the completion exactly once; a
+resumed Hop whose evidence now fails; the attempt cap and the terminal stop;
+the preview (decision, re-run commands, last attempt, residue) changing
+nothing; repeated resume; the evidence row; a resumed *gate review* applying
+its own stored verdict and Finding deltas with no reviewer invocation and
+then stopping on the honest budget stop; a real `SIGKILL` of the
+Front-Door-launched engine during evidence followed by `wfc resume`
+(checkpoint E1); an escaped evidence descendant refusing the resume by name;
+a corrupt journal and a changed implementation identity refusing without
+mutation; and `v1` non-interference.
+
+|`tests/unit/test_evidence_process_lifecycle.py`
+|The liveness lock itself with real processes: an unheld lock as a positive
+absence proof, a held lock never read as absence, a leaked descendant that
+left the process group keeping the lock held, the stated residue being
+exactly the descendant that *also* closes the descriptor, and the unchanged
+module-level runner.
+
+|`tests/unit/test_hop_journal.py`
+|The R-2 record contract, with the one narrowed rule (D-5) and the two-leaf
+Run root (D-8) re-pinned exactly rather than loosened.
+|===
+
+[#not-proven]
+== What is not proven
+
+* *No power-loss behaviour is tested, and none is claimed.* Every crash test
+  kills a real process; the bytes asserted afterwards had already been
+  `fsync`ed. Checkpoint A2 (an `fsync` survives a power cut) and A3 (Git's
+  default `core.fsync` covers neither loose objects nor refs) are unchanged
+  assumptions, and the resulting inconsistency -- a `commit_observed` record
+  naming a commit Git lost -- is refused rather than reconciled.
+* *The liveness residue is real.* A descendant that both leaves the process
+  group and closes the inherited descriptor is invisible to the signal. A test
+  pins that this is exactly the residue (not something broader), the preview
+  states it to the human, and K6's documented contract plus the unchanged
+  HEAD/worktree checks are what bound it. No mechanism detects a command with a
+  non-repeatable effect; none is proposed (D20 unchanged).
+* *K3 to K6 are provisional.* They were taken at Level 1 because the maintainer
+  was unavailable, as the narrowest fail-closed readings. Ratification is open,
+  and K4 in particular means the specified adoption conditions remain
+  unimplemented.
+* *No program offers this.* `robust@v2` is S-4. Every end-to-end proof here
+  compiles a hand-built program by patching the *compiler's* `simple@v1`
+  literal for the duration of one test, so the profile compiled, committed,
+  re-verified and read by the engine is one consistent program. That is
+  deliberately not evidence about any shipped program.
+* *The attempt cap is a Coordinator constant, not a Commission field.* Three
+  attempts in all. Scenario 3 of plan 5.8 is its rationale; nothing derives it
+  from a Commission and nothing extends it.
+* *Agent-local test environment, and what that does and does not show.*
+  `pytest` is not installed in the agent shell and there is no network to
+  install it from, so the suites were exercised through a small agent-local
+  runner in the repository's gitignored `tmp/` scratch directory -- not
+  committed, not part of the product, and not pytest. Under it, the unit
+  suite was run once against the *unmodified* sources (extracted read-only
+  from the base commit) and once against this change, and compared module by
+  module: no module regressed, and the fourteen modules that fail in that
+  shell fail identically before and after. Those failures are environmental
+  -- a read-only `/tmp` mount for short symlinks, no bubblewrap, no wheel
+  build, and the absent offline wheel inputs -- and are concentrated in
+  `test_execution_boundary_config`, `test_claude_adapter_conformance`,
+  `test_wfc_test_inputs`, `test_execution_launcher` and
+  `test_lifecycle_controller`, plus single cases elsewhere;
+  `tests/architecture/test_bp1_identity.py`, `test_package_boundaries.py` and
+  `test_offline_distribution.py` need an installed package or a wheel build
+  the sandbox cannot provide. The archive suites (135 cases), the integration
+  fake-provider end-to-end suite and `docs-render` were run and passed. The
+  Coordinator's own gates remain the authoritative run; nothing above is
+  offered as trusted evidence.
+
+== Withheld, and untouched
+
+No `robust@v2` literal, no Front Door program table entry, no runtime
+promotion, no consumer configuration, no push, tag or release, and no Git
+mutation by agent. Provider authorization is unchanged. `run.json`,
+`dispatch.json`, `checkpoint.json` and `usage.json` keep their schema and their
+write order; `run.json` gains one value of an existing key and no field.
+`trusted_commit`, the two existing recovery classes, their predicates and their
+refusals are untouched, and the baseline probe runs exactly the commands it ran
+before.
+
+== Reported, not made: changes outside this slice's scope
+
+* The Operator Manual's evidence, troubleshooting and recovery chapters, and
+  the installable skill's `references/commission.md` and
+  `references/stops-and-evidence.md`, owe the new stop reason, the
+  repeatability contract and the preview's residue. The Commission withholds
+  both (S-4), so they are reported here rather than changed.
+* `docs/developer_guide/ch02_code_navigation.adoc` still omits `hop_journal.py`
+  from the core modules a reader should start from -- reported by R-2 and still
+  outside this WorkItem's scope.
+* `docs/backlog/FTR-WFC-ATOMIC-HOP-RECOVERY.adoc`'s Design section enumerates
+  the classes `wfc resume` admits and now names two of three. It is outside
+  this WorkItem's authorized scope; the technical model chapter carries the
+  third class's description in the meantime.

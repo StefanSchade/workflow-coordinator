@@ -70,6 +70,23 @@ _INTERRUPTION_RECOVERY_NEXT_ACTION = (
     "continues this same Run or refuses with a named reason"
 )
 
+# R-3: a `reconcile_required` Run whose reconcile reason is
+# `hop_completion_pending` -- the Hop's accepted result is durably journaled
+# and its evidence did not answer, so the Hop is charged, unreduced and
+# waiting. The generic line is wrong here in both halves for the same reason
+# it was wrong for an interruption: there need be no conflicting state, and
+# `wfc resume` does complete this Hop where its own plan holds. `--preview`
+# is named first because it is the read-only way to see which commands would
+# run again and what the last attempt recorded.
+_HOP_COMPLETION_NEXT_ACTION = (
+    "a human must decide whether to complete the pending Hop, whose accepted result "
+    "is already durable and whose evidence did not answer; run `wfc resume --preview` "
+    "to see the decision, the commands that would run again and the recorded state of "
+    "the last attempt, then `wfc resume`, which completes this same Hop exactly once "
+    "-- with no further agent invocation, commit or charged Hop -- or refuses with a "
+    "named reason"
+)
+
 # Fixed table: the one line naming the next human choice, keyed by the
 # reported status. Anything not in this table (together with "completed",
 # which needs no further action) is reported as "unknown", never as success.
@@ -212,6 +229,8 @@ def build_report(audit: Mapping[str, Any], *, archive_ref: str | None = None) ->
     # Absent from every archive built before that slice, which therefore
     # keeps the fixed table's generic `reconcile_required` line unchanged.
     interruption_reconcile = run.get("reconcile_reason") == "interruption"
+    # R-3: the third `reconcile_required` shape with a real recovery path.
+    hop_completion_reconcile = run.get("reconcile_reason") == "hop_completion_pending"
 
     next_action = None
     if not success:
@@ -229,6 +248,12 @@ def build_report(audit: Mapping[str, Any], *, archive_ref: str | None = None) ->
             # conflicting state the recovery predicate guarantees is absent,
             # and withholds the one path that actually exists for it.
             next_action = _MECHANICAL_RECOVERY_NEXT_ACTION
+        elif status == "reconcile_required" and hop_completion_reconcile:
+            # R-3: narrow on purpose, exactly like the interruption line
+            # below it -- keyed on the audit's own closed-enum projection of
+            # the reconcile reason, so every other reason and every archive
+            # built before this slice keeps the fixed table's generic line.
+            next_action = _HOP_COMPLETION_NEXT_ACTION
         elif status == "reconcile_required" and interruption_reconcile:
             # O10B: the one other `reconcile_required` shape with a real
             # recovery path. Kept narrow on purpose: every other reconcile

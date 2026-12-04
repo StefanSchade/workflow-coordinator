@@ -56,6 +56,7 @@ import pytest
 
 from workflow_coordinator.adapter import AgentExecutionOutcome
 from workflow_coordinator.evidence import PRODUCTION_EVIDENCE_RUNNER, prepare_evidence_commands
+from workflow_coordinator.frontdoor import archive
 from workflow_coordinator.git_facts import commit_plan_for_intent, trusted_commit
 from workflow_coordinator.hop_journal import (
     COMMIT_OBSERVED,
@@ -344,10 +345,18 @@ def test_a_completion_record_that_disagrees_with_the_durable_observations_is_ref
     assert EVIDENCE_ATTEMPT_COMPLETED not in kinds(tmp_path)
 
 
-def test_a_second_attempt_before_the_first_is_completed_is_refused(tmp_path: Path):
-    """This slice runs exactly one attempt per Hop and repeats no evidence;
-    the ordinal rule is what makes a second attempt impossible to record by
-    accident, and is also what a later slice's attempt cap would count."""
+def test_a_second_initial_attempt_before_the_first_is_completed_is_refused(tmp_path: Path):
+    """No in-process path may start a second attempt over its own open one,
+    and the ordinal rule keeps the attempt count (which R-3's cap counts)
+    impossible to inflate by accident.
+
+    R-3 narrowed this rule rather than removing it: an attempt left *open*
+    by a dead process is never completed, so a ``resume``-triggered attempt
+    is admitted over it (see ``test_hop_completion_planner.py`` and
+    ``test_hop_completion_lifecycle.py``, where that is what completes an
+    interrupted Hop); an ``initial`` one still is not. The ordinal rule
+    itself is unchanged for both.
+    """
 
     hop_writer = writer(tmp_path)
     accept(hop_writer)
@@ -364,8 +373,19 @@ def test_a_second_attempt_before_the_first_is_completed_is_refused(tmp_path: Pat
         hop_writer.record_evidence_attempt_started(
             attempt=3, head="b" * 40, trigger="initial", plan=[],
         )
+    # ...and a resumed attempt must still be out of order to be refused.
+    with pytest.raises(HopJournalError, match="not the next attempt"):
+        hop_writer.record_evidence_attempt_started(
+            attempt=3, head="b" * 40, trigger="resume", plan=[],
+        )
 
     assert kinds(tmp_path).count(EVIDENCE_ATTEMPT_STARTED) == 1
+
+    hop_writer.record_evidence_attempt_started(
+        attempt=2, head="b" * 40, trigger="resume", plan=[],
+    )
+
+    assert kinds(tmp_path).count(EVIDENCE_ATTEMPT_STARTED) == 2
 
 
 def test_a_record_of_another_run_in_the_same_file_is_refused(tmp_path: Path):
@@ -1179,17 +1199,30 @@ def test_the_run_root_gains_exactly_one_file_and_no_existing_one_mentions_it(
     leaf beside the existing state, and no existing artifact gains a
     reference to it -- so a reader of ``run.json``, the marker or the
     checkpoint sees exactly what it saw before, and the checkpoint's own
-    binding to the Run snapshot is still valid."""
+    binding to the Run snapshot is still valid.
+
+    R-3 adds the second (and only other) new leaf of this Run root: the
+    empty evidence liveness lock file, whose *lock state* is a fact and
+    whose contents are nothing. It is asserted by exact name here, and
+    separately asserted to be empty, never archived and not mentioned by any
+    existing artifact either, so "the Run root gains exactly these files"
+    stays an exact claim rather than becoming a loose one.
+    """
 
     _, run_root, _ = _run_engine_hop(repository, tmp_path)
 
     present = sorted(path.name for path in run_root.iterdir() if path.is_file())
-    assert present == ["checkpoint.json", "hop-journal.jsonl", "run.json"]
+    assert present == [
+        "checkpoint.json", "evidence-liveness.lock", "hop-journal.jsonl", "run.json",
+    ]
+    assert (run_root / "evidence-liveness.lock").read_bytes() == b""
+    assert "evidence-liveness.lock" not in archive.CHECKOUT_ALLOW
     run_text = (run_root / "run.json").read_text(encoding="utf-8")
     checkpoint_text = (run_root / "checkpoint.json").read_text(encoding="utf-8")
     for text in (run_text, checkpoint_text):
         assert "hop-journal" not in text
         assert "hop_journal" not in text
+        assert "evidence-liveness" not in text
     assert load_run(run_root / "run.json").schema_version == 2
     checkpoint = json.loads(checkpoint_text)
     assert checkpoint["identity"]["run_json_sha256"] == hashlib.sha256(

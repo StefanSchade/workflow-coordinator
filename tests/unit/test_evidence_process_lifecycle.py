@@ -43,7 +43,14 @@ import time
 from pathlib import Path
 
 from workflow_coordinator import evidence_supervisor
-from workflow_coordinator.evidence import PRODUCTION_EVIDENCE_RUNNER, prepare_evidence_commands
+from workflow_coordinator.evidence import (
+    PRODUCTION_EVIDENCE_RUNNER,
+    acquire_evidence_liveness_lock,
+    evidence_liveness_path,
+    evidence_processes_provably_absent,
+    prepare_evidence_commands,
+    runner_with_liveness_descriptor,
+)
 from workflow_coordinator.model import EvidenceCommand
 
 
@@ -811,3 +818,185 @@ def test_observe_ends_the_evidence_group_when_interrupted_during_supervisor_armi
         if leader_pid is not None:
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(leader_pid, signal.SIGKILL)
+
+
+# --------------------------------------------------------------------------
+# R-3 (WI-WFC-EVIDENCE-RECOVERY-R3-001), checkpoint K5/P3: the evidence
+# liveness lock -- the one positive "nothing of this Hop is alive" signal a
+# recovery has, and the one blind spot it keeps.
+#
+# The signal needs no durable process identity, which is why it is not blind
+# to a command that was spawned but never recorded (the process-group
+# signal's own named blind spot). What it cannot see is a descendant that
+# leaves the group *and* closes the inherited descriptor; that residue is
+# stated in ``wfc resume --preview`` and in the R-3 dossier rather than
+# tested away, and the fourth test below pins that it really is the residue
+# rather than something broader.
+# --------------------------------------------------------------------------
+
+_PROBE_TEMPLATE = """
+import sys
+sys.path.insert(0, {src!r})
+from pathlib import Path
+from workflow_coordinator.evidence import (
+    evidence_liveness_path, evidence_processes_provably_absent,
+)
+
+print(evidence_processes_provably_absent(evidence_liveness_path(Path({root!r}))))
+"""
+
+
+def _probe_from_another_process(root: Path) -> bool:
+    """``flock`` is re-entrant on one descriptor inside one process, so the
+    honest probe is from a separate process -- which is also the only case
+    that matters, since a holder is always another process."""
+
+    completed = subprocess.run(
+        [sys.executable, "-c", _PROBE_TEMPLATE.format(src=_SRC_DIR, root=str(root))],
+        text=True, capture_output=True,
+    )
+    assert completed.returncode == 0, completed.stderr
+    return completed.stdout.strip() == "True"
+
+
+def test_an_unheld_liveness_lock_is_a_positive_absence_proof(tmp_path):
+    path = evidence_liveness_path(tmp_path)
+
+    # An absent file is an honest absence proof, and probing must not create
+    # it: `wfc resume --preview` calls this and changes nothing at all.
+    assert evidence_processes_provably_absent(path) is True
+    assert not path.exists()
+
+    lock = acquire_evidence_liveness_lock(path)
+    assert lock is not None
+    lock.release()
+    # The engine's own acquisition creates it, empty: the file is not the
+    # fact, its lock state is.
+    assert path.is_file() and path.read_bytes() == b""
+    assert evidence_processes_provably_absent(path) is True
+
+
+def test_a_held_liveness_lock_is_never_read_as_absence(tmp_path):
+    lock = acquire_evidence_liveness_lock(evidence_liveness_path(tmp_path))
+    assert lock is not None
+    try:
+        assert _probe_from_another_process(tmp_path) is False
+    finally:
+        lock.release()
+
+    assert _probe_from_another_process(tmp_path) is True
+
+
+def _leak_command(tmp_path, sentinel: Path, *, close_fds: bool):
+    """An evidence command whose grandchild leaves the process group and
+    either keeps or closes every inherited descriptor."""
+
+    script = tmp_path / f"leak-{close_fds}.py"
+    script.write_text(
+        "import pathlib, subprocess, sys\n"
+        "child = subprocess.Popen(\n"
+        "    [sys.executable, '-c', 'import time; time.sleep(600)'],\n"
+        f"    start_new_session=True, close_fds={close_fds!r},\n"
+        # The grandchild must not hold the command's own stdout/stderr pipes
+        # open, or this command would end in a *timeout* rather than the
+        # pass this test needs (which is the separate, already covered
+        # escaped-descendant-holding-the-pipe case). Standard-stream
+        # redirection does not touch the inherited liveness descriptor,
+        # which is the only descriptor under test here.
+        "    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,\n"
+        "    stderr=subprocess.DEVNULL,\n"
+        ")\n"
+        f"pathlib.Path({str(sentinel)!r}).write_text(str(child.pid))\n",
+        encoding="utf-8",
+    )
+    definitions = {"leaky": EvidenceCommand((sys.executable, str(script)), 30)}
+    return prepare_evidence_commands(("leaky",), definitions, tmp_path)[0]
+
+
+def test_an_evidence_commands_leaked_descendant_keeps_the_lock_held(tmp_path):
+    """The whole mechanism, with real processes: a descendant that survives
+    its evidence command keeps the Run's liveness lock held, so a recovery
+    that would have to start a new attempt cannot prove absence."""
+
+    sentinel = tmp_path / "leaked.pid"
+    prepared = _leak_command(tmp_path, sentinel, close_fds=False)
+    lock = acquire_evidence_liveness_lock(evidence_liveness_path(tmp_path))
+    assert lock is not None
+    leaked_pid = None
+    try:
+        observation = runner_with_liveness_descriptor(
+            PRODUCTION_EVIDENCE_RUNNER, lock.descriptor,
+        ).observe(prepared)
+        assert observation.status == "pass", observation.summary
+        leaked_pid = int(_wait_for_line(sentinel, deadline=time.monotonic() + 20))
+        assert _alive(leaked_pid)
+    finally:
+        lock.release()
+
+    try:
+        # The engine that ran the command has released its own copy and the
+        # leaked grandchild still holds the same open file description, so
+        # "nothing is alive" is not provable.
+        assert _probe_from_another_process(tmp_path) is False
+    finally:
+        if leaked_pid is not None:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.kill(leaked_pid, signal.SIGKILL)
+            _wait_past_zombie_transition(leaked_pid)
+
+    assert _probe_from_another_process(tmp_path) is True
+
+
+def test_the_stated_residue_is_a_descendant_that_also_closes_the_descriptor(tmp_path):
+    """Checkpoint K5's residue, pinned as exactly that and no more: a
+    descendant that both leaves the group and closes the inherited
+    descriptor is invisible to this signal. The preview says so; this test
+    is what keeps that statement true rather than merely cautious."""
+
+    sentinel = tmp_path / "closed.pid"
+    prepared = _leak_command(tmp_path, sentinel, close_fds=True)
+    lock = acquire_evidence_liveness_lock(evidence_liveness_path(tmp_path))
+    assert lock is not None
+    leaked_pid = None
+    try:
+        observation = runner_with_liveness_descriptor(
+            PRODUCTION_EVIDENCE_RUNNER, lock.descriptor,
+        ).observe(prepared)
+        assert observation.status == "pass", observation.summary
+        leaked_pid = int(_wait_for_line(sentinel, deadline=time.monotonic() + 20))
+    finally:
+        lock.release()
+    try:
+        assert _alive(leaked_pid)
+        assert _probe_from_another_process(tmp_path) is True
+    finally:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.kill(leaked_pid, signal.SIGKILL)
+        _wait_past_zombie_transition(leaked_pid)
+
+
+def test_a_runner_without_a_descriptor_is_the_identical_unchanged_runner():
+    """The baseline probe and every existing caller keep the module-level
+    runner, which must still pass no descriptor at all."""
+
+    assert PRODUCTION_EVIDENCE_RUNNER.liveness_descriptor is None
+    assert runner_with_liveness_descriptor(PRODUCTION_EVIDENCE_RUNNER, None) is (
+        PRODUCTION_EVIDENCE_RUNNER
+    )
+    armed = runner_with_liveness_descriptor(PRODUCTION_EVIDENCE_RUNNER, 7)
+    assert armed is not PRODUCTION_EVIDENCE_RUNNER
+    assert armed.liveness_descriptor == 7
+    assert PRODUCTION_EVIDENCE_RUNNER.liveness_descriptor is None
+
+
+def test_a_runner_that_cannot_hold_a_descriptor_is_returned_unchanged():
+    """``EvidenceRunner`` is a two-line Protocol, so the hook is duck-typed:
+    the fail-closed runner, the fakes and a consumer's own runner are
+    untouched by this slice."""
+
+    class Fake:
+        def observe(self, command):  # pragma: no cover - never called here
+            raise AssertionError("this runner must not be used")
+
+    fake = Fake()
+    assert runner_with_liveness_descriptor(fake, 7) is fake

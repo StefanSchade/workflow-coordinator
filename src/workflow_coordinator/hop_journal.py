@@ -77,7 +77,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from .model import CommitPlan, Observation
+from .model import CommitPlan, DispatchMarker, Observation, Run, RunStatus, WorkflowProfile
+from .reducer import (
+    AGENT_ATTRIBUTION,
+    COORDINATOR_MAX_EVIDENCE_ATTEMPTS_PER_HOP,
+    HOP_COMPLETION_RECONCILE_REASON,
+    UNCERTAIN_DISPATCH_OUTCOME,
+    UNCERTAIN_DISPATCH_ROLE,
+    diagnose_hop_completion_recovery_eligibility,
+    hop_completion_admitted,
+)
 
 # --------------------------------------------------------------------------
 # The generic framed, append-only, fsync-durable record log.
@@ -974,6 +983,17 @@ class HopJournalWriter:
         completion record follows immediately, which is what makes "no
         evidence was required" distinguishable from "an attempt was
         interrupted before its first command".
+
+        ``trigger`` decides one admission rule, and is the only reason this
+        record carries it. An attempt whose predecessor has no completion
+        record is *unknown* -- the process running it died, and nothing will
+        ever complete that record (plan 5.7, I8). R-3 must still be able to
+        open a new attempt over it, so a ``resume`` trigger is admitted
+        there; an ``initial`` one is not, because no in-process path may
+        start a second attempt over its own open one. What proves the dead
+        attempt's commands are actually gone is not, and cannot be, this
+        write-time check: it is the caller's P3 liveness proof plus the
+        checkout's ownership lock (``slice4.complete_accepted_hop``).
         """
 
         def check(mine: tuple[JournalRecord, ...]) -> None:
@@ -985,7 +1005,7 @@ class HopJournalWriter:
                     f"{self.path}: evidence attempt {attempt} is not the next attempt "
                     f"({len(started) + 1}) of {self.identity.hop_id}"
                 )
-            if len(completed) != len(started):
+            if len(completed) != len(started) and trigger != EVIDENCE_TRIGGER_RESUME:
                 raise HopJournalError(
                     f"{self.path}: evidence attempt {len(started)} of "
                     f"{self.identity.hop_id} is not completed"
@@ -1124,6 +1144,613 @@ class HopJournalWriter:
         )
 
 
+# --------------------------------------------------------------------------
+# R-3, WI-WFC-EVIDENCE-RECOVERY-R3-001: the pure recovery planner.
+#
+# One function of the persisted Run, the dispatch marker, this Hop's durable
+# records, one live Git observation and the profile, returning exactly one
+# plan from a closed set (plan 5.7). Being pure, it can be tested over every
+# prefix of the record sequence, over every Git state and over every Run
+# shape, which is what makes "every doubt is a named refusal that mutates
+# nothing" checkable rather than asserted.
+#
+# It decides; it never acts. No byte is written, no Git command is run and no
+# evidence is repeated here. The boundary that acts on a plan
+# (``slice4.complete_accepted_hop``) re-observes every live fact first.
+#
+# Two decisions of the checkpoint are implemented here as stated, and both
+# are *provisional* Level-1 readings pending maintainer ratification (see
+# ``docs/warm_storage/post-beta-planning/evidence-recovery-v2/
+# r3-implementation.adoc``):
+#
+# * **K4, no adoption.** Recovery acts only on a Git state that a record
+#   names: ``commit_observed`` naming the end HEAD, or ``hop_accepted`` with
+#   a null commit plan. The two windows in which a commit was prepared, or
+#   even landed, without a record naming its outcome (G1 to G3 of the
+#   checkpoint) end in a refusal and salvage. No adoption code exists, so no
+#   adoption risk does.
+# * **K6, documented repeatability.** A new attempt re-runs the phase's whole
+#   declared sequence, with the argv digests and timeouts the Commission
+#   admitted, on the HEAD a record names. That an evidence command tolerates
+#   being killed and run again is a contract its author must meet; nothing
+#   here can detect a command that does not, and no Commission field
+#   declares it (D20 unchanged).
+# --------------------------------------------------------------------------
+
+#: The closed plan set of plan 5.7. ``charge_uncertain`` and ``none`` are
+#: "not this class's business": they name the paths that already exist and
+#: must stay byte-identical, so a caller treats them as *out of scope* rather
+#: than as an instruction.
+PLAN_NONE = "none"
+PLAN_FINISH_REDUCED = "finish_reduced"
+PLAN_CHARGE_UNCERTAIN = "charge_uncertain"
+PLAN_COMPLETE_ACCEPTED = "complete_accepted"
+PLAN_REFUSE = "refuse"
+
+HOP_RECOVERY_PLANS = (
+    PLAN_NONE,
+    PLAN_FINISH_REDUCED,
+    PLAN_CHARGE_UNCERTAIN,
+    PLAN_COMPLETE_ACCEPTED,
+    PLAN_REFUSE,
+)
+
+#: The Git lock file names (and in-progress operation markers) whose presence
+#: makes every Git fact below untrustworthy (checkpoint G6). The boundary
+#: supplies what it found; the planner only refuses on it.
+EVIDENCE_TRIGGER_INITIAL = "initial"
+EVIDENCE_TRIGGER_RESUME = "resume"
+
+
+@dataclass(frozen=True)
+class LiveGitState:
+    """The live Git facts the planner compares against the records.
+
+    Supplied by the boundary from its own trusted, read-only observation
+    (``git_facts.observe_repository``/``observe_hop``/``git_lock_files``)
+    immediately before the plan is acted on, never reconstructed from any
+    record. ``clean`` folds in resolved submodules, exactly as every other
+    pre-mutation cleanliness check in this product does.
+    """
+
+    head: str
+    clean: bool
+    commits_since_base: tuple[str, ...]
+    lock_files: tuple[str, ...] = ()
+    #: Whatever the boundary's own ``observe_hop`` classified about the range
+    #: from the marker's base HEAD to live HEAD -- an unresolved base anchor,
+    #: rewritten ancestry, a forbidden merge, a dirty or untracked worktree.
+    #: Any of them makes every other Git fact here untrustworthy for a
+    #: mutating decision, so the planner refuses on any.
+    anomalies: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class JournalAttempt:
+    """One evidence attempt as the journal durably holds it."""
+
+    attempt: int
+    head: str
+    trigger: str
+    plan: tuple[Mapping[str, Any], ...]
+    completed: bool
+    planned_command_count: int
+    observed_statuses: tuple[str, ...]
+    integrity_error: bool
+
+    @property
+    def outcome(self) -> str | None:
+        """The attempt's verdict, or ``None`` while it is *unknown*.
+
+        An attempt without its completion record is neither a pass nor a
+        fail (plan 5.7, I8): the process that was running it died, and what
+        it would have observed next is not knowable from what it wrote.
+        """
+
+        if not self.completed:
+            return None
+        from .evidence import evidence_outcome
+
+        return evidence_outcome(
+            self.observed_statuses,
+            integrity_error=self.integrity_error,
+            planned_command_count=self.planned_command_count,
+        ).value
+
+
+@dataclass(frozen=True)
+class HopJournalFacts:
+    """Everything one Hop's records establish, shape-checked, nothing more."""
+
+    identity: HopIdentity
+    base_head: str
+    phase: str
+    workflow_role: str
+    result_contract_kind: str
+    result_contract_version: int
+    accepted_result_canonical: str | None
+    accepted_result_sha256: str
+    accepted_result_omitted: str | None
+    returncode: int | None
+    timed_out: bool
+    commit_plan: Mapping[str, Any] | None
+    commit_observed: Mapping[str, Any] | None
+    attempts: tuple[JournalAttempt, ...]
+
+    @property
+    def attempts_started(self) -> int:
+        return len(self.attempts)
+
+    @property
+    def last_attempt(self) -> JournalAttempt | None:
+        return self.attempts[-1] if self.attempts else None
+
+
+def hop_records(records: Sequence[JournalRecord], *, hop_id: str) -> tuple[JournalRecord, ...]:
+    """Every record naming ``hop_id``, in durable order. Reads nothing else."""
+
+    return tuple(record for record in records if record.data.get("hop_id") == hop_id)
+
+
+def hop_journal_facts(
+    records: Sequence[JournalRecord], *, identity: HopIdentity
+) -> HopJournalFacts | None:
+    """Project one Hop's records, or ``None`` when it owns no record at all.
+
+    Raises ``HopJournalError`` -- fail closed, never a partial answer -- when
+    a record names this Hop but the set is not one coherent Hop: a mismatched
+    identity, more than one once-per-Hop record, a missing ``hop_accepted``
+    under later records, an accepted result whose bytes do not match the
+    digest recorded with them, or an attempt whose command ordinals are not a
+    dense ``1..N``.
+    """
+
+    mine = hop_records(records, hop_id=identity.hop_id)
+    if not mine:
+        return None
+    for record in mine:
+        other = HopIdentity(
+            run_id=str(record.data.get("run_id")),
+            hop_id=str(record.data.get("hop_id")),
+            sequence=record.data.get("sequence"),
+            invocation_id=str(record.data.get("invocation_id")),
+        )
+        if other != identity:
+            raise HopJournalError(
+                f"Hop journal record {record.seq} does not carry Hop {identity.hop_id}'s "
+                "own run/sequence/invocation identity"
+            )
+    accepted = [record for record in mine if record.kind == HOP_ACCEPTED]
+    if len(accepted) != 1:
+        raise HopJournalError(
+            f"Hop {identity.hop_id} has {len(accepted)} durable {HOP_ACCEPTED} records, not one"
+        )
+    observed = [record for record in mine if record.kind == COMMIT_OBSERVED]
+    if len(observed) > 1:
+        raise HopJournalError(
+            f"Hop {identity.hop_id} has more than one durable {COMMIT_OBSERVED} record"
+        )
+    accepted_data = accepted[0].data
+    result = accepted_data.get("accepted_result")
+    if not isinstance(result, Mapping):
+        raise HopJournalError(f"Hop {identity.hop_id}'s {HOP_ACCEPTED} record lacks its result")
+    canonical = result.get("canonical")
+    digest = str(result.get("sha256"))
+    if canonical is not None and hashlib.sha256(str(canonical).encode("utf-8")).hexdigest() != digest:
+        raise HopJournalError(
+            f"Hop {identity.hop_id}'s recorded accepted result does not match its own digest"
+        )
+    transport = accepted_data.get("transport")
+    if not isinstance(transport, Mapping):
+        raise HopJournalError(f"Hop {identity.hop_id}'s {HOP_ACCEPTED} record lacks transport facts")
+    attempts: list[JournalAttempt] = []
+    for started in sorted(
+        (record for record in mine if record.kind == EVIDENCE_ATTEMPT_STARTED), key=_attempt_of
+    ):
+        ordinal = _attempt_of(started)
+        if ordinal != len(attempts) + 1:
+            raise HopJournalError(
+                f"Hop {identity.hop_id}'s evidence attempts are not a dense 1..N sequence"
+            )
+        commands = sorted(
+            (
+                record for record in mine
+                if record.kind == EVIDENCE_COMMAND_OBSERVED and _attempt_of(record) == ordinal
+            ),
+            key=_ordinal_of,
+        )
+        if tuple(_ordinal_of(record) for record in commands) != tuple(
+            range(1, len(commands) + 1)
+        ):
+            raise HopJournalError(
+                f"Hop {identity.hop_id}'s evidence attempt {ordinal} does not durably hold a "
+                "dense 1..N command-ordinal sequence"
+            )
+        completions = [
+            record for record in mine
+            if record.kind == EVIDENCE_ATTEMPT_COMPLETED and _attempt_of(record) == ordinal
+        ]
+        if len(completions) > 1:
+            raise HopJournalError(
+                f"Hop {identity.hop_id}'s evidence attempt {ordinal} is completed more than once"
+            )
+        statuses: list[str] = []
+        integrity_error = False
+        for record in commands:
+            observation = record.data.get("observation")
+            if not isinstance(observation, Mapping) or "status" not in observation:
+                raise HopJournalError(
+                    f"Hop journal evidence command record {record.seq} of {identity.hop_id} "
+                    "lacks an observation status"
+                )
+            statuses.append(str(observation["status"]))
+            if record.data.get("boundary_error") is not None:
+                integrity_error = True
+        planned = started.data.get("plan")
+        if not isinstance(planned, Sequence) or isinstance(planned, (str, bytes)):
+            raise HopJournalError(
+                f"Hop {identity.hop_id}'s evidence attempt {ordinal} lacks its command plan"
+            )
+        planned_count = len(planned)
+        if completions:
+            recorded_planned = completions[0].data.get("planned_command_count")
+            recorded_observed = completions[0].data.get("observed_command_count")
+            if recorded_planned != planned_count or recorded_observed != len(commands):
+                raise HopJournalError(
+                    f"Hop {identity.hop_id}'s evidence attempt {ordinal} completion record "
+                    "disagrees with the durable plan and observations"
+                )
+        attempts.append(
+            JournalAttempt(
+                attempt=ordinal,
+                head=str(started.data.get("head")),
+                trigger=str(started.data.get("trigger")),
+                plan=tuple(dict(item) for item in planned),
+                completed=bool(completions),
+                planned_command_count=planned_count,
+                observed_statuses=tuple(statuses),
+                integrity_error=integrity_error,
+            )
+        )
+    return HopJournalFacts(
+        identity=identity,
+        base_head=str(accepted_data.get("base_head")),
+        phase=str(accepted_data.get("phase")),
+        workflow_role=str(accepted_data.get("workflow_role")),
+        result_contract_kind=str(result.get("contract_kind")),
+        result_contract_version=result.get("contract_version"),
+        accepted_result_canonical=None if canonical is None else str(canonical),
+        accepted_result_sha256=digest,
+        accepted_result_omitted=(
+            None if result.get("omitted") is None else str(result.get("omitted"))
+        ),
+        returncode=transport.get("returncode"),
+        timed_out=bool(transport.get("timed_out")),
+        commit_plan=(
+            None if accepted_data.get("commit_plan") is None
+            else dict(accepted_data["commit_plan"])
+        ),
+        commit_observed=None if not observed else dict(observed[0].data),
+        attempts=tuple(attempts),
+    )
+
+
+@dataclass(frozen=True)
+class HopRecoveryPlan:
+    """One plan from the closed set, with everything a caller needs to act.
+
+    ``reason`` is set for, and only for, ``refuse``; ``proven`` for, and only
+    for, ``complete_accepted`` -- the one statement the preview prints and
+    the recovery intent records, so the human reads the same sentence the
+    journal will keep.
+    """
+
+    plan: str
+    reason: str | None = None
+    proven: str | None = None
+    hop_id: str | None = None
+    facts: HopJournalFacts | None = None
+    completing_head: str | None = None
+    reusable_attempt: int | None = None
+    reusable_outcome: str | None = None
+    next_attempt: int | None = None
+    attempts_started: int = 0
+    attempt_cap: int = 0
+
+    @property
+    def in_scope(self) -> bool:
+        """Whether R-3's own class was in play at all.
+
+        ``none``, ``charge_uncertain`` and ``finish_reduced`` all name
+        pre-existing paths (the last one is W6/W7, whose marker retirement
+        for a dead engine is R-4's subject and not this slice's), so a caller
+        must fall through to its own unchanged behaviour for them rather than
+        report a refusal for a class that never applied.
+        """
+
+        return self.plan in {PLAN_COMPLETE_ACCEPTED, PLAN_REFUSE}
+
+
+def _refuse(reason: str, **fields: Any) -> HopRecoveryPlan:
+    return HopRecoveryPlan(plan=PLAN_REFUSE, reason=reason, **fields)
+
+
+def plan_hop_recovery(
+    run: Run,
+    marker: DispatchMarker | None,
+    records: Sequence[JournalRecord] | None,
+    live: LiveGitState | None,
+    profile: WorkflowProfile,
+    *,
+    journal_error: str | None = None,
+    marker_error: str | None = None,
+    attempt_cap: int = COORDINATOR_MAX_EVIDENCE_ATTEMPTS_PER_HOP,
+) -> HopRecoveryPlan:
+    """Return the one admitted plan for this Run, marker, journal and Git state.
+
+    ``records`` is the already framing-validated read of the Run's Hop
+    journal and ``journal_error`` the reason it could not be read;
+    ``marker_error`` the reason the dispatch marker could not be read; and
+    ``live`` is ``None`` when Git could not be observed. Every unknown is a
+    refusal, not an assumption -- but only once this class is in scope at
+    all, so a corrupt journal can never hijack another recovery class's Run.
+    An unreadable *marker* is in scope only for a Run this class already
+    owns (one the Coordinator left pending); anywhere else it keeps the
+    pre-existing handling of a checkout whose marker cannot be read.
+    """
+
+    pending = (
+        run.status is RunStatus.RECONCILE_REQUIRED
+        and run.reconcile_reason == HOP_COMPLETION_RECONCILE_REASON
+    )
+    charged = {hop.hop_id: hop for hop in run.hops}
+
+    # ---- scope ---------------------------------------------------------
+    if not pending:
+        if marker is None:
+            return HopRecoveryPlan(plan=PLAN_NONE)
+        hop = charged.get(marker.hop_id)
+        if hop is not None:
+            if (
+                hop.role == UNCERTAIN_DISPATCH_ROLE
+                or hop.outcome == UNCERTAIN_DISPATCH_OUTCOME
+                or hop.attribution != AGENT_ATTRIBUTION
+            ):
+                # I4, and before the reduced test below: the Coordinator's
+                # own uncertain charge carries a Hop-level stop reason of its
+                # own, so testing "reduced" first would misname it. An
+                # uncertain charge is never converted, whatever the journal
+                # holds for that Hop id.
+                return HopRecoveryPlan(plan=PLAN_CHARGE_UNCERTAIN, hop_id=hop.hop_id)
+            if hop.applied_route is not None or hop.stop_reason is not None:
+                # W6/W7: the Hop is reduced and only its marker, projections
+                # and evidence row are outstanding. Naming it is this
+                # planner's job; retiring it for a *dead* engine is R-4's,
+                # and no caller here acts on this plan.
+                return HopRecoveryPlan(
+                    plan=PLAN_FINISH_REDUCED, hop_id=hop.hop_id,
+                    proven=f"Hop {hop.hop_id} is already reduced in run.json",
+                )
+        if not hop_completion_admitted(run, profile):
+            # D17: a program that does not declare the pending disposition
+            # keeps today's handling of every one of these shapes.
+            return HopRecoveryPlan(plan=PLAN_CHARGE_UNCERTAIN, hop_id=marker.hop_id)
+        if journal_error is None and not hop_records(records or (), hop_id=marker.hop_id):
+            # No record names this Hop at all: the invocation never reached
+            # acceptance (O8), which is today's uncertain charge unchanged.
+            return HopRecoveryPlan(plan=PLAN_CHARGE_UNCERTAIN, hop_id=marker.hop_id)
+
+    # ---- in scope: every exit below is a refusal or the one plan --------
+    if marker_error is not None:
+        return _refuse(marker_error)
+    if journal_error is not None:
+        return _refuse(f"the Hop journal could not be read: {journal_error}")
+    if marker is None:
+        return _refuse("the pending Hop has no dispatch marker")
+    if live is None:
+        return _refuse("live Git state could not be observed")
+    if marker.run_id != run.run_id:
+        return _refuse(
+            f"the dispatch marker belongs to Run {marker.run_id}, not {run.run_id}"
+        )
+    if not hop_completion_admitted(run, profile):
+        return _refuse(
+            f"phase {run.phase} does not declare the pending-Hop disposition for a "
+            "schema-2 Run and profile"
+        )
+    if live.lock_files:
+        return _refuse("a Git lock file is present: " + ", ".join(live.lock_files))
+    if not live.clean:
+        return _refuse("the worktree is not clean with resolved submodules")
+    if live.anomalies:
+        return _refuse("live Git state is anomalous: " + "; ".join(live.anomalies))
+
+    try:
+        facts = hop_journal_facts(
+            records or (),
+            identity=HopIdentity(
+                run_id=marker.run_id,
+                hop_id=marker.hop_id,
+                sequence=marker.sequence,
+                invocation_id=marker.invocation_id,
+            ),
+        )
+    except HopJournalError as error:
+        return _refuse(f"the Hop journal is inconsistent: {error}")
+    if facts is None:
+        return _refuse(
+            f"the Hop journal holds no durable record of the marker's Hop {marker.hop_id}"
+        )
+    if facts.accepted_result_canonical is None:
+        return _refuse(
+            "the recorded accepted result's bytes are not available: "
+            f"{facts.accepted_result_omitted or 'absent'}"
+        )
+    if facts.base_head != marker.base_head:
+        return _refuse(
+            f"the recorded base HEAD {facts.base_head} is not the marker's "
+            f"{marker.base_head}"
+        )
+    if facts.phase != run.phase:
+        return _refuse(
+            f"the recorded phase {facts.phase} is not the Run's current phase {run.phase}"
+        )
+
+    hop_id = marker.hop_id
+    hop = charged.get(hop_id)
+
+    # ---- the Run-side shape -------------------------------------------
+    if pending:
+        charged_hop_id, refusal = diagnose_hop_completion_recovery_eligibility(run)
+        if charged_hop_id is None:
+            return _refuse(refusal or "the pending Run shape is not recognized")
+        if charged_hop_id != hop_id:
+            return _refuse(
+                f"the pending Hop {charged_hop_id} is not the marker's Hop {hop_id}"
+            )
+        if hop is None or hop.sequence != marker.sequence or hop.base_head != marker.base_head:
+            return _refuse(
+                f"the charged Hop {hop_id} does not correlate with its dispatch marker"
+            )
+    else:
+        if hop is not None:
+            return _refuse(
+                f"Hop {hop_id} is already charged but the Run does not record it as pending"
+            )
+        if run.status is not RunStatus.READY:
+            return _refuse(
+                "the accepted invocation is not charged and the Run is not at a "
+                f"dispatch boundary: {run.status.value}"
+            )
+        if run.current_head != marker.base_head:
+            return _refuse(
+                f"the Run's recorded HEAD {run.current_head} is not the marker's base "
+                f"{marker.base_head}"
+            )
+        if run.hop_used != marker.sequence - 1:
+            return _refuse(
+                f"the Run has {run.hop_used} charged Hops, not the {marker.sequence - 1} "
+                "the marker's own sequence requires"
+            )
+        if run.hop_used >= run.hop_limit:
+            return _refuse("no Hop budget remains to charge the accepted invocation")
+
+    # ---- the commit (K4: only a state a record names) -------------------
+    if facts.commit_observed is not None:
+        recorded_head = str(facts.commit_observed.get("end_head"))
+        recorded_commits = tuple(facts.commit_observed.get("actual_commits") or ())
+        if live.head != recorded_head:
+            return _refuse(
+                f"live HEAD {live.head} is not the recorded end HEAD {recorded_head}; "
+                "the Hop's observations and any external effect are bound to that commit"
+            )
+        if live.commits_since_base != recorded_commits:
+            return _refuse(
+                "the commits above the marker's base HEAD are not the recorded ones: "
+                f"{', '.join(live.commits_since_base) or 'none'}"
+            )
+        completing_head = recorded_head
+    elif facts.commit_plan is None:
+        if live.head != marker.base_head or live.commits_since_base:
+            return _refuse(
+                f"no commit was owed, but live HEAD {live.head} is not the marker's base "
+                f"HEAD {marker.base_head}"
+            )
+        completing_head = marker.base_head
+    else:
+        # K4, provisional: the prepared-but-unrecorded windows (G1 to G3 of
+        # the checkpoint) end here, whatever Git now looks like. Completing
+        # or adopting such a commit is specified but deliberately not
+        # implemented, so no state no record names is ever acted on.
+        return _refuse(
+            "a commit was prepared but no commit_observed record names its outcome; "
+            "recovery acts only on a Git state a record names (K4)"
+        )
+    if pending and hop is not None and hop.end_head != completing_head:
+        return _refuse(
+            f"the charged Hop ended at {hop.end_head}, not at the completing HEAD "
+            f"{completing_head}"
+        )
+
+    # ---- the evidence (I8, I12) ----------------------------------------
+    reusable_attempt: int | None = None
+    reusable_outcome: str | None = None
+    next_attempt: int | None = None
+    allowance_spent = facts.attempts_started >= attempt_cap
+    last = facts.last_attempt
+    on_completing_head = last is not None and last.head == completing_head
+    if last is not None and last.outcome == "integrity_error":
+        return _refuse(
+            f"evidence attempt {last.attempt} recorded an integrity error; the "
+            "Coordinator's own evidence machinery contradicted itself and this class "
+            "never resumes that"
+        )
+    if last is not None and last.outcome in {"passed", "failed", "not_required"}:
+        if not on_completing_head:
+            return _refuse(
+                f"the one conclusive evidence attempt was recorded on HEAD {last.head}, "
+                f"not on the completing HEAD {completing_head}"
+            )
+        # I8: a conclusive attempt is a durable fact; nothing runs again.
+        reusable_attempt = last.attempt
+        reusable_outcome = last.outcome
+    elif allowance_spent:
+        # I12: the allowance is counted from durable records, so this is the
+        # state a crash between the last attempt's completion and the
+        # reduction leaves. The plan's own rule applies -- "when the cap is
+        # reached the Hop is reduced with ``required_evidence_error``, which
+        # is today's terminal stop" -- so the recorded inconclusive attempt
+        # is used to reduce it there. Refusing instead would leave the Hop
+        # pending with no path left to finish it, which is a dead end, not
+        # fail-closed. Nothing is repeated: no command runs and no further
+        # attempt is opened.
+        if last is None or not last.completed or not on_completing_head:
+            return _refuse(
+                f"the evidence attempt allowance of {attempt_cap} is spent "
+                f"({facts.attempts_started} attempts are durably recorded) and no "
+                "completed attempt on the completing HEAD remains to reduce from"
+            )
+        reusable_attempt = last.attempt
+        reusable_outcome = last.outcome
+    else:
+        # An attempt without its completion record is *unknown* -- neither a
+        # pass nor a fail -- and a completed inconclusive one did not answer:
+        # either way the whole sequence runs again as one new attempt.
+        next_attempt = facts.attempts_started + 1
+
+    if reusable_attempt is not None and reusable_outcome == "inconclusive":
+        proven = (
+            f"accepted Hop {hop_id} with a verifying journaled result, its recorded "
+            f"commit state at {completing_head}, and a spent attempt allowance "
+            f"({facts.attempts_started} of {attempt_cap}): the recorded inconclusive "
+            f"attempt {reusable_attempt} reduces to the unchanged mechanical stop"
+        )
+    elif reusable_attempt is not None:
+        proven = (
+            f"accepted Hop {hop_id} with a verifying journaled result, its recorded "
+            f"commit state at {completing_head}, and a complete {reusable_outcome} "
+            f"evidence attempt {reusable_attempt} on that same HEAD"
+        )
+    else:
+        proven = (
+            f"accepted Hop {hop_id} with a verifying journaled result and its recorded "
+            f"commit state at {completing_head}; evidence attempt {next_attempt} of "
+            f"{attempt_cap} would be run again on that HEAD"
+        )
+    return HopRecoveryPlan(
+        plan=PLAN_COMPLETE_ACCEPTED,
+        proven=proven,
+        hop_id=hop_id,
+        facts=facts,
+        completing_head=completing_head,
+        reusable_attempt=reusable_attempt,
+        reusable_outcome=reusable_outcome,
+        next_attempt=next_attempt,
+        attempts_started=facts.attempts_started,
+        attempt_cap=attempt_cap,
+    )
+
+
 def commit_plan_to_data(plan: CommitPlan) -> dict[str, Any]:
     """Project one commit plan as closed JSON data.
 
@@ -1156,6 +1783,21 @@ def commit_plan_to_data(plan: CommitPlan) -> dict[str, Any]:
 
 __all__ = [
     "COMMIT_OBSERVED",
+    "EVIDENCE_TRIGGER_INITIAL",
+    "EVIDENCE_TRIGGER_RESUME",
+    "HOP_RECOVERY_PLANS",
+    "PLAN_CHARGE_UNCERTAIN",
+    "PLAN_COMPLETE_ACCEPTED",
+    "PLAN_FINISH_REDUCED",
+    "PLAN_NONE",
+    "PLAN_REFUSE",
+    "HopJournalFacts",
+    "HopRecoveryPlan",
+    "JournalAttempt",
+    "LiveGitState",
+    "hop_journal_facts",
+    "hop_records",
+    "plan_hop_recovery",
     "DEFAULT_JOURNAL_MODE",
     "HOP_JOURNAL_CREATE_MODE",
     "EVIDENCE_ATTEMPT_COMPLETED",

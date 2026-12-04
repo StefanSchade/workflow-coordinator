@@ -21,11 +21,14 @@ from .adapter import (
     validated_result,
 )
 from .evidence import (
+    EvidenceOutcome,
     EvidenceRunner,
     FAIL_CLOSED_EVIDENCE_RUNNER,
     PreparedEvidenceCommand,
     evidence_verdict,
     observe_required_evidence,
+    observed_evidence_outcome,
+    runner_with_liveness_descriptor,
 )
 from .git_facts import (
     GitDelta,
@@ -37,7 +40,7 @@ from .git_facts import (
     preflight_hop,
     trusted_commit,
 )
-from .hop_journal import HopJournalWriter, JournalError
+from .hop_journal import EVIDENCE_TRIGGER_INITIAL, HopJournalWriter, JournalError
 from .model import (
     COMMIT_ACTION,
     EDIT_ACTION,
@@ -69,6 +72,9 @@ from .prompt import (
     assemble_prompt,
 )
 from .reducer import (
+    ACCEPTED_INVOCATION_STATUS,
+    AGENT_ATTRIBUTION,
+    COORDINATOR_MAX_EVIDENCE_ATTEMPTS_PER_HOP,
     DURABLE_ARTIFACT_ANOMALY_NO_COMMIT_INTENT,
     DURABLE_ARTIFACT_ANOMALY_NO_DECLARED_PATH,
     DURABLE_ARTIFACT_ANOMALY_NOT_IN_TRUSTED_COMMIT,
@@ -76,8 +82,10 @@ from .reducer import (
     DURABLE_ARTIFACT_ANOMALY_NOT_REGULAR_TRACKED_FILE,
     Reduction,
     derive_convergence_facts,
+    hop_completion_admitted,
     permitted_route_keys,
     reduce_result,
+    stop_for_hop_completion_pending,
     validate_convergence_route_history,
 )
 from .serialization import (
@@ -109,6 +117,12 @@ class VerticalRun:
     # together are what a reader needs to see a gate that was planned and
     # never reached. Derived once here and never re-derived by a consumer.
     required_evidence: tuple[RequiredEvidenceIdentity, ...] = ()
+    # R-3: this Hop was charged and deliberately *not* reduced -- its
+    # evidence did not answer and its phase declares ``reconcile``. The one
+    # thing a caller must do differently is leave the dispatch marker in
+    # place, because the Hop is not finished. ``False`` for every other Hop,
+    # so no existing caller changes.
+    hop_completion_pending: bool = False
 
 
 def convergence_prompt_context(
@@ -306,6 +320,7 @@ def run_one_hop(
         [StagedQualificationAttempt], tuple[ExecutionEvidenceDocument, str]
     ] | None = None,
     hop_journal: HopJournalWriter | None = None,
+    evidence_liveness_descriptor: int | None = None,
 ) -> VerticalRun:
     """Execute only the N=1 fake/subprocess boundary and reduce observed facts.
 
@@ -313,11 +328,22 @@ def run_one_hop(
     the three boundaries where they are established and nowhere else: the
     validated result and the commit plan before Git is mutated, the observed
     commit before the first evidence command, and each Observation before
-    the next command starts.  It is write-only -- nothing below reads a
-    record back, and no route, anomaly or verdict depends on one -- and a
-    failed record write raises rather than letting the Hop proceed past a
-    fact it failed to persist.  Omitted (the default), every effect and byte
-    of this function is exactly as before.
+    the next command starts.  Nothing below reads a record back, and no
+    route or anomaly depends on one; a failed record write raises rather
+    than letting the Hop proceed past a fact it failed to persist.  Omitted
+    (the default), every effect and byte of this function is exactly as
+    before.
+
+    ``evidence_liveness_descriptor`` (R-3, checkpoint K5/P3) is the engine's
+    already-locked liveness descriptor, inherited by every evidence command
+    this Hop spawns so that a later recovery can prove no such process is
+    still alive.  It grants nothing and is never the ownership lock.
+
+    R-3 adds exactly one new disposition: a Hop whose phase declares
+    ``evidence_inconclusive: reconcile`` and whose evidence did not answer
+    is charged and left *unreduced* (``VerticalRun.hop_completion_pending``),
+    so that a human can resume it.  Every other phase, verdict and program
+    reduces exactly as before.
     """
 
     phase = profile.phases[run.phase]
@@ -527,7 +553,7 @@ def run_one_hop(
         hop_journal.record_evidence_attempt_started(
             attempt=1,
             head=delta.end_head,
-            trigger="initial",
+            trigger=EVIDENCE_TRIGGER_INITIAL,
             plan=[
                 {
                     "command_name": item.command_name,
@@ -547,7 +573,14 @@ def run_one_hop(
             )
 
     observations, observation_errors = observe_required_evidence(
-        phase.evidence, authorized_evidence, evidence_runner,
+        phase.evidence, authorized_evidence,
+        # Checkpoint K5/P3: every command of this attempt inherits the
+        # engine's evidence liveness descriptor, when it holds one, so a
+        # later recovery of this Hop has a positive "nothing is alive"
+        # signal. A runner without the optional hook -- every fake, the
+        # fail-closed default, the baseline probe's shared production
+        # runner -- is used exactly as before.
+        runner_with_liveness_descriptor(evidence_runner, evidence_liveness_descriptor),
         on_observation=record_observation,
     )
     if hop_journal is not None:
@@ -567,6 +600,37 @@ def run_one_hop(
             "post-evidence worktree is not clean with resolved submodules",
         )
     verdict = evidence_verdict(observations, observation_errors)
+    # Derived once, before the disposition below reads it twice: the
+    # controlling repository fact of this Hop, in exactly the order and text
+    # ``reduce_result`` has always received.
+    repository_anomaly = "; ".join(
+        (*delta.anomalies, *post_acceptance_anomalies, *post_evidence_anomalies,
+         f"trusted_commit:{trusted_commit_error}" if trusted_commit_error else "")
+    ).strip("; ") or None
+    # R-3: the pending disposition of plan 5.5. Every conjunct is load
+    # bearing. The phase must declare it (D17, so no ``v1`` program reaches
+    # this at all); the verdict must be exactly ``inconclusive`` (a clean
+    # ``fail`` is conclusive and routes, an integrity error is never
+    # resumable); a journal must have recorded this attempt, since an
+    # unrecorded pending Hop could never be completed; no repository anomaly
+    # may be outstanding, because a controlling mechanical fact preempts
+    # every evidence disposition and must still reach today's stop; and the
+    # attempt allowance must not already be spent.
+    evidence_outcome_value = observed_evidence_outcome(
+        observations, observation_errors, planned_command_count=len(required_plan),
+    )
+    # This function runs exactly one attempt, the Hop's first, so one
+    # attempt is durably recorded by the time the allowance is read. A cap
+    # of one therefore leaves no room to wait and reduces here as `stop`
+    # would, which is the degenerate case that keeps the bound honest.
+    attempts_started = 1
+    hop_completion_pending = (
+        hop_journal is not None
+        and hop_completion_admitted(run, profile)
+        and evidence_outcome_value is EvidenceOutcome.INCONCLUSIVE
+        and repository_anomaly is None
+        and attempts_started < COORDINATOR_MAX_EVIDENCE_ATTEMPTS_PER_HOP
+    )
     anchor = None
     attempt = None
     evidence_json = None
@@ -646,14 +710,14 @@ def run_one_hop(
             run.current_head,
             delta.end_head,
             delta.actual_commits,
-            "accepted",
+            ACCEPTED_INVOCATION_STATUS,
             result.outcome.value,
             (),
             result.evidence_refs,
             None,
             None,
             result.summary,
-            "agent",
+            AGENT_ATTRIBUTION,
             anchor,
             selected_result_contract,
             selected_result_contract_version,
@@ -661,23 +725,27 @@ def run_one_hop(
     )
     if attempt is not None:
         qualification_index = trusted_qualification_index_for_run(accepted, document)
-    reduction = reduce_result(
-        accepted,
-        result,
-        profile,
-        hop_id=hop_id,
-        facts=MechanicalFacts(
-            repository_anomaly="; ".join(
-                (*delta.anomalies, *post_acceptance_anomalies, *post_evidence_anomalies,
-                 f"trusted_commit:{trusted_commit_error}" if trusted_commit_error else "")
-            ).strip("; ") or None,
-            required_evidence_error=verdict.required_evidence_error,
-            required_evidence_failed=verdict.required_evidence_failed,
-        ),
-        trusted_qualification_index=(
-            qualification_index if attempt is not None else None
-        ),
-    )
+    if hop_completion_pending:
+        # The accepted invocation is charged exactly once and keeps its Hop
+        # id; its validated result, its commit state and this attempt's
+        # Observations are already durable in the Hop journal. Nothing is
+        # reduced: no route, no Finding delta, no stop reason of its own.
+        reduction = stop_for_hop_completion_pending(accepted)
+    else:
+        reduction = reduce_result(
+            accepted,
+            result,
+            profile,
+            hop_id=hop_id,
+            facts=MechanicalFacts(
+                repository_anomaly=repository_anomaly,
+                required_evidence_error=verdict.required_evidence_error,
+                required_evidence_failed=verdict.required_evidence_failed,
+            ),
+            trusted_qualification_index=(
+                qualification_index if attempt is not None else None
+            ),
+        )
     checkpoint = checkpoint_projection(
         reduction.run,
         profile,
@@ -701,4 +769,5 @@ def run_one_hop(
         qualification_index,
         evidence_json,
         required_plan,
+        hop_completion_pending,
     )

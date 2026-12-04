@@ -561,6 +561,60 @@ def _observe_repository(repository: Path, *, git_command: GitCommand) -> GitFact
     )
 
 
+#: The fixed Git lock and in-progress-operation markers whose presence makes
+#: every other Git observation untrustworthy for a *mutating* decision
+#: (checkpoint G6). A stale ``index.lock`` from a crashed Git process, or a
+#: half-finished merge/rebase/cherry-pick, is exactly the state R-3 must
+#: refuse rather than reason about.
+GIT_DIRECTORY_LOCK_NAMES = (
+    "index.lock",
+    "HEAD.lock",
+    "config.lock",
+    "packed-refs.lock",
+    "shallow.lock",
+    "MERGE_HEAD",
+    "CHERRY_PICK_HEAD",
+    "REVERT_HEAD",
+    "REBASE_HEAD",
+    "BISECT_LOG",
+    "rebase-merge",
+    "rebase-apply",
+)
+
+
+def git_lock_files(repository: Path) -> tuple[str, ...]:
+    """Observe, read-only, which Git locks or in-progress operations exist.
+
+    Returns the names found, relative to the Git directory, in a stable
+    order; an empty tuple means none of the fixed names above is present and
+    no reference lock exists under ``refs/`` or ``logs/``. Bounded by
+    construction: a fixed name list plus two narrow reference-tree walks,
+    never a walk of the object store.
+
+    Raises ``GitPreflightError`` when the Git directory itself cannot be
+    resolved -- a caller must treat "cannot be evaluated" as "a lock may
+    exist", never as "none".
+    """
+
+    identity = _repository_identity(repository, git_command=_readonly_git)
+    directory = Path(_readonly_git(identity, "rev-parse", "--absolute-git-dir"))
+    found: list[str] = []
+    for name in GIT_DIRECTORY_LOCK_NAMES:
+        if (directory / name).exists():
+            found.append(name)
+    for subdirectory in ("refs", "logs"):
+        root = directory / subdirectory
+        if not root.is_dir():
+            continue
+        try:
+            found.extend(
+                str(path.relative_to(directory)) for path in sorted(root.rglob("*.lock"))
+            )
+        except OSError:
+            found.append(f"{subdirectory}/<unreadable>")
+    return tuple(dict.fromkeys(found))
+
+
 def observe_repository(repository: Path) -> GitFacts:
     identity = _repository_identity(repository, git_command=_readonly_git)
     copied_index = _isolated_index_copy(identity, prefix="wfc-observe-index-")

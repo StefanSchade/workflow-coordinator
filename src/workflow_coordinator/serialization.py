@@ -39,6 +39,7 @@ from .model import (
     DurableArtifact,
     EDIT_ACTION,
     EvidenceCommand,
+    EvidenceInconclusive,
     ExecutionEvidenceDocument,
     ExecutionEvidenceRunIdentity,
     ExecutionBinding,
@@ -750,9 +751,12 @@ def workflow_profile_from_yaml(text: str) -> WorkflowProfile:
                 *({"convergence_role"} if profile_version == 3 else set()),
             },
             optional=(
-                {"normal_correction_route", "escape_route", "evidence_failure_route"}
+                {
+                    "normal_correction_route", "escape_route", "evidence_failure_route",
+                    "evidence_inconclusive",
+                }
                 if profile_version == 3
-                else {"evidence_failure_route"}
+                else {"evidence_failure_route", "evidence_inconclusive"}
             ),
         )
         components = _fields(
@@ -819,6 +823,23 @@ def workflow_profile_from_yaml(text: str) -> WorkflowProfile:
             raise ValidationError(
                 f"{phase_context}.evidence_failure_route is valid only for a review-less phase"
             )
+        # R-3, plan 5.1: admitted on any phase that has evidence, review or
+        # not; refused on a phase with none, where "what to do when the
+        # evidence did not answer" names evidence that does not exist. The
+        # closed value set is the enum's own.
+        evidence_inconclusive = (
+            EvidenceInconclusive.STOP
+            if phase_data.get("evidence_inconclusive") is None
+            else _enum(
+                EvidenceInconclusive,
+                phase_data["evidence_inconclusive"],
+                context=f"{phase_context}.evidence_inconclusive",
+            )
+        )
+        if evidence_inconclusive is not EvidenceInconclusive.STOP and not evidence:
+            raise ValidationError(
+                f"{phase_context}.evidence_inconclusive requires declared evidence"
+            )
         phases[phase_key] = Phase(
             role=_enum(
                 WorkflowRole, phase_data["role"], context=f"{phase_context}.role"
@@ -846,6 +867,7 @@ def workflow_profile_from_yaml(text: str) -> WorkflowProfile:
             normal_correction_route=normal_correction_route,
             escape_route=escape_route,
             evidence_failure_route=evidence_failure_route,
+            evidence_inconclusive=evidence_inconclusive,
         )
     for phase_key, phase in phases.items():
         for route_key, route in phase.routes.items():

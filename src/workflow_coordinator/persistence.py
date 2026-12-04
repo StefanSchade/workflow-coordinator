@@ -19,7 +19,9 @@ from .model import (
     Observation,
     Run,
     StagedQualificationAttempt,
+    StatFingerprint,
     TrustedQualificationIndex,
+    UntrustedDiagnosticCapture,
 )
 from .reducer import (
     INTERRUPTION_RECONCILE_REASON,
@@ -93,6 +95,98 @@ def observation_to_data(observation: Observation) -> dict[str, Any]:
             }
         ),
     }
+
+
+def observation_from_data(data: Mapping[str, Any]) -> Observation:
+    """The exact inverse of ``observation_to_data``, parsed fail-closed.
+
+    R-3 needs it to use a *recorded* complete evidence attempt as recorded
+    (plan 5.7, I8) instead of re-running a sequence that already answered.
+    Every field is read by key and type-checked by the ``Observation``
+    contract's own boundary validator afterwards; anything missing or of the
+    wrong shape raises ``ValueError`` here rather than producing a half-built
+    Observation. The projection is lossless for every field it carries, and
+    it carries no stream body beyond the bounded untrusted tail -- which is
+    exactly what the forward projection published.
+    """
+
+    def required(key: str) -> Any:
+        if key not in data:
+            raise ValueError(f"persisted Observation lacks {key}")
+        return data[key]
+
+    def optional_int(key: str) -> int | None:
+        value = data.get(key)
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ValueError(f"persisted Observation has a non-integer {key}")
+        return value
+
+    fingerprint = data.get("stat_fingerprint")
+    if fingerprint is not None and not isinstance(fingerprint, Mapping):
+        raise ValueError("persisted Observation has a malformed stat_fingerprint")
+    capture = data.get("untrusted_diagnostic")
+    if capture is not None and not isinstance(capture, Mapping):
+        raise ValueError("persisted Observation has a malformed untrusted_diagnostic")
+    command = required("command")
+    if isinstance(command, (str, bytes)) or not isinstance(command, (list, tuple)):
+        raise ValueError("persisted Observation has a malformed command")
+    return Observation(
+        provider=str(required("provider")),
+        status=str(required("status")),
+        command_name=str(required("command_name")),
+        command=tuple(str(item) for item in command),
+        summary=str(required("summary")),
+        artifact_ref=None if data.get("artifact_ref") is None else str(data["artifact_ref"]),
+        argv_digest=str(required("argv_digest")),
+        authored_argv0=str(required("authored_argv0")),
+        timeout_seconds=int(required("timeout_seconds")),
+        cwd_policy=str(required("cwd_policy")),
+        invocation_path=(
+            None if data.get("invocation_path") is None else str(data["invocation_path"])
+        ),
+        canonical_path=(
+            None if data.get("canonical_path") is None else str(data["canonical_path"])
+        ),
+        stat_fingerprint=(
+            None if fingerprint is None
+            else StatFingerprint(
+                st_dev=int(fingerprint["st_dev"]),
+                st_ino=int(fingerprint["st_ino"]),
+                st_mode=int(fingerprint["st_mode"]),
+                st_size=int(fingerprint["st_size"]),
+                st_mtime_ns=int(fingerprint["st_mtime_ns"]),
+            )
+        ),
+        environment_policy=str(required("environment_policy")),
+        path_source=str(required("path_source")),
+        path_digest=str(required("path_digest")),
+        exit_code=optional_int("exit_code"),
+        signal=optional_int("signal"),
+        error_class=None if data.get("error_class") is None else str(data["error_class"]),
+        stdout_byte_count=optional_int("stdout_byte_count"),
+        stdout_sha256=None if data.get("stdout_sha256") is None else str(data["stdout_sha256"]),
+        stdout_body_omitted=(
+            None if data.get("stdout_body_omitted") is None
+            else bool(data["stdout_body_omitted"])
+        ),
+        stderr_byte_count=optional_int("stderr_byte_count"),
+        stderr_sha256=None if data.get("stderr_sha256") is None else str(data["stderr_sha256"]),
+        stderr_body_omitted=(
+            None if data.get("stderr_body_omitted") is None
+            else bool(data["stderr_body_omitted"])
+        ),
+        untrusted_diagnostic=(
+            None if capture is None
+            else UntrustedDiagnosticCapture(
+                stdout_tail_base64=str(capture["stdout_tail_base64"]),
+                stdout_tail_truncated=bool(capture["stdout_tail_truncated"]),
+                stderr_tail_base64=str(capture["stderr_tail_base64"]),
+                stderr_tail_truncated=bool(capture["stderr_tail_truncated"]),
+            )
+        ),
+    )
 
 
 def atomic_write_text(path: Path, text: str, *, replace_file: Replace = os.replace) -> None:

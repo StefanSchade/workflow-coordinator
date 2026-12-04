@@ -38,15 +38,29 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from ..commissioning import CommissionError, _path, compile_commission
-from ..evidence import UNTRUSTED_DIAGNOSTIC_CAPTURE_LIMIT_BYTES
+from ..evidence import (
+    UNTRUSTED_DIAGNOSTIC_CAPTURE_LIMIT_BYTES,
+    evidence_liveness_path,
+    evidence_processes_provably_absent,
+)
 from ..git_facts import (
     GitPreflightError,
     NewPathCommitIntent,
     TrustedCommitError,
     bounded_path_commit,
+    git_lock_files,
+    observe_hop,
     observe_repository,
     repository_head,
     repository_identity,
+)
+from ..hop_journal import (
+    PLAN_COMPLETE_ACCEPTED,
+    HopRecoveryPlan,
+    LiveGitState,
+    hop_journal_path,
+    plan_hop_recovery,
+    read_hop_journal,
 )
 from ..implementation_identity import implementation_identity
 from ..model import DispatchMarker, FindingState, Run, RunStatus
@@ -59,6 +73,7 @@ from ..persistence import (
 )
 from ..reducer import (
     BUDGET_EXTENSION_MAX_PER_CALL,
+    HOP_COMPLETION_RECONCILE_REASON,
     ReductionError,
     budget_extension_total_bound,
     diagnose_budget_extension_amount,
@@ -197,6 +212,22 @@ RECOVERY_PREVIEW_CLASSIFICATION = "recovery_preview"
 # exactly as before -- see ``_diagnose_recovery``.
 RECOVERY_CLASS_DURABLE_ARTIFACT = "durable_artifact_anomaly"
 RECOVERY_CLASS_QUIESCENT_INTERRUPTION = "quiescent_interruption"
+
+# R-3, WI-WFC-EVIDENCE-RECOVERY-R3-001: the third class, named on the same
+# terms. It differs from the two above in three ways and in no others (plan
+# 5.7): it needs no free Hop, because completing an accepted Hop invokes no
+# agent and charges nothing new; it returns the Run to ``running`` for that
+# same pending Hop rather than to ``ready`` (through the engine's own
+# ``reducer.resume_pending_hop``, immediately before the reduction that
+# requires exactly that state); and it is admitted from the ``interrupted``
+# classification as well, for a Hop whose ``hop_accepted`` record verifies.
+#
+# It shares everything else: live HEAD and worktree re-verified before any
+# mutation, unchanged Commission and implementation identity, the ownership
+# lock, a journaled intent, ``wfc resume --preview``, and a named refusal
+# that mutates nothing. It is reachable only for a phase declaring
+# ``evidence_inconclusive: reconcile``, which no offered program does.
+RECOVERY_CLASS_HOP_COMPLETION = "hop_completion"
 
 # BP6c (additive; every value in EXIT_CODES above is frozen and unchanged):
 # the post-classification archive/audit/report step itself refused or
@@ -1207,12 +1238,22 @@ def _recovery_candidate_run(classified: JournalRecord) -> tuple[Path, Run] | Non
     """The persisted Run a classified checkout might recover, or ``None``.
 
     ``None`` is the "never in scope" answer for every classification outside
-    the two recovery classes' own statuses and for an absent or unreadable
-    Run record -- deliberately identical to the pre-O10B behaviour, which
-    fell through to the unchanged no-op for exactly these shapes.
+    the recovery classes' own statuses and for an absent or unreadable Run
+    record -- deliberately identical to the pre-O10B behaviour, which fell
+    through to the unchanged no-op for exactly these shapes.
+
+    R-3 adds ``interrupted``: an engine that died before it could write its
+    pending stop leaves the pre-Hop Run plus the marker, and that shape
+    classifies ``interrupted``. Admitting it here only produces a
+    *candidate*; every existing predicate returns "never in scope" for an
+    ``interrupted`` Run (neither a ``mechanical_preemption:`` stop reason nor
+    an interruption reconcile reason can be present), so a Run that matches
+    no class still falls through to the unchanged no-op.
     """
 
-    if classified.data.get("classification") not in ("reconcile_required", "awaiting_human"):
+    if classified.data.get("classification") not in (
+        "reconcile_required", "awaiting_human", "interrupted",
+    ):
         return None
     checkout_state_root_value = classified.data.get("checkout_state_root")
     if not checkout_state_root_value:
@@ -1264,6 +1305,108 @@ def _correlated_predecessor_marker(
     return marker_path, marker
 
 
+# --------------------------------------------------------------------------
+# R-3: the third class's own read-only diagnosis. Everything below this
+# comment is strictly read-only; the class's single effect (a journaled
+# intent plus the continuation launch) is in
+# ``_attempt_hop_completion_recovery``.
+# --------------------------------------------------------------------------
+
+def _governing_profile(repository: Path, checkout_dir: Path, authorized: JournalRecord):
+    """Re-derive the Run's governing profile from the authorized Commission.
+
+    The same derivation the two existing classes use for their own
+    re-verification, lifted so the third class can consult the planner
+    *before* any mutation. ``None`` when it cannot be derived at all, which
+    every caller treats as "cannot decide", never as "no reconcile phase".
+    """
+
+    try:
+        _, compiled = _cached_commission(repository, checkout_dir, authorized)
+        return workflow_profile_from_yaml(compiled.texts[compiled.paths["profile"]])
+    except Exception:
+        return None
+
+
+def _hop_completion_candidate(run: Run, *, checkout_state_root: Path) -> bool:
+    """Whether this checkout could possibly hold a completable accepted Hop.
+
+    One cheap filesystem check and one Run field, evaluated before anything
+    more expensive (re-deriving the governing profile) runs: without a
+    dispatch marker and without the pending reconcile reason, there is no
+    in-flight Hop for this class to reason about at all. Keeping this ahead
+    of the profile derivation is what makes the third class cost an ordinary
+    no-op resume nothing it did not cost before.
+    """
+
+    return (
+        run.status is RunStatus.RECONCILE_REQUIRED
+        and run.reconcile_reason == HOP_COMPLETION_RECONCILE_REASON
+    ) or (checkout_state_root / "dispatch.json").exists()
+
+
+def _hop_completion_plan(
+    repository: Path, run: Run, *, checkout_state_root: Path, profile,
+) -> HopRecoveryPlan | None:
+    """The pure plan for this checkout, from the marker, journal and live Git.
+
+    Read-only throughout: it loads the marker, reads the Hop journal,
+    observes Git and asks ``plan_hop_recovery``. ``None`` only when the
+    profile could not be derived at all -- a state in which this class
+    cannot decide anything and must leave the checkout to its unchanged
+    behaviour.
+    """
+
+    if profile is None:
+        return None
+    marker_path = checkout_state_root / "dispatch.json"
+    marker = None
+    marker_error: str | None = None
+    if marker_path.exists():
+        try:
+            marker = load_dispatch_marker(marker_path)
+        except Exception as error:
+            marker_error = f"the dispatch marker is not readable: {error}"
+    journal_error: str | None = None
+    records: tuple | None = ()
+    if marker_error is None:
+        try:
+            records = read_hop_journal(hop_journal_path(checkout_state_root))
+        except Exception as error:
+            records, journal_error = None, f"{type(error).__name__}: {error}"
+    live = None
+    if marker is not None:
+        try:
+            facts = observe_repository(repository)
+            delta = observe_hop(
+                repository, base_head=marker.base_head, claims_existing_commits=False,
+            )
+            live = LiveGitState(
+                head=facts.head,
+                clean=facts.clean and not facts.unresolved_submodules,
+                commits_since_base=delta.actual_commits,
+                lock_files=git_lock_files(repository),
+                anomalies=delta.anomalies,
+            )
+        except (GitPreflightError, OSError, ValueError):
+            live = None
+    return plan_hop_recovery(
+        run, marker, records, live, profile,
+        journal_error=journal_error, marker_error=marker_error,
+    )
+
+
+#: The exact residue K5 leaves open, stated to the human who resumes rather
+#: than implied. Printed by ``wfc resume --preview`` whenever a new evidence
+#: attempt would run.
+_LIVENESS_RESIDUE = (
+    "a descendant that both left its evidence command's process group and closed the "
+    "inherited liveness descriptor is invisible to this signal (checkpoint K5's stated "
+    "residue); the unchanged HEAD/worktree checks and the evidence contract -- a command "
+    "may be killed and run again on any HEAD of the Run -- are what bound it"
+)
+
+
 def _attempt_mechanical_recovery(
     repository: Path, checkout_dir: Path, journal: Journal, classified: JournalRecord,
 ) -> LifecycleResult | None:
@@ -1285,7 +1428,14 @@ def _attempt_mechanical_recovery(
 
     diagnosis = _diagnose_recovery(run)
     if not diagnosis.in_scope:
-        return None  # Scope gate: neither recovery class was ever in play.
+        # R-3: the third class, consulted only where neither existing
+        # predicate was ever in play, so their behaviour is untouched. It
+        # returns ``None`` for every Run it does not own, which is the same
+        # scope gate as before.
+        return _attempt_hop_completion_recovery(
+            repository, checkout_dir, journal, run,
+            checkout_state_root=Path(checkout_state_root_value),
+        )
     if diagnosis.refusal is not None:
         return _refused_recovery(run, diagnosis.refusal)
     recovery_class = diagnosis.recovery_class
@@ -1459,6 +1609,138 @@ def _attempt_mechanical_recovery(
     return result
 
 
+def _attempt_hop_completion_recovery(
+    repository: Path, checkout_dir: Path, journal: Journal, run: Run, *,
+    checkout_state_root: Path,
+) -> LifecycleResult | None:
+    """R-3's class: complete one interrupted, accepted Hop through the engine.
+
+    ``None`` is the scope gate -- this Run holds no pending or completable
+    accepted Hop, so the caller keeps its own unchanged behaviour. Otherwise
+    a named refusal (nothing mutated at all) or a completed continuation.
+
+    This class writes *no* Run state of its own, which is why it needs no
+    rollback: the normalization of an uncharged accepted Hop and the
+    ``reconcile_required`` to ``running`` transition both happen inside the
+    engine, in the same process that then reduces the Hop exactly once. What
+    this function owns is the authority to start that engine: every identity
+    and liveness element below is re-verified first, and the journaled
+    intent records what was proven at that moment.
+    """
+
+    if not _hop_completion_candidate(run, checkout_state_root=checkout_state_root):
+        return None
+    authorized = journal.latest(("authorized",))
+    prelaunch = journal.latest(("prelaunch_passed",))
+    if authorized is None or prelaunch is None:
+        return None
+    profile = _governing_profile(repository, checkout_dir, authorized)
+    plan = _hop_completion_plan(
+        repository, run, checkout_state_root=checkout_state_root, profile=profile,
+    )
+    if plan is None or not plan.in_scope:
+        return None
+    if plan.plan != PLAN_COMPLETE_ACCEPTED:
+        return _refused_recovery(run, plan.reason or "the recovery plan is refused")
+
+    # Every remaining element is a live fact, re-verified here and in this
+    # order, before the engine is started: the Commission and envelope
+    # identity, the pinned envelope's own format, the provider executable's
+    # unchanged implementation identity, evidence-process liveness where a
+    # new attempt would run, the engine's own availability, and finally the
+    # checkout's ownership lock.
+    if not _recovery_commission_identity_ok(repository, checkout_dir, authorized):
+        return _refused_recovery(
+            run, "Commission or execution envelope identity changed since authorization"
+        )
+    try:
+        _pinned_configuration(checkout_dir, authorized)
+        _verify_identities_unchanged(prelaunch)
+    except LifecycleError as error:
+        return _refused_recovery(run, str(error))
+    if plan.reusable_attempt is None and not evidence_processes_provably_absent(
+        evidence_liveness_path(checkout_state_root)
+    ):
+        # Checkpoint P3: a new attempt starts only on a positive "nothing is
+        # alive" signal; a signal that cannot be evaluated counts as alive.
+        return _refused_recovery(
+            run,
+            "an evidence process of the pending Hop may still be alive: the Run's "
+            "evidence liveness lock is held or could not be evaluated",
+        )
+    try:
+        engine_argv0 = _resolve_engine_command()[0]
+    except RuntimeError as error:
+        return _refused_recovery(run, str(error))
+    if not os.path.isfile(engine_argv0) or not os.access(engine_argv0, os.X_OK):
+        return _refused_recovery(
+            run, f"no engine executable is available for a continuation: {engine_argv0}"
+        )
+    lock = try_acquire_lock(checkout_dir)
+    if lock is None:
+        return _refused_recovery(run, "active lifecycle already running for this checkout")
+    try:
+        journal.append("mechanical_recovery_intent", {
+            "run_id": run.run_id, "checkout_state_root": str(checkout_state_root),
+            "anomaly": None, "from_status": run.status.value,
+            "recovery_class": RECOVERY_CLASS_HOP_COMPLETION, "proven": plan.proven,
+            "work_item_id": run.work_item_id, "phase": run.phase,
+            "interrupted_hop_id": plan.hop_id,
+            "hop_used_at_resume": run.hop_used, "hop_limit_at_resume": run.hop_limit,
+        })
+        # The continuation runs at the HEAD the records name, which for a Hop
+        # interrupted after its commit is *not* the Run's own recorded end
+        # HEAD -- that is the state this class exists to finish.
+        _, process = _do_continuation_launch(
+            repository, checkout_dir, journal, lock, authorized, prelaunch,
+            current_head=plan.completing_head,
+        )
+    except LifecycleError:
+        # Nothing was written to the Run, the marker or the journal's facts
+        # beyond the append-only intent, so there is nothing to roll back;
+        # the record of the attempt stays, as the other classes' rolled-back
+        # attempts do.
+        journal.append("mechanical_recovery_rolled_back", {
+            "run_id": run.run_id, "error": "continuation launch failed",
+        })
+        release_lock(lock)
+        raise
+    process.wait()
+    release_lock(lock)
+
+    engine_state_root = Path(prelaunch.data["engine_state_root"])
+    continuation_classification, continued_run = _classify_from_state_root(
+        repository, engine_state_root,
+    )
+    if continuation_classification == "inconsistent":
+        raise LifecycleError(
+            "engine/journal facts are contradictory after a recovery continuation",
+            classification="inconsistent",
+        )
+    association = json.loads(
+        (engine_state_root / "checkout-association.json").read_text(encoding="utf-8")
+    )
+    run_root = engine_state_root / "checkouts" / association["checkout_id"]
+    result = LifecycleResult(
+        classification=continuation_classification,
+        message=(
+            f"mechanically recovered ({RECOVERY_CLASS_HOP_COMPLETION}); "
+            f"classified: {continuation_classification}"
+        ),
+        run_id=continued_run.run_id, run_status=continued_run.status.value,
+        end_head=continued_run.current_head,
+        state_root=str(engine_state_root), checkout_state_root=str(run_root),
+        budget_extensions=_journaled_budget_extensions(journal),
+        recovery_events=_journaled_recovery_events(journal),
+    )
+    journal.append("classified", {
+        "classification": result.classification, "run_id": result.run_id,
+        "run_status": result.run_status, "end_head": result.end_head,
+        "state_root": result.state_root, "checkout_state_root": result.checkout_state_root,
+    })
+    return result
+
+
 # --------------------------------------------------------------------------
 # O10B: ``wfc resume --preview`` -- the recovery decision, before it is acted
 # on. Strictly read-only: no ownership lock, no Run, checkpoint or marker
@@ -1494,8 +1776,98 @@ def _recovery_preview_live_facts(repository: Path, run: Run) -> list[str]:
     ]
 
 
+def _hop_completion_preview_lines(
+    repository: Path, run: Run, plan: HopRecoveryPlan, *,
+    checkout_state_root: Path | None, profile=None,
+) -> list[str]:
+    """R-3's own preview lines: the decision, the residue and the re-runs.
+
+    A preview that would re-run evidence names every command it would run
+    again and the recorded state of the last attempt (plan 5.8, scenario 6),
+    and states K5's residue, so the human resuming has the facts the
+    Coordinator cannot prove rather than a reassurance it cannot give.
+    """
+
+    lines = [f"  recovery class    {RECOVERY_CLASS_HOP_COMPLETION}"]
+    if plan.plan != PLAN_COMPLETE_ACCEPTED:
+        lines.append(f"  would refuse      {plan.reason}")
+        lines.append(
+            "  would then do     nothing at all; the Run keeps its state, its marker, "
+            "its journal and every charged Hop byte for byte"
+        )
+        return lines
+    lines.append(f"  proven            {plan.proven}")
+    lines.append(f"  accepted hop      {plan.hop_id}")
+    lines.append(f"  completing head   {plan.completing_head}")
+    lines.extend(_recovery_preview_live_facts(repository, run))
+    if plan.reusable_attempt is not None:
+        lines.append(
+            f"  evidence          attempt {plan.reusable_attempt} is complete and "
+            f"{plan.reusable_outcome} on that HEAD and would be used as recorded; no "
+            "command would run again"
+        )
+        if plan.reusable_outcome == "inconclusive":
+            lines.append(
+                f"  allowance         spent ({plan.attempts_started} of "
+                f"{plan.attempt_cap}), so this reduces to the unchanged mechanical "
+                "stop rather than asking again"
+            )
+    else:
+        last = plan.facts.last_attempt if plan.facts else None
+        declared = (
+            tuple(str(item.get("command_name")) for item in last.plan)
+            if last is not None and last.plan
+            # No attempt was recorded at all (the engine died between the
+            # commit record and the first spawn), so the phase's own declared
+            # sequence is what would run.
+            else (profile.phases[run.phase].evidence if profile is not None else ())
+        )
+        commands = ", ".join(declared)
+        lines.append(
+            f"  evidence          attempt {plan.next_attempt} of {plan.attempt_cap} "
+            f"would run the whole declared sequence again on that HEAD"
+            + (f": {commands}" if commands else "")
+        )
+        if last is not None:
+            lines.append(
+                f"  last attempt      {last.attempt} recorded "
+                f"{last.outcome or 'no verdict (interrupted)'} with statuses "
+                f"{', '.join(last.observed_statuses) or 'none observed'}"
+            )
+        liveness = (
+            evidence_processes_provably_absent(
+                evidence_liveness_path(checkout_state_root)
+            )
+            if checkout_state_root is not None
+            else False
+        )
+        lines.append(
+            "  evidence liveness "
+            + (
+                "no process that inherited this Run's liveness descriptor is alive"
+                if liveness
+                else "NOT provable right now; `wfc resume` would refuse by name"
+            )
+        )
+        lines.append(f"  liveness residue  {_LIVENESS_RESIDUE}")
+    lines.append(
+        "  would then do     complete this already-charged Hop exactly once: no agent "
+        "invocation, no commit, no further charged Hop, one reduction, then retire the "
+        "marker"
+    )
+    lines.append(
+        "  not yet checked   the Commission and implementation identity, the engine's "
+        "availability and the checkout's ownership lock, each of which can still "
+        "refuse by name"
+    )
+    return lines
+
+
 def _recovery_preview_block(
     repository: Path, run: Run, diagnosis: _RecoveryDiagnosis, *, classification: str,
+    plan: HopRecoveryPlan | None = None,
+    checkout_state_root: Path | None = None,
+    profile=None,
 ) -> str:
     """The one visible preview block, printed before any decision is acted on."""
 
@@ -1513,8 +1885,18 @@ def _recovery_preview_block(
         f"  reconcile reason  {run.reconcile_reason}",
         f"  hops used         {run.hop_used} of {run.hop_limit} (charged; never refunded)",
         f"  open findings     {', '.join(open_blocking) if open_blocking else 'none open and blocking'}",
-        f"  recovery class    {diagnosis.recovery_class or 'none -- not a recovery class'}",
     ]
+    if not diagnosis.in_scope and plan is not None and plan.in_scope:
+        return "\n".join(
+            lines
+            + _hop_completion_preview_lines(
+                repository, run, plan, checkout_state_root=checkout_state_root,
+                profile=profile,
+            )
+        ) + "\n"
+    lines.append(
+        f"  recovery class    {diagnosis.recovery_class or 'none -- not a recovery class'}"
+    )
     if diagnosis.refusal is not None:
         lines.append(f"  would refuse      {diagnosis.refusal}")
         lines.append(
@@ -1585,7 +1967,37 @@ def _preview_recovery(
 
     _, run = candidate
     diagnosis = _diagnose_recovery(run)
-    out.write(_recovery_preview_block(repository, run, diagnosis, classification=classification))
+    plan: HopRecoveryPlan | None = None
+    profile = None
+    if not diagnosis.in_scope:
+        # R-3: the third class's own read-only decision, consulted on
+        # exactly the terms `wfc resume` itself would -- the same pure
+        # planner, over the same marker, journal and live Git.
+        authorized = journal.latest(("authorized",))
+        state_root_value = classified.data.get("checkout_state_root")
+        if (
+            authorized is not None
+            and state_root_value
+            and _hop_completion_candidate(
+                run, checkout_state_root=Path(state_root_value),
+            )
+        ):
+            profile = _governing_profile(repository, checkout_dir, authorized)
+            plan = _hop_completion_plan(
+                repository, run,
+                checkout_state_root=Path(state_root_value), profile=profile,
+            )
+    out.write(
+        _recovery_preview_block(
+            repository, run, diagnosis, classification=classification, plan=plan,
+            checkout_state_root=(
+                Path(classified.data["checkout_state_root"])
+                if classified.data.get("checkout_state_root")
+                else None
+            ),
+            profile=profile,
+        )
+    )
     if diagnosis.refusal is not None:
         message = f"preview only; recovery would refuse: {diagnosis.refusal}"
     elif diagnosis.proven is not None:
@@ -1593,6 +2005,13 @@ def _preview_recovery(
             f"preview only; recovery would proceed for class {diagnosis.recovery_class} "
             "once every live fact still holds"
         )
+    elif plan is not None and plan.plan == PLAN_COMPLETE_ACCEPTED:
+        message = (
+            f"preview only; recovery would proceed for class "
+            f"{RECOVERY_CLASS_HOP_COMPLETION} once every live fact still holds"
+        )
+    elif plan is not None and plan.in_scope:
+        message = f"preview only; recovery would refuse: {plan.reason}"
     else:
         message = "preview only; this Run matches no same-Run recovery class"
     return LifecycleResult(

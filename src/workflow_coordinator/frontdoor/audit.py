@@ -220,7 +220,13 @@ def _build_run_section(run_doc: dict, summary_doc: dict | None, limits: list[str
 
 
 # The exact set ``reducer.require_reconcile`` can write, and nothing else.
-_RECONCILE_REASONS = frozenset({"interruption", "prerequisite_return", "mechanical_recoverable"})
+# R-3 adds ``hop_completion_pending``: an accepted Hop that is charged, not
+# reduced, and waiting for an explicit ``wfc resume``. It is one more value
+# of an existing key -- ``run.json`` gains no field for it.
+_RECONCILE_REASONS = frozenset({
+    "interruption", "prerequisite_return", "mechanical_recoverable",
+    "hop_completion_pending",
+})
 
 
 def _reconcile_reason_entry(run_doc: dict) -> str | None:

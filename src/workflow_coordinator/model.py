@@ -42,6 +42,25 @@ class ReviewAuthority(CoordinatorValue):
     GATE = "gate"
 
 
+class EvidenceInconclusive(CoordinatorValue):
+    """What a phase declares for an evidence verdict that is no answer at all.
+
+    R-3 (plan 5.1/5.5). ``STOP`` is the behaviour of every profile compiled
+    before this key existed and stays the default: an inconclusive verdict
+    (a timeout, a signal, a command that could not start) is reduced through
+    the unchanged ``required_evidence_error`` mechanical stop. ``RECONCILE``
+    declares instead that such a Hop *waits*: it is charged, left unreduced,
+    and the Run stops ``reconcile_required`` with reason
+    ``hop_completion_pending`` until a human runs ``wfc resume``.
+
+    It is a *disposition*, never a diagnosis: nothing here decides why the
+    evidence did not answer, and no route follows from it.
+    """
+
+    STOP = "stop"
+    RECONCILE = "reconcile"
+
+
 class FindingState(CoordinatorValue):
     OPEN = "open"
     RESOLVED = "resolved"
@@ -282,6 +301,10 @@ class Phase:
     normal_correction_route: str | None = None
     escape_route: str | None = None
     evidence_failure_route: str | None = None
+    # R-3: the second optional key of profile schema 2 (plan 5.1). Absent
+    # from every profile compiled today, so every existing Phase construction
+    # and every compiled profile keeps ``STOP``, which is today's behaviour.
+    evidence_inconclusive: EvidenceInconclusive = EvidenceInconclusive.STOP
 
 
 @dataclass(frozen=True)

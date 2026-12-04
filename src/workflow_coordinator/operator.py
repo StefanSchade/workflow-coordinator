@@ -31,7 +31,9 @@ from .hop_journal import (
     hop_journal_path,
     read_hop_journal,
 )
-from .reducer import UNCERTAIN_DISPATCH_ROLE
+from .reducer import (
+    HOP_COMPLETION_RECONCILE_REASON, UNCERTAIN_DISPATCH_ROLE, hop_completion_admitted,
+)
 from .evidence import (
     EvidenceRunner,
     FAIL_CLOSED_EVIDENCE_RUNNER,
@@ -56,6 +58,7 @@ from .model import (
 from .persistence import (
     atomic_write_json,
     checkpoint_projection,
+    load_dispatch_marker,
     observation_to_data,
     qualification_index_for_inputs,
     write_run_snapshot,
@@ -80,7 +83,10 @@ from .serialization import (
     execution_evidence_from_json,
     usage_record_to_data,
 )
-from .slice4 import Slice4Error, checkout_state_root, register_checkout, run_real_one_hop, validate_checkout
+from .slice4 import (
+    Slice4Error, checkout_state_root, complete_accepted_hop, register_checkout,
+    run_real_one_hop, validate_checkout,
+)
 from .codex_adapter import CodexCliAdapter
 from .claude_adapter import ClaudeCliAdapter
 from .vertical import convergence_prompt_context
@@ -1077,6 +1083,40 @@ def run_serial_hops(
         )
         return qualification_index_for_inputs(current_run, evidence_json)
 
+    def publish_completion_evidence(row: Mapping[str, object]) -> None:
+        """R-3: publish the completed Hop's own evidence row and republish.
+
+        Through this frame, not from ``slice4``, because this is the frame
+        that owns ``execution-evidence.json``'s one list of attempts: a row
+        written behind its back would be dropped by the next write of that
+        list. Schema-3 Runs are excluded on both sides -- the completion
+        path admits only a schema-2 Run -- so the schema-4 document is never
+        touched here.
+
+        A Hop interrupted *after* its provider returned already has a row
+        from the loop below, carrying the interrupted attempt. That row is
+        replaced in place rather than duplicated: this document is a
+        projection with one row per Hop, which the audit reads as such, and
+        two rows for one Hop id would make a completed Hop look like two
+        invocations. The replaced row's own facts are not lost -- the Hop
+        journal keeps every attempt, is append-only, and is archived with
+        the Run -- and the new row names the attempt it used, whether it was
+        reused and what it concluded.
+        """
+
+        if run.schema_version == 3:
+            return
+        replacement = dict(row)
+        for index, existing in enumerate(evidence):
+            if existing.get("hop_id") == replacement.get("hop_id"):
+                evidence[index] = replacement
+                break
+        else:
+            evidence.append(replacement)
+        atomic_write_json(
+            execution_evidence_path, {"schema_version": 3, "attempts": evidence},
+        )
+
     def stop_continuation(reason: str, question: str):
         stopped = replace(run, status=RunStatus.AWAITING_HUMAN,
                           stop_reason=reason, human_question=question)
@@ -1096,6 +1136,26 @@ def run_serial_hops(
             ),
         )
         return stopped, evidence
+
+    # R-3, WI-WFC-EVIDENCE-RECOVERY-R3-001: before the dispatch loop, and
+    # only for a Run the Coordinator itself left pending, complete that one
+    # already-accepted Hop. It invokes no agent and charges no Hop, so it
+    # deliberately runs outside the loop and outside its budget check; the
+    # loop then continues from whatever the Hop's own reduction decided,
+    # exactly as it would have without the interruption. A named refusal
+    # raises and changes nothing (``slice4.HopCompletionRefused``).
+    if (
+        run.status is RunStatus.RECONCILE_REQUIRED
+        and run.reconcile_reason == HOP_COMPLETION_RECONCILE_REASON
+    ):
+        completed = complete_accepted_hop(
+            run, profile, repository,
+            state_root=state_root, association=association,
+            evidence_runner=evidence_runner,
+            evidence_commands=evidence_commands or {},
+            publish_completion_evidence=publish_completion_evidence,
+        )
+        run = completed.run
 
     while run.status is RunStatus.READY:
         if run.hop_used >= run.hop_limit:
@@ -1277,6 +1337,11 @@ def run_serial_hops(
             evidence_runner=evidence_runner,
             evidence_commands=evidence_commands or {},
             execution_binding=binding,
+            # R-3: the one path on which this call completes an *already
+            # accepted* Hop instead of dispatching a new one (its own
+            # marker branch), and therefore owes this frame an evidence row
+            # for a Hop no provider ran in this process.
+            publish_completion_evidence=publish_completion_evidence,
         )
         run = hop_run.run
         diagnostics_artifact = None
@@ -2118,13 +2183,42 @@ def _continue_existing_run(args: argparse.Namespace) -> int:
         if not run_path.is_file():
             raise OperatorPreflightError("no existing Run to continue at this state root")
         run = load_run(run_path)
-        if run.status is not RunStatus.READY:
+        # R-3: one more admitted continuation shape, and exactly one -- the
+        # Run the Coordinator itself left pending at an accepted Hop. Every
+        # other non-``READY`` status is refused as before, so no stop class
+        # becomes continuable by this change.
+        pending_hop = (
+            run.status is RunStatus.RECONCILE_REQUIRED
+            and run.reconcile_reason == HOP_COMPLETION_RECONCILE_REASON
+        )
+        if run.status is not RunStatus.READY and not pending_hop:
             raise OperatorPreflightError(
                 f"Run at this state root is not ready for continuation: {run.status.value}"
             )
         if run.work_item_id != item.work_item_id or run.profile_id != profile.profile_id:
             raise OperatorPreflightError("continuation inputs do not match the existing Run identity")
-        if run.current_head != args.expected_head:
+        # R-3: one narrow, named exception to "the Run's recorded HEAD is the
+        # expected HEAD". A Hop interrupted after its own trusted commit but
+        # before the engine could charge it leaves the *pre-Hop* Run -- whose
+        # recorded HEAD is the marker's base -- while live HEAD is that
+        # commit. Refusing here would make exactly the window R-3 exists for
+        # unrecoverable. It is admitted only when the marker's Hop is not
+        # charged at all and this phase declares the pending disposition, and
+        # it weakens nothing: the completion path's own planner then compares
+        # live HEAD against the HEAD a durable record *names*, which is
+        # strictly stronger than this generic equality, and refuses by name
+        # on any mismatch.
+        uncharged_accepted_hop = False
+        if hop_completion_admitted(run, profile):
+            marker_path = checkout_state_root(state_root, association) / "dispatch.json"
+            if marker_path.is_file():
+                marker = load_dispatch_marker(marker_path)
+                uncharged_accepted_hop = (
+                    marker.run_id == run.run_id
+                    and all(hop.hop_id != marker.hop_id for hop in run.hops)
+                    and run.current_head == marker.base_head
+                )
+        if run.current_head != args.expected_head and not uncharged_accepted_hop:
             raise OperatorPreflightError(
                 "continuation expected HEAD does not match the Run's own current HEAD"
             )
