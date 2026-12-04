@@ -18,6 +18,25 @@ watcher sees end-of-file with no marker byte and, fail-safe, signals the whole
 evidence group: ``SIGTERM`` first, then ``SIGKILL`` after a bounded grace
 period.
 
+``start`` does not merely spawn the watcher; it waits, bounded by
+``WATCHER_READY_TIMEOUT_SECONDS``, for the watcher's own one-byte
+acknowledgement that it is alive and about to arm on the main pipe. A
+``Popen`` call that does not raise only proves the watcher process exists, not
+that it ever ran -- it can be reaped before executing a line of Python
+(resource exhaustion, an OOM kill, a broken interpreter) with no observable
+difference to the caller. Without the acknowledgement, ``start`` treats the
+attempt as failed (returns ``None``) and reaps whatever it spawned, exactly as
+it already does for a pipe or ``Popen`` failure; this is what lets
+``evidence.py`` fail closed on a supervisor it cannot confirm is armed rather
+than silently running unprotected. One race remains irreducible without a new
+trust boundary around process creation itself: between the evidence leader's
+own ``Popen`` returning and the watcher's acknowledgement arriving, an engine
+``SIGKILL`` is unwatched by design (nothing has armed yet), and a
+``KeyboardInterrupt`` landing inside CPython's own fork/exec machinery before
+``Popen`` assigns its result can leave a forked-but-unassigned watcher candidate
+process with no Python handle to reap. Both are bounded in width (same order
+as `Popen` itself) and neither is masked or claimed closed here.
+
 This proves only that no process which stayed in the evidence leader's process
 group is alive afterward. A descendant that escaped into its own session, or
 one spawned after the watcher already observed an exit, is not covered -- the
@@ -30,13 +49,22 @@ from __future__ import annotations
 
 import contextlib
 import os
+import select
 import subprocess
 import sys
 from dataclasses import dataclass
 
 GROUP_TERMINATION_GRACE_SECONDS = 3
 
+# Bounded wait for the watcher's own readiness acknowledgement. The watcher's
+# first act after `Popen` is to write this byte, so the ordinary case returns
+# almost immediately; this bound only matters when the watcher never gets
+# that far (resource exhaustion, an immediate crash), and it is what lets a
+# missing watcher be told apart from a merely slow one.
+WATCHER_READY_TIMEOUT_SECONDS = 2.0
+
 _DONE_BYTE = b"D"
+_ACK_BYTE = b"R"
 
 # Standalone, dependency-free: this is spawned with ``python -c``, so it
 # cannot ``import`` any part of this package.
@@ -47,6 +75,8 @@ pgid = int(sys.argv[1])
 fd = int(sys.argv[2])
 grace = float(sys.argv[3])
 done = sys.argv[4].encode("ascii")
+ack_fd = int(sys.argv[5])
+ack = sys.argv[6].encode("ascii")
 
 
 def _kill(sig):
@@ -55,6 +85,9 @@ def _kill(sig):
     except (ProcessLookupError, PermissionError):
         pass
 
+
+os.write(ack_fd, ack)
+os.close(ack_fd)
 
 marker = os.read(fd, 1)
 if marker != done:
@@ -71,13 +104,46 @@ class GroupSupervisor:
     write_fd: int
 
 
-def start(pgid: int) -> GroupSupervisor | None:
-    """Best-effort start of the watcher for process group ``pgid``.
+def _watcher_is_ready(ack_read: int) -> bool:
+    """Block up to ``WATCHER_READY_TIMEOUT_SECONDS`` for the watcher's own
+    acknowledgement byte. A timeout, an early end-of-file (the watcher died
+    or was reaped before writing), and a read error are all "not ready" --
+    none of them tell a caller whether the group is actually watched, so
+    none of them may be treated as success.
+    """
 
-    This is additive hardening over P1, not an admission gate: a transient
-    failure to create the pipe or spawn the watcher must not refuse to run
-    evidence that would otherwise run correctly, so failure here returns
-    ``None`` rather than raising.
+    try:
+        ready, _, _ = select.select([ack_read], [], [], WATCHER_READY_TIMEOUT_SECONDS)
+        if not ready:
+            return False
+        return os.read(ack_read, 1) == _ACK_BYTE
+    except OSError:
+        return False
+
+
+def _abandon(process: subprocess.Popen[bytes]) -> None:
+    """Best-effort reap of a watcher that never confirmed it is armed. There
+    is no live, confirmed watcher to hand ownership of ``process`` to, so
+    this is the only place left that can reap it.
+    """
+
+    with contextlib.suppress(OSError):
+        process.kill()
+    with contextlib.suppress(Exception):
+        process.wait(timeout=GROUP_TERMINATION_GRACE_SECONDS)
+
+
+def start(pgid: int) -> GroupSupervisor | None:
+    """Start the watcher for process group ``pgid`` and confirm it is armed.
+
+    Returns ``None`` on any failure to create the pipes, spawn the watcher,
+    or receive its readiness acknowledgement in time -- a pipe/spawn failure
+    is the pre-existing resource-exhaustion case; a missing acknowledgement
+    additionally catches a watcher that was spawned but never ran. Every
+    failure path reaps whatever was actually created before returning, so no
+    caller is ever handed a supervisor that cannot be trusted to be armed.
+    The caller decides what "no supervisor" means for the evidence command
+    itself; this module does not assume best-effort degradation.
     """
 
     try:
@@ -85,24 +151,48 @@ def start(pgid: int) -> GroupSupervisor | None:
     except OSError:
         return None
     try:
-        process = subprocess.Popen(
-            (
-                sys.executable, "-c", _WATCH_SCRIPT,
-                str(pgid), str(read_fd), str(GROUP_TERMINATION_GRACE_SECONDS),
-                _DONE_BYTE.decode("ascii"),
-            ),
-            pass_fds=(read_fd,),
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
+        ack_read, ack_write = os.pipe()
     except OSError:
         os.close(read_fd)
         os.close(write_fd)
         return None
+
+    process: subprocess.Popen[bytes] | None = None
+    supervisor: GroupSupervisor | None = None
+    ack_write_open = True
+    try:
+        try:
+            process = subprocess.Popen(
+                (
+                    sys.executable, "-c", _WATCH_SCRIPT,
+                    str(pgid), str(read_fd), str(GROUP_TERMINATION_GRACE_SECONDS),
+                    _DONE_BYTE.decode("ascii"), str(ack_write), _ACK_BYTE.decode("ascii"),
+                ),
+                pass_fds=(read_fd, ack_write),
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except OSError:
+            return None
+        with contextlib.suppress(OSError):
+            os.close(ack_write)
+        ack_write_open = False
+        if _watcher_is_ready(ack_read):
+            supervisor = GroupSupervisor(process, write_fd)
+        return supervisor
     finally:
         with contextlib.suppress(OSError):
             os.close(read_fd)
-    return GroupSupervisor(process, write_fd)
+        with contextlib.suppress(OSError):
+            os.close(ack_read)
+        if ack_write_open:
+            with contextlib.suppress(OSError):
+                os.close(ack_write)
+        if supervisor is None:
+            with contextlib.suppress(OSError):
+                os.close(write_fd)
+            if process is not None:
+                _abandon(process)
 
 
 def stop(supervisor: GroupSupervisor | None) -> None:

@@ -113,19 +113,40 @@ without reading them further. A small, independent watcher process
 process itself keeps open, additionally ends that same group if the engine
 dies by any means that closes its descriptors, including `SIGKILL`, before it
 ever reaches its own cleanup; a clean return instead hands the watcher one
-marker byte and it exits without acting. `observe`'s own `finally` also ends
-the group directly, before handing the watcher that marker, whenever the
-group is still alive at that point for any reason -- including an engine
-`SIGINT`, whose default disposition raises `KeyboardInterrupt` inside the
-blocking `communicate()` call, a `BaseException` neither of `observe`'s
-`except` clauses catches, so it would otherwise reach `finally` with the
-group untouched and still hand the watcher a clean-handoff it does not
-deserve. This proves only that no process
+marker byte and it exits without acting. `evidence_supervisor.start` does not
+return a usable supervisor merely because `Popen` did not raise: it waits,
+bounded by `WATCHER_READY_TIMEOUT_SECONDS`, for the watcher's own
+acknowledgement that it is alive and about to arm, and reaps whatever it
+spawned on any failure to create the pipes, spawn the watcher or receive that
+acknowledgement in time. `observe` calls `start` from inside the same `try`
+whose `finally` ends the group -- with the local binding already `None`
+beforehand -- so an interrupt landing anywhere during that setup, not only
+after it returns, still reaches `finally` with the group alive and ends it
+there. If `start` returns `None`, `observe` fails the command closed: the
+already-spawned evidence group is bounded-drained and ended, and the
+Observation is `error`/`supervisor_setup_failed`, rather than letting the
+command run unprotected while believing checkpoint P2 covers it. `observe`'s
+own `finally` also ends the group directly, before handing the watcher that
+marker, whenever the group is still alive at that point for any reason --
+including an engine `SIGINT`, whose default disposition raises
+`KeyboardInterrupt` inside the blocking `communicate()` call, a
+`BaseException` neither of `observe`'s `except` clauses catches, so it would
+otherwise reach `finally` with the group untouched and still hand the watcher
+a clean-handoff it does not deserve. This proves only that no process
 which stayed in the evidence leader's own process group is alive afterward --
 not that every descendant is gone (one that escaped into its own session is
 unproven, named residue, left for a later recovery slice) -- and it changes no
 status in the vocabulary above, no routing, and persists no process identity
 anywhere.
+
+One race is irreducible without a new trust boundary around process creation
+itself, and is not claimed closed: between the evidence leader's own `Popen`
+returning and the watcher's acknowledgement arriving, an engine `SIGKILL` is
+unwatched by construction (nothing has armed yet), and a `KeyboardInterrupt`
+landing inside CPython's own fork/exec machinery before a `Popen` call
+assigns its result can leave a forked-but-unassigned watcher candidate with no
+Python handle to reap. Both windows are bounded in width -- the same order as
+a single `Popen` call -- and neither is masked, retried or otherwise hidden.
 
 `evidence.py:observation_error` then re-validates the returned Observation
 against the prepared command -- provider/command-name identity, status

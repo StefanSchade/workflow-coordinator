@@ -431,13 +431,39 @@ class ProductionEvidenceRunner:
                 resolution=resolution,
                 error_class=f"spawn:{type(error).__name__}",
             )
-        # Checkpoint P2: a small, independent watcher that ends this whole
-        # group if this engine process itself dies before reaching `finally`
-        # below -- including by `SIGKILL`, which runs no Python code at all.
-        # Best-effort: `start` degrades to no death-coupling rather than
-        # refusing to run evidence that would otherwise run correctly.
-        supervisor = evidence_supervisor.start(process.pid)
+        supervisor: evidence_supervisor.GroupSupervisor | None = None
         try:
+            # Checkpoint P2: a small, independent watcher that ends this
+            # whole group if this engine process itself dies before reaching
+            # `finally` below -- including by `SIGKILL`, which runs no
+            # Python code at all. `start` is inside this `try`, with
+            # `supervisor` already bound to `None` above it, so an interrupt
+            # landing anywhere during setup -- not only afterward -- still
+            # reaches `finally` with the group still alive and ends it there;
+            # the arming window this closes is the one between spawning the
+            # evidence process and the watcher actually confirming it is
+            # armed, not the watcher's own existence after that point.
+            #
+            # `start` itself confirms the watcher is armed, not merely that
+            # `Popen` did not raise, so a watcher that failed to start or
+            # never got that far (resource exhaustion, an immediate crash)
+            # is indistinguishable here from one that was never attempted:
+            # this command must not run believing it is covered by checkpoint
+            # P2 when it is not, so a missing supervisor fails the command
+            # closed instead of degrading to unprotected P1-only execution.
+            supervisor = evidence_supervisor.start(process.pid)
+            if supervisor is None:
+                stdout, stderr = _terminate_and_drain(process)
+                return _observation(
+                    command,
+                    status="error",
+                    executed_argv=executed,
+                    summary="supervisor setup failed",
+                    resolution=resolution,
+                    error_class="supervisor_setup_failed",
+                    stdout=stdout,
+                    stderr=stderr,
+                )
             try:
                 stdout, stderr = process.communicate(timeout=command.timeout_seconds)
             except subprocess.TimeoutExpired:

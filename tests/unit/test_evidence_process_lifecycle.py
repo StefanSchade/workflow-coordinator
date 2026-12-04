@@ -1,5 +1,5 @@
-"""WI-WFC-EVIDENCE-RECOVERY-R1-001: real-subprocess regression coverage for
-the evidence process group's own containment and death-coupled cleanup
+"""WI-WFC-EVIDENCE-RECOVERY-R1-001/-003: real-subprocess regression coverage
+for the evidence process group's own containment and death-coupled cleanup
 (checkpoint P1/P2, `docs/warm_storage/post-beta-planning/evidence-recovery-
 v2/persistence-checkpoint.adoc`, "Process liveness and descendant proof").
 
@@ -7,7 +7,7 @@ A full Hop driven through a real, separately killed engine process already
 characterizes the end-to-end consequence in
 `test_evidence_recovery_characterization_s1.py`'s Group 3. This file isolates
 the mechanisms that test depends on, with real subprocesses throughout and no
-mocking of `subprocess.Popen`:
+mocking of `subprocess.Popen` for the evidence leader itself:
 
 * `ProductionEvidenceRunner.observe`'s own group containment on a real
   timeout, including a descendant that ignores `SIGTERM`, and the partial
@@ -20,6 +20,15 @@ mocking of `subprocess.Popen`:
   engine death by `SIGINT` -- the one checkpoint P2 signal whose default
   disposition runs Python code inside `observe`'s own blocking call, so it
   cannot be reduced to the watcher's death-coupling alone (P2).
+* Supervisor setup itself failing closed (R-1-003): a watcher that fails to
+  spawn, one that is reaped before confirming it is armed, and an interrupt
+  landing during setup must all still end a real evidence group -- including
+  a real `SIGTERM`-ignoring descendant -- rather than run the command
+  believing checkpoint P2 covers it. This last group targets
+  `evidence_supervisor.start`'s own internals and the `observe`/`start` seam
+  with deterministic monkeypatching, deliberately, in place of racing a real
+  signal against a sub-millisecond window; the evidence group each scenario
+  must still end is always real.
 """
 
 from __future__ import annotations
@@ -411,6 +420,251 @@ def test_engine_sigint_during_observe_ends_the_evidence_group(tmp_path):
             "SIGINT alongside SIGKILL/SIGTERM, and the KeyboardInterrupt it raises inside "
             "observe's communicate() is a BaseException neither of observe's own except "
             "clauses catches"
+        )
+        assert not _alive(child_pid), "the whole group must end, not only the leader"
+        assert elapsed < 10, "bounded, not hanging"
+
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            engine.wait(timeout=5)
+    finally:
+        if engine.poll() is None:
+            engine.kill()
+            engine.wait(timeout=10)
+        if leader_pid is not None:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(leader_pid, signal.SIGKILL)
+
+
+# ---------------------------------------------------------------------------
+# P2 hardening: supervisor setup must fail closed, not degrade silently
+# (WI-WFC-EVIDENCE-RECOVERY-R1-003). A failed or unconfirmed watcher must not
+# leave the acceptance text's "dependable" P2 behavior resting on a
+# supervisor nobody checked actually armed, and the preventable part of the
+# arming window (an interrupt landing during setup itself) must still end the
+# evidence group rather than orphan it.
+# ---------------------------------------------------------------------------
+
+
+def test_supervisor_start_returns_none_when_the_watcher_itself_fails_to_spawn(monkeypatch):
+    """A resource-exhaustion-shaped failure (``Popen`` itself raising) is the
+    pre-existing, already-handled case; this pins that it is still reported
+    immediately, with no wait, rather than only after some future change adds
+    one.
+    """
+
+    def denied(*args, **kwargs):
+        raise OSError("resource exhaustion")
+
+    monkeypatch.setattr(evidence_supervisor.subprocess, "Popen", denied)
+
+    started = time.monotonic()
+    supervisor = evidence_supervisor.start(os.getpid())
+    elapsed = time.monotonic() - started
+
+    assert supervisor is None
+    assert elapsed < 5, "a setup failure must be reported immediately, not after any wait"
+
+
+def test_supervisor_start_returns_none_and_reaps_a_watcher_that_dies_before_the_handshake(
+    monkeypatch,
+):
+    """``Popen`` not raising only proves the watcher process exists, not that
+    it ever ran. A watcher that is reaped before writing its readiness byte
+    (here: it never even reaches the real watch script) must be told apart
+    from an armed one, and must not itself be left behind unreaped.
+    """
+
+    spawned: list[subprocess.Popen[bytes]] = []
+    real_popen = evidence_supervisor.subprocess.Popen
+
+    def capturing_popen(*args, **kwargs):
+        process = real_popen(*args, **kwargs)
+        spawned.append(process)
+        return process
+
+    monkeypatch.setattr(evidence_supervisor, "_WATCH_SCRIPT", "import sys; sys.exit(1)")
+    monkeypatch.setattr(evidence_supervisor.subprocess, "Popen", capturing_popen)
+
+    started = time.monotonic()
+    supervisor = evidence_supervisor.start(os.getpid())
+    elapsed = time.monotonic() - started
+
+    assert supervisor is None
+    # The watcher dying before it ever writes its ack byte closes the pipe
+    # at both ends, so this must resolve as a prompt end-of-file, not wait
+    # out the full readiness bound.
+    assert elapsed < evidence_supervisor.WATCHER_READY_TIMEOUT_SECONDS + 5
+    assert len(spawned) == 1
+    spawned[0].wait(timeout=5)
+    assert spawned[0].poll() is not None, (
+        "a watcher that died before the handshake must still be reaped, not left as a zombie"
+    )
+
+
+def test_observe_fails_closed_and_ends_a_sigterm_ignoring_group_when_supervisor_setup_fails(
+    tmp_path, monkeypatch
+):
+    """The acceptance risk this closes: a failed/unconfirmed supervisor must
+    not let the evidence command run as though checkpoint P2 covers it.
+    Instead ``observe`` ends the already-spawned group -- including a
+    descendant that ignores ``SIGTERM`` -- through the same bounded
+    ``SIGTERM``-then-``SIGKILL`` drain the timeout path already uses, and
+    reports the command as not run rather than silently unprotected.
+    """
+
+    child_sentinel = tmp_path / "child.pid"
+    child_script = tmp_path / "child.py"
+    child_script.write_text(
+        "import os, pathlib, signal, time\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        f"pathlib.Path({str(child_sentinel)!r}).write_text(str(os.getpid()))\n"
+        "time.sleep(600)\n",
+        encoding="utf-8",
+    )
+    code = (
+        "import subprocess, sys, time\n"
+        f"subprocess.Popen([sys.executable, {str(child_script)!r}])\n"
+        "time.sleep(600)\n"
+    )
+    prepared = prepare_evidence_commands(
+        ("slow",), {"slow": EvidenceCommand((sys.executable, "-c", code), 30)}, tmp_path,
+    )[0]
+
+    def fails_after_the_descendant_actually_started(pid):
+        # Give the just-spawned leader a bounded chance to have really
+        # spawned its own descendant before the supervisor is reported
+        # failed, so the group being ended below is not merely a leader
+        # killed before it got that far.
+        deadline = time.monotonic() + 5
+        while not child_sentinel.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        return None
+
+    monkeypatch.setattr(evidence_supervisor, "start", fails_after_the_descendant_actually_started)
+
+    started = time.monotonic()
+    observation = PRODUCTION_EVIDENCE_RUNNER.observe(prepared)
+    elapsed = time.monotonic() - started
+
+    assert observation.status == "error"
+    assert observation.error_class == "supervisor_setup_failed"
+    assert elapsed < 20, "failing closed must not wait for the command's own timeout"
+
+    assert child_sentinel.exists(), "the descendant never started"
+    child_pid = int(child_sentinel.read_text())
+    assert not _alive(child_pid), (
+        "a supervisor that cannot be confirmed armed must fail the command closed: the "
+        "already-spawned group, including a SIGTERM-ignoring descendant, is ended rather "
+        "than left running unprotected"
+    )
+
+
+_ARMING_INTERRUPT_DRIVER_TEMPLATE = """
+import sys
+import time
+sys.path.insert(0, {src!r})
+from pathlib import Path
+
+from workflow_coordinator import evidence_supervisor
+from workflow_coordinator.evidence import PRODUCTION_EVIDENCE_RUNNER, prepare_evidence_commands
+from workflow_coordinator.model import EvidenceCommand
+
+
+def interrupted(pid):
+    # Give the just-spawned leader a bounded chance to have really
+    # spawned its own descendant and recorded both pids before the
+    # interrupt is injected, so the group ended below is not merely a
+    # leader killed before it got that far.
+    deadline = time.monotonic() + 5
+    while (
+        not (Path({leader_sentinel!r}).exists() and Path({child_sentinel!r}).exists())
+        and time.monotonic() < deadline
+    ):
+        time.sleep(0.01)
+    raise KeyboardInterrupt
+
+
+evidence_supervisor.start = interrupted
+
+prepared = prepare_evidence_commands(
+    ("slow",),
+    {{"slow": EvidenceCommand((sys.executable, "-c", {evidence_code!r}), 30)}},
+    Path({repository!r}),
+)[0]
+PRODUCTION_EVIDENCE_RUNNER.observe(prepared)
+"""
+
+
+def test_observe_ends_the_evidence_group_when_interrupted_during_supervisor_arming(tmp_path):
+    """The renewed broad review's own named preventable gap: a signal landing
+    while ``evidence_supervisor.start`` is running -- not only after it
+    returns -- previously left the leader with neither a watcher nor a
+    cleanup, because ``start`` was called outside the ``try`` whose
+    ``finally`` ends the group. Reproduced the same way the review measured
+    it: a real separate "engine" process patches `evidence_supervisor.start`
+    to raise ``KeyboardInterrupt`` immediately -- what a real ``SIGINT``
+    landing there does -- rather than racing a real signal against a window
+    measured in fractions of a millisecond. The engine process itself still
+    dies from the propagated, uncaught ``KeyboardInterrupt`` either way, so
+    the evidence leader is a genuine orphan if it survives, exactly as in
+    the real-signal `SIGINT` case above.
+    """
+
+    leader_sentinel = tmp_path / "leader.pid"
+    child_sentinel = tmp_path / "child.pid"
+    child_script = tmp_path / "child.py"
+    child_script.write_text(
+        "import os, pathlib, signal, time\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        f"pathlib.Path({str(child_sentinel)!r}).write_text(str(os.getpid()))\n"
+        "time.sleep(600)\n",
+        encoding="utf-8",
+    )
+    evidence_code = (
+        "import os, pathlib, subprocess, sys, time\n"
+        f"subprocess.Popen([sys.executable, {str(child_script)!r}])\n"
+        f"pathlib.Path({str(leader_sentinel)!r}).write_text(str(os.getpid()))\n"
+        "time.sleep(600)\n"
+    )
+    driver = tmp_path / "arming_interrupt_driver.py"
+    driver.write_text(
+        _ARMING_INTERRUPT_DRIVER_TEMPLATE.format(
+            src=_SRC_DIR, evidence_code=evidence_code, repository=str(tmp_path),
+            leader_sentinel=str(leader_sentinel), child_sentinel=str(child_sentinel),
+        ),
+        encoding="utf-8",
+    )
+
+    engine = subprocess.Popen(
+        [sys.executable, str(driver)], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    leader_pid: int | None = None
+    try:
+        deadline = time.monotonic() + 20
+        while not (leader_sentinel.exists() and child_sentinel.exists()):
+            if engine.poll() is not None:
+                out, err = engine.communicate(timeout=5)
+                raise AssertionError(
+                    "the engine driver exited before the evidence group fully started: "
+                    f"returncode={engine.returncode} stdout={out!r} stderr={err!r}"
+                )
+            if time.monotonic() >= deadline:
+                raise AssertionError("the evidence leader never started before the deadline")
+            time.sleep(0.02)
+        leader_pid = int(leader_sentinel.read_text())
+        child_pid = int(child_sentinel.read_text())
+
+        start = time.monotonic()
+        bound = start + 10
+        while time.monotonic() < bound and (_alive(leader_pid) or _alive(child_pid)):
+            time.sleep(0.02)
+        elapsed = time.monotonic() - start
+
+        assert not _alive(leader_pid), (
+            "an interrupt landing during the watcher's own arming must still end the "
+            "evidence group, not orphan it; the preventable part of this window is closed "
+            "by initializing `supervisor = None` and calling `start` inside the same `try` "
+            "whose `finally` ends the group"
         )
         assert not _alive(child_pid), "the whole group must end, not only the leader"
         assert elapsed < 10, "bounded, not hanging"
