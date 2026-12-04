@@ -1,0 +1,140 @@
+= Consistent journal reads during tail repair — focused review of the correction
+
+Independent, adversarial check of the one-slice correction against broad
+review `H002`'s sole blocking Finding
+(`journal-read-broad-review.adoc#h002-b1`, this Run's `F001`), the
+Commission's acceptance text and the actual journal locking contract in
+`src/workflow_coordinator/frontdoor/journal.py`. This record changes no
+product code and no test.
+
+WorkItem:: `WI-WFC-EVIDENCE-RECOVERY-JOURNAL-005`
+Run:: `RUN-5e604bfb3018426685f470009c3ba676`
+Hops recorded here:: `H004` (focused review, accept)
+Baseline:: broad review Finding `F001` (`journal-read-broad-review.adoc#h002-b1`)
+and its verified feasible remedy; the Commission task's requirement that
+concurrent `read_all` and tail repair stay consistent, genuine corruption
+still fail closed, and no deadlock be introduced; the actual lock
+acquire/release boundaries in `journal.py`'s `append`/`read_all`
+Authority:: informative. This is a review record, not a contract. Finding
+state itself is dispositioned by the Coordinator.
+
+[[h004]]
+== Verdict — `H004`, focused review: accept
+
+Invocation:: `INV-1ab2ab53eafb48f4abc9d31ff43c746b`
+Review base HEAD:: `b7dfc3bd8eacc435bceff03c8becfd6cf62db665`
+Under review:: `eaeaab55..b7dfc3bd` — one commit, `b7dfc3bd`, one file:
+`tests/unit/test_evidence_journal_durability.py` (+8/-1, entirely inside
+`test_append_genuinely_blocks_until_a_concurrent_read_all_releases_its_shared_lock`)
+Findings:: no new Finding. `F001` is resolved below.
+
+*Accept.* The correction implements F001's own verified remedy exactly and
+nothing else: it records the reader thread (created, not yet started) in a
+closure, and the shared `_read_all_from_fd` hook now stalls only the thread
+whose identity matches that reader, passing every other caller — in
+particular the concurrent appender's own call through `_repair_torn_tail` —
+straight to the real helper. No line outside that one test function changed;
+`src/workflow_coordinator/frontdoor/journal.py` is byte-identical to `H001`.
+
+[[reproduced]]
+=== Independently reproduced
+
+. *The test now discriminates the fix, both directions.* Running the
+  corrected test directly (a disposable, non-`pytest` harness — see
+  <<evidence>> — since `pytest` is not importable in this sandbox) passed
+  10 of 10 at this HEAD. With `read_all`'s `fcntl.flock(LOCK_SH)` /
+  `LOCK_UN` pair removed from `journal.py` and nothing else changed, the
+  same test failed 10 of 10, every time at the intended assertion with the
+  intended message, `"a repairing append completed while read_all still
+  held the shared lock"`. The production file was restored immediately
+  after (`git diff HEAD` on `journal.py` is empty); the edit was never
+  staged or committed. This is the direct opposite of F001's reproduction at
+  `H002`, where the uncorrected test stayed green with the lock deleted.
+
+. *The mechanism, not just the outcome.* With the lock removed, the
+  appender thread now genuinely enters the stall (it is no longer routed
+  past the hook), so the 0.2 s "not yet appended" assertion holds for the
+  wrong reason — the hook, not the flock — exactly reproducing the failure
+  mode F001 described, but now causing the test to fail rather than pass.
+  With the lock present (as committed), only the reader thread stalls; the
+  appender is held by the real `fcntl.flock(LOCK_EX)` inside `Journal.append`,
+  so the test's 0.2 s assertion is now evidence of the lock, not of the
+  instrument.
+
+. *No regression in the rest of the module.* Running every test function in
+  `tests/unit/test_evidence_journal_durability.py` through the same harness
+  at this HEAD passed 22 of 23; the one failure
+  (`test_a_real_process_kill_mid_append_is_safely_recovered`) is the harness's
+  own child-process/`sys.path` sensitivity to the invoking environment
+  (`-I`'s stripped `PYTHONPATH`), the same class of cwd/environment
+  sensitivity already recorded as a non-blocking observation at `H002`
+  (<<carried>>), not a regression from this diff. `tests/unit/test_lifecycle_journal.py`
+  has no concurrency hooks (`grep -n "threading\|monkeypatch\|_read_all_from_fd"`
+  returns no match), so it needed no change and none was made.
+
+. *No new style or length issue.* The diff's two added comment lines and one
+  moved statement stay within file; the file's only two lines over 100
+  columns (`195`, `542`) both pre-exist this commit — `542` is `535` at
+  `H002` shifted down by the seven added lines, not a new violation.
+
+[[disposition]]
+=== Disposition of Finding F001
+
+`F001` ("a delivered regression test must be able to fail for the property
+it asserts" — `test_append_genuinely_blocks_until_a_concurrent_read_all_releases_its_shared_lock`
+could not, because its own hook stalled the concurrent appender too) is
+resolved by `H003`: the hook now stalls only the reader thread, identified
+by `threading.get_ident()` against the pre-created `reader_thread`'s
+`ident`, so the appender's own call into `_repair_torn_tail` passes straight
+through to the real `_read_all_from_fd` and can only be blocked by the
+production `flock`. Both directions of F001's own verification protocol —
+pass at HEAD, fail with the lock removed, at the intended assertion and
+message — were independently reproduced above. No residual gap from `F001`
+remains open. *Resolved.*
+
+No new Finding is raised by this Hop.
+
+[[carried]]
+=== Non-blocking observations carried forward, unchanged
+
+All six non-blocking observations from `H002`
+(`journal-read-broad-review.adoc#h002-nb`) concern the pre-existing
+mechanism, its docstrings, or test-harness/environment details untouched by
+this one-function test correction, and none is revisited here: three of the
+five `H001` tests still do not discriminate the fix (symptom-absence checks,
+kept deliberately); `read_all` still raises rather than returning `()` for a
+non-directory parent or a self-referential symlink; the self-deadlock hazard
+is still one call away and nothing marks it; the real-process test still
+locates the package by a cwd-relative `sys.path` insertion; the committed
+docstring still forward-references the de-flake measurement in
+`journal-read-broad-review.adoc`; and the `read_all` docstring is still
+longer than the method it documents. Withheld scope continues to be
+respected: no new Hop-journal record schema, no recovery-policy change, and
+no Git mutation by the agent (the commit under review is the Coordinator's).
+
+[[evidence]]
+=== Evidence and the limits of this review
+
+*Method.* The full `eaeaab55..b7dfc3bd` diff (one file, nine changed lines)
+was read against both the committed test and `journal-read-broad-review.adoc#h002-b1`'s
+stated remedy. The corrected test and the full module were executed directly
+— `python3 -I`, `sys.path` pointed at this worktree's `src/` — through a
+disposable, non-`pytest` harness (a minimal `MonkeyPatch`/`mark.parametrize`
+stand-in, kept outside the committed tree and never staged) built for this
+Hop, because `pytest` is not importable in this sandbox and no network is
+available to install it. The lock-removal counter-check edited
+`src/workflow_coordinator/frontdoor/journal.py` in the working tree only,
+ran the harness, and restored the file immediately, confirmed by an empty
+`git diff HEAD` on that path before concluding.
+
+*Limit — agent-local environment.* `pytest` remains unavailable as an
+importable module in this sandbox, the same class of agent-local limitation
+already on record from `H002` and `H003`; the harness executions above
+substitute for it within this Hop's authorized scope and are not Coordinator-
+trusted evidence. The Commission's required evidence for this phase —
+`lint`, `format-check`, `task-check`, `docs-render` — is prepared and
+executed by the Coordinator and is authoritative for those gates; nothing in
+this record substitutes for it.
+
+This review record is not registered in the dossier's `README.adoc` or any
+`implementation-status.adoc`, which are outside this Hop's authorized scope.
