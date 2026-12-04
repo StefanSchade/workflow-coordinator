@@ -19,23 +19,36 @@ durable holds today: the validated accepted result and the commit plan before
 Git is mutated, the observed commit before evidence runs, and each evidence
 Observation before the next command starts.
 
-What this is *not*:
+What this is *not*, and what may read it:
 
 * It is not a second authority. ``run.json`` stays authoritative for
   everything reduced, ``dispatch.json`` for "this Hop was dispatched and is
   charged or owed", Git for repository content. No record here restates a
-  reduced route, status or Finding, and no reduction reads this file.
-* It is write-only for *recovery*. Nothing recovers, replays or re-runs from
-  these records; no route, stop reason or evidence repetition depends on
-  them. That consumption is a later, separately qualified slice (R-3), which
-  the open maintainer decisions K4 to K6 still gate. S-3 adds the one
-  narrower read this module now offers, ``last_completed_evidence_
-  observations``: the restart-stable projection of a Hop's own last
-  completed evidence attempt into its successor's prompt context, name,
-  status and summary only (decision D8). It decides nothing -- the same
-  context an uninterrupted Run already built from an in-process variable --
-  and it fails closed rather than guess when the journal cannot name the
-  Hop it is asked about.
+  reduced route, status or Finding, and no reader below treats a record as
+  something ``run.json`` has already decided.
+* Two functions here read it, and nothing else interprets these records.
+  ``last_completed_evidence_observations`` (S-3, decision D8) projects a
+  Hop's own last completed evidence attempt into its successor's prompt
+  context -- name, status and summary only. It decides nothing: the same
+  context an uninterrupted Run already built from an in-process variable.
+  ``plan_hop_recovery`` (R-3, below) reads one *interrupted* Hop's records
+  together with the persisted Run, its dispatch marker, the profile and one
+  live Git observation, and returns one plan of a closed set for ``wfc
+  resume``. It decides whether that Hop can be completed; it performs
+  nothing, writes nothing and runs no Git command. Unless the Run's own
+  phase declares ``evidence_inconclusive: reconcile`` on a schema-2 Run and
+  profile, every state returns one of the plans that mean "not this class's
+  business", which leave today's handling exactly as it was (D17). The
+  boundary that acts on a ``complete_accepted`` plan,
+  ``slice4.complete_accepted_hop``, does reduce that Hop from the recorded
+  accepted result -- and, where the records already hold an evidence
+  attempt it may use, from that attempt -- after re-observing live Git and
+  re-validating the recorded result against the phase's own selected
+  contract and the marker's invocation identity. The maintainer decisions
+  K4 to K6 that gated this consumption are answered in the R-3 dossier's
+  ``decisions.adoc`` as *provisional* Level-1 readings, pending
+  ratification. Both readers fail closed rather than guess when the journal
+  cannot name the Hop they are asked about.
 * It carries no verdict. "Evidence passed/failed", "permitted routes",
   "attempt count" and "pending" stay derived: a verdict stored beside the
   Observations it is derived from is a second truth that can disagree with
@@ -62,8 +75,10 @@ Durability and ordering are the point, so both are explicit:
   (call order is testable, platform durability is not); and Git's own
   default ``core.fsync`` does not cover loose objects or refs, so a power
   loss can leave a ``commit_observed`` record naming a commit the repository
-  no longer has. That state is an inconsistency a consumer must refuse; this
-  slice changes no Git durability policy.
+  no longer has. That state is an inconsistency a consumer must refuse, and
+  ``plan_hop_recovery`` does refuse it -- live HEAD and the commits above the
+  base are compared against the recorded ones before any plan to complete a
+  Hop is returned. No Git durability policy is changed here.
 """
 
 from __future__ import annotations
@@ -516,9 +531,12 @@ EVIDENCE_ATTEMPT_COMPLETED = "evidence_attempt_completed"
 #: not the architecture plan's seven: ``hop_reduced`` would restate what
 #: ``run.json`` already decides (a second truth, plus a cross-file digest
 #: rule to keep them agreeing), and ``evidence_command_started`` would only
-#: be needed by a process-liveness proof, which is the still-open decision
-#: K5 and belongs to a slice that may act on it. See
-#: ``docs/warm_storage/post-beta-planning/evidence-recovery-v2/r2-implementation.adoc``.
+#: be needed by a liveness proof that had to reconstruct a running command
+#: from durable records. R-3, the slice that acts on K5, needs none: it
+#: proves liveness from the live system -- the evidence process group and
+#: the per-Run liveness lock (``evidence.py``) -- so five kinds still
+#: suffice. See ``r2-implementation.adoc`` and ``r3-implementation.adoc`` in
+#: ``docs/warm_storage/post-beta-planning/evidence-recovery-v2/``.
 HOP_RECORD_KINDS = (
     HOP_ACCEPTED,
     COMMIT_OBSERVED,
@@ -620,9 +638,15 @@ def read_hop_journal(path: Path) -> tuple[JournalRecord, ...]:
     """Every durable Hop record, or a refusal.
 
     Fails closed on corruption (through ``_scan``) and on any record whose
-    kind, schema version or identity shape this module does not define. Used
-    by the writer's own precondition and by tests; *not* by any reduction,
-    routing or recovery path -- see this module's docstring.
+    kind, schema version or identity shape this module does not define. The
+    one read every consumer of these records goes through: the
+    restart-stable prompt context (``operator``), the engine's completion
+    path (``slice4.complete_accepted_hop``), the Front Door's read-only
+    recovery diagnosis (``frontdoor.lifecycle``), and tests. The writer
+    checks the same shapes itself, on the records the append's own lock
+    read (``_records_of_hop``). What a consumer may conclude from these
+    records is bounded by this module's docstring, and one that cannot read
+    the file refuses rather than treating it as empty.
     """
 
     records = Journal(path).read_all()

@@ -47,7 +47,8 @@ claimed closed here.
 This proves only that no process which stayed in the evidence leader's process
 group is alive afterward. A descendant that escaped into its own session, or
 one spawned after the watcher already observed an exit, is not covered -- the
-checkpoint's own residue, left for R-3 (K5). No process identity is made
+checkpoint's own K5 residue, which R-3 states to the human who resumes
+(``wfc resume --preview``) rather than closes. No process identity is made
 durable and the watcher is handed no authority beyond signaling one process
 group id; the WFC ownership lock is never passed to it or to evidence.
 """

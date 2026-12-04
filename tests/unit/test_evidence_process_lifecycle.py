@@ -142,7 +142,8 @@ def test_timeout_does_not_hang_on_a_descendant_that_escaped_the_group_holding_th
     bounded fallback must return within the stated grace periods regardless,
     carrying whatever partial bytes the leader itself already wrote before
     being killed. This does not claim the escaped descendant is reaped --
-    that remains the checkpoint's own residue, left for R-3.
+    that remains the checkpoint's own K5 residue, which R-3 states to the
+    human who resumes rather than closes.
     """
 
     child_sentinel = tmp_path / "escaped-child.pid"

@@ -1,4 +1,4 @@
-"""WI-WFC-EVIDENCE-RECOVERY-R2-001: the write-only Hop journal.
+"""WI-WFC-EVIDENCE-RECOVERY-R2-001: the Hop journal's write side.
 
 Three layers, each proving a different kind of claim:
 
@@ -32,12 +32,17 @@ What is *not* claimed here, stated rather than implied:
   platform property this suite cannot observe, and Git's own default
   ``core.fsync`` does not cover loose objects or refs, so a power cut can
   still leave a ``commit_observed`` record naming a commit the repository
-  lost -- an inconsistency a *consumer* must refuse, which is why this
-  slice adds no consumer.
-* Nothing here reads the journal to make a decision, because nothing in the
-  product does: ``read_hop_journal`` is used by this file and by the
-  writer's own in-lock precondition only. There is no recovery, no replay
-  and no repeated evidence to test, by design.
+  lost -- an inconsistency a *consumer* must refuse. That refusal is R-3's,
+  and ``test_hop_completion_planner.py`` owns it; no test here depends on
+  it.
+* Nothing here reads the journal to make a decision. This file proves the
+  *write* side: which records a Hop makes durable, in which order, and
+  which are refused with nothing written. The product's two readers --
+  ``last_completed_evidence_observations`` for a repair Hop's
+  restart-stable context and ``plan_hop_recovery`` for bounded
+  Hop-completion recovery -- and the recovery, attempt reuse and repeated
+  evidence built on them are proven by ``test_s3_restart_context.py`` and
+  the ``test_hop_completion_*`` modules.
 """
 
 from __future__ import annotations
