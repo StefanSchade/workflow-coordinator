@@ -1,0 +1,220 @@
+= R-1 follow-up: process-cleanup baseline failure — independent broad review
+
+Independent, adversarial assessment of the committed R-1 follow-up correction
+for the `test_evidence_process_lifecycle.py` process-cleanup baseline failure,
+read against the committed persistence checkpoint, the prior Run's review
+records and this Commission's acceptance text. This record changes no product
+code and no test.
+
+WorkItem:: `WI-WFC-EVIDENCE-RECOVERY-R1-004`
+Run:: `RUN-22dbb2539b8e4ddea5ff85dd7816d23b`
+Hops recorded here:: `H002` (broad review, accept)
+Baseline:: `persistence-checkpoint.adoc`, "Process liveness and descendant
+proof" (the signal table's second row, contract P1 and P2, the residue
+column), `r1-followup-003-broad-review.adoc` (its bounded remaining-crash-
+window table) and this Commission's acceptance sentence
+Authority:: informative. This is a review record, not a contract. Finding
+state itself is dispositioned by the Coordinator.
+
+[[h002]]
+== Verdict — `H002`, broad review: accept
+
+Invocation:: `INV-729e980e901f4294ad1b8600f21aecbc`
+Review base HEAD:: `c2c6de5a983564d3e7f08a79599299f5add2db0d`
+Under review:: `fc12dc81..c2c6de5a` — one commit, `c2c6de5a`, touching
+`tests/unit/test_evidence_process_lifecycle.py` only (+16/-0): one new helper
+`_wait_past_zombie_transition` and one call to it before each of the two
+affected final liveness assertions (lines 121 and 687). Read together with the
+unchanged `evidence.py` cleanup path (`_terminate_and_drain`, `_kill_group`,
+`observe`'s `finally`) that the correction decided needed no change.
+Findings:: no new Finding and no Finding operation. This Run projects no
+authoritative Finding state, and nothing measured here warrants opening one.
+The new material below is the independent confirmation of the diagnosis
+(<<h002-cause>>), the test-validity counter-runs (<<h002-validity>>) and one
+newly measured residual of the oracle itself (<<h002-residual>>, and
+<<h002-nb>> 1).
+
+*Accept.* The diagnosis reproduces under measurement I ran myself at
+`c2c6de5a`, the correction is the right class of fix for it, and the two
+constraints the Commission put on a test-side correction — do not weaken the
+guarantee, do not mask a live process — both hold under direct counter-run.
+No production defect is present in the path the failing test covers: the
+`SIGTERM`-then-`SIGKILL` escalation really reaches the in-group
+`SIGTERM`-ignoring descendant, and `observe()` cannot return before that
+descendant's descriptors are already gone. The residual I measured is the
+oracle's own dependence on a third party reaping a pid this process does not
+parent; it is real, it is narrowed rather than closed by this correction, and
+its failure direction is a loud false failure, never a false pass. That is a
+non-blocking observation, not a blocking Finding: closing it would change the
+liveness oracle shared by this whole suite and by
+`test_evidence_recovery_characterization_s1.py`, which is a baseline-wide
+decision outside this correction's scope.
+
+[[h002-cause]]
+=== The cause, independently reproduced and bounded
+
+. *The mechanism is real and deterministic, not incidental.* Driving the
+  committed production path directly, the in-group descendant inherits the
+  leader's `stdout`/`stderr` pipe write ends, so after `_terminate_group`
+  the first bounded drain cannot see end-of-file and times out at the
+  3 s `GROUP_TERMINATION_GRACE_SECONDS`; `_kill_group` then escalates and the
+  second drain returns on real end-of-file. Measured over 5 repeats of each
+  affected test at HEAD: `supervisor_setup_failed` 3.05–3.06 s (one grace
+  escalation), the P1 timeout test 5.02–5.03 s (its own 2 s command timeout
+  plus that escalation). 5 of 5 and 5 of 5 pass.
+
+. *At the instant `observe()` returns, the descendant is provably not
+  executing.* End-of-file on both pipes requires every holder of the write end
+  to have had its descriptors torn down, and the descendant is one such
+  holder. Measured directly rather than argued: with the descendant's
+  reparenting target instrumented so that nothing reaps it (`prctl(PR_SET_
+  CHILD_SUBREAPER, 1)` in the driving process, which never waits), its
+  `/proc/<pid>/stat` state *at the exact instant the drain returned* is `Z`
+  while `os.kill(pid, 0)` still succeeds. The `SIGKILL` had therefore already
+  been delivered and taken effect. This is the point the Commission asked to
+  be distinguished: `_alive()` reports *presence in the pid table*, which
+  conflates a live process, a task in its own exit path, and an unreaped
+  zombie.
+
+. *The intermittency bounds which variant produced the baseline failure.* Two
+  variants can make `_alive()` true at that instant: the kernel's own exit
+  tail between descriptor teardown and the task being marked a zombie, and an
+  unreaped zombie afterwards. The second is a stable property of the process
+  tree — it would fail every repeat. The reported symptom is intermittent (the
+  full baseline once, 1 of 5 targeted repeats), which is consistent only with
+  the first, and that is the variant a short bounded poll actually addresses.
+  The cause is therefore bounded by evidence rather than merely asserted; the
+  Commission's "established or bounded" limb is met on the "bounded" reading,
+  and the record below does not claim more.
+
+. *The sandbox cannot exhibit the window, and this is stated rather than
+  worked around.* Each command here runs in its own pid namespace whose pid 1
+  reaps immediately, so the descendant's pid vanishes in the same instant the
+  drain returns: a 10 ms-interval `/proc` sampler started the moment the drain
+  returned found the entry already absent on its very first read, in every
+  probe run. Agreeing with the
+  correction's own report of this limitation; it is an agent-local
+  environmental fact, not evidence that the window does not exist.
+
+[[h002-validity]]
+=== Test validity: the guarantee is not weakened and no live process is masked
+
+. *Against a genuinely live process the helper does not help it pass.* Called
+  on a process sleeping 30 s, `_wait_past_zombie_transition` returns after the
+  full 2.00 s with `_alive()` still true, so the following assertion still
+  fails. Called on an already-gone pid it returns in 0.000 s, so the happy
+  path pays nothing.
+
+. *Both patched tests are still discriminators of the behavior they are
+  about.* With `evidence._kill_group` replaced by a no-op — the exact
+  regression these two assertions exist to catch — the P1 timeout test fails
+  at line 122 (`AssertionError`, the `SIGTERM`-ignoring descendant survives)
+  and the `supervisor_setup_failed` test fails after 8.06 s with its own
+  message. Neither is rescued by the new tolerance. With the escalation
+  restored, both pass.
+
+. *The tolerance is applied only where it cannot hide the point of the test.*
+  The two call sites are the two final liveness assertions that followed a
+  synchronous, in-process `observe()` with no poll at all. The one test that
+  asserts a descendant *is* still alive — the escaped-session blind spot at
+  line 176 — is untouched, so the helper cannot invert it. No other bare
+  `_alive()` assertion of this shape remains in the file.
+
+. *The correction is consistent with the suite's established oracle, and
+  stricter than it.* Every other confirmation in this product area that a
+  non-parented pid is gone already polls under a bound before asserting:
+  `test_evidence_process_lifecycle.py` lines 326–331, 509–521 and 791–802
+  (bound 10 s) and `test_evidence_recovery_characterization_s1.py` lines
+  689–695 (bound 15 s). The two patched sites were the outliers; the new bound
+  of 2 s is tighter than any of them. Nothing in the file was loosened,
+  deleted or renamed, and no assertion message was weakened.
+
+. *No production change was required for this failure, and none was made.*
+  `evidence.py`'s escalation, its two bounded drains, the bounded fallback and
+  the `supervisor_setup_failed` branch behave as the checkpoint's P1/P2
+  contract describes. The checkpoint states the proof as "No process that
+  stayed in that group is alive" — alive, not reaped — so the committed
+  behavior needs no documentation change either.
+
+[[h002-residual]]
+=== Residual bounded explicitly: what the oracle still depends on
+
+[cols="3,2,3",options="header"]
+|===
+|Residual |Width |Status at `c2c6de5a`
+
+|Kernel exit tail between the descendant's descriptor teardown (which releases
+the drain) and the task being marked a zombie
+|scheduling-dependent, far below the new bound; unobservable in this sandbox
+|*Addressed* by this correction. Not reducible by either side: the window
+belongs to a pid neither the test nor `observe()` parents.
+
+|The descendant remaining an unreaped zombie after that, which keeps
+`os.kill(pid, 0)` succeeding
+|unbounded; depends entirely on the reparenting target
+|*Not closed.* Measured: under a non-reaping subreaper ancestor the descendant
+stays `Z` and `_alive()` stays true past the 2 s bound and past t+3 s, so the
+test would fail although cleanup was fully correct. Failure direction is a
+loud false failure, never a false pass. See <<h002-nb>> 1.
+
+|An in-group descendant still dying when both bounded drains have expired
+(6 s total) and `_terminate_and_drain` falls back to closing the pipes
+|bounded by those two grace periods
+|Pre-existing and documented in `_terminate_and_drain`'s own docstring, which
+claims only that the group was signaled. The new tolerance does not reach this
+case: such a descendant still fails the assertion.
+
+|A descendant that left the group for its own session
+|not applicable
+|Pre-existing named blind spot of the checkpoint's signal table, asserted as
+*still alive* by its own test, untouched here.
+
+|The crash windows bounded by `r1-followup-003-broad-review.adoc#h008-windows`
+|unchanged
+|Carried forward unchanged; this correction touches no production code and
+neither narrows nor widens any of them.
+|===
+
+[[h002-nb]]
+=== Non-blocking observations — `H002`
+
+. *The oracle confirms reaping, where the guarantee is about liveness.* A
+  sharper oracle is available and would close the second residual row above
+  outright: poll until the pid is gone *or* `/proc/<pid>/stat` reports state
+  `Z`, since a zombie is by definition not alive. It is not proposed as a
+  requirement here for two reasons. It introduces a Linux-and-`/proc`-specific
+  read into a suite that is currently plain POSIX signals, and `_alive()` is
+  shared by this file and by `test_evidence_recovery_characterization_s1.py`,
+  so the change belongs to a deliberate baseline-wide decision rather than to
+  this bounded correction. Recorded for the maintainer.
+
+. *The tolerated interval is not reported.* The two tests measure and assert
+  `elapsed` for `observe()` itself, but the helper's own wait is neither
+  measured nor asserted, so a descendant that took 1.9 s to leave the pid
+  table passes indistinguishably from one already gone. Harmless for the
+  guarantee — by <<h002-cause>> 2 such a process is already past descriptor
+  teardown — but a cheap `elapsed` capture inside the helper would make a
+  drift in that window visible instead of silent.
+
+. *The checkpoint's P1 test sentence is now slightly stronger than the test.*
+  "A descendant that ignores `SIGTERM` is gone when the Observation is
+  returned" reads as a statement about the pid table at the moment of return,
+  whereas what holds at that moment is "no longer alive", with pid-table
+  removal following. The committed wording of the signal table row above it is
+  already exact, so nothing is wrong in the checkpoint today; one clarifying
+  half-sentence in the P1 contract line would keep the two readings from
+  diverging. `persistence-checkpoint.adoc` is outside this Hop's authorized
+  scope, so this is recorded, not changed.
+
+=== Gates and what this review could not execute
+
+Trusted evidence (`lint`, `format-check`, `task-check`, `docs-render`) is
+Coordinator-owned and executed separately; nothing in this record substitutes
+for it. `pytest` is absent from this worktree and no network was available to
+obtain it, so the measurements above were taken by importing the committed test
+module and calling the two affected test functions directly, with a minimal
+stand-in for the `monkeypatch` fixture. Those runs are agent-local exploratory
+validation, not trusted evidence. Statically checked instead of inferred:
+`ruff` selects only `F` rules at `line-length = 100`, the added lines introduce
+no new import and none exceeds 100 characters, and the two pre-existing
+over-length lines in the file (334, 412) are untouched by this commit.
