@@ -1,0 +1,168 @@
+= R-1 follow-up: supervisor setup fail-closed — focused review of the correction
+
+Independent, adversarial check of the one-area correction against the broad
+review's sole blocking Finding (agent-attributed `F001`,
+`r1-followup-003-broad-review.adoc#b1`), checkpoint P2's death-coupling
+invariant and this Commission's acceptance text. This record changes no
+product code and no test.
+
+WorkItem:: `WI-WFC-EVIDENCE-RECOVERY-R1-003`
+Run and Hop:: `RUN-a3c1a4e417cd484ea462efda1ba07dce`, `H004`
+Invocation:: `INV-a6a69def6b4e4eaa8dbace261082972b`
+Review base HEAD:: `bf950c0f885e091710e1c812e0ae5296bdedcc69`
+Under review:: `bf950c0f`, the correction Hop `H003` of this Run responding to
+broad review `H002`'s blocking Finding B1 (3 files,
+`src/workflow_coordinator/evidence_supervisor.py`,
+`tests/unit/test_evidence_process_lifecycle.py`,
+`docs/technical_model/ch02_current_mechanics/03_reduction_git_evidence.adoc`;
++121/-15)
+Baseline:: broad review Finding B1
+(`r1-followup-003-broad-review.adoc#b1`) and its named feasible correction;
+checkpoint P2 (`persistence-checkpoint.adoc`, "Process liveness and
+descendant proof"); this Commission's "fail closed... without silent loss of
+the promised cleanup" and "remaining crash windows be accurately bounded"
+acceptance text
+Authority:: informative. This is a review record, not a contract. Finding
+state itself is dispositioned by the Coordinator.
+
+== Verdict
+
+*Accept.* The correction is exactly B1's own named three-line fix, applied
+verbatim to the committed module, and it genuinely closes the handshake
+window B1 reproduced -- confirmed below by an independent counter-run, not by
+reading the diff. No existing test is weakened, the new regression test is
+real (it fails against the pre-correction module and passes against the
+committed one, both verified in this Hop), the fail-closed limb `start`/
+`observe` already had is untouched, and the owning documentation's claim of
+irreducibility is corrected to match. `docs-render` passes on the full
+706-file tree including the touched document.
+
+[[reproduced]]
+== What was independently reproduced
+
+*The fix.* `evidence_supervisor.py`'s `_WATCH_SCRIPT` now wraps the
+readiness `os.write`/`os.close` in `try/except OSError` and proceeds to the
+main-pipe arming read unconditionally, instead of letting a failed
+readiness write abort the watcher before it ever arms. `start`'s own
+fail-closed contract is unchanged: a missing acknowledgement still makes
+`start` return `None`.
+
+*Regression test, run and counter-run.* I extracted the pre-correction
+module (`188201fd`'s `evidence_supervisor.py`) into a scratch package next to
+an unmodified copy of the rest of `workflow_coordinator`, then ran the new
+committed test
+(`test_watcher_still_ends_the_group_when_both_engine_held_ends_are_already_closed`)
+against each by import, under `python3` 3.13.5 (`pytest` remains unavailable
+in this sandbox, same limitation already on record from `H002`/`H003`):
+
+* Against the pre-correction module: fails, `AssertionError: a watcher
+ spawned with both engine-held ends already closed must still end the real
+ group rather than abort on BrokenPipeError before ever arming` -- the real
+ leader process this test spawns is still alive.
+* Against the committed `bf950c0f` module: passes -- the real leader is
+ ended and the watcher exits `0`.
+
+This is a genuine, non-vacuous regression test: it discriminates the exact
+two module versions B1 is about.
+
+*Full suite, run directly.* All 10 test functions in
+`tests/unit/test_evidence_process_lifecycle.py` (the 9 from `188201fd` plus
+the one new case) pass when each is invoked directly against the committed
+tree, including the real-`SIGKILL`, real-`SIGINT`-during-arming and
+real-SIGTERM-ignoring-descendant cases that exercise actual subprocesses
+rather than mocks. No assertion was loosened to make this pass; the diff
+against `188201fd` touches only the one new test function.
+
+*Static checks.* `python3 -m py_compile` succeeds on both changed Python
+files. `python3 scripts/wfc_docs_render.py docs` renders all 706 `.adoc`
+files strictly with `--failure-level=WARN`, all passing, which covers the
+touched `03_reduction_git_evidence.adoc` paragraph.
+
+*Mechanism, read against the fix.* The engine process is the one that holds
+both `write_fd` (the main pipe's write end) and `ack_read` (the readiness
+pipe's read end) across the whole of `start`; the watcher inherits its own
+independent descriptor numbers for the main pipe's read end and the
+readiness pipe's write end via `pass_fds`. Engine death before the watcher's
+readiness write therefore closes the pipe the write targets without
+touching the watcher's own copy of the main-pipe read descriptor, so
+suppressing the write/close failure and falling through to `marker =
+os.read(fd, 1)` restores exactly the pre-handshake coupling: the watcher
+still blocks on the main pipe and still sees end-of-file, with no marker
+byte, the instant the engine's `write_fd` closes for any reason, including a
+`SIGKILL`. Nothing about `_watcher_is_ready`'s own fail-closed timeout on
+the caller's side changes -- the caller's acknowledgement wait is
+unaffected and still treats a timeout, an early EOF or a read error as "not
+armed", so this correction only widens when the watcher protects the group,
+never when `start` is willing to vouch for it.
+
+== Disposition of Finding F001
+
+Broad review Finding B1 (agent-attributed `F001`
+in this Run's context, `r1-followup-003-broad-review.adoc#b1`) stated that
+the committed readiness handshake disarmed the watcher for the roughly 15 ms
+of its own interpreter startup, reopening checkpoint P2's death-coupling gap
+from the other side of the fix the task asked for. The correction applies
+B1's own proposed three-line change verbatim, and this Hop independently
+reproduced that the regression test it was missing (i) is real, by failing
+against the pre-correction module, and (ii) is satisfied, by passing against
+the committed one, with the full pre-existing suite otherwise unweakened and
+passing. The gap B1 named no longer exists in the committed tree.
+**Resolved.**
+
+== Remaining crash windows, carried forward unchanged
+
+The two windows `r1-followup-003-broad-review.adoc`'s table already bounded
+as irreducible without a new trust boundary around process creation are
+untouched by this correction and remain accurately stated, now also in
+`03_reduction_git_evidence.adoc`'s updated paragraph: engine death between
+the evidence leader's own `Popen` returning and the watcher process actually
+being forked and exec'd (sub-millisecond, the watcher does not yet exist to
+hold the read descriptor), and a `KeyboardInterrupt` landing inside CPython's
+own fork/exec machinery before `Popen` assigns its result (sub-millisecond;
+the forked-but-unassigned candidate still holds the read descriptor and
+still ends the group on its own, so this residue is about reaping the
+watcher's own process handle, not about group death-coupling). Neither
+requires correction under this task's withheld authority (no new trust
+boundary, no architecture change). The broad review's other carried-forward
+rows -- a `KeyboardInterrupt` between `start` returning and the `supervisor =`
+assignment in `observe`, a watcher killed after it already acknowledged, and
+process-group id reuse between reaping the leader and `stop` -- are
+pre-existing, outside this correction's one-area scope, and unaffected by it.
+
+== Non-blocking observations carried forward, unchanged
+
+The broad review's observations 2 through 5
+(`r1-followup-003-broad-review.adoc`, "Non-blocking observations") concern
+`start`'s close-before-reap ordering in its `finally`, the readiness
+timeout's 2 s bound, and items outside this WorkItem's scope
+(`model.py`'s docstring, `signal` shadowing, the adapter modules,
+`implementation-status.adoc`); none is touched by this correction and none
+is revisited here. Observation 1's two untested seams --
+the readiness-timeout branch with a live non-acknowledging watcher, and
+`_abandon` against a live watcher -- remain open and non-blocking; the
+specific gap observation 1 named as having let B1 through (the engine-death-
+during-handshake case) is the one this correction's new test now covers.
+
+[[evidence]]
+== Evidence and the limits of this review
+
+*Method.* The committed test file was run by direct import under `python3`
+3.13.5, once against the committed tree and once against a scratch copy with
+only `evidence_supervisor.py` reverted to `188201fd`, to confirm the new
+test is a genuine discriminator rather than a vacuous addition. `py_compile`
+and `wfc_docs_render.py` were run directly in this agent shell.
+
+*Limit -- agent-local environment.* `pytest` and `ruff` remain absent from
+this sandbox with no package network access, so the committed suite,
+`lint`, `format-check` and `task-check` were not executed as this review's
+own evidence; the Coordinator's separately executed trusted evidence for
+`lint`, `format-check`, `task-check` and `docs-render` is authoritative for
+those gates, not this record. This is the same agent-local limitation
+already on record from `H002` and `H003`. `docs-render` was additionally run
+directly in this Hop against the full tree as exploratory confirmation, not
+as a substitute for the Coordinator's own run.
+
+*Trusted evidence.* The Commission's required evidence for this phase --
+`lint`, `format-check`, `task-check`, `docs-render` -- is prepared and
+executed by the Coordinator for this Hop. Nothing in this record substitutes
+for it.
