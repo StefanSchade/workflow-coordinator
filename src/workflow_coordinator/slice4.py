@@ -26,6 +26,7 @@ from .codex_adapter import CodexCliAdapter, CodexCliError
 from .execution_launcher import BoundaryGrant
 from .git_facts import GitPreflightError, observe_hop, preflight_hop
 from .evidence import EvidenceRunner, FAIL_CLOSED_EVIDENCE_RUNNER, PreparedEvidenceCommand
+from .hop_journal import HopIdentity, HopJournalWriter, hop_journal_path
 from .model import DispatchMarker, ExecutionEvidenceDocument, Run, WorkflowProfile
 from .persistence import (
     atomic_write_json, checkpoint_projection, recover_uncertain_dispatch,
@@ -385,6 +386,22 @@ def run_real_one_hop(
             attempt,
         )
 
+    # The Hop journal is bound to exactly the identity the marker above was
+    # written with, and lives beside ``run.json`` in this Run root.  It is
+    # created here, at the one engine entry point every Run passes through,
+    # rather than inside ``run_one_hop``, because this is the frame that
+    # knows the Run root at all; a caller that drives ``run_one_hop``
+    # directly (a test, the N=1 proof) journals nothing and is unchanged.
+    hop_journal = HopJournalWriter(
+        hop_journal_path(run_root),
+        identity=HopIdentity(
+            run_id=run.run_id,
+            hop_id=hop_id,
+            sequence=run.hop_used + 1,
+            invocation_id=invocation_id,
+        ),
+    )
+
     try:
         vertical = run_one_hop(
             run, profile, repository, execution_port, components, task_payload=task_payload,
@@ -406,6 +423,7 @@ def run_real_one_hop(
                 }
             ),
             publish_staged_attempt=publish_staged,
+            hop_journal=hop_journal,
         )
     except ExecutionResultValidationError as error:
         return recover_uncertain(error.outcome, str(error))

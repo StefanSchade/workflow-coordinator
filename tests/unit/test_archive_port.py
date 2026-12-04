@@ -56,6 +56,7 @@ destination and staging directory").
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -245,6 +246,68 @@ class NormalCaseTests(WrapperTestCase):
         self.assertEqual(self.manifest(dest)["sources"]["ops_dir"], str(fx.ops.resolve()))
         self.assertTrue(all(p.startswith("archive/unclassified/wfc fixture spaced attempt 01/")
                             for p in self.committed_paths(fx.repo)))
+
+
+class HopJournalRetentionTests(WrapperTestCase):
+    """R-2's one allow-list addition. The Hop journal is the only durable
+    place a Hop's in-flight facts exist, so it has to reach the Evidence
+    repository with the Run it belongs to (J6's "archived with it") -- and
+    nowhere else: it never enters the consumer repository, which the
+    engine-side tests in ``test_hop_journal.py`` cover from the other side."""
+
+    JOURNAL_REL = f"run/checkouts/{CHECKOUT}/hop-journal.jsonl"
+
+    def _with_journal(self, body: str = 'framed record bytes\n'):
+        fx = self.build()
+        journal = fx.state / "checkouts" / CHECKOUT / "hop-journal.jsonl"
+        journal.write_text(body)
+        return fx, journal
+
+    def test_the_hop_journal_is_copied_verified_and_committed_with_the_run(self):
+        fx, journal = self._with_journal()
+        self.archive_normally(fx)
+
+        dest = fx.repo / "archive" / "unclassified" / fx.attempt
+        copied = dest / self.JOURNAL_REL
+        self.assertTrue(copied.is_file())
+        self.assertEqual(copied.read_text(), journal.read_text())
+        entry = next(
+            item for item in self.manifest(dest)["copied_files"]
+            if item["path"] == self.JOURNAL_REL
+        )
+        self.assertEqual(
+            entry["sha256"],
+            hashlib.sha256(journal.read_bytes()).hexdigest(),
+        )
+        self.assertEqual(entry["bytes"], journal.stat().st_size)
+        self.assertIn(
+            f"archive/unclassified/{fx.attempt}/{self.JOURNAL_REL}",
+            self.committed_paths(fx.repo),
+        )
+
+    def test_a_run_without_a_hop_journal_archives_exactly_as_before(self):
+        """The allow-list entry is a pattern, not a requirement: a Run that
+        never wrote one (any Run archived before this slice) is unaffected."""
+
+        fx = self.build()
+        self.archive_normally(fx)
+
+        dest = fx.repo / "archive" / "unclassified" / fx.attempt
+        paths = {item["path"] for item in self.manifest(dest)["copied_files"]}
+        self.assertNotIn(self.JOURNAL_REL, paths)
+        self.assertFalse((dest / self.JOURNAL_REL).exists())
+
+    def test_a_directory_by_that_name_is_not_archived_as_a_file(self):
+        """The same ``is_file()`` guard every other entry has: the allow-list
+        widens what is copied, never how it is reached."""
+
+        fx = self.build()
+        (fx.state / "checkouts" / CHECKOUT / "hop-journal.jsonl").mkdir()
+        self.archive_normally(fx)
+
+        dest = fx.repo / "archive" / "unclassified" / fx.attempt
+        paths = {item["path"] for item in self.manifest(dest)["copied_files"]}
+        self.assertNotIn(self.JOURNAL_REL, paths)
 
 
 class OpsDerivationTests(WrapperTestCase):

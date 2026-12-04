@@ -37,6 +37,7 @@ from .git_facts import (
     preflight_hop,
     trusted_commit,
 )
+from .hop_journal import HopJournalWriter, JournalError
 from .model import (
     COMMIT_ACTION,
     EDIT_ACTION,
@@ -80,6 +81,7 @@ from .reducer import (
     validate_convergence_route_history,
 )
 from .serialization import (
+    canonical_candidate_result,
     canonical_candidate_result_sha256,
     execution_evidence_from_json,
     execution_evidence_to_json,
@@ -303,8 +305,20 @@ def run_one_hop(
     publish_staged_attempt: Callable[
         [StagedQualificationAttempt], tuple[ExecutionEvidenceDocument, str]
     ] | None = None,
+    hop_journal: HopJournalWriter | None = None,
 ) -> VerticalRun:
-    """Execute only the N=1 fake/subprocess boundary and reduce observed facts."""
+    """Execute only the N=1 fake/subprocess boundary and reduce observed facts.
+
+    ``hop_journal``, when given, makes this Hop's in-flight facts durable at
+    the three boundaries where they are established and nowhere else: the
+    validated result and the commit plan before Git is mutated, the observed
+    commit before the first evidence command, and each Observation before
+    the next command starts.  It is write-only -- nothing below reads a
+    record back, and no route, anomaly or verdict depends on one -- and a
+    failed record write raises rather than letting the Hop proceed past a
+    fact it failed to persist.  Omitted (the default), every effect and byte
+    of this function is exactly as before.
+    """
 
     phase = profile.phases[run.phase]
     selected_result_contract = select_result_contract(profile, phase, run)
@@ -361,6 +375,32 @@ def run_one_hop(
         raise ExecutionResultValidationError(outcome, str(error)) from error
     delta: GitDelta | None = None
     trusted_commit_error: str | None = None
+    accepted_recorded = False
+
+    def record_accepted(commit_plan) -> None:
+        """Make fact A (and B, when there is one) durable, exactly once.
+
+        Called from ``trusted_commit``'s pre-mutation hook on the committing
+        path -- the one moment where the plan is known and no commit exists
+        yet -- and once directly below for a Hop that mutates no Git at all.
+        """
+
+        nonlocal accepted_recorded
+        if hop_journal is None or accepted_recorded:
+            return
+        hop_journal.record_hop_accepted(
+            base_head=run.current_head,
+            phase=run.phase,
+            workflow_role=phase.role.value,
+            result_contract_kind=selected_result_contract.value,
+            result_contract_version=selected_result_contract_version,
+            canonical_result=canonical_candidate_result(outcome.candidate_result),
+            returncode=outcome.returncode,
+            timed_out=outcome.timed_out,
+            commit_plan=commit_plan,
+        )
+        accepted_recorded = True
+
     if result.commit_intent is not None:
         review_artifact_commit = (
             result.outcome.value == "changes_required"
@@ -411,13 +451,35 @@ def run_one_hop(
                     intent=result.commit_intent,
                     work_item_id=run.work_item_id,
                     hop_id=hop_id,
+                    # Only when there is something to record: otherwise the
+                    # plan would be computed (reading every planned path)
+                    # for a caller that journals nothing.
+                    before_mutation=(
+                        record_accepted if hop_journal is not None else None
+                    ),
                 )
                 delta = committed.delta
             except TrustedCommitError as error:
                 trusted_commit_error = str(error)
                 delta = error.delta
+            except JournalError:
+                # Deliberately *not* folded into the boundary diagnostic
+                # below, which would turn a missing record into a mere
+                # ``trusted_commit`` anomaly and carry on: the write-ahead
+                # record of the accepted result and the commit plan is the
+                # one thing that must be durable before this Hop mutates
+                # Git, so failing to write it ends the Hop here (the caller
+                # charges it as an uncertain dispatch, exactly as it does
+                # for any other boundary failure at this point) rather than
+                # continuing towards an unrecorded commit.
+                raise
             except Exception as error:
                 trusted_commit_error = f"trusted commit boundary failure: {type(error).__name__}: {error}"
+    # A Hop that reached no Git mutation at all -- no intent, an intent its
+    # disposition or phase authority refuses, or an intent whose pre-staging
+    # checks failed before anything was staged -- still owes fact A, with no
+    # commit plan because no commit was ever owed or prepared.
+    record_accepted(None)
     if delta is None:
         delta = observe_hop(
             repository,
@@ -433,9 +495,67 @@ def run_one_hop(
         ),
     )
     authorized_evidence = evidence_commands or {}
-    observations, observation_errors = observe_required_evidence(
-        phase.evidence, authorized_evidence, evidence_runner
+    # The phase's declared sequence, derived once here (it was derived a few
+    # lines further down before this slice) so the journal's attempt plan and
+    # the published attempt row are the same tuple rather than two
+    # projections of it.
+    required_plan = tuple(
+        RequiredEvidenceIdentity(
+            command_name=authorized_evidence[name].command_name,
+            argv_digest=authorized_evidence[name].argv_digest,
+            timeout_seconds=authorized_evidence[name].timeout_seconds,
+        )
+        for name in phase.evidence
     )
+    record_observation: Callable[[int, Observation, str | None], None] | None = None
+    if hop_journal is not None:
+        # Fact C, before any evidence command is spawned: from here on the
+        # Hop's commit is named by a recorded id, not inferred from content.
+        hop_journal.record_commit_observed(
+            base_head=delta.base_head,
+            end_head=delta.end_head,
+            actual_commits=delta.actual_commits,
+            changed_paths=delta.changed_paths,
+            commit_attempted=result.commit_intent is not None,
+            trusted_commit_error=trusted_commit_error,
+            anomalies=(*delta.anomalies, *post_acceptance_anomalies),
+        )
+        # One attempt per Hop in this slice; a second attempt is a repeat of
+        # evidence, which no path here performs.  The record is written even
+        # for an empty plan, so "this phase owed no evidence" is a durable
+        # fact rather than the absence of one.
+        hop_journal.record_evidence_attempt_started(
+            attempt=1,
+            head=delta.end_head,
+            trigger="initial",
+            plan=[
+                {
+                    "command_name": item.command_name,
+                    "argv_digest": item.argv_digest,
+                    "timeout_seconds": item.timeout_seconds,
+                }
+                for item in required_plan
+            ],
+        )
+
+        def record_observation(ordinal, observation, boundary_error):
+            hop_journal.record_evidence_command_observed(
+                attempt=1,
+                ordinal=ordinal,
+                observation=observation,
+                boundary_error=boundary_error,
+            )
+
+    observations, observation_errors = observe_required_evidence(
+        phase.evidence, authorized_evidence, evidence_runner,
+        on_observation=record_observation,
+    )
+    if hop_journal is not None:
+        hop_journal.record_evidence_attempt_completed(
+            attempt=1,
+            planned_command_count=len(required_plan),
+            observed_command_count=len(observations),
+        )
     post_evidence = observe_repository(repository)
     post_evidence_anomalies: tuple[str, ...] = ()
     if post_evidence.head != delta.end_head:
@@ -447,14 +567,6 @@ def run_one_hop(
             "post-evidence worktree is not clean with resolved submodules",
         )
     verdict = evidence_verdict(observations, observation_errors)
-    required_plan = tuple(
-        RequiredEvidenceIdentity(
-            command_name=authorized_evidence[name].command_name,
-            argv_digest=authorized_evidence[name].argv_digest,
-            timeout_seconds=authorized_evidence[name].timeout_seconds,
-        )
-        for name in phase.evidence
-    )
     anchor = None
     attempt = None
     evidence_json = None

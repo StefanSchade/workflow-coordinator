@@ -1727,15 +1727,26 @@ def _optional_boolean(value: Any, *, context: str) -> bool | None:
     return _boolean(value, context=context)
 
 
-def canonical_candidate_result_sha256(text: str) -> str:
-    """Digest canonical JSON for an already validated candidate envelope."""
+def canonical_candidate_result(text: str) -> str:
+    """Canonical JSON of an already validated candidate envelope.
+
+    One definition, so a caller that must *store* the accepted result (the
+    Hop journal's ``hop_accepted`` record) stores exactly the bytes whose
+    digest ``canonical_candidate_result_sha256`` publishes, rather than a
+    second rendering that could differ in key order or separators.
+    """
 
     try:
         value = json.loads(text)
     except json.JSONDecodeError as error:
         raise ValidationError(f"invalid candidate result JSON: {error}") from error
-    canonical = json.dumps(value, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    return json.dumps(value, sort_keys=True, separators=(",", ":"))
+
+
+def canonical_candidate_result_sha256(text: str) -> str:
+    """Digest canonical JSON for an already validated candidate envelope."""
+
+    return hashlib.sha256(canonical_candidate_result(text).encode("utf-8")).hexdigest()
 
 
 def pre_route_anchor_material(

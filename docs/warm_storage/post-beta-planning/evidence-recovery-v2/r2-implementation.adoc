@@ -1,0 +1,303 @@
+= Evidence recovery v2, R-2: the write-only Hop journal as implemented
+
+What this slice actually built, which of the checkpoint's rules it meets as
+stated, where it deviates and why, and -- stated as plainly as the rest -- what
+it does *not* prove. It implements the maintainer's K1 decision (a separate Hop
+journal) and the J1 to J7 rules of
+link:../wfc-evidence-reducer-architecture-plan.md[the architecture plan]
+section 5.6, against the actual code rather than against the plan's line
+numbers.
+
+WorkItem:: `WI-WFC-EVIDENCE-RECOVERY-R2-001`
+Base HEAD:: `4cfd5eab`
+Inputs:: the maintainer's K1 decision in link:decisions.adoc[Entscheidungen];
+link:persistence-checkpoint.adoc[the persistence checkpoint] (K1 to K6, O1 to
+O8, G0 to G6); plan sections 5.6 and 8; the hardened journal accepted by
+`WI-WFC-EVIDENCE-RECOVERY-JOURNAL-001` and `-005`.
+Authority:: implementation of the authorized slice. It decides none of K4, K5
+or K6, and activates no recovery.
+
+== What was built
+
+One new core module, `hop_journal.py`, in two layers.
+
+. *The framed record log*, moved there from `frontdoor/journal.py` -- not
+  copied. `frontdoor` may import the core and never the reverse (the
+  import-direction invariant in `tests/architecture/test_bp1_identity.py`), so
+  a primitive both journals use has to live in the core, and a second framing
+  implementation would mean a second set of crash-consistency bugs to find.
+  `frontdoor/journal.py` re-exports every name it used to define, so the
+  lifecycle journal, its callers and its tests are unchanged. This answers K2
+  in favour of the framed file, which is what the plan and the checkpoint both
+  prefer, and it is only defensible because `JOURNAL-001` and `-005` already
+  made that framing meet O1 and O2: looping over short writes, repairing a
+  torn tail before composing a new frame, holding one exclusive `flock` across
+  the whole read-repair-write section, and failing closed rather than dropping
+  a prefix that hides a recoverable record.
+. *The Hop journal*: `hop-journal.jsonl`, one file per Run in the Run root
+  beside `run.json`, and one `HopJournalWriter` per Hop, bound to the four
+  identity fields the dispatch marker was written with.
+
+Five record kinds -- `hop_accepted`, `commit_observed`,
+`evidence_attempt_started`, `evidence_command_observed`,
+`evidence_attempt_completed` -- written at three boundaries in
+`vertical.run_one_hop`, from the engine frame `slice4.run_real_one_hop` builds.
+Their exact content and the properties that keep the file a record rather than
+a second authority are documented where the mechanics are owned, in
+`docs/technical_model/ch02_current_mechanics/03_reduction_git_evidence.adoc`
+("The Hop journal"); this document does not restate them.
+
+Two small seams carry the ordering, both additive and both inert when unused:
+`git_facts.trusted_commit` gained a `before_mutation` hook, called with a
+read-only `CommitPlan` after the last pre-staging check and before the first
+mutating command, and `evidence.observe_required_evidence` gained an
+`on_observation` hook, called after each command returns and before the next
+is spawned. Neither receives authority or changes a decision.
+
+== The checkpoint's rules, as met
+
+[cols="1,6",options="header"]
+|===
+|Rule |How it is met
+
+|J1 / O3
+|`hop_accepted` is made durable from `trusted_commit`'s `before_mutation`
+hook, so it is on disk before the Hop's first mutating Git command; raising
+from the hook leaves the repository untouched. A Hop that mutates no Git
+records the same fact with a null plan immediately after the trusted-commit
+attempt.
+
+|J2 / O4
+|`commit_observed` is written after the post-commit observation and the
+post-acceptance anomaly checks and before `observe_required_evidence` is
+entered, so no evidence command can spawn before the Hop's commit is named by
+a recorded id.
+
+|J3 / O5
+|`evidence_attempt_started` precedes the attempt's first spawn (including for
+an empty plan); each `evidence_command_observed` is written from the
+`on_observation` hook, before the next command is spawned; the completion
+record precedes reduction. A crash between two commands keeps the first
+Observation, which is pinned by test.
+
+|J6 / O2
+|Nothing truncates or rewrites a complete record: the only truncation is the
+inherited torn-tail repair, which cuts back to the end of the last complete
+record. The file is archived with the Run through one new `CHECKOUT_ALLOW`
+entry.
+
+|J7
+|The Observation projection is the already-published bounded one (counts,
+digests, the bounded untrusted tail); the accepted result has a stated size
+limit above which the bytes are recorded as omitted with their digest and byte
+count. The file lives only in Coordinator state and the Evidence repository;
+the consumer repository gains the Hop's own one commit and nothing else, which
+is pinned by test.
+
+|O1
+|Every record is one `Journal.append`: the whole frame written, the file
+`fsync`ed, then the directory, before the call returns. The call order is
+measured; see <<not-proven>> for what that does and does not mean.
+
+|O7 / J5
+|Unchanged. The reduced `run.json` is still written before the marker is
+removed, at the same two sites as before.
+
+|O8
+|A Hop that never reached acceptance writes nothing at all: no file is created
+for an invocation whose result does not validate, which is pinned by test. A
+refused record writes nothing either, because the check runs inside the same
+exclusive lock as the append.
+|===
+
+== Deviations, and why
+
+*D-1. The commit plan records a Coordinator-computed content digest, not a Git
+blob id, and no tree id.* Plan 5.6 and the checkpoint's adoption conditions
+ask for the Git blob id per path and the resulting tree id. Both were declined,
+for two independent reasons.
+
+* A tree id cannot be obtained read-only. `git write-tree` against a temporary
+  index writes a tree object into the consumer repository's object store --
+  a Git write, and one that would have to happen *before* `hop_accepted` is
+  durable, which is exactly the ordering J1 exists to establish. Paying a new
+  Git write surface outside `trusted_commit` to record a fact no current code
+  reads is not a trade this slice should make.
+* A blob id from `git hash-object --path` would be a claim that `git add`
+  would produce the same object. That equality depends on attribute-driven
+  conversion (`core.autocrlf`, `text`, `working-tree-encoding`) and this slice
+  has not proven it. Recording an id Git might not have produced is precisely
+  the "inventing trusted Git facts" the task forbids.
+
+What is recorded instead is honest about what it is: per path the Git index
+mode derived from `lstat` (`100644`, `100755`, `120000`), a SHA-256 of the
+worktree bytes (a symlink's target bytes for `120000`), the byte count, and
+`absent` for a deletion -- computed with no Git subprocess at all. For the
+purpose the plan actually needs it for, this is equally strong and arguably
+better: G1 and G2 compare a worktree against the recorded plan, which is a
+worktree-to-worktree comparison with the same deterministic function on both
+sides, and the mode is included, which closes the gap the checkpoint notes in a
+blob-only comparison. A later slice that wants to compare against a *committed*
+tree can read the blob and digest it the same way. The one thing this form
+cannot do is a single-comparison tree-identity check for commit adoption -- and
+adoption is K4, which the checkpoint recommends answering "no" for the first
+R-3 anyway.
+
+*D-2. Five record kinds, not the plan's seven.* As the checkpoint recommends.
+`hop_reduced` would restate what `run.json` already decides and add a
+cross-file digest rule to keep the two agreeing -- a second truth, for no
+decision. `evidence_command_started` is only needed by a process-liveness
+proof, which is K5: still open, and R-1 was explicitly forbidden to write
+process identities into a durable file. Neither is reintroduced here; adding
+one later is additive.
+
+*D-3. No `plan_hop_recovery`.* Plan section 8 lists the pure planner as part of
+R-2. It is not here. Its table is `none` / `finish_reduced` /
+`charge_uncertain` / `complete_accepted` / `refuse`, and three of its rows are
+the undecided questions: whether recovery may act on a Git state no record
+names (K4), what proves no evidence process is alive (K5), and whether evidence
+may be repeated at all (K6). Writing the planner now would mean choosing them
+in code, which is the authority this slice does not have. The checkpoint says
+the same thing in its own words: R-2 needs K1 to K3, R-3 needs K4 to K6.
+
+*D-4. J4 is met by its second disjunct.* J4 asks that the evidence row of
+`execution-evidence.json` be published before the reduced `run.json`, *or* be
+reproducible from the journal. Today a schema-2 Run publishes that row after
+reduction and after the marker is retired (`operator.py`'s post-Hop frame);
+moving it would change the order of existing durable writes for every existing
+program, which this slice must not do. The second disjunct now holds instead:
+`evidence_command_observed` carries each Observation in exactly the projection
+the evidence row uses, so the row is reconstructible from the journal. No
+publication order changed.
+
+*D-5. Write-time self-consistency validation reads the journal.* The journal is
+write-only in the sense that matters -- nothing recovers, replays, repeats
+evidence or routes from it -- but each append does read the records already on
+disk, inside its own lock, to check the order and identity of what it is about
+to write. That is not recovery: it reconstructs no state, skips and repeats no
+effect, and chooses no route. It is what "fail closed on inconsistency" has to
+mean at write time, and it is the reason a conflicting or out-of-order record
+cannot be written at all rather than being written and refused later.
+
+== Crash and consistency coverage
+
+`tests/unit/test_hop_journal.py` covers, in order of how much it proves:
+
+* *Real process death.* A separately launched OS process runs the unmodified
+  engine Hop, makes its trusted commit, starts a blocking evidence command and
+  is `SIGKILL`ed. Afterwards the journal reads cleanly -- twice, identically --
+  holds `hop_accepted` (with the plan), `commit_observed` (naming the commit
+  that really landed) and the open attempt, and does not claim the attempt
+  completed. `run.json` is still the pre-Hop snapshot and the marker is still
+  there, unchanged.
+* *Interruption at each boundary*, with a `BaseException` that `slice4`'s
+  `except Exception` deliberately does not catch: before acceptance (nothing is
+  written at all), between the write-ahead record and the commit (the W2
+  window -- the plan is durable, its content digest matches the still-dirty
+  worktree, and no commit exists), during the first evidence command (the W4
+  window), and between two commands (the first Observation is durable, the
+  attempt stays open).
+* *Partial and corrupt records.* A torn tail is repaired and the next record
+  lands after the last complete one, with the earlier bytes unchanged; a
+  digest-broken record refuses the whole file for reading and for appending.
+* *Git/state inconsistency refusals.* Another Run's record, a second
+  invocation of the same Hop id, a Hop sequence preceding one already
+  recorded, a missing predecessor record, a non-consecutive attempt or command
+  ordinal, and a completion record disagreeing with the durable Observations:
+  each refused with nothing written.
+* *Idempotency.* An identical re-record appends nothing and reports the durable
+  record; a conflicting second record of a once-per-Hop kind is refused.
+* *Fail-closed writes.* A real I/O failure (a directory where the file
+  belongs) ends the Hop as a conservative `uncertain_dispatch` charge with no
+  commit made; a refused write-ahead record is not demoted to a
+  trusted-commit diagnostic that would let the Hop reduce on.
+* *`v1` compatibility.* The same Hop, on the same repository, reduced once
+  without a journal and once with one, produces byte-identical `run.json`; the
+  Run root gains exactly one file; no existing artifact mentions it; the
+  checkpoint's binding to the Run snapshot still verifies.
+* *Archiving.* `tests/unit/test_archive_port.py` adds that the file is copied,
+  digest-verified, listed in the manifest and committed with the Run; that a
+  Run without one archives exactly as before; and that a directory by that
+  name is not archived as a file.
+
+[#not-proven]
+== What is not proven
+
+* *No power-loss behaviour is tested, and none is claimed.* Every crash test
+  kills a process or raises; the bytes asserted afterwards had already been
+  `fsync`ed, so the platform's power-cut behaviour is never exercised. What is
+  measured is call order -- bytes written, file `fsync`ed, directory `fsync`ed,
+  before the call returns. That an `fsync` survives a power cut remains
+  assumption A2 of the checkpoint, and this slice does not upgrade it.
+* *Git durability is unchanged, and the resulting inconsistency is real.*
+  Git's default `core.fsync` covers neither loose objects nor refs (checkpoint
+  A3), so a power cut can leave a `commit_observed` record naming a commit the
+  repository no longer has. No Git policy was changed (K3's recommendation),
+  which means this state is possible; it is an inconsistency a *consumer* must
+  refuse, and this slice adds no consumer.
+* *An interrupted record write loses that fact, by design.* A failure to write
+  an Observation ends the Hop and the Observation is gone -- the same loss as
+  today's crash after evidence. The conservative direction: a fact that was not
+  recorded is treated as not established.
+* *A Hop charged `uncertain_dispatch` may leave records behind.* If the Hop
+  fails after `hop_accepted`, the existing recovery path charges it
+  `uncertain_dispatch` as before, and the journal still holds that Hop's
+  records. Converting such a Hop is forbidden (checkpoint I4); a later consumer
+  must refuse that pairing rather than read the records as a completable Hop.
+  Nothing today reads them, so nothing today can get this wrong.
+* *The missing proofs E1 to E9 of the checkpoint are still missing.* In
+  particular E1, a Front-Door-launched engine killed mid-evidence followed by
+  `wfc status` and `wfc resume` end to end, remains unproven; the real-kill
+  test here drives the engine Hop code directly, which is where the records are
+  written, not the Front Door's launch and resume ritual.
+* *Agent-local test environment.* The agent shell could not run three existing
+  suites for reasons unrelated to this change: `test_claude_adapter_
+  conformance.py` needs to create a short symlink under a `/tmp` the sandbox
+  mounts read-only, and `tests/architecture/test_bp1_identity.py` and
+  `test_offline_distribution.py` need a wheel build. They are reported as
+  environmental, not as passing. The Coordinator's own gates are the
+  authoritative run.
+
+== Data exposure
+
+The accepted result now reaches the Evidence repository on every adapter. On
+the Codex path an equivalent copy already did (`result-message.json` is in the
+provider-channel allow-list); on the Claude path the validated result was
+previously parsed from the provider's stdout and never stored. The content
+class is unchanged -- agent-authored structured result text, archived as
+untrusted content in a trusted location -- but the set of Runs it is archived
+for is larger. Nothing filters it: an agent that writes an absolute path or a
+secret into its own `summary` puts it in the journal, exactly as it already
+does for `result-message.json` and the evidence row's own summaries. Enforcing
+otherwise would need a redaction policy no normative document states, which is
+not this slice's to invent. The size limit bounds the volume, not the content.
+
+In the state root the file is therefore created owner-only (`0600`), the same
+mode `atomic_write_text` already gives `run.json`, rather than the lifecycle
+journal's `0644`; the lifecycle journal's own mode is left alone. The
+Observation projection is the bounded one, so no stream body beyond the
+bounded untrusted tail can reach the file at all.
+
+== Reported, not made: one change outside this slice's scope
+
+`docs/developer_guide/ch02_code_navigation.adoc` names the core modules a
+reader should start from and now omits `hop_journal.py`; its sentence that
+`frontdoor/journal.py` "provides the durable, append-only, fsync-framed
+lifecycle journal" stays true of what that module offers, but the framing is
+now re-exported from the core rather than implemented there, which a navigation
+chapter is exactly the place to say. That file is outside this WorkItem's
+authorized scope, so the change is reported here instead of made. The owning
+documentation for the behaviour itself --
+`docs/technical_model/ch02_current_mechanics/03_reduction_git_evidence.adoc` --
+is in scope and was updated.
+
+== Withheld, and untouched
+
+No recovery is activated, no record is consumed, no evidence is repeated, no
+route or stop reason is new, and no program's semantics changed. Provider
+authorization, runtime promotion, consumer configuration, push, tag and release
+are untouched. `run.json`, `dispatch.json`, `checkpoint.json`,
+`execution-evidence.json` and `usage.json` keep their meaning, their schema and
+their write order. K3 is answered as the checkpoint recommends -- consistency
+claimed for process death, fail-closed behaviour for power loss, no Git policy
+change -- and K4, K5 and K6 remain the maintainer's.

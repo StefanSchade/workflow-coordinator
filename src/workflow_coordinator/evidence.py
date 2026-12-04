@@ -13,7 +13,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
-from typing import Mapping, Protocol, Sequence
+from typing import Callable, Mapping, Protocol, Sequence
 
 from . import evidence_supervisor
 from .model import (
@@ -535,6 +535,8 @@ def observe_required_evidence(
     names: Sequence[str],
     commands: Mapping[str, PreparedEvidenceCommand],
     runner: EvidenceRunner,
+    *,
+    on_observation: Callable[[int, Observation, str | None], None] | None = None,
 ) -> tuple[tuple[Observation, ...], tuple[str, ...]]:
     """Execute the declared evidence sequence in order, stopping at the first
     command that does not cleanly pass (fail-fast).
@@ -547,15 +549,26 @@ def observe_required_evidence(
     new status in the trusted A2 vocabulary (FTR-WFC-EVIDENCE-COMMAND-SEQUENCE,
     Design decision (d)).  Cheap gates are declared first, so the cheap signal
     arrives first and alone; how an observation is judged is unchanged.
+
+    ``on_observation``, when given, is called with each Observation's
+    one-based ordinal, the Observation and its own boundary-validation error
+    -- after that command has returned and *before the next one is spawned*,
+    which is the window a durable record of it has to fit in.  It judges
+    nothing: the fail-fast decision below is taken from the Observation
+    itself exactly as before, and an exception it raises propagates (no
+    further command runs), which is how a failure to persist an Observation
+    stops the sequence rather than being swallowed.
     """
 
     observations: list[Observation] = []
     errors: list[str] = []
-    for name in names:
+    for ordinal, name in enumerate(names, start=1):
         expected = commands[name]
         observation = runner.observe(expected)
         observations.append(observation)
         error = observation_error(observation, expected=expected)
+        if on_observation is not None:
+            on_observation(ordinal, observation, error)
         if error is not None:
             errors.append(error)
             break

@@ -32,7 +32,18 @@ from pathlib import Path
 
 import pytest
 
+from workflow_coordinator import hop_journal as core_journal
 from workflow_coordinator.frontdoor import journal as J
+
+# ``J`` stays the entry point under test -- it is the lifecycle journal's own
+# module and re-exports every name used here -- but the framing/append code
+# itself now lives in the core (``workflow_coordinator.hop_journal``), so the
+# Hop journal can share this one hardened implementation rather than carry a
+# second copy of it. The three tests below that have to *patch* an internal
+# helper to stall a real call mid-critical-section therefore patch it on
+# ``core_journal``, where the calling code resolves it; patching it on ``J``
+# would bind a name nothing calls and the stall would never happen. What each
+# test asserts is unchanged.
 
 
 # --------------------------------------------------------------------------
@@ -295,7 +306,7 @@ def test_second_appender_genuinely_blocks_until_the_first_releases_the_journal_l
             release.wait(timeout=5.0)
         return real_record_bytes(kind, data, seq=seq, ts=ts)
 
-    monkeypatch.setattr(J, "_record_bytes", slow_record_bytes)
+    monkeypatch.setattr(core_journal, "_record_bytes", slow_record_bytes)
 
     order: list[str] = []
     order_lock = threading.Lock()
@@ -382,7 +393,7 @@ def test_append_genuinely_blocks_until_a_concurrent_read_all_releases_its_shared
         release_reader.wait(timeout=5.0)
         return real_read_all_from_fd(descriptor, size)
 
-    monkeypatch.setattr(J, "_read_all_from_fd", slow_read_all_from_fd)
+    monkeypatch.setattr(core_journal, "_read_all_from_fd", slow_read_all_from_fd)
 
     appended = threading.Event()
 
@@ -431,7 +442,7 @@ def test_read_all_genuinely_blocks_until_a_concurrent_append_releases_its_exclus
             release_appender.wait(timeout=5.0)
         return real_record_bytes(kind, data, seq=seq, ts=ts)
 
-    monkeypatch.setattr(J, "_record_bytes", slow_record_bytes)
+    monkeypatch.setattr(core_journal, "_record_bytes", slow_record_bytes)
 
     appender_thread = threading.Thread(target=lambda: j.append("slow", {}))
     appender_thread.start()

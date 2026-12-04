@@ -79,7 +79,9 @@ from .audit import AuditError, ProjectionError, project_audit, render_audit_json
 from .config import EVIDENCE_RAW_CHOICES
 
 # --------------------------------------------------------------------------
-# Ported allow-lists (verbatim from the Evidence repository's archive_run.py)
+# Ported allow-lists (from the Evidence repository's archive_run.py; verbatim
+# except for the two additions each marked and justified at its own list
+# below, ``CHANNEL_ALLOW`` and ``CHECKOUT_ALLOW``'s ``hop-journal.jsonl``)
 # --------------------------------------------------------------------------
 
 RUN_ROOT_ALLOW = [
@@ -93,6 +95,15 @@ RUN_ROOT_ALLOW = [
     "task-payload.txt",
 ]
 
+# ``hop-journal.jsonl`` is the one entry added after the port (R-2): a
+# depth-one Coordinator-written leaf in the same checkout directory as
+# ``run.json``, matched by the same existing glob-one-file rule and copied by
+# the same digest-verified copy, so it needs no new traversal, no new source
+# and no new trust (``hop_journal`` writes it; nothing else may). Archiving it
+# is the whole of J6's "archived with the Run": it is the only durable place
+# the in-flight facts of a Hop exist, and it must reach the Evidence
+# repository with the Run it belongs to -- never the consumer repository,
+# which gains only the Hop's own one commit.
 CHECKOUT_ALLOW = [
     "checkpoint.json",
     "result-message.json",
@@ -101,6 +112,7 @@ CHECKOUT_ALLOW = [
     "structured-result.schema.json",
     "execution-evidence.json",
     "usage.json",
+    "hop-journal.jsonl",
 ]
 
 # The per-invocation provider channel directory (<<channel>>): the three
