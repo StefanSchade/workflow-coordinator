@@ -1,0 +1,301 @@
+= Evidence recovery v2, S-4: `robust@v2` and the ratified K3-K6 — independent broad review
+
+Independent, adversarial assessment of the committed S-4 slice, read against
+this Commission's task and acceptance text, the maintainer's 2026-12-04
+ratification of K3 to K6, the architecture plan's sections 5.3 (and 5.1, 5.2,
+6, 7, 9, 12), link:persistence-checkpoint.adoc[the persistence checkpoint],
+link:decisions.adoc[Entscheidungen], the integrated S-1/S-2/R-1/R-2/S-3/R-3
+slices with their dossiers, and the implementing Hop's own account in
+link:s4-implementation.adoc[the S-4 implementation record]. This record
+changes no product code.
+
+WorkItem:: `WI-WFC-EVIDENCE-RECOVERY-S4-002`
+Hops recorded here:: `H002` (broad review, changes required)
+Baseline:: the whole slice against its governing documents, not only the
+diff. Read in full: `commissioning.py`'s three program literals and
+`_consumer_program_template`; `frontdoor/request.py`'s three program tables;
+`frontdoor/plan.py`'s help text; `frontdoor/config.py`'s migration text;
+`serialization.py`'s `evidence_failure_route`/`evidence_inconclusive`
+validation and its self-loop constraints; `reducer.py`'s reserved-route
+substitution, `permitted_route_keys` and `hop_completion_admitted`;
+`operator._admit_evidence_disposition`; `prompt.py`'s route header;
+`frontdoor/lifecycle.py`'s third recovery class; `hop_journal.py`'s module
+contract and planner comments; both new test modules, the two modified test
+modules and `tests/unit/test_hop_completion_reducer.py`; the owning
+technical-model section; both touched skill reference files; and the four
+dossier records this slice writes or changes.
+Authority:: informative. This is a review record, not a contract. Finding
+state itself is dispositioned by the Coordinator. This Run projected no
+authoritative Finding state at `H002`, so the three blocking items below are
+proposed as new Findings; the Coordinator allocates their run-local IDs.
+
+[[h002]]
+== Verdict — `H002`, broad review: changes required
+
+Under review:: `eabe602a..30e82a80` — one commit, `30e82a80`, 15 files,
++1306/-106: four product modules, four test modules (two new), the owning
+technical-model section and four dossier records.
+
+*Changes required.* The slice's substance is right: the `robust@v2` literal
+matches plan 5.3 field for field, the `v1` literals are untouched, no new
+mechanism was invented for a kernel S-2 and R-3 already shipped, and the
+four end-to-end scenarios are real (I reproduced three of them, including
+the real `SIGKILL`, against the shipped literal). Three items block, and all
+three are small, mechanical corrections rather than design questions:
+
+* <<b1,B-1>> — the skill's own word-budget guard fails with this candidate:
+  the installable skill now measures 7851 words against a ceiling of 7601
+  that the slice did not raise.
+* <<b2,B-2>> — scenario (c) of the new end-to-end suite asserts two
+  `evidence_attempt_started`/`_completed` journal pairs where the scenario it
+  drives produces three; the test fails as committed, and
+  link:s4-implementation.adoc[the implementation record] repeats the wrong
+  count as a verified fact.
+* <<b3,B-3>> — two now-false "no offered program declares the key"
+  statements survive in shipped code and in a test's own name and docstring:
+  exactly the statement class this slice's conformance review corrected in
+  the technical model, in the two surfaces that review did not search.
+
+Acceptance is otherwise within reach: nothing below asks for new mechanism,
+new scope or a different design.
+
+=== Blocking items
+
+[[b1]]
+==== B-1: the skill word-budget guard fails (`test_agent_skill_content.py`)
+
+`tests/unit/test_agent_skill_content.py:905`
+(`test_skill_size_stays_inside_the_slice_skq_budget`) asserts
+`total_words <= SKQ_BASELINE_TOTAL_WORDS + SKQ_TOTAL_GROWTH_BUDGET +
+PHASE_MODEL_CHOICE_TOTAL_ALLOWANCE` = `6481 + 1071 + 49` = *7601* over
+`SKILL.md` and the three reference files.
+
+Measured at base `eabe602a`: 1811 + 1964 + 1909 + 1917 = *7601* — the
+ceiling exactly. Measured at `30e82a80`: 1811 + 2052 + 1909 + 2079 = *7851*.
+The slice adds 88 words to `commission.md` and 162 to
+`stops-and-evidence.md` and raises only the *line* bound
+(`REFERENCE_LINE_LIMITS["commission.md"]`, 229 -> 237), not the word budget.
+The assertion therefore fails by 250 words, which also makes
+link:s4-implementation.adoc[the implementation record]'s "every new and
+modified test in this slice was instead exercised" account incomplete for
+this file: the raised line bound was checked, the word ceiling was not.
+
+This is a Coordinator-gate failure of the slice's own authorized surface,
+not a style preference. The Commission authorizes "modest file-specific
+line-budget increases ... no padding", so the fix is a deliberate, measured
+budget constant with its reason stated in the same style as the existing
+`PHASE_MODEL_CHOICE_TOTAL_ALLOWANCE` comment (and/or trimming the added
+text). It is the author's choice which; what cannot stand is a committed
+candidate whose own guard fails.
+
+[[b2]]
+==== B-2: scenario (c) asserts the wrong journal count, and the dossier repeats it
+
+`tests/integration/test_robust_v2_e2e_fake_provider.py:357-359` ends
+scenario (c) with
+
+----
+kinds.count(EVIDENCE_ATTEMPT_STARTED) == 2  # the interrupted attempt and the resumed one.
+kinds.count(EVIDENCE_ATTEMPT_COMPLETED) == 2
+----
+
+The scenario does not stop at the recovered Hop: it deliberately continues
+into `broad_review`, which under `robust@v2` carries its own in-Hop evidence
+and so writes its own attempt pair. I reproduced the scenario end to end
+against the shipped literal (real Front Door, real engine subprocess, real
+Git, real shell check, scripted provider only) and observed, in this order:
+`H001` attempt 1 (the signalled, inconclusive attempt), `H001` attempt 2
+(the resumed one) and `H002` attempt 1 (the review Hop's own evidence) —
+*three* `evidence_attempt_started` and three `evidence_attempt_completed`
+records. Every other assertion in that test reproduced exactly:
+`reconcile_required` with reason `hop_completion_pending`, `hop_used == 1`
+then `2`, applied routes `broad_review`/`accept`, provider invocations 1 then
+2, evidence invocations 4, one new commit, and
+`mechanically recovered (hop_completion)` in the resumed message.
+
+So the assertion is simply off by the review Hop's pair; the product
+behaviour it is meant to pin is correct. The fix is the count (and the
+comment), not the mechanism.
+
+The same wrong number is stated as a verified fact twice in
+link:s4-implementation.adoc[the implementation record]: line 130 ("the Hop
+journal shows exactly two `evidence_attempt_started`/`_completed` pairs") and
+line 217 ("produced exactly the classifications, Hop counts, provider- and
+evidence-invocation counts and journal-record counts the committed test file
+asserts"). Both must be corrected with the test; a dossier that records an
+unperformed check as performed is worse than one that records the gap.
+
+[[b3]]
+==== B-3: two now-false reachability statements in code and in a test name
+
+The slice's conformance review correctly found and fixed this statement
+class in the technical model ("No program WFC offers declares the key").
+Two instances of the same statement remain, in surfaces that review did not
+search:
+
+* `src/workflow_coordinator/frontdoor/lifecycle.py:228-229`, in the comment
+  that introduces `RECOVERY_CLASS_HOP_COMPLETION`: "It is reachable only for
+  a phase declaring `evidence_inconclusive: reconcile`, which no offered
+  program does." After this slice an offered program does, on all four of
+  its phases — which is the whole point of S-4. This is the comment a reader
+  of the recovery class meets first, and it now denies the class is
+  reachable in practice.
+* `tests/unit/test_hop_completion_reducer.py:131`,
+  `test_no_offered_program_declares_the_key`, whose docstring reads "S-4 is
+  where `robust@v2` would. Until then, every Commission the consumer
+  compiler can produce keeps `stop`". The test still passes, because it
+  iterates only `("simple","v1")` and `("robust","v1")` — it passes while
+  its name and docstring assert something the candidate makes false. R-3
+  left it as an explicit S-4 placeholder; S-4 is the slice that must retire
+  it (keep the `v1` half, which is the real D17 regression, and add
+  `robust@v2`'s positive expectation, renaming accordingly).
+
+Blocking, not stylistic: the repository's own engineering convention is that
+names and nearby comments state current behaviour, and this Commission's
+acceptance requires that no inaccurate statement about the new program's
+reachability remain. Both corrections are prose-and-name edits in files this
+slice's subject matter owns.
+
+=== What I verified, and how
+
+*The literal is plan 5.3, field for field.* `_robust_v2_template` matches the
+plan's table on every cell: `implement`/`correct` as worker phases with
+evidence `E`, agent route `broad_review`/`focused_review`, reserved
+`evidence_repair` self-loop to their own phase, `evidence_inconclusive:
+reconcile`; `broad_review`/`focused_review` unchanged from `v1` in role,
+authority, routes, durable artifact and `failed_evidence_route: correction`,
+with `reconcile` added. No fifth phase, no new route vocabulary, no new
+Commission field. Keeping the literal beside `_robust_template` rather than
+deriving it is the right call and is justified in the docstring (frozen
+revisions, D2); a shared builder would be the more complex and more
+dangerous option here.
+
+*`v1` is byte-identical.* `_robust_template` and `_simple_template` are not
+touched by the diff at all (the only `commissioning.py` edits are the new
+function, the dispatch branch and two docstrings). The new golden-digest
+regression reproduces: `e8dca5a4…8df5` (`robust@v1`) and `88dfb697…3bc5`
+(`simple@v1`). Compiled through the real consumer pipeline, `robust@v1`'s
+profile still emits neither new key and still carries empty Worker evidence.
+
+*Admission needed no change, and I checked rather than assumed it.* Driving
+the real `compile_commission` on a disposable non-Python repository and then
+`workflow_profile_from_yaml`, `operator._admit_evidence_disposition`,
+`reducer.permitted_route_keys` and `prompt.assemble_prompt`: the compiled
+profile stays schema 2, fills the identical ordered evidence sequence on all
+four phases, parses `reconcile` on all four, passes the S-2 evidence-
+disposition preflight, and the reserved `evidence_repair` key appears in
+neither the permitted routes nor the prompt text for either Worker phase.
+`serialization.py`'s existing self-loop constraints (failure route must be a
+`goto` to a phase that itself keeps evidence and its own failure route) are
+satisfied by construction, which is why the self-loop shape is the cheap one.
+
+*Three of the four end-to-end scenarios reproduce exactly.* Re-driven
+against the shipped literal, not the test file:
+
+[cols="1,4",options="header"]
+|===
+|Scenario |Observed
+
+|(a) failing gate, repair, review
+|`completed`; `hop_used == 3`; applied routes `evidence_repair`,
+`broad_review`, `accept`; 3 provider invocations; 4 evidence invocations —
+as asserted. The agent requested `broad_review` both times; the reserved
+route was the Coordinator's substitution.
+
+|(b) persistent failure, budget stop
+|`awaiting_human_budget`, never `completed`; `hop_used == 1`; stop reason
+`autonomous_hop_budget_exhausted`; 1 provider invocation; 2 evidence
+invocations — as asserted.
+
+|(c) inconclusive evidence, resumed
+|Everything as asserted *except* the journal pair count (<<b2,B-2>>):
+`reconcile_required`/`hop_completion_pending`, one resume to `completed`, no
+second provider call, commit or charge for the recovered Hop.
+
+|(d) real engine `SIGKILL` during Worker evidence
+|`interrupted` for the driver, lock released, the orphaned evidence process
+ended by the supervisor's group kill, `status` `interrupted` with
+`dispatch.json` present and `hop_used == 0`, then one `wfc resume` to
+`completed` with `hop_used == 2`, routes `broad_review`/`accept`,
+`dispatch.json` gone, 2 provider invocations, 4 evidence invocations — as
+asserted.
+|===
+
+*Exactly once, read structurally.* The recovered Hop's provider invocation
+count does not move across the resume in either (c) or (d), the charge stays
+the Hop's own (`hop_used` goes 1 -> 2 because the *review* Hop is the second
+charge, not because the recovered Hop is recharged), and the commit count
+moves by exactly the review's own artifact commit. This is R-3's mechanism
+reused, as the dossier says, not re-implemented here.
+
+*K3 to K6.* `decisions.adoc` records the 2026-12-04 ratification and quotes
+K6's maintainer wording verbatim, including the restart-safety definition,
+the SonarQube example, the "no integrations" statement and the ownership
+guideline. K4's "no adoption, refusal and manual salvage, an economic
+decision" and K5's accepted limits (process group plus liveness lock, trusted
+consumer-provided checks, no all-descendants guarantee, no containment or
+PID-namespace work derived) are stated as decided rather than provisional, in
+`decisions.adoc`, `r3-implementation.adoc`, `implementation-status.adoc`,
+`hop_journal.py`'s module contract and planner comments, and the technical
+model. K5's limit is now stated before the mechanism in its own section,
+which is the right order.
+
+*No unjustified guarantee found beyond B-3.* I searched the R-3/S-4 surfaces
+for a claim that every descendant is stopped or that evidence reruns are
+generally safe: `evidence.py`, `evidence_supervisor.py`, `hop_journal.py`,
+`slice4.py`, `reducer.py`'s recovery predicates, `frontdoor/lifecycle.py`'s
+class and preview, the technical-model section and both skill files. None
+claims it. The one strong-sounding sentence that remains — the skill's
+"a descendant that left its process group *and* closed every inherited
+descriptor is the one case a live command can still hide from it" — is
+derived from the two signals that exist and is therefore justified. Scenario
+(d)'s assertion that the orphaned evidence process dies is a test of the
+supervisor's own group kill, not a descendant guarantee; R-3's `escape`
+scenario still covers the residue. No code in this slice implements more
+than K3 to K6 require: the diff adds a literal and three table entries.
+
+*Simplicity.* Proportionate. The slice adds one closed literal, three table
+entries, two help strings and text; it adds no state, no field, no flag and
+no new failure mode, and it explicitly declines to touch `model.py`,
+`serialization.py`, `reducer.py` or `prompt.py`. I looked for a materially
+simpler alternative (deriving `v2` from `v1`; a shared phase builder; a
+fifth repair phase) and consider the committed shape the better of them for
+the reasons the docstring and plan 5.3 give.
+
+=== Non-blocking observations
+
+. `r3-implementation.adoc` still says, in present tense, "No program offers
+  this. `robust@v2` is S-4" and "no offered program declares the key"
+  (lines 152 and 342). As a point-in-time report of what R-3 built this is
+  defensible provenance, and the slice did update the statements that
+  concerned decision status; a short "as of R-3" qualifier would remove the
+  last ambiguity.
+. `docs/backlog/postbeta_plan_p1_adr_and_hardening.adoc:212` quotes the old
+  refusal string "only the closed simple@v1 and robust@v1 programs". Outside
+  this WorkItem's scope; worth adding to the slice's "Reported, not made"
+  list beside the ADR, Semantic Model, Operator Manual and FTR entries it
+  already names.
+. `stops-and-evidence.md` leads its K6 sentence with "An evidence command may
+  be killed and resumed any number of times on any HEAD of the Run" before
+  the restart-safety contract. Accurate as a statement of what WFC may do,
+  but the ratified wording puts the consumer's obligation first; reversing
+  the clause order would read closer to the decision.
+. `frontdoor/config.py:50`'s migration message names phase names "for
+  robust@v1". The names are identical under `robust@v2`, so nothing is wrong
+  today; if a later revision changes a phase name, that string is the one to
+  revisit.
+
+=== Evidence and reproduction
+
+Agent-side exploratory only; `pytest` is not installed in the review shell
+and there is no network to install it from, so the committed suites could not
+be executed as suites. Every claim above was instead produced by driving the
+real, unmodified package from scripts in the repository's gitignored `tmp/`
+scratch space (`tmp/review_check_unit.py`, `tmp/review_check_e2e.py`,
+`tmp/review_check_e2e_d.py`, `tmp/review_check_skill.py`, none committed):
+22 unit-level checks of the literal, its compilation, admission, route
+reservation and the `v1` digests (all passing); scenarios (a), (b), (c) and
+(d) driven once each through `frontdoor.lifecycle`; and the skill guards
+re-measured from the shipped files. The Coordinator's own gates remain the
+authoritative run; B-1 and B-2 are predictions about them, derived from the
+same constants and the same production code path the tests use.
