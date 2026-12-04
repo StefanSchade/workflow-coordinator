@@ -1,0 +1,513 @@
+= Evidence recovery v2 with provider-boundary B: independent feature-level review
+
+An independent review of the whole feature as it stands in this checkout:
+everything between `main` (`478f65a3`) and `233dd7b3`, that is the slices S-1,
+S-2, R-1, R-2, S-3, R-3 and S-4, the journal hardening, and the merged
+provider-boundary work B. The subject is the architecture, the interplay of the
+slices and the resulting overall properties, not the last slice. This record
+changes no product code, test or governance file.
+
+WorkItem:: `WI-WFC-EVIDENCE-RECOVERY-FEATURE-REVIEW-001`
+Run and Hop:: `RUN-42aec642ba5a4955974c96793a16dbf1`, `H001`
+Invocation:: `INV-4255acc91b3849a69d13a7821438308d`
+Base HEAD:: `233dd7b3`
+Authority:: informative. A review record, not a contract. It opens no
+Coordinator Finding; the two blocking items below are review results for the
+maintainer's integration decision.
+
+Line numbers refer to the base HEAD. Where a line drifts, the named symbol
+governs.
+
+== Verdict
+
+*Ready for main after the two blocking findings below are resolved.* Not ready
+as it stands.
+
+. *B1 (high).* `wfc resume` cannot complete an engine-killed accepted Hop when
+  that Hop is not the first Hop of the Run and made a commit. The attempt does
+  not refuse cleanly: it converts the Run into a human stop from which the
+  product offers no recovery. This is the feature's headline case, and its two
+  end-to-end kill tests both kill the first Hop only.
+. *B2 (medium).* The Operator Manual was not updated. It still states two
+  programs and two recovery classes, and the consumer contract that K5 and K6
+  were ratified on is stated in no normative consumer-facing document.
+
+Everything else examined holds under the ratified limits or is a non-blocking
+observation. The architecture is coherent and the invariants against a second
+provider execution, a second commit, a second charge and a second reduction
+hold by code reading. B is ready with its three known limits.
+
+== Method and limits of this review
+
+Read in full: `decisions.adoc`, `implementation-status.adoc`,
+`persistence-checkpoint.adoc`, the dossier README of B, sections 5 and 6 of the
+architecture plan, `hop_journal.py`, `evidence_supervisor.py`, `slice4.py`, and
+the complete diff against `main` of `evidence.py`, `vertical.py`, `reducer.py`,
+`operator.py`, `frontdoor/lifecycle.py`, `git_facts.py`, `commissioning.py`,
+`serialization.py`, `model.py`, `persistence.py`, `execution_boundary.py`,
+`execution_launcher.py`, the smaller Front Door modules, the Operator Manual and
+the three skill reference files. Read in the parts cited: the technical model
+section, `frontdoor/preservation.py`, the end-to-end test modules and the test
+lists of the planner and lifecycle tests. The slice reviews were consulted
+selectively, not re-read in full.
+
+*No test and no product code was executed.* The agent shell refused to run
+`pytest`; the refusal was not worked around. Every statement below is therefore
+code reading, and B1 in particular is a traced path with a reproduction recipe,
+not an observed failure. Where a statement rests on a test, it rests on reading
+that test, not on a run of it. The one command executed in the agent shell was
+`make docs-render`, which passed for all 726 files including this one; that is
+an exploratory check, not Coordinator-trusted evidence.
+
+== Blocking findings
+
+=== B1: resume after an engine kill fails for every committing Hop after the first
+
+Severity:: high. The primary recovery case fails for most Hops of `robust@v2`,
+and the failed attempt mutates the Run into a state with no product recovery.
+
+*The state.* The engine is killed while an evidence command of Hop N runs, N
+greater than 1, after that Hop's trusted commit. On disk: `run.json` is the
+pre-Hop Run (`READY`, `hop_used` N-1, `current_head` the marker's base),
+`dispatch.json` names Hop N, the journal holds `hop_accepted`, `commit_observed`
+and `evidence_attempt_started`, and live HEAD is the Hop's commit. In
+`robust@v2` a Hop normally commits (the Worker's change or the required review
+artifact), so this is nearly every kill during evidence except in the first
+Hop. A later Hop that made no commit is not affected, because live HEAD then
+still equals the recorded one.
+
+*The trace.*
+
+. `wfc resume --preview` and `wfc resume` both reach `plan_hop_recovery`, which
+  returns `complete_accepted` for this state (`hop_journal.py:1641-1662`,
+  `1665-1678`). The preview prints "would proceed".
+. The Front Door launches the continuation at the recorded commit
+  (`frontdoor/lifecycle.py:1697`).
+. `_continue_existing_run` admits the state through the exception written for
+  exactly this case, an uncharged accepted Hop whose Run still records the base
+  HEAD (`operator.py:2309-2322`).
+. `run_serial_hops` enters its dispatch loop, because the Run is `READY`, not
+  pending (`operator.py:1237-1250`). The pre-loop completion step covers the
+  pending shape only.
+. For `hop_used` greater than zero the loop first validates
+  `preflight_hop(expected_head=run.current_head)` (`operator.py:1253-1261`).
+  `run.current_head` is the marker's base and live HEAD is the Hop's commit, so
+  `preflight_hop` raises "unexpected HEAD movement" (`git_facts.py:647-648`).
+. The handler calls `stop_continuation("inter_hop_git_validation_failed", ...)`,
+  which writes `run.json` as `AWAITING_HUMAN` (`operator.py:1262-1266`,
+  `1210-1228`). `run_real_one_hop`, the only caller of the completion for this
+  shape (`slice4.py:765-778`), is never reached.
+. Every later resume is refused by the planner, because the Run is no longer at
+  a dispatch boundary (`hop_journal.py:1646-1650`). The accepted result, the
+  review artifact's routing and any Finding delta are lost to the workflow; the
+  commit stays in Git; salvage is the only way on.
+
+For the first Hop the validation is skipped (`if run.hop_used:`), which is why
+the existing tests pass.
+
+*Why the tests do not see it.* Both real-kill tests kill the first Hop and
+assert it: `before.hop_used == 0`
+(`tests/unit/test_hop_completion_lifecycle.py:664`,
+`tests/integration/test_robust_v2_e2e_fake_provider.py:481`). The planner test
+for the uncharged shape is pure and stops at the plan. No test kills the engine
+during a review Hop or a repair Hop, which the plan names as the case of
+largest value (section 5.3).
+
+*Consequences beyond the failure itself.* The preview and the act disagree. The
+lifecycle reports "mechanically recovered (hop_completion); classified:
+awaiting_human" and records a performed recovery. The technical model's
+"a named refusal that mutates nothing" does not hold here. The installable
+skill instructs a Level-1 agent to resume exactly this state
+(`stops-and-evidence.md:78`).
+
+*Reproduction.* Copy
+`test_a_real_engine_kill_during_worker_evidence_is_completed_by_resume`, set
+the behaviour plan to `pass`, `pass`, `hang`, `pass` so the kill lands in the
+`broad_review` evidence, and resume. Expected by this trace:
+`resumed.classification == "awaiting_human"`, stop reason
+`inter_hop_git_validation_failed`, marker still present, one provider call
+short of completion.
+
+*Minimal remedy.*
+
+. In `run_serial_hops`, complete an uncharged accepted Hop before the dispatch
+  loop, beside the existing pending branch: when `dispatch.json` exists and
+  `hop_completion_admitted` holds, call `complete_accepted_hop` and treat
+  `HopCompletionNotApplicable` as "fall through". The branch in
+  `run_real_one_hop` can stay as a second line.
+. Add the end-to-end kill test above for a review Hop and one for a repair
+  Hop, and assert on a refused completion that `run.json` is byte-identical.
+
+The same change removes two side effects of today's in-loop placement, which
+are not findings on their own: for this shape the loop derives the provider
+boundary grant, runs the boundary preflight and creates a provider channel
+directory for an invocation that never happens (`operator.py:1351-1382`),
+although completing a Hop invokes no provider.
+
+=== B2: the Operator Manual contradicts the product and does not state the consumer contract
+
+Severity:: medium; blocking for main because it is a ratified condition and a
+repository rule, and cheap to resolve.
+
+*Evidence.* The Operator Manual's only changes in this range concern B. For
+evidence recovery it is unchanged and now wrong:
+
+* `ch02_commissioning/02_authoring.adoc:67`: "The product compiler supports
+  `robust@v1` and `simple@v1`". The compiler also supports `robust@v2`
+  (`frontdoor/request.py:26`).
+* `ch06_recovery/01_outcomes.adoc:73`: same-Run resume "for exactly *two*
+  mechanically" recoverable classes. There are three
+  (`frontdoor/lifecycle.py:231`).
+* `ch09_consumer_quickstart/01_quickstart.adoc:680` and
+  `04_tutorial_stops.adoc:204`: "the two recovery classes".
+* No occurrence anywhere in the manual of `robust@v2`,
+  `hop_completion_pending`, `evidence_inconclusive`, "restart safe", the
+  liveness lock or `supervisor_setup_failed`.
+
+The installable skill, by contrast, states three classes and offers
+`robust@v2` (`stops-and-evidence.md:86`, `commission.md:49-50`). Product, skill
+and manual therefore disagree, against the dossier's own acceptance condition
+that they be consistent (`implementation-status.adoc`, "Ergänzungen für spätere
+Abnahmen") and against `docs/ai_info/doc_conventions.adoc`, "Update
+documentation with behavior".
+
+*The ratified part.* K6 is ratified as a *documented* consumer contract, and K5
+says its limit is "zu kommunizieren, nicht zu verschweigen". Today the K6
+contract reaches a consumer in one sentence of a skill reference file; the K5
+responsibility of the consumer (no process left behind) reaches a consumer
+nowhere. Both are stated well in the technical model
+(`03_reduction_git_evidence.adoc:472-504`), which is a draft explanation of
+mechanisms, not the document a consumer authoring evidence commands reads.
+
+*Minimal remedy.* Within one documentation WorkItem:
+
+. State the evidence-command contract where evidence commands are authored
+  (chapter 2 or 4): restart safe in the ratified wording, not required to be
+  idempotent, side-effect free or deterministic; the command must leave no
+  process behind; WFC cannot detect a violation; no Commission field declares
+  it.
+. Add `robust@v2` to the program description, and the third class, the pending
+  state and its preview to `ch06_recovery/01_outcomes.adoc`; correct the three
+  "two classes" passages.
+. Name `supervisor_setup_failed` and the dispatch refusal of observation N1 in
+  `ch07_diagnostics/02_failure_modes.adoc`.
+
+== Non-blocking observations
+
+=== N1: a process left behind by one Hop's evidence ends a `robust@v2` Run at the next dispatch
+
+Severity:: medium. Inside the ratified K5 limit, but untested and with a worse
+end state than the texts suggest.
+
+The engine takes the liveness lock at every Hop. If it cannot, a phase that
+declares `reconcile` refuses before dispatch (`slice4.py:1006-1012`). After a
+normally exiting evidence command the process group is not ended
+(`evidence.py:686` signals only when the leader still runs), so any descendant
+that outlives its command and kept the inherited descriptor holds the lock when
+the next Hop starts milliseconds later. Under `robust@v2` every phase declares
+`reconcile`.
+
+The refusal is raised as an exception out of the dispatch loop. The engine
+exits with an operator error; `run.json` stays `READY` and the marker is
+removed. The Front Door classifies that `interrupted`, and no recovery class
+admits it, so the Run cannot continue. Under `robust@v1` the same leftover
+process is harmless. The baseline probe cannot reveal the problem in advance,
+because it runs without a descriptor.
+
+No test exercises this branch: no test holds the lock and then dispatches a
+Hop.
+
+This is the consumer's responsibility under K5, and the mechanism is described
+in the technical model (`03_reduction_git_evidence.adoc:506-519`). Suggested,
+in order of cost: state the consequence in the consumer contract of B2; add
+one test of the branch and its end state; turn the raised refusal into a
+recorded human stop so the Run is not left `interrupted`. A decision for the
+maintainer before the skill recommends `robust@v2` as the preferred program
+(`commission.md:155`).
+
+=== N2: "every refusal is raised before the first write" is not true for the uncharged shape
+
+Severity:: low.
+
+For an uncharged accepted Hop, `complete_accepted_hop` first writes the
+normalized pending Run (`slice4.py:427-458`) and only afterwards can refuse:
+`resume_pending_hop` (`459-464`), a recorded Observation that does not match
+its prepared command (`483-491`), and the liveness lock (`504-509`). The state
+left is the valid charged pending shape, so nothing is lost, but three texts
+promise byte identity: the docstrings at `slice4.py:97-105` and `320-322`, and
+`03_reduction_git_evidence.adoc:468`. Correct the texts, or move the liveness
+probe before the normalization.
+
+=== N3: the watcher's readiness bound is a new source of a terminal stop under `v1`
+
+Severity:: low to medium.
+
+Every evidence command of every program, including the baseline probe, now
+needs a second Python interpreter to start and acknowledge within 2 seconds
+(`evidence_supervisor.py:72`); otherwise the Observation is
+`error`/`supervisor_setup_failed` (`evidence.py:614-628`). Under `v1` an
+`error` is the terminal mechanical stop that discards the accepted result. The
+fail-closed choice was demanded and accepted in the R-1 follow-up review, and
+the measurements there are on an idle host. On a loaded host, which is when
+evidence commands run, the bound is plausible to miss. Suggested: record it as
+a stated limit with the failure mode named in the manual; consider a larger
+bound, since the bound only matters when the watcher never starts.
+
+=== N4: the commit plan's content is written on every commit and read by nothing
+
+Severity:: low; unnecessary complexity under K4.
+
+Since K4 forbids adoption, the planner uses exactly one bit of the commit
+plan: whether it is null (`hop_journal.py:1679-1694`). The per-path state,
+mode, SHA-256 and byte count (`model.py` `CommitPlan` and `CommitPlanPath`,
+`git_facts.py` `_planned_path` and `commit_plan_for_intent`, four state
+constants) are computed by re-reading every committed file before every commit
+of every program and are never compared with anything. They serve a deferred
+extension that is explicitly undecided. Either reduce the record to "a commit
+was prepared" plus the subject, or state in the code that the content is
+unread provenance.
+
+=== N5: the resumed evidence row drops facts that exist nowhere else in that document
+
+Severity:: low.
+
+`publish_completion_evidence` replaces the Hop's row (`operator.py:1176-1208`).
+Its comment says the replaced facts "are not lost" because the journal keeps
+them. The journal keeps the attempts, not the provider side of the row: the
+persona digest, the binding, the timeout and the diagnostics reference are in
+neither the new row (`slice4.py:692-725`) nor the journal. For a Hop that
+reached the pending stop they survive at best in the archive made at that
+earlier classification, which was not checked here. For an engine-killed Hop there is
+also no usage record, although a provider ran (`operator.py:1455-1464` is never
+reached for that invocation); the technical model's "because no provider ran"
+(`03_reduction_git_evidence.adoc:530`) is wrong for that case.
+
+=== N6: dead ends that remain, each stated or to be stated
+
+Severity:: low; consistent with the limits.
+
+* An engine that dies between a reduction and the marker's retirement, or
+  between two Hops, leaves `interrupted` with no recovery class
+  (`finish_reduced` is named, not acted on). Stated in the technical model.
+* An engine that dies during the third, last allowed evidence attempt leaves a
+  pending Hop that every resume refuses (`hop_journal.py:1733-1738`). Stated in
+  the technical model as the reserved refusal; the consequence, salvage, is not
+  spelled out.
+* A journal write that fails after the commit charges the Hop as an uncertain
+  dispatch with a commit, which no class resumes. This is the K4 window and
+  applies to `v1` Runs too, as the checkpoint predicted.
+
+=== N7: two inaccurate sentences in the installable skill
+
+Severity:: low.
+
+* `commission.md:150-153`: a failing Worker-side gate is "a bounded,
+  Coordinator-reserved repair of the same Hop". It is a further Hop of the same
+  phase, charged against the Hop budget, as the end-to-end test asserts
+  (`hop_used == 3`). An agent sizing a budget is misled.
+* `stops-and-evidence.md:104-106`: an evidence command "may be killed and
+  resumed". Commands are run again from the start, never resumed; the ratified
+  wording is "a re-run after interruption".
+
+=== N8: the dossier's own status texts are stale
+
+Severity:: low.
+
+* `README.adoc`: status "offen", with no mention of S-1 to S-4 or B.
+* `implementation-status.adoc:18-20`: S-4 "wartet auf die unabhängige
+  Prüfung", while the S-4 broad and focused reviews accepted (`35f38024`,
+  `36be4717`). The same paragraph points to sections "unten" for S-1 to R-3;
+  sections exist for S-1, S-2, the journal and S-4 only.
+* `implementation-status.adoc`, last section: `robust@v1` and `simple@v1`
+  "byte- und verhaltensidentisch". The profile literals are byte-identical by
+  a golden digest, and routing is unchanged. Behaviour is not identical; see
+  the statement on `v1` below.
+
+=== N9: small code points
+
+Severity:: low.
+
+* `hop_journal.py:1224-1226`: a comment describing Git lock file names stands
+  above two unrelated trigger constants; the names live in `git_facts.py`.
+* `hop_journal.py:332`: a record whose payload has a matching digest but lacks
+  a key raises `KeyError`, not `JournalCorruptionError`. Not producible by a
+  crash. `slice4.py:355` and `operator.py:801` would let it escape as an
+  unnamed error; `frontdoor/lifecycle.py` catches it.
+* The reserved-route check exists three times (`reducer.py:2115`, `2788`,
+  `prompt.py:142`), as the S-2 review already noted.
+
+== Statement on each review criterion
+
+Architectural coherence:: Holds. The separation is clean and kept: `run.json`
+for reduced state, the marker for "dispatched and owed", the journal for the
+in-flight facts of one Hop, Git for content. The planner is pure and the
+boundary re-observes before acting. One seam is weak: the completion of an
+uncharged Hop is reached through the dispatch loop instead of before it, which
+is the cause of B1.
+
+Cross-slice invariants:: Hold by reading. S-2's reserved route cannot be
+selected by an agent (excluded from permitted routes and the prompt, preempted
+if forged). R-2's write-ahead order is the order `vertical.run_one_hop`
+performs: accepted before the first Git mutation (`git_facts.py:945`), commit
+before the first spawn (`vertical.py:540`), each Observation before the next
+spawn. S-3 reads the same journal an uninterrupted Run now reads. R-3 consumes
+only what R-2 wrote, under D17's gate. S-4 is a new literal beside untouched
+ones. R-1's process group and R-3's liveness lock are independent signals and
+neither receives the ownership lock.
+
+Crash consistency and recovery semantics:: The design is consistent for process
+death in every window examined. The implementation is not, in one window: B1.
+Apart from B1, each crash point leaves either the earlier resumable state or a
+named refusal; the remaining dead ends are listed in N6.
+
+Trust and governance properties:: Preserved. Git is written only by
+`trusted_commit`, and the recovery path never calls it. Evidence is run only
+from the Commission's prepared commands, and a recorded attempt is reused only
+on the HEAD it names and after boundary validation against the prepared
+command. Independent review is unchanged: both review phases of `robust@v2`
+keep their gate, their Finding authority and their own evidence, and a stored
+review result is reduced by the unchanged `reduce_result`. The journal is
+created owner-only and reaches only the Evidence repository. Its digests
+detect corruption, not tampering; its standing equals that of `run.json`, and
+the texts do not claim more. B's mount category stays read-only and narrower
+than the authentication mount, and refuses the home directory, `~/.local`,
+provider configuration names and any path overlapping the repository.
+
+Duplicate provider executions or commits:: None found. The completion path
+constructs no adapter and no commit. A marker without a journal record is
+charged as uncertain exactly as before. A charged uncertain Hop is never
+converted. `record_hop` refuses a duplicate Hop id. A conclusive attempt is
+never run again, and the attempt cap is counted from records written before
+each spawn.
+
+Test coverage and end-to-end qualification:: Real, but narrower than claimed.
+The end-to-end tests drive the real Front Door, the real engine as a
+subprocess, real Git, a real shell evidence command and a real `SIGKILL`; only
+the provider is a fixture, and its call count is asserted. That is not
+shape-only. The gaps: no kill after the first Hop (B1); no kill during a
+review or repair Hop; no kill during a resumed attempt; no test of the
+dispatch-time liveness refusal (N1); the two windows produced by writing
+journal records directly are declared as such. A failing archive or audit step
+after a resume would not fail these tests, because they assert the
+classification only.
+
+Unnecessary complexity and structural weaknesses:: Proportionate overall, with
+three exceptions: the unread commit plan (N4), the readiness handshake of the
+watcher with its fail-closed coupling to every program (N3), and the two entry
+points into the completion (B1). The journal's framing and locking is heavy but
+shared with the lifecycle journal and justified by the defects the hardening
+found.
+
+Integration readiness:: Not yet. B1 must be fixed and proven by a test. B2 must
+be resolved. After that the feature can go to main; N1 deserves a maintainer
+decision first.
+
+== Statement on the ratified limits K3 to K6
+
+K3, process death only:: Kept consistently. The code claims call order only
+(`hop_journal.py:71-81`), the technical model repeats it
+(`03_reduction_git_evidence.adoc:533-539`), no Git durability setting is
+changed, and a `commit_observed` record naming a lost commit is refused by the
+planner's HEAD comparison. No text reviewed promises power-loss consistency.
+
+K4, no adoption:: Kept. A prepared commit without `commit_observed` is refused
+whatever Git shows (`hop_journal.py:1686-1694`); no adoption or re-commit code
+exists. The texts say refusal and salvage. The only excess is the unread plan
+content (N4).
+
+K5, process group plus liveness lock:: Kept, and not exceeded. No namespace or
+containment work exists. The residue is printed by the preview and stated in
+the technical model and the skill. The watcher is the death coupling the
+checkpoint required for the process group, not a general supervisor; its
+strictness is N3. Not kept: the instruction to communicate the consumer's
+responsibility (B2), and the cost of a violation is larger than stated (N1).
+No text promises that all descendants are dead.
+
+K6, restart safe:: Kept in code: no Commission field, no `never_repeat`
+attribute, re-runs only under an explicit `wfc resume` whose preview names the
+commands. Kept in wording in the code comments and the technical model. Not
+kept: the "documented consumer contract" has no normative home (B2), and the
+skill says "resumed" where the contract says re-run (N7). No text demands
+idempotent or side-effect-free commands.
+
+The guideline:: WFC owns the recovery of its own execution state and nothing
+beyond it. Nothing reviewed makes WFC a process supervisor for the consumer's
+commands or coordinates an external effect.
+
+== B: known and accepted limits
+
+Reported as limits, not as findings: no authenticated live provider Hop has run
+through the new boundary; a narrow window remains between the last identity
+check and `exec`, because `build_argv` walks the symlink chain again after
+`validate`; and no Run-wide pinning exists, since each invocation derives and
+checks the executable afresh. The texts state all three and claim none closed.
+Beyond them, the derivation is narrow as described: the entry's own symlink
+chain, one shebang interpreter, one enclosing npm package directory, each
+passed through the same guardrails as an operator-named entry.
+
+== Dossier claims checked against the code
+
+[cols="5,2,5",options="header"]
+|===
+|Claim |Result |Basis
+
+|Five record kinds, no verdict stored
+|holds
+|`hop_journal.py:540-546`; completion carries counts only
+
+|The journal is written for every Run and changes no `v1` artifact byte
+|holds for bytes
+|`slice4.py:982-990`; the liveness file is new and unarchived
+
+|No adoption and no re-commit code exists
+|holds
+|no `trusted_commit` call in `complete_accepted_hop`
+
+|Completion makes no agent call, no commit and no further charge
+|holds
+|`slice4.py:307-619`
+
+|A named refusal mutates nothing
+|does not hold in two cases
+|B1; N2
+
+|E1, a Front-Door-launched engine killed during evidence and resumed, is proven
+end to end
+|holds for the first Hop only
+|B1
+
+|`robust@v1` and `simple@v1` are byte- and behaviour-identical
+|bytes hold; behaviour overstated
+|next section
+
+|Skill, product and documentation are consistent
+|does not hold
+|B2
+
+|S-4 awaits independent review
+|stale
+|N8
+|===
+
+== `robust@v1` and `simple@v1`
+
+The program literals are untouched and pinned by a golden digest
+(`tests/unit/test_robust_v2_program.py:53-54`). Routing is preserved: the
+rewritten failure-route lookup in `reduce_result` is equivalent for every phase
+without the new keys, `hop_completion_admitted` is false for both programs, and
+the new recovery class is out of scope for them.
+
+Engine-wide changes nevertheless reach both programs, and the technical model
+says so where the dossier says "identical":
+
+* Evidence commands run in their own session and process group and no longer
+  receive a terminal interrupt directly.
+* A command whose watcher cannot be confirmed is an `error` (N3).
+* Timeouts and signals now carry the bounded untrusted tail.
+* Every Hop writes journal records; a failed write stops a Hop that would have
+  continued.
+* After a restart the next Hop's context includes the failed gate, read from
+  the journal; a journal that cannot serve it stops the continuation.
+
+None of these changes a route, a status or an authority. They are behaviour
+changes of the engine and belong in the manual's failure modes (B2).
