@@ -126,6 +126,11 @@ def _watcher_is_ready(ack_read: int) -> bool:
     or was reaped before writing), and a read error are all "not ready" --
     none of them tell a caller whether the group is actually watched, so
     none of them may be treated as success.
+
+    ``select.select`` raises ``ValueError`` rather than ``OSError`` when a
+    descriptor is at or beyond ``FD_SETSIZE`` -- a resource-exhaustion shape
+    (many descriptors already open) that must still fail closed, not raise
+    out of ``start``.
     """
 
     try:
@@ -133,7 +138,7 @@ def _watcher_is_ready(ack_read: int) -> bool:
         if not ready:
             return False
         return os.read(ack_read, 1) == _ACK_BYTE
-    except OSError:
+    except (OSError, ValueError):
         return False
 
 

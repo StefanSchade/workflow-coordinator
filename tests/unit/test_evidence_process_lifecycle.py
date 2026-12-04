@@ -583,6 +583,41 @@ def test_supervisor_start_returns_none_and_reaps_a_watcher_that_dies_before_the_
     )
 
 
+def test_supervisor_start_fails_closed_when_readiness_select_raises_value_error(monkeypatch):
+    """A resource-exhaustion shape distinct from ``Popen`` itself failing:
+    enough descriptors already open that the acknowledgement descriptor sits
+    at or beyond ``FD_SETSIZE`` makes ``select.select`` raise ``ValueError``,
+    not ``OSError``. ``start`` must still fail closed and reap the watcher it
+    already spawned rather than let the ``ValueError`` escape uncaught.
+    """
+
+    spawned: list[subprocess.Popen[bytes]] = []
+    real_popen = evidence_supervisor.subprocess.Popen
+
+    def capturing_popen(*args, **kwargs):
+        process = real_popen(*args, **kwargs)
+        spawned.append(process)
+        return process
+
+    def raises_value_error(*args, **kwargs):
+        raise ValueError("filedescriptor out of range in select()")
+
+    monkeypatch.setattr(evidence_supervisor.subprocess, "Popen", capturing_popen)
+    monkeypatch.setattr(evidence_supervisor.select, "select", raises_value_error)
+
+    started = time.monotonic()
+    supervisor = evidence_supervisor.start(os.getpid())
+    elapsed = time.monotonic() - started
+
+    assert supervisor is None
+    assert elapsed < 5, "a readiness check that cannot even select() must fail immediately"
+    assert len(spawned) == 1
+    spawned[0].wait(timeout=5)
+    assert spawned[0].poll() is not None, (
+        "a watcher left unconfirmed by a ValueError from select() must still be reaped"
+    )
+
+
 def test_observe_fails_closed_and_ends_a_sigterm_ignoring_group_when_supervisor_setup_fails(
     tmp_path, monkeypatch
 ):
