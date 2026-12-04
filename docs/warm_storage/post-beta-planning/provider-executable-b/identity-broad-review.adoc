@@ -1,0 +1,359 @@
+= Broad review: provider identity across preparation and launch
+:toc:
+:toclevels: 2
+
+Authority:: informative review record. No acceptance, no integration
+authority. Independent acceptance and product closure are the maintainer's.
+
+Owns:: the independent Broad Review verdicts for
+`WI-WFC-PROVIDER-BOUNDARY-005` (checked-to-executed provider identity).
+
+== H002 -- initial broad review: accept
+
+H002 reviewed the whole product of `WI-WFC-PROVIDER-BOUNDARY-005` in Run
+`RUN-36fda330bc354f258a3ff734bd7e18a7`: Commission baseline
+`1d3aac629b2db7c7d81832dda7e29eb972af3866` through the H001 commit
+`48487c542090bf03a333ffeaa2aaeea3ec7adfcd`, against the accepted
+`WI-WFC-PROVIDER-BOUNDARY-004` product and its two prior independent reviews
+in this directory (`broad-review-004.adoc`, `focused-review-004.adoc`).
+Verdict is *accept*; the route is `accept`. No blocking finding.
+
+The Commission asked for one bounded thing: close the coverage gap the H009
+broad review named itself -- "No committed test repoints a
+provider-executable symlink between validation and launch"
+(`broad-review-004.adoc`, _Non-blocking observations_) -- with deterministic
+regressions for symlink retargeting and same-path replacement at the actual
+Front-Door-to-operator and mount/dispatch boundaries, and to distinguish
+which layer pins what.
+
+H001 did exactly that and nothing else: 373 added lines across four test
+files, no deletions, no production code. That is the right shape. H009 had
+already reproduced the property directly and classified it as a coverage gap
+rather than a defect; this review re-derived the same conclusion
+independently, from the code, before reading the candidate's own reasoning,
+and then re-ran the candidate's unit-level cases against the real, unmocked
+modules.
+
+[source,text]
+----
+tests/integration/test_execution_boundary_bwrap.py       | 105 ++++++++++
+tests/unit/test_execution_boundary_config.py             | 100 ++++++++++
+tests/unit/test_execution_boundary_dispatch_preflight.py | 109 +++++++++++
+tests/unit/test_lifecycle_controller.py                  |  59 ++++++
+4 files changed, 373 insertions(+)
+----
+
+=== Which layer pins what
+
+The Commission asked for this distinction explicitly. Reproduced here
+against the code, not taken from the candidate's report.
+
+[cols="1,3",options="header"]
+|===
+|Layer |What it actually pins
+
+|Front Door, `frontdoor.lifecycle._do_prelaunch`
+|Resolves `--executable` once (`_resolve_executable`) and hashes the file's
+*content* at that one resolved path (`executable_sha256`). Two branches, and
+they differ: an argument that is absolute or contains a separator is fully
+dereferenced through `Path.resolve()`, so the pinned path is the real target;
+a bare name goes through `shutil.which`, so the pinned path may itself still
+be a symlink -- but `read_bytes()` follows it, so the pin is still over
+content.
+
+|Front Door, `_verify_identities_unchanged`
+|Re-hashes that same pinned path immediately before each launch and refuses
+with classification `refused_identity_changed` on any difference. This is the
+only *identity* check in the system; everything below it is path policy.
+
+|Front Door to operator, `_engine_argv`
+|Hands the engine `--executable <prelaunch.executable_path>` -- the pinned
+path, never the operator-facing argument. So the operator never re-resolves
+the name the operator typed.
+
+|Operator, `operator.run_serial_hops`
+|Resolves the executable exactly once per Hop and passes that one resolution
+both to `derive_boundary_grant` (the automatic grant) and to
+`_preflight_boundary`. Unchanged from H009's reproduction K.
+
+|Operator preflight, `_preflight_boundary`
+|*Reachability only*: whether the resolved executable is covered by the
+grant's chain-walk (`provider_executable_targets`). It is not a policy gate
+and not a pin -- see the reproduction below, where a retarget into the
+repository passes preflight and is refused later.
+
+|Mount/dispatch, `execution_boundary.validate` via `_revalidated`
+|Re-walks every entry's symlink chain from scratch at `validate_grant`,
+`build_argv` and `run`, and applies the full path policy (repository
+overlap, system-mount overlap, broad-location refusal, canonical directory
+components) to the entry, every hop and the final target. Fail-closed by
+name.
+
+|What the kernel executes
+|`build_argv` recreates the entry as `--symlink <current final target>
+<entry>` and read-only binds the final target at its own real path. So the
+process execs whatever the entry resolves to *at the last walk* -- which is
+why that walk, not the first one, is what has to be correct.
+
+|Unavoidable race
+|The in-process window between `build_argv`'s own final chain walk and
+`bwrap`'s `exec`. Sub-millisecond, not closable without carrying the walked
+chain in `ValidatedBoundary` (or an fd-based bind), accepted at
+`WI-WFC-PROVIDER-BOUNDARY-003` H005 and reconfirmed non-blocking at H009.
+Not reopened here, and not newly introduced.
+|===
+
+The net property, stated without overclaiming: *content identity is pinned
+once, at the Front Door, over one path, and re-verified before launch.*
+Everything the boundary layer does with a retarget is path policy, and the
+candidate's own tests say so rather than implying otherwise. That matters,
+because the Commission warned against equating "the new target is an allowed
+path" with "the new target is the identity previously checked" -- and the
+candidate does not make that equation anywhere, in code or in prose.
+
+=== Independent reproduction
+
+`pytest` is absent in this agent shell, so the committed test *bodies* were
+re-executed by extracting them into disposable `python3 -I` scripts that
+import the real `workflow_coordinator` modules unmodified (no stubs beyond
+the two the committed dispatch cases already declare). The scripts were
+removed afterwards and are not committed. Six of the nine new cases are
+reachable this way; all six passed, and four additional probes of my own
+were run beyond what the candidate asserts.
+
+*Mount/dispatch layer* (`tests/unit/test_execution_boundary_config.py`),
+all three committed cases pass:
+
+* Retarget to an admissible target between `validate()` and `build_argv()`:
+  the argv carries `--ro-bind <v2> <v2>` and `--symlink <v2> <entry>`. My own
+  stronger probe -- that the swapped-away `v1` path does not appear as a
+  *substring* of any argv token, not merely as an unequal token -- also
+  holds. No residual bind of the stale target is left behind.
+* Retarget into the repository: refused at `build_argv()` with "provider
+  executable path overlaps the repository".
+* Same-path content replacement: bound by path, new content present. The
+  committed case documents this as the layering boundary rather than
+  asserting it as a guarantee, which is the honest framing.
+
+Two probes beyond the candidate's set, both fail-closed:
+
+[source,text]
+----
+retarget at the whole home directory ->
+  provider executable path must not be the whole home directory or ~/.local
+retarget at a now-missing target ->
+  provider executable path cannot be inspected: <...>/install/gone
+----
+
+*Operator seam*
+(`tests/unit/test_execution_boundary_dispatch_preflight.py`): the committed
+"preflight passing does not freeze what is later bound" case passes -- after
+`_preflight_boundary` has passed on the original resolution, the retargeted
+entry is what `build_argv` binds.
+
+My own probe of the second committed case found something worth recording,
+non-blocking: the refusal in
+`test_preflight_boundary_passing_does_not_prevent_build_argv_from_refusing_a_bad_retarget`
+comes from `execution_launcher.validate_grant`, not from
+`execution_boundary.build_argv`, because both calls sit inside the same
+`pytest.raises` block and `validate_grant` already calls
+`execution_boundary.validate`. The property the case exists for -- nothing
+unchecked is bound after preflight passed -- is genuinely proven, and
+`build_argv`'s own refusal is proven separately in
+`test_execution_boundary_config.py`. So this is imprecise attribution in a
+name and docstring, not missing coverage. See _Non-blocking observations_.
+
+A third probe answers a question the Commission asked directly, and the
+answer is the useful part of the layer table above:
+
+[source,text]
+----
+_preflight_boundary(grant, resolved_executable=entry) after the entry was
+repointed into the repository -> preflight did NOT refuse
+validate_grant(grant) on the same state -> refused:
+  provider executable path overlaps the repository
+----
+
+Preflight is a reachability check. The policy gate is the re-walk at
+`validate_grant`/`build_argv`/`run`. Nothing is launched between the two, so
+this is correct layering rather than a hole -- but it is worth having stated
+once, because "preflight passed" reads like a stronger guarantee than it is.
+
+*Front Door* (`tests/unit/test_lifecycle_controller.py`): the committed case
+passes against the real lifecycle controller, driven through a real
+disposable consumer repository and `wfc init`. The pinned path is
+`real_v1.resolve()`, the pinned digest is `real_v1`'s, retargeting the entry
+afterwards does not raise, and replacing content at the pinned path raises
+`refused_identity_changed`.
+
+Two probes of my own at this layer:
+
+* `_engine_argv` really does carry the pinned, dereferenced path
+  (`--executable <...>/real-v1.py`, not the entry). The committed case names
+  `_engine_argv` in its docstring but does not assert it; I verified it
+  directly and it holds. Recorded as a non-blocking observation.
+* The *bare-name* branch of `_resolve_executable` -- `--executable codex`
+  resolved through `shutil.which`, which does not dereference -- is not
+  covered by any committed case. I built it: the pinned path is the `PATH`
+  symlink entry itself, and retargeting that entry *is* refused, because
+  `read_bytes()` follows the link and the digest changes:
+
+[source,text]
+----
+pinned executable_path: <...>/bin/codexprobe   (the symlink entry)
+retarget of the PATH entry -> REFUSED: refused_identity_changed
+----
+
+So both branches are fail-closed, by two different mechanisms. That is the
+one place where I looked for a silent substitution and could have found one;
+there is none. It is, however, an uncovered branch -- recorded below.
+
+=== Acceptance criteria
+
+* *Deterministic regressions for retarget and same-path replacement across
+  the actual checks and launch* -- met. Nine cases across the four layers
+  the Commission asked to distinguish. Six replayed green here; the three
+  real-`bwrap` cases are Coordinator-owned (see _Evidence limits_).
+* *The selected checked identity cannot silently change* -- met, and
+  reproduced on every path I could construct: dereferenced branch (retarget
+  irrelevant, same-path replacement refused), bare-name branch (retarget
+  refused by digest), boundary layer (disallowed retarget refused by name,
+  admissible retarget bound only at its own freshly checked target). The one
+  residual is the named sub-millisecond `build_argv`-to-`exec` window, which
+  predates this Commission.
+* *Existing allowed updates remain available to new launches; no run-long
+  pin* -- met trivially and verifiably: no production code changed at all,
+  and `_do_prelaunch` re-resolves and re-hashes per Run. The retarget case
+  that binds the new target is the positive proof that a legitimate update
+  is not blocked.
+* *No broader implicit mounts* -- met. Production code untouched; the
+  retarget case asserts the new bind *and* the absence of the old one, and my
+  substring probe strengthens that.
+* *All gates and independent security review pass* -- the security review is
+  this record. The gates are Coordinator-owned; `lint` and `task-check`
+  cannot be run here (see below). `docs-render` was run for this artifact.
+* *Real host version smokes honestly recorded with limitations* -- met; see
+  below. The candidate did not claim independent repetition, and neither
+  does this record.
+
+=== Real Bubblewrap version smokes: retained, not repeated
+
+Retained verbatim from the operator record, as the Commission requires, with
+its provenance stated rather than implied. Using the candidate's automatic
+`BoundaryGrant` derivation, an empty explicit grant list and the actual host
+executables:
+
+[cols="1,1,1",options="header"]
+|===
+|Provider |Host executable |Result
+
+|Claude
+|`/home/stefan/.local/bin/claude`
+|`2.1.322`, exit 0
+
+|Codex
+|`/home/stefan/.nvm/versions/node/v22.23.2/bin/codex`
+|`codex-cli 0.172.0`, exit 0
+|===
+
+The automatically derived Codex grants were the `codex` entry, its Node
+executable and its `@openai/codex` package. Codex emitted a warning about
+read-only `PATH` aliases. Stated limitations, which this record does not
+soften: these were `--version` smokes. They read no credentials and
+exercised no authenticated provider work, so they evidence launchability of
+the real installations under the derived grant and nothing about a live
+provider Hop.
+
+*This review did not repeat them and does not claim to have.* Factually, in
+this session: both named host paths are outside this agent's filesystem view
+(`ls` reports "No such file or directory" for each, because `/home/stefan`
+is denied apart from the worktree), neither `claude` nor `codex` is on
+`PATH`, and executing `bwrap` requires an approval this session has no
+surface to obtain -- a probe
+(`bwrap --ro-bind /usr /usr ... -- /bin/true`) was denied before it ran.
+Judging the *credibility* of the record rather than reproducing it: the
+figures are internally consistent with the host documented elsewhere in this
+repository (`wfc_q2_requalification_record.adoc`: Claude Code 2.1.322,
+`codex-cli` 0.172.0 on the same machine), the Codex derivation named is
+exactly the three-resource shape `derive_required_provider_resources`
+produces for an npm-installed launcher on an nvm host, and the read-only
+`PATH`-alias warning is the expected symptom of a read-only bind of the
+launcher directory. Nothing in the record is inconsistent with the code.
+That is corroboration, not verification; the real-host smokes remain the
+maintainer's own evidence.
+
+=== Evidence limits
+
+Reported, not papered over. Each is a limitation of this agent shell, not a
+product finding:
+
+* `pytest` and `ruff` are absent (`importlib.util.find_spec` finds neither),
+  so `lint`, `format-check` and `task-check` were not run here and remain
+  Coordinator-owned trusted evidence. The committed unit-test bodies were
+  instead replayed as described above, which exercises the product code but
+  is not the gate.
+* Executing `bwrap` requires an unobtainable approval, so the three new
+  real-`bwrap` integration cases could not be run here. They follow the
+  established pattern of the five existing provider-executable cases in the
+  same module byte-for-byte in shape (same `validate(..., [Mount(None,
+  /tmp, SCRATCH)], provider_executable_paths=(entry,))` construction, same
+  `#!/bin/sh` fixtures under `tmp_path`), and that module has no `bwrap`
+  availability guard and is deselected nowhere, so a green `task-check`
+  means they actually executed. One of the three
+  (`..._retargeted_to_a_refused_location_fails_closed_before_dispatch`) in
+  fact refuses inside `run()`'s own revalidation before any `bwrap` process
+  starts, which I did verify here.
+* `docs-render` was run for this artifact (`scripts/wfc_docs_render.py`).
+
+=== Non-blocking observations
+
+None of these is a reproduced violation of an acceptance criterion, and none
+justifies a correction Hop on its own. H009's and H002/004's own carried
+observations still stand unchanged; this Commission touched no production
+code, so none of them moved.
+
+* `test_preflight_boundary_passing_does_not_prevent_build_argv_from_refusing_a_bad_retarget`
+  is named and documented for `build_argv`, but the refusal it observes is
+  raised by `validate_grant`, which sits in the same `pytest.raises` block
+  (reproduced above). Moving `validate_grant` out of the block would make
+  the case say what its name says, at the cost of one line.
+* The new Front-Door case names `_engine_argv` as part of the chain it
+  proves but asserts only `executable_path` and `executable_sha256`. The
+  `--executable` argument identity holds (verified directly above) and no
+  committed test anywhere asserts it; one assertion in this case would close
+  that, and it is the cheapest place to do it.
+* The bare-name branch of `_resolve_executable` (`shutil.which`, no
+  dereference) has no committed retarget regression, although it is the
+  ordinary `--executable codex` shape and pins a path that may itself be a
+  symlink. Behaviour is fail-closed (verified above, by digest rather than
+  by dereference), so this is coverage, not a defect -- but it is the same
+  *kind* of coverage gap H009 named, one branch over.
+* `_preflight_boundary` passing is weaker than it reads: reachability only,
+  no path policy (reproduced above). The docstring's "Named, fail-closed
+  checks" is true of what it does check; it does not say that the policy
+  gate is elsewhere. One clause would.
+* The two full chain walks per dispatch (`validate_grant`, then
+  `build_argv`) remain. Carrying the walked chain in `ValidatedBoundary` is
+  still the one change that would both remove a walk and give this category
+  a single enforcement point, and would shrink the named race as a side
+  effect. Out of this Commission's bounded scope; worth a maintainer
+  decision rather than a quiet refactor.
+
+=== Maintainability
+
+The right call here was to add no production code, and H001 made it. The
+required property already held by construction -- fresh revalidation at
+every bind and exec boundary, one-time content pinning at the Front Door --
+so the deliverable was the missing regression coverage, which is what was
+delivered. No new abstraction, no new state, no new trust boundary, no
+run-long pin, no safeguard added to defend against a hypothetical the
+existing invariants already cover. The nine cases are plain, each asserts
+one property and its fail-closed counterpart, and three of them deliberately
+document a layering boundary instead of asserting a guarantee that layer
+does not provide. The docstrings are long, but they carry the layer
+distinction the Commission asked for and point at each other rather than
+restating it; that is the cheaper place for it than a separate document.
+
+The only lasting-complexity item is the one already named above and at H009:
+two chain walks and two definitions of "view-visible". Neither was
+introduced here.
