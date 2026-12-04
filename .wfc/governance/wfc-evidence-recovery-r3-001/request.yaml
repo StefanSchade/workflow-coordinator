@@ -1,0 +1,148 @@
+authority_source: Maintainer authorized R-3 in the evidence-recovery self-development
+  mandate (2026-12-04) and chose robust with Opus worker, Sonnet focused reviewer
+  and Opus broad reviewer, reasoning high.
+commission_id: wfc-evidence-recovery-r3-001
+durable_artifacts:
+  broad_review:
+  - docs/warm_storage/post-beta-planning/evidence-recovery-v2/r3-broad-review.adoc
+  focused_review:
+  - docs/warm_storage/post-beta-planning/evidence-recovery-v2/r3-focused-review.adoc
+evidence:
+- argv:
+  - make
+  - lint
+  name: lint
+  timeout_seconds: 900
+- argv:
+  - make
+  - format-check
+  name: format-check
+  timeout_seconds: 900
+- argv:
+  - make
+  - test
+  name: task-check
+  timeout_seconds: 900
+- argv:
+  - make
+  - docs-render
+  name: docs-render
+  timeout_seconds: 900
+guidance:
+  path: .wfc/governance/repository-policy.md
+  source_commit: 9cdf85250dd3774eb0fa7c22725cdaa4a08f8fec
+max_autonomous_hops: 16
+personas:
+  independent_reviewer: Independently audit crash consistency, exactly-once guarantees,
+    fail-closed refusals, Git and journal reconciliation, liveness limits, compatibility
+    and security.
+  worker: Implement bounded, exactly-once Hop-completion recovery that fails closed,
+    without changing v1 semantics or enabling robust@v2.
+program:
+  id: robust
+  revision: v1
+schema_version: 1
+scope:
+- src/workflow_coordinator/reducer.py
+- src/workflow_coordinator/model.py
+- src/workflow_coordinator/serialization.py
+- src/workflow_coordinator/operator.py
+- src/workflow_coordinator/prompt.py
+- src/workflow_coordinator/persistence.py
+- src/workflow_coordinator/hop_journal.py
+- src/workflow_coordinator/vertical.py
+- src/workflow_coordinator/slice4.py
+- src/workflow_coordinator/evidence.py
+- src/workflow_coordinator/evidence_supervisor.py
+- src/workflow_coordinator/git_facts.py
+- src/workflow_coordinator/frontdoor/lifecycle.py
+- src/workflow_coordinator/frontdoor/audit.py
+- src/workflow_coordinator/frontdoor/report.py
+- src/workflow_coordinator/frontdoor/archive.py
+- src/workflow_coordinator/frontdoor/journal.py
+- tests/unit/test_reducer.py
+- tests/unit/test_hop_journal.py
+- tests/unit/test_slice4.py
+- tests/unit/test_slice3_vertical.py
+- tests/unit/test_operator.py
+- tests/unit/test_lifecycle_controller.py
+- tests/unit/test_lifecycle_crash_matrix.py
+- tests/unit/test_quiescent_interruption_lifecycle.py
+- tests/unit/test_quiescent_interruption_reducer.py
+- tests/unit/test_mechanical_recovery_lifecycle.py
+- tests/unit/test_evidence_process_lifecycle.py
+- tests/unit/test_evidence_recovery_characterization_s1.py
+- tests/unit/test_s3_restart_context.py
+- tests/unit/test_hop_completion_planner.py
+- tests/unit/test_hop_completion_reducer.py
+- tests/unit/test_hop_completion_lifecycle.py
+- docs/technical_model/ch02_current_mechanics/03_reduction_git_evidence.adoc
+- docs/warm_storage/post-beta-planning/evidence-recovery-v2/decisions.adoc
+- docs/warm_storage/post-beta-planning/evidence-recovery-v2/r3-implementation.adoc
+- docs/warm_storage/post-beta-planning/evidence-recovery-v2/r3-broad-review.adoc
+- docs/warm_storage/post-beta-planning/evidence-recovery-v2/r3-focused-review.adoc
+task:
+  acceptance: An interrupted Hop with a verifying journaled accepted result can be
+    completed by `wfc resume` exactly once without a second provider call, commit,
+    charge or reduction; every unsafe or doubtful state is refused by name without
+    mutation; preview states the decision and the residue; v1 programs and existing
+    recovery classes are unchanged; real kill/resume tests, the full coordinator gates
+    and independent security review pass; provisional decisions and limits are stated
+    accurately.
+  body: 'Implement R-3 of the evidence-recovery plan: bounded recovery of an interrupted
+    Hop whose accepted result was durably journaled, so that `wfc resume` can complete
+    it exactly once. Sources, in order of authority: this task; decisions.adoc and
+    persistence-checkpoint.adoc in docs/warm_storage/post-beta-planning/evidence-recovery-v2/
+    (K1 decided by the maintainer; K3-K6 see below); the architecture plan docs/warm_storage/post-beta-planning/wfc-evidence-reducer-architecture-plan.md
+    sections 5.7, 6, 7, 8 and 9.5-9.7; the integrated slices S-1, S-2, R-1, R-2 (hop_journal.py,
+    write-only so far), S-3 with their dossiers and review observations. The planner
+    is the pure `plan_hop_recovery` with the closed plan set none / finish_reduced
+    / charge_uncertain / complete_accepted / refuse; add the third pure recovery predicate
+    and class to `wfc resume` and `wfc resume --preview` (frontdoor/lifecycle.py),
+    the pending state `reconcile_required` with reason `hop_completion_pending`, the
+    pure reducer function that returns the Run to `running` for the pending Hop, `evidence_inconclusive`
+    handling and the capped attempt count (count of `evidence_attempt_started` records,
+    a Coordinator constant). Prove it with hand-built profiles and real process-kill
+    tests driven through `wfc resume`; no offered program declares `reconcile`, `robust@v1`
+    semantics, routing, run.json/dispatch.json meaning and existing recovery classes
+    stay unchanged, and robust@v2 is NOT part of this task (S-4).
+
+
+    Safety rules that are not negotiable: never a second agent invocation, never a
+    second commit once one landed, never a second reduction or charge; every doubt
+    (unknown Git state, stale Git lock, journal corrupt/inconsistent/mismatching the
+    marker or Run, mismatching identity, a live evidence process, uncertain liveness,
+    attempt cap reached beyond its defined terminal stop) fails closed with a named
+    refusal that mutates nothing; live HEAD and worktree are re-verified before any
+    mutation; unchanged Commission and implementation identity; ownership lock; journaled
+    intent; no competing truth to run.json. Observation, diagnosis and disposition
+    stay separate; no automatic cause classification.
+
+
+    Level-1 provisional decisions for the open questions (taken from the checkpoint''s
+    own recommendations because the maintainer was unavailable; they are the narrowest
+    fail-closed readings and MUST be recorded in the scoped dossier as provisional,
+    pending maintainer ratification): K3 claim consistency for process death only,
+    fail-closed behaviour for power loss, no empirical power-loss claim, no change
+    to the trusted Git durability policy. K4 NO: recovery acts only on Git states
+    that a journal record names (commit_observed); the unnamed-state adoption windows
+    end in a refusal and salvage; implement no adoption code beyond what the records
+    prove. K5 process group plus liveness lock with the residue (a descendant that
+    leaves the group and closes the descriptor) stated in the preview and the dossier;
+    do not change how evidence runs for the baseline probe or other programs beyond
+    what is needed. K6 documented contract: an evidence command may be killed and
+    run again on any HEAD of the Run; no new Commission field. If a necessary guarantee
+    needs a material architecture or trust decision beyond these, document it and
+    stop rather than invent authority. State the remaining crash windows and the self-deadlock
+    risk of a nested read_all under an exclusive lock accurately. Add tests for every
+    persistence window W1-W7 of plan 5.7 as far as they apply, corrupt/partial/foreign
+    journals, repeated resume (idempotency), budget exhaustion, and v1 compatibility.
+    Document in the scoped dossier and the technical model chapter; do not touch the
+    operator manual or skill sources (S-4). Do not mutate Git; return exact CommitIntent
+    with WI-WFC-EVIDENCE-RECOVERY-R3-001 and the actual Hop ID in the subject.'
+  escalation_default: Stop on genuinely necessary out-of-scope work, unresolved security
+    or material architecture conflict.
+  title: Bounded Hop-completion recovery (R-3)
+  withheld_authority: No robust@v2, no change to provider authorization, no runtime
+    promotion, consumer configuration, push, tag, release, or Git mutation by agent.
+work_item_id: WI-WFC-EVIDENCE-RECOVERY-R3-001
