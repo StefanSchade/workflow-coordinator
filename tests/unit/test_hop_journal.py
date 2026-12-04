@@ -72,7 +72,9 @@ from workflow_coordinator.hop_journal import (
     HopJournalWriter,
     Journal,
     JournalCorruptionError,
+    JournalEvidenceObservation,
     hop_journal_path,
+    last_completed_evidence_observations,
     read_hop_journal,
 )
 from workflow_coordinator.model import CommitIntent, EvidenceCommand
@@ -600,6 +602,156 @@ def test_each_record_is_fsynced_before_its_write_call_returns(
     monkeypatch.undo()
 
     assert calls == ["write", "fsync", "fsync"], calls
+
+
+# --------------------------------------------------------------------------
+# S-3's one new read: a Hop's last completed evidence attempt, projected per
+# D8 (name, status and summary only). Still not a decision -- the function
+# below never chooses a route or a verdict -- but the first thing in this
+# module that reads these records for anything other than its own
+# write-time self-consistency check (R-2's own precondition).
+# --------------------------------------------------------------------------
+
+def _complete_one_attempt(
+    hop_writer: HopJournalWriter, commands, *, attempt: int, status: str, summary: str, trigger: str = "initial",
+):
+    hop_writer.record_evidence_attempt_started(
+        attempt=attempt, head="b" * 40, trigger=trigger,
+        plan=[{"command_name": "check", "argv_digest": "d", "timeout_seconds": 10}],
+    )
+    hop_writer.record_evidence_command_observed(
+        attempt=attempt, ordinal=1,
+        observation=simulated_observation(commands["check"], status=status, summary=summary),
+        boundary_error=None,
+    )
+    hop_writer.record_evidence_attempt_completed(
+        attempt=attempt, planned_command_count=1, observed_command_count=1,
+    )
+
+
+def test_last_completed_evidence_observations_projects_name_status_and_summary_only(
+    tmp_path: Path,
+):
+    """D8: a reader gets the command's name, status and summary -- and
+    nothing else, even though the durable record beside it also carries the
+    bounded untrusted output tail and every other Observation field."""
+
+    hop_writer = writer(tmp_path)
+    commands = prepared_evidence(tmp_path, ("check",))
+    accept(hop_writer)
+    observe_commit(hop_writer)
+    _complete_one_attempt(hop_writer, commands, attempt=1, status="fail", summary="it failed")
+
+    records = read_hop_journal(hop_journal_path(tmp_path))
+    projected = last_completed_evidence_observations(
+        records, run_id=IDENTITY.run_id, hop_id=IDENTITY.hop_id, hop_sequence=IDENTITY.sequence,
+    )
+
+    assert projected == (JournalEvidenceObservation(provider="check", status="fail", summary="it failed"),)
+    assert set(JournalEvidenceObservation.__dataclass_fields__) == {"provider", "status", "summary"}
+
+
+def test_last_completed_evidence_observations_is_empty_for_a_phase_that_owed_no_evidence(
+    tmp_path: Path,
+):
+    hop_writer = writer(tmp_path)
+    accept(hop_writer)
+    observe_commit(hop_writer)
+    hop_writer.record_evidence_attempt_started(attempt=1, head="b" * 40, trigger="initial", plan=[])
+    hop_writer.record_evidence_attempt_completed(attempt=1, planned_command_count=0, observed_command_count=0)
+
+    records = read_hop_journal(hop_journal_path(tmp_path))
+    assert last_completed_evidence_observations(
+        records, run_id=IDENTITY.run_id, hop_id=IDENTITY.hop_id, hop_sequence=IDENTITY.sequence,
+    ) == ()
+
+
+def test_last_completed_evidence_observations_uses_the_highest_numbered_completed_attempt(
+    tmp_path: Path,
+):
+    """Plan section 5.4/8: "the journal's last completed evidence attempt".
+    No shipped engine path writes a second attempt today (R-2's D-3), but the
+    read side must still resolve this shape rather than refuse it, since a
+    later consumer (R-3) is exactly what would produce it."""
+
+    hop_writer = writer(tmp_path)
+    commands = prepared_evidence(tmp_path, ("check",))
+    accept(hop_writer)
+    observe_commit(hop_writer)
+    _complete_one_attempt(hop_writer, commands, attempt=1, status="fail", summary="first attempt")
+    _complete_one_attempt(hop_writer, commands, attempt=2, status="pass", summary="second attempt", trigger="resumed")
+
+    records = read_hop_journal(hop_journal_path(tmp_path))
+    projected = last_completed_evidence_observations(
+        records, run_id=IDENTITY.run_id, hop_id=IDENTITY.hop_id, hop_sequence=IDENTITY.sequence,
+    )
+
+    assert projected == (JournalEvidenceObservation(provider="check", status="pass", summary="second attempt"),)
+
+
+def test_last_completed_evidence_observations_refuses_an_attempt_that_never_completed(
+    tmp_path: Path,
+):
+    """The shape a torn or truncated journal leaves behind: the attempt was
+    opened and a command was observed, but the completion record -- the one
+    fact this function requires -- is not durable. Fail closed rather than
+    guess that the attempt would have passed or failed."""
+
+    hop_writer = writer(tmp_path)
+    commands = prepared_evidence(tmp_path, ("check",))
+    accept(hop_writer)
+    observe_commit(hop_writer)
+    hop_writer.record_evidence_attempt_started(
+        attempt=1, head="b" * 40, trigger="initial",
+        plan=[{"command_name": "check", "argv_digest": "d", "timeout_seconds": 10}],
+    )
+    hop_writer.record_evidence_command_observed(
+        attempt=1, ordinal=1,
+        observation=simulated_observation(commands["check"], status="pass"), boundary_error=None,
+    )
+
+    records = read_hop_journal(hop_journal_path(tmp_path))
+    with pytest.raises(HopJournalError, match="no completed evidence attempt"):
+        last_completed_evidence_observations(
+            records, run_id=IDENTITY.run_id, hop_id=IDENTITY.hop_id, hop_sequence=IDENTITY.sequence,
+        )
+
+
+def test_last_completed_evidence_observations_refuses_a_journal_with_no_record_of_the_hop(
+    tmp_path: Path,
+):
+    hop_writer = writer(tmp_path, identity=replace(IDENTITY, hop_id="H999"))
+    accept(hop_writer)
+
+    records = read_hop_journal(hop_journal_path(tmp_path))
+    with pytest.raises(HopJournalError, match="no durable record for Hop H001"):
+        last_completed_evidence_observations(
+            records, run_id=IDENTITY.run_id, hop_id="H001", hop_sequence=IDENTITY.sequence,
+        )
+
+
+@pytest.mark.parametrize(
+    ("run_id", "sequence"),
+    [
+        pytest.param("RUN-FORGED", IDENTITY.sequence, id="wrong-run-id"),
+        pytest.param(IDENTITY.run_id, IDENTITY.sequence + 1, id="wrong-sequence"),
+    ],
+)
+def test_last_completed_evidence_observations_refuses_a_mismatching_identity(
+    tmp_path: Path, run_id: str, sequence: int,
+):
+    """A caller who already knows this Hop's run_id and sequence from
+    ``run.json`` gets a loud refusal, not a silently empty context, when the
+    journal's own record for the same ``hop_id`` disagrees with either."""
+
+    hop_writer = writer(tmp_path)
+    accept(hop_writer)
+
+    records = read_hop_journal(hop_journal_path(tmp_path))
+    with pytest.raises(HopJournalError, match="disagrees with the Run's own identity"):
+        last_completed_evidence_observations(
+            records, run_id=run_id, hop_id=IDENTITY.hop_id, hop_sequence=sequence,
+        )
 
 
 # --------------------------------------------------------------------------

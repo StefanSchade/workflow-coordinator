@@ -1,0 +1,169 @@
+= Evidence recovery v2, S-3: restart-stable failed-gate context as implemented
+
+What this slice actually built, against the plan's section 5.4 (amended by
+the second inquiry) and the R-2 Hop journal it reads. It implements the one
+goal the task names -- the repair Hop's context survives a restart -- and
+nothing else: no route, verdict, `run.json` field, program or provider
+authorization changed.
+
+WorkItem:: `WI-WFC-EVIDENCE-RECOVERY-S3-001`
+Base HEAD:: `0e9ce8f2011819350c4abf5cee50f1f474ebd298`
+Inputs:: link:../wfc-evidence-reducer-architecture-plan.md[the architecture
+plan] section 5.4 and its second-inquiry amendment; link:decisions.adoc[K1];
+link:persistence-checkpoint.adoc[the persistence checkpoint]; the R-2 Hop
+journal (`hop_journal.py`, link:r2-implementation.adoc[its implementation
+record]) and its read-consistency hardening
+(link:journal-read-broad-review.adoc[reviewed]).
+Authority:: implementation of the authorized slice. It activates no R-3
+recovery, changes no provider authorization and performs no runtime
+promotion.
+
+== What was built
+
+One new read in `hop_journal.py`: `last_completed_evidence_observations`,
+given the already-validated records `read_hop_journal` returns and the
+Run's own `run_id`/`hop_id`/`sequence` for its last Hop, projects that Hop's
+last completed evidence attempt as `JournalEvidenceObservation` values --
+`provider` (the command name), `status` and `summary` only, decision D8's
+exact bound. It never reads the bounded untrusted output tail the same
+records also carry.
+
+One new caller in `operator.py`: `_restart_stable_failed_gate_context(run,
+run_root)`. `run_serial_hops`'s loop calls it, at the top of every Hop
+iteration, with whatever `run` the loop is currently holding -- freshly
+loaded from `run.json` after a restart, or the in-process value of an
+uninterrupted Run; the function cannot tell which, and does not need to.
+Its result replaces the fifth argument `_reconstructed_context` already took
+(`prior_observations`); that function's own signature, behaviour and the
+`trusted_evidence=` line it projects are unchanged, so every existing direct
+caller of `_reconstructed_context` -- including the two outside this
+WorkItem's scope, `tests/unit/test_slice5b.py` and
+`tests/unit/test_git_facts.py` -- is unaffected. The process-local
+`prior_observations` variable the engine loop used to carry across
+iterations is removed; nothing replaces it, because the journal read above
+*is* the replacement.
+
+== The fail-closed boundary, as built
+
+`_restart_stable_failed_gate_context` returns `()` without consulting the
+journal at all in the two cases today's process-local variable already
+produced `()` for:
+
+* no Hop has run yet (`run.hops` is empty); and
+* the Run's last Hop was charged `uncertain_dispatch` -- it never reached
+  acceptance, so R-2's own O8 guarantee is that the journal owes it no
+  record at all (`vertical.record_accepted` is the one place a Hop's first
+  journal record is written, and it is never reached on that path).
+
+For every other last Hop -- one that reached acceptance through the one
+engine entry point that always journals it, `slice4.run_real_one_hop` --
+the function reads the journal and fails closed, raising
+`OperatorPreflightError`, when it cannot durably name that Hop's own last
+completed evidence attempt: a corrupt record, a truncated attempt that never
+reached its completion record, a record naming a different Hop or a
+different Run's identity, or an observed-command count that disagrees with
+what is actually durable. No branch of this function returns an empty
+result by catching one of these and discarding it.
+
+The one case an *absent* journal file is still read as `()`, not a failure,
+is a Run whose last Hop predates this Commission and so was never journaled
+at all -- "a v1 Run without a journal keeps its current behavior exactly"
+in the task's own words. This is a necessary, stated narrowing: file
+absence alone cannot distinguish "this Run is older than R-2" from "this
+Hop's journal was deleted after it was written", and the task is explicit
+that the former must keep working. A journal that *exists* but does not
+name the last Hop is treated as the latter and refused.
+
+== Deviations
+
+*None of substance.* `_reconstructed_context`'s signature, its
+`trusted_evidence=` projection and every other line it builds are
+byte-identical to before this Commission; only the value passed as its
+last argument now comes from the journal instead of a process-local
+variable. No profile, prompt header, reducer rule, `run.json`/`dispatch.json`
+field or provider-authorization path changed.
+
+One addition beyond the plan's own wording: `last_completed_evidence_
+observations` also checks the record's `sequence` against the Hop's own
+recorded sequence, not only `run_id` and `hop_id`. The plan names "the
+Run's last Hop" by identity; `Hop` carries no `invocation_id` (only the
+dispatch marker and the journal's own records do), so the full four-field
+`HopIdentity` match R-2's writer-side `_records_of_hop` performs cannot be
+replicated on the read side from `run.json` alone. Checking `run_id`,
+`hop_id` and `sequence` -- everything `run.json` actually has for a Hop --
+is the strongest consistency check available without widening this slice's
+read to `dispatch.json` or a predecessor engine state, which it does not
+do.
+
+== Documented limits, not widened
+
+The task names three limits to respect rather than widen, and this slice
+touches none of their mechanics:
+
+* *Nested `read_all` under an exclusive lock.*
+  link:journal-read-broad-review.adoc[The journal-read review] notes that a
+  future helper reading the journal from inside `Journal.append`'s own
+  critical section would self-deadlock with no diagnostic. The new read
+  runs from `operator.run_serial_hops`, at the top of a Hop iteration,
+  before that Hop's own `HopJournalWriter` is even constructed
+  (`slice4.run_real_one_hop`); it is never called from inside `append`'s
+  critical section, and nothing here changes `Journal.append` or
+  `read_all` themselves.
+* *Liveness (K5).* Still open, and still not needed here: this slice reads
+  what a completed attempt already recorded about itself, never whether a
+  process is still alive. No process identity is read, written or implied.
+* *R-2's non-blocking observations* (`r2-broad-review.adoc` NB-1 to NB-4)
+  are all about the *write* path -- `_append`'s exception class, the
+  dossier's reconstruction wording, the ambiguous null `commit_plan`, and
+  per-append cost. None of them are touched: this slice adds a read
+  function and one caller, and changes no write, no `_append`, no `_scan`
+  and no `commit_plan` recording.
+
+== What is not proven
+
+* *No new liveness, durability or power-loss claim.* This slice performs
+  one additional read of an already-durable file; it changes no write,
+  no `fsync` ordering and no lock discipline. R-2's own stated limits
+  (link:r2-implementation.adoc#not-proven[its "What is not proven"]) and the
+  read-consistency slice's own limits
+  (link:journal-read-broad-review.adoc[reviewed]) are inherited unchanged
+  and not widened here.
+* *Agent-local test environment.* `pytest` could not be resolved or
+  installed in this agent shell (no network, and the leftover venvs found
+  under `/tmp` from earlier sessions had their `pytest` package pruned to
+  bare `__pycache__` directories with no module bodies). Every test below
+  was exercised through a disposable, non-committed harness built for this
+  Hop -- a minimal `raises`/`fixture`/`MonkeyPatch` stand-in and a direct
+  function-call driver, kept in the repository's gitignored scratch space
+  (`.gitignore`'s `/tmp/` entry) and removed before this record was
+  finished. That is agent-local exploratory validation, not Coordinator-
+  trusted evidence; the Commission's own `lint`, `format-check`,
+  `task-check` and `docs-render` gates are prepared and executed
+  separately and are authoritative.
+* *The restart-equivalence test proves process-boundary independence, not
+  a real engine restart.* `tests/unit/test_s3_restart_context.py`'s main
+  test drives `run_serial_hops` twice, with a budget extension between the
+  calls, rather than launching and killing a real Front-Door process. This
+  is the same limit R-2's own crash tests state plainly (its real-kill test
+  drives the engine Hop code directly, not the Front Door's launch and
+  resume ritual); an end-to-end proof through `wfc status`/`wfc resume`
+  remains open, as it already was for R-2.
+
+== Withheld, and untouched
+
+No R-3 recovery is activated: nothing here consumes the journal to resume,
+replay or re-run evidence, and no new stop reason, route or `reconcile`
+behaviour exists. No change to provider authorization, runtime promotion,
+consumer configuration, Git mutation, push, tag or release. `run.json`,
+`dispatch.json`, `checkpoint.json`, `execution-evidence.json` and
+`usage.json` keep their meaning, schema and write order; the Hop journal's
+own write path (R-2) is untouched -- this slice adds a read, not a second
+writer.
+
+== Reported, not made: one change outside this slice's scope
+
+`docs/warm_storage/post-beta-planning/evidence-recovery-v2/implementation-
+status.adoc` tracks this plan's slice-by-slice status and would normally
+gain an "S-3" section recording this Commission once it is accepted; that
+file is outside this WorkItem's authorized scope, so the change is reported
+here instead of made.

@@ -25,10 +25,17 @@ What this is *not*:
   everything reduced, ``dispatch.json`` for "this Hop was dispatched and is
   charged or owed", Git for repository content. No record here restates a
   reduced route, status or Finding, and no reduction reads this file.
-* It is write-only in the execution lifecycle. Nothing recovers, replays or
-  re-runs from these records; no route, stop reason or evidence repetition
-  depends on them. Consuming them is a later, separately qualified slice
-  (R-3), which the open maintainer decisions K4 to K6 still gate.
+* It is write-only for *recovery*. Nothing recovers, replays or re-runs from
+  these records; no route, stop reason or evidence repetition depends on
+  them. That consumption is a later, separately qualified slice (R-3), which
+  the open maintainer decisions K4 to K6 still gate. S-3 adds the one
+  narrower read this module now offers, ``last_completed_evidence_
+  observations``: the restart-stable projection of a Hop's own last
+  completed evidence attempt into its successor's prompt context, name,
+  status and summary only (decision D8). It decides nothing -- the same
+  context an uninterrupted Run already built from an in-process variable --
+  and it fails closed rather than guess when the journal cannot name the
+  Hop it is asked about.
 * It carries no verdict. "Evidence passed/failed", "permitted routes",
   "attempt count" and "pending" stay derived: a verdict stored beside the
   Observations it is derived from is a second truth that can disagree with
@@ -615,6 +622,117 @@ def read_hop_journal(path: Path) -> tuple[JournalRecord, ...]:
     return records
 
 
+@dataclass(frozen=True)
+class JournalEvidenceObservation:
+    """The D8 projection of one durable evidence Observation: name, status
+    and summary only. Read back from an ``evidence_command_observed``
+    record, never the untrusted output tail that record's own ``observation``
+    field also carries (``persistence.observation_to_data``'s bounded
+    capture stays on disk, unprojected)."""
+
+    provider: str
+    status: str
+    summary: str
+
+
+def last_completed_evidence_observations(
+    records: Sequence[JournalRecord],
+    *,
+    run_id: str,
+    hop_id: str,
+    hop_sequence: int,
+) -> tuple[JournalEvidenceObservation, ...]:
+    """The named Hop's last completed evidence attempt, projected per D8.
+
+    ``records`` is expected to be the result of ``read_hop_journal`` (or an
+    equivalent already shape/schema-validated read), restricted to none,
+    one or more Hops of possibly more than one Run. This adds the
+    cross-record consistency a Hop's own writer already enforces at write
+    time (``_records_of_hop``) -- here re-checked at read time against the
+    identity the *caller* independently knows from ``run.json`` -- and the
+    attempt-level projection R-2 deliberately left unread.
+
+    Raises ``HopJournalError``, fail closed rather than an empty result,
+    when: no record names ``hop_id`` at all; a record naming ``hop_id``
+    disagrees with ``run_id`` or ``hop_sequence``; the Hop's evidence never
+    reached a completed attempt; or a completed attempt's observed count,
+    command identity or projected fields disagree with the
+    ``evidence_command_observed`` records actually durable for it. Of two or
+    more completed attempts for the same Hop (not produced by any shipped
+    engine path today, but a shape this function must still resolve rather
+    than refuse -- plan section 5.4/8), the attempt with the highest ordinal
+    is used.
+
+    A Hop that never reached acceptance (an ``uncertain_dispatch`` charge)
+    owns no record at all, by the writer's own O8 guarantee; such a Hop must
+    not be passed here at all -- its caller already knows, from ``run.json``
+    alone, that no evidence ever ran for it.
+    """
+
+    mine: list[JournalRecord] = []
+    for record in records:
+        data = record.data
+        if data.get("hop_id") != hop_id:
+            continue
+        if data.get("run_id") != run_id or data.get("sequence") != hop_sequence:
+            raise HopJournalError(
+                f"Hop journal record for {hop_id} disagrees with the Run's own identity "
+                f"(expected run_id={run_id!r}, sequence={hop_sequence!r}, "
+                f"found run_id={data.get('run_id')!r}, sequence={data.get('sequence')!r})"
+            )
+        mine.append(record)
+    if not mine:
+        raise HopJournalError(f"Hop journal holds no durable record for Hop {hop_id}")
+    completed = [record for record in mine if record.kind == EVIDENCE_ATTEMPT_COMPLETED]
+    if not completed:
+        raise HopJournalError(
+            f"Hop journal holds no completed evidence attempt for Hop {hop_id}"
+        )
+    last = max(completed, key=_attempt_of)
+    attempt = _attempt_of(last)
+    observed = sorted(
+        (
+            record for record in mine
+            if record.kind == EVIDENCE_COMMAND_OBSERVED and _attempt_of(record) == attempt
+        ),
+        key=_ordinal_of,
+    )
+    ordinals = tuple(_ordinal_of(record) for record in observed)
+    if ordinals != tuple(range(1, len(observed) + 1)):
+        raise HopJournalError(
+            f"Hop journal evidence attempt {attempt} of {hop_id} does not durably hold a "
+            f"dense 1..N command-ordinal sequence: {ordinals}"
+        )
+    expected = last.data.get("observed_command_count")
+    if isinstance(expected, bool) or not isinstance(expected, int) or len(observed) != expected:
+        raise HopJournalError(
+            f"Hop journal evidence attempt {attempt} of {hop_id} reports {expected!r} "
+            f"observations but {len(observed)} are durable"
+        )
+    projected: list[JournalEvidenceObservation] = []
+    for record in observed:
+        observation = record.data.get("observation")
+        if not isinstance(observation, Mapping):
+            raise HopJournalError(
+                f"Hop journal evidence command record {record.seq} of {hop_id} lacks an "
+                "observation"
+            )
+        try:
+            projected.append(
+                JournalEvidenceObservation(
+                    provider=str(observation["provider"]),
+                    status=str(observation["status"]),
+                    summary=str(observation["summary"]),
+                )
+            )
+        except KeyError as error:
+            raise HopJournalError(
+                f"Hop journal evidence command record {record.seq} of {hop_id} lacks "
+                f"observation field {error}"
+            ) from error
+    return tuple(projected)
+
+
 def _records_of_hop(
     records: Sequence[JournalRecord], identity: HopIdentity, *, source: Path
 ) -> tuple[JournalRecord, ...]:
@@ -653,6 +771,13 @@ def _attempt_of(record: JournalRecord) -> int:
     value = record.data.get("attempt")
     if isinstance(value, bool) or not isinstance(value, int):
         raise HopJournalError(f"Hop journal record {record.seq} has a non-integer attempt ordinal")
+    return value
+
+
+def _ordinal_of(record: JournalRecord) -> int:
+    value = record.data.get("ordinal")
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise HopJournalError(f"Hop journal record {record.seq} has a non-integer command ordinal")
     return value
 
 
@@ -1048,8 +1173,10 @@ __all__ = [
     "Journal",
     "JournalCorruptionError",
     "JournalError",
+    "JournalEvidenceObservation",
     "JournalRecord",
     "commit_plan_to_data",
     "hop_journal_path",
+    "last_completed_evidence_observations",
     "read_hop_journal",
 ]

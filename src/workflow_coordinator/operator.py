@@ -25,6 +25,13 @@ from .git_facts import (
     GitPreflightError, observe_repository, preflight_hop, repository_identity,
     salvage_inventory, salvage_omissions,
 )
+from .hop_journal import (
+    JournalError,
+    last_completed_evidence_observations,
+    hop_journal_path,
+    read_hop_journal,
+)
+from .reducer import UNCERTAIN_DISPATCH_ROLE
 from .evidence import (
     EvidenceRunner,
     FAIL_CLOSED_EVIDENCE_RUNNER,
@@ -652,6 +659,56 @@ def _governing_inputs_unchanged(repository: Path, expected_head: str, governing:
         return False
 
 
+def _restart_stable_failed_gate_context(
+    run, run_root: Path,
+) -> tuple[object, ...]:
+    """The Run's last Hop's evidence observations, sourced from the durable
+    Hop journal rather than a process-local variable (L3, plan section 5.4).
+
+    A process-local variable does not survive a restart; the journal does,
+    so this reads the same fact an uninterrupted Run already carried forward
+    in memory, and projects it identically (D8: name, status and summary
+    only, never the untrusted output tail). An uninterrupted Run and one
+    restarted between the failed-gate Hop and its repair therefore see the
+    same context, because both now read it from the same durable source.
+
+    Returns ``()`` for every case today's process-local variable already
+    produced ``()`` for, without consulting the journal at all: no Hop has
+    run yet, and a Hop charged ``uncertain_dispatch`` (it never reached
+    acceptance, so the journal owes it no record at all -- R-2's O8). Every
+    other Hop reached acceptance through the one engine entry point that
+    always journals it (``slice4.run_real_one_hop``), so for such a Hop a
+    journal that cannot name its last completed evidence attempt is treated
+    as inconsistent and raises ``OperatorPreflightError`` -- fail closed,
+    never a silent empty context -- *except* when the journal file does not
+    exist at all, which is kept as today's behaviour for a Run whose last
+    Hop predates this Commission and so never journaled anything (a "v1 Run
+    without a journal").
+    """
+
+    if not run.hops:
+        return ()
+    last_hop = run.hops[-1]
+    if last_hop.role == UNCERTAIN_DISPATCH_ROLE:
+        return ()
+    path = hop_journal_path(run_root)
+    if not path.exists():
+        return ()
+    try:
+        records = read_hop_journal(path)
+        return last_completed_evidence_observations(
+            records,
+            run_id=run.run_id,
+            hop_id=last_hop.hop_id,
+            hop_sequence=last_hop.sequence,
+        )
+    except JournalError as error:
+        raise OperatorPreflightError(
+            f"Hop journal at {path} cannot source the restart-stable failed-gate context "
+            f"for Hop {last_hop.hop_id}: {error}"
+        ) from error
+
+
 def _reconstructed_context(
     run,
     profile,
@@ -1004,7 +1061,6 @@ def run_serial_hops(
         else:
             evidence = [dict(attempt) for attempt in existing_document.attempts]
     artifact_map = dict(durable_artifacts_by_phase or {})
-    prior_observations: tuple[object, ...] = ()
 
     def qualified_cycle_limit() -> int | None:
         return (
@@ -1194,7 +1250,8 @@ def run_serial_hops(
             }
         current_qualification_index = qualification_index(run)
         reconstructed = _reconstructed_context(
-            run, profile, repository, phase_artifacts, prior_observations
+            run, profile, repository, phase_artifacts,
+            _restart_stable_failed_gate_context(run, run_root),
         )
         convergence_context = convergence_prompt_context(
             run, profile, current_qualification_index
@@ -1268,7 +1325,6 @@ def run_serial_hops(
             observations = (
                 hop_run.vertical.observations if hop_run.vertical is not None else ()
             )
-            prior_observations = observations
             if run.schema_version == 3 and execution_evidence_path.exists():
                 document = execution_evidence_from_json(
                     execution_evidence_path.read_text(encoding="utf-8")
