@@ -1,0 +1,164 @@
+= R-3 bounded Hop-completion recovery — focused review of the F001/B-1 correction
+
+Independent, adversarial check of the one-commit prose correction against the
+broad review's sole blocking Finding (B-1, carried into this Run as F001), the
+module's own contract text, and the code it is supposed to describe. This
+record changes no product behaviour and no test.
+
+WorkItem:: `WI-WFC-EVIDENCE-RECOVERY-R3-001`
+Run and Hop:: `RUN-642cc80e3ce7473fa0a89c20d16641c5`, `H004`
+Invocation:: `INV-6c107c2fc04c4979bbca0fcdd5153d72`
+Review base HEAD:: `b06ac11775218edf3bb1ad68ba8e338473a280d9`
+Under review:: `b06ac117`, the correction Hop `H003` of this Run
+(`9187cfc3..b06ac117`), responding to Finding F001 (broad review `H002`'s
+Finding B-1)
+Baseline:: `r3-broad-review.adoc#b1` and the agent-attributed Finding prose for
+F001 projected into this Hop's context (open, blocking, introduced by H002)
+Authority:: `finding_authority=resolve` is projected to this Hop. This record
+both reviews the correction and, where warranted, dispositions F001 through
+the structured result's Finding fields; the Finding ledger itself remains
+Coordinator-owned.
+
+== Verdict
+
+*Accept.* The correction replaces every falsified contract statement F001
+named with an accurate one, and the replacement text matches the committed
+code exactly. No blocking issue remains.
+
+== What F001 named and what the correction changed
+
+F001 held that `hop_journal.py`'s own docstrings — not the technical-model
+chapter, which H001 had already rewritten correctly — still asserted the
+pre-R-3 invariant in the same commit that broke it: that nothing recovers or
+replays from Hop journal records, that no reduction reads the file, that
+`read_hop_journal` is used by no reduction/routing/recovery path, and that
+this consumption is "a later, separately qualified slice (R-3)" still gated by
+open decisions K4-K6; and that the `HOP_RECORD_KINDS` comment still called K5
+an open decision belonging to a later slice.
+
+`b06ac117` edits exactly four sites in `hop_journal.py` and three adjacent
+docstrings/comments that repeated the same claim, and introduces no behaviour
+change:
+
+* The module docstring's "What this is *not*" bullet is replaced by "What
+ this is *not*, and what may read it", naming both actual readers
+ (`last_completed_evidence_observations`, `plan_hop_recovery`), describing
+ what `plan_hop_recovery` and `slice4.complete_accepted_hop` actually do, and
+ stating K4-K6 as provisional Level-1 readings recorded in `decisions.adoc`
+ pending ratification, rather than "still gate" the consumption.
+* The durability bullet now names `plan_hop_recovery` as the consumer that
+ refuses a `commit_observed` record whose commit live Git has lost, instead
+ of claiming "this slice adds no consumer".
+* The `HOP_RECORD_KINDS` comment no longer calls K5 a still-open decision
+ belonging to a later slice; it states that R-3 proves liveness from the
+ live evidence process group and the per-Run liveness lock instead of a
+ reconstructed `evidence_command_started` record.
+* `read_hop_journal`'s own docstring drops "*not* by any reduction, routing
+ or recovery path" for the actual caller list.
+
+The three adjacent corrections (the technical-model chapter's one leftover
+"this slice adds no consumer" sentence, `evidence_supervisor.py`'s and
+`test_evidence_process_lifecycle.py`'s "left for R-3" for the K5 process
+residue, and `test_hop_journal.py`'s header, which had claimed the same
+write-only invariant for the suite as a whole) are the same prose fix applied
+everywhere else it had been duplicated, not new scope.
+
+== Independent verification against the committed code
+
+I did not take the correction's claims on the correction's own word; I
+checked each against the code it describes.
+
+* *Readers of `read_hop_journal`.* A direct search for
+ `read_hop_journal(` across `src/` and `tests/` finds exactly the callers the
+ new docstring names: `operator.py:704` (the restart-stable context, feeding
+ `last_completed_evidence_observations`), `slice4.py:354`
+ (`complete_accepted_hop`), `frontdoor/lifecycle.py:1374`
+ (`_hop_completion_plan`), plus the writer's own precondition and the test
+ files. No caller exists that the corrected text omits and no caller the
+ corrected text claims is missing.
+* *`plan_hop_recovery` lives in `hop_journal.py`.* Confirmed at
+ `hop_journal.py:1502`, with `HopRecoveryPlan` at `:1463`, matching the
+ module docstring's new claim that the planner is defined in the same file
+ whose contract text had denied any such consumer.
+* *`slice4.complete_accepted_hop`'s own description.* Read at
+ `slice4.py:306-328`: it reads the journal records, observes live Git, takes
+ the pure plan, re-validates the stored result, normalizes the charge, proves
+ no evidence process is alive, then reduces at most once — matching the
+ corrected docstring's "reduce that Hop from the recorded accepted result...
+ after re-observing live Git and re-validating" sentence precisely, including
+ the ordering.
+* *`frontdoor/lifecycle.py`'s diagnosis is read-only.* Read at
+ `lifecycle.py:1348-1392`: `_hop_completion_plan` only loads the marker, reads
+ the journal, observes Git and calls `plan_hop_recovery`; it performs no
+ mutation, matching the corrected docstring's "read-only recovery diagnosis"
+ characterization.
+* *The K5 liveness claim.* `evidence.py` is the per-Run liveness lock module
+ the corrected `HOP_RECORD_KINDS` comment points to; it exists and a process
+ group liveness check is implemented there, so "proves liveness from the live
+ system... not reconstructed from the file" is not an invented claim.
+* *No falsified statement left behind.* A search of `hop_journal.py` for the
+ retired phrases ("later, separately qualified slice", "no reduction reads
+ this file", "not by any reduction, routing or recovery", "this slice adds no
+ consumer", "left for R-3") finds none remaining in that file. The one
+ surviving occurrence of "this slice adds no consumer" in the whole
+ `evidence-recovery-v2/` tree is in `r2-implementation.adoc`, R-2's own
+ implementation dossier describing R-2's scope at the time R-2 landed (true
+ then, and not F001's target); it is historical provenance for a different
+ slice, not a live contract statement about the current module, so it is not
+ a recurrence of the Finding.
+
+== Scope and behaviour check
+
+`git diff 9187cfc3..b06ac117 --stat` shows exactly the five files F001's own
+evidence pointed at (the technical-model chapter and
+`hop_journal.py`/`evidence_supervisor.py`/two test files), all prose inside
+docstrings or comments. `python3 -I -m py_compile` succeeds on all five
+Python files. A diff of only the added lines against the pre-correction HEAD
+shows no line over 100 columns. `python3 -I scripts/wfc_docs_render.py docs`
+renders all 717 files strictly with no failure, including the corrected
+technical-model chapter. Nothing in the diff touches a test assertion, a
+fixture, a public function signature, or any file outside this WorkItem's
+authorized scope; `wc -l` and the diff both confirm the file is still a
+single module with no split or new public surface. No new Finding is raised
+by this review.
+
+== Disposition of Finding F001
+
+F001's evidence_refs are `hop_journal.py:24-38`, `:515-521`, `:619-631`,
+`:1147-1751`, `slice4.py:307-619`, `frontdoor/lifecycle.py:1348-1392`, the
+technical-model chapter, and `r3-broad-review.adoc`'s B-1. The first three
+`hop_journal.py` ranges are exactly the three falsified docstring/comment
+sites the correction rewrites; the `:1147-1751` range and the `slice4.py` and
+`frontdoor/lifecycle.py` ranges were cited as the code the falsified text
+failed to describe, not text needing correction themselves, and each is
+independently confirmed above to match the corrected text. The technical-model
+chapter's own leftover sentence is removed. No falsified statement F001 named
+survives anywhere in scope. F001 is resolved by this Hop under the
+`finding_authority=resolve` projected to it.
+
+== Non-blocking observations
+
+None raised. The correction is a bounded, accurately scoped prose fix; it
+introduces no new contract claim that itself needs independent proof beyond
+what is checked above.
+
+[[evidence]]
+== Evidence and the limits of this review
+
+*Method.* Every caller site, function location and claimed behaviour cited
+above was located and read directly in the committed source at
+`b06ac11775218edf3bb1ad68ba8e338473a280d9`, not inferred from the correction's
+own prose. The retired-phrase search was a literal text search of
+`hop_journal.py` and of the full `evidence-recovery-v2/` tree.
+
+*Limit — agent-local environment.* `pytest` and `ruff` remain absent from
+this sandbox with no package network access, so the committed test suite,
+`lint` and `format-check` were not executed as this review's own evidence.
+`py_compile` and `wfc_docs_render.py` were run directly and are reported
+above. This is the same agent-local limitation already on record from prior
+Hops of this and preceding slices.
+
+*Trusted evidence.* The Commission's required evidence for this phase —
+`lint`, `format-check`, `task-check`, `docs-render` — is prepared and
+executed by the Coordinator for this Hop. Nothing in this record substitutes
+for it.
