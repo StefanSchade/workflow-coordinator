@@ -1,0 +1,318 @@
+= Evidence recovery v2, R-3: bounded Hop-completion recovery — independent broad review
+
+Independent, adversarial assessment of the committed R-3 slice, read against
+this Commission's task and acceptance text, the maintainer-decided K1 and the
+provisional K3 to K6 in link:decisions.adoc[Entscheidungen], the persistence
+checkpoint, the architecture plan's sections 5.7, 6, 7, 8 and 9.5 to 9.7, and
+the implementing Hop's own account in
+link:r3-implementation.adoc[the R-3 implementation record]. This record
+changes no product code.
+
+WorkItem:: `WI-WFC-EVIDENCE-RECOVERY-R3-001`
+Hops recorded here:: `H002` (broad review, changes required)
+Baseline:: the whole slice against its governing documents, not only the
+diff. Read in full: `hop_journal.py`'s new planner section
+(`plan_hop_recovery`, `hop_journal_facts`, `JournalAttempt`, `LiveGitState`,
+`HopRecoveryPlan`) and its unchanged write-side invariants; `slice4.py`'s
+`complete_accepted_hop`, `_write_pending`, `_recorded_observations`,
+`_publish_completion_evidence` and the changed `run_real_one_hop`;
+`reducer.py`'s `hop_completion_admitted`,
+`stop_for_hop_completion_pending`,
+`diagnose_hop_completion_recovery_eligibility`, `resume_pending_hop`,
+`require_reconcile` and the attempt-cap constant; `evidence.py`'s liveness
+lock and `evidence_outcome`; `frontdoor/lifecycle.py`'s third class, its
+read-only diagnosis and its preview; `operator.py`'s pre-loop completion
+step, evidence-row republication and the one HEAD exception in
+`_continue_existing_run`; `vertical.py`'s pending disposition;
+`persistence.observation_from_data`; `git_facts.git_lock_files`;
+`serialization.py`'s profile key; `model.py`'s enum; the audit and report
+additions; all five test modules; and the owning technical-model section.
+Also read for scope and compatibility questions:
+`frontdoor/archive.py`'s allow lists, `evidence.observation_error`,
+`model.Hop`, and the `simple@v1`/`robust@v1`/`direct@v1` program literals.
+Authority:: informative. This is a review record, not a contract. Finding
+state itself is dispositioned by the Coordinator. This Run projects no
+authoritative Finding state to disposition; the one blocking item below is
+proposed as a new Finding.
+
+[[h002]]
+== Verdict — `H002`, broad review: changes required
+
+Under review:: `1b1ea5aa..6a66845c` — one commit, `6a66845c`, 21 files,
++6011/-109: thirteen product modules, five test modules (three new), the
+owning technical-model section and two dossier records.
+
+*Changes required*, for one blocking item only: `hop_journal.py`'s own module
+contract now asserts, in prose, invariants that this slice breaks in that
+same file (<<b1,B-1>>). Everything else holds. The mechanism itself is, as
+far as I could reproduce it, correct, proportionate and honestly documented:
+the exactly-once guarantees are structural rather than asserted, every doubt
+I could construct ends in a named refusal that writes nothing, and no offered
+program reaches any new code path. Had B-1 not been there I would have
+accepted; it is named blocking because it is an affirmatively false statement
+of a safety-relevant invariant, inside this slice's own authorized scope, and
+its correction is a prose edit in a file the slice already rewrote.
+
+=== What I verified, and how
+
+*Exactly once — no second invocation, commit, charge or reduction.* Traced
+structurally rather than from the dossier's word. `complete_accepted_hop`
+constructs no adapter and reaches no dispatch path; the accepted result comes
+from the journal's canonical bytes, whose digest `hop_journal_facts` checks,
+and is then re-validated by `validated_result` against the phase's own
+selected contract *and* `Invocation(run_id, hop_id, marker.invocation_id)`, so
+a result belonging to another invocation of the same Hop id cannot be used.
+`trusted_commit` is never called on this path and no staging, commit or
+commit-completion code exists in it, so K4's "only a Git state a record
+names" is a property of the code and not only of a check. The charge is
+either already present (the Hop keeps its id) or taken once through the
+unchanged `record_hop`, which refuses a duplicate id itself; the planner
+refuses a Hop that is charged while the Run does not record it as pending.
+`reduce_result` is called from exactly one place on this path, after
+`resume_pending_hop` has put the Run in the only status it accepts, and the
+marker is retired last.
+
+*Crash re-entry.* I walked each interruption point of
+`complete_accepted_hop` by hand: before the durable charge nothing is
+written; after the durable charge the on-disk shape is the ordinary pending
+shape the planner re-enters; after the attempt-started record the next resume
+opens the next ordinal under the cap; after the reduced `run.json` and before
+the marker is retired the planner answers `finish_reduced`, which is in scope
+for nothing this slice acts on. I could not construct a sequence that reduces
+twice, charges twice, or mixes Observations across attempts.
+
+*Attempt bound.* Counted from durable `evidence_attempt_started` records, so
+three attempts in all: `vertical.run_one_hop`'s first (which pins
+`attempts_started = 1` with a comment explaining why a cap of one degenerates
+correctly) plus two explicitly resumed re-runs. The reuse branch cannot be
+reached with an inconclusive outcome below the cap, because the planner only
+sets `reusable_attempt` for a conclusive attempt or for the spent-allowance
+case; I checked that interaction specifically, since it is what keeps D-9
+from becoming a silent third disposition.
+
+*Fail-closed refusals.* Reproduced through the committed planner suite and by
+reading each conjunct: unreadable or inconsistent journal, foreign Run,
+second invocation of the same Hop id, digest mismatch, omitted oversized
+result, recorded base HEAD or phase mismatch, moved HEAD, dirty worktree,
+stale Git lock, anomalous range, unobservable Git, the prepared-but-unnamed
+commit windows, the uncertain charge, a schema-3 Run, an undeclared phase, a
+conclusive attempt on another HEAD, a recorded integrity error, a spent
+allowance with nothing to reduce from, a missing or unreadable marker for a
+Run this class owns, and a Run whose recorded shape does not correlate with
+its marker. Each returns `refuse` with a named reason and the callers raise
+before their first write. The in-scope/out-of-scope split
+(`HopRecoveryPlan.in_scope`) is what stops a corrupt journal from hijacking
+another class's Run; I checked that every pre-existing shape returns a
+not-in-scope plan.
+
+*`v1` and the existing classes.* `hop_completion_admitted` gates every path
+and no program literal under `governance/workflow-programs/` and no compiler
+template declares `evidence_inconclusive`, so the key is unreachable outside
+a hand-built program. For a non-declaring phase the planner answers `none` or
+`charge_uncertain` before it ever looks at the journal error, which I
+verified by reading the ordering of the scope section. `run.json` gains one
+value of an existing free-string key and no field
+(`serialization.run_from_json` parses `reconcile_reason` as an optional
+string, so no closed set moved). The two existing predicates are untouched
+and `_diagnose_recovery` consults the third only where neither was ever in
+play. `frontdoor/archive.py`'s allow lists are pure allow lists, so the new
+`evidence-liveness.lock` leaf is skipped rather than refused — the one
+compatibility consequence of D-8 that could have broken every existing Run,
+checked directly.
+
+*Liveness (K5/P3).* The lock is an open-file-description `flock`, released by
+`close` and never by an explicit unlock, which is the right primitive for
+"any process that kept the descriptor is alive" and is the reason the
+ownership lock must not be used instead. `pass_fds` implies `close_fds=True`,
+so an evidence command inherits the liveness descriptor and *not* the
+ownership-lock descriptor the engine itself inherited. The preview's probe
+does not create the file, so `--preview` stays read-only.
+
+*Self-deadlock.* The dossier's claim is accurate: `HopJournalWriter`'s
+write-time `check` callbacks are evaluated on the records `Journal.append`
+already replayed through its own held descriptor, and no `check` in this
+slice calls `read_all`. The planner and the completion path read through
+`read_hop_journal` before any write path. I found no path that takes the
+shared lock while holding the exclusive one.
+
+*Simplicity.* I looked for mechanism that could be removed without losing an
+authorized guarantee and did not find any: the closed plan set, the pure
+planner, the pending state, the third predicate and the attempt cap are each
+named by the task; `EvidenceOutcome` is one implementation with two thin
+projections (D-2's reason for keeping it beside `EvidenceVerdict` is sound —
+the published equality shape of a type pinned outside this scope);
+`observation_from_data` and `git_lock_files` are each used by exactly one
+caller that needs them. `finish_reduced` is returned and not acted on, which
+the task's own plan set requires. No new abstraction, registry or state
+machine was introduced where a branch sufficed.
+
+=== Evidence, and its standing
+
+The Commission's own `lint`, `format-check`, `task-check` and `docs-render`
+gates are prepared and executed by the Coordinator and are the authoritative
+run. Nothing below is offered as trusted evidence.
+
+`pytest` is not installed in this review's agent shell and there is no
+network to install it from, so the committed suites were exercised through
+the gitignored agent-local runner in `tmp/shim/` (not pytest, not committed,
+not part of the product). Under it, all five of this slice's test modules
+pass with the committed sources: planner 48, reducer 37, end-to-end
+lifecycle 16 (including the real `SIGKILL` of the Front-Door-launched engine
+during evidence followed by `wfc resume`, and the escaped-descendant
+refusal), evidence-process lifecycle 17, Hop journal 52. The full
+`tests/unit` set reports fourteen modules with failures in this shell; I
+re-ran all fourteen against the *unmodified* base sources extracted
+read-only from `1b1ea5aa` and obtained identical pass/fail counts in every
+one, which is what makes them environmental rather than regressions — this
+is an independent reproduction of the implementing Hop's claim, not a repeat
+of it. `scripts/wfc_docs_render.py docs` reports 716 files rendered
+strictly, all passed. `ruff` is unavailable; an AST approximation of its
+selected `F` rules over every changed Python file reports nothing but
+`from __future__ import annotations`, and every changed module imports
+cleanly.
+
+The two pre-existing test modules this slice touches were *tightened*, not
+weakened: the Run-root file set stays an exact assertion with the new leaf
+named and asserted empty and unarchived, and the narrowed write-time rule
+(D-5) is re-pinned on both sides — an `initial` attempt over an open one
+still refused, a `resume` one admitted, the ordinal rule unchanged.
+
+[[b1]]
+=== Blocking — B-1: `hop_journal.py`'s module contract asserts what the slice now breaks
+
+`hop_journal.py`'s module docstring still states, as the module's own
+contract:
+
+* "No record here restates a reduced route, status or Finding, and *no
+  reduction reads this file*." (line 27)
+* "It is *write-only for recovery*. Nothing recovers, replays or re-runs
+  from these records; no route, stop reason or evidence repetition depends on
+  them. *That consumption is a later, separately qualified slice (R-3)*,
+  which the open maintainer decisions K4 to K6 still gate." (lines 28-31)
+
+and `read_hop_journal`'s own docstring states "Used by the writer's own
+precondition and by tests; *not by any reduction, routing or recovery path* —
+see this module's docstring." (lines 624-625).
+
+All three statements are false in the commit that contains them. R-3 is this
+slice; `plan_hop_recovery` lives in this same module and recovers from these
+records; `slice4.complete_accepted_hop` reduces a Hop from the recorded
+accepted result and from a recorded attempt; whether evidence is repeated,
+and the `required_evidence_error` stop a spent allowance reduces to, are both
+decided from these records; and `read_hop_journal` is called by
+`slice4.complete_accepted_hop` and by `frontdoor/lifecycle._hop_completion_
+plan`. Line 515-521's note that `evidence_command_started` "would only be
+needed by a process-liveness proof, which is the still-open decision K5 and
+belongs to a slice that may act on it" is stale in the same way: K5 is now
+answered provisionally and this is that slice, which implements the proof
+without that record kind.
+
+This is not a documentation debt deferred for want of authority. The
+corresponding paragraph in the *owning* documentation was correctly rewritten
+in this same commit ("Two paths *read* it, both narrow and neither a second
+authority", `docs/technical_model/ch02_current_mechanics/03_reduction_git_
+evidence.adoc`), so the module's own text was simply missed. The concrete
+cost is specific rather than stylistic: the reader of the module that now
+hosts the recovery planner is told that nothing recovers from it, that no
+reduction reads it, and that R-3 is still ahead — exactly the invariant a
+later change (S-4, or any change to the record shapes) would rely on, and
+exactly the kind of "second truth about what is true" this slice otherwise
+takes great care to avoid. The repository's engineering conventions ask that
+names, errors and nearby comments state current behavior.
+
+Feasible correction, inside this WorkItem's authorized scope and touching no
+behavior: replace the two docstring bullets and the `read_hop_journal`
+sentence with what is now true — the journal is read by exactly two narrow
+consumers (S-3's prompt-context projection and R-3's planner plus completion
+path), neither of which is a second authority, and the file still carries no
+verdict, route or status — and refresh the `HOP_RECORD_KINDS` note so it no
+longer calls K5 open. No product behavior, test or artifact needs to change,
+and no other file needs to be touched.
+
+=== Non-blocking observations
+
+[[r3-nb]]
+* *NB-1 (for S-4, not for this slice).* `require_reconcile` preserves
+  `run.anomalies`, and `reduce_result` appends the controlling mechanical
+  error to them before a `mechanical_recoverable` stop — which
+  `resume_after_reconcile` deliberately allows a Run to be resumed with. A
+  Run that has recovered from a durable-artifact anomaly therefore carries a
+  non-empty `anomalies` tuple for the rest of its life, and
+  `diagnose_hop_completion_recovery_eligibility` refuses a pending Hop on
+  exactly that condition ("the pending Hop left recorded repository
+  anomalies"). Such a Hop would be charged, pending and permanently
+  uncompletable — fail-closed, but the same dead end D-9 argues against,
+  reached by a different route. It is unreachable today (no offered program
+  declares the key) and the conjunct itself is the right one: it mirrors
+  `resume_after_reconcile`'s own "anomalies must be resolved before resume"
+  rule, and nothing in the product clears anomalies, which is the actual
+  pre-existing gap. Worth deciding deliberately before `robust@v2` can reach
+  the pending state.
+* *NB-2.* `decisions.adoc`'s K5 entry reads in tension with itself and with
+  the technical model: it correctly states that the lock's descriptor is
+  inherited by *every* evidence command, and then that "für Baseline-Probe
+  und alle anderen Programme ändert sich nichts an der Ausführung von
+  Evidence". The technical model is precise where the decision record is
+  loose ("The lock is armed for every Run of the package … this is an
+  engine-wide change and not a program change"), and the engine-wide arming
+  is itself well-reasoned (the lock is per Run, so a leak in a non-declaring
+  phase must still be visible to a declaring one in the same Run). Nothing
+  false is asserted when the paragraph is read whole; a half-sentence
+  qualification would remove the tension.
+* *NB-3.* `operator._continue_existing_run` now calls `load_dispatch_marker`
+  outside a `try`, so a corrupt marker on a declaring program's checkout
+  raises a raw parse error there instead of the `OperatorPreflightError`
+  every other precondition in that function raises. Unreachable for every
+  offered program, and the Front Door's own class refuses an unreadable
+  marker before launching the engine, so no state is at risk; it is an
+  inconsistent failure mode rather than a defect.
+* *NB-4.* `acquire_evidence_liveness_lock` opens the lock file `O_RDWR` and
+  hands that descriptor to every evidence command. `flock` needs no write
+  access, and the file is documented as never read, so `O_RDONLY` would give
+  the same signal while handing out strictly less. The practical difference
+  is nil (the command already runs with the user's own rights and a writable
+  worktree), which is why this is an observation and not a finding.
+* *NB-5.* The stated residue — "a descendant that both leaves the process
+  group *and* closes the inherited descriptor" — is one of two ways to defeat
+  the signal while alive; an explicit `LOCK_UN` on the inherited descriptor
+  is the other, and `EvidenceLivenessLock.release`'s own docstring explains
+  why. Equivalent in consequence and bounded by the same K6 contract, but the
+  residue sentence in the preview and the dossier would be exactly true with
+  "closes or unlocks".
+* *NB-6.* `evidence_processes_provably_absent` takes a transient exclusive
+  `flock` on the liveness file, so a `wfc resume --preview` racing a
+  dispatch in the same Run could, in a window of microseconds, make a
+  declaring phase's dispatch refuse by name. Fail-closed and, as far as I can
+  see, unavoidable with any lock-based probe; noted only so the "a preview
+  changes nothing" claim is read as "writes nothing", which is what it says.
+* *NB-7.* D-11 is accurate in substance, and is the one user-visible output
+  change an existing program can observe: `wfc resume --preview` on an
+  `interrupted` checkout now prints the fuller standard block and returns
+  "this Run matches no same-Run recovery class" instead of "this
+  classification admits no same-Run recovery". No Run became recoverable and
+  the "nothing recovery-related" conclusion is unchanged. For such a checkout
+  the governing profile is now re-derived before the class declines, so the
+  "costs an ordinary no-op resume nothing it did not cost before" claim holds
+  for a checkout without a marker, not for one with a stale marker.
+* *NB-8.* The documentation debts the implementation record already reports
+  stay open and are correctly withheld here (Operator Manual evidence,
+  troubleshooting and recovery chapters; the skill's `commission.md` and
+  `stops-and-evidence.md`; `docs/backlog/FTR-WFC-ATOMIC-HOP-RECOVERY.adoc`'s
+  class list, now two of three; `ch02_code_navigation.adoc`'s omission of
+  `hop_journal.py`). They belong to S-4 or to a separate Commission, not to
+  this scope.
+
+=== Scope, authority and withheld work
+
+Verified, not taken on trust: the commit touches only product modules, tests
+and documentation inside this WorkItem's subject; no `robust@v2` literal and
+no Front Door program-table entry appear anywhere; no provider-authorization,
+runtime-promotion, consumer-configuration, push, tag or release change is
+present; `trusted_commit`, the two existing recovery predicates and their
+refusals are byte-identical; the baseline probe's shared module-level runner
+is unchanged; nothing under `tmp/` is tracked; and the diff contains no
+secret and no absolute home-directory path. K3 to K6 are recorded in
+`decisions.adoc` as provisional, unratified Level-1 readings, as the task
+required, and `r3-implementation.adoc` states the crash windows, the
+self-deadlock analysis and a "what is not proven" section that matches what I
+could and could not reproduce.
