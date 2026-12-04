@@ -1,0 +1,171 @@
+= Evidence recovery v2, S-3: restart-stable failed-gate context — independent broad review
+
+Independent, adversarial assessment of the committed S-3 slice, read against
+this Commission's task and acceptance text, the architecture plan's section
+5.4 (amended by the second inquiry, decision D8), and the implementing Hop's
+own account in link:s3-implementation.adoc[the S-3 implementation record].
+This record changes no product code.
+
+WorkItem:: `WI-WFC-EVIDENCE-RECOVERY-S3-001`
+Hops recorded here:: `H002` (broad review, accept)
+Baseline:: the whole slice against its governing documents, not only the
+diff. Read in full: `hop_journal.py`'s new read
+(`last_completed_evidence_observations`, `JournalEvidenceObservation`) and
+its write-side invariants it re-checks (`_records_of_hop`,
+`record_evidence_attempt_completed`); `operator.py`'s new
+`_restart_stable_failed_gate_context` and its one call site in
+`run_serial_hops`; both new/changed test modules
+(`tests/unit/test_s3_restart_context.py`, the S-3 additions to
+`tests/unit/test_hop_journal.py`); the changed documentation section in
+`docs/technical_model/ch02_current_mechanics/03_reduction_git_evidence.adoc`;
+and, for scope and terminology questions, `slice4.py`'s journal
+construction, `reducer.py`'s `UNCERTAIN_DISPATCH_ROLE`, `persistence.py`'s
+legacy-upgrade comment and `commissioning.py`'s `robust@v1` compilation.
+Authority:: informative. This is a review record, not a contract. Finding
+state itself is dispositioned by the Coordinator. This Run projects no
+authoritative Finding state to disposition.
+
+[[h002]]
+== Verdict — `H002`, broad review: accept
+
+Under review:: `0e9ce8f2..ed79d4b9` — one commit, `ed79d4b9`, six files,
++832/-8: `hop_journal.py` (+111 net), `operator.py` (+56 net), two test
+modules (new, +152/+313), the owning technical-model section (+7 net), and a
+new dossier record, `s3-implementation.adoc` (+169).
+
+*Accept.* The slice does exactly what the task and plan section 5.4 ask for
+and nothing else. The repair Hop's failed-gate context now comes from
+`hop_journal.last_completed_evidence_observations`, read through
+`operator._restart_stable_failed_gate_context`, instead of the process-local
+`prior_observations` variable `run_serial_hops` used to carry across its own
+loop iterations — a variable that, correctly, cannot survive a restart. The
+projection is unchanged: `_reconstructed_context`'s signature, its
+`trusted_evidence=name|status=...|summary=...` line and every other line it
+builds are byte-identical to before, and the new function only replaces
+*where* its fifth argument's tuple comes from. D8's bound (name, status and
+summary only, never the untrusted output tail) is enforced at the type level:
+`JournalEvidenceObservation` carries exactly those three fields, checked by
+its own test (`set(JournalEvidenceObservation.__dataclass_fields__) ==
+{"provider", "status", "summary"}`).
+
+=== What I checked that could have made this wrong
+
+*Path identity between writer and the new reader.* Both
+`operator._restart_stable_failed_gate_context` and
+`slice4.run_real_one_hop`'s `HopJournalWriter` construction compute
+`run_root` the same way (`checkout_state_root(state_root, association)`) and
+resolve the journal file through the same one-definition helper,
+`hop_journal.hop_journal_path`. There is no second literal of the file name
+or a second path-construction rule to drift from the writer's. I traced both
+call sites by hand rather than trusting the dossier's claim of this.
+
+*The fail-closed boundary's two "legitimate empty" exits do not leak into a
+silent read.* `_restart_stable_failed_gate_context` returns `()` without
+touching the journal in exactly two cases — `run.hops` empty, and the last
+Hop's role equal to `reducer.UNCERTAIN_DISPATCH_ROLE` (the same constant the
+reducer itself defines and checks, not a re-typed string literal) — and
+checks `path.exists()` as a third, separate "absent journal" exit before
+`read_hop_journal` is ever called. Every other path through the function
+either returns a non-empty tuple or raises `OperatorPreflightError`; no
+branch swallows a `JournalError` into `()`. I confirmed this by reading the
+function's control flow directly, not by trusting its docstring.
+
+*The read-side re-validates what the write-side already enforced, against
+the caller's own independently-known identity.* `last_completed_evidence_
+observations` takes `run_id`/`hop_id`/`hop_sequence` from the caller (i.e.
+from `run.json`, independent of the journal) and raises if a record naming
+the same `hop_id` disagrees with either — the mismatching-identity case the
+task names explicitly. It also re-derives the dense `1..N` command-ordinal
+and `observed_command_count` checks the writer's own
+`record_evidence_attempt_completed` enforces at write time, rather than
+trusting a single `attempt_completed` record's say-so blindly; a corrupted
+or truncated file that still parses as valid JSON lines is still caught by
+this, which is exactly the shape the corrupt- and truncated-journal tests
+construct.
+
+*The "v1 Run without a journal keeps its current behavior exactly" clause.*
+The dossier's claim that `tests.support.profile`'s default
+`schema_version=2` represents the `robust@v1` shape checks out against
+`commissioning.py`: `_consumer_program_template`'s `robust@v1` literal
+compiles to a `WorkflowProfile` with `schema_version: 2` unconditionally
+(`compile_commission`'s `profile_data`), and `new_run` derives
+`Run.schema_version` from `profile.schema_version` the same way the test
+harness's `run_for` default does. More importantly, the new function's own
+logic never branches on `run.schema_version` at all — only on `run.hops`,
+the last Hop's role, and the journal file's existence — so its behavior for
+an absent journal is identical for `schema_version` 1, 2 or 3 by
+construction, not merely by the one value the test happens to exercise.
+`HopJournalWriter` construction in `slice4.py` is likewise unconditional on
+`schema_version`, matching the dossier's claim that the one gate on "is this
+Hop journaled" is "did this Hop run after R-2 shipped", not the Run's schema
+version.
+
+*Scope.* All six changed paths
+(`docs/technical_model/.../03_reduction_git_evidence.adoc`,
+`docs/warm_storage/.../s3-implementation.adoc`, `hop_journal.py`,
+`operator.py`, `test_hop_journal.py`, `test_s3_restart_context.py`) are
+listed in this WorkItem's `work-item.yaml` scope. No route, reducer branch,
+`run.json`/`dispatch.json` field, provider-authorization path or R-3
+behavior changed; I verified this by diff inspection, not by repeating the
+claim.
+
+=== Test coverage against the task's named list
+
+Each of the six scenarios the task names has a dedicated test: restart
+equivalence
+(`test_restart_after_a_failed_gate_yields_the_same_context_as_an_uninterrupted_run`,
+driving a real `run_serial_hops` twice across a budget extension and
+asserting byte-equal `trusted_evidence=` lines); mismatching Hop identity
+(`test_last_completed_evidence_observations_refuses_a_mismatching_identity`,
+parametrized over a wrong `run_id` and a wrong `sequence`, plus
+`test_a_journal_that_exists_but_never_names_the_last_hop_fails_closed` at the
+`operator` level); a corrupt journal
+(`test_a_corrupt_journal_fails_closed`); a truncated attempt
+(`test_a_truncated_journal_missing_its_completion_record_fails_closed` and
+`test_last_completed_evidence_observations_refuses_an_attempt_that_never_completed`);
+an absent journal, in both licensed shapes
+(`test_an_uncertain_dispatch_charge_bypasses_the_journal_entirely`,
+`test_a_normally_reduced_hop_with_no_journal_file_keeps_its_prior_behaviour`,
+`test_no_hops_yet_needs_no_journal_at_all`); multiple attempts
+(`test_last_completed_evidence_observations_uses_the_highest_numbered_completed_attempt`,
+picking the higher-numbered completed one); and v1 compatibility, which the
+restart-equivalence test itself exercises on `schema_version=2` for the
+reason given above.
+
+=== Evidence run during this review
+
+`ruff check` on all four touched/added Python files: clean. `python3 -I -m
+py_compile` on the same four files: clean.
+`scripts/wfc_docs_render.py` run strictly against both touched documentation
+trees (`docs/warm_storage/post-beta-planning/evidence-recovery-v2`,
+`docs/technical_model`): both report every file rendered strictly, no
+warnings. `pytest` is unavailable in this review's own agent shell for the
+same reason the implementing Hop reported (no network; every leftover venv
+found under `/tmp` has `pytest` pruned to empty `__pycache__` directories
+with no module body) — confirmed directly rather than assumed, by attempting
+`python3 -m pytest` against several such venvs and observing the same
+`ModuleNotFoundError`/`cannot be directly executed` failures. This is an
+agent-local environmental limitation, not Coordinator-trusted evidence
+either way; the Commission's own `lint`, `format-check`, `task-check` and
+`docs-render` gates are prepared and executed separately and are
+authoritative.
+
+=== Non-blocking observations
+
+[[s3-nb]]
+* *NB-1.* The task's own phrase "v1 Run" is used informally in the
+  implementation (`operator.py`'s docstring, `s3-implementation.adoc`) for
+  "a Run whose last Hop predates the R-2 Commission", which is not the same
+  concept as the literal `Run.schema_version == 1` legacy shape
+  `persistence.write_run_snapshot` and `serialization.run_to_json` already
+  name and upgrade/special-case elsewhere. The two concepts happen to
+  coincide for every Run this slice can actually observe today (no Run
+  reaching `_restart_stable_failed_gate_context` is schema_version 1 in a
+  way that matters, since the new function branches on journal presence,
+  not schema version), so this is not a defect, but a reader skimming only
+  `operator.py`'s docstring could conflate "v1 Run" with
+  `Run.schema_version == 1` and be misled about which field actually gates
+  anything here. A one-line cross-reference to the distinct, schema_version
+  == 1 "legacy Run" concept would remove the ambiguity, but the current text
+  does not assert anything false — it is correctly scoped to "predates this
+  Commission's journal", which is what actually matters to the function.
