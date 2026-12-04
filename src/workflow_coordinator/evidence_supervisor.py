@@ -28,14 +28,21 @@ difference to the caller. Without the acknowledgement, ``start`` treats the
 attempt as failed (returns ``None``) and reaps whatever it spawned, exactly as
 it already does for a pipe or ``Popen`` failure; this is what lets
 ``evidence.py`` fail closed on a supervisor it cannot confirm is armed rather
-than silently running unprotected. One race remains irreducible without a new
-trust boundary around process creation itself: between the evidence leader's
-own ``Popen`` returning and the watcher's acknowledgement arriving, an engine
-``SIGKILL`` is unwatched by design (nothing has armed yet), and a
+than silently running unprotected. The acknowledgement itself is advisory for
+the watcher, not a precondition for arming: a failed readiness write or close
+is suppressed and the watcher arms on the main pipe regardless, so an engine
+death during the watcher's own interpreter startup or the acknowledgement's
+round trip is covered exactly as it was before this handshake existed. One
+race remains irreducible without a new trust boundary around process creation
+itself: between the evidence leader's own ``Popen`` returning and the watcher
+process actually being forked and exec'd, an engine ``SIGKILL`` is unwatched
+by design (the watcher does not yet exist to hold the read descriptor), and a
 ``KeyboardInterrupt`` landing inside CPython's own fork/exec machinery before
-``Popen`` assigns its result can leave a forked-but-unassigned watcher candidate
-process with no Python handle to reap. Both are bounded in width (same order
-as `Popen` itself) and neither is masked or claimed closed here.
+``Popen`` assigns its result can leave a forked-but-unassigned watcher
+candidate process with no Python handle to reap -- though that candidate
+still holds the read descriptor and still ends the group on its own. Both are
+bounded in width (same order as `Popen` itself) and neither is masked or
+claimed closed here.
 
 This proves only that no process which stayed in the evidence leader's process
 group is alive afterward. A descendant that escaped into its own session, or
@@ -86,8 +93,17 @@ def _kill(sig):
         pass
 
 
-os.write(ack_fd, ack)
-os.close(ack_fd)
+# Advisory only: an engine already dead before this point has also closed
+# its read end of this pipe, and arming on the main pipe below must still
+# happen regardless of whether the engine ever saw this acknowledgement.
+try:
+    os.write(ack_fd, ack)
+except OSError:
+    pass
+try:
+    os.close(ack_fd)
+except OSError:
+    pass
 
 marker = os.read(fd, 1)
 if marker != done:

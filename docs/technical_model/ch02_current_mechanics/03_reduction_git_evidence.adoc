@@ -141,12 +141,20 @@ anywhere.
 
 One race is irreducible without a new trust boundary around process creation
 itself, and is not claimed closed: between the evidence leader's own `Popen`
-returning and the watcher's acknowledgement arriving, an engine `SIGKILL` is
-unwatched by construction (nothing has armed yet), and a `KeyboardInterrupt`
-landing inside CPython's own fork/exec machinery before a `Popen` call
-assigns its result can leave a forked-but-unassigned watcher candidate with no
-Python handle to reap. Both windows are bounded in width -- the same order as
-a single `Popen` call -- and neither is masked, retried or otherwise hidden.
+returning and the watcher process actually being forked and exec'd, an engine
+`SIGKILL` is unwatched by construction (the watcher does not yet exist to
+hold the read descriptor). The watcher's own readiness acknowledgement is
+advisory, not a precondition for arming -- it suppresses a failed write or
+close and arms on the main pipe regardless -- so an engine death at any later
+point, including during the watcher's own interpreter startup or the
+acknowledgement's round trip, is covered exactly as before this slice, not
+only once the acknowledgement arrives. A `KeyboardInterrupt` landing inside
+CPython's own fork/exec machinery before a `Popen` call assigns its result can
+similarly leave a forked-but-unassigned watcher candidate with no Python
+handle to reap, but that candidate still holds the read descriptor and still
+ends the group on its own. Both windows are bounded in width -- the same
+order as a single `Popen` call -- and neither is masked, retried or otherwise
+hidden.
 
 `evidence.py:observation_error` then re-validates the returned Observation
 against the prepared command -- provider/command-name identity, status

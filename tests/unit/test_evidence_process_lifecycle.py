@@ -326,6 +326,88 @@ def test_supervisor_ends_the_group_after_a_real_sigkill_of_its_own_process(tmp_p
                 os.killpg(leader_pid, signal.SIGKILL)
 
 
+def test_watcher_still_ends_the_group_when_both_engine_held_ends_are_already_closed(tmp_path):
+    """The reproduced regression the renewed broad review's `B1` named: the
+    watcher's readiness write used to be its unguarded first act, so an
+    engine already gone before the watcher ever reaches that line -- both
+    the main pipe's write end and the readiness pipe's read end closed,
+    exactly what closes when a real engine `SIGKILL` lands during the
+    handshake -- made the write raise `BrokenPipeError` and the watcher exit
+    without ever arming on the main pipe, leaving the real evidence group
+    running. This spawns the real, unmocked `_WATCH_SCRIPT` with both
+    engine-held ends already closed before the watcher process even starts,
+    which is the tightest, deterministic form of that race, and asserts the
+    real leader is ended anyway.
+    """
+
+    leader_sentinel = tmp_path / "leader.pid"
+    leader_script = tmp_path / "leader.py"
+    leader_script.write_text(
+        "import os, pathlib, signal, time\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        f"pathlib.Path({str(leader_sentinel)!r}).write_text(str(os.getpid()))\n"
+        "time.sleep(600)\n",
+        encoding="utf-8",
+    )
+    leader = subprocess.Popen([sys.executable, str(leader_script)], start_new_session=True)
+    watcher: subprocess.Popen[bytes] | None = None
+    try:
+        deadline = time.monotonic() + 10
+        while not leader_sentinel.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert leader_sentinel.exists(), "the leader never started"
+
+        read_fd, write_fd = os.pipe()
+        ack_read, ack_write = os.pipe()
+        # Both ends the engine alone would have held are closed before the
+        # watcher is even spawned -- the exact state a real engine `SIGKILL`
+        # landing anywhere before the readiness write leaves behind.
+        os.close(write_fd)
+        os.close(ack_read)
+
+        watcher = subprocess.Popen(
+            (
+                sys.executable, "-c", evidence_supervisor._WATCH_SCRIPT,
+                str(leader.pid), str(read_fd),
+                str(evidence_supervisor.GROUP_TERMINATION_GRACE_SECONDS),
+                evidence_supervisor._DONE_BYTE.decode("ascii"), str(ack_write),
+                evidence_supervisor._ACK_BYTE.decode("ascii"),
+            ),
+            pass_fds=(read_fd, ack_write),
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        os.close(read_fd)
+        os.close(ack_write)
+
+        # `leader` is this test's own direct child (unlike the driver-spawned
+        # leaders above), so a killed-but-unreaped leader is a zombie that
+        # `os.kill(pid, 0)` still reports as alive; `Popen.poll()` reaps it
+        # and reflects the real OS-level exit.
+        start = time.monotonic()
+        bound = start + evidence_supervisor.GROUP_TERMINATION_GRACE_SECONDS + 10
+        while time.monotonic() < bound and leader.poll() is None:
+            time.sleep(0.02)
+        elapsed = time.monotonic() - start
+
+        assert leader.poll() is not None, (
+            "a watcher spawned with both engine-held ends already closed must still end "
+            "the real group rather than abort on BrokenPipeError before ever arming"
+        )
+        assert elapsed < evidence_supervisor.GROUP_TERMINATION_GRACE_SECONDS + 10, "bounded, not hanging"
+
+        watcher.wait(timeout=10)
+        assert watcher.returncode == 0, "the watcher must exit cleanly after acting, not crash"
+    finally:
+        if watcher is not None and watcher.poll() is None:
+            watcher.kill()
+            watcher.wait(timeout=10)
+        if leader.poll() is None:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(leader.pid, signal.SIGKILL)
+            leader.wait(timeout=10)
+
+
 # ---------------------------------------------------------------------------
 # P2 extension: an engine death by SIGINT during `observe` itself.
 # ---------------------------------------------------------------------------
