@@ -814,6 +814,65 @@ def test_executable_changed_after_authorization_refuses_before_any_effect(reposi
     assert excinfo.value.classification == "refused_identity_changed"
 
 
+def test_resolved_executable_through_a_symlink_entry_pins_the_dereferenced_target_not_the_entry(
+    repository: Path, tmp_path: Path, state_home: Path,
+):
+    """Front-Door-to-operator checked-to-executed identity (WI-WFC-PROVIDER-
+    BOUNDARY-005): ``_resolve_executable`` fully dereferences a symlinked
+    ``--executable`` argument once, and every later step
+    (``executable_sha256``, ``_verify_identities_unchanged``, and the engine's
+    own ``--executable`` argument in ``_engine_argv``) operates on that one
+    resolved absolute path -- never on the original entry. An automatic
+    provider update landing on the *entry* (the symlink an operator's PATH or
+    version manager would still find under the same name) after prelaunch
+    therefore cannot silently substitute what this launch checked or will
+    launch: re-verification still passes, because the content at the pinned,
+    dereferenced path is untouched. The remaining vector -- replacing content
+    at that pinned path itself -- is still caught, exactly as
+    ``test_executable_changed_after_authorization_refuses_before_any_effect``
+    proves for a plain (non-symlinked) path."""
+    real_v1 = tmp_path / "real-v1.py"
+    real_v1.write_text(FAKE_PROVIDER.read_text(encoding="utf-8"), encoding="utf-8")
+    real_v1.chmod(0o755)
+    real_v2 = tmp_path / "real-v2.py"
+    real_v2.write_text("#!/usr/bin/env python3\nraise SystemExit(0)\n", encoding="utf-8")
+    real_v2.chmod(0o755)
+    entry = tmp_path / "codex-entry"
+    entry.symlink_to(real_v1)
+
+    request_path = _write_request(repository, tmp_path / "request.yaml")
+    inputs = _inputs(repository, request_path, executable=str(entry))
+    os.environ["WFC_FAKE_ENGINE_MODE"] = "exit_immediately"
+    L._ENGINE_COMMAND = (sys.executable, str(FAKE_ENGINE))
+
+    checkout = J.canonical_checkout(repository)
+    checkout_dir = J.checkout_directory(checkout)
+    journal = J.Journal(checkout_dir / "journal.jsonl")
+
+    record, lock = L._authorize(inputs, checkout_dir, journal)
+    J.release_lock(lock)
+    prelaunch = L._do_prelaunch(repository, checkout_dir, journal, record)
+    # The dereferenced target, not the symlink entry, is what was resolved
+    # and hashed.
+    assert prelaunch.data["executable_path"] == str(real_v1.resolve())
+    assert prelaunch.data["executable_sha256"] == hashlib.sha256(real_v1.read_bytes()).hexdigest()
+
+    # Retarget the entry at a different, unrelated executable -- an
+    # automatic provider update landing between preparation and execution,
+    # on the symlink rather than on the file the Coordinator already
+    # resolved to.
+    entry.unlink()
+    entry.symlink_to(real_v2)
+
+    L._verify_identities_unchanged(prelaunch)  # must not raise: the pinned identity is unchanged
+
+    # Replacing content at the pinned path itself is still caught.
+    real_v1.write_text("#!/usr/bin/env python3\nraise SystemExit(0)\n", encoding="utf-8")
+    with pytest.raises(L.LifecycleError) as excinfo:
+        L._verify_identities_unchanged(prelaunch)
+    assert excinfo.value.classification == "refused_identity_changed"
+
+
 # --------------------------------------------------------------------------
 # Commission commit: fresh commit and adoption of a matching prior commit.
 # --------------------------------------------------------------------------

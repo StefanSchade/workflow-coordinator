@@ -1138,6 +1138,106 @@ def test_provider_executable_path_cannot_alias_the_whole_home_directory_via_a_sy
         validate(repo, [scratch], provider_executable_paths=(real_home / '.local',))
 
 
+# -- WI-WFC-PROVIDER-BOUNDARY-005 --------------------------------------------
+#
+# The H009 broad review's own named coverage gap (WI-WFC-PROVIDER-BOUNDARY-004):
+# no committed regression repointed a provider-executable symlink between
+# validation and launch. ``validate()`` and ``build_argv()`` never share a
+# cached chain resolution -- ``build_argv()`` (through ``_revalidated``) walks
+# the entry's symlink chain fresh, immediately before building the mount
+# arguments -- so a host-side repoint between the two is re-checked, never
+# assumed. These cases pin that property at the argv-construction level
+# (`tests/integration/test_execution_boundary_bwrap.py` pins the same property
+# through a real kernel `exec`).
+
+def test_provider_executable_symlink_retargeted_between_validate_and_build_argv_binds_the_current_target(
+    tmp_path: Path,
+):
+    """A legitimate automatic provider update landing between preparation
+    and execution: the entry is repointed at a different, equally
+    admissible target after ``validate()`` has already run. ``build_argv()``
+    binds whatever the entry currently resolves to -- the newly checked
+    target -- never the stale one ``validate()`` saw."""
+    repo = _repo(tmp_path)
+    first = tmp_path / 'install' / 'v1' / 'codex'
+    first.parent.mkdir(parents=True)
+    first.write_text('data')
+    second = tmp_path / 'install' / 'v2' / 'codex'
+    second.parent.mkdir(parents=True)
+    second.write_text('data')
+    entry = tmp_path / 'install' / 'bin' / 'codex'
+    entry.parent.mkdir(parents=True)
+    entry.symlink_to(first)
+    scratch = Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)
+    boundary = validate(repo, [scratch], provider_executable_paths=(entry,))
+    assert boundary.provider_executable_paths == (entry,)
+
+    entry.unlink()
+    entry.symlink_to(second)
+
+    argv = build_argv(boundary, ['/bin/true'])
+    bind_triples = [argv[i:i + 3] for i, token in enumerate(argv) if token == '--ro-bind']
+    assert ['--ro-bind', str(second), str(second)] in bind_triples
+    assert str(first) not in argv
+
+
+def test_provider_executable_symlink_retargeted_to_a_refused_location_fails_closed_at_build_argv(
+    tmp_path: Path,
+):
+    """The fail-closed half of the same property: a repoint that lands
+    somewhere ``validate()`` has always refused -- here, inside the
+    repository -- is refused again at ``build_argv()``, exactly as if the
+    operator had named it directly. ``validate()``'s earlier pass on the
+    original target carries no weight: nothing unchecked is ever bound."""
+    repo = _repo(tmp_path)
+    real = tmp_path / 'install' / 'codex-real'
+    real.parent.mkdir(parents=True)
+    real.write_text('data')
+    forbidden = repo / 'forbidden-codex'
+    forbidden.write_text('data')
+    entry = tmp_path / 'install' / 'bin' / 'codex'
+    entry.parent.mkdir(parents=True)
+    entry.symlink_to(real)
+    scratch = Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)
+    boundary = validate(repo, [scratch], provider_executable_paths=(entry,))
+
+    entry.unlink()
+    entry.symlink_to(forbidden)
+
+    with pytest.raises(BoundaryConfigurationError, match='overlaps the repository'):
+        build_argv(boundary, ['/bin/true'])
+
+
+def test_provider_executable_same_path_content_replacement_is_bound_by_path_not_by_content(
+    tmp_path: Path,
+):
+    """Content identity is deliberately not this layer's job (the module
+    docstring; the Front Door's own ``executable_sha256`` pin,
+    `frontdoor.lifecycle._verify_identities_unchanged`, is the one check
+    that catches an in-place content swap -- see
+    ``test_resolved_executable_through_a_symlink_entry_pins_the_dereferenced_target_not_the_entry``
+    and ``test_executable_changed_after_authorization_refuses_before_any_effect``
+    in ``tests/unit/test_lifecycle_controller.py``). This layer binds and
+    executes whatever currently sits at the authorized *path*: an in-place
+    rewrite between ``validate()`` and ``build_argv()``, no symlink
+    involved, is not refused here and is not silently special-cased either
+    -- it is the documented boundary between the two layers, pinned so a
+    future change cannot narrow either layer's responsibility unnoticed."""
+    repo = _repo(tmp_path)
+    binary = tmp_path / 'install' / 'codex'
+    binary.parent.mkdir(parents=True)
+    binary.write_text('original')
+    scratch = Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)
+    boundary = validate(repo, [scratch], provider_executable_paths=(binary,))
+
+    binary.write_text('replaced')
+
+    argv = build_argv(boundary, ['/bin/true'])
+    bind_index = argv.index(str(binary))
+    assert argv[bind_index - 1] == '--ro-bind'
+    assert binary.read_text() == 'replaced'
+
+
 def test_derive_required_provider_resources_resolves_an_absolute_shebang_interpreter(tmp_path: Path):
     """The accepted D9 residual WI-WFC-PROVIDER-BOUNDARY-003 recorded (a
     scripted launcher's interpreter is never auto-discovered) is narrowed

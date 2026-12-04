@@ -497,6 +497,115 @@ def test_preflight_boundary_reuses_a_supplied_resolution_instead_of_resolving_ag
     operator_module._preflight_boundary(grant, binding=None, executable="codex", resolved_executable=str(entry))
 
 
+def test_preflight_boundary_passing_does_not_freeze_what_build_argv_later_binds_after_a_symlink_retarget(
+    tmp_path, monkeypatch,
+):
+    """Closes the H009 broad-review coverage gap named for WI-WFC-PROVIDER-
+    BOUNDARY-004 (no committed regression repointed a provider-executable
+    symlink between validation and launch), at the seam this module's own
+    single-resolution reuse test above stops short of: ``_preflight_boundary``
+    passing on the entry's resolution at this Hop's start is not, and must
+    not be read as, a pin on what the sandbox ultimately binds.
+    ``execution_boundary.build_argv`` walks the entry's symlink chain fresh,
+    immediately before dispatch, so a host-side repoint landing after
+    preflight passed is re-checked rather than assumed -- the only thing
+    ever bound is whatever the entry currently resolves to."""
+    from workflow_coordinator import execution_boundary, execution_launcher, operator as operator_module
+
+    repository = _repository(tmp_path)
+    channel = tmp_path / "channel"
+    channel.mkdir()
+    auth = tmp_path / "auth"
+    auth.write_text("token")
+    first = tmp_path / "install" / "v1" / "codex"
+    first.parent.mkdir(parents=True)
+    first.write_text("#!/bin/sh\n")
+    second = tmp_path / "install" / "v2" / "codex"
+    second.parent.mkdir(parents=True)
+    second.write_text("#!/bin/sh\n")
+    entry = tmp_path / "install" / "bin" / "codex"
+    entry.parent.mkdir(parents=True)
+    entry.symlink_to(first)
+
+    monkeypatch.setattr(
+        operator_module.subprocess, "run",
+        lambda *a, **k: subprocess.CompletedProcess(a[0] if a else [], 0, b"", b""),
+    )
+    # `build_argv`'s own re-validation below re-resolves the already-
+    # resolved `bwrap` binary it was given (`boundary.binary`), not just the
+    # bare name, so the stub must answer both spellings.
+    monkeypatch.setattr(
+        operator_module.shutil, "which",
+        lambda name: "/usr/bin/bwrap" if name in ("bwrap", "/usr/bin/bwrap") else None,
+    )
+
+    automatic = operator_module._automatic_candidate_from_resolved(str(entry))
+    grant = execution_launcher.derive_boundary_grant(
+        mode="bubblewrap", repository=repository, authorized_scope=(), provider_channel=channel,
+        authentication_path=auth, automatic_provider_executable=automatic,
+    )
+    operator_module._preflight_boundary(grant, binding=None, executable="codex", resolved_executable=str(entry))
+
+    # An automatic provider update landing between this Hop's own preflight
+    # and its actual dispatch.
+    entry.unlink()
+    entry.symlink_to(second)
+
+    validated = execution_launcher.validate_grant(grant)
+    argv = execution_boundary.build_argv(validated, [str(entry)])
+    bind_triples = [argv[i:i + 3] for i, token in enumerate(argv) if token == "--ro-bind"]
+    assert ["--ro-bind", str(second), str(second)] in bind_triples
+    assert str(first) not in argv
+
+
+def test_preflight_boundary_passing_does_not_prevent_build_argv_from_refusing_a_bad_retarget(
+    tmp_path, monkeypatch,
+):
+    """The fail-closed half of the same property: a retarget that lands
+    somewhere `execution_boundary.validate` has always refused (here, inside
+    the repository) is refused at dispatch exactly as if the operator had
+    named it directly -- preflight's earlier pass on the original target
+    carries no weight, so nothing unchecked is ever bound or executed."""
+    from workflow_coordinator import execution_boundary, execution_launcher, operator as operator_module
+
+    repository = _repository(tmp_path)
+    channel = tmp_path / "channel"
+    channel.mkdir()
+    auth = tmp_path / "auth"
+    auth.write_text("token")
+    real = tmp_path / "install" / "codex-real"
+    real.parent.mkdir(parents=True)
+    real.write_text("#!/bin/sh\n")
+    forbidden = repository / "forbidden-codex"
+    forbidden.write_text("#!/bin/sh\n")
+    entry = tmp_path / "install" / "bin" / "codex"
+    entry.parent.mkdir(parents=True)
+    entry.symlink_to(real)
+
+    monkeypatch.setattr(
+        operator_module.subprocess, "run",
+        lambda *a, **k: subprocess.CompletedProcess(a[0] if a else [], 0, b"", b""),
+    )
+    monkeypatch.setattr(
+        operator_module.shutil, "which",
+        lambda name: "/usr/bin/bwrap" if name in ("bwrap", "/usr/bin/bwrap") else None,
+    )
+
+    automatic = operator_module._automatic_candidate_from_resolved(str(entry))
+    grant = execution_launcher.derive_boundary_grant(
+        mode="bubblewrap", repository=repository, authorized_scope=(), provider_channel=channel,
+        authentication_path=auth, automatic_provider_executable=automatic,
+    )
+    operator_module._preflight_boundary(grant, binding=None, executable="codex", resolved_executable=str(entry))
+
+    entry.unlink()
+    entry.symlink_to(forbidden)
+
+    with pytest.raises(execution_boundary.BoundaryConfigurationError, match="overlaps the repository"):
+        validated = execution_launcher.validate_grant(grant)
+        execution_boundary.build_argv(validated, [str(entry)])
+
+
 def test_preflight_boundary_accepts_an_ordinary_installation_with_no_explicit_configuration(
     tmp_path, monkeypatch,
 ):

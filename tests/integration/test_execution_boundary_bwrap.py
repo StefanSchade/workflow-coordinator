@@ -675,6 +675,111 @@ def test_provider_executable_node_based_package_launcher_fails_without_the_deriv
     assert result.returncode != 0
 
 
+# -- WI-WFC-PROVIDER-BOUNDARY-005 --------------------------------------------
+#
+# The H009 broad review's own named coverage gap (WI-WFC-PROVIDER-BOUNDARY-004):
+# no committed regression repointed a provider-executable symlink between
+# validation and launch. These three cases close it with a real `bwrap`
+# launch: `validate()` and `run()`/`build_argv()` never share a cached
+# resolution, so the kernel actually execs whatever the entry currently
+# resolves to, never a resolution frozen at `validate()` time -- and a
+# repoint landing somewhere `validate()` has always refused is refused again,
+# fail-closed, rather than executed. The third case documents the layering
+# boundary this category relies on: content identity at a fixed path is the
+# Front Door's own job (`frontdoor.lifecycle._verify_identities_unchanged`),
+# never this one's -- see `tests/unit/test_lifecycle_controller.py`'s
+# `test_resolved_executable_through_a_symlink_entry_pins_the_dereferenced_target_not_the_entry`.
+
+def test_provider_executable_symlink_retargeted_between_validate_and_run_executes_the_new_target(tmp_path):
+    """An automatic provider update landing between preparation and
+    execution: the entry is repointed at a different, equally admissible
+    target after `validate()` has already run, before `run()` dispatches.
+    The kernel execs the newly checked target, never the stale one
+    `validate()` saw."""
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    (repo / '.git').mkdir()
+    first = tmp_path / 'install' / 'v1' / 'codex'
+    first.parent.mkdir(parents=True)
+    first.write_text('#!/bin/sh\necho first\n')
+    first.chmod(0o755)
+    second = tmp_path / 'install' / 'v2' / 'codex'
+    second.parent.mkdir(parents=True)
+    second.write_text('#!/bin/sh\necho second\n')
+    second.chmod(0o755)
+    entry = tmp_path / 'install' / 'bin' / 'codex'
+    entry.parent.mkdir(parents=True)
+    entry.symlink_to(first)
+    boundary = validate(
+        repo, [Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)],
+        provider_executable_paths=(entry,),
+    )
+
+    entry.unlink()
+    entry.symlink_to(second)
+
+    result = run(boundary, [str(entry)])
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == b'second\n'
+
+
+def test_provider_executable_symlink_retargeted_to_a_refused_location_fails_closed_before_dispatch(tmp_path):
+    """The fail-closed half of the same property: a repoint that lands
+    somewhere `validate()` has always refused -- here, inside the
+    repository -- is refused at `run()` exactly as if the operator had
+    named it directly. `validate()`'s earlier pass on the original target
+    carries no weight: nothing unchecked is ever bound or executed."""
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    (repo / '.git').mkdir()
+    real = tmp_path / 'install' / 'codex-real'
+    real.parent.mkdir(parents=True)
+    real.write_text('#!/bin/sh\necho real\n')
+    real.chmod(0o755)
+    forbidden = repo / 'forbidden-codex'
+    forbidden.write_text('#!/bin/sh\necho should-not-run\n')
+    forbidden.chmod(0o755)
+    entry = tmp_path / 'install' / 'bin' / 'codex'
+    entry.parent.mkdir(parents=True)
+    entry.symlink_to(real)
+    boundary = validate(
+        repo, [Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)],
+        provider_executable_paths=(entry,),
+    )
+
+    entry.unlink()
+    entry.symlink_to(forbidden)
+
+    with pytest.raises(BoundaryConfigurationError, match='overlaps the repository'):
+        run(boundary, [str(entry)])
+
+
+def test_provider_executable_same_path_content_replacement_executes_the_new_content(tmp_path):
+    """Content identity is deliberately not this layer's job: an in-place
+    rewrite at the same authorized path, between `validate()` and `run()`,
+    with no symlink involved, is bound and executed as-is -- the documented
+    boundary with the Front Door's own `executable_sha256` pin, which is the
+    one check that catches this (see `tests/unit/test_lifecycle_controller.py`)."""
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    (repo / '.git').mkdir()
+    binary = tmp_path / 'install' / 'codex'
+    binary.parent.mkdir(parents=True)
+    binary.write_text('#!/bin/sh\necho original\n')
+    binary.chmod(0o755)
+    boundary = validate(
+        repo, [Mount(None, PurePosixPath('/tmp'), MountMode.SCRATCH)],
+        provider_executable_paths=(binary,),
+    )
+
+    binary.write_text('#!/bin/sh\necho replaced\n')
+    binary.chmod(0o755)
+
+    result = run(boundary, [str(binary)])
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == b'replaced\n'
+
+
 # -- BUG-WFC-BOUNDARY-REVIEW-ARTIFACT-AND-NESTED-CLAUDE -----------------------
 #
 # Real `bwrap` and real Git checkouts: a normal clone (directory-form `.git`)
