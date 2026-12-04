@@ -1,0 +1,377 @@
+= R-1 follow-up: supervisor setup fail-closed — independent broad review
+
+Independent, adversarial assessment of the committed R-1 follow-up slice
+against the renewed R-1 broad review's own H008 non-blocking observations,
+the committed persistence checkpoint and this Commission's acceptance text.
+This record changes no product code and no test.
+
+WorkItem:: `WI-WFC-EVIDENCE-RECOVERY-R1-003`
+Run:: `RUN-a3c1a4e417cd484ea462efda1ba07dce`
+Hops recorded here:: `H002` (first broad review, changes required)
+Baseline:: `persistence-checkpoint.adoc`, "Process liveness and descendant
+proof" (contract P1, P2, the signal table's residue column, E5, K5),
+`r1-broad-review.adoc` H008 non-blocking observations 1 and 4, and this
+Commission's acceptance sentence
+Authority:: informative. This is a review record, not a contract. Finding
+state itself is dispositioned by the Coordinator.
+
+== Verdict — `H002`, broad review: changes required
+
+Invocation:: `INV-5eba621186e34649a60e1f4188c8a944`
+Review base HEAD:: `188201fdd7bb7413d685c73b7589606515c9c985`
+Under review:: the whole committed P1/P2 product as it now stands, with
+`9710c19f..188201fd` (`188201fd`, the single implementation commit: 4 files,
++425/-34) read against the pre-slice state `06692bb6`
+Findings:: one new blocking Finding (<<b1>>), proposed. No Finding of a prior
+Run is dispositioned here: the two risks this Commission names were carried
+forward as H008 non-blocking observations, not as open Findings, and are
+treated as acceptance risks exactly as the task directs.
+
+*Changes required.* Both limbs the task asked for are genuinely built and
+measurably work: `evidence_supervisor.start` now confirms the watcher
+actually ran before returning it, `observe` fails the command closed when it
+cannot, and an interrupt landing inside the arming sequence now ends the
+evidence group instead of orphaning it. But the mechanism chosen to prove
+readiness — an unguarded `os.write(ack_fd, ack)` as the watcher's *first*
+act, before it arms on the main pipe — removes checkpoint P2's death
+coupling for the whole duration of the watcher's own interpreter startup. In
+that window an engine `SIGKILL` now leaves the real evidence group running,
+where the pre-slice code ended it. Measured end to end through
+`PRODUCTION_EVIDENCE_RUNNER.observe` with a real engine and a real
+`SIGKILL`: 4 of 4 trials orphaned at `188201fd`, 0 of 4 at `06692bb6`. The
+window widened from *0.2 ms* to *15 ms* per evidence command, and the
+committed documentation states it as irreducible, which a three-line
+counter-example disproves. A slice whose purpose is "no silent loss of the
+promised cleanup" cannot ship a new, wider silent loss of exactly that
+cleanup; this is reducible, cheap to fix, and currently untested.
+
+[[b1]]
+=== Blocking — `B1`: the readiness handshake disarms the watcher during engine death
+
+*Invariant.* Checkpoint P2: once the watcher process exists for an evidence
+group, an engine death that closes the engine's descriptors ends that group
+within the stated bounded escalation. This Commission's acceptance sentence
+adds that setup must fail closed "without silent loss of the promised
+cleanup" and that remaining crash windows be "accurately bounded".
+
+*Mechanism.* `evidence_supervisor.py` lines 89-92 make the watcher write its
+readiness byte and close that descriptor before it reaches the arming read:
+
+[source,python]
+----
+os.write(ack_fd, ack)
+os.close(ack_fd)
+
+marker = os.read(fd, 1)
+----
+
+The engine holds both the main pipe's write end and the readiness pipe's read
+end. Engine death closes both at once. If the watcher has been forked and
+exec'd but has not yet reached its first statement — the ordinary case, since
+a fresh interpreter needs roughly 15 ms to get there — the readiness write
+then hits a pipe with no reader. Python ignores `SIGPIPE` at startup, so this
+raises `BrokenPipeError`, the script aborts at line 89, and the arming read at
+line 92 never runs. The watcher exits having done nothing, and the evidence
+group it was created to end survives. Before this slice the watcher's first
+and only act was that arming read, so coupling held from the instant
+`Popen` returned: end-of-file with no marker byte was indistinguishable from
+engine death whenever it arrived.
+
+*Reproduced, three ways.*
+
+. Verbatim scripts, identical conditions, only the watcher differing. The
+  engine-held ends are closed immediately after the watcher's `Popen`
+  returns, which is precisely what engine death does to them, against a real
+  `SIGTERM`-obeying leader in its own session:
+
+[cols="3,2,2",options="header"]
+|===
+|Watcher script |Evidence leader |Watcher exit
+
+|committed `_WATCH_SCRIPT` (`188201fd`)
+|*still alive after 8.01 s*
+|`1`, `BrokenPipeError: [Errno 32] Broken pipe`
+|pre-slice `_WATCH_SCRIPT` (`06692bb6`)
+|killed, `-15` after *0.02 s*
+|`0`
+|committed script with the readiness write guarded
+|killed, `-15` after *0.02 s*
+|`0`
+|===
+
+. End to end, real production path, real signal. A separate engine process
+  calls the committed `PRODUCTION_EVIDENCE_RUNNER.observe` on a 600-second
+  command and is `SIGKILL`-ed 2, 6, 10 and 14 ms into the call. Liveness of
+  the evidence leader was taken from `/proc` by command line, not from a
+  sentinel file, so "killed before it could write its own pid" cannot be
+  mistaken for "cleaned up":
++
+[cols="2,3,3",options="header"]
+|===
+|Engine `SIGKILL` at |`188201fd` |`06692bb6` (pre-slice)
+
+|+2 ms |leader existed, *alive after 6 s* |leader existed, gone
+|+6 ms |leader existed, *alive after 6 s* |leader existed, gone
+|+10 ms |leader existed, *alive after 6 s* |leader existed, gone
+|+14 ms |leader existed, *alive after 6 s* |leader existed, gone
+|===
++
+A wider sweep over +2 to +24 ms orphaned the group in 8 of the 9 trials in
+which the leader started at all.
+
+. Width of the window, 10 samples each. The pre-slice coupling began when the
+  watcher's `Popen` returned: *0.2 ms* median, 0.4 ms worst. The committed
+  code leaves the group uncoupled until the readiness byte arrives: *15.2 ms*
+  median, 15.9 ms worst, measured as the full duration of `start`. So the
+  uncovered window is roughly *75 times wider* than before, not "the same
+  order as a single `Popen` call" as `evidence_supervisor.py` and
+  `03_reduction_git_evidence.adoc` both now state.
+
+*Documentation claim that does not hold.* Both documents assert this as
+irreducible: "between the evidence leader's own `Popen` returning and the
+watcher's acknowledgement arriving, an engine `SIGKILL` is unwatched by
+construction (nothing has armed yet)". Nothing has acknowledged yet; arming
+is a different thing. The watcher already holds the read descriptor from the
+moment `fork`/`exec` succeeds, which is why the pre-slice watcher covered
+this window and why row 3 of the first table covers it again. "By
+construction" is true only of the construction chosen here.
+
+*Feasible, minimal correction (verified, row 3 above).* Let the handshake be
+advisory for the watcher and authoritative only for the caller: suppress a
+failed readiness write and close, then arm unconditionally.
+
+[source,python]
+----
+try:
+    os.write(ack_fd, ack)
+except OSError:
+    pass
+try:
+    os.close(ack_fd)
+except OSError:
+    pass
+
+marker = os.read(fd, 1)
+----
+
+A watcher whose engine is already gone then does what it was spawned to do;
+`start` still returns `None`, because no byte arrives, so the fail-closed
+limb of this slice is untouched. Width returns to the pre-slice 0.2 ms. No new
+mechanism, no new trust boundary, no architecture change. It needs the
+deterministic test that is missing today (see <<nb>>, observation 1): close
+both engine-held ends before the watcher's first statement and assert the real
+group is ended.
+
+*Why this is blocking rather than an observation.* It is a reproduced loss of
+an explicit acceptance guarantee, it is a regression against the committed
+pre-slice behavior rather than a pre-existing residue, it is recorded in two
+documents as irreducible when it is not, and the correction is three lines
+inside the module the slice already rewrote.
+
+=== What was independently measured and does hold
+
+*The fail-closed limb works, and nothing downstream is bent to make it fit.*
+With `start` forced to return `None` after the command had already written
+output, `observe` returned in 0.8 s with `status=error`,
+`error_class=supervisor_setup_failed`, 9/9 byte counts and the correct tails
+(`b'out-bytes'`, `b'err-bytes'`), and `observation_error` returned `None`:
+the trusted-evidence boundary accepts the new Observation unchanged.
+`error_class` has no closed vocabulary in `evidence.py`, `serialization.py`
+or `persistence.py` — only "an error outcome requires a non-empty
+`error_class`" — so no schema, no stored shape and no public surface moves.
+Through the real sequence, `observe_required_evidence` stops at the failing
+command (two Observations for three names) and `evidence_verdict` yields
+`required_evidence_error='supervisor setup failed'` with
+`required_evidence_failed=False`, which is the same classification a timeout
+or a signal already gets: an infrastructure error, not an evidence failure.
+Fail-fast ordering and routing are preserved.
+
+*The group really is ended before the command is reported as not run.*
+Against a real leader with a real `SIGTERM`-ignoring in-group descendant, the
+fail-closed path ends both through the existing bounded drain, and bounds
+hold: `start`'s readiness wait is 2 s worst case and `_terminate_and_drain`
+adds its three bounded steps. No path waits for the command's own timeout.
+
+*The arming interrupt gap named by H008 is closed.* `supervisor` is pre-bound
+to `None` and `start` is called inside the `try` whose `finally` ends the
+group. Driven from a real separate engine process, the group (leader plus
+`SIGTERM`-ignoring descendant) is ended and `KeyboardInterrupt` still
+propagates, so fail-fast is intact. The same scenario against `06692bb6`
+leaves the leader alive past 10 s, so this limb is a real improvement, not a
+restatement.
+
+*Readiness timeout behaves as documented.* A watcher that is alive but never
+acknowledges makes `start` return `None` at 2.00 s and be reaped (`-9`) in
+5 of 5 trials, and in none of them did the abandoned watcher signal the
+target group. Measured headroom over the 15 ms ordinary case is roughly
+130-fold.
+
+*Descriptor and privilege containment survive the new pipe.* With a
+deliberately inheritable lock-like descriptor open in the engine, the
+watcher's own `/proc/<pid>/fd` is `{0,1,2: /dev/null, 4: main read pipe,
+7: readiness write pipe}` — the engine's descriptor is absent, so the
+checkpoint's D23 warning is still respected on both spawn paths. The watcher
+gains exactly one descriptor over the pre-slice state, a pipe write end it
+closes immediately, and still receives one process-group id and four
+scalars. Nothing durable is written about any process; no new privilege.
+
+*Descriptor hygiene.* `start` opens exactly one descriptor that outlives it
+and `stop` closes it; six consecutive real observations leave a delta of 0;
+50 consecutive spawn-failure calls leak none, so every early-return path in
+the rewritten `start` closes what it created. Double-close is avoided by the
+`ack_write_open` flag rather than by suppressing a second close, which is the
+right choice given descriptor-number reuse.
+
+*Test strength, checked by counter-run rather than by reading.* All 9 tests
+in `tests/unit/test_evidence_process_lifecycle.py` pass; the 5 pre-existing
+ones are untouched and the diff weakens no assertion. Each new test was then
+run against `06692bb6`: the fail-closed test fails there (after 33.1 s,
+having let the command run unprotected), the handshake test fails there
+immediately, and the arming-interrupt test fails there after 10.2 s with the
+orphaned leader. The third needs care — its driver template hard-codes
+`_SRC_DIR`, so patching `sys.path` alone silently keeps testing the new
+source; pointed at the pre-slice tree it is a genuine detector. All three are
+therefore real regression tests, which is also what makes the untested gap in
+<<b1>> stand out.
+
+*Neighbouring suite.* 58 of 61 collected cases in
+`tests/unit/test_a2_evidence_commands.py` pass, including the
+communication-failure case that now runs through a real readiness handshake
+with an improbable process-group id. The 3 failures are resolution and
+execution tests that fail identically at `06692bb6`, i.e. pre-existing
+sandbox-environment effects unrelated to this slice.
+
+*Simplicity.* The slice adds one module-level constant, one 8-line predicate,
+one 5-line reaper and about 40 lines of restructured `start`, plus a 10-line
+guarded branch in `observe`. That is proportionate: a readiness handshake
+over a second pipe is the minimum that distinguishes "the watcher ran" from
+"`Popen` did not raise", and no cheaper signal exists in-process. The
+`finally` in `start` is doing real work on every path. Nothing here is
+redundant safeguarding, and the correction in <<b1>> makes it smaller rather
+than larger.
+
+=== Was the original R-1 P2 acceptance claim justified?
+
+Partly, and the honest reading matters for this slice. H008's four-row
+engine-death matrix was measured with real signals and real processes and is
+still reproducible: it says what happens once a watcher is armed, and that
+remains true. What it did not establish is what the Commission's "dependable"
+wording was read to mean, because at `fd3bd92a` nothing verified that a
+watcher ever armed and `observe` continued silently when `start` returned
+`None`. H008 named both gaps itself, in observations 1 and 4, and did not
+claim them closed — so the accept was defensible on its own measurements and
+over-read as a guarantee. This slice closes the setup-failure limb properly
+and narrows the interrupt limb to its irreducible part. It then re-opens the
+same class of defect from the other side, in the handshake, which is why the
+P2 claim is still not fully earned at `188201fd`.
+
+=== Remaining crash windows, bounded explicitly
+
+[cols="3,2,3",options="header"]
+|===
+|Window |Width |Status at `188201fd`
+
+|Engine death between the evidence leader's `Popen` returning and the
+watcher's `fork`/`exec`
+|0.2 ms median
+|Irreducible without a new trust boundary around process creation. Group
+orphaned. Documented.
+
+|Engine death between the watcher's `exec` and its readiness write
+|15 ms median
+|*Not irreducible* — see <<b1>>. Group orphaned today, covered before the
+slice, covered again by the guarded write. Documented as irreducible, which
+is inaccurate.
+
+|`KeyboardInterrupt` inside CPython's `fork`/`exec` before `Popen` assigns
+its result
+|sub-millisecond
+|Irreducible; no Python handle to reap. The leaked candidate holds the read
+descriptor, so it ends the group and exits. Documented.
+
+|`KeyboardInterrupt` between `start` returning and the `supervisor =`
+assignment in `observe`
+|sub-millisecond
+|Irreducible, same class as the row above and not currently documented.
+Consequence is bounded and benign: one leaked write descriptor and one
+unreaped watcher in an engine that is already dying, while `observe`'s
+`finally` still ends the group.
+
+|Watcher killed after it acknowledged
+|unbounded
+|Pre-existing and unchanged. The acknowledgement proves the watcher ran, not
+that it stays; nothing re-checks its liveness. Not named in the new
+docstring.
+
+|Process-group id reuse between reaping the leader and `stop`
+|bounded by `stop`
+|Pre-existing, carried forward from H008, unchanged.
+
+|In-group descendant surviving a normally completed command
+|not applicable
+|Pre-existing, carried forward from H008; outside P1/P2.
+|===
+
+[[nb]]
+=== Non-blocking observations — `H002`
+
+. *No test covers engine death during the handshake.* The four new tests cover
+  spawn failure, death before the handshake, the fail-closed seam and the
+  arming interrupt — the four the task names — but none closes both
+  engine-held ends before the watcher's first statement, which is why <<b1>>
+  slipped through. The readiness-timeout branch with a live non-acknowledging
+  watcher is also untested, so `_watcher_is_ready`'s timeout path and
+  `_abandon` against a live watcher have no deterministic coverage.
+. *Failure path closes the main write end before reaping the watcher.*
+  `start`'s `finally` closes `write_fd` and only then calls `_abandon`, so an
+  alive-but-slow watcher can be handed end-of-file and fire `killpg` on a
+  group the caller is about to end anyway. Benign — the caller fails closed —
+  and the watcher lost the race in 5 of 5 trials (`-9`, no signal sent), but
+  reaping before closing would remove the race instead of relying on it.
+. *The readiness bound converts extreme load into a failed evidence command.*
+  2 s against a measured 15 ms is ample, and the outcome is a visible
+  `error`/`supervisor_setup_failed` rather than silence, so this is the right
+  trade. Recorded because it is a new way for a gate to fail that no prior
+  slice had, and because the watcher is started through a full interpreter
+  (`sys.executable -c`), whose startup is the quantity being bounded.
+. *Carried forward, still open and still non-blocking:* `model.py`'s
+  `UntrustedDiagnosticCapture` docstring still says "for a failed
+  observation" while the tail is attached for every non-`pass` outcome with a
+  captured stream; `import signal` still shadows `_observation`'s `signal:`
+  parameter; the same unbounded-drain and no-death-coupling defects in
+  `claude_adapter.py` and `codex_adapter.py`, both outside this WorkItem's
+  scope; and `implementation-status.adoc`, which still lists R-1 among the
+  planned slices.
+. *Suite cost.* The new file's four scenarios add roughly 6 s to the lifecycle
+  file on this machine (3.1 s, 0.2 s and two sub-second cases), on top of the
+  20-25 s H008 recorded. Proportionate for what they prove.
+
+=== Method and evidence — `H002`
+
+Agent-side exploratory validation only; none of it is Coordinator-trusted
+evidence. The Coordinator's separately executed trusted evidence for `lint`,
+`format-check`, `task-check` and `docs-render` is what covers the committed
+suite. `pytest` and `ruff` are absent from this sandbox and there is no
+package network access, so the committed tests were not run through their own
+runner; they were executed by importing the committed test modules directly
+under `python3` 3.13.5 with a minimal standard-library stand-in for the
+`tmp_path`, `monkeypatch`, `parametrize`, `raises` and `fixture` fixtures,
+which is why cases needing the repository fixtures are reported as not
+collected rather than as passing. `make docs-render` was run in this agent
+shell for this record.
+
+Every process-level scenario above used real subprocesses with no mocking of
+the process machinery except where a scenario deliberately targets
+`evidence_supervisor`'s own internals; the evidence group under test was
+always real, and comparisons against the pre-slice state ran against a
+`git archive` copy of `06692bb6` outside the repository. Each probe killed
+its own leftovers, including the deliberately orphaned groups the window
+measurements create.
+
+Reviewed as a whole product rather than as the last diff: P1 containment and
+P2 death coupling across engine `SIGKILL`, `SIGTERM` and `SIGINT`, the new
+setup-failure and handshake paths, bounded cleanup against both descendant
+classes, diagnostics and their trust boundary, the Observation boundary
+validation, the verdict seam and fail-fast ordering, schema and reading
+compatibility, descriptor and privilege containment, documentation accuracy,
+test strength by counter-run, and proportionality.
