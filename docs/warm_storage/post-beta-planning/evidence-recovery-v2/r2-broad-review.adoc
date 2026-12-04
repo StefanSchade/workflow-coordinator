@@ -1,0 +1,390 @@
+= Evidence recovery v2, R-2: the write-only Hop journal — independent broad review
+
+Independent, adversarial assessment of the committed R-2 slice, read against
+this Commission's task and acceptance text, the maintainer's K1 decision in
+link:decisions.adoc[Entscheidungen], the rules of
+link:persistence-checkpoint.adoc[the persistence checkpoint] (J1 to J7, O1 to
+O8, G0 to G6, K1 to K6), plan sections 5.6 and 8, and the implementing Hop's
+own account in link:r2-implementation.adoc[the R-2 implementation record].
+This record changes no product code and no test.
+
+WorkItem:: `WI-WFC-EVIDENCE-RECOVERY-R2-001`
+Run:: `RUN-22f11deae29b474b9f3970d231799934`
+Hops recorded here:: `H002` (broad review, accept)
+Baseline:: the whole slice against its governing documents, not only the last
+correction. Read in full: `hop_journal.py`, the changed regions of
+`vertical.py`, `git_facts.py`, `evidence.py`, `model.py`, `serialization.py`,
+`slice4.py`, `frontdoor/journal.py` and `frontdoor/archive.py`; the pre-change
+bytes of `frontdoor/journal.py`; `tests/unit/test_hop_journal.py` and the
+additions to `test_archive_port.py` and
+`test_evidence_journal_durability.py`; the owning documentation section in
+`docs/technical_model/ch02_current_mechanics/03_reduction_git_evidence.adoc`;
+and, for the reconciliation questions, `persistence.py`,
+`frontdoor/lifecycle.py`, `frontdoor/audit.py` and `operator.py`
+Authority:: informative. This is a review record, not a contract. Finding
+state itself is dispositioned by the Coordinator. This file is not registered
+in the dossier's `README.adoc` or `implementation-status.adoc`, which are
+outside this Hop's scope.
+
+[[h002]]
+== Verdict — `H002`, broad review: accept
+
+Invocation:: `INV-3d51c5e656354c05a9b37d574e3026a1`
+Review base HEAD:: `889569923daa2b1ec06c71802f4e41d72d0e2cab`
+Under review:: `4cfd5eab..88956992` — one commit, `88956992`, fourteen files,
++3436 / -382. New: `src/workflow_coordinator/hop_journal.py` (1055 lines) and
+`tests/unit/test_hop_journal.py` (1539 lines, 45 tests). Changed:
+`vertical.py` (+132 / -12), `git_facts.py` (+93), `frontdoor/journal.py`
+(-396 moved out, re-exported), `model.py` (+47), `serialization.py`,
+`slice4.py`, `evidence.py`, `frontdoor/archive.py`, two test modules, and the
+owning technical-model chapter
+Findings:: no blocking Finding. Nine non-blocking observations
+(<<h002-nb>>). This Run projects no prior authoritative Finding state, so
+nothing is dispositioned here
+
+*Accept.* The slice does what the maintainer's K1 decision and the checkpoint
+ask for, and it does it in the shape that costs the rest of the product least:
+a separate append-only file, one new allow-list leaf, five record kinds at
+three boundaries, and no byte, meaning or write order changed in `run.json`,
+`dispatch.json`, `checkpoint.json`, `execution-evidence.json` or `usage.json`.
+The two seams that carry the ordering — `trusted_commit`'s `before_mutation`
+hook and `observe_required_evidence`'s `on_observation` hook — are placed
+exactly where the ordering rules require and receive no authority. Nothing
+reads the file for a decision, which I verified by search rather than by
+reading the claim. The deviations are declared, each is argued from the actual
+code, and the two that matter most (no `plan_hop_recovery`, no Git object id
+the Coordinator did not see Git produce) are the slice *declining* authority it
+was not given rather than taking it.
+
+I attacked the parts most likely to be wrong — the fail-closed claim on an
+unexpected exception class, the cross-Run and re-dispatch refusals, the
+possibility that the move into the core silenced an existing test, and the
+archive addition — and found no blocking defect. The nine observations below
+are improvements and precision corrections, not conditions.
+
+[[h002-task]]
+=== The task's explicit requirements, checked
+
+[cols="4,6",options="header"]
+|===
+|Requirement |What I found
+
+|Separate Hop journal per K1; `run.json` authoritative for reduced state;
+`dispatch.json` keeps its present meaning
+|Held. `hop-journal.jsonl` is one new leaf in the Run root. No record carries a
+route, outcome disposition, status, verdict or Finding, and
+`test_no_record_carries_a_verdict_route_or_finding` pins the absence by key
+name. The marker's four identity fields are the record identity, so "these
+records and that marker are the same Hop" is a comparison, not an inference.
+
+|Reuse the hardened existing journal where its guarantees apply, without a
+second authority
+|Held, and correctly: the framing is *moved* into the core, not copied, because
+`tests/architecture/test_bp1_identity.py` enforces that the core never imports
+`frontdoor`. I confirmed that invariant test exists and passes, and that the
+pre-change `frontdoor/journal.py` bytes are reproduced unchanged apart from the
+two added parameters (`create_mode`, `precondition`); `0o644` survives as
+`DEFAULT_JOURNAL_MODE`, so the lifecycle journal's own mode is untouched.
+
+|Persist accepted result and commit intent before Git mutation
+|Held. `before_mutation` is called after the last pre-staging check
+(`git_facts.py:887`) and before `git add` (`:894`); I read every statement in
+between and there is no mutating command among them. A raise from the hook
+leaves the repository untouched, which
+`test_the_pre_mutation_hook_runs_before_the_first_git_write_and_can_still_stop_it`
+asserts and I reproduced independently (<<h002-probe>>).
+
+|Observed commit facts before evidence; evidence observations before the next
+command or reduction
+|Held. `commit_observed` is written after the post-commit observation and the
+post-acceptance anomaly checks and before `observe_required_evidence` is
+entered; `on_observation` is called after a command returns and before the next
+`runner.observe`, and an exception it raises stops the sequence rather than
+being swallowed; the completion record precedes reduction.
+
+|Do not silently drop corruption
+|Held. A frame whose declared length and terminator are present but whose
+digest or JSON does not match refuses the whole file, for reading and for
+appending. An unknown kind, an unsupported payload schema version or an
+incomplete identity refuses it too. One narrower case escapes as the wrong
+exception class but still fails the Hop closed — <<h002-nb1>>.
+
+|Do not leak unbounded output
+|Held. The Observation is stored only through the already-published bounded
+projection (`persistence.observation_to_data`): counts, digests and the bounded
+untrusted tail, no stream body. The accepted result is capped at 256 KiB with
+an explicit `omitted` marker plus the digest and byte count of the full bytes —
+an omission a consumer can see, not a truncation that would make the digest a
+lie.
+
+|No bookkeeping commit in the consumer repository
+|Held and pinned from both sides:
+`test_the_journal_is_outside_the_consumer_repository_and_adds_no_commit_to_it`
+asserts one commit over base and a clean worktree, and the archive tests assert
+the file reaches the Evidence repository instead.
+
+|Add the archive allow-list safely
+|Held. One literal, wildcard-free `CHECKOUT_ALLOW` entry at the same depth as
+`run.json`, reached by the same `glob` plus `is_file()` guard and copied by the
+same before/after digest-verified copy. A directory by that name is not
+archived, which is tested. `frontdoor/audit.py` matches only
+`run/checkouts/*/run.json`, so the audit projection is unaffected.
+
+|Do not alter existing routing or recovery semantics
+|Held, with one consequence the checkpoint already named. Both new hook
+parameters are keyword-only and default to inert, and
+`commit_plan_for_intent` is not even computed when no journal is passed.
+`canonical_candidate_result_sha256` is refactored into
+`canonical_candidate_result` plus a digest and returns the same value. The
+`required_plan` tuple moved earlier in `run_one_hop` but is the same tuple and
+the same failure class. The consequence: a journal write failure now ends a Hop
+that would previously have continued — the conservative direction the
+checkpoint's `robust@v1` row predicted, measured by
+`test_the_journal_changes_no_reduced_state_at_all` (byte-identical `run.json`
+with and without a journal) rather than argued.
+
+|Cover process death, interruptions, partial and corrupt records, idempotency,
+Git/state inconsistency and `v1` compatibility
+|Held. The real-kill test launches a separate OS process running the unmodified
+engine Hop through `slice4.run_real_one_hop`, waits for the evidence child,
+`SIGKILL`s the engine and then asserts the journal reads cleanly *twice*, names
+the commit that really landed and does not claim the attempt completed. Four
+`BaseException` boundary tests cover the windows `slice4`'s `except Exception`
+deliberately does not catch. Torn tail, digest break, foreign Run, second
+invocation of one Hop id, out-of-order sequence, missing predecessor,
+non-consecutive ordinals and a completion count that disagrees with the durable
+Observations are each refused with nothing written.
+
+|Distinguish process crash from power loss; no empirical power-loss claim; no
+Git durability policy change
+|Held, and stated in all three places a reader will look: the module docstring,
+the technical-model chapter and the dossier's "What is not proven". The
+`commit_observed`-outliving-its-commit state is named as a real inconsistency a
+future consumer must refuse. `git_facts` still sets no `core.fsync` policy.
+
+|Write-only: no recovery, no replay, no new program semantics, no evidence
+repeats
+|Held. A search for every reference to the module outside itself returns only
+the writer construction in `slice4.py`, the five write calls in `vertical.py`,
+the re-export in `frontdoor/journal.py`, the allow-list string and two
+docstring cross-references. `read_hop_journal` has no production caller. The
+write-time self-consistency read (declared as D-5) reconstructs no state,
+repeats no effect and selects no route; it is what "fail closed on
+inconsistency" has to mean at write time.
+
+|Preserve existing tests and security boundaries
+|Held, including the part that is easy to get wrong. Three tests in
+`test_evidence_journal_durability.py` stall a real call by patching
+`_record_bytes` or `_read_all_from_fd`; after the move those names had to be
+patched on the core module or the stall would simply never happen and the tests
+would pass vacuously. The commit redirects exactly those three and nothing
+else, and the tests still pass. Security: the file is created `0o600`, the
+payloads are bounded, no new Git write surface exists, provider authorization
+is untouched.
+
+|If a necessary guarantee needs an undecided architecture or trust decision,
+document it and stop
+|Held — the strongest part of the slice. Plan section 8 lists
+`plan_hop_recovery` under R-2; three of its five rows are K4, K5 and K6, so
+writing it would have answered them in code. It is not here, and the reason is
+written down (D-3). Likewise the commit plan records no tree id, because
+obtaining one needs an object write into the consumer repository *before* the
+record J1 exists to order is durable, and no blob id, because its equality with
+`git add` under attribute-driven conversion has not been proven (D-1). Both are
+the right call.
+|===
+
+[[h002-probe]]
+=== What I executed independently
+
+Agent-side exploratory validation only; the Coordinator's own gates are the
+authoritative run.
+
+. `ruff check .` — clean. `ruff format --check` over the five formatted files —
+  clean. `scripts/wfc_docs_render.py docs` — 711 files rendered strictly, all
+  passed.
+. `tests/unit/test_hop_journal.py` — 45 passed.
+. `tests/unit` plus `tests/architecture` — 2499 passed, 1 skipped, 26 failed.
+  Every one of the 26 is environmental and none touches this change: 24 in
+  `test_claude_adapter_conformance.py`, all of them
+  `ClaudeCliError: local pre-acceptance executable launch failure` from an
+  `OSError` raised launching the fake executable inside this sandbox, and two
+  (`test_bp1_identity.py::test_installed_identity_and_real_preflight`,
+  `test_offline_distribution.py`) that need a PEP-517 isolated wheel build whose
+  build requirements cannot be downloaded here.
+. `tests/integration` — 62 of 106 fail, every one of them on
+  `bwrap: No permissions to create new namespace, likely because the kernel
+  does not allow non-privileged user namespaces`. Also environmental; see
+  <<h002-nb9>>.
+. *The fail-closed claim, probed rather than read.* I seeded a Run root's
+  journal with a complete, digest-valid frame whose payload is a JSON *array*
+  — the one shape `_scan` does not shape-check — and ran the real engine Hop
+  through `slice4.run_real_one_hop` with a committing fake provider. Result:
+  `vertical` is `None`, the Hop is charged `uncertain_dispatch` with
+  `interrupted_after_dispatch_marker`, HEAD has not moved, and the marker is
+  retained. The slice fails closed on this path too, even though the exception
+  class that escapes is not the declared one (<<h002-nb1>>).
+. *The cross-Run refusal, traced to its reachability.* `_records_of_hop`
+  refuses a file holding another Run's record, which would make every append of
+  a Run that inherited a populated Run root fail. I checked whether that state
+  is reachable: it is not. A fresh engine state root is required
+  (`lifecycle.py:567` "engine state root already exists" → `refused_prelaunch`;
+  `operator.py:422` "state root already exists; one-shot operator roots are
+  never overwritten"), and a `--continue-existing` resume reuses the same Run,
+  whose later Hops have a higher sequence and are admitted
+  (`test_several_hops_of_one_run_share_the_journal_in_order`). The same-`hop_id`
+  refusal is likewise unreachable, because `recover_uncertain_dispatch` charges
+  the Hop through `record_hop`, so a re-dispatch always carries a new id.
+
+[[h002-nb]]
+=== Non-blocking observations
+
+None of these blocks acceptance. They are recorded for the maintainer and for
+whoever writes the R-3 consumer.
+
+[[h002-nb1]]
+*NB-1. `_append` converts only `OSError`, but `_scan` can raise `TypeError`.*
+`HopJournalWriter._append`'s comment says "every way this write can fail
+becomes one named class", and it catches `OSError`. A complete, digest-valid
+frame whose payload is valid JSON but not an object with `kind`, `data`, `seq`
+and `ts` makes `_scan` raise `TypeError` (or `KeyError`) from
+`parsed["kind"]`, which is neither an `OSError` nor a `JournalError`. In
+`vertical.run_one_hop` that class is caught by the broad
+`except Exception as error` around `trusted_commit` and demoted to a
+trusted-commit diagnostic — precisely the demotion the adjacent
+`except JournalError: raise` clause exists to prevent. What saves it is the
+unconditional `record_accepted(None)` two statements later, which raises the
+same exception again outside any handler; I confirmed empirically
+(<<h002-probe>>) that the Hop then ends `uncertain_dispatch` with no commit.
+So the behaviour is correct, but it is correct by a second path rather than by
+the declared one, and a future edit that moved `record_accepted(None)` into an
+`else` branch would silently open the hole. The `parsed["kind"]` shape is
+inherited verbatim from the pre-change `frontdoor/journal.py`, so this is not a
+regression. Two one-line remedies, either sufficient: catch `Exception` rather
+than `OSError` in `_append` and wrap it in `HopJournalError`, or shape-check
+`parsed` in `_scan` and raise `JournalCorruptionError`.
+
+[[h002-nb2]]
+*NB-2. D-4 claims slightly more than the records hold.* The dossier says
+`evidence_command_observed` makes the evidence row "reconstructible from the
+journal". The Observations and the attempt and Hop identity are indeed all
+there, as are `required_evidence`, the candidate digest and the transport
+facts. `persona`, `persona_sha256`, `adapter`, `executable`, `model`,
+`reasoning` and the execution timeout are not in any record. They are not facts
+the Hop learns — they are dispatch inputs that stay durable in
+`operator-plan.json`, `launch-plan.json` and `execution-bindings.yaml` — so
+J4's second disjunct does hold in substance and no publication order needed to
+change. The wording should say "from the journal together with the Run's
+durable dispatch inputs", so that an R-3 author does not plan a reconstruction
+from the journal alone.
+
+[[h002-nb3]]
+*NB-3. A null commit plan means two different things.* `hop_accepted` records
+`commit_plan: null` both for a Hop that owed no commit and for a Hop whose
+intent was refused by its disposition or phase authority, or whose
+`trusted_commit` pre-staging checks failed. Only the later `commit_observed`
+record separates them, through `commit_attempted` and `trusted_commit_error` —
+and a crash between the two records leaves exactly the ambiguous state. It is
+fail-closed today: the refused-intent case leaves the agent's mutation in the
+worktree, so the checkpoint's G0 ("HEAD equals base; clean") does not match and
+G6 refuses. But R-3 should not have to lean on that coincidence. One boolean
+(`commit_owed`, or recording the intent's path set alongside a null plan) in
+`hop_accepted` would make it explicit, and is additive.
+
+[[h002-nb4]]
+*NB-4. Per-append cost grows quadratically in records per Run.* Every `append`
+re-reads the whole file, re-frames and SHA-256s every record to number the new
+one, and `_records_of_hop` then re-validates every record's identity. The
+whole-file re-scan is inherited from the lifecycle journal, where records are
+small; here `hop_accepted` may carry up to 256 KiB, and a Run accumulates
+roughly three records per Hop plus one per evidence command. A long Run with
+large accepted results therefore re-hashes a multi-megabyte file on every
+append. No correctness consequence, and no reason to change it now; worth
+knowing before the cap is raised or a per-record cost is added.
+
+[[h002-nb5]]
+*NB-5. `read_hop_journal`'s docstring names a caller it does not have.* It says
+"Used by the writer's own precondition and by tests". The precondition uses
+`_records_of_hop` against the records `_repair_torn_tail` has already replayed
+inside the lock — which is the whole point, since a separate read would decide
+on a state another writer could change. `read_hop_journal` has no production
+caller at all. The sentence should say so, which also keeps the write-only
+claim exact.
+
+[[h002-nb6]]
+*NB-6. Idempotency is tested only for a plan-less record.* The equality rule in
+`_append` compares the composed `data` against a JSON round-tripped `record.data`.
+For `hop_accepted` with a commit plan that comparison traverses a list of
+dicts; I satisfied myself by reading `commit_plan_to_data` that every value is
+JSON-native and the round trip is exact, and no live path re-records a
+plan-bearing record (the `accepted_recorded` latch prevents it). This is a
+coverage gap, not a defect: one parametrization of
+`test_re_recording_the_identical_fact_stays_one_durable_record` with a plan
+would close it.
+
+[[h002-nb7]]
+*NB-7. The accepted result now reaches the Evidence repository on the Claude
+path, where it previously did not.* The dossier states this plainly and the
+content class is unchanged — agent-authored result text, archived as untrusted
+content in a trusted location, already true of `result-message.json` on the
+Codex path and of the evidence row's summaries. It follows from the
+checkpoint's fact A (the canonical validated result must be durable) and from
+J6 (archived with the Run), so it is a consequence of the maintainer's own
+plan, not an invention of this slice, and nothing filters it because no
+normative document states a redaction policy. Recorded here so that accepting
+R-2 is visibly also accepting that widening, rather than it surfacing as a
+discovery later.
+
+[[h002-nb8]]
+*NB-8. The archiver copies an append-only file without taking its lock.*
+`_copy_one` digests the source, copies, digests the destination and refuses on
+a mismatch. For the atomically replaced files in `CHECKOUT_ALLOW` that is
+always consistent; for a file that grows by appends it would turn a concurrent
+append into `ArchiveError` rather than a torn copy. Fail-closed, and not
+reachable today, because postrun archives after the engine process has exited.
+Naming it so that a future archive-while-running feature does not rediscover
+it.
+
+[[h002-nb9]]
+*NB-9. The dossier's environmental-limits list is incomplete.* It names three
+suites the agent shell could not run. In this reviewer's shell the 62
+`tests/integration` boundary tests also cannot run, all of them because
+non-privileged user namespaces are unavailable to `bwrap`. The same class of
+limitation; the implementing Hop did not claim they passed, but the list reads
+as exhaustive and is not. The Coordinator's own gates remain the authoritative
+run for all of them.
+
+[[h002-scope]]
+=== Carried forward: the change the implementing Hop reported instead of making
+
+`docs/developer_guide/ch02_code_navigation.adoc` names the core modules a
+reader starts from and omits `hop_journal.py`, and its sentence that
+`frontdoor/journal.py` "provides the durable, append-only, fsync-framed
+lifecycle journal" is now true of what the module *offers* rather than of what
+it contains. The implementing Hop correctly reported this instead of editing a
+file outside its authorized scope, and it is outside this review's scope too.
+It is a navigation-accuracy gap, not a behaviour gap, and belongs in the next
+WorkItem that may touch the developer guide.
+
+[[h002-limits]]
+== Method and limits of this review
+
+Code reading of every changed region and of the pre-change bytes of the one
+file whose content moved; four targeted runs of the existing suites; three
+scratch probes outside the repository (the non-record-payload scan, the
+engine-level fail-closed consequence of it, and the reachability of the
+cross-Run and same-`hop_id` refusals). No product code, test, configuration,
+plan or dossier document other than this file was changed.
+
+Nothing here upgrades the checkpoint's assumption A2 (an `fsync` survives a
+power loss) or A3 (Git's default `core.fsync` covers neither loose objects nor
+refs); both remain assumptions, and this review agrees with the slice that
+claiming otherwise would be false. The checkpoint's missing proofs E1 to E9 are
+still missing, E1 (a Front-Door-launched engine killed mid-evidence followed by
+`wfc status` and `wfc resume`, end to end) most consequentially: the real-kill
+test here drives the engine Hop code directly, which is where the records are
+written, and not the Front Door's launch and resume ritual. That is the right
+boundary for R-2 and the wrong one to still have when R-3 is accepted.
+
+The test results above are agent-side exploratory validation, not
+Coordinator-trusted evidence.
