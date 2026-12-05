@@ -38,7 +38,7 @@ def test_installed_identity_and_real_preflight(tmp_path):
         return json.loads(result.stdout)
     first = identity()
     assert first == identity()
-    assert first['version'] == '0.1.0b2' and first['source_commit'] is None
+    assert first['version'] == '0.1.0b3' and first['source_commit'] is None
     assert len(first['resources']) == 4
     package = next(venv.glob('lib/python*/site-packages/workflow_coordinator'))
     target = package / 'model.py'
