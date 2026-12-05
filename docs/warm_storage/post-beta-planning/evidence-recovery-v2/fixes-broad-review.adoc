@@ -1,0 +1,276 @@
+= Evidence recovery v2: the feature-review fixes (B1, B2, N1, N4 and the documentation findings) — independent broad review
+
+Independent, adversarial assessment of the committed correction Commission
+`WI-WFC-EVIDENCE-RECOVERY-FIXES-002`, read against this Commission's task and
+acceptance text, the findings of the
+link:feature-review-fable.adoc[independent feature-level review], the ratified
+link:decisions.adoc[Entscheidungen K3-K6], and the integrated slices S-1 to
+S-4 with the merged provider-boundary work B. This record changes no product
+code, test or governance file.
+
+WorkItem:: `WI-WFC-EVIDENCE-RECOVERY-FIXES-002`
+Run and Hop:: `RUN-5e0c7d661ddc494cbcd9572b0e233a17`, `H002` (broad review)
+Invocation:: `INV-e24a4f8479ed489f94ee7dd7b120c87a`
+Base HEAD:: `e4b0da11` (the single implementing commit of `H001`, 23 files,
++1276/-417)
+Authority:: informative. A review record, not a contract. This Run projects
+no authoritative Finding state, and this Hop proposes no Finding operation:
+`B1`, `B2` and `N1` to `N9` are the *feature review's* labels, cited here as
+provenance, not Run-local Findings.
+
+== Verdict
+
+*Accept.* Every acceptance criterion of the task is met, and the two
+criteria that carry the most risk -- "B1 is reproduced by a failing test and
+fixed" and "N1 is a recorded human stop qualified by a test" -- were
+re-established in this review from the pre-fix tree rather than taken on the
+implementing Hop's word. No blocking finding. The non-blocking observations
+below are recorded for later work and block nothing.
+
+The correction is proportionate: one structural move (completing an
+uncharged accepted Hop before the dispatch loop instead of inside it), one
+reordering (every refusal before the first write), one subtraction (the
+unread per-path commit-plan content), one new named stop, and documentation
+that now says what the product does. It adds no mechanism to the recovery
+path, no configuration, no state and no new guarantee, and it touches none of
+the ratified boundaries.
+
+== Method and limits of this review
+
+Read in full: the complete diff of `e4b0da11`; `slice4.complete_accepted_hop`
+and `run_real_one_hop`; `operator.run_serial_hops` from `stop_continuation`
+through the dispatch preparation; `hop_journal.plan_hop_recovery`,
+`commit_plan_to_data` and `_scan`; `git_facts.commit_plan_for_intent` and
+`trusted_commit`'s hook call; `model.CommitPlan`;
+`frontdoor/lifecycle._attempt_hop_completion_recovery` and the
+hop-completion preview; the three new and five changed test cases of the
+kill, refusal and liveness scenarios; the six touched Operator Manual
+sections; the touched technical-model section; both touched skill reference
+files; and the dossier's README, implementation status and R-3 addendum.
+
+*Tests and checks were executed in this review*, in a scratch virtual
+environment outside the repository (`pytest`, `PyYAML`, `ruff` from PyPI; no
+repository dependency, pin or setting was changed, and the repository tree was
+never mutated). This is agent-local exploratory validation and is *not*
+Coordinator-trusted evidence; the Coordinator's own named evidence is prepared
+and executed separately.
+
+Agent-local environment limits, measured rather than assumed: `bwrap` cannot
+create a user namespace in this sandbox and the package is not pip-installed
+into the scratch environment, so every execution-boundary, nested-Claude,
+installed-identity and offline-distribution test fails for that reason. In
+`tests/unit` the candidate shows 30 failures (24 in
+`test_claude_adapter_conformance.py`, 5 in `test_lifecycle_controller.py`, 1
+real-kill case in `test_evidence_journal_durability.py`); the same 30 fail on
+a tree exported from the pre-fix base HEAD `9c9d07bc` in the same
+environment. In `tests/integration` and `tests/architecture` the 70 failures
+are all `bwrap: No permissions to create new namespace` (46 occurrences), a
+missing installed package, or a missing `build` module. None of them touches
+the code this Commission changed.
+
+== What was re-established independently
+
+B1 reproduced on the pre-fix tree:: The base-HEAD tree (`9c9d07bc`) was
+exported to a scratch directory and *only* the candidate's
+`tests/integration/test_robust_v2_e2e_fake_provider.py` was added to it.
+Both new end-to-end kill tests then fail exactly as the feature review
+predicted: `AssertionError: mechanically recovered (hop_completion);
+classified: awaiting_human`, for the kill during a review Hop's evidence and
+for the kill during a repair Hop's evidence. On the candidate tree both pass.
+The same exercise at the lifecycle layer (base-HEAD tree plus the candidate's
+`tests/unit/test_hop_completion_lifecycle.py`, with only the two new reducer
+constants added so the module imports) fails with `awaiting_human` instead of
+`awaiting_human_budget` for the killed gate-review Hop. The failing test
+required by the task therefore exists, and it fails for the reason claimed.
+
+N2 reproduced on the pre-fix tree:: `test_a_refused_completion_of_an_uncharged_hop_writes_nothing_at_all`
+fails there with `AssertionError: run.json` and a byte diff, which is the
+write the reordering removed. It passes on the candidate.
+
+N1 reproduced on the pre-fix tree:: `test_a_process_left_behind_by_evidence_stops_the_next_dispatch_by_name`
+fails there with `classified: interrupted` instead of `awaiting_human`,
+which is precisely the unexplained end state the observation describes. It
+passes on the candidate.
+
+Candidate suites that pass here:: `tests/unit/test_hop_completion_lifecycle.py`
+(19), `tests/integration/test_robust_v2_e2e_fake_provider.py` (6),
+`tests/architecture/test_manual_standalone_links.py` (3), and all of
+`tests/unit` apart from the 30 environment failures above -- including the
+golden-digest regression that pins the `robust@v1`, `simple@v1` and
+`robust@v2` literals, the journal tests and the skill-content budget test.
+`ruff check .` reports "All checks passed!", `ruff format --check` on the
+five formatted files reports "5 files already formatted", and
+`scripts/wfc_docs_render.py docs` renders 726 files strictly, all passed.
+
+== Statement on each acceptance criterion
+
+B1 fixed, not worked around:: `run_serial_hops` now completes *both* shapes
+the class owns before the dispatch loop, and treats
+`HopCompletionNotApplicable` as fall-through. The structural point is the
+right one: the loop's `preflight_hop(expected_head=run.current_head)` and the
+pinned-governing-input check exist to guard a *dispatch*, and a completion
+dispatches nothing -- while the loop's next iteration still applies both
+guards against the Run's updated HEAD before the next real Hop, which the
+repair-kill test exercises end to end. Nothing was weakened to let the
+completion through. The in-loop branch remains as the task permits (see the
+observations).
+
+No provider preparation for an invocation that never happens:: Confirmed by
+reading (grant derivation, boundary preflight and the channel directory all
+sit inside the loop body, after the dispatch decision) and asserted in the
+test by counting one provider-channel directory per real invocation and none
+for the completion.
+
+Real kill tests for a review and a repair Hop:: Present at both layers the
+task names, in the existing style: a real Front Door, a real engine
+subprocess, real Git, a real shell evidence command, a real `SIGKILL`, the
+orphan's death proven before the resume, one `wfc resume`, and assertions on
+provider-invocation and evidence-invocation counts, the charged Hop count,
+the applied routes, the surviving single commit and the final classification.
+The review-kill case additionally asserts the preview's "would proceed for
+class hop_completion" *and* that the preview wrote nothing, then proceeds --
+which is the "preview says it, so it must do it" criterion, tested rather
+than asserted in prose.
+
+Preview, recovery and refusal consistent:: Holds, and more strongly than the
+task required. The normal refusal path never launches the engine at all:
+`_attempt_hop_completion_recovery` re-verifies the plan, the Commission and
+envelope identity, the provider implementation identity, evidence liveness
+and the ownership lock, and returns `_refused_recovery` with the reason --
+nothing mutated. The engine-side `HopCompletionRefused` is only the race
+backstop for a fact that changed between the two observations, and after the
+N2 reordering every one of those refusals precedes the first write. The
+byte-identity assertion covers `run.json`, the dispatch marker and the Hop
+journal, and additionally that no `checkpoint.json` appears where none
+existed.
+
+N1 is a recorded stop within K5:: `EvidenceLivenessRefused` is its own class
+so that only this refusal becomes the stop; the engine frame records
+`stop_reason: evidence_process_may_still_be_alive` with an actionable
+question that names the observation, the consumer's responsibility and
+salvage as the way on. Nothing is killed, no descendant guarantee is added
+or implied, and the qualifying test uses a real leftover descendant holding
+the inherited descriptor and a real second dispatch; it asserts the end
+state, the reason, the question's substance, that no provider was invoked,
+that no Hop was charged and that the marker of the dispatch that did not
+happen is gone.
+
+N4 is a structural reduction:: `CommitPlanPath`, the four state constants and
+`_planned_path` are gone; `commit_plan_for_intent` no longer takes a
+repository and reads no file, so no committed file is re-read or digested
+before any commit of any program. The one bit the planner decides from --
+whether a plan exists -- is untouched, and K4's refusal is unchanged. The
+compatibility rule is stated where the projection lives and is tested
+honestly: a record written through the real writer with the real framing and
+the *old* payload shape is read back unchanged, because `commit_plan` is
+projected as an opaque mapping that nothing parses. Record kinds and
+`HOP_RECORD_SCHEMA_VERSION` are unchanged, correctly, since no field a reader
+interprets changed. The replaced tests test the new behaviour; no test was
+weakened to pass.
+
+N2 promise and behaviour agree:: The charge, the pure transition back to
+`running`, a recorded attempt's Observation validation and the liveness proof
+are all decided before the first write, and the one write that follows is
+guarded so a failure releases the lock it would otherwise strand. The
+docstrings of `complete_accepted_hop` and `HopCompletionRefused`, the
+technical model and ch06 now state exactly this.
+
+B2, N3, N5, N6 documented:: The evidence-command contract stands where
+evidence commands are authored (ch04 "2c"), in the ratified K6 wording with
+all five elements, the SonarQube example, the "no process left behind"
+responsibility, the admission that WFC cannot detect a violation and no
+Commission field declares it, and the N1 consequence. `robust@v2` is in the
+program description (ch02). The third recovery class, its two Run shapes,
+what the resume re-verifies, what it does exactly once, what it does not do,
+and the N6 dead ends with salvage as the way on are in ch06, with the
+preview promise stated there. `supervisor_setup_failed` with the unchanged
+2 s bound as a stated limit, and the N1 dispatch stop, are rows of the ch07
+failure-mode matrix. No "two recovery classes" passage survives anywhere in
+the manual. The technical model's "because no provider ran" is corrected and
+the row facts the republished evidence row does not carry are named. Spot
+checks of the claims against the code held: the compiler does support
+`robust@v2`, the preview does name the commands and does probe liveness, the
+attempt cap is three, the marker is retired before the N1 stop, and the
+resume path really does re-verify the identities ch06 claims.
+
+N7, N8, N9 and the dispositions:: Both skill sentences are corrected and are
+now true. The budget increase is exact rather than padded: `commission.md`
+grows 244 to 245 lines and 2135 to 2150 words, `stops-and-evidence.md` 2079
+to 2112 words, together the 48 words the named allowance declares, with
+`SKILL.md` and `references/setup.md` untouched. README and
+implementation-status are refreshed, point only to material that exists, and
+carry the precise `v1` statement (literals byte-identical by golden digest,
+routing unchanged, behaviour not identical, with the engine-wide changes
+listed). The explicit disposition section covers all eleven findings; its
+cited commits (`36be4717`, `35f38024`, `d3db98c2`, `8819c1e9`) check out. N9
+is partly fixed (the misplaced comment, `KeyError` to
+`JournalCorruptionError` with `TypeError` included) and partly left with a
+stated reason, which is the right call for a three-site reducer change.
+
+Ratified boundaries and `v1`:: Untouched. No adoption or re-commit code, no
+containment or PID-namespace work, no Commission field, no `never_repeat`,
+no change to provider authorization or runtime promotion. `hop_completion_admitted`
+is still false for both `v1` programs, so neither the new pre-loop branch nor
+the new stop can be reached from them, and the literals' golden digest is
+green. No real provider call anywhere in the new tests. The commit was made
+by the Coordinator, not the agent.
+
+== Non-blocking observations
+
+[[o1]]
+=== O1: the completion now has one live entry point and one unreachable one
+
+The task explicitly permits keeping the `run_real_one_hop` branch as a second
+line of defence, and this review does not ask for its removal. It is worth
+recording what it now is: the pre-loop step asks the planner under exactly
+the condition that branch tests (`dispatch.json` exists and
+`hop_completion_admitted`), so after a fall-through the in-loop branch
+re-asks the same pure planner and gets the same answer, and a leftover marker
+can no longer reach it any other way. A later slice that revisits this seam
+can delete it and lose nothing; keeping it costs one redundant planner call
+per continuation.
+
+[[o2]]
+=== O2: an engine-side plan refusal still escapes as an unnamed operator error
+
+This is the shape N1 corrected for the dispatch refusal, and it remains for
+`HopCompletionRefused`: if a fact changes between the Front Door's
+re-verification and the engine's own, the engine refuses, writes nothing, and
+the Run ends `interrupted` with the reason only in the engine's diagnostics.
+Nothing is lost and a later resume refuses or proceeds identically, because
+`run.json` is byte-identical -- which is why this is an observation and not a
+finding. The window is narrow by construction, and the documented way on
+(salvage) is correct for it.
+
+[[o3]]
+=== O3: historical slice reports still describe the removed plan content
+
+`r2-implementation.adoc` still explains the per-path mode and SHA-256 as
+built, which is the dossier's own convention for implementation reports
+(`decisions.adoc` keeps them unchanged on purpose), and the R-3 report now
+carries an addendum. The correction lives in the technical model and in the
+disposition table, so a reader following the dossier's own entry points is
+not misled; a reader who starts in `r2-implementation.adoc` is, until that
+file is retired.
+
+[[o4]]
+=== O4: a hard `assert` in the write path
+
+`slice4.py` asserts `liveness is not None` after the reordering moved the
+acquisition earlier. The invariant is real and the file already uses asserts
+this way, so this is style, not risk; a narrow `if ... raise` would be
+marginally more honest under `-O`.
+
+== What this review did not establish
+
+* No authenticated live provider Hop, and no real provider call: unchanged
+  from the feature review's own limit, and correct for this task.
+* The Coordinator's named evidence (`lint`, `format-check`, `task-check`,
+  `docs-render`) is executed separately; the equivalents run here are
+  exploratory only.
+* The sandbox's `bwrap` and installation limits mean the execution-boundary
+  and distribution suites were not observed to pass in this environment, on
+  the candidate or on the pre-fix tree. Nothing in this Commission touches
+  them.
+* Integration into `main` remains a separate maintainer decision; this review
+  accepts the correction, not the feature's release.
