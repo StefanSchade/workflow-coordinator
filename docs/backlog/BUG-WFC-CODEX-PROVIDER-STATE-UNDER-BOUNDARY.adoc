@@ -1,0 +1,265 @@
+= BUG: Codex-Adapter startet nicht unter der Bubblewrap Execution Boundary (Provider-Zustand)
+:toc:
+:toclevels: 3
+
+Status:: Offen; Ursache bestätigt und außerhalb WFCs mit `bwrap`-Experimenten eng charakterisiert. Kein Fix, keine Korrektur-Commission.
+Datum:: 2026-12-05
+Betroffene Komponente:: WFC Execution Boundary (`bubblewrap`), Codex-CLI-Adapter (`CodexCliAdapter.argv`, `src/workflow_coordinator/codex_adapter.py`), Credential-Handling (`WFC_BOUNDARY_AUTHENTICATION_PATH`).
+Priorität:: Vom Maintainer auf *nach dem `0.1.0b3`-Release* eingeordnet (Entscheidung 2026-12-05); kein kurzfristiger Codex-spezifischer Workaround gewünscht.
+Umfang dieses Tickets:: Diagnose, experimentelle Charakterisierung und Zielrichtung für eine spätere Korrektur. Keine Änderung an WFC, kein Fix, kein Test- oder Konfigurationscode, keine neue Commission, kein Git-Push, -Tag oder -Release.
+
+[[kurzbeschreibung]]
+== Kurzbeschreibung
+
+Während der Konsumenten-Qualifikation von Runtime `ce36e4b` (Code Breaker,
+Boundary `bubblewrap`, Programm `robust@v1`, alle Phasen `codex_cli`:
+`implement` `gpt-6.1-sol`, `focused_review` `gpt-6.1-terra`, `broad_review`
+`gpt-6.1-sol`) stoppte Run `RUN-11bb641a1eb1407fb1861dfe57d778eb`, Hop `H001`,
+nach wenigen Sekunden mit Exit-Code 1 (Provider-Diagnose, Invocation
+`INV-1bd7628402414ceca51ee64e8f600fe5`; siehe
+link:../warm_storage/post-beta-planning/consumer-qualification-ce36e4b.adoc[die
+Qualifikationsaufzeichnung]). Stderr:
+
+[source,text]
+----
+WARNING: proceeding, even though we could not create PATH aliases: Read-only file system (os error 30)
+Error: failed to initialize in-process app-server client: Read-only file system (os error 30)
+----
+
+Das Started-Signal meldete den Provider als gestartet; WFC klassifizierte
+`reconcile_required`/`quiescent_interruption`; es entstand kein Commit. Durch
+außerhalb von WFC mit echtem `bwrap` nachgebauten Experimenten (siehe
+<<experiments>>) ist bestätigt: Codex braucht auch für
+`exec --ephemeral` einen schreibbaren Provider-Zustandsort (`CODEX_HOME` oder
+`HOME/.codex`); die aktuelle Boundary-Ansicht stellt keinen bereit. Eine
+nur lesbar gebundene Credential-Datei reicht für eine authentifizierte
+Anfrage aus, sobald ein solcher Zustandsort existiert. Die Korrektur ist vom
+Maintainer bewusst auf nach `0.1.0b3` verschoben und soll über eine
+provider-neutrale Ressourcen-/Umgebungs-Deklaration erfolgen, nicht über
+Codex-spezifischen Code in der Boundary (siehe <<target-architecture>>).
+
+== Umgebung und Grenzen der Aussage
+
+* Host: Linux x86-64, Bubblewrap `/usr/bin/bwrap`, Codex-CLI `0.172.0`
+  (per `nvm install`, Node `v22.23.2`).
+* `WFC_BOUNDARY_AUTHENTICATION_PATH=~/.codex/auth.json`: eine einzelne Datei,
+  read-only an demselben Pfad gebunden (siehe
+  `src/workflow_coordinator/operator.py:125`).
+* WFC-Consumer: Code Breaker, Boundary `bubblewrap`, Programm `robust@v1`.
+  Die frühere B-Qualifikation (`docs/warm_storage/post-beta-planning/provider-executable-b/README.adoc`)
+  deckte für Codex nur `--version`-Smokes ab, die den App-Server nicht
+  initialisieren; der Fehler war dadurch vorher nicht sichtbar.
+* Alle unten beschriebenen Experimente liefen *außerhalb* von WFC, direkt mit
+  `bwrap`, in einer Ansicht, die WFCs Boundary-Konstruktion nachbildet, aber
+  sie nicht aufruft. Sie sind damit ein starker, aber kein vollständiger
+  Ersatz für einen instrumentierten WFC-Hop; die Codex-Argumente entsprechen
+  exakt `CodexCliAdapter.argv` (`src/workflow_coordinator/codex_adapter.py:423-430`).
+* Für die Experimente wurden gegen das Konto des Maintainers etwa acht sehr
+  kleine Live-Modellaufrufe (jeweils wenige Ausgabe-Tokens, Modell
+  `gpt-6.1-terra`, `reasoning low`, Prompt: "Reply with the single word OK. Do
+  not use any tool.") ausgeführt. Die echte `~/.codex/auth.json` des Nutzers
+  wurde dabei ausschließlich read-only gebunden; SHA-256-Präfix und mtime der
+  Datei waren danach unverändert. Ein Token-Refresh wurde bewusst *nicht*
+  ausgelöst, weil eine Refresh-Token-Rotation das reale Login hätte invalidieren
+  können -- siehe die daraus folgende Beweislücke in <<open-questions>>.
+* Eine erste Experimentserie war wegen eines Versuchsaufbau-Fehlers ungültig
+  (das Test-Repository lag unter `/tmp`, verdeckt durch das eigene `--tmpfs
+  /tmp` der Ansicht, was `ENOENT` auf `--cd` ergab); sie wurde verworfen und
+  wiederholt. Das ist kein Codex-Befund.
+
+== Auswirkungen
+
+* Unter `boundary: bubblewrap` (der Code-Breaker-Konfiguration; auch die
+  dokumentierte Zielrichtung für die B-Serie) kann der Codex-Adapter keinen
+  regulären Hop ausführen: Initialisierung schlägt bereits vor jedem
+  Werkzeugaufruf fehl.
+* Claude unter derselben Boundary ist nicht betroffen: Code-Breaker-Runs CB-04
+  (`RUN-d1507bfff6ac4ea7a5ab4fd61aa732f7`) und CB-05
+  (`RUN-00b85bc051c749b78ec2948eb4604ab0`) schlossen mit echten Hops ab. Die
+  Ursache von Claudes Toleranz des schreibgeschützten Home-Verzeichnisses ist
+  hier nicht untersucht (siehe <<open-questions>>).
+* Codex *ohne* die Boundary (`boundary: direct`) ist von diesem Fehler nicht
+  betroffen.
+* Keine Aussage über andere Provider.
+
+[[reproduction]]
+== Reproduktion
+
+Der reale Fehler trat in Run `RUN-11bb641a1eb1407fb1861dfe57d778eb`, Hop
+`H001`, auf (siehe <<kurzbeschreibung,oben>> und die Qualifikationsaufzeichnung
+für die vollständigen Lauf- und Checkout-Details). WFC klassifizierte den Stopp
+als `reconcile_required`/`quiescent_interruption` (`wfc resume --preview`); der
+Run wurde nicht fortgesetzt, weil derselbe Fehler erneut erwartet wurde, und
+bleibt unverändert als Evidence archiviert.
+
+Außerhalb von WFC wurde derselbe Fehler mit echtem `bwrap` und einer Ansicht
+reproduziert, die WFCs Boundary-Konstruktion nachbildet:
+`--die-with-parent --dev /dev --proc /proc --unshare-pid --new-session
+--ro-bind /usr /usr`, Symlinks für `/bin`, `/lib`, `/lib64`, `/sbin` (wie
+`_system_view_args`, `src/workflow_coordinator/execution_boundary.py:1161-1175`),
+read-only `/etc/resolv.conf`, `/etc/hosts`, `/etc/nsswitch.conf`,
+`/etc/ssl/certs`, `/etc/passwd`, `--tmpfs /tmp`, eine read-only gebundene
+Kopie dieses Repositorys und des Node-Installationsbaums, `--remount-ro /`;
+als `--cd` ein eigenes, dafür angelegtes Git-Repository außerhalb von `/tmp`;
+Codex-Argumente identisch zu `CodexCliAdapter.argv`; Prompt "Reply with the
+single word OK. Do not use any tool." (siehe oben für die Live-Call-Grenzen).
+Dieser Nachbau setzt keine Umgebungsvariablen (`plan.environment` ist in WFC
+heute `None`, siehe `src/workflow_coordinator/execution_launcher.py:123`).
+
+[[experiments]]
+== Experimentelle Charakterisierung
+
+Sechs benannte Experimentvarianten, alle auf derselben Ansicht aufgesetzt:
+
+. *A (WFC-ähnlich: Authentifizierungsdatei read-only unter `~/.codex/auth.json`,
+  kein `CODEX_HOME`).* Reproduziert exakt die beiden Stderr-Zeilen und
+  Exit 1. *Reproduziert.*
+. *B (`CODEX_HOME=/tmp/ch` auf dem privaten Tmpfs, `auth.json` darin read-only
+  gebunden).* Initialisierung gelang, der authentifizierte Modellaufruf gelang,
+  Ergebnis `OK`; Stderr enthielt nur eine nicht fatale Warnung ("could not
+  create PATH aliases: Refusing to create helper binaries under temporary dir
+  /tmp (codex_home: /tmp/ch)").
+. *C (`CODEX_HOME=$HOME/cx` als schreibbar gebundenes Host-Verzeichnis,
+  `auth.json` darin read-only gebunden).* Gelang mit authentifiziertem
+  Modellaufruf, ohne die PATH-Alias-Warnung.
+. *D (`HOME=/tmp/h` auf Tmpfs, `auth.json` read-only unter
+  `/tmp/h/.codex/auth.json`, kein `CODEX_HOME`).* Gelang.
+. *E (`CODEX_HOME` schreibbar, KEINE Authentifizierungsdatei).* Initialisierung
+  gelang; die Modellanfrage schlug mit 401 Unauthorized (fehlende Credentials)
+  fehl. Belegt, dass Initialisierung und Authentifizierung getrennte Schritte
+  sind und dass die Credential-Datei lesbar sein muss.
+. Codex' innere Sandbox (`--sandbox workspace-write`) funktioniert verschachtelt
+  innerhalb der WFC-ähnlichen Ansicht; sie ist daher *nicht* die Ursache.
+  `HOME` unset mit gesetztem `CODEX_HOME` funktionierte ebenfalls.
+
+Zusätzliche Beobachtung zum Zustandsvolumen: ein trivialer Lauf erzeugte etwa
+108 MiB in rund 5.500 Dateien im schreibbaren `CODEX_HOME` (SQLite-Datenbanken
+für Logs, State, Memory und Goals mit WAL-Dateien, Model-Cache, Installation-ID,
+Skills, Shell-Snapshots, Tmp), obwohl `--ephemeral` übergeben wurde. Das ist ein
+frisches Home; es liegt nahe am 256-MiB-Tmpfs-Deckel
+(`DEFAULT_TMP_SIZE_BYTES`, `src/workflow_coordinator/execution_boundary.py:65`)
+und wurde nicht an einem realen mehrteiligen Hop gemessen.
+
+Eine erste Experimentserie war ungültig (siehe oben, Versuchsaufbau-Fehler) und
+wurde verworfen; das ist kein Codex-Befund.
+
+== Bestätigte Ursachen
+
+. Codex braucht einen schreibbaren Provider-Zustandsort (`CODEX_HOME` oder
+  `HOME/.codex`) auch für `exec --ephemeral`.
+. Die aktuelle Boundary-Ansicht stellt keinen solchen Ort bereit, was die
+  reproduzierte Ursache des Fehlers ist: `CodexCliAdapter.argv` setzt keine
+  Umgebung (`plan.environment` bleibt `None`); die Boundary ist am Root
+  schreibgeschützt (`--remount-ro /`), und von Codex' Home ist nur die
+  einzelne Authentifizierungsdatei gebunden (read-only), sodass `~/.codex`
+  nicht als schreibbares Verzeichnis existiert.
+. Eine nur read-only gebundene Credential-Datei reicht für einen
+  authentifizierten Aufruf aus, sobald ein schreibbarer Zustandsort existiert
+  (Varianten B-D).
+. Codex' innere Sandbox und der übrige Teil der minimalen Ansicht sind nicht
+  die Ursache (Punkt 5 der Experimentliste).
+
+[[open-questions]]
+== Verbleibende Hypothesen und offene Fragen
+
+Nicht verifiziert bzw. offen -- drei Ebenen sind dabei ausdrücklich zu
+unterscheiden: *erfolgreiche Provider-Initialisierung*, *authentifizierter
+Betrieb* und *Token-Refresh*:
+
+* Ob ein Refresh eines abgelaufenen Access-Tokens mit einer nur read-only
+  gebundenen Credential-Datei gelingt oder geordnet fehlschlägt, und ob ein
+  solcher Refresh die Credential-Datei rotieren würde (in dieser Session aus
+  Vorsicht gegenüber dem realen Login bewusst nicht ausgelöst).
+* Ein echter mehrteiliger Hop mit Tool-Nutzung und Dateiänderungen unter einer
+  korrigierten Ansicht.
+* Das tatsächliche Zustandsvolumen eines realen Hops gegenüber dem
+  256-MiB-Tmpfs-Deckel (nur ein trivialer Lauf wurde gemessen).
+* Ob persistenter Provider-Zustand (Cache, Memory) gewollt ist oder verboten
+  werden muss.
+* Verhalten mit anderen Codex-Versionen.
+* Die eigene Toleranz des Claude-Adapters gegenüber dem schreibgeschützten
+  Home: sie funktionierte in der Qualifikation, die Ursache ist hier nicht
+  untersucht.
+* Ob die PATH-Alias-Warnung unter `/tmp` (Variante B) funktionale Folgen für
+  die Werkzeugnutzung hat.
+
+[[target-architecture]]
+== Zielarchitektur-Richtung
+
+Maintainer-Entscheidung vom 2026-12-05: der Fehler wird *nach* dem
+`0.1.0b3`-Release behoben. Kein kurzfristiger Codex-spezifischer Workaround ist
+gewollt. Dies ist eine Richtung, kein Design:
+
+Provider-Unabhängigkeit ist ein strategisches WFC-Architekturziel; langfristig
+müssen weitere, möglicherweise grundlegend anders arbeitende
+Provider-Adapter integrierbar sein. Die Lösung soll auf eine definierte
+Schnittstelle zulaufen, über die ein Adapter seinen Ressourcen- und
+Umgebungsbedarf gegenüber der Provider-Boundary deklariert. Zu
+berücksichtigende Ressourcenklassen: Provider-Executable;
+Provider-Konfiguration; Credentials; temporärer schreibbarer
+Provider-Zustand; ggf. persistenter Provider-Zustand; benötigte
+Umgebungsvariablen; Consumer-Workspace. Die Anforderungen werden deklarativ
+bzw. über einen klar definierten Vertrag ausgedrückt. Die Entscheidung über
+Zulässigkeit und Durchsetzung bleibt bei der vertrauenswürdigen
+WFC-Infrastruktur und ihrer Policy; ein Adapter darf sich niemals selbst
+Berechtigungen gewähren. Bestehende Vertrauens- und
+Sicherheitsgarantien der Boundary dürfen nicht geschwächt werden -- siehe
+link:FTR-WFC-EXECUTION-TRUST-BOUNDARIES.adoc[das Execution-Trust-Boundaries-Umbrella-Record]
+mit seinen bestehenden Architekturentscheidungen, insbesondere
+link:FTR-WFC-EXECUTION-BOUNDARY-DISPATCH-INTEGRATION.adoc[Slice A --
+Dispatch-Integration] (die implementierte, live-qualifizierte Integritätsgarantie,
+deren Slice-Map explizit festhält, was sie *nicht* garantiert) und
+link:FTR-WFC-EXECUTION-BOUNDARY-PHASE-PROFILES.adoc[Slice B --
+Phasenprofile] (bisher reine Planung für phasenabhängige Sichtbarkeits-,
+Mutations- und Fähigkeitsprofile); ferner den B-Dossier
+link:../warm_storage/post-beta-planning/provider-executable-b/README.adoc[provider-executable-b/README.adoc]
+zu regulären Provider-Executables unter Bubblewrap. Das konkrete Design ist
+spätere Arbeit.
+
+Das Zusammenspiel mit dem Credential-Handling (einzelne read-only gebundene
+Authentifizierungsdatei, `WFC_BOUNDARY_AUTHENTICATION_PATH`) ist dabei zu
+berücksichtigen: ein Provider-Zustandsverzeichnis darf kein Seitenkanal zu
+Credentials oder Provider-Einstellungen werden.
+
+== Akzeptanzkriterien der späteren Korrektur
+
+* Ein regulärer Codex-Hop (`implement`- und Review-Phasen) schließt unter
+  `bubblewrap` mit Coordinator-Evidence und einem echten Commit über den
+  vertrauenswürdigen Pfad ab.
+* Initialisierung, Authentifizierung und, falls zutreffend, Refresh-Verhalten
+  werden getrennt qualifiziert und dokumentiert.
+* Keine Erweiterung bestehender Boundary-Garantien und kein
+  Adapter-Selbstgrant von Berechtigungen.
+* Der Zustandsort ist nur für die jeweilige Invocation schreibbar, größenmäßig
+  begrenzt, und wird zwischen Invocations entfernt oder nicht wiederverwendet,
+  sofern keine Policy etwas anderes festlegt.
+* Credentials bleiben read-only, sofern keine dokumentierte Refresh-Policy
+  etwas anderes entscheidet.
+* Die Lösung wird über den providerneutralen Vertrag ausgedrückt, nicht über
+  Codex-spezifischen Code in der Boundary.
+* Tests und eine authentifizierte Live-Qualifikation bestehen.
+* Dokumentation und Release Notes sind aktualisiert.
+
+== Referenzen
+
+* Run `RUN-11bb641a1eb1407fb1861dfe57d778eb`, Hop `H001`, Invocation
+  `INV-1bd7628402414ceca51ee64e8f600fe5`; die Evidence-Archivierung dieses
+  Runs.
+* link:../warm_storage/post-beta-planning/consumer-qualification-ce36e4b.adoc[Konsumenten-Qualifikation
+  von Runtime `ce36e4b`] (Abschnitt "Codex attempt (CB-04)").
+* link:../warm_storage/post-beta-planning/wfc_level1_operator_friction_log.adoc[Level-1-Operator-Friction-Log],
+  Eintrag 46 ("The Codex adapter does not start under the Bubblewrap boundary
+  with a read-only credential file").
+* link:../warm_storage/post-beta-planning/provider-executable-b/README.adoc[Provider-Boundary-B-Dossier]
+  (reguläre Provider-Executables unter Bubblewrap; Abschnitt
+  "Live-Qualifikation 2026-12-05").
+* link:FTR-WFC-EXECUTION-TRUST-BOUNDARIES.adoc[FTR-WFC-EXECUTION-TRUST-BOUNDARIES]
+  (Umbrella-Record), link:FTR-WFC-EXECUTION-BOUNDARY-DISPATCH-INTEGRATION.adoc[Slice
+  A] und link:FTR-WFC-EXECUTION-BOUNDARY-PHASE-PROFILES.adoc[Slice B].
+* Code: `src/workflow_coordinator/codex_adapter.py` (`CodexCliAdapter.argv`,
+  Zeile 423); `src/workflow_coordinator/execution_boundary.py`
+  (`_system_view_args`, Zeile 1161; `build_argv`, Zeile 1194;
+  `DEFAULT_TMP_SIZE_BYTES`, Zeile 65); `src/workflow_coordinator/operator.py`
+  (`WFC_BOUNDARY_AUTHENTICATION_PATH`, Zeile 125); `src/workflow_coordinator/execution_launcher.py`
+  (`PreparedLaunch.environment`, Zeile 123/137, stets `None` für den
+  aktuellen Codex-Startpfad).
