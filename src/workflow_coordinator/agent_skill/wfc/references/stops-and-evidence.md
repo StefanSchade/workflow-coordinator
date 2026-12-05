@@ -148,7 +148,7 @@ Worker Hop writes the record the independent review then judges.
 ## The four recovery outcomes
 
 A Run that does not cleanly complete resolves into exactly one of four:
-**same-Run reconcile/resume** (either resume class under an unchanged
+**same-Run reconcile/resume** (any resume class under an unchanged
 implementation identity, or a recorded maintainer budget extension -- the
 stopped Hop stays charged either way);
 **maintainer salvage plus a fresh successor Run** (the candidate preserved as
