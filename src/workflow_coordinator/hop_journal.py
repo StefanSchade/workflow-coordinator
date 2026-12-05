@@ -328,9 +328,21 @@ def _scan(raw: bytes, *, source: Path) -> _ScanResult:
             parsed = json.loads(payload.decode("utf-8"))
         except (ValueError, UnicodeError) as error:
             raise JournalCorruptionError(f"journal corruption in {source}: {error}") from error
-        records.append(JournalRecord(
-            kind=parsed["kind"], data=parsed["data"], seq=parsed["seq"], ts=parsed["ts"],
-        ))
+        try:
+            record = JournalRecord(
+                kind=parsed["kind"], data=parsed["data"], seq=parsed["seq"],
+                ts=parsed["ts"],
+            )
+        except (KeyError, TypeError) as error:
+            # A payload whose digest matches but which is not a record: no
+            # crash can produce it, yet "the journal cannot be read" is the
+            # one answer a caller handles, and an unnamed ``KeyError``
+            # escaping from here would reach callers that do not
+            # (WI-WFC-EVIDENCE-RECOVERY-FIXES-002, feature review N9).
+            raise JournalCorruptionError(
+                f"journal corruption in {source}: record is missing {error}"
+            ) from error
+        records.append(record)
         offset = payload_end + 1
     if offset < length and _tail_hides_a_recoverable_record(raw, offset, length):
         raise JournalCorruptionError(
@@ -1221,9 +1233,13 @@ HOP_RECOVERY_PLANS = (
     PLAN_REFUSE,
 )
 
-#: The Git lock file names (and in-progress operation markers) whose presence
-#: makes every Git fact below untrustworthy (checkpoint G6). The boundary
-#: supplies what it found; the planner only refuses on it.
+#: Why one evidence attempt was started: the Hop's own first attempt, or an
+#: explicitly resumed one. Recorded, never decided from: the attempt
+#: allowance is counted from the records themselves (I12).
+#:
+#: (The misplaced comment that used to stand here described the Git lock file
+#: names, which live with their own constant in ``git_facts``;
+#: WI-WFC-EVIDENCE-RECOVERY-FIXES-002, feature review N9.)
 EVIDENCE_TRIGGER_INITIAL = "initial"
 EVIDENCE_TRIGGER_RESUME = "resume"
 
@@ -1780,30 +1796,26 @@ def plan_hop_recovery(
 def commit_plan_to_data(plan: CommitPlan) -> dict[str, Any]:
     """Project one commit plan as closed JSON data.
 
-    ``content_sha256`` is deliberately a Coordinator-computed SHA-256 of the
-    worktree bytes, not a Git blob id: a blob id would have to come either
-    from writing an object into the consumer repository (a Git mutation, and
-    one that would happen *before* this record is durable) or from
-    reimplementing Git's attribute-driven staging conversion, whose exact
-    equality with ``git add`` this slice has not proven. The digest here is
-    reproducible by reading the same bytes again, which is what comparing a
-    worktree against a recorded plan actually needs. See the deviation note
-    in the R-2 implementation record.
+    Three fields, and the only one any code decides from is the record's
+    *presence*: a Hop with a plan but no ``commit_observed`` record is
+    refused, never adopted (K4). ``subject`` and ``paths`` name what was
+    about to be committed, for the human who then salvages it.
+
+    Schema rule for the reader (N4,
+    WI-WFC-EVIDENCE-RECOVERY-FIXES-002): ``commit_plan`` is projected as an
+    opaque mapping (``HopJournalFacts.commit_plan``) and never parsed, so a
+    journal written in the earlier format -- whose ``paths`` were objects
+    carrying a per-path state, mode, SHA-256 and byte count -- is read
+    without error and decides exactly the same thing. The record kinds and
+    ``HOP_RECORD_SCHEMA_VERSION`` are unchanged, because the set of records,
+    their identity fields and every field a reader interprets are
+    unchanged.
     """
 
     return {
         "subject": plan.subject,
         "base_head": plan.base_head,
-        "paths": [
-            {
-                "path": entry.path,
-                "state": entry.state,
-                "mode": entry.mode,
-                "content_sha256": entry.content_sha256,
-                "byte_count": entry.byte_count,
-            }
-            for entry in plan.paths
-        ],
+        "paths": list(plan.paths),
     }
 
 

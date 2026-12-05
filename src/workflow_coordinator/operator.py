@@ -32,6 +32,7 @@ from .hop_journal import (
     read_hop_journal,
 )
 from .reducer import (
+    EVIDENCE_PROCESS_ALIVE_QUESTION, EVIDENCE_PROCESS_ALIVE_STOP_REASON,
     HOP_COMPLETION_RECONCILE_REASON, UNCERTAIN_DISPATCH_ROLE, hop_completion_admitted,
 )
 from .evidence import (
@@ -84,8 +85,8 @@ from .serialization import (
     usage_record_to_data,
 )
 from .slice4 import (
-    Slice4Error, checkout_state_root, complete_accepted_hop, register_checkout,
-    run_real_one_hop, validate_checkout,
+    EvidenceLivenessRefused, HopCompletionNotApplicable, Slice4Error, checkout_state_root,
+    complete_accepted_hop, register_checkout, run_real_one_hop, validate_checkout,
 )
 from .codex_adapter import CodexCliAdapter
 from .claude_adapter import ClaudeCliAdapter
@@ -1227,25 +1228,47 @@ def run_serial_hops(
         )
         return stopped, evidence
 
-    # R-3, WI-WFC-EVIDENCE-RECOVERY-R3-001: before the dispatch loop, and
-    # only for a Run the Coordinator itself left pending, complete that one
-    # already-accepted Hop. It invokes no agent and charges no Hop, so it
-    # deliberately runs outside the loop and outside its budget check; the
-    # loop then continues from whatever the Hop's own reduction decided,
-    # exactly as it would have without the interruption. A named refusal
-    # raises and changes nothing (``slice4.HopCompletionRefused``).
-    if (
+    # R-3, WI-WFC-EVIDENCE-RECOVERY-R3-001: before the dispatch loop,
+    # complete the Run's one interrupted already-accepted Hop. It invokes no
+    # agent and charges no Hop, so it deliberately runs outside the loop and
+    # outside its budget check; the loop then continues from whatever the
+    # Hop's own reduction decided, exactly as it would have without the
+    # interruption. A named refusal raises and changes nothing
+    # (``slice4.HopCompletionRefused``).
+    #
+    # Both shapes the class owns are completed here, not only the pending
+    # one the Coordinator itself wrote (WI-WFC-EVIDENCE-RECOVERY-FIXES-002,
+    # feature review B1): an *uncharged* accepted Hop -- the engine was
+    # killed during its evidence -- is still at live HEAD of its own commit
+    # while ``run.json`` records the pre-Hop HEAD, so entering the loop for
+    # it would fail the inter-Hop HEAD validation below and convert a
+    # recoverable Run into an unrecoverable human stop. Completing it before
+    # the loop also keeps the loop's provider-side preparation (grant
+    # derivation, boundary preflight, the per-invocation provider channel
+    # directory) out of a path that invokes no provider at all. The planner
+    # is the only authority on whether this class owns the state;
+    # ``HopCompletionNotApplicable`` means it never applied and the loop
+    # proceeds unchanged, which is every state of every program that does
+    # not declare the pending disposition.
+    left_pending = (
         run.status is RunStatus.RECONCILE_REQUIRED
         and run.reconcile_reason == HOP_COMPLETION_RECONCILE_REASON
+    )
+    if left_pending or (
+        (run_root / "dispatch.json").exists() and hop_completion_admitted(run, profile)
     ):
-        completed = complete_accepted_hop(
-            run, profile, repository,
-            state_root=state_root, association=association,
-            evidence_runner=evidence_runner,
-            evidence_commands=evidence_commands or {},
-            publish_completion_evidence=publish_completion_evidence,
-        )
-        run = completed.run
+        try:
+            completed = complete_accepted_hop(
+                run, profile, repository,
+                state_root=state_root, association=association,
+                evidence_runner=evidence_runner,
+                evidence_commands=evidence_commands or {},
+                publish_completion_evidence=publish_completion_evidence,
+            )
+        except HopCompletionNotApplicable:
+            pass
+        else:
+            run = completed.run
 
     while run.status is RunStatus.READY:
         if run.hop_used >= run.hop_limit:
@@ -1419,28 +1442,41 @@ def run_serial_hops(
             if convergence_context is None
             else (*reconstructed, convergence_context)
         )
-        hop_run = run_real_one_hop(
-            run, profile, repository, components,
-            agent_operating_contract=agent_operating_contract,
-            state_root=state_root, association=association,
-            task_payload=task_payload, invocation_id=invocation_id, persona=persona,
-            timeout_seconds=timeout_seconds, executable=executable,
-            adapter=execution_adapter,
-            durable_artifacts=phase_artifacts,
-            context_items=(
-                (*initial_context_items, *projected_context)
-                if run.hop_used == 0
-                else projected_context
-            ),
-            evidence_runner=evidence_runner,
-            evidence_commands=evidence_commands or {},
-            execution_binding=binding,
-            # R-3: the one path on which this call completes an *already
-            # accepted* Hop instead of dispatching a new one (its own
-            # marker branch), and therefore owes this frame an evidence row
-            # for a Hop no provider ran in this process.
-            publish_completion_evidence=publish_completion_evidence,
-        )
+        try:
+            hop_run = run_real_one_hop(
+                run, profile, repository, components,
+                agent_operating_contract=agent_operating_contract,
+                state_root=state_root, association=association,
+                task_payload=task_payload, invocation_id=invocation_id, persona=persona,
+                timeout_seconds=timeout_seconds, executable=executable,
+                adapter=execution_adapter,
+                durable_artifacts=phase_artifacts,
+                context_items=(
+                    (*initial_context_items, *projected_context)
+                    if run.hop_used == 0
+                    else projected_context
+                ),
+                evidence_runner=evidence_runner,
+                evidence_commands=evidence_commands or {},
+                execution_binding=binding,
+                # R-3: the one path on which this call completes an *already
+                # accepted* Hop instead of dispatching a new one (its own
+                # marker branch), and therefore owes this frame an evidence
+                # row for a Hop no provider ran in this process.
+                publish_completion_evidence=publish_completion_evidence,
+            )
+        except EvidenceLivenessRefused as error:
+            # N1, WI-WFC-EVIDENCE-RECOVERY-FIXES-002: a process an earlier
+            # evidence command left behind still holds this Run's liveness
+            # descriptor, so no Hop was dispatched. This is the consumer's
+            # responsibility under K5, and it is recorded as the named human
+            # stop it is rather than escaping as an operator error that
+            # leaves the Run without an explanation or a next step. WFC kills
+            # nothing here and promises nothing about descendants.
+            return stop_continuation(
+                EVIDENCE_PROCESS_ALIVE_STOP_REASON,
+                f"{EVIDENCE_PROCESS_ALIVE_QUESTION} Observed: {error}",
+            )
         run = hop_run.run
         diagnostics_artifact = None
         if hop_run.vertical is None and hop_run.outcome is not None:

@@ -84,12 +84,7 @@ CANONICAL_RESULT = canonical_candidate_result(json.dumps(_RESULT_ENVELOPE))
 _COMMIT_PLAN_DATA = {
     "subject": "feat: WI-1 H001 do the thing",
     "base_head": BASE_HEAD,
-    "paths": [
-        {
-            "path": "repo/file.txt", "state": "present", "mode": "100644",
-            "content_sha256": "c" * 64, "byte_count": 7,
-        }
-    ],
+    "paths": ["repo/file.txt"],
 }
 
 
@@ -158,7 +153,7 @@ def records_for(
     """Write one Hop's real records; ``attempts`` is (status, completed) per
     attempt, where ``status`` is the one observed command's status."""
 
-    from workflow_coordinator.model import CommitPlan, CommitPlanPath
+    from workflow_coordinator.model import CommitPlan
 
     hop_writer = writer(root, identity)
     plan = None
@@ -166,13 +161,7 @@ def records_for(
         plan = CommitPlan(
             subject=commit_plan["subject"],
             base_head=commit_plan["base_head"],
-            paths=tuple(
-                CommitPlanPath(
-                    item["path"], item["state"], item["mode"],
-                    item["content_sha256"], item["byte_count"],
-                )
-                for item in commit_plan["paths"]
-            ),
+            paths=tuple(commit_plan["paths"]),
         )
     hop_writer.record_hop_accepted(
         base_head=BASE_HEAD, phase="work", workflow_role="worker",

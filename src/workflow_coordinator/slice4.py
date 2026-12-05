@@ -105,6 +105,18 @@ class HopCompletionRefused(Slice4Error):
     """
 
 
+class EvidenceLivenessRefused(Slice4Error):
+    """A dispatch refused because this Run's liveness lock is still held.
+
+    WI-WFC-EVIDENCE-RECOVERY-FIXES-002, feature review N1: its own class, so
+    the engine frame can record the one human stop this refusal deserves
+    (``reducer.EVIDENCE_PROCESS_ALIVE_STOP_REASON``) instead of letting a
+    Run end unexplained, while every *other* refusal of this boundary keeps
+    its own meaning. Raised before any dispatch, so no provider ran and no
+    Hop was charged.
+    """
+
+
 def dispatch_eligible(run: Run) -> bool:
     """Small fail-closed assertion at the provider-capable boundary."""
     return run.status.value == "ready" and run.hop_used < run.hop_limit
@@ -323,8 +335,12 @@ def complete_accepted_hop(
 
     The order is the one the invariants need, not a convenient one: read the
     records, observe live Git, take the pure plan, re-validate the stored
-    result, normalize the charge *durably*, prove no evidence process of this
-    Hop is alive, run or reuse exactly one attempt, then reduce at most once.
+    result, compute the normalized charge and its pure transition back to
+    running, re-validate a recorded attempt's Observations or prove that no
+    evidence process of this Hop is alive -- and only then write: the
+    normalized charge *durably*, then run or reuse exactly one attempt, then
+    reduce at most once (N2, WI-WFC-EVIDENCE-RECOVERY-FIXES-002: every one
+    of those refusals used to sit behind the normalization's own write).
     """
 
     if validate_checkout(state_root, repository) != association:
@@ -423,7 +439,12 @@ def complete_accepted_hop(
             "recorded command names, argv digests and timeouts are not the prepared ones"
         )
 
-    # ---- normalize the charge, durably, before anything else -----------
+    # ---- the charge this completion would normalize, computed only ------
+    # Nothing is written yet (N2, WI-WFC-EVIDENCE-RECOVERY-FIXES-002): the
+    # pending shape, the pure transition back to running, the recorded
+    # Observations and the liveness proof are all decided *before* the first
+    # write, so a refusal of any of them leaves this Run byte-identical.
+    pending: Run | None = None
     if run.status is not RunStatus.RECONCILE_REQUIRED:
         charged = record_hop(
             run,
@@ -452,12 +473,10 @@ def complete_accepted_hop(
             ),
         )
         pending = stop_for_hop_completion_pending(charged).run
-        _write_pending(
-            run_root, pending, profile, marker=marker, evidence_json=evidence_text(),
-        )
-        run = pending
     try:
-        running = resume_pending_hop(run, profile, current_head=completing_head)
+        running = resume_pending_hop(
+            run if pending is None else pending, profile, current_head=completing_head,
+        )
     except ReductionError as error:
         raise HopCompletionRefused(
             f"the pending Hop could not be returned to running: {error}"
@@ -468,11 +487,12 @@ def complete_accepted_hop(
         run_id=marker.run_id, hop_id=hop_id, sequence=marker.sequence,
         invocation_id=marker.invocation_id,
     )
-    hop_journal = HopJournalWriter(hop_journal_path(run_root), identity=identity)
     observation_errors: tuple[str, ...] = ()
     post_evidence_anomalies: tuple[str, ...] = ()
+    recorded_observations: tuple[Observation, ...] = ()
+    liveness = None
     if plan.reusable_attempt is not None:
-        observations = _recorded_observations(
+        recorded_observations = _recorded_observations(
             records or (), hop_id=hop_id, attempt=plan.reusable_attempt,
         )
         # The same boundary validation a freshly observed Observation passes,
@@ -480,7 +500,7 @@ def complete_accepted_hop(
         # continuation prepared: a recorded Observation is used *as
         # recorded*, but only once it still matches the command it claims to
         # be an observation of.
-        for item in observations:
+        for item in recorded_observations:
             error = observation_error(item, expected=prepared[item.command_name]) if (
                 item.command_name in prepared
             ) else f"no prepared command named {item.command_name}"
@@ -489,6 +509,35 @@ def complete_accepted_hop(
                     f"the recorded Observation of attempt {plan.reusable_attempt} does "
                     f"not match its prepared command: {error}"
                 )
+    else:
+        # Checkpoint P3: no new attempt starts until this is proven. A
+        # signal that cannot be evaluated counts as "alive". Taken here, as
+        # the last refusal before the first write, and held until this Hop's
+        # one attempt is over.
+        liveness = acquire_evidence_liveness_lock(evidence_liveness_path(run_root))
+        if liveness is None:
+            raise HopCompletionRefused(
+                "an evidence process of this Hop may still be alive: the Run's evidence "
+                "liveness lock is held by a process that inherited it"
+            )
+
+    # ---- from here on this Run is written ------------------------------
+    try:
+        if pending is not None:
+            _write_pending(
+                run_root, pending, profile, marker=marker, evidence_json=evidence_text(),
+            )
+            run = pending
+        hop_journal = HopJournalWriter(hop_journal_path(run_root), identity=identity)
+    except BaseException:
+        # The liveness lock is taken before this write (N2), so a write that
+        # fails must not leave this process holding it: the next resume
+        # would then refuse its own Run as possibly alive.
+        if liveness is not None:
+            liveness.release()
+        raise
+    if plan.reusable_attempt is not None:
+        observations = recorded_observations
         outcome_value = evidence_outcome(
             tuple(item.status for item in observations),
             integrity_error=False,
@@ -499,14 +548,7 @@ def complete_accepted_hop(
     else:
         attempt_ordinal = plan.next_attempt
         reused = False
-        # Checkpoint P3: no new attempt starts until this is proven. A
-        # signal that cannot be evaluated counts as "alive".
-        liveness = acquire_evidence_liveness_lock(evidence_liveness_path(run_root))
-        if liveness is None:
-            raise HopCompletionRefused(
-                "an evidence process of this Hop may still be alive: the Run's evidence "
-                "liveness lock is held by a process that inherited it"
-            )
+        assert liveness is not None
         try:
             hop_journal.record_evidence_attempt_started(
                 attempt=attempt_ordinal,
@@ -1005,8 +1047,12 @@ def run_real_one_hop(
     # a behaviour change for a program R-3 must not touch.
     liveness = acquire_evidence_liveness_lock(evidence_liveness_path(run_root))
     if liveness is None and hop_completion_admitted(run, profile):
+        # N1: refused by its own class, which the engine frame records as a
+        # named human stop. The marker of the dispatch that did not happen
+        # is retired first, so the Run is left at a dispatch boundary with
+        # no in-flight Hop to correlate.
         dispatch_path.unlink(missing_ok=True)
-        raise HopCompletionRefused(
+        raise EvidenceLivenessRefused(
             "an evidence process of this Run may still be alive: its evidence liveness "
             "lock is held by a process that inherited it"
         )

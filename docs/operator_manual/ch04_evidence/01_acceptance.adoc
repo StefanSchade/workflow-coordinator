@@ -255,6 +255,59 @@ record's Design section]) the rules are:
   recommended shape: it reports one exit code for every gate and cannot fail
   fast at the cheap one.
 
+[[evidence-command-contract]]
+=== 2c. The evidence-command consumer contract
+
+*This is the contract you accept when you author an evidence command.* It is
+a ratified product boundary (decisions K5 and K6, maintainer 2026-12-04,
+link:{operator-docs}/warm_storage/post-beta-planning/evidence-recovery-v2/decisions.adoc[the
+decision record]), and nothing in WFC can check that your command meets it:
+no Commission field declares it, there is no `never_repeat` attribute, and
+WFC cannot detect a violation. It is yours to honor.
+
+*Restart safe, in the ratified wording.* Evidence commands need NOT be
+side-effect free, idempotent or deterministic; they must be RESTART SAFE
+after a possibly partial execution:
+
+* a re-run after interruption is permitted;
+* leftovers or side effects of an earlier execution do not impair the
+  meaning of the new check;
+* the returned result is attributable to the checked candidate.
+
+Example: a SonarQube analysis followed by a quality-gate check. The analysis
+may have been interrupted and may run again; what the gate then reports must
+be a verdict about *this* candidate, not about the abandoned half of an
+earlier run. WFC builds no integrations for external check systems.
+
+A re-run happens only under an explicit `wfc resume`, whose
+link:{operator-docs}/operator_manual/ch06_recovery/01_outcomes.adoc#resume-preview[preview]
+names every command that would run again. A command is never "resumed" in
+the sense of continuing where it stopped: it is run again from the start.
+
+*Your command must leave no process behind.* WFC manages the processes it
+starts itself -- each evidence command leads its own session and process
+group, and a watcher ends that group if the engine dies -- but it does not
+and cannot guarantee that every descendant of your command is dead. A
+process that outlives your command and keeps the descriptor it inherited is
+your responsibility, and it has a cost you should know:
+
+* A Hop whose Run still looks occupied cannot start a new evidence attempt,
+  so a recovery of that Hop is refused by name rather than guessed.
+* Under a program with a resumable evidence disposition (`robust@v2`) the
+  *next* Hop is not dispatched at all: the Run stops for a human with
+  `stop_reason: evidence_process_may_still_be_alive`, naming what was
+  observed. No provider is invoked and no Hop is charged, but the Run does
+  not continue until you end that process; the way on from the recorded
+  state is
+  link:{operator-docs}/operator_manual/ch06_recovery/01_outcomes.adoc#salvage[salvage].
+* The one case neither signal catches -- a descendant that leaves the
+  process group *and* closes the inherited descriptor -- is a stated limit,
+  printed by `wfc resume --preview` rather than argued away.
+
+The guideline behind both halves: WFC owns the recovery of its own execution
+state, the consumer owns the recoverability of its checks. WFC is neither a
+universal process supervisor nor a distributed transaction coordinator.
+
 [[failed-evidence-route]]
 === 3. `failed_evidence_route`
 

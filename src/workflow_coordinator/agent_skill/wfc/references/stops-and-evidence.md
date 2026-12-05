@@ -102,9 +102,13 @@ attempt, and the liveness residue (a descendant that left its process group
 still hide from it). An interruption that left an uncommitted candidate is
 refused by name -- that candidate is salvage material and a maintainer
 judgement, never something a resume adopts or cleans away. An evidence
-command may be killed and resumed any number of times on any HEAD of the
-Run; it need not be side-effect free, idempotent or deterministic, but its
-author's contract is that it is restart safe. `--preview` changes nothing.
+command may be interrupted and *run again from the start*, never resumed
+where it stopped, on any HEAD of the Run; it need not be side-effect free,
+idempotent or deterministic, but its author's contract is that it is restart
+safe and leaves no process behind -- a leftover process holding the Run's
+liveness descriptor refuses that Hop's recovery by name and, under
+`robust@v2`, stops the next dispatch
+(`evidence_process_may_still_be_alive`). `--preview` changes nothing.
 Resume covers neither a budget stop nor an `awaiting_human` stop with a
 question; neither is a dead end.
 

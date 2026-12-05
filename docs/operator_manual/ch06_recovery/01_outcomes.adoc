@@ -42,9 +42,9 @@ anomaly.
 |Same Run, same governing truth; the stopped Hop stays charged; no
 retroactive repair of it; no automatic replay; explicit maintainer action.
 This document does not implement or widen that mechanism. `wfc resume`
-drives it for the two classes <<mechanical-recovery>> and
-<<quiescent-interruption>> name, and `wfc resume --preview` says which, if
-either, applies without changing anything.
+drives it for the three classes <<mechanical-recovery>>,
+<<quiescent-interruption>> and <<hop-completion>> name, and `wfc resume
+--preview` says which, if any, applies without changing anything.
 
 |2. Maintainer salvage + fresh successor Run
 |Useful bounded candidate work exists but the predecessor Hop/Run cannot or
@@ -70,26 +70,34 @@ stop, classify the state, and require explicit maintainer judgment.
 candidate. Do not impose salvage ceremony on worthless WIP.
 |===
 
-Same-Run resume is exposed by `wfc resume` for exactly *two* mechanically
+Same-Run resume is exposed by `wfc resume` for exactly *three* mechanically
 decidable classes, and is otherwise a library capability only. The reducer's
 `resume_after_reconcile` requires `reconcile_required`, a still-resolving
 phase, no anomalies, current HEAD equal to the reconciled Run HEAD, and used
 Hops no greater than the limit; it returns the same Run to `ready` without
-erasing the charged Hop. The two classes `wfc resume` drives it for are
+erasing the charged Hop. The three classes `wfc resume` drives it for are
 <<mechanical-recovery,the durable-artifact anomaly>> (`reconcile_reason`
-`mechanical_recoverable`) and <<quiescent-interruption,the proven-quiescent
-post-dispatch interruption>> (`reconcile_reason` `interruption`). For
-`prerequisite_return`, and for an `interruption` that does not satisfy the
-quiescence predicate, it remains a capability without a production resume
-path: those Runs take one of the four outcomes above. Outside those two
-classes `wfc resume` continues an already-authorized lifecycle controller
-from journal/filesystem facts only, never the engine's own Run/Hop/session.
+`mechanical_recoverable`), <<quiescent-interruption,the proven-quiescent
+post-dispatch interruption>> (`reconcile_reason` `interruption`) and
+<<hop-completion,the pending completion of an accepted Hop>>
+(`reconcile_reason` `hop_completion_pending`, and the same shape reached from
+an `interrupted` classification). For `prerequisite_return`, and for an
+`interruption` that does not satisfy the quiescence predicate, it remains a
+capability without a production resume path: those Runs take one of the four
+outcomes above. Outside those three classes `wfc resume` continues an
+already-authorized lifecycle controller from journal/filesystem facts only,
+never the engine's own Run/Hop/session.
 
-`wfc resume --preview` states which of the two, if either, applies -- the
+[[resume-preview]]
+`wfc resume --preview` states which of the three, if any, applies -- the
 class, what was proven or which element would refuse, and what the resume
-would then do -- and changes nothing at all: no ownership lock, no Run,
-checkpoint or marker write, no journal record, no launch. Run it before
-`wfc resume` on any stop you have not seen before.
+would then do, including every evidence command that would run again -- and
+changes nothing at all: no ownership lock, no Run, checkpoint or marker
+write, no journal record, no launch. Run it before `wfc resume` on any stop
+you have not seen before. What the preview says "would proceed" is what the
+resume then does; a refused resume leaves `run.json`, the dispatch marker and
+the Hop journal byte-identical, and a Run that cannot be recovered is refused
+by name rather than converted into a worse state.
 
 [[mechanical-recovery]]
 === Mechanical recovery (`reconcile_reason: mechanical_recoverable`)
@@ -271,6 +279,77 @@ archived `audit.json` carries the Run's `reconcile_reason` from a closed set,
 and `wfc report` uses it to name `wfc resume --preview` for this class instead
 of the generic "reconcile the Run's conflicting state".
 
+[[hop-completion]]
+=== Pending-Hop completion (`reconcile_reason: hop_completion_pending`)
+
+The third bounded exception, and the only one that finishes a Hop the
+provider already completed. It exists for a Hop whose *agent result was
+accepted and whose commit was made*, but whose trusted evidence did not
+produce a verdict -- the command was killed or signalled, or the engine
+itself died while it ran. Without this class that Hop's accepted result, its
+review verdict and its Finding deltas were discarded by a mechanical stop,
+although nothing about them was in doubt.
+
+It is available only for a phase whose program declares the resumable
+evidence disposition (`evidence_inconclusive: reconcile`), which today is
+`robust@v2` and no other program WFC offers. For `robust@v1` and `simple@v1`
+nothing changes: an inconclusive gate remains the unchanged terminal
+mechanical stop.
+
+Two Run shapes reach it:
+
+* *The pending stop.* The engine itself charged the Hop, left it unreduced
+  (no applied route, no Finding applied yet) and stopped the Run
+  `reconcile_required` with `reconcile_reason: hop_completion_pending`. This
+  is the ordinary case, and `wfc report` names `wfc resume --preview` for it.
+* *An engine killed during evidence.* Nothing was charged at all: `run.json`
+  is still the pre-Hop snapshot, the dispatch marker is still in place, the
+  Hop journal holds the accepted result and the interrupted attempt, and live
+  HEAD is the Hop's own commit. `wfc status` classifies this `interrupted`,
+  and this class is admitted from it.
+
+What `wfc resume` re-verifies before acting, on top of the records: the Hop
+journal reads cleanly and names the marker's Hop; the recorded accepted
+result still validates against the same contract and the same invocation
+identity; live HEAD and the commits above the marker's base are exactly the
+ones a record *names* (a commit that no record names is refused, never
+adopted); a clean worktree with no Git lock file; unchanged
+Commission/execution-envelope and package implementation identity; a
+positive "no evidence process of this Hop is alive" signal wherever a new
+attempt would run; and the checkout's ownership lock. Each failure refuses by
+name and changes nothing.
+
+What it then does, exactly once: it charges the accepted Hop if it was not
+charged yet, runs *at most one* further complete evidence attempt (or reuses
+a recorded conclusive one, which runs nothing), and reduces that Hop through
+the unchanged reducer -- the agent's own stored verdict, route and Finding
+deltas. It invokes no provider, makes no commit, charges no additional Hop
+and needs no free Hop budget of its own. The attempt allowance is three per
+Hop, counted from durable records, so no crash resets it; when it is spent
+the Hop reduces to the unchanged terminal mechanical stop.
+
+What it does *not* do: it does not adopt a commit no record names (decision
+K4); it does not kill anything; and it never resumes automatically.
+
+*The dead ends that remain, and what they cost.* Each is a stated limit, and
+in each case the way on is <<salvage,salvage>> (outcome 2 above):
+
+* An engine that dies *between* the Hop's reduction and the retirement of its
+  dispatch marker, or between two Hops, leaves the Run `interrupted` with no
+  recovery class: the Hop is reduced and durable, but no class resumes the
+  Run.
+* An engine that dies during the third, last allowed evidence attempt leaves
+  a pending Hop whose allowance is spent with no completed attempt to reduce
+  from. Every `wfc resume` refuses it by name.
+* A journal write that fails *after* the commit charges the Hop as an
+  uncertain dispatch with a commit, which no class resumes. This is the
+  window decision K4 leaves open, and it applies to `v1` Runs too.
+* A process your evidence command left behind can stop the *next* dispatch
+  of a `robust@v2` Run with `stop_reason:
+  evidence_process_may_still_be_alive`
+  (link:{operator-docs}/operator_manual/ch07_diagnostics/02_failure_modes.adoc[failure
+  modes]); end that process, then salvage.
+
 [[budget-extension]]
 === Recorded maintainer Hop-budget extension (`wfc extend-budget`)
 
@@ -374,6 +453,7 @@ mechanically recoverable is deliberately not wired here; it belongs to
 link:{operator-docs}/backlog/beta2_operator_efficiency_plan.adoc#o10[Beta-2
 slice O10].
 
+[[salvage]]
 == Canonical salvage procedure (outcome 2)
 
 === Freeze before mutation

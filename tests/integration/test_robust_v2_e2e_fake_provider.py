@@ -492,3 +492,134 @@ def test_a_real_engine_kill_during_worker_evidence_is_completed_by_resume(
     assert not (run_root / "dispatch.json").exists()
     assert _provider_invocations(script) == 2  # no second invocation for the recovered Hop.
     assert _evidence_invocations(counter) == 4
+
+
+# ==========================================================================
+# (e) and (f): the same real kill, but for a Hop that is *not* the Run's
+# first -- the independent review Hop and the reserved repair Hop, the two
+# cases plan 5.3 names as the recovery's largest value. Both reproduce
+# feature review B1: before the fix the continuation entered the dispatch
+# loop for the uncharged accepted Hop, failed its inter-Hop HEAD validation
+# against the Run's pre-Hop `current_head` and wrote an unrecoverable
+# `AWAITING_HUMAN`.
+# ==========================================================================
+
+def _kill_during_evidence(
+    repository: Path, tmp_path: Path, sentinel: Path, steps: list[dict],
+) -> tuple[Path, Path]:
+    """Drive the real Run until the planned ``hang`` blocks, then SIGKILL the
+    engine and prove the evidence command did not survive it."""
+
+    script = _write_script(tmp_path, steps)
+    driver = _start_driver(repository, tmp_path)
+    try:
+        evidence_pid = int(_await_file(sentinel))
+        _kill_the_engine(repository, driver)
+    finally:
+        if driver.poll() is None:
+            driver.kill()
+    deadline = time.time() + 20
+    while _alive(evidence_pid) and time.time() < deadline:
+        time.sleep(0.05)
+    assert not _alive(evidence_pid), "the orphaned evidence command survived the engine"
+    status = L.status_lifecycle(repository)
+    assert status.classification == "interrupted"
+    return script, Path(status.checkout_state_root)
+
+
+def test_a_real_engine_kill_during_review_evidence_is_completed_by_resume(
+    repository: Path, tmp_path: Path, throwaway_home: Path, behaviour: Path, counter: Path, sentinel: Path,
+):
+    """B1: the killed Hop is the second Hop and it committed its review
+    artifact, so live HEAD is ahead of the Run's recorded HEAD. One
+    `wfc resume` completes that Hop and the Run reaches ``completed``."""
+
+    # probe(1)=pass, implement Hop 1 evidence(2)=pass -> broad_review,
+    # broad_review Hop 2 evidence(3)=hang (the engine is killed while it
+    # blocks), resume's attempt(4)=pass -> accept.
+    behaviour.write_text("pass\npass\nhang\npass\n", encoding="utf-8")
+    script, run_root = _kill_during_evidence(
+        repository, tmp_path, sentinel, [_IMPLEMENT_FIX_STEP, _BROAD_REVIEW_ACCEPT_STEP],
+    )
+    before = load_run(run_root / "run.json")
+    # The Run is one charged Hop old, at a dispatch boundary, and its
+    # recorded HEAD is the killed Hop's *base*, not the commit it made.
+    assert before.hop_used == 1 and before.status.value == "ready"
+    assert before.phase == "broad_review"
+    assert before.current_head != git(repository, "rev-parse", "HEAD")
+    assert (run_root / "dispatch.json").is_file()
+    # What the preview promises is what the resume must then do.
+    preview = L.resume_lifecycle(repository, preview=True)
+    assert "would proceed for class hop_completion" in preview.message
+    assert load_run(run_root / "run.json").hop_used == 1
+
+    resumed = L.resume_lifecycle(repository)
+
+    assert resumed.classification == "completed", resumed.message
+    assert "hop_completion" in resumed.message
+    run = load_run(run_root / "run.json")
+    assert run.hop_used == 2  # the recovered review Hop, charged exactly once.
+    assert run.hops[0].applied_route == "broad_review"
+    assert run.hops[1].applied_route == "accept"
+    assert run.hops[1].hop_id == "H002"
+    assert not (run_root / "dispatch.json").exists()
+    assert _provider_invocations(script) == 2  # no second invocation for the recovered Hop.
+    assert _evidence_invocations(counter) == 4
+    # Completing a Hop invokes no provider, so it prepares nothing for one:
+    # exactly one provider channel directory per real invocation, none for
+    # the completion (which the dispatch loop's own preparation would have
+    # created before the fix).
+    channels = sorted(path.name for path in (run_root / "provider-channel").iterdir())
+    assert len(channels) == 2, channels
+    # The review Hop's own commit is the Run's end state: neither repeated
+    # nor adopted, and no commit was made by the recovery.
+    assert run.hops[1].actual_commits == (git(repository, "rev-parse", "HEAD"),)
+    assert git(repository, "rev-list", "--count", f"{run.hops[1].base_head}..HEAD") == "1"
+
+
+def test_a_real_engine_kill_during_repair_evidence_is_completed_by_resume(
+    repository: Path, tmp_path: Path, throwaway_home: Path, behaviour: Path, counter: Path, sentinel: Path,
+):
+    """B1 for the reserved repair Hop: the killed Hop is the repair the
+    failed Worker-side gate routed into, and the Run continues from the
+    recovered Hop's own reduction into the independent review."""
+
+    # probe(1)=pass, implement Hop 1 evidence(2)=fail -> evidence_repair,
+    # implement Hop 2 (the repair) evidence(3)=hang (killed), resume's
+    # attempt(4)=pass -> broad_review, broad_review Hop 3 evidence(5)=pass
+    # -> accept.
+    behaviour.write_text("pass\nfail\nhang\npass\npass\n", encoding="utf-8")
+    script, run_root = _kill_during_evidence(
+        repository, tmp_path, sentinel,
+        [
+            {
+                "expect_phase": "implement", "write": {"src/app.txt": "hello, broken\n"},
+                "result": {
+                    "schema_version": 1, "disposition": "completed", "requested_route": "broad_review",
+                    "scope_changed": False, "requires_human": False, "escalation": None, "findings": [],
+                    "claimed_commits": [], "evidence_refs": [], "summary": "first attempt, the check still fails",
+                    "commit_intent": {"paths": ["src/app.txt"], "type": "feat", "description": "initial change"},
+                },
+            },
+            _IMPLEMENT_FIX_STEP,
+            _BROAD_REVIEW_ACCEPT_STEP,
+        ],
+    )
+    before = load_run(run_root / "run.json")
+    assert before.hop_used == 1 and before.status.value == "ready"
+    assert before.hops[0].applied_route == "evidence_repair"
+    assert before.phase == "implement"
+    assert before.current_head != git(repository, "rev-parse", "HEAD")
+
+    resumed = L.resume_lifecycle(repository)
+
+    assert resumed.classification == "completed", resumed.message
+    assert "hop_completion" in resumed.message
+    run = load_run(run_root / "run.json")
+    assert run.hop_used == 3  # the failed gate, the recovered repair, the review.
+    assert run.hops[1].hop_id == "H002"
+    assert run.hops[1].applied_route == "broad_review"
+    assert run.hops[2].applied_route == "accept"
+    assert not (run_root / "dispatch.json").exists()
+    assert _provider_invocations(script) == 3  # no second invocation for the recovered Hop.
+    assert _evidence_invocations(counter) == 5

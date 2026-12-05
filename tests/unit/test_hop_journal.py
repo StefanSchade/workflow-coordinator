@@ -63,6 +63,7 @@ from workflow_coordinator.adapter import AgentExecutionOutcome
 from workflow_coordinator.evidence import PRODUCTION_EVIDENCE_RUNNER, prepare_evidence_commands
 from workflow_coordinator.frontdoor import archive
 from workflow_coordinator.git_facts import commit_plan_for_intent, trusted_commit
+from workflow_coordinator import hop_journal
 from workflow_coordinator.hop_journal import (
     COMMIT_OBSERVED,
     EVIDENCE_ATTEMPT_COMPLETED,
@@ -79,11 +80,12 @@ from workflow_coordinator.hop_journal import (
     Journal,
     JournalCorruptionError,
     JournalEvidenceObservation,
+    hop_journal_facts,
     hop_journal_path,
     last_completed_evidence_observations,
     read_hop_journal,
 )
-from workflow_coordinator.model import CommitIntent, EvidenceCommand
+from workflow_coordinator.model import CommitIntent, CommitPlan, EvidenceCommand
 from workflow_coordinator.prompt import PromptComponent, load_agent_operating_contract
 from workflow_coordinator.serialization import (
     canonical_candidate_result,
@@ -897,15 +899,11 @@ def test_a_clean_engine_hop_records_the_five_facts_with_the_real_commit_and_obse
     }
 
     plan = accepted["commit_plan"]
-    assert plan["subject"] == "docs(workflow): WI-1 H001 fixture"
-    assert plan["base_head"] == head
-    assert plan["paths"] == [{
-        "path": "PROOF.md",
-        "state": "present",
-        "mode": "100644",
-        "content_sha256": hashlib.sha256(b"after\n").hexdigest(),
-        "byte_count": 6,
-    }]
+    assert plan == {
+        "subject": "docs(workflow): WI-1 H001 fixture",
+        "base_head": head,
+        "paths": ["PROOF.md"],
+    }
 
     observed = records_by_kind(run_root, COMMIT_OBSERVED)[0]
     new_head = git(repository, "rev-parse", "HEAD")
@@ -939,27 +937,23 @@ def test_a_clean_engine_hop_records_the_five_facts_with_the_real_commit_and_obse
     assert (completion["planned_command_count"], completion["observed_command_count"]) == (1, 1)
 
 
-def test_the_recorded_commit_plan_identifies_the_content_that_was_committed(
+def test_the_recorded_commit_plan_names_the_prepared_commit_and_nothing_more(
     repository: Path, tmp_path: Path,
 ):
-    """The plan is a write-ahead identity of the content, recorded before
-    Git was mutated and checkable afterwards: the digest it names is the
-    digest of the blob the commit actually contains. That is what lets a
-    later reader ask "is this worktree still the one that was validated?"
-    without trusting whatever is there now."""
+    """N4 (WI-WFC-EVIDENCE-RECOVERY-FIXES-002): the plan is a write-ahead
+    record that *a* commit was prepared, with the subject and the paths that
+    name it for a human who has to salvage one. It is deliberately no
+    content identity: K4 refuses a commit no ``commit_observed`` record
+    names rather than adopting it, so nothing ever compared a per-path
+    digest with anything -- and computing one re-read every committed file
+    before every commit of every program."""
 
     _, run_root, head = _run_engine_hop(repository, tmp_path)
 
     plan = records_by_kind(run_root, HOP_ACCEPTED)[0]["commit_plan"]
-    committed = subprocess.run(
-        ("git", "-C", str(repository), "cat-file", "blob", "HEAD:PROOF.md"),
-        check=True, capture_output=True,
-    ).stdout
-    entry = plan["paths"][0]
-    assert entry["content_sha256"] == hashlib.sha256(committed).hexdigest()
-    assert entry["byte_count"] == len(committed)
-    mode = git(repository, "ls-tree", "HEAD", "--", "PROOF.md").split()[0]
-    assert entry["mode"] == mode
+    assert sorted(plan) == ["base_head", "paths", "subject"]
+    assert plan["base_head"] == head
+    assert plan["paths"] == ["PROOF.md"]
 
 
 def test_the_pre_mutation_hook_runs_before_the_first_git_write_and_can_still_stop_it(
@@ -995,75 +989,75 @@ def test_the_pre_mutation_hook_runs_before_the_first_git_write_and_can_still_sto
         )
 
     assert len(seen) == 1
-    assert seen[0].paths[0].content_sha256 == hashlib.sha256(b"after\n").hexdigest()
+    assert seen[0].paths == ("PROOF.md",)
+    assert seen[0].subject == "docs(workflow): WI-1 H001 fixture"
     assert git(repository, "rev-parse", "HEAD") == head
     assert git(repository, "diff", "--cached", "--name-only") == ""
     # Still exactly the unstaged worktree modification it was, nothing more.
     assert git(repository, "status", "--porcelain") == "M PROOF.md"
 
 
-def test_a_deleted_path_is_recorded_as_a_deletion_rather_than_as_missing_content(
+def test_the_plan_names_every_prepared_path_without_reading_the_worktree(
     repository: Path, tmp_path: Path,
 ):
-    """A commit plan must describe a deletion too, or a later reader could
-    not tell "the plan deleted this path" from "the plan is incomplete"."""
-
-    (repository / "PROOF.md").unlink()
-    plan = commit_plan_for_intent(
-        repository,
-        intent=CommitIntent(("PROOF.md",), "docs(workflow): WI-1 H001 fixture"),
-        paths=("PROOF.md",),
-        base_head=git(repository, "rev-parse", "HEAD"),
-    )
-
-    assert plan.paths[0].state == "absent"
-    assert plan.paths[0].mode is None
-    assert plan.paths[0].content_sha256 is None
-
-
-def test_a_path_the_plan_cannot_describe_is_recorded_as_such_and_never_raises(
-    repository: Path, tmp_path: Path,
-):
-    """Describing the plan must never be the reason an otherwise valid commit
-    fails. A path that is neither a regular file nor a symlink gets a named
-    state and null content, and the staging that follows applies its own
+    """N4: describing the plan must never be the reason an otherwise valid
+    commit fails, and after the reduction it cannot be -- a deleted path, a
+    directory and a symlink are simply named, with no ``lstat``, no read and
+    no digest of anything. The staging that follows applies its own
     unchanged checks (and its own diagnostic)."""
 
+    (repository / "PROOF.md").unlink()
     (repository / "a-directory").mkdir()
+    (repository / "link").symlink_to("a-directory")
+    paths = ("PROOF.md", "a-directory", "link")
     plan = commit_plan_for_intent(
-        repository,
-        intent=CommitIntent(("a-directory",), "docs(workflow): WI-1 H001 fixture"),
-        paths=("a-directory",),
+        intent=CommitIntent(paths, "docs(workflow): WI-1 H001 fixture"),
+        paths=paths,
         base_head=git(repository, "rev-parse", "HEAD"),
     )
 
-    assert plan.paths[0].state == "irregular"
-    assert plan.paths[0].mode is None
-    assert plan.paths[0].content_sha256 is None
-    assert plan.paths[0].byte_count is None
+    assert plan.paths == paths
+    assert plan.subject == "docs(workflow): WI-1 H001 fixture"
 
 
-def test_an_executable_and_a_symlink_keep_the_mode_git_would_record(
-    repository: Path, tmp_path: Path,
+def test_a_journal_in_the_earlier_commit_plan_format_still_reads_and_decides_the_same(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ):
-    """Modes are part of the plan, not only content: a comparison of
-    content digests alone would accept a file whose executable bit the
-    validated one did not have."""
+    """N4's compatibility rule, as a test rather than a promise: a Hop
+    journal written before the reduction carries ``paths`` as objects with a
+    per-path state, mode, SHA-256 and byte count. The reader projects
+    ``commit_plan`` as an opaque mapping and nothing parses it, so such a
+    record is read without error and decides exactly what it decided before
+    -- that a commit was prepared."""
 
-    (repository / "script.sh").write_text("#!/bin/sh\necho hi\n")
-    (repository / "script.sh").chmod(0o755)
-    (repository / "link").symlink_to("PROOF.md")
-    plan = commit_plan_for_intent(
-        repository,
-        intent=CommitIntent(("script.sh", "link"), "docs(workflow): WI-1 H001 fixture"),
-        paths=("script.sh", "link"),
-        base_head=git(repository, "rev-parse", "HEAD"),
+    legacy = {
+        "subject": "docs(workflow): WI-1 H001 fixture",
+        "base_head": BASE_HEAD,
+        "paths": [{
+            "path": "PROOF.md", "state": "present", "mode": "100644",
+            "content_sha256": "c" * 64, "byte_count": 6,
+        }],
+    }
+    # Written through the real writer, with the real framing and digests:
+    # the only replaced part is the projection of this one payload field,
+    # which is what produces genuinely old bytes on disk.
+    monkeypatch.setattr(hop_journal, "commit_plan_to_data", lambda plan: legacy)
+    accept(
+        writer(tmp_path),
+        commit_plan=CommitPlan(
+            subject="docs(workflow): WI-1 H001 fixture",
+            base_head=BASE_HEAD,
+            paths=("PROOF.md",),
+        ),
     )
+    monkeypatch.undo()
 
-    by_path = {entry.path: entry for entry in plan.paths}
-    assert by_path["script.sh"].mode == "100755"
-    assert by_path["link"].mode == "120000"
-    assert by_path["link"].content_sha256 == hashlib.sha256(b"PROOF.md").hexdigest()
+    records = read_hop_journal(hop_journal_path(tmp_path))
+    facts = hop_journal_facts(records, identity=IDENTITY)
+
+    assert facts is not None
+    assert facts.commit_plan == legacy  # read as recorded, never parsed.
+    assert records_by_kind(tmp_path, HOP_ACCEPTED)[0]["commit_plan"] == legacy
 
 
 def test_a_hop_that_mutates_no_git_still_records_its_accepted_result(
@@ -1366,9 +1360,7 @@ def test_a_crash_between_the_write_ahead_record_and_the_commit_leaves_the_plan_d
     plan = records_by_kind(tmp_path, HOP_ACCEPTED)[0]["commit_plan"]
     assert plan["base_head"] == head
     assert plan["subject"] == "docs(workflow): WI-1 H001 fixture"
-    assert plan["paths"][0]["content_sha256"] == hashlib.sha256(
-        (repository / "PROOF.md").read_bytes()
-    ).hexdigest()
+    assert plan["paths"] == ["PROOF.md"]
     assert git(repository, "rev-parse", "HEAD") == head
     assert git(repository, "status", "--porcelain") == "M PROOF.md"
 
@@ -1409,9 +1401,9 @@ def test_a_crash_during_the_first_evidence_command_leaves_the_commit_and_the_att
     assert not (run_root / "checkpoint.json").exists()
 
     assert kinds(run_root) == [HOP_ACCEPTED, COMMIT_OBSERVED, EVIDENCE_ATTEMPT_STARTED]
-    assert records_by_kind(run_root, HOP_ACCEPTED)[0]["commit_plan"]["paths"][0][
-        "content_sha256"
-    ] == hashlib.sha256(b"after\n").hexdigest()
+    assert records_by_kind(run_root, HOP_ACCEPTED)[0]["commit_plan"]["paths"] == [
+        "PROOF.md"
+    ]
     assert records_by_kind(run_root, COMMIT_OBSERVED)[0]["actual_commits"] == [new_head]
     marker = json.loads((run_root / "dispatch.json").read_text(encoding="utf-8"))
     for field in ("run_id", "hop_id", "sequence", "invocation_id"):

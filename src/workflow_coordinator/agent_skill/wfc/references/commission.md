@@ -146,14 +146,15 @@ policy's governance paths. Changing governance is the maintainer's own commit.
 
 `simple@v1`: a sole Worker self-checks and the Coordinator runs the evidence
 sequence; no independent review/correction loop. `robust@v1`: fresh
-independent review and, when warranted, correction and renewed broad
-review. `robust@v2`: like `robust@v1`, but `implement` and `correct` each
-also run the evidence sequence; a failure there is a bounded, Coordinator-
-reserved repair of the same Hop (never a route you request) before any
-reviewer runs, and a check that could not answer (a timeout or a signal, not
-a clean failure) leaves the Hop pending for an explicit `wfc resume` rather
-than stopping it (`stops-and-evidence.md`). Prefer `robust@v2` once the
-repository's own deterministic gates are a signal the Worker should meet
+independent review and, when warranted, correction and renewed broad review.
+`robust@v2`: like `robust@v1`, but `implement` and `correct` each also run
+the evidence sequence; a failure there routes into a bounded,
+Coordinator-reserved repair Hop of the same phase (never a route you request,
+and charged against the Hop budget like any Hop -- size it for that) before
+any reviewer runs, and a check that could not answer (a timeout or a signal,
+not a clean failure) leaves the Hop pending for an explicit `wfc resume`
+rather than stopping it (`stops-and-evidence.md`). Prefer `robust@v2` once
+the repository's own deterministic gates are a signal the Worker should meet
 before the reviewer, not only after it. For small, low-risk tasks, consider
 `simple@v1` and inexpensive models as a starting point. Justify proposing
 `robust@v1`/`robust@v2` or expensive frontier models by the task's risk,

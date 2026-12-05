@@ -15,12 +15,23 @@ Entwicklungsbranch:: `wfc/evidence-recovery-v2`; keine Integration nach main ohn
 * R-3: begrenzte Hop-Completion-Recovery nach qualifizierten Vorarbeiten.
 * S-4: `robust@v2` erst nach qualifizierter Recovery und Routing; End-to-End-, Security- und Architekturabnahme.
 
-Status:: S-1 bis R-3 sind auf dem Entwicklungsbranch akzeptiert (siehe die
-jeweiligen Abschnitte unten); S-4 ist implementiert und wartet auf die
-unabhängige Prüfung (link:s4-implementation.adoc[S-4-Implementierungsbericht]).
-K3–K6 sind seit 2026-12-04 vom Maintainer ratifiziert
-(link:decisions.adoc[Entscheidungen]). Keine Integration nach main ohne
-gesonderte Maintainer-Autorisierung.
+Status:: S-1 bis S-4 sind auf dem Entwicklungsbranch akzeptiert, jeder Slice
+durch mindestens eine unabhängige Prüfung; S-4 wurde am Ende durch Focused
+Review (`36be4717`) und erneutes Broad Review (`35f38024`) angenommen. Die
+Provider-Boundary-Arbeit B ist gemergt (`d3db98c2`) und auf Level 1 mit ihren
+drei offenen Grenzen abgenommen (`8819c1e9`). Eigene Abschnitte unten haben
+S-1, der Architektur-Checkpoint, S-2, die Journal-Vorprüfung und S-4; für
+R-1, R-2, S-3 und R-3 sind die Implementierungs- und Reviewberichte des
+Dossiers maßgeblich (link:r2-implementation.adoc[R-2],
+link:s3-implementation.adoc[S-3], link:r3-implementation.adoc[R-3],
+link:r1-broad-review.adoc[R-1-Review] samt
+link:r1-followup-003-broad-review.adoc[Follow-up 003] und
+link:r1-followup-004-broad-review.adoc[004]). K3–K6 sind seit 2026-12-04 vom
+Maintainer ratifiziert (link:decisions.adoc[Entscheidungen]). Das
+unabhängige link:feature-review-fable.adoc[Feature-Review] des gesamten
+Funktionsumfangs ist mit `WI-WFC-EVIDENCE-RECOVERY-FIXES-002` behandelt
+(Abschnitt „Disposition der Feature-Review-Befunde" unten). Keine Integration
+nach main ohne gesonderte Maintainer-Autorisierung.
 Offen:: jede Adoption eines unbenannten Git-Zustands (K4) bleibt explizit
 unentschieden und unimplementiert.
 
@@ -139,6 +150,149 @@ nachgewiesen.
 reserviertem `evidence_repair`-Selbstschleifen-Reparaturpfad und
 `evidence_inconclusive: reconcile`, ebenso die beiden Review-Phasen). Details,
 Konformitätsprüfung und was nicht bewiesen ist, stehen in
-link:s4-implementation.adoc[S-4-Implementierungsbericht]. `robust@v1` und
-`simple@v1` bleiben byte- und verhaltensidentisch (golden-Digest-Regression in
-`tests/unit/test_robust_v2_program.py`).
+link:s4-implementation.adoc[S-4-Implementierungsbericht].
+
+Zu `robust@v1` und `simple@v1`, genau: Die *Programmliterale* sind
+byte-identisch und durch einen Golden-Digest gegen Drift gesichert
+(`tests/unit/test_robust_v2_program.py`); das *Routing* ist unverändert
+(`hop_completion_admitted` ist für beide falsch, die neue Recovery-Klasse ist
+für sie außer Reichweite). *Verhaltensidentisch sind sie nicht*: die
+engineweiten Änderungen erreichen jedes Programm -- jedes Hop schreibt
+Journal-Records, Evidence-Kommandos laufen in eigener Session und
+Prozessgruppe mit Watcher-Kopplung, ein nicht bestätigter Watcher ist ein
+`error`/`supervisor_setup_failed`, Timeouts und Signale tragen den
+begrenzten untrusted Tail, und der Folgekontext eines fehlgeschlagenen Gates
+kommt nach einem Neustart aus dem Journal. Keine dieser Änderungen ändert
+Route, Status oder Autorität; sie gehören in die Failure-Modes des Operator
+Manual (dort jetzt genannt).
+
+== Disposition der Feature-Review-Befunde
+
+Das unabhängige link:feature-review-fable.adoc[Feature-Review] (Fable,
+`WI-WFC-EVIDENCE-RECOVERY-FEATURE-REVIEW-001`, Basis `233dd7b3`) nennt zwei
+blockierende Befunde und neun nicht blockierende Beobachtungen. Alle sind mit
+`WI-WFC-EVIDENCE-RECOVERY-FIXES-002` wie folgt disponiert. Die Angaben sind
+Arbeitsergebnisse dieses WorkItems, *keine* Abnahme: die Prüfung bleibt den
+unabhängigen Review-Phasen dieser Commission überlassen.
+
+[cols="1,1,4",options="header"]
+|===
+|Befund |Disposition |Was geschah
+
+|B1 (hoch)
+|behoben
+|`run_serial_hops` schließt einen ungebuchten akzeptierten Hop *vor* der
+Dispatch-Schleife ab (beide Formen gehen durch denselben Pfad), damit die
+Schleife für ihn nie betreten und die Inter-Hop-HEAD-Prüfung nie zu einem
+`inter_hop_git_validation_failed`-Stop wird; der Zweig in `run_real_one_hop`
+bleibt als zweite Verteidigungslinie. `HopCompletionNotApplicable` heißt
+weiterhin „durchfallen". Der Fehler wurde zuerst durch zwei fehlschlagende
+Ende-zu-Ende-Tests reproduziert (Kill während der Evidence eines Review- und
+eines Repair-Hops, `tests/integration/test_robust_v2_e2e_fake_provider.py`),
+dazu kommt ein echter Kill eines Gate-Review-Hops auf Lifecycle-Ebene
+(`tests/unit/test_hop_completion_lifecycle.py`). Nebeneffekt wie im Review
+beschrieben entfallen: kein Provider-Grant, kein Boundary-Preflight und kein
+Provider-Channel-Verzeichnis für eine Invocation, die nicht stattfindet.
+
+|B2 (mittel)
+|dokumentiert
+|Operator Manual: der Evidence-Kommando-Konsumentenvertrag steht jetzt dort,
+wo Evidence-Kommandos verfasst werden (ch04, Abschnitt 2c: K6-Wortlaut,
+SonarQube-Beispiel, „kein Prozess bleibt zurück", keine Erkennbarkeit, kein
+Commission-Feld, N1-Folge); `robust@v2` steht in der Programmbeschreibung
+(ch02); die dritte Recovery-Klasse mit Pending-Zustand, Preview-Zusage und
+den verbleibenden Sackgassen steht in ch06; die drei „zwei Klassen"-Stellen
+(ch06, ch09 Quickstart und Tutorial-Stops) sind korrigiert;
+`supervisor_setup_failed` (mit der 2-s-Schranke als genannte Grenze) und die
+N1-Dispatch-Verweigerung sind Zeilen der Failure-Mode-Matrix (ch07).
+
+|N1 (mittel)
+|behoben und dokumentiert
+|Die Dispatch-Verweigerung bei gehaltenem Liveness-Lock ist jetzt ein
+aufgezeichneter menschlicher Stop mit eigenem Grund
+(`evidence_process_may_still_be_alive`) und handlungsfähiger Frage, statt als
+Operator-Fehler zu entkommen und den Run unerklärt `interrupted` zu lassen.
+Qualifiziert durch einen Test mit echtem Hinterlassen eines Prozesses und
+echtem zweiten Dispatch (Endzustand, Grund, aufgezeichnete Klassifikation).
+K5 wird nicht erweitert: nichts wird zusätzlich getötet, keine
+Nachfahrenzusage.
+
+|N2 (niedrig)
+|behoben
+|`complete_accepted_hop` berechnet die normalisierte Buchung, die reine
+Rückkehr nach `running`, die Prüfung einer aufgezeichneten Observation und
+den Liveness-Beweis jetzt *vor* dem ersten Schreiben; die Zusage „jede
+Verweigerung vor dem ersten Schreiben" gilt damit auch für die ungebuchte
+Form. Docstrings (`slice4.py`) und technisches Modell sagen genau das; ein
+Test belegt die Byte-Identität von `run.json`, Marker und Journal bei einer
+verweigerten Completion.
+
+|N3 (niedrig bis mittel)
+|als genannte Grenze dokumentiert
+|Die 2-Sekunden-Readiness-Schranke des Watchers bleibt unverändert (eine
+Änderung wäre keine triviale, offensichtlich sichere Korrektur, sondern eine
+erneut abzunehmende Fail-closed-Entscheidung). Der Failure-Mode
+`supervisor_setup_failed` steht jetzt im Operator Manual, mit der Schranke,
+ihrer Begründung, der Host-Last als Ursache und der Folge unter `v1`.
+
+|N4 (niedrig)
+|behoben
+|`CommitPlan` trägt nur noch Subject, Base-HEAD und die Pfadnamen;
+`CommitPlanPath`, die vier Zustandskonstanten und `_planned_path` sind
+entfernt, also auch das Wiederlesen und Digestieren jeder committeten Datei
+vor jedem Commit. Gelesen wird weiterhin nur die *Anwesenheit* des Plans
+(K4 verbietet Adoption). Lesbarkeitsregel: `commit_plan` ist eine opake
+Abbildung, die kein Leser parst, daher liest ein im alten Format
+geschriebenes Journal unverändert weiter -- durch einen Test belegt; die
+Record-Arten und `HOP_RECORD_SCHEMA_VERSION` bleiben unverändert.
+
+|N5 (niedrig)
+|dokumentiert
+|Das technische Modell nennt jetzt beides: welche Provider-Fakten die
+ersetzte Evidence-Zeile nicht überträgt und wo sie noch existieren, und dass
+„weil kein Provider lief" nur für den Completion-Prozess gilt -- bei einem
+engine-getöteten Hop lief ein Provider, dessen Usage-Record niemand mehr
+schreiben konnte.
+
+|N6 (niedrig)
+|dokumentiert
+|Die verbleibenden Sackgassen (Tod zwischen Reduktion und Marker-Retirement
+oder zwischen zwei Hops; Tod im dritten, letzten erlaubten Evidence-Versuch;
+Journal-Schreibfehler nach dem Commit) stehen mit ihrer Folge -- Salvage --
+in ch06 des Operator Manual.
+
+|N7 (niedrig)
+|behoben
+|Skill: eine fehlgeschlagene Worker-Gate-Prüfung führt in einen *weiteren
+Hop* derselben Phase, der gegen das Hop-Budget zählt; ein Evidence-Kommando
+wird von vorn erneut ausgeführt und nie fortgesetzt. Beide Sätze stehen
+jetzt so in `references/commission.md` und
+`references/stops-and-evidence.md`; `references/setup.md` ist unberührt. Die
+Budgets wurden um den gemessenen Betrag (48 Wörter, eine Zeile) mit
+eigenem benannten Posten erhöht, nicht gepolstert.
+
+|N8 (niedrig)
+|behoben
+|README und dieser Statusbericht sind aktualisiert: erreichter Stand
+(S-1..S-4, Journal-Härtung, B), akzeptierte Reviews mit Commits, nur noch
+Verweise auf existierende Abschnitte und Berichte, und die präzise Aussage
+zu `v1` (Literale byte-identisch per Golden-Digest, Routing unverändert,
+Verhalten nicht identisch).
+
+|N9 (niedrig)
+|teils behoben, teils bewusst belassen
+|Der falsch platzierte Kommentar über den Evidence-Trigger-Konstanten
+beschreibt jetzt diese Konstanten (`hop_journal.py`); ein Record mit
+passendem Digest, dem aber ein Schlüssel fehlt, wird als
+`JournalCorruptionError` statt als nackter `KeyError` gemeldet. Die
+dreifache Erkennung der reservierten Route (`reducer.py` zweimal,
+`prompt.py`) bleibt unverändert: eine Zusammenführung wäre eine
+Strukturänderung an drei Entscheidungsstellen des Reducers und gehört in ein
+eigenes WorkItem, nicht in diese Korrektur.
+|===
+
+Nicht Teil dieser Korrektur und ausdrücklich offen:: jede Adoption eines
+unbenannten Git-Zustands (K4), jede Erweiterung von K5 (Containment,
+PID-Namespaces, Nachfahrengarantien), ein Commission-Feld oder
+`never_repeat`-Attribut für K6, sowie jede Änderung an `robust@v1` und
+`simple@v1`.

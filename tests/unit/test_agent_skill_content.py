@@ -78,7 +78,12 @@ STOP_TABLE_HEADER = "| Classification(s) | You may, on your own | A human decide
 # paragraph in "Program and model choices"; measured, not estimated.
 # The merged tree measures commission.md at 244 and setup.md at 255 lines.
 DEFAULT_REFERENCE_LINE_LIMIT = 225
-REFERENCE_LINE_LIMITS = {"setup.md": 255, "commission.md": 244}
+# ``commission.md``'s own bound rises by one line with
+# WI-WFC-EVIDENCE-RECOVERY-FIXES-002 (feature review N7): saying that
+# `robust@v2`'s reserved repair is a further *Hop* charged against the Hop
+# budget costs one line in the program paragraph, which was rewrapped rather
+# than padded. ``setup.md`` and the default bound are untouched.
+REFERENCE_LINE_LIMITS = {"setup.md": 255, "commission.md": 245}
 
 # One subcommand invoker per real CLI dispatch branch (``frontdoor/cli.py``),
 # so the drift guard runs each subcommand's own real argparse parser.
@@ -717,6 +722,17 @@ PROVIDER_BOUNDARY004_TOTAL_ALLOWANCE = 11
 # not grow, so their own budgets are untouched.
 S4_EVIDENCE_RECOVERY_TOTAL_ALLOWANCE = 250
 
+# WI-WFC-EVIDENCE-RECOVERY-FIXES-002: its own named allowance, the exact
+# measured cost of correcting the two inaccurate sentences the feature review
+# found (N7). references/commission.md (+15 words): the reserved repair is a
+# further Hop of the same phase, charged against the Hop budget, so an agent
+# sizing a budget is not misled. references/stops-and-evidence.md (+33
+# words): an evidence command is run again from the start and never resumed
+# where it stopped, and its author's contract includes leaving no process
+# behind, with the one consequence that has -- the refused recovery and the
+# `robust@v2` dispatch stop. SKILL.md and setup.md do not grow.
+FIXES002_EVIDENCE_RECOVERY_TOTAL_ALLOWANCE = 48
+
 LEVEL1_CHAPTER = (
     ROOT / "docs/operator_manual/ch10_level1_orchestration/01_operating_pattern.adoc"
 )
@@ -970,6 +986,7 @@ def test_skill_size_stays_inside_the_slice_skq_budget():
         + FRICTION004_TOTAL_ALLOWANCE
         + PROVIDER_BOUNDARY004_TOTAL_ALLOWANCE
         + S4_EVIDENCE_RECOVERY_TOTAL_ALLOWANCE
+        + FIXES002_EVIDENCE_RECOVERY_TOTAL_ALLOWANCE
     ), total_words
 
 

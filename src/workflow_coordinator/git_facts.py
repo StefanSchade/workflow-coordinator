@@ -18,15 +18,7 @@ from pathlib import Path
 from pathlib import PurePosixPath
 from typing import Callable
 
-from .model import (
-    COMMIT_PLAN_ABSENT,
-    COMMIT_PLAN_IRREGULAR,
-    COMMIT_PLAN_PRESENT,
-    COMMIT_PLAN_UNREADABLE,
-    CommitIntent,
-    CommitPlan,
-    CommitPlanPath,
-)
+from .model import CommitIntent, CommitPlan
 
 
 class GitPreflightError(RuntimeError):
@@ -821,69 +813,22 @@ def _configured_external_filters(repository: Path) -> tuple[str, ...]:
     return tuple(filter(None, configured.split("\0")))
 
 
-_PLAN_DIGEST_CHUNK_BYTES = 1 << 20
-
-
-def _planned_path(repository: Path, path: str) -> CommitPlanPath:
-    """Describe one planned path from the worktree alone, read-only.
-
-    No Git subprocess and no object write: the mode is what Git would record
-    for this ``lstat`` and the digest is a plain SHA-256 of the bytes Git
-    would read.  Anything unexpected -- a path that is neither a regular
-    file nor a symlink, or one that cannot be read at all -- is *recorded*
-    as such rather than raised, so describing the plan can never be the
-    reason an otherwise valid commit fails; the staging that follows applies
-    its own unchanged checks, and Git's own message is the diagnostic.
-    """
-
-    target = repository / path
-    try:
-        info = target.lstat()
-    except FileNotFoundError:
-        # The intent names a path whose worktree mutation is its deletion.
-        # ``trusted_commit``'s own pre-staging checks, which run before it
-        # calls this, have already established that the path differs from
-        # HEAD at all.
-        return CommitPlanPath(path, COMMIT_PLAN_ABSENT, None, None, None)
-    except OSError:
-        return CommitPlanPath(path, COMMIT_PLAN_UNREADABLE, None, None, None)
-    digest = hashlib.sha256()
-    try:
-        if stat.S_ISLNK(info.st_mode):
-            mode = "120000"
-            body = os.readlink(target).encode("utf-8", "surrogateescape")
-            digest.update(body)
-            byte_count = len(body)
-        elif stat.S_ISREG(info.st_mode):
-            mode = "100755" if info.st_mode & 0o111 else "100644"
-            byte_count = 0
-            with target.open("rb") as handle:
-                while chunk := handle.read(_PLAN_DIGEST_CHUNK_BYTES):
-                    digest.update(chunk)
-                    byte_count += len(chunk)
-        else:
-            return CommitPlanPath(path, COMMIT_PLAN_IRREGULAR, None, None, None)
-    except OSError:
-        return CommitPlanPath(path, COMMIT_PLAN_UNREADABLE, None, None, None)
-    return CommitPlanPath(path, COMMIT_PLAN_PRESENT, mode, digest.hexdigest(), byte_count)
-
-
 def commit_plan_for_intent(
-    repository: Path, *, intent: CommitIntent, paths: tuple[str, ...], base_head: str,
+    *, intent: CommitIntent, paths: tuple[str, ...], base_head: str,
 ) -> CommitPlan:
-    """Observe the prepared commit, read-only, before anything is staged.
+    """Name the prepared commit, before anything is staged.
 
     ``paths`` is the already validated, scope-checked path tuple, so this
     function neither re-derives authority nor widens it.  The result is an
     observation of what the Coordinator is about to commit; it authorizes
     nothing.
+
+    It reads no file (N4): the per-path content identity this used to
+    compute was never compared with anything, because K4 refuses a commit
+    that no ``commit_observed`` record names rather than adopting it.
     """
 
-    return CommitPlan(
-        subject=intent.subject,
-        base_head=base_head,
-        paths=tuple(_planned_path(repository, path) for path in paths),
-    )
+    return CommitPlan(subject=intent.subject, base_head=base_head, paths=tuple(paths))
 
 
 def trusted_commit(
@@ -943,9 +888,7 @@ def trusted_commit(
 
     if before_mutation is not None:
         before_mutation(
-            commit_plan_for_intent(
-                identity, intent=intent, paths=paths, base_head=base_head
-            )
+            commit_plan_for_intent(intent=intent, paths=paths, base_head=base_head)
         )
 
     try:

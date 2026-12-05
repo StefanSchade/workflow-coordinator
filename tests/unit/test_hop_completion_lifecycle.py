@@ -61,7 +61,11 @@ import pytest
 import yaml
 
 from workflow_coordinator import commissioning
-from workflow_coordinator.evidence import prepare_evidence_commands
+from workflow_coordinator.evidence import (
+    acquire_evidence_liveness_lock,
+    evidence_liveness_path,
+    prepare_evidence_commands,
+)
 from workflow_coordinator.frontdoor import journal as J
 from workflow_coordinator.frontdoor import lifecycle as L
 from workflow_coordinator.frontdoor.audit import project_audit
@@ -78,8 +82,16 @@ from workflow_coordinator.hop_journal import (
 )
 from workflow_coordinator.model import EvidenceCommand
 from workflow_coordinator.persistence import load_dispatch_marker
-from workflow_coordinator.reducer import HOP_COMPLETION_RECONCILE_REASON
+from workflow_coordinator.reducer import (
+    EVIDENCE_PROCESS_ALIVE_STOP_REASON,
+    HOP_COMPLETION_RECONCILE_REASON,
+)
 from workflow_coordinator.serialization import load_run
+from workflow_coordinator.slice4 import (
+    HopCompletionRefused,
+    complete_accepted_hop,
+    validate_checkout,
+)
 from tests.support import simulated_observation
 
 FIXTURES = Path(__file__).resolve().parent.parent / "fixtures"
@@ -162,6 +174,29 @@ def reconcile_program(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
+def repairing_reconcile_program(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``reconcile_program``, plus a reserved self-loop for a failed gate.
+
+    The one program shape in which a *second* dispatch follows a Hop whose
+    evidence command exited with a verdict -- which is what the N1 scenario
+    needs: the leftover process of the first Hop's evidence is still holding
+    the Run's liveness descriptor when the repair Hop is dispatched.
+    """
+
+    original = commissioning._simple_template
+
+    def patched():
+        template = original()
+        phase = template["phases"]["implement"]
+        phase["evidence_inconclusive"] = "reconcile"
+        phase["evidence_failure_route"] = "evidence_repair"
+        phase["routes"]["evidence_repair"] = {"effect": "goto", "target": "implement"}
+        return template
+
+    monkeypatch.setattr(commissioning, "_simple_template", patched)
+
+
+@pytest.fixture
 def repository(
     tmp_path: Path, evidence_path: Path, behaviour: Path, counter: Path, sentinel: Path,
 ) -> Path:
@@ -198,6 +233,17 @@ def repository(
         '  escape) setsid sh -c \'printf "%s" "$$" > "$SENTINEL"; sleep 600\' &\n'
         '        while [ ! -s "$SENTINEL" ]; do sleep 0.05; done\n'
         "        sleep 600 ;;\n"
+        # ``leak`` is ``escape``'s normally exiting sibling (feature review
+        # N1): the command itself fails -- so the profile's own
+        # evidence-failure route dispatches a further Hop -- but it leaves a
+        # descendant behind that kept the inherited liveness descriptor. The
+        # descendant's standard streams go to /dev/null so this command's
+        # own pipes close when it exits, which is what makes it a *verdict*
+        # rather than a timeout.
+        '  leak) setsid sh -c \'printf "%s" "$$" > "$SENTINEL"; exec sleep 600\' \\\n'
+        "        </dev/null >/dev/null 2>&1 &\n"
+        '        while [ ! -s "$SENTINEL" ]; do sleep 0.05; done\n'
+        "        exit 7 ;;\n"
         "  *) exit 0 ;;\n"
         "esac\n",
         encoding="utf-8",
@@ -524,7 +570,20 @@ from pathlib import Path
 from workflow_coordinator import commissioning
 from workflow_coordinator.frontdoor import lifecycle as L
 
-_original = commissioning._simple_template
+{patch}
+L._ENGINE_COMMAND = (sys.executable, {entry!r})
+inputs = L.RunInputs(
+    repository=Path({repository!r}), config_path=".wfc/config.yaml",
+    request_path=Path({request!r}), target_dir=None,
+    overrides={overrides!r},
+    executable={executable!r}, hop_timeout_seconds=600.0, confirm=lambda a, b: True,
+)
+print("DRIVER RESULT:", L.run_lifecycle(inputs).classification)
+"""
+
+#: The driver subprocess compiles the Commission itself, so it needs the same
+#: literal patch its in-process fixture applies. One per program under test.
+_SIMPLE_RECONCILE_PATCH = """_original = commissioning._simple_template
 
 
 def _patched():
@@ -534,18 +593,32 @@ def _patched():
 
 
 commissioning._simple_template = _patched
-L._ENGINE_COMMAND = (sys.executable, {entry!r})
-inputs = L.RunInputs(
-    repository=Path({repository!r}), config_path=".wfc/config.yaml",
-    request_path=Path({request!r}), target_dir=None,
-    overrides={{"implement": {{"adapter": "codex_cli", "model": "fixture-model", "reasoning": "medium"}}}},
-    executable={executable!r}, hop_timeout_seconds=600.0, confirm=lambda a, b: True,
-)
-print("DRIVER RESULT:", L.run_lifecycle(inputs).classification)
 """
 
+_ROBUST_REVIEW_RECONCILE_PATCH = """_original = commissioning._robust_template
 
-def _start_driver(repository: Path, tmp_path: Path) -> subprocess.Popen:
+
+def _patched():
+    template = _original()
+    template["phases"]["broad_review"]["evidence_inconclusive"] = "reconcile"
+    return template
+
+
+commissioning._robust_template = _patched
+"""
+
+_REVIEW_OVERRIDES = {
+    phase: {"adapter": "codex_cli", "model": "m", "reasoning": "medium"}
+    for phase in ("implement", "broad_review", "correct", "focused_review")
+}
+
+
+def _start_driver(
+    repository: Path, tmp_path: Path, *,
+    patch: str = _SIMPLE_RECONCILE_PATCH,
+    overrides: dict = _OVERRIDES,
+    request: Path | None = None,
+) -> subprocess.Popen:
     # The resume that follows runs in *this* process, so it needs the same
     # in-repository engine entry point the driver subprocess uses.
     L._ENGINE_COMMAND = (sys.executable, str(WFC_ENTRY))
@@ -554,8 +627,13 @@ def _start_driver(repository: Path, tmp_path: Path) -> subprocess.Popen:
         _DRIVER_TEMPLATE.format(
             src=str(Path(__file__).resolve().parents[2] / "src"),
             entry=str(WFC_ENTRY), repository=str(repository),
-            request=str(_write_request(repository, tmp_path / "request.yaml")),
+            request=str(
+                request
+                if request is not None
+                else _write_request(repository, tmp_path / "request.yaml")
+            ),
             executable=str(SCRIPTED_PROVIDER),
+            patch=patch, overrides=overrides,
         ),
         encoding="utf-8",
     )
@@ -742,6 +820,79 @@ def test_an_evidence_descendant_that_escaped_its_group_refuses_the_resume(
     assert _evidence_invocations(counter) == 3
 
 
+def test_a_refused_completion_of_an_uncharged_hop_writes_nothing_at_all(
+    repository: Path, tmp_path: Path, state_home: Path, reconcile_program: None,
+    behaviour: Path, counter: Path, sentinel: Path,
+):
+    """N2 (WI-WFC-EVIDENCE-RECOVERY-FIXES-002): the promise "every refusal
+    precedes the first write" now holds for the *uncharged* shape too.
+
+    The state is the real one a killed engine leaves. The completion is
+    then called directly, with this Run's own profile and prepared command
+    and with the liveness lock held, so the refusal under test is the one
+    that used to come *after* the normalized pending Run had already been
+    written. Every file of the Run must still be byte-identical.
+    """
+
+    behaviour.write_text("pass\nhang\npass\n", encoding="utf-8")
+    script = _write_script(tmp_path)
+    driver = _start_driver(repository, tmp_path)
+    try:
+        evidence_pid = int(_await_file(sentinel))
+        _kill_the_engine(repository, driver)
+    finally:
+        if driver.poll() is None:
+            driver.kill()
+    deadline = time.time() + 20
+    while _alive(evidence_pid) and time.time() < deadline:
+        time.sleep(0.05)
+
+    status = L.status_lifecycle(repository)
+    state_root = Path(status.state_root)
+    run_root = Path(status.checkout_state_root)
+    run = load_run(run_root / "run.json")
+    assert run.hop_used == 0 and run.status.value == "ready"  # uncharged.
+    before = {
+        path: path.read_bytes()
+        for path in (
+            run_root / "run.json",
+            run_root / "dispatch.json",
+            hop_journal_path(run_root),
+        )
+    }
+    # The killed engine never wrote a checkpoint for this Hop; a refused
+    # completion must not write one either.
+    checkpoint_existed = (run_root / "checkpoint.json").exists()
+    checkout_dir, journal = _checkout_journal(repository)
+    authorized = journal.latest(("authorized",))
+    assert authorized is not None
+    profile = L._governing_profile(repository, checkout_dir, authorized)
+    assert profile is not None
+    prepared = prepare_evidence_commands(
+        ("task-check",),
+        {"task-check": EvidenceCommand(("sh", "checks/check.sh"), 60)},
+        repository,
+    )
+    lock = acquire_evidence_liveness_lock(evidence_liveness_path(run_root))
+    assert lock is not None
+    try:
+        with pytest.raises(HopCompletionRefused) as refusal:
+            complete_accepted_hop(
+                run, profile, repository, state_root=state_root,
+                association=validate_checkout(state_root, repository),
+                evidence_commands={prepared[0].command_name: prepared[0]},
+            )
+    finally:
+        lock.release()
+
+    assert "may still be alive" in str(refusal.value)
+    for path, content in before.items():
+        assert path.read_bytes() == content, path.name
+    assert (run_root / "checkpoint.json").exists() is checkpoint_existed
+    assert _evidence_invocations(counter) == 2  # no attempt was started.
+    assert _provider_invocations(script) == 1
+
+
 # --------------------------------------------------------------------------
 # Refusals through the real `wfc resume`, and `v1` non-interference.
 # --------------------------------------------------------------------------
@@ -862,6 +1013,56 @@ def reconcile_review_program(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(commissioning, "_robust_template", patched)
 
 
+def _write_review_script(tmp_path: Path) -> Path:
+    """The two scripted provider steps the gate-review scenarios share:
+    the Worker's change, then a reviewer that commits its artifact and
+    returns a blocking Finding with the ``correction`` route."""
+
+    script_steps = [
+        {
+            "expect_phase": "implement",
+            "write": {"src/app.txt": "worker change\n"},
+            "result": {
+                "schema_version": 1, "disposition": "completed",
+                "requested_route": "broad_review", "scope_changed": False,
+                "requires_human": False, "escalation": None, "findings": [],
+                "claimed_commits": [], "evidence_refs": [],
+                "summary": "worker change for the review to judge",
+                "commit_intent": {
+                    "paths": ["src/app.txt"], "type": "feat",
+                    "description": "change the application text",
+                },
+            },
+        },
+        {
+            "expect_phase": "broad_review",
+            "write": {"docs/reviews/broad.md": "Found a blocking problem.\n"},
+            "result": {
+                "schema_version": 1, "disposition": "changes_required",
+                "requested_route": "correction", "scope_changed": False,
+                "requires_human": False, "escalation": None,
+                "findings": [{
+                    "finding_id": None, "invariant": "app.txt must greet properly",
+                    "blocking": True, "proposed_state": "open",
+                    "evidence_refs": ["docs/reviews/broad.md"],
+                    "successor_ref": None, "new_material_evidence": True,
+                }],
+                "claimed_commits": [], "evidence_refs": [],
+                "summary": "found a blocking issue",
+                "commit_intent": {
+                    "paths": ["docs/reviews/broad.md"], "type": "docs",
+                    "description": "record the broad review",
+                },
+            },
+        },
+    ]
+    script = tmp_path / "review-script.json"
+    script.write_text(json.dumps(script_steps), encoding="utf-8")
+    script.with_name(script.name + ".cursor").unlink(missing_ok=True)
+    os.environ["WFC_BP9_SCRIPT"] = str(script)
+    return script
+
+
 def _write_review_request(repository: Path, path: Path) -> Path:
     head = git(repository, "rev-parse", "HEAD")
     data = {
@@ -906,60 +1107,13 @@ def test_a_resumed_gate_review_applies_its_own_stored_verdict_and_findings(
     # The probe, then the review Hop's killed gate, then the resumed attempt.
     # (``implement`` declares no evidence, so it runs no command.)
     behaviour.write_text("pass\nsignal\npass\n", encoding="utf-8")
-    script_steps = [
-        {
-            "expect_phase": "implement",
-            "write": {"src/app.txt": "worker change\n"},
-            "result": {
-                "schema_version": 1, "disposition": "completed",
-                "requested_route": "broad_review", "scope_changed": False,
-                "requires_human": False, "escalation": None, "findings": [],
-                "claimed_commits": [], "evidence_refs": [],
-                "summary": "worker change for the review to judge",
-                "commit_intent": {
-                    "paths": ["src/app.txt"], "type": "feat",
-                    "description": "change the application text",
-                },
-            },
-        },
-        {
-            "expect_phase": "broad_review",
-            "write": {"docs/reviews/broad.md": "Found a blocking problem.\n"},
-            "result": {
-                "schema_version": 1, "disposition": "changes_required",
-                "requested_route": "correction", "scope_changed": False,
-                "requires_human": False, "escalation": None,
-                "findings": [{
-                    "finding_id": None, "invariant": "app.txt must greet properly",
-                    "blocking": True, "proposed_state": "open",
-                    "evidence_refs": ["docs/reviews/broad.md"],
-                    "successor_ref": None, "new_material_evidence": True,
-                }],
-                "claimed_commits": [], "evidence_refs": [],
-                "summary": "found a blocking issue",
-                "commit_intent": {
-                    "paths": ["docs/reviews/broad.md"], "type": "docs",
-                    "description": "record the broad review",
-                },
-            },
-        },
-    ]
-    script = tmp_path / "review-script.json"
-    script.write_text(json.dumps(script_steps), encoding="utf-8")
-    script.with_name(script.name + ".cursor").unlink(missing_ok=True)
-    os.environ["WFC_BP9_SCRIPT"] = str(script)
+    script = _write_review_script(tmp_path)
 
     L._ENGINE_COMMAND = (sys.executable, str(WFC_ENTRY))
     result = L.run_lifecycle(L.RunInputs(
         repository=repository, config_path=L.DEFAULT_CONFIG_PATH,
         request_path=_write_review_request(repository, tmp_path / "request.yaml"),
-        target_dir=None,
-        overrides={
-            "implement": {"adapter": "codex_cli", "model": "m", "reasoning": "medium"},
-            "broad_review": {"adapter": "codex_cli", "model": "m", "reasoning": "medium"},
-            "correct": {"adapter": "codex_cli", "model": "m", "reasoning": "medium"},
-            "focused_review": {"adapter": "codex_cli", "model": "m", "reasoning": "medium"},
-        },
+        target_dir=None, overrides=_REVIEW_OVERRIDES,
         executable=str(SCRIPTED_PROVIDER), hop_timeout_seconds=120.0,
         confirm=lambda a, b: True,
     ))
@@ -995,6 +1149,73 @@ def test_a_resumed_gate_review_applies_its_own_stored_verdict_and_findings(
     assert run.hop_used == run.hop_limit == 2
     assert not _marker(result).exists()
     assert _evidence_invocations(counter) == 3
+
+
+def test_a_real_engine_kill_during_a_gate_reviews_evidence_is_completed_by_resume(
+    repository: Path, tmp_path: Path, state_home: Path, reconcile_review_program: None,
+    behaviour: Path, counter: Path, sentinel: Path,
+):
+    """B1 (WI-WFC-EVIDENCE-RECOVERY-FIXES-002) at this layer: the same gate
+    review Hop, but ended by a real ``SIGKILL`` of the engine rather than by
+    a signalled check -- so the Hop is *not* charged, the Run still records
+    the pre-Hop HEAD and live HEAD is the review's own commit.
+
+    Before the fix the continuation entered the dispatch loop for exactly
+    this state and failed its inter-Hop HEAD validation, which discarded a
+    completed independent review with its Finding into an unrecoverable
+    human stop.
+    """
+
+    # The probe, then the review Hop's gate, which blocks until the engine
+    # is killed, then the one resumed attempt.
+    behaviour.write_text("pass\nhang\npass\n", encoding="utf-8")
+    script = _write_review_script(tmp_path)
+    driver = _start_driver(
+        repository, tmp_path,
+        patch=_ROBUST_REVIEW_RECONCILE_PATCH, overrides=_REVIEW_OVERRIDES,
+        request=_write_review_request(repository, tmp_path / "request.yaml"),
+    )
+    try:
+        evidence_pid = int(_await_file(sentinel))
+        _kill_the_engine(repository, driver)
+    finally:
+        if driver.poll() is None:
+            driver.kill()
+    deadline = time.time() + 20
+    while _alive(evidence_pid) and time.time() < deadline:
+        time.sleep(0.05)
+    assert not _alive(evidence_pid), "the orphaned evidence command survived the engine"
+
+    status = L.status_lifecycle(repository)
+    assert status.classification == "interrupted"
+    run_root = Path(status.checkout_state_root)
+    before = load_run(run_root / "run.json")
+    assert before.hop_used == 1 and before.status.value == "ready"
+    assert before.phase == "broad_review"
+    assert before.current_head != git(repository, "rev-parse", "HEAD")
+    assert before.findings == ()  # the reviewer's Finding is not applied yet.
+    assert (run_root / "dispatch.json").is_file()
+
+    resumed = L.resume_lifecycle(repository)
+
+    # The reviewer's stored verdict, Finding and route are applied by the
+    # unchanged reducer; the route it asked for needs a third Hop, which the
+    # budget of two refuses -- the honest stop, not a lost review.
+    assert resumed.classification == "awaiting_human_budget", resumed.message
+    assert "hop_completion" in resumed.message
+    run = load_run(run_root / "run.json")
+    assert run.hop_used == 2
+    assert run.hops[-1].hop_id == "H002"
+    assert run.hops[-1].role == "independent_reviewer"
+    assert len(run.findings) == 1
+    assert run.findings[0].invariant == "app.txt must greet properly"
+    assert run.hops[-1].finding_delta_ids == (run.findings[0].finding_id,)
+    assert run.stop_reason == "autonomous_hop_budget_exhausted"
+    assert not (run_root / "dispatch.json").exists()
+    assert _provider_invocations(script) == 2  # no second reviewer invocation.
+    assert _evidence_invocations(counter) == 3
+    # The review's own commit stands, neither repeated nor adopted.
+    assert run.hops[-1].actual_commits == (git(repository, "rev-parse", "HEAD"),)
 
 
 def test_a_recorded_complete_attempt_is_used_as_recorded_and_runs_nothing(
@@ -1204,3 +1425,60 @@ def test_the_pending_hops_evidence_row_reaches_the_evidence_document(
     assert row["hop_completion_pending"] is False
     assert [item["command_name"] for item in row["required_evidence"]] == ["task-check"]
     assert [item["status"] for item in row["trusted_observations"]] == ["pass"]
+
+
+# --------------------------------------------------------------------------
+# N1 (WI-WFC-EVIDENCE-RECOVERY-FIXES-002): a process an evidence command
+# left behind holds this Run's liveness descriptor at the next dispatch.
+# Inside K5's accepted limit -- WFC kills nothing beyond its own groups and
+# promises nothing about descendants -- but it must be a recorded human stop
+# with a named reason, not an operator error that leaves the Run
+# unexplained.
+# --------------------------------------------------------------------------
+
+def test_a_process_left_behind_by_evidence_stops_the_next_dispatch_by_name(
+    repository: Path, tmp_path: Path, state_home: Path,
+    repairing_reconcile_program: None, behaviour: Path, counter: Path, sentinel: Path,
+):
+    """The real mechanism, with real processes: the first Hop's evidence
+    command fails *and* leaves a descendant that kept the inherited liveness
+    descriptor. The repair Hop its own failure route dispatches therefore
+    cannot take the lock, so no provider is invoked and the Run stops with
+    `evidence_process_may_still_be_alive` and an actionable question."""
+
+    # probe(1)=pass, implement Hop 1 evidence(2)=leak (fails, and leaves a
+    # descendant holding the descriptor) -> the repair Hop is dispatched and
+    # refused before any provider call.
+    behaviour.write_text("pass\nleak\n", encoding="utf-8")
+    script = _write_script(tmp_path)
+    leaked = None
+    try:
+        result = _run(repository, tmp_path)
+        leaked = int(_await_file(sentinel))
+        assert _alive(leaked), "the leftover evidence descendant was expected to survive"
+
+        assert result.classification == "awaiting_human", result.message
+        run = load_run(_run_json(result))
+        assert run.status.value == "awaiting_human"
+        assert run.stop_reason == EVIDENCE_PROCESS_ALIVE_STOP_REASON
+        # Actionable, and honest about whose responsibility it is.
+        assert "must leave no process behind" in run.human_question
+        assert "identify and end that process" in run.human_question
+        assert "liveness lock is held" in run.human_question
+        # The first Hop is charged and routed to its repair; the repair Hop
+        # itself was never dispatched: one provider call, two evidence runs.
+        assert run.hop_used == 1
+        assert run.hops[-1].applied_route == "evidence_repair"
+        assert _provider_invocations(script) == 1
+        assert _evidence_invocations(counter) == 2
+        # No marker is left behind for a dispatch that did not happen.
+        assert not _marker(result).exists()
+        # The stop is where a human looks: the Front Door's own record.
+        _, journal = _checkout_journal(repository)
+        classified = journal.latest(("classified",))
+        assert classified is not None
+        assert classified.data["classification"] == "awaiting_human"
+        assert classified.data["run_status"] == "awaiting_human"
+    finally:
+        if leaked is not None:
+            _kill_group_and_reap(leaked)

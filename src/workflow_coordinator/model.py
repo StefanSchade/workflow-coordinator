@@ -455,51 +455,31 @@ class CommitIntent:
     subject: str
 
 
-#: ``CommitPlanPath.state`` vocabulary: what the Coordinator found in the
-#: worktree for one planned path, at the moment just before it staged
-#: anything.  ``present`` and ``absent`` are the two ordinary cases (a
-#: content change, or the deletion of a tracked path); the other two record
-#: honestly that the plan could not describe the path, rather than guessing.
-COMMIT_PLAN_PRESENT = "present"
-COMMIT_PLAN_ABSENT = "absent"
-COMMIT_PLAN_IRREGULAR = "irregular"
-COMMIT_PLAN_UNREADABLE = "unreadable"
-
-
-@dataclass(frozen=True)
-class CommitPlanPath:
-    """One path of a prepared commit, as the worktree held it before staging.
-
-    ``mode`` is the Git index mode the content would take (``100644``,
-    ``100755`` or ``120000``), derived from ``lstat``.  ``content_sha256``
-    is a SHA-256 of the worktree bytes themselves (a symlink's target
-    bytes for ``120000``) -- a Coordinator-computed content identity, not a
-    Git object id; see ``hop_journal.commit_plan_to_data`` for why.  Both
-    are ``None`` when ``state`` is not ``present``.
-    """
-
-    path: str
-    state: str
-    mode: str | None
-    content_sha256: str | None
-    byte_count: int | None
-
-
 @dataclass(frozen=True)
 class CommitPlan:
-    """The commit a Hop is about to make, observed read-only before staging.
+    """The commit a Hop is about to make, named read-only before staging.
 
-    Recorded so that a later, separately qualified recovery slice can ask
-    whether a worktree, index or commit it finds is the one the Coordinator
-    had already validated -- by identity of the planned content, not by
-    trusting whatever is there.  It is an observation of the Coordinator's
-    own prepared operation, never an authorization: having a plan grants no
-    scope and commits nothing.
+    What a recovery decides from it is one bit: a Hop with a plan but no
+    ``commit_observed`` record is refused, because K4 forbids acting on a
+    Git state no record names.  Everything here is therefore identity of the
+    *prepared operation*, held for the human who then does the salvage, and
+    nothing is an authorization: having a plan grants no scope and commits
+    nothing.
+
+    Reduced to exactly that (WI-WFC-EVIDENCE-RECOVERY-FIXES-002, feature
+    review N4). It used to carry a per-path state, Git mode, SHA-256 and
+    byte count, computed by re-reading every committed file before every
+    commit of every program and compared with nothing -- content identity
+    for a commit adoption that K4 forbids and no code implements. The three
+    fields left are already in the caller's hand when the plan is made, so
+    describing the plan now costs no file read at all.
     """
 
     subject: str
     base_head: str
-    paths: tuple[CommitPlanPath, ...]
+    #: The already validated, scope-checked paths of the prepared commit, as
+    #: names only: unread provenance, not content identity.
+    paths: tuple[str, ...]
 
 
 @dataclass(frozen=True)

@@ -59,14 +59,19 @@ whose changed paths and subject match the intent, or the whole thing is an error
 
 Between the last pre-staging check and the first mutating command,
 `trusted_commit` calls its optional `before_mutation` hook with a read-only
-`CommitPlan`: the subject, the base HEAD, and per intent path the Git index mode
-plus a SHA-256 of the worktree bytes, or a deletion mark. The hook receives no
-authority and gates nothing -- the checks before it and the staging after it are
-unchanged -- but anything it raises leaves the repository untouched, which is
-what makes it the one place a write-ahead record of a commit can become durable
-while it is still true that no commit exists. `commit_plan_for_intent` computes
-the plan from `lstat` and the file bytes alone: no Git subprocess, no object
-write, and so no Git object id that Git did not produce.
+`CommitPlan`: the subject, the base HEAD and the already validated intent
+paths. The hook receives no authority and gates nothing -- the checks before it
+and the staging after it are unchanged -- but anything it raises leaves the
+repository untouched, which is what makes it the one place a write-ahead record
+of a commit can become durable while it is still true that no commit exists.
+`commit_plan_for_intent` reads no file at all: the plan records *that* a commit
+was prepared and what it would say, which is the one thing a recovery decides
+from (a plan without a `commit_observed` record is refused, never adopted,
+decision K4). The per-path mode, SHA-256 and byte count it used to compute --
+content identity for an adoption K4 forbids and no code implements -- were
+removed with `WI-WFC-EVIDENCE-RECOVERY-FIXES-002` (feature review N4); a
+journal written in that earlier format still reads, because `commit_plan` is
+projected as an opaque mapping and never parsed.
 
 `vertical.py` additionally refuses a `CommitIntent` whose phase lacks *both*
 `edit` and `commit`, and refuses one paired with a disposition that may not
@@ -458,14 +463,25 @@ transition happen inside the engine it starts, in the one process that then
 reduces the Hop -- so there is nothing to roll back if the launch fails.
 
 The engine side is `slice4.complete_accepted_hop`, reached from the
-continuation's pre-loop step (`operator.run_serial_hops`) for a pending Run
-and from `run_real_one_hop`'s marker branch for the pre-Hop shape. In order:
-read the records, observe live Git, take the pure plan, re-validate the
-stored result against the same contract and the same invocation identity,
-normalize the charge *durably* (so a crash leaves the ordinary pending
-shape), prove no evidence process of this Hop is alive, reuse or run exactly
-one attempt, then reduce at most once -- and only then retire the marker.
-Every refusal is raised before the first write.
+continuation's pre-loop step (`operator.run_serial_hops`) for *both* admitted
+shapes -- the pending Run and the uncharged accepted Hop -- so the dispatch
+loop is never entered for a Hop that is only waiting to be completed; the
+branch in `run_real_one_hop` remains as a second line of defence. The
+pre-loop placement is load-bearing: for an uncharged accepted Hop that
+committed, live HEAD is ahead of the Run's own recorded HEAD, which the
+loop's inter-Hop HEAD validation would (and before
+`WI-WFC-EVIDENCE-RECOVERY-FIXES-002` did) turn into an unrecoverable human
+stop; and completing a Hop invokes no provider, so it derives no provider
+grant, runs no boundary preflight and creates no provider channel directory.
+
+In order: read the records, observe live Git, take the pure plan,
+re-validate the stored result against the same contract and the same
+invocation identity, compute the normalized charge and its pure transition
+back to `running`, re-validate a recorded attempt's Observations or prove
+that no evidence process of this Hop is alive -- and only then write: the
+normalized charge *durably* (so a crash leaves the ordinary pending shape),
+reuse or run exactly one attempt, reduce at most once, and retire the marker
+last. Every refusal is raised before the first write, for both shapes.
 
 === Evidence-process liveness
 
@@ -518,6 +534,18 @@ program this slice must not touch. The baseline probe and the shared
 module-level `PRODUCTION_EVIDENCE_RUNNER` carry no descriptor and are
 byte-identical to before.
 
+That dispatch-time refusal is a *recorded human stop*: the engine writes
+`stop_reason: evidence_process_may_still_be_alive` with a question naming
+what was observed and what the human must do
+(`reducer.EVIDENCE_PROCESS_ALIVE_STOP_REASON`,
+`WI-WFC-EVIDENCE-RECOVERY-FIXES-002`). It used to escape as an operator
+error, which left the Run `interrupted` with no recovery class and no
+explanation. Nothing is killed and nothing about descendants is promised:
+the stop states the K5 limit and the consumer's responsibility, the marker
+of the dispatch that did not happen is retired, no provider was invoked and
+no Hop was charged. Continuing from such a stop means ending the leftover
+process and salvaging, as for every other human stop.
+
 === What is reported, and what remains open
 
 `reconcile_reason: hop_completion_pending` joins the audit's closed set and
@@ -527,8 +555,19 @@ first. The completed Hop's evidence row is republished into
 `context: resumed` with the attempt it used, whether that attempt was reused
 and what it concluded; it replaces that Hop's earlier row rather than
 duplicating it, because the document is a projection with one row per Hop and
-the journal keeps every attempt. No usage record is written, because no
-provider ran.
+the journal keeps every attempt.
+
+Two precise consequences of that replacement, stated rather than implied
+(`WI-WFC-EVIDENCE-RECOVERY-FIXES-002`, feature review N5). First, the
+republished row carries only facts a record names, so the provider side of
+the replaced row -- the persona digest, the execution binding, the timeout
+and the diagnostics reference -- is not carried over and is not in the
+journal either; for a Hop that reached the pending stop it survives in the
+archive made at that classification, and for an engine-killed Hop it is
+gone. Second, the completion process writes no usage record, because *it*
+invoked no provider; for an engine-killed Hop a provider did run, in the
+process that died before it could write one, so that Hop has no usage record
+at all.
 
 Remaining crash windows, stated plainly: a crash between a journal record and
 the effect it precedes leaves the earlier state, which is the resumable one;

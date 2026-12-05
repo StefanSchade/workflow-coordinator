@@ -115,6 +115,23 @@ HOP_COMPLETION_RECONCILE_REASON = "hop_completion_pending"
 HOP_COMPLETION_RECONCILE_QUESTION = (
     "Validate current reality and explicitly authorize completing the pending Hop."
 )
+# WI-WFC-EVIDENCE-RECOVERY-FIXES-002 (feature review N1): the dispatch-time
+# refusal of a Hop whose Run's evidence liveness lock is still held, which
+# under K5 means a process an earlier evidence command left behind kept the
+# inherited descriptor. It is the consumer's responsibility, so it is a
+# recorded human stop with a named reason rather than an engine error that
+# leaves the Run unexplained. Nothing is killed and no descendant guarantee
+# is made or implied: the stop states what was observed and what the human
+# must do.
+EVIDENCE_PROCESS_ALIVE_STOP_REASON = "evidence_process_may_still_be_alive"
+EVIDENCE_PROCESS_ALIVE_QUESTION = (
+    "An evidence process of this Run may still be alive: the Run's evidence liveness "
+    "lock is held by a process that inherited it, so no further Hop was dispatched. "
+    "An evidence command must leave no process behind (the consumer's responsibility); "
+    "identify and end that process, then decide how to continue from the recorded "
+    "state -- salvage is the supported way on."
+)
+
 #: ``Hop.invocation_status`` of an accepted invocation, and the attribution
 #: it carries -- the two values ``vertical.run_one_hop`` writes for every
 #: accepted Hop, named here so the completion path can write the identical
