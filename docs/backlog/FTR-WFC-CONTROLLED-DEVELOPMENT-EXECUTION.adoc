@@ -33,7 +33,14 @@ infrastructure) is the same mechanism this record proposes; see
 follow-up for its owner.
 Date:: 2026-12-05
 Authored in:: `WI-WFC-CDX-FTR-001`, Hop `H001` (a documentation Commission's
-implementation Hop). Not independently reviewed at the time of writing.
+implementation Hop). Revised in `WI-WFC-CDX-FTR-002`, Hop `H001`. The
+revision answers the blocking review observation of the first Run's Broad
+Review (labelled F1 there): the target did not say how a tool on the agent
+side selects the *same* dependency store as the gate. The revision adds the
+rule in <<target-store-selection>> and makes the requirements,
+classification, gates, hypotheses, risks, acceptance and slices consistent
+with it. It also extends the overlap list of I-2 (that review's observation
+N1). The revision is not independently reviewed at the time of writing.
 
 [[summary]]
 == Summary
@@ -58,7 +65,11 @@ declaration sources -- the maintainer's committed Consumer Config for project
 development resources, the operator's launch environment for host-specific
 paths, and adapter code for provider needs. WFC alone decides admissibility
 and builds both the Bubblewrap view and the provider-native sandbox settings
-from it. Coordinator evidence stays outside every agent-writable area and
+from it. Store selection follows one rule: every value that selects a store
+reaches the agent exactly as the gates already inherit it, WFC checks this
+before dispatch, and only output, cache and temporary locations differ
+between the two sides (<<target-store-selection>>). Gates keep their current
+environment. Coordinator evidence stays outside every agent-writable area and
 remains the only trusted evidence. The Codex provider-state fix becomes the
 first consumer of the shared mechanism.
 
@@ -90,7 +101,9 @@ Condensed from the maintainer's mandate of 2026-12-05:
 Every statement below carries one of these labels:
 
 Verified in repository:: checked by the author against code, documentation or
-records committed in this repository at base `8b9be069`.
+records committed in this repository at base `8b9be069`. For the revision,
+the code references were re-checked at `ef322a79`. No file under `src/`,
+`scripts/` or `tests/` changed between the two commits.
 Verified in this Hop:: observed by the author inside the agent shell of this
 very Hop (WFC self-development, Claude adapter). Agent-side and therefore
 *not* Coordinator-trusted evidence; recorded because it is a direct
@@ -99,6 +112,9 @@ Operator-reported:: reported by a consumer operator in the commissioning task;
 the underlying Runs and Evidence repositories are outside this repository and
 could not be checked here. Where a reported stop text or mechanism matches the
 code, that match is stated.
+Upstream documentation:: read by the author in the revision Hop from a
+tool's published documentation or source code, and cited by URL. It states
+what the tool is documented or written to do. No such flow was run here.
 
 [[observations]]
 === Confirmed observations
@@ -256,7 +272,39 @@ scratch directory and declare `NAME=VALUE` lines; WFC owns `PATH` (through
 `WFC_PREPARE_PATH_PREPEND`) and `TMPDIR` and exports the rest in a sourceable
 launch-environment file for the baseline probe and the task-check
 (`frontdoor/prepare_checkout.py:1-31`, `:66-75`, `:239-258`). Nothing from it
-reaches the agent's view.
+reaches the agent's view. The file is `launch-env.sh` in the scratch
+directory, next to the `tmp/` subdirectory that becomes `TMPDIR`
+(`:82-83`). WFC's own hook builds the virtual environment with an
+*editable* install of the checkout and declares `WFC_TEST_INPUTS` and
+`WFC_TEST_PROFILE`, which the required suite needs. Without them the
+suite fails configuration (`scripts/wfc_prepare_checkout_env.sh`,
+`tests/conftest.py:93-102`).
+
+O-16 -- how Cargo selects a dependency store (upstream documentation)::
+Cargo reads source replacement, the setting that points `crates-io` at a
+vendored directory, only from configuration files or `--config`.
+Configuration files are `$CARGO_HOME/config.toml` and a `.cargo/config.toml`
+in the working directory *and every ancestor directory*. The configuration
+reference gives "Environment: not supported" for
+`source.<name>.replace-with` and `source.<name>.directory`
+(https://doc.rust-lang.org/cargo/reference/config.html, "Hierarchical
+structure" and `[source]`). `net.offline` can be set through
+`CARGO_NET_OFFLINE` (same page). Cargo assumes that a replacement source has
+exactly the same code as the original. The per-crate checksum file of a
+directory source "is not a security mechanism"
+(https://doc.rust-lang.org/cargo/reference/source-replacement.html). Cargo's
+package-cache lock is best-effort on a read-only Cargo home. An
+exclusive-lock failure that "appears to be from a read-only filesystem" (a
+permission error or `EROFS`) falls back to a shared lock, and a shared-lock
+failure only logs a warning
+(https://doc.rust-lang.org/stable/nightly-rustc/src/cargo/util/cache_lock.rs.html,
+`maybe_readonly`). Errors from last-use tracking on a read-only file system
+are ignored, according to the Cargo team's announcement of cache cleaning
+(https://blog.rust-lang.org/2023/12/11/cargo-cache-cleaning/).
+Consequence: one variable, `CARGO_HOME`, decides whether Cargo resolves
+against a vendored store. If the Worker's Cargo gets a fresh, empty
+`CARGO_HOME`, it does not see the store-selecting configuration, even when
+the store itself is visible.
 
 [[causes]]
 === Reconstructed causes
@@ -292,11 +340,25 @@ and CB-09 are therefore task wording and model behaviour, not missing
 functionality. What *is* missing is a durable home for those variables:
 they lived in task text, Commission by Commission.
 
-C-5 -- Worker and gate see different environments (from O-11, O-12)::
+C-5 -- Worker and gate see different environments and configurations (from O-7, O-11, O-12, O-16)::
 Gates inherit the full launch environment (for example the operator's
-`CARGO_HOME`); a Claude Worker receives an allowlist; a Codex Worker receives
+`CARGO_HOME`). A Claude Worker receives an allowlist. A Codex Worker receives
 the full launch environment but, under the boundary, without the paths it
 names. Identical commands therefore resolve differently on the two sides.
+The difference goes beyond the environment. A tool resolves against a store
+because of its *configuration*, and in the Code Breaker series that
+configuration diverged by construction. The gate's `CARGO_HOME` was the
+operator's prepared vendored-source home. The Worker's task-supplied
+`CARGO_HOME=/tmp/s/cargo-home` was a fresh, empty directory, which has no
+source replacement (O-16). Making the store readable alone would therefore
+not have let the CB-08 Worker resolve offline. The Worker's `Cargo.lock`
+would also not have been the gate's. Two parts are missing WFC
+functionality: a channel that gives the agent the gate's store-selecting
+values, and a check that they match. One remainder is something WFC cannot
+see without language-specific logic: configuration a tool reads from an
+output location or from an ancestor directory outside the view. That
+remainder is a consumer obligation, stated in guidance and caught by the
+gates' `--locked`-style check (<<target-store-selection>>).
 
 C-6 -- Codex provider state (from O-9)::
 As confirmed in the bug record.
@@ -318,10 +380,18 @@ example a crafted bytecode cache next to a source file the Worker also
 controls, or a build-output directory) can change the outcome of a later
 gate, because the post-evidence observation does not see ignored paths
 (O-11). Not reproduced; it depends on each tool's cache validation.
-H-4:: Cargo can build offline with a *read-only* vendored source and a
-per-invocation writable `CARGO_HOME`, and then produces the same
-`Cargo.lock` as the gate's offline resolution against the same source. Not
-tested.
+H-4:: Assume the agent's `CARGO_HOME` is the operator-prepared Cargo home,
+bound *read-only* and holding a `config.toml` that replaces `crates-io` by a
+directory source inside it. Assume also `CARGO_NET_OFFLINE=true` and a
+writable `CARGO_TARGET_DIR` in the work area. Then `cargo fmt --check`,
+`cargo clippy` and `cargo test` run and create `Cargo.lock`. The gate uses
+the same `CARGO_HOME` (writable on the host) and `--locked`, and accepts
+that lock unchanged. O-16 supports this: the configuration lives in the
+store, the lock handling tolerates a read-only home, and tracking errors
+are ignored. It has not been run end to end, not under the view and not
+with the Code Breaker's Rust 1.100.1. It is unknown whether any Cargo
+subcommand still needs to write into `CARGO_HOME` here. S6 runs this
+probe before any schema work (<<slices>>).
 H-5:: The Codex questions the bug record leaves open (token refresh with a
 read-only credential, a real multi-turn Hop, the real state volume) are
 answerable with the shared mechanism; not tested.
@@ -352,9 +422,13 @@ that way, but the provider-side rule is not documented in this repository.
 |Missing WFC functionality
 |No writable provider-state class (C-6).
 
-|Worker and gate environments diverge (C-5)
-|Missing WFC functionality
-|Environment composition is per adapter and differs from the gate's.
+|Worker and gate environments and store selection diverge (C-5)
+|Missing WFC functionality, with a stated consumer remainder
+|Environment composition is per adapter and differs from the gate's. No
+channel gives the agent the gate's store-selecting values, and nothing
+checks them (missing functionality, solved by <<target-store-selection>>).
+Configuration a tool reads from an output location or an ancestor directory
+is the consumer's obligation (guidance, `--locked` gates, qualification).
 
 |Rust std-only builds needed task-supplied variables (O-7)
 |Configuration home missing
@@ -550,8 +624,15 @@ FR-3:: Project-owned build artifacts that belong in the repository
 (lockfiles, declared generated sources) can be produced in the Hop and
 travel through the existing scope, CommitIntent and trusted-commit path.
 FR-4:: Third-party dependencies are available offline from a store the
-consumer prepared; the Worker and the gates resolve against the *same*
-declared store, so a gate does not rewrite what the Worker produced.
+consumer prepared. The Worker and the gates resolve against the *same*
+store with the *same* store-selecting configuration. The configuration
+lives inside the read-only store or in tracked repository files. Every
+variable that selects it reaches the agent with exactly the value the gates
+inherit, and WFC refuses a divergence before dispatch. Only output, cache
+and temporary locations differ (<<target-store-selection>>). A gate that
+checks the Worker's lockfile in `--locked` style therefore accepts it
+unchanged. If a divergence remains, the gate fails by name instead of
+silently rewriting the lockfile.
 FR-5:: Build output, caches and temporary files of agent-run tools go to a
 per-invocation writable area outside the repository, never into the
 checkout.
@@ -693,8 +774,10 @@ tool that genuinely cannot run inside the view.
 |writable
 |one invocation, empty at start, removed after
 |WFC, always present when development resources are declared; size from the consumer within a WFC maximum
-|Build output, tool caches, temporary files, per-tool homes (for example a
-per-invocation `CARGO_HOME`). Generalises the existing external scratch.
+|Build output, tool caches and temporary files (for example
+`CARGO_TARGET_DIR`, a bytecode-cache prefix). It is never the home of a
+store-selecting configuration (<<target-store-selection>>). Generalises the
+existing external scratch.
 
 |Provider state
 |writable
@@ -729,9 +812,10 @@ the vocabulary only names them alongside the new ones.
   variables and `PATH` additions, the phases that receive them, and the work
   area's size. It contains no host path. See <<authority-config>>.
 . *Launch environment (operator, host-specific).* The named variables carry
-  absolute host paths -- typically declared by the committed preparation hook
-  that prepared them for the gates (O-15), so gates and agents name the same
-  store.
+  absolute host paths. The committed preparation hook that prepared the
+  stores for the gates typically declares them (O-15), so gates and agents
+  name the same store. The same environment is the reference against which
+  the `shared` values are checked (<<target-store-selection>>).
 . *Adapter code (provider needs).* An adapter declares, in code, the provider
   state, environment variables and credential placement it needs, limited to
   the provider-state and environment classes.
@@ -748,10 +832,12 @@ the view, the adapter writes provider settings.
 
 Under `boundary: bubblewrap`:: read-only resources become a new
 `BoundaryGrant` category, bound read-only at their own paths and validated
-like provider-executable entries (canonical components, no overlap with the
-repository, system roots, channel, credentials, staging root or one another,
-never the home directory itself, `~/.local`, or a reserved
-provider-configuration name). The work area is a Coordinator-created,
+like provider-executable entries (canonical components; no overlap with the
+repository, system roots, Run state, channel, credentials, staging root,
+the Coordinator's own temporary root, any writable-area root, the prepared
+launch-environment file, or one another; never the home directory itself,
+`~/.local`, or a reserved provider-configuration name; see I-2 for the full
+list). The work area is a Coordinator-created,
 invocation-scoped directory bound at a fixed destination -- the existing
 `/tmp/s` -- for both adapters. Provider state is a second such area at a
 destination the Codex slice chooses.
@@ -767,17 +853,53 @@ resource under the home directory must appear in both layers.
 [[target-environment]]
 === Environment composition
 
-The Coordinator composes one environment per invocation for *both* adapters:
-a WFC base (`PATH`, `HOME`, `USER`, `LANG`, the scratch variables), the
-adapter's declared names, the existing `WFC_CLAUDE_EXTRA_ENV_NAMES` for
-compatibility, then the consumer's development variables. Values may refer to
-`+{work}+` and `+{resource:NAME}+` placeholders, which resolve to in-view
-paths. Names follow the preparation hook's rule (`[A-Z][A-Z0-9_]*`);
-WFC-owned and provider-owned names (`PATH`, `TMPDIR`, `TMP`, `TEMP`, `HOME`,
-`WFC_*`, `CLAUDE_CODE_*`, `CODEX_*`) and loader or runtime injection names
-(`LD_*`, `NODE_OPTIONS` and similar) are refused, because the composed
-environment reaches the provider process itself, not only its tools. The
-Codex adapter's inheritance of the full launch environment ends (D5).
+The Coordinator composes one environment per invocation for *both* adapters.
+It starts from a WFC base (`PATH`, `HOME`, `USER`, `LANG`, the scratch
+variables). Then come the adapter's declared names, the existing
+`WFC_CLAUDE_EXTRA_ENV_NAMES` for compatibility, the consumer's `path_prepend`
+entries and finally the consumer's development variables. The consumer
+declares variables in two separate maps and `PATH` additions in one list.
+The parser enforces where each placeholder may appear, and the resolver
+compares against the Coordinator's own environment, which the gates inherit
+(O-11):
+
+`shared`:: Values that select a store, a tool or a resolution mode. Each
+value is a constant or uses `+{resource:NAME}+`, which resolves to the
+resource's host path; the view keeps that spelling through path-identity
+mounting. `+{work}+` is refused here. Before dispatch, every resolved value
+must equal, byte for byte, the value of the same name in the launch
+environment the gates inherit. A name the launch environment lacks is
+refused as well, because the gates would not see it.
+`agent_only`:: Output, cache and temporary locations, plus adaptations that
+only the view needs. One example is an explicit linker. On Debian-family
+hosts `/usr/bin/cc` is a link through `/etc/alternatives`, and the
+generated `/etc` view does not carry that link
+(`execution_boundary.py:71-73`). This is probably why the Code Breaker
+tasks set a linker variable (O-7), but that reason is reconstructed, not
+reported. Values are constants or use `+{work}+`. `+{resource:NAME}+` is
+refused here, because a value that names a store is a selector and belongs
+in `shared`.
+`path_prepend`:: Entries that are constants or use `+{resource:NAME}+`. The
+launch environment's `PATH` must *begin* with the same entries in the same
+order, so both sides find the same interpreter and tools first. A hook's
+`WFC_PREPARE_PATH_PREPEND` produces exactly this prefix
+(`prepare_checkout.py:239-258`).
+
+Names follow the preparation hook's rule (`[A-Z][A-Z0-9_]*`). Some names
+are refused. WFC-owned and provider-owned names: `PATH`, `TMPDIR`, `TMP`,
+`TEMP`, `HOME`, `CLAUDE_CODE_*`, `CODEX_*`, and the Runtime's own control
+variables. Today these are `WFC_BOUNDARY_AUTHENTICATION_PATH`,
+`WFC_BOUNDARY_PROVIDER_EXECUTABLE_PATHS`, `WFC_CLAUDE_EXTRA_ENV_NAMES` and
+`WFC_PREPARE_PATH_PREPEND`, the only `WFC_*` names the Runtime reads, kept
+in one code-owned list and covered as families (`WFC_BOUNDARY_*`,
+`WFC_CLAUDE_*`, `WFC_PREPARE_*`). Loader and runtime injection names
+(`LD_*`, `NODE_OPTIONS` and similar) are refused too. The reason is that
+the composed environment reaches the provider process itself, not only its
+tools. The record does not reserve the whole `WFC_*` prefix: WFC's own
+required suite needs the project variables `WFC_TEST_INPUTS` and
+`WFC_TEST_PROFILE` (O-15), so a blanket reservation would make AC-3
+impossible on WFC itself. The Codex adapter's inheritance of the full
+launch environment ends (D5).
 
 [[target-phases]]
 === Implementation, correction and review Hops
@@ -790,6 +912,120 @@ Codex adapter's inheritance of the full launch environment ends (D5).
 * A declaration may restrict its `phases`; by default every executing phase of
   the program receives it.
 
+[[target-store-selection]]
+=== Store selection: the gate's environment is the reference
+
+Sharing a store's *path* is not enough. A tool resolves against a store
+because of its configuration, and for Cargo that configuration cannot be
+carried in environment variables at all (O-16, C-5). The record therefore
+adopts one rule:
+
+[IMPORTANT]
+====
+*Store-selecting configuration lives where agent and gate read it
+identically: inside a declared read-only store or in tracked repository
+files. Every variable that selects it is `shared`: it reaches the agent
+with exactly the value the gates inherit, and WFC checks this before
+dispatch. Only output, cache and temporary locations, which are
+`agent_only`, point into the work area.*
+====
+
+What WFC enforces, without language-specific logic (FR-9):
+
+. `+{resource:NAME}+` may appear only in `shared` values and `path_prepend`.
+  `+{work}+` may appear only in `agent_only` values. The parser enforces this.
+. Every `shared` name resolves to the launch environment's value byte for
+  byte. The launch `PATH` begins with the `path_prepend` entries. Any
+  mismatch is a named refusal before dispatch (I-9). Normally the resource's
+  `path_from` names the very variable the gates use, so the equality holds
+  by construction.
+. The gates' environment does not change. The declaration never reaches an
+  evidence command (I-6).
+
+The consumer remains responsible for two things that WFC cannot see. Every
+`agent_only` variable must be a pure location: no tool may also read
+configuration from it. And no tool may read store-selecting configuration
+from an ancestor directory of the checkout that the view does not show.
+Cargo probes `.cargo/config.toml` in every ancestor of the working directory
+(O-16). For a checkout under the home directory that includes the
+operator's `~/.cargo/config.toml`, which the gate reads and the agent
+cannot. The skill states both obligations. The gates' own lockfile check
+catches a violation: `--locked` for Cargo, or the equivalent for another
+tool, turns a remaining divergence into a named gate failure that the
+existing repair routes handle. Without the check, the result is a silent
+rewrite and the mechanical stop of CB-08b.
+
+The Cargo case closes as follows (the CB-08 chain, end to end; H-4 is the
+open assumption):
+
+. The consumer's committed preparation hook prepares a Cargo home in the
+  checkout's scratch directory, for example `<scratch>/cargo-home`. It holds
+  the vendored crates and a `config.toml` that replaces `crates-io` by a
+  directory source at the absolute path of those crates. The hook declares
+  `CARGO_HOME=<scratch>/cargo-home` and `CARGO_NET_OFFLINE=true`. The
+  operator sources `launch-env.sh` (O-15), so the gates inherit both values,
+  as the Code Breaker gates already did with their operator-prepared home
+  (O-7).
+. The Consumer Config (<<authority-config>>) declares the resource
+  `cargo-home` with `path_from: CARGO_HOME` and `shared` values
+  `+CARGO_HOME: "{resource:cargo-home}"+` and `CARGO_NET_OFFLINE: "true"`. Both
+  equal the launch values, so the check passes. `CARGO_TARGET_DIR` points
+  into the work area (`agent_only`).
+. The view binds `<scratch>/cargo-home` read-only at its own path. The
+  Worker's Cargo reads `$CARGO_HOME/config.toml`, selects the same vendored
+  directory, resolves offline and builds into the work area. Cargo's lock
+  and tracking writes to the read-only home are best-effort (O-16, H-4).
+. The Worker creates `Cargo.lock` through a creation grant that
+  `authorized_scope` names (<<target-artifacts>>). The trusted commit
+  records it.
+. The gate runs, for example, `cargo clippy --locked` and
+  `cargo test --locked` with the same `CARGO_HOME`. Its resolution uses the
+  same configuration against the same source and finds the lockfile
+  current. Nothing is rewritten, and the post-evidence worktree stays
+  clean. A divergence that passed the check would fail the gate by name.
+
+The Python case follows the same rule. WFC itself is the example:
+
+* The hook's virtual environment is a `toolchain` resource. Its
+  `path_prepend` entry `+{resource:venv}/bin+` matches the prefix the hook
+  puts on the gates' `PATH`, so both sides run the same interpreter and the
+  same installed packages. The editable install points at the checkout's
+  path, which the view keeps, so the agent tests its own candidate (O-15).
+* The offline test-input bundle is a `dependency_store` resource with
+  `path_from: WFC_TEST_INPUTS`. Both `WFC_TEST_INPUTS` and
+  `WFC_TEST_PROFILE` are `shared`.
+* `PYTHONPYCACHEPREFIX` is `agent_only` and points into the work area.
+  `TMPDIR` is already WFC's own, so `pytest` temporary directories land in
+  the work area too.
+
+No lockfile is involved in WFC's case. The resolution facts that must match
+are the interpreter, the installed packages and the input bundle, and the
+check above covers each of them.
+
+Why this rule and not the alternatives the first review named:
+
+* *Applying the declared environment to evidence commands as well*, with a
+  gate-owned fresh area, was rejected. It would change the trusted evidence
+  environment of every consumer that declares resources: a development
+  convenience setting could then alter what the gates test. It would add a
+  second area lifecycle on the trusted side. And it would still not answer
+  where the store-selecting configuration lives: a fresh `CARGO_HOME` on
+  *both* sides selects no vendored store either. The chosen rule leaves
+  trusted evidence exactly as today. The agent is aligned with the gate,
+  never the gate with the agent. That is the right direction for trust: the
+  operator's environment is the reference, and the agent side is derived
+  from it and checked against it.
+* *Leaving C-5 entirely to the consumer* was rejected. CB-08b shows that an
+  unchecked divergence fails silently, as a rewrite and a terminal stop.
+  The equality check costs one comparison per name in the resolver that
+  S6 builds anyway. Only the part WFC cannot see is left to the consumer,
+  and it is caught by the gate's own lockfile check.
+
+The rule adds no mechanism and no authority beyond the resolver. The
+`shared` values come from the operator's launch environment, which already
+sets the gates' environment (I-1). The paths they name are visible only as
+declared read-only resources (I-2, I-3).
+
 [[target-artifacts]]
 === Lockfiles and other product-owned build artifacts
 
@@ -797,22 +1033,37 @@ A lockfile is an ordinary repository file. It is written only through the
 existing grants: an existing file through its staged view, a missing one
 through a creation grant, both only when `authorized_scope` names it
 (`execution_launcher.py:551-596`). WFC adds no implicit lockfile grant.
-Because the Worker resolves against the same dependency store as the gate,
-the gate finds the lockfile it would have produced and the post-evidence
-worktree stays clean (FR-4, H-4). A Commission that changes dependencies must
-put the lockfile in scope; that is skill guidance, and `wfc plan` already
-shows each grant.
+Under the rule of <<target-store-selection>>, the Worker resolves against the
+same store with the same configuration as the gate. The gate therefore
+finds the lockfile current, and the post-evidence worktree stays clean
+(FR-4; H-4 is the open Cargo assumption). The consumer's evidence commands
+should check the lockfile rather than update it (`--locked` for Cargo). A
+remaining divergence is then a named gate failure on a repairable route
+instead of a rewrite and a mechanical stop. A Commission that changes
+dependencies must put the lockfile in scope. Both points are skill
+guidance, and `wfc plan` already shows each grant.
 
 [[target-gates]]
 === Relation to the gates
 
 Gates keep running on the host, after the trusted commit, with the launch
-environment, exactly as today. The new obligations are negative: a work area
-or provider-state area is removed before any evidence command of its Hop
-starts; no evidence environment refers to one; agents cannot write any store
-the gates read; and agent-written ignored state inside a writable repository
-grant is handled as D4 decides. A Worker's own test run changes nothing a gate
-consumes except through the committed, reviewed candidate.
+environment, exactly as today. The consumer's development declaration never
+reaches an evidence command. The gates' environment is the *reference* the
+agent side is checked against (<<target-store-selection>>), so store
+selection agrees without any change on the trusted side. What changes for
+the gates is a set of negative obligations:
+
+* a work area or provider-state area is removed before any evidence command
+  of its Hop starts;
+* no evidence environment refers to one;
+* agents cannot write any store the gates read;
+* agent-written ignored state inside a writable repository grant is handled
+  as D4 decides.
+
+A Worker's own test run changes nothing a gate consumes except through the
+committed, reviewed candidate. One direction stays as today: the gates can
+write into the host stores they use, and a prepared Cargo home is one of
+them. A later agent then reads what a gate left there; see <<threats>>.
 
 [[codex]]
 === The Codex provider state: one mechanism, separate categories
@@ -856,11 +1107,29 @@ location or the working tree at Hop time. An agent may escalate a
 prerequisite; it cannot grant one. An adapter can declare only the
 provider-state and environment classes.
 I-2 No implicit host directories:: Only declared paths become visible. Each is
-an existing, absolute, canonical path; none overlaps the repository, the
-system view, the Run state, the provider channel, the credentials, the
-staging root or another resource; none is `/`, the home directory itself,
-`~/.local` or a reserved provider-configuration directory. Violations are
-named refusals before dispatch.
+an existing, absolute, canonical path. None may overlap (contain or lie
+inside) any of the following:
+
+* the repository;
+* the system view;
+* the Run state;
+* the provider channel;
+* the credentials;
+* the staging root;
+* the Coordinator's own `TMPDIR`, which holds the gates' temporary files and
+  the Claude scratch root (normally the prepared checkout's `scratch/tmp`,
+  `claude_adapter.py:82-98`);
+* every writable-area root;
+* the prepared launch-environment file where its location is known
+  (`launch-env.sh`, O-15);
+* another resource.
+
+None is `/`, the home directory itself, `~/.local` or a reserved
+provider-configuration directory. Declaring the whole checkout scratch
+directory is therefore refused. That is a natural mistake, since the
+virtual environment lives there, but it would expose gate temporaries and
+other invocations' areas. Its `venv` or `cargo-home` subdirectory is
+admissible. Violations are named refusals before dispatch.
 I-3 Read-only stores, ephemeral writes:: Every declared host path is bound or
 allowed read-only. Writable areas are only Coordinator-created, empty,
 invocation-scoped and size-bounded. `writable_host_paths` stays refused.
@@ -870,9 +1139,11 @@ resources and trusted evidence never substitute for one another; a
 development declaration naming the authentication path is refused; the
 composed environment never carries a credential variable by WFC's doing.
 I-6 Gate integrity:: Agent-writable areas are gone before evidence starts and
-are referenced by no evidence environment; agents cannot write a store the
-gates read; tracked and non-ignored changes go through scope and the trusted
-commit; ignored changes inside writable grants follow D4.
+are referenced by no evidence environment. The evidence environment stays the
+launch environment, and no development declaration enters it. Agents cannot
+write a store the gates read. Tracked and non-ignored changes go through
+scope and the trusted commit. Ignored changes inside writable grants follow
+D4.
 I-7 Git, scope and commit authority unchanged:: The `.git` mask, the scope
 grants, the trusted commit and Finding authority are untouched; no resource
 lies in the repository.
@@ -911,10 +1182,29 @@ area; no cross-invocation writable cache (NG-4).
 (pre-existing).
 
 |Poisoned caches or lockfiles
-|A lockfile is a tracked file: scope, review, trusted commit; the gate
-re-resolves against the trusted store.
+|A lockfile is a tracked file, so scope, review and the trusted commit apply.
+The gate checks it against the operator's store with the gate's own
+configuration (<<target-store-selection>>).
 |A gate with network and without `--offline`/`--locked`-style flags may
-follow a source the lockfile names; consumer gate design, stated in guidance.
+follow a source the lockfile names. That is consumer gate design, stated
+in guidance. A vendored directory's checksum file is not a security
+mechanism (O-16), so the store's integrity is the hook's and the operator's.
+
+|Divergent store selection between agent and gate
+|`shared` values must equal the launch environment, and the launch `PATH`
+must begin with `path_prepend`. Both are refused before dispatch on
+mismatch. A store selector cannot point into the work area.
+|Configuration a tool reads from an `agent_only` location or from an
+ancestor directory the view does not show. This is consumer guidance;
+`--locked`-style gates turn it into a named gate failure.
+
+|Stores the gates write
+|Agents cannot write any store, and the gates' environment is unchanged.
+|A gate running agent-authored build code with a writable `CARGO_HOME` can
+change that store, including its `config.toml`. A later agent and a later
+gate then read the change. This risk exists today for the gate-to-gate
+case, and the agent side adds no authority (NG-6). Guidance: the hook
+makes the store read-only for the operator where the tool allows it.
 
 |Planted ignored files in the checkout
 |D4: refuse, purge or report agent-written ignored paths inside writable
@@ -987,28 +1277,63 @@ boundary: bubblewrap
 checkout_preparation_hook: scripts/prepare-checkout.sh
 development_environment:
   resources:
-    rust-toolchain:
-      class: toolchain
-      path_from: CB_RUST_TOOLCHAIN        # launch-environment variable, set by the hook
-    crates:
+    cargo-home:                         # prepared by the hook: vendored crates + config.toml
       class: dependency_store
-      path_from: CB_VENDORED_CRATES
+      path_from: CARGO_HOME             # the very variable the gates inherit
   work_area:
     size_mib: 4096
-  path_prepend:
-    - "{resource:rust-toolchain}/bin"
-  environment:
-    CARGO_HOME: "{work}/cargo-home"
+  shared:                               # must equal the launch environment (checked)
+    CARGO_HOME: "{resource:cargo-home}"
+    CARGO_NET_OFFLINE: "true"
+  agent_only:                           # locations and view adaptations only
     CARGO_TARGET_DIR: "{work}/target"
     CARGO_INCREMENTAL: "0"
-    CB_VENDOR_DIR: "{resource:crates}"
+    CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: /usr/bin/gcc
   phases: [implement, correct, broad_review, focused_review]
 ----
 
-A Python consumer such as WFC itself would declare its hook-built virtual
-environment as a `toolchain` (`path_from` naming a hook declaration) and, for
-example, `+PYTHONPYCACHEPREFIX: "{work}/pycache"+` so bytecode caches never land
-in the checkout.
+The matching hook output (stdout declarations, O-15) and the prepared store:
+
+[source,text]
+----
+CARGO_HOME=<scratch>/cargo-home
+CARGO_NET_OFFLINE=true
+
+<scratch>/cargo-home/config.toml:
+  [source.crates-io]
+  replace-with = "vendored-sources"
+  [source.vendored-sources]
+  directory = "<scratch>/cargo-home/vendor"
+----
+
+The Code Breaker's toolchain lies under `/usr/local` and is visible through
+the system view, so it needs no resource. A toolchain elsewhere would be a
+`toolchain` resource with a `path_prepend` entry, as in the Python example
+below. The consumer's evidence commands use `--locked`. The whole chain is
+traced in <<target-store-selection>>.
+
+WFC itself as a Python consumer under `boundary: direct`. WFC's hook would
+add one declaration, `DEV_VENV=<scratch>/venv`, because today it declares
+only the `PATH` prefix (O-15):
+
+[source,yaml]
+----
+development_environment:
+  resources:
+    venv:
+      class: toolchain
+      path_from: DEV_VENV
+    test-inputs:
+      class: dependency_store
+      path_from: WFC_TEST_INPUTS
+  path_prepend:
+    - "{resource:venv}/bin"             # the launch PATH must begin with it (checked)
+  shared:
+    WFC_TEST_INPUTS: "{resource:test-inputs}"
+    WFC_TEST_PROFILE: cp313-linux-x86_64
+  agent_only:
+    PYTHONPYCACHEPREFIX: "{work}/pycache"
+----
 
 Schema impact:: one optional key in `schema_version: 2`; no version bump. The
 parser already refuses unknown keys (`frontdoor/config.py:299-310`), so an
@@ -1017,7 +1342,8 @@ normalized declaration enters the execution envelope only when present, as
 `boundary` does today (`frontdoor/config.py:460-462`), so every existing
 envelope and digest stays byte-identical.
 Visibility:: `wfc plan` lists per phase the resources, the work-area size
-and the environment names; `wfc run` repeats the resolved paths in its
+and the `shared` and `agent_only` names. `wfc run` repeats the resolved
+paths and the result of the `shared`/`path_prepend` equality check in its
 pre-launch check; the invocation record stores names, classes, resolved paths
 and identity facts, projected into the audit under the existing sanitizing
 rules.
@@ -1038,6 +1364,9 @@ dispatch.
 
 |New resolver module (deterministic core)
 |Declaration, launch environment, adapter needs and phase to resource plan.
+Enforces where placeholders may appear and checks `shared` values and
+`path_prepend` against the launch environment
+(<<target-store-selection>>).
 
 |`execution_launcher.py`
 |`BoundaryGrant` carries read-only resources and the areas;
@@ -1062,8 +1391,8 @@ take the composed environment.
 instead of inheriting the launch environment; direct-mode writable roots.
 
 |`evidence.py`, `vertical.py`, `git_facts.py`
-|Evidence execution unchanged; an assertion that no area is referenced; D4's
-handling of ignored paths inside writable grants.
+|Evidence execution and its environment unchanged. An assertion that no area
+is referenced. D4's handling of ignored paths inside writable grants.
 
 |Consumer configurations
 |None required. Consumers that want the capability add the key and, usually,
@@ -1072,7 +1401,9 @@ hook declarations.
 |Documentation and skill
 |Operator Manual chapters 1 (boundaries), 3 (preparation), 7 (failure
 modes) and 9 (quickstart limitations); the skill's `commission.md` (declare
-resources, scope lockfiles, ask the Worker to run the tools); release notes.
+resources, scope lockfiles, ask the Worker to run the tools, keep
+store-selecting configuration in the store or in tracked files, use
+`--locked`-style gates); release notes.
 |===
 
 [[compatibility]]
@@ -1099,15 +1430,20 @@ resources, scope lockfiles, ask the Worker to run the tools); release notes.
 
 AC-1:: Declaring nothing changes nothing: golden tests for both adapters and
 both modes pass unchanged.
-AC-2 Rust:: On a Rust consumer with a vendored third-party crate and no
-network, a Claude Worker Hop under `boundary: bubblewrap` implements a change
-that needs the crate, runs `cargo fmt --check`, `cargo clippy` with warnings
-denied and `cargo test` itself, creates `Cargo.lock` within scope, and the
-gates pass with a clean post-evidence worktree.
+AC-2 Rust:: The setup is a Rust consumer with a vendored third-party crate,
+no network, and a hook-prepared Cargo home declared as in
+<<authority-config>>: `CARGO_HOME` and `CARGO_NET_OFFLINE` are `shared` and
+pass the equality check. A Claude Worker Hop under `boundary: bubblewrap`
+implements a change that needs the crate. It runs `cargo fmt --check`,
+`cargo clippy` with warnings denied and `cargo test` itself, and creates
+`Cargo.lock` within scope. The gates run with `--locked` and pass. The
+`Cargo.lock` blob of the Hop's trusted commit is unchanged after evidence,
+and the post-evidence worktree is clean.
 AC-3 Python:: On WFC itself (`boundary: direct`) and on one Python consumer
 under `boundary: bubblewrap`, a Worker runs the project's real test suite and
-linter from the hook-built environment inside its Hop; no bytecode or tool
-cache lands in the checkout.
+linter inside its Hop. It uses the hook-built environment that the launch
+`PATH` also puts first, with the `shared` test-input variables. No bytecode
+or tool cache lands in the checkout.
 AC-4 Review:: In the same Runs a Reviewer builds and tests the candidate from
 a fresh work area and states the result as its own, untrusted observation.
 AC-5 Codex:: The bug record's acceptance list is met through the shared
@@ -1115,7 +1451,9 @@ mechanism.
 AC-6 Negative:: Every invariant of <<invariants>> has a deterministic test that
 fails without its enforcement (<<qualification>>).
 AC-7 Refusals:: Each inadmissible declaration and each unresolvable path is a
-named refusal before dispatch.
+named refusal before dispatch. This includes a `shared` value that differs
+from or is missing in the launch environment, a launch `PATH` that does not
+begin with the `path_prepend` entries, and a placeholder in the wrong map.
 AC-8 Recovery:: A changed declaration makes `wfc resume` refuse; a resumed or
 completed Hop never reuses an area.
 AC-9 Documentation:: Operator Manual, skill and release notes state the
@@ -1128,7 +1466,13 @@ Version and start checks of toolchains are explicitly *not* sufficient: every
 positive proof is a real development flow.
 
 Layer 1, deterministic (Coordinator task-check):: resolver and validation
-units, including every refusal of I-2 and every reserved name; golden `bwrap`
+units, including every refusal of I-2 and every reserved name. They cover
+the extended overlap list: the whole scratch directory, the Coordinator's
+`TMPDIR`, an area root and the launch-environment file. They also cover the
+placeholder placement rules, and the `shared` and `path_prepend` checks
+against a fixture launch environment (equal, differing, missing, wrong
+order). Further: a test that the evidence environment is byte-identical
+with and without a declaration; golden `bwrap`
 argument lists, Claude settings and environments for declared and undeclared
 cases; envelope digest stability; area lifecycle ordering relative to
 evidence; D4's detection.
@@ -1143,9 +1487,18 @@ D4; a fixture toolchain script and a fixture dependency store exercise the
 path and environment composition without needing Cargo or network.
 Layer 3, live with real providers on real consumers::
 * *Rust:* Code Breaker, a task needing a vendored third-party crate
-  (the CB-08 shape), offline, Claude Sonnet Worker and Reviewer. Pass: AC-2 and
-  AC-4; the Worker's own in-Hop tool runs are visible in its result summary
-  (informative); post-evidence clean.
+  (the CB-08 shape), offline, Claude Sonnet Worker and Reviewer. The
+  hook-prepared Cargo home is declared as in <<authority-config>>, and the
+  gates use `--locked`. Pass: AC-2 and AC-4. The Worker's own in-Hop tool
+  runs are visible in its result summary (informative). The committed
+  `Cargo.lock` survives the gates unchanged, and the post-evidence worktree
+  is clean.
+* *Rust, residual probe:* the same task with `CARGO_HOME` misdeclared as
+  an `agent_only` work-area location. That is exactly the divergence the
+  check cannot see. Expected: the Worker cannot resolve the crate offline
+  and escalates, or a lockfile that reaches the gate fails `--locked` by
+  name. Neither a silent rewrite nor the CB-08b mechanical stop may occur.
+  This confirms that the remainder is caught where the record says it is.
 * *Python:* WFC self-development (`direct`) with a task whose change makes a
   test fail first and pass after correction inside `H001`; and one Python
   consumer under `bubblewrap`. Pass: AC-3 and AC-4.
@@ -1190,11 +1543,22 @@ _Scope:_ D4 for ignored paths inside writable repository grants.
 _Acceptance:_ Layer 1 and 2 tests; no change for Runs that write none.
 _Depends on:_ S1, D4.
 S6 -- consumer-declared development resources::
-_Scope:_ the Consumer Config key, `path_from` resolution, validation, the
-read-only view category, environment templates and `PATH` additions, phase
-selection, `wfc plan`/`wfc run` display, envelope entry, invocation record.
-_Acceptance:_ AC-1, AC-6, AC-7, AC-8; Layer 2 with fixture toolchains.
-_Depends on:_ S2, S3, S5, D2, D6.
+_Scope:_ the slice starts with the H-4 probe: a real Cargo under a real
+`bwrap` view with a read-only prepared Cargo home and a work-area target
+directory, offline, then the same `CARGO_HOME` with `--locked` on the
+host. The probe is a qualification script, not product code. If it fails,
+the slice stops and returns to the maintainer before any schema work.
+After the probe, in order: the Consumer Config key and `path_from`
+resolution; validation with the complete I-2 overlap list (the
+Coordinator's `TMPDIR` and with it the Claude scratch root, area roots, the
+launch-environment file, and refusal of the whole scratch directory); the
+read-only view category; the `shared`/`agent_only` maps with their
+placeholder rules; the equality checks against the launch environment; the
+`PATH` additions; phase selection; the `wfc plan`/`wfc run` display; the
+envelope entry; and the invocation record.
+_Acceptance:_ the H-4 probe passes; AC-1, AC-6, AC-7, AC-8; Layer 2 with
+fixture toolchains and a fixture store whose selecting configuration lies
+inside it. _Depends on:_ S2, S3, S5, D2, D6.
 S7 -- direct-mode translation::
 _Scope:_ Claude settings `allowRead`/`allowWrite` from the plan; the Codex
 equivalent once established. _Acceptance:_ WFC's own `pytest` runs in a
@@ -1220,20 +1584,34 @@ lockfile) is independent and can ship at any time.
   consumes memory (D3).
 * Read-only resource contents may change between Hops; no Run-wide pinning,
   as for provider executables.
-* Tool versions can differ between the Worker's declared toolchain and the
-  gates' `PATH` if the hook and the declaration diverge; guidance, not
-  enforcement.
+* Configuration and environment divergence is reduced, not eliminated.
+  WFC checks `shared` values and the `PATH` prefix. It cannot see a tool
+  reading configuration from an `agent_only` location, or from an ancestor
+  directory of the checkout outside the view (Cargo's ancestor
+  `.cargo/config.toml` probing, O-16). It also cannot see a tool found
+  later on `PATH` than the checked prefix. These are consumer obligations,
+  caught after the fact by `--locked`-style gates, not before dispatch.
+  Gates without such a check can still rewrite a lockfile and stop
+  mechanically, as CB-08b did.
 * Direct-mode enforcement is the provider's own and not Coordinator-verified.
-* H-4 and H-5 may fail in qualification and force a design change in S4 or S6.
+* H-4 may fail if some Cargo subcommand needs a writable Cargo home. The
+  rule of <<target-store-selection>> would still hold, but Cargo would
+  need a different carrier for its store-selecting configuration. Examples
+  are a tracked `.cargo/config.toml` with a repository-relative store, or
+  an agent-side `--config` naming the store's file. Either changes S6 and
+  the guidance; the S6 probe finds this out first. H-5 may likewise force
+  a design change in S4.
 * H-6 may show a smaller benefit than expected; the investment is justified
   by O-1 and O-7 regardless, but the measurement could change priorities.
 
 [[decisions]]
 == Maintainer decisions
 
-D1 Direction:: Adopt alternative C -- one provider-neutral resource
-mechanism with three separated declaration sources -- as the target, or
-choose B as a smaller interim. Recommended: C.
+D1 Direction:: Adopt alternative C as the target: one provider-neutral
+resource mechanism with three separated declaration sources, and the
+store-selection rule of <<target-store-selection>> (the gates' environment
+is the reference, and the agent side is checked against it). Or choose B as
+a smaller interim. Recommended: C.
 D2 Declaration home and pinning:: Consumer Config (recommended), Consumer
 Request, or launch environment only; and whether the normalized declaration
 enters the execution envelope digest (recommended: yes).
