@@ -1,0 +1,193 @@
+authority_source: Maintainer ordered on 2026-12-05 a regular bug entry for the Codex
+  start failure under the provider boundary, including the target architecture direction;
+  fix after 0.1.0b3.
+commission_id: wfc-bugcodex-001
+durable_artifacts: {}
+evidence:
+- argv:
+  - make
+  - docs-render
+  name: docs-render
+  timeout_seconds: 900
+- argv:
+  - make
+  - test
+  name: task-check
+  timeout_seconds: 900
+guidance:
+  path: .wfc/governance/repository-policy.md
+  source_commit: 8432d48e66dfd637d3101c79832d128d32b4615d
+max_autonomous_hops: 1
+personas:
+  worker: Write the bug entry accurately from the given facts and repository sources,
+    documentation only.
+program:
+  id: simple
+  revision: v1
+schema_version: 1
+scope:
+- docs/backlog/BUG-WFC-CODEX-PROVIDER-STATE-UNDER-BOUNDARY.adoc
+- docs/backlog/README.adoc
+- docs/README.adoc
+- docs/ai_info/_ai_info.adoc
+task:
+  acceptance: The bug entry exists, is complete per the list above, honest about verification
+    state, registered where required; docs-render and the test suite pass; no other
+    file changed except what registering requires.
+  body: 'Create ONE regular bug entry docs/backlog/BUG-WFC-CODEX-PROVIDER-STATE-UNDER-BOUNDARY.adoc
+    (German, same structure and tone as docs/backlog/BUG-WFC-BOUNDARY-REVIEW-ARTIFACT-AND-NESTED-CLAUDE.adoc:
+    status, date, component, priority, scope of the ticket, short description, environment
+    and limits of the statement, effects, reproduction, experimental characterization,
+    confirmed causes, remaining hypotheses and open questions, target architecture
+    direction, acceptance criteria for the later fix, references). Register it wherever
+    backlog entries are indexed or catalogued so the repository''s doc catalog check
+    and tests stay green (find out how; do not invent an index). Documentation only.
+    Use ONLY the facts below and verifiable repository sources; mark what was not
+    verified. No fix, no code change.
+
+
+    ## Facts (Level-1 session 2026-12-05, runtime ce36e4b = main ce36e4bd)
+
+
+    Failure. During the consumer qualification (Code Breaker, boundary bubblewrap,
+    `robust@v1`, all phases `codex_cli`: implement gpt-6.1-sol, focused_review gpt-6.1-terra,
+    broad_review gpt-6.1-sol) Run RUN-11bb641a1eb1407fb1861dfe57d778eb, Hop H001,
+    the Codex hop exited 1 after seconds (evidence: invocation diagnostics INV-1bd7628402414ceca51ee64e8f600fe5;
+    see docs/warm_storage/post-beta-planning/consumer-qualification-ce36e4b.adoc).
+    Stderr: `WARNING: proceeding, even though we could not create PATH aliases: Read-only
+    file system (os error 30)` and `Error: failed to initialize in-process app-server
+    client: Read-only file system (os error 30)`. The started-signal reported the
+    provider as started; WFC classified `reconcile_required`/`quiescent_interruption`;
+    no commit. Host: Linux x86-64, bubblewrap /usr/bin/bwrap, codex-cli 0.172.0 (nvm
+    install, node v22.23.2), `WFC_BOUNDARY_AUTHENTICATION_PATH=~/.codex/auth.json`
+    (single file bound read-only at the same path). Earlier B qualification covered
+    only `--version` smokes, which do not initialize the app server, so the failure
+    was not visible before.
+
+
+    Cause in WFC. `CodexCliAdapter.argv` (src/workflow_coordinator/codex_adapter.py)
+    runs `codex --ask-for-approval never exec --ephemeral --json --color never --sandbox
+    workspace-write --model M -c model_reasoning_effort=R -c sandbox_workspace_write.network_access=true
+    --cd REPO --output-schema S --output-last-message O -`; the launch sets no environment
+    (plan.environment None). The boundary view (src/workflow_coordinator/execution_boundary.py
+    `_system_view_args`, `build_argv`) is read-only at root (`--remount-ro /`), with
+    only the private /tmp tmpfs (256 MiB cap), the external scratch, the provider
+    channel directory (writable for Codex) and staged grants writable; of the Codex
+    home only the single auth file is mounted (read-only), so `~/.codex` does not
+    exist as a writable directory.
+
+
+    Experiments (all run outside WFC with bwrap and a view that mirrors WFC: `--die-with-parent
+    --dev /dev --proc /proc --unshare-pid --new-session --ro-bind /usr /usr`, symlinks
+    for /bin /lib /lib64 /sbin, read-only /etc/resolv.conf /etc/hosts /etc/nsswitch.conf
+    /etc/ssl/certs /etc/passwd, `--tmpfs /tmp`, read-only repository and read-only
+    node installation tree, `--remount-ro /`; Codex args as WFC''s; a throwaway Git
+    repository outside /tmp as `--cd`; prompt "Reply with the single word OK. Do not
+    use any tool."; model gpt-6.1-terra reasoning low; about eight tiny live model
+    calls of a few output tokens each against the maintainer''s account; the user''s
+    real `~/.codex/auth.json` was only bound read-only, its sha256 prefix and mtime
+    were unchanged afterwards; token refresh was deliberately NOT exercised because
+    a refresh-token rotation could invalidate the real login):
+
+    . A (WFC-like: auth file read-only at ~/.codex/auth.json, no CODEX_HOME): reproduces
+    exactly the two stderr lines and exit 1. REPRODUCED.
+
+    . B (CODEX_HOME=/tmp/ch on the private tmpfs, auth.json bound read-only inside):
+    initialization succeeded, authenticated model call succeeded, result `OK`; stderr
+    only a non-fatal warning "could not create PATH aliases: Refusing to create helper
+    binaries under temporary dir /tmp (codex_home: /tmp/ch)".
+
+    . C (CODEX_HOME=$HOME/cx as a writable bound host directory, auth.json bound read-only
+    inside it): succeeded with an authenticated model call, without the PATH-alias
+    warning.
+
+    . D (HOME=/tmp/h on tmpfs, auth.json read-only at /tmp/h/.codex/auth.json, no
+    CODEX_HOME): succeeded.
+
+    . E (CODEX_HOME writable, NO auth file): initialization succeeded; the model request
+    failed with 401 Unauthorized (missing credentials), proving that init and authentication
+    are separate steps and that the credential file must be readable.
+
+    . Codex''s inner sandbox (`--sandbox workspace-write`) works nested inside the
+    WFC-like view; this is therefore not the cause. HOME unset with CODEX_HOME set
+    also worked.
+
+    . State volume: one trivial run created about 108 MiB in about 5,500 files in
+    the writable CODEX_HOME (sqlite databases for logs, state, memory and goals with
+    WAL files, models cache, installation id, skills, shell snapshots, tmp), although
+    `--ephemeral` is passed. This is a fresh home; it is close to the 256 MiB tmpfs
+    cap and was not measured on a real multi-turn hop.
+
+    . A first experiment series was invalid because of a setup mistake (repository
+    under /tmp hidden by the `--tmpfs /tmp`, giving ENOENT on `--cd`); it was discarded
+    and repeated; this is not a Codex finding.
+
+
+    Confirmed: (1) Codex needs a writable provider state directory (CODEX_HOME or
+    HOME/.codex) even for `exec --ephemeral`; (2) the current boundary view provides
+    none, which is the reproduced cause of the failure; (3) a read-only credential
+    file is sufficient for an authenticated call in these runs; (4) the inner Codex
+    sandbox and the rest of the minimal view are not the cause.
+
+    Not verified / open: whether a refresh of an expired access token succeeds or
+    fails gracefully with a read-only credential file, and whether a refresh could
+    rotate the credential; a real multi-turn hop with tool use and file edits under
+    the corrected view; actual state volume of real hops against the tmpfs cap; whether
+    persistent provider state (cache, memory) is wanted or must be forbidden; behavior
+    with other Codex versions; the Claude adapter''s own tolerance of the read-only
+    home (it worked in the qualification, cause not investigated here); whether the
+    PATH-alias warning under /tmp has functional consequences for tool use. Distinguish
+    in the entry three levels explicitly: successful provider initialization; authenticated
+    operation; token refresh.
+
+
+    Effect on usability. Under `boundary: bubblewrap` (the Code Breaker consumer config;
+    also the documented direction for B) the Codex adapter cannot execute a regular
+    hop. Claude under the same boundary works (Code Breaker CB-04 and CB-05 completed
+    with real Claude hops). Codex without the boundary is not affected by this bug.
+    No statement about other providers.
+
+
+    Target architecture (maintainer decision 2026-12-05; record it as the direction,
+    not as a design). The bug is to be fixed AFTER the 0.1.0b3 release. No short-term
+    Codex-specific workaround is wanted. Provider independence is a strategic WFC
+    architecture goal; in the long term further, possibly fundamentally differently
+    working provider adapters must be integrable. The solution should move toward
+    a defined interface through which an adapter declares its resource and environment
+    needs to the Provider Boundary. Resource classes to consider: provider executable;
+    provider configuration; credentials; temporary writable provider state; possibly
+    persistent provider state; required environment variables; consumer workspace.
+    The requirements are expressed declaratively or through a clearly defined contract.
+    The decision about admissibility and enforcement stays with the trusted WFC infrastructure
+    and its policy; an adapter must never grant itself permissions. Existing trust
+    and security guarantees of the boundary must not be weakened (see docs/backlog/FTR-WFC-EXECUTION-TRUST-BOUNDARIES.adoc,
+    the provider-executable B dossier docs/warm_storage/post-beta-planning/provider-executable-b/README.adoc
+    and the existing architecture decisions/ADRs on the Execution Boundary; find and
+    cite the relevant ones). The concrete design is later work. Cover the interplay
+    with credential handling (single-file read-only auth, WFC_BOUNDARY_AUTHENTICATION_PATH)
+    and name that a state directory must not become a side channel into credentials
+    or provider settings.
+
+
+    Acceptance criteria of the later fix (derive from the facts; include at least):
+    a regular Codex hop (implement and review phases) completes under bubblewrap with
+    Coordinator evidence and a real commit through the trusted path; initialization,
+    authentication and (if applicable) refresh behavior are separately qualified and
+    documented; no widening of existing boundary guarantees and no adapter self-granted
+    permissions; the state location is writable only for the invocation, bounded in
+    size and removed or not reused across invocations unless a policy says otherwise;
+    credentials remain read-only unless a documented refresh policy decides otherwise;
+    the solution is expressed through the provider-neutral contract, not through Codex-specific
+    code in the boundary; tests and an authenticated live qualification; documentation
+    and release notes updated.
+
+
+    References to include: the Run, the archive, docs/warm_storage/post-beta-planning/consumer-qualification-ce36e4b.adoc,
+    the friction log entry about Codex under the boundary, provider-executable-b/README.adoc,
+    code locations named above.'
+  escalation_default: Stop on genuinely necessary out-of-scope work.
+  title: 'Bug entry: Codex adapter does not start under the Bubblewrap Execution Boundary
+    (provider state)'
+  withheld_authority: No code, test or configuration change, no fix, no push, tag
+    or release, no Git mutation by an agent.
+work_item_id: WI-WFC-BUGCODEX-001
