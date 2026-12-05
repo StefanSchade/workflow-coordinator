@@ -1,0 +1,1371 @@
+= Evidence recovery v2: engineering post-mortem of the epic
+
+Maturity::  post-mortem record
+Authority:: informative; non-authorizing
+Updated::   2026-12-05
+Owns::      A critical assessment of the *engineering process* that produced
+evidence recovery v2 between 3 and 5 December 2026: the planning inquiries,
+the slices S-1, S-2, R-1 with its follow-ups, R-2, S-3, R-3 and S-4, the
+journal hardening, the provider-executable boundary B, the feature review, the
+fixes, the requalification, the integration into `main` as `ce36e4bd`, the
+runtime promotion and the Code Breaker consumer qualification. It decides
+nothing, accepts nothing and implements none of its own recommendations.
+
+The subject is how the work was done, not whether the feature is correct. The
+technical verdicts are owned by the review records beside this file, above all
+link:feature-review-fable.adoc[the feature review] and
+link:feature-requalification-fable.adoc[the requalification].
+
+== Executive summary
+
+* *The epic delivered in about 48 hours.* From the first planning Commission
+  (`1dee0e63`, 3 December 07:37) to the fast-forward of `main` to `ce36e4bd`
+  (5 December 07:45) the work ran through 25 Commissions and 79 Hops, one
+  Commission of five Hops (B-003) having run the evening before. `main` gained
+  115 commits, with 5,474 added lines under `src` and 10,435 under `tests`.
+* *Independent review earned its cost, mostly at one level.* The broad reviews
+  of the `robust@v1` Runs raised 15 blocking Findings, seven of them defects in
+  product code: two silent-data-loss races in the journal, an unbounded wait,
+  two ways to orphan an evidence process group, and two path-check defects in
+  the provider boundary. None of the seven was found by a deterministic gate,
+  and none by a focused review.
+* *The most severe defect passed every slice-level control.* B1 (a resume
+  after an engine kill fails for every committing Hop after the first) went
+  through an Opus Worker, four Opus broad reviews, two Sonnet focused reviews
+  and all gates of R-3 and S-4. It was found by a single-Hop Fable review that
+  the maintainer ordered ad hoc before integration. Without that order it would
+  have reached `main`.
+* *More than half of the review-loop Hops were rework.* Of 68 Hops in
+  `robust@v1` Runs, 40 came after the first broad review. Seven of the 14
+  correction rounds repaired only tests, documentation or a failing gate, and
+  each still cost a focused review and, usually, a renewed broad review.
+* *Agents could not run the test suite.* Nearly every Worker and reviewer
+  record states that `pytest` was absent from the agent shell. Workers
+  committed tests they had not run; reviewers wrote their own stand-ins. Two of
+  S-4's three blocking Findings and two correction rounds of B were plain test
+  failures.
+* *About half of the elapsed time had no Commission in progress.* Eight
+  windows of more than 70 minutes add up to roughly 19 hours. One is a recorded
+  Level-1 continuity gap; several coincide with maintainer decisions; the rest
+  cannot be attributed from the readable sources.
+* *Known debt had no owner.* The Operator Manual gap that became blocking
+  finding B2 was reported three times by slices as "outside scope" before the
+  feature review enforced it. It then took three Commissions to close.
+* *The headline capability has not run live.* No evidence failure, repair
+  loop, engine kill or Hop-completion recovery happened with a real provider,
+  and `robust@v2` was not used in the consumer qualification. B was promoted
+  with `--version` smokes only; the first authenticated Codex Hop under the
+  boundary failed.
+* *Two named sources could not be read.* The Level-1 handover document and the
+  evidence repository were outside this Hop's file-system view. Token usage of
+  the epic's Runs, the handover's content and any quota-driven pause are
+  therefore *not established* here. See <<method>>.
+
+[[method]]
+== Method and limits
+
+This section comes first on purpose: several questions of the task can only be
+answered in part, and the reader should know which before reading the answers.
+
+=== Sources read
+
+* Git history of this checkout: `git log` and its merge commits for the range
+  `478f65a3..8432d48e`, branch tips, the reflogs of `main`,
+  `wfc/evidence-recovery-v2` and the numbered Run branches, commit statistics
+  and commit trailers. All times are commit or reflog times in CET (+01:00).
+* `.wfc/governance/`: the `request.yaml`, `task.md` and `profile.yaml` of the
+  26 Commissions listed in <<runs>>.
+* The dossier `docs/warm_storage/post-beta-planning/evidence-recovery-v2/`:
+  decisions, implementation status, the persistence checkpoint (headings and
+  decision sections), every slice and review record, the feature review and
+  the requalification. The feature review, the requalification and the
+  verdict, method and finding sections of every review were read in full; the
+  long measurement sections of the slice reviews were read selectively.
+* `docs/warm_storage/post-beta-planning/provider-executable-b/`,
+  `consumer-qualification-ce36e4b.adoc`, the friction log
+  `wfc_level1_operator_friction_log.adoc` (entries 37 to 48 concern this epic)
+  and project-history chapter 20 under
+  `docs/cold_storage/project_history/post-0.1.0b1/`.
+
+=== Sources that could not be read
+
+* *`tmp/wfc-level1-handover-2026-12-04.adoc`.* `tmp/` is ignored by Git and
+  does not exist in this Run's worktree; the main checkout is outside this
+  Hop's file-system view. Section 5 is therefore built from indirect traces
+  and says so at each step.
+* *The evidence repository* `../workflow-coordinator-run-evidence` (archive and
+  any run ledger). The path is not visible from this Hop. Consequences: no
+  `run.json`, usage record, execution-evidence or gate result of any Run was
+  opened; token usage of the epic's Runs is unknown; the per-Hop model binding
+  is known only where a Commission record or the dossier states it; refused
+  starts that left no Git trace are invisible.
+
+=== How the numbers were derived
+
+Hops:: A Hop is counted from a commit whose subject carries a WorkItem and a
+Hop identifier. In `simple@v1` and `robust@v1` every completed Hop of this
+epic produced such a commit (the Worker's change or the review artifact), and
+the count agrees with the dossier wherever the dossier states one (five Hops
+for S-2, eight for the journal hardening). A Hop that was charged without a
+commit would be missing; none is recorded for the self-development Runs.
+Durations:: The interval between a Commission's `feat(commission)` commit and
+its last Hop commit. It excludes preparation before the commit and the final
+gates and archive after it. Because the trusted commit of a Hop precedes that
+Hop's evidence, the interval between two Hop commits contains the earlier
+Hop's gates and the later Hop's agent time.
+Unused checkouts:: A numbered Run branch that was created (reflog) and carries
+no commit of its own. Why it was abandoned is known only where a task text or
+the friction log says so.
+Findings:: Counted from the review records. "Blocking" is the reviewer's own
+classification. Run-local Finding identifiers in those records belong to their
+Runs; none is a Finding of this Run.
+Operator periods:: The change of Level-1 orchestrator is dated from three
+commit trailers and from the wording of the Commission records; see section 5.
+
+=== Limits
+
+* This is one reader's assessment produced in a single Hop without an
+  independent review of its own.
+* It was written by the same model family (Fable) that wrote the two
+  architecture inquiries, the checkpoint, the feature review and the
+  requalification, and it assesses those artifacts. Statements favourable to
+  them should be weighed with that in mind; the counts given allow a check.
+* No product code or test was executed. The only command run against the
+  repository besides Git inspection was the documentation render.
+* Causes are stated only where a source states them. Where two facts merely
+  coincide in time the text says "coincides", and where a reading is an
+  inference it is marked as one.
+* Samples are small. One epic, two operators, and at most a handful of Runs
+  per model assignment support observations, not rankings.
+
+== The epic in numbers
+
+=== Timeline
+
+[cols="2,5",options="header"]
+|===
+|When (CET) |What
+
+|3 Dec 07:37 to 09:23
+|Two single-Hop Fable planning inquiries (`ed38e77f`, `9a52304f`). The second
+reverses the first's advice to defer recovery.
+
+|3 Dec 13:20 to 15:58
+|Development branch `wfc/evidence-recovery-v2` created from `9a52304f`; S-1
+characterization in four single-Hop Commissions; the persistence checkpoint
+(`b06e75ed`).
+
+|3 Dec 17:19
+|Maintainer decision K1, a separate Hop journal, with a mandatory journal
+pre-check before R-2 (`0f1d7268`).
+
+|3 Dec 17:30 to 4 Dec 03:57
+|S-2, journal hardening, R-1 and its first follow-up on the C line; B-004 and
+B-005 in parallel on a line branched from `main`.
+
+|4 Dec 05:01 to 10:22
+|Three journal checkouts abandoned on a failing baseline; R-1 follow-up 004
+repairs the test oracle; journal read consistency accepted.
+
+|4 Dec, between 10:33 and 14:12
+|Change of Level-1 orchestrator (dated by inference, section 5). History
+chapter 20 written (`131bbab7`).
+
+|4 Dec 12:09 to 22:52
+|R-2, S-3, R-3 and S-4 in sequence. K3 to K6 taken provisionally for R-3 and
+ratified by the maintainer before S-4.
+
+|4 Dec 23:45 to 5 Dec 00:05
+|B merged into the C line (`d3db98c2`); Level-1 acceptance of B (`8819c1e9`);
+Fable feature review (`779de1d0`): not ready, B1 and B2 blocking.
+
+|5 Dec 03:27 to 06:02
+|Fixes (`e4b0da11`, accepted `878af035`), requalification (`7803d127`, one
+blocking documentation finding R1), R1 documentation fix (`ce36e4bd`).
+
+|5 Dec 07:45 to 09:13
+|`main` fast-forwarded `478f65a3` to `ce36e4bd`; runtime promoted; Code Breaker
+consumer qualification; record committed (`8432d48e`).
+|===
+
+=== Totals
+
+Measured from Git unless a source is named.
+
+* *Commissions:* 25 inside `478f65a3..ce36e4bd` (22 on the C line including
+  the history chapter, 3 for B), plus the qualification record and this
+  post-mortem afterwards. The plan named seven slices.
+* *Hops:* 79 inside that range: 11 in `simple@v1` Commissions and 68 in 14
+  `robust@v1` Runs. B-003 with five Hops ran on 2 December, before the window,
+  and entered the epic through a merge; 74 Hops fall inside the window.
+* *Shape of the 68 review-loop Hops:* 28 Worker Hops (14 implementations, 14
+  corrections), 14 focused reviews, 26 broad reviews (14 first, 12 renewed).
+* *Hop ceilings:* never reached. The highest use was 9 of 12 (B-004).
+* *Size:* 115 commits; `src` +5,474/-350 in 25 files; `tests` +10,435/-18 in
+  24 files; `docs` +15,566/-80.
+* *Elapsed:* 46 h 25 min from the first Commission commit to the last Hop
+  commit. A Commission was in progress for about 23 h 01 min of that (two
+  pairs of Runs overlapped, for 144 and 22 minutes). The remaining 23 h 24 min
+  are examined in section 2.
+* *Usage:* not available for any Run of the epic (evidence repository
+  unreadable). The only usage figures in the readable sources are the two
+  consumer Runs: output 16,492 tokens for CB-04 and 39,392 for CB-05
+  (`consumer-qualification-ce36e4b.adoc`).
+
+[[runs]]
+=== Commissions and Runs
+
+All WorkItem identifiers begin with `WI-WFC-`; the table shows the remainder.
+"Ceiling" is `max_autonomous_hops` of the Commission record. Models are given
+as worker / focused reviewer / broad reviewer for `robust@v1` and as the one
+worker for `simple@v1`. "n.r." means not recorded in a readable source; the
+Run evidence that would settle it could not be opened.
+
+[cols="4,2,5,1,5,4",options="header"]
+|===
+|WorkItem |Program, ceiling |Run |Hops |Outcome, tip commit |Models and where stated
+
+|`EVIDENCE-REDUCER-ARCH-001`
+|simple, 1
+|`RUN-a71f4de411414fb281565ef5ee1c9199`
+|1
+|Planning record, `ed38e77f`
+|Fable (Commission record)
+
+|`EVIDENCE-RECOVERY-002`
+|simple, 1
+|`RUN-d574310749ac49dca66ddfa36b9ad945`
+|1
+|Revised plan, `9a52304f`
+|Fable (Commission record)
+
+|`EVIDENCE-RECOVERY-S1-001`
+|simple, 1
+|`RUN-8d77a6e05e1a4c6e9451afc034f28d38`
+|1
+|Tests added, four gates passed, `cbed9f5c`
+|Sonnet High (dossier)
+
+|`EVIDENCE-RECOVERY-S1-REVIEW-001`
+|simple, 1
+|`RUN-3bab7057be604e86aae0543e0e75fd14`
+|1
+|Review: changes required on five counts, `6cd048d3`
+|Opus High (dossier)
+
+|`EVIDENCE-RECOVERY-S1-002`
+|simple, 1
+|`RUN-394318aa087e40e79dd9cc93e1482141`
+|1
+|Correction, `943a8d50`
+|Sonnet High (dossier)
+
+|`EVIDENCE-RECOVERY-S1-REVIEW-002`
+|simple, 1
+|`RUN-ba97b7333fe24aeaafa31185a8af98c2`
+|1
+|Review: accept with recorded limits, `8c43dafb`
+|Opus High (dossier)
+
+|`EVIDENCE-RECOVERY-CHECKPOINT-001`
+|simple, 1
+|`RUN-c39049a9d37540e897b6dd0569fb909b`
+|1
+|Persistence checkpoint, `b06e75ed`
+|Fable High (dossier)
+
+|`EVIDENCE-RECOVERY-S2-001`
+|robust, 12
+|`RUN-c99a78502a854e9aa70bd1ba65ad4b70`
+|5
+|Accepted `e79b1e44`; 1 blocking Finding
+|Sonnet High / Sonnet High / Opus High (dossier)
+
+|`EVIDENCE-RECOVERY-JOURNAL-001`
+|robust, 12
+|`RUN-44d787d525114b83bebea0033d191a92`
+|8
+|Accepted `be0931d8`; 2 blocking Findings
+|Sonnet High / Sonnet High / Opus High (dossier)
+
+|`EVIDENCE-RECOVERY-R1-001`
+|robust, 12
+|`RUN-4de1bdb22c0d45a2b081e9aa50a3c966`
+|8
+|Accepted `06692bb6`; 2 blocking Findings
+|n.r.
+
+|`PROVIDER-BOUNDARY-004`
+|robust, 12
+|`RUN-5df5e069b366485f8ebcc56fecc2c34a`
+|9
+|Accepted `2155e202`; 1 blocking Finding, 2 gate-driven corrections
+|n.r.
+
+|`PROVIDER-BOUNDARY-005`
+|robust, 12
+|`RUN-36fda330bc354f258a3ff734bd7e18a7`
+|2
+|Accepted `70f44fe5`; tests only
+|n.r.
+
+|`EVIDENCE-RECOVERY-R1-003`
+|robust, 12
+|`RUN-a3c1a4e417cd484ea462efda1ba07dce`
+|8
+|Accepted `d05122e8`; 1 blocking Finding
+|n.r.
+
+|`EVIDENCE-RECOVERY-R1-004`
+|robust, 12
+|`RUN-22dbb2539b8e4ddea5ff85dd7816d23b`
+|2
+|Accepted `fb0f0500`; test oracle only
+|n.r.
+
+|`EVIDENCE-RECOVERY-JOURNAL-005`
+|robust, 12
+|`RUN-5e604bfb3018426685f470009c3ba676`
+|5
+|Accepted `7a01977c`; 1 blocking Finding
+|n.r.
+
+|`PROJECT-HISTORY-005`
+|simple, 1
+|n.r.
+|1
+|History chapter 20, `131bbab7`
+|Opus (Commission record)
+
+|`EVIDENCE-RECOVERY-R2-001`
+|robust, 12
+|`RUN-22f11deae29b474b9f3970d231799934`
+|2
+|Accepted `f99b09c7`; no blocking Finding, 9 observations
+|Opus / Sonnet / Opus (Commission record); no focused review ran
+
+|`EVIDENCE-RECOVERY-S3-001`
+|robust, 10
+|n.r.
+|2
+|Accepted `9cdf8525`; no blocking Finding
+|Sonnet / Sonnet / Sonnet (Commission record)
+
+|`EVIDENCE-RECOVERY-R3-001`
+|robust, 16
+|`RUN-642cc80e3ce7473fa0a89c20d16641c5`
+|5
+|Accepted `aa682919`; 1 blocking Finding
+|Opus / Sonnet / Opus, reasoning high (Commission record)
+
+|`EVIDENCE-RECOVERY-S4-002`
+|robust, 16
+|n.r.
+|5
+|Accepted `35f38024`; 3 blocking Findings
+|Sonnet / Sonnet / Opus, reasoning high (Commission record)
+
+|`EVIDENCE-RECOVERY-FEATURE-REVIEW-001`
+|simple, 1
+|`RUN-42aec642ba5a4955974c96793a16dbf1`
+|1
+|Review: not ready; 2 blocking, 9 observations; `779de1d0`
+|`claude-fable-5-2`, reasoning high (Commission record)
+
+|`EVIDENCE-RECOVERY-FIXES-002`
+|robust, 16
+|`RUN-5e0c7d661ddc494cbcd9572b0e233a17`
+|2
+|Accepted `878af035`; 4 observations
+|Opus High worker and broad, Sonnet High focused (Commission record); no
+focused review ran
+
+|`EVIDENCE-RECOVERY-REQUAL-001` (Commission id `wfc-evidence-recovery-X`)
+|simple, 1
+|`RUN-94802cee708f45b38f42c2eef12f2557`
+|1
+|Review: ready after R1; 1 blocking, 7 observations; `7803d127`
+|`claude-fable-5-2`, reasoning high (Commission record)
+
+|`EVIDENCE-RECOVERY-R1FIX-001`
+|simple, 1
+|n.r.
+|1
+|Documentation fix, `ce36e4bd`
+|Sonnet (Commission record)
+
+|`PROVIDER-BOUNDARY-003` (2 December, before the window)
+|robust, 12
+|`RUN-235081cb8dbb4b49bb886666f4ade8ce`
+|5
+|Accepted by review `d10f855b`, deliberately not integrated; 3 blocking Findings
+|Sonnet High / Sonnet High / Opus High (Commission record)
+
+|`QUALREC-001` (after integration)
+|simple, 1
+|n.r.
+|1
+|Qualification record, `8432d48e`
+|Sonnet (Commission record)
+
+|`POSTMORTEM-001` (this record)
+|simple, 1
+|`RUN-6c0ebf7ec5114e62adcbd24b8e18fa98`
+|1
+|In progress when written
+|Fable (Commission record)
+|===
+
+Consumer Runs of the qualification, in the Code Breaker repository and
+recorded only in `consumer-qualification-ce36e4b.adoc`:
+`RUN-11bb641a1eb1407fb1861dfe57d778eb` (Codex on all phases; one Hop charged,
+`reconcile_required`, no commit), `RUN-d1507bfff6ac4ea7a5ab4fd61aa732f7`
+(CB-04, 2 of 12 Hops, completed) and `RUN-00b85bc051c749b78ec2948eb4604ab0`
+(CB-05, 2 of 12 Hops, completed), the two Claude Runs with Sonnet worker and
+focused reviewer and Opus broad reviewer.
+
+== 1. How WFC proved itself
+
+=== Defects stopped before integration
+
+The clearest value is the list of product-code defects that an independent
+broad review reproduced and blocked. Each was corrected inside the same Run.
+
+[cols="2,5,3",options="header"]
+|===
+|Run, Hop |Defect |Evidence
+
+|Journal hardening, `H002`
+|The new torn-tail repair truncated under a false premise that every appender
+holds the ownership lock; a concurrent, already acknowledged record could be
+removed silently.
+|`journal-broad-review.adoc`, B1; fixed `6acd59c4`
+
+|Journal hardening, `H005`
+|The size re-check added as the remedy still destroyed a concurrent record
+whenever the net length change was zero. Reproduced by execution.
+|`journal-broad-review.adoc`, B2; fixed `64a8a1d0`
+
+|R-1, `H002`
+|The new group cleanup ended in a wait without a bound, so an evidence command
+with an escaped descendant never returned and the per-command timeout was lost.
+|`r1-broad-review.adoc`, B1; fixed `b7887588`
+
+|R-1, `H005`
+|An engine interrupted by `SIGINT` disarmed the watcher and left the evidence
+group running, a regression against the pre-slice behaviour.
+|`r1-broad-review.adoc`, B2; fixed `3f5bf078`
+
+|R-1 follow-up 003, `H002`
+|The readiness handshake widened the unprotected window from 0.2 ms to 15 ms;
+four of four engine kills in that window orphaned the group.
+|`r1-followup-003-broad-review.adoc`, B1; fixed `bf950c0f`
+
+|B-003, `H002`
+|Checks applied to literal path strings, so a symlinked directory component
+defeated them; a reachable directory entry was wrongly refused.
+|`docs/reviews/wfc-provider-boundary-003-broad.md`, B1 and B3; fixed `bdb1642a`
+|===
+
+Two further catches belong here although they are not product-code defects:
+
+* The first S-1 review (`6cd048d3`) showed that two assertions of the
+  characterization tests could not fail and that three docstrings misdescribed
+  the mechanism. Since S-1 was the factual basis of the architecture
+  checkpoint, a vacuous characterization would have propagated into the design.
+* The journal read-consistency review (`eaeaab55`) showed that the test
+  presented as proof of the new lock stayed green with the lock deleted.
+
+=== Governance properties that mattered
+
+Acceptance was not integration:: B-003 had an accepting broad review, and the
+candidate was still not integrated, because that review's own non-blocking
+observation named a home-directory path case
+(`provider-executable-b/README.adoc`). B-004 then closed it. The same
+separation kept the whole C line off `main` until the feature review.
+Fail-closed starts:: The baseline probe refused to start the journal
+read-consistency Run on an intermittently failing baseline (task text of
+`wfc-evidence-recovery-r1-004`). No provider Hop was paid on a red tree, and
+the failure became its own Commission instead of being retried away.
+Coordinator-owned Git:: All 117 commits of `478f65a3..8432d48e` carry one
+author and committer identity, and every Hop commit names its WorkItem and Hop. This post-mortem's
+counts are possible only because of that; the B-004 review also states that no
+agent Git mutation occurred (`broad-review-004.adoc`, `H009`).
+Scope enforcement:: Workers reported needed changes outside their scope
+instead of making them (R-2, R-3 and S-4 each have a "reported, not made"
+section). The property held. Its cost is discussed in section 2, because
+nobody collected those reports.
+Stated limits:: Every review record has a section on what it did not
+establish. The B acceptance, for example, lists the missing authenticated live
+Hop as "nicht belegt" rather than leaving it to be inferred (`8819c1e9`).
+
+=== What only looks like it worked
+
+* *Accept verdicts on R-3 and S-4.* Both Runs converged quickly with small
+  Findings, and both carried B1. Convergence of a review loop measures
+  agreement between a Worker and a reviewer reading the same tests; it is not
+  a measure of correctness.
+* *"Unchanged `v1` programs."* The guard was a golden digest over the program
+  literals. Behaviour changed for every program (own session and process group
+  for evidence, a watcher with a 2-second readiness bound whose failure is a
+  terminal `error` under `v1`, journal writes on every Hop). The dossier said
+  "byte- und verhaltensidentisch" until the feature review corrected it (N8).
+* *The acceptance of B.* Its Commission asked for real provider smokes; what
+  ran were `--version` smokes. The first authenticated Codex Hop under the
+  boundary failed after promotion (friction entry 46).
+* *Recoveries.* The task asks where recoveries delivered value. No same-Run
+  recovery of any Run of this epic is recorded in a readable source. The
+  evidence here is absent, not thin.
+
+== 2. Problems, friction and inefficient loops
+
+=== Rework inside the review loop
+
+Forty of the 68 `robust@v1` Hops came after the first broad review: 14
+corrections, 14 focused reviews and 12 renewed broad reviews. The corrections
+fall into four groups.
+
+[cols="4,1,5",options="header"]
+|===
+|Cause of the correction Hop |Count |Where
+
+|Blocking Finding on product code
+|6
+|Journal `H003`, `H006`; R-1 `H003`, `H006`; R-1 follow-up 003 `H003`; B-003 `H003`
+
+|Blocking Finding on tests, proof or documentation only
+|5
+|S-2 `H003` (missing regression guards); journal read `H003` (test could not
+fail); R-3 `H003` (false module docstring); S-4 `H003` (word-budget guard,
+wrong assertion count, stale statements); B-004 `H003` (host-dependent test)
+
+|A `task-check` regression, not a reviewer Finding
+|2
+|B-004 `H005` (broken cross-file anchor, stale line limit) and `H007` (a
+fixture missing one `mkdir`, a one-line change)
+
+|Continuation after an accepting broad review
+|1
+|R-1 follow-up 003 `H006`, which implemented a non-blocking observation of
+`H005`. The records do not say why the Run continued; a failed gate at `H005`
+is the plausible cause under `robust@v1` and cannot be checked here.
+|===
+
+Three observations follow.
+
+* The one-line fixture fix in B-004 cost three Hops (`H007`, `H008`, `H009`),
+  and the gate failures surfaced one per round because the gate runs only at a
+  review phase. Friction entry 41 had described this cost shape two days
+  earlier; `robust@v2`, which this epic built, exists to remove it, and the
+  epic itself could not yet use it.
+* One correction round was caused by a reviewer. The size re-check that the
+  journal review recommended at `H002` was implemented at `H003`, accepted by
+  the focused review at `H004` and shown to be unsafe at `H005`
+  (`journal-broad-review.adoc`, B2). A reviewer's remedy received less scrutiny
+  than a Worker's change.
+* R-1 took 18 Hops in three Commissions and the journal work 13 Hops in two.
+  Together that is 31 of the C line's 52 review-loop Hops for the two
+  supporting mechanisms, against 14 for R-2, S-3, R-3 and S-4, which carry
+  about 10,000 lines.
+
+=== Agents without a test runner
+
+Workers and reviewers record the same limitation across the epic: "`pytest`
+is not installed in the agent shell and there is no network to install it
+from" (`r3-implementation.adoc`, `s4-implementation.adoc`, `s4-broad-review.adoc`,
+`focused-review-004.adoc`, both Fable reviews). Consequences visible in the
+records:
+
+* S-4's Worker committed an end-to-end test with a wrong count and a skill
+  budget guard that failed by 250 words; its implementation record nevertheless
+  described the scenario counts as verified (`s4-broad-review.adoc`, B-1, B-2).
+* Reviewers rebuilt test execution by hand. S-4's renewed broad review wrote a
+  throwaway `pytest` stand-in with fixtures and parametrization to run the
+  committed tests; R-3's Worker wrote an agent-local runner.
+* The feature review and the requalification executed nothing. B1 was a traced
+  path until the fixing Worker reproduced it.
+* The environment differed between Hops: the fixes broad review had network
+  access and built a scratch environment from PyPI. Reviews of equal standing
+  therefore rest on unequal evidence, and the records are the only place that
+  shows it.
+
+This is the single largest avoidable cost found. It converts deterministic
+facts into reviewer work and reviewer predictions.
+
+=== Unused checkouts, refused starts and operator slips
+
+[cols="3,2,5",options="header"]
+|===
+|Checkout or event |When |What the sources show
+
+|`wfc/evidence-recovery-r1-002`
+|4 Dec 00:34
+|Created, no commit; successor `-003` created 00:59. Cause not recorded.
+
+|`wfc/evidence-recovery-journal-002`, `-003`, `-004`
+|4 Dec 05:01 to 05:02
+|Created, no commit. The task of `r1-004` states that the full baseline of
+`JOURNAL-004` failed on a process-cleanup test and that one of five targeted
+repeats failed too; the task of `journal-005` names a second intermittent test.
+
+|`wfc/evidence-recovery-s4-001`
+|4 Dec 21:09
+|Created, no commit; `-002` created one minute later. Cause not recorded.
+
+|`wfc/evidence-recovery-fixes-001`
+|5 Dec 03:15
+|Created in the same minute as `-002`, no commit. Cause not recorded.
+
+|Commission id `wfc-evidence-recovery-X`
+|5 Dec 05:22
+|A placeholder left in the Commission id of the requalification. It is now
+permanent in `.wfc/governance/` and in the subject of `b29d0c56`.
+
+|Consumer checkout `code-breaker-cb04`
+|5 Dec
+|Execution flags given to `wfc request` instead of `wfc run`, and `cargo` not
+on `PATH`; the baseline probe refused and the checkout was spent (friction 45).
+
+|Consumer launch script
+|5 Dec
+|Written for `sh` with a bash array; failed before any lifecycle existed.
+
+|Codex consumer Run
+|5 Dec
+|One Hop charged, stopped after seconds with a read-only file system error
+under the boundary (friction 46).
+
+|Level-1 wait loop
+|5 Dec
+|A `pgrep -f` pattern matched the operator's own shell and a `pkill -f` ended
+it; a known anti-pattern that recurred (friction 48).
+|===
+
+Inside the epic's window that is six numbered self-development checkouts
+without a Commission. Whether each was *spent* by a refused start or merely
+abandoned is known only for the three journal checkouts. B-001 and B-002, two
+earlier attempts at B on 1 and 2 December, were lost to a failed post-commit
+verification of a temporary config copy and to a baseline that failed after a
+config migration (friction 39 and 42); they lie before the window.
+
+=== Tests that failed intermittently after acceptance
+
+Two tests added by accepted slices failed intermittently on later baselines:
+the process-cleanup test of R-1 and a torn-tail test of the journal hardening.
+Both had passed their gates at acceptance. The direct cost was three abandoned
+checkouts, one extra Commission (`R1-004`, two Hops) and the 2 h 29 min
+between the end of R-1 follow-up 003 and the start of `R1-004`. The diagnosis
+was done properly: the cause was the test's liveness oracle, not the product,
+and the correcting review states what the oracle still cannot show
+(`r1-followup-004-broad-review.adoc`). No slice had been asked to repeat its
+new real-process tests before acceptance.
+
+=== Idle time
+
+Between the first Commission commit and the last Hop commit, 23 h 24 min had
+no Commission in progress. Eight windows longer than 70 minutes account for
+about 19 hours of it; the ordinary gap between two consecutive Commissions was
+5 to 58 minutes.
+
+[cols="3,1,6",options="header"]
+|===
+|Window (CET) |Minutes |What the sources say about it
+
+|3 Dec 07:47 to 09:02
+|75
+|Between the two planning inquiries; the second was authorized on the basis
+of the first. Coincides with a maintainer decision.
+
+|3 Dec 09:23 to 13:32
+|249
+|Between the revised plan and S-1. Not attributed.
+
+|3 Dec 15:58 to 17:30
+|92
+|Checkpoint finished, K1 decided at 17:19. Coincides with a maintainer decision.
+
+|4 Dec 03:57 to 06:26
+|149
+|Run completed at 03:57 and integrated at 05:01; then the failing baselines.
+Partly friction 43's pattern, partly the intermittent tests.
+
+|4 Dec 06:49 to 08:33
+|104
+|Friction 43: the Run completed and was not followed up until the maintainer
+asked for status. Recorded as a Level-1 continuity gap.
+
+|4 Dec 10:05 to 12:09
+|110
+|Net of the 14-minute history Run. An R-2 baseline was interrupted at the
+maintainer's request (history chapter 20, operator account); the operator
+change falls in or near this window.
+
+|4 Dec 18:36 to 21:22
+|166
+|After R-3. K3 to K6 were ratified in this window. Coincides with a maintainer
+decision; otherwise not attributed.
+
+|5 Dec 00:05 to 03:27
+|202
+|After the feature review. The fixes were ordered by the maintainer on
+5 December. Coincides with a maintainer decision at night.
+|===
+
+A further 103 minutes passed between the last Hop commit and the fast-forward
+of `main`.
+
+*Quota-driven pauses.* The task asks for them. No readable source mentions a
+quota or rate limit for this epic. If any of the windows above was a quota
+pause, the handover or the operator sessions would show it; this record
+cannot.
+
+=== Status and debt that nobody carried
+
+* The dossier's status record stopped at `160ebe4b` (3 December 21:43). When
+  the feature review read it a day later, the README still said "offen" and
+  the status record said S-4 was awaiting review (N8). Both operators left it
+  stale.
+* The Operator Manual gap was reported by the S-2 review as a precondition for
+  any `main` integration (O1) and again by the R-3 and S-4 Workers as outside
+  their scope. No WorkItem owned it. It became B2, was fixed in part by the
+  fixes Commission, found incomplete by the requalification (R1) and closed by
+  a third Commission. The fixes broad review had asserted that no such passage
+  survived anywhere in the manual; the requalification showed that to be wrong.
+* The triple derivation of the reserved-route key was noted by the S-2 review,
+  again by the feature review, and left again with a stated reason.
+
+== 3. Performance of the review levels
+
+[cols="3,2,5,5",options="header"]
+|===
+|Level |Instances |Caught |Missed, or could not see
+
+|Baseline probe and in-Hop gates (`lint`, `format-check`, `task-check`,
+`docs-render`)
+|At every review Hop of 14 Runs; single gates on documentation Hops
+|Two `task-check` regressions in B-004; the intermittent baselines before the
+journal read-consistency Run. Reviewer-predicted, and gate-detectable, test
+failures in S-4 and B-003.
+|Every semantic defect. Intermittent tests at acceptance. A host-dependent
+test that is green where `node` lives under `/usr` (B-004, B1). Per-Hop gate
+results could not be read for this record.
+
+|Focused review
+|14
+|Nothing new. All 14 verdicts were accept.
+|Accepted the journal's size re-check, which the next broad review falsified.
+
+|First broad review
+|14
+|13 of the 15 blocking Findings, among them five of the seven product-code
+defects; many non-blocking observations (nine for R-2 alone).
+|B1, in R-3 and again in S-4. The cross-slice consequence of an observation it
+made itself in R-1 (below).
+
+|Renewed broad review
+|12
+|Two new product-code defects (journal B2, R-1 B2) and one newly bounded crash
+window (R-1 follow-up 003, `H008`).
+|B1, twice. In nine of twelve cases it confirmed the correction and added
+observations only.
+
+|Level-1 verification
+|Not countable
+|The decision not to integrate B-003; the manual resolution and gate run of
+the B merge (`d3db98c2`); the stated limits of the B acceptance.
+|Stale dossier status; the unowned manual debt; no check that R-3's kill tests
+covered a non-first Hop. What Level 1 verified per Run is not recorded, so
+this row is the thinnest of the table.
+
+|Fable feature review
+|1 Hop
+|B1 (high); B2 as an enforced condition; N1, N2 and N4, each a property that
+only exists across slices; the overstated `v1` claim.
+|The same two-classes statement in manual chapters 8 and 10. Executed nothing.
+
+|Fable requalification
+|1 Hop
+|R1; a false completeness claim in the fixes broad review; seven observations.
+|Unknown: nothing reviewed after it. Executed nothing.
+|===
+
+=== What each level saw that the others did not
+
+* *Gates* decided cheaply what they could decide. Their weakness in this epic
+  was placement, not coverage: under `robust@v1` they run after a reviewer has
+  already been paid, and the Worker cannot run them at all.
+* *Broad review* was the only level that found concurrency and process-lifetime
+  defects, and it found them by measurement: counter-runs against the pre-fix
+  tree, swept kill offsets, fuzzing. Where it only read (journal `H002`) it
+  recommended a wrong remedy; where it executed (`H005`) it corrected itself.
+* *The feature review* saw what no slice review was positioned to see. N1 is
+  the instructive case: the R-1 review recorded as a non-blocking observation
+  that a descendant surviving a normally completed command is not ended. That
+  was harmless when written. With R-3's liveness lock and S-4's `robust@v2` it
+  ends a Run at the next dispatch. Each slice review was right about its
+  slice; the defect lived in their sum.
+* *The requalification* showed that a review of fixes is not redundant with a
+  review of the feature: it found the residue that both the original review
+  and the Opus fixes review had missed, by searching for the statement in
+  other words.
+
+=== Why B1 was missed, and what that says about the loop
+
+B1 was in the path that the R-3 broad review names as read
+(`operator.py`'s pre-loop completion step and the HEAD exception in
+`_continue_existing_run`), and the review even left a minor observation on
+that function (NB-3). Four facts explain the miss better than reviewer
+quality does:
+
+* Both real-kill tests killed the first Hop, and the inter-Hop validation that
+  breaks the recovery is skipped for the first Hop. Worker and reviewers
+  reasoned from the same tests.
+* R-3 was one commit of 6,011 added lines in 21 files. Its first broad review
+  was committed 26 minutes after the implementation.
+* The plan named a kill during a review Hop as the case of largest value
+  (section 5.3), but no acceptance text turned that into a required scenario.
+* S-4's end-to-end suite reused the first-Hop shape, so the second pair of
+  reviews saw the same blind spot confirmed.
+
+=== Redundancy
+
+* *Focused review followed by renewed broad review.* For the seven corrections
+  that touched only tests, documentation or a failing gate, two reviewers
+  confirmed changes of between 1 and 35 lines. The focused level found nothing
+  in 14 instances. The renewed broad level justified itself twice in twelve.
+  The evidence supports questioning the pair for non-product corrections; it
+  does not support removing the renewed broad review after a product-code
+  correction, where both of its new defects were found.
+* *Reviewers predicting gates.* In S-4 and B-003 the broad reviewer derived by
+  hand that `task-check` would fail. The gate decides this for nothing.
+* *Not redundant:* the feature review against the slice reviews, and the
+  requalification against the fixes review. Each found something blocking
+  that the level before it had declared absent.
+
+One limit applies to this whole section. The final state `ce36e4bd` is the
+product of a single Sonnet Hop under `simple@v1` with gates and no independent
+review (8 files, +39/-28, including one line of the installable skill). A
+phrase search at that commit for the statements R1 named finds none left; that
+is an exploratory check made for this record, not a review.
+
+== 4. Architecture decisions, decomposition and model choices
+
+=== Architecture decisions, seen as process
+
+Characterize first, then decide:: Appropriate, and it paid twice. Both
+planning inquiries were code reading only and said so. S-1 turned their
+claims into tests, and the S-1 review forced those tests to be honest before
+the checkpoint relied on them.
+K1, a separate Hop journal with a mandatory pre-check:: The pre-check is the
+best-justified decision of the epic: the checkpoint predicted short writes and
+torn-tail loss from reading, and the hardening confirmed real loss paths and
+found two races in its own fixes. The price was 13 Hops and three abandoned
+checkouts before R-2 could start, for a prerequisite the plan had not listed.
+Whether one of the two rejected persistence models would have been cheaper
+was never tested; the sources cannot say.
+Write-only first (R-2), then read (S-3), then act (R-3):: A sound staging of
+exposure. R-2 could be accepted on the claim that nothing reads the file for a
+decision, which a reviewer verified by search. The staging also produced the
+one false contract statement that blocked R-3: the module still said
+"write-only for recovery" in the commit that made it readable.
+Bounded recovery and K4, no adoption:: Narrow and fail-closed, in line with
+the maintainer's guideline to prefer simple solutions with stated limits. The
+cost is a set of states that end in manual salvage (N6) and one that ends a
+`robust@v2` Run terminally because an evidence command left a process behind
+(N1, R5), while the skill recommends `robust@v2` as the preferred program.
+How often these occur in practice is unknown: nothing has run live.
+K3 to K6 decided late:: The checkpoint put K1 to K6 before the maintainer on
+3 December. Only K1 was decided. K3 to K6 stayed open for more than a day
+(26 to 29 hours, the ratification being dated only to a window); R-2 was built while K4 was open and recorded per-path commit-plan content for
+an adoption that K4 then ruled out. The feature review found it unread (N4)
+and the fixes removed it. R-3, the largest slice, was built on provisional
+readings (below).
+R-1's watcher and its readiness bound:: Demanded and accepted fail-closed in
+review. It also made every evidence command of every program depend on a
+second interpreter starting within 2 seconds, measured on an idle host (N3).
+An engine-wide behaviour change entered through a slice whose Commission said
+existing routing semantics must not change; that was true of routing and
+silent about behaviour.
+
+=== Decomposition
+
+* *Planned against actual.* Seven planned slices became 22 Commissions on the
+  C line. The unplanned ones are informative: two journal Commissions that the
+  K1 decision created, two R-1 follow-ups, and three Commissions after the
+  feature review. Process-lifetime and concurrency work was underestimated;
+  the feature's core was not.
+* *Independent starts.* R-1 and S-2 did not depend on the persistence choice
+  and were started before it was settled. B ran in parallel from `main`. Both
+  choices used waiting time well.
+* *Slice sizes.* S-3 added 832 lines and S-4 1,306; R-2 added 3,436 and R-3
+  6,011, each in one Worker Hop and one first review. R-3 combined the planner,
+  the completion path, a new Front Door recovery class, the liveness lock and
+  five test modules. It is the slice in which B1 arose and was missed.
+* *The late discovery of B2* was not a discovery. It was a known condition
+  that no slice's scope contained: S-4 owned the skill update, and the
+  Operator Manual was explicitly outside every slice.
+* *The late discovery of B1* cost little in Hops: four (fixes, its review,
+  requalification, R1 fix) against perhaps three had the R-3 review found it.
+  The real cost is that finding it depended on an unplanned step.
+* *Two lines, two merges.* The C line was branched from `9a52304f`, whose
+  ancestor `239a3b24` precedes six commits of `main` (a skill pass). B was
+  branched from `main` at `478f65a3` and first had to absorb the unintegrated
+  B-003 candidate through a merge (`e1ba99e4`); the whole B line was then
+  merged into C (`d3db98c2`). `main` received B and C only together, in one
+  fast-forward of 115 commits. The merge had one conflict, in the skill budget
+  test, because three lines of work had each added an allowance to the same
+  constants; Level 1 resolved it by hand and ran the gates itself. The cost
+  was small this time. The structural points are that B, accepted on 4 December
+  01:32, waited almost a day for C, and that S-4 edited skill files on a base
+  that lacked two other sets of skill changes. If "the doubled merge" refers
+  to an event recorded only in the handover, this record cannot see it.
+
+=== Model choices
+
+[cols="2,3,5",options="header"]
+|===
+|Model and role |Use in the epic |What the evidence supports
+
+|Fable, single-Hop analysis and review
+|Five Hops: two inquiries, the checkpoint, the feature review, the
+requalification. Between 10 and 21 minutes each.
+|High yield per Hop: the reversal on recovery, the journal defects predicted
+from reading, B1, R1. All of it without execution and without a review of the
+review. The feature review also missed R1's passages.
+
+|Opus, broad reviewer
+|Stated for S-2, the journal hardening, R-2, R-3, S-4, the fixes and B-003;
+not recorded for six Runs.
+|Found the measured concurrency and process defects. Missed B1 in four
+reviews. One wrong remedy (journal) and one false completeness claim (fixes).
+
+|Opus, Worker
+|R-2, R-3, the fixes.
+|First reviews with no or one documentation-only Finding on the two largest
+slices. B1 originated in an Opus Worker Hop, so a clean first review is not
+evidence of a clean slice.
+
+|Sonnet, Worker
+|S-1, S-2, the journal hardening, S-3, S-4, B-003; probably more.
+|Two correction rounds on the journal; three mechanical Findings on S-4, two
+of them unrun tests. Task difficulty and the missing test runner are
+confounded with the model; no ranking against Opus is supported.
+
+|Sonnet, focused reviewer
+|Where stated; 14 focused reviews in all.
+|14 accepts, no new finding. The role, not the model, is what the data
+questions.
+
+|Sonnet on all three roles
+|S-3 only.
+|Accepted in two Hops with no Finding; the feature review found nothing in
+S-3 either. One small slice; thin evidence in both directions.
+
+|Codex
+|Level-1 orchestrator for the first part; Level 0 only in the failed consumer
+attempt.
+|Nothing about Codex as Worker or reviewer can be said from this epic.
+|===
+
+Reasoning level was "high" wherever it is recorded, so the epic offers no
+comparison between levels. Cost against output can be expressed only in Hops
+and elapsed time; token cost is not available here. In those terms the five
+Fable Hops and the first broad reviews bought most of the defects, and the 26
+focused and renewed reviews bought two.
+
+One recording practice improved during the epic and is worth keeping: from
+R-2 onwards the `authority_source` of each Commission states which models were
+chosen and whether the maintainer or Level 1 chose them. For the six Runs
+before that the assignment cannot be reconstructed from the repository.
+
+== 5. The change of Level-1 orchestrator
+
+*The handover document could not be read.* What it contained or lacked is
+therefore not established by this record. The following is assembled from
+traces in the repository, and the dating itself is an inference.
+
+=== Dating
+
+* Friction entries 38 to 43 belong to a Level-1 session that entry 40 places
+  on a Codex host; entry 43, about the morning of 4 December, was committed at
+  08:25.
+* The first commit with a `Co-Authored-By: Claude Sonnet 5.5` trailer is the
+  history merge `f25089a4` at 14:12 on 4 December. Two more follow
+  (`d3db98c2`, `8819c1e9`). No earlier commit of the range has such a trailer.
+* From R-2 (commissioned 12:09) the Commission records use a new wording, "the
+  evidence-recovery self-development mandate (2026-12-04)" and later "standing
+  autonomy of 2026-12-04".
+* The R-2 checkout was created at 10:33, and history chapter 20 reports as
+  operator account that an R-2 baseline was interrupted at the maintainer's
+  request.
+
+The change therefore lies between about 10:33 and 14:12, probably before
+12:09. On that reading the first operator ran 15 Commissions with 54 Hops in
+about 27 hours and the second eight with 19 Hops in about 18 hours, followed
+by the integration and the consumer qualification. Which operator commissioned
+the one-Hop history chapter is not determinable; B-003 with its five Hops
+precedes the window.
+
+=== Continuity
+
+What carried the state across the change, as far as the repository shows, was
+not the dossier's status record, which had been stale since the evening of
+3 December. It was the review records, the Commission records and history
+chapter 20, whose cut-off (4 December 11:06) falls in the window and which
+labels a class of statements "operator account". Whether that chapter was
+written for the handover is not stated anywhere readable.
+
+No rework that the change itself caused is visible in Git: R-2 was
+commissioned on the checkout the first operator had prepared and was accepted
+in two Hops. That is weak positive evidence for the handover and nothing more.
+
+=== Observed differences
+
+[cols="3,4,4",options="header"]
+|===
+|Aspect |First period (Codex operator) |Second period (Sonnet operator)
+
+|Parallelism
+|Two pairs of overlapping Runs (C and B lines).
+|Strictly sequential.
+
+|Follow-up after a completed Run
+|Integration within 2 to 17 minutes after four Runs; 64, 80 and 92 minutes
+after three. The 80 coincides with the K1 decision; the 92 is friction 43.
+|Integration within 3 to 15 minutes after seven Runs; 153 minutes after R-3,
+which coincides with the K3 to K6 ratification.
+
+|Checkouts without a Commission
+|Four (one unexplained, three on a failing baseline).
+|Two, each replaced within a minute, unexplained.
+
+|Decisions taken without the maintainer
+|None recorded; friction 38, from the days before, records the opposite
+problem of asking too often.
+|K3 to K6 taken provisionally for R-3 because the maintainer was unavailable.
+
+|Recording of model choice
+|Not in the Commission records after the first few.
+|In every Commission record.
+
+|Recorded slips
+|Promise of unattended chaining that a finished turn cannot keep (friction 43).
+|Placeholder Commission id; flags on the wrong command; `sh` script with a
+bash array; `pkill -f` on its own shell (friction 45, 48).
+
+|Dossier status
+|Left stale after 3 December 21:43.
+|Left stale until the feature review named it.
+|===
+
+Both operators made errors; none damaged the product. The periods are not
+comparable as a contest: the first carried the low-level slices and the
+intermittent baselines, the second the large slices and the integration, and
+the mandate changed between them. The data supports two narrower statements.
+A long follow-up interval that no maintainer decision explains occurred twice
+in the first period (64 and 92 minutes) and not in the second. And the second
+operator both used its wider autonomy productively and stretched it once, as
+the next subsection shows.
+
+=== The provisional K3 to K6 decisions
+
+The dossier reserved these decisions for the maintainer in two places
+(`decisions.adoc`, "keine implizite Entscheidung über K3-K6";
+`implementation-status.adoc`, material architecture choices go to the
+maintainer). Level 1 nevertheless fixed all four for R-3 because the
+maintainer was unavailable, chose the narrowest fail-closed reading of each
+from the checkpoint's own recommendations, and required the Worker to record
+them as provisional. The maintainer ratified them unchanged three to six
+hours later. The outcome was good and the handling was transparent. As process it
+remains a reserved decision taken at Level 1, on which 6,011 lines were then
+built; had K4 been ratified differently, R-3 would have been the rework.
+
+=== What a fresh session visibly lacked
+
+Three entries of 5 December show knowledge that did not reach the second
+operator from any committed place: the consumer's operator notes existed only
+in a scratch file (friction 45); the boundary authentication path had to be
+reconstructed from a scratch script (friction 47); and a known process-matching
+anti-pattern recurred (friction 48). Whether the handover document mentioned
+any of them is not established. That they were not in a committed, per-consumer
+location is.
+
+== 6. Human interventions
+
+Assembled from the `authority_source` of the Commission records, the dossier,
+the friction log and history chapter 20. Interventions made only in
+conversation and not reflected there are missing.
+
+[cols="1,3,5,4",options="header"]
+|===
+|# |When |Intervention and what it decided |Assessment
+
+|1
+|3 Dec, morning
+|Authorized two documentation-only Fable inquiries, the second after reading
+the first. Decided to revisit the deferral of recovery.
+|Necessary. The reversal shaped the whole epic.
+
+|2
+|3 Dec, midday
+|Authorized S-1 as tests only, and separate independent reviews "with
+proportional model selection".
+|Necessary. The separate review caught the vacuous assertions.
+
+|3
+|3 Dec 17:19
+|K1: separate Hop journal; mandatory journal pre-check before R-2.
+|Necessary, and the highest-value technical decision. K3 to K6 were left
+open at the same moment; that part was avoidable.
+
+|4
+|3 Dec, evening
+|Authorized S-2, the journal work, R-1 and the B follow-up in parallel from
+`main`; decided not to integrate the B-003 candidate.
+|Necessary. The non-integration is acceptance and integration kept apart.
+
+|5
+|3 to 4 Dec, night
+|Authorized resolving "critical R-1 process cleanup and review concerns"
+(follow-ups 003 and 004).
+|Necessary for 004. For 003 a judgement call: it promoted non-blocking
+observations into an eight-Hop Run that introduced and removed a regression.
+
+|6
+|4 Dec, about 08:20
+|Asked for status; the completed Run had not been followed up (friction 43).
+|Avoidable. A human acted as the scheduler.
+
+|7
+|4 Dec, late morning
+|Had the R-2 baseline run interrupted; authorized the history chapter with
+Opus and no review.
+|Reason for the interruption not recorded.
+
+|8
+|4 Dec
+|Changed the Level-1 orchestrator; gave the self-development mandate and
+standing autonomy; chose the models for R-2, S-3 and R-3; later delegated
+model choice to Level 1 with the rule "Sonnet for less difficult work, Opus
+only as broad reviewer".
+|The delegation removed the repeated asking of friction 38. Its limits were
+not written where a Commission could cite them precisely.
+
+|9
+|4 Dec, between 18:36 and 21:22
+|Ratified K3 to K6, with a verbatim wording for K6.
+|Necessary. The timing was avoidable: after R-3, not before it.
+
+|10
+|4 Dec, evening
+|Ordered an independent feature-level review by Fable before any integration.
+|Necessary and decisive: it found B1. It was not part of the plan.
+
+|11
+|5 Dec, night
+|Ordered one joint fix Commission with a stated model assignment, followed by
+a Fable requalification.
+|Necessary. Coincides with a 202-minute wait.
+
+|12
+|5 Dec, between 05:37 and 05:53
+|Ordered that blocking requalification findings be fixed by regular
+Commissions under the standing autonomy.
+|Necessary once; a rule of this kind stated earlier would have made it
+unnecessary.
+
+|13
+|5 Dec 07:45
+|Integration of the line into `main` and promotion of the runtime, without an
+authenticated provider smoke as a precondition.
+|The dossier reserves integration for the maintainer; the readable sources
+record the fast-forward and attribute the smoke decision to the maintainer.
+The omitted smoke cost one charged Hop and left Codex under the boundary
+unqualified.
+
+|14
+|5 Dec, morning
+|Directed the consumer qualification without mixed-adapter Runs; ordered the
+qualification record and this post-mortem.
+|Necessary.
+|===
+
+Necessary by their nature were the architecture decisions (3, 9), the gates
+before integration (4, 10, 13) and the mandates (8). Avoidable in this epic
+were the status request (6), the late timing of K3 to K6 (3, 9), and the
+case-by-case orders (11, 12) that a standing rule for review findings would
+have covered. Intervention 10 deserves the opposite remark: it was necessary
+and it was luck that it happened, because nothing in the plan required it.
+
+== 7. Prioritized improvement options
+
+None of these is implemented or decided here. Priority reflects the cost or
+risk observed in this epic, not general merit.
+
+=== Priority 1
+
+[cols="1,4,6,3",options="header"]
+|===
+|# |Option |Why, from this epic |Area
+
+|1
+|Plan a feature-level acceptance from the start: a scenario matrix written
+with the architecture plan and owned by a WorkItem, and an independent
+whole-feature review as a scheduled step before integration.
+|B1 was found only by an unplanned review. A matrix "kill at a first and a
+non-first Hop, for Worker, review and repair Hops" would have failed in R-3.
+|Process, review design
+
+|2
+|Give Workers and reviewers a working test runner inside the Hop, for example
+a prepared read-only environment with the repository's test dependencies.
+|Unrun tests were committed; reviewers rebuilt `pytest`; reviews of equal
+standing rest on unequal evidence.
+|WFC product, operator setup
+
+|3
+|Qualify `robust@v2` live before recommending it: one consumer Run with a
+real provider that includes a failing gate, a deliberate engine kill and a
+`wfc resume`. Then use it for self-development.
+|The feature has never run with a real provider. Worker-phase gates would
+have removed the gate-driven rounds of B-004 and two S-4 Findings.
+|Qualification, process
+
+|4
+|Keep a debt ledger in the dossier: every "reported, not made" item of a Hop
+is entered by Level 1 with a named owning WorkItem before the next slice
+starts.
+|B2 was reported three times and owned by nobody; it then took three
+Commissions.
+|Process, operator notes
+
+|5
+|Make Level-1 continuity explicit: before yielding, record in a committed
+place which Run is active and what resumes the work; keep the handover in the
+repository, not under an ignored scratch path.
+|About 19 hours in long idle windows; friction 43; this record could not read
+the handover.
+|Skill, operator notes, monitoring
+|===
+
+=== Priority 2
+
+[cols="1,4,6,3",options="header"]
+|===
+|# |Option |Why, from this epic |Area
+
+|6
+|Require new real-process or timing-dependent tests to pass a stated number of
+repeats before acceptance, and have a refused baseline name the failing test.
+|Two accepted tests failed later; three checkouts and one Commission.
+|Review design, WFC product
+
+|7
+|Decide all questions a checkpoint puts to the maintainer together, or record
+for each an explicit default that Level 1 may apply and what must not be built
+on it.
+|K3 to K6 open for 29 hours; unread commit-plan content built and removed;
+R-3 built on provisional readings.
+|Process
+
+|8
+|Bound slice size by reviewability: split a slice that spans several seams, or
+give a large slice two review passes with different briefs (structure, and the
+crash or scenario matrix).
+|R-3: 6,011 lines, one review committed after 26 minutes, B1 inside.
+|Decomposition, review design
+
+|9
+|Re-examine the correction path for corrections that touch no product code:
+whether focused review and renewed broad review are both needed. Keep the
+renewed broad review after product-code corrections.
+|14 focused accepts with no finding; seven non-product corrections cost a
+reviewer pair each. An earlier, related proposal was deferred for good
+reasons (friction 19), so this needs a decision, not a shortcut.
+|Review design, WFC product
+
+|10
+|Treat a remedy proposed by a reviewer as a change to be proven like any
+other, and ask reviewers to mark whether a remedy was executed or only
+reasoned.
+|The journal's size re-check: recommended, implemented, accepted, falsified.
+|Reviewer guidance
+
+|11
+|For statements that enumerate programs or recovery classes, add a
+deterministic check or at least a mandatory repository-wide search by meaning,
+not by phrase.
+|The same stale statement class recurred in S-4 (B-3), B2 and R1 after
+friction 23 had already named the pattern.
+|Gates, Commission authoring
+
+|12
+|Commit a run ledger with the dossier: per Run the identifier, program, Hops,
+model binding per phase, usage and outcome.
+|Six Runs without a recoverable model assignment; no usage figure for any Run
+in the repository.
+|Monitoring, WFC product
+|===
+
+=== Priority 3
+
+[cols="1,4,6,3",options="header"]
+|===
+|# |Option |Why, from this epic |Area
+
+|13
+|Make an authenticated one-Hop smoke per adapter under the boundary a
+precondition of promotion, and qualify or fix Codex under Bubblewrap.
+|B accepted on `--version` smokes; first live Codex Hop failed (friction 46).
+|Qualification, WFC product
+
+|14
+|Keep per-consumer operator notes committed in the consumer repository:
+toolchain `PATH`, authentication path, one Run per checkout path.
+|Friction 45 and 47.
+|Operator notes
+
+|15
+|Integrate an accepted parallel line into `main` on its own when it is
+accepted, and branch a long-lived feature line from current `main`.
+|B waited a day for C; the skill budget conflict; one fast-forward of 115
+commits.
+|Decomposition
+
+|16
+|Separate the identity of a WorkItem from the attempt counter of its
+checkout, and have Commission preparation refuse an obvious placeholder id.
+|`JOURNAL-005` and `R1-004` are different tasks from `-001`; the id
+`wfc-evidence-recovery-X`.
+|WFC product, skill
+
+|17
+|State in the Commission, where it applies, that engine-wide behaviour changes
+must be listed separately from routing changes.
+|"Existing routing unchanged" was true and hid behaviour changes for `v1`.
+|Commission authoring
+
+|18
+|Use captured process identifiers for waits and kills at Level 1; state in the
+skill that execution flags belong to `wfc run`.
+|Friction 45 and 48.
+|Skill, operator notes
+
+|19
+|Produce a per-epic timeline (Commission start, last Hop, integration) as a
+by-product of integration.
+|The idle analysis above had to be reconstructed from reflogs.
+|Monitoring
+|===
+
+== What this record does not establish
+
+* The content and quality of the handover document.
+* Token usage, cost, or per-Hop gate results of any Run of the epic.
+* Whether any pause was caused by a quota.
+* The reason for four of the six checkouts without a Commission, and for the
+  continuation of R-1 follow-up 003 after its first accepting review.
+* Model bindings of six `robust@v1` Runs of the first period.
+* Anything about the feature's behaviour with a real provider.
+* Whether the improvement options are worth their cost; that is the
+  maintainer's assessment.
