@@ -6,6 +6,280 @@ and never edited afterward. See
 link:../developer_guide/ch04_release_management.adoc[release management]
 for the contract this file participates in (C4).
 
+== 0.1.0b3 -- planned
+
+This cycle continues the single beta line. Everything stated for `0.1.0b2`
+and `0.1.0b1` below stays in force unless this section says otherwise, and
+the
+link:../operator_manual/ch09_consumer_quickstart/01_quickstart.adoc#beta-limitations[consumer
+quickstart's limitation list] stays the detailed form of the limitations. No
+release date is set for this cycle. This section is release *preparation*: it
+records no acceptance and no release approval, and the gates and their owners
+stay in
+link:../developer_guide/ch04_release_management.adoc#release-gates[the
+release-management chapter].
+
+=== The closed program `robust@v2`: Worker-side evidence and bounded repair
+
+A third closed program, `robust@v2`, is now offered alongside `simple@v1`
+and `robust@v1` (`implement`, `broad_review`, `correct`, `focused_review`).
+Its topology is `robust@v1`'s, plus two bounded evidence dispositions on top
+of the unchanged admitted authority, phase scope and Coordinator-owned
+commit: both Worker phases (`implement`, `correct`) now carry their own
+trusted evidence, and a failed Worker-side gate routes into a
+Coordinator-reserved *repair* Hop of the same phase -- a further Hop,
+charged against the Hop budget, that re-runs the declared evidence sequence
+from the start rather than continuing a partial one; and all four phases
+(both Worker phases and both Review phases) declare
+`evidence_inconclusive: reconcile`, so a killed or signalled evidence
+command, or an engine that died while one ran, leaves the already-accepted
+Hop *pending* for one explicit `wfc resume` instead of discarding the
+agent's accepted result, review verdict and Finding deltas outright. See
+link:../operator_manual/ch02_commissioning/02_authoring.adoc#direct-v1-quickstart[the
+program description].
+
+`robust@v1` and `simple@v1` are unaffected in route, status and authority:
+their program literals stay byte-identical to the previous release, guarded
+by a golden digest, and `hop_completion_admitted` is false for both, so
+neither the repair Hop nor the new recovery class below is reachable from
+them. They are not *behaviour*-identical, though -- the engine-wide changes
+below reach every program: every Hop now writes Hop-journal records, every
+evidence command runs in its own session and process group with watcher
+coupling, an unconfirmed watcher is an `error` Observation classified
+`supervisor_setup_failed`, a timeout or signal carries the same bounded
+untrusted output tail, and the context for a failed gate's repair or retry
+is sourced from the journal after a restart rather than kept only in memory.
+
+=== A restart-stable Hop journal and the third `wfc resume` recovery class
+
+Every Hop now persists its validated accepted result and commit plan before
+Git is mutated, its observed commit, and each evidence Observation, to an
+append-only Hop journal before the engine's own further steps, hardened
+against short writes and a torn tail on either reader or writer side and
+serialized so a concurrent reader never observes a spliced file. No record
+restates a reduced route, status or Finding; two functions read it --
+`last_completed_evidence_observations`, projecting a Hop's last completed
+evidence attempt into its successor's prompt context, and `plan_hop_recovery`
+(the recovery class below). `wfc resume` now recovers *three* mechanically
+decidable classes instead of two: alongside the existing mechanical
+durable-artifact recovery and the quiescent post-dispatch interruption
+recovery, a third class, *pending-Hop completion*
+(`reconcile_reason: hop_completion_pending`, reachable either as that stop
+or, for an engine killed while evidence ran, from an `interrupted`
+classification with a durably journaled accepted Hop), finishes a Hop whose
+agent result was accepted and committed but whose evidence never produced a
+verdict. It is available only for a phase whose program declares
+`evidence_inconclusive: reconcile` -- today only `robust@v2`. `wfc resume`
+re-verifies the journal, the recorded result, live HEAD against the commits
+a record actually names, a clean worktree, unchanged Commission/execution-
+envelope/package identity and evidence liveness before acting, then charges
+the Hop if needed, runs at most one further complete evidence attempt (the
+allowance is three per Hop, counted from durable records so a crash never
+resets it) or reuses a recorded conclusive one, and reduces the Hop through
+the unchanged reducer; it invokes no provider and makes no commit.
+`wfc resume --preview` names the class and every command that would run
+again, and changes nothing. See
+link:../operator_manual/ch06_recovery/01_outcomes.adoc#hop-completion[the
+recovery-outcomes chapter].
+
+=== The evidence-command consumer contract
+
+Decisions K5 and K6 (maintainer-ratified 2026-12-04) are now a stated,
+normative contract at the point where evidence commands are authored: an
+evidence command need not be side-effect free, idempotent or deterministic,
+but it must be *restart safe* -- a re-run after interruption is permitted,
+leftovers of an earlier execution must not impair the meaning of the new
+check, and the returned result must be attributable to the checked
+candidate (example: a SonarQube analysis followed by a quality-gate check).
+No Commission field declares this and there is no `never_repeat` attribute;
+WFC cannot detect a violation. A re-run happens only under an explicit
+`wfc resume`, whose preview names every command that would run again, and a
+command is always run again *from the start*, never resumed mid-way.
+Separately, your command must leave no process behind: WFC manages only the
+processes it starts itself and cannot guarantee every descendant is dead; a
+process that outlives your command and keeps its inherited descriptor can
+refuse the next recovery of that Hop by name, and under `robust@v2`
+specifically it stops the *next* Hop's dispatch for a human with
+`stop_reason: evidence_process_may_still_be_alive` -- no provider invoked, no
+Hop charged, salvage the supported way on. A descendant that leaves the
+process group *and* closes the inherited descriptor is a stated, unclosed
+residual gap, not a guarantee. The evidence watcher that enables the
+engine-death coupling above must itself confirm armed within a fixed,
+untunable *2-second* readiness bound; failing that, the command is ended
+before it can run unprotected and is classified `error`/
+`supervisor_setup_failed` -- a host-capacity symptom, not a Commission
+defect, and it applies to every program and to the pre-launch baseline
+probe alike. See
+link:../operator_manual/ch04_evidence/01_acceptance.adoc#evidence-command-contract[the
+evidence-command consumer contract].
+
+=== Evidence observation fidelity and `evidence_inconclusive`
+
+Because `robust@v2`'s pending-Hop completion reduces an already-accepted
+Hop without invoking the provider again, an Observation produced this way
+does not carry everything a normal evidence run would have: where a Hop was
+ended by an engine kill while its evidence ran, a provider *did* run and
+whatever usage figures it would have reported cannot be recovered by anyone
+after the fact, unlike the ordinary "no provider ran" case the completion
+otherwise resembles. `evidence_inconclusive: reconcile` is a declared
+program attribute, not a Commission-level choice; `robust@v1` and
+`simple@v1` do not declare it, so an inconclusive gate remains their
+unchanged terminal mechanical stop.
+
+=== Provider executables under the Bubblewrap boundary
+
+Building on the existing opt-in `boundary: bubblewrap` Execution Boundary,
+an *ordinary* Claude or Codex installation under a version manager, a
+user-local `npm` prefix or a native per-user path (for example
+`~/.local/bin/claude`) now needs no operator action at all: WFC derives a
+narrow, read-only, automatically-checked executable grant from the already
+selected `--executable`/adapter binding itself, including a scripted
+entry's own shebang interpreter and, for an npm-installed launcher, its
+enclosing package directory -- never a general dependency walk, and never a
+whole home directory, `~/.local`, or a provider-configuration directory
+name. `WFC_BOUNDARY_PROVIDER_EXECUTABLE_PATHS` remains available for a
+nonstandard installation this derivation does not cover. Every checked
+identity fact is verified by dedicated tests (WI-WFC-PROVIDER-BOUNDARY-004,
+-005). Three accepted limits of this work stand as documented, informative
+record: there is no run-wide pinning guarantee across separate `wfc
+run`/`resume` invocations (a later invocation can pick up an updated
+installation at the same path); there remains a narrow time window between
+the last executable identity check and `exec`; and, until this cycle, no
+authenticated live provider Hop had exercised the boundary at all, only
+`--version` smokes. That third point is now partly closed: an informative,
+non-authorizing consumer qualification record reports two live Claude Code
+Hops reaching the boundary through the automatic narrow grant with no
+manual operator action (checkouts `code-breaker-cb04c`/`-cb05`, each
+completing 2 of 12 Hops with all four declared gates passing and no open
+Findings, fast-forwarded into that consumer's own `main`), while a live
+Codex Hop under the same enabled boundary did *not* start -- it exited 1
+with a "Read-only file system" error while initializing its own
+in-process app-server client, with only a single credential file mounted
+read-only -- so *Codex under the enabled Bubblewrap boundary is not
+qualified by this release*; whether a different authentication path or an
+additional writable grant would resolve it is unproven. Neither Run
+exercised an evidence failure, a repair Hop, an engine kill or a
+hop-completion recovery; `robust@v2` was not used in either. See
+link:../operator_manual/ch01_orientation/02_boundaries.adoc[the boundaries
+chapter] for the mount-category mechanics.
+
+=== Skill and Operator Manual updates
+
+The installed Agent Skill's `references/commission.md` and
+`references/stops-and-evidence.md` now name `robust@v2`, recommend it once
+a package's gates are reliable, state its stop table correctly for all
+three `wfc resume` recovery classes, and state that a failed Worker-side
+gate's repair is a further Hop charged against the budget whose evidence
+command runs again from the start, never resumed. The Operator Manual's
+chapters 2, 4, 6, 7, 8, 9 and 10 were corrected to the same facts, including
+two chapters (8 and 10) that a first correction pass missed and a
+subsequent documentation-only requalification caught and closed.
+
+=== Consumer Config format 2 is the only supported format
+
+A committed `.wfc/config.yaml` still at `schema_version: 1`, with
+`default_execution` keyed by role, is now refused outright with a named
+message pointing at
+link:../operator_manual/ch03_running/01_preparation.adoc#config-format-migration[the
+migration steps]; `schema_version: 2`'s phase-keyed binding is the only
+format WFC's Runtime accepts at this commit. This is exercised, not only
+asserted: the same informative Code Breaker qualification record above
+migrated a real previously-`schema_version: 1` consumer config
+behaviour-preservingly after hitting the refusal, and reports the refusal
+text as clear and sufficient. A consumer still on the retired format must
+migrate before using this Runtime.
+
+[[b3-limitations]]
+=== Known limitations of this planned beta
+
+The `0.1.0b2` limitations above remain in force except where this cycle
+changed them, as stated in the sections above: `wfc resume` now recovers
+*three* mechanically decidable classes rather than two, and a committed
+Consumer Config at the retired `schema_version: 1` is refused rather than
+accepted. The rest stands unchanged.
+
+This cycle adds its own limitations, carried over from the ratified
+decisions K3-K6 and from the provider-executable work above.
+
+*Crash-consistency boundaries (K3-K5).* Consistency of the Hop journal and
+the recovery it enables is claimed *only* for process death, never for a
+power loss: what is tested is the call order (bytes written, file `fsync`,
+directory `fsync`, before return), not an empirical power-loss guarantee.
+The Git durability policy is unchanged, so a journal record can still name
+a commit the repository has since lost; that state is *refused*, never
+adopted. Recovery never adopts a Git commit that no journal record names
+(decision K4) -- manual salvage is the accepted way on, and no adoption or
+post-commit code exists to make this a technical gap rather than an economic
+choice. "No evidence process is still alive" is proven by a process group
+plus a per-Run liveness lock, accepted with known limits (decision K5): WFC
+manages only the processes it starts itself, and a descendant that leaves
+the process group *and* closes its inherited descriptor is a stated,
+unclosed residual that recovery cannot see. K5 adds *no* containment or
+PID-namespace work of its own -- nothing further is killed, and no claim
+about descendants in general is made.
+
+*The three accepted limits of provider-executable B* (see "Provider
+executables under the Bubblewrap boundary" above): no run-wide executable
+pinning guarantee; a narrow time window between the last identity check and
+`exec`; and, now only partly closed, no authenticated live provider Hop
+qualified through the new recovery paths themselves -- the two live Claude
+Code Hops recorded this cycle reached the boundary and completed Hops, but
+neither exercised `robust@v2`, an evidence failure, a repair Hop, an engine
+kill or a hop-completion recovery, and the live Codex Hop attempted under
+the same boundary did not start at all.
+
+*Open non-blocking findings of the feature requalification* (R2-R8; none is
+a Run-local Finding ID, all are informative labels of the warm-storage
+requalification record):
+
+* *R2* -- an engine-side refusal of a pending-Hop completion is still
+  reported by the operator's printed summary as "mechanically recovered";
+  the reason is visible only in the engine's own error output.
+* *R3* -- if the dispatch loop raises right after a pre-loop Hop completion,
+  the written `operator-summary.json` describes the Run as it was *before*
+  that completion, although `run.json` and the printed classification are
+  correct.
+* *R4* -- the new conversion of a malformed Hop-journal record into
+  `JournalCorruptionError` (rather than a bare `KeyError`) has no dedicated
+  regression test.
+* *R5* -- the `evidence_process_may_still_be_alive` stop is terminal: no
+  recovery class continues a Run from it, and one manual sentence could be
+  read as if ending the leftover process alone were enough. The liveness
+  lock is probed once, at the instant of the next dispatch, so a descendant
+  that would have exited moments later ends the Run exactly like a daemon
+  does.
+* *R6* -- several new code comments describe what the code used to be
+  rather than its current behaviour.
+* *R7* -- a second, now-redundant completion entry point is no longer
+  exercised by any test.
+* *R8* -- remaining test gaps: no engine kill during a *resumed* attempt; no
+  test of an engine-side (rather than Front-Door) completion refusal; the
+  byte-identity test covers only the first-Hop/liveness-refusal shape; and a
+  failing archive or audit step after a resume would not fail the
+  end-to-end tests, which assert only the classification.
+
+*Dead ends that remain, with salvage as the way on* (named in the technical
+model and in
+link:../operator_manual/ch06_recovery/01_outcomes.adoc#hop-completion[the
+recovery-outcomes chapter]):
+
+* An engine that dies between a Hop's reduction and the retirement of its
+  dispatch marker, or between two Hops, leaves the Run `interrupted` with no
+  recovery class: the Hop is reduced and durable, but nothing resumes the
+  Run.
+* An engine that dies during the third and last allowed evidence attempt
+  leaves a pending Hop whose allowance is spent with no completed attempt to
+  reduce from; every `wfc resume` refuses it by name.
+* A Hop-journal write that fails *after* the commit charges the Hop as an
+  uncertain dispatch with a commit, which no recovery class resumes -- the
+  window decision K4 leaves open, and it applies to `robust@v1`/`simple@v1`
+  Runs too.
+
+No authenticated live provider Hop has exercised `robust@v2`'s own repair
+loop or pending-Hop completion at all; the live qualification facts recorded
+this cycle used `robust@v1` only. This beta's preparation records these
+limits honestly; it is not itself an acceptance or a release approval.
+
 == 0.1.0b2 -- (released)
 
 This cycle continues the single beta line. Everything stated for `0.1.0b1`

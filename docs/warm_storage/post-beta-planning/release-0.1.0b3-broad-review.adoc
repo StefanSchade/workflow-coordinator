@@ -1,0 +1,490 @@
+= Release documentation for 0.1.0b3 — independent broad review
+
+Independent, adversarial assessment of the committed 0.1.0b3 release
+documentation against the Commission's task and acceptance text, the
+governing sources it names, and the product at the review base HEAD. Every
+release-note and limitation claim was traced to code, dossier or
+qualification record. This record changes no product code, no test and no
+release-facing document.
+
+WorkItem:: `WI-WFC-RELNOTES-001`
+Run:: `RUN-45e8db0fa4504115a992fad4b6bcfd9a`
+Hops recorded here:: `H002` (first broad review, changes required);
+`H005` (renewed broad review of the whole product after the `H003`
+correction, accept)
+Baseline:: the Commission task and acceptance text;
+`docs/developer_guide/ch04_release_management.adoc` (C1-C7);
+the `0.1.0b2` section of `docs/release_notes/release_notes.adoc` as the style
+and structure precedent; the evidence-recovery v2 dossier
+(`decisions.adoc` K3-K6, `implementation-status.adoc`,
+`feature-review-fable.adoc`, `feature-requalification-fable.adoc` R1-R8);
+`provider-executable-b/README.adoc`; `consumer-qualification-ce36e4b.adoc`;
+the product at the review base HEAD
+Authority:: informative. This is a review record, not a contract. Finding
+state itself is dispositioned by the Coordinator.
+
+[[h002]]
+== Verdict — `H002`, broad review: changes required
+
+Invocation:: `INV-fdd727bdaabe4fdb8bffd7a38c50576f`
+Review base HEAD:: `fed49ac38d3d75189788cc1700be0b43562caa79`
+Under review:: `fbf2589b..fed49ac3` — `fed49ac3`
+(`docs/release_notes/release_notes.adoc` +270,
+`docs/operator_manual/ch09_consumer_quickstart/01_quickstart.adoc` +48/-4);
+2 files
+Findings:: one new blocking Finding (<<f-journal>>). No prior Finding exists
+in this Run.
+
+*Changes required.* The new `== 0.1.0b3 -- planned` section is complete
+against the Commission's enumerated content and limitation list, the
+`0.1.0b2` section is untouched, no version literal or code file moved, and
+the quickstart limitation list is updated in the detailed form the task
+asks for. One statement about the headline feature is false against the
+product and against the owning documentation, in the exact wording that an
+earlier blocking review finding removed from the code: the opening sentence
+of the Hop-journal section (<<f-journal>>). That is a reproduced violation
+of the acceptance criterion "honest limitations as above" and of the
+Commission's own escalation rule for a statement that cannot be verified
+from the sources, so it blocks on its own, small as the edit is.
+
+Everything else measured below holds. The non-blocking observations
+(<<observations>>) are offered for the same correction pass and do not gate.
+
+[[f-journal]]
+=== Blocking — the Hop journal is described as write-only, and as persisting an applied route and Finding deltas
+
+`docs/release_notes/release_notes.adoc:55-57`:
+
+____
+Every Hop now persists its accepted result, *applied route*, *Finding
+deltas* and evidence attempts to a *write-only*, append-only Hop journal
+before the engine's own further steps [...]
+____
+
+Three parts of that sentence are false at this commit.
+
+*It is not write-only.* `src/workflow_coordinator/hop_journal.py:22-56`
+states the opposite as the module's own contract ("What this is *not*, and
+what may read it [...] Two functions here read it"):
+`last_completed_evidence_observations` projects a Hop's last completed
+evidence attempt into its successor's prompt context, and
+`plan_hop_recovery` reads an interrupted Hop's records and returns the
+recovery plan for `wfc resume`. The first reader is engine-wide and program
+independent (`operator.py:786-806`, reached for every program), the second
+is the whole third recovery class. The release note's own next sentences say
+so -- "`wfc resume` re-verifies the journal, the recorded result [...]"
+(line 69) and "the context for a failed gate's repair or retry is sourced
+from the journal after a restart" (line 50) -- so the section contradicts
+itself in nine lines.
+
+This is not a fresh slip. "It is *write-only for recovery*. Nothing
+recovers, replays or re-runs from these records" was the wording of a
+blocking finding, B-1 of the R-3 broad review
+(`evidence-recovery-v2/r3-broad-review.adoc:183-210`: "All three statements
+are false in the commit that contains them"), and was corrected out of the
+module and its owning documentation by `b06ac117`. The release note
+reintroduces it on the release-facing surface. `r2-implementation.adoc`'s
+title still carries the term for the R-2 slice as it then stood; warm-storage
+provenance is not a source of current claims (`CLAUDE.md`).
+
+*It does not persist an applied route or Finding deltas.*
+`record_hop_accepted`'s own contract is explicit: "Nothing here is a
+reduction: no route, outcome disposition or Finding state is stored"
+(`hop_journal.py:932-933`), and the module docstring repeats it at lines 26-28
+("No record here restates a reduced route, status or Finding") and 53-56
+("It carries no verdict"). What is stored is the canonical bytes of the
+*validated candidate result* plus its digest, the commit plan, the observed
+commit and each evidence Observation. The agent's requested route and
+proposed Finding deltas exist only inside those opaque result bytes; naming
+them as separately journaled facts, and calling the route *applied*, asserts
+exactly the second-truth property the design refuses.
+
+*Why it blocks.* The task's acceptance is "changes and honest limitations as
+above"; its default escalation names "a statement that cannot be verified
+from the sources". This statement is contradicted by the sources, sits in the
+first sentence of the section describing this cycle's headline feature, and
+tells a consumer the opposite of what the recovery contract depends on. It
+carries no code risk and no scope question.
+
+*Minimal remedy.* Replace the clause with what the records hold and who reads
+them, for example: "Every Hop now persists the validated accepted result and
+its commit plan, the observed commit and each evidence attempt to an
+append-only, `fsync`-durable Hop journal before the step each fact precedes;
+nothing in it restates a reduced route, status or Finding, and exactly two
+narrow readers consume it -- the successor Hop's failed-gate context and
+`wfc resume`'s recovery plan." No other sentence of the section needs to
+move.
+
+[[measured]]
+== What was measured, and against what
+
+Every claim of the new section was traced. The table lists the source that
+settles it.
+
+[cols="4,3,2",options="header"]
+|===
+|Claim |Source checked |Result
+
+|`robust@v2` is a third closed program, `robust@v1`'s topology plus
+Worker-side evidence and `evidence_inconclusive: reconcile` on all four
+phases
+|`commissioning.py:151-215`, `291-314`
+|holds
+
+|`robust@v1`/`simple@v1` literals byte-identical to the previous release,
+guarded by a golden digest
+|`tests/unit/test_robust_v2_program.py:41-54`; `git diff v0.1.0b2..HEAD --
+commissioning.py` moves neither literal
+|holds
+
+|neither the repair Hop nor the third recovery class is reachable from
+`robust@v1`/`simple@v1`
+|`reducer.hop_completion_admitted:698-722`; no `evidence_failure_route` in
+either v1 literal
+|holds (see <<observations>> O3 on the predicate named)
+
+|engine-wide changes reach every program: journal writes, own session and
+process group with watcher coupling, `supervisor_setup_failed`, journal-
+sourced failed-gate context
+|`evidence.py:535,560-626`; `operator.py:786-806`;
+`technical_model/ch02_current_mechanics/03_reduction_git_evidence.adoc:525-535`
+|holds
+
+|three mechanically decidable recovery classes; pending-Hop completion with
+`reconcile_reason: hop_completion_pending`, admitted from the pending stop
+and from `interrupted`
+|`reducer.py:114`, `723`; `frontdoor/audit.py:223-228`;
+`ch06_recovery/01_outcomes.adoc:282-330`
+|holds
+
+|at most one further complete attempt; allowance three per Hop, counted from
+durable records
+|`reducer.COORDINATOR_MAX_EVIDENCE_ATTEMPTS_PER_HOP = 3` (`reducer.py:148`);
+`ch06_recovery/01_outcomes.adoc:325-330`
+|holds
+
+|K5/K6 evidence-command contract: restart safe, not necessarily side-effect
+free/idempotent/deterministic, no Commission field, no `never_repeat`, WFC
+cannot detect a violation
+|`decisions.adoc:56-100` (ratified 2026-12-04);
+`ch04_evidence/01_acceptance.adoc` anchor `evidence-command-contract`
+|holds, wording faithful to the ratified text
+
+|`evidence_process_may_still_be_alive` stops the *next* dispatch under
+`robust@v2`, no provider invoked, no Hop charged
+|`03_reduction_git_evidence.adoc:536-548`
+|holds
+
+|watcher readiness bound is a fixed, untunable 2 seconds; failure is
+`error`/`supervisor_setup_failed`; applies to every program and the baseline
+probe
+|`evidence_supervisor.WATCHER_READY_TIMEOUT_SECONDS = 2.0` (no env or
+Commission override anywhere in `src/`); `evidence.py:613-626`, `535`
+|holds
+
+|usage figures of an engine-killed Hop are unrecoverable
+|`03_reduction_git_evidence.adoc:560-570`
+|holds
+
+|automatic narrow executable grant: symlink chain, a scripted entry's
+shebang interpreter, an npm package's enclosing directory; no dependency
+walk, no home directory; `WFC_BOUNDARY_PROVIDER_EXECUTABLE_PATHS` remains
+the fallback
+|`operator.py:140-179`, `237-274`
+|holds
+
+|three accepted limits of B; two live Claude Hops reached the boundary, 2 of
+12 Hops each, four gates, no open Findings, fast-forwarded; live Codex Hop
+did not start (read-only file system), so Codex under the enabled boundary is
+not qualified; neither Run exercised `robust@v2`, a repair Hop, an engine
+kill or a completion
+|`provider-executable-b/README.adoc:19-55`;
+`consumer-qualification-ce36e4b.adoc:69-127`
+|holds, including the checkout names `code-breaker-cb04c`/`-cb05`
+
+|Consumer Config format 2 (phase-only) is the only format this Runtime
+accepts; format 1 is refused by name with migration steps
+|`frontdoor/config.py:241-270`, `46`; `git show
+v0.1.0b2:...config.py:196-197` shows format 1 was then the only accepted
+one, so the change belongs to this cycle;
+`ch03_running/01_preparation.adoc` anchor `config-format-migration`
+|holds; the real migration is `consumer-qualification-ce36e4b.adoc:42-51`
+
+|skill names `robust@v2`, recommends it once gates are reliable, states all
+three classes, and states the repair Hop runs evidence again from the start
+|`agent_skill/wfc/references/commission.md:50-51,145-162`;
+`references/stops-and-evidence.md:28,78,92,110`
+|holds
+
+|Operator Manual chapters 2, 4, 6, 7, 8, 9, 10 corrected, 8 and 10 by a
+later pass
+|`git diff --name-only v0.1.0b2..fed49ac3 -- docs/operator_manual/`;
+`ce36e4bd` touches ch08 and ch10; `feature-requalification-fable.adoc:149-199`
+(R1)
+|holds
+
+|R2-R8 as the open non-blocking findings of the requalification, none a
+Run-local Finding ID
+|`feature-requalification-fable.adoc:16-19,203-329`
+|holds; each of the seven summaries is faithful
+
+|the three dead ends with salvage as the way on
+|`ch06_recovery/01_outcomes.adoc:334-352`;
+`03_reduction_git_evidence.adoc:430-443,572-577`
+|holds, wording follows the manual
+
+|no release approval or acceptance claimed; heading is `== 0.1.0b3 --
+planned`
+|`release_notes.adoc:9-20,274-277`; `scripts/wfc_release_prepare.py:48,
+140-158` accepts exactly this heading shape for the later freeze
+|holds
+|===
+
+Scope and withheld authority also hold: the commit touches two documentation
+files only; `git show --stat fed49ac3` shows no `src/`, `tests/`,
+`pyproject.toml`, `scripts/` or workflow file, no version literal and no
+tag-pinned URL. The `0.1.0b2` section is byte-unchanged -- the diff is a pure
+insertion above it. The quickstart keeps the `{operator-docs}` standalone-link
+form in all four new links and its three new bullets point rather than
+restate. `README.md` was re-read in full against the product at this HEAD; no
+statement in it is wrong or missing for this beta, so leaving it untouched is
+correct.
+
+The stale-statement sweep the task asks for was repeated independently:
+`two recovery classes`, `two eligible stop classes`, `two mechanically
+decidable`, `two programs` and the v1-only program pair now appear in current
+documentation nowhere. The surviving hits are review records in
+`warm_storage/`, cold storage, and the dated 2026-11-27 implementation note
+in `docs/backlog/FTR-WFC-LEVEL1-OPERATOR-GUIDANCE.adoc:409`, which describes
+that date's state; none is a current claim.
+
+[[observations]]
+== Non-blocking observations
+
+These do not gate. O1 and O2 are worth the same edit pass as <<f-journal>>.
+
+O1 — `release_notes.adoc:191-192` points the wrong way.::
+"The `0.1.0b2` limitations *above* remain in force" -- the `0.1.0b2` section
+is *below* this one, as the same section's own opening correctly says
+("Everything stated for `0.1.0b2` and `0.1.0b1` below", line 12) and as the
+`0.1.0b2` section says of `0.1.0b1` (line 550, "the `0.1.0b1` limitations
+below"). A reader following the pointer lands in the b3 limitations instead.
+One word.
+
+O2 — "needs no operator action at all" is wider than the grant it is about.::
+`release_notes.adoc:127-130` is scoped by its colon to the executable grant,
+and "reaching the boundary through the automatic narrow grant with no manual
+operator action" (lines 147-148) renders the source's "ohne manuelles Grant"
+(`provider-executable-b/README.adoc:46-51`). But a boundary launch still
+refuses without a configured provider authentication location
+(`operator.py:232-236`), and the qualification record names exactly that as
+friction: `WFC_BOUNDARY_AUTHENTICATION_PATH` "was not set and not documented
+per consumer, and had to be reconstructed from a scratch script"
+(`consumer-qualification-ce36e4b.adoc:142-144`). "No manual executable grant"
+would be the supported claim.
+
+O3 — a code-level predicate name on the release surface.::
+`release_notes.adoc:42-45` explains consumer-visible reachability with
+`hop_completion_admitted`, an internal function, and attributes the repair
+Hop's unreachability to it; the repair Hop is in fact gated by the absent
+`evidence_failure_route` of the v1 literals. The conclusion (neither is
+reachable) is true. Naming the declared program attributes instead, as the
+rest of the section does, would be both accurate and readable.
+
+O4 — "accepted and committed" over-specifies one shape.::
+`release_notes.adoc:65-67`. A Hop that makes no commit records the same
+accepted fact with a null commit plan (`hop_journal.py:923-924`) and is
+equally completable. Minor.
+
+[[limits]]
+== Limits of this review
+
+No product code and no test was executed. The agent shell's system Python
+3.13 has no `pytest`, and nothing was installed or downloaded, so every
+statement above about behaviour is a traced path and every statement about a
+test rests on reading it. `python3 scripts/wfc_docs_render.py docs` was run
+here and reported 729 files rendered strictly, all passed, which confirms
+that the seven new cross-document anchors resolve; that is an exploratory
+agent-side check, not Coordinator-trusted evidence. `lint`, `format-check`,
+`task-check` and `docs-render` as trusted evidence are the Coordinator's own.
+
+This review judged documentation against sources. It does not accept the
+feature those sources describe, promote a Runtime, or approve a release.
+
+[[h005]]
+== Verdict — `H005`, renewed broad review: accept
+
+Invocation:: `INV-a893f4aabc4f4c9da890d6f89d219e55`
+Review base HEAD:: `afd015644ff1bd4ed55d4b519410bc40d25ec7be`
+Under review:: the whole product of this Run against its baseline, not only
+the last correction: `fbf2589b..afd01564` —
+`docs/release_notes/release_notes.adoc` (+274),
+`docs/operator_manual/ch09_consumer_quickstart/01_quickstart.adoc` (+48/-4)
+and the two review records of this Run
+Findings:: none. No blocking issue was reproduced at this HEAD, and no new
+blocking Finding is raised. `F001` is already resolved in the Run's
+authoritative Finding state (`H004`); this Hop adds no Finding delta.
+
+*Accept.* The authorized deliverables are complete and every claim in them
+traces to code, dossier or qualification record. The `0.1.0b2` section is
+byte-unchanged, no version literal, `src/`, `tests/`, `pyproject.toml`,
+`scripts/` or workflow file moved in any Hop of this Run, and the b3 heading
+is the exact shape `scripts/wfc_release_prepare.py` will freeze later. One
+*out-of-scope* gap in the Commission's fourth deliverable is reported below
+(<<o6>>) rather than fixed, because no phase of this Run may write the file
+it concerns; it does not violate any of the Commission's acceptance criteria
+and therefore does not gate.
+
+[[h005-reproduced]]
+=== What this Hop re-verified independently
+
+The `H003` correction, re-read against the sources rather than against
+`H004`'s record:: `release_notes.adoc:55-64` now states what the records
+hold (validated accepted result and commit plan before Git is mutated,
+observed commit, each evidence Observation), that no record restates a
+reduced route, status or Finding, and names the two readers. Each clause
+matches `hop_journal.py:14-19`, `:26-28`, `:29-34` and
+`record_hop_accepted`'s own docstring (`:932-933`), read here; the
+engine-wide reach of the first reader holds at `operator.py:786-806`. The
+words "write-only", "applied route" and "Finding deltas" (as journaled
+facts) appear nowhere in the section. `F001`'s gap no longer exists.
+
+The headline claims, re-traced at this HEAD rather than carried over::
+`robust@v2` is the third closed program with `robust@v1`'s topology plus
+Worker-side evidence on both Worker phases and `evidence_inconclusive:
+reconcile` on all four (`commissioning.py:151-216` against
+`_robust_template`, whose Worker phases carry `evidence: []`);
+`evidence_failure_route: evidence_repair` targets the same phase in both
+Worker phases; the repair Hop's "further Hop, charged against the Hop
+budget" is the manual's own wording (`ch02_commissioning/02_authoring.adoc:75`);
+`WATCHER_READY_TIMEOUT_SECONDS = 2.0` with no override in `src/`;
+`COORDINATOR_MAX_EVIDENCE_ATTEMPTS_PER_HOP = 3`;
+`hop_completion_pending` and `evidence_process_may_still_be_alive` exist as
+named constants (`reducer.py:114`, `:126`) and reach the audit projection
+(`frontdoor/audit.py:223-228`); the automatic executable grant is the
+resolved provider path plus the resources its own final target fixes,
+explicitly "never a general dependency resolver"
+(`operator.py:155-179`, `execution_launcher.py:148-169`); format 2 is the
+only Consumer Config format this Runtime accepts, format 1 refused by name
+with migration steps (`frontdoor/config.py:46`, `:241-270`).
+
+The three dead ends, the K3-K6 boundaries and the R2-R8 list:: each
+sentence was compared with its owning source --
+`ch06_recovery/01_outcomes.adoc:334-352` for the dead ends (all three match,
+including "it applies to `v1` Runs too"), `decisions.adoc` K3-K6 for the
+crash-consistency boundaries (including the ratified English wording of K6
+and its German summary "die Wiederholung geschieht ausschließlich nach
+ausdrücklichem `wfc resume`", which the release note renders faithfully),
+and `feature-requalification-fable.adoc:148-199,200-329` for R1-R8. The
+chapters-8-and-10 statement is R1's own finding, and `ce36e4bd` is the pass
+that closed it.
+
+The live-qualification facts:: `provider-executable-b/README.adoc:30-55` and
+`consumer-qualification-ce36e4b.adoc:69-127` confirm the two Claude Runs
+(`code-breaker-cb04c`/`-cb05`, 2 of 12 Hops each, four gates, no open
+Findings, fast-forwarded), the Codex attempt that exited 1 with "Read-only
+file system" while initializing its in-process app-server client
+(`code-breaker-cb04b`), and that neither Run exercised `robust@v2`, an
+evidence failure, a repair Hop, an engine kill or a completion. The release
+note claims no more than these records support and states the Codex
+non-qualification plainly.
+
+Scope, authority and gates:: `git show --stat` for all four Hops of this Run
+touches only files in the Commission's scope list; `README.md` is unchanged
+and correct (re-read in full: it carries no program list, no recovery-class
+count and no statement this cycle falsified, and its `v0.1.0b2` tag-pinned
+URLs and version literals are release-prepare's business, not this
+Commission's). `python3 scripts/wfc_docs_render.py docs` reports 731 files
+rendered strictly, all passed — an exploratory agent-side check only.
+
+[[h005-observations]]
+=== Non-blocking observations at this Hop
+
+O1-O4 of <<observations>> still stand unaddressed, since the `H003`
+correction was bounded to `F001`; they remain non-blocking. O4 is worth a
+downgrade: "accepted and committed" is the owning manual's own phrasing
+("whose agent result was accepted and whose commit was made",
+`ch06_recovery/01_outcomes.adoc:286-288`), so the release note is faithful
+to its source there even though the null-commit-plan shape also completes.
+
+O5 — "two live Claude Code Hops" counts Runs, not Hops.::
+`release_notes.adoc:150` and `:225`. The source records two *Runs*, each
+completing 2 of 12 Hops (`consumer-qualification-ce36e4b.adoc:100-127`), so
+the parenthetical "each completing 2 of 12 Hops" does not fit the noun it
+qualifies. The error understates the live exercise rather than overclaiming
+it, and the parenthetical makes the intent recoverable; "two live Claude
+Code Runs" is the supported wording.
+
+[[o6]]
+O6 — the fourth deliverable's sweep has one real miss, and it lies outside
+every phase's scope.::
+`docs/architecture.md` is current documentation in the authority index
+("Current system responsibilities and invariants ... documentation must
+agree with them", `docs/README.adoc:42-44`) and carries two statements this
+cycle falsified, of exactly the kinds the task names:
++
+--
+* `:10` — the execution envelope is "selected through an execution envelope
+  with role defaults and optional phase overrides". Execution selection is
+  phase-only now (`model.py:203`; `operator.py:600-614`, where the
+  role-keyed branch admits only the retired format-1 envelope "which no
+  Front Door command produces or launches any more"). This is the same
+  statement `ch01_orientation/01_model.adoc` was corrected for *in this
+  cycle*; it was accurate at `v0.1.0b2` and is not now.
+* `:37-50` — "The closed `simple@v1`, `direct@v1`, and `robust@v1` workflow
+  programs are implemented", with per-program descriptions and no
+  `robust@v2`. A stale program list, the task's own first example. ("The
+  three programs are hand-authored records under
+  `governance/workflow-programs/`" at `:52-53` remains true: that directory
+  holds `simple/v1`, `direct/v1`, `robust/v1` only, and `robust@v2` lives as
+  a Front-Door consumer-compiler literal.)
+--
++
+This is *not* fixable inside this Run: the Commission's scope is a closed
+list of nine files (`.wfc/governance/wfc-relnotes-001/request.yaml`) that
+does not include `docs/architecture.md`, and the Worker and correction
+phases share that same scope. Repository policy answers this case directly
+-- "report a needed change outside it instead of making it"
+(`docs/backlog/README.adoc`) -- and this record is that report. It is
+non-blocking here because no acceptance criterion of this Commission covers
+other documents, and because a correction Hop could do nothing with it but
+escalate. *Recommended before the b3 freeze:* widen this Commission's scope
+by one file, or open a small follow-up WorkItem for `docs/architecture.md`.
++
+Two further sites were already catalogued as out-of-scope stale role-keyed
+material by an earlier review
+(`docs/reviews/wfc-phase-model-choice-002-broad.md:114-120`) and are
+unchanged: `docs/backlog/FTR-WFC-UNUSED-ROLE-DEFAULT-TOLERANCE.adoc` and
+`docs/technical_model/ch04_target_and_alternatives/03_adr_closed_versioned_workflow_programs.adoc`.
+Backlog and ADR material is provenance and planning, not a current product
+claim, so they are named for completeness only. The research notes
+(`docs/research/ase_wfc_*.adoc`, "one of two closed programs") are dated
+option analyses, likewise not current claims.
++
+For the record, `H002`'s sweep statement ("the v1-only program pair now
+appear in current documentation nowhere", <<measured>>) was too strong;
+`docs/architecture.md:45` is such a site. The `H002` text is left as
+written, as review records are not rewritten; this paragraph is the
+correction.
+
+O7 — one pre-existing quickstart bullet reads as if nothing recovers
+mechanically.::
+`01_quickstart.adoc`, "*Incomplete recovery conveniences.* There is no `wfc
+continue`. A stopped Run is recovered manually ..." predates this cycle and
+was already a simplification under two mechanical classes; with three it is
+one step further from the manual. The Commission asked for the *new*
+limitations only, so this is explicitly outside what the task required and
+is noted for the next cycle, not against this candidate.
+
+[[h005-limits]]
+=== Limits of this Hop
+
+`pytest` and `ruff` are still absent from this sandbox and nothing was
+installed or downloaded, so no product test was executed here: every
+behavioural statement above is a traced read of the code at this HEAD. The
+Commission's required evidence -- `lint`, `format-check`, `task-check`,
+`docs-render` -- is prepared and executed by the Coordinator, and its
+results, not this record, are authoritative. This Hop changed only this
+review artifact. It accepts documentation against its sources; it does not
+accept the feature those sources describe, promote a Runtime, or approve a
+release.
