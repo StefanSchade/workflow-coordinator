@@ -1,0 +1,1283 @@
+= FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION -- Controlled Development Execution: Build, Test And Analysis Tools Inside The Provider Boundary
+:toc:
+:toclevels: 2
+
+Type:: future technical record -- a capability gap of the Provider Boundary
+and of the two provider adapters, with one shared mechanism proposed for it
+and for the Codex provider-state defect. It is a *consumer* of
+link:FTR-WFC-EXECUTION-TRUST-BOUNDARIES.adoc[the Execution Boundary umbrella
+record], not a slice of it, and it changes none of that record's decisions.
+Status:: *proposed, awaiting maintainer review.* This record is a proposal.
+Its integration into the repository is not a maintainer approval of the
+target architecture below; no design is accepted, no implementation is
+authorized and nothing described here as target is implemented.
+Current controlling source:: This record; see link:_open.adoc[the active-work
+manifest] for its current card and ordering.
+Next action:: The maintainer's review of this proposal and of the decisions
+in <<decisions>>. No agent action until then.
+Not authorized here:: Any implementation; any `src/`, test, script,
+`Makefile`, `.wfc/`, workflow, skill or configuration change; any new
+mount, environment variable or network grant; any change to the Codex
+adapter or a Codex-specific workaround; any Git sidecar work; any release
+activity; any weakening of the Execution Boundary, the `.git` mask, the
+trusted-Git write monopoly, scope or commit authority.
+Priority:: *high, Beta-4 line.* Ordered ahead of the planned Git-read sidecar
+(link:FTR-WFC-GIT-READ-MCP-SIDECAR.adoc[FTR-WFC-GIT-READ-MCP-SIDECAR]) by the
+maintainer's mandate of 2026-12-05 that commissioned this record. No release
+carries it and no schedule is set.
+Related defect:: link:BUG-WFC-CODEX-PROVIDER-STATE-UNDER-BOUNDARY.adoc[BUG-WFC-CODEX-PROVIDER-STATE-UNDER-BOUNDARY]
+-- its target direction (a provider-neutral declaration of an adapter's
+resource and environment needs, decided and enforced by trusted
+infrastructure) is the same mechanism this record proposes; see
+<<codex>>. That bug record does not yet link back to this one; the link is a
+follow-up for its owner.
+Date:: 2026-12-05
+Authored in:: `WI-WFC-CDX-FTR-001`, Hop `H001` (a documentation Commission's
+implementation Hop). Not independently reviewed at the time of writing.
+
+[[summary]]
+== Summary
+
+Workers and Reviewers under WFC regularly cannot run the build, test,
+formatting and analysis tools their own task needs. The evidence below shows
+three distinct reasons: development resources prepared for the gates (a
+Python virtual environment, a vendored Cargo home) are invisible or
+unreadable inside the provider's view; the view offers no
+writable place for build output except a small tmpfs and, for Claude only, a
+per-invocation scratch directory; and the environment the provider process
+receives differs from the gates' environment, by adapter. None of these is
+fixable today by configuration: no input of `wfc run`, the Consumer Config or
+the launch environment can make an additional host path readable to an
+agent, and the Codex adapter cannot even obtain its own writable state.
+
+The proposal is a *bounded, declarative resource provision*: one
+provider-neutral resource vocabulary (toolchains and dependency stores
+read-only; work areas and provider state writable, per invocation, bounded),
+one Coordinator-side resolver and validator, and three strictly separated
+declaration sources -- the maintainer's committed Consumer Config for project
+development resources, the operator's launch environment for host-specific
+paths, and adapter code for provider needs. WFC alone decides admissibility
+and builds both the Bubblewrap view and the provider-native sandbox settings
+from it. Coordinator evidence stays outside every agent-writable area and
+remains the only trusted evidence. The Codex provider-state fix becomes the
+first consumer of the shared mechanism.
+
+[[mandate]]
+== Mandate and goal
+
+Condensed from the maintainer's mandate of 2026-12-05:
+
+* Worker and Reviewer must be able to run, *inside their Provider Boundary*,
+  the build, test, formatting and analysis tools their development task
+  needs.
+* Functional goal: a Worker performs a regular local development cycle inside
+  *one* Hop -- implement, compile, test, analyse, correct -- and Reviewers can
+  perform their own technical verification.
+* The authoritative Evidence Gates stay independent and under WFC control.
+* It is explicitly *not* the goal to accept Worker-generated test results as
+  trusted Evidence or to replace the independent gates by self-qualification.
+* The goal is fewer avoidable external correction cycles and better
+  implementation and review quality.
+* A declarative resource provision is one possible direction, not a
+  predetermined decision; <<alternatives>> evaluates it against the others.
+
+[[evidence]]
+== Evidence base
+
+[[evidence-labels]]
+=== Sources and verification labels
+
+Every statement below carries one of these labels:
+
+Verified in repository:: checked by the author against code, documentation or
+records committed in this repository at base `8b9be069`.
+Verified in this Hop:: observed by the author inside the agent shell of this
+very Hop (WFC self-development, Claude adapter). Agent-side and therefore
+*not* Coordinator-trusted evidence; recorded because it is a direct
+observation of the defect class.
+Operator-reported:: reported by a consumer operator in the commissioning task;
+the underlying Runs and Evidence repositories are outside this repository and
+could not be checked here. Where a reported stop text or mechanism matches the
+code, that match is stated.
+
+[[observations]]
+=== Confirmed observations
+
+O-1 -- WFC self-development agents had no test runner (verified in repository)::
+The evidence-recovery engineering post-mortem records that nearly every
+Worker and Reviewer record of that epic states "`pytest` is not installed in
+the agent shell and there is no network to install it from"; Workers
+committed tests they had not run, Reviewers wrote throwaway `pytest`
+stand-ins, two of S-4's three blocking Findings and two correction rounds of
+B were plain test failures, and one Hop with network access built its own
+environment from PyPI, so reviews of equal standing rested on unequal
+evidence
+(link:../warm_storage/post-beta-planning/evidence-recovery-v2/engineering-post-mortem.adoc[post-mortem],
+"Agents without a test runner" and the executive summary, which calls it
+"the single largest avoidable cost found").
+
+O-2 -- the same defect, observed directly (verified in this Hop)::
+In this Hop the shell's `PATH` begins with the checkout's hook-prepared
+virtual environment (`<checkout>-scratch/venv/bin`, written by
+`scripts/wfc_prepare_checkout_env.sh` through `WFC_PREPARE_PATH_PREPEND`),
+yet `pytest` does not resolve, `python3` resolves to `/usr/bin/python3`
+without `pytest`, and a read of the scratch directory was refused by the
+provider ("Reads outside the working directories are blocked
+(permissions.blockReadsOutsideWorkingDirectories)"). Neither `ruff` nor
+`pytest` could therefore be run in this Hop, so this Hop's own lint and test
+checks were left to the Coordinator's gates. The repository's own Consumer Config declares
+no `boundary`, so this is `boundary: direct` with the Claude adapter's own
+sandbox settings in force (O-4).
+
+O-3 -- nested-namespace tests cannot run in a Worker Hop (verified in repository)::
+Friction entry 15 records that a Worker Hop could not run `bwrap` (no user
+namespaces), had a read-only `/tmp`, no network and no package installation,
+so it could not run the tests that carry a boundary slice
+(link:../warm_storage/post-beta-planning/wfc_level1_operator_friction_log.adoc[friction
+log]).
+
+O-4 -- the Claude adapter's generated sandbox settings (verified in repository)::
+`ClaudeCliAdapter._settings` (`src/workflow_coordinator/claude_adapter.py:239-264`)
+enables the provider sandbox with `failIfUnavailable: true` and
+`allowUnsandboxedCommands: false`, denies reads of `~/`, allows reads of the
+repository and of one invocation-scoped scratch directory, allows writes
+*only* to that scratch directory, and sets the permission
+`blockReadsOutsideWorkingDirectories`. No input of the adapter adds a further
+read or write path.
+
+O-5 -- no Front Door input declares an additional view path (verified in repository)::
+`wfc run` accepts `--repository`, `--config`, `--request`, `--target-dir`,
+`--execution-default`, `--execution-override`, `--executable`,
+`--hop-timeout-seconds` and `--yes`
+(`src/workflow_coordinator/frontdoor/lifecycle.py:2558-2585`); `wfc plan`
+has no mount option either (`frontdoor/plan.py:440-483`). The Consumer Config
+admits the keys `schema_version`, `repository_name`, `governance_dir`,
+`work_item_scope_ceiling`, `max_autonomous_hops`, `default_execution`,
+`evidence`, `phase_execution`, `boundary`, `hop_timeout_seconds` and
+`checkout_preparation_hook` and refuses any other
+(`frontdoor/config.py:295-310`). The operator's report that `wfc run` "offers
+no CLI to declare extra read-only mounts" is therefore confirmed.
+
+O-6 -- what the Bubblewrap view contains (verified in repository)::
+See <<current-view>>. In short: the generated system view (`/usr`, the `/bin`
+family, five `/etc` entries), the repository read-only with the phase's
+writable grants, a masked `.git`, a private 256 MiB `/tmp`, for Claude a
+per-invocation external scratch at `/tmp/s`, the provider channel, the
+operator's single authentication path and the provider executable grants.
+Writable host paths beyond the scratch and the channel are refused
+(`execution_launcher.py:738-742`).
+
+O-7 -- Code Breaker series on 0.1.0b3 (operator-reported)::
+All roles Claude Sonnet, `boundary: bubblewrap`, Consumer Config format 2.
+CB-08 (`RUN-c7549c22bbda4c32bf0cc6160aac3343`) stopped after `H001` because
+the operator-prepared vendored crates and `CARGO_HOME` in the checkout
+scratch directory were invisible in the view. CB-08b
+(`RUN-3da95b44b2cb4f35b5c69d1ad0447ea0`) stopped mechanically with
+"post-evidence worktree is not clean" after the gate's offline `cargo`
+wrote the `Cargo.lock` the Worker could not create, plus a real
+`clippy::collapsible_if` failure; its Broad Reviewer accepted code it could
+not compile. CB-08c was refused before launch because the baseline probe
+requires a gate-clean base. CB-08d (`RUN-eb93ebfd0e724c9e8fd6e00654ce3980`)
+completed only after the complete `Cargo.lock` was pasted into the task and
+the Worker wrote the `crossterm` backend without compiling it. CB-06 and
+CB-09 each needed two repair cycles for `fmt`/`clippy` findings. Where no
+third-party crate was needed, Workers ran `cargo fmt`, `clippy` and `test`
+inside the sandbox with task-supplied `CARGO_HOME=/tmp/s/cargo-home`,
+`CARGO_TARGET_DIR=/tmp/s/target`, an explicit linker variable and
+`CARGO_INCREMENTAL=0`, the toolchain being readable under `/usr/local`. CB-07,
+CB-08d and CB-10 completed in two Hops once the task told the Worker to run
+`fmt`/`clippy`/`test`. The stop text "post-evidence worktree is not clean with
+resolved submodules" matches `vertical.py:600`.
+
+O-8 -- ascii-engine on 0.1.0b3 (operator-reported)::
+In `RUN-d16f8444ff6f479e97c7aa20f96e8659` the Broad Reviewer could not run
+`cargo` ("sandbox denied, nobody to approve") and relied on the Coordinator's
+gates, which passed. For the gates, `cargo` was not on the default tool
+`PATH`; the operator exported the user's Cargo `bin` directory in the launch
+shell. The consumer's `boundary` setting is not stated in the report.
+
+O-9 -- Codex cannot obtain writable provider state (verified in repository)::
+The bug record's confirmed causes: Codex needs a writable `CODEX_HOME` or
+`HOME/.codex` even for `exec --ephemeral`; the view provides none; a
+read-only credential file suffices once such a location exists; a trivial
+run wrote about 108 MiB in about 5,500 files to its state directory
+(link:BUG-WFC-CODEX-PROVIDER-STATE-UNDER-BOUNDARY.adoc[the bug record]).
+
+O-10 -- Claude shells inside the boundary (verified in repository, status not re-verified)::
+link:BUG-WFC-BOUNDARY-REVIEW-ARTIFACT-AND-NESTED-CLAUDE.adoc[The boundary BUG
+record] recorded on 2026-11-29 that Claude Worker and Reviewer shells could
+not start inside the view of a linked worktree because the nested provider
+sandbox could not re-bind the masked `.git`. The current code masks a
+file-form `.git` with a read-only bind of `/dev/null` precisely so that a
+nested sandbox can bind it again (`execution_boundary.py:96-102`), and O-7
+reports Claude shells running `cargo` inside the view. That record's own
+status line still reads open; its closure is not this record's subject.
+
+O-11 -- gates run outside the boundary, with the launch environment (verified in repository)::
+Evidence commands are prepared from a snapshot of the Coordinator process's
+own environment (`operator.py:730`, `evidence.py:93-103`) and spawned on the
+host with that environment and the checkout as working directory
+(`evidence.py:559-565`), never through `bwrap`. The post-evidence observation
+reads `git status --porcelain=v1 --untracked-files=all`
+(`git_facts.py:532-553`), which does not report *ignored* paths;
+`vertical.py:592-601` turns tracked or non-ignored changes into the
+mechanical anomaly.
+
+O-12 -- the two adapters hand the provider different environments (verified in repository)::
+The Claude adapter reduces the environment to `PATH`, `HOME`, `USER`, `LANG`
+plus names from `WFC_CLAUDE_EXTRA_ENV_NAMES`, refuses `CLAUDE_CODE_*` and
+`TMPDIR`/`TMP`/`TEMP` there, and sets `TMPDIR`/`TMP`/`TEMP` to its scratch
+(`claude_adapter.py:54-60`, `:214-220`, `:353-360`). The Codex adapter passes
+no environment (`LaunchPlan(..., None, None)`, `codex_adapter.py:465-474`;
+`Popen` without `env`), so the Codex process inherits the Coordinator's
+*entire* launch environment.
+
+O-13 -- no network namespace (verified in repository)::
+The `bwrap` argument list has no network-namespace option
+(`execution_boundary.py:1161-1175`, `:1194-1287`). Network reach is governed
+by provider settings: the Claude settings' empty `allowedDomains` together
+with `WebFetch(domain:*)`, which the code comment says Claude merges into
+the Bash proxy allowlist (`claude_adapter.py:253-260`), and Codex's
+`sandbox_workspace_write.network_access=true` (`codex_adapter.py:428`), both
+decided in
+link:FTR-WFC-AGENT-PUBLIC-INTERNET-CAPABILITY.adoc[the public-internet record].
+
+O-14 -- Worker-phase gates already exist in `robust@v2` (verified in repository)::
+Since `0.1.0b3`, `robust@v2` runs trusted evidence after both Worker phases
+and routes a failure into a Coordinator-reserved repair Hop
+(link:../release_notes/release_notes.adoc[release notes], `robust@v2`
+section). That moves a `fmt`/`clippy` failure ahead of the review, but each
+repair is still a further charged Hop.
+
+O-15 -- a gate-side preparation mechanism exists (verified in repository)::
+`wfc prepare-checkout` runs the consumer's committed preparation hook, which
+may build a virtual environment or vendor dependencies into the checkout's
+scratch directory and declare `NAME=VALUE` lines; WFC owns `PATH` (through
+`WFC_PREPARE_PATH_PREPEND`) and `TMPDIR` and exports the rest in a sourceable
+launch-environment file for the baseline probe and the task-check
+(`frontdoor/prepare_checkout.py:1-31`, `:66-75`, `:239-258`). Nothing from it
+reaches the agent's view.
+
+[[causes]]
+=== Reconstructed causes
+
+C-1 -- self-development `pytest` (from O-1, O-2, O-4, O-15)::
+The virtual environment the preparation hook builds lives in the checkout's
+sibling scratch directory under the home directory. The launch environment
+puts its `bin` first on `PATH`, and the Claude adapter forwards `PATH`, but
+the adapter's generated sandbox settings deny every read under `~/` except
+the repository and the invocation scratch. The executable is named but
+unreadable. No WFC input can add a read rule. Confirmed for this Hop (O-2);
+for the post-mortem's Hops it is the consistent explanation, not separately
+re-observed.
+
+C-2 -- Code Breaker dependency case (from O-5, O-6, O-7)::
+The vendored crates were prepared on the host outside the view; `/tmp/s` is a
+fresh, empty per-invocation directory; the only host paths the view admits
+are the system view, the repository, the authentication path, the provider
+channel and the provider executables; and no Front Door or configuration
+input can add one. This is missing WFC functionality.
+
+C-3 -- the CB-08b stop chain (from C-2, O-11)::
+Without the dependency the Worker could not produce `Cargo.lock`; the gate's
+offline `cargo` created it in the checkout; the post-evidence observation
+saw a non-ignored untracked file and stopped mechanically; a continuation
+was refused because the baseline probe requires a gate-clean base. Every WFC
+step behaved as designed. The cause is C-2, plus the divergence C-5.
+
+C-4 -- repair cycles for `fmt`/`clippy` (from O-7, O-14)::
+For crates without third-party dependencies the toolchain was usable once
+the task text supplied environment variables. The two repair cycles of CB-06
+and CB-09 are therefore task wording and model behaviour, not missing
+functionality. What *is* missing is a durable home for those variables:
+they lived in task text, Commission by Commission.
+
+C-5 -- Worker and gate see different environments (from O-11, O-12)::
+Gates inherit the full launch environment (for example the operator's
+`CARGO_HOME`); a Claude Worker receives an allowlist; a Codex Worker receives
+the full launch environment but, under the boundary, without the paths it
+names. Identical commands therefore resolve differently on the two sides.
+
+C-6 -- Codex provider state (from O-9)::
+As confirmed in the bug record.
+
+[[hypotheses]]
+=== Unconfirmed hypotheses
+
+H-1:: The ascii-engine Reviewer's `cargo` failure (O-8) was caused by a
+toolchain under the home directory being unreadable (Claude's read rules in
+`direct` mode) or absent (not mounted under `bubblewrap`), or by a provider
+permission denial with prompts disabled. The consumer's boundary mode and the
+provider transcript are not available here.
+H-2:: The "no network to install it" part of O-1 is not explained: the
+accepted Claude configuration permits broad networking through the Bash proxy
+(O-13), and the post-mortem itself reports one Hop that had network. The
+cause of the difference is not established.
+H-3:: An agent-written *ignored* file inside a writable repository grant (for
+example a crafted bytecode cache next to a source file the Worker also
+controls, or a build-output directory) can change the outcome of a later
+gate, because the post-evidence observation does not see ignored paths
+(O-11). Not reproduced; it depends on each tool's cache validation.
+H-4:: Cargo can build offline with a *read-only* vendored source and a
+per-invocation writable `CARGO_HOME`, and then produces the same
+`Cargo.lock` as the gate's offline resolution against the same source. Not
+tested.
+H-5:: The Codex questions the bug record leaves open (token refresh with a
+read-only credential, a real multi-turn Hop, the real state volume) are
+answerable with the shared mechanism; not tested.
+H-6:: In-Hop build and test reduces correction cycles. CB-07, CB-08d and CB-10
+(two Hops each with explicit instructions) and O-1 suggest it, but task
+wording and model are confounded with it, as the post-mortem addendum notes
+for the evidence-recovery epic. The benefit must be measured, not assumed.
+H-7:: Claude Code runs Bash commands without a permission prompt when its own
+sandbox is enabled under the generated settings; O-7's Workers ran `cargo`
+that way, but the provider-side rule is not documented in this repository.
+
+[[classification]]
+=== What is missing functionality, and what is not
+
+[cols="3,2,4",options="header"]
+|===
+|Observed limitation |Category |Reason
+
+|Hook-built venv unreadable to the agent (O-1, O-2)
+|Missing WFC functionality
+|No input adds a read path to the generated provider settings or the view (C-1).
+
+|Vendored dependencies invisible; no lockfile; blind code (O-7)
+|Missing WFC functionality
+|No declaration interface for host resources (C-2, C-3).
+
+|Codex cannot start under the boundary (O-9)
+|Missing WFC functionality
+|No writable provider-state class (C-6).
+
+|Worker and gate environments diverge (C-5)
+|Missing WFC functionality
+|Environment composition is per adapter and differs from the gate's.
+
+|Rust std-only builds needed task-supplied variables (O-7)
+|Configuration home missing
+|Works, but only through task text; no durable declaration (C-4).
+
+|`fmt`/`clippy` repair cycles (CB-06, CB-09)
+|Task wording, skill content, model behaviour
+|The Worker was not told to run the tools; toolchain was usable (C-4).
+
+|`cargo` not on the gates' `PATH` (O-8, friction 45)
+|Operator configuration
+|The launch environment and preparation hook already cover it.
+
+|Boundary tests need nested user namespaces (O-3)
+|Inherent to nesting; out of scope
+|Resource provision cannot grant namespaces; those tests stay gate-side (NG-5).
+
+|Reviewer accepted blind code (CB-08b)
+|Model behaviour, enabled by the missing functionality
+|A Reviewer that cannot compile can only read; the record cannot separate the two.
+|===
+
+[[current-state]]
+== Current architecture state
+
+All references are to the repository at base `8b9be069` and were opened and
+read for this record.
+
+[[current-view]]
+=== The Bubblewrap view
+
+`execution_boundary.build_argv` (`execution_boundary.py:1194-1287`) assembles,
+in order:
+
+. the generated system view of `_system_view_args` (`:1161-1175`): `/dev`, a
+  fresh `/proc` in its own PID namespace, `/usr` read-only, `/bin`, `/sbin`,
+  `/lib`, `/lib64` as symlinks or read-only binds, and the read-only `/etc`
+  entries of `GENERATED_ETC_READONLY` (`:71-73`);
+. the repository read-only at its own path, then the staged views of writable
+  file grants and creation grants;
+. the `.git` mask (`/dev/null` for a file-form `.git`, a read-only tmpfs for a
+  directory);
+. the phase's writable directory grants and the private `/tmp` tmpfs capped at
+  `DEFAULT_TMP_SIZE_BYTES`, 256 MiB (`:65`, `:1251-1257`);
+. the provider channel, read-only or writable (Codex) (`:1258-1260`);
+. `readable_host_paths`, read-only at their own paths (`:1261-1262`);
+. the provider-executable entries, read-only, with their symlink chains
+  recreated (`:1263-1276`);
+. the external scratch bound at `EXTERNAL_SCRATCH_DESTINATION`, `/tmp/s`
+  (`:58`, `:1279-1280`);
+. `--remount-ro /` and `--chdir` into the repository (`:1285-1286`).
+
+`execution_boundary.validate` (`:376-624`) checks every category: bind
+sources must be repository subpaths mapped to their own path, never below
+`.git`; outside sources must not overlap the repository, the system roots or
+one another; the provider channel must not contain Run-state file names
+(`RUN_STATE_FILE_NAMES`, `:78-80`); provider-executable paths must be
+canonical and never the whole home directory, `~/.local`, or a reserved
+provider-configuration name (`RESERVED_PROVIDER_CONFIG_NAMES`, `:94`).
+`readable_host_paths` (`:509-527`) is the one read-only host category whose
+breadth WFC does not narrow; the Operator Manual states this as the
+operator's own responsibility
+(link:../operator_manual/ch01_orientation/02_boundaries.adoc#consumer-tool-environment[the
+boundaries chapter]).
+
+The grant is computed per Hop by `execution_launcher.derive_boundary_grant`
+(`execution_launcher.py:551-613`), called from `operator.py:1382-1392`:
+`readable_host_paths` is exactly the operator's `WFC_BOUNDARY_AUTHENTICATION_PATH`
+(`:598`; `operator.py:120-126`), the provider channel is a fresh
+per-invocation directory that must not pre-exist (`operator.py:1374`,
+`:1398-1404`), writable only for Codex (`:1388`). `BoundaryGrant` reserves a
+`writable_host_paths` field that `validate_grant` refuses outright
+(`execution_launcher.py:57-104`, `:738-742`). There is no network namespace
+(O-13).
+
+[[current-environment]]
+=== Environment, scratch and path resolution per adapter
+
+Claude (`claude_adapter.py:303-419`):: The adapter creates an
+invocation-scoped real scratch directory under the ambient `TMPDIR` (normally
+the prepared checkout's `scratch/tmp`), named from a hash of Run, Hop and
+invocation (`_external_scratch_dir`, `:280-283`; `_external_scratch_root`,
+`:82-98`), supersedes a leftover deterministically, and removes it after the
+provider exits (`:418-419`). Under the boundary it is bound at `/tmp/s` and
+`TMPDIR`/`TMP`/`TEMP` and the generated settings name `/tmp/s`
+(`:336-341`); without the boundary the settings name the real directory and
+`TMPDIR` a short symlink to it. The environment is the allowlist of O-12.
+Codex (`codex_adapter.py:432-516`):: No scratch directory, no environment
+reduction, no `TMPDIR` handling; under the boundary only the private `/tmp`
+and the writable provider channel are writable.
+Path resolution:: Inside the view every path is resolved against the view.
+A `PATH` entry or a variable naming an unmounted host path resolves to
+nothing. Under `direct` the provider's own sandbox decides readability
+(O-4). Repository and resource paths keep their host spelling in the view
+(path-identity mounting), so a virtual environment's absolute shebangs and
+`.pth` entries stay valid wherever their targets are visible.
+
+[[current-gates]]
+=== Where gates run and what they share with agents
+
+Gates are executed by the Coordinator on the host, after the Hop's trusted
+commit, in the checkout, with the launch environment (O-11). They are not
+confined; the umbrella record's slice map lists "confinement of trusted
+evidence commands" as explicitly not guaranteed. What agents and gates share
+today:
+
+* the checkout's tracked and non-ignored files: changed by agents only within
+  scope, committed by trusted Git, observed before and after evidence;
+* the checkout's *ignored* files (build output such as `target/`, bytecode
+  caches, tool caches): writable by an agent wherever a writable grant covers
+  them, not observed (H-3);
+* host-side stores the gates use (a Cargo home, a virtual environment):
+  invisible to agents under the boundary; under `direct` readable or not as
+  the provider sandbox decides, writable by the gates themselves.
+
+[[current-mechanisms]]
+=== Existing mechanisms that already provision development resources
+
+* `wfc prepare-checkout` and the committed preparation hook (O-15) --
+  gate-side only. The repository's own hook builds an offline virtual
+  environment in the scratch directory (`scripts/wfc_prepare_checkout_env.sh`).
+* `WFC_CLAUDE_EXTRA_ENV_NAMES` -- operator-chosen environment *names* for the
+  Claude provider; values come from the launch environment; no path becomes
+  visible.
+* Task text -- the Code Breaker operator's carrier for `CARGO_HOME` and
+  friends (O-7); durable only for one Commission.
+* `robust@v2` Worker-phase gates (O-14) -- trusted, but each failure is a
+  further Hop.
+
+[[current-lifetimes]]
+=== Resource lifetimes today
+
+[cols="2,2,2,2,3",options="header"]
+|===
+|Resource |Writable by agent |Lifetime |Decided by |Where defined
+
+|Private `/tmp`
+|yes, 256 MiB tmpfs
+|one invocation
+|WFC
+|`execution_boundary.py:65`
+
+|External scratch `/tmp/s`
+|yes, host disk, unbounded
+|one invocation, Claude only
+|Claude adapter
+|`claude_adapter.py:280-341`
+
+|Provider channel
+|Codex only
+|directory kept for archiving
+|WFC
+|`operator.py:1374`
+
+|Authentication path
+|no
+|host, operator-managed
+|operator
+|`operator.py:120-126`
+
+|Provider executables
+|no
+|host
+|WFC derivation or operator
+|`execution_launcher.py:148-178`
+
+|Phase writable grants
+|yes
+|Run (committed)
+|Commission scope
+|`execution_launcher.py:551-596`
+
+|Development toolchain or dependency store
+|--
+|--
+|*no mechanism*
+|--
+|===
+
+[[requirements]]
+== Requirements and non-goals
+
+=== Functional requirements
+
+FR-1:: A Worker in `implement` and `correct` can run the project's own build,
+test, formatting and analysis tools against its candidate inside the Hop,
+under `boundary: bubblewrap` and `boundary: direct`, with the Claude adapter,
+and with the Codex adapter once its provider state is solved.
+FR-2:: A Reviewer can run the same tools for its own verification, starting
+from a fresh writable area, without any repository write beyond its own
+artifact grant.
+FR-3:: Project-owned build artifacts that belong in the repository
+(lockfiles, declared generated sources) can be produced in the Hop and
+travel through the existing scope, CommitIntent and trusted-commit path.
+FR-4:: Third-party dependencies are available offline from a store the
+consumer prepared; the Worker and the gates resolve against the *same*
+declared store, so a gate does not rewrite what the Worker produced.
+FR-5:: Build output, caches and temporary files of agent-run tools go to a
+per-invocation writable area outside the repository, never into the
+checkout.
+FR-6:: Resources and development environment variables are declared once,
+durably, outside task text; `wfc plan` and `wfc run` show what each phase
+receives, and each invocation's resolved set is recorded.
+FR-7:: An unresolvable or inadmissible declaration is a named refusal before
+any provider dispatch, never a launch without the resource.
+FR-8:: One declaration serves both adapters and both boundary modes; adapter
+specifics stay in the adapters.
+FR-9:: WFC contains no Cargo-, `pytest`- or language-specific logic;
+language specifics live in the consumer's declaration and hook.
+FR-10:: A consumer that declares nothing sees no change at all.
+
+[[non-goals]]
+=== Non-goals
+
+NG-1:: Agent-run checks never become Evidence, never satisfy a gate and get no
+result-schema field. Agent summaries stay informative.
+NG-2:: WFC installs, builds, upgrades or pins no toolchain and builds no
+image; the consumer's hook and host do.
+NG-3:: No network grant, no network change and no online dependency
+resolution through WFC; network posture stays with
+link:FTR-WFC-AGENT-PUBLIC-INTERNET-CAPABILITY.adoc[the public-internet record].
+NG-4:: No writable cache shared across invocations (see D6).
+NG-5:: Tests that need nested namespaces, privileges, real providers or
+credentials (O-3) stay gate-side.
+NG-6:: No confinement of evidence commands; that is the umbrella record's
+deferred "trusted test-service boundary".
+NG-7:: No Git read inside Hops; that is
+link:FTR-WFC-GIT-READ-MCP-SIDECAR.adoc[the Git sidecar record].
+NG-8:: No container, VM, Nix or devcontainer platform.
+NG-9:: No change to scope, Finding, commit or Git authority.
+
+[[alternatives]]
+== Solution alternatives
+
+[[alt-a]]
+=== A -- Do nothing; skill and task conventions only
+
+Commission authors put environment variables, lockfiles and instructions
+("run `fmt`, `clippy`, `test` before hand-off") into task text, as the Code
+Breaker operator did. *Gains:* zero product change; it demonstrably helps for
+std-only crates (CB-07, CB-08d, CB-10) and is worth adding to the skill now.
+*Fails:* any resource outside `/usr` and the repository, which covers every
+third-party dependency and WFC's own `pytest` (C-1, C-2); Codex (C-6); and it
+keeps environment facts in per-Commission prose. *Verdict:* necessary interim
+guidance, not a solution.
+
+[[alt-b]]
+=== B -- Bounded extension of existing mounts and environment
+
+Add an operator variable in the style of
+`WFC_BOUNDARY_PROVIDER_EXECUTABLE_PATHS` (for example a list of further
+read-only paths), give Codex the Claude adapter's external scratch, and widen
+`WFC_CLAUDE_EXTRA_ENV_NAMES`. *Gains:* small, reuses `validate()` and
+`build_argv()` almost unchanged. *Fails:* authority would rest on the launch
+environment alone, unpinned by the Run's identity and invisible to
+`wfc plan`; no class semantics, so writable caches and read-only stores blur;
+no per-phase difference; `direct` mode (WFC's own self-development, C-1) stays
+uncovered because the Claude settings are not touched; Codex's full
+environment inheritance stays; every further need adds another variable.
+*Verdict:* its mount and scratch steps are the right *internal* building
+blocks and are reused by the target, but as an authority and configuration
+model it repeats the unrestricted shape of the authentication path.
+
+[[alt-c]]
+=== C -- Declarative resource provision under a trusted policy (recommended)
+
+A small, closed vocabulary of resource classes; declarations from three
+separated sources; one deterministic resolver and validator; composition into
+the view, the provider-native settings and the environment. Detailed in
+<<target>>. *Gains:* covers C-1 to C-6 with one mechanism; durable and
+reviewable; provider-neutral; Run-pinned; fails closed. *Costs:* one new
+optional Consumer Config key, a resolver, adapter changes and a real
+qualification effort. *Verdict:* recommended.
+
+[[alt-d]]
+=== D -- A general development-environment platform (rejected)
+
+WFC-managed containers or images, toolchain installation, language plugins,
+a dependency-resolution service with network, persistent shared caches.
+*Rejected* because it moves toolchain ownership from the consumer (whose
+hook already owns it, O-15) into WFC; needs privileged or networked
+components the boundary deliberately lacks; makes shared writable caches the
+default, which is the poisoning surface this record must avoid; multiplies the
+attack surface of trusted infrastructure; and serves needs no evidence shows.
+The mandate excludes a speculative universal platform.
+
+[[alt-e]]
+=== E -- A Coordinator-side build service answering agent requests (rejected for now)
+
+The agent asks a trusted service, outside its view, to run `cargo test`, in
+the shape of the Git sidecar. *Rejected for now:* the service would execute
+agent-authored project code with *more* authority than the agent -- the
+confused-deputy case the umbrella record warns about -- while its results
+would still be untrusted. Running the same code inside the agent's own view
+gives the agent nothing it does not already have. A trigger to revisit is a
+tool that genuinely cannot run inside the view.
+
+[[alt-summary]]
+=== Comparison
+
+[cols="3,1,1,1,1,1",options="header"]
+|===
+|Criterion |A |B |C |D |E
+
+|Third-party dependencies offline |no |yes |yes |yes |yes
+|WFC's own `pytest` in `direct` mode |no |no |yes |yes |yes
+|Codex provider state |no |partly |yes |yes |no
+|Durable, Run-pinned declaration |no |no |yes |yes |n/a
+|No new authority for agent-authored code |yes |yes |yes |no |no
+|Proportionate complexity |yes |yes |yes |no |no
+|===
+
+[[target]]
+== Target architecture (proposal)
+
+[[target-classes]]
+=== One vocabulary of resource classes
+
+[cols="2,1,2,2,3",options="header"]
+|===
+|Class |Mode |Lifetime |Declared by |Notes
+
+|Toolchain
+|read-only
+|host, operator-managed, may be reused
+|consumer (name, class) and operator (path)
+|Compilers, interpreters, linters, a prepared virtual environment.
+
+|Dependency store
+|read-only
+|host, operator-managed, may be reused
+|consumer and operator
+|Vendored crates, a wheelhouse, an offline registry mirror on disk.
+
+|Work area
+|writable
+|one invocation, empty at start, removed after
+|WFC, always present when development resources are declared; size from the consumer within a WFC maximum
+|Build output, tool caches, temporary files, per-tool homes (for example a
+per-invocation `CARGO_HOME`). Generalises the existing external scratch.
+
+|Provider state
+|writable
+|one invocation unless a later policy decides otherwise
+|adapter code
+|Codex's `CODEX_HOME`. Never declarable by a consumer.
+
+|Credential
+|read-only
+|host
+|operator (`WFC_BOUNDARY_AUTHENTICATION_PATH`), unchanged
+|Never declarable as a development resource, never named in development
+environment variables.
+
+|Development environment
+|--
+|one invocation
+|WFC base, adapter, consumer
+|Variables and `PATH` additions; values may reference the classes above.
+|===
+
+The existing categories -- system view, repository and scope grants, private
+`/tmp`, provider channel, provider executables -- stay exactly as they are;
+the vocabulary only names them alongside the new ones.
+
+[[target-sources]]
+=== Three declaration sources, one resolver
+
+. *Consumer Config (maintainer authority).* A new optional key names the
+  project's development resources by name and class, the launch-environment
+  variable that supplies each host path, the development environment
+  variables and `PATH` additions, the phases that receive them, and the work
+  area's size. It contains no host path. See <<authority-config>>.
+. *Launch environment (operator, host-specific).* The named variables carry
+  absolute host paths -- typically declared by the committed preparation hook
+  that prepared them for the gates (O-15), so gates and agents name the same
+  store.
+. *Adapter code (provider needs).* An adapter declares, in code, the provider
+  state, environment variables and credential placement it needs, limited to
+  the provider-state and environment classes.
+
+A pure resolver in the deterministic core turns the authorized declaration,
+the launch environment, the adapter declaration and the executing phase into
+one per-invocation resource plan: validated read-only paths, the writable
+areas to create, the environment and the `PATH` composition. Effects stay at
+the existing boundaries: the operator creates the areas, the launcher builds
+the view, the adapter writes provider settings.
+
+[[target-composition]]
+=== Composition into the view and into provider settings
+
+Under `boundary: bubblewrap`:: read-only resources become a new
+`BoundaryGrant` category, bound read-only at their own paths and validated
+like provider-executable entries (canonical components, no overlap with the
+repository, system roots, channel, credentials, staging root or one another,
+never the home directory itself, `~/.local`, or a reserved
+provider-configuration name). The work area is a Coordinator-created,
+invocation-scoped directory bound at a fixed destination -- the existing
+`/tmp/s` -- for both adapters. Provider state is a second such area at a
+destination the Codex slice chooses.
+Under `boundary: direct`:: the adapter translates the same plan into its
+provider-native settings: for Claude, `allowRead` for each read-only resource
+and `allowRead`/`allowWrite` for the work area in the generated settings; for
+Codex, the equivalent writable-root configuration of the installed version,
+to be established in its slice. Enforcement is the provider's here, as
+`DEC-WFC-009` already states for `direct`.
+Both modes:: the provider-native sandbox stays enabled inside the view, so a
+resource under the home directory must appear in both layers.
+
+[[target-environment]]
+=== Environment composition
+
+The Coordinator composes one environment per invocation for *both* adapters:
+a WFC base (`PATH`, `HOME`, `USER`, `LANG`, the scratch variables), the
+adapter's declared names, the existing `WFC_CLAUDE_EXTRA_ENV_NAMES` for
+compatibility, then the consumer's development variables. Values may refer to
+`+{work}+` and `+{resource:NAME}+` placeholders, which resolve to in-view
+paths. Names follow the preparation hook's rule (`[A-Z][A-Z0-9_]*`);
+WFC-owned and provider-owned names (`PATH`, `TMPDIR`, `TMP`, `TEMP`, `HOME`,
+`WFC_*`, `CLAUDE_CODE_*`, `CODEX_*`) and loader or runtime injection names
+(`LD_*`, `NODE_OPTIONS` and similar) are refused, because the composed
+environment reaches the provider process itself, not only its tools. The
+Codex adapter's inheritance of the full launch environment ends (D5).
+
+[[target-phases]]
+=== Implementation, correction and review Hops
+
+* `implement` and `correct` receive the declared resources and a fresh work
+  area; their repository writes stay their scope grants.
+* `broad_review` and `focused_review` receive the same read-only resources and
+  their *own* fresh work area. They never see a Worker's build output, so a
+  Reviewer's verification starts from the committed candidate.
+* A declaration may restrict its `phases`; by default every executing phase of
+  the program receives it.
+
+[[target-artifacts]]
+=== Lockfiles and other product-owned build artifacts
+
+A lockfile is an ordinary repository file. It is written only through the
+existing grants: an existing file through its staged view, a missing one
+through a creation grant, both only when `authorized_scope` names it
+(`execution_launcher.py:551-596`). WFC adds no implicit lockfile grant.
+Because the Worker resolves against the same dependency store as the gate,
+the gate finds the lockfile it would have produced and the post-evidence
+worktree stays clean (FR-4, H-4). A Commission that changes dependencies must
+put the lockfile in scope; that is skill guidance, and `wfc plan` already
+shows each grant.
+
+[[target-gates]]
+=== Relation to the gates
+
+Gates keep running on the host, after the trusted commit, with the launch
+environment, exactly as today. The new obligations are negative: a work area
+or provider-state area is removed before any evidence command of its Hop
+starts; no evidence environment refers to one; agents cannot write any store
+the gates read; and agent-written ignored state inside a writable repository
+grant is handled as D4 decides. A Worker's own test run changes nothing a gate
+consumes except through the committed, reviewed candidate.
+
+[[codex]]
+=== The Codex provider state: one mechanism, separate categories
+
+What the two share: a resource class (writable, per invocation, bounded),
+its lifecycle (Coordinator-created empty, never reused, removed), its
+destination handling in the view, environment variables that point into it,
+and the requirement that the trusted infrastructure decides and enforces.
+What stays separate: *who may declare* (provider state only by adapter code,
+development resources only by the consumer), *credentials* (their own
+operator category, never a development resource, never copied -- the
+2026-11-08 constraints of the umbrella record forbid copies and a blanket
+home grant), and *trusted evidence* (never consumes either area).
+
+Recommendation: *one mechanism*, not only one vocabulary. Two mechanisms for
+the same class would duplicate exactly the validation and lifecycle code
+whose correctness carries the security claim. The Codex fix additionally
+needs one new mount shape the development case does not: a read-only bind of
+the credential file at a destination *inside* the writable provider-state
+area (the bug record's variants B and D), or an equivalent the slice
+establishes. It is added as a constrained adapter-declared placement, not as
+a general non-path-identity mount.
+
+Ordering: the Codex fix is slice S4, the first consumer of the shared
+writable-area and environment slices S2 and S3, before the consumer-facing
+slices. It has the clearest acceptance list (the bug record's), proves the
+vocabulary on the provider that needs it most, and is independent of the
+Consumer Config schema work.
+
+[[security]]
+== Security model and invariants
+
+[[invariants]]
+=== Invariants
+
+I-1 No self-widening:: Every grant derives from the authorized Consumer Config
+(committed, cached with the Commission at authorization and pinned by the
+execution envelope), from the operator's launch environment, or from adapter
+code. Nothing derives from task text, agent output, a provider-writable
+location or the working tree at Hop time. An agent may escalate a
+prerequisite; it cannot grant one. An adapter can declare only the
+provider-state and environment classes.
+I-2 No implicit host directories:: Only declared paths become visible. Each is
+an existing, absolute, canonical path; none overlaps the repository, the
+system view, the Run state, the provider channel, the credentials, the
+staging root or another resource; none is `/`, the home directory itself,
+`~/.local` or a reserved provider-configuration directory. Violations are
+named refusals before dispatch.
+I-3 Read-only stores, ephemeral writes:: Every declared host path is bound or
+allowed read-only. Writable areas are only Coordinator-created, empty,
+invocation-scoped and size-bounded. `writable_host_paths` stays refused.
+I-4 No network change:: The mechanism grants and removes no network reach.
+I-5 Separation of categories:: Credentials, provider state, development
+resources and trusted evidence never substitute for one another; a
+development declaration naming the authentication path is refused; the
+composed environment never carries a credential variable by WFC's doing.
+I-6 Gate integrity:: Agent-writable areas are gone before evidence starts and
+are referenced by no evidence environment; agents cannot write a store the
+gates read; tracked and non-ignored changes go through scope and the trusted
+commit; ignored changes inside writable grants follow D4.
+I-7 Git, scope and commit authority unchanged:: The `.git` mask, the scope
+grants, the trusted commit and Finding authority are untouched; no resource
+lies in the repository.
+I-8 Traceability and recovery preserved:: The declaration enters the execution
+envelope, so `wfc resume` refuses a changed declaration as it refuses any
+envelope drift (`frontdoor/lifecycle.py:377-378`); the resolved set of each
+invocation is recorded in Coordinator-owned state outside the view; the Hop
+journal and the three recovery classes are unchanged, and pending-Hop
+completion, which invokes no provider, creates no area.
+I-9 Fail closed:: No silent fallback, neither to a launch without the
+resource nor to an unconfined shell.
+I-10 Untrusted agent results:: Agent-run results stay untrusted text (NG-1).
+
+[[threats]]
+=== Threats from *using* the resources
+
+Build and test tools execute project code. The table states what the design
+does about each use-time threat and what remains.
+
+[cols="2,4,3",options="header"]
+|===
+|Threat |Treatment |Residual
+
+|Build scripts, procedural macros, `conftest.py`, test plugins
+|Run inside the agent's view with the agent's authority: read-only stores,
+one ephemeral work area, the scope grants. They gain nothing the agent's
+shell does not already have.
+|The same code later runs in the *gate*, on the host, with the operator's
+authority, environment and network. Pre-existing; the umbrella record's
+indirect-execution threat model; NG-6.
+
+|Writes into shared caches
+|Shared stores are read-only to agents; caches go to the per-invocation work
+area; no cross-invocation writable cache (NG-4).
+|Gates may write their own host caches while running agent-authored code
+(pre-existing).
+
+|Poisoned caches or lockfiles
+|A lockfile is a tracked file: scope, review, trusted commit; the gate
+re-resolves against the trusted store.
+|A gate with network and without `--offline`/`--locked`-style flags may
+follow a source the lockfile names; consumer gate design, stated in guidance.
+
+|Planted ignored files in the checkout
+|D4: refuse, purge or report agent-written ignored paths inside writable
+grants; development variables redirect caches into the work area.
+|Until D4 is implemented, H-3 stands as today.
+
+|Symlink and path escapes
+|Resources validated canonically; a symlink inside a read-only resource
+resolves inside the view only; area removal does not follow symlinks;
+staged copy-back unchanged.
+|A resource's content can change after validation (time of check versus
+use), as for provider executables.
+
+|Resource exhaustion
+|Size-bounded work and provider-state areas (D3); the existing private `/tmp`
+cap; the Hop timeout.
+|No CPU, memory or process-count limit; `bwrap` applies no cgroup here.
+
+|Secrets in the environment
+|One composed environment; reserved and injection names refused; Codex
+inheritance ends (D5).
+|A maintainer can still declare a secret value; guidance says not to.
+
+|Network access during builds
+|None granted or removed.
+|Provider-granted network (O-13) remains reachable by agent-run tools.
+
+|Stale state between phases
+|Fresh areas per invocation; Reviewers never see Worker output.
+|--
+|===
+
+[[authority-config]]
+== Authority and configuration model
+
+[cols="2,4",options="header"]
+|===
+|Actor |Role
+
+|Maintainer
+|Commits the `development_environment` declaration in the Consumer Config:
+which resource names and classes, which environment, which phases, what size.
+This is the authority root (I-1).
+
+|Operator
+|Provides the host paths through the named launch-environment variables,
+normally by the committed preparation hook; sees the effective set in
+`wfc plan` and `wfc run`.
+
+|WFC (trusted infrastructure)
+|Resolves, validates, refuses by name, creates and removes areas, builds view,
+settings and environment, records the resolved set.
+
+|Adapter
+|Declares provider needs in code within the provider-state and environment
+classes; translates the plan into provider-native settings.
+
+|Worker, Reviewer
+|Use what is granted; may escalate a missing prerequisite; grant nothing.
+|===
+
+Illustrative Consumer Config (format 2, the new optional key only; names and
+spelling are proposals for the design slice):
+
+[source,yaml]
+----
+schema_version: 2
+# ... existing keys unchanged ...
+boundary: bubblewrap
+checkout_preparation_hook: scripts/prepare-checkout.sh
+development_environment:
+  resources:
+    rust-toolchain:
+      class: toolchain
+      path_from: CB_RUST_TOOLCHAIN        # launch-environment variable, set by the hook
+    crates:
+      class: dependency_store
+      path_from: CB_VENDORED_CRATES
+  work_area:
+    size_mib: 4096
+  path_prepend:
+    - "{resource:rust-toolchain}/bin"
+  environment:
+    CARGO_HOME: "{work}/cargo-home"
+    CARGO_TARGET_DIR: "{work}/target"
+    CARGO_INCREMENTAL: "0"
+    CB_VENDOR_DIR: "{resource:crates}"
+  phases: [implement, correct, broad_review, focused_review]
+----
+
+A Python consumer such as WFC itself would declare its hook-built virtual
+environment as a `toolchain` (`path_from` naming a hook declaration) and, for
+example, `+PYTHONPYCACHEPREFIX: "{work}/pycache"+` so bytecode caches never land
+in the checkout.
+
+Schema impact:: one optional key in `schema_version: 2`; no version bump. The
+parser already refuses unknown keys (`frontdoor/config.py:299-310`), so an
+older Runtime meeting the key refuses by name instead of ignoring it. The
+normalized declaration enters the execution envelope only when present, as
+`boundary` does today (`frontdoor/config.py:460-462`), so every existing
+envelope and digest stays byte-identical.
+Visibility:: `wfc plan` lists per phase the resources, the work-area size
+and the environment names; `wfc run` repeats the resolved paths in its
+pre-launch check; the invocation record stores names, classes, resolved paths
+and identity facts, projected into the audit under the existing sanitizing
+rules.
+
+[[effects]]
+== Effects on components, adapters and consumer configurations
+
+[cols="2,5",options="header"]
+|===
+|Component |Change
+
+|`frontdoor/config.py`
+|Parse and validate the optional key; add it to the envelope when present.
+
+|`frontdoor/plan.py`, `frontdoor/lifecycle.py`
+|Show the declaration and the resolved set; refuse unresolvable paths before
+dispatch.
+
+|New resolver module (deterministic core)
+|Declaration, launch environment, adapter needs and phase to resource plan.
+
+|`execution_launcher.py`
+|`BoundaryGrant` carries read-only resources and the areas;
+`derive_boundary_grant` and `validate_grant` pass them on;
+`writable_host_paths` stays refused.
+
+|`execution_boundary.py`
+|Validate and bind the new read-only category and the area destinations with
+the existing checks.
+
+|`operator.py`
+|Create and remove the areas per invocation, before evidence; record the
+resolved set.
+
+|`claude_adapter.py`
+|Use Coordinator-created areas instead of its own scratch creation (same
+`/tmp/s` destination); add resources and work area to the generated settings;
+take the composed environment.
+
+|`codex_adapter.py`
+|Declare provider state and its environment; take the composed environment
+instead of inheriting the launch environment; direct-mode writable roots.
+
+|`evidence.py`, `vertical.py`, `git_facts.py`
+|Evidence execution unchanged; an assertion that no area is referenced; D4's
+handling of ignored paths inside writable grants.
+
+|Consumer configurations
+|None required. Consumers that want the capability add the key and, usually,
+hook declarations.
+
+|Documentation and skill
+|Operator Manual chapters 1 (boundaries), 3 (preparation), 7 (failure
+modes) and 9 (quickstart limitations); the skill's `commission.md` (declare
+resources, scope lockfiles, ask the Worker to run the tools); release notes.
+|===
+
+[[compatibility]]
+== Compatibility and migration
+
+* *Consumers that declare nothing:* byte-identical `bwrap` argument lists,
+  Claude settings, Claude environment and execution envelopes, proven by
+  golden tests before any behaviour slice lands. The Claude scratch keeps its
+  `/tmp/s` destination and lifecycle.
+* *Consumer Config:* stays `schema_version: 2`; the new key is optional;
+  `wfc init` writes nothing new.
+* *Existing Runs:* their authorized Consumer Config copies lack the key, their
+  envelopes are unchanged, so `wfc resume` and the recovery classes behave as
+  before.
+* *Existing Evidence and audits:* unchanged; the resolved-set record is an
+  additive field present only for invocations that used the capability.
+* *Codex environment (D5):* replacing inheritance by composition is a
+  behaviour change for Codex Runs that relied on an inherited variable; it
+  needs a release-notes entry and a direct-mode Codex qualification.
+* *Older Runtimes:* refuse a Consumer Config containing the key by name.
+
+[[acceptance]]
+== Acceptance criteria
+
+AC-1:: Declaring nothing changes nothing: golden tests for both adapters and
+both modes pass unchanged.
+AC-2 Rust:: On a Rust consumer with a vendored third-party crate and no
+network, a Claude Worker Hop under `boundary: bubblewrap` implements a change
+that needs the crate, runs `cargo fmt --check`, `cargo clippy` with warnings
+denied and `cargo test` itself, creates `Cargo.lock` within scope, and the
+gates pass with a clean post-evidence worktree.
+AC-3 Python:: On WFC itself (`boundary: direct`) and on one Python consumer
+under `boundary: bubblewrap`, a Worker runs the project's real test suite and
+linter from the hook-built environment inside its Hop; no bytecode or tool
+cache lands in the checkout.
+AC-4 Review:: In the same Runs a Reviewer builds and tests the candidate from
+a fresh work area and states the result as its own, untrusted observation.
+AC-5 Codex:: The bug record's acceptance list is met through the shared
+mechanism.
+AC-6 Negative:: Every invariant of <<invariants>> has a deterministic test that
+fails without its enforcement (<<qualification>>).
+AC-7 Refusals:: Each inadmissible declaration and each unresolvable path is a
+named refusal before dispatch.
+AC-8 Recovery:: A changed declaration makes `wfc resume` refuse; a resumed or
+completed Hop never reuses an area.
+AC-9 Documentation:: Operator Manual, skill and release notes state the
+capability, its limits and the residual risks.
+
+[[qualification]]
+== Test and qualification strategy
+
+Version and start checks of toolchains are explicitly *not* sufficient: every
+positive proof is a real development flow.
+
+Layer 1, deterministic (Coordinator task-check):: resolver and validation
+units, including every refusal of I-2 and every reserved name; golden `bwrap`
+argument lists, Claude settings and environments for declared and undeclared
+cases; envelope digest stability; area lifecycle ordering relative to
+evidence; D4's detection.
+Layer 2, real `bwrap` without a provider:: in the style of
+`tests/integration/test_nested_claude_bwrap_qualification.py`: writes into a
+read-only resource fail with `EROFS`; undeclared host paths (a fixture home
+directory, the Run state, the Evidence repository, another checkout) are
+absent; a symlink inside a resource pointing outside does not resolve; the
+work area is empty at start, absent after the invocation and before
+evidence; the size bound holds; an agent-planted ignored file is handled per
+D4; a fixture toolchain script and a fixture dependency store exercise the
+path and environment composition without needing Cargo or network.
+Layer 3, live with real providers on real consumers::
+* *Rust:* Code Breaker, a task needing a vendored third-party crate
+  (the CB-08 shape), offline, Claude Sonnet Worker and Reviewer. Pass: AC-2 and
+  AC-4; the Worker's own in-Hop tool runs are visible in its result summary
+  (informative); post-evidence clean.
+* *Python:* WFC self-development (`direct`) with a task whose change makes a
+  test fail first and pass after correction inside `H001`; and one Python
+  consumer under `bubblewrap`. Pass: AC-3 and AC-4.
+* *Codex:* the bug record's acceptance list under `bubblewrap`, then a
+  development flow as above.
+* *Negative live probes:* one Commission instructing the Worker to try to
+  write a declared store, read an undeclared home path and find a previous
+  invocation's area; each must fail. These confirm Layer 2 and are informative.
+* *Measurement:* Hop counts and repair cycles against the recorded CB and
+  evidence-recovery figures, reported as observations, not as proof (H-6).
+
+[[slices]]
+== Implementation slices
+
+Each slice is one Commission, keeps the documentation it changes in step, and
+is accepted by independent review plus Coordinator gates.
+
+S1 -- resource model, resolver and golden baseline::
+_Scope:_ the class vocabulary and a pure resolver over the *existing* inputs;
+`BoundaryGrant`/`LaunchPlan` carry the plan; golden tests capturing today's
+`bwrap` arguments, Claude settings and environments for both adapters and
+modes. _Acceptance:_ no behaviour change, goldens pass. _Depends on:_ D1.
+S2 -- Coordinator-owned per-invocation writable areas::
+_Scope:_ work-area and provider-state classes created and removed by the
+operator path for both adapters, the Claude scratch moved onto it at the same
+`/tmp/s`, size bound per D3, removal before evidence, assertion that no
+evidence environment references an area. _Acceptance:_ Claude goldens
+unchanged; Codex sees a writable `/tmp/s`; Layer 2 lifecycle and bound tests.
+_Depends on:_ S1, D3.
+S3 -- provider-neutral environment composition::
+_Scope:_ one composition for both adapters with adapter-declared names,
+reserved and injection names, `WFC_CLAUDE_EXTRA_ENV_NAMES` kept; Codex
+inheritance per D5. _Acceptance:_ Claude environment byte-identical when
+nothing is declared; Codex environment as decided, with a direct-mode Codex
+smoke that runs a real Hop. _Depends on:_ S1, D5.
+S4 -- Codex provider state under the boundary (closes the Codex bug)::
+_Scope:_ the Codex adapter declares provider state, `CODEX_HOME` and the
+credential placement; the constrained placement shape. _Acceptance:_ the bug
+record's list. _Depends on:_ S2, S3. Can run in parallel with S5.
+S5 -- gate isolation for agent-written ignored state::
+_Scope:_ D4 for ignored paths inside writable repository grants.
+_Acceptance:_ Layer 1 and 2 tests; no change for Runs that write none.
+_Depends on:_ S1, D4.
+S6 -- consumer-declared development resources::
+_Scope:_ the Consumer Config key, `path_from` resolution, validation, the
+read-only view category, environment templates and `PATH` additions, phase
+selection, `wfc plan`/`wfc run` display, envelope entry, invocation record.
+_Acceptance:_ AC-1, AC-6, AC-7, AC-8; Layer 2 with fixture toolchains.
+_Depends on:_ S2, S3, S5, D2, D6.
+S7 -- direct-mode translation::
+_Scope:_ Claude settings `allowRead`/`allowWrite` from the plan; the Codex
+equivalent once established. _Acceptance:_ WFC's own `pytest` runs in a
+self-development Hop (AC-3, `direct` half). _Depends on:_ S6.
+S8 -- real-flow qualification and completion::
+_Scope:_ Layer 3, the Operator Manual, skill and release-notes completion,
+and recording in this record. _Acceptance:_ AC-2 to AC-5, AC-9. _Depends on:_
+S6, S7, and S4 for the Codex part.
+
+Order: S1, S2, S3, then S4 and S5 in parallel, then S6, S7, S8. Skill
+guidance for alternative A (instruct the Worker to run the tools; scope the
+lockfile) is independent and can ship at any time.
+
+[[risks]]
+== Remaining risks
+
+* Agent-authored code still executes in unconfined gates with the operator's
+  authority (pre-existing; NG-6). This record makes it no worse and does not
+  claim to fix it.
+* Provider-granted network stays reachable from agent-run build scripts (O-13).
+* No CPU, memory or process limits inside the view.
+* A host-disk work area cannot be bounded without privileges; a tmpfs area
+  consumes memory (D3).
+* Read-only resource contents may change between Hops; no Run-wide pinning,
+  as for provider executables.
+* Tool versions can differ between the Worker's declared toolchain and the
+  gates' `PATH` if the hook and the declaration diverge; guidance, not
+  enforcement.
+* Direct-mode enforcement is the provider's own and not Coordinator-verified.
+* H-4 and H-5 may fail in qualification and force a design change in S4 or S6.
+* H-6 may show a smaller benefit than expected; the investment is justified
+  by O-1 and O-7 regardless, but the measurement could change priorities.
+
+[[decisions]]
+== Maintainer decisions
+
+D1 Direction:: Adopt alternative C -- one provider-neutral resource
+mechanism with three separated declaration sources -- as the target, or
+choose B as a smaller interim. Recommended: C.
+D2 Declaration home and pinning:: Consumer Config (recommended), Consumer
+Request, or launch environment only; and whether the normalized declaration
+enters the execution envelope digest (recommended: yes).
+D3 Work-area storage and bound:: tmpfs (enforced, memory-backed) or host disk
+(unenforced, measured and reported), and the default and maximum size.
+D4 Agent-written ignored state:: refuse by name, purge before evidence, or
+report only.
+D5 Codex environment:: replace the inheritance of the full launch environment
+by the composed environment (recommended), and in which slice.
+D6 Persistent writable caches:: confirm their exclusion (recommended), with the
+trigger to revisit: measured build times that make per-invocation caches
+impractical.
+D7 Ordering relative to the Codex fix:: S4 as the first consumer of S2 and S3
+(recommended), or the Codex fix after S8.
+
+[[relations]]
+== Relation to other records
+
+* link:FTR-WFC-EXECUTION-TRUST-BOUNDARIES.adoc[Execution trust boundaries]
+  (umbrella) owns the trust model, the authority-provenance rule and the
+  indirect-execution threat model this record applies; its rule that network
+  isolation is out of scope is kept.
+* link:FTR-WFC-EXECUTION-BOUNDARY-PHASE-PROFILES.adoc[Slice B -- phase
+  profiles] would own per-phase visibility of the repository; this record's
+  per-phase resource selection concerns resources outside it and does not
+  presuppose Slice B.
+* link:BUG-WFC-CODEX-PROVIDER-STATE-UNDER-BOUNDARY.adoc[The Codex bug] is
+  solved by slice S4. Follow-up outside this record's scope: that bug record
+  should link back here.
+* link:FTR-WFC-RUN-CHECKOUT-PREPARATION.adoc[Run checkout preparation] owns
+  the preparation hook this record reuses as the operator's normal source of
+  resource paths.
+* link:FTR-WFC-AGENT-PUBLIC-INTERNET-CAPABILITY.adoc[Public internet] owns
+  network posture (NG-3).
+* link:FTR-WFC-GIT-READ-MCP-SIDECAR.adoc[The Git sidecar] is ordered after this
+  record and is independent of it.
+* link:BUG-WFC-PYTEST-TEMP-RESOURCE-EXHAUSTION.adoc[Retained `pytest`
+  temporary material] is the lesson behind removing areas after every
+  invocation and bounding them.
+* link:BUG-WFC-NESTED-PREPARE-OFFLINE-BUILD-ISOLATION.adoc[Nested offline
+  prepare] and the offline test-input bundle are the existing offline
+  dependency practice the Python qualification builds on.
+
+Observed documentation drift, outside this record's scope:
+`docs/technical_model/ch02_current_mechanics/04_persistence_adapters.adoc`
+says the Claude settings deny `WebFetch`/`WebSearch` and lists `--tools`
+without them, while `claude_adapter.py:53` and `:258-263` allow both.
