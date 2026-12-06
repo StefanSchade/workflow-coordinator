@@ -1,0 +1,229 @@
+= Controlled Development Execution S2 -- independent broad review
+
+Independent review of slice S2 of
+`docs/backlog/FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION.adoc`
+(Coordinator-owned per-invocation work areas). The review checks the
+candidate against the Commission's task and these FTR sections:
+`target-work-areas` (D3), `target-composition`, `current-lifetimes`, the
+invariants I-2, I-3, I-6, I-8 and I-9, `boundary-modes`, AC-10,
+`qualification` (Layers 1 and 2) and the S2 slice entry. This record changes
+no product code, no test and no backlog record.
+
+WorkItem:: `WI-WFC-CDX-S2-001`
+Run:: `RUN-d86271d63dc0419a85c37d78e1191616`
+Hop recorded here:: `H002` (broad review)
+Invocation:: `INV-fc47c9afd2f74d22bc4e750df065b119`
+Review base HEAD:: `d1c797b502581bd194ffeb3c56e34bc95dad27d5`
+Under review:: `7592f826..d1c797b5`, the single commit `d1c797b5`
+(13 paths, all inside the WorkItem scope: `execution_launcher.py`,
+`operator.py`, `claude_adapter.py`, `codex_adapter.py`, `evidence.py`,
+`execution_boundary.py`, `resource_plan.py`, the golden fixture, two new unit
+test modules, one new integration test module, the technical-model
+persistence/adapters page and the FTR S2 entry)
+Authority:: informative. This is a review record, not a contract. Finding
+state is dispositioned by the Coordinator.
+
+[[h002]]
+== Verdict -- `H002`, broad review: accept
+
+*Accept.* There is no blocking Finding. The candidate meets every item of
+the task's acceptance list that this Hop could check, either by reading the
+code or by running the agent-side checks listed in <<method>>. It starts
+none of S3 to S8. The observations in <<observations>> are non-blocking.
+N1 and N2 record documentation and archive work that falls outside this
+WorkItem's scope. A later Commission or the maintainer should pick them up.
+
+[[method]]
+=== Method and limits
+
+Agent-side checks, all untrusted observations (none replaces Coordinator
+evidence):
+
+* `ruff check .` and the Makefile `format-check` file list ran with a ruff
+  0.17.5 binary found on the host. Result: "All checks passed!" and "5 files
+  already formatted".
+* `python3 scripts/wfc_docs_render.py docs` reported "739 file(s) rendered
+  strictly, all passed".
+* `pytest` is not installed in this sandbox. The tests ran through a small
+  pytest stand-in written for this Hop in the ignored `tmp/` directory and
+  deleted afterwards.
+** `tests/unit/test_work_area.py`, `tests/unit/test_work_area_lifecycle.py`
+   and `tests/unit/test_launch_golden_baseline.py`: 68 passed, 0 failed.
+   The golden baseline passed, including every Claude case in both modes.
+** The adjacent suites passed with one exception: the Claude and Codex
+   adapter conformance, smoke and usage suites,
+   `test_execution_launcher`, `test_resource_plan`, both execution-boundary
+   suites, `test_operator`, the hop-completion, mechanical-recovery and
+   budget-extension lifecycle suites, and `test_a2_evidence_commands`
+   (590 passed). The exception is 24 tests in
+   `test_claude_adapter_conformance`, which failed with
+   `OSError: [Errno 30] Read-only file system` when creating the adapter's
+   short `/tmp/wfc-claude-*` symlink. This sandbox mounts `/tmp` read-only
+   (`touch /tmp/x` fails the same way). That is an agent-local limitation,
+   not a candidate defect.
+** Layer 2 (`tests/integration/test_work_area_bwrap.py`): all 6 cases
+   failed here for environmental reasons only. The causes were the
+   read-only `/tmp` (Claude), a nested `bwrap` that cannot start inside
+   this sandbox (Codex), and a killed-engine subprocess that cannot import
+   `pytest`. Their design was checked by reading them (<<checks>>). They
+   remain for the Coordinator's trusted task-check.
+
+[[checks]]
+=== What was checked
+
+Creation, freshness, exclusivity (I-3, AC-10):: `create_work_area` validates
+the name. It takes an exclusive non-blocking `flock` on a sibling
+`<name>.lock` (`O_CREAT|O_EXCL|O_NOFOLLOW`, owner and regular-file checks,
+inode re-check), then makes the area with a plain `mkdir(0700)`. Any
+existing entry of that name is refused and never adopted. Names carry the
+16-hex hash of Run, Hop and invocation ID. Every dispatch has a fresh
+invocation ID, so Worker, Reviewer, correction and resumed invocations each
+get their own area. The lifecycle test shows the Reviewer's area is
+distinct and starts empty after the Worker wrote into its own.
+Location (task item 1, I-2):: The root is unchanged from the existing
+Claude scratch root (`TMPDIR`/`TMP`/`TEMP`, the platform default, and the
+`~/.wfc-claude-scratch` fallback when the root resolves to `/tmp`). It is
+now shared by `claude_adapter` and `execution_launcher.work_area_root`. The
+Claude goldens pin this location and FTR I-2 names the Coordinator `TMPDIR`
+as the Claude scratch root, so keeping it is required. The area lies
+directly inside that root. `refuse_work_area_placement` refuses an area
+that equals or contains the Coordinator `TMPDIR`, or that overlaps the
+repository, Run state, channel or credential. Under `bubblewrap`, the
+existing `validate` additionally checks the area against the staging root,
+channel, scope and Run-state names, now including `work-areas.json`.
+See N3 for the remaining "lies inside" relation.
+One destination for both adapters (task item 2):: The Coordinator passes
+the area on `BoundaryGrant.external_scratch`. `build_argv`'s existing
+`--bind <area> /tmp/s` serves both adapters, and no new mount kind exists.
+The golden diff is exactly three added argv elements in
+`adapters/codex_cli/bubblewrap` plus the `_note` sentence that explains
+them. Every Claude entry and Codex `direct` is byte-identical. Under
+`direct`, Claude keeps its short `TMPDIR` symlink and settings grants. Codex
+gets no area (`work_area_required`), so its environment composition, which
+S3 owns, is untouched.
+Ordering before evidence (I-6):: `_WorkAreaScope` stands in for the
+adapter as the execution port. It creates the area immediately before
+`adapter.execute`, and removes it in the success path and in a
+`BaseException` handler before returning or re-raising. `vertical.run_one_hop`
+calls `adapter.execute` (line 378) before any evidence
+(`observe_required_evidence`, line 575). Removal therefore precedes evidence on
+the normal, failed, timed-out and interrupted paths. The lifecycle tests
+show this by observation: the recording runner sees an empty root when
+each evidence command starts.
+No evidence reference (I-6, I-9):: `refuse_work_area_references` checks
+every prepared evidence command's environment snapshot and the
+Coordinator's `os.environ` (which the gates inherit) for the area's path
+and its unique name. It runs before the provider starts (a not-started
+refusal) and again after removal (an `ExecutionResultValidationError`
+before evidence). Both directions are tested.
+Cleanup safety (I-9):: `_require_removable` refuses a symlink, a non-owned
+directory, or an area whose realpath parent is not the root.
+`_remove_tree` works descriptor-relative with `O_NOFOLLOW`: symlinks are
+unlinked, never followed. It makes an agent-unreadable owned directory
+owner-accessible first. A failure raises `WorkAreaCleanupError`, journals a
+`removed: false` record with the error in `work-areas.json`, keeps the lock
+file for the sweep and ends the Hop before evidence. The next engine start
+then refuses by name ("remove it by hand"). These cases are tested: the
+symlink escape keeps the outside file intact, plus foreign owner,
+permission failure and an area the agent removed itself.
+Recovery paths and sweep (I-8):: `run_serial_hops` reads the budget and
+calls `sweep_work_areas` on the production path before the R-3 pending-Hop
+completion, so before any evidence of any engine start. Fresh runs and
+every `--continue-existing` entry pass through this point. Only regular,
+user-owned lock files named like an area whose `flock` is free are
+candidates. Live areas (lock held), foreign same-pattern directories
+without a lock and everything else are left untouched. At most 100,000
+root entries are examined. The lock is `O_CLOEXEC`, so no provider child
+inherits it, and a killed engine's lock is released by the kernel. The
+pending-Hop completion goes through `complete_accepted_hop`, never
+`execute`, so it creates no area. A test shows that with a leftover
+present.
+Budgets and diagnostics (D3, AC-10):: `WFC_WORK_AREA_MAX_BYTES` (4 GiB)
+and `WFC_WORK_AREA_MAX_FILES` (250,000) are operator environment
+variables, validated as positive decimal integers before any dispatch. No
+Consumer Config key, CLI option or envelope change was added. Measurement
+happens once, at removal: a non-following walk capped at
+`max(1,000,000, max_files + 1)` entries that reports lower bounds and says
+so when capped or unreadable, plus `statvfs` bytes and inodes available
+and inodes total. An exceeded budget is reported in the record and in the
+invocation's diagnostics line ("reported, not enforced"), and the Hop
+proceeds (tested). The code, tests and docs claim no hard storage bound,
+and enforcement is attributed only to the private `/tmp` tmpfs cap and the
+Hop timeout.
+Resolver (task item 5):: `resolve_resource_plan` gains
+`coordinator_work_area`, which is described with `Origin.COORDINATOR` and
+is mutually exclusive with the adapter's own. The plan remains read by no
+launch.
+Standalone adapters:: An adapter used outside the dispatch frame (no area
+on its grant) provisions and releases its own area through the same
+functions: Claude in both modes, Codex under `bubblewrap`. This keeps the
+golden capture and the adapters' own conformance tests meaningful.
+Layer 2 design:: The real-`bwrap` tests use both adapters' launch shapes
+through `_WorkAreaScope` with a committed fake provider. They check that
+`/tmp/s` is an empty, writable directory, that the repository, `.git`, the
+root, the test directory, `/`, `/usr`, `/etc` and (Claude) the channel are
+not writable, and that host absence and the record follow. They also cover
+the timeout path and a SIGKILLed engine, whose area is then swept. They
+are skipped without `bwrap`, in the style of the existing qualification
+tests.
+Scope and slicing:: All 13 changed paths lie in the WorkItem scope. The FTR
+edit is confined to the S2 entry's status sentence. Nothing composes
+Codex's environment, places provider state or `CODEX_HOME`, detects ignored
+state, adds read-only resource mounts or reads a Consumer Config key. None
+of S3 to S8 is started. No network grant, provider environment variable or
+authority was added.
+Simplicity:: The mechanism is about 490 lines in one place
+(`execution_launcher.py`) plus one wrapper class in `operator.py`. The
+lock file is the one piece of state that makes a safe sweep possible: it
+separates "created here, owner dead" from "live" and "foreign". No cheaper
+marker gives that distinction. See N4 for the one duplication.
+
+[[observations]]
+=== Non-blocking observations
+
+N1 -- Operator Manual now partly inaccurate (outside this scope):: Two
+statements in `docs/operator_manual/ch07_diagnostics/02_failure_modes.adoc`
+(section `scratch-diagnosis`) are now wrong. It says the adapter cleans up
+the scratch best-effort in `finally` and that interrupted processes can
+leave material. Under the dispatch frame, removal is Coordinator-owned and
+fails closed, and leftovers are swept. The page also does not name
+`WFC_WORK_AREA_MAX_BYTES`/`WFC_WORK_AREA_MAX_FILES` or the "reported, not
+enforced" statement for operators. `docs/operator_manual` is not in this
+WorkItem's scope, and the FTR assigns the Operator Manual completion to
+S8. The Worker reported this rather than editing it, which is correct. The
+technical model documents the input and the statement in full.
+N2 -- `work-areas.json` is not archived:: `frontdoor/archive.py`'s
+`CHECKOUT_ALLOW` does not list it, so the per-area records stay in the Run
+root. Each invocation's diagnostics line still reaches the archive through
+the `execution-evidence.json` row. Adding the file changes the archive
+conformance surface, so it is better done deliberately in a later slice
+than as a side effect here.
+N3 -- the root is the gates' `TMPDIR`:: Areas and their lock files sit
+directly in the Coordinator `TMPDIR`, which the gates inherit. This is
+safe as built, because every area is removed before evidence and every
+engine start sweeps before any evidence. Lock files of live areas never
+coexist with a gate run in a serial engine. It does mean "no overlap with
+the Coordinator `TMPDIR`" holds only as "neither equal nor containing", not
+as the I-2 "lies inside" relation. The task fixed this location, and the
+Claude golden forces it. A maintainer who wants a separate root later would
+change the Claude golden deliberately.
+N4 -- custom tree removal:: `_remove_tree` reimplements the
+descriptor-based, symlink-safe removal that `shutil.rmtree` already
+provides on Linux (`rmtree.avoids_symlink_attacks`). It earns its place
+only through the "make an agent-unreadable directory owner-accessible"
+step, which `rmtree` cannot retry cleanly from `onerror`. Its by-name
+`chmod` is a documented race. That race is only reachable under `direct`,
+where the agent already has the user's authority. Acceptable, but it is
+code to keep in step with the stdlib.
+N5 -- accepted root permissions:: An existing root that is group-writable
+(a user-private-group umask) is accepted, and only a world-writable,
+non-sticky root is refused. Each area is 0700 and each lock file 0600, so
+other users cannot read or write an area. A group member could at most
+pre-create names or swap entries, which fails closed (refusal), never
+escapes.
+N6 -- pre-S2 leftovers:: Scratch directories from before S2 have no lock
+file, so the sweep never touches them. That is correct for safety. They
+remain until an operator removes them.
+N7 -- reserved names for S3:: `WFC_WORK_AREA_MAX_BYTES` and
+`WFC_WORK_AREA_MAX_FILES` are operator inputs and should join the reserved
+names when S3 composes the provider environment, as the Worker noted.
