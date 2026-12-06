@@ -102,7 +102,13 @@ from .vertical import convergence_prompt_context
 from . import execution_boundary
 from . import execution_launcher
 from .execution_launcher import BoundaryGrant
-from .resource_plan import work_area_required
+from .resource_plan import (
+    ProviderStateDeclaration,
+    ResourcePlanError,
+    provider_state_required,
+    validate_provider_state_declaration,
+    work_area_required,
+)
 
 
 class OperatorPreflightError(RuntimeError):
@@ -186,13 +192,27 @@ class _WorkAreaScope:
     location or is named by an evidence environment refuses the dispatch as
     not started; one that cannot be removed, or is named by an evidence
     environment afterwards, ends the Hop before evidence with a named error.
+
+    The provider-state area (S4) is the same lifecycle under its own name:
+    created when the adapter's own code declares provider state
+    (``provider_state``; `resource_plan.provider_state_required`), placed
+    clear of the work area as well, handed over on the grant's
+    ``provider_state`` together with the declared credential placement,
+    measured against the same budget, recorded in ``work-areas.json`` with
+    ``"purpose": "provider_state"`` and removed with the work area. A
+    declaration of another adapter, or a credential placement without the
+    operator's authentication path, refuses the dispatch as not started.
     """
+
+    WORK_AREA = "work area"
+    PROVIDER_STATE_AREA = "provider-state area"
 
     def __init__(
         self, adapter, *, adapter_kind: str, root: Path,
         budget: execution_launcher.WorkAreaBudget, run_root: Path,
         evidence_environments: Sequence[Mapping[str, str]],
         protected: Mapping[str, Path], coordinator_tmp: Path,
+        work_area: bool = True, provider_state: ProviderStateDeclaration | None = None,
     ):
         self.adapter = adapter
         self.adapter_kind = adapter_kind
@@ -202,14 +222,17 @@ class _WorkAreaScope:
         self.evidence_environments = tuple(evidence_environments)
         self.protected = dict(protected)
         self.coordinator_tmp = coordinator_tmp
+        self.work_area = work_area
+        self.provider_state = provider_state
 
-    def _release(self, area, request: AgentExecutionRequest):
+    def _release(self, label: str, area, request: AgentExecutionRequest):
         """Remove the area and record what was measured, also on failure."""
         invocation = request.invocation
         record = {
             "event": "released", "run_id": invocation.run_id, "hop_id": invocation.hop_id,
             "invocation_id": invocation.invocation_id, "adapter": self.adapter_kind,
             "boundary": self.adapter.boundary.mode,
+            **({"purpose": "provider_state"} if label == self.PROVIDER_STATE_AREA else {}),
         }
         try:
             report = execution_launcher.release_work_area(area, self.budget)
@@ -221,45 +244,98 @@ class _WorkAreaScope:
         _record_work_area(self.run_root, {**record, **report.to_data()})
         return report
 
-    def execute(self, request: AgentExecutionRequest) -> AgentExecutionOutcome:
-        invocation = request.invocation
-        name = execution_launcher.work_area_name(
-            self.adapter_kind, invocation.run_id, invocation.hop_id, invocation.invocation_id)
+    def _release_all(self, areas, request: AgentExecutionRequest):
+        """Release every area, the last created first; returns the reports in
+        creation order and the first cleanup failure with its area's label
+        (every area is attempted regardless)."""
+        reports: list[tuple[str, execution_launcher.WorkAreaReport]] = []
+        failure: tuple[str, execution_launcher.WorkAreaCleanupError] | None = None
+        for label, area in reversed(areas):
+            try:
+                reports.append((label, self._release(label, area, request)))
+            except execution_launcher.WorkAreaCleanupError as error:
+                if error.report is not None:
+                    reports.append((label, error.report))
+                failure = failure or (label, error)
+        return tuple(reversed(reports)), failure
+
+    def _create(self, label: str, name: str, areas: list, protected: Mapping[str, Path]):
         try:
             area = execution_launcher.create_work_area(self.root, name)
         except OSError as error:
             raise WorkAreaSetupError(
-                f"the invocation's work area could not be created: {error}") from error
+                f"the invocation's {label} could not be created: {error}") from error
+        areas.append((label, area))
         try:
-            try:
-                execution_launcher.refuse_work_area_placement(
-                    area.path, protected=self.protected, coordinator_tmp=self.coordinator_tmp)
-                refuse_work_area_references(self.evidence_environments, area.path)
-            except (OSError, EvidenceEnvironmentReferenceError) as error:
-                raise WorkAreaSetupError(
-                    f"the invocation's work area cannot be used: {error}") from error
-            boundary = replace(self.adapter.boundary, external_scratch=area.path)
+            execution_launcher.refuse_work_area_placement(
+                area.path, protected=protected, coordinator_tmp=self.coordinator_tmp)
+            refuse_work_area_references(self.evidence_environments, area.path)
+        except (OSError, EvidenceEnvironmentReferenceError) as error:
+            raise WorkAreaSetupError(
+                f"the invocation's {label} cannot be used: {error}") from error
+        return area
+
+    def _declared_placement(self) -> str | None:
+        """The declared credential placement, once the declaration is
+        admitted for this adapter; a named not-started refusal otherwise."""
+        try:
+            declaration = validate_provider_state_declaration(self.adapter_kind, self.provider_state)
+            required = provider_state_required(self.adapter_kind, self.adapter.boundary.mode, declaration)
+        except ResourcePlanError as error:
+            raise WorkAreaSetupError(f"the provider-state declaration is refused: {error}") from error
+        if declaration is not None and not required:
+            raise WorkAreaSetupError(
+                f"a provider-state area is created under bubblewrap only, not under "
+                f"{self.adapter.boundary.mode}")
+        placement = None if declaration is None else declaration.credential_placement
+        if placement is not None and len(self.adapter.boundary.readable_host_paths) != 1:
+            raise WorkAreaSetupError(
+                f"the {self.adapter_kind} provider-state declaration places the operator's authentication "
+                "file, which requires exactly one provider authentication path "
+                "(WFC_BOUNDARY_AUTHENTICATION_PATH)")
+        return placement
+
+    def execute(self, request: AgentExecutionRequest) -> AgentExecutionOutcome:
+        invocation = request.invocation
+        ids = (invocation.run_id, invocation.hop_id, invocation.invocation_id)
+        placement = self._declared_placement()
+        areas: list = []
+        try:
+            changes: dict[str, object] = {}
+            if self.work_area:
+                area = self._create(self.WORK_AREA, execution_launcher.work_area_name(
+                    self.adapter_kind, *ids), areas, self.protected)
+                changes["external_scratch"] = area.path
+            if self.provider_state is not None:
+                state = self._create(self.PROVIDER_STATE_AREA, execution_launcher.provider_state_area_name(
+                    self.adapter_kind, *ids), areas,
+                    {**self.protected, **({"work area": areas[0][1].path} if self.work_area else {})})
+                changes.update(provider_state=state.path, credential_placement=placement)
+            boundary = replace(self.adapter.boundary, **changes)
             outcome = replace(self.adapter, boundary=boundary).execute(request)
         except BaseException:
             # A failure here (a cleanup failure on top of the one in flight)
             # propagates chained to it; either way no evidence runs.
-            self._release(area, request)
+            _, failure = self._release_all(areas, request)
+            if failure is not None:
+                raise failure[1]
             raise
-        try:
-            report = self._release(area, request)
-        except execution_launcher.WorkAreaCleanupError as error:
-            lines = () if error.report is None else (error.report.summary_line(),)
+        reports, failure = self._release_all(areas, request)
+        lines = tuple(report.summary_line(label) for label, report in reports)
+        if failure is not None:
+            label, error = failure
             raise ExecutionResultValidationError(
                 replace(outcome, diagnostics=(*outcome.diagnostics, *lines)),
-                f"work area failure, stopped before trusted evidence: {error}",
+                f"{label} failure, stopped before trusted evidence: {error}",
             ) from error
-        outcome = replace(outcome, diagnostics=(*outcome.diagnostics, report.summary_line()))
-        try:
-            refuse_work_area_references(self.evidence_environments, area.path)
-        except EvidenceEnvironmentReferenceError as error:
-            raise ExecutionResultValidationError(
-                outcome, f"work area failure, stopped before trusted evidence: {error}",
-            ) from error
+        outcome = replace(outcome, diagnostics=(*outcome.diagnostics, *lines))
+        for label, area in areas:
+            try:
+                refuse_work_area_references(self.evidence_environments, area.path)
+            except EvidenceEnvironmentReferenceError as error:
+                raise ExecutionResultValidationError(
+                    outcome, f"{label} failure, stopped before trusted evidence: {error}",
+                ) from error
         return outcome
 
 
@@ -1593,7 +1669,16 @@ def run_serial_hops(
             execution_adapter = _execution_adapter(
                 resolved_binding, result_directory=channel_dir, executable=executable, boundary=grant,
             )
-            if work_area_required(resolved_binding.adapter, grant.mode):
+            # S4: the adapter's own code-declared provider state, read from
+            # its class, never from a consumer input (I-1).
+            declared_state = getattr(type(execution_adapter), "PROVIDER_STATE", None)
+            try:
+                needs_state = provider_state_required(resolved_binding.adapter, grant.mode, declared_state)
+            except ResourcePlanError as error:
+                raise OperatorPreflightError(
+                    f"the adapter's provider-state declaration is refused: {error}") from error
+            needs_area = work_area_required(resolved_binding.adapter, grant.mode)
+            if needs_area or needs_state:
                 authentication = _boundary_authentication_path()
                 execution_adapter = _WorkAreaScope(
                     execution_adapter, adapter_kind=resolved_binding.adapter,
@@ -1610,6 +1695,8 @@ def run_serial_hops(
                         **({"credential": authentication.resolve()} if authentication else {}),
                     },
                     coordinator_tmp=Path(tempfile.gettempdir()).resolve(),
+                    work_area=needs_area,
+                    provider_state=declared_state if needs_state else None,
                 )
             binding = _binding_evidence(resolved_binding, executable=executable, boundary=grant.mode)
         else:

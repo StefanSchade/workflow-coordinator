@@ -14,6 +14,7 @@ import subprocess
 import tempfile  # noqa: F401
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import ClassVar
 
 from .adapter import (
     ROUTING_RESULT_ENVELOPE_CONTRACT,
@@ -51,6 +52,7 @@ from .model import (
 from .persistence import atomic_write_json
 from .resource_plan import (
     CLAUDE_CLI,
+    ProviderStateDeclaration,
     compose_environment,
     validate_adapter_environment_names,
     validate_claude_extra_environment_names,
@@ -207,6 +209,10 @@ def _usage_from_wrapper_stdout(stdout: str) -> UsageRecord:
 @dataclass(frozen=True)
 class ClaudeCliAdapter:
     """Concrete Claude Code implementation of the unchanged execution port."""
+
+    # No provider-state declaration (`resource_plan.ProviderStateDeclaration`,
+    # slice S4): Claude needs no Coordinator-created provider home.
+    PROVIDER_STATE: ClassVar[ProviderStateDeclaration | None] = None
 
     result_directory: Path
     model: str

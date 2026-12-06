@@ -7,6 +7,9 @@ repository: the area is writable and empty at ``/tmp/s`` in the view for
 Claude and for Codex; nothing outside it became writable; it is absent on
 the host after the invocation, after one the adapter's timeout interrupted,
 and -- through the sweep -- after one whose engine was killed outright.
+Since S4 the Codex launch also has its provider-state area beside the work
+area, which needs the operator's authentication file (here a fixture);
+``tests/integration/test_provider_state_bwrap.py`` examines that area.
 """
 from __future__ import annotations
 
@@ -85,6 +88,12 @@ def _fixture(tmp_path: Path, kind: str) -> dict[str, Path]:
         script.chmod(0o755)
     channel = tmp_path / "channel"
     channel.mkdir()
+    # A fixture credential: since S4 a Codex launch under bubblewrap places
+    # the operator's authentication file in its provider-state area, and the
+    # dispatch frame never launches one without it (preflight).
+    credential = tmp_path / "credential" / "auth.json"
+    credential.parent.mkdir()
+    credential.write_text('{"fixture": true}\n')
     root = tmp_path / "areas"
     root.mkdir(mode=0o700)
     targets = [str(repository), str(repository / ".git"), str(root), str(tmp_path), "/", "/usr", "/etc"]
@@ -96,14 +105,16 @@ def _fixture(tmp_path: Path, kind: str) -> dict[str, Path]:
     run_root = tmp_path / "run"
     run_root.mkdir()
     return {"repository": repository, "channel": channel, "root": root, "run_root": run_root,
-            "tmp_path": tmp_path}
+            "tmp_path": tmp_path, "credential": credential}
 
 
 def _scope(kind: str, paths: dict[str, Path], script: str) -> operator._WorkAreaScope:
     """The Coordinator's scope around a real adapter, as the dispatch frame builds it."""
+    codex = kind == "codex_cli"
     grant = BoundaryGrant(
         mode="bubblewrap", repository=paths["repository"], provider_channel=paths["channel"],
-        provider_channel_writable=(kind == "codex_cli"),
+        provider_channel_writable=codex,
+        readable_host_paths=(paths["credential"],) if codex else (),
     )
     adapter_type = ClaudeCliAdapter if kind == "claude_cli" else CodexCliAdapter
     adapter = adapter_type(paths["channel"], model="m", reasoning_effort="high",
@@ -111,8 +122,10 @@ def _scope(kind: str, paths: dict[str, Path], script: str) -> operator._WorkArea
     return operator._WorkAreaScope(
         adapter, adapter_kind=kind, root=paths["root"], budget=WorkAreaBudget(), run_root=paths["run_root"],
         evidence_environments=[os.environ],
-        protected={"repository": paths["repository"].resolve(), "provider channel": paths["channel"].resolve()},
+        protected={"repository": paths["repository"].resolve(), "provider channel": paths["channel"].resolve(),
+                   **({"credential": paths["credential"].resolve()} if codex else {})},
         coordinator_tmp=paths["tmp_path"] / "coordinator-tmp",
+        provider_state=adapter_type.PROVIDER_STATE,
     )
 
 
@@ -122,8 +135,17 @@ def _request(paths: dict[str, Path], timeout: float) -> AgentExecutionRequest:
         ROUTING_RESULT_ENVELOPE_CONTRACT, timeout, permitted_routes=("done",))
 
 
-def _records(paths: dict[str, Path]) -> list[dict]:
-    return json.loads((paths["run_root"] / operator.WORK_AREA_RECORD).read_text())["records"]
+def _records(paths: dict[str, Path], kind: str) -> list[dict]:
+    """The work-area records; for Codex, after asserting the one removed
+    provider-state record (S4) beside them."""
+    records = json.loads((paths["run_root"] / operator.WORK_AREA_RECORD).read_text())["records"]
+    state = [record for record in records if record.get("purpose") == "provider_state"]
+    if kind == "codex_cli":
+        [record] = state
+        assert record["removed"] is True and record["name"].startswith("wfc-codex-state-")
+    else:
+        assert state == []
+    return [record for record in records if "purpose" not in record]
 
 
 @pytest.mark.parametrize("kind", ["claude_cli", "codex_cli"])
@@ -141,7 +163,7 @@ def test_the_area_is_writable_and_empty_at_tmp_s_and_nothing_else_became_writabl
         assert not os.path.lexists(os.path.join(target, "wfc-probe-write"))
     # Gone on the host, area and lock alike; measured before it went.
     assert os.listdir(paths["root"]) == []
-    [record] = _records(paths)
+    [record] = _records(paths, kind)
     assert (record["removed"], record["files"], record["bytes"]) == (True, 2, 4096)
     assert any(line.startswith(f"work area {record['name']}:") for line in outcome.diagnostics)
     assert _git(paths["repository"], "rev-parse", "HEAD") == head
@@ -154,7 +176,7 @@ def test_the_area_is_absent_after_an_invocation_the_timeout_interrupted(tmp_path
     outcome = _scope(kind, paths, "hang.py").execute(_request(paths, 3))
     assert outcome.timed_out is True
     assert os.listdir(paths["root"]) == []
-    [record] = _records(paths)
+    [record] = _records(paths, kind)
     assert record["removed"] is True and record["files"] == 1
 
 
@@ -194,14 +216,18 @@ def test_an_area_left_by_a_killed_engine_is_removed_by_the_sweep(tmp_path: Path,
         short = ClaudeCliAdapter._short_subprocess_tmp_dir(_request(paths, 1))
         if kind == "claude_cli" and short.is_symlink():
             short.unlink()
-    [area] = [entry for entry in paths["root"].iterdir() if not entry.name.endswith(".lock")]
-    assert area.is_dir() and Path(f"{area}.lock").is_file()
+    # The work area, and for Codex its provider-state area (S4) beside it.
+    areas = sorted(entry for entry in paths["root"].iterdir() if not entry.name.endswith(".lock"))
+    assert [area.name.startswith("wfc-codex-state-") for area in areas] == (
+        [False, True] if kind == "codex_cli" else [False])
+    for area in areas:
+        assert area.is_dir() and Path(f"{area}.lock").is_file()
     # `bwrap --die-with-parent` takes the provider down with the engine; give
     # it a moment to be gone before the sweep removes what it left.
     deadline = time.monotonic() + 30
     while True:
         try:
-            assert sweep_work_areas(paths["root"]) == (area.name,)
+            assert sweep_work_areas(paths["root"]) == tuple(area.name for area in areas)
             break
         except WorkAreaCleanupError:
             assert time.monotonic() < deadline

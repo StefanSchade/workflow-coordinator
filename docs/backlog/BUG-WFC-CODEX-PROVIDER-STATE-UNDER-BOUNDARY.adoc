@@ -2,12 +2,12 @@
 :toc:
 :toclevels: 3
 
-Status:: Offen; Ursache bestätigt und außerhalb WFCs mit `bwrap`-Experimenten eng charakterisiert. Kein Fix, keine Korrektur-Commission.
-Datum:: 2026-12-05
+Status:: Fix implementiert durch Slice S4 (WI-WFC-CDX-S4-001, 2026-12-06); Live-Qualifikation ausstehend. Siehe <<resolution>>. Bis dahin: Ursache bestätigt und außerhalb WFCs mit `bwrap`-Experimenten eng charakterisiert (Stand 2026-12-05).
+Datum:: 2026-12-05 (Befund); 2026-12-06 (Umsetzung S4)
 Betroffene Komponente:: WFC Execution Boundary (`bubblewrap`), Codex-CLI-Adapter (`CodexCliAdapter.argv`, `src/workflow_coordinator/codex_adapter.py`), Credential-Handling (`WFC_BOUNDARY_AUTHENTICATION_PATH`).
 Priorität:: Vom Maintainer auf *nach dem `0.1.0b3`-Release* eingeordnet (Entscheidung 2026-12-05); kein kurzfristiger Codex-spezifischer Workaround gewünscht.
 Zugehörige Feature-Aufzeichnung:: link:FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION.adoc[FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION]. Die Korrektur dieses Defekts ist dort Slice S4, der erste konkrete Konsument der gemeinsamen Mechanismen für schreibbare Arbeitsbereiche (S2) und Umgebung (S3): ein gemeinsamer technischer Mechanismus, getrennte Deklarationsautoritäten und Sicherheitskategorien (Entscheidung D7 des Maintainers, 2026-12-06).
-Umfang dieses Tickets:: Diagnose, experimentelle Charakterisierung und Zielrichtung für eine spätere Korrektur. Keine Änderung an WFC, kein Fix, kein Test- oder Konfigurationscode, keine neue Commission, kein Git-Push, -Tag oder -Release.
+Umfang dieses Tickets:: Diagnose, experimentelle Charakterisierung und Zielrichtung für eine spätere Korrektur (Stand 2026-12-05). Die Korrektur selbst ist Slice S4 der Feature-Aufzeichnung; ihr Stand steht in <<resolution>>.
 
 [[kurzbeschreibung]]
 == Kurzbeschreibung
@@ -240,6 +240,98 @@ Credentials oder Provider-Einstellungen werden.
   Codex-spezifischen Code in der Boundary.
 * Tests und eine authentifizierte Live-Qualifikation bestehen.
 * Dokumentation und Release Notes sind aktualisiert.
+
+[[resolution]]
+== Umsetzung (Slice S4) und Stand der Akzeptanzkriterien
+
+Slice S4 der
+link:FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION.adoc#slices[Feature-Aufzeichnung]
+(WI-WFC-CDX-S4-001) implementiert die Korrektur über die gemeinsamen
+Mechanismen der Slices S2 (Arbeitsbereiche) und S3 (Umgebungskomposition),
+in der Richtung von Variante C (schreibbares Host-Verzeichnis, Credential
+darin read-only gebunden). Die technische Beschreibung steht in
+link:../technical_model/ch02_current_mechanics/04_persistence_adapters.adoc[Technisches
+Modell, Kapitel 2, "Provider-state area and credential placement"]:
+
+* Der Codex-Adapter *deklariert* im Code (`codex_adapter.PROVIDER_STATE`)
+  einen Provider-Zustandsbereich, die Variable `CODEX_HOME` und genau eine
+  Credential-Platzierung `auth.json`; kein Consumer kann das deklarieren.
+* Nur unter `boundary: bubblewrap` legt der Coordinator pro Invocation einen
+  frischen, exklusiven, hostplattenbasierten Bereich
+  `wfc-codex-state-<token>` über den S2-Lebenszyklus an, entfernt ihn vor
+  der Trusted Evidence, misst und protokolliert ihn (Bytes, Dateien,
+  Inodes; Budget berichtet, nicht erzwungen) und räumt Reste nach einem
+  abgebrochenen Engine-Lauf weg.
+* Die Boundary bindet ihn schreibbar an `/wfc/provider-state` (bewusst
+  außerhalb von `/tmp`, wegen der PATH-Alias-Warnung der Variante B, und
+  nicht im 256-MiB-Tmpfs) und `CODEX_HOME` zeigt dorthin. Die
+  Authentifizierungsdatei wird zusätzlich read-only an
+  `/wfc/provider-state/auth.json` gebunden, nie kopiert und nie in einer
+  Umgebungsvariablen genannt. Die Boundary selbst kennt keinen Provider.
+* Unter `boundary: direct` ändert sich nichts (kein Bereich, kein
+  `CODEX_HOME`).
+* Die Codex-Argumente (`--ask-for-approval never`, `--sandbox
+  workspace-write`) bleiben unverändert; sie lassen den Agenten Befehle
+  ausführen, eingeschränkt auf die Schnittmenge aus Codex' eigener Sandbox
+  und WFCs Ansicht. Keine native Einschränkung wird gelockert.
+
+Stand der Akzeptanzkriterien (Tests sind Agent-seitig geschrieben; ob sie
+bestehen, entscheiden die Coordinator-Gates der Commission):
+
+[cols="3,4",options="header"]
+|===
+|Kriterium |Stand
+
+|Regulärer Codex-Hop (`implement` und Review) schließt unter `bubblewrap`
+mit Coordinator-Evidence und echtem Commit ab
+|*Live-Qualifikation ausstehend* (Level-1-Operator; wird von einer späteren
+Dokumentations-Commission hier eingetragen). Vorbereitet durch die
+Ansicht-Tests ohne Provider:
+`tests/integration/test_provider_state_bwrap.py` (echtes `bwrap`, eine
+Fixture an Stelle der Codex-CLI) und
+`tests/integration/test_work_area_bwrap.py` (Codex-Fälle).
+
+|Initialisierung, Authentifizierung und ggf. Refresh getrennt qualifiziert
+|*Live-Qualifikation ausstehend.* Belegt ist nur die Voraussetzung: ein
+schreibbarer `CODEX_HOME` und die lesbare, nicht veränderbare
+Credential-Datei an ihrem platzierten Pfad
+(`test_provider_state_bwrap.py`). Ein Token-Refresh kann die Datei in der
+Ansicht nicht schreiben oder ersetzen; wie die CLI darauf reagiert, ist offen
+(<<open-questions>>).
+
+|Keine Erweiterung bestehender Boundary-Garantien, kein Adapter-Selbstgrant
+|Durch Tests abgedeckt: `tests/unit/test_provider_state.py` (Deklaration nur
+durch den deklarierenden Adapter, Ablehnungen der Platzierung, des
+Resolvers und der Boundary) und die Goldens
+(`tests/unit/test_launch_golden_baseline.py`: nur der Eintrag
+`codex_cli/bubblewrap` ändert sich).
+
+|Zustandsort nur für die Invocation schreibbar, größenmäßig begrenzt, entfernt
+oder nicht wiederverwendet
+|Durch Tests abgedeckt (`test_provider_state.py`,
+`tests/unit/test_work_area_lifecycle.py`, beide Integrationstests): frisch,
+leer, exklusiv, vor Evidence entfernt, nach Fehler, Unterbrechung und
+Timeout entfernt, durch den Sweep entfernt. "Größenmäßig begrenzt" ist nach
+Entscheidung D3 der Feature-Aufzeichnung ein konfiguriertes, gemessenes und
+berichtetes Budget ohne harte Speichergrenze.
+
+|Credentials bleiben read-only
+|Durch Tests abgedeckt (`test_provider_state.py`,
+`test_provider_state_bwrap.py`: nur `--ro-bind`, keine Kopie, Schreiben,
+Löschen, Umbenennen und Rechteändern in der Ansicht schlagen fehl).
+
+|Providerneutraler Vertrag, kein Codex-spezifischer Code in der Boundary
+|Umgesetzt: `execution_boundary` und `execution_launcher` kennen nur
+"Provider-Zustandsbereich" und "Credential-Platzierung"; die Deklaration liegt
+in `codex_adapter.py`.
+
+|Tests und authentifizierte Live-Qualifikation bestehen
+|Tests: siehe oben. Authentifizierte Live-Qualifikation: *ausstehend*.
+
+|Dokumentation und Release Notes aktualisiert
+|Technisches Modell, Feature-Aufzeichnung (S4-Zeile) und dieser Eintrag
+aktualisiert. Release Notes folgen in Slice S8.
+|===
 
 == Referenzen
 

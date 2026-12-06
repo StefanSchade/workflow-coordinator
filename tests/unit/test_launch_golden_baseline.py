@@ -34,8 +34,10 @@ value (``/tmp``) is pinned. The launch environment is fixed: every name an
 adapter declares is removed and only ``HTTPS_PROXY`` is set among them, so
 the host's own proxy or locale settings cannot reach a golden. Since S3 (D5)
 Codex's environment is the composed one; until then it was ``null`` (no
-``env``, the launch environment inherited). A golden entry's ``_note`` key
-records a deliberate change and is not compared.
+``env``, the launch environment inherited). Since S4 the Codex launch under
+``bubblewrap`` also binds its provider-state area and the credential
+placement and names the area as ``CODEX_HOME``. A golden entry's ``_note``
+key records a deliberate change and is not compared.
 """
 from __future__ import annotations
 
@@ -58,6 +60,7 @@ from workflow_coordinator.claude_adapter import ClaudeCliAdapter
 from workflow_coordinator.codex_adapter import CodexCliAdapter
 from workflow_coordinator.execution_launcher import (
     BoundaryGrant, LaunchPlan, automatic_provider_executable_paths, derive_boundary_grant, finish, prepare,
+    provider_state_area_name,
 )
 from workflow_coordinator.resource_plan import (
     Access, EnvironmentPlan, ResourceClass, compose_environment, resolve_resource_plan,
@@ -348,6 +351,25 @@ def test_only_the_codex_entries_carry_a_deliberate_s3_note():
         assert adapters[case]["_note"].startswith("S3 change (deliberate, D5; environment only)")
 
 
+def test_only_the_codex_bubblewrap_entry_carries_the_s4_note():
+    """S4 (the Codex provider-state fix) moved the Codex/bubblewrap launch
+    alone: Codex/direct and Claude stay as S3 left them."""
+    adapters = _golden()["adapters"]
+    assert {case for case, entry in adapters.items() if "S4 change" in entry.get("_note", "")} == {
+        "codex_cli/bubblewrap"}
+    argv = adapters["codex_cli/bubblewrap"]["argv"]
+    triples = [tuple(argv[index:index + 3]) for index in range(len(argv) - 2)]
+    state = ("--bind", "<root>/ambient/wfc-codex-state-33551ce14b31a286", "/wfc/provider-state")
+    placed = ("--ro-bind", "<root>/host/auth.json", "/wfc/provider-state/auth.json")
+    # The placement lands on top of the area, both after the work area.
+    assert triples.index(("--bind", "<root>/ambient/wfc-codex-33551ce14b31a286", "/tmp/s")) \
+        < triples.index(state) < triples.index(placed)
+    assert adapters["codex_cli/bubblewrap"]["environment"]["CODEX_HOME"] == "/wfc/provider-state"
+    for case in ("codex_cli/direct", "claude_cli/direct", "claude_cli/bubblewrap"):
+        assert "CODEX_HOME" not in adapters[case]["environment"]
+        assert not any("/wfc/provider-state" in item for item in adapters[case]["argv"])
+
+
 def test_codex_launches_with_the_composed_environment_never_the_inherited_one(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """D5: ``Popen`` receives an ``env``; nothing of the launch environment
@@ -372,23 +394,31 @@ def _plan_inputs(case: str, paths: dict[str, Path]):
     adapter, mode = case.split("/")
     grant = _adapter_grant(adapter, mode, paths)
     if adapter == "codex_cli":
+        declaration = codex_adapter_module.PROVIDER_STATE
         composed = compose_environment(
             adapter=adapter, mode=mode, launch_environment={},
             declared_names=codex_adapter_module.ENVIRONMENT_NAMES,
-            scratch="/tmp/s" if mode == "bubblewrap" else None)
-        return adapter, grant, composed.plan, None
+            scratch="/tmp/s" if mode == "bubblewrap" else None, provider_state=declaration)
+        if mode == "bubblewrap":
+            # The area the adapter provisioned for itself (S4), as it
+            # describes the launch.
+            area = paths["ambient"] / provider_state_area_name(
+                "codex_cli", INVOCATION.run_id, INVOCATION.hop_id, INVOCATION.invocation_id)
+            grant = replace(grant, provider_state=area, credential_placement=declaration.credential_placement)
+        return adapter, grant, composed.plan, None, declaration
     token = ClaudeCliAdapter._invocation_token(_request(paths["repo"]))
     work_area = paths["ambient"] / f"wfc-claude-{token}"
     child = "/tmp/s" if mode == "bubblewrap" else str(paths["short"] / f"wfc-claude-{token}")
-    return adapter, grant, _claude_environment(child), work_area
+    return adapter, grant, _claude_environment(child), work_area, None
 
 
 @pytest.mark.parametrize("case", ADAPTER_CASES)
 def test_resource_plan_describes_the_captured_launch(case: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     captured = capture_adapter(case, tmp_path, monkeypatch)
     paths = _layout_paths(tmp_path)
-    adapter, grant, environment, work_area = _plan_inputs(case, paths)
-    plan = resolve_resource_plan(adapter=adapter, grant=grant, environment=environment, work_area=work_area)
+    adapter, grant, environment, work_area, declaration = _plan_inputs(case, paths)
+    plan = resolve_resource_plan(adapter=adapter, grant=grant, environment=environment, work_area=work_area,
+                                 provider_state=declaration)
     assert plan.adapter == adapter and plan.mode == grant.mode
     assert not environment.inherits_launch_environment
     # The names `_isolate` sets that any adapter could pass.
@@ -398,8 +428,19 @@ def test_resource_plan_describes_the_captured_launch(case: str, tmp_path: Path, 
     assert set(captured["environment"]) == expected
     for name, value in environment.assigned:
         assert captured["environment"][name] == _text(value, tmp_path)
-    [credential] = plan.of_class(ResourceClass.CREDENTIAL)
-    assert credential.path == PurePosixPath(str(paths["auth"])) and credential.access is Access.READ_ONLY
+    credentials = plan.of_class(ResourceClass.CREDENTIAL)
+    assert {credential.path for credential in credentials} == {PurePosixPath(str(paths["auth"]))}
+    assert all(credential.access is Access.READ_ONLY for credential in credentials)
+    # S4: Codex under bubblewrap alone also places the credential inside its
+    # provider-state area; every other launch has the one operator entry.
+    expected_destinations = {None}
+    if case == "codex_cli/bubblewrap":
+        expected_destinations.add(PurePosixPath("/wfc/provider-state/auth.json"))
+        [state] = plan.of_class(ResourceClass.PROVIDER_STATE)
+        assert state.access is Access.WRITABLE and state.destination == PurePosixPath("/wfc/provider-state")
+    else:
+        assert plan.of_class(ResourceClass.PROVIDER_STATE) == ()
+    assert {credential.destination for credential in credentials} == expected_destinations
     if grant.mode == "direct":
         return
     argv = captured["argv"]

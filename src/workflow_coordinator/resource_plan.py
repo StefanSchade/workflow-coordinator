@@ -40,6 +40,20 @@ record. It also holds the code-owned reserved-name table
 (`RESERVED_ENVIRONMENT_NAMES`, `validate_name`), which no consumer input
 reaches yet (S6), and the adapter-declaration check
 (`validate_adapter_environment_names`).
+
+Slice S4 adds the adapter's provider-state declaration
+(`ProviderStateDeclaration`; <<codex>>, D7): adapter code -- never a
+consumer, I-1 -- declares that it needs a writable per-invocation
+provider-state area, the provider-owned environment variable that names it,
+and at most one `CredentialPlacement`, the one constrained shape that shows
+the operator's already-granted authentication file read-only inside that
+area. `validate_provider_state_declaration` checks a declaration against the
+adapter using it; `provider_state_required` says which launches create the
+area (``bubblewrap`` only); `compose_environment` assigns the variable;
+`resolve_resource_plan` describes the area (`ResourceClass.PROVIDER_STATE`)
+and the placed credential. The Coordinator's dispatch frame creates and
+removes the area through the S2 work-area lifecycle, and
+`execution_boundary` binds it; neither knows which provider declared it.
 """
 from __future__ import annotations
 
@@ -50,7 +64,12 @@ from pathlib import PurePosixPath
 from types import MappingProxyType
 from typing import Mapping
 
-from .execution_boundary import EXTERNAL_SCRATCH_DESTINATION
+from .execution_boundary import (
+    EXTERNAL_SCRATCH_DESTINATION,
+    PROVIDER_STATE_DESTINATION,
+    BoundaryConfigurationError,
+    credential_placement_name,
+)
 from .execution_launcher import BOUNDARY_MODES, BUBBLEWRAP, DIRECT, BoundaryGrant
 
 
@@ -201,9 +220,9 @@ class EnvironmentPlan:
     ``env`` to the process; since S3 (D5) no adapter launches that way.
     Otherwise the environment is ``passed_names`` -- each copied from the launch
     environment when present there, in this order -- followed by
-    ``assigned``, WFC-set ``(name, value)`` pairs such as the scratch
-    variables. The two are disjoint; an inherited environment lists
-    neither passed names."""
+    ``assigned``, WFC-set ``(name, value)`` pairs such as an adapter's
+    provider-state variable (S4) and the scratch variables. The two are
+    disjoint; an inherited environment lists neither passed names."""
 
     inherits_launch_environment: bool = False
     passed_names: tuple[str, ...] = ()
@@ -288,6 +307,94 @@ def work_area_required(adapter: str, mode: str) -> bool:
     return adapter == CLAUDE_CLI or mode == BUBBLEWRAP
 
 
+# -- Provider state (S4; <<codex>>, D7) ---------------------------------------
+
+
+@dataclass(frozen=True)
+class CredentialPlacement:
+    """The one constrained credential shape an adapter may declare: the
+    operator's already-granted authentication file (``readable_host_paths``,
+    `ResourceClass.CREDENTIAL`), bound read-only at ``destination`` -- one
+    plain file name -- inside the provider-state area. Never a copy, never
+    writable, never a development resource, never named in an environment
+    (I-5); ``access`` exists only to refuse anything but read-only."""
+
+    destination: str
+    access: Access = Access.READ_ONLY
+
+    def __post_init__(self) -> None:
+        if self.access is not Access.READ_ONLY:
+            raise ResourcePlanError(
+                f"a credential placement is read-only, never {getattr(self.access, 'value', self.access)} (I-5)")
+        try:
+            credential_placement_name(self.destination)
+        except BoundaryConfigurationError as error:
+            raise ResourcePlanError(str(error)) from None
+
+
+@dataclass(frozen=True)
+class ProviderStateDeclaration:
+    """An adapter's code-declared provider-state need (I-1: the adapter is
+    the only declaring authority, a consumer never is).
+
+    ``adapter`` is the declaring adapter kind; ``environment_name`` the
+    variable that points the provider at the area's view destination -- an
+    adapter-declarable name under `validate_adapter_environment_names` (for
+    Codex its own ``CODEX_*`` family); ``credential_placements`` at most one
+    `CredentialPlacement`."""
+
+    adapter: str
+    environment_name: str
+    credential_placements: tuple[CredentialPlacement, ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.adapter not in ADAPTER_KINDS:
+            raise ResourcePlanError(f"unknown adapter kind: {self.adapter!r}")
+        validate_adapter_environment_names(self.adapter, (self.environment_name,))
+        if not isinstance(self.credential_placements, tuple) or not all(
+                isinstance(item, CredentialPlacement) for item in self.credential_placements):
+            raise ResourcePlanError("credential placements must be a tuple of CredentialPlacement")
+        if len(self.credential_placements) > 1:
+            raise ResourcePlanError(
+                f"{self.adapter} declares {len(self.credential_placements)} credential placements; "
+                "at most one is admitted")
+
+    @property
+    def credential_placement(self) -> str | None:
+        """The one placement's file name, or ``None``."""
+        return self.credential_placements[0].destination if self.credential_placements else None
+
+
+def validate_provider_state_declaration(
+    adapter: str, declaration: object,
+) -> ProviderStateDeclaration | None:
+    """``declaration`` if ``adapter`` may use it: ``None``, or a
+    `ProviderStateDeclaration` that ``adapter`` itself declared. Another
+    adapter's declaration is refused by name (I-1)."""
+    if adapter not in ADAPTER_KINDS:
+        raise ResourcePlanError(f"unknown adapter kind: {adapter!r}")
+    if declaration is None:
+        return None
+    if not isinstance(declaration, ProviderStateDeclaration):
+        raise ResourcePlanError(f"not a ProviderStateDeclaration: {declaration!r}")
+    if declaration.adapter != adapter:
+        raise ResourcePlanError(
+            f"the provider-state declaration of {declaration.adapter} cannot be used by {adapter}; "
+            "only the declaring adapter's own code declares provider state (I-1)")
+    return declaration
+
+
+def provider_state_required(adapter: str, mode: str, declaration: object) -> bool:
+    """Whether a launch of ``adapter`` under ``mode`` gets a provider-state
+    area: only when the adapter declares one, and only under ``bubblewrap``,
+    whose view otherwise offers no writable provider home. Under ``direct``
+    the provider keeps its own home, which isolation there leaves to the
+    operator (<<boundary-modes>>)."""
+    if mode not in BOUNDARY_MODES:
+        raise ResourcePlanError(f"unrecognised boundary mode: {mode!r}")
+    return validate_provider_state_declaration(adapter, declaration) is not None and mode == BUBBLEWRAP
+
+
 def resolve_resource_plan(
     *,
     adapter: str,
@@ -295,8 +402,18 @@ def resolve_resource_plan(
     environment: EnvironmentPlan,
     work_area: object | None = None,
     coordinator_work_area: object | None = None,
+    provider_state: ProviderStateDeclaration | None = None,
 ) -> ResourcePlan:
     """Describe one invocation's launch as a `ResourcePlan`; pure.
+
+    ``provider_state`` is the adapter's own declaration (S4). A grant that
+    carries a provider-state area or a credential placement without it, a
+    placement other than the declared one, another adapter's declaration,
+    or a ``bubblewrap`` grant missing the area the declaration requires is
+    refused; the area becomes a `ResourceClass.PROVIDER_STATE` resource at
+    `execution_boundary.PROVIDER_STATE_DESTINATION`, and the placement a
+    second, read-only `ResourceClass.CREDENTIAL` entry of the same
+    authentication path at its destination inside the area.
 
     ``grant`` is the invocation's `BoundaryGrant` as the adapter launches
     it. ``work_area`` is a scratch the adapter provisioned for itself (used
@@ -350,11 +467,37 @@ def resolve_resource_plan(
                 f"the grant's external scratch {granted} and the adapter's work area {scratch} differ")
         scratch = granted
 
+    declaration = validate_provider_state_declaration(adapter, provider_state)
+    state_area = None if grant.provider_state is None else canonical_path(
+        grant.provider_state, what="provider state area")
+    placement = grant.credential_placement
+    if (state_area is not None or placement is not None) and declaration is None:
+        raise ResourcePlanError(
+            "the grant carries provider state, which only the adapter's own code declares (I-1)")
+    if placement is not None:
+        try:
+            credential_placement_name(placement)
+        except BoundaryConfigurationError as error:
+            raise ResourcePlanError(str(error)) from None
+        if state_area is None:
+            raise ResourcePlanError("a credential placement requires a provider state area")
+    if declaration is not None and mode == BUBBLEWRAP:
+        if state_area is None:
+            raise ResourcePlanError(f"{adapter} declares provider state, but the grant carries no area")
+        if placement != declaration.credential_placement:
+            raise ResourcePlanError(
+                f"the grant's credential placement {placement!r} is not the one {adapter} declares "
+                f"({declaration.credential_placement!r})")
+        if placement is not None and len(credentials) != 1:
+            raise ResourcePlanError(
+                f"{adapter} places the authentication path, which requires exactly one; "
+                f"{len(credentials)} configured")
+
     resources: list[Resource] = []
     if mode == DIRECT:
         carried = [name for name, present in (
             ("writable scope", scope), ("creation grants", creations), ("provider channel", channel),
-            ("provider executables", explicit or automatic)) if present]
+            ("provider executables", explicit or automatic), ("provider state", state_area)) if present]
         if carried:
             raise ResourcePlanError(
                 f"a direct launch reads nothing from the grant, which carries {', '.join(carried)}")
@@ -386,15 +529,31 @@ def resolve_resource_plan(
             EXTERNAL_SCRATCH_DESTINATION if mode == BUBBLEWRAP else None))
     resources.extend(Resource(ResourceClass.CREDENTIAL, path, Access.READ_ONLY, Origin.OPERATOR)
                      for path in credentials)
+    placed: PurePosixPath | None = None
+    if state_area is not None:
+        for path in (repository, *credentials, *([] if scratch is None else [scratch]),
+                     *([] if channel is None else [channel])):
+            if _overlaps(state_area, path):
+                raise ResourcePlanError(f"the provider state area {state_area} overlaps {path}")
+        resources.append(Resource(
+            ResourceClass.PROVIDER_STATE, state_area, Access.WRITABLE, Origin.ADAPTER,
+            PROVIDER_STATE_DESTINATION))
+        if placement is not None:
+            placed = PROVIDER_STATE_DESTINATION / placement
+            resources.append(Resource(
+                ResourceClass.CREDENTIAL, credentials[0], Access.READ_ONLY, Origin.OPERATOR, placed))
 
     for name, value in environment.assigned:
         if value.startswith("/") and any(_overlaps(PurePosixPath(value), path) for path in credentials):
             raise ResourcePlanError(f"environment assignment {name} names the credential path (I-5)")
+        if placed is not None and value.startswith("/") and (
+                PurePosixPath(value) == placed or placed in PurePosixPath(value).parents):
+            raise ResourcePlanError(f"environment assignment {name} names the placed credential (I-5)")
 
     ordered = tuple(sorted(resources, key=Resource.sort_key))
     for earlier, later in zip(ordered, ordered[1:]):
         if earlier.resource_class is later.resource_class and earlier.path == later.path \
-                and earlier.path is not None:
+                and earlier.destination == later.destination and earlier.path is not None:
             raise ResourcePlanError(f"{later.resource_class.value} path named twice: {later.path}")
     return ResourcePlan(adapter, mode, ordered, environment, tmp_size_bytes)
 
@@ -572,6 +731,7 @@ class EnvironmentSource(Enum):
 
     BASE = "wfc_base"
     ADAPTER = "adapter"
+    PROVIDER_STATE = "provider_state"
     EXTRA_NAMES = "wfc_claude_extra_env_names"
     CONSUMER = "consumer"
     SCRATCH = "wfc_scratch"
@@ -603,15 +763,22 @@ def compose_environment(
     scratch: str | None,
     extra_names: tuple[str, ...] = (),
     consumer: tuple[tuple[str, str], ...] = (),
+    provider_state: ProviderStateDeclaration | None = None,
 ) -> ComposedEnvironment:
     """Compose the provider process's environment; pure, and nothing from
     ``launch_environment`` passes unless named here.
 
     Order (<<target-environment>>): the WFC base names, ``declared_names``
-    (the adapter's code-declared list), ``extra_names`` (Claude's
-    ``WFC_CLAUDE_EXTRA_ENV_NAMES``), the consumer part, then the scratch
-    variables. Each named value is copied when present; a name named again
-    keeps its first place and source. ``scratch`` is the path the child sees
+    (the adapter's code-declared list), the adapter's provider-state
+    variable, ``extra_names`` (Claude's ``WFC_CLAUDE_EXTRA_ENV_NAMES``), the
+    consumer part, then the scratch variables. Each named value is copied
+    when present; a name named again keeps its first place and source.
+    ``provider_state`` is the adapter's own declaration (S4): where
+    `provider_state_required`, its variable is assigned the area's view
+    destination, `execution_boundary.PROVIDER_STATE_DESTINATION`, never a
+    value of the launch environment and never the placed credential; a
+    declared variable also listed in ``declared_names`` is refused.
+    ``scratch`` is the path the child sees
     as its scratch and sets ``TMPDIR``/``TMP``/``TEMP``; ``None`` -- only for a
     launch referencing no work area (`work_area_required`), Codex under
     ``direct`` -- copies the launch environment's own instead. ``consumer`` is
@@ -625,6 +792,13 @@ def compose_environment(
     if not isinstance(launch_environment, Mapping):
         raise ResourcePlanError("the launch environment must be a mapping")
     declared = validate_adapter_environment_names(adapter, declared_names)
+    state_assignment: tuple[tuple[str, str], ...] = ()
+    if provider_state_required(adapter, mode, provider_state) and provider_state is not None:
+        if provider_state.environment_name in declared:
+            raise ResourcePlanError(
+                f"{adapter} declares {provider_state.environment_name} both as a copied name and as "
+                "its provider-state variable")
+        state_assignment = ((provider_state.environment_name, str(PROVIDER_STATE_DESTINATION)),)
     extra = validate_claude_extra_environment_names(extra_names)
     if extra and adapter != CLAUDE_CLI:
         raise ResourcePlanError("WFC_CLAUDE_EXTRA_ENV_NAMES applies to the Claude adapter only")
@@ -659,17 +833,21 @@ def compose_environment(
         copy(name, EnvironmentSource.BASE)
     for name in declared:
         copy(name, EnvironmentSource.ADAPTER)
+    for name, value in state_assignment:
+        environment[name] = value
+        sources.append((name, EnvironmentSource.PROVIDER_STATE))
     for name in extra:
         copy(name, EnvironmentSource.EXTRA_NAMES)
-    assigned: tuple[tuple[str, str], ...] = ()
+    assigned: tuple[tuple[str, str], ...] = state_assignment
     if scratch is None:
         for name in SCRATCH_ENVIRONMENT_NAMES:
             copy(name, EnvironmentSource.SCRATCH)
     else:
-        assigned = tuple((name, scratch) for name in SCRATCH_ENVIRONMENT_NAMES)
-        for name, value in assigned:
+        scratch_assigned = tuple((name, scratch) for name in SCRATCH_ENVIRONMENT_NAMES)
+        for name, value in scratch_assigned:
             environment[name] = value
             sources.append((name, EnvironmentSource.SCRATCH))
+        assigned += scratch_assigned
     return ComposedEnvironment(
         MappingProxyType(environment), tuple(sources),
         EnvironmentPlan(passed_names=tuple(passed), assigned=assigned))

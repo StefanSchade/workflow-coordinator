@@ -49,6 +49,11 @@ The Coordinator's dispatch frame (`operator.py`) owns the lifecycle; an
 adapter used outside it provisions its own area through the same functions.
 Budgets are configured limits that are measured and reported; nothing here
 enforces a storage bound.
+
+A *provider-state area* (slice S4) is the same mechanism under its own name
+(`provider_state_area_name`): created, measured, removed and swept by the
+functions above, carried on `BoundaryGrant.provider_state` and bound by the
+boundary at its own fixed destination, never at ``/tmp/s``.
 """
 from __future__ import annotations
 
@@ -95,6 +100,14 @@ class BoundaryGrant:
     that do not exist yet and may be created exactly at that path (with any
     missing parent directories) through a staged view; no directory is
     granted for them (`execution_boundary.validate`, ``creatable``).
+
+    ``provider_state`` is the invocation's provider-state area (S4), set
+    only by the Coordinator's dispatch frame -- or an adapter outside it --
+    for an adapter whose code declares provider state, and only under
+    ``bubblewrap``: bound writable at
+    `execution_boundary.PROVIDER_STATE_DESTINATION`. ``credential_placement``
+    is that declaration's one placement, a plain file name inside the area at
+    which the single ``readable_host_paths`` entry is bound read-only.
     """
 
     mode: str
@@ -130,6 +143,8 @@ class BoundaryGrant:
     provider_channel_writable: bool = False
     external_scratch: Path | None = None
     tmp_size_bytes: int = execution_boundary.DEFAULT_TMP_SIZE_BYTES
+    provider_state: Path | None = None
+    credential_placement: str | None = None
 
 
 @dataclass(frozen=True)
@@ -798,6 +813,8 @@ def validate_grant(
         provider_executable_paths=tuple(dict.fromkeys(
             (*grant.provider_executable_automatic_paths, *grant.provider_executable_paths)
         )),
+        provider_state=grant.provider_state,
+        credential_placement=grant.credential_placement,
     )
 
 
@@ -855,9 +872,12 @@ WORK_AREA_SHORT_ROOT = Path("/tmp")
 WORK_AREA_FALLBACK_ROOT = Path.home() / ".wfc-claude-scratch"
 
 # One name prefix per adapter kind; Claude's is the historical scratch name.
+# A provider-state area (S4) is the same mechanism under its own name,
+# ``<prefix>-state-<token>``, so the sweep recognises and removes it too.
 WORK_AREA_PREFIXES: Mapping[str, str] = {"claude_cli": "wfc-claude", "codex_cli": "wfc-codex"}
+PROVIDER_STATE_NAME_INFIX = "state"
 WORK_AREA_LOCK_SUFFIX = ".lock"
-_WORK_AREA_NAME = re.compile(r"(?:wfc-claude|wfc-codex)-[0-9a-f]{16}")
+_WORK_AREA_NAME = re.compile(r"(?:wfc-claude|wfc-codex)(?:-state)?-[0-9a-f]{16}")
 
 # Defaults of the configured budgets, which are measured and reported, never
 # enforced; the operator overrides them with WFC_WORK_AREA_MAX_BYTES and
@@ -915,6 +935,17 @@ def work_area_name(adapter: str, run_id: str, hop_id: str, invocation_id: str) -
     except KeyError:
         raise WorkAreaError(f"no work area is defined for adapter kind {adapter!r}") from None
     return f"{prefix}-{work_area_token(run_id, hop_id, invocation_id)}"
+
+
+def provider_state_area_name(adapter: str, run_id: str, hop_id: str, invocation_id: str) -> str:
+    """The invocation's provider-state area name (S4), distinct from its work
+    area's in the same root; created, measured, removed and swept by the same
+    functions."""
+    try:
+        prefix = WORK_AREA_PREFIXES[adapter]
+    except KeyError:
+        raise WorkAreaError(f"no provider-state area is defined for adapter kind {adapter!r}") from None
+    return f"{prefix}-{PROVIDER_STATE_NAME_INFIX}-{work_area_token(run_id, hop_id, invocation_id)}"
 
 
 @dataclass(frozen=True)
@@ -999,8 +1030,9 @@ class WorkAreaReport:
             "budget_enforced": False,
         }
 
-    def summary_line(self) -> str:
-        """The one operator-visible diagnostics line of this area."""
+    def summary_line(self, label: str = "work area") -> str:
+        """The one operator-visible diagnostics line of this area;
+        ``label`` names its kind (``provider-state area`` for S4's)."""
         usage = self.usage
         if usage is None:
             measured = "not measured"
@@ -1023,7 +1055,7 @@ class WorkAreaReport:
             budget = (f"; budget {self.budget.max_bytes} bytes / {self.budget.max_files} files "
                       f"{state}, reported, not enforced")
         removal = "removed" if self.removed else f"NOT removed: {self.error}"
-        return f"work area {self.name}: {measured}{budget}; {removal}"
+        return f"{label} {self.name}: {measured}{budget}; {removal}"
 
 
 def _owned_directory_root(root: Path) -> Path:

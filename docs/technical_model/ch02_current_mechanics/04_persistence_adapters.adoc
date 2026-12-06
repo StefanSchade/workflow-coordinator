@@ -16,7 +16,8 @@ each append preserving all predecessors). `operator.py` additionally writes
 `operator-plan.json` and `operator-summary.json` at the state root, bounded
 per-invocation provider diagnostics when a transport outcome exists without an
 accepted result, and `work-areas.json` in the Run root: one record per
-released or swept work area (<<work-areas>>).
+released or swept work area or provider-state area (<<work-areas>>,
+<<provider-state>>).
 
 `persistence.py` also provides the dispatch-marker mechanism:
 `recover_uncertain_dispatch` conservatively charges a marked Hop, never replays
@@ -59,9 +60,36 @@ honest limits of CLI-level enforcement.
 Both implemented adapters sit behind `AgentExecutionPort` and return transport
 facts only.
 
-`codex_adapter.py` launches `codex ... exec --ephemeral --json --sandbox
-workspace-write --output-schema <file> --output-last-message <file>`, writes the
-projected strict schema to a file and reads the last message back.
+`codex_adapter.py` launches `codex --ask-for-approval never exec --ephemeral
+--json --sandbox workspace-write -c sandbox_workspace_write.network_access=true
+--cd <repository> --output-schema <file> --output-last-message <file>`, writes
+the projected strict schema to a file and reads the last message back. Under
+`boundary: bubblewrap` it declares a provider-state area, `CODEX_HOME` and its
+credential placement (<<provider-state>>).
+
+What these arguments let the agent do (FR-11 of
+link:{tech-docs}/backlog/FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION.adoc#requirements[the
+controlled development execution record]): `--ask-for-approval never` means the
+CLI never stops to ask, so a command the model issues is executed, not held
+for approval; `--sandbox workspace-write` runs each such command inside the
+Codex CLI's own sandbox, which by that policy may write the `--cd` workspace
+and the temporary directories; `sandbox_workspace_write.network_access=true`
+lets those commands reach the network (O-13, unchanged). Nothing in the
+argument vector denies command execution, and slice S4 changes none of it.
+Under `boundary: bubblewrap` the native sandbox stays enabled inside WFC's
+view as an additional layer
+(link:{tech-docs}/backlog/FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION.adoc#boundary-modes[boundary
+modes]), so what a
+command can actually write is the intersection: the Commission's scope grants
+(the rest of the repository is read-only and `.git` is masked), the private
+`/tmp` and in it the work area `/tmp/s`, which is also `TMPDIR`. The
+provider-state area is written by the Codex process itself. No native
+restriction is relaxed and no sandbox-disabling mechanism exists. The bug
+record's experiments found the native sandbox working nested in a WFC-like
+view; a real multi-step Hop with tool use under `bubblewrap` is part of the
+pending live qualification
+(link:{tech-docs}/backlog/BUG-WFC-CODEX-PROVIDER-STATE-UNDER-BOUNDARY.adoc[the
+Codex provider-state bug record]).
 
 `claude_adapter.py` launches `claude -p --output-format json --json-schema
 <serialized> --restricted --safe-mode --strict-mcp-config --tools
@@ -96,6 +124,10 @@ reaches the provider process. In this order:
   `NO_PROXY`, `http_proxy`, `https_proxy`, `all_proxy`, `no_proxy`), the
   CA-bundle overrides `SSL_CERT_FILE`, `SSL_CERT_DIR` and
   `CODEX_CA_CERTIFICATE`, and the locale `LC_ALL`, `LC_CTYPE`;
+. the adapter's provider-state variable, assigned by WFC: for Codex under
+  `boundary: bubblewrap` only, `CODEX_HOME=/wfc/provider-state`, the
+  provider-state area's view destination (<<provider-state>>), never a value
+  of the launch environment;
 . for Claude only, the operator's `WFC_CLAUDE_EXTRA_ENV_NAMES`
   (comma-separated names read once when the adapter is constructed, values
   read at launch; a name outside `[A-Za-z_][A-Za-z0-9_]*`, a `CLAUDE_CODE_*`
@@ -111,9 +143,11 @@ A name named twice keeps its first place; the composition records the source
 of every name. For Claude the result is byte for byte the environment it had
 before the composition existed. The Codex list carries no credential: Codex
 authenticates through its file credential (`~/.codex` through `HOME` under
-`direct`, the operator's authentication path under `bubblewrap`), and an API
-key in the environment is not part of WFC's provider contract; `CODEX_HOME`
-is left to slice S4. Which of these names the Codex CLI needs is an
+`direct`, the operator's authentication file placed in the provider-state
+area under `bubblewrap`), and an API key in the environment is not part of
+WFC's provider contract. `CODEX_HOME` is never copied from the launch
+environment: under `direct` Codex keeps its own home, exactly as before
+slice S4. Which of these names the Codex CLI needs is an
 assumption that the operator's real direct-mode Codex smoke confirms. Every
 adapter-declared name is checked when the adapter is constructed: a name of
 the reserved-name table below (except a provider-owned family declared by
@@ -209,7 +243,81 @@ port.
 
 An adapter used outside the dispatch frame (no area on its grant) provisions
 and removes its own through the same functions: Claude in both modes, Codex
-under `bubblewrap`.
+under `bubblewrap` (its work area and its provider-state area).
+
+[[provider-state]]
+=== Provider-state area and credential placement
+
+The Codex CLI needs a writable home for its own state even for `exec
+--ephemeral`, and the `bubblewrap` view, read-only at its root, offers none
+(link:{tech-docs}/backlog/BUG-WFC-CODEX-PROVIDER-STATE-UNDER-BOUNDARY.adoc[the
+Codex provider-state bug record]; slice S4 of
+link:{tech-docs}/backlog/FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION.adoc#codex[the
+controlled development execution record], D7). The fix is one mechanism with
+separate declaring authorities:
+
+* *Declaration (adapter code only).* `codex_adapter.PROVIDER_STATE`, a
+  `resource_plan.ProviderStateDeclaration`, read by the dispatch frame from
+  the adapter class (`CodexCliAdapter.PROVIDER_STATE`; Claude's is `None`):
+  the variable `CODEX_HOME` and one `CredentialPlacement`, `auth.json`. No
+  consumer input reaches it (I-1). A declaration is refused when another
+  adapter uses it, when its variable is not declarable by that adapter under
+  the reserved-name table (for Codex its own `CODEX_*` family) or is
+  credential-class, when it has more than one placement, or when a placement
+  is not read-only or not one plain file name.
+* *When.* Only under `boundary: bubblewrap`
+  (`resource_plan.provider_state_required`). Under `direct` nothing changes:
+  no area, no `CODEX_HOME`, and Codex keeps its own home, isolation being the
+  operator's responsibility there.
+* *The area.* The S2 work-area mechanism under its own name,
+  `<root>/wfc-codex-state-<token>`, beside the work area in the same root:
+  created by `operator._WorkAreaScope` just before the provider call, fresh,
+  empty, owner-only and exclusive, refused when it overlaps the repository,
+  the Run state, the provider channel, the credential, the work area or the
+  Coordinator's `TMPDIR`, or when an evidence environment names it; removed
+  with the work area as soon as the call returns or raises, before trusted
+  evidence; swept like a work area after an interrupted engine; never reused.
+  It is measured against the same `WFC_WORK_AREA_MAX_BYTES` and
+  `WFC_WORK_AREA_MAX_FILES` budgets (reported, not enforced; no hard storage
+  bound), recorded in `work-areas.json` with `"purpose": "provider_state"`,
+  and reported as one `provider-state area ...` diagnostics line. The bug
+  record measured about 108 MiB in about 5,500 files for a trivial run, so
+  the area is host-disk backed and never placed in the 256 MiB private
+  `/tmp`.
+* *The view.* `execution_boundary` binds the area writable at the fixed
+  destination `/wfc/provider-state` (`PROVIDER_STATE_DESTINATION`), after
+  the work area, and `CODEX_HOME` names that destination. The destination is
+  deliberately outside `/tmp`: with its home under the temporary directory
+  the Codex CLI refuses to create its helper-binary PATH aliases (the bug
+  record's variant B), and the provider state is no temporary location of the
+  agent's tools. The boundary validates it like the external scratch: a real
+  directory outside the repository, the system roots and every other mount,
+  disjoint from the work area, the channel, the authentication path and the
+  provider-executable paths, without hardlink aliases, and empty when the view
+  is built; its destination overlaps no other destination and no generated
+  system-view root.
+* *The credential placement.* The one new mount shape, and the only use of
+  it: the operator's single, already-granted authentication path
+  (`WFC_BOUNDARY_AUTHENTICATION_PATH`, still also bound read-only at its own
+  path as before) is bound read-only at `/wfc/provider-state/auth.json`, where
+  the CLI reads its file credential. It is refused by name for a placement
+  that is not one plain file name (a separator, `.`/`..`, a hidden or
+  absolute name, a sequence of placements), without a provider-state area,
+  without exactly one authentication path, for an authentication path that is
+  not a regular file or is reached through a symlink, and for an area that is
+  not empty (a planted symlink included). bwrap creates the mount point as an
+  empty file in the host area; the credential's content is never copied
+  there, and inside the view the placed file can be neither written, removed,
+  re-moded nor renamed over. The credential stays its own category (I-5): it
+  is never a development resource, and no composed variable names it.
+
+`resource_plan.resolve_resource_plan` describes the area as a
+`ResourceClass.PROVIDER_STATE` resource at its destination and the placement
+as a second read-only `ResourceClass.CREDENTIAL` entry of the same path, and
+refuses a grant whose area or placement no declaration of the launching
+adapter explains. Whether the CLI can refresh an expired access token with a
+read-only credential, and a real Hop under `bubblewrap`, remain for the live
+qualification recorded in the bug record.
 
 `RunExecutionConfiguration` selects the adapter, model and reasoning effort
 for each Hop using its phase in a v2 envelope and its role in a v1 envelope.

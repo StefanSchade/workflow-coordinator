@@ -21,10 +21,11 @@ import subprocess
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
+from typing import ClassVar
 
 import pytest
 
-from workflow_coordinator import execution_launcher, operator
+from workflow_coordinator import codex_adapter, execution_launcher, operator
 from workflow_coordinator.adapter import (
     ROUTING_RESULT_ENVELOPE_CONTRACT, AgentExecutionOutcome, AgentExecutionRequest,
     ExecutionResultValidationError, Invocation,
@@ -137,7 +138,7 @@ def setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
                            behaviours=behaviours, built=built)
 
 
-def _run(env, adapter: str = "claude_cli", *, run=None, hops: int = 2):
+def _run(env, adapter: str = "claude_cli", *, run=None, hops: int = 2, boundary: str = "direct"):
     repository = env.repository
     baseline = _git(repository, "rev-parse", "HEAD")
     workflow = profile({
@@ -150,7 +151,7 @@ def _run(env, adapter: str = "claude_cli", *, run=None, hops: int = 2):
         item = WorkItem(2, "WI-AREA", "fixture", "profile.yml", "repo", ("PROOF.md",), "prepare", hops, PERSONAS)
         policy = RepositoryPolicy(3, "policy", "1", ("repo",), ("governance",), ("PROOF.md",), 2,
                                   ("edit", "commit"), {})
-        run = new_run(item, workflow, policy, run_id="RUN-AREA", baseline_head=baseline)
+        run = new_run(item, workflow, policy, run_id="RUN-AREA", baseline_head=baseline, boundary=boundary)
     state = env.tmp_path / "state"
     association = register_checkout(state, repository)
     components = {name: PromptComponent(name, name, baseline, name)
@@ -159,7 +160,7 @@ def _run(env, adapter: str = "claude_cli", *, run=None, hops: int = 2):
     configuration = RunExecutionConfiguration(
         schema_version=1,
         bindings=MappingProxyType({role: ExecutionBinding(adapter, "fixture-model", "high") for role in PERSONAS}),
-        boundary="direct",
+        boundary=boundary,
     )
     final, rows = run_serial_hops(
         run, workflow, repository, components, state_root=state, association=association,
@@ -328,6 +329,75 @@ def test_codex_under_direct_gets_no_area(setup):
     assert [entry["area"] for entry in setup.log] == [None, None]
     assert outcome.records == [] and _areas(setup.root) == []
     assert all(not any(item.startswith("work area") for item in row["diagnostics"]) for row in outcome.rows)
+
+
+
+# -- the provider-state area in the dispatch frame (S4) ------------------------------
+
+@dataclass(frozen=True)
+class _DeclaringProvider(_Provider):
+    """The recording provider with the Codex adapter's provider-state
+    declaration on its class, where the dispatch frame reads it."""
+
+    PROVIDER_STATE: ClassVar = codex_adapter.PROVIDER_STATE
+
+    def execute(self, request: AgentExecutionRequest) -> AgentExecutionOutcome:
+        state = self.boundary.provider_state
+        self.log.append({"provider_state": state, "placement": self.boundary.credential_placement,
+                         "state_contents": None if state is None else sorted(os.listdir(state))})
+        return super().execute(request)
+
+
+def _declaring(setup, monkeypatch: pytest.MonkeyPatch) -> None:
+    def build(binding, *, result_directory, executable, boundary):
+        setup.built.append(boundary)
+        return _DeclaringProvider(boundary, setup.repository, setup.log)
+
+    monkeypatch.setattr(operator, "_execution_adapter", build)
+
+
+def test_codex_under_direct_gets_no_provider_state_area(setup, monkeypatch: pytest.MonkeyPatch):
+    """Under direct the declaration changes nothing: no area, no record,
+    nothing on the grant (Codex keeps its own home, as S3 left it)."""
+    _declaring(setup, monkeypatch)
+    outcome = _run(setup, adapter="codex_cli")
+    assert outcome.final.status is RunStatus.COMPLETED
+    states = [entry for entry in setup.log if "provider_state" in entry]
+    assert [(entry["provider_state"], entry["placement"]) for entry in states] == [(None, None), (None, None)]
+    assert outcome.records == [] and _areas(setup.root) == []
+
+
+def test_the_dispatch_frame_creates_the_declared_provider_state_area_under_bubblewrap(
+    setup, monkeypatch: pytest.MonkeyPatch,
+):
+    """The frame reads the declaration from the adapter class, creates the
+    area beside the work area with the declared placement, and removes both
+    before each Hop's evidence. The host-side boundary checks (bwrap probe,
+    view validation) are replaced here; the view itself is covered by
+    `test_provider_state.py` and the real-bwrap integration test."""
+    _declaring(setup, monkeypatch)
+    credential = setup.tmp_path / "credential" / "auth.json"
+    credential.parent.mkdir()
+    credential.write_text("{}")
+    monkeypatch.setenv("WFC_BOUNDARY_AUTHENTICATION_PATH", str(credential))
+    monkeypatch.setattr(operator, "_preflight_boundary", lambda *args, **kwargs: None)
+    monkeypatch.setattr(operator.execution_launcher, "validate_grant", lambda *args, **kwargs: None)
+    outcome = _run(setup, adapter="codex_cli", boundary="bubblewrap")
+    assert outcome.final.status is RunStatus.COMPLETED
+    states = [entry for entry in setup.log if "provider_state" in entry]
+    assert len(states) == 2
+    for entry in states:
+        assert entry["provider_state"].name.startswith("wfc-codex-state-")
+        assert entry["provider_state"].parent == setup.root.resolve()
+        assert entry["placement"] == "auth.json" and entry["state_contents"] == []
+    assert states[0]["provider_state"] != states[1]["provider_state"]
+    # Removed before trusted evidence, with the work area.
+    assert outcome.runner.seen == [[], []] and _areas(setup.root) == []
+    released = [record for record in outcome.records if record.get("purpose") == "provider_state"]
+    assert [record["hop_id"] for record in released] == ["H001", "H002"]
+    assert all(record["removed"] is True for record in released)
+    for row in outcome.rows:
+        assert any(item.startswith("provider-state area wfc-codex-state-") for item in row["diagnostics"])
 
 
 # -- the scope itself: placement and the evidence environment ----------------------

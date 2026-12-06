@@ -15,7 +15,7 @@ import signal
 import subprocess
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 from .adapter import (
     ROUTING_RESULT_ENVELOPE_CONTRACT,
@@ -36,6 +36,7 @@ from .execution_launcher import (
     open_started_signal,
     prepare,
     provider_started,
+    provider_state_area_name,
     release_work_area,
     work_area_name,
     work_area_root,
@@ -68,7 +69,14 @@ from .model import (
     StrategyAssessmentResult,
     StrategyRevisionKind,
 )
-from .resource_plan import CODEX_CLI, compose_environment, validate_adapter_environment_names
+from .resource_plan import (
+    CODEX_CLI,
+    CredentialPlacement,
+    ProviderStateDeclaration,
+    compose_environment,
+    provider_state_required,
+    validate_adapter_environment_names,
+)
 from .structured_result_schema import StructuredResultSchemaError, structured_result_envelope_schema
 
 
@@ -89,16 +97,34 @@ class CodexCliError(ExecutionNotStartedError, RuntimeError):
 # * the locale `LC_ALL`, `LC_CTYPE` beside the base's `LANG`.
 #
 # No credential (Codex reads its file credential through `HOME` under
-# `direct` and the operator's authentication path under `bubblewrap`; an API
-# key in the environment is not part of WFC's provider contract), no
-# `CODEX_HOME` (slice S4), no loader or runtime injection name. An assumption
-# until the operator's real direct-mode Codex smoke confirms it; amend here
-# only, `validate_adapter_environment_names` checks every entry.
+# `direct` and, under `bubblewrap`, at its placement in the provider-state
+# area below; an API key in the environment is not part of WFC's provider
+# contract), no `CODEX_HOME` copied from the launch environment (under
+# `bubblewrap` `PROVIDER_STATE` assigns it; under `direct` Codex keeps its own
+# home), no loader or runtime injection name. An assumption until the
+# operator's real direct-mode Codex smoke confirms it; amend here only,
+# `validate_adapter_environment_names` checks every entry.
 ENVIRONMENT_NAMES: tuple[str, ...] = (
     "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
     "http_proxy", "https_proxy", "all_proxy", "no_proxy",
     "SSL_CERT_FILE", "SSL_CERT_DIR", "CODEX_CA_CERTIFICATE",
     "LC_ALL", "LC_CTYPE",
+)
+
+# The Codex adapter's provider-state declaration (slice S4 of
+# `docs/backlog/FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION.adoc`, closing
+# `docs/backlog/BUG-WFC-CODEX-PROVIDER-STATE-UNDER-BOUNDARY.adoc`). The Codex
+# CLI needs a writable home even for `exec --ephemeral`, and the `bubblewrap`
+# view has none. Under `bubblewrap` the Coordinator therefore creates a
+# fresh, host-disk provider-state area per invocation, `CODEX_HOME` names its
+# view destination, and the operator's authentication file
+# (`WFC_BOUNDARY_AUTHENTICATION_PATH`) is bound read-only at `auth.json`
+# inside it, where the CLI reads its file credential -- never copied, never
+# writable. Under `direct` nothing of this applies (`provider_state_required`).
+PROVIDER_STATE = ProviderStateDeclaration(
+    adapter=CODEX_CLI,
+    environment_name="CODEX_HOME",
+    credential_placements=(CredentialPlacement("auth.json"),),
 )
 
 
@@ -434,6 +460,10 @@ def structured_result_envelope_openai_schema(
 class CodexCliAdapter:
     """Concrete single-provider implementation of the execution port."""
 
+    # Read by the Coordinator's dispatch frame (`operator._WorkAreaScope`),
+    # which creates the declared area; never a consumer input (I-1).
+    PROVIDER_STATE: ClassVar[ProviderStateDeclaration | None] = PROVIDER_STATE
+
     result_directory: Path
     model: str
     reasoning_effort: str
@@ -481,9 +511,11 @@ class CodexCliAdapter:
         started_signal = None
         prepared = None
         own_area = None
+        own_state = None
         staging_notes: tuple[str, ...] = ()
         try:
             try:
+                invocation = request.invocation
                 if grant.mode == BUBBLEWRAP and grant.external_scratch is None:
                     # Used outside the Coordinator's dispatch frame, which
                     # otherwise creates the work area and hands it over on
@@ -491,10 +523,17 @@ class CodexCliAdapter:
                     # Under `direct` Codex references none (its temporary
                     # variables stay the launch environment's), so none is
                     # made.
-                    invocation = request.invocation
                     own_area = create_work_area(work_area_root(), work_area_name(
-                        "codex_cli", invocation.run_id, invocation.hop_id, invocation.invocation_id))
+                        CODEX_CLI, invocation.run_id, invocation.hop_id, invocation.invocation_id))
                     grant = replace(grant, external_scratch=own_area.path)
+                if provider_state_required(CODEX_CLI, grant.mode, PROVIDER_STATE) \
+                        and grant.provider_state is None:
+                    # Likewise the provider-state area (S4) and its declared
+                    # credential placement, outside the dispatch frame.
+                    own_state = create_work_area(work_area_root(), provider_state_area_name(
+                        CODEX_CLI, invocation.run_id, invocation.hop_id, invocation.invocation_id))
+                    grant = replace(grant, provider_state=own_state.path,
+                                    credential_placement=PROVIDER_STATE.credential_placement)
                 started_signal = open_started_signal() if grant.mode == BUBBLEWRAP else None
                 schema = self.result_directory / "structured-result.schema.json"
                 result = self.result_directory / "result-message.json"
@@ -508,11 +547,13 @@ class CodexCliAdapter:
                 )
                 atomic_write_text(result, "")
                 # D5: the composed environment, never the inherited one. The
-                # work area is the child's scratch at /tmp/s under bubblewrap.
+                # work area is the child's scratch at /tmp/s under bubblewrap,
+                # and CODEX_HOME names the provider-state area (S4).
                 environment = dict(compose_environment(
                     adapter=CODEX_CLI, mode=grant.mode, launch_environment=os.environ,
                     declared_names=ENVIRONMENT_NAMES,
                     scratch=str(EXTERNAL_SCRATCH_DESTINATION) if grant.mode == BUBBLEWRAP else None,
+                    provider_state=PROVIDER_STATE,
                 ).environment)
                 plan = LaunchPlan(
                     grant, self.argv(request, schema, result), None, environment,
@@ -556,10 +597,14 @@ class CodexCliAdapter:
             # staged files back and drop the staging directory, before the
             # caller observes the repository.
             staging_notes = finish(prepared)
-            if own_area is not None:
-                # Fail closed: raises `WorkAreaCleanupError` rather than
-                # leaving an area behind silently.
-                release_work_area(own_area)
+            # Fail closed: raises `WorkAreaCleanupError` rather than leaving
+            # an area behind silently; the other area is removed regardless.
+            try:
+                if own_state is not None:
+                    release_work_area(own_state)
+            finally:
+                if own_area is not None:
+                    release_work_area(own_area)
         candidate = result.read_text(encoding="utf-8") or None
         usage = _usage_from_stdout(stdout)
         diagnostics = () if child.returncode == 0 and not timed_out else (

@@ -23,6 +23,14 @@ the repository itself -- only for the authorized path, only if the staged
 result is a single-link regular file below real directories, and never over
 an entry that appeared in the repository meanwhile (``O_EXCL``). No
 repository directory is ever bound writable for a creation grant.
+
+A *provider-state area* (``validate(provider_state=...)``) is a
+Coordinator-created, empty host directory bound writable at the fixed
+``PROVIDER_STATE_DESTINATION``. At most one *credential placement*
+(``credential_placement=``, one plain file name) binds the single, already
+granted authentication path read-only inside it. This module knows no
+provider: which provider declares such an area, and the variable that names
+it, are the adapter's declaration (``resource_plan.ProviderStateDeclaration``).
 See ``docs/operator_manual/ch07_diagnostics/02_failure_modes.adoc``,
 ``docs/warm_storage/post-beta-planning/wfc_bdy_report.adoc`` and
 ``docs/warm_storage/post-beta-planning/wfc_fnc_report.adoc``.
@@ -35,6 +43,7 @@ import errno
 import hashlib
 import os
 from pathlib import Path, PurePosixPath
+import re
 import shutil
 import stat
 import subprocess
@@ -58,6 +67,21 @@ class MountMode(Enum):
 # FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION); nested inside the private /tmp
 # tmpfs so it never substitutes for it.
 EXTERNAL_SCRATCH_DESTINATION = PurePosixPath('/tmp/s')
+
+# Fixed destination of the invocation's provider-state area (S4 of
+# FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION): a second Coordinator-created,
+# host-disk work area, writable, for the provider's own state (an
+# adapter-declared environment variable names it). Deliberately outside the
+# private /tmp: a provider may refuse to place executable helpers under a
+# temporary directory (the Codex bug record's variant B), and the area is not
+# a temporary location of the agent's tools. Outside every generated
+# system-view root; `validate()` refuses an overlap with any other destination.
+PROVIDER_STATE_DESTINATION = PurePosixPath('/wfc/provider-state')
+
+# The one admitted shape of a credential placement: a single plain file name
+# inside the provider-state area (no separator, no leading dot, so never `.`,
+# `..` or a hidden entry). See `credential_placement_name`.
+_CREDENTIAL_PLACEMENT_NAME = re.compile(r'[A-Za-z0-9_][A-Za-z0-9._-]{0,127}')
 
 # Default private /tmp tmpfs size cap (256 MiB); see the Operator Manual.
 # A bound is Slice A's answer to scratch abuse at this one location: an agent
@@ -149,6 +173,11 @@ class ValidatedBoundary:
     # recreates its whole chain and binds only the final file or directory
     # read-only. See _resolve_host_symlink_chain().
     provider_executable_paths: tuple[Path, ...] = ()
+    # The invocation's provider-state area, bound writable at
+    # PROVIDER_STATE_DESTINATION, and the one credential placement inside it
+    # (a file name; the single readable host path bound read-only there).
+    provider_state: Path | None = None
+    credential_placement: str | None = None
 
 
 @dataclass(frozen=True)
@@ -362,6 +391,19 @@ def _check_provider_executable_not_broad(path: Path) -> None:
             f"provider executable path must not pass through a provider configuration directory: {path}")
 
 
+def credential_placement_name(value: object) -> str:
+    """``value`` if it is an admissible credential placement: one plain file
+    name (``[A-Za-z0-9_][A-Za-z0-9._-]*``, at most 128 characters) that the
+    boundary joins to the provider-state area. Anything else -- a path with a
+    separator, ``.``/``..``, a hidden name, an absolute path, a sequence of
+    several placements -- is a `BoundaryConfigurationError`, so the placement
+    can never name a destination outside the area."""
+    if not isinstance(value, str) or not _CREDENTIAL_PLACEMENT_NAME.fullmatch(value):
+        raise BoundaryConfigurationError(
+            f"a credential placement is one plain file name inside the provider-state area, not {value!r}")
+    return value
+
+
 def _check_channel_not_run_state(channel: Path) -> None:
     try:
         with os.scandir(channel) as entries:
@@ -389,6 +431,8 @@ def validate(
     staging_root: Path | None = None,
     creatable: Sequence[Path] = (),
     provider_executable_paths: Sequence[Path] = (),
+    provider_state: Path | None = None,
+    credential_placement: str | None = None,
 ) -> ValidatedBoundary:
     executable = shutil.which(binary)
     if not executable or not os.path.isfile(executable) or not os.access(executable, os.X_OK):
@@ -604,6 +648,62 @@ def validate(
             _provider_executable_destinations.add(dest)
         resolved_provider_executable_paths.append(entry)
 
+    # Provider-state area (S4 of FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION): a
+    # Coordinator-created, fresh, owned host directory, bound writable at the
+    # fixed PROVIDER_STATE_DESTINATION and validated like the external
+    # scratch: a real directory outside the repository, the system roots and
+    # every other mount, disjoint from the external scratch, the channel, the
+    # authentication path and every provider-executable path, without
+    # hardlink aliases, and empty (never reused).
+    resolved_provider_state: Path | None = None
+    if provider_state is not None:
+        if Path(provider_state).is_symlink():
+            raise BoundaryConfigurationError("provider state area must not be a symlink")
+        resolved_provider_state = _check_outside_source(provider_state, kind="provider state area")
+        if not resolved_provider_state.is_dir():
+            raise BoundaryConfigurationError("provider state area must be a directory")
+        for other, kind in ((resolved_external_scratch, "external scratch root"),
+                            (resolved_provider_channel, "provider channel directory"),
+                            *((path, "provider authentication path") for path in resolved_readable_host_paths),
+                            *((path, "provider executable path") for path in _provider_executable_involved)):
+            if other is not None:
+                _check_no_overlap(resolved_provider_state, other, f"provider state area overlaps the {kind}")
+        _check_writable_aliases(resolved_provider_state)
+        with os.scandir(resolved_provider_state) as entries:
+            if any(True for _ in entries):
+                raise BoundaryConfigurationError(
+                    "provider state area must be empty when the view is built (never reused): "
+                    f"{resolved_provider_state}")
+        state_dest = PROVIDER_STATE_DESTINATION
+        if any(state_dest == other or state_dest in other.parents or other in state_dest.parents
+               for other in destinations):
+            raise BoundaryConfigurationError("provider state destination overlaps another mount")
+        if state_dest == PurePosixPath(str(repository)) or PurePosixPath(str(repository)) in state_dest.parents \
+                or state_dest in PurePosixPath(str(repository)).parents:
+            raise BoundaryConfigurationError("provider state destination overlaps the repository")
+        _check_not_in_generated_system_view(state_dest, system_roots, context="provider state")
+        destinations.append(state_dest)
+    # The one credential placement: the single, already-granted
+    # authentication path (a regular file), bound read-only at one plain file
+    # name inside the provider-state area. Never copied, never writable, never
+    # a second placement, never without the area it lies in.
+    if credential_placement is not None:
+        name = credential_placement_name(credential_placement)
+        if resolved_provider_state is None:
+            raise BoundaryConfigurationError("a credential placement requires a provider state area")
+        if len(resolved_readable_host_paths) != 1:
+            raise BoundaryConfigurationError(
+                "a credential placement places exactly one provider authentication path; "
+                f"{len(resolved_readable_host_paths)} configured (WFC_BOUNDARY_AUTHENTICATION_PATH)")
+        if not resolved_readable_host_paths[0].is_file():
+            raise BoundaryConfigurationError(
+                "a credential placement places a regular file; the provider authentication path is not one: "
+                f"{resolved_readable_host_paths[0]}")
+        if os.path.lexists(resolved_provider_state / name):
+            raise BoundaryConfigurationError(  # pragma: no cover -- the area is empty (checked above)
+                f"the credential placement {name} already exists in the provider state area")
+        credential_placement = name
+
     resolved_staging_root: Path | None = None
     if staging_root is not None:
         if Path(staging_root).is_symlink():
@@ -614,7 +714,8 @@ def validate(
         for other, kind in ((resolved_external_scratch, "external scratch root"),
                             (resolved_provider_channel, "provider channel directory"),
                             *((path, "provider authentication path") for path in resolved_readable_host_paths),
-                            *((path, "provider executable path") for path in _provider_executable_involved)):
+                            *((path, "provider executable path") for path in _provider_executable_involved),
+                            (resolved_provider_state, "provider state area")):
             if other is not None:
                 _check_no_overlap(resolved_staging_root, other, f"staging root overlaps the {kind}")
 
@@ -624,6 +725,7 @@ def validate(
         tuple(resolved_readable_host_paths), tmp_size_bytes, resolved_staging_root,
         tuple(sorted(resolved_creatable, key=lambda item: str(item.target))),
         tuple(sorted(resolved_provider_executable_paths, key=str)),
+        resolved_provider_state, credential_placement,
     )
 
 
@@ -642,6 +744,8 @@ def _revalidated(boundary: ValidatedBoundary) -> ValidatedBoundary:
         staging_root=boundary.staging_root,
         creatable=tuple(item.target for item in boundary.creatable),
         provider_executable_paths=boundary.provider_executable_paths,
+        provider_state=boundary.provider_state,
+        credential_placement=boundary.credential_placement,
     )
     if revalidated.creatable != tuple(sorted(boundary.creatable, key=lambda item: str(item.target))):
         raise BoundaryConfigurationError(
@@ -1281,6 +1385,16 @@ def build_argv(boundary: ValidatedBoundary, command: Sequence[str], *, status_fd
     # the private /tmp tmpfs mount, regardless of that mount's position above.
     if boundary.external_scratch is not None:
         args += ['--bind', str(boundary.external_scratch), str(EXTERNAL_SCRATCH_DESTINATION)]
+    # The provider-state area, then the credential placement inside it (after
+    # the area, so the read-only bind lands on top of it). bwrap creates the
+    # placement's mount point as an empty file in the area; the credential's
+    # content is never copied there, and the read-only bind cannot be
+    # written, removed or renamed over inside the view.
+    if boundary.provider_state is not None:
+        args += ['--bind', str(boundary.provider_state), str(PROVIDER_STATE_DESTINATION)]
+        if boundary.credential_placement is not None:
+            [credential] = boundary.readable_host_paths
+            args += ['--ro-bind', str(credential), str(PROVIDER_STATE_DESTINATION / boundary.credential_placement)]
     # Close the sandbox root and every directory bwrap materialised to carry
     # a bind destination; --remount-ro is documented non-recursive, so this
     # must not, and per measurement must not, disturb the writable grants,
