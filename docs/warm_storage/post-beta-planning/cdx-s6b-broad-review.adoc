@@ -1,0 +1,182 @@
+= Controlled Development Execution S6 -- independent broad review
+
+Independent review of slice S6 of
+`docs/backlog/FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION.adoc`:
+consumer-declared development resources. The review checks the candidate
+against these sources:
+
+* the Commission's task (`wfc-cdx-s6b-002`), its acceptance list, hard
+  constraints and withheld authority;
+* the FTR sections `target-classes`, `target-sources`,
+  `target-composition`, `target-environment`, `target-phases`,
+  `target-store-selection`, `target-artifacts`, `target-gates`, the
+  invariants I-1 to I-10, `authority-config`, `effects`, `compatibility`,
+  AC-1, AC-2, AC-6, AC-7, AC-8 and AC-11, `qualification` and the slice
+  entry S6.
+
+This record changes no product code, no test and no backlog record.
+
+WorkItem:: `WI-WFC-CDX-S6-002`
+Run:: `RUN-f30252928d194940b84943761a6bf048`
+Hop recorded here:: `H002` (broad review)
+Invocation:: `INV-819f58d98a7f4f6c96e101d2b85bd663`
+Review base HEAD:: `5942ed45ef10dc182c33c121f1fb8724e990218a`
+Under review:: `d992f316..5942ed45`, the single commit `5942ed45`. It changes
+28 paths: `resource_plan.py`, `serialization.py`, `model.py`,
+`execution_boundary.py`, `execution_launcher.py`, `operator.py`, both
+adapters, `frontdoor/config.py`, `lifecycle.py`, `plan.py`, `audit.py` and
+`archive.py`; the golden fixture and its test; the new
+`tests/unit/test_development_environment.py`,
+`tests/unit/test_development_dispatch.py` and
+`tests/integration/test_development_resources_bwrap.py`; adjustments to
+three existing tests; `scripts/qualification/h4_cargo_probe.sh`; three
+Operator Manual chapters, two technical-model pages and the FTR.
+Authority:: informative. This is a review record, not a contract. The
+Coordinator dispositions Finding state.
+
+[[h002]]
+== Verdict -- `H002`, broad review: changes required
+
+*Changes required.* There is one blocking Finding, <<b1>>. It concerns a
+name that the consumer declares and that the composition already owns.
+Such a declaration passes the parser, `wfc plan`, the `wfc run` pre-launch
+check and the engine's per-Hop pre-dispatch check. It is refused only
+inside the adapter's `execute`, after the dispatch has started, as an
+unnamed launch failure. AC-7 and the task require a named refusal before
+dispatch.
+
+Everything else that this Hop could check meets the slice. The parser is
+strict. The envelope entry appears only when a declaration is present. The
+store-selection checks, the I-2 list, the read-only view category, phase
+selection, the visibility, the invocation record, the audit projection, the
+qualification script, the documentation and the FTR status line are in
+place. The undeclared goldens are untouched. Only the Coordinator's gates
+can show that the suite is green and that lint, docs-render and task-check
+pass. None of S7 or S8 has been started.
+
+[[method]]
+== Method
+
+* Read the whole commit: code, tests, the qualification script and the
+  Operator Manual, technical-model and FTR hunks. Read the FTR sections
+  named above in full.
+* Traced the producer/consumer seams:
+** The one parser, `resource_plan.development_environment_from_data`, is
+   used by `frontdoor/config.consumer_config_from_yaml` and by
+   `serialization.run_execution_configuration_from_yaml`. The envelope
+   parser admits the key for format 2 only, through `_fields`, with no
+   strip-and-patch wrapper. `resolve_execution` writes
+   `DevelopmentEnvironment.to_data()` after `boundary` and only when a
+   declaration is present.
+** The declaration reaches `resolve_development_environment` at three
+   points: the `wfc run` announcement in `_authorize`, the pre-launch check
+   `_refuse_unprovidable_development`, and the engine's per-Hop
+   `operator._resolve_development`. From there it goes to
+   `derive_boundary_grant(readable_resource_paths=...)`, to
+   `execution_boundary.validate` and `build_argv` (`--ro-bind` at the
+   resource's own path), to the adapters' `development` field and
+   `compose_environment`, and to `_record_development` and
+   `development-resources.json`. That file is in the archive's
+   `CHECKOUT_ALLOW` and is projected by the audit's
+   `_build_development_section`.
+** `work_area_required(..., development=True)` agrees between the operator
+   (area creation) and the Codex adapter (its scratch under `direct`).
+* Compared the golden fixture: the diff adds entries and removes none. The
+  existing goldens are therefore byte-identical (AC-1).
+* Checked the reserved-name table of S3 against the names that
+  `compose_environment` refuses as clashes. This led to <<b1>>.
+* Searched the product-code hunks for stack-specific terms (`cargo`,
+  `rust`, `python`, `venv`, `crate`) and found none (FR-9).
+* Not run: `pytest` and `ruff` are not installed in this shell. An
+  agent-local probe of the parser could not be run: a here-document was
+  refused by this session's permission settings, and the file tools are
+  confined to the worktree. Nothing was downloaded. No result in this record
+  comes from running code; <<b1>> is a static trace through the committed
+  sources, given below with file references.
+
+[[findings]]
+== Findings
+
+[[b1]]
+=== B-1 (blocking): a consumer name that the composition owns is refused only after dispatch has started, and not by name
+
+The parser applies `validate_name` (S3's reserved table) and
+`is_credential_name`. Neither covers these names:
+
+* the WFC base names `USER` and `LANG` (`resource_plan.BASE_ENVIRONMENT_NAMES`),
+  which are not in `RESERVED_ENVIRONMENT_NAMES`;
+* the adapter-declared names, for Codex `HTTP(S)_PROXY`, `ALL_PROXY`,
+  `NO_PROXY` and their lower-case forms, `SSL_CERT_FILE`, `SSL_CERT_DIR`,
+  `LC_ALL` and `LC_CTYPE` (`codex_adapter.ENVIRONMENT_NAMES`);
+* the operator's `WFC_CLAUDE_EXTRA_ENV_NAMES` for Claude.
+
+Such a declaration therefore passes every pre-dispatch step. It passes
+`wfc plan`. It passes `development_prelaunch_lines` at `wfc run` and at
+pre-launch, which never call the composition. It passes
+`operator._resolve_development`. The engine then writes the invocation
+record, creates the work area and enters `adapter.execute`. Only there does
+`compose_environment` raise its clash refusal (`resource_plan.py`, the
+`taken`/`clashing` check: "a consumer value never overrides it"). Both
+adapters catch it as a `ValueError` (`claude_adapter.py` and
+`codex_adapter.py`, `except (OSError, ValueError)`) and raise
+`ClaudeCliError`/`CodexCliError("local pre-acceptance executable launch
+failure")`. `slice4.run_real_one_hop` turns that into
+`Slice4Error(str(error))`. The surfaced text does not name the variable,
+and the refusal lands inside the Hop's dispatch, not before it.
+
+Plausible declarations reach this path. Examples are `LANG` or `LC_ALL` in
+`agent_only`, or a `shared` proxy or CA-bundle variable on a Codex project.
+
+Violated:: AC-7 ("each inadmissible declaration ... is a named refusal
+before dispatch"), the task's goal 2 ("refusals are named and happen before
+dispatch (I-9, AC-7)") and goal 1 ("every malformed declaration a named
+refusal"). Fail-closed holds: no silent fallback occurs and the area is
+released. The refusal is neither named nor before dispatch.
+Feasible correction:: Make the clash check a pure helper in
+`resource_plan`. Given the adapter kind, its declared names, the provider
+state assignment and the extra names, it returns the consumer names that
+clash. `compose_environment` keeps using it. In addition, call it where the
+adapter is already known before anything is created: in
+`operator._resolve_development` (or right after `_execution_adapter`, as
+the provider-state declaration is checked today), as an
+`OperatorPreflightError`. Calling it in `development_prelaunch_lines` for
+each bound adapter would also surface it at `wfc run`. Refusing the base
+names `USER` and `LANG` already in the parser would make that part
+adapter-independent. Add a test showing that a declared `LANG` (or a Codex
+proxy name) is refused by name before any area, record or dispatch, in the
+style of
+`test_development_dispatch.test_a_refusal_lands_before_any_area_record_or_dispatch`.
+
+[[observations]]
+== Non-blocking observations
+
+. *FR-11 gap, reported as required.* The candidate does not establish that
+  the agents can execute the declared commands. The Claude allowed-tools
+  policy is unchanged; that a sandboxed Bash `cargo` runs without a prompt
+  remains H-7. Under `direct`, Claude's generated settings still deny
+  reading a resource under `~/` (S7). The candidate records this in the
+  FTR's S6 line and in the Operator Manual instead of relaxing a policy,
+  which is what the task asks. AC-2 and AC-11 remain for real flows (S8).
+. *Resume drift.* The test tampers with the pinned envelope rather than
+  with the committed Consumer Config. That matches the existing semantics:
+  the Consumer Config is cached at authorization and the envelope digest
+  pins the declaration. I-8 is met as the FTR states it.
+. *Budget precedence.* The operator's `WFC_WORK_AREA_MAX_*` variables
+  override the declared `work_area` budget. This is a reasonable,
+  documented design choice; the budget is reported, not enforced, in either
+  case.
+. *Qualification script.* `scripts/qualification/h4_cargo_probe.sh` is
+  committed with mode `100644` and documented as run through `bash`. Its
+  `view-cargo-home-read-only` step reports PASS whenever the `bwrap` call
+  fails, including for an unrelated reason. The preceding view steps would
+  fail in that case, so this is a precision point only.
+. *Layer 2 not observed.* The real-`bwrap` test could not run in this Hop
+  (no `pytest`) and was reported as not runnable in the Worker's Hop. It
+  covers the required observations: `EROFS`, absent undeclared paths, the
+  escaping symlink, an empty work area at start and an absent one after,
+  and a store whose selecting configuration lies inside it. It is skipped
+  where `bwrap` is unavailable.
+. *Composition order.* The candidate leaves `PATH` as the launch `PATH`
+  after checking its prefix. It does not prepend. This matches the FTR's
+  rule that the launch `PATH` "must begin with" the entries, and it keeps
+  agent and gate identical.
