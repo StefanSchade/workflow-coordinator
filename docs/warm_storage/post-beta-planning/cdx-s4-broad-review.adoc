@@ -1,0 +1,240 @@
+= Controlled Development Execution S4 -- independent broad review
+
+Independent review of slice S4 of
+`docs/backlog/FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION.adoc`: the Codex
+provider state under the boundary, which closes
+`docs/backlog/BUG-WFC-CODEX-PROVIDER-STATE-UNDER-BOUNDARY.adoc`. The review
+checks the candidate against these sources:
+
+* the Commission's task;
+* the bug record's acceptance list;
+* the FTR sections `codex`, `target-composition`, `target-work-areas`,
+  `target-environment` and `boundary-modes`, FR-11, the invariants I-1, I-3,
+  I-5, I-6, I-8 and I-9, and the S4 slice entry.
+
+This record changes no product code, no test and no backlog record.
+
+WorkItem:: `WI-WFC-CDX-S4-001`
+Run:: `RUN-c4973570231946e0876116093715c8ff`
+Hop recorded here:: `H002` (broad review)
+Invocation:: `INV-b102f68da7704f6789eefe8654808345`
+Review base HEAD:: `c97e668ac7f684ef7ceaa79841427fff26547b00`
+Under review:: `b5b1ccfd..c97e668a`, the single commit `c97e668a`. It
+changes 15 paths, all inside the WorkItem scope: `resource_plan.py`,
+`execution_boundary.py`, `execution_launcher.py`, `operator.py`,
+`codex_adapter.py` and `claude_adapter.py`; the golden fixture and its test;
+a new unit module `test_provider_state.py`; a new integration module
+`test_provider_state_bwrap.py`; the adjusted `test_work_area_bwrap.py` and
+`test_work_area_lifecycle.py`; the technical-model persistence/adapters page;
+the bug record; and the FTR S4 line.
+Authority:: informative. This is a review record, not a contract. Finding
+state is dispositioned by the Coordinator.
+
+[[h002]]
+== Verdict -- `H002`, broad review: accept
+
+*Accept.* There is no blocking Finding. On a full reading of the diff, every
+item of the task's acceptance list that a static review can check is met. The
+test suites themselves could not be run in this Hop (see <<method>>), so the
+Coordinator's gates remain the only evidence that the suite is green. None of
+S5 to S8 has been started. The observations in <<observations>> are
+non-blocking. N1 is documentation that lies outside this WorkItem's scope.
+
+[[method]]
+=== Method and limits
+
+* The whole diff `b5b1ccfd..c97e668a` was read: source, tests, golden
+  fixture and documentation. The surrounding code paths were read as well:
+  `validate()` credential, scratch and channel resolution, `build_argv`, the
+  `_WorkAreaScope` lifecycle, the Codex adapter's launch and cleanup path,
+  the work-area root and naming, and the dispatch frame in
+  `run_serial_hops`.
+* No test or lint result from this Hop exists. `pytest` and `ruff` are not
+  installed in this sandbox. A minimal pytest stand-in was written to the
+  ignored `tmp/` directory, but running a Python script needs approval, and
+  the session has no approval surface, so it was denied. The stand-in was
+  deleted without having run. `bwrap` is present at `/usr/bin/bwrap`, but
+  the real-bwrap integration tests could not be run for the same reason.
+* Lint is checked by reading only. Ruff selects the `F` rules alone
+  (`pyproject.toml`). Every import that S4 adds to the changed source and
+  test modules is used, and no undefined name was found.
+
+[[acceptance]]
+=== Acceptance list, item by item
+
+Declaration (I-1)::
+`codex_adapter.PROVIDER_STATE` is a `ProviderStateDeclaration` that names
+`CODEX_HOME` and one `CredentialPlacement("auth.json")`. The dispatch frame
+reads it from the adapter class (`getattr(type(adapter), "PROVIDER_STATE")`),
+never from consumer input. Claude's value is `None`. The following are
+refused by name:
++
+--
+* another adapter's declaration (`validate_provider_state_declaration`, and
+  again in the composition, the resolver and `_WorkAreaScope`);
+* a second placement;
+* a writable placement;
+* a reserved, base or credential-class variable name. This check goes
+  through S3's `validate_adapter_environment_names`, so the `CODEX_*` family
+  exemption applies to Codex only.
+--
++
+No Consumer Config key, CLI option, envelope entry or operator input was
+added.
+
+Environment (S3 composition)::
+`CODEX_HOME=/wfc/provider-state` is an `assigned` entry with source
+`PROVIDER_STATE`, and only where `provider_state_required` holds, which
+means Codex under `bubblewrap`. It is never copied from the launch
+environment, and `CODEX_HOME` is not in `ENVIRONMENT_NAMES`. A variable
+declared both as copied and as the provider-state variable is refused. The
+resolver refuses any assigned value that names the credential or its placed
+path (I-5). Under `direct` the composed environment is identical to S3's,
+which a test pins.
+
+Provider-state area (S2 lifecycle, I-3, I-6, I-9)::
+The area is `wfc-codex-state-<token>` beside the work area in the same
+Coordinator root. It is created through `create_work_area`, so it is fresh,
+exclusive (locked) and `0700`. Its placement is checked against the
+protected set plus the work area. Both before and after the call, the
+frame checks that no evidence environment names it. It is released last
+created first; every area is attempted, and the first failure is raised as
+a named error before trusted evidence. It is measured against the same
+budget, with bytes, file count and inode availability reported and nothing
+enforced. Its record carries `"purpose": "provider_state"` and its
+diagnostics line is `provider-state area ...`. The sweep regex recognises
+the `-state-` name.
++
+The boundary additionally refuses an area that is not empty, which enforces
+"never reused" at view-build time. It also refuses an area that is a
+symlink, that has hardlink aliases, or that overlaps the repository, a
+system root, another mount source, the scratch, the channel, the
+credential or a provider-executable path. The destination `/wfc/provider-state`
+lies outside `/tmp` and the 256 MiB tmpfs, outside every generated system
+root, and disjoint from every other destination. The reason for choosing it,
+the PATH-alias warning in variant B, is documented. Pending-Hop completion
+creates no area, because the area exists only inside
+`_WorkAreaScope.execute` (I-8). A missing authentication path, or a
+declaration under `direct`, is refused before any area is created.
+
+Credential placement (I-5)::
+`build_argv` emits exactly one new shape:
+`--ro-bind <the single readable_host_paths entry> /wfc/provider-state/<name>`,
+placed after the area's `--bind` and before `--remount-ro /`. `<name>` must
+match `[A-Za-z0-9_][A-Za-z0-9._-]{0,127}`, so it cannot contain a separator,
+`.` or `..`, a hidden name, or an absolute path. The placement is refused:
++
+--
+* without an area;
+* with zero or two authentication paths;
+* for a credential that is not a regular file;
+* for a credential reached through a symlink (the existing
+  "absolute real path" check);
+* when a planted entry, including a symlink, sits in the area.
+--
++
+Nothing is copied: the host area receives only bwrap's empty mount-point
+file. The credential stays read-only at its own path as before, and nowhere
+is it bound writable. The deterministic negative tests that the task lists
+are all present in `tests/unit/test_provider_state.py`:
++
+--
+* escaping destinations, at both the declaration level and the boundary
+  level;
+* symlink games: a planted symlink, the area itself as a symlink, and a
+  symlinked credential;
+* a second placement;
+* a writable placement;
+* a missing or ambiguous authentication path;
+* use by an adapter other than the declaring one, at four levels.
+--
++
+The real-bwrap fixture test checks the following:
++
+--
+* the area holds only `auth.json` at start;
+* the fixture writes state into the area;
+* the placed credential is readable;
+* append, truncate, unlink, rename-over and chmod of the placed credential
+  all fail;
+* a write to the host credential path, or beside it, fails;
+* the host credential is unchanged in inode, size, mtime and mode;
+* the area is gone afterwards;
+* the second invocation starts empty.
+--
+
+No Codex-specific code in the generic boundary::
+`execution_boundary` knows only "provider state area" and "credential
+placement", and `execution_launcher` adds only a name helper over the
+existing S2 per-adapter prefixes. The Codex-specific facts (`CODEX_HOME`,
+`auth.json`) appear only in `codex_adapter.py`.
+
+FR-11 / boundary modes (I-9)::
+The Codex argv is unchanged. The technical model now states what
+`--ask-for-approval never`, `--sandbox workspace-write` and
+`network_access=true` permit inside the view: the intersection with WFC's
+grants. No native restriction is relaxed and no sandbox-disabling mechanism
+was added. A tool-using Hop is correctly left to the pending live
+qualification.
+
+Goldens::
+Only the `codex_cli/bubblewrap` entry moved: two binds and `CODEX_HOME`. Both
+the entry's `_note` and the file-level `_note` describe the S4 change. A new
+test pins that only this entry carries the S4 note and that the three other
+entries have no `CODEX_HOME` and no `/wfc/provider-state`. The resource-plan
+golden test describes the area and the second, placed credential entry for
+this one case only.
+
+S2 test adjustment::
+`test_work_area_bwrap.py` previously built a Codex/bubblewrap grant without
+an authentication path, a combination production preflight never admits. It
+now supplies a fixture credential and separates the provider-state record
+from the work-area records. The work-area assertions themselves are
+unchanged. This is a justified adaptation, not a weakening.
+
+Documentation::
+The bug record carries the status "Fix implementiert ... Live-Qualifikation
+ausstehend" and a resolution table that maps each acceptance criterion to
+its tests. Live and authenticated qualification is marked as pending, and
+release notes are deferred to S8. The technical model has a new
+`provider-state` section, the Codex-argument/FR-11 paragraph and the
+environment item. The FTR S4 line records the status only. No release notes
+and no other FTR content changed.
+
+[[observations]]
+=== Non-blocking observations
+
+N1 -- Operator Manual not yet in step (outside this WorkItem's scope)::
+`docs/operator_manual` is not in this WorkItem's scope, and two passages
+there are now stale for Codex under `bubblewrap`:
++
+--
+* `ch09_consumer_quickstart/01_quickstart.adoc` (around lines 729-737),
+  "Codex does not start under the enabled boundary". This still describes
+  the released `0.1.0b3` correctly and should change together with the
+  pending live qualification and S8's release notes.
+* `ch01_orientation/02_boundaries.adoc` (around lines 144-157). It says
+  `WFC_BOUNDARY_AUTHENTICATION_PATH` may name "a single credential file, or a
+  whole directory". With S4, a Codex Run under `bubblewrap` refuses a
+  directory as a named, not-started error ("a credential placement places a
+  regular file"). Claude is unaffected.
+--
++
+The later documentation Commission that records the live qualification is
+the natural owner of both updates.
+
+N2 -- Agent-side evidence absent in this Hop::
+The Worker reported running only through a local stand-in, and this review
+could run nothing (see <<method>>). Neither the real-bwrap integration
+tests nor the existing suite have been run by an agent on this candidate.
+Acceptance of "existing suite green", "lint", "docs-render" and the
+"fixture-based real-bwrap test passes where bwrap is available" rests on the
+Coordinator's trusted evidence.
+
+N3 -- Layered refusal of the authentication-path count (maintainability, no change requested)::
+"Exactly one authentication path when a placement is declared" is checked
+in three places: `_WorkAreaScope._declared_placement`,
+`resolve_resource_plan` and `execution_boundary.validate`. The frame check
+refuses before any area is created, and the boundary check guards adapters
+used outside the frame. The duplication is small, each check has its own
+error text, and each one guards a distinct entry point, so it is acceptable.
