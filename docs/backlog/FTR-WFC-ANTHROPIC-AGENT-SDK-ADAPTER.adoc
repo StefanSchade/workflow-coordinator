@@ -1,0 +1,241 @@
+= FTR-WFC-ANTHROPIC-AGENT-SDK-ADAPTER -- Anthropic Agent SDK as a prospective third provider adapter
+:toc:
+:toclevels: 2
+
+Type:: future technical record (backlog proposal)
+Status:: proposed, not scheduled; no implementation authorized. Low priority.
+Current controlling source:: This record; see link:_open.adoc[the active-work manifest] for current ordering and readiness.
+Next action:: An isolated feasibility investigation, only when the maintainer schedules it. Nothing else.
+Authority boundary:: This record authorizes no implementation, SDK prototype, SDK installation, API key creation, credential handling, authentication change or provider-port change. It displaces no existing priority and starts no development program. It prescribes no credential-delivery mechanism.
+Priority:: Low; not an immediate implementation priority.
+Date:: 2026-12-06.
+Authority:: The maintainer's request of 2026-12-06.
+
+== Thesis
+
+The Anthropic Agent SDK is a prospective *third* WFC provider adapter beside
+the Claude Code and Codex CLI adapters. It is *not* a replacement for the
+Claude Code adapter and adds *no new model provider*. The primary motivation
+is the maturation of the provider port through an additional concrete consumer;
+a secondary, desired capability is independent authentication and billing
+(below). The feature stays architecturally valuable even if the promotional
+credit below expires or proves unusable.
+
+== Observed facts: operational experiment (maintainer, 2026-12-06)
+
+The experiment is completed and abandoned for now. These are the maintainer's
+observations, not repository-verified facts.
+
+* The maintainer received USD 100 in promotional API credits through the Claude
+  Max subscription.
+* Claude Code was switched from subscription to Console authentication with
+  `claude auth login --console`. Authentication succeeded; `claude auth status`
+  reported `authMethod: api_key`, `apiKeySource: /login managed key` and the
+  intended private API organization. Resuming an existing Claude Code session
+  succeeded.
+* The first inference request failed with `Credit balance too low`, although
+  the Console displayed USD 100 of available promotional credit.
+* No WFC Worker invocation was reached. No additional credits were purchased.
+* Subscription authentication was restored with `claude auth login --claudeai`
+  and correctly identifies the Max 5x subscription.
+* The Console lists Agent SDK, API, Batch API, Playground and Managed Agents as
+  eligible products for the promotional credit; Claude Code is not explicitly
+  listed.
+* Agent SDK execution and promotional-credit consumption have *not* been
+  tested.
+* The authentication is not to be switched again for this effort; the existing
+  subscription authentication continues.
+
+== Hypotheses (not confirmed)
+
+* *H1.* Claude Code is excluded from this particular promotional credit. It is
+  consistent with the Console listing and the failed request, but not
+  independently confirmed.
+* *H2.* The Agent SDK can consume the promotional credit. Untested.
+* *H3.* An Agent SDK invocation can run with an independently supplied API
+  credential, unaffected by an existing Claude Code subscription login.
+  Untested.
+* *H4.* The SDK offers more reliable token, cache and cost capture than the
+  current CLI output. Untested; do not assume stronger control or better
+  observability until demonstrated.
+
+== Observed facts: the existing provider port (verified in the repository)
+
+Read: `src/workflow_coordinator/adapter.py`, `claude_adapter.py`,
+`codex_adapter.py`, `frontdoor/config.py`, `operator.py`, `serialization.py`,
+`resource_plan.py`, and the Operator Manual page
+link:../operator_manual/ch03_running/03_development_execution.adoc[Controlled
+development execution].
+
+* *The port.* `adapter.py` defines the `AgentExecutionPort` protocol with one
+  method, `execute(AgentExecutionRequest) -> AgentExecutionOutcome`. The
+  request carries `Invocation`, `prompt`, `repository`, `result_contract`,
+  `timeout_seconds`, `contract_version`, `result_contract_kind`,
+  `permitted_routes` and `finding_authority`; its docstring leaves the provider
+  transport projection of the result to the adapter. `AgentExecutionOutcome`
+  carries `candidate_result`, `returncode`, `timed_out`, `stdout`, `stderr`,
+  `diagnostics` and a `UsageRecord`. Semantic acceptance is separate:
+  `validated_result` parses and correlates the candidate against the
+  `Invocation`. `ExecutionNotStartedError` marks a failure proving the port was
+  not entered.
+* *The port's vocabulary is process-shaped.* `returncode`, `stdout` and `stderr`
+  are fields of the outcome, and `SubprocessAdapter` in `adapter.py` is a
+  subprocess fixture ("deliberately not a provider SDK"). Whether these are
+  accidental CLI-specific assumptions for an SDK adapter is *not* established
+  here (see the questions).
+* *Two concrete adapters.* `ClaudeCliAdapter` (`claude_adapter.py`) builds a
+  `claude -p` command line (`argv`) with `--output-format json`,
+  `--json-schema`, `--model`, `--effort` and `--tools`, generates a closed
+  settings file, composes an environment through
+  `resource_plan.compose_environment`, launches through the boundary
+  `LaunchPlan`/`prepare` seam with `subprocess.Popen` in a new session, and on
+  timeout signals the process group. It derives usage from the wrapper stdout
+  (`_usage_from_wrapper_stdout`). `CodexCliAdapter` (`codex_adapter.py`) is the
+  same shape for Codex, with a provider-state area (`CODEX_HOME`) and the
+  operator's authentication file bound read-only (`CredentialPlacement`,
+  `auth.json`) under the Bubblewrap boundary.
+* *Both adapters are CLI process launches.* No in-process SDK adapter exists.
+* *Adapter selection.* The Consumer Config carries `default_execution` and
+  `phase_execution` (`frontdoor/config.py`); the Commission CLI takes
+  `--execution-default FIELD=VALUE` and `--execution-override
+  PHASE.FIELD=VALUE`. Precedence, lowest first and field by field, is
+  `config:default_execution`, `cli:--execution-default`,
+  `config:phase_execution`, `cli:--execution-override`. An effective binding
+  names `adapter`, `model` and `reasoning`.
+* *Admitted adapter values are closed.* `serialization.py` and
+  `frontdoor/config.py` (`_ADAPTERS`) admit only `codex_cli` and `claude_cli`;
+  `resource_plan.py` defines `CLAUDE_CLI` and `CODEX_CLI`;
+  `execution_launcher.py` (`WORK_AREA_PREFIXES`) and `operator.py` branch on
+  these two names. A third adapter therefore touches each of these places.
+* *Mixed adapters are refused today.* `frontdoor/config.py` raises
+  `CommissionError("mixed execution adapters are incompatible with the single
+  scalar executable")` when the per-phase effective bindings do not all name one
+  adapter; `operator.py` carries the same message. So *different adapters for
+  implement, correct and review phases are not currently possible*; the refusal
+  is tied to one scalar `--executable`. Lifting it is a change to this
+  mechanism, not a configuration choice.
+* *Environment composition.* The Claude adapter's declared environment names are
+  empty (`ENVIRONMENT_NAMES = ()`); the operator may add names through
+  `WFC_CLAUDE_EXTRA_ENV_NAMES`, validated by
+  `validate_claude_extra_environment_names`. The Operator Manual page above
+  states the composed provider environment has no inherited launch environment
+  and no credentials, under both boundary modes, and that the operator's
+  credential file is bound read-only, never copied, for Codex under
+  `bubblewrap`.
+* *Resources.* The Claude adapter consumes a resolved `DevelopmentPlan`
+  (readable paths and consumer variables) and a `BoundaryGrant`; Codex has a
+  `PROVIDER_STATE` declaration and Claude has none (`PROVIDER_STATE = None`).
+
+== Architectural motivation
+
+The two existing adapters differ in provider ecosystem and CLI details. An
+Agent SDK adapter would add a different integration mechanism while keeping an
+already supported model provider, which allows these to be told apart:
+
+* model provider and model selection;
+* agent execution technology;
+* invocation and event transport;
+* authentication and billing context;
+* provider-specific capabilities and resource requirements.
+
+The adapter should expose accidental CLI-specific assumptions in the existing
+port. Prefer evidence-driven refinement of the port over speculative
+generalization. A second adapter does not by itself deliver the provider
+projection cleanup (see the P4/P5 entry in link:_open.adoc[the manifest]).
+
+== Desired capability: independent authentication and billing
+
+Use subscription-authenticated Claude Code for Level-1 orchestration while
+selected Level-0 WFC invocations use API-authenticated Agent SDK execution,
+without interrupting an existing Claude Code session or changing its
+authentication to launch API-funded Commissions. The prospective adapter should
+support an independently supplied API credential.
+
+WFC must not become a credential store: the operator remains responsible for
+credential provisioning, and WFC should provide controlled, adapter-specific
+credential delivery consistent with its existing security architecture. *No
+delivery mechanism is prescribed here*; none is chosen before the SDK's actual
+behaviour has been examined.
+
+Investigate in particular:
+
+* compatibility with the existing provider selection and phase-execution
+  mechanisms, including whether different adapters can be selected for
+  implement, correct and review phases (the mixed-adapter refusal above);
+* credential isolation between adapters;
+* exposure through inherited process environments;
+* accessibility to agent-executed development commands;
+* separation from the Consumer Config and from development resources, related
+  to the credential category and composed-environment rules of the implemented
+  link:FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION.adoc[Controlled Development
+  Execution] and its Operator Manual page above;
+* prevention of disclosure through logs, evidence, prompts or repository
+  artifacts;
+* authentication precedence when an existing Claude Code subscription login is
+  present.
+
+Do not assume that Bubblewrap alone prevents credential inheritance or
+disclosure.
+
+== Reuse aim
+
+Preserve: Work Items and the Hop lifecycle; Simple and Robust workflow
+semantics; Worker and reviewer roles; authorization and scope enforcement;
+trusted gates; Git and commit authority; evidence reduction and archival;
+Evidence Recovery; the Bubblewrap execution boundary; Controlled Development
+Execution; provider-specific resource declarations and invocation-local work
+areas. The SDK must not become an alternative workflow coordinator: WFC retains
+authority over workflow transitions, acceptance, correction, evidence and
+commits.
+
+== Investigation questions (resolve before any implementation; answers are not assumed)
+
+. How does the Agent SDK actually execute agents and tools?
+. To what extent does it depend internally on Claude Code or its executable?
+. Does it provide genuinely different authentication and billing behaviour?
+. Can it consume the promotional API credits (H2)?
+. Can it operate independently of the existing subscription login (H3)?
+. Which existing Claude adapter components can be reused?
+. Does the provider port contain accidental CLI-specific assumptions, notably
+  `returncode`, `stdout`/`stderr` and the subprocess launch seam?
+. How can structured SDK events be mapped to WFC evidence?
+. How are completion, interruption, cancellation and provider failures
+  represented, including the `timed_out` and `ExecutionNotStartedError`
+  distinctions?
+. Can the existing Evidence Recovery guarantees be preserved?
+. Can the SDK and its subprocesses execute within the existing Bubblewrap
+  boundary?
+. How do SDK tool permissions interact with WFC's security authority?
+. Can Controlled Development Execution resources be reused?
+. Can token, cache usage and cost be captured more reliably (H4)?
+. What additional dependencies, packaging and runtime requirements would the SDK
+  introduce?
+. What would lifting the mixed-adapter refusal require, and is it needed?
+. What does `validate_claude_extra_environment_names` admit and refuse, and
+  does it matter for an SDK credential? (Not read in detail for this record.)
+
+Do not assume stronger control or better observability until demonstrated.
+
+== Prospective development approach
+
+Recommended: an initial, isolated feasibility investigation before any
+production implementation, establishing through minimal real executions:
+
+. basic SDK execution with an independently supplied API credential;
+. actual billing behaviour and promotional-credit eligibility;
+. independence from subscription-authenticated Claude Code;
+. event and result structure;
+. tool execution and permission behaviour;
+. compatibility with Bubblewrap;
+. process lifecycle and interruption behaviour;
+. credential exposure risks;
+. reuse potential and necessary provider-port changes.
+
+Only after these findings: a production adapter design and implementation plan.
+The investigation is not scheduled and needs its own maintainer authorization.
+
+== Positioning
+
+Not an immediate implementation priority. It does not displace existing
+approved priorities. No SDK prototype, SDK installation, API key creation or
+provider-port modification is part of this record.
