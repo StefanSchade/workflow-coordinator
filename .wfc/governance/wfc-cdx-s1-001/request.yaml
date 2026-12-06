@@ -1,0 +1,177 @@
+authority_source: 'Implementation mandate of the maintainer of 2026-12-06 (Controlled
+  Development Execution): implementation of slices S1-S8 of the approved FTR as a
+  Level-1-orchestrated, strictly serial program of robust Commissions (Opus for implement/correct/broad_review,
+  Sonnet for focused_review); this Commission is slice S1 (resource model, resolver,
+  golden baseline), no behaviour change.'
+commission_id: wfc-cdx-s1-001
+durable_artifacts:
+  broad_review:
+  - docs/warm_storage/post-beta-planning/cdx-s1-broad-review.adoc
+  focused_review:
+  - docs/warm_storage/post-beta-planning/cdx-s1-focused-review.adoc
+evidence:
+- argv:
+  - make
+  - lint
+  name: lint
+  timeout_seconds: 900
+- argv:
+  - make
+  - docs-render
+  name: docs-render
+  timeout_seconds: 900
+- argv:
+  - make
+  - test
+  name: task-check
+  timeout_seconds: 900
+guidance:
+  path: .wfc/governance/repository-policy.md
+  source_commit: bc09850154179c5934d4724069879a82c781450d
+max_autonomous_hops: 12
+personas:
+  independent_reviewer: 'Review against the FTR slice S1, invariants I-1..I-10 and
+    AC-1: behaviour preservation, quality and determinism of the goldens, purity of
+    the resolver, absence of scope creep into S2-S8, lint/test health.'
+  worker: 'Implement slice S1 of the approved FTR exactly: a pure resource model and
+    resolver over existing inputs, and a golden baseline pinning today behaviour;
+    no behaviour change, no speculative abstraction.'
+program:
+  id: robust
+  revision: v1
+schema_version: 1
+scope:
+- src/workflow_coordinator/resource_plan.py
+- src/workflow_coordinator/execution_launcher.py
+- src/workflow_coordinator/execution_boundary.py
+- src/workflow_coordinator/claude_adapter.py
+- src/workflow_coordinator/codex_adapter.py
+- tests
+- docs/technical_model
+- docs/backlog/FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION.adoc
+- docs/warm_storage/post-beta-planning/cdx-s1-broad-review.adoc
+- docs/warm_storage/post-beta-planning/cdx-s1-focused-review.adoc
+task:
+  acceptance: '- A new resource-model/resolver module exists as specified; `BoundaryGrant`/`LaunchPlan`
+    can carry the plan (default empty); golden tests for bwrap arguments, Claude settings
+    and the environments of both adapters in both modes exist, are deterministic,
+    and pass against today''s unchanged behaviour; resolver and model unit tests cover
+    the refusals and determinism; the existing test suite passes unchanged; no behaviour
+    change (AC-1 for S1); technical documentation and the FTR''s S1 status line are
+    in step; lint, docs-render and the task-check pass; no file outside the declared
+    scope changed; none of S2 to S8 was started.'
+  body: 'This is slice S1 of the maintainer-approved implementation program in `docs/backlog/FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION.adoc`
+    (the FTR; approved by the maintainer on 2026-12-06, decisions D1-D7 recorded in
+    it). Read the FTR first: the sections `target-classes`, `target-sources`, `target-composition`,
+    `target-environment`, `invariants` (I-1 to I-10), `boundary-modes`, `acceptance`
+    (AC-1 especially), `qualification` (Layer 1) and the slice entry S1 are the controlling
+    text. This task adds nothing to them. Slices S2 to S8 are later, separate Commissions;
+    do not do any of their work.
+
+
+    ## Goal
+
+
+    Introduce the *foundation* of the mechanism without changing any behaviour:
+
+
+    1. A resource model: the vocabulary of resource classes of the FTR (toolchain,
+    dependency store, work area, provider state, credential, development environment)
+    as frozen, typed data structures in a new deterministic-core module (suggested
+    name `src/workflow_coordinator/resource_plan.py`; pick a name consistent with
+    the repository''s naming).
+
+    2. A pure resolver over the *existing* inputs only (no I/O, no environment reads
+    inside the function, no filesystem access, no new configuration key, no new CLI
+    option): from the data the launcher and the adapters already have today (the BoundaryGrant,
+    the adapter kind, the boundary mode, the external scratch, provider channel and
+    executables, the authentication path, the adapter''s current environment composition)
+    it computes one per-invocation resource plan that *describes* what today''s launch
+    consists of, in the new vocabulary. Unknown or inadmissible input is a named refusal
+    (an exception type in the same style as `BoundaryConfigurationError`), never a
+    silent default. The resolver is written so that S2, S3 and S6 can extend it with
+    declared development resources (the three declaration sources of the FTR: Consumer
+    Config, launch environment, adapter code) without redesign; do not implement those
+    sources now and do not add speculative abstraction beyond the FTR vocabulary.
+
+    3. `BoundaryGrant` and/or `LaunchPlan` (`src/workflow_coordinator/execution_launcher.py`)
+    carry the resolved plan as an optional, default-empty field, so later slices can
+    fill it. A launch that declares nothing must produce exactly today''s bwrap arguments,
+    today''s Claude settings and today''s environments.
+
+    4. A golden baseline that captures today''s behaviour so that every later slice
+    is checked against it: golden tests recording, deterministically and without a
+    real provider, the `bwrap` argument vectors (`execution_boundary.build_argv` /
+    the launcher''s prepare path), the generated Claude settings (`_settings` of the
+    Claude adapter), and the composed environments of both adapters (Claude: allowlist,
+    `TMPDIR` override, `WFC_CLAUDE_EXTRA_ENV_NAMES`; Codex: today''s inheritance of
+    the launch environment, recorded as it is, because D5 changes it only in S3),
+    for both adapters and both modes (`direct`, `bubblewrap`), for the representative
+    cases the existing tests already construct (read-only repository, writable file
+    and directory grants, creation grants, provider channel read-only/writable, external
+    scratch, provider executables, authentication path). Goldens must be explicit
+    and reviewable (checked-in expected data or in-test literals), must normalize
+    only genuinely volatile values (temporary directory names, process ids, random
+    tokens) and say so, and must fail when the captured behaviour changes. They are
+    the instrument of AC-1 ("declaring nothing changes nothing") for all later slices.
+
+
+    ## Hard constraints
+
+
+    * NO behaviour change anywhere: no change to the bwrap argument construction,
+    the generated settings, the environments, the staging, the lifecycle, the adapters''
+    semantics, the CLI, the Consumer Config schema or the envelope. If a refactor
+    is needed to make the baseline observable (for example extracting a pure function),
+    it must be behaviour-preserving and covered by the goldens, which you create *before
+    or together with* that refactor so that they truly pin the old behaviour. Prefer
+    not to touch `claude_adapter.py`, `codex_adapter.py` or `execution_boundary.py`
+    at all; if you must, keep it minimal and say why in the commit message.
+
+    * The resolver is pure and deterministic: same inputs, same plan; it creates no
+    directory, reads no environment variable and starts no process. Effects stay at
+    the existing boundaries.
+
+    * All paths in the plan are absolute and canonical in the plan''s own representation;
+    the plan never contains a credential value, and the authentication path is classified
+    as a credential-class resource (read-only), never as a development resource (I-5).
+
+    * Python 3.11-compatible code matching the repository''s typing, style and lint
+    configuration. New public names are documented by concise docstrings in the repository''s
+    existing style (dense, no marketing).
+
+    * Tests: Layer 1 only (deterministic, no real bwrap needed for the new tests;
+    where the existing test suite already runs real bwrap in the task-check, do not
+    add new real-bwrap dependence). Add unit tests for the resource model and the
+    resolver (every refusal, ordering/determinism, immutability, plan equality across
+    calls, a plan for each of the four adapter/mode combinations, a plan that records
+    the authentication path as credential class, the empty-declaration plan) and the
+    goldens above. The existing suite must remain green unchanged.
+
+    * Documentation in step: add a concise note about the new module and the golden
+    baseline where the repository''s technical documentation describes the boundary
+    and launcher (find the existing page under `docs/technical_model/`; edit only
+    what S1 makes inaccurate or incomplete), and update the S1 line of the slice list
+    in the FTR to state that S1 is implemented (one or two sentences: what exists,
+    where the goldens live). Do not touch other FTR content.
+
+
+    ## Evidence discipline
+
+
+    The Worker and the Reviewers may run the project''s own commands inside their
+    Hop (formatter, linter, type checks if configured, the relevant tests with `pytest`)
+    and are expected to do so to keep the candidate correct before handing it over;
+    those results are untrusted observations and never replace the Coordinator''s
+    gates. Report what you actually ran in your result.'
+  escalation_default: Stop on genuinely necessary out-of-scope work, on a behaviour
+    change that cannot be avoided, or on an FTR statement that cannot be implemented
+    as written.
+  title: 'S1 -- Controlled Development Execution: resource model, resolver and golden
+    baseline'
+  withheld_authority: No new CLI option, configuration key, mount, environment variable,
+    network grant or workflow/skill/governance change; no push, tag or release; no
+    Git mutation by an agent (provide a CommitIntent with the WorkItem and Hop IDs);
+    no weakening of the Execution Boundary, the `.git` mask, the trusted-Git write
+    monopoly, scope or commit authority.
+work_item_id: WI-WFC-CDX-S1-001
