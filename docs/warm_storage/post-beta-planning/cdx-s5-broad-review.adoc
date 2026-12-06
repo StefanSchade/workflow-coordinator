@@ -1,0 +1,220 @@
+= Controlled Development Execution S5 -- independent broad review
+
+Independent review of slice S5 of
+`docs/backlog/FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION.adoc`: gate isolation
+for agent-written Git-ignored state (decision D4, refuse by name). The review
+checks the candidate against these sources:
+
+* the Commission's task, its acceptance list, hard constraints and withheld
+  authority;
+* the FTR entries O-11, H-3, invariant I-6, the threat-table row for planted
+  ignored files, decision D4, the Layer 1 and Layer 2 `qualification`
+  entries, AC-6 and the slice entry S5.
+
+This record changes no product code, no test and no backlog record.
+
+WorkItem:: `WI-WFC-CDX-S5-001`
+Run:: `RUN-4f84afad463e4f66a93c936a90e81cfc`
+Hop recorded here:: `H002` (broad review)
+Invocation:: `INV-b186d81ce24d4144b54979697ba824e6`
+Review base HEAD:: `fb005b4bacb5da6ecce0cc4761a0bd9874301773`
+Under review:: `430354fd..fb005b4b`, the single commit `fb005b4b`. It changes
+16 paths: `git_facts.py`, `vertical.py`, `slice4.py`, `hop_journal.py` and
+`execution_launcher.py`; the new `tests/unit/test_s5_ignored_state.py` and
+`tests/integration/test_s5_ignored_state_e2e.py`; additions to
+`tests/unit/test_hop_completion_planner.py`; Operator Manual chapters 3 to 7;
+two technical-model pages; and the FTR S5 status line.
+Authority:: informative. This is a review record, not a contract. The
+Coordinator dispositions Finding state.
+
+[[h002]]
+== Verdict -- `H002`, broad review: accept
+
+*Accept.* There is no blocking Finding. The candidate meets every acceptance
+item that this Hop could check, statically or by direct probing of the
+committed detection functions (see <<method>>). Only the Coordinator's gates
+can show that the suite is green and that lint, docs-render and task-check
+pass. None of S6 to S8 has been started. The observations in
+<<observations>> are not blocking. The first one is a residual risk for the
+maintainer to decide on.
+
+[[method]]
+== Method
+
+* Read the whole commit: code, tests, and the Operator Manual, technical-model
+  and FTR hunks.
+* Traced the producer/consumer seams:
+** `run_one_hop` has one caller, `slice4.run_real_one_hop`. It catches
+   `IgnoredStateRejection` before its parent class
+   `ExecutionResultValidationError`.
+** `hop_accepted.ignored_state` is written in `vertical` and read in
+   `hop_journal_facts` and `plan_hop_recovery`.
+** The stop reason reaches `reducer.diagnose_mechanical_recovery_eligibility`
+   and `diagnose_quiescent_interruption_recovery_eligibility`.
+* Checked `writable_repository_grant_roots` against `derive_boundary_grant`
+  and `classify_writable_scope`: directory, file and creation grants, and an
+  absent durable artifact read as its ancestor directory.
+* Probed the committed `git_facts.snapshot_ignored_state` and
+  `ignored_state_changes` directly on disposable Git fixtures. Each fixture
+  has the ignore rules `*.pyc`, `build/` and `.cache` and the grant `src`. The
+  results are listed in <<probe>>.
+* Not run: `pytest` and `ruff` are not installed in this shell. A pre-existing
+  local virtual environment and an inline pytest stand-in were both blocked
+  by this session's permission settings. So were further ad-hoc imports.
+  Nothing was downloaded. No result in this record comes from running the
+  repository's tests.
+
+[[probe]]
+== Detection probe (agent-local, untrusted)
+
+[cols="3,2",options="header"]
+|===
+|Agent action after the pre-dispatch snapshot |Reported change
+|ignored `p.pyc` in a new untracked directory that also holds a non-ignored file |`created src/newdir/p.pyc`
+|new directory holding only an ignored file |`created src/onlyign/q.pyc`
+|ignored file two levels deep in new untracked directories |`created src/n1/n2/z.pyc`
+|modified ignored file in a pre-existing untracked directory |`modified src/pre/k.pyc`
+|ignored symlink retargeted |`modified src/l.pyc`
+|self-ignoring `src/sub/.gitignore` (`*`) plus a planted script |both `created`
+|ignored file deleted |`deleted src/d.pyc`
+|ignored file replaced by a directory |`type changed src/d.pyc`
+|ignored tree inside the grant only read and listed |none
+|ignored `build/` outside the grant written |none (not examined)
+|ignored file beside a file grant `src/a.py` |none (not examined)
+|symlinked directory target outside the repository changed |none (not followed; the symlink itself is non-ignored state for the worktree observation)
+|cap 3 with 5 ignored entries |`IgnoredStateCheckError`, "refused rather than skipped"
+|===
+
+Git does list an ignored file inside an untracked, non-ignored directory
+under `--ignored=matching --untracked-files=normal`. This was the main
+soundness question, because such a directory is reported as a single `??`
+entry.
+
+== Checks against the task
+
+Detection (item 1)::
+The pre-dispatch snapshot is taken in `run_one_hop` after the prompt is
+assembled and immediately before `adapter.execute`. The comparison runs after
+result validation, before the trusted commit and before any evidence. The
+trusted commit stages no ignored path.
++
+Git's own rules decide which paths are ignored, through `git status
+--ignored=matching`. The call uses literal pathspecs limited to the grants,
+an isolated index copy, and no fsmonitor or untracked cache. No ignore
+matching is re-implemented.
++
+The walk opens each directory `O_NOFOLLOW` relative to its parent's
+descriptor and records a symlink by its target. It enters an ignored
+directory that contains a grant only at that grant.
++
+The fingerprint is justified in the code and the technical model. It covers
+type, mode, size, `mtime_ns`, `ctime_ns`, inode and a SHA-256 for files up
+to 64 KiB. Above that bound, `ctime` and the inode are the fallback. Directory
+contents are covered because the walk enumerates every child, not through
+directory timestamps, so reading a tree cannot cause a refusal.
++
+The cap is 20,000 entries per snapshot and fails closed with a named
+message.
+
+Preparation-provided state (item 2)::
+Everything present at the pre-dispatch snapshot is the baseline. That covers
+what `prepare-checkout` built and what earlier gates left. It is refused
+only if it changes. Both directions are tested: a tree the agent only reads,
+and a byte-identical preparation cache in the Layer 2 run that completes.
+
+Refusal by name on an existing route (item 3)::
+A change becomes a repository anomaly. It is joined into the same
+`repository_anomaly` string as the dirty-worktree anomaly, so `reduce_result`
+stops the Run `awaiting_human` with `mechanical_preemption:<anomaly>`.
+`diagnose_mechanical_recovery_eligibility` refuses it as not being in the
+durable-artifact class. The e2e test asserts the exact reason and the
+`refused_not_recoverable` classification.
++
+No evidence attempt is journaled and no command is spawned. Nothing is
+deleted.
++
+Two existing predicates close the adjacent paths:
+** A rejected result that also planted state is recorded on the
+   uncertain-dispatch Run. The quiescent-interruption predicate then refuses
+   because of the recorded anomalies.
+** `plan_hop_recovery` refuses to complete a Hop whose recorded check did
+   not pass. This guard is reachable: the engine can die after
+   `hop_accepted` is durable and before reduction.
++
+No new recovery architecture was added. The operator procedure is documented
+in Operator Manual chapter 6 (`#ignored-state-stop`): inspect the paths, then
+take one of the existing outcomes, normally a successor on a clean checkout.
+Chapter 7 states that deleting the files does not make the Run resumable.
+
+Coordinator-side and minimal (items 4 and 5)::
+The snapshot is held in Coordinator memory, outside the repository view.
+`hop_accepted.ignored_state` holds counts and one result word, and only for
+Hops with a writable grant. Without a writable grant nothing is computed,
+which is tested by forbidding the snapshot function. The added key does not
+collide with the journal's forbidden-key test (`test_hop_journal.py`, around
+line 550).
+
+Bytecode caches::
+Not special-cased. The paths are named in the diagnostic. The consequence and
+its remedies are prominent IMPORTANT notes in Operator Manual chapters 5 and
+6.
+
+Layer 1 and Layer 2 tests::
+The unit module covers each change kind, the large-file metadata fallback,
+read-only and preparation state, outside-grant and below-ignored-directory
+grants, file and creation grants, symlinks, cap exhaustion, the bounded
+diagnostic and crafted names. It also covers the stop and resume
+classification, the not-started refusal, the unchecked refusal, the journal
+record and the absence of an evidence attempt, and rejected results.
++
+The e2e test uses the BP9 scripted provider through the real lifecycle. It
+proves "evidence did not run" by observation: the evidence command appends
+its HEAD to an external marker, and after the refused Run only the baseline
+HEAD is there. A clean Run completes and adds its end HEAD.
+
+Scope and withheld authority::
+No CLI option, Consumer Config key, envelope entry or operator input was
+added. The `.git` mask, scope, the trusted commit and the evidence environment
+are unchanged. The FTR edit is limited to the S5 status line. Release notes
+are untouched.
+
+Simplicity::
+The custom bounded walk is needed. A simpler `git status --ignored
+--untracked-files=all` would make Git itself descend unbounded into trees
+like `target/` and could neither cap the walk nor guarantee no-follow
+fingerprints. `IgnoredStateRejection` and the planner guard each close a
+concrete recovery path that would otherwise adopt planted state as a new
+baseline. No materially simpler form keeps those properties, so there is no
+maintainability Finding.
+
+[[observations]]
+== Observations (non-blocking)
+
+. *Residual risk for the maintainer.* Suppose the engine is killed while the
+  provider runs. The in-memory snapshot is then lost, and no anomaly is
+  recorded. A quiescent-interruption `wfc resume` dispatches a fresh Hop whose
+  baseline already contains anything the interrupted agent planted, and that
+  Hop's evidence reads it.
++
+The task defines detection per Hop ("for that Hop"), and the interrupted Hop
+runs no evidence, so this is not a violation of the acceptance text as
+written. Under `bubblewrap` the agent cannot trigger the interruption itself.
+The Worker disclosed the gap in the FTR status line and the technical model.
++
+Closing it would mean persisting the snapshot in Coordinator state and
+having the existing quiescent-interruption predicate compare it. That is an
+extension of an existing predicate, not a new architecture, and the
+maintainer should decide on it.
+. *Self-development consequence.* This Commission's own Worker Hop left
+  `__pycache__/` under `src/` and `tests/`, inside its grants. Once the
+  engine that runs WFC self-development includes S5, such a Hop stops at this
+  check. Commissions for S6 to S8 should tell the Worker to run tools as
+  chapter 5 describes (`python -B`, `-p no:cacheprovider`, linter cache
+  outside the checkout).
+. The theoretical worst-case read per snapshot is 20,000 × 64 KiB, about
+  1.3 GB. It is bounded and realistic trees are far smaller, but the content
+  bound or the cap may need tuning once there is live experience.
+. A creation grant's missing parent directories, which the boundary lets the
+  agent create, are not themselves examined: only the granted file path is.
+  An empty ignored directory cannot carry content, so this does not affect a
+  gate.
