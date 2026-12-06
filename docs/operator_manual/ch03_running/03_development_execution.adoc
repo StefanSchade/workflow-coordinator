@@ -1,0 +1,348 @@
+ifndef::assembled[]
+= WFC Operator Manual -- Controlled development execution
+:operator-docs: ../..
+
+Maturity::  stable
+Authority:: informative
+Updated::   2026-12-06
+Owns::      The operating overview of controlled development execution: how the parts fit, adoption on a Python and a Cargo consumer, what a task says, the boundary-mode guarantees, the qualification status and the known limits. The `development_environment` reference stays in Run preparation; the decisions stay in the feature record.
+endif::[]
+
+[[development-execution]]
+== Controlled development execution
+
+Workers and Reviewers can run the project's own build, test, formatting and
+analysis tools inside their Hop, against the same toolchain and dependency
+store the gates use. The Coordinator's gates stay the only trusted evidence:
+whatever an agent runs is an untrusted observation in its result, never a
+substitute for a gate. The capability is in the Runtime after `0.1.0b3` and
+not yet in a release
+(link:{operator-docs}/release_notes/release_notes.adoc[release notes]). It is
+opt-in: a Consumer Config without `development_environment` launches exactly
+as before, except for the Codex changes named below and the ignored-state
+stop, which applies to every Run.
+
+[cols="2,3",options="header"]
+|===
+|Topic |Where it is described
+
+|The `development_environment` key, its refusals by name, the store-selection
+rule, the `wfc plan`/`wfc run` output and the consumer's obligations
+|link:{operator-docs}/operator_manual/ch03_running/01_preparation.adoc#development-resources[Run
+preparation, "Development resources"]
+
+|The read-only resource category in the Bubblewrap view
+|link:{operator-docs}/operator_manual/ch01_orientation/02_boundaries.adoc[Execution
+boundaries]
+
+|The agent-written ignored-state stop
+|link:{operator-docs}/operator_manual/ch06_recovery/01_outcomes.adoc#ignored-state-stop[Recovery
+outcomes]
+
+|Diagnosing a refused declaration or the ignored-state stop
+|link:{operator-docs}/operator_manual/ch07_diagnostics/02_failure_modes.adoc[Failure
+modes]
+
+|WFC's own self-development declaration and its adoption
+|link:{operator-docs}/developer_guide/ch01_development.adoc#selfdev-development-environment[Developer
+Guide]
+
+|Mechanisms (work areas, provider state, environment composition)
+|link:{operator-docs}/technical_model/ch02_current_mechanics/04_persistence_adapters.adoc[Technical
+Model, chapter 2]
+
+|Design, the maintainer's decisions D1 to D7, the qualification record
+|link:{operator-docs}/backlog/FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION.adoc[`FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION`]
+|===
+
+[[development-execution-parts]]
+=== How the parts fit
+
+Three sources declare, and WFC alone decides. The maintainer's committed
+Consumer Config names the resources (read-only `toolchain` and
+`dependency_store`), the variables and the phases; it contains no host path.
+The operator's launch environment supplies each path, normally from the
+`launch-env.sh` the preparation hook wrote. Adapter code declares what the
+provider itself needs (Codex's provider state). Before every dispatch WFC
+resolves the declaration against the launch environment, checks every
+`shared` value and the `PATH` prefix against it byte for byte, validates
+each path, and refuses anything else by name. Under `bubblewrap` it binds
+each resource read-only at its own path.
+
+Every invocation that receives the declaration gets a fresh, exclusive work
+area on the host disk, created by the Coordinator and removed when the
+provider returns, before the Hop's trusted commit and evidence (Claude gets
+one in every invocation, Codex under `bubblewrap` too). Under `bubblewrap`
+it is `/tmp/s`, and it is `TMPDIR` in both modes. `agent_only` values with
+`{work}` point into it; `{work}` may stand anywhere in a value, for example
+`--basetemp={work}/pytest`. It is never reused: a Reviewer starts
+from the committed candidate, never from the Worker's build output. Its
+budget (`work_area` in the declaration, else 4096 MiB and 250,000 files,
+`WFC_WORK_AREA_MAX_BYTES`/`WFC_WORK_AREA_MAX_FILES` above both) is *reported,
+not enforced*: at removal WFC records bytes, files and the inodes still
+available, and stops nothing. The only enforced limits are the 256 MiB
+private `/tmp` under `bubblewrap` and the Hop timeout.
+
+The provider process receives one composed environment: `PATH`, `HOME`,
+`USER`, `LANG`, the temporary variables, the adapter's own names, for Claude
+`WFC_CLAUDE_EXTRA_ENV_NAMES`, then the declaration's `shared` and
+`agent_only` values. The gates keep the launch environment unchanged; the
+declaration never reaches an evidence command.
+
+[[development-execution-codex]]
+=== What changed for Codex
+
+* *The launch environment is no longer inherited* (decision D5). Codex
+  receives the composed environment above; the Codex names are the proxy,
+  CA-bundle and locale variables. A variable Codex or its tools relied on
+  inheriting must now be declared (`shared` or `agent_only`). This applies
+  with or without a declaration. The consumer demo kit is the example: its
+  rehearsal now launches the scripted stand-in provider through a
+  per-rehearsal wrapper, `rehearsal-home/scripts/SCENARIO-provider`, which
+  sets `WFC_DEMO_SCRIPT` itself because the provider no longer inherits it
+  from the shell that started `wfc run`.
+* *Provider state under `bubblewrap`.* Codex gets its own fresh writable
+  `CODEX_HOME` per invocation at `/wfc/provider-state`, with the operator's
+  credential file bound read-only inside it, never copied. Under `direct`
+  nothing changes.
+* *Codex's native sandbox under `bubblewrap`* (decision S4b). Codex's
+  `workspace-write` sandbox cannot run a single command inside WFC's
+  read-only view, so under `bubblewrap`, and only there, the adapter runs
+  Codex with `--sandbox danger-full-access`; WFC's view is then the only
+  enforcement around Codex's commands. They can write what the view makes
+  writable to the Codex process -- the scope grants, `/tmp` with the work
+  area, the provider-state area and the provider channel -- and nothing
+  else; `.git` stays masked and the credential read-only. The value is a
+  fixed function of the boundary mode; no option, key or variable selects
+  it. Under `direct` Codex keeps `workspace-write`
+  (link:{operator-docs}/backlog/FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION.adoc#codex-native-sandbox[the
+  recorded decision]).
+
+[[development-execution-guarantees]]
+=== What each boundary mode guarantees
+
+`bubblewrap` is the WFC-controlled isolation and qualification platform;
+under `direct` isolation is the operator's and the surrounding environment's
+responsibility (a dedicated development VM is a legitimate model).
+
+[cols="3,3,3",options="header"]
+|===
+|Guarantee |`boundary: bubblewrap` |`boundary: direct`
+
+|Only declared host paths visible; resources read-only
+|WFC-enforced (validated view)
+|Provider-enforced or operator-provided; not verified by WFC
+
+|Writes confined to the scope grants and the areas
+|WFC-enforced (view); Claude's own sandbox as an additional layer; no Codex
+native layer
+|Provider-enforced or operator-provided
+
+|A provider's commands additionally confined inside what the boundary allows
+|Claude: its sandbox. Codex: no; the view alone confines them
+|Claude: its sandbox. Codex: `workspace-write`, provider-enforced, not
+verified by WFC
+
+|Areas fresh, exclusive, removed before evidence, never reused
+|WFC-enforced
+|WFC-enforced
+
+|Area budgets and diagnostics
+|Reported, no hard storage bound; the private `/tmp` cap is enforced
+|Reported, no hard storage bound
+
+|Declaration admissibility, store-selection equality, named refusals
+|WFC-enforced before dispatch
+|WFC-enforced before dispatch
+
+|Composed provider environment (no inherited launch environment, no
+credentials)
+|WFC-enforced
+|WFC-enforced
+
+|Scope, trusted commit, gates, agent-written ignored state
+|WFC-enforced (Coordinator side)
+|WFC-enforced (Coordinator side)
+
+|Network reach
+|Provider-granted; unchanged
+|Provider-granted; unchanged
+
+|That the agent may *execute* the declared commands
+|Provider tool policy; shown only by real flows
+|Provider tool policy; shown only by real flows
+
+|CPU, memory, process count
+|Not limited
+|Not limited
+|===
+
+Under `direct`, Claude's generated settings allow reading each declared
+resource (also under the home directory) and add nothing writable; Codex
+under `direct` gets no such translation.
+
+[[development-execution-python]]
+=== Adopting it on a Python consumer
+
+. *Hook.* The committed preparation hook builds the virtual environment in
+  the checkout's scratch directory (never in the checkout), installs the
+  project and its test tools offline, and declares on stdout
+  `WFC_PREPARE_PATH_PREPEND=<scratch>/venv/bin`, a variable naming the venv
+  (WFC's own hook uses `DEV_VENV=<scratch>/venv`) and every value that
+  selects a store or a profile (an offline wheel bundle, for example).
+. *Declaration* (the maintainer's commit): the venv as a `toolchain`
+  resource, `path_prepend: ["{resource:venv}/bin"]`, the selectors as
+  `shared`, and the caches as `agent_only`: `PYTHONPYCACHEPREFIX:
+  "{work}/pycache"`, `PYTEST_ADDOPTS: "-p no:cacheprovider
+  --basetemp={work}/pytest"` and the linter's cache directory under
+  `{work}`. Under `bubblewrap` the work area is `/tmp/s`, so a test setup
+  that refuses a temporary directory under `/tmp` needs the explicit
+  `--basetemp`. WFC's
+  link:{operator-docs}/developer_guide/ch01_development.adoc#selfdev-development-environment[reference
+  declaration] is a complete, tested example.
+. *Interpreter.* Under `direct` the venv's base interpreter must lie outside
+  the home directory (for example `/usr/bin/python3`); Claude's settings
+  re-allow only the declared paths there.
+. *Each Run.* `wfc prepare-checkout`, source its `launch-env.sh` in the
+  shell that runs `wfc plan`, `wfc run` and `wfc resume`, and check that
+  `wfc plan` lists the declaration for each phase and `wfc run` reports every
+  `shared` value and the `PATH` prefix as equal to the launch environment.
+  Do not run the Runtime from a `PYTHONPATH` source tree: it leaks into the
+  gates.
+
+[[development-execution-cargo]]
+=== Adopting it on a Cargo consumer
+
+. *Hook.* It prepares a Cargo home in the scratch directory, for example
+  `<scratch>/cargo-home`, holding the vendored crates and a `config.toml`
+  that replaces `crates-io` by that vendored directory, and declares
+  `CARGO_HOME=<scratch>/cargo-home` and `CARGO_NET_OFFLINE=true`.
+. *Declaration*, as in the
+  link:{operator-docs}/operator_manual/ch03_running/01_preparation.adoc#development-resources[Rust
+  example]: the Cargo
+  home as a `dependency_store` with `path_from: CARGO_HOME`, `CARGO_HOME`
+  and `CARGO_NET_OFFLINE` as `shared`, and `CARGO_TARGET_DIR:
+  "{work}/target"`, `CARGO_INCREMENTAL: "0"` and, on Debian-family hosts
+  under `bubblewrap`, the explicit linker variable as `agent_only`. A
+  toolchain under `/usr/local` is visible through the system view.
+. *Gates* check the lockfile instead of updating it: `cargo fmt --check`,
+  `cargo clippy --offline --locked --all-targets -- -D warnings`,
+  `cargo test --offline --locked`.
+. *Commissions* that add or change a dependency name `Cargo.lock` in scope.
+. *A new host or toolchain*: `scripts/qualification/h4_cargo_probe.sh`
+  re-runs the read-only Cargo-home probe without a provider. Keep
+  store-selecting configuration out of `~/.cargo/config.toml` and other
+  ancestors of the checkout: the gate reads them, the agent does not.
+
+[[development-execution-task]]
+=== What to write in a task
+
+* *The Coordinator runs the gates.* Say that the declared evidence commands
+  run after the Hop, by the Coordinator, and that the Worker does not run
+  them itself or report `blocked` because a gate's tool (a documentation
+  renderer's JVM, say) is missing from its view. A Codex Worker in the
+  qualification did exactly that.
+* *Name the development commands* the Worker runs before it reports:
+  format, lint, build and test, for example `cargo fmt --check`,
+  `cargo clippy`, `cargo test`, or `pytest` and the linter on the affected
+  paths. Under Claude, plain command lines run without a prompt; one with a
+  `$NAME` expansion or a leading `NAME=value` assignment was observed to be
+  refused under `--permission-prompts none`, and the declared variables
+  make both unnecessary.
+* *Reviewers* build and test the candidate in their own work area and state
+  the result as their own, untrusted observation.
+* *Scope* the lockfile when dependencies change, and leave tool caches to
+  the declaration: a cache written into a writable grant stops the Run.
+* *Bindings.* A committed `phase_execution` entry beats
+  `--execution-default`; to run every phase on another adapter, override
+  each bound phase with `--execution-override PHASE.FIELD=VALUE`.
+
+[[development-execution-stops]]
+=== Refusals and stops you can meet
+
+[cols="3,4",options="header"]
+|===
+|What you see |What it means
+
+|`wfc plan` or `wfc run` refuses the Consumer Config naming a
+`development_environment` entry
+|A malformed declaration: an unknown key, a reserved or credential-class
+name, a placeholder in the wrong map, an undeclared resource. Fix it in a
+maintainer commit. An older Runtime refuses the whole key by name.
+
+|`refused_prelaunch`: `the development environment cannot be provided from
+this launch environment: ...`
+|The launch shell does not match the declaration: a `path_from` variable
+unset, a `shared` value different or missing, the `PATH` prefix absent, or a
+path that is a symlink, missing, or overlaps a protected location. Source
+`launch-env.sh`; nothing was created
+(link:{operator-docs}/operator_manual/ch07_diagnostics/02_failure_modes.adoc[failure
+modes]).
+
+|The dispatch frame refuses `the development environment is refused for
+phase PHASE: ...`
+|The same check, repeated before each Hop, failed: the engine's environment
+or a resource path changed since launch. Restore it and continue from a
+shell that sourced `launch-env.sh`; a changed declaration needs a new
+authorization.
+
+|`awaiting_human` with
+`mechanical_preemption:agent-written Git-ignored state inside writable
+repository grants ...`
+|An agent created or changed Git-ignored files (typically caches) inside its
+grants. No evidence ran and nothing was deleted. `wfc resume` refuses this
+stop: preserve what you need, fix the cause (move the caches into the work
+area) and continue with a successor on a clean checkout
+(link:{operator-docs}/operator_manual/ch06_recovery/01_outcomes.adoc#ignored-state-stop[the
+ignored-state stop]).
+|===
+
+[[development-execution-qualification]]
+=== Qualification status
+
+Every positive result below comes from a real development flow, run by the
+Level-1 operator on qualification branches and consumers that were not
+integrated: the outcomes (Hops, gates, commits) are Coordinator-gated, and
+what the agents report having run is an untrusted observation.
+
+* *Confirmed in real flows:* Rust on a Cargo consumer with a vendored crate,
+  Claude, `bubblewrap` (a new dependency resolved offline, `Cargo.lock`
+  written by Cargo and accepted unchanged by the `--locked` gates, the
+  Reviewer building and testing for itself); WFC itself as a Python consumer
+  under `direct` and under `bubblewrap`, Claude (`pytest` and `ruff` run in
+  the Hop, no cache in the checkout); Codex on a Cargo consumer under
+  `bubblewrap` (commands executed, provider state working, trusted commits).
+* *Not shown by the live probes:* five negative probes (write a resource,
+  read the home directory, find another area, read the Run state, write
+  outside scope) were all stopped by Claude's own permission layer before a
+  command ran. The WFC boundary's enforcement of these rules rests on the
+  deterministic and real-`bwrap` tests, not on a live probe.
+* *Not run:* the Rust probe with `CARGO_HOME` misdeclared as `agent_only`;
+  a Codex flow with consumer-declared resources; Codex under `direct` with
+  its native sandbox; a measured Hop-count comparison.
+
+The run references and acceptance-criterion status are in
+link:{operator-docs}/backlog/FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION.adoc#implementation-record[the
+feature record's implementation and qualification record].
+
+[[development-execution-limits]]
+=== Known limits
+
+* The gates run on the host, unconfined, with the operator's authority;
+  agent-authored build code runs there too. The declaration changes nothing
+  about that.
+* WFC checks `shared` values and the `PATH` prefix. It cannot see a tool
+  reading configuration from an `agent_only` location or from an ancestor
+  directory outside the view, or a tool found later on `PATH`; `--locked`
+  style gates turn such a divergence into a named gate failure.
+* No hard storage bound for work and provider-state areas; no CPU, memory or
+  process limit; provider-granted network reach unchanged.
+* A resource's content can change between the check and its use; the gates
+  can write the stores they use, and a later agent reads that.
+* Under `direct`, readability and writes are Claude's sandbox and the
+  operator's environment, not verified by WFC; Codex under `direct` is not
+  translated.
+* Codex under `bubblewrap` runs its commands without its own sandbox
+  (above). Token refresh with the read-only credential is untested.
+* An engine killed while the provider runs loses the ignored-state snapshot,
+  so that interruption is not covered by the ignored-state check.

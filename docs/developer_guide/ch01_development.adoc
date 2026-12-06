@@ -334,7 +334,7 @@ launch environment.
 
 *Adoption is the maintainer's one commit.* `.wfc/config.yaml` is the
 maintainer's authority root, and a Run never writes it. The change appends
-exactly this block to the file and changes nothing else:
+exactly this block to the file and changes nothing else in it:
 
 [source,yaml]
 ----
@@ -356,15 +356,20 @@ development_environment:
     WFC_TEST_PROFILE: cp313-linux-x86_64
   agent_only:
     PYTHONPYCACHEPREFIX: "{work}/pycache"       # bytecode, pytest's rewritten modules included
-    PYTEST_ADDOPTS: "-p no:cacheprovider"       # no .pytest_cache in the checkout
+    PYTEST_ADDOPTS: "-p no:cacheprovider --basetemp={work}/pytest"  # no .pytest_cache; tmp_path in the work area, also at /tmp/s
     RUFF_CACHE_DIR: "{work}/ruff-cache"         # no .ruff_cache in the checkout
 ----
 
-The hook enablement above (`checkout_preparation_hook`) is a separate
-decision. The live qualification of this slice runs on a *qualification
-branch* that carries that one commit; that branch is not integrated, and
-adoption on the main line stays the maintainer's decision after review.
-For each Run:
+The same commit must also adjust
+`tests/unit/test_self_development_consumer_config.py`: its comparison of the
+live config with the historical one excludes only the execution keys
+(`_EXECUTION_KEYS`), so a live `development_environment` key fails it. If
+the live config is also given a `boundary` key, the reference fixture must
+carry the same key, or the drift test above fails. The hook enablement above
+(`checkout_preparation_hook`) is a separate decision. The live qualification
+(slice S8, below) ran on *qualification branches* carrying the declaration;
+none is integrated, and adoption on the main line stays the maintainer's
+decision. For each Run:
 
 * Prepare a fresh checkout with a hook that declares `DEV_VENV`, and source
   its `launch-env.sh`. A launch environment without `DEV_VENV`, for example
@@ -379,11 +384,20 @@ For each Run:
 
 *What the declared variables are for.* `PYTHONPYCACHEPREFIX` moves CPython
 bytecode, and the test modules pytest rewrites, into the work area.
-`PYTEST_ADDOPTS` disables pytest's cache provider (no `.pytest_cache`).
+`PYTEST_ADDOPTS` disables pytest's cache provider (no `.pytest_cache`) and
+sets pytest's temporary base to `pytest` in the work area. The explicit
+`--basetemp` is needed under `boundary: bubblewrap`: there the work area, and
+with it `TMPDIR`, is `/tmp/s`, and `tests/conftest.py` refuses a `TMPDIR`
+under `/tmp`; an explicit `--basetemp` is left to pytest ("Pytest scratch"
+above).
+The Python/bubblewrap live qualification found this friction; its Worker
+passed the option by hand. `--basetemp` has pytest's destructive reset: each
+pytest run in the Hop empties `{work}/pytest` first, which is harmless in a
+per-invocation area, and this repository's nested pytest runs drop
+inherited `PYTEST_*` variables, so they never reset the outer run's base.
 `RUFF_CACHE_DIR` places the cache of `ruff check` and `ruff format` in the
-work area. Two locations need no declaration: `TMPDIR` is already the work
-area, so pytest's temporary base (`wfc-pytest`) is there, and
-`tests/conftest.py` turns pip's cache off. `make coverage` writes
+work area. `tests/conftest.py` turns pip's cache off, so pip needs no
+declaration. `make coverage` writes
 `build/.coverage` through its own `COVERAGE_FILE`; it is not part of the
 required suite and does not belong in a Hop. Without these variables the same
 tools write into the checkout. A Hop whose scope grants `src` or `tests`
@@ -447,13 +461,29 @@ denial.
   establish these tests. A Worker reads such failures as caused by the
   sandbox and runs the tests that its change affects.
 
-*Left to the live Hop.* A real Claude Worker and Reviewer Hop on the
-qualification branch must confirm the following:
+*Live qualification (S8, Level-1 operator, untrusted agent-run
+observations).* Two Runs on WFC qualification branches carrying the
+reference declaration, Claude Sonnet, Runtime built from `87ac3b20`; the
+Coordinator's gates passed in both:
 
-* Claude runs these commands without a prompt under these settings.
-* The venv and the bundle are readable through `allowRead`.
-* The ignored-state check does not fire.
-* Which tests fail only because of the sandbox.
+* `boundary: direct`, `RUN-b761283b81b6403a91925ec554186143`, one Hop. The
+  Worker ran `python -m pytest` on its new test (it passed; the process
+  exited 1 only because the required-tests guard fires on a single-file
+  selection -- pass `--wfc-partial` for such a run), `ruff check` and `ruff
+  format --check` (both exit 0). The work area held 6,346,688 bytes in 412
+  files and was removed; no cache landed in the checkout and the
+  ignored-state check did not fire.
+* `boundary: bubblewrap`, `RUN-36877dbe1301468a89a497e48272fd96`, two Hops.
+  The Worker worked test-first (a collection failure before, 15 passing tests
+  after) and ran `ruff check` and `ruff format --check` (clean). Its one
+  friction, the conftest's refusal of a `TMPDIR` under `/tmp`, is closed by
+  the `--basetemp` value above.
+
+Found on the way: overriding the Runtime with a `PYTHONPATH` source tree
+leaks into the gates (the offline-distribution test then fails); launch from
+a Runtime venv built from the qualified source, or from the checkout's own
+hook-built venv. Which tests fail only because of a sandbox was not
+established beyond the S7 observations above.
 
 ==== Staging a bundle for a restricted worker
 

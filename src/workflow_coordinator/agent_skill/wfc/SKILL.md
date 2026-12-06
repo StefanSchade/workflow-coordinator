@@ -172,6 +172,8 @@ decision.
    new fact -- reading `CLASSIFICATION`, never the exit code: legitimate stops like
    `awaiting_human` exit non-zero too. A monitor or this session can stop before the Run
    does; on return, re-read `wfc status` instead of assuming either is still active.
+   `not_launched` is not progress: if the `wfc run` process you started has exited, the
+   launch ended -- check the process itself and read its output.
 7. On `completed`, render with `wfc report`, verify independently against the declared
    scope and the review verdict, and check the Evidence was archived -- never archive it
    again. Integrate only where the delegation covers it, remove this Run's own worktree

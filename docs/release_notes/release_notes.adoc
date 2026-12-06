@@ -6,6 +6,142 @@ and never edited afterward. See
 link:../developer_guide/ch04_release_management.adoc[release management]
 for the contract this file participates in (C4).
 
+== 0.1.0b4 -- planned
+
+This cycle continues the single beta line after `0.1.0b3`. Everything stated
+for `0.1.0b3` and earlier stays in force unless this section says otherwise.
+No release date is set. This section is release *preparation*: it records no
+acceptance and no release approval, and the gates and their owners stay in
+link:../developer_guide/ch04_release_management.adoc#release-gates[the
+release-management chapter].
+
+[[b4-development-execution]]
+=== Controlled development execution
+
+Workers and Reviewers can now run the project's own build, test, formatting
+and analysis tools inside their Hop, against the same toolchain and
+dependency store the gates use. One new optional Consumer Config key,
+`development_environment` (still `schema_version: 2`), declares read-only
+`toolchain` and `dependency_store` resources by name, the launch-environment
+variable that supplies each host path, `shared` variables that select a
+store or a tool, `agent_only` output, cache and temporary locations with a
+`{work}` placeholder, `PATH` additions, the phases that receive it, and the
+work-area budget. Before every dispatch WFC resolves it against the launch
+environment, requires every `shared` value and the `PATH` prefix to equal
+the launch environment the gates inherit, validates every path, and refuses
+anything else by name; under `boundary: bubblewrap` each resource is bound
+read-only at its own path, and under `boundary: direct` Claude's generated
+settings allow reading it. Each invocation gets a fresh Coordinator-owned
+work area on the host disk, removed before the Hop's trusted commit and
+evidence and never reused; its budget is reported, not enforced. `wfc plan`
+shows the declaration per phase, `wfc run` the resolved paths and the
+equality checks; the declaration enters the execution envelope digest, so
+`wfc resume` refuses a changed one. The gates keep their environment, and
+whatever an agent runs remains an untrusted observation. See
+link:../operator_manual/ch03_running/03_development_execution.adoc[controlled
+development execution] and
+link:../backlog/FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION.adoc[the feature
+record].
+
+Live qualification on non-integrated qualification branches, with Claude:
+a Rust consumer adding a vendored crate offline under `bubblewrap`, its
+`--locked` gates accepting Cargo's lockfile unchanged; and WFC itself as a
+Python consumer under `direct` and under `bubblewrap`. These are Run
+outcomes plus untrusted agent observations, not a general compatibility
+claim; the record lists what was only partly shown or not run.
+
+[[b4-codex-environment]]
+=== Codex no longer inherits the launch environment (breaking)
+
+The Codex provider process used to inherit the Coordinator's entire launch
+environment. It now receives one explicitly composed environment, as Claude
+already did: `PATH`, `HOME`, `USER`, `LANG`, the temporary variables, the
+proxy, CA-bundle and locale variables, and any `development_environment`
+values. This applies to every Codex Run, with or without a declaration.
+*Anything that relied on Codex inheriting a variable from the shell that
+started `wfc run` breaks*: declare the variable in
+`development_environment` instead. The consumer demo kit is changed
+accordingly: its rehearsal now launches the scripted stand-in provider
+through a per-rehearsal wrapper,
+`rehearsal-home/scripts/SCENARIO-provider`, which sets `WFC_DEMO_SCRIPT`
+itself. Under `boundary: direct` the composed Codex environment is not yet
+qualified by a real Run.
+
+[[b4-codex-bubblewrap]]
+=== Codex under the Bubblewrap boundary
+
+The `0.1.0b3` known limitation "Codex does not start under the enabled
+Bubblewrap boundary" is fixed. Under `boundary: bubblewrap` Codex now gets
+its own fresh, writable provider-state area per invocation at
+`/wfc/provider-state` (`CODEX_HOME`), with the operator's credential file
+bound read-only inside it and never copied
+(link:../backlog/BUG-WFC-CODEX-PROVIDER-STATE-UNDER-BOUNDARY.adoc[the bug
+record]). Codex's own `workspace-write` sandbox cannot run a command inside
+WFC's read-only view, so under `bubblewrap`, and only there, the adapter now
+runs Codex with `--sandbox danger-full-access`: WFC's view is the only
+enforcement around Codex's commands, which can write the Commission's scope
+grants, `/tmp` with the work area, the provider-state area and the provider
+channel, and nothing else the view does not make writable. The setting is a
+fixed function of the boundary mode, selectable by nothing; under `direct`
+Codex keeps `workspace-write`
+(link:../backlog/FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION.adoc#codex-native-sandbox[decision
+S4b]). A real Codex flow under `bubblewrap` ran with commands, review and
+trusted commits. Not qualified: token refresh with the read-only credential,
+and a Codex flow using declared development resources.
+
+[[b4-ignored-state]]
+=== Agent-written ignored state stops the Run
+
+Git-ignored files never pass through scope or the trusted commit, so the
+Coordinator now fingerprints the ignored entries inside a Hop's writable
+grants before dispatch and compares them before trusted evidence. Anything
+the agent created, changed or deleted there stops the Run as
+`awaiting_human` with a `mechanical_preemption:agent-written Git-ignored
+state inside writable repository grants ...` reason that names the paths;
+no evidence runs and nothing is deleted. `wfc resume` refuses this stop:
+preserve what you need and continue with a successor on a clean checkout.
+This applies to every program and Run, with or without a declaration. A
+Worker that runs Python, a test runner, a linter or a build inside a
+writable grant normally writes such caches; move them into the work area
+through `agent_only` variables. Ignored state that preparation left and the
+agent did not touch never stops a Run. See
+link:../operator_manual/ch06_recovery/01_outcomes.adoc#ignored-state-stop[the
+ignored-state stop].
+
+[[b4-not-included]]
+=== Not included
+
+No persistent agent-writable cache (decision D6), no writable toolchain or
+store, no package installer or environment manager: preparing the toolchain
+and the store stays with the consumer's preparation hook and the operator.
+No hard storage bound for work areas, no CPU, memory or process limit, no
+network change. No comprehensive provider-native translation under
+`direct`: Claude's settings only allow reading the declared resources, and
+Codex under `direct` gets none. WFC's own `.wfc/config.yaml` does not carry
+its development declaration; the tested reference is
+`tests/fixtures/development_environment/wfc_self_development.yaml`, and
+adopting it is the maintainer's decision.
+
+[[b4-upgrade]]
+=== Upgrade notes for consumers
+
+* *Nothing to do* if you declare nothing and use Claude: launches are
+  byte-identical to before, except that agent-written ignored state inside a
+  writable grant now stops the Run.
+* *Codex users*: check whether your Codex Runs relied on an inherited
+  variable, and declare it. Under `bubblewrap`, Codex now runs; read the S4b
+  residual above before enabling it.
+* *To adopt the capability*: have the preparation hook prepare the
+  toolchain or store in the checkout's scratch directory and declare its
+  path; add `development_environment` in a maintainer commit; source
+  `launch-env.sh` in the shell that runs `wfc run` and `wfc resume`; make
+  lockfile-based gates check rather than update (`--locked` for Cargo); put
+  the lockfile in scope when a Commission changes dependencies; and say in
+  the task that the Coordinator runs the gates and which development
+  commands the Worker runs.
+* *A Runtime older than this one* refuses a Consumer Config containing
+  `development_environment` by name.
+
 == 0.1.0b3 -- (released)
 
 This cycle continues the single beta line. Everything stated for `0.1.0b2`

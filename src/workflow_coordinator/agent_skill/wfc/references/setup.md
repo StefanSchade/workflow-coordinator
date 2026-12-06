@@ -176,7 +176,9 @@ name is just an unknown phase), extra fields, incomplete bindings and invalid va
 `schema_version: 1` config, with role-keyed `default_execution`, is retired: WFC refuses
 it and prints what to change.
 
-All effective bindings must use one adapter. Before dispatch, WFC rejects a bare
+All effective bindings must use one adapter. A committed `phase_execution` entry
+beats `--execution-default`, so moving a Run to another adapter needs an
+`--execution-override` for every bound phase. Before dispatch, WFC rejects a bare
 `--executable` resolving to the other adapter's known binary. Verify explicit paths
 and wrappers yourself. Read the effective bindings and their deciding layer in
 `wfc plan`, which `wfc run` reprints. WFC pins the envelope through launch and resume.
@@ -228,6 +230,23 @@ on the operator's host, as the operator, before any Hop and outside every WFC
 boundary. Never write or edit a hook, or `.wfc/config.yaml` (the maintainer's
 file), on your own -- ask. Keep what the hook builds in the scratch directory,
 never in the checkout or shared: one pointing at another breaks its task-check.
+
+## Development resources: `development_environment`
+
+This optional key of `.wfc/config.yaml` lets Workers and Reviewers run the
+repository's own build, test and analysis tools in their Hop: read-only
+toolchains and stores whose paths come from launch-environment variables
+(normally the hook's), `shared` selectors that must equal the launch
+environment, and `agent_only` cache locations in each invocation's fresh
+work area (`{work}`). It is the maintainer's decision: propose, never add,
+and name its obligations: `agent_only` values are pure locations, no tool
+reads store-selecting configuration from outside the declared store or
+tracked files, and gates check a lockfile instead of updating it.
+`wfc plan` lists it per phase; `wfc run` prints each resolved path and
+whether every `shared` value and the `PATH` prefix equals the launch
+shell's, and refuses a mismatch before authorization -- source
+`launch-env.sh` and retry, never change the config to pass. Gates still run
+on the host with the launch environment; agent runs are never evidence.
 
 ## Consumer operator notes: `docs/operator-notes.md`
 

@@ -75,7 +75,7 @@ table says the mandate covers the next step, take it and report what you did.
 | `refused_prelaunch` / `refused_probe` / `refused_identity_changed` / `refused_launch_exhausted` | Diagnose the reported fact -- including preparing or correcting the declared evidence command's own environment -- and either `wfc resume` the same checkout or prepare a fresh one and retry, per the printed message; repeating a probe that just failed, once corrected, is ordinary preparation. | Widening scope, authority, program or Hop budget to make the probe pass. |
 | `refused_no_lifecycle` / `refused_active_lifecycle` | Prepare a fresh checkout and launch there. | -- |
 | `awaiting_human_budget` | Prepare a successor Commission at the same scope, program and an unwidened Hop budget, and report the stop. | Raising the Hop budget -- including the in-place `wfc extend-budget`, which you run only on the maintainer's explicit instruction in the current session and then report. |
-| `reconcile_required` (any recoverable class, below) / `awaiting_human` with a `mechanical_preemption:` stop reason / `interrupted` with a durably journaled accepted Hop (`robust@v2`) | `wfc resume --preview` to see the decision, then `wfc resume` the same checkout; read the new `CLASSIFICATION`. | -- |
+| `reconcile_required` (any recoverable class, below) / `awaiting_human` with a `mechanical_preemption:` stop reason, except agent-written ignored state (below) / `interrupted` with a durably journaled accepted Hop (`robust@v2`) | `wfc resume --preview` to see the decision, then `wfc resume` the same checkout; read the new `CLASSIFICATION`. | -- |
 | `refused_not_recoverable` / `refused_budget_extension` | Report the printed reason. Where the Run cannot be continued, treat it like the stop it came from. | Whether to salvage, integrate by maintainer decision or discard; any widened authority. The identity invariant is not bypassed. |
 | `reconcile_required` / `stopped` / `interrupted` | Investigate the stop; where the preserved candidate is unambiguous and in-scope, prepare a successor Commission carrying the same already-decided scope, program and Hop budget forward. | Judging whether the candidate is worth salvaging, needs only forensic preservation, or should be discarded; any widened authority. |
 | `uncertain_launch` | Report the fact. | Any relaunch -- never treated as safe. |
@@ -111,6 +111,13 @@ liveness descriptor refuses that Hop's recovery by name and, under
 (`evidence_process_may_still_be_alive`). `--preview` changes nothing.
 Resume covers neither a budget stop nor an `awaiting_human` stop with a
 question; neither is a dead end.
+
+**Agent-written ignored state** (`mechanical_preemption:agent-written
+Git-ignored state inside writable repository grants ...`) is refused by
+resume: no evidence ran, nothing was deleted. Report the named paths. If they
+are plainly tool caches and the delegation covers a successor at unchanged
+scope, program and Hop budget, prepare it on a fresh checkout once the caches
+leave the grants; planted-looking paths and salvage are the human's call.
 
 **`wfc extend-budget`** is the only channel for an exhausted Hop budget. It
 raises *that Run's* Hop ceiling by a recorded amount and continues the same

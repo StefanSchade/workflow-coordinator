@@ -83,7 +83,14 @@ DEFAULT_REFERENCE_LINE_LIMIT = 225
 # `robust@v2`'s reserved repair is a further *Hop* charged against the Hop
 # budget costs one line in the program paragraph, which was rewrapped rather
 # than padded. ``setup.md`` and the default bound are untouched.
-REFERENCE_LINE_LIMITS = {"setup.md": 255, "commission.md": 245}
+#
+# WI-WFC-CDX-S8-001 moves setup.md to 274 (the `development_environment` key,
+# its consumer obligations and what `wfc plan`/`wfc run` show of it, and the
+# per-phase override a committed phase binding needs) and commission.md to
+# 256 (who runs the gates and the development commands, scoping the tests and
+# fixtures that pin a digest, and the lockfile). Measured, not estimated.
+# stops-and-evidence.md stays inside the default bound, which is untouched.
+REFERENCE_LINE_LIMITS = {"setup.md": 274, "commission.md": 256}
 
 # One subcommand invoker per real CLI dispatch branch (``frontdoor/cli.py``),
 # so the drift guard runs each subcommand's own real argparse parser.
@@ -733,6 +740,22 @@ S4_EVIDENCE_RECOVERY_TOTAL_ALLOWANCE = 250
 # `robust@v2` dispatch stop. SKILL.md and setup.md do not grow.
 FIXES002_EVIDENCE_RECOVERY_TOTAL_ALLOWANCE = 48
 
+# WI-WFC-CDX-S8-001: its own named allowance, the exact measured cost of the
+# minimum Level-1 guidance controlled development execution adds. SKILL.md
+# (+25 words): `not_launched` with an exited `wfc run` process means the
+# launch ended, which only the process shows. references/commission.md
+# (+128): the Coordinator runs the gates and the task names the development
+# commands; scope the tests and fixtures pinning a parser's digest or golden
+# output, and the lockfile; the qualifying paragraph now names the committed
+# `development_environment` instead of saying no resources DSL exists.
+# references/setup.md (+173): the `development_environment` key, its
+# consumer obligations, what `wfc plan`/`wfc run` show of it, and the
+# per-phase override a committed phase binding needs.
+# references/stops-and-evidence.md (+69): the agent-written ignored-state
+# stop, which resume refuses.
+CDX_S8_SKILL_ALLOWANCE = 25
+CDX_S8_TOTAL_ALLOWANCE = 395
+
 LEVEL1_CHAPTER = (
     ROOT / "docs/operator_manual/ch10_level1_orchestration/01_operating_pattern.adoc"
 )
@@ -977,7 +1000,10 @@ def test_skill_size_stays_inside_the_slice_skq_budget():
     skill_words = _word_count(SKILL_FILE)
     total_words = sum(_word_count(path) for path in ALL_SKILL_FILES)
     assert skill_words <= (
-        SKQ_BASELINE_SKILL_WORDS + SKQ_SKILL_GROWTH_BUDGET + FRICTION004_SKILL_ALLOWANCE
+        SKQ_BASELINE_SKILL_WORDS
+        + SKQ_SKILL_GROWTH_BUDGET
+        + FRICTION004_SKILL_ALLOWANCE
+        + CDX_S8_SKILL_ALLOWANCE
     ), skill_words
     assert total_words <= (
         SKQ_BASELINE_TOTAL_WORDS
@@ -987,6 +1013,7 @@ def test_skill_size_stays_inside_the_slice_skq_budget():
         + PROVIDER_BOUNDARY004_TOTAL_ALLOWANCE
         + S4_EVIDENCE_RECOVERY_TOTAL_ALLOWANCE
         + FIXES002_EVIDENCE_RECOVERY_TOTAL_ALLOWANCE
+        + CDX_S8_TOTAL_ALLOWANCE
     ), total_words
 
 
@@ -1005,6 +1032,32 @@ def test_failure_paths_name_the_codex_workaround_and_a_read_only_network_check()
     assert '"https://PROVIDER_HOST/"' in section
     assert "getent hosts PROVIDER_HOST" in section
     assert "report, do not launch" in section
+
+
+def test_skill_carries_the_controlled_development_execution_guidance():
+    """WI-WFC-CDX-S8-001: the Level-1 lessons of the controlled development
+    execution program, each where the operator meets it. The key stays the
+    maintainer's; the gates stay the Coordinator's; the ignored-state stop is
+    the one mechanical stop resume refuses; a vanished launch shows only in
+    the process."""
+    section = _setup_section("## Development resources: `development_environment`")
+    assert "It is the maintainer's decision: propose, never add" in section
+    assert "gates check a lockfile instead of updating it" in section
+    assert "`wfc plan` lists it per phase" in section
+    assert "source `launch-env.sh` and retry, never change the config to pass" in section
+    assert "agent runs are never evidence" in section
+    bindings = _setup_section("## Execution bindings and adapters")
+    assert "an `--execution-override` for every bound phase" in bindings
+    commission = _normalized((SKILL_ROOT / "references/commission.md").read_text(encoding="utf-8"))
+    assert "The Coordinator runs the declared evidence commands after the Hop" in commission
+    assert "rightly refusing to patch a digest to fit" in commission
+    assert "A change of dependencies puts the lockfile in scope." in commission
+    stops = _normalized((SKILL_ROOT / "references/stops-and-evidence.md").read_text(encoding="utf-8"))
+    assert "except agent-written ignored state (below)" in stops
+    assert "is refused by resume: no evidence ran, nothing was deleted" in stops
+    loop = _normalized(_skill_section("## The loop"))
+    assert "`not_launched` is not progress" in loop
+    assert "check the process itself and read its output" in loop
 
 
 # ==========================================================================
@@ -1382,15 +1435,19 @@ def test_executable_visibility_grants_nothing_else_and_names_no_stack_specific_m
 def test_stable_repository_boundary_is_separated_from_each_runs_authorized_grant():
     """`boundary:` and `checkout_preparation_hook:` are committed repository
     facts; scope, program and Hop budget are per-Commission human decisions.
-    There is no resources or mounts DSL: `execution_launcher
-    .derive_boundary_grant` derives every writable path from the authorized
-    scope alone."""
+    A task declares no grant: read-only development resources come only from
+    the committed Consumer Config's `development_environment` (S6 of
+    FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION, which replaced the former "no
+    resources or mounts DSL" statement), and `execution_launcher
+    .derive_boundary_grant` derives every writable repository path from the
+    authorized scope alone."""
     section = _commission_section(QUALIFICATION_HEADING)
     assert "stable, versioned repository facts" in section
     assert "change only by the maintainer's own commit" in section
     assert "scope, program and Hop budget are each Commission's own human-authorized grant" in section
     assert "Widening either needs express authorization" in section
-    assert "there is no resources or mounts DSL to declare a grant in" in section
+    assert "a task declares no grant" in section
+    assert "read-only development resources come only from the committed `development_environment`" in section
     assert "Under `bubblewrap` a Hop's writable paths are derived from its authorized scope alone" in section
     # `boundary: direct` is the committed default: no confinement at all, so
     # the skill must not read the sandbox back into it.

@@ -122,6 +122,12 @@ of its own.
   preparation, not a proven remedy -- a Worker may still combine them; expect
   the stop and work it through `stops-and-evidence.md`'s recovery table
   rather than treat repeating the instruction as having fixed it.
+* **Say who runs what.** The Coordinator runs the declared evidence commands
+  after the Hop: say so, and that the Worker neither runs a gate whose tool
+  its view lacks nor reports `blocked` for one. Name the format, lint, build
+  and test commands the Worker runs before it reports, and that a Reviewer
+  verifies in its own work area; both report results as untrusted
+  observations.
 
 ## Scope and the scope ceiling
 
@@ -134,7 +140,10 @@ done. Derive that list mechanically: search the repository for the statement
 or path the work retires, before launching. The same tracing applies to a
 behaviour change that is not a move or delete: search for every caller and
 coupled test the change affects, not only a retired phrase or path, before
-fixing the scope.
+fixing the scope. A change to what a parser accepts or what a pinned digest
+or golden output covers also moves the tests and fixtures pinning it: scope
+them, or the Worker stops in its first Hop, rightly refusing to patch a
+digest to fit. A change of dependencies puts the lockfile in scope.
 
 Governance is readable, never writable, from inside a Run: the bundle, the
 policy and the guidance file are in every Hop's checkout, but compilation
@@ -186,9 +195,11 @@ observation, not a rule for the next.
 Boundary and environment are stable, versioned repository facts -- `boundary:`
 and the committed hook change only by the maintainer's own commit -- while
 scope, program and Hop budget are each Commission's own human-authorized
-grant. Widening either needs express authorization; there is no resources or
-mounts DSL to declare a grant in. Under `bubblewrap` a Hop's writable paths
-are derived from its authorized scope alone; under `direct` nothing is
+grant. Widening either needs express authorization; a task declares no
+grant, and read-only development resources come only from the committed
+`development_environment` (`setup.md`). Under `bubblewrap` a Hop's writable
+paths are derived from its authorized scope alone (besides its fresh
+per-invocation areas outside the repository); under `direct` nothing is
 confined and the post-Hop scope check is what holds the work inside it.
 
 For a first setup, or after a material boundary or toolchain change,

@@ -708,7 +708,7 @@ def test_the_wfc_self_development_settings_add_reading_the_resources_and_nothing
     assert {name: value for name, value in golden["environment"].items() if name not in plain["environment"]} == {
         "WFC_TEST_INPUTS": "<root>/home/.local/share/wfc/offline-test-inputs/cp313-linux-x86_64",
         "WFC_TEST_PROFILE": "cp313-linux-x86_64",
-        "PYTEST_ADDOPTS": "-p no:cacheprovider",
+        "PYTEST_ADDOPTS": f"-p no:cacheprovider --basetemp={work}/pytest",
         "PYTHONPYCACHEPREFIX": f"{work}/pycache",
         "RUFF_CACHE_DIR": f"{work}/ruff-cache",
     }

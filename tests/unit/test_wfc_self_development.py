@@ -100,7 +100,8 @@ def test_the_reference_parses_with_the_real_consumer_config_parser():
     assert declaration.path_prepend == ("{resource:venv}/bin",)
     assert declaration.shared == (("WFC_TEST_INPUTS", "{resource:test-inputs}"), ("WFC_TEST_PROFILE", PROFILE))
     assert declaration.agent_only == (
-        ("PYTEST_ADDOPTS", "-p no:cacheprovider"), ("PYTHONPYCACHEPREFIX", "{work}/pycache"),
+        ("PYTEST_ADDOPTS", "-p no:cacheprovider --basetemp={work}/pytest"),
+        ("PYTHONPYCACHEPREFIX", "{work}/pycache"),
         ("RUFF_CACHE_DIR", "{work}/ruff-cache"))
     assert declaration.phases is None  # every executing phase
     assert (declaration.work_area_budget_mib, declaration.work_area_budget_files) == (8192, 400000)
@@ -335,6 +336,7 @@ _PROJECT = {
     "pkg/__init__.py": "",
     "pkg/mod.py": "def double(value):\n    return 2 * value\n",
     "tests/test_mod.py": "from pkg.mod import double\n\n\ndef test_double():\n    assert double(2) == 4\n",
+    "tests/test_scratch.py": "def test_scratch(tmp_path):\n    (tmp_path / \"note.txt\").write_text(\"x\")\n",
 }
 
 
@@ -367,13 +369,9 @@ def _base_environment(root: Path, work: Path) -> dict[str, str]:
     return {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(home), "TMPDIR": str(work / "tmp")}
 
 
-def test_the_declared_environment_writes_no_cache_outside_the_work_area(tmp_path: Path):
-    """An import, a nested pytest and ruff, run with the reference's resolved
-    consumer environment, leave the checkout and the home directory exactly
-    as they were; their caches are in the work area."""
-    root = tmp_path.resolve()
-    checkout = _project(root / "checkout")
-    work = root / "work"
+def _consumer_environment(root: Path, work: Path) -> dict[str, str]:
+    """The reference's resolved consumer variables, ``{work}`` replaced by
+    ``work``, against a minimal launch environment that passes its checks."""
     venv, bundle = root / "venv", root / "inputs"
     (venv / "bin").mkdir(parents=True)
     bundle.mkdir()
@@ -381,8 +379,21 @@ def test_the_declared_environment_writes_no_cache_outside_the_work_area(tmp_path
         _reference_configuration().development_environment, phase="implement",
         launch_environment={"DEV_VENV": str(venv), "WFC_TEST_INPUTS": str(bundle), "WFC_TEST_PROFILE": PROFILE,
                             "PATH": f"{venv}/bin:/usr/bin"})
-    environment = {**_base_environment(root, work), **dict(plan.consumer_environment(str(work)))}
+    return dict(plan.consumer_environment(str(work)))
+
+
+def test_the_declared_environment_writes_no_cache_outside_the_work_area(tmp_path: Path):
+    """An import, a nested pytest and ruff, run with the reference's resolved
+    consumer environment, leave the checkout and the home directory exactly
+    as they were; their caches, and pytest's temporary base, are in the work
+    area."""
+    root = tmp_path.resolve()
+    checkout = _project(root / "checkout")
+    work = root / "work"
+    environment = {**_base_environment(root, work), **_consumer_environment(root, work)}
     assert environment["PYTHONPYCACHEPREFIX"] == f"{work}/pycache"
+    # `{work}` inside a longer value is substituted in place.
+    assert environment["PYTEST_ADDOPTS"] == f"-p no:cacheprovider --basetemp={work}/pytest"
     before = _entries(checkout)
     _run_tools(checkout, environment)
     assert _entries(checkout) == before
@@ -391,6 +402,41 @@ def test_the_declared_environment_writes_no_cache_outside_the_work_area(tmp_path
     assert any(name.startswith("mod.") for name in cached)
     assert any(name.startswith("test_mod.") and "pytest" in name for name in cached)  # pytest's rewrite
     assert (work / "ruff-cache").is_dir()
+    assert (work / "pytest" / "test_scratch0" / "note.txt").is_file()
+    assert not list((work / "tmp").glob("pytest-of-*"))
+
+
+def test_the_declared_basetemp_lets_this_suite_run_where_the_work_area_is_under_tmp(tmp_path: Path):
+    """Under ``boundary: bubblewrap`` the work area, and with it ``TMPDIR``,
+    is ``/tmp/s``, and ``tests/conftest.py`` refuses a ``TMPDIR`` under
+    ``/tmp`` (the S8 live qualification's friction). The declared
+    ``--basetemp`` places pytest's base in the work area instead, which the
+    conftest leaves to pytest. Proven with this repository's own conftest
+    and its temporary-storage probe."""
+    root = tmp_path.resolve()
+    work = root / "work"
+    work.mkdir()
+    addopts = _consumer_environment(root, work)["PYTEST_ADDOPTS"]
+    marker = root / "basetemp"
+    # Never inherit this run's own PYTEST_* or temporary variables: a nested
+    # pytest with the outer --basetemp would reset the outer run's base.
+    inherited = {name: value for name, value in os.environ.items()
+                 if not name.startswith("PYTEST_") and name not in ("TMPDIR", "TMP", "TEMP")}
+    environment = {**inherited, "TMPDIR": "/tmp", "WFC_TEMP_PROBE": str(marker)}
+    argv = (sys.executable, "-m", "pytest", "--wfc-partial", "-q", "-s", "-p", "no:cacheprovider",
+            str(REPOSITORY / "tests" / "unit" / "test_pytest_temp_storage.py"), "-k", "temp_storage_probe")
+
+    def run(extra: dict[str, str]) -> subprocess.CompletedProcess:
+        return subprocess.run(argv, cwd=REPOSITORY, env={**environment, **extra}, capture_output=True, text=True,
+                              timeout=120)
+
+    refused = run({})
+    assert refused.returncode != 0
+    assert "scratch must be a directory outside /tmp" in refused.stdout + refused.stderr
+    assert not marker.exists()
+    passed = run({"PYTEST_ADDOPTS": addopts})
+    assert passed.returncode == 0, passed.stdout + passed.stderr
+    assert Path(marker.read_text()) == work / "pytest"
 
 
 def test_without_the_agent_only_variables_the_same_tools_write_into_the_checkout(tmp_path: Path):
