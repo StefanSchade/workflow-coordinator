@@ -25,8 +25,9 @@
 # What it prepares: a per-checkout virtual environment in the SCRATCH
 # directory (never inside the worktree, where it would dirty the tree and
 # refuse launch) with an editable install of this repository from the
-# verified offline bundle, and the two test-input variables the required
-# suite needs in the launching environment.
+# verified offline bundle, the two test-input variables the required suite
+# needs in the launching environment, and DEV_VENV naming that venv for a
+# self-development `development_environment` declaration.
 
 set -euo pipefail
 
@@ -49,7 +50,10 @@ if [ ! -d "${bundle}" ]; then
 	printf 'wfc hook: default location (see docs/developer_guide/ch01_development.adoc).\n'
 	exit 1
 fi
-bundle="$(cd "${bundle}" && pwd)"
+# Canonical (`pwd -P`, no symlink on the path): a declared development
+# resource must be named by its canonical path (see the reference
+# declaration below).
+bundle="$(cd "${bundle}" && pwd -P)"
 
 # The bundle is trusted only because its bytes match the profile: verify
 # before anything is installed from it.
@@ -57,8 +61,16 @@ python3 scripts/wfc_test_inputs.py verify --profile "${profile}" --bundle "${bun
 
 venv="${scratch}/venv"
 python3 -m venv "${venv}"
+venv="$(cd "${venv}" && pwd -P)"
 "${venv}/bin/python" -m pip install --no-index --find-links "${bundle}" -e '.[dev]'
 
+# DEV_VENV names the venv as the `toolchain` resource of a
+# `development_environment` declaration (reference:
+# tests/fixtures/development_environment/wfc_self_development.yaml). Its
+# `bin` is exactly the PATH prefix declared here, and the two test-input
+# lines below are that declaration's `shared` values. A configuration that
+# declares no development resources ignores DEV_VENV.
 printf 'WFC_PREPARE_PATH_PREPEND=%s\n' "${venv}/bin" >&3
+printf 'DEV_VENV=%s\n' "${venv}" >&3
 printf 'WFC_TEST_INPUTS=%s\n' "${bundle}" >&3
 printf 'WFC_TEST_PROFILE=%s\n' "${profile}" >&3

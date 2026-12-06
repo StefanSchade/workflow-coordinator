@@ -228,9 +228,10 @@ class ClaudeCliAdapter:
     boundary: BoundaryGrant | None = None
     # The invocation's resolved consumer declaration (S6 of FTR-WFC-
     # CONTROLLED-DEVELOPMENT-EXECUTION), set by the Coordinator's dispatch
-    # frame: its consumer variables join the composed environment and, under
-    # bubblewrap, its read-only resources join the generated settings'
-    # allowRead. None (the default) leaves the launch exactly as before S6.
+    # frame: its consumer variables join the composed environment and its
+    # read-only resources join the generated settings' allowRead in both
+    # modes (S7 for direct). None (the default) leaves the launch exactly as
+    # before S6.
     development: DevelopmentPlan | None = None
 
     def __post_init__(self) -> None:
@@ -262,11 +263,13 @@ class ClaudeCliAdapter:
         """``scratch`` is the path the child itself will see: the real host
         directory when unisolated, or the fixed in-view destination
         (``/tmp/s``) when the boundary is in force (<<provider>>).
-        ``resources`` are read-only development resources (S6) the view
-        binds at their own paths; they are allowed for reading only, after
-        the scratch, so a resource under the home directory is readable in
-        both layers (<<target-composition>>). Empty, the settings are
-        exactly as before S6."""
+        ``resources`` are the invocation's read-only development resources
+        (S6, S7), in either mode at their own host paths (under bubblewrap
+        the view binds them there); they are allowed for reading only, after
+        the scratch, which re-allows a resource under the home directory
+        inside ``denyRead`` (<<target-composition>>). Nothing else changes:
+        writes stay the scratch alone, and the tool policy is the same.
+        Empty, the settings are exactly as before S6."""
         return {
             "sandbox": {
                 "enabled": True,
@@ -383,13 +386,14 @@ class ClaudeCliAdapter:
                     scratch_for_child_env = str(tmp_dir)
                     grant = self.boundary if self.boundary is not None else direct_grant(request.repository.resolve())
                 started_signal = open_started_signal() if grant.mode == BUBBLEWRAP else None
-                # Under bubblewrap the view binds the declared resources, so
-                # Claude's own sandbox allows reading them too. Under direct
-                # the generated settings are unchanged: direct-mode
-                # translation is slice S7's.
+                # The declared read-only resources are allowed for reading in
+                # Claude's own sandbox in both modes: under bubblewrap the
+                # view binds them as well; under direct the sandbox is the
+                # only layer, and without this its `~/` read denial hides a
+                # resource under the home directory (S7, <<target-composition>>).
                 readable = (
                     tuple(str(path) for path in self.development.readable_paths)
-                    if self.development is not None and grant.mode == BUBBLEWRAP else ())
+                    if self.development is not None else ())
                 atomic_write_json(schema, schema_object)
                 atomic_write_json(settings, self._settings(request, scratch_for_settings, readable))
                 environment = dict(compose_environment(

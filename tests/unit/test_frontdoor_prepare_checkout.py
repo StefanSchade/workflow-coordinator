@@ -833,9 +833,11 @@ def test_wfc_s_own_hook_is_committed_executable_and_declares_what_the_suite_need
     text = hook.read_text(encoding="utf-8")
     assert text.startswith("#!/usr/bin/env bash")
     for declaration in (
-        "WFC_PREPARE_PATH_PREPEND", "WFC_TEST_INPUTS", "WFC_TEST_PROFILE", "cp313-linux-x86_64",
+        "WFC_PREPARE_PATH_PREPEND", "DEV_VENV", "WFC_TEST_INPUTS", "WFC_TEST_PROFILE", "cp313-linux-x86_64",
     ):
         assert declaration in text
+    # Its real output, the reference declaration it serves and the stray-line
+    # rule are exercised in tests/unit/test_wfc_self_development.py.
     assert "--no-index --find-links" in text and "-e '.[dev]'" in text
     assert "wfc_test_inputs.py verify" in text
     # The venv belongs in the scratch directory, never in the worktree.

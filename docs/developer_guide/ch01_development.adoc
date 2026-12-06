@@ -268,9 +268,13 @@ hand, once per fresh checkout: locate the bundle (`WFC_TEST_INPUTS` if set,
 otherwise `$XDG_DATA_HOME`/`$HOME/.local/share` + `/wfc/offline-test-inputs/cp313-linux-x86_64`),
 `verify` it, create `<scratch>/venv`, install
 `pip install --no-index --find-links <bundle> -e '.[dev]'` into it, and
-declare `WFC_PREPARE_PATH_PREPEND=<scratch>/venv/bin`, `WFC_TEST_INPUTS` and
+declare `WFC_PREPARE_PATH_PREPEND=<scratch>/venv/bin`,
+`DEV_VENV=<scratch>/venv`, `WFC_TEST_INPUTS` and
 `WFC_TEST_PROFILE=cp313-linux-x86_64` on its stdout, which the command
-exports into `<scratch>/launch-env.sh`. The virtual environment lives in the
+exports into `<scratch>/launch-env.sh`. The venv and bundle paths are
+declared canonically (`pwd -P`). `DEV_VENV` exists for the
+self-development declaration below; a configuration that declares no
+development resources ignores it. The virtual environment lives in the
 *scratch* directory, never in the checkout, so it cannot dirty the tree that
 `wfc run` requires to be clean, and it is a per-checkout editable install:
 never share one venv across checkouts.
@@ -305,6 +309,151 @@ Remember that the declaration and the hook are read from the commit named by
 committed -- and that running `prepare-checkout` from a provider-sandboxed
 shell whose placeholder files dirty the checkout root is refused
 (`refused_dirty_base`); use your own shell.
+
+[[selfdev-development-environment]]
+==== Adopting the self-development declaration
+
+With WFC's own development environment declared, a Claude Worker or
+Reviewer in a self-development Hop under `boundary: direct` runs this
+repository's `pytest` and `ruff` inside its Hop, with the hook-built venv
+the launch `PATH` puts first and the two test-input variables, and no
+bytecode or tool cache lands in the checkout (slice S7 and AC-3 of
+link:{developer-docs}/backlog/FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION.adoc#slices[the
+controlled development execution record]; the generic key is described in
+link:{developer-docs}/operator_manual/ch03_running/01_preparation.adoc#development-resources[the
+Operator Manual]).
+
+The declaration is kept as a tested reference,
+`tests/fixtures/development_environment/wfc_self_development.yaml`: the
+content of `.wfc/config.yaml` plus the `development_environment` key.
+`tests/unit/test_wfc_self_development.py` fails if the rest of the reference
+drifts from the live config, or if an adopted live declaration differs from
+the reference. It also checks the reference against the hook's real output
+and the sourced `launch-env.sh`, and checks the refusals of a mismatching
+launch environment.
+
+*Adoption is the maintainer's one commit.* `.wfc/config.yaml` is the
+maintainer's authority root, and a Run never writes it. The change appends
+exactly this block to the file and changes nothing else:
+
+[source,yaml]
+----
+development_environment:
+  resources:
+    venv:                               # the hook's per-checkout venv (DEV_VENV=<scratch>/venv)
+      class: toolchain
+      path_from: DEV_VENV
+    test-inputs:                        # the verified offline wheel bundle
+      class: dependency_store
+      path_from: WFC_TEST_INPUTS
+  work_area:                            # reported, not enforced: the suite builds real venvs
+    budget_mib: 8192
+    budget_files: 400000
+  path_prepend:
+    - "{resource:venv}/bin"             # the hook's WFC_PREPARE_PATH_PREPEND
+  shared:
+    WFC_TEST_INPUTS: "{resource:test-inputs}"
+    WFC_TEST_PROFILE: cp313-linux-x86_64
+  agent_only:
+    PYTHONPYCACHEPREFIX: "{work}/pycache"       # bytecode, pytest's rewritten modules included
+    PYTEST_ADDOPTS: "-p no:cacheprovider"       # no .pytest_cache in the checkout
+    RUFF_CACHE_DIR: "{work}/ruff-cache"         # no .ruff_cache in the checkout
+----
+
+The hook enablement above (`checkout_preparation_hook`) is a separate
+decision. The live qualification of this slice runs on a *qualification
+branch* that carries that one commit; that branch is not integrated, and
+adoption on the main line stays the maintainer's decision after review.
+For each Run:
+
+* Prepare a fresh checkout with a hook that declares `DEV_VENV`, and source
+  its `launch-env.sh`. A launch environment without `DEV_VENV`, for example
+  from a checkout prepared before this hook change, is refused by name, and
+  so is a different `WFC_TEST_PROFILE`.
+* Do not name `WFC_TEST_INPUTS` or `WFC_TEST_PROFILE` in
+  `WFC_CLAUDE_EXTRA_ENV_NAMES`. The declaration carries both, and a name
+  that the Claude composition already sets is refused as a clash.
+* `wfc plan` lists the declaration for every executing phase (it has no
+  `phases`). `wfc run` prints both resolved paths and the three equality
+  checks.
+
+*What the declared variables are for.* `PYTHONPYCACHEPREFIX` moves CPython
+bytecode, and the test modules pytest rewrites, into the work area.
+`PYTEST_ADDOPTS` disables pytest's cache provider (no `.pytest_cache`).
+`RUFF_CACHE_DIR` places the cache of `ruff check` and `ruff format` in the
+work area. Two locations need no declaration: `TMPDIR` is already the work
+area, so pytest's temporary base (`wfc-pytest`) is there, and
+`tests/conftest.py` turns pip's cache off. `make coverage` writes
+`build/.coverage` through its own `COVERAGE_FILE`; it is not part of the
+required suite and does not belong in a Hop. Without these variables the same
+tools write into the checkout. A Hop whose scope grants `src` or `tests`
+would then stop at the ignored-state check before evidence.
+
+*The effective Claude policy for this case.* The only allowance S7 adds:
+the generated settings' `sandbox.filesystem.allowRead` lists every declared
+read-only resource under `direct`, as it already did under `bubblewrap`.
+This re-allows reading the venv and the bundle inside the `denyRead: ["~/"]`
+of the settings. Everything else is unchanged:
+
+* Tools: `--tools Read,Glob,Grep,Edit,Write,Bash,WebFetch,WebSearch`,
+  `--permission-mode acceptEdits`, `--permission-prompts none`, and
+  `--restricted`, which confines the file tools to the working directory.
+* Sandbox: enabled with `failIfUnavailable` and no unsandboxed commands.
+  `allowRead` lists the checkout, the work area and the resources;
+  `allowWrite` lists the work area only. In this Hop's sandbox, Claude itself
+  also let sandboxed commands write the working directory, which is why the
+  cache variables matter.
+* Permissions: `Edit`, `Write`, `WebFetch(domain:*)`, `WebSearch` and
+  `Bash(curl:*)`, with `blockReadsOutsideWorkingDirectories`. There is no
+  `Bash` allow rule for `make` or `pytest`. Claude runs a sandboxed `Bash`
+  command without a prompt (H-7 of the record), so none is added. The file
+  tools still cannot read the venv. Running the tools does not need that;
+  `Bash` and the processes it starts can read it.
+* Interpreter: the venv's `bin/python` links to the *base* interpreter. This
+  holds even when the hook's `python3` is itself inside a venv, because
+  Python's `venv` links to the base interpreter. That base interpreter must
+  lie outside the home directory, for example Debian's `/usr/bin/python3`.
+  A base interpreter under the home directory (a pyenv or uv-managed Python,
+  for example) is not readable under `direct`. Providing a suitable one is
+  part of the operator's environment.
+
+The tests pin these settings as the `wfc_self_development` golden entry
+(`tests/unit/test_launch_golden_baseline.py`). They also check, with a real
+venv, that its files and links are readable under them.
+
+*What a Hop can run.* `make test`, `python -m pytest -q PATHS...`,
+`make lint` and `python -m ruff check .`, written as plain command lines.
+The declared variables reach them through the environment. The S7
+implementation Hop observed the following, untrusted: plain commands ran
+without a prompt. A command line with a shell-variable expansion (`$NAME`),
+a leading `NAME=value` assignment, or a brace-with-quote construct was
+refused as needing approval, and `--permission-prompts none` makes that a
+denial.
+
+*Limits.*
+
+* The gates are unconfined and unchanged. The declaration never reaches an
+  evidence command, which inherits the operator's launch environment.
+* Under `direct`, readability and writes are enforced by Claude's sandbox
+  and by the operator's environment; WFC does not verify them. Run
+  self-development in an operator-responsible environment; a dedicated
+  development VM is a legitimate model. There is no Codex translation under
+  `direct`.
+* Inside the sandbox, some tests cannot pass. Tests that create the Claude
+  adapter's short `TMPDIR` symlink at the real `/tmp` fail with `EROFS`;
+  most of `tests/unit/test_claude_adapter_conformance.py` does this. Tests
+  that start a real `bwrap` fail before their child starts. The S7
+  implementation Hop observed both, untrusted, without pytest. Only the gates
+  establish these tests. A Worker reads such failures as caused by the
+  sandbox and runs the tests that its change affects.
+
+*Left to the live Hop.* A real Claude Worker and Reviewer Hop on the
+qualification branch must confirm the following:
+
+* Claude runs these commands without a prompt under these settings.
+* The venv and the bundle are readable through `allowRead`.
+* The ignored-state check does not fire.
+* Which tests fail only because of the sandbox.
 
 ==== Staging a bundle for a restricted worker
 

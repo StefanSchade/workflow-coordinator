@@ -47,6 +47,13 @@ dependency store, ``shared``, ``agent_only`` and ``path_prepend``), for the
 launcher and for each adapter and mode. The undeclared sections above are
 untouched by S6 (AC-1); `test_declaring_nothing_keeps_every_undeclared_entry`
 proves a declaration-free capture still equals them.
+
+Since S7 the declared Claude launch under ``direct`` allows reading the
+resources as under ``bubblewrap`` (that entry's ``_note``), and the
+``wfc_self_development`` section holds the Claude/``direct`` launch with
+WFC's own reference declaration
+(``tests/fixtures/development_environment/wfc_self_development.yaml``)
+resolved against a hook-shaped launch environment. No undeclared entry moved.
 """
 from __future__ import annotations
 
@@ -72,6 +79,7 @@ from workflow_coordinator.execution_launcher import (
     BoundaryGrant, LaunchPlan, automatic_provider_executable_paths, derive_boundary_grant, finish, prepare,
     provider_state_area_name,
 )
+from workflow_coordinator.frontdoor.config import consumer_config_from_yaml
 from workflow_coordinator.resource_plan import (
     Access, EnvironmentPlan, ResourceClass, compose_environment, development_environment_from_data,
     resolve_development_environment, resolve_resource_plan,
@@ -297,14 +305,17 @@ def _adapter_grant(adapter: str, mode: str, paths: dict[str, Path]) -> BoundaryG
 ADAPTER_CASES = ("claude_cli/direct", "claude_cli/bubblewrap", "codex_cli/direct", "codex_cli/bubblewrap")
 
 
-def capture_adapter(case: str, root: Path, monkeypatch: pytest.MonkeyPatch, *, declared: bool = False) -> dict:
+def capture_adapter(case: str, root: Path, monkeypatch: pytest.MonkeyPatch, *, declared: bool = False,
+                    plan_for=None) -> dict:
+    """``declared`` resolves the S6 fixture `DECLARATION`; ``plan_for``,
+    when given, is the function that resolves another one instead."""
     adapter, mode = case.split("/")
     paths = _layout(root)
     _isolate(monkeypatch, paths)
     grant = _adapter_grant(adapter, mode, paths)
     extra = {}
-    if declared:
-        plan = _declared_plan(paths, monkeypatch)
+    if declared or plan_for is not None:
+        plan = (plan_for or _declared_plan)(paths, monkeypatch)
         grant = replace(grant, readable_resource_paths=(
             tuple(Path(str(path)) for path in plan.readable_paths) if mode == "bubblewrap" else ()))
         extra = {"development": plan}
@@ -620,9 +631,85 @@ def test_declaring_nothing_keeps_every_undeclared_entry(case: str, tmp_path: Pat
     if adapter == "claude_cli":
         allow_read = declared["settings"]["sandbox"]["filesystem"]["allowRead"]
         plain_read = plain["settings"]["sandbox"]["filesystem"]["allowRead"]
-        # Under bubblewrap the view's resources are readable in Claude's own
-        # sandbox too; under direct the settings are unchanged (S7's subject).
-        assert allow_read == plain_read + (
-            ["<root>/host/store", "<root>/host/toolchain"] if mode == "bubblewrap" else [])
-        assert declared["settings"]["sandbox"]["filesystem"]["allowWrite"] == plain["settings"]["sandbox"][
-            "filesystem"]["allowWrite"]
+        # The resources are readable in Claude's own sandbox in both modes
+        # (under direct since S7); nothing else in the settings moves.
+        assert allow_read == plain_read + ["<root>/host/store", "<root>/host/toolchain"]
+        assert _without_allow_read(declared["settings"]) == _without_allow_read(plain["settings"])
+
+
+def _without_allow_read(settings: dict) -> dict:
+    copy = json.loads(json.dumps(settings))
+    del copy["sandbox"]["filesystem"]["allowRead"]
+    return copy
+
+
+def test_only_the_declared_claude_direct_entry_carries_the_s7_note():
+    """S7 (direct-mode translation) moved one declared entry: Claude under
+    direct now allows reading the resources, as under bubblewrap."""
+    declared = _declared_golden()["adapters"]
+    assert {case for case, entry in declared.items() if "S7 change" in entry.get("_note", "")} == {
+        "claude_cli/direct"}
+    assert not any("S7" in entry.get("_note", "") for entry in _golden()["adapters"].values())
+
+
+# -- WFC's own self-development declaration under direct (S7) -------------------
+
+SELF_DEVELOPMENT = Path(__file__).resolve().parents[1] / "fixtures" / "development_environment" / (
+    "wfc_self_development.yaml")
+
+
+def _self_development_plan(paths: dict[str, Path], monkeypatch: pytest.MonkeyPatch):
+    """The reference declaration resolved against a launch environment shaped
+    like the one WFC's hook prepares: the venv in a checkout scratch
+    directory and the test inputs at the hook's default, both under a
+    fixture home directory, the venv's ``bin`` first on PATH."""
+    home = paths["repo"].parent / "home"
+    venv = home / "repo-scratch" / "venv"
+    inputs = home / ".local" / "share" / "wfc" / "offline-test-inputs" / "cp313-linux-x86_64"
+    (venv / "bin").mkdir(parents=True)
+    inputs.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("DEV_VENV", str(venv))
+    monkeypatch.setenv("WFC_TEST_INPUTS", str(inputs))
+    monkeypatch.setenv("WFC_TEST_PROFILE", "cp313-linux-x86_64")
+    monkeypatch.setenv("PATH", f"{venv}/bin:/usr/bin:/bin")
+    declaration = consumer_config_from_yaml(SELF_DEVELOPMENT.read_text(encoding="utf-8")).development_environment
+    return resolve_development_environment(declaration, phase="implement", launch_environment=os.environ)
+
+
+def _self_development_golden() -> dict:
+    return {key: value for key, value in _golden()["wfc_self_development"]["claude_cli/direct"].items()
+            if key != "_note"}
+
+
+def test_the_wfc_self_development_launch_matches_the_golden(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    captured = capture_adapter("claude_cli/direct", tmp_path, monkeypatch, plan_for=_self_development_plan)
+    assert captured == _self_development_golden()
+    assert list(captured["environment"]) == list(_self_development_golden()["environment"])
+    assert tuple(_golden()["wfc_self_development"]) == ("_note", "claude_cli/direct")
+
+
+def test_the_wfc_self_development_settings_add_reading_the_resources_and_nothing_else(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Under direct the declared venv and test inputs, both under the home
+    directory, are re-allowed for reading inside the ``~/`` denial; writes,
+    the tools, the permissions and the network stay the undeclared launch's,
+    and the work area is the only writable location the agent_only values
+    name."""
+    golden = _self_development_golden()
+    plain = _adapter_golden("claude_cli/direct")
+    filesystem = golden["settings"]["sandbox"]["filesystem"]
+    assert filesystem["denyRead"] == ["~/"]
+    assert filesystem["allowRead"] == plain["settings"]["sandbox"]["filesystem"]["allowRead"] + [
+        "<root>/home/.local/share/wfc/offline-test-inputs/cp313-linux-x86_64", "<root>/home/repo-scratch/venv"]
+    assert _without_allow_read(golden["settings"]) == _without_allow_read(plain["settings"])
+    assert golden["argv"] == plain["argv"]
+    work = golden["environment"]["TMPDIR"]
+    assert {name: value for name, value in golden["environment"].items() if name not in plain["environment"]} == {
+        "WFC_TEST_INPUTS": "<root>/home/.local/share/wfc/offline-test-inputs/cp313-linux-x86_64",
+        "WFC_TEST_PROFILE": "cp313-linux-x86_64",
+        "PYTEST_ADDOPTS": "-p no:cacheprovider",
+        "PYTHONPYCACHEPREFIX": f"{work}/pycache",
+        "RUFF_CACHE_DIR": f"{work}/ruff-cache",
+    }
+    assert golden["environment"]["PATH"].startswith("<root>/home/repo-scratch/venv/bin:")
