@@ -149,6 +149,7 @@ def records_for(
     end_head: str = END_HEAD,
     anomalies: tuple[str, ...] = (),
     trusted_commit_error: str | None = None,
+    ignored_state=None,
 ):
     """Write one Hop's real records; ``attempts`` is (status, completed) per
     attempt, where ``status`` is the one observed command's status."""
@@ -167,6 +168,7 @@ def records_for(
         base_head=BASE_HEAD, phase="work", workflow_role="worker",
         result_contract_kind="generic-routing-result", result_contract_version=1,
         canonical_result=canonical, returncode=0, timed_out=False, commit_plan=plan,
+        ignored_state=ignored_state,
     )
     if commit:
         hop_writer.record_commit_observed(
@@ -255,6 +257,43 @@ def test_an_uncharged_accepted_hop_at_the_dispatch_boundary_is_completable(tmp_p
     assert result.plan == PLAN_COMPLETE_ACCEPTED
     assert result.hop_id == "H001"
     assert result.completing_head == END_HEAD
+
+
+def test_a_hop_whose_passed_ignored_state_check_is_recorded_stays_completable(tmp_path: Path):
+    """D4 (S5): a recorded, passed ignored-state check changes nothing."""
+
+    result = plan_for(
+        tmp_path, records_kwargs={
+            "attempts": (("error", True),),
+            "ignored_state": {"grants": 1, "entries": 3, "result": "unchanged", "changed": 0},
+        },
+    )
+
+    assert result.plan == PLAN_COMPLETE_ACCEPTED
+
+
+@pytest.mark.parametrize("check", ("changed", "unchecked"))
+@pytest.mark.parametrize("commit", (True, False), ids=("commit-observed", "before-commit-observed"))
+def test_a_hop_whose_ignored_state_check_did_not_pass_is_never_completed(
+    tmp_path: Path, check: str, commit: bool,
+):
+    """D4 (S5): completing the Hop would run trusted evidence over the
+    agent-written ignored state, so the planner refuses by name -- also in
+    the window before ``commit_observed`` is durable."""
+
+    records_kwargs = {
+        "attempts": (), "commit": commit,
+        "ignored_state": {"grants": 1, "result": check},
+    }
+    if not commit:
+        records_kwargs["commit_plan"] = None
+    result = plan_for(tmp_path, records_kwargs=records_kwargs)
+
+    assert result.plan == PLAN_REFUSE
+    assert result.reason == (
+        "the Hop's check of Git-ignored state inside its writable grants did not pass "
+        f"({check}); trusted evidence is never run for it"
+    )
 
 
 def test_a_complete_passing_attempt_on_the_completing_head_is_used_as_recorded(

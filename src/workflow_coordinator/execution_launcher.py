@@ -663,6 +663,32 @@ def derive_boundary_grant(
     )
 
 
+def writable_repository_grant_roots(
+    repository: Path, authorized_scope: Sequence[str], artifact_paths: Sequence[str] = (),
+) -> tuple[str, ...]:
+    """The repository-relative roots an agent of this phase may write: the
+    directory and file grants plus the creation grants, read exactly as
+    `derive_boundary_grant` reads them under ``bubblewrap`` (an absent
+    declared durable artifact is its granted ancestor directory). Used by the
+    Coordinator's D4 ignored-state check (slice S5), in both modes: under
+    ``direct`` the provider is not confined, and the phase's scope is still
+    what it is authorized to write.
+
+    A scope constellation the boundary would refuse (a symlinked or
+    hardlinked entry; possible only under ``direct``, where nothing refused
+    it) falls back to the normalized scope entries themselves, so the check
+    never adds a refusal of its own here. An empty scope yields no root, and
+    then nothing is computed at all.
+    """
+    if not authorized_scope:
+        return ()
+    try:
+        entries = classify_writable_scope(repository, authorized_scope, artifact_paths)
+    except BoundaryConfigurationError:
+        return normalized_writable_scope(authorized_scope)
+    return normalized_writable_scope({entry.granted for entry in entries})
+
+
 def prepare(plan: LaunchPlan) -> PreparedLaunch:
     """The single entry point both adapters call. Dispatches on
     ``plan.grant.mode`` alone; an unrecognised mode is a refusal, never a

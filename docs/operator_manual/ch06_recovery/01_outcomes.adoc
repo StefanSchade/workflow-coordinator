@@ -453,6 +453,72 @@ mechanically recoverable is deliberately not wired here; it belongs to
 link:{operator-docs}/backlog/beta2_operator_efficiency_plan.adoc#o10[Beta-2
 slice O10].
 
+[[ignored-state-stop]]
+=== Agent-written ignored state: a stop, not a recovery class
+
+Git-ignored files never pass through scope or the trusted commit, so the
+Coordinator checks them separately (decision D4 of
+link:{operator-docs}/backlog/FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION.adoc[`FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION`]).
+Before it dispatches a Hop whose phase grants writable repository paths, it
+fingerprints every Git-ignored entry inside those grants; after the agent
+returns, and before any evidence command of that Hop, it compares. Anything
+created, modified (content, mode or timestamps), changed in type or deleted
+there stops the Run *before trusted evidence runs*:
+
+----
+awaiting_human  mechanical_preemption:agent-written Git-ignored state inside writable repository grants (2 paths), refused before trusted evidence: created src/pkg/__pycache__/util.cpython-313.pyc (grant src); modified src/cache/index.log (grant src)
+----
+
+At most 20 paths are listed, each with its change kind and the grant it lies
+in, then `and N more not listed`. A check that cannot complete (Git fails,
+or more than 20,000 ignored entries lie inside the grants) stops the same way
+with `Git-ignored state inside writable repository grants could not be
+checked, refused before trusted evidence: ...`; one that cannot even be
+taken before dispatch refuses the Hop as not started. Ignored state that was
+already there and that the agent left untouched -- what `prepare-checkout`
+or an earlier gate put there, a cache the agent only read -- never stops a
+Run. Ignored paths outside every writable grant are not examined.
+
+This is the existing dirty-worktree stop, with one difference: no evidence
+command ran for the Hop. Any in-scope work already took the Hop's trusted
+commit as usual. *Nothing is deleted*: the named paths are left exactly as the
+agent left them.
+
+`wfc resume` does not continue such a Run. `wfc resume --preview` names the
+refusal, and `wfc resume` refuses by name (`refused_not_recoverable`, `the
+stop reason is not the recoverable durable-artifact anomaly class: ...`), as
+it does for every other mechanical stop outside the durable-artifact class.
+The same holds where the agent's result was also rejected: that Run is
+`reconcile_required` and its quiescent-interruption resume refuses with `the
+interrupted invocation left recorded repository anomalies: ...`; and a
+pending Hop whose recorded check did not pass is never completed. What you
+do instead:
+
+. Inspect the named paths: `git status --porcelain --ignored -- <grant>` and
+  the files themselves. Decide whether they are an attack, a tool cache, or
+  build output.
+. Take one of the four outcomes above. A successor Run on a clean checkout
+  (outcome 2, or a fresh Commission) is the normal path: remove the
+  agent-written ignored paths yourself, or prepare a new checkout, *after*
+  you have preserved what you need. Ignored paths are not part of a salvage
+  commit. Use outcome 3 (forensic preservation) when the paths look planted.
+. Fix the cause before the successor runs. Deleting the files does not make
+  the stopped Run resumable; the Run's record stays what it is.
+
+IMPORTANT: *Bytecode and tool caches are agent-written ignored state.* A
+Worker that runs Python, `pytest`, a linter or a build inside a writable
+grant normally writes `__pycache__/`, `.pytest_cache/`, `.ruff_cache/`,
+`target/` or similar there, and that Run stops here, naming those paths.
+This is deliberate and is not special-cased: a cache a gate later reads is
+exactly what an agent could poison. Keep the Worker's tool caches out of the
+writable grants -- through tracked tool configuration (for example a `pytest`
+`cache_dir` or `-p no:cacheprovider`, a linter cache directory or
+`--no-cache`), through the environment the Worker's tools run in (for
+example `PYTHONDONTWRITEBYTECODE=1` or a `PYTHONPYCACHEPREFIX` outside the
+checkout), or by telling the Worker in the Commission. Caches that the gates
+themselves write are not affected: they are already present, unchanged,
+when the next Hop's snapshot is taken.
+
 [[salvage]]
 == Canonical salvage procedure (outcome 2)
 

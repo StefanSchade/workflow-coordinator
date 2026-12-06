@@ -76,7 +76,7 @@ from .reducer import (
     stop_for_hop_completion_pending,
 )
 from .serialization import execution_evidence_from_json
-from .vertical import VerticalRun, run_one_hop
+from .vertical import IgnoredStateRejection, VerticalRun, run_one_hop
 
 
 class Slice4Error(RuntimeError):
@@ -982,8 +982,14 @@ def run_real_one_hop(
     def recover_uncertain(
         outcome: AgentExecutionOutcome | None,
         outcome_error: str | None = None,
+        ignored_state_anomalies: tuple[str, ...] = (),
     ) -> RealHopRun:
-        """Retain dispatch authority unless execution was proven absent."""
+        """Retain dispatch authority unless execution was proven absent.
+
+        ``ignored_state_anomalies`` is the D4 refusal a rejected result
+        carried (`vertical.IgnoredStateRejection`): recorded like any other
+        repository anomaly, so no same-Run resume adopts that state.
+        """
         delta = observe_hop(
             repository, base_head=run.current_head,
             allowed_paths=profile.phases[run.phase].authorized_scope,
@@ -991,8 +997,9 @@ def run_real_one_hop(
         recovered = recover_uncertain_dispatch(
             run, marker, current_head=delta.end_head, actual_commits=delta.actual_commits,
         )
-        if delta.anomalies:
-            recovered = replace(recovered, anomalies=(*recovered.anomalies, *delta.anomalies))
+        anomalies = (*delta.anomalies, *ignored_state_anomalies)
+        if anomalies:
+            recovered = replace(recovered, anomalies=(*recovered.anomalies, *anomalies))
         checkpoint = checkpoint_projection(
             recovered,
             profile,
@@ -1083,6 +1090,8 @@ def run_real_one_hop(
                     None if liveness is None else liveness.descriptor
                 ),
             )
+        except IgnoredStateRejection as error:
+            return recover_uncertain(error.outcome, str(error), error.repository_anomalies)
         except ExecutionResultValidationError as error:
             return recover_uncertain(error.outcome, str(error))
         except (CodexCliError, ClaudeCliError) as error:

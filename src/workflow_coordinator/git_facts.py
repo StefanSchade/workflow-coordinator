@@ -6,6 +6,8 @@ from an invocation result.  It neither invokes an agent nor repairs a checkout.
 
 from __future__ import annotations
 
+import errno
+import json
 import os
 import re
 import subprocess
@@ -625,6 +627,431 @@ def observe_repository(repository: Path) -> GitFacts:
             os.unlink(copied_index)
         except FileNotFoundError:
             pass
+
+
+#: D4 (FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION, I-6, slice S5): agent-written
+#: Git-ignored state inside a Hop's writable repository grants. The tracked and
+#: non-ignored observation above never sees an ignored path, so a planted
+#: ignored script, a changed ignored configuration or a poisoned ignored cache
+#: would reach a later gate without passing scope or the trusted commit. The
+#: Coordinator therefore fingerprints the ignored entries inside the grants
+#: before the provider is dispatched and again before trusted evidence, and
+#: refuses any difference by name. Nothing here deletes, moves or repairs a
+#: path; it only reads.
+#:
+#: Bounds. The walk visits only what Git reports as ignored inside the grants
+#: (so an ignored ``target/`` outside every grant is never entered) and stops
+#: at ``IGNORED_STATE_MAX_ENTRIES`` entries per snapshot, failing closed by
+#: name rather than skipping the rest. A regular file's content is hashed only
+#: up to ``IGNORED_STATE_CONTENT_HASH_MAX_BYTES`` (the realistic carriers --
+#: scripts, configuration, bytecode -- are small), so one snapshot reads at
+#: most ``max_entries * content bound`` bytes.
+IGNORED_STATE_MAX_ENTRIES = 20_000
+IGNORED_STATE_CONTENT_HASH_MAX_BYTES = 64 * 1024
+#: How many changed paths one diagnostic names; the rest is a count.
+IGNORED_STATE_DIAGNOSTIC_MAX_PATHS = 20
+
+IGNORED_STATE_CREATED = "created"
+IGNORED_STATE_MODIFIED = "modified"
+IGNORED_STATE_DELETED = "deleted"
+IGNORED_STATE_TYPE_CHANGED = "type changed"
+
+#: The stable leading text of the two D4 anomalies. The reducer turns either
+#: into the existing ``mechanical_preemption:`` human stop, exactly like the
+#: dirty-worktree anomaly, so ``wfc resume`` refuses it by the same predicate.
+IGNORED_STATE_ANOMALY = "agent-written Git-ignored state inside writable repository grants"
+IGNORED_STATE_UNCHECKED_ANOMALY = (
+    "Git-ignored state inside writable repository grants could not be checked"
+)
+IGNORED_STATE_REFUSAL = "refused before trusted evidence"
+
+
+class IgnoredStateCheckError(GitPreflightError):
+    """The ignored-state fact could not be established: Git failed, an entry
+    could not be inspected, or the bounded walk was exhausted. Never read as
+    "nothing changed"."""
+
+
+@dataclass(frozen=True)
+class IgnoredStateSnapshot:
+    """Coordinator-held fingerprints of every Git-ignored entry inside the
+    writable grants, at one moment. Held in Coordinator memory only, never in
+    the repository view, so the agent can neither read nor influence it.
+
+    ``entries`` is ``(path, grant, fingerprint)``, sorted by path. A
+    fingerprint's first element is the entry type. Directories carry their
+    permission bits; symlinks their target (never followed); regular files
+    permission bits, size, ``mtime_ns``, ``ctime_ns``, inode and -- up to the
+    content bound -- a SHA-256 of their bytes. ``ctime_ns`` and the inode are
+    the conservative fallback for a larger file: an unprivileged writer can
+    reset ``mtime`` but not ``ctime``, and a replace-by-rename changes the
+    inode. Unchanged state is identical by construction: reading a file or
+    listing a directory changes none of these fields.
+    """
+
+    grants: tuple[str, ...]
+    entries: tuple[tuple[str, str, tuple[object, ...]], ...]
+
+
+@dataclass(frozen=True)
+class IgnoredStateChange:
+    path: str
+    grant: str
+    kind: str
+
+
+def _within(path: str, root: str) -> bool:
+    """``path`` is ``root`` or lies below it; ``.`` is the whole repository."""
+
+    return root == "." or path == root or path.startswith(f"{root}/")
+
+
+def _open_parent_nofollow(root_fd: int, relative: str) -> tuple[int, str] | None:
+    """A descriptor of ``relative``'s parent directory reached from
+    ``root_fd`` without following any symlink, plus the leaf name; ``None``
+    when a component is absent, not a directory or a symlink (the entry is
+    then not repository state inside the grant)."""
+
+    parts = relative.split("/")
+    descriptor = os.dup(root_fd)
+    for name in parts[:-1]:
+        try:
+            following = os.open(
+                name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=descriptor
+            )
+        except (FileNotFoundError, NotADirectoryError):
+            os.close(descriptor)
+            return None
+        except OSError as error:
+            os.close(descriptor)
+            if error.errno == errno.ELOOP:
+                return None
+            raise IgnoredStateCheckError(
+                f"{relative!r} cannot be inspected: {error}"
+            ) from error
+        os.close(descriptor)
+        descriptor = following
+    return descriptor, parts[-1]
+
+
+def _content_digest(dir_fd: int, name: str, info: os.stat_result) -> str:
+    """SHA-256 of a small regular file, opened without following a symlink
+    and without blocking; a file that is not the one just ``lstat``-ed, or
+    cannot be read, gets a fixed marker, which differs from every digest."""
+
+    try:
+        descriptor = os.open(
+            name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd
+        )
+    except OSError:
+        return "unreadable"
+    try:
+        opened = os.fstat(descriptor)
+        if not stat.S_ISREG(opened.st_mode) or opened.st_ino != info.st_ino:
+            return "replaced-while-read"
+        digest = hashlib.sha256()
+        remaining = IGNORED_STATE_CONTENT_HASH_MAX_BYTES + 1
+        while remaining > 0:
+            chunk = os.read(descriptor, min(remaining, 65536))
+            if not chunk:
+                break
+            digest.update(chunk)
+            remaining -= len(chunk)
+        return digest.hexdigest()
+    except OSError:
+        return "unreadable"
+    finally:
+        os.close(descriptor)
+
+
+def _ignored_fingerprint(dir_fd: int, name: str) -> tuple[object, ...] | None:
+    try:
+        info = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        raise IgnoredStateCheckError(f"{name!r} cannot be inspected: {error}") from error
+    mode = info.st_mode
+    permissions = stat.S_IMODE(mode)
+    if stat.S_ISDIR(mode):
+        return ("directory", permissions)
+    if stat.S_ISLNK(mode):
+        try:
+            return ("symlink", os.readlink(name, dir_fd=dir_fd))
+        except OSError as error:
+            raise IgnoredStateCheckError(f"{name!r} cannot be inspected: {error}") from error
+    if stat.S_ISREG(mode):
+        digest = (
+            _content_digest(dir_fd, name, info)
+            if info.st_size <= IGNORED_STATE_CONTENT_HASH_MAX_BYTES
+            else None
+        )
+        return (
+            "file", permissions, info.st_size, info.st_mtime_ns, info.st_ctime_ns,
+            info.st_ino, digest,
+        )
+    return (
+        f"special:{stat.S_IFMT(mode):o}", permissions, info.st_mtime_ns, info.st_ctime_ns,
+        info.st_ino,
+    )
+
+
+def _ignored_roots(identity: Path, grants: tuple[str, ...]) -> tuple[str, ...]:
+    """What Git itself reports as ignored inside ``grants``: individual files
+    and directories that match an ignore pattern, never their content (so an
+    ignored tree is listed once, not walked by Git). Git's own ignore rules
+    decide; nothing here matches a pattern."""
+
+    copied_index = _isolated_index_copy(identity, prefix="wfc-ignored-state-index-")
+    try:
+        environment = {
+            **os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_INDEX_FILE": str(copied_index),
+        }
+        completed = _run_git_raw(
+            identity,
+            "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false",
+            "--literal-pathspecs",
+            "status", "--porcelain=v1", "-z", "--no-renames",
+            "--ignored=matching", "--untracked-files=normal",
+            "--", *grants,
+            env=environment,
+        )
+    finally:
+        try:
+            os.unlink(copied_index)
+        except FileNotFoundError:
+            pass
+    if completed.returncode:
+        raise IgnoredStateCheckError(
+            "git status could not list ignored paths: "
+            + (completed.stderr.decode("utf-8", "backslashreplace").strip() or "Git command failed")
+        )
+    tokens = completed.stdout.split(b"\0")
+    roots: list[str] = []
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        index += 1
+        if len(token) < 4:
+            continue
+        status, path = token[:2], token[3:]
+        if status[:1] in {b"R", b"C"}:
+            index += 1  # the rename/copy source is its own NUL-terminated token
+            continue
+        if status == b"!!":
+            roots.append(os.fsdecode(path).rstrip("/"))
+    return tuple(roots)
+
+
+def snapshot_ignored_state(
+    repository: Path, grants: tuple[str, ...], *, max_entries: int | None = None,
+) -> IgnoredStateSnapshot:
+    """Fingerprint every Git-ignored entry inside ``grants`` (disjoint,
+    canonical repository-relative paths; ``.`` is the whole repository).
+
+    An ignored directory that contains a grant is entered only at that grant,
+    so nothing outside the grants is ever examined. The walk never follows a
+    symlink: directories are opened ``O_NOFOLLOW`` relative to their parent's
+    descriptor, and a symlink is recorded by its target. Raises
+    ``IgnoredStateCheckError`` -- fail closed -- when Git fails, an entry
+    cannot be inspected, or more than ``max_entries`` entries are found.
+    """
+
+    if not grants:
+        return IgnoredStateSnapshot((), ())
+    if max_entries is None:
+        max_entries = IGNORED_STATE_MAX_ENTRIES
+    identity = _repository_identity(repository, git_command=_readonly_git)
+    # A grant below a symlinked or non-directory component holds no part of
+    # the repository tree (possible only under ``direct``, where nothing
+    # refused it); Git would refuse the pathspec, so it is not asked.
+    walkable = tuple(grant for grant in grants if _grant_in_tree(identity, grant))
+    starts: dict[str, str] = {}
+    for root in (_ignored_roots(identity, walkable) if walkable else ()):
+        for grant in walkable:
+            if _within(root, grant):
+                starts.setdefault(root, grant)
+            elif _within(grant, root):
+                starts.setdefault(grant, grant)
+    ordered = sorted(starts)
+    starts = {
+        path: starts[path] for path in ordered
+        if not any(other != path and _within(path, other) for other in ordered)
+    }
+    entries: list[tuple[str, str, tuple[object, ...]]] = []
+
+    def admit(path: str, grant: str, fingerprint: tuple[object, ...]) -> None:
+        if len(entries) >= max_entries:
+            raise IgnoredStateCheckError(
+                f"more than {max_entries} Git-ignored entries inside the writable grants "
+                f"(reached at {_render_path(path)}, grant {grant}); the bounded walk is "
+                "exhausted, and the rest is refused rather than skipped"
+            )
+        entries.append((path, grant, fingerprint))
+
+    try:
+        root_fd = os.open(identity, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError as error:
+        raise IgnoredStateCheckError(f"the repository cannot be opened: {error}") from error
+    try:
+        for start, grant in starts.items():
+            opened = _open_parent_nofollow(root_fd, start)
+            if opened is None:
+                continue
+            parent_fd, leaf = opened
+            try:
+                fingerprint = _ignored_fingerprint(parent_fd, leaf)
+                if fingerprint is None:
+                    continue
+                admit(start, grant, fingerprint)
+                if fingerprint[0] == "directory":
+                    _walk_ignored_directory(parent_fd, leaf, start, grant, admit)
+            finally:
+                os.close(parent_fd)
+    except RecursionError as error:
+        raise IgnoredStateCheckError(
+            "the ignored directory tree inside the writable grants is too deep to walk"
+        ) from error
+    finally:
+        os.close(root_fd)
+    entries.sort(key=lambda item: item[0])
+    return IgnoredStateSnapshot(tuple(grants), tuple(entries))
+
+
+def _walk_ignored_directory(parent_fd: int, name: str, path: str, grant: str, admit) -> None:
+    """Depth-first walk below one ignored directory, opened ``O_NOFOLLOW``
+    relative to its parent's descriptor at every level, so a directory
+    swapped for a symlink is never entered."""
+
+    try:
+        descriptor = os.open(
+            name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd
+        )
+    except (FileNotFoundError, NotADirectoryError):
+        return
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            return
+        raise IgnoredStateCheckError(f"{_render_path(path)} cannot be inspected: {error}") from error
+    try:
+        try:
+            with os.scandir(descriptor) as listing:
+                names = sorted(entry.name for entry in listing)
+        except OSError as error:
+            raise IgnoredStateCheckError(f"{_render_path(path)} cannot be listed: {error}") from error
+        for child in names:
+            child_path = f"{path}/{child}"
+            fingerprint = _ignored_fingerprint(descriptor, child)
+            if fingerprint is None:
+                continue
+            admit(child_path, grant, fingerprint)
+            if fingerprint[0] == "directory":
+                _walk_ignored_directory(descriptor, child, child_path, grant, admit)
+    finally:
+        os.close(descriptor)
+
+
+def _grant_in_tree(identity: Path, grant: str) -> bool:
+    """Every ancestor component of ``grant`` is a real directory (the grant
+    itself may be anything, or absent)."""
+
+    if grant == ".":
+        return True
+    cursor = identity
+    for name in grant.split("/")[:-1]:
+        cursor = cursor / name
+        try:
+            if not stat.S_ISDIR(os.lstat(cursor).st_mode):
+                return False
+        except FileNotFoundError:
+            return True  # absent below here: nothing to list, nothing refused
+        except OSError as error:
+            raise IgnoredStateCheckError(f"grant {grant!r} cannot be inspected: {error}") from error
+    return True
+
+
+def _ignored_entry_exists(identity: Path, path: str) -> bool:
+    root_fd = os.open(identity, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        opened = _open_parent_nofollow(root_fd, path)
+        if opened is None:
+            return False
+        parent_fd, leaf = opened
+        try:
+            os.stat(leaf, dir_fd=parent_fd, follow_symlinks=False)
+            return True
+        except FileNotFoundError:
+            return False
+        finally:
+            os.close(parent_fd)
+    finally:
+        os.close(root_fd)
+
+
+def ignored_state_changes(
+    repository: Path, before: IgnoredStateSnapshot, after: IgnoredStateSnapshot,
+) -> tuple[IgnoredStateChange, ...]:
+    """Every difference between two snapshots of the same grants, by path.
+
+    Created, modified (content, permission or metadata), type changed and
+    deleted entries are changes. An entry Git no longer reports as ignored
+    but that still exists is not: it is then tracked or non-ignored, so scope,
+    the trusted commit and the worktree observation already govern it.
+    """
+
+    if before.grants != after.grants:
+        raise IgnoredStateCheckError("ignored-state snapshots of different grants cannot be compared")
+    earlier = {path: (grant, fingerprint) for path, grant, fingerprint in before.entries}
+    later = {path: (grant, fingerprint) for path, grant, fingerprint in after.entries}
+    identity: Path | None = None
+    changes: list[IgnoredStateChange] = []
+    for path in sorted(set(earlier) | set(later)):
+        if path not in earlier:
+            changes.append(IgnoredStateChange(path, later[path][0], IGNORED_STATE_CREATED))
+            continue
+        grant, fingerprint = earlier[path]
+        if path not in later:
+            if identity is None:
+                identity = _repository_identity(repository, git_command=_readonly_git)
+            if not _ignored_entry_exists(identity, path):
+                changes.append(IgnoredStateChange(path, grant, IGNORED_STATE_DELETED))
+            continue
+        current = later[path][1]
+        if current[0] != fingerprint[0]:
+            changes.append(IgnoredStateChange(path, grant, IGNORED_STATE_TYPE_CHANGED))
+        elif current != fingerprint:
+            changes.append(IgnoredStateChange(path, grant, IGNORED_STATE_MODIFIED))
+    return tuple(changes)
+
+
+def _render_path(path: str) -> str:
+    """A path as diagnostic text: undecodable bytes and control characters
+    escaped, so a crafted name cannot break the stop-reason line."""
+
+    text = os.fsencode(path).decode("utf-8", "backslashreplace")
+    if text.isprintable() and ";" not in text:
+        return text
+    return json.dumps(text)
+
+
+def ignored_state_anomaly(changes: tuple[IgnoredStateChange, ...]) -> str | None:
+    """The named, bounded refusal text for agent-written ignored state, or
+    ``None`` when nothing changed."""
+
+    if not changes:
+        return None
+    shown = changes[:IGNORED_STATE_DIAGNOSTIC_MAX_PATHS]
+    items = "; ".join(
+        f"{change.kind} {_render_path(change.path)} (grant {change.grant})" for change in shown
+    )
+    hidden = len(changes) - len(shown)
+    more = f"; and {hidden} more not listed" if hidden else ""
+    noun = "path" if len(changes) == 1 else "paths"
+    return f"{IGNORED_STATE_ANOMALY} ({len(changes)} {noun}), {IGNORED_STATE_REFUSAL}: {items}{more}"
+
+
+def ignored_state_unchecked_anomaly(error: Exception) -> str:
+    return f"{IGNORED_STATE_UNCHECKED_ANOMALY}, {IGNORED_STATE_REFUSAL}: {error}"
 
 
 def preflight_hop(

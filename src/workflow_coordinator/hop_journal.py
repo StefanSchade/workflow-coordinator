@@ -566,6 +566,11 @@ MAX_ACCEPTED_RESULT_BYTES = 256 * 1024
 
 RESULT_OMITTED_TOO_LARGE = "exceeds_max_accepted_result_bytes"
 
+#: The one ``hop_accepted.ignored_state.result`` word that lets trusted
+#: evidence run for the Hop (D4, slice S5); ``"changed"`` and
+#: ``"unchecked"`` are the refusals.
+IGNORED_STATE_CHECK_PASSED = "unchanged"
+
 #: This file carries the agent's own accepted result and the bounded
 #: untrusted tails of its evidence commands, so it is created no more
 #: readable than the Run snapshot beside it, which ``atomic_write_text``
@@ -913,8 +918,18 @@ class HopJournalWriter:
         returncode: int | None,
         timed_out: bool,
         commit_plan: CommitPlan | None,
+        ignored_state: Mapping[str, Any] | None = None,
     ) -> JournalRecord:
         """Fact A (and B): the validated result, and the commit about to be made.
+
+        ``ignored_state`` (D4, slice S5) is the bounded record that the
+        Coordinator compared the Git-ignored entries inside this Hop's
+        writable grants with its pre-dispatch snapshot: counts and one
+        result word (`IGNORED_STATE_CHECK_PASSED` or not), never paths -- a
+        refusal names its paths in ``commit_observed``'s ``anomalies``.
+        Absent for a Hop with no writable repository grant, whose record is
+        then exactly what it was before. A completion of this Hop
+        (`plan_hop_recovery`) refuses unless the recorded check passed.
 
         Durable before the first mutating Git command of the Hop (J1/O3):
         ``git_facts.trusted_commit`` calls this through its
@@ -961,6 +976,7 @@ class HopJournalWriter:
                 "accepted_result": accepted_result,
                 "transport": {"returncode": returncode, "timed_out": timed_out},
                 "commit_plan": None if commit_plan is None else commit_plan_to_data(commit_plan),
+                **({} if ignored_state is None else {"ignored_state": dict(ignored_state)}),
             },
             check=check,
         )
@@ -1318,6 +1334,9 @@ class HopJournalFacts:
     commit_plan: Mapping[str, Any] | None
     commit_observed: Mapping[str, Any] | None
     attempts: tuple[JournalAttempt, ...]
+    #: ``hop_accepted``'s D4 record, absent for a Hop without a writable
+    #: repository grant (and for every journal written before S5).
+    ignored_state: Mapping[str, Any] | None = None
 
     @property
     def attempts_started(self) -> int:
@@ -1474,6 +1493,10 @@ def hop_journal_facts(
         ),
         commit_observed=None if not observed else dict(observed[0].data),
         attempts=tuple(attempts),
+        ignored_state=(
+            None if not isinstance(accepted_data.get("ignored_state"), Mapping)
+            else dict(accepted_data["ignored_state"])
+        ),
     )
 
 
@@ -1636,6 +1659,18 @@ def plan_hop_recovery(
     if facts.phase != run.phase:
         return _refuse(
             f"the recorded phase {facts.phase} is not the Run's current phase {run.phase}"
+        )
+    if (
+        facts.ignored_state is not None
+        and facts.ignored_state.get("result") != IGNORED_STATE_CHECK_PASSED
+    ):
+        # D4 (slice S5): this Hop's agent wrote, or may have written,
+        # Git-ignored state inside its writable grants. Completing it would
+        # run trusted evidence over that state, which is exactly what the
+        # refusal by name exists to prevent.
+        return _refuse(
+            "the Hop's check of Git-ignored state inside its writable grants did not pass "
+            f"({facts.ignored_state.get('result')}); trusted evidence is never run for it"
         )
 
     hop_id = marker.hop_id
@@ -1824,6 +1859,7 @@ __all__ = [
     "EVIDENCE_TRIGGER_INITIAL",
     "EVIDENCE_TRIGGER_RESUME",
     "HOP_RECOVERY_PLANS",
+    "IGNORED_STATE_CHECK_PASSED",
     "PLAN_CHARGE_UNCERTAIN",
     "PLAN_COMPLETE_ACCEPTED",
     "PLAN_FINISH_REDUCED",

@@ -88,6 +88,79 @@ This is the concrete content of WFC's repository-acceptance integrity: the
 Coordinator's own post-Hop Git observation, not a provider sandbox, is the
 authoritative enforcement of a phase's `authorized_scope`.
 
+[[ignored-state]]
+=== Agent-written ignored state (D4)
+
+The observation above, and the post-evidence one, read `git status
+--untracked-files=all`, which never reports a Git-*ignored* path. An agent
+that can write inside a writable grant could therefore leave an ignored
+script, configuration or cache that a gate later reads without passing scope
+or the trusted commit. Decision D4 of
+link:{tech-docs}/backlog/FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION.adoc[`FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION`]
+(I-6, slice S5) closes that gap by refusing such state by name:
+
+* *Which paths.* `execution_launcher.writable_repository_grant_roots` reads the
+  phase's scope exactly as `derive_boundary_grant` does under `bubblewrap`
+  (directory, file and creation grants; an absent declared durable artifact
+  is its granted ancestor directory), in both boundary modes. A phase with no
+  writable scope computes nothing, so a Hop with only read access is
+  unchanged.
+* *Snapshot.* Before `adapter.execute`, `git_facts.snapshot_ignored_state`
+  asks Git itself which entries inside those grants are ignored (`git status
+  --ignored=matching`, pathspecs limited to the grants, an isolated index
+  copy, no fsmonitor or untracked cache) and fingerprints each one with an
+  `lstat` walk that opens every directory `O_NOFOLLOW` relative to its
+  parent: a directory is its permission bits; a symlink its target, never
+  followed; a regular file its permission bits, size, `mtime_ns`, `ctime_ns`,
+  inode and, up to `IGNORED_STATE_CONTENT_HASH_MAX_BYTES` (64 KiB), a SHA-256
+  of its bytes. An unprivileged writer can reset `mtime` but not `ctime`, and
+  a replace-by-rename changes the inode, so a larger file is still compared
+  conservatively. An ignored directory that contains a grant is entered only
+  at the grant; nothing outside the grants is examined. The snapshot stays in
+  the Coordinator process; the agent can neither read nor change it.
+* *Comparison.* After the result is validated and before the trusted commit
+  (which changes no ignored path), a second snapshot is compared by path.
+  Created, modified (content, mode or metadata), type-changed and deleted
+  entries are changes; an entry that is no longer ignored but still exists is
+  not, because scope, the trusted commit and the worktree observation then
+  govern it. Everything present before dispatch and left untouched --
+  including whatever authorized checkout preparation or an earlier gate left
+  -- is identical by construction and never refused.
+* *Bounds.* At most `IGNORED_STATE_MAX_ENTRIES` (20,000) entries per
+  snapshot; more is a refusal, not a skip. The diagnostic names at most
+  `IGNORED_STATE_DIAGNOSTIC_MAX_PATHS` (20) paths, each with its change kind
+  and grant, plus a count of the rest; a path with control characters or a
+  `;` is rendered quoted.
+* *Refusal.* A change becomes the repository anomaly `agent-written
+  Git-ignored state inside writable repository grants (N paths), refused
+  before trusted evidence: ...`; a comparison that cannot complete becomes
+  `Git-ignored state inside writable repository grants could not be checked,
+  refused before trusted evidence: ...`. Either is joined into the Hop's
+  repository anomaly like the dirty-worktree one, so `reduce_result` stops
+  the Run `awaiting_human` with `mechanical_preemption:<anomaly>`, which
+  `diagnose_mechanical_recovery_eligibility` does not admit. Unlike the
+  dirty-worktree anomaly it also withholds evidence: no evidence attempt is
+  journaled and no command is spawned for the Hop. Nothing is deleted. A
+  snapshot that cannot be taken before dispatch is a not-started refusal
+  (`ExecutionNotStartedError`).
+* *Records.* `hop_accepted` carries `ignored_state` -- grant and entry
+  counts, the number of changes and one result word (`unchanged`, `changed`
+  or `unchecked`), never paths -- only for a Hop with a writable grant. The
+  anomaly itself is in `commit_observed`'s `anomalies`.
+* *Rejected results.* When the agent's result is rejected
+  (`ExecutionResultValidationError`), the comparison still runs; a change is
+  raised as `vertical.IgnoredStateRejection`, and the engine frame records it
+  in the uncertain-dispatch Run's `anomalies`, so the quiescent-interruption
+  resume refuses rather than dispatching a Hop whose snapshot would adopt the
+  state.
+
+What it does not cover: an engine killed while the provider runs loses the
+in-memory snapshot, so a quiescent-interruption resume of that Hop cannot see
+ignored state the interrupted agent wrote; and Git-ignored state outside every
+writable grant is not examined -- under `bubblewrap` the agent cannot write
+it, under `direct` the provider is not confined and that remains the
+operator's responsibility, as every other effect outside scope does.
+
 == Evidence processing
 
 Evidence authority is admitted once, at preparation, and never re-derived from a
@@ -245,7 +318,9 @@ durably before:
 trusted-commit attempt for a Hop that mutates no Git at all
 |base HEAD, phase, workflow role, the canonical validated result with its
 SHA-256 and the selected result contract, the transport's return code and
-timeout flag, and the `CommitPlan` or `null`
+timeout flag, the `CommitPlan` or `null`, and -- only for a Hop with a
+writable grant -- the <<ignored-state,ignored-state>> check's counts and
+result word
 
 |`commit_observed`
 |after the post-commit observation and the post-acceptance anomaly checks,
@@ -254,7 +329,8 @@ before the first evidence command is spawned
 attempted, any trusted-commit error, and the observed anomalies
 
 |`evidence_attempt_started`
-|before the attempt's first spawn, including for an empty plan
+|before the attempt's first spawn, including for an empty plan; never after a
+D4 refusal, for which no attempt exists
 |attempt ordinal, HEAD, trigger, and the declared plan as command name, argv
 digest and timeout
 
@@ -402,7 +478,10 @@ a dead engine is a separate, optional slice (R-4).
 consistent; exactly one `hop_accepted` record for the marker's four identity
 fields, whose recorded result bytes match the digest recorded with them and
 are present (an omitted oversized result is a refusal); the recorded base
-HEAD and phase equal to the marker's and the Run's; the Run in exactly one of
+HEAD and phase equal to the marker's and the Run's; a recorded
+<<ignored-state,ignored-state>> check, where there is one, whose result is
+`unchanged` (completing a Hop whose agent wrote ignored state would run trusted
+evidence over it); the Run in exactly one of
 two shapes -- the charged pending shape its own predicate
 (`reducer.diagnose_hop_completion_recovery_eligibility`) admits, or the
 pre-Hop `READY` shape at the marker's base HEAD with the budget to charge it;

@@ -30,17 +30,30 @@ from .evidence import (
     observed_evidence_outcome,
     runner_with_liveness_descriptor,
 )
+from .execution_boundary import BoundaryConfigurationError
+from .execution_launcher import writable_repository_grant_roots
 from .git_facts import (
+    IGNORED_STATE_UNCHECKED_ANOMALY,
     GitDelta,
     GitPreflightError,
+    IgnoredStateSnapshot,
     TrustedCommitError,
     commit_subject_error,
+    ignored_state_anomaly,
+    ignored_state_changes,
+    ignored_state_unchecked_anomaly,
     observe_repository,
     observe_hop,
     preflight_hop,
+    snapshot_ignored_state,
     trusted_commit,
 )
-from .hop_journal import EVIDENCE_TRIGGER_INITIAL, HopJournalWriter, JournalError
+from .hop_journal import (
+    EVIDENCE_TRIGGER_INITIAL,
+    IGNORED_STATE_CHECK_PASSED,
+    HopJournalWriter,
+    JournalError,
+)
 from .model import (
     COMMIT_ACTION,
     EDIT_ACTION,
@@ -306,6 +319,80 @@ def _durable_artifact_anomalies(
     return ()
 
 
+def _ignored_state_before_dispatch(
+    repository: Path, phase: Phase, durable_artifacts: tuple[str, ...],
+) -> IgnoredStateSnapshot | None:
+    """D4/S5: the Coordinator's own snapshot of the Git-ignored entries inside
+    this Hop's writable repository grants, taken before the provider runs and
+    kept in this process only. Everything already there -- whatever
+    authorized checkout preparation or an earlier gate left -- is the
+    baseline, so state the agent leaves unchanged can never be refused.
+
+    ``None`` when the phase grants no writable repository path: then nothing
+    is computed and the Hop is exactly as before. A snapshot that cannot be
+    taken (Git fails, the bounded walk is exhausted) refuses the dispatch as
+    not started rather than letting the agent run unobserved.
+    """
+
+    try:
+        grants = writable_repository_grant_roots(
+            repository, phase.authorized_scope, durable_artifacts
+        )
+    except BoundaryConfigurationError as error:
+        raise ExecutionNotStartedError(
+            f"{IGNORED_STATE_UNCHECKED_ANOMALY} before dispatch: {error}"
+        ) from error
+    if not grants:
+        return None
+    try:
+        return snapshot_ignored_state(repository, grants)
+    except (GitPreflightError, OSError) as error:
+        raise ExecutionNotStartedError(
+            f"{IGNORED_STATE_UNCHECKED_ANOMALY} before dispatch: {error}"
+        ) from error
+
+
+def _ignored_state_before_evidence(
+    repository: Path, before: IgnoredStateSnapshot,
+) -> tuple[tuple[str, ...], dict[str, object]]:
+    """Compare the grants' ignored entries with the pre-dispatch snapshot.
+
+    Returns the refusal anomaly (empty when nothing changed) and the minimal
+    record that the check ran. A comparison that cannot be completed is a
+    refusal of its own, never "nothing changed" (fail closed).
+    """
+
+    record: dict[str, object] = {"grants": len(before.grants)}
+    try:
+        after = snapshot_ignored_state(repository, before.grants)
+        changes = ignored_state_changes(repository, before, after)
+    except (GitPreflightError, OSError) as error:
+        return (ignored_state_unchecked_anomaly(error),), {**record, "result": "unchecked"}
+    anomaly = ignored_state_anomaly(changes)
+    record.update(
+        entries=len(after.entries),
+        result="changed" if anomaly else IGNORED_STATE_CHECK_PASSED,
+        changed=len(changes),
+    )
+    return ((anomaly,) if anomaly else ()), record
+
+
+class IgnoredStateRejection(ExecutionResultValidationError):
+    """A rejected agent result whose invocation also left agent-written
+    Git-ignored state inside its writable grants (D4, slice S5).
+
+    Still an ``ExecutionResultValidationError``, so the caller charges the
+    same uncertain dispatch as for any rejected result; it additionally
+    records ``repository_anomalies`` on the Run, which is what makes the
+    existing quiescent-interruption resume refuse by name instead of
+    dispatching a fresh Hop whose baseline would include that state.
+    """
+
+    def __init__(self, outcome: AgentExecutionOutcome, message: str, repository_anomalies: tuple[str, ...]):
+        super().__init__(outcome, message)
+        self.repository_anomalies = repository_anomalies
+
+
 def run_one_hop(
     run: Run, profile: WorkflowProfile, repository: Path, adapter: AgentExecutionPort, components: dict[str, PromptComponent],
     *, agent_operating_contract: AgentOperatingContract, task_payload: str,
@@ -344,6 +431,12 @@ def run_one_hop(
     is charged and left *unreduced* (``VerticalRun.hop_completion_pending``),
     so that a human can resume it.  Every other phase, verdict and program
     reduces exactly as before.
+
+    D4 (slice S5 of FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION): for a phase
+    with writable repository grants, the Git-ignored entries inside them are
+    snapshotted before dispatch and compared after the agent; any agent
+    change is a repository anomaly that stops the Run before a single
+    evidence command runs. A phase without a writable grant computes nothing.
     """
 
     phase = profile.phases[run.phase]
@@ -368,6 +461,7 @@ def run_one_hop(
         )
     except Exception as error:
         raise ExecutionNotStartedError(str(error)) from error
+    ignored_before = _ignored_state_before_dispatch(repository, phase, durable_artifacts)
     # Reuses the one canonical projection of "routes this Hop may request"
     # (also the source of ``next_permitted_route_keys``), so the dispatched
     # provider schema can never diverge from what the reducer would honor.
@@ -375,30 +469,56 @@ def run_one_hop(
     # projects and the reducer re-derives for its own enforcement, so the
     # dispatched Finding surface follows the phase's declared authority
     # without any phase name taking part.
-    outcome = adapter.execute(AgentExecutionRequest(
-        invocation, prompt.text, repository,
-        ROUTING_RESULT_ENVELOPE_CONTRACT, execution_timeout_seconds,
-        contract_version=selected_result_contract_version,
-        result_contract_kind=selected_result_contract,
-        permitted_routes=permitted_route_keys(run, profile),
-        finding_authority=() if phase.review is None else phase.review.finding_authority,
-    ))
-    if outcome.returncode not in (None, 0) or outcome.timed_out:
-        raise ExecutionResultValidationError(
-            outcome,
-            "agent execution provider transport did not complete cleanly",
-        )
-    if outcome.candidate_result is None:
-        raise ExecutionResultValidationError(outcome, "agent execution produced no candidate structured result")
     try:
-        result = validated_result(
-            outcome.candidate_result,
-            invocation,
-            selected_result_contract_version,
-            selected_result_contract,
+        outcome = adapter.execute(AgentExecutionRequest(
+            invocation, prompt.text, repository,
+            ROUTING_RESULT_ENVELOPE_CONTRACT, execution_timeout_seconds,
+            contract_version=selected_result_contract_version,
+            result_contract_kind=selected_result_contract,
+            permitted_routes=permitted_route_keys(run, profile),
+            finding_authority=() if phase.review is None else phase.review.finding_authority,
+        ))
+        if outcome.returncode not in (None, 0) or outcome.timed_out:
+            raise ExecutionResultValidationError(
+                outcome,
+                "agent execution provider transport did not complete cleanly",
+            )
+        if outcome.candidate_result is None:
+            raise ExecutionResultValidationError(outcome, "agent execution produced no candidate structured result")
+        try:
+            result = validated_result(
+                outcome.candidate_result,
+                invocation,
+                selected_result_contract_version,
+                selected_result_contract,
+            )
+        except ResultValidationError as error:
+            raise ExecutionResultValidationError(outcome, str(error)) from error
+    except ExecutionResultValidationError as error:
+        # The agent ran, but its result is not accepted: the caller charges
+        # an uncertain dispatch. Whatever it left in ignored state must not
+        # become the next Hop's baseline, so the D4 refusal travels with the
+        # rejection and is recorded on the Run (see `IgnoredStateRejection`).
+        if ignored_before is None:
+            raise
+        anomalies, _ = _ignored_state_before_evidence(repository, ignored_before)
+        if not anomalies:
+            raise
+        raise IgnoredStateRejection(error.outcome, str(error), anomalies) from error
+    # D4/S5: after the agent, before the trusted commit and long before any
+    # evidence command. The trusted commit changes no ignored path, so this
+    # is the state evidence would see. A non-empty result is a repository
+    # anomaly like the dirty-worktree one -- the same mechanical human stop
+    # and the same ``wfc resume`` refusal -- except that it also withholds
+    # trusted evidence for this Hop: a gate must never read what the agent
+    # planted. Its outcome is durable in ``hop_accepted`` before Git is
+    # mutated, so no recovery can complete this Hop past it.
+    ignored_state_anomalies: tuple[str, ...] = ()
+    ignored_state_record: dict[str, object] | None = None
+    if ignored_before is not None:
+        ignored_state_anomalies, ignored_state_record = _ignored_state_before_evidence(
+            repository, ignored_before
         )
-    except ResultValidationError as error:
-        raise ExecutionResultValidationError(outcome, str(error)) from error
     delta: GitDelta | None = None
     trusted_commit_error: str | None = None
     accepted_recorded = False
@@ -424,6 +544,7 @@ def run_one_hop(
             returncode=outcome.returncode,
             timed_out=outcome.timed_out,
             commit_plan=commit_plan,
+            ignored_state=ignored_state_record,
         )
         accepted_recorded = True
 
@@ -544,8 +665,10 @@ def run_one_hop(
             changed_paths=delta.changed_paths,
             commit_attempted=result.commit_intent is not None,
             trusted_commit_error=trusted_commit_error,
-            anomalies=(*delta.anomalies, *post_acceptance_anomalies),
+            anomalies=(*delta.anomalies, *post_acceptance_anomalies, *ignored_state_anomalies),
         )
+    evidence_refused = bool(ignored_state_anomalies)
+    if hop_journal is not None and not evidence_refused:
         # One attempt per Hop in this slice; a second attempt is a repeat of
         # evidence, which no path here performs.  The record is written even
         # for an empty plan, so "this phase owed no evidence" is a durable
@@ -572,18 +695,24 @@ def run_one_hop(
                 boundary_error=boundary_error,
             )
 
-    observations, observation_errors = observe_required_evidence(
-        phase.evidence, authorized_evidence,
-        # Checkpoint K5/P3: every command of this attempt inherits the
-        # engine's evidence liveness descriptor, when it holds one, so a
-        # later recovery of this Hop has a positive "nothing is alive"
-        # signal. A runner without the optional hook -- every fake, the
-        # fail-closed default, the baseline probe's shared production
-        # runner -- is used exactly as before.
-        runner_with_liveness_descriptor(evidence_runner, evidence_liveness_descriptor),
-        on_observation=record_observation,
-    )
-    if hop_journal is not None:
+    if evidence_refused:
+        # D4: no attempt is started and no command is spawned. The planned
+        # sequence stays ``required_plan``, so "planned and never reached" is
+        # visible as the difference between plan and (no) Observations.
+        observations, observation_errors = (), ()
+    else:
+        observations, observation_errors = observe_required_evidence(
+            phase.evidence, authorized_evidence,
+            # Checkpoint K5/P3: every command of this attempt inherits the
+            # engine's evidence liveness descriptor, when it holds one, so a
+            # later recovery of this Hop has a positive "nothing is alive"
+            # signal. A runner without the optional hook -- every fake, the
+            # fail-closed default, the baseline probe's shared production
+            # runner -- is used exactly as before.
+            runner_with_liveness_descriptor(evidence_runner, evidence_liveness_descriptor),
+            on_observation=record_observation,
+        )
+    if hop_journal is not None and not evidence_refused:
         hop_journal.record_evidence_attempt_completed(
             attempt=1,
             planned_command_count=len(required_plan),
@@ -604,7 +733,8 @@ def run_one_hop(
     # controlling repository fact of this Hop, in exactly the order and text
     # ``reduce_result`` has always received.
     repository_anomaly = "; ".join(
-        (*delta.anomalies, *post_acceptance_anomalies, *post_evidence_anomalies,
+        (*delta.anomalies, *post_acceptance_anomalies, *ignored_state_anomalies,
+         *post_evidence_anomalies,
          f"trusted_commit:{trusted_commit_error}" if trusted_commit_error else "")
     ).strip("; ") or None
     # R-3: the pending disposition of plan 5.5. Every conjunct is load
