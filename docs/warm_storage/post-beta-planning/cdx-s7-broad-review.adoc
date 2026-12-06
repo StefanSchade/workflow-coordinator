@@ -1,0 +1,127 @@
+= Controlled Development Execution S7 -- independent broad review
+
+Independent review of slice S7 of
+`docs/backlog/FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION.adoc`: the reduced
+direct-mode self-development case (Claude under `boundary: direct`; WFC's
+own declaration as a tested reference). The review checks the candidate
+against these sources:
+
+* the Commission's task, its acceptance list, hard constraints and withheld
+  authority;
+* the FTR entries `boundary-modes`, `target-composition` (the
+  `boundary: direct` paragraph), AC-3, AC-11, `authority-config` (the second
+  illustrative declaration), O-15, `qualification` and the slice entry S7.
+
+This record changes no product code, no test and no backlog record.
+
+WorkItem:: `WI-WFC-CDX-S7-001`
+Run:: `RUN-a1202316bbd14447b70f1720bf094b36`
+Hop recorded here:: `H002` (broad review)
+Invocation:: `INV-f893ae4a2b9d4fa790e5ea608f0efc17`
+Review base HEAD:: `143ad921661558471e358dcf8f5be44babdd21b3`
+Under review:: `11201743..143ad921`, the single commit `143ad921`. It
+changes 13 paths: `claude_adapter.py`; the hook
+`scripts/wfc_prepare_checkout_env.sh`; the new reference
+`tests/fixtures/development_environment/wfc_self_development.yaml`; the
+launch golden and its test; the hook test; the new
+`tests/unit/test_wfc_self_development.py`; the Developer Guide; Operator
+Manual chapters 1, 3 and 5; one technical-model page; and the FTR S7 line.
+Authority:: informative. This is a review record, not a contract. The
+Coordinator dispositions Finding state.
+
+[[h002]]
+== Verdict -- `H002`, broad review: accept
+
+*Accept.* There is no blocking Finding. The candidate meets every acceptance
+item that this Hop could check, either statically or by running the
+committed parser, resolver and hook directly (see <<method>>). Only the
+Coordinator's gates can show that the suite is green and that lint,
+docs-render and task-check pass. `.wfc/config.yaml` is untouched, and S8 has
+not been started. The observations in <<observations>> are not blocking.
+
+[[method]]
+== Method
+
+* Read the whole commit: code, fixture, golden, tests, and every
+  documentation hunk.
+* Traced the seam from the dispatch frame to the settings.
+  `operator.py` resolves the plan in both modes and passes `development` to
+  the adapter. It passes `readable_resource_paths` to the grant, which
+  `derive_boundary_grant` keeps for `bubblewrap` only. Before S7,
+  `ClaudeCliAdapter` filtered `readable` on `grant.mode == BUBBLEWRAP`. The
+  candidate drops that filter, and `_settings` is otherwise unchanged.
+* Compared the golden diff. No undeclared entry moved: only the top-level
+  `_note` changed, and it is not compared. The declared `claude_cli/direct`
+  entry gained the two resources in `allowRead` and carries an S7 `_note`.
+  The new `wfc_self_development` section matches the reference resolved
+  against a hook-shaped environment.
+* Agent-local probes. These are untrusted, run with the system `python3`
+  3.13 and `src` on `sys.path`:
+** The reference minus `development_environment` equals `.wfc/config.yaml`
+   (`yaml.safe_load`).
+** The real `consumer_config_from_yaml` parses the reference.
+   `render_development_environment_lines` lists the declaration for every
+   phase, with no `phases` warning.
+** The real hook ran through `prepare_checkout._run_hook` with a stub
+   `python3`. It returned the `<scratch>/venv/bin` prefix and the
+   declarations `DEV_VENV=<scratch>/venv`, `WFC_TEST_INPUTS=<bundle>` and
+   `WFC_TEST_PROFILE=cp313-linux-x86_64`, with canonical paths.
+** `resolve_development_environment` on a matching environment gives the
+   checks `WFC_TEST_INPUTS` equal, `WFC_TEST_PROFILE` equal and `entry 1`
+   prefix. Its `consumer_environment("/W")` gives the two shared values plus
+   `PYTEST_ADDOPTS`, `PYTHONPYCACHEPREFIX=/W/pycache` and
+   `RUFF_CACHE_DIR=/W/ruff-cache`.
+** Each mismatch was refused by name: a missing `DEV_VENV` (the message
+   names `path_from` and `launch-env.sh`), a differing `WFC_TEST_PROFILE`,
+   and a `PATH` that does not begin with the venv's `bin`.
+* Not run: `pytest` and `ruff` are not installed in this shell, and there
+  is no prepared venv in the scratch directory. Nothing was downloaded. So
+  the new tests and the lint were checked only by reading them. An AST check
+  found no unused import in the three changed Python files. The adapter's
+  unused `tempfile` import predates the candidate; tests may monkeypatch it.
+
+[[acceptance]]
+== Acceptance items
+
+[cols="3,1,4",options="header"]
+|===
+|Item |Result |Basis
+|The reference and the hook declare consistently, and drift is tested |met |`test_the_reference_is_the_live_config_plus_the_declaration` (it also holds after adoption); the hook probe above; the hook comment points at the reference
+|Refused by name on mismatch; passes on a hook-shaped launch environment |met |the parametrized refusal test through the resolver and `development_prelaunch_lines` (`refused_prelaunch`); the probe above
+|Claude direct settings and tool policy verified, minimally closed, documented |met |the only allowance added is `allowRead` for the declared resources under `direct`. This is exactly the FTR `target-composition` wording. `allowWrite`, `--tools`, the permissions, the network and the argv are unchanged (golden test `..._add_reading_the_resources_and_nothing_else`). The effective policy is in the Developer Guide, `selfdev-development-environment`
+|No cache path outside the work area (tested) |met (by reading) |a real-process test (import, nested `pytest`, `ruff`) checks the checkout and the fixture home. A control test shows that the same tools write `+__pycache__+`, `.pytest_cache` and `.ruff_cache` into the checkout without the variables, so the test can detect a regression
+|Undeclared goldens unchanged |met |golden diff; `test_declaring_nothing_keeps_every_undeclared_entry` now compares the whole settings apart from `allowRead`
+|Documentation and the FTR S7 line in step |met |Developer Guide (hook output, the one-commit adoption block, the qualification branch, the policy, the limits, the live assumptions); Operator Manual ch01, ch03 and ch05; the technical model; the FTR S7 line names the live assumption
+|No file outside scope; `.wfc/config.yaml` untouched; S8 not started |met |all 13 paths are in the task's areas; no release notes
+|Existing suite green; lint, docs-render, task-check |gate |Coordinator-trusted evidence; not runnable here
+|===
+
+[[observations]]
+== Observations (non-blocking)
+
+. *Live assumption.* The test helper `_readable` restates Claude's
+  `denyRead`/`allowRead` precedence as the generated settings express it. It
+  does not exercise Claude's real sandbox. The real Claude Hop on the
+  qualification branch must confirm the four points the Developer Guide
+  lists: no prompt for `make test` and `make lint`, the venv and the bundle
+  readable, no ignored-state stop, and which tests fail only because of the
+  sandbox.
+. *Work-area spelling.* Under `direct`, `{work}` resolves to the adapter's
+  short `/tmp` symlink, so `PYTHONPYCACHEPREFIX` and `RUFF_CACHE_DIR` name
+  paths through that symlink, while `allowWrite` names the real area. `TMPDIR`
+  already relies on the same symlink, so this adds no new failure mode. The
+  live Hop confirms it with the rest.
+. *Hook canonicalization.* `pwd -P` also canonicalizes `WFC_TEST_INPUTS` and
+  the `PATH` prefix for configurations without a declaration. This only
+  matters when the bundle or scratch path contains a symlink. It is
+  harmless: the hook is development tooling, and `prepare-checkout` already
+  resolves the prefix.
+. *Base interpreter under the home directory.* A pyenv- or uv-managed base
+  interpreter under `~/` stays unreadable under `direct`. The candidate
+  documents this as part of the operator's environment rather than widening
+  `allowRead`. That is the right minimal choice under `boundary-modes`.
+. *Sandbox-only test failures.* The Worker reports that adapter-conformance
+  and real-`bwrap` tests fail inside a Claude `direct` Hop (`EROFS` on the
+  real `/tmp`; nested `bwrap`). This is correctly left to the gates without
+  any relaxation; the Developer Guide tells a Worker how to read such
+  failures.
