@@ -1,0 +1,415 @@
+"""Golden baseline of today's launch (S1 of FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION).
+
+The instrument of AC-1 ("declaring nothing changes nothing") for every later
+slice: the `bwrap` argument vectors of the launcher's prepare path, the
+generated Claude settings, and the composed environments of both adapters in
+both boundary modes, captured deterministically and without a real provider or
+a real `bwrap`, and compared with the checked-in expected data in
+``tests/fixtures/launch_baseline/golden.json``. A deliberate behaviour change
+edits that file by hand in the same change, so the diff shows exactly what
+moved; nothing here regenerates it.
+
+Normalized, and only these, because they are volatile or host-specific:
+
+* the test's temporary root directory -> ``<root>``;
+* the random suffix of the Coordinator's staging directory
+  (``wfc-boundary-staging-<random>``);
+* the started-signal pipe's descriptor number in an adapter launch
+  (``<status-fd>``; asserted equal to the one descriptor passed to the
+  process);
+* the generated system view, which depends on the host's ``/bin``/``/lib``
+  layout and ``/etc`` entries (``<system-view>``; asserted equal to
+  ``execution_boundary._system_view_args()`` on this host, and pinned itself
+  for two fixed host layouts by
+  `test_generated_system_view_matches_the_golden_for_fixed_host_layouts`);
+* the Claude ``--json-schema`` value (``<structured-result-schema>``; asserted
+  byte-equal to the canonical serialization of
+  `structured_result_envelope_schema` for the invocation, which the schema's
+  own tests pin).
+
+`bwrap` is never executed: `shutil.which` is pointed at a fake executable and
+each adapter's `subprocess` is replaced by a recorder. The short Claude
+``TMPDIR`` root is redirected below the temporary root after its literal
+value (``/tmp``) is pinned. Codex's environment is recorded as ``null``:
+today it passes no ``env`` and inherits the launch environment, which D5
+replaces only in S3.
+"""
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+import types
+from dataclasses import replace
+from pathlib import Path, PurePosixPath
+from unittest.mock import patch
+
+import pytest
+
+from workflow_coordinator import claude_adapter as claude_adapter_module
+from workflow_coordinator import codex_adapter as codex_adapter_module
+from workflow_coordinator import execution_boundary
+from workflow_coordinator.adapter import ROUTING_RESULT_ENVELOPE_CONTRACT, AgentExecutionRequest, Invocation
+from workflow_coordinator.claude_adapter import ClaudeCliAdapter
+from workflow_coordinator.codex_adapter import CodexCliAdapter
+from workflow_coordinator.execution_launcher import (
+    BoundaryGrant, LaunchPlan, automatic_provider_executable_paths, derive_boundary_grant, finish, prepare,
+)
+from workflow_coordinator.resource_plan import (
+    Access, EnvironmentPlan, ResourceClass, resolve_resource_plan,
+)
+from workflow_coordinator.structured_result_schema import structured_result_envelope_schema
+
+GOLDEN = Path(__file__).resolve().parents[1] / "fixtures" / "launch_baseline" / "golden.json"
+INVOCATION = Invocation("RUN-GOLDEN", "H001", "INV-GOLDEN")
+PROMPT = "make the bounded change"
+ROUTES = ("broad_review",)
+SCOPE = ("src", "README.md", "docs/new/page.adoc")
+LAUNCHER_STATUS_FD = 9
+LAUNCHER_COMMAND = ("/opt/provider/bin/provider", "--flag")
+_STAGING = re.compile(re.escape(execution_boundary.STAGING_PREFIX) + r"[^/]+")
+
+
+def _golden() -> dict:
+    return json.loads(GOLDEN.read_text(encoding="utf-8"))
+
+
+def _layout(root: Path) -> dict[str, Path]:
+    """The fixed host constellation every case is built from."""
+    repo = root / "repo"
+    (repo / ".git").mkdir(parents=True)
+    (repo / "README.md").write_text("readme\n")
+    (repo / "src").mkdir()
+    (repo / "src" / "module.py").write_text("value = 1\n")
+    (repo / "docs").mkdir()
+    (repo / "docs" / "guide.adoc").write_text("= Guide\n")
+    worktree = root / "worktree"
+    worktree.mkdir()
+    (worktree / ".git").write_text("gitdir: /elsewhere/.git/worktrees/worktree\n")
+    channel = root / "channel"
+    channel.mkdir()
+    host = root / "host"
+    (host / "opt").mkdir(parents=True)
+    (host / "opt" / "tool").write_bytes(b"\x7fELF fake tool")
+    real = host / "lib" / "provider-1.0" / "provider"
+    real.parent.mkdir(parents=True)
+    real.write_bytes(b"\x7fELF fake provider")
+    real.chmod(0o755)
+    (host / "bin").mkdir()
+    (host / "bin" / "provider").symlink_to("../lib/provider-1.0/provider")
+    (host / "auth.json").write_text("{}")
+    bwrap = root / "fake-bin" / "bwrap"
+    bwrap.parent.mkdir()
+    bwrap.write_text("#!/bin/sh\nexit 99\n")
+    bwrap.chmod(0o755)
+    for name in ("coordinator-tmp", "ambient", "short", "scratch"):
+        (root / name).mkdir()
+    return {
+        "repo": repo, "worktree": worktree, "channel": channel, "auth": host / "auth.json",
+        "tool": host / "opt" / "tool", "provider": host / "bin" / "provider", "bwrap": bwrap,
+        "coordinator_tmp": root / "coordinator-tmp", "ambient": root / "ambient", "short": root / "short",
+        "scratch": root / "scratch",
+    }
+
+
+def _isolate(monkeypatch: pytest.MonkeyPatch, paths: dict[str, Path]) -> None:
+    """No real bwrap, no real /tmp, no ambient environment leaking in."""
+    real_which = shutil.which
+    monkeypatch.setattr(
+        shutil, "which", lambda name, *a, **k: str(paths["bwrap"]) if name == "bwrap" else real_which(name, *a, **k))
+    monkeypatch.setattr(execution_boundary.tempfile, "tempdir", str(paths["coordinator_tmp"]))
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    monkeypatch.setenv("HOME", "/home/example")
+    monkeypatch.setenv("USER", "example")
+    monkeypatch.setenv("LANG", "C.UTF-8")
+    monkeypatch.setenv("UNRELATED_SECRET", "never-copied")
+    monkeypatch.setenv("WFC_CLAUDE_EXTRA_ENV_NAMES", "EXTRA_ONE,MISSING_NAME")
+    monkeypatch.setenv("EXTRA_ONE", "extra-value")
+    monkeypatch.delenv("MISSING_NAME", raising=False)
+    for name in ("TMPDIR", "TMP", "TEMP"):
+        monkeypatch.setenv(name, str(paths["ambient"]))
+    monkeypatch.setattr(claude_adapter_module, "_SHORT_TMP_ROOT", paths["short"])
+
+
+def _text(value: str, root: Path) -> str:
+    return _STAGING.sub(execution_boundary.STAGING_PREFIX + "<random>", value.replace(str(root), "<root>"))
+
+
+def _normalized_argv(argv, root: Path, *, status_fd: int | None = None, schema: str | None = None) -> list[str]:
+    argv = list(argv)
+    if "--dev" in argv:
+        view = execution_boundary._system_view_args()
+        start = argv.index("--dev")
+        assert argv[start:start + len(view)] == view
+        argv[start:start + len(view)] = ["<system-view>"]
+    if status_fd is not None:
+        index = argv.index("--json-status-fd")
+        assert argv[index + 1] == str(status_fd)
+        argv[index + 1] = "<status-fd>"
+    if schema is not None:
+        index = argv.index("--json-schema")
+        assert argv[index + 1] == schema
+        argv[index + 1] = "<structured-result-schema>"
+    return [_text(item, root) for item in argv]
+
+
+# -- the launcher's prepare path ----------------------------------------------
+
+def _launcher_grant(case: str, paths: dict[str, Path]) -> BoundaryGrant:
+    repo = paths["repo"]
+    cases = {
+        "read_only_repository": {},
+        "writable_directory": {"writable_repository_paths": ("src",)},
+        "writable_file": {"writable_repository_paths": ("README.md",)},
+        "creation_grant": {"creatable_repository_paths": ("docs/new/page.adoc",)},
+        "provider_channel_read_only": {"provider_channel": paths["channel"]},
+        "provider_channel_writable": {"provider_channel": paths["channel"], "provider_channel_writable": True},
+        "external_scratch": {"external_scratch": paths["scratch"]},
+        "provider_executables": {
+            "provider_executable_paths": (paths["tool"],),
+            "provider_executable_automatic_paths": automatic_provider_executable_paths(paths["provider"]),
+        },
+        "authentication_path": {"readable_host_paths": (paths["auth"],)},
+        "tmp_size": {"tmp_size_bytes": 64 * 1024 * 1024},
+    }
+    if case == "git_file":
+        return BoundaryGrant(mode="bubblewrap", repository=paths["worktree"])
+    return BoundaryGrant(mode="bubblewrap", repository=repo, **cases[case])
+
+
+LAUNCHER_CASES = (
+    "read_only_repository", "writable_directory", "writable_file", "creation_grant",
+    "provider_channel_read_only", "provider_channel_writable", "external_scratch", "provider_executables",
+    "authentication_path", "tmp_size", "git_file",
+)
+
+
+def capture_launcher(case: str, root: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
+    paths = _layout(root)
+    _isolate(monkeypatch, paths)
+    plan = LaunchPlan(
+        _launcher_grant(case, paths), LAUNCHER_COMMAND, None, {"PATH": "/usr/bin"}, status_fd=LAUNCHER_STATUS_FD)
+    prepared = prepare(plan)
+    try:
+        return {
+            "argv": _normalized_argv(prepared.argv, root),
+            "cwd": prepared.cwd,
+            "environment": dict(prepared.environment),
+            "boundary": prepared.boundary,
+            "staged": prepared.staging is not None,
+        }
+    finally:
+        assert finish(prepared) == ()
+
+
+@pytest.mark.parametrize("case", LAUNCHER_CASES)
+def test_bubblewrap_argv_matches_the_golden(case: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    assert capture_launcher(case, tmp_path, monkeypatch) == _golden()["launcher"][case]
+
+
+def test_every_golden_launcher_case_is_exercised():
+    assert tuple(_golden()["launcher"]) == LAUNCHER_CASES
+
+
+def test_generated_system_view_matches_the_golden_for_fixed_host_layouts():
+    """The one host-dependent part of the argv, pinned for two fixed host
+    layouts instead of the test host's own."""
+    golden = _golden()["system_view"]
+    layouts = {
+        "merged_usr": ({"/bin": "usr/bin", "/sbin": "usr/sbin", "/lib": "usr/lib", "/lib64": "usr/lib64"},
+                       {"/usr", *execution_boundary.GENERATED_ETC_READONLY}),
+        "split_usr_without_lib64_and_certs": (
+            {}, {"/usr", "/bin", "/sbin", "/lib", "/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf",
+                 "/etc/passwd"}),
+    }
+    assert set(golden) == set(layouts)
+    for name, (links, present) in layouts.items():
+        with patch.object(execution_boundary.os.path, "islink", lambda path: path in links), \
+                patch.object(execution_boundary.os.path, "exists", lambda path: path in links or path in present), \
+                patch.object(execution_boundary.os, "readlink", lambda path: links[path]):
+            assert execution_boundary._system_view_args() == golden[name], name
+
+
+def test_pinned_constants_match_the_golden():
+    constants = _golden()["constants"]
+    assert {
+        "default_tmp_size_bytes": execution_boundary.DEFAULT_TMP_SIZE_BYTES,
+        "external_scratch_destination": str(execution_boundary.EXTERNAL_SCRATCH_DESTINATION),
+        "generated_etc_readonly": list(execution_boundary.GENERATED_ETC_READONLY),
+        "git_file_mask_source": execution_boundary.GIT_FILE_MASK_SOURCE,
+        "staging_prefix": execution_boundary.STAGING_PREFIX,
+        "claude_short_tmp_root": str(claude_adapter_module._SHORT_TMP_ROOT),
+    } == constants
+
+
+# -- both adapters, both modes ------------------------------------------------
+
+class _Recorder:
+    """Stands in for ``subprocess`` inside one adapter module."""
+
+    PIPE = subprocess.PIPE
+    TimeoutExpired = subprocess.TimeoutExpired
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[tuple[str, ...], dict]] = []
+
+    def Popen(self, argv, **kwargs):  # noqa: N802 -- mirrors subprocess.Popen
+        self.calls.append((tuple(argv), kwargs))
+        return types.SimpleNamespace(pid=0, returncode=0, communicate=lambda *a, **k: ("", ""))
+
+
+def _request(repository: Path) -> AgentExecutionRequest:
+    return AgentExecutionRequest(
+        INVOCATION, PROMPT, repository, ROUTING_RESULT_ENVELOPE_CONTRACT, 30, permitted_routes=ROUTES)
+
+
+def _adapter_grant(adapter: str, mode: str, paths: dict[str, Path]) -> BoundaryGrant:
+    """As `operator.py`'s per-Hop dispatch frame derives it."""
+    return derive_boundary_grant(
+        mode=mode, repository=paths["repo"], authorized_scope=SCOPE,
+        provider_channel=paths["channel"], provider_channel_writable=(adapter == "codex_cli"),
+        authentication_path=paths["auth"], automatic_provider_executable=paths["provider"],
+    )
+
+
+ADAPTER_CASES = ("claude_cli/direct", "claude_cli/bubblewrap", "codex_cli/direct", "codex_cli/bubblewrap")
+
+
+def capture_adapter(case: str, root: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
+    adapter, mode = case.split("/")
+    paths = _layout(root)
+    _isolate(monkeypatch, paths)
+    grant = _adapter_grant(adapter, mode, paths)
+    recorder = _Recorder()
+    module = claude_adapter_module if adapter == "claude_cli" else codex_adapter_module
+    monkeypatch.setattr(module, "subprocess", recorder)
+    if adapter == "claude_cli":
+        instance = ClaudeCliAdapter(paths["channel"], model="claude-model", reasoning_effort="high",
+                                    executable=str(paths["provider"]), boundary=grant)
+    else:
+        instance = CodexCliAdapter(paths["channel"], model="codex-model", reasoning_effort="high",
+                                   executable=str(paths["provider"]), boundary=grant)
+    instance.execute(_request(paths["repo"]))
+    [(argv, kwargs)] = recorder.calls
+    status_fd = kwargs["pass_fds"][0] if kwargs["pass_fds"] else None
+    schema = None
+    if adapter == "claude_cli":
+        request = _request(paths["repo"])
+        schema = json.dumps(structured_result_envelope_schema(
+            request.invocation, request.contract_version, request.result_contract_kind,
+            permitted_routes=request.permitted_routes, finding_authority=request.finding_authority,
+        ), separators=(",", ":"), sort_keys=True)
+    environment = kwargs.get("env")
+    captured = {
+        "argv": _normalized_argv(argv, root, status_fd=status_fd, schema=schema),
+        "cwd": None if kwargs.get("cwd") is None else _text(str(kwargs["cwd"]), root),
+        "environment": None if environment is None else {
+            name: _text(value, root) for name, value in environment.items()},
+        "pass_fds": ["<status-fd>"] if status_fd is not None else [],
+    }
+    if adapter == "claude_cli":
+        settings = json.loads((paths["channel"] / "claude-closed-settings.json").read_text())
+        captured["settings"] = json.loads(_text(json.dumps(settings), root))
+    return captured
+
+
+@pytest.mark.parametrize("case", ADAPTER_CASES)
+def test_adapter_launch_matches_the_golden(case: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    assert capture_adapter(case, tmp_path, monkeypatch) == _golden()["adapters"][case]
+
+
+def test_every_golden_adapter_case_is_exercised():
+    assert tuple(_golden()["adapters"]) == ADAPTER_CASES
+
+
+def test_codex_inherits_the_launch_environment_today():
+    """Recorded as it is (D5 changes it only in S3): no ``env`` reaches
+    ``Popen``, so the child sees the whole launch environment."""
+    for case in ("codex_cli/direct", "codex_cli/bubblewrap"):
+        assert _golden()["adapters"][case]["environment"] is None
+
+
+# -- the resource plan describes the captured launch and changes nothing ----
+
+def _claude_environment(scratch_for_child: str) -> EnvironmentPlan:
+    return EnvironmentPlan(
+        passed_names=("PATH", "HOME", "USER", "LANG", "EXTRA_ONE", "MISSING_NAME"),
+        assigned=(("TMPDIR", scratch_for_child), ("TMP", scratch_for_child), ("TEMP", scratch_for_child)),
+    )
+
+
+def _plan_inputs(case: str, paths: dict[str, Path]):
+    adapter, mode = case.split("/")
+    grant = _adapter_grant(adapter, mode, paths)
+    if adapter == "codex_cli":
+        return adapter, grant, EnvironmentPlan(inherits_launch_environment=True), None
+    token = ClaudeCliAdapter._invocation_token(_request(paths["repo"]))
+    work_area = paths["ambient"] / f"wfc-claude-{token}"
+    child = "/tmp/s" if mode == "bubblewrap" else str(paths["short"] / f"wfc-claude-{token}")
+    return adapter, grant, _claude_environment(child), work_area
+
+
+@pytest.mark.parametrize("case", ADAPTER_CASES)
+def test_resource_plan_describes_the_captured_launch(case: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    captured = capture_adapter(case, tmp_path, monkeypatch)
+    paths = _layout_paths(tmp_path)
+    adapter, grant, environment, work_area = _plan_inputs(case, paths)
+    plan = resolve_resource_plan(adapter=adapter, grant=grant, environment=environment, work_area=work_area)
+    assert plan.adapter == adapter and plan.mode == grant.mode
+    if environment.inherits_launch_environment:
+        assert captured["environment"] is None
+    else:
+        launch = {"PATH", "HOME", "USER", "LANG", "EXTRA_ONE"}
+        expected = {name for name in environment.passed_names if name in launch}
+        expected |= {name for name, _ in environment.assigned}
+        assert set(captured["environment"]) == expected
+        for name, value in environment.assigned:
+            assert captured["environment"][name] == _text(value, tmp_path)
+    [credential] = plan.of_class(ResourceClass.CREDENTIAL)
+    assert credential.path == PurePosixPath(str(paths["auth"])) and credential.access is Access.READ_ONLY
+    if grant.mode == "direct":
+        return
+    argv = captured["argv"]
+    triples = {tuple(argv[index:index + 3]) for index in range(len(argv) - 2)}
+    for resource in plan.resources:
+        if resource.path is None or resource.resource_class in (
+                ResourceClass.CREATION_GRANT, ResourceClass.SCOPE_GRANT, ResourceClass.PROVIDER_EXECUTABLE):
+            continue
+        flag = "--bind" if resource.access is Access.WRITABLE else "--ro-bind"
+        destination = resource.destination or resource.path
+        assert (flag, _text(str(resource.path), tmp_path), _text(str(destination), tmp_path)) in triples, resource
+    for resource in plan.of_class(ResourceClass.PROVIDER_EXECUTABLE):
+        assert _text(str(resource.path), tmp_path) in argv
+
+
+def _layout_paths(root: Path) -> dict[str, Path]:
+    """The `_layout` names without creating anything (already created)."""
+    host = root / "host"
+    return {
+        "repo": root / "repo", "channel": root / "channel", "auth": host / "auth.json",
+        "provider": host / "bin" / "provider", "ambient": root / "ambient", "short": root / "short",
+    }
+
+
+@pytest.mark.parametrize("case", ("writable_file", "provider_executables", "authentication_path"))
+def test_a_carried_resource_plan_changes_no_launch(case: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """AC-1 for S1: `LaunchPlan.resources` is carried and read by no prepare
+    path."""
+    paths = _layout(tmp_path)
+    _isolate(monkeypatch, paths)
+    grant = _launcher_grant(case, paths)
+    plan = resolve_resource_plan(adapter="codex_cli", grant=grant, environment=EnvironmentPlan())
+    without = LaunchPlan(grant, LAUNCHER_COMMAND, None, {"PATH": "/usr/bin"}, status_fd=LAUNCHER_STATUS_FD)
+    carried = replace(without, resources=plan)
+    first = prepare(without)
+    second = prepare(carried)
+    try:
+        assert _normalized_argv(first.argv, tmp_path) == _normalized_argv(second.argv, tmp_path)
+        assert (first.cwd, first.environment, first.boundary) == (second.cwd, second.environment, second.boundary)
+        direct = replace(carried, grant=BoundaryGrant(mode="direct", repository=paths["repo"]))
+        assert prepare(direct) == prepare(replace(direct, resources=None))
+    finally:
+        finish(first)
+        finish(second)
+    assert LaunchPlan(grant, LAUNCHER_COMMAND, None).resources is None

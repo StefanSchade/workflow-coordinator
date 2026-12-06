@@ -44,10 +44,15 @@ import stat
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Mapping, Sequence
+from typing import TYPE_CHECKING, Mapping, Sequence
 
 from . import execution_boundary
 from .execution_boundary import BoundaryConfigurationError, Mount, MountMode
+
+if TYPE_CHECKING:
+    # `resource_plan` imports this module at run time; the annotation alone
+    # needs the name.
+    from .resource_plan import ResourcePlan
 
 DIRECT = "direct"
 BUBBLEWRAP = "bubblewrap"
@@ -115,6 +120,12 @@ class LaunchPlan:
     adapter itself opens the pipe, immediately before this plan is built.
     ``prepare_bubblewrap`` requires it; ``prepare_direct`` ignores it, since
     a direct launch has no bwrap process to prove started.
+
+    ``resources`` is the invocation's `resource_plan.ResourcePlan`, a
+    description of what this launch consists of. ``None`` by default and,
+    in slice S1 of `FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION`, read by no
+    ``prepare`` path: carrying a plan changes no argument, setting or
+    environment.
     """
 
     grant: BoundaryGrant
@@ -122,6 +133,7 @@ class LaunchPlan:
     cwd: Path | None
     environment: Mapping[str, str] | None = None
     status_fd: int | None = None
+    resources: ResourcePlan | None = None
 
 
 @dataclass(frozen=True)
