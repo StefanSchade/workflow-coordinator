@@ -54,7 +54,9 @@ class MountMode(Enum):
 
 
 # Fixed, short destination for the one caller-designated external scratch
-# bind; nested inside the private /tmp tmpfs so it never substitutes for it.
+# bind -- the invocation's work area, for both adapters (S2 of
+# FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION); nested inside the private /tmp
+# tmpfs so it never substitutes for it.
 EXTERNAL_SCRATCH_DESTINATION = PurePosixPath('/tmp/s')
 
 # Default private /tmp tmpfs size cap (256 MiB); see the Operator Manual.
@@ -77,6 +79,7 @@ GENERATED_ETC_READONLY: tuple[str, ...] = (
 # mistake as the channel is refused rather than mounted.
 RUN_STATE_FILE_NAMES = frozenset({
     'run.json', 'checkpoint.json', 'dispatch.json', 'execution-evidence.json', 'usage.json',
+    'work-areas.json',
 })
 
 # Upper bound on the symlink chain a provider-executable path is followed

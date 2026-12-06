@@ -13,9 +13,10 @@ endif::[]
 `run_json_sha256` it projects, so a later rewrite of `run.json` cannot silently
 become new predecessor truth) and `execution-evidence.json` (append-only rows,
 each append preserving all predecessors). `operator.py` additionally writes
-`operator-plan.json` and `operator-summary.json` at the state root, and bounded
+`operator-plan.json` and `operator-summary.json` at the state root, bounded
 per-invocation provider diagnostics when a transport outcome exists without an
-accepted result.
+accepted result, and `work-areas.json` in the Run root: one record per
+released or swept work area (<<work-areas>>).
 
 `persistence.py` also provides the dispatch-marker mechanism:
 `recover_uncertain_dispatch` conservatively charges a marked Hop, never replays
@@ -68,13 +69,88 @@ Read,Glob,Grep,Edit,Write,Bash --permission-mode acceptEdits
 --permission-prompts none --no-session-persistence`, with a generated settings
 file enabling the provider sandbox (`failIfUnavailable: true`,
 `allowUnsandboxedCommands: false`), denying reads of `~/`, allowing reads of the
-repository and an invocation-scoped scratch directory, allowing writes only to
-that scratch, setting `network.allowedDomains` to the empty list and denying
+repository and the invocation's work area (<<work-areas>>), allowing writes only
+to that area, setting `network.allowedDomains` to the empty list and denying
 `WebFetch`/`WebSearch`. It also constructs a short, invocation-scoped `TMPDIR`
-symlink because Claude Code derives AF_UNIX socket paths from `TMPDIR` and the
-108-byte `sun_path` limit would otherwise break its Bash sandbox bridge. The
-environment is reduced to `PATH`, `HOME`, `USER`, `LANG` plus an explicit,
-validated allowlist.
+symlink to the area because Claude Code derives AF_UNIX socket paths from
+`TMPDIR` and the 108-byte `sun_path` limit would otherwise break its Bash
+sandbox bridge; under `boundary: bubblewrap` `TMPDIR` names the area's view
+destination `/tmp/s` instead. The environment is reduced to `PATH`, `HOME`,
+`USER`, `LANG` plus an explicit, validated allowlist.
+
+[[work-areas]]
+=== Per-invocation work areas
+
+Each provider invocation that references one gets a Coordinator-owned,
+host-disk work area (slice S2 of
+link:{tech-docs}/backlog/FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION.adoc#target-work-areas[the
+controlled development execution record]): Claude in both boundary modes,
+Codex under `boundary: bubblewrap` only, where it appears writable at `/tmp/s`;
+Codex under `direct` gets none, because handing it a path there would change
+its environment composition, which slice S3 owns. The mechanism is in
+`execution_launcher.py`; `operator.py`'s dispatch frame owns the lifecycle
+through `_WorkAreaScope`, which stands in for the adapter as the execution
+port.
+
+* *Location.* The area is `<root>/wfc-claude-<token>` or
+  `<root>/wfc-codex-<token>`, the token being the 16-hex hash of Run, Hop and
+  invocation id. `<root>` is the existing Claude scratch location: the
+  Coordinator's own `TMPDIR`/`TMP`/`TEMP` (normally the prepared checkout's
+  `scratch/tmp`), else the platform default, and `~/.wfc-claude-scratch`
+  when that resolves to `/tmp` itself. The area lies directly in that root,
+  so it is never the gates' `TMPDIR` nor contains it; one overlapping the
+  repository, the Run state, the provider channel or the credential path is
+  refused before the provider starts.
+* *Creation.* Just before the provider call: an exclusive `flock` on the
+  sibling `<name>.lock` file, then a plain `mkdir` of an owner-only (0700)
+  directory. Any existing entry of the name is refused, never reused or
+  adopted; a world-writable root without the sticky bit is refused. Every
+  invocation -- Worker, Reviewer, correction, resumed -- has a fresh id and
+  therefore its own area.
+* *Removal.* As soon as the provider call returns or raises, before
+  `vertical.run_one_hop` reaches the Hop's trusted commit and evidence:
+  descriptor-relative removal that unlinks a symlink and never follows it,
+  makes an owned directory the agent made unreadable owner-accessible first,
+  and refuses an area that is no longer an owned real directory resolving
+  directly inside the root. The lock file goes last.
+* *Evidence.* No evidence environment may name an area: every prepared
+  evidence command's environment and the Coordinator's own are checked for
+  the area's path and name before the provider starts and again after
+  removal (`evidence.refuse_work_area_references`).
+* *Fail closed.* A failure to create or place the area is a not-started
+  refusal. A failure to remove it, or a reference found afterwards, ends
+  the Hop as an uncertain dispatch with the named error in the invocation
+  diagnostics, before any evidence; the lock file stays for the sweep.
+* *Sweep.* Every engine start on the production path -- a fresh run and
+  every `--continue-existing` continuation, which resume, the mechanical and
+  pending-Hop recoveries and a budget extension all use -- first removes
+  the areas whose lock file is no longer held, before a pending-Hop
+  completion's evidence. Only entries this mechanism created (a lock file
+  owned by the user and named like an area) are candidates; a live area, a
+  foreign directory of the same pattern and anything else in the shared root
+  are left alone; at most 100,000 root entries are examined. A leftover that
+  cannot be removed safely refuses the start by name. A pending-Hop
+  completion invokes no provider and creates no area.
+* *Budgets and diagnostics.* At removal the area is measured once with a
+  walk that never follows a symlink and examines at most 1,000,000 entries
+  (or one more than the file budget, if larger): bytes (apparent size of
+  every non-directory entry), files (entries of every kind, each an inode),
+  and the bytes and inodes available on the root's filesystem (`statvfs`).
+  A capped or partially unreadable walk reports lower bounds and says so.
+  The budgets are operator inputs, `WFC_WORK_AREA_MAX_BYTES` (default 4 GiB)
+  and `WFC_WORK_AREA_MAX_FILES` (default 250,000), each a positive decimal
+  integer read from the engine's environment; anything else is refused before
+  dispatch. An exceeded budget is *reported, not prevented*: the result is
+  recorded in `work-areas.json` and as one diagnostics line of the
+  invocation (in a non-convergence Run's `execution-evidence.json` row, the
+  operator summary's `provider` block and the invocation diagnostics), and
+  nothing is truncated or stopped. WFC enforces
+  no storage bound for a host-disk area; the only enforced limits are the
+  private `/tmp` tmpfs cap under `bubblewrap` (256 MiB) and the Hop timeout.
+
+An adapter used outside the dispatch frame (no area on its grant) provisions
+and removes its own through the same functions: Claude in both modes, Codex
+under `bubblewrap`.
 
 `RunExecutionConfiguration` selects the adapter, model and reasoning effort
 for each Hop using its phase in a v2 envelope and its role in a v1 envelope.

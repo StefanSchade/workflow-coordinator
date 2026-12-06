@@ -6,9 +6,10 @@ Slice S1 describes today's launch and changes none of it.
 `resolve_resource_plan` reads only values the launcher and the adapters
 already hold -- the `BoundaryGrant` (mode, repository, scope and creation
 grants, provider channel, provider executables, authentication path, external
-scratch, private ``/tmp`` size), the adapter kind, the adapter's invocation
-scratch and its environment composition -- and names what one invocation
-consists of: the existing categories (system view, repository, scope and
+scratch, private ``/tmp`` size), the adapter kind, the invocation's work area
+(since S2 created by the Coordinator; `work_area_required` says which
+launches reference one) and the environment composition -- and names what
+one invocation consists of: the existing categories (system view, repository, scope and
 creation grants, private ``/tmp``, provider channel, provider executables)
 alongside the record's classes (toolchain, dependency store, work area,
 provider state, credential, development environment).
@@ -261,21 +262,37 @@ def _overlaps(path: PurePosixPath, other: PurePosixPath) -> bool:
     return path == other or path in other.parents or other in path.parents
 
 
+def work_area_required(adapter: str, mode: str) -> bool:
+    """Whether a launch of ``adapter`` under ``mode`` references a work area.
+
+    Claude names it in its settings and its ``TMPDIR`` in both modes; Codex
+    sees it only as the ``/tmp/s`` bind under ``bubblewrap``. Codex under
+    ``direct`` gets none, because the only way to hand it a path there would
+    change its environment composition, which slice S3 owns."""
+    if adapter not in ADAPTER_KINDS:
+        raise ResourcePlanError(f"unknown adapter kind: {adapter!r}")
+    if mode not in BOUNDARY_MODES:
+        raise ResourcePlanError(f"unrecognised boundary mode: {mode!r}")
+    return adapter == CLAUDE_CLI or mode == BUBBLEWRAP
+
+
 def resolve_resource_plan(
     *,
     adapter: str,
     grant: BoundaryGrant,
     environment: EnvironmentPlan,
     work_area: object | None = None,
+    coordinator_work_area: object | None = None,
 ) -> ResourcePlan:
     """Describe one invocation's launch as a `ResourcePlan`; pure.
 
     ``grant`` is the invocation's `BoundaryGrant` as the adapter launches
-    it. ``work_area`` is the adapter's invocation scratch (the Claude
-    adapter's real scratch directory, under either mode); a grant's own
-    ``external_scratch`` names the same directory under ``bubblewrap``, and
-    the two must agree. ``environment`` is the adapter's environment
-    composition.
+    it. ``work_area`` is a scratch the adapter provisioned for itself (used
+    outside the Coordinator's dispatch frame); ``coordinator_work_area`` is
+    the area the Coordinator created for the invocation (S2), described with
+    `Origin.COORDINATOR`. At most one of the two is given. A grant's own
+    ``external_scratch`` names the same directory, and they must agree.
+    ``environment`` is the adapter's environment composition.
 
     Under ``direct`` a launch reads nothing from the grant but the
     repository, so a direct grant carrying a view-only category (scope or
@@ -307,6 +324,12 @@ def resolve_resource_plan(
     channel = None if grant.provider_channel is None else canonical_path(
         grant.provider_channel, what="provider channel")
 
+    if work_area is not None and coordinator_work_area is not None:
+        raise ResourcePlanError(
+            "a work area is either the adapter's own or the Coordinator's, never both")
+    work_area_origin = Origin.ADAPTER if coordinator_work_area is None else Origin.COORDINATOR
+    if coordinator_work_area is not None:
+        work_area = coordinator_work_area
     scratch = None if work_area is None else canonical_path(work_area, what="work area")
     if grant.external_scratch is not None:
         granted = canonical_path(grant.external_scratch, what="external scratch")
@@ -347,7 +370,7 @@ def resolve_resource_plan(
                          for path in automatic if path not in explicit)
     if scratch is not None:
         resources.append(Resource(
-            ResourceClass.WORK_AREA, scratch, Access.WRITABLE, Origin.ADAPTER,
+            ResourceClass.WORK_AREA, scratch, Access.WRITABLE, work_area_origin,
             EXTERNAL_SCRATCH_DESTINATION if mode == BUBBLEWRAP else None))
     resources.extend(Resource(ResourceClass.CREDENTIAL, path, Access.READ_ONLY, Origin.OPERATOR)
                      for path in credentials)

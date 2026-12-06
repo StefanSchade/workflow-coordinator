@@ -35,14 +35,31 @@ commit stay independently verified. The Coordinator calls them before
 `derive_boundary_grant`, so the derived grant sees the prepared
 constellation -- which makes an absent artifact's directory grant narrower
 (its own parent instead of a higher ancestor), never broader.
+
+The per-invocation *work area* (slice S2 of
+`docs/backlog/FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION.adoc`,
+<<target-work-areas>>, D3) is the second filesystem effect owned here:
+`create_work_area` makes a fresh, exclusive, owner-only host-disk directory
+for one invocation under `work_area_root`, `release_work_area` measures it
+(bytes, entries, inode availability; a capped walk) and removes it without
+following a symlink, and `sweep_work_areas` removes what an earlier,
+interrupted process left behind -- only entries this mechanism created,
+recognised by their lock file, and never one whose owner is still alive.
+The Coordinator's dispatch frame (`operator.py`) owns the lifecycle; an
+adapter used outside it provisions its own area through the same functions.
+Budgets are configured limits that are measured and reported; nothing here
+enforces a storage bound.
 """
 from __future__ import annotations
 
+import fcntl
+import hashlib
 import json
 import os
+import re
 import stat
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Mapping, Sequence
 
@@ -67,6 +84,12 @@ class BoundaryGrant:
     mount kind outside the repository beyond the external scratch root and
     the provider channel, both carried on their own dedicated fields, so
     this must stay empty here -- ``prepare_bubblewrap`` refuses otherwise.
+
+    ``external_scratch`` is the invocation's work area (S2): set by the
+    Coordinator's dispatch frame once it has created the area, in either
+    mode, and bound at ``/tmp/s`` under ``bubblewrap``. ``None`` means the
+    Coordinator provided none; an adapter used outside the dispatch frame
+    then provisions its own through `create_work_area`.
 
     ``creatable_repository_paths`` are creation grants: repository files
     that do not exist yet and may be created exactly at that path (with any
@@ -815,3 +838,489 @@ def finish(prepared: PreparedLaunch | None) -> tuple[str, ...]:
         return execution_boundary.carry_back(prepared.staging)
     finally:
         execution_boundary.discard_staging(prepared.staging.root)
+
+
+# -- Per-invocation work areas (FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION, S2) --
+#
+# Under ``bubblewrap`` the area is bound at the existing external-scratch
+# destination, `execution_boundary.EXTERNAL_SCRATCH_DESTINATION` (``/tmp/s``),
+# for both adapters.
+
+# The root is the existing Claude scratch location (FD-08): the Coordinator's
+# own TMPDIR, which `wfc prepare-checkout` makes the checkout's private
+# ``scratch/tmp``. A root that resolves to the short ``/tmp`` root the Claude
+# adapter's ``TMPDIR`` symlinks live in is replaced by this fallback, so a
+# symlink and its target never coincide.
+WORK_AREA_SHORT_ROOT = Path("/tmp")
+WORK_AREA_FALLBACK_ROOT = Path.home() / ".wfc-claude-scratch"
+
+# One name prefix per adapter kind; Claude's is the historical scratch name.
+WORK_AREA_PREFIXES: Mapping[str, str] = {"claude_cli": "wfc-claude", "codex_cli": "wfc-codex"}
+WORK_AREA_LOCK_SUFFIX = ".lock"
+_WORK_AREA_NAME = re.compile(r"(?:wfc-claude|wfc-codex)-[0-9a-f]{16}")
+
+# Defaults of the configured budgets, which are measured and reported, never
+# enforced; the operator overrides them with WFC_WORK_AREA_MAX_BYTES and
+# WFC_WORK_AREA_MAX_FILES. The scan limit caps the entries one diagnostic walk
+# examines; the sweep limit caps the root entries one sweep examines.
+DEFAULT_WORK_AREA_MAX_BYTES = 4 * 1024 * 1024 * 1024
+DEFAULT_WORK_AREA_MAX_FILES = 250_000
+WORK_AREA_SCAN_LIMIT = 1_000_000
+WORK_AREA_SWEEP_LIMIT = 100_000
+
+
+class WorkAreaError(OSError):
+    """Named refusal: a work area cannot be created exclusively and safely."""
+
+
+class WorkAreaCleanupError(RuntimeError):
+    """A work area could not be removed. Never ignored: the caller stops
+    before trusted evidence, and the lock file is kept so that a later sweep
+    retries. ``report`` carries what was measured, when anything was."""
+
+    def __init__(self, message: str, report: WorkAreaReport | None = None):
+        super().__init__(message)
+        self.report = report
+
+
+def work_area_root(
+    environ: Mapping[str, str] | None = None, *,
+    short_root: Path = WORK_AREA_SHORT_ROOT, fallback: Path = WORK_AREA_FALLBACK_ROOT,
+) -> Path:
+    """The first nonempty ``TMPDIR``/``TMP``/``TEMP`` of ``environ`` (the
+    process environment by default), else the platform default; ``fallback``
+    when that resolves to ``short_root``. Neither resolved nor created."""
+    values = os.environ if environ is None else environ
+    for name in ("TMPDIR", "TMP", "TEMP"):
+        value = values.get(name)
+        if value:
+            root = Path(value)
+            break
+    else:
+        root = Path(tempfile.gettempdir())
+    if root.resolve() == short_root.resolve():
+        return fallback
+    return root
+
+
+def work_area_token(run_id: str, hop_id: str, invocation_id: str) -> str:
+    """The 16-hex invocation token of every per-invocation scratch name."""
+    return hashlib.sha256(f"{run_id}/{hop_id}/{invocation_id}".encode()).hexdigest()[:16]
+
+
+def work_area_name(adapter: str, run_id: str, hop_id: str, invocation_id: str) -> str:
+    """The area's directory name; unique, since every invocation id is fresh."""
+    try:
+        prefix = WORK_AREA_PREFIXES[adapter]
+    except KeyError:
+        raise WorkAreaError(f"no work area is defined for adapter kind {adapter!r}") from None
+    return f"{prefix}-{work_area_token(run_id, hop_id, invocation_id)}"
+
+
+@dataclass(frozen=True)
+class WorkAreaBudget:
+    """Configured limits that are measured and reported, never enforced."""
+
+    max_bytes: int = DEFAULT_WORK_AREA_MAX_BYTES
+    max_files: int = DEFAULT_WORK_AREA_MAX_FILES
+
+    def __post_init__(self) -> None:
+        for name in ("max_bytes", "max_files"):
+            value = getattr(self, name)
+            if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+                raise ValueError(f"work area budget {name} must be a positive integer")
+
+
+@dataclass
+class WorkArea:
+    """One created area. ``lock_descriptor`` holds an exclusive ``flock`` on
+    the sibling lock file for the area's whole life; a sweep never removes an
+    area whose lock is held. ``None`` once released."""
+
+    root: Path
+    name: str
+    lock_descriptor: int | None = field(default=None, repr=False)
+
+    @property
+    def path(self) -> Path:
+        return self.root / self.name
+
+    @property
+    def lock_path(self) -> Path:
+        return self.root / f"{self.name}{WORK_AREA_LOCK_SUFFIX}"
+
+
+@dataclass(frozen=True)
+class WorkAreaUsage:
+    """What one capped walk saw. ``complete`` is false when the walk reached
+    ``scan_limit`` or could not read a directory; the figures are then lower
+    bounds. Filesystem figures are ``None`` when ``statvfs`` failed."""
+
+    bytes: int
+    files: int
+    complete: bool
+    scan_limit: int
+    filesystem_bytes_available: int | None
+    filesystem_inodes_available: int | None
+    filesystem_inodes_total: int | None
+
+
+@dataclass(frozen=True)
+class WorkAreaReport:
+    """Diagnostics of one released area. ``exceeded`` names the budgets the
+    measured figures are above: reported, nothing was prevented."""
+
+    name: str
+    usage: WorkAreaUsage | None
+    budget: WorkAreaBudget | None
+    exceeded: tuple[str, ...]
+    removed: bool
+    error: str | None = None
+
+    def to_data(self) -> dict[str, object]:
+        usage = self.usage
+        return {
+            "name": self.name,
+            "removed": self.removed,
+            "error": self.error,
+            "bytes": None if usage is None else usage.bytes,
+            "files": None if usage is None else usage.files,
+            "walk_complete": None if usage is None else usage.complete,
+            "walk_limit": None if usage is None else usage.scan_limit,
+            "filesystem": None if usage is None else {
+                "bytes_available": usage.filesystem_bytes_available,
+                "inodes_available": usage.filesystem_inodes_available,
+                "inodes_total": usage.filesystem_inodes_total,
+            },
+            "budget": None if self.budget is None else {
+                "max_bytes": self.budget.max_bytes, "max_files": self.budget.max_files,
+            },
+            "budget_exceeded": list(self.exceeded),
+            "budget_enforced": False,
+        }
+
+    def summary_line(self) -> str:
+        """The one operator-visible diagnostics line of this area."""
+        usage = self.usage
+        if usage is None:
+            measured = "not measured"
+        else:
+            bound = "" if usage.complete else "at least "
+            measured = f"{bound}{usage.bytes} bytes in {bound}{usage.files} files"
+            if not usage.complete:
+                measured += f" (walk incomplete, limit {usage.scan_limit} entries)"
+            available = ", ".join(
+                f"{value} {label}" for value, label in (
+                    (usage.filesystem_bytes_available, "bytes available"),
+                    (usage.filesystem_inodes_available, "inodes available"),
+                    (usage.filesystem_inodes_total, "inodes total"),
+                ) if value is not None
+            )
+            measured += f"; filesystem {available or 'not measured'}"
+        budget = ""
+        if self.budget is not None:
+            state = f"exceeded ({', '.join(self.exceeded)})" if self.exceeded else "within"
+            budget = (f"; budget {self.budget.max_bytes} bytes / {self.budget.max_files} files "
+                      f"{state}, reported, not enforced")
+        removal = "removed" if self.removed else f"NOT removed: {self.error}"
+        return f"work area {self.name}: {measured}{budget}; {removal}"
+
+
+def _owned_directory_root(root: Path) -> Path:
+    """Create ``root`` owner-only when missing; refuse one that is not a
+    real directory, or that is world-writable without the sticky bit, where
+    any user could replace an area. (A group-writable root is the ordinary
+    result of a user-private-group umask and is accepted.)"""
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    resolved = root.resolve()
+    info = os.lstat(resolved)
+    if not stat.S_ISDIR(info.st_mode):
+        raise WorkAreaError(f"work area root is not a directory: {resolved}")
+    if info.st_mode & stat.S_IWOTH and not info.st_mode & stat.S_ISVTX:
+        raise WorkAreaError(f"work area root is world-writable and not sticky: {resolved}")
+    return resolved
+
+
+def _take_lock(path: Path, *, create: bool) -> tuple[int, bool]:
+    """Open (creating when asked) and exclusively ``flock`` one lock file
+    without blocking; returns the descriptor and whether this call created
+    the file."""
+    flags = os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC
+    created = False
+    if create:
+        try:
+            descriptor = os.open(path, flags | os.O_CREAT | os.O_EXCL, 0o600)
+            created = True
+        except FileExistsError:
+            descriptor = os.open(path, flags)
+    else:
+        descriptor = os.open(path, flags)
+    try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+            raise WorkAreaError(f"work area lock is not a regular file owned by this user: {path}")
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise WorkAreaError(f"work area lock is held by a live process: {path}") from None
+        current = os.lstat(path)
+        if (current.st_dev, current.st_ino) != (info.st_dev, info.st_ino):
+            raise WorkAreaError(f"work area lock was replaced while it was taken: {path}")
+    except BaseException:
+        if created:
+            os.unlink(path)
+        os.close(descriptor)
+        raise
+    return descriptor, created
+
+
+def create_work_area(root: Path, name: str) -> WorkArea:
+    """Create one fresh, empty, owner-only (0700) area ``root/name``.
+
+    Exclusive: the lock is taken first and the directory is made with a plain
+    ``mkdir``, so an existing entry of that name -- a leftover, a foreign
+    directory, a symlink -- is refused, never reused or adopted."""
+    if not _WORK_AREA_NAME.fullmatch(name):
+        raise WorkAreaError(f"not a work area name: {name!r}")
+    area = WorkArea(_owned_directory_root(Path(root)), name)
+    descriptor, created = _take_lock(area.lock_path, create=True)
+    made = False
+    try:
+        try:
+            os.mkdir(area.path, 0o700)
+        except FileExistsError:
+            raise WorkAreaError(f"work area already exists and is never reused: {area.path}") from None
+        made = True
+        os.chmod(area.path, 0o700)
+        info = os.lstat(area.path)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or os.listdir(area.path):
+            raise WorkAreaError(f"work area is not a fresh owner-only directory: {area.path}")
+    except BaseException:
+        # A directory this call made keeps its lock file, so the sweep can
+        # still recognise and remove it; otherwise no lock file of ours stays.
+        if created and not made:
+            os.unlink(area.lock_path)
+        os.close(descriptor)
+        raise
+    area.lock_descriptor = descriptor
+    return area
+
+
+def _filesystem_figures(root: Path) -> tuple[int | None, int | None, int | None]:
+    try:
+        facts = os.statvfs(root)
+    except OSError:
+        return None, None, None
+    return facts.f_bavail * facts.f_frsize, facts.f_favail, facts.f_files
+
+
+def measure_work_area(
+    path: Path, root: Path, *, scan_limit: int = WORK_AREA_SCAN_LIMIT,
+) -> WorkAreaUsage:
+    """Bytes (apparent size of every non-directory entry) and files (entries
+    of every kind, each an inode) below ``path``, examining at most
+    ``scan_limit`` entries and never following a symlink; plus the bytes
+    and inodes available on ``root``'s filesystem."""
+    total_bytes = files = 0
+    complete = True
+    pending = [str(path)]
+    while pending and complete:
+        directory = pending.pop()
+        try:
+            with os.scandir(directory) as listing:
+                for entry in listing:
+                    if files >= scan_limit:
+                        complete = False
+                        break
+                    files += 1
+                    info = entry.stat(follow_symlinks=False)
+                    if stat.S_ISDIR(info.st_mode):
+                        pending.append(entry.path)
+                    else:
+                        total_bytes += info.st_size
+        except OSError:
+            complete = False
+    return WorkAreaUsage(total_bytes, files, complete, scan_limit, *_filesystem_figures(root))
+
+
+def _require_removable(path: Path, root: Path) -> bool:
+    """Whether ``path`` still exists; refuse one that is not an owned real
+    directory resolving directly inside ``root``."""
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+        raise WorkAreaCleanupError(f"work area is not a real directory, refusing to remove it: {path}")
+    if info.st_uid != os.geteuid():
+        raise WorkAreaCleanupError(f"work area is not owned by this user, refusing to remove it: {path}")
+    if Path(os.path.realpath(path)).parent != Path(os.path.realpath(root)):
+        raise WorkAreaCleanupError(f"work area resolves outside its root, refusing to remove it: {path}")
+    return True
+
+
+def _open_directory(name: str, parent: int | None) -> int:
+    """Open a directory without following a symlink. An owned directory the
+    agent made unreadable or unwritable is made owner-rwx first."""
+    info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+    if not stat.S_ISDIR(info.st_mode):
+        raise NotADirectoryError(name)
+    if info.st_mode & 0o700 != 0o700 and info.st_uid == os.geteuid():
+        # Linux has no symlink-safe chmod relative to a descriptor; the lstat
+        # above is the check. Under the boundary no agent process outlives
+        # the provider to race it.
+        os.chmod(name, stat.S_IMODE(info.st_mode) | 0o700, dir_fd=parent)
+    return os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=parent)
+
+
+def _remove_tree(path: Path) -> None:
+    """Remove ``path`` and everything below it with descriptor-relative
+    calls: a symlink is unlinked, never followed."""
+
+    def listing(descriptor: int) -> list[tuple[str, bool]]:
+        with os.scandir(descriptor) as entries:
+            return [(entry.name, entry.is_dir(follow_symlinks=False)) for entry in entries]
+
+    # Each frame: the directory's descriptor, its name in the parent, and the
+    # entries still to remove.
+    stack: list[tuple[int, str, list[tuple[str, bool]]]] = []
+    try:
+        top = _open_directory(str(path), None)
+        stack.append((top, str(path), []))
+        stack[-1][2].extend(listing(top))
+        while stack:
+            descriptor, _, pending = stack[-1]
+            if pending:
+                name, is_directory = pending.pop()
+                if is_directory:
+                    child = _open_directory(name, descriptor)
+                    stack.append((child, name, []))
+                    stack[-1][2].extend(listing(child))
+                else:
+                    os.unlink(name, dir_fd=descriptor)
+                continue
+            _, name, _ = stack.pop()
+            os.close(descriptor)
+            if stack:
+                os.rmdir(name, dir_fd=stack[-1][0])
+    finally:
+        for descriptor, _, _ in stack:
+            os.close(descriptor)
+    os.rmdir(path)
+
+
+def _unlock(area: WorkArea, *, remove_lock_file: bool) -> None:
+    if remove_lock_file:
+        try:
+            os.unlink(area.lock_path)
+        except FileNotFoundError:
+            pass
+    if area.lock_descriptor is not None:
+        os.close(area.lock_descriptor)
+        area.lock_descriptor = None
+
+
+def release_work_area(
+    area: WorkArea, budget: WorkAreaBudget | None = None, *, scan_limit: int | None = None,
+) -> WorkAreaReport:
+    """Measure (when a ``budget`` is given) and remove ``area``, then release
+    its lock. Diagnostics are taken here, once; an exceeded budget is reported
+    in the returned report and changes nothing else.
+
+    Raises `WorkAreaCleanupError` when the area cannot be removed safely --
+    a symlink or foreign directory in its place, a permission failure --
+    keeping the lock file for a later sweep."""
+    usage = None
+    try:
+        present = _require_removable(area.path, area.root)
+        if present and budget is not None:
+            if scan_limit is None:
+                # One past the file budget, so a files overrun is always seen.
+                scan_limit = max(WORK_AREA_SCAN_LIMIT, budget.max_files + 1)
+            usage = measure_work_area(area.path, area.root, scan_limit=scan_limit)
+        if present:
+            _remove_tree(area.path)
+        if os.path.lexists(area.path):
+            raise WorkAreaCleanupError(f"work area still exists after its removal: {area.path}")
+    except (OSError, WorkAreaCleanupError) as error:
+        _unlock(area, remove_lock_file=False)
+        message = str(error) if isinstance(error, WorkAreaCleanupError) else (
+            f"work area {area.path} could not be removed: {error}")
+        raise WorkAreaCleanupError(
+            message, _report(area.name, usage, budget, removed=False, error=message)) from error
+    _unlock(area, remove_lock_file=True)
+    return _report(area.name, usage, budget, removed=True)
+
+
+def _report(
+    name: str, usage: WorkAreaUsage | None, budget: WorkAreaBudget | None, *, removed: bool,
+    error: str | None = None,
+) -> WorkAreaReport:
+    exceeded: tuple[str, ...] = ()
+    if usage is not None and budget is not None:
+        exceeded = tuple(label for label, value, limit in (
+            ("bytes", usage.bytes, budget.max_bytes), ("files", usage.files, budget.max_files),
+        ) if value > limit)
+    return WorkAreaReport(name, usage, budget, exceeded, removed, error)
+
+
+def sweep_work_areas(root: Path, *, limit: int = WORK_AREA_SWEEP_LIMIT) -> tuple[str, ...]:
+    """Remove the areas an interrupted earlier process left in ``root``.
+
+    Only an entry this mechanism created is a candidate: a regular lock file
+    owned by this user named like a work area, whose ``flock`` nobody holds.
+    Everything else in the shared root -- a foreign directory of the same
+    name pattern without its lock, another user's file, a live invocation's
+    area -- is left untouched. At most ``limit`` root entries are examined.
+    Returns the removed area names; raises `WorkAreaCleanupError` for an area
+    that cannot be removed safely."""
+    try:
+        resolved = Path(root).resolve(strict=True)
+    except (FileNotFoundError, NotADirectoryError):
+        return ()
+    candidates: list[str] = []
+    with os.scandir(resolved) as entries:
+        for index, entry in enumerate(entries):
+            if index >= limit:
+                break
+            name = entry.name
+            if not name.endswith(WORK_AREA_LOCK_SUFFIX):
+                continue
+            stem = name[: -len(WORK_AREA_LOCK_SUFFIX)]
+            if _WORK_AREA_NAME.fullmatch(stem) and entry.is_file(follow_symlinks=False):
+                candidates.append(stem)
+    removed: list[str] = []
+    for stem in sorted(candidates):
+        area = WorkArea(resolved, stem)
+        try:
+            area.lock_descriptor, _ = _take_lock(area.lock_path, create=False)
+        except OSError:
+            # Held by a live invocation, gone meanwhile, a symlink, or not
+            # this user's: not this sweep's to touch.
+            continue
+        try:
+            if _require_removable(area.path, resolved):
+                _remove_tree(area.path)
+        except (OSError, WorkAreaCleanupError) as error:
+            _unlock(area, remove_lock_file=False)
+            raise WorkAreaCleanupError(
+                f"a leftover work area could not be removed: {area.path}: {error}") from error
+        _unlock(area, remove_lock_file=True)
+        removed.append(stem)
+    return tuple(removed)
+
+
+def refuse_work_area_placement(
+    area: Path, *, protected: Mapping[str, Path], coordinator_tmp: Path | None = None,
+) -> None:
+    """Refuse an area that overlaps (equals, contains or lies inside) one of
+    the ``protected`` locations -- the repository, the Run state, the provider
+    channel, a credential -- or that is or contains the Coordinator's own
+    temporary directory, which the gates inherit. Paths are compared as
+    given; the caller resolves them."""
+    for label, location in protected.items():
+        if area == location or location in area.parents or area in location.parents:
+            raise WorkAreaError(f"work area {area} overlaps the {label} {location}")
+    if coordinator_tmp is not None and (area == coordinator_tmp or area in coordinator_tmp.parents):
+        raise WorkAreaError(
+            f"work area {area} is or contains the Coordinator temporary directory {coordinator_tmp}")

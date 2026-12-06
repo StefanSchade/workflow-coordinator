@@ -242,6 +242,31 @@ def prepare_evidence_commands(
     return tuple(prepared)
 
 
+class EvidenceEnvironmentReferenceError(RuntimeError):
+    """An evidence environment names an agent work area (I-6, I-9)."""
+
+
+def refuse_work_area_references(
+    environments: Sequence[Mapping[str, str]], work_area: Path,
+) -> None:
+    """Fail closed when any evidence environment value names ``work_area``.
+
+    Gate integrity (FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION, I-6): the
+    environment trusted evidence inherits must never point into an
+    agent-writable area. A value naming the area's path or its unique name
+    -- which also catches another spelling, such as a symlink to it --
+    anywhere in the value is a reference; deliberately broad, since the name
+    carries the invocation's own token."""
+    needles = (str(work_area), work_area.name)
+    for environment in environments:
+        for name, value in environment.items():
+            if any(needle in value for needle in needles):
+                raise EvidenceEnvironmentReferenceError(
+                    f"the evidence environment variable {name} references the agent work area "
+                    f"{work_area.name}; trusted evidence must never inherit an agent-writable area"
+                )
+
+
 def _stream_facts(value: bytes) -> tuple[int, str, bool]:
     return len(value), hashlib.sha256(value).hexdigest(), bool(value)
 

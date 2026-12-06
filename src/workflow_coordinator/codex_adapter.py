@@ -13,7 +13,7 @@ import os
 import copy
 import signal
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -29,11 +29,15 @@ from .execution_launcher import (
     BoundaryGrant,
     LaunchPlan,
     close_started_signal_write_end,
+    create_work_area,
     direct_grant,
     finish,
     open_started_signal,
     prepare,
     provider_started,
+    release_work_area,
+    work_area_name,
+    work_area_root,
 )
 from .persistence import atomic_write_json, atomic_write_text
 from .serialization import (
@@ -447,9 +451,20 @@ class CodexCliAdapter:
         grant = self.boundary if self.boundary is not None else direct_grant(request.repository.resolve())
         started_signal = None
         prepared = None
+        own_area = None
         staging_notes: tuple[str, ...] = ()
         try:
             try:
+                if grant.mode == BUBBLEWRAP and grant.external_scratch is None:
+                    # Used outside the Coordinator's dispatch frame, which
+                    # otherwise creates the work area and hands it over on
+                    # the grant: provision one through the same mechanism.
+                    # Under `direct` Codex references none (S3 owns its
+                    # environment), so none is made.
+                    invocation = request.invocation
+                    own_area = create_work_area(work_area_root(), work_area_name(
+                        "codex_cli", invocation.run_id, invocation.hop_id, invocation.invocation_id))
+                    grant = replace(grant, external_scratch=own_area.path)
                 started_signal = open_started_signal() if grant.mode == BUBBLEWRAP else None
                 schema = self.result_directory / "structured-result.schema.json"
                 result = self.result_directory / "result-message.json"
@@ -504,6 +519,10 @@ class CodexCliAdapter:
             # staged files back and drop the staging directory, before the
             # caller observes the repository.
             staging_notes = finish(prepared)
+            if own_area is not None:
+                # Fail closed: raises `WorkAreaCleanupError` rather than
+                # leaving an area behind silently.
+                release_work_area(own_area)
         candidate = result.read_text(encoding="utf-8") or None
         usage = _usage_from_stdout(stdout)
         diagnostics = () if child.returncode == 0 and not timed_out else (

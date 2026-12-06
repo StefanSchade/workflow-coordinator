@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import json
 import os
 import re
@@ -11,7 +10,9 @@ import shutil
 import signal
 import stat
 import subprocess
-import tempfile
+# Kept as this module's attribute: the root selection's platform default is
+# `tempfile.gettempdir`, which callers patch through this module.
+import tempfile  # noqa: F401
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -24,14 +25,20 @@ from .adapter import (
 from .execution_boundary import EXTERNAL_SCRATCH_DESTINATION
 from .execution_launcher import (
     BUBBLEWRAP,
+    WORK_AREA_FALLBACK_ROOT,
+    WORK_AREA_SHORT_ROOT,
     BoundaryGrant,
     LaunchPlan,
     close_started_signal_write_end,
+    create_work_area,
     direct_grant,
     finish,
     open_started_signal,
     prepare,
     provider_started,
+    release_work_area,
+    work_area_root,
+    work_area_token,
 )
 from .model import (
     ModelUsage,
@@ -67,7 +74,7 @@ def _extra_environment_names() -> tuple[str, ...]:
 # name, and inheriting it reliably pushes that derived path past the kernel
 # limit, failing the sandbox bridge even for trivial commands. Give the
 # subprocess a short, invocation-scoped TMPDIR instead of inheriting it.
-_SHORT_TMP_ROOT = Path("/tmp")
+_SHORT_TMP_ROOT = WORK_AREA_SHORT_ROOT
 
 # Unprivileged, WFC-owned fallback used only when the ambient TMPDIR/TMP/TEMP
 # (or, failing those, the platform tempfile default) resolves to
@@ -76,26 +83,16 @@ _SHORT_TMP_ROOT = Path("/tmp")
 # otherwise make the short symlink and its own real target the same path.
 # Historically mirrored create_attempt_scratch()'s own unprivileged
 # `~/wfc-scratch` default (the now-retired `scripts/wfc_op.py` Harness).
-_WFC_FALLBACK_SCRATCH_ROOT = Path.home() / ".wfc-claude-scratch"
+_WFC_FALLBACK_SCRATCH_ROOT = WORK_AREA_FALLBACK_ROOT
 
 
 def _external_scratch_root() -> Path:
-    """The large-capacity, Attempt-isolated scratch WFC's own launch already
-    exports via TMPDIR/TMP/TEMP ahead of the adapter shortening it for the
-    subprocess (FD-08); falls back to the platform default outside WFC so
-    the adapter still works standalone, without assuming that layout. Never
-    returns a path that resolves to _SHORT_TMP_ROOT; falls back to
-    _WFC_FALLBACK_SCRATCH_ROOT instead in that degenerate case."""
-    for name in ("TMPDIR", "TMP", "TEMP"):
-        value = os.environ.get(name)
-        if value:
-            root = Path(value)
-            break
-    else:
-        root = Path(tempfile.gettempdir())
-    if root.resolve() == _SHORT_TMP_ROOT.resolve():
-        return _WFC_FALLBACK_SCRATCH_ROOT
-    return root
+    """The work-area root (`execution_launcher.work_area_root`): the
+    large-capacity, Attempt-isolated scratch WFC's own launch exports via
+    TMPDIR/TMP/TEMP (FD-08), else the platform default; never a path that
+    resolves to _SHORT_TMP_ROOT, for which _WFC_FALLBACK_SCRATCH_ROOT is used.
+    Both are read here at call time."""
+    return work_area_root(short_root=_SHORT_TMP_ROOT, fallback=_WFC_FALLBACK_SCRATCH_ROOT)
 
 
 def _supersede_or_reject_leftover(path: Path, description: str) -> None:
@@ -265,10 +262,8 @@ class ClaudeCliAdapter:
 
     @staticmethod
     def _invocation_token(request: AgentExecutionRequest) -> str:
-        return hashlib.sha256(
-            f"{request.invocation.run_id}/{request.invocation.hop_id}/"
-            f"{request.invocation.invocation_id}".encode()
-        ).hexdigest()[:16]
+        invocation = request.invocation
+        return work_area_token(invocation.run_id, invocation.hop_id, invocation.invocation_id)
 
     @classmethod
     def _short_subprocess_tmp_dir(cls, request: AgentExecutionRequest) -> Path:
@@ -278,8 +273,9 @@ class ClaudeCliAdapter:
 
     @classmethod
     def _external_scratch_dir(cls, request: AgentExecutionRequest) -> Path:
-        """The dedicated, invocation-scoped real directory the short TMPDIR
-        symlink points at; see `_external_scratch_root()`."""
+        """The invocation's work area as this adapter provisions it when the
+        Coordinator provided none; the Coordinator's dispatch frame creates
+        it at this same path. See `_external_scratch_root()`."""
         return _external_scratch_root() / f"wfc-claude-{cls._invocation_token(request)}"
 
     @staticmethod
@@ -314,17 +310,26 @@ class ClaudeCliAdapter:
                 "current phase has no permitted routes; refusing to dispatch an unroutable invocation"
             )
         tmp_dir = self._short_subprocess_tmp_dir(request)
-        real_dir = self._external_scratch_dir(request)
-        _supersede_or_reject_leftover(real_dir, "external scratch target")
+        # The Coordinator's dispatch frame creates and removes the work area
+        # and hands it over on the grant; only an adapter used outside that
+        # frame provisions (and then removes) its own, through the same
+        # mechanism.
+        provided = None if self.boundary is None else self.boundary.external_scratch
+        own_area = None
+        if provided is None:
+            real_dir = self._external_scratch_dir(request)
+            _supersede_or_reject_leftover(real_dir, "external scratch target")
+        else:
+            real_dir = provided
         _supersede_or_reject_leftover(tmp_dir, "short TMPDIR symlink")
         started_signal = None
         prepared = None
         staging_notes: tuple[str, ...] = ()
         try:
             try:
-                real_dir.mkdir(parents=True, mode=0o700)
-                real_dir.chmod(0o700)
-                real_dir = real_dir.resolve()
+                if provided is None:
+                    own_area = create_work_area(real_dir.parent, real_dir.name)
+                    real_dir = own_area.path
                 tmp_dir.symlink_to(real_dir, target_is_directory=True)
                 schema = self.result_directory / "structured-result.schema.json"
                 settings = self.result_directory / "claude-closed-settings.json"
@@ -412,11 +417,14 @@ class ClaudeCliAdapter:
             # tmp_dir is normally a symlink (shutil.rmtree() refuses to
             # operate on one, silently no-oping under ignore_errors=True)
             # but may be a plain directory if symlink creation itself never
-            # completed; remove each target independently so a failure
-            # removing one can never suppress the other or the exception
-            # already in flight from the try block above.
+            # completed; it is never the work area itself. Removed first and
+            # best-effort, so it cannot suppress the work area's removal.
             _remove_scratch_path(tmp_dir)
-            _remove_scratch_path(real_dir)
+            if own_area is not None:
+                # Fail closed: a work area that cannot be removed safely
+                # raises `WorkAreaCleanupError` here rather than being left
+                # behind silently.
+                release_work_area(own_area)
         stdout = stdout or ""
         stderr = stderr or ""
         candidate = None if timed_out or child.returncode != 0 else self._candidate_from_wrapper(stdout)

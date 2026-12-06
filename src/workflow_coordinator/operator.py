@@ -35,12 +35,20 @@ from .reducer import (
     EVIDENCE_PROCESS_ALIVE_QUESTION, EVIDENCE_PROCESS_ALIVE_STOP_REASON,
     HOP_COMPLETION_RECONCILE_REASON, UNCERTAIN_DISPATCH_ROLE, hop_completion_admitted,
 )
+from .adapter import (
+    AgentExecutionOutcome,
+    AgentExecutionRequest,
+    ExecutionNotStartedError,
+    ExecutionResultValidationError,
+)
 from .evidence import (
+    EvidenceEnvironmentReferenceError,
     EvidenceRunner,
     FAIL_CLOSED_EVIDENCE_RUNNER,
     PRODUCTION_EVIDENCE_RUNNER,
     PreparedEvidenceCommand,
     prepare_evidence_commands,
+    refuse_work_area_references,
     snapshot_environment,
 )
 from .model import (
@@ -94,10 +102,165 @@ from .vertical import convergence_prompt_context
 from . import execution_boundary
 from . import execution_launcher
 from .execution_launcher import BoundaryGrant
+from .resource_plan import work_area_required
 
 
 class OperatorPreflightError(RuntimeError):
     """A local rejection that occurred before provider execution."""
+
+
+class WorkAreaSetupError(ExecutionNotStartedError, RuntimeError):
+    """The invocation's work area could not be created or used; no provider
+    process was started."""
+
+
+# The operator's budget input for work areas (FTR-WFC-CONTROLLED-DEVELOPMENT-
+# EXECUTION, D3): configured limits that are measured and reported at removal,
+# never enforced.
+_WORK_AREA_BUDGET_VARIABLES = (
+    ("WFC_WORK_AREA_MAX_BYTES", "max_bytes"),
+    ("WFC_WORK_AREA_MAX_FILES", "max_files"),
+)
+WORK_AREA_RECORD = "work-areas.json"
+
+
+def _work_area_budget() -> execution_launcher.WorkAreaBudget:
+    """The work-area budget from the operator's environment; an unset or
+    empty variable keeps its default, anything but a positive decimal integer
+    is a named refusal before any dispatch."""
+    values: dict[str, int] = {}
+    for variable, name in _WORK_AREA_BUDGET_VARIABLES:
+        raw = os.environ.get(variable)
+        if not raw:
+            continue
+        if not re.fullmatch(r"[1-9][0-9]*", raw):
+            raise OperatorPreflightError(
+                f"{variable} must be a positive decimal integer (a reported, not enforced, "
+                f"work-area budget): {raw!r}"
+            )
+        values[name] = int(raw)
+    return execution_launcher.WorkAreaBudget(**values)
+
+
+def _record_work_area(run_root: Path, record: Mapping[str, object]) -> None:
+    """Append one work-area record to the Run's Coordinator-owned
+    ``work-areas.json``, beside ``usage.json``. Not best-effort: a failure
+    to record is the same class of failure as any other Run-state write."""
+    path = run_root / WORK_AREA_RECORD
+    document = (
+        json.loads(path.read_text(encoding="utf-8")) if path.exists()
+        else {"schema_version": 1, "records": []}
+    )
+    document["records"].append(dict(record))
+    atomic_write_json(path, document)
+
+
+def _sweep_work_areas(run_root: Path, run) -> None:
+    """Remove the work areas an interrupted earlier engine left behind,
+    before anything of this engine -- a pending-Hop completion's evidence
+    included -- runs; a leftover that cannot be removed safely stops here."""
+    try:
+        removed = execution_launcher.sweep_work_areas(execution_launcher.work_area_root())
+    except execution_launcher.WorkAreaCleanupError as error:
+        raise OperatorPreflightError(
+            f"{error}; remove it by hand after inspection, then resume"
+        ) from error
+    for name in removed:
+        _record_work_area(run_root, {"event": "swept", "run_id": run.run_id, "name": name})
+
+
+class _WorkAreaScope:
+    """The Coordinator-owned lifecycle of one invocation's work area around
+    one provider adapter (FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION, S2).
+
+    Stands in for the adapter as the execution port, so the area exists
+    exactly for the provider call: created fresh and exclusive just before
+    it, handed to the adapter on the grant's ``external_scratch`` and
+    removed -- measured against the budget, recorded in ``work-areas.json``
+    and named in the outcome's diagnostics -- as soon as the call returns or
+    raises, which is before ``vertical.run_one_hop`` reaches any trusted
+    evidence. A path that never calls the provider (a recovery branch, a
+    pending-Hop completion) therefore never creates an area (I-8).
+
+    Fail closed (I-9): an area that cannot be created, overlaps a protected
+    location or is named by an evidence environment refuses the dispatch as
+    not started; one that cannot be removed, or is named by an evidence
+    environment afterwards, ends the Hop before evidence with a named error.
+    """
+
+    def __init__(
+        self, adapter, *, adapter_kind: str, root: Path,
+        budget: execution_launcher.WorkAreaBudget, run_root: Path,
+        evidence_environments: Sequence[Mapping[str, str]],
+        protected: Mapping[str, Path], coordinator_tmp: Path,
+    ):
+        self.adapter = adapter
+        self.adapter_kind = adapter_kind
+        self.root = root
+        self.budget = budget
+        self.run_root = run_root
+        self.evidence_environments = tuple(evidence_environments)
+        self.protected = dict(protected)
+        self.coordinator_tmp = coordinator_tmp
+
+    def _release(self, area, request: AgentExecutionRequest):
+        """Remove the area and record what was measured, also on failure."""
+        invocation = request.invocation
+        record = {
+            "event": "released", "run_id": invocation.run_id, "hop_id": invocation.hop_id,
+            "invocation_id": invocation.invocation_id, "adapter": self.adapter_kind,
+            "boundary": self.adapter.boundary.mode,
+        }
+        try:
+            report = execution_launcher.release_work_area(area, self.budget)
+        except execution_launcher.WorkAreaCleanupError as error:
+            facts = ({"name": area.name, "removed": False, "error": str(error)}
+                     if error.report is None else error.report.to_data())
+            _record_work_area(self.run_root, {**record, **facts})
+            raise
+        _record_work_area(self.run_root, {**record, **report.to_data()})
+        return report
+
+    def execute(self, request: AgentExecutionRequest) -> AgentExecutionOutcome:
+        invocation = request.invocation
+        name = execution_launcher.work_area_name(
+            self.adapter_kind, invocation.run_id, invocation.hop_id, invocation.invocation_id)
+        try:
+            area = execution_launcher.create_work_area(self.root, name)
+        except OSError as error:
+            raise WorkAreaSetupError(
+                f"the invocation's work area could not be created: {error}") from error
+        try:
+            try:
+                execution_launcher.refuse_work_area_placement(
+                    area.path, protected=self.protected, coordinator_tmp=self.coordinator_tmp)
+                refuse_work_area_references(self.evidence_environments, area.path)
+            except (OSError, EvidenceEnvironmentReferenceError) as error:
+                raise WorkAreaSetupError(
+                    f"the invocation's work area cannot be used: {error}") from error
+            boundary = replace(self.adapter.boundary, external_scratch=area.path)
+            outcome = replace(self.adapter, boundary=boundary).execute(request)
+        except BaseException:
+            # A failure here (a cleanup failure on top of the one in flight)
+            # propagates chained to it; either way no evidence runs.
+            self._release(area, request)
+            raise
+        try:
+            report = self._release(area, request)
+        except execution_launcher.WorkAreaCleanupError as error:
+            lines = () if error.report is None else (error.report.summary_line(),)
+            raise ExecutionResultValidationError(
+                replace(outcome, diagnostics=(*outcome.diagnostics, *lines)),
+                f"work area failure, stopped before trusted evidence: {error}",
+            ) from error
+        outcome = replace(outcome, diagnostics=(*outcome.diagnostics, report.summary_line()))
+        try:
+            refuse_work_area_references(self.evidence_environments, area.path)
+        except EvidenceEnvironmentReferenceError as error:
+            raise ExecutionResultValidationError(
+                outcome, f"work area failure, stopped before trusted evidence: {error}",
+            ) from error
+        return outcome
 
 
 def _execution_adapter(
@@ -1228,6 +1391,17 @@ def run_serial_hops(
         )
         return stopped, evidence
 
+    # S2 of FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION: on the production path,
+    # read the work-area budget (a refusal changes nothing) and sweep the
+    # areas an interrupted earlier engine left, before anything below -- the
+    # pending-Hop completion's evidence included -- runs. Every entry to an
+    # engine (a fresh run, `--continue-existing` for resume, mechanical and
+    # pending-Hop recovery, a budget extension) passes through here.
+    work_area_budget = None
+    if adapter is None and execution_configuration is not None:
+        work_area_budget = _work_area_budget()
+        _sweep_work_areas(run_root, run)
+
     # R-3, WI-WFC-EVIDENCE-RECOVERY-R3-001: before the dispatch loop,
     # complete the Run's one interrupted already-accepted Hop. It invokes no
     # agent and charges no Hop, so it deliberately runs outside the loop and
@@ -1419,6 +1593,24 @@ def run_serial_hops(
             execution_adapter = _execution_adapter(
                 resolved_binding, result_directory=channel_dir, executable=executable, boundary=grant,
             )
+            if work_area_required(resolved_binding.adapter, grant.mode):
+                authentication = _boundary_authentication_path()
+                execution_adapter = _WorkAreaScope(
+                    execution_adapter, adapter_kind=resolved_binding.adapter,
+                    root=execution_launcher.work_area_root(), budget=work_area_budget,
+                    run_root=run_root,
+                    evidence_environments=(
+                        *(command.environment.values for command in (evidence_commands or {}).values()),
+                        os.environ,
+                    ),
+                    protected={
+                        "repository": repository.resolve(),
+                        "Run state": state_root.resolve(),
+                        "provider channel": channel_dir.resolve(),
+                        **({"credential": authentication.resolve()} if authentication else {}),
+                    },
+                    coordinator_tmp=Path(tempfile.gettempdir()).resolve(),
+                )
             binding = _binding_evidence(resolved_binding, executable=executable, boundary=grant.mode)
         else:
             execution_adapter = adapter
