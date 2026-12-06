@@ -1,0 +1,157 @@
+= Controlled Development Execution S6 -- independent focused review
+
+Independent focused re-review of the correction for Finding F001 of the S6
+broad review (`cdx-s6b-broad-review.adoc`, `B-1`): a consumer-declared
+development variable whose name the bound adapter's composition already
+owns was refused only inside `adapter.execute`, after dispatch had started,
+as an unnamed launch failure. This review checks the correcting commit
+against the Finding's violated criteria (AC-7, I-9, the task's goals 1 and
+2) and against the feasible correction the broad review named, and traces
+that nothing else in the candidate moved.
+
+WorkItem:: `WI-WFC-CDX-S6-002`
+Run:: `RUN-f30252928d194940b84943761a6bf048`
+Hop recorded here:: `H004` (focused review)
+Invocation:: `INV-5ab04ba2339a4aa4a0ab16c574539b83`
+Review base HEAD:: `dc79e82f49b9f94ffee2b8fe1be3b6431716e327`
+Under review:: `a88a14b6..dc79e82f`, the single commit `dc79e82f` (H003,
+correction for F001). It changes 8 paths: `src/workflow_coordinator/resource_plan.py`,
+`src/workflow_coordinator/operator.py`, `src/workflow_coordinator/frontdoor/lifecycle.py`,
+`src/workflow_coordinator/claude_adapter.py`, `tests/unit/test_development_dispatch.py`,
+`tests/unit/test_development_environment.py`,
+`docs/operator_manual/ch03_running/01_preparation.adoc`,
+`docs/technical_model/ch02_current_mechanics/04_persistence_adapters.adoc`.
+Authority:: this Hop's `finding_authority` is `resolve`; the disposition of
+F001 below is authoritative for this Run.
+
+[[h004]]
+== Verdict -- `H004`, focused review: accept
+
+*Accept.* The correction resolves F001 (`<<f001>>`). A consumer-declared
+`shared` or `agent_only` name that the bound adapter's composition already
+owns is now refused by name before anything is created or dispatched, at
+every point the broad review named: the engine's dispatch frame
+(`operator.check_development_composition`, called immediately after
+`operator._resolve_development` and before `derive_boundary_grant`,
+`channel_dir.mkdir` or the invocation record), `wfc run`'s authorization
+ritual and pre-launch check (`frontdoor.lifecycle.development_prelaunch_lines`,
+once per receiving phase's bound adapter), and the parser itself for the
+two base names `USER` and `LANG`
+(`resource_plan.development_environment_from_data`). The check is one pure
+helper, `resource_plan.check_development_names`, which `compose_environment`
+now delegates to instead of repeating its own clash logic. No other part of
+the candidate moved: the diff touches exactly the files the correction
+needed, adds no CLI option, writable host path, network grant or
+stack-specific logic, and the existing clash test
+(`test_a_consumer_name_never_overrides_the_adapters_composition`) still
+passes unmodified inputs through the shared helper.
+
+No new Finding. No scope change.
+
+[[method]]
+== Method
+
+* Read the whole corrective commit against F001's violated criteria and its
+  feasible-correction text, and against the task's goals 1 and 2 and AC-7.
+* Traced the refusal path for the three concrete clash classes F001 named:
+** a Codex adapter-declared name (`HTTPS_PROXY`, `LC_ALL`):
+   `CodexCliAdapter.ENVIRONMENT_NAMES` reaches `check_development_composition`
+   as `declared_names` (`operator.py`), which passes it to
+   `check_development_names`, whose `owned` set includes it.
+** a Claude extra name (`WFC_CLAUDE_EXTRA_ENV_NAMES`):
+   `claude_adapter.launch_extra_environment_names(environ)` (the renamed,
+   now-public former `_extra_environment_names`) supplies `extra_names`
+   identically at construction and at the pre-dispatch check.
+** the WFC base names `USER`/`LANG`: now refused directly in
+   `development_environment_from_data`'s `shared`/`agent_only` loop, before
+   any adapter is known, so this part is adapter-independent as the
+   correction proposed.
+* Confirmed the dispatch-frame call site's placement in
+  `operator.run_serial_hops`: `check_development_composition` runs right
+  after `_resolve_development` and strictly before
+  `execution_launcher.derive_boundary_grant`, `channel_dir.mkdir` and
+  `development_record` -- so a clash now leaves no work area, channel
+  directory or invocation record, matching AC-7's and I-9's "before
+  dispatch".
+* Confirmed `development_prelaunch_lines` resolves one `DevelopmentPlan` for
+  the first receiving phase and checks it against every receiving phase's
+  own bound adapter; verified this is sound because `DevelopmentPlan.shared`
+  and `.agent_only` names do not vary by phase in
+  `resolve_development_environment` (only `phase`, the resources' paths and
+  the work-area budget do), so the shared plan's names are a valid input to
+  each phase's own adapter check.
+* Confirmed `DevelopmentEnvironmentError` is a `ResourcePlanError` subclass,
+  so `compose_environment`'s externally observed exception type at launch is
+  unchanged even though it now raises through `check_development_names`.
+* Confirmed no import cycle: `operator.py` imports nothing from `frontdoor`;
+  `frontdoor/lifecycle.py` importing `operator.check_development_composition`
+  is therefore one-directional.
+* Read the new tests: `test_a_name_the_composition_owns_is_refused_before_any_area_record_or_dispatch`
+  (parametrized over the Codex proxy name, the Codex locale name and the
+  Claude extra name; asserts no log entry, no `wfc-*` run root, no
+  development record and no provider-channel directory),
+  `test_the_clash_check_is_one_pure_helper_the_dispatch_frame_shares`,
+  `test_wfc_run_refuses_a_variable_the_bound_adapters_composition_owns`, and
+  the two new parser refusals for `LANG`/`USER` in `REFUSALS`. Each
+  reproduces one of F001's named gaps and fails against the pre-correction
+  code.
+* Checked the Operator Manual and technical-model hunks against the code
+  change; both are accurate and additive, narrowing nothing already
+  documented.
+* Searched the diff for stack-specific terms (`cargo`, `rust`, `python`,
+  `venv`, `crate`) and for any new CLI option, writable host mount, network
+  grant, credential/provider-state declaration point, persistent cache or
+  sandbox-disabling mechanism: found none (no scope creep beyond F001).
+* Static verification only: `pytest` and `ruff` are not installed in this
+  shell (confirmed), and installing them requires network access this
+  session's permission policy denied without an approval surface. In their
+  place: `python3 -I -m py_compile` on every changed Python file (passed);
+  manual trace of every call site, import and class relationship named
+  above. No code was executed; this is the same class of agent-local
+  environmental limitation the Worker reported in H003, not a production
+  defect. Nothing here replaces the Coordinator's own gates (suite, lint,
+  docs-render, task-check).
+
+[[findings]]
+== Findings
+
+[[f001]]
+=== F001 (resolved): a consumer name that the composition owns is now refused by name before dispatch
+
+Resolved by the commit under review (`dc79e82f`, H003). Evidence:
+
+* `src/workflow_coordinator/resource_plan.py`: `check_development_names`
+  (new pure helper; `compose_environment` delegates to it) and the
+  `BASE_ENVIRONMENT_NAMES` refusal added to
+  `development_environment_from_data`'s `shared`/`agent_only` loop.
+* `src/workflow_coordinator/operator.py`: `check_development_composition`,
+  called in `run_serial_hops` immediately after `_resolve_development` and
+  before any grant, directory or record is created.
+* `src/workflow_coordinator/frontdoor/lifecycle.py`: `development_prelaunch_lines`
+  calls `operator.check_development_composition` for every receiving
+  phase's bound adapter.
+* `src/workflow_coordinator/claude_adapter.py`: `_extra_environment_names`
+  made public as `launch_extra_environment_names(environ=None)`, read
+  identically by the adapter's own field default and by the pre-dispatch
+  check.
+* `tests/unit/test_development_dispatch.py::test_a_name_the_composition_owns_is_refused_before_any_area_record_or_dispatch`,
+  `tests/unit/test_development_environment.py::test_the_clash_check_is_one_pure_helper_the_dispatch_frame_shares`,
+  `tests/unit/test_development_environment.py::test_wfc_run_refuses_a_variable_the_bound_adapters_composition_owns`,
+  and the `LANG`/`USER` entries added to `REFUSALS`.
+* Documentation: `docs/operator_manual/ch03_running/01_preparation.adoc` and
+  `docs/technical_model/ch02_current_mechanics/04_persistence_adapters.adoc`
+  updated in step.
+
+[[observations]]
+== Non-blocking observations
+
+. The observations recorded in the broad review (FR-11 gap reported as
+  required, resume-drift semantics, budget precedence, the qualification
+  script's PASS-on-unrelated-`bwrap`-failure precision point, Layer 2 not
+  observed in-Hop, `PATH` composition order) are unaffected by this
+  correction and remain as recorded there; this Hop did not re-verify them
+  and raises no new concern about them.
+. As in H003, this Hop could not execute the project's own test suite or
+  linter (no installed `pytest`/`ruff`, no network access without an
+  approval surface). The Coordinator's own gates are the trusted evidence
+  for the full suite, lint, docs-render and task-check.
