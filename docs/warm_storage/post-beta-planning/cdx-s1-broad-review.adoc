@@ -1,0 +1,122 @@
+= Controlled Development Execution S1 -- independent broad review
+
+Independent review of slice S1 of
+`docs/backlog/FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION.adoc` (resource model,
+pure resolver, golden baseline) against the Commission's task, the FTR
+sections `target-classes`, `target-sources`, `target-environment`,
+`invariants` (I-1 to I-10), `boundary-modes`, AC-1 and the S1 slice entry.
+This record changes no product code, no test and no backlog record.
+
+WorkItem:: `WI-WFC-CDX-S1-001`
+Run:: `RUN-80f96c8b39ab4a16839056d2b4df9b81`
+Hop recorded here:: `H002` (broad review)
+Invocation:: `INV-776a6597d3ff4a63920fc81d0a6f449f`
+Review base HEAD:: `603f513bf7c12002e608044977c1d9885f9042a1`
+Under review:: `a49fddc4..603f513b` -- `603f513b` (7 paths:
+`src/workflow_coordinator/resource_plan.py` new,
+`src/workflow_coordinator/execution_launcher.py`,
+`tests/unit/test_resource_plan.py` new,
+`tests/unit/test_launch_golden_baseline.py` new,
+`tests/fixtures/launch_baseline/golden.json` new, the technical-model
+component view, the FTR S1 entry)
+Authority:: informative. This is a review record, not a contract. Finding
+state is dispositioned by the Coordinator.
+
+[[h002]]
+== Verdict -- `H002`, broad review: accept
+
+*Accept.* No blocking Finding. The candidate meets every item of the task's
+acceptance list that a reading of the code can establish, and changes no
+launch behaviour. The observations in <<observations>> are non-blocking; one
+(N1) is for the slice that first wires the resolver into a launch.
+
+[[method]]
+=== Method and limits
+
+The review is static. This sandbox has no `pytest` or `ruff` installed, and
+running a local Python stand-in harness needed an approval nobody could give
+here, so it was denied. No test, lint or render was executed in this Hop.
+Correctness of the goldens was checked by reading them against the code they
+pin. Lint, docs-render and the task-check remain the Coordinator's trusted
+evidence and decide whether the suite is green.
+
+[[checks]]
+=== What was checked
+
+No behaviour change (AC-1 for S1):: The only production edit is
+`LaunchPlan.resources: ResourcePlan | None = None`, appended last with a
+default and read by no `prepare` path (`prepare_direct` and
+`prepare_bubblewrap` read only `grant`, `argv`, `cwd`, `environment` and
+`status_fd`). `ResourcePlan` is imported only under `TYPE_CHECKING`, with
+`from __future__ import annotations` in force, so no run-time import cycle
+exists. `BoundaryGrant`, `execution_boundary.py`, `claude_adapter.py` and
+`codex_adapter.py` are untouched. No existing test pins `LaunchPlan`'s field
+set or its `repr`.
+Goldens against the code:: The eleven launcher cases follow `build_argv`'s
+order exactly: status fd, system view, repository, staged views with sorted
+siblings and the `.git` skip, the `.git` mask (tmpfs, or `/dev/null` for a
+file-form `.git`), mounts with the `--size` tmpfs, channel `--bind`/`--ro-bind`,
+readable host paths, the provider-executable chain sorted by destination,
+then the external scratch at `/tmp/s`. The Claude cases match `argv`,
+`_settings` (direct: real scratch in `allowRead`/`allowWrite`; bubblewrap:
+`/tmp/s`) and the environment composition: the allowlist plus
+`WFC_CLAUDE_EXTRA_ENV_NAMES`, where a missing name is dropped and an unrelated
+variable never copied, then `TMPDIR`/`TMP`/`TEMP` (direct: the short symlink;
+bubblewrap: `/tmp/s`). The Codex cases match its argv, the absent `cwd`, and
+`env` absent from `Popen` (inheritance, recorded as `null` per D5).
+Golden quality:: Checked-in, hand-editable JSON, with the normalizations
+named in the test module docstring. Each normalized value is still
+asserted: the system view equals the host's `_system_view_args()` and is
+pinned itself for two fixed layouts; the status fd equals the passed
+descriptor; the schema is byte-equal to its canonical serialization. No
+real `bwrap` or provider is executed (`shutil.which` points at a fake binary,
+each adapter's `subprocess` is a recorder). Completeness guards
+(`test_every_golden_*_case_is_exercised`) stop a case being dropped silently.
+Every case the task enumerates is present.
+Resolver purity and refusals:: `resolve_resource_plan` reads no environment,
+file system or process. Paths are canonicalized lexically only. The module
+imports no effect module, and a test patches the effect primitives to fail.
+Refusals are a named `ResourcePlanError(ValueError)`, in the style of
+`BoundaryConfigurationError`. Direct-mode refusals reject nothing the
+operator path produces, because `derive_boundary_grant` gives a direct grant
+no scope, creation, channel or executable entries.
+I-3 and I-5:: A populated `writable_host_paths` is refused. The
+authentication path is always a read-only `CREDENTIAL` resource. The model
+refuses a writable credential. The plan holds environment names, never
+launch-environment values. An assignment naming the credential path or an
+ancestor of it is refused.
+Scope and slicing:: All changed paths lie in the WorkItem scope. Nothing
+creates areas, composes Codex's environment, reads a Consumer Config key or
+adds a CLI option, mount or environment variable: none of S2 to S8 is
+started. The FTR edit is confined to the S1 entry's status sentence. The
+component view (the technical-model page that describes the boundary and the
+launcher) gains one module row and a short note, with a valid `{tech-docs}`
+link.
+Simplicity:: The model is the FTR vocabulary plus the existing categories
+the FTR says it names. `Origin` mirrors the FTR's "Declared by" column, and
+`EnvironmentPlan` the development-environment class. No speculative
+extension point exists beyond keyword inputs. The resolver's path checks
+partly repeat `execution_boundary.validate`. The task requires that
+repetition, because the resolver must refuse by name without I/O. It is
+bounded.
+
+[[observations]]
+=== Non-blocking observations
+
+N1 -- duplicate explicit provider-executable entries:: The resolver refuses
+a path named twice in one class. `validate_grant` deduplicates explicit and
+automatic entries with `dict.fromkeys`, and
+`_explicit_provider_executable_paths` (`operator.py:145-148`) does not
+deduplicate an operator's `WFC_BOUNDARY_PROVIDER_EXECUTABLE_PATHS`. So
+today's launch accepts `a:a` while the resolver would refuse it. In S1 the
+resolver is called by no launch, so nothing changes. The slice that first
+calls it on the dispatch path must deduplicate, as `validate_grant` does, or
+record the refusal as a deliberate change. Otherwise "declaring nothing
+changes nothing" would fail for that operator input.
+N2 -- test-helper duplication:: `_layout_paths` in the golden test repeats
+part of `_layout`'s dictionary. It is harmless, but a later layout change
+must edit both.
+N3 -- unpinned inputs by design:: The goldens pin what reaches `Popen`.
+They do not pin the contents Codex inherits, which D5 replaces in S3, or the
+serialized result schema, which has its own tests. Neither is in S1's
+capture list.
