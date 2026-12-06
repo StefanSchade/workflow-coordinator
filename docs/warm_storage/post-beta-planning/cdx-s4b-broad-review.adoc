@@ -1,0 +1,140 @@
+= Controlled Development Execution S4b -- independent broad review
+
+Independent review of slice S4b of
+`docs/backlog/FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION.adoc`: Codex's native
+sandbox under the Bubblewrap boundary (FR-11, AC-11). The review checks the
+candidate against these sources:
+
+* the Commission's task and its acceptance list and withheld authority;
+* the FTR section `boundary-modes` (the maintainer's conditions for selective
+  relaxation and the guarantee table), FR-11, AC-11 and the S4 slice entry;
+* `docs/backlog/BUG-WFC-CODEX-PROVIDER-STATE-UNDER-BOUNDARY.adoc`.
+
+This record changes no product code, no test and no backlog record.
+
+WorkItem:: `WI-WFC-CDX-S4B-001`
+Run:: `RUN-6711acc36a42464c8160b7c1bf862e99`
+Hop recorded here:: `H002` (broad review)
+Invocation:: `INV-db5962b4535d47669ce202fd2aef9a08`
+Review base HEAD:: `607c29ddc06c6020f590c17c15ce1a82fde258b0`
+Under review:: `17d074f8..607c29dd`, the single commit `607c29dd`. It changes
+7 paths: `codex_adapter.py`; the golden fixture and its test; a new unit
+module `test_codex_native_sandbox.py`; the technical-model
+persistence/adapters page; the bug record; and the FTR.
+Authority:: informative. This is a review record, not a contract. The
+Coordinator dispositions Finding state.
+
+[[h002]]
+== Verdict -- `H002`, broad review: accept
+
+*Accept.* There is no blocking Finding. The diff meets every acceptance item
+that a static review can check. The test suites could not be run in this Hop
+(see <<method>>). Only the Coordinator's gates can show that the suite is
+green and that lint, docs-render and task-check pass. None of S5 to S8 has
+been started. The observations in <<observations>> are not blocking.
+
+[[method]]
+== Method
+
+* Read the whole commit: code, golden fixture, tests and the three documents.
+* Traced the adapter's construction sites. `operator.py` passes the
+  Coordinator-derived `boundary`. `slice4.py` and `codex_adapter_smoke.py`
+  pass none, so they get `direct` and keep `workspace-write`. The existing
+  `workspace-write` pins in `test_codex_adapter_conformance.py`,
+  `test_codex_adapter_smoke.py` and `test_slice4.py` therefore stay valid.
+* Compared the two Codex golden vectors argument by argument.
+* Checked that the FTR hunks lie only in `boundary-modes` (lines 1170 to
+  1327) and that the anchors `codex-native-sandbox` and `s4b` exist.
+* Not run: `pytest` and `ruff` are not installed in this shell. An ad-hoc
+  Python check of the argument vectors needed a permission that this session
+  cannot grant, so it was not performed. No result in this record comes from
+  executing the tests.
+
+== Checks against the task
+
+Fixed choice, not configurable::
+`codex_adapter.NATIVE_SANDBOX` is a `MappingProxyType` over exactly
+`BOUNDARY_MODES`. `native_sandbox()` raises `ValueError` for any other key,
+including `None`. `argv()` derives the mode only from `self.boundary`, and
+`None` means `direct`. `execute()` launches under the same grant, and
+`replace()` never changes its mode, so the vector and the launch mode cannot
+disagree. An unknown mode raises inside the `execute` pre-launch `try` and
+becomes `CodexCliError` before `Popen`. The adapter's fields, the
+`ExecutionBinding` and the `BoundaryGrant` have no sandbox field. No CLI
+option, Consumer Config key, environment variable or envelope change was
+added.
+
+No effect on `direct`, Claude or other adapters::
+The golden diff touches one value: the `codex_cli/bubblewrap` provider
+argument after `--sandbox`. Its notes are present, at the top level and on
+the entry. The `codex_cli/direct` and both Claude entries are byte-identical.
+The new golden test proves that the provider vector after `--` differs from
+`direct` only at the `--sandbox` index. Only `codex_adapter.py` in `src`
+names either sandbox value, and the new test pins that.
+
+View unchanged::
+The `bwrap` arguments, the environment and `pass_fds` of
+`codex_cli/bubblewrap` are unchanged. The repository is `--ro-bind`, `.git`
+is a read-only tmpfs mask, `--remount-ro /` comes last, and the credential
+stays `--ro-bind`. `--ask-for-approval never` stays.
+
+Network argument::
+The Worker kept `-c sandbox_workspace_write.network_access=true`. This is
+permitted: the task asks to drop it only if Codex requires that. The FTR
+states it is inert under `danger-full-access` and why it is kept. The task
+offers no stronger local evidence. A live run would show whether the
+installed Codex warns about it.
+
+Honest residual::
+The FTR subsection `codex-native-sandbox` takes the mandate's five conditions
+one by one. Its residual list names what Codex commands can now write without
+Codex's own confinement: the scope grants (including `.agents` and `.codex`
+if the scope names them), `/tmp` and `/tmp/s`, the provider-state area and
+the provider channel. It also says that `.git` stays masked and that reads
+and network reach are the view's, as before. The guarantee table gains a
+dedicated row ("commands additionally confined") that separates the
+WFC-enforced view from the Codex layer, which is no longer provider-enforced.
+The bug record explains why its earlier experiment 5 was misleading (a
+tool-free prompt) and keeps the live qualification of a Hop with tool use
+open. The technical model splits the adapter description by mode.
+
+Tests::
+`test_codex_native_sandbox.py` covers: the mapping is exact and read-only;
+unknown modes are refused; the per-mode vectors differ in the sandbox value
+alone; prompt, routes, finding authority, model, reasoning and environment
+cannot select the value; no configuration surface exists; no launch happens
+on an unknown mode; no other module names a sandbox value. The golden test
+pins the single moved argument. The behaviour-carrying tests would fail with
+the old mapping. Integration tests with a real `bwrap` were optional and
+were not added, which is reasonable without a provider.
+
+Simplicity::
+The decision is one read-only table plus a lookup function that fails
+closed, placed in the adapter and keyed on the mode it is already built
+with. The generic boundary, launcher and resource code is unchanged. No
+simpler form would keep the fail-closed property, so there is no
+maintainability Finding.
+
+[[observations]]
+== Observations (non-blocking)
+
+. `docs/architecture.md` (around line 85) and
+  `docs/operator_manual/ch05_self_development/01_topology_budget.adoc`
+  (around line 333) still present Codex's `--sandbox workspace-write` as the
+  provider-owned safeguard without saying that it now applies only under
+  `direct`. The Worker reported this. Both files were outside the Commission's
+  listed documents. A later documentation upkeep should add the qualifier.
+. The FTR's `target-composition` text (around line 894) still says that the
+  provider-native sandbox "stays enabled inside the view as an additional
+  layer". It defers to `boundary-modes` for relaxation, so it does not
+  contradict the decision. The Commission forbade edits outside
+  `boundary-modes`.
+. `test_an_unrecognised_boundary_mode_fails_before_any_launch` asserts only
+  that the error is `CodexCliError` and that no launch happened. An earlier
+  mode check, for example environment composition, could satisfy it before
+  `native_sandbox` runs. The lookup itself is covered directly by
+  `test_an_unrecognised_mode_is_refused_never_defaulted`.
+. The new comment line in `codex_adapter.py` (line 136) is longer than the
+  configured 100 columns, and `collections.abc` is imported after
+  `dataclasses`. Neither is checked by the repository's ruff selection
+  (`F` only).
