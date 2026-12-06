@@ -452,7 +452,8 @@ _INJECTION = ReservedClass.INJECTION
 # WFC_BOUNDARY_PROVIDER_EXECUTABLE_PATHS, WFC_CLAUDE_EXTRA_ENV_NAMES,
 # WFC_PREPARE_PATH_PREPEND and, since S2, WFC_WORK_AREA_MAX_BYTES and
 # WFC_WORK_AREA_MAX_FILES. The whole WFC_* prefix is deliberately not reserved:
-# WFC_TEST_INPUTS and WFC_TEST_PROFILE are project variables. Injection names
+# a consumer project (WFC's own development included) may name its own
+# variables WFC_*, and the product knows none of them. Injection names
 # make a dynamic loader, a runtime or a shell load or run code the process did
 # not name itself; the composed environment reaches the provider process and
 # its shells, not only the consumer's tools.
