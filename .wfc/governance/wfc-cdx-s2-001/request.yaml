@@ -1,0 +1,199 @@
+authority_source: 'Implementation mandate of the maintainer of 2026-12-06 (Controlled
+  Development Execution): implementation of slices S1-S8 of the approved FTR as a
+  Level-1-orchestrated, strictly serial program of robust Commissions (Opus for implement/correct/broad_review,
+  Sonnet for focused_review); this Commission is slice S2 (Coordinator-owned per-invocation
+  writable areas).'
+commission_id: wfc-cdx-s2-001
+durable_artifacts:
+  broad_review:
+  - docs/warm_storage/post-beta-planning/cdx-s2-broad-review.adoc
+  focused_review:
+  - docs/warm_storage/post-beta-planning/cdx-s2-focused-review.adoc
+evidence:
+- argv:
+  - make
+  - lint
+  name: lint
+  timeout_seconds: 900
+- argv:
+  - make
+  - docs-render
+  name: docs-render
+  timeout_seconds: 900
+- argv:
+  - make
+  - test
+  name: task-check
+  timeout_seconds: 900
+guidance:
+  path: .wfc/governance/repository-policy.md
+  source_commit: 9dc794e98c4a0e05a42d42454d68426d95025412
+max_autonomous_hops: 12
+personas:
+  independent_reviewer: 'Review against the FTR slice S2, invariants I-3, I-6, I-8,
+    I-9 and AC-10: cleanup safety and ordering before evidence, exclusivity, no evidence
+    reference, honest budget claims, goldens, absence of scope creep into S3-S8, lint/test
+    health.'
+  worker: 'Implement slice S2 of the approved FTR exactly: Coordinator-owned per-invocation
+    host-disk work areas for both adapters with reliable cleanup, budgets and diagnostics;
+    no hard bound claimed; no speculative abstraction.'
+program:
+  id: robust
+  revision: v1
+schema_version: 1
+scope:
+- src/workflow_coordinator/resource_plan.py
+- src/workflow_coordinator/operator.py
+- src/workflow_coordinator/evidence.py
+- src/workflow_coordinator/vertical.py
+- src/workflow_coordinator/hop_journal.py
+- src/workflow_coordinator/frontdoor
+- src/workflow_coordinator/execution_launcher.py
+- src/workflow_coordinator/execution_boundary.py
+- src/workflow_coordinator/claude_adapter.py
+- src/workflow_coordinator/codex_adapter.py
+- tests
+- docs/technical_model
+- docs/backlog/FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION.adoc
+- docs/warm_storage/post-beta-planning/cdx-s2-broad-review.adoc
+- docs/warm_storage/post-beta-planning/cdx-s2-focused-review.adoc
+task:
+  acceptance: '- Both adapters get a Coordinator-created, fresh, exclusive host-disk
+    work area at `/tmp/s` under bubblewrap; Claude goldens unchanged; Codex sees a
+    writable `/tmp/s`; area removal after normal, interrupted and recovered invocations
+    and before trusted evidence is implemented and tested; no evidence environment
+    references an area (asserted); budgets configurable with defaults, diagnostics
+    report bytes, file count and inode availability, and exceedance is reported not
+    prevented; no hard storage bound is claimed in code, tests or documentation (AC-10);
+    Layer 1 and Layer 2 tests as specified; existing suite green; documentation and
+    the FTR S2 line in step; lint, docs-render and task-check pass; no file outside
+    the declared scope changed; none of S3 to S8 started.'
+  body: 'This is slice S2 of the maintainer-approved implementation program in `docs/backlog/FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION.adoc`
+    (the FTR; approved by the maintainer on 2026-12-06, decisions D1-D7 recorded in
+    it). Slice S1 (resource model `src/workflow_coordinator/resource_plan.py`, resolver,
+    golden baseline `tests/fixtures/launch_baseline/golden.json` with `tests/unit/test_launch_golden_baseline.py`)
+    is already integrated. Read the FTR first; controlling text: `target-work-areas`
+    (D3), `target-composition`, `target-phases`, `current-lifetimes`, the invariants
+    I-3, I-6, I-8, I-9, `boundary-modes`, AC-10, `qualification` (Layer 1 and 2) and
+    the slice entry S2. This task adds nothing to them. S3 to S8 are later, separate
+    Commissions; do none of their work (no environment composition change, no Codex
+    provider-state/CODEX_HOME work, no Consumer Config key, no D4 ignored-state detection,
+    no read-only resource mounts).
+
+
+    ## Goal
+
+
+    Generalise today''s Claude-only external scratch (`claude_adapter._external_scratch_dir`,
+    destination `/tmp/s`, `execution_boundary.EXTERNAL_SCRATCH_DESTINATION`, removal
+    in the adapter) into a Coordinator-owned, per-invocation, host-disk backed *work
+    area* that is available to **both** adapters, as the FTR specifies:
+
+
+    1. Creation and removal by the operator/Coordinator path (not by the provider
+    adapter''s private logic): a fresh, empty, exclusive directory per invocation
+    (Worker, Reviewer, correction phases and resumed invocations each get their own;
+    never reused), created with restrictive permissions under a Coordinator-owned
+    root that lies outside the repository, the Run state, the Evidence repository,
+    the provider channel and the credentials, and that cannot be mistaken for a gate
+    TMPDIR (read the I-2 overlap rules and `claude_adapter.py:82-98`; the existing
+    location choice for the Claude scratch is the starting point, keep it unless a
+    defect forces a change and say so). Exclusivity is enforced (unique name, exclusive
+    creation, no pre-existing content accepted).
+
+    2. The same fixed destination `/tmp/s` under `boundary: bubblewrap` for both adapters;
+    Claude''s goldens stay byte-identical (the S1 golden baseline must pass unchanged
+    for Claude in both modes); the Codex adapter now sees a writable `/tmp/s` under
+    bubblewrap where it saw none before (update only the Codex golden entries that
+    this deliberately and demonstrably changes, each with a note, and keep all other
+    goldens untouched). Under `boundary: direct` no mount exists; keep today''s Claude
+    behaviour (scratch path exported as today) and give Codex the area only where
+    that follows the existing direct-mode conventions without changing Codex''s environment
+    composition (S3 owns that).
+
+    3. Reliable cleanup: the area is removed after a normal invocation, after an interrupted/failed/timed-out
+    invocation and on every recovery path (resume, pending-Hop completion, mechanical
+    stop and its recovery) so that none is left behind, and it is **removed before
+    trusted evidence starts**; no evidence environment (the gates'' environment, `operator.py`
+    evidence environment snapshot and `evidence.py`) references an area path, and
+    a deterministic assertion enforces that (fail closed, I-9). Pending-Hop completion
+    invokes no provider and creates no area (I-8). Leftover areas from earlier crashed
+    invocations are handled by a bounded, safe sweep of the Coordinator-owned root
+    (only entries this mechanism created, never anything else).
+
+    4. Budgets and diagnostics (D3, AC-10; no quota subsystem, **no hard storage bound
+    is claimed or enforced for the host-disk area**): configurable budgets (bytes,
+    file count) with defaults chosen by the implementation, reasonable and documented;
+    configurable through an operator-level input that already exists in kind (an operator
+    environment variable named `WFC_WORK_AREA_*`-style at the operator path is acceptable
+    if documented; do not add a Consumer Config key, a `wfc run` option or any change
+    to the execution envelope here -- those belong to S6). Diagnostics at removal
+    time (and on overrun detection at the same point; do not poll continuously): bytes
+    used, file count, and inode availability of the underlying filesystem (cheap `statvfs`/walk-with-cap),
+    recorded in Coordinator-owned state/journal in the style of the existing invocation
+    records and shown in the operator-visible status/report text where such invocation
+    facts are already shown. Exceeding a budget is reported with diagnostics; it never
+    silently truncates and the documentation says plainly that it is reported, not
+    prevented. Keep the walk cheap and bounded (cap the entries examined; a capped
+    result says so). Enforcement is stated only where it exists: the private `/tmp`
+    tmpfs cap under bubblewrap and the Hop timeout.
+
+    5. The S1 resolver/plan gains the work-area class for the existing external scratch
+    (so that the plan describes the area); the descriptive plan still changes no argument/setting/environment
+    beyond item 2.
+
+
+    ## Hard constraints
+
+
+    * Security: nothing agent-writable becomes visible to the gates or other invocations;
+    the area never overlaps the repository, Run state, channel, credentials, staging
+    root, Coordinator TMPDIR or another area; symlinks are never followed out of the
+    area by WFC''s own cleanup (remove the tree without following links; refuse to
+    remove anything whose realpath leaves the Coordinator-owned root); the area root
+    permissions exclude other users; cleanup failure is a named, journaled failure
+    that stops before evidence rather than being ignored (I-9), and is covered by
+    a test. No new network grant, mount kind other than the existing `/tmp/s` destination,
+    environment variable passed to a provider, or authority.
+
+    * Behaviour for runs that need nothing new is preserved: existing tests pass unchanged
+    except the deliberately updated Codex golden entries.
+
+    * Layer 1 tests (deterministic): lifecycle ordering (create before launch, removal
+    before evidence, removal on failure/interrupt/timeout/resume paths), exclusivity
+    and no-reuse, cleanup safety (symlink escape, foreign entries, permission failure),
+    diagnostics (bytes, file count, inode availability against fixtures; capped walk),
+    budget overrun reported but not prevented, evidence-environment non-reference
+    assertion, the sweep. Layer 2 (real bwrap, in the style of `tests/integration/test_nested_claude_bwrap_qualification.py`;
+    skipped where bwrap is unavailable as the existing ones are): the area is writable
+    and empty at `/tmp/s` in the view for both adapters'' launch shapes, absent after
+    the invocation including an interrupted one, and nothing outside it became writable.
+
+    * Documentation in step: update the technical-model pages and operator-facing
+    text that describe the external scratch, the invocation records and the cleanup
+    (find them; edit only what S2 makes inaccurate or incomplete; document the budget
+    input and the "reported, not enforced" statement) and the S2 line in the FTR slice
+    list (implemented; one or two sentences). Do not touch other FTR content.
+
+    * Python 3.11-compatible, repository style and lint configuration; concise docstrings.
+
+
+    ## Evidence discipline
+
+
+    The Worker and the Reviewers may run the project''s own commands inside their
+    Hop (formatter, linter, the relevant tests with `pytest`) and are expected to
+    do so to keep the candidate correct before handing it over; those results are
+    untrusted observations and never replace the Coordinator''s gates. Report what
+    you actually ran.'
+  escalation_default: Stop on genuinely necessary out-of-scope work, on a necessary
+    expansion of the approved security or authority model, or on an FTR statement
+    that cannot be implemented as written.
+  title: 'S2 -- Controlled Development Execution: Coordinator-owned per-invocation
+    writable areas'
+  withheld_authority: No new CLI option, Consumer Config key, envelope change, mount
+    kind, network grant, provider environment variable, workflow/skill/governance
+    change; no push, tag or release; no Git mutation by an agent (provide a CommitIntent
+    with the WorkItem and Hop IDs); no weakening of the Execution Boundary, the `.git`
+    mask, the trusted-Git write monopoly, scope or commit authority.
+work_item_id: WI-WFC-CDX-S2-001
