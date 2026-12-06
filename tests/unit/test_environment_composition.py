@@ -168,7 +168,9 @@ def test_every_runtime_control_variable_the_source_names_is_reserved():
 
 
 def test_nothing_applies_the_consumer_table_yet():
-    """S3 provides the table; S6 consumes it for consumers."""
+    """S3 provides the table; S6 consumes it for consumers, inside
+    ``resource_plan`` alone (``development_environment_from_data``), so no
+    other module applies it."""
     for path in SRC.rglob("*.py"):
         if path.name == "resource_plan.py":
             continue
@@ -332,7 +334,9 @@ def test_the_source_record_names_every_composed_name_in_order():
     ({"extra_names": ("EXTRA_ONE",)}, "Claude adapter only"),
     ({"extra_names": ("CLAUDE_CODE_X",)}, "invalid or reserved Claude CLI extra environment name"),
     ({"extra_names": ["EXTRA_ONE"]}, "must be a tuple"),
-    ({"consumer": (("CARGO_HOME", "/opt/cargo"),)}, "slice S6"),
+    # S6 admits the consumer part only as a resolved plan (tests/unit/
+    # test_development_environment.py covers its composition).
+    ({"development": (("CARGO_HOME", "/opt/cargo"),)}, "not a DevelopmentPlan"),
     ({"scratch": "/tmp/s"}, "references no scratch"),
     ({"mode": "bubblewrap", "scratch": None}, "requires its scratch"),
     ({"mode": "bubblewrap", "scratch": "/tmp/other"}, "under bubblewrap the scratch is /tmp/s"),

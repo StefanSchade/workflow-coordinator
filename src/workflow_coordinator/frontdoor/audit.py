@@ -3,7 +3,9 @@
 ``project_audit`` builds ``wfc.audit/1`` from the raw files a ``wfc archive``
 run already copied and verified (``manifest.json``, ``run/operator-plan.json``,
 ``run/operator-summary.json``, ``run/checkouts/<id>/run.json``,
-``run/checkouts/<id>/execution-evidence.json``). Every field of the result is
+``run/checkouts/<id>/execution-evidence.json``, and, only for a Run that
+declared development resources, ``run/checkouts/<id>/development-resources.json``).
+Every field of the result is
 read from an explicit, named source key by an explicit allow-list -- there is
 no copy-and-scrub of any source object. A field whose source file or key is
 absent is omitted or set to ``null`` and the omission is named in ``limits``;
@@ -103,8 +105,19 @@ _RAW_FILE_KEYS = frozenset({"path", "sha256", "bytes"})
 _RAW_KEYS = frozenset({"retention", "manifest_sha256", "files"})
 _TOP_KEYS = frozenset({
     "schema", "attempt_id", "run", "governance", "hops", "findings",
-    "anomaly_count", "lifecycle", "raw", "limits", "usage",
+    "anomaly_count", "lifecycle", "raw", "limits", "usage", "development",
 })
+# S6 of FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION: one invocation's resolved
+# development resources, projected structurally. The resolved host paths and
+# path_prepend entries are absolute and stay in the raw record only (the
+# privacy guard refuses absolute paths); names, classes, the launch variable
+# naming each path, the identity kind and the check outcomes are projected.
+_DEVELOPMENT_KEYS = frozenset({
+    "invocation_id", "phase", "adapter", "boundary", "resources", "path_prepend_entries",
+    "shared", "agent_only", "store_selection",
+})
+_DEVELOPMENT_RESOURCE_KEYS = frozenset({"name", "class", "path_from", "kind"})
+_STORE_SELECTION_KEYS = frozenset({"kind", "name", "outcome"})
 
 _LIMIT_USAGE_NOT_REPORTED = "usage_not_reported"
 _LIMIT_USAGE_PARTIALLY_REPORTED = "usage_partially_reported"
@@ -566,6 +579,56 @@ def _build_hops_section(
     return hops_section, raw_usage_records, hop_roles
 
 
+def _string_list(value: Any) -> list:
+    return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
+
+
+def _build_development_section(development_doc: dict | None) -> list[dict] | None:
+    """One entry per recorded invocation of ``development-resources.json``,
+    or ``None`` when the Run recorded none -- so an archive without the file
+    reprojects byte-identically to before S6."""
+
+    if development_doc is None:
+        return None
+    entries = []
+    for record in development_doc.get("records") or []:
+        if not isinstance(record, Mapping):
+            continue
+        resources = []
+        for item in record.get("resources") or []:
+            if not isinstance(item, Mapping):
+                continue
+            identity = item.get("identity") if isinstance(item.get("identity"), Mapping) else {}
+            resource = {
+                "name": item.get("name"), "class": item.get("class"), "path_from": item.get("path_from"),
+                "kind": identity.get("kind"),
+            }
+            _assert_keys(resource, _DEVELOPMENT_RESOURCE_KEYS, context="development resource entry")
+            resources.append(resource)
+        checks = []
+        for check in record.get("store_selection") or []:
+            if not isinstance(check, Mapping):
+                continue
+            projected = {"kind": check.get("kind"), "name": check.get("name"), "outcome": check.get("outcome")}
+            _assert_keys(projected, _STORE_SELECTION_KEYS, context="store selection entry")
+            checks.append(projected)
+        prepend = record.get("path_prepend")
+        entry = {
+            "invocation_id": record.get("invocation_id"),
+            "phase": record.get("phase"),
+            "adapter": record.get("adapter"),
+            "boundary": record.get("boundary"),
+            "resources": resources,
+            "path_prepend_entries": len(prepend) if isinstance(prepend, list) else 0,
+            "shared": _string_list(record.get("shared")),
+            "agent_only": _string_list(record.get("agent_only")),
+            "store_selection": checks,
+        }
+        _assert_keys(entry, _DEVELOPMENT_KEYS, context="development entry")
+        entries.append(entry)
+    return entries
+
+
 def _build_findings_section(run_doc: dict) -> list[dict]:
     findings_section = []
     for finding in run_doc.get("findings", []) or []:
@@ -720,6 +783,9 @@ def project_audit(
         attempt_dir, f"run/checkouts/{checkout_id}/execution-evidence.json", copied,
     )
     usage_doc = _read_copied_json(attempt_dir, f"run/checkouts/{checkout_id}/usage.json", copied)
+    development_doc = _read_copied_json(
+        attempt_dir, f"run/checkouts/{checkout_id}/development-resources.json", copied,
+    )
 
     run_section = _build_run_section(run_doc, summary_doc, limits)
     governance_section = _build_governance_section(plan_doc, run_doc, limits)
@@ -755,6 +821,9 @@ def project_audit(
     }
     if usage_section is not None:
         audit["usage"] = usage_section
+    development_section = _build_development_section(development_doc)
+    if development_section is not None:
+        audit["development"] = development_section
     _assert_keys(audit, _TOP_KEYS, context="audit document")
 
     _guard_privacy(

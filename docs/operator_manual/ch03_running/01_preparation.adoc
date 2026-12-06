@@ -574,6 +574,210 @@ audit projection reports whichever keying its Run actually recorded and
 invents neither). Per-Hop execution evidence records the actual phase, role,
 adapter, model and reasoning.
 
+[[development-resources]]
+=== Development resources: `development_environment`
+
+Workers and Reviewers can run the project's own build, test, formatting and
+analysis tools inside their Hop when the committed Consumer Config declares
+them. `development_environment` is one optional key in `schema_version: 2`
+(no version bump; a Runtime that predates it refuses the config by name).
+It contains no host path: the maintainer names and classes the resources and
+declares the variables; the operator supplies each path through the
+launch-environment variable a resource's `path_from` names, normally by
+sourcing the checkout's `launch-env.sh` that the preparation hook filled
+(<<prepare-checkout-hook>>). WFC knows no language or tool; it declares,
+validates and provides. Provisioning the toolchain and the store, and their
+technical suitability, stay with the consumer's hook and the operator.
+
+[cols="2,5",options="header"]
+|===
+|Key |Meaning
+
+|`resources.NAME`
+|`class: toolchain` or `class: dependency_store` (both read-only; nothing
+else is declarable) and `path_from: VARIABLE`. `NAME` matches
+`[a-z][a-z0-9-]*`.
+
+|`work_area`
+|Optional `budget_mib` and `budget_files`: the configured budget of each
+invocation's fresh work area, reported at removal, never enforced. Without
+them the WFC defaults apply (4096 MiB, 250,000 files); the operator's
+`WFC_WORK_AREA_MAX_BYTES`/`WFC_WORK_AREA_MAX_FILES`, where set, take
+precedence.
+
+|`path_prepend`
+|`PATH` entries, constants or beginning with `{resource:NAME}`. The launch
+`PATH` must already begin with them, in this order; WFC checks this, it does
+not prepend anything.
+
+|`shared`
+|Variables that select a store, a tool or a resolution mode. Values are
+constants or use `{resource:NAME}` (the resource's host path; the view keeps
+that spelling). Each resolved value must equal, byte for byte, the launch
+environment's value of the same name, which the gates inherit; a name the
+launch environment lacks is refused.
+
+|`agent_only`
+|Output, cache and temporary locations and view-only adaptations. Values are
+constants or use `{work}` (the invocation's work area); `{resource:NAME}` is
+refused here.
+
+|`phases`
+|Optional list of executing phases that receive the declaration; without it
+every executing phase does, Reviewers included, each with its own fresh work
+area.
+|===
+
+Names follow `[A-Z][A-Z0-9_]*`. Refused by name: `PATH`, `HOME`, `TMPDIR`,
+`TMP`, `TEMP`; the Runtime's control families (`WFC_BOUNDARY_*`,
+`WFC_CLAUDE_*`, `WFC_PREPARE_*`, `WFC_WORK_AREA_*`); the provider-owned
+families `CLAUDE_CODE_*` and `CODEX_*`; loader and shell injection names
+(`LD_*`, `NODE_OPTIONS`, `BASH_ENV` and similar); and every credential-class
+name (any `_`-separated word such as `TOKEN`, `SECRET`, `KEY`, `PASSWORD`,
+`AUTH`). Every other malformed declaration -- an unknown key, a placeholder
+in the wrong map, an undeclared resource, a name in both maps, a value that
+is not a quoted string -- is a named refusal of `wfc plan` and `wfc run`.
+
+A Rust consumer whose hook prepares a vendored Cargo home in the checkout's
+scratch directory, with a `config.toml` that replaces `crates-io` by the
+vendored directory, and declares `CARGO_HOME=<scratch>/cargo-home` and
+`CARGO_NET_OFFLINE=true`:
+
+[source,yaml]
+----
+schema_version: 2
+# ... existing keys unchanged ...
+boundary: bubblewrap
+checkout_preparation_hook: scripts/prepare-checkout.sh
+development_environment:
+  resources:
+    cargo-home:
+      class: dependency_store
+      path_from: CARGO_HOME
+  work_area:
+    budget_mib: 4096
+    budget_files: 200000
+  shared:
+    CARGO_HOME: "{resource:cargo-home}"
+    CARGO_NET_OFFLINE: "true"
+  agent_only:
+    CARGO_TARGET_DIR: "{work}/target"
+    CARGO_INCREMENTAL: "0"
+    CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: /usr/bin/gcc
+  phases: [implement, correct, broad_review, focused_review]
+----
+
+The linker variable is a view adaptation: on Debian-family hosts `/usr/bin/cc`
+is a link through `/etc/alternatives`, which the generated `/etc` view does
+not carry. A toolchain under `/usr/local` is visible through the system view
+and needs no resource; one elsewhere is a `toolchain` resource with a
+`path_prepend` entry, as in the Python example. WFC's own self-development
+as a Python consumer, with a hook that also declares `DEV_VENV=<scratch>/venv`:
+
+[source,yaml]
+----
+development_environment:
+  resources:
+    venv:
+      class: toolchain
+      path_from: DEV_VENV
+    test-inputs:
+      class: dependency_store
+      path_from: WFC_TEST_INPUTS
+  path_prepend:
+    - "{resource:venv}/bin"
+  shared:
+    WFC_TEST_INPUTS: "{resource:test-inputs}"
+    WFC_TEST_PROFILE: cp313-linux-x86_64
+  agent_only:
+    PYTHONPYCACHEPREFIX: "{work}/pycache"
+----
+
+*Store selection.* A tool resolves against a store because of its
+configuration, and for Cargo that configuration cannot be carried in
+environment variables. The rule: store-selecting configuration lives where
+the agent and the gate read it identically -- inside a declared read-only
+store or in tracked repository files; every variable that selects it is
+`shared`, so it reaches the agent with exactly the value the gates inherit,
+and WFC checks this before dispatch; only output, cache and temporary
+locations, which are `agent_only`, point into the work area. The gates'
+environment never changes: the declaration never reaches an evidence
+command. H-4, the Cargo case of this rule (a read-only prepared Cargo home,
+offline, `--locked` on the host), was observed to hold on the record's
+probe host; `scripts/qualification/h4_cargo_probe.sh` re-runs that probe on
+yours.
+
+*What WFC checks, before dispatch, in both boundary modes.* Every resource
+path exists, is canonical and is not `/`, the home directory itself,
+`~/.local` or a path through `.claude`/`.codex`; it overlaps neither the
+generated system view (`/tmp` included), the repository, the Run state, the
+provider channel, the credential, the Coordinator's `TMPDIR` (gate
+temporaries, staging, the Claude scratch root), a work-area root, the
+prepared `launch-env.sh`, nor another resource. Declaring the whole checkout
+scratch directory is refused -- it would expose gate temporaries and other
+invocations' areas -- while its `venv` or `cargo-home` subdirectory is
+admissible. A refusal names the resource and the location.
+
+*What `wfc plan` and `wfc run` show.* `wfc plan` lists per executing phase
+the resources (name, class, variable), the work-area budget and the `shared`
+and `agent_only` names. `wfc run` repeats them, resolves the declaration
+against the shell it runs in and prints the resolved paths and the outcome
+of every store-selection check before it asks for authorization, and checks
+again at pre-launch; the engine checks each Hop again before dispatch. For
+the Rust example:
+
+[source,text]
+----
+development environment by phase (Consumer Config; pinned in the execution envelope):
+  implement: resources: cargo-home (dependency_store, path from $CARGO_HOME, read-only)
+  implement: fresh work area per invocation, budget 4096 MiB, 200000 files (reported, not enforced)
+  implement: shared (must equal the launch environment): CARGO_HOME, CARGO_NET_OFFLINE
+  implement: agent_only: CARGO_INCREMENTAL, CARGO_TARGET_DIR, CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER
+  ...
+development resources resolved against this launch environment (phases broad_review, correct, focused_review, implement; re-checked at every dispatch):
+  cargo-home: /home/USER/repos/consumer-scratch/cargo-home (directory, from $CARGO_HOME, read-only)
+  shared CARGO_HOME: equals the launch environment
+  shared CARGO_NET_OFFLINE: equals the launch environment
+----
+
+The declaration enters the execution envelope, so its digest pins it: a
+changed declaration makes `wfc resume` refuse like any envelope drift, and a
+config without the key produces exactly the envelope and digest it did
+before. Each invocation that receives the declaration is recorded in the
+Run's `development-resources.json` (names, classes, resolved paths, identity
+facts, check outcomes; never a value), which `wfc archive` keeps and the
+audit projects without any path.
+
+*The consumer's obligations*, which WFC cannot see:
+
+* every `agent_only` variable is a pure location: no tool also reads
+  configuration from it;
+* no tool reads store-selecting configuration from an ancestor directory of
+  the checkout that the view does not show -- Cargo probes
+  `.cargo/config.toml` in every ancestor of the working directory, which for
+  a checkout under the home directory includes the operator's
+  `~/.cargo/config.toml`;
+* the evidence commands check a lockfile rather than update it (`--locked`
+  for Cargo), so a remaining divergence is a named gate failure on a
+  repairable route instead of a silent rewrite and a mechanical stop;
+* a Commission that changes dependencies puts the lockfile in scope;
+* no secret value is declared; the hook makes a store read-only for the
+  operator where the tool allows it.
+
+*Residual risks.* Divergence is reduced, not eliminated: a tool reading
+configuration from an `agent_only` location or an unseen ancestor directory,
+or a tool found later on `PATH` than the checked prefix, is caught only by
+the gates' `--locked`-style check. A resource's content can change between
+the check and its use, and the gates themselves can write the stores they
+use, which a later agent then reads. Work areas have no enforced storage
+bound; CPU, memory and process count are not limited; provider-granted
+network reach is unchanged. Under `boundary: direct` WFC builds no view:
+readability and writes are the provider's and the operator's, and Claude's
+generated settings do not yet allow reading a resource under the home
+directory (slice S7). Whether the provider's tool policy lets the agent
+*execute* the declared commands is established only by real development
+flows, not by visibility.
+
 [[config-format-migration]]
 === Migrating a committed Consumer Config to format 2
 

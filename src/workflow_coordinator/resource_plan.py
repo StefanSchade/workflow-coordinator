@@ -54,6 +54,24 @@ area (``bubblewrap`` only); `compose_environment` assigns the variable;
 and the placed credential. The Coordinator's dispatch frame creates and
 removes the area through the S2 work-area lifecycle, and
 `execution_boundary` binds it; neither knows which provider declared it.
+
+Slice S6 adds the consumer's declaration (<<target-sources>>,
+<<authority-config>>): `development_environment_from_data` parses the
+optional ``development_environment`` key of the Consumer Config and of the
+execution envelope strictly into a `DevelopmentEnvironment`, whose
+`DevelopmentEnvironment.to_data` is the normalized form the envelope pins
+(D2). `resolve_development_environment` turns it, the launch environment and
+the executing phase into a `DevelopmentPlan`: the read-only `toolchain` and
+`dependency_store` paths named by their ``path_from`` variables, the
+resolved ``shared`` values and ``path_prepend`` entries, the ``agent_only``
+templates and the store-selection checks of <<target-store-selection>>,
+each a named refusal on mismatch. The plan holds no launch value except the
+resolved paths and the store-selecting values, which by the check equal the
+launch environment's own. `compose_environment` adds its consumer part and
+`resolve_resource_plan` describes its resources. The file-system half of
+validation (existence, canonical form, the I-2 overlap list) is
+`execution_boundary.check_readable_resources`; nothing here is language- or
+tool-specific (FR-9).
 """
 from __future__ import annotations
 
@@ -122,6 +140,9 @@ class Origin(Enum):
     OPERATOR = "operator"
     ADAPTER = "adapter"
     COMMISSION = "commission"
+    # A development resource (S6): named and classed by the Consumer Config,
+    # its path supplied by the operator's launch environment.
+    CONSUMER = "consumer"
 
 
 # The record's "Mode" column for its classes and today's fixed access for the
@@ -293,18 +314,20 @@ def _overlaps(path: PurePosixPath, other: PurePosixPath) -> bool:
     return path == other or path in other.parents or other in path.parents
 
 
-def work_area_required(adapter: str, mode: str) -> bool:
+def work_area_required(adapter: str, mode: str, *, development: bool = False) -> bool:
     """Whether a launch of ``adapter`` under ``mode`` references a work area.
 
     Claude names it in its settings and its ``TMPDIR`` in both modes; Codex
     sees it as the ``/tmp/s`` bind, and its ``TMPDIR``, under ``bubblewrap``
     only. Codex under ``direct`` gets none: its temporary variables stay the
-    launch environment's own (`compose_environment`)."""
+    launch environment's own (`compose_environment`) -- unless the
+    invocation receives a development declaration (``development``, S6),
+    which always comes with a work area (<<target-classes>>)."""
     if adapter not in ADAPTER_KINDS:
         raise ResourcePlanError(f"unknown adapter kind: {adapter!r}")
     if mode not in BOUNDARY_MODES:
         raise ResourcePlanError(f"unrecognised boundary mode: {mode!r}")
-    return adapter == CLAUDE_CLI or mode == BUBBLEWRAP
+    return adapter == CLAUDE_CLI or mode == BUBBLEWRAP or bool(development)
 
 
 # -- Provider state (S4; <<codex>>, D7) ---------------------------------------
@@ -403,8 +426,16 @@ def resolve_resource_plan(
     work_area: object | None = None,
     coordinator_work_area: object | None = None,
     provider_state: ProviderStateDeclaration | None = None,
+    development: DevelopmentPlan | None = None,
 ) -> ResourcePlan:
     """Describe one invocation's launch as a `ResourcePlan`; pure.
+
+    ``development`` is the invocation's resolved consumer declaration (S6):
+    each of its resources becomes a read-only `ResourceClass.TOOLCHAIN` or
+    `ResourceClass.DEPENDENCY_STORE` resource of `Origin.CONSUMER` at its own
+    path. Under ``bubblewrap`` the grant's ``readable_resource_paths`` must
+    be exactly those paths; a grant carrying them without the plan, or a
+    direct grant carrying any, is refused.
 
     ``provider_state`` is the adapter's own declaration (S4). A grant that
     carries a provider-state area or a credential placement without it, a
@@ -452,6 +483,13 @@ def resolve_resource_plan(
     automatic = _host_paths(grant.provider_executable_automatic_paths, what="provider executable path")
     channel = None if grant.provider_channel is None else canonical_path(
         grant.provider_channel, what="provider channel")
+    granted_resources = _host_paths(grant.readable_resource_paths, what="development resource path")
+    if development is not None and not isinstance(development, DevelopmentPlan):
+        raise ResourcePlanError(f"not a DevelopmentPlan: {development!r}")
+    declared_resources = () if development is None else development.resources
+    if mode == BUBBLEWRAP and sorted(granted_resources) != sorted(item.path for item in declared_resources):
+        raise ResourcePlanError(
+            "the grant's read-only development resources are not the invocation's declared ones")
 
     if work_area is not None and coordinator_work_area is not None:
         raise ResourcePlanError(
@@ -497,7 +535,8 @@ def resolve_resource_plan(
     if mode == DIRECT:
         carried = [name for name, present in (
             ("writable scope", scope), ("creation grants", creations), ("provider channel", channel),
-            ("provider executables", explicit or automatic), ("provider state", state_area)) if present]
+            ("provider executables", explicit or automatic), ("provider state", state_area),
+            ("development resources", granted_resources)) if present]
         if carried:
             raise ResourcePlanError(
                 f"a direct launch reads nothing from the grant, which carries {', '.join(carried)}")
@@ -529,10 +568,16 @@ def resolve_resource_plan(
             EXTERNAL_SCRATCH_DESTINATION if mode == BUBBLEWRAP else None))
     resources.extend(Resource(ResourceClass.CREDENTIAL, path, Access.READ_ONLY, Origin.OPERATOR)
                      for path in credentials)
+    for item in declared_resources:
+        for path in (repository, *credentials, *([] if scratch is None else [scratch]),
+                     *([] if channel is None else [channel])):
+            if _overlaps(item.path, path):
+                raise ResourcePlanError(f"the development resource {item.name} ({item.path}) overlaps {path}")
+        resources.append(Resource(item.resource_class, item.path, Access.READ_ONLY, Origin.CONSUMER))
     placed: PurePosixPath | None = None
     if state_area is not None:
         for path in (repository, *credentials, *([] if scratch is None else [scratch]),
-                     *([] if channel is None else [channel])):
+                     *([] if channel is None else [channel]), *(item.path for item in declared_resources)):
             if _overlaps(state_area, path):
                 raise ResourcePlanError(f"the provider state area {state_area} overlaps {path}")
         resources.append(Resource(
@@ -762,7 +807,7 @@ def compose_environment(
     declared_names: tuple[str, ...],
     scratch: str | None,
     extra_names: tuple[str, ...] = (),
-    consumer: tuple[tuple[str, str], ...] = (),
+    development: DevelopmentPlan | None = None,
     provider_state: ProviderStateDeclaration | None = None,
 ) -> ComposedEnvironment:
     """Compose the provider process's environment; pure, and nothing from
@@ -781,10 +826,20 @@ def compose_environment(
     ``scratch`` is the path the child sees
     as its scratch and sets ``TMPDIR``/``TMP``/``TEMP``; ``None`` -- only for a
     launch referencing no work area (`work_area_required`), Codex under
-    ``direct`` -- copies the launch environment's own instead. ``consumer`` is
-    refused until S6 fills it. ``launch_environment`` is only read; the result
-    shares no mutable object with it. Every inadmissible input is a
-    `ResourcePlanError`."""
+    ``direct`` without a development declaration -- copies the launch
+    environment's own instead.
+
+    ``development`` is the invocation's resolved consumer declaration (S6).
+    Its ``shared`` values and its ``agent_only`` values, with ``{work}``
+    replaced by ``scratch`` (the work area as the child sees it), are
+    assigned after the extra names, ``shared`` first, each in name order. A
+    consumer name the adapter, its provider state or the extra names
+    already compose is refused, never overridden. ``PATH`` stays the launch
+    environment's own: the plan's store-selection check proved it begins
+    with the declared ``path_prepend`` entries.
+
+    ``launch_environment`` is only read; the result shares no mutable object
+    with it. Every inadmissible input is a `ResourcePlanError`."""
     if adapter not in ADAPTER_KINDS:
         raise ResourcePlanError(f"unknown adapter kind: {adapter!r}")
     if mode not in BOUNDARY_MODES:
@@ -802,9 +857,9 @@ def compose_environment(
     extra = validate_claude_extra_environment_names(extra_names)
     if extra and adapter != CLAUDE_CLI:
         raise ResourcePlanError("WFC_CLAUDE_EXTRA_ENV_NAMES applies to the Claude adapter only")
-    if consumer != ():
-        raise ResourcePlanError("a consumer development environment is not admitted yet (slice S6)")
-    if work_area_required(adapter, mode):
+    if development is not None and not isinstance(development, DevelopmentPlan):
+        raise ResourcePlanError(f"not a DevelopmentPlan: {development!r}")
+    if work_area_required(adapter, mode, development=development is not None):
         if not isinstance(scratch, str):
             raise ResourcePlanError(f"a {adapter} launch under {mode} requires its scratch as a path string")
         canonical_path(scratch, what="scratch")
@@ -813,6 +868,16 @@ def compose_environment(
                 f"under bubblewrap the scratch is {EXTERNAL_SCRATCH_DESTINATION}, not {scratch!r}")
     elif scratch is not None:
         raise ResourcePlanError(f"a {adapter} launch under {mode} references no scratch")
+    consumer: tuple[tuple[str, str], ...] = ()
+    if development is not None:
+        consumer = development.consumer_environment(scratch)
+        taken = {*BASE_ENVIRONMENT_NAMES, *declared, *(name for name, _ in state_assignment), *extra,
+                 *SCRATCH_ENVIRONMENT_NAMES}
+        clashing = sorted(name for name, _ in consumer if name in taken)
+        if clashing:
+            raise ResourcePlanError(
+                f"the development environment declares {', '.join(clashing)}, which the {adapter} "
+                "composition already sets; a consumer value never overrides it")
 
     passed: list[str] = []
     environment: dict[str, str] = {}
@@ -838,7 +903,10 @@ def compose_environment(
         sources.append((name, EnvironmentSource.PROVIDER_STATE))
     for name in extra:
         copy(name, EnvironmentSource.EXTRA_NAMES)
-    assigned: tuple[tuple[str, str], ...] = state_assignment
+    for name, value in consumer:
+        environment[name] = value
+        sources.append((name, EnvironmentSource.CONSUMER))
+    assigned: tuple[tuple[str, str], ...] = state_assignment + consumer
     if scratch is None:
         for name in SCRATCH_ENVIRONMENT_NAMES:
             copy(name, EnvironmentSource.SCRATCH)
@@ -851,3 +919,483 @@ def compose_environment(
     return ComposedEnvironment(
         MappingProxyType(environment), tuple(sources),
         EnvironmentPlan(passed_names=tuple(passed), assigned=assigned))
+
+
+# -- Consumer-declared development resources (S6; <<authority-config>>) ------
+
+DEVELOPMENT_ENVIRONMENT_KEY = "development_environment"
+
+# The two classes a consumer may declare; every other class is refused by
+# name: a work area is WFC's own, provider state is adapter code's (I-1), a
+# credential is never a development resource (I-5).
+DEVELOPMENT_RESOURCE_CLASSES: Mapping[str, ResourceClass] = MappingProxyType({
+    ResourceClass.TOOLCHAIN.value: ResourceClass.TOOLCHAIN,
+    ResourceClass.DEPENDENCY_STORE.value: ResourceClass.DEPENDENCY_STORE,
+})
+_REFUSED_CLASS_REASONS = {
+    ResourceClass.WORK_AREA.value: "the work area is WFC's own; declare its budgets under work_area",
+    ResourceClass.PROVIDER_STATE.value: "provider state is declared only by adapter code (I-1)",
+    ResourceClass.CREDENTIAL.value: "a credential is never a development resource (I-5)",
+}
+
+RESOURCE_NAME_GRAMMAR = re.compile(r"[a-z][a-z0-9-]{0,63}")
+_PLACEHOLDER = re.compile(r"\{(?:resource:(?P<resource>[^{}]*)|(?P<work>work))\}")
+WORK_PLACEHOLDER = "{work}"
+
+# WFC limits for the declaration (named refusals beyond them). A file budget
+# above the work-area measurement's own scan cap could not be reported.
+MAX_DEVELOPMENT_RESOURCES = 32
+MAX_DEVELOPMENT_VARIABLES = 64
+MAX_PATH_PREPEND_ENTRIES = 16
+MAX_DEVELOPMENT_VALUE_BYTES = 4096
+MAX_WORK_AREA_BUDGET_MIB = 1024 * 1024
+MAX_WORK_AREA_BUDGET_FILES = 1_000_000
+
+_TOP_LEVEL_KEYS = ("resources", "work_area", "path_prepend", "shared", "agent_only", "phases")
+_RESOURCE_KEYS = ("class", "path_from")
+_WORK_AREA_KEYS = ("budget_mib", "budget_files")
+
+
+class DevelopmentEnvironmentError(ResourcePlanError):
+    """Named refusal: a development declaration or its resolution is
+    inadmissible (FR-7, I-9)."""
+
+
+@dataclass(frozen=True)
+class DeclaredResource:
+    """One consumer-declared resource: a name, a read-only class, and the
+    launch-environment variable whose value is its host path (the Consumer
+    Config never holds a host path)."""
+
+    name: str
+    resource_class: ResourceClass
+    path_from: str
+
+
+@dataclass(frozen=True)
+class DevelopmentEnvironment:
+    """The normalized ``development_environment`` declaration.
+
+    ``resources`` are in name order; ``shared`` and ``agent_only`` are
+    ``(name, value)`` pairs in name order whose values may hold the
+    placeholders their map admits; ``path_prepend`` keeps its declared order;
+    ``phases`` is ``None`` when every executing phase receives the
+    declaration, else the restricting names in sorted order. Budgets are
+    ``None`` when not declared (the WFC default applies)."""
+
+    resources: tuple[DeclaredResource, ...] = ()
+    work_area_budget_mib: int | None = None
+    work_area_budget_files: int | None = None
+    path_prepend: tuple[str, ...] = ()
+    shared: tuple[tuple[str, str], ...] = ()
+    agent_only: tuple[tuple[str, str], ...] = ()
+    phases: tuple[str, ...] | None = None
+
+    def applies_to(self, phase: str) -> bool:
+        """Whether ``phase`` receives the declaration (<<target-phases>>)."""
+        return self.phases is None or phase in self.phases
+
+    def to_data(self) -> dict[str, object]:
+        """The normalized mapping the execution envelope pins (D2): fixed key
+        order, empty parts omitted, so equal declarations are equal bytes."""
+        data: dict[str, object] = {}
+        if self.resources:
+            data["resources"] = {
+                item.name: {"class": item.resource_class.value, "path_from": item.path_from}
+                for item in self.resources}
+        budget = {key: value for key, value in (
+            ("budget_mib", self.work_area_budget_mib), ("budget_files", self.work_area_budget_files))
+            if value is not None}
+        if budget:
+            data["work_area"] = budget
+        if self.path_prepend:
+            data["path_prepend"] = list(self.path_prepend)
+        if self.shared:
+            data["shared"] = dict(self.shared)
+        if self.agent_only:
+            data["agent_only"] = dict(self.agent_only)
+        if self.phases is not None:
+            data["phases"] = list(self.phases)
+        return data
+
+
+def _refuse(context: str, message: str) -> DevelopmentEnvironmentError:
+    return DevelopmentEnvironmentError(f"{context}: {message}")
+
+
+def _string_keyed_mapping(value: object, *, context: str, allowed: tuple[str, ...] | None = None) -> dict:
+    if not isinstance(value, Mapping):
+        raise _refuse(context, "must be a mapping")
+    if not all(isinstance(key, str) for key in value):
+        raise _refuse(context, "must have string keys")
+    if allowed is not None:
+        unknown = sorted(set(value) - set(allowed))
+        if unknown:
+            raise _refuse(context, f"unknown key(s): {', '.join(unknown)}; admitted: {', '.join(allowed)}")
+    return dict(value)
+
+
+def _variable_name(name: object, *, context: str) -> str:
+    """A consumer variable name: the hook grammar, not reserved (S3's table),
+    not credential-class (I-5)."""
+    try:
+        validate_name(name)
+    except EnvironmentNameError as error:
+        raise _refuse(context, str(error)) from None
+    if is_credential_name(name):
+        raise _refuse(context, f"{name} is a credential-class name; a credential is never a development "
+                               "variable (I-5)")
+    return name
+
+
+def _value_text(value: object, *, context: str) -> str:
+    if not isinstance(value, str):
+        raise _refuse(context, f"must be a string (quote it in YAML), not {type(value).__name__}")
+    if len(value.encode("utf-8")) > MAX_DEVELOPMENT_VALUE_BYTES:
+        raise _refuse(context, f"is over the {MAX_DEVELOPMENT_VALUE_BYTES}-byte limit")
+    if any(ord(character) < 0x20 or ord(character) == 0x7F for character in value):
+        raise _refuse(context, "contains a control character")
+    return value
+
+
+def _placeholders(value: str, *, context: str, resources: Mapping[str, DeclaredResource],
+                  admit_resource: bool, admit_work: bool) -> None:
+    """Enforce where each placeholder may appear
+    (<<target-store-selection>>, rule 1) and that it is well formed."""
+    for match in _PLACEHOLDER.finditer(value):
+        if match.group("work") is not None:
+            if not admit_work:
+                raise _refuse(context, "{work} may appear only in agent_only values: a store selector "
+                                       "never points into the work area")
+            continue
+        if not admit_resource:
+            raise _refuse(context, "{resource:...} may appear only in shared values and path_prepend: "
+                                   "a value that names a store is a selector and belongs in shared")
+        if match.group("resource") not in resources:
+            raise _refuse(context, f"names the undeclared resource {match.group('resource')!r}")
+    rest = _PLACEHOLDER.sub("", value)
+    if "{" in rest or "}" in rest:
+        raise _refuse(context, "has a brace outside the placeholders {resource:NAME} and {work}")
+
+
+def _positive_bounded(value: object, *, context: str, maximum: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0 or value > maximum:
+        raise _refuse(context, f"must be a positive integer of at most {maximum}")
+    return value
+
+
+def _path_prepend_entry(entry: object, *, context: str, resources: Mapping[str, DeclaredResource]) -> str:
+    text = _value_text(entry, context=context)
+    _placeholders(text, context=context, resources=resources, admit_resource=True, admit_work=False)
+    if not text.startswith(("/", "{resource:")) or ":" in _PLACEHOLDER.sub("", text):
+        raise _refuse(context, "must be an absolute directory or begin with {resource:NAME}, without ':'")
+    try:
+        canonical_path(_PLACEHOLDER.sub("/x", text), what=context)
+    except ResourcePlanError as error:
+        raise _refuse(context, f"does not resolve to a canonical path ({error})") from None
+    return text
+
+
+def development_environment_from_data(
+    value: object, *, context: str = DEVELOPMENT_ENVIRONMENT_KEY,
+) -> DevelopmentEnvironment:
+    """Parse one ``development_environment`` mapping strictly; pure.
+
+    Unknown keys, a refused class, a malformed or reserved name, a
+    credential-class name, a placeholder in a map that does not admit it, a
+    reference to an undeclared resource, a name in both maps, a declaration
+    that declares nothing and every value beyond the WFC limits are each a
+    `DevelopmentEnvironmentError` naming the key."""
+    data = _string_keyed_mapping(value, context=context, allowed=_TOP_LEVEL_KEYS)
+
+    resources: dict[str, DeclaredResource] = {}
+    if "resources" in data:
+        raw = _string_keyed_mapping(data["resources"], context=f"{context}.resources")
+        if len(raw) > MAX_DEVELOPMENT_RESOURCES:
+            raise _refuse(f"{context}.resources", f"declares more than {MAX_DEVELOPMENT_RESOURCES} resources")
+        for name in sorted(raw):
+            where = f"{context}.resources.{name}"
+            if not RESOURCE_NAME_GRAMMAR.fullmatch(name):
+                raise _refuse(where, "a resource name must match [a-z][a-z0-9-]{0,63}")
+            entry = _string_keyed_mapping(raw[name], context=where, allowed=_RESOURCE_KEYS)
+            missing = [key for key in _RESOURCE_KEYS if key not in entry]
+            if missing:
+                raise _refuse(where, f"missing key(s): {', '.join(missing)}")
+            declared_class = entry["class"]
+            if isinstance(declared_class, str) and declared_class in _REFUSED_CLASS_REASONS:
+                raise _refuse(f"{where}.class", f"{declared_class} is not declarable: "
+                                                f"{_REFUSED_CLASS_REASONS[declared_class]}")
+            if not isinstance(declared_class, str) or declared_class not in DEVELOPMENT_RESOURCE_CLASSES:
+                raise _refuse(f"{where}.class", f"must be one of: {', '.join(DEVELOPMENT_RESOURCE_CLASSES)}")
+            resources[name] = DeclaredResource(
+                name, DEVELOPMENT_RESOURCE_CLASSES[declared_class],
+                _variable_name(entry["path_from"], context=f"{where}.path_from"))
+
+    budget_mib = budget_files = None
+    if "work_area" in data:
+        budget = _string_keyed_mapping(data["work_area"], context=f"{context}.work_area", allowed=_WORK_AREA_KEYS)
+        if "budget_mib" in budget:
+            budget_mib = _positive_bounded(
+                budget["budget_mib"], context=f"{context}.work_area.budget_mib", maximum=MAX_WORK_AREA_BUDGET_MIB)
+        if "budget_files" in budget:
+            budget_files = _positive_bounded(
+                budget["budget_files"], context=f"{context}.work_area.budget_files",
+                maximum=MAX_WORK_AREA_BUDGET_FILES)
+
+    path_prepend: list[str] = []
+    if "path_prepend" in data:
+        raw_entries = data["path_prepend"]
+        if not isinstance(raw_entries, list):
+            raise _refuse(f"{context}.path_prepend", "must be a list")
+        if len(raw_entries) > MAX_PATH_PREPEND_ENTRIES:
+            raise _refuse(f"{context}.path_prepend", f"has more than {MAX_PATH_PREPEND_ENTRIES} entries")
+        for index, entry in enumerate(raw_entries):
+            where = f"{context}.path_prepend[{index}]"
+            text = _path_prepend_entry(entry, context=where, resources=resources)
+            if text in path_prepend:
+                raise _refuse(where, f"repeats the entry {text!r}")
+            path_prepend.append(text)
+
+    maps: dict[str, tuple[tuple[str, str], ...]] = {}
+    for key, admit_resource in (("shared", True), ("agent_only", False)):
+        pairs: list[tuple[str, str]] = []
+        if key in data:
+            raw = _string_keyed_mapping(data[key], context=f"{context}.{key}")
+            if len(raw) > MAX_DEVELOPMENT_VARIABLES:
+                raise _refuse(f"{context}.{key}", f"declares more than {MAX_DEVELOPMENT_VARIABLES} variables")
+            for name in sorted(raw):
+                where = f"{context}.{key}.{name}"
+                _variable_name(name, context=where)
+                text = _value_text(raw[name], context=where)
+                _placeholders(text, context=where, resources=resources,
+                              admit_resource=admit_resource, admit_work=not admit_resource)
+                pairs.append((name, text))
+        maps[key] = tuple(pairs)
+    both = sorted({name for name, _ in maps["shared"]} & {name for name, _ in maps["agent_only"]})
+    if both:
+        raise _refuse(context, f"{', '.join(both)} declared both shared and agent_only")
+
+    phases: tuple[str, ...] | None = None
+    if "phases" in data:
+        raw_phases = data["phases"]
+        if not isinstance(raw_phases, list) or not raw_phases:
+            raise _refuse(f"{context}.phases", "must be a non-empty list of executing phase names")
+        for index, phase in enumerate(raw_phases):
+            if not isinstance(phase, str) or not phase or phase.splitlines() != [phase] or phase != phase.strip():
+                raise _refuse(f"{context}.phases[{index}]", "must be a single-line phase name")
+        if len(set(raw_phases)) != len(raw_phases):
+            raise _refuse(f"{context}.phases", "names a phase more than once")
+        phases = tuple(sorted(raw_phases))
+
+    if not (resources or path_prepend or maps["shared"] or maps["agent_only"]):
+        raise _refuse(context, "declares no resource, path_prepend entry or variable")
+    return DevelopmentEnvironment(
+        resources=tuple(resources[name] for name in sorted(resources)),
+        work_area_budget_mib=budget_mib, work_area_budget_files=budget_files,
+        path_prepend=tuple(path_prepend), shared=maps["shared"], agent_only=maps["agent_only"],
+        phases=phases,
+    )
+
+
+class StoreSelectionOutcome(Enum):
+    """The result of one store-selection check (<<target-store-selection>>)."""
+
+    EQUAL = "equal"
+    DIFFERS = "differs"
+    MISSING = "missing"
+    PREFIX = "prefix"
+    NOT_A_PREFIX = "not_a_prefix"
+
+    @property
+    def passed(self) -> bool:
+        return self in (StoreSelectionOutcome.EQUAL, StoreSelectionOutcome.PREFIX)
+
+
+@dataclass(frozen=True)
+class StoreSelectionCheck:
+    """One comparison against the launch environment the gates inherit:
+    a ``shared`` name (``value`` its resolved value), or a ``path_prepend``
+    entry (``name`` is ``entry N``, ``value`` the resolved entry)."""
+
+    kind: str
+    name: str
+    value: str
+    outcome: StoreSelectionOutcome
+
+    def describe(self) -> str:
+        """One line naming the check and its outcome; never the launch value."""
+        if self.kind == "shared":
+            return {
+                StoreSelectionOutcome.EQUAL: f"shared {self.name}: equals the launch environment",
+                StoreSelectionOutcome.DIFFERS: f"shared {self.name}: resolves to {self.value!r}, which differs "
+                                               "from the launch environment's value",
+                StoreSelectionOutcome.MISSING: f"shared {self.name}: the launch environment does not set it, "
+                                               "so the gates would not see it",
+            }[self.outcome]
+        return {
+            StoreSelectionOutcome.PREFIX: f"path_prepend {self.name} {self.value}: the launch PATH begins "
+                                          "with it in this position",
+            StoreSelectionOutcome.NOT_A_PREFIX: f"path_prepend {self.name} {self.value}: not in this position "
+                                                "of the launch PATH, which must begin with every entry, in order",
+            StoreSelectionOutcome.MISSING: f"path_prepend {self.name} {self.value}: the launch environment "
+                                           "sets no PATH",
+        }[self.outcome]
+
+
+@dataclass(frozen=True)
+class ResolvedResource:
+    """A declared resource with the host path its ``path_from`` names."""
+
+    name: str
+    resource_class: ResourceClass
+    path_from: str
+    path: PurePosixPath
+
+
+@dataclass(frozen=True)
+class DevelopmentPlan:
+    """One invocation's resolved development declaration (S6).
+
+    ``shared`` and ``path_prepend`` are resolved and passed their checks
+    (``checks``); ``agent_only`` keeps ``{work}`` until the work area is
+    known (`consumer_environment`)."""
+
+    phase: str
+    resources: tuple[ResolvedResource, ...]
+    path_prepend: tuple[str, ...]
+    shared: tuple[tuple[str, str], ...]
+    agent_only: tuple[tuple[str, str], ...]
+    checks: tuple[StoreSelectionCheck, ...]
+    work_area_budget_mib: int | None = None
+    work_area_budget_files: int | None = None
+
+    @property
+    def readable_paths(self) -> tuple[PurePosixPath, ...]:
+        """The read-only host paths, in resource-name order."""
+        return tuple(item.path for item in self.resources)
+
+    def consumer_environment(self, work: str | None) -> tuple[tuple[str, str], ...]:
+        """The consumer part of the composed environment: ``shared``, then
+        ``agent_only`` with ``{work}`` replaced by ``work`` (the work area
+        as the child sees it)."""
+        if not isinstance(work, str) or not work:
+            raise DevelopmentEnvironmentError("an agent_only value needs the work area the child sees")
+        return self.shared + tuple(
+            (name, value.replace(WORK_PLACEHOLDER, work)) for name, value in self.agent_only)
+
+
+def _substitute(value: str, paths: Mapping[str, PurePosixPath]) -> str:
+    return _PLACEHOLDER.sub(
+        lambda match: match.group(0) if match.group("work") else str(paths[match.group("resource")]), value)
+
+
+def check_store_selection(
+    shared: tuple[tuple[str, str], ...], path_prepend: tuple[str, ...], launch_environment: Mapping[str, str],
+) -> tuple[StoreSelectionCheck, ...]:
+    """Compare resolved ``shared`` values and ``path_prepend`` entries with
+    the launch environment the gates inherit; pure. Byte for byte; a name
+    the launch environment lacks is ``missing``, never equal."""
+    checks: list[StoreSelectionCheck] = []
+    for name, value in shared:
+        if name not in launch_environment:
+            outcome = StoreSelectionOutcome.MISSING
+        elif launch_environment[name] == value:
+            outcome = StoreSelectionOutcome.EQUAL
+        else:
+            outcome = StoreSelectionOutcome.DIFFERS
+        checks.append(StoreSelectionCheck("shared", name, value, outcome))
+    launch_path = launch_environment.get("PATH")
+    entries = None if launch_path is None else launch_path.split(":")
+    for index, value in enumerate(path_prepend):
+        if entries is None:
+            outcome = StoreSelectionOutcome.MISSING
+        elif index < len(entries) and entries[index] == value:
+            outcome = StoreSelectionOutcome.PREFIX
+        else:
+            outcome = StoreSelectionOutcome.NOT_A_PREFIX
+        checks.append(StoreSelectionCheck("path_prepend", f"entry {index + 1}", value, outcome))
+    return tuple(checks)
+
+
+def resolve_development_environment(
+    declaration: DevelopmentEnvironment | None, *, phase: str, launch_environment: Mapping[str, str],
+) -> DevelopmentPlan | None:
+    """The executing ``phase``'s `DevelopmentPlan`, or ``None`` when nothing
+    is declared or ``phases`` excludes it; pure.
+
+    Each resource's path is its ``path_from`` value in
+    ``launch_environment``: set, absolute, lexically canonical, never ``/``
+    and disjoint from every other resource. An ``agent_only`` constant that
+    names a resource is refused. ``shared`` values and ``path_prepend``
+    entries are resolved and checked by `check_store_selection`. Every
+    failure is a `DevelopmentEnvironmentError` naming the resource, variable
+    or entry; failing checks are named together."""
+    if declaration is None:
+        return None
+    if not isinstance(declaration, DevelopmentEnvironment):
+        raise DevelopmentEnvironmentError(f"not a DevelopmentEnvironment: {declaration!r}")
+    if not isinstance(launch_environment, Mapping):
+        raise DevelopmentEnvironmentError("the launch environment must be a mapping")
+    if not declaration.applies_to(phase):
+        return None
+    resolved: list[ResolvedResource] = []
+    for item in declaration.resources:
+        raw = launch_environment.get(item.path_from)
+        if not raw:
+            raise DevelopmentEnvironmentError(
+                f"development resource {item.name}: the launch environment does not set {item.path_from} "
+                "(its path_from); the operator supplies the host path there, normally by sourcing the "
+                "checkout's launch-env.sh")
+        try:
+            path = canonical_path(raw, what=f"development resource {item.name} ({item.path_from})")
+        except ResourcePlanError as error:
+            raise DevelopmentEnvironmentError(str(error)) from None
+        if path == PurePosixPath("/"):
+            raise DevelopmentEnvironmentError(f"development resource {item.name} must not be /")
+        for other in resolved:
+            if _overlaps(path, other.path):
+                raise DevelopmentEnvironmentError(
+                    f"development resources {other.name} ({other.path}) and {item.name} ({path}) overlap")
+        resolved.append(ResolvedResource(item.name, item.resource_class, item.path_from, path))
+    paths = {item.name: item.path for item in resolved}
+    for name, value in declaration.agent_only:
+        if value.startswith("/") and WORK_PLACEHOLDER not in value and any(
+                PurePosixPath(value) == path or path in PurePosixPath(value).parents for path in paths.values()):
+            raise DevelopmentEnvironmentError(
+                f"agent_only {name} names a declared resource; a value that names a store is a selector "
+                "and belongs in shared")
+    shared = tuple((name, _substitute(value, paths)) for name, value in declaration.shared)
+    path_prepend = tuple(_substitute(entry, paths) for entry in declaration.path_prepend)
+    checks = check_store_selection(shared, path_prepend, launch_environment)
+    failed = [check.describe() for check in checks if not check.outcome.passed]
+    if failed:
+        raise DevelopmentEnvironmentError(
+            "store selection differs from the launch environment the gates inherit: " + "; ".join(failed))
+    return DevelopmentPlan(
+        phase=phase, resources=tuple(resolved), path_prepend=path_prepend, shared=shared,
+        agent_only=declaration.agent_only, checks=checks,
+        work_area_budget_mib=declaration.work_area_budget_mib,
+        work_area_budget_files=declaration.work_area_budget_files,
+    )
+
+
+def development_record(
+    plan: DevelopmentPlan, identities: Mapping[PurePosixPath, Mapping[str, object]] | None = None,
+) -> dict[str, object]:
+    """The invocation record's development part (I-8): names, classes,
+    resolved paths, identity facts and check outcomes -- never a variable
+    value."""
+    identities = identities or {}
+    return {
+        "phase": plan.phase,
+        "resources": [
+            {"name": item.name, "class": item.resource_class.value, "path_from": item.path_from,
+             "path": str(item.path),
+             **({"identity": dict(identities[item.path])} if item.path in identities else {})}
+            for item in plan.resources],
+        "path_prepend": list(plan.path_prepend),
+        "shared": [name for name, _ in plan.shared],
+        "agent_only": [name for name, _ in plan.agent_only],
+        "store_selection": [
+            {"kind": check.kind, "name": check.name, "outcome": check.outcome.value} for check in plan.checks],
+    }

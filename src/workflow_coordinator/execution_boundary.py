@@ -31,6 +31,17 @@ Coordinator-created, empty host directory bound writable at the fixed
 granted authentication path read-only inside it. This module knows no
 provider: which provider declares such an area, and the variable that names
 it, are the adapter's declaration (``resource_plan.ProviderStateDeclaration``).
+
+A *development resource* (``validate(readable_resource_paths=...)``, slice S6
+of FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION) is a consumer-declared toolchain
+or dependency store, bound read-only at its own canonical path
+(path-identity mounting) and never writable. `check_readable_resources` is
+the file-system half of its admissibility in both boundary modes (I-2):
+existing, absolute, canonical, never ``/``, the home directory itself,
+``~/.local`` or a provider-configuration directory, disjoint from the
+generated system view, from every location the caller protects and from
+every other resource. This module knows no class or tool: the declaration
+and its resolution are ``resource_plan``'s.
 See ``docs/operator_manual/ch07_diagnostics/02_failure_modes.adoc``,
 ``docs/warm_storage/post-beta-planning/wfc_bdy_report.adoc`` and
 ``docs/warm_storage/post-beta-planning/wfc_fnc_report.adoc``.
@@ -48,7 +59,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
-from typing import Sequence
+from typing import Mapping, Sequence
 
 
 class BoundaryConfigurationError(ValueError):
@@ -103,7 +114,7 @@ GENERATED_ETC_READONLY: tuple[str, ...] = (
 # mistake as the channel is refused rather than mounted.
 RUN_STATE_FILE_NAMES = frozenset({
     'run.json', 'checkpoint.json', 'dispatch.json', 'execution-evidence.json', 'usage.json',
-    'work-areas.json',
+    'work-areas.json', 'development-resources.json',
 })
 
 # Upper bound on the symlink chain a provider-executable path is followed
@@ -178,6 +189,9 @@ class ValidatedBoundary:
     # (a file name; the single readable host path bound read-only there).
     provider_state: Path | None = None
     credential_placement: str | None = None
+    # Consumer-declared development resources (S6), each bound read-only at
+    # its own canonical path.
+    readable_resource_paths: tuple[Path, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -418,6 +432,88 @@ def _check_channel_not_run_state(channel: Path) -> None:
         )
 
 
+def generated_system_view_paths() -> tuple[PurePosixPath, ...]:
+    """The host paths the generated system view occupies on this host: the
+    system roots, the generated ``/etc`` entries, ``/dev``, ``/proc`` and the
+    private ``/tmp``."""
+    return _generated_system_view_paths(_system_roots())
+
+
+def _check_readable_resource_shape(path: Path, label: str) -> Path:
+    """An existing, absolute, canonical regular file or directory that is not
+    ``/``, the home directory, ``~/.local`` or below a provider-configuration
+    directory (I-2). Canonical means no symlink anywhere on the path, so the
+    string checked is the inode bound."""
+    if not isinstance(path, Path) or not path.is_absolute():
+        raise BoundaryConfigurationError(f"development resource {label} must be an absolute path: {path}")
+    if not path.exists():
+        raise BoundaryConfigurationError(f"development resource {label} does not exist: {path}")
+    canonical = Path(os.path.realpath(path))
+    if canonical != path:
+        raise BoundaryConfigurationError(
+            f"development resource {label} is not canonical: {path} resolves to {canonical}; "
+            "name the canonical path in the launch environment")
+    if not (path.is_dir() or path.is_file()):
+        raise BoundaryConfigurationError(
+            f"development resource {label} is neither a regular file nor a directory: {path}")
+    home = Path(os.path.realpath(Path.home()))
+    if path in (Path('/'), home, home / '.local'):
+        raise BoundaryConfigurationError(
+            f"development resource {label} must not be /, the whole home directory or ~/.local: {path}")
+    if set(path.parts) & RESERVED_PROVIDER_CONFIG_NAMES:
+        raise BoundaryConfigurationError(
+            f"development resource {label} must not pass through a provider configuration directory: {path}")
+    return path
+
+
+def check_readable_resources(
+    resources: Sequence[tuple[str, Path]], *,
+    protected: Mapping[str, Path] | None = None,
+    enclosing: Mapping[str, Path] | None = None,
+) -> dict[Path, dict[str, object]]:
+    """The file-system half of a development resource's admissibility (I-2),
+    in both boundary modes, before any dispatch.
+
+    ``resources`` are ``(name, path)`` pairs. Each must pass
+    `_check_readable_resource_shape`, must not overlap (equal, contain or lie
+    inside) the generated system view, any ``protected`` location (label to
+    canonical path) or another resource, and must not be or contain any
+    ``enclosing`` location -- one whose subdirectories stay admissible (the
+    checkout scratch directory: a subdirectory of it is, the whole directory
+    is not).
+    Returns each path's identity facts (kind, device, inode, mode) for the
+    invocation record; raises `BoundaryConfigurationError` naming the
+    resource and the location."""
+    identities: dict[Path, dict[str, object]] = {}
+    checked: list[tuple[str, Path]] = []
+    generated = generated_system_view_paths()
+    for name, candidate in resources:
+        path = _check_readable_resource_shape(Path(candidate), name)
+        pure = PurePosixPath(str(path))
+        for view in generated:
+            if pure == view or pure in view.parents or view in pure.parents:
+                raise BoundaryConfigurationError(
+                    f"development resource {name} ({path}) overlaps the generated system view ({view})")
+        for label, location in (enclosing or {}).items():
+            location = Path(location)
+            if path == location or path in location.parents:
+                raise BoundaryConfigurationError(
+                    f"development resource {name} ({path}) is or contains the {label} ({location}); "
+                    "declare the subdirectory that holds the resource instead")
+        for label, location in (protected or {}).items():
+            _check_no_overlap(path, Path(location),
+                              f"development resource {name} ({path}) overlaps the {label} ({location})")
+        for other_name, other in checked:
+            _check_no_overlap(path, other, f"development resources {other_name} and {name} overlap: {path}")
+        checked.append((name, path))
+        info = os.stat(path)
+        identities[path] = {
+            "kind": "directory" if stat.S_ISDIR(info.st_mode) else "file",
+            "device": info.st_dev, "inode": info.st_ino, "mode": oct(stat.S_IMODE(info.st_mode)),
+        }
+    return identities
+
+
 def validate(
     repository: Path,
     mounts: Sequence[Mount],
@@ -433,6 +529,7 @@ def validate(
     provider_executable_paths: Sequence[Path] = (),
     provider_state: Path | None = None,
     credential_placement: str | None = None,
+    readable_resource_paths: Sequence[Path] = (),
 ) -> ValidatedBoundary:
     executable = shutil.which(binary)
     if not executable or not os.path.isfile(executable) or not os.access(executable, os.X_OK):
@@ -648,6 +745,30 @@ def validate(
             _provider_executable_destinations.add(dest)
         resolved_provider_executable_paths.append(entry)
 
+    # Development resources (S6): read-only at their own canonical path, never
+    # a symlink anywhere on the path (so the string checked is the inode
+    # bound), and disjoint from the repository, the system roots, every mount
+    # source and designated path above, the generated system view (the
+    # private /tmp included) and one another. A symlink *inside* a resource
+    # is not followed here: inside the view it resolves against the view.
+    resolved_resource_paths: list[Path] = []
+    for candidate in readable_resource_paths:
+        resolved = _check_readable_resource_shape(Path(candidate), "path")
+        _check_outside_source(resolved, kind="development resource")
+        for other, kind in ((resolved_external_scratch, "external scratch root"),
+                            (resolved_provider_channel, "provider channel directory"),
+                            *((path, "provider authentication path") for path in resolved_readable_host_paths),
+                            *((path, "provider executable path") for path in _provider_executable_involved),
+                            *((path, "development resource") for path in resolved_resource_paths)):
+            if other is not None:
+                _check_no_overlap(resolved, other, f"development resource {resolved} overlaps the {kind}")
+        dest = PurePosixPath(str(resolved))
+        if any(dest == other or dest in other.parents or other in dest.parents for other in destinations):
+            raise BoundaryConfigurationError(f"development resource destination overlaps another mount: {dest}")
+        _check_not_in_generated_system_view(dest, system_roots, context="development resource")
+        destinations.append(dest)
+        resolved_resource_paths.append(resolved)
+
     # Provider-state area (S4 of FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION): a
     # Coordinator-created, fresh, owned host directory, bound writable at the
     # fixed PROVIDER_STATE_DESTINATION and validated like the external
@@ -665,7 +786,8 @@ def validate(
         for other, kind in ((resolved_external_scratch, "external scratch root"),
                             (resolved_provider_channel, "provider channel directory"),
                             *((path, "provider authentication path") for path in resolved_readable_host_paths),
-                            *((path, "provider executable path") for path in _provider_executable_involved)):
+                            *((path, "provider executable path") for path in _provider_executable_involved),
+                            *((path, "development resource") for path in resolved_resource_paths)):
             if other is not None:
                 _check_no_overlap(resolved_provider_state, other, f"provider state area overlaps the {kind}")
         _check_writable_aliases(resolved_provider_state)
@@ -715,7 +837,8 @@ def validate(
                             (resolved_provider_channel, "provider channel directory"),
                             *((path, "provider authentication path") for path in resolved_readable_host_paths),
                             *((path, "provider executable path") for path in _provider_executable_involved),
-                            (resolved_provider_state, "provider state area")):
+                            (resolved_provider_state, "provider state area"),
+                            *((path, "development resource") for path in resolved_resource_paths)):
             if other is not None:
                 _check_no_overlap(resolved_staging_root, other, f"staging root overlaps the {kind}")
 
@@ -726,6 +849,7 @@ def validate(
         tuple(sorted(resolved_creatable, key=lambda item: str(item.target))),
         tuple(sorted(resolved_provider_executable_paths, key=str)),
         resolved_provider_state, credential_placement,
+        tuple(sorted(resolved_resource_paths, key=str)),
     )
 
 
@@ -746,6 +870,7 @@ def _revalidated(boundary: ValidatedBoundary) -> ValidatedBoundary:
         provider_executable_paths=boundary.provider_executable_paths,
         provider_state=boundary.provider_state,
         credential_placement=boundary.credential_placement,
+        readable_resource_paths=boundary.readable_resource_paths,
     )
     if revalidated.creatable != tuple(sorted(boundary.creatable, key=lambda item: str(item.target))):
         raise BoundaryConfigurationError(
@@ -1366,6 +1491,9 @@ def build_argv(boundary: ValidatedBoundary, command: Sequence[str], *, status_fd
         channel = str(boundary.provider_channel)
         args += ['--bind' if boundary.provider_channel_writable else '--ro-bind', channel, channel]
     for path in boundary.readable_host_paths:
+        args += ['--ro-bind', str(path), str(path)]
+    # Development resources (S6): read-only at their own canonical path.
+    for path in boundary.readable_resource_paths:
         args += ['--ro-bind', str(path), str(path)]
     # Provider-executable grant: each entry's own symlink chain (walked
     # fresh here, exactly as validate() already walked and checked it) is

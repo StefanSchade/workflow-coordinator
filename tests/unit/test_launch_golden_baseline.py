@@ -40,10 +40,18 @@ placement and names the area as ``CODEX_HOME``. Since S4b its provider
 argument ``--sandbox`` is ``danger-full-access`` there (``workspace-write``
 under ``direct``, unchanged). A golden entry's ``_note``
 key records a deliberate change and is not compared.
+
+Since S6 the golden also holds a ``declared`` section: the same launches
+with a stack-neutral fixture development declaration (a toolchain and a
+dependency store, ``shared``, ``agent_only`` and ``path_prepend``), for the
+launcher and for each adapter and mode. The undeclared sections above are
+untouched by S6 (AC-1); `test_declaring_nothing_keeps_every_undeclared_entry`
+proves a declaration-free capture still equals them.
 """
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -65,7 +73,8 @@ from workflow_coordinator.execution_launcher import (
     provider_state_area_name,
 )
 from workflow_coordinator.resource_plan import (
-    Access, EnvironmentPlan, ResourceClass, compose_environment, resolve_resource_plan,
+    Access, EnvironmentPlan, ResourceClass, compose_environment, development_environment_from_data,
+    resolve_development_environment, resolve_resource_plan,
 )
 from workflow_coordinator.structured_result_schema import structured_result_envelope_schema
 
@@ -288,20 +297,26 @@ def _adapter_grant(adapter: str, mode: str, paths: dict[str, Path]) -> BoundaryG
 ADAPTER_CASES = ("claude_cli/direct", "claude_cli/bubblewrap", "codex_cli/direct", "codex_cli/bubblewrap")
 
 
-def capture_adapter(case: str, root: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
+def capture_adapter(case: str, root: Path, monkeypatch: pytest.MonkeyPatch, *, declared: bool = False) -> dict:
     adapter, mode = case.split("/")
     paths = _layout(root)
     _isolate(monkeypatch, paths)
     grant = _adapter_grant(adapter, mode, paths)
+    extra = {}
+    if declared:
+        plan = _declared_plan(paths, monkeypatch)
+        grant = replace(grant, readable_resource_paths=(
+            tuple(Path(str(path)) for path in plan.readable_paths) if mode == "bubblewrap" else ()))
+        extra = {"development": plan}
     recorder = _Recorder()
     module = claude_adapter_module if adapter == "claude_cli" else codex_adapter_module
     monkeypatch.setattr(module, "subprocess", recorder)
     if adapter == "claude_cli":
         instance = ClaudeCliAdapter(paths["channel"], model="claude-model", reasoning_effort="high",
-                                    executable=str(paths["provider"]), boundary=grant)
+                                    executable=str(paths["provider"]), boundary=grant, **extra)
     else:
         instance = CodexCliAdapter(paths["channel"], model="codex-model", reasoning_effort="high",
-                                   executable=str(paths["provider"]), boundary=grant)
+                                   executable=str(paths["provider"]), boundary=grant, **extra)
     instance.execute(_request(paths["repo"]))
     [(argv, kwargs)] = recorder.calls
     status_fd = kwargs["pass_fds"][0] if kwargs["pass_fds"] else None
@@ -508,3 +523,106 @@ def test_a_carried_resource_plan_changes_no_launch(case: str, tmp_path: Path, mo
         finish(first)
         finish(second)
     assert LaunchPlan(grant, LAUNCHER_COMMAND, None).resources is None
+
+
+# -- declared development resources (S6) ---------------------------------------
+
+# A stack-neutral declaration: a toolchain on PATH, and a dependency store
+# whose selecting configuration lies inside it, selected by a shared variable.
+DECLARATION = {
+    "resources": {"toolchain": {"class": "toolchain", "path_from": "FIXTURE_TOOLCHAIN"},
+                  "store": {"class": "dependency_store", "path_from": "FIXTURE_STORE"}},
+    "path_prepend": ["{resource:toolchain}/bin"],
+    "shared": {"FIXTURE_STORE": "{resource:store}", "FIXTURE_OFFLINE": "true"},
+    "agent_only": {"FIXTURE_BUILD_DIR": "{work}/build"},
+}
+
+
+def _declared_resources(paths: dict[str, Path]) -> tuple[Path, Path]:
+    host = paths["repo"].parent / "host"
+    toolchain, store = host / "toolchain", host / "store"
+    if not toolchain.exists():
+        (toolchain / "bin").mkdir(parents=True)
+        (toolchain / "bin" / "fixture-tool").write_text("#!/bin/sh\necho fixture\n")
+        (store / "vendor").mkdir(parents=True)
+        (store / "selector.conf").write_text(f"source = {store}/vendor\n")
+    return toolchain, store
+
+
+def _declared_plan(paths: dict[str, Path], monkeypatch: pytest.MonkeyPatch):
+    """The fixture declaration resolved against a launch environment that
+    carries it the way a sourced launch-env.sh does."""
+    toolchain, store = _declared_resources(paths)
+    monkeypatch.setenv("FIXTURE_TOOLCHAIN", str(toolchain))
+    monkeypatch.setenv("FIXTURE_STORE", str(store))
+    monkeypatch.setenv("FIXTURE_OFFLINE", "true")
+    monkeypatch.setenv("PATH", f"{toolchain}/bin:/usr/bin:/bin")
+    return resolve_development_environment(
+        development_environment_from_data(DECLARATION), phase="implement", launch_environment=os.environ)
+
+
+def capture_declared_launcher(root: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
+    paths = _layout(root)
+    _isolate(monkeypatch, paths)
+    toolchain, store = _declared_resources(paths)
+    grant = BoundaryGrant(mode="bubblewrap", repository=paths["repo"], readable_resource_paths=(toolchain, store))
+    prepared = prepare(LaunchPlan(grant, LAUNCHER_COMMAND, None, {"PATH": "/usr/bin"},
+                                  status_fd=LAUNCHER_STATUS_FD))
+    try:
+        return {"argv": _normalized_argv(prepared.argv, root), "cwd": prepared.cwd,
+                "environment": dict(prepared.environment), "boundary": prepared.boundary,
+                "staged": prepared.staging is not None}
+    finally:
+        assert finish(prepared) == ()
+
+
+def _declared_golden() -> dict:
+    return _golden()["declared"]
+
+
+def test_the_declared_launcher_case_matches_the_golden(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    assert capture_declared_launcher(tmp_path, monkeypatch) == _declared_golden()["launcher"]["readable_resources"]
+
+
+@pytest.mark.parametrize("case", ADAPTER_CASES)
+def test_a_declared_adapter_launch_matches_the_golden(case: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    captured = capture_adapter(case, tmp_path, monkeypatch, declared=True)
+    expected = {key: value for key, value in _declared_golden()["adapters"][case].items() if key != "_note"}
+    assert captured == expected
+    assert list(captured["environment"]) == list(expected["environment"])
+
+
+def test_every_declared_golden_case_is_exercised():
+    assert tuple(_declared_golden()["adapters"]) == ADAPTER_CASES
+    assert tuple(_declared_golden()["launcher"]) == ("readable_resources",)
+
+
+@pytest.mark.parametrize("case", ADAPTER_CASES)
+def test_declaring_nothing_keeps_every_undeclared_entry(case: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """AC-1 for S6: without a declaration each launch is exactly the
+    pre-S6 golden, and a declared launch differs from it only by the
+    declaration's own parts."""
+    plain = capture_adapter(case, tmp_path / "plain", monkeypatch)
+    assert plain == _adapter_golden(case)
+    declared = {key: value for key, value in _declared_golden()["adapters"][case].items() if key != "_note"}
+    added = [name for name in declared["environment"] if name not in plain["environment"]]
+    assert added == ["FIXTURE_OFFLINE", "FIXTURE_STORE", "FIXTURE_BUILD_DIR"]
+    adapter, mode = case.split("/")
+    if mode == "bubblewrap":
+        # Exactly two more read-only binds, each at its own path, and no writable one.
+        start = declared["argv"].index("<root>/host/store") - 1
+        assert declared["argv"][start:start + 6] == [
+            "--ro-bind", "<root>/host/store", "<root>/host/store",
+            "--ro-bind", "<root>/host/toolchain", "<root>/host/toolchain"]
+        assert declared["argv"][:start] + declared["argv"][start + 6:] == plain["argv"]
+    else:
+        assert declared["argv"] == plain["argv"]
+    if adapter == "claude_cli":
+        allow_read = declared["settings"]["sandbox"]["filesystem"]["allowRead"]
+        plain_read = plain["settings"]["sandbox"]["filesystem"]["allowRead"]
+        # Under bubblewrap the view's resources are readable in Claude's own
+        # sandbox too; under direct the settings are unchanged (S7's subject).
+        assert allow_read == plain_read + (
+            ["<root>/host/store", "<root>/host/toolchain"] if mode == "bubblewrap" else [])
+        assert declared["settings"]["sandbox"]["filesystem"]["allowWrite"] == plain["settings"]["sandbox"][
+            "filesystem"]["allowWrite"]

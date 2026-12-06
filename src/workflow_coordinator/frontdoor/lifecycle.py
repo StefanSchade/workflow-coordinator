@@ -99,7 +99,10 @@ from .config import (
     resolve_execution,
 )
 from . import postrun, preservation
-from .plan import boundary_scope_report, render_effective_execution_lines
+from ..execution_boundary import BoundaryConfigurationError
+from ..execution_launcher import check_development_resources
+from ..resource_plan import ResourcePlanError, resolve_development_environment
+from .plan import boundary_scope_report, render_development_environment_lines, render_effective_execution_lines
 from .journal import (
     CanonicalCheckout,
     Journal,
@@ -451,8 +454,15 @@ def _authorize(inputs: RunInputs, checkout_dir: Path, journal: Journal) -> tuple
     )
     # The launch ritual states what it is about to launch, in the exact text
     # ``wfc plan`` printed for the same inputs: the human authorizes bindings
-    # they can read, not only a digest.
+    # they can read, not only a digest. A development declaration (S6) is
+    # repeated with its paths resolved and its store-selection checks run
+    # against this launch environment; a refusal lands before authorization.
     for line in render_effective_execution_lines(envelope):
+        inputs.announce(line)
+    for line in render_development_environment_lines(envelope):
+        inputs.announce(line)
+    for line in development_prelaunch_lines(envelope.configuration, repository=inputs.repository,
+                                            run_state=checkout_dir):
         inputs.announce(line)
     if not inputs.confirm(commission_digest, envelope.digest):
         raise LifecycleError("authorization refused", classification="refused_unauthorized")
@@ -570,6 +580,57 @@ def _refuse_unconstructible_initial_boundary(repository: Path, checkout_dir: Pat
         raise LifecycleError(report.refusal, classification="refused_prelaunch")
 
 
+def development_prelaunch_lines(
+    configuration, *, repository: Path, run_state: Path, environ: Mapping[str, str] | None = None,
+) -> list[str]:
+    """The pre-launch check of a development declaration (S6): resolve it
+    against the launch environment the gates and the engine inherit, check
+    every resource against the I-2 list the Front Door can see (the engine
+    re-checks with the Run's own locations at every dispatch) and return the
+    resolved paths and the store-selection outcomes. A refusal is a
+    ``refused_prelaunch`` ``LifecycleError`` naming the resource, variable or
+    entry. Empty when nothing is declared."""
+
+    declaration = configuration.development_environment
+    if declaration is None:
+        return []
+    environment = os.environ if environ is None else environ
+    receiving = [phase for phase in sorted(configuration.phase_bindings) if declaration.applies_to(phase)]
+    if not receiving:
+        return []
+    try:
+        plan = resolve_development_environment(declaration, phase=receiving[0], launch_environment=environment)
+        authentication = environment.get("WFC_BOUNDARY_AUTHENTICATION_PATH")
+        identities = check_development_resources(
+            tuple((item.name, Path(str(item.path))) for item in plan.resources),
+            repository=repository, run_state=run_state,
+            authentication_path=Path(authentication) if authentication else None, environ=environment,
+        )
+    except (ResourcePlanError, BoundaryConfigurationError) as error:
+        raise LifecycleError(
+            f"the development environment cannot be provided from this launch environment: {error}",
+            classification="refused_prelaunch",
+        ) from error
+    lines = [
+        "development resources resolved against this launch environment (phases "
+        f"{', '.join(receiving)}; re-checked at every dispatch):",
+    ]
+    for item in plan.resources:
+        kind = identities[Path(str(item.path))]["kind"]
+        lines.append(f"  {item.name}: {item.path} ({kind}, from ${item.path_from}, read-only)")
+    lines.extend(f"  {check.describe()}" for check in plan.checks)
+    return lines
+
+
+def _refuse_unprovidable_development(repository: Path, checkout_dir: Path, authorized: JournalRecord) -> None:
+    """The same check at pre-launch, against the pinned envelope, so a
+    launch environment changed since authorization is refused before the
+    Commission commit and the engine launch."""
+
+    development_prelaunch_lines(_pinned_configuration(checkout_dir, authorized), repository=repository,
+                                run_state=checkout_dir)
+
+
 def _do_prelaunch(repository: Path, checkout_dir: Path, journal: Journal, authorized: JournalRecord) -> JournalRecord:
     journal.append("prelaunch_intent", {})
 
@@ -599,6 +660,7 @@ def _do_prelaunch(repository: Path, checkout_dir: Path, journal: Journal, author
     if engine_state_root.exists():
         raise LifecycleError("engine state root already exists", classification="refused_prelaunch")
     _refuse_unconstructible_initial_boundary(repository, checkout_dir, authorized)
+    _refuse_unprovidable_development(repository, checkout_dir, authorized)
 
     return journal.append("prelaunch_passed", {
         "executable_path": executable_path, "executable_sha256": executable_sha256,

@@ -75,10 +75,12 @@ from .model import (
 from .resource_plan import (
     CODEX_CLI,
     CredentialPlacement,
+    DevelopmentPlan,
     ProviderStateDeclaration,
     compose_environment,
     provider_state_required,
     validate_adapter_environment_names,
+    work_area_required,
 )
 from .structured_result_schema import StructuredResultSchemaError, structured_result_envelope_schema
 
@@ -496,8 +498,14 @@ class CodexCliAdapter:
     # None (the default) means today's unisolated behaviour; see the matching
     # field on ClaudeCliAdapter.
     boundary: BoundaryGrant | None = None
+    # The invocation's resolved consumer declaration (S6); see the matching
+    # field on ClaudeCliAdapter. With one, Codex gets a work area under
+    # direct as well, and its temporary variables name it.
+    development: DevelopmentPlan | None = None
 
     def __post_init__(self) -> None:
+        if self.development is not None and not isinstance(self.development, DevelopmentPlan):
+            raise ValueError("Codex CLI development must be a resolved DevelopmentPlan")
         for name, value in (
             ("model", self.model),
             ("reasoning_effort", self.reasoning_effort),
@@ -547,13 +555,15 @@ class CodexCliAdapter:
         try:
             try:
                 invocation = request.invocation
-                if grant.mode == BUBBLEWRAP and grant.external_scratch is None:
+                developing = self.development is not None
+                if work_area_required(CODEX_CLI, grant.mode, development=developing) \
+                        and grant.external_scratch is None:
                     # Used outside the Coordinator's dispatch frame, which
                     # otherwise creates the work area and hands it over on
                     # the grant: provision one through the same mechanism.
-                    # Under `direct` Codex references none (its temporary
-                    # variables stay the launch environment's), so none is
-                    # made.
+                    # Under `direct` without a development declaration Codex
+                    # references none (its temporary variables stay the
+                    # launch environment's), so none is made.
                     own_area = create_work_area(work_area_root(), work_area_name(
                         CODEX_CLI, invocation.run_id, invocation.hop_id, invocation.invocation_id))
                     grant = replace(grant, external_scratch=own_area.path)
@@ -578,13 +588,19 @@ class CodexCliAdapter:
                 )
                 atomic_write_text(result, "")
                 # D5: the composed environment, never the inherited one. The
-                # work area is the child's scratch at /tmp/s under bubblewrap,
-                # and CODEX_HOME names the provider-state area (S4).
+                # work area is the child's scratch at /tmp/s under bubblewrap
+                # (under direct, with a development declaration, its host
+                # path), and CODEX_HOME names the provider-state area (S4).
+                if grant.mode == BUBBLEWRAP:
+                    scratch = str(EXTERNAL_SCRATCH_DESTINATION)
+                elif developing:
+                    scratch = str(grant.external_scratch)
+                else:
+                    scratch = None
                 environment = dict(compose_environment(
                     adapter=CODEX_CLI, mode=grant.mode, launch_environment=os.environ,
-                    declared_names=ENVIRONMENT_NAMES,
-                    scratch=str(EXTERNAL_SCRATCH_DESTINATION) if grant.mode == BUBBLEWRAP else None,
-                    provider_state=PROVIDER_STATE,
+                    declared_names=ENVIRONMENT_NAMES, scratch=scratch,
+                    provider_state=PROVIDER_STATE, development=self.development,
                 ).environment)
                 plan = LaunchPlan(
                     grant, self.argv(request, schema, result), None, environment,

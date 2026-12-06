@@ -15,9 +15,11 @@ become new predecessor truth) and `execution-evidence.json` (append-only rows,
 each append preserving all predecessors). `operator.py` additionally writes
 `operator-plan.json` and `operator-summary.json` at the state root, bounded
 per-invocation provider diagnostics when a transport outcome exists without an
-accepted result, and `work-areas.json` in the Run root: one record per
+accepted result, `work-areas.json` in the Run root: one record per
 released or swept work area or provider-state area (<<work-areas>>,
-<<provider-state>>).
+<<provider-state>>), and, only for a Run whose Consumer Config declares
+development resources, `development-resources.json` beside it: one record per
+invocation that received them (<<development-resources>>).
 
 `persistence.py` also provides the dispatch-marker mechanism:
 `recover_uncertain_dispatch` conservatively charges a marked Hop, never replays
@@ -115,7 +117,12 @@ symlink to the area because Claude Code derives AF_UNIX socket paths from
 `TMPDIR` and the 108-byte `sun_path` limit would otherwise break its Bash
 sandbox bridge; under `boundary: bubblewrap` `TMPDIR` names the area's view
 destination `/tmp/s` instead. Its environment is composed as described in
-<<environment-composition>>.
+<<environment-composition>>. Under `boundary: bubblewrap` the settings'
+`allowRead` also lists the invocation's declared development resources, after
+the work area, so a resource under the home directory is readable in both
+layers (<<development-resources>>); `allowWrite`, the tools and the
+permissions are unchanged, and under `direct` the settings are exactly as
+without a declaration (direct-mode translation is slice S7's).
 
 [[environment-composition]]
 === Provider environment composition
@@ -143,12 +150,20 @@ reaches the provider process. In this order:
   (comma-separated names read once when the adapter is constructed, values
   read at launch; a name outside `[A-Za-z_][A-Za-z0-9_]*`, a `CLAUDE_CODE_*`
   name or a scratch variable is refused);
-. a consumer part that is empty and refused when given until slice S6;
+. the consumer part (slice S6, <<development-resources>>), only when the
+  executing phase receives a development declaration: its `shared` values,
+  resolved and equal to the launch environment's, then its `agent_only`
+  values with `{work}` replaced by the work area as the child sees it, each
+  map in name order. A consumer name that an earlier item already composes is
+  refused, never overridden. `PATH` stays the launch environment's own: the
+  store-selection check proved it begins with the declared `path_prepend`
+  entries;
 . the scratch variables `TMPDIR`, `TMP`, `TEMP`: the invocation's work area
   (Claude: `/tmp/s` under `boundary: bubblewrap`, otherwise the short
-  symlink; Codex: `/tmp/s` under `boundary: bubblewrap`). Codex under
-  `direct` has no work area and receives the launch environment's own
-  `TMPDIR`, `TMP` and `TEMP`.
+  symlink; Codex: `/tmp/s` under `boundary: bubblewrap`, and its host path
+  under `direct` when a development declaration is received). Codex under
+  `direct` without one has no work area and receives the launch
+  environment's own `TMPDIR`, `TMP` and `TEMP`.
 
 A name named twice keeps its first place; the composition records the source
 of every name. For Claude the result is byte for byte the environment it had
@@ -176,10 +191,11 @@ what a consumer declaration may never use: `PATH`, `HOME`, `TMPDIR`, `TMP`,
 (`LD_*`, `DYLD_*`, `GCONV_PATH`, `NODE_OPTIONS`, `BASH_ENV`, `ENV`,
 `BASH_FUNC_*`, `SHELLOPTS`, `BASHOPTS`, `PERL5OPT`, `RUBYOPT`,
 `JAVA_TOOL_OPTIONS`). The whole `WFC_*` prefix is not reserved, so
-`WFC_TEST_INPUTS` and `WFC_TEST_PROFILE` stay declarable. No consumer input
-reaches the table yet. The evidence environment is unaffected: it stays a
-snapshot of the Coordinator's own environment, and the composition only reads
-its input.
+`WFC_TEST_INPUTS` and `WFC_TEST_PROFILE` stay declarable. Since S6 the
+Consumer Config's `development_environment` parser applies the table to every
+consumer name, and refuses credential-class names as well. The evidence
+environment is unaffected: it stays a snapshot of the Coordinator's own
+environment, and the composition only reads its input.
 
 [[work-areas]]
 === Per-invocation work areas
@@ -188,9 +204,11 @@ Each provider invocation that references one gets a Coordinator-owned,
 host-disk work area (slice S2 of
 link:{tech-docs}/backlog/FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION.adoc#target-work-areas[the
 controlled development execution record]): Claude in both boundary modes,
-Codex under `boundary: bubblewrap` only, where it appears writable at `/tmp/s`
-and is its `TMPDIR`; Codex under `direct` gets none and keeps the launch
-environment's own temporary variables (<<environment-composition>>). The
+Codex under `boundary: bubblewrap`, where it appears writable at `/tmp/s`
+and is its `TMPDIR`, and every invocation that receives a development
+declaration (<<development-resources>>); Codex under `direct` without one gets
+none and keeps the launch environment's own temporary variables
+(<<environment-composition>>). The
 mechanism is in
 `execution_launcher.py`; `operator.py`'s dispatch frame owns the lifecycle
 through `_WorkAreaScope`, which stands in for the adapter as the execution
@@ -241,9 +259,12 @@ port.
   every non-directory entry), files (entries of every kind, each an inode),
   and the bytes and inodes available on the root's filesystem (`statvfs`).
   A capped or partially unreadable walk reports lower bounds and says so.
-  The budgets are operator inputs, `WFC_WORK_AREA_MAX_BYTES` (default 4 GiB)
-  and `WFC_WORK_AREA_MAX_FILES` (default 250,000), each a positive decimal
-  integer read from the engine's environment; anything else is refused before
+  The budgets are 4 GiB and 250,000 files by default; a development
+  declaration's `work_area.budget_mib` and `work_area.budget_files` replace
+  them for the invocations that receive it, and the operator inputs
+  `WFC_WORK_AREA_MAX_BYTES` and `WFC_WORK_AREA_MAX_FILES`, where set, replace
+  both. Each operator input is a positive decimal integer read from the
+  engine's environment; anything else is refused before
   dispatch. An exceeded budget is *reported, not prevented*: the result is
   recorded in `work-areas.json` and as one diagnostics line of the
   invocation (in a non-convergence Run's `execution-evidence.json` row, the
@@ -254,7 +275,8 @@ port.
 
 An adapter used outside the dispatch frame (no area on its grant) provisions
 and removes its own through the same functions: Claude in both modes, Codex
-under `bubblewrap` (its work area and its provider-state area).
+under `bubblewrap` (its work area and its provider-state area) and under
+`direct` with a development declaration (its work area).
 
 [[provider-state]]
 === Provider-state area and credential placement
@@ -329,6 +351,96 @@ refuses a grant whose area or placement no declaration of the launching
 adapter explains. Whether the CLI can refresh an expired access token with a
 read-only credential, and a real Hop under `bubblewrap`, remain for the live
 qualification recorded in the bug record.
+
+[[development-resources]]
+=== Consumer-declared development resources
+
+A Consumer Config may declare the project's development resources in one
+optional format-2 key, `development_environment` (slice S6 of
+link:{tech-docs}/backlog/FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION.adoc#target-store-selection[the
+controlled development execution record]); the Operator Manual's Consumer
+Config chapter documents its shape. Three sources stay separate (I-1): the
+committed declaration names and classes the resources and declares the
+variables, the operator's launch environment supplies each host path through
+the variable a resource's `path_from` names, and adapter code keeps its own
+provider-state declaration. Nothing here knows a language or a tool (FR-9).
+
+* *Parsing.* `resource_plan.development_environment_from_data` is the one
+  strict parser, used by `frontdoor/config.py` for the Consumer Config and by
+  `serialization.run_execution_configuration_from_yaml` for the envelope.
+  Unknown keys, classes other than `toolchain` and `dependency_store` (a work
+  area, provider state and a credential are refused by name), names outside
+  `[A-Z][A-Z0-9_]*`, names of the reserved-name table, credential-class
+  names, a placeholder where its map does not admit it (`{resource:NAME}`
+  only in `shared` and `path_prepend`, `{work}` only in `agent_only`), an
+  undeclared resource, a name in both maps, a declaration that declares
+  nothing and every value beyond the WFC limits are named refusals.
+* *Pinning (D2).* `frontdoor.config.resolve_execution` adds the normalized
+  declaration (`DevelopmentEnvironment.to_data`: fixed key order, empty parts
+  omitted) to the envelope only when present, after `boundary`, and refuses
+  `phases` that are not executing phases. An envelope without it is byte for
+  byte the earlier one, digest included; with it, the declaration is part of
+  the digest, so a changed declaration is the envelope drift every
+  `wfc resume` path refuses (I-8). The parsed declaration is
+  `RunExecutionConfiguration.development_environment` (default `None`).
+* *Resolution.* `resource_plan.resolve_development_environment` turns the
+  declaration, the launch environment and the executing phase into a
+  `DevelopmentPlan`, purely: each resource's `path_from` value, set,
+  absolute, lexically canonical, never `/`, disjoint from the other
+  resources; `shared` values and `path_prepend` entries resolved; an
+  `agent_only` constant naming a resource refused. `phases` restricts which
+  executing phases receive the plan; without it every one does, and each
+  invocation that receives it gets its own fresh work area (<<work-areas>>),
+  Reviewers included, so a Reviewer never sees a Worker's build output.
+* *Store selection.* `resource_plan.check_store_selection` compares every
+  resolved `shared` value byte for byte with the launch environment the
+  gates inherit (`equal`, `differs`, or `missing` when the launch environment
+  lacks the name) and requires the launch `PATH` to begin with the
+  `path_prepend` entries in their declared order (`prefix` or
+  `not_a_prefix`). Any failure refuses, naming every failing check. The
+  evidence environment does not change: the gates' environment is the
+  reference the agent side is checked against.
+* *The I-2 list.* `execution_launcher.check_development_resources`, through
+  `execution_boundary.check_readable_resources`, checks every resolved path
+  on the file system in both boundary modes: existing, a regular file or a
+  directory, canonical (no symlink anywhere on it), never `/`, the home
+  directory itself, `~/.local` or a path through `.claude`/`.codex`, and
+  disjoint from the generated system view (the private `/tmp` included), the
+  repository, the Run state, the provider channel, the credential, the
+  Coordinator's `TMPDIR` (which holds the gates' temporary files, the staging
+  roots and the Claude scratch root), every work-area root and the prepared
+  `launch-env.sh` where its location is known. The checkout scratch directory
+  itself, or an ancestor of it, is refused; its `venv` or `cargo-home`
+  subdirectory is admissible. It returns each path's identity facts (kind,
+  device, inode, mode).
+* *The view.* Under `bubblewrap`, `derive_boundary_grant` carries the paths
+  on `BoundaryGrant.readable_resource_paths`, and `execution_boundary.validate`
+  checks them again like every outside source (also against the external
+  scratch, the channel, the authentication path, the provider-executable
+  paths, the provider-state area, the staging root and one another);
+  `build_argv` binds each read-only at its own path, after the authentication
+  path. No writable host path exists for them; `writable_host_paths` stays
+  refused. A symlink inside a resource resolves against the view. Under
+  `direct` the grant carries none, and readability is the provider's and the
+  operator's.
+* *Before dispatch.* The dispatch frame (`operator._resolve_development`)
+  resolves and checks each Hop's plan before anything is created; a refusal
+  is a named `OperatorPreflightError`. `wfc run` repeats the resolution in
+  its authorization ritual and again at pre-launch, with the I-2 locations it
+  can see, as a `refused_prelaunch` refusal.
+* *Record.* Each receiving invocation appends one record to
+  `development-resources.json`: invocation, phase, adapter, boundary, each
+  resource's name, class, `path_from`, resolved path and identity facts, the
+  `path_prepend` entries, the `shared` and `agent_only` names and the check
+  outcomes, never a variable value. `wfc archive` copies it and the audit
+  projects it as `development`, without any path.
+
+`resource_plan.resolve_resource_plan` describes the resources as read-only
+`ResourceClass.TOOLCHAIN` and `ResourceClass.DEPENDENCY_STORE` entries of
+`Origin.CONSUMER` and refuses a `bubblewrap` grant whose resource paths are not
+the plan's. Whether the provider's tool policy lets the agent execute the
+declared commands (FR-11) is not decided by the view; the record's S6 status
+line states what is and is not established.
 
 `RunExecutionConfiguration` selects the adapter, model and reasoning effort
 for each Hop using its phase in a v2 envelope and its role in a v1 envelope.

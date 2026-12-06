@@ -22,6 +22,9 @@ from workflow_coordinator.execution_launcher import (
     BOUNDARY_MODES, BUBBLEWRAP, DIRECT, BoundaryGrant, derive_boundary_grant, direct_grant,
 )
 from workflow_coordinator.model import ExecutionBinding
+from workflow_coordinator.resource_plan import (
+    DevelopmentEnvironment, DevelopmentEnvironmentError, DevelopmentPlan, development_environment_from_data,
+)
 
 SRC = Path(codex_adapter_module.__file__).resolve().parent
 ROUTES = ("broad_review",)
@@ -127,11 +130,17 @@ def test_no_environment_input_selects_the_native_sandbox(
 
 def test_no_configuration_surface_carries_a_sandbox_choice():
     """The adapter's only constructor inputs and the Consumer-Config-derived
-    execution binding have no sandbox field: the boundary mode is the one key."""
+    execution binding have no sandbox field: the boundary mode is the one key.
+    S6 added the resolved development declaration, which carries none
+    either, and whose parser refuses any key it does not know."""
     assert {field.name for field in dataclasses.fields(CodexCliAdapter)} == {
-        "result_directory", "model", "reasoning_effort", "executable", "boundary"}
+        "result_directory", "model", "reasoning_effort", "executable", "boundary", "development"}
     assert {field.name for field in dataclasses.fields(ExecutionBinding)} == {"adapter", "model", "reasoning"}
     assert not any("sandbox" in field.name for field in dataclasses.fields(BoundaryGrant))
+    for declared in (DevelopmentPlan, DevelopmentEnvironment):
+        assert not any("sandbox" in field.name for field in dataclasses.fields(declared))
+    with pytest.raises(DevelopmentEnvironmentError, match="unknown key"):
+        development_environment_from_data({"shared": {"X": "1"}, "sandbox": "danger-full-access"})
 
 
 def test_an_unrecognised_boundary_mode_fails_before_any_launch(

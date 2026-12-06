@@ -90,6 +90,11 @@ from .model import (
     WorkResult,
     WorkStatus,
 )
+from .resource_plan import (
+    DEVELOPMENT_ENVIRONMENT_KEY,
+    DevelopmentEnvironmentError,
+    development_environment_from_data,
+)
 
 
 class ValidationError(ValueError):
@@ -1074,6 +1079,12 @@ def run_execution_configuration_from_yaml(text: str) -> RunExecutionConfiguratio
     format 2 only, and the Front Door refuses to start a provider on a
     format-1 envelope on every path it has
     (``frontdoor.lifecycle._pinned_configuration``).
+
+    A format-2 envelope may carry the optional ``development_environment``
+    key (FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION, S6), present only when the
+    Consumer Config declares one; its strict validation is
+    ``resource_plan.development_environment_from_data``, and the digest stays
+    the digest of the exact text, as for every envelope.
     """
 
     context = "Run execution configuration"
@@ -1082,10 +1093,18 @@ def run_execution_configuration_from_yaml(text: str) -> RunExecutionConfiguratio
     if version not in {1, 2}:
         raise ValidationError(f"{context}.schema_version has unsupported version: {version}")
     key = "phase_bindings" if version == 2 else "bindings"
-    _fields(data, context=context, required={"schema_version", key}, optional={"boundary"})
+    optional = {"boundary", DEVELOPMENT_ENVIRONMENT_KEY} if version == 2 else {"boundary"}
+    _fields(data, context=context, required={"schema_version", key}, optional=optional)
     boundary = data.get("boundary", "direct")
     if boundary not in {"direct", "bubblewrap"}:
         raise ValidationError(f"{context}.boundary must be direct or bubblewrap")
+    development_environment = None
+    if DEVELOPMENT_ENVIRONMENT_KEY in data:
+        try:
+            development_environment = development_environment_from_data(
+                data[DEVELOPMENT_ENVIRONMENT_KEY], context=f"{context}.{DEVELOPMENT_ENVIRONMENT_KEY}")
+        except DevelopmentEnvironmentError as error:
+            raise ValidationError(str(error)) from error
     raw_bindings = _mapping(data[key], context=f"{context}.{key}")
     bindings: dict[WorkflowRole, ExecutionBinding] = {}
     phase_bindings: dict[str, ExecutionBinding] = {}
@@ -1116,6 +1135,7 @@ def run_execution_configuration_from_yaml(text: str) -> RunExecutionConfiguratio
         phase_bindings=MappingProxyType(phase_bindings),
         sha256=hashlib.sha256(text.encode("utf-8")).hexdigest(),
         boundary=boundary,
+        development_environment=development_environment,
     )
 
 

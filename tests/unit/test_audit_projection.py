@@ -10,6 +10,7 @@ read here.
 
 from __future__ import annotations
 
+import hashlib
 import json
 
 import pytest
@@ -450,7 +451,9 @@ class TestUsageProjection:
         hops = [ab.HopSpec(hop_id="H001", sequence=1, role="worker", usage=ab.usage_record())]
         audit = ab_project(tmp_path, hops)
         assert "usage" in audit
-        assert set(audit.keys()) == au._TOP_KEYS
+        # "development" (S6) is present only for a Run that recorded
+        # development resources; this one did not.
+        assert set(audit.keys()) == au._TOP_KEYS - {"development"}
 
     def test_coverage_counts_and_limit_transitions(self, tmp_path):
         complete = ab.usage_record(coverage="complete", input_tokens=10, output_tokens=5)
@@ -685,4 +688,58 @@ class TestDefaultDenyAllowList:
         # is what keeps a pre-this-change archive reprojecting byte-identically.
         attempt_dir = ab.build_attempt(tmp_path)
         audit = au.project_audit(attempt_dir)
+        assert set(audit.keys()) == au._TOP_KEYS - {"usage", "development"}
+
+
+class TestDevelopmentResourcesProjection:
+    """S6 of FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION: the per-invocation
+    record of resolved development resources is projected structurally, and
+    every resolved host path stays in the raw record (privacy guard)."""
+
+    RECORD = {
+        "schema_version": 1,
+        "records": [{
+            "run_id": "RUN-" + "f" * 32, "invocation_id": "INV-1", "adapter": "claude_cli",
+            "boundary": "bubblewrap", "phase": "implement",
+            "resources": [{"name": "cargo-home", "class": "dependency_store", "path_from": "CARGO_HOME",
+                           "path": ab.DEFAULT_SCRATCH + "/cargo-home",
+                           "identity": {"kind": "directory", "device": 1, "inode": 2, "mode": "0o755"}}],
+            "path_prepend": [ab.DEFAULT_SCRATCH + "/venv/bin"],
+            "shared": ["CARGO_HOME", "CARGO_NET_OFFLINE"], "agent_only": ["CARGO_TARGET_DIR"],
+            "store_selection": [{"kind": "shared", "name": "CARGO_HOME", "outcome": "equal"},
+                                {"kind": "path_prepend", "name": "entry 1", "outcome": "prefix"}],
+        }],
+    }
+
+    def _attempt_with_record(self, tmp_path):
+        attempt_dir = ab.build_attempt(tmp_path)
+        manifest_path = attempt_dir / "manifest.json"
+        manifest = json.loads(manifest_path.read_text())
+        checkout = next(entry["path"].split("/")[2] for entry in manifest["copied_files"]
+                        if entry["path"].startswith("run/checkouts/"))
+        relpath = f"run/checkouts/{checkout}/development-resources.json"
+        data = (json.dumps(self.RECORD, indent=2) + "\n").encode()
+        (attempt_dir / relpath).write_bytes(data)
+        manifest["copied_files"].append({"path": relpath, "source": "/state/" + relpath,
+                                         "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)})
+        manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+        return attempt_dir
+
+    def test_the_record_is_projected_without_any_path(self, tmp_path):
+        audit = au.project_audit(self._attempt_with_record(tmp_path),
+                                 private_strings=(ab.DEFAULT_HOME,), private_tokens=(ab.DEFAULT_USER,))
+        # The default fixture records no usage, so only "usage" is omitted.
         assert set(audit.keys()) == au._TOP_KEYS - {"usage"}
+        assert audit["development"] == [{
+            "invocation_id": "INV-1", "phase": "implement", "adapter": "claude_cli", "boundary": "bubblewrap",
+            "resources": [{"name": "cargo-home", "class": "dependency_store", "path_from": "CARGO_HOME",
+                           "kind": "directory"}],
+            "path_prepend_entries": 1,
+            "shared": ["CARGO_HOME", "CARGO_NET_OFFLINE"], "agent_only": ["CARGO_TARGET_DIR"],
+            "store_selection": [{"kind": "shared", "name": "CARGO_HOME", "outcome": "equal"},
+                                {"kind": "path_prepend", "name": "entry 1", "outcome": "prefix"}],
+        }]
+        assert ab.DEFAULT_SCRATCH not in au.render_audit_json(audit)
+
+    def test_an_archive_without_the_record_projects_no_development_key(self, tmp_path):
+        assert "development" not in au.project_audit(ab.build_attempt(tmp_path))

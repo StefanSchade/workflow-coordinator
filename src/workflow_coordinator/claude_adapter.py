@@ -52,6 +52,7 @@ from .model import (
 from .persistence import atomic_write_json
 from .resource_plan import (
     CLAUDE_CLI,
+    DevelopmentPlan,
     ProviderStateDeclaration,
     compose_environment,
     validate_adapter_environment_names,
@@ -223,10 +224,18 @@ class ClaudeCliAdapter:
     # does not and cannot choose the boundary; it reads grant.mode alone,
     # through the launcher seam, and refuses by name on an unrecognised one.
     boundary: BoundaryGrant | None = None
+    # The invocation's resolved consumer declaration (S6 of FTR-WFC-
+    # CONTROLLED-DEVELOPMENT-EXECUTION), set by the Coordinator's dispatch
+    # frame: its consumer variables join the composed environment and, under
+    # bubblewrap, its read-only resources join the generated settings'
+    # allowRead. None (the default) leaves the launch exactly as before S6.
+    development: DevelopmentPlan | None = None
 
     def __post_init__(self) -> None:
         validate_claude_extra_environment_names(self.extra_environment_names)
         validate_adapter_environment_names(CLAUDE_CLI, ENVIRONMENT_NAMES)
+        if self.development is not None and not isinstance(self.development, DevelopmentPlan):
+            raise ValueError("Claude CLI development must be a resolved DevelopmentPlan")
         for name, value in (("model", self.model), ("reasoning_effort", self.reasoning_effort)):
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"Claude CLI {name} must be explicit and non-empty")
@@ -245,10 +254,17 @@ class ClaudeCliAdapter:
         )
 
     @staticmethod
-    def _settings(request: AgentExecutionRequest, scratch: str) -> dict[str, object]:
+    def _settings(
+        request: AgentExecutionRequest, scratch: str, resources: tuple[str, ...] = (),
+    ) -> dict[str, object]:
         """``scratch`` is the path the child itself will see: the real host
         directory when unisolated, or the fixed in-view destination
-        (``/tmp/s``) when the boundary is in force (<<provider>>)."""
+        (``/tmp/s``) when the boundary is in force (<<provider>>).
+        ``resources`` are read-only development resources (S6) the view
+        binds at their own paths; they are allowed for reading only, after
+        the scratch, so a resource under the home directory is readable in
+        both layers (<<target-composition>>). Empty, the settings are
+        exactly as before S6."""
         return {
             "sandbox": {
                 "enabled": True,
@@ -256,7 +272,7 @@ class ClaudeCliAdapter:
                 "allowUnsandboxedCommands": False,
                 "filesystem": {
                     "denyRead": ["~/"],
-                    "allowRead": [str(request.repository.resolve()), scratch],
+                    "allowRead": [str(request.repository.resolve()), scratch, *resources],
                     "allowWrite": [scratch],
                 },
                 # Claude 2.1.322 merges WebFetch(domain:*) below into the Bash
@@ -365,12 +381,19 @@ class ClaudeCliAdapter:
                     scratch_for_child_env = str(tmp_dir)
                     grant = self.boundary if self.boundary is not None else direct_grant(request.repository.resolve())
                 started_signal = open_started_signal() if grant.mode == BUBBLEWRAP else None
+                # Under bubblewrap the view binds the declared resources, so
+                # Claude's own sandbox allows reading them too. Under direct
+                # the generated settings are unchanged: direct-mode
+                # translation is slice S7's.
+                readable = (
+                    tuple(str(path) for path in self.development.readable_paths)
+                    if self.development is not None and grant.mode == BUBBLEWRAP else ())
                 atomic_write_json(schema, schema_object)
-                atomic_write_json(settings, self._settings(request, scratch_for_settings))
+                atomic_write_json(settings, self._settings(request, scratch_for_settings, readable))
                 environment = dict(compose_environment(
                     adapter=CLAUDE_CLI, mode=grant.mode, launch_environment=os.environ,
                     declared_names=ENVIRONMENT_NAMES, scratch=scratch_for_child_env,
-                    extra_names=self.extra_environment_names,
+                    extra_names=self.extra_environment_names, development=self.development,
                 ).environment)
                 plan = LaunchPlan(
                     grant,

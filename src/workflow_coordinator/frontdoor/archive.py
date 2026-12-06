@@ -104,6 +104,12 @@ RUN_ROOT_ALLOW = [
 # the in-flight facts of a Hop exist, and it must reach the Evidence
 # repository with the Run it belongs to -- never the consumer repository,
 # which gains only the Hop's own one commit.
+#
+# ``development-resources.json`` (FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION S6)
+# is the same kind of leaf: the Coordinator's per-invocation record of the
+# resolved development resources (I-8), written by ``operator`` only and
+# present only for a Run whose Consumer Config declares them, so every other
+# Run archives exactly as before.
 CHECKOUT_ALLOW = [
     "checkpoint.json",
     "result-message.json",
@@ -113,6 +119,7 @@ CHECKOUT_ALLOW = [
     "execution-evidence.json",
     "usage.json",
     "hop-journal.jsonl",
+    "development-resources.json",
 ]
 
 # The per-invocation provider channel directory (<<channel>>): the three

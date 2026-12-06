@@ -5,7 +5,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from types import MappingProxyType
-from typing import Mapping
+from typing import TYPE_CHECKING, Mapping
+
+if TYPE_CHECKING:
+    from .resource_plan import DevelopmentEnvironment
 
 
 # Reserved workflow-effect action tokens.  ``authorized_actions`` /
@@ -213,6 +216,12 @@ class RunExecutionConfiguration:
     ``boundary`` is one Run-wide value, never per-role or per-phase: a
     security property that depends on which model a phase is bound to is a
     trap (<<enablement>>). ``"direct"`` is today's unisolated behaviour.
+
+    ``development_environment`` is the Consumer Config's normalized
+    development declaration (``resource_plan.DevelopmentEnvironment``,
+    FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION S6), pinned with the envelope
+    (D2); ``None`` when the envelope carries none, which keeps every
+    envelope without the key byte-identical.
     """
 
     schema_version: int
@@ -220,6 +229,7 @@ class RunExecutionConfiguration:
     phase_bindings: Mapping[str, ExecutionBinding] = field(default_factory=lambda: MappingProxyType({}))
     sha256: str = ""
     boundary: str = "direct"
+    development_environment: DevelopmentEnvironment | None = None
 
     def binding_for(self, phase: str, role: WorkflowRole) -> ExecutionBinding:
         """The binding of ``phase``; ``role`` is read only for a format-1 envelope."""

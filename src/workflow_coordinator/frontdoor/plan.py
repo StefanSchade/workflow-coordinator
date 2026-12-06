@@ -48,6 +48,7 @@ from ..commissioning import CommissionError, CompiledCommission, _path, compile_
 from ..execution_boundary import BoundaryConfigurationError
 from ..execution_launcher import BUBBLEWRAP, classify_writable_scope
 from ..git_facts import GitPreflightError, repository_head, repository_identity
+from ..resource_plan import DevelopmentEnvironment
 from .config import (
     ConsumerConfig, ExecutionEnvelope, consumer_config_from_yaml, execution_defaults_from_flags,
     execution_overrides_from_flags, resolve_execution,
@@ -376,6 +377,7 @@ def render_commission_preview_lines(
     lines.append(f"projected Commission manifest digest: sha256:{manifest_digest}")
     lines.append("")
     lines.extend(render_effective_execution_lines(envelope))
+    lines.extend(render_development_environment_lines(envelope))
     lines.append(f"execution envelope digest: sha256:{envelope.digest}")
     lines.append("")
     lines.append(
@@ -409,6 +411,49 @@ def render_effective_execution_lines(envelope: ExecutionEnvelope) -> list[str]:
             )
         )
         lines.append(f"  {phase}: {fields}")
+    return lines
+
+
+def _budget_text(declaration: DevelopmentEnvironment) -> str:
+    parts = []
+    if declaration.work_area_budget_mib is not None:
+        parts.append(f"{declaration.work_area_budget_mib} MiB")
+    if declaration.work_area_budget_files is not None:
+        parts.append(f"{declaration.work_area_budget_files} files")
+    stated = ", ".join(parts) if parts else "the WFC defaults"
+    return f"fresh work area per invocation, budget {stated} (reported, not enforced)"
+
+
+def render_development_environment_lines(envelope: ExecutionEnvelope) -> list[str]:
+    """Per executing phase, the declared development resources (name, class,
+    the launch variable naming each path), the work-area budget and the
+    ``shared``/``agent_only`` names (FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION
+    S6). Names only, no host path or value: those come from the launch
+    environment, which ``wfc run`` resolves and checks. Empty when the
+    envelope carries no declaration, so an undeclared preview is unchanged."""
+
+    declaration = envelope.configuration.development_environment
+    if declaration is None:
+        return []
+    resources = ", ".join(
+        f"{item.name} ({item.resource_class.value}, path from ${item.path_from}, read-only)"
+        for item in declaration.resources) or "none"
+    shared = ", ".join(name for name, _ in declaration.shared) or "none"
+    agent_only = ", ".join(name for name, _ in declaration.agent_only) or "none"
+    lines = [
+        "development environment by phase (Consumer Config; pinned in the execution envelope):",
+    ]
+    for phase in sorted(envelope.configuration.phase_bindings):
+        if not declaration.applies_to(phase):
+            lines.append(f"  {phase}: none (not named in development_environment.phases)")
+            continue
+        lines.append(f"  {phase}: resources: {resources}")
+        lines.append(f"  {phase}: {_budget_text(declaration)}")
+        if declaration.path_prepend:
+            lines.append(f"  {phase}: path_prepend (the launch PATH must begin with these): "
+                         + ", ".join(declaration.path_prepend))
+        lines.append(f"  {phase}: shared (must equal the launch environment): {shared}")
+        lines.append(f"  {phase}: agent_only: {agent_only}")
     return lines
 
 

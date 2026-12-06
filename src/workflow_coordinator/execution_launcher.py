@@ -108,6 +108,11 @@ class BoundaryGrant:
     `execution_boundary.PROVIDER_STATE_DESTINATION`. ``credential_placement``
     is that declaration's one placement, a plain file name inside the area at
     which the single ``readable_host_paths`` entry is bound read-only.
+
+    ``readable_resource_paths`` are the invocation's consumer-declared
+    development resources (S6), set only under ``bubblewrap`` by
+    `derive_boundary_grant`: bound read-only at their own canonical paths,
+    never writable.
     """
 
     mode: str
@@ -145,6 +150,7 @@ class BoundaryGrant:
     tmp_size_bytes: int = execution_boundary.DEFAULT_TMP_SIZE_BYTES
     provider_state: Path | None = None
     credential_placement: str | None = None
+    readable_resource_paths: tuple[Path, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -611,6 +617,7 @@ def derive_boundary_grant(
     automatic_provider_executable: Path | None = None,
     external_scratch: Path | None = None,
     tmp_size_bytes: int = execution_boundary.DEFAULT_TMP_SIZE_BYTES,
+    readable_resource_paths: Sequence[Path] = (),
 ) -> BoundaryGrant:
     """The one function both construction sites (`operator.py`'s per-Hop
     dispatch frame and `slice4.run_real_one_hop`'s default construction)
@@ -631,6 +638,10 @@ def derive_boundary_grant(
     it seeds `automatic_provider_executable_paths`, kept on the grant's own
     `provider_executable_automatic_paths` field, separate from the explicit
     ``provider_executable_paths`` an operator named for a nonstandard case.
+
+    ``readable_resource_paths`` are the executing phase's resolved
+    development resources (S6); carried under ``bubblewrap`` only, since a
+    direct launch builds no view.
     """
     if mode not in BOUNDARY_MODES:
         raise BoundaryConfigurationError(f"unrecognised boundary mode: {mode!r}")
@@ -660,6 +671,8 @@ def derive_boundary_grant(
         provider_channel_writable=provider_channel_writable,
         external_scratch=external_scratch,
         tmp_size_bytes=tmp_size_bytes,
+        readable_resource_paths=(
+            tuple(Path(str(path)) for path in readable_resource_paths) if mode == BUBBLEWRAP else ()),
     )
 
 
@@ -841,6 +854,7 @@ def validate_grant(
         )),
         provider_state=grant.provider_state,
         credential_placement=grant.credential_placement,
+        readable_resource_paths=grant.readable_resource_paths,
     )
 
 
@@ -1382,3 +1396,72 @@ def refuse_work_area_placement(
     if coordinator_tmp is not None and (area == coordinator_tmp or area in coordinator_tmp.parents):
         raise WorkAreaError(
             f"work area {area} is or contains the Coordinator temporary directory {coordinator_tmp}")
+
+
+# -- Development resources (FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION, S6) -----
+
+# `wfc prepare-checkout` writes the launch-environment file into the
+# checkout's scratch directory, beside the `tmp/` that becomes TMPDIR
+# (`frontdoor.prepare_checkout.ENV_FILE_NAME`/`SCRATCH_TMPDIR_NAME`).
+LAUNCH_ENVIRONMENT_FILE_NAME = "launch-env.sh"
+CHECKOUT_TMPDIR_NAME = "tmp"
+
+
+def _real(path: Path | str) -> Path:
+    return Path(os.path.realpath(path))
+
+
+def development_resource_locations(
+    *, repository: Path, run_state: Path, provider_channel: Path | None = None,
+    authentication_path: Path | None = None, environ: Mapping[str, str] | None = None,
+) -> tuple[dict[str, Path], dict[str, Path]]:
+    """The I-2 locations a development resource must not overlap, as
+    ``(protected, enclosing)`` for `execution_boundary.check_readable_resources`.
+
+    Protected: the repository, the Run state, the provider channel and the
+    credential when given, the Coordinator's own ``TMPDIR`` (the gates'
+    temporary files, the staging root and the Claude scratch root live
+    there), every work-area root (the current one and the fallback), and the
+    prepared launch-environment file where its location is known -- beside
+    a ``TMPDIR`` named ``tmp``, or in the checkout's default sibling scratch
+    directory. Enclosing: that scratch directory, whose subdirectories stay
+    admissible. Reads the process
+    environment and the file system; decides nothing itself."""
+    coordinator_tmp = _real(tempfile.gettempdir())
+    area_root = _real(work_area_root(environ))
+    protected: dict[str, Path] = {
+        "repository": _real(repository),
+        "Run state": _real(run_state),
+        "Coordinator TMPDIR (gate temporaries, staging and Claude scratch root)": coordinator_tmp,
+        "work-area root": area_root,
+        "work-area fallback root": _real(WORK_AREA_FALLBACK_ROOT),
+    }
+    if provider_channel is not None:
+        protected["provider channel"] = _real(provider_channel)
+    if authentication_path is not None:
+        protected["credential (WFC_BOUNDARY_AUTHENTICATION_PATH)"] = _real(authentication_path)
+    enclosing: dict[str, Path] = {}
+    candidates = [tmp.parent for tmp in (coordinator_tmp, area_root) if tmp.name == CHECKOUT_TMPDIR_NAME]
+    repository_real = _real(repository)
+    candidates.append(repository_real.parent / f"{repository_real.name}-scratch")
+    for index, scratch in enumerate(dict.fromkeys(candidates)):
+        launch_file = scratch / LAUNCH_ENVIRONMENT_FILE_NAME
+        if os.path.lexists(launch_file):
+            suffix = "" if index == 0 else f" {index + 1}"
+            protected[f"prepared launch-environment file{suffix}"] = launch_file
+            enclosing[f"checkout scratch directory{suffix}"] = scratch
+    return protected, enclosing
+
+
+def check_development_resources(
+    resources: Sequence[tuple[str, Path]], *, repository: Path, run_state: Path,
+    provider_channel: Path | None = None, authentication_path: Path | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> dict[Path, dict[str, object]]:
+    """Check resolved development resources against the whole I-2 list
+    before any dispatch, in either boundary mode; returns their identity
+    facts. Raises `BoundaryConfigurationError` naming the resource."""
+    protected, enclosing = development_resource_locations(
+        repository=repository, run_state=run_state, provider_channel=provider_channel,
+        authentication_path=authentication_path, environ=environ)
+    return execution_boundary.check_readable_resources(resources, protected=protected, enclosing=enclosing)

@@ -29,6 +29,12 @@ import yaml
 
 from ..commissioning import CommissionError, _mapping, _path, _text, _yaml_load
 from ..model import RunExecutionConfiguration, WorkflowRole
+from ..resource_plan import (
+    DEVELOPMENT_ENVIRONMENT_KEY,
+    DevelopmentEnvironment,
+    DevelopmentEnvironmentError,
+    development_environment_from_data,
+)
 from ..serialization import ValidationError, execution_binding_value, run_execution_configuration_from_yaml
 
 _ADAPTERS = {"codex_cli", "claude_cli"}
@@ -119,6 +125,11 @@ class ConsumerConfig:
     # config at the base ref; nothing in authorization, launch, admission or
     # archiving sees this key.
     checkout_preparation_hook: str | None = None
+    # Optional consumer-declared development resources (FTR-WFC-CONTROLLED-
+    # DEVELOPMENT-EXECUTION, S6): one key in format 2, strictly parsed by
+    # ``resource_plan.development_environment_from_data`` and pinned in the
+    # execution envelope only when present (D2).
+    development_environment: DevelopmentEnvironment | None = None
 
 
 @dataclass(frozen=True)
@@ -305,7 +316,7 @@ def consumer_config_from_yaml(text: str) -> ConsumerConfig:
         },
         optional={
             "evidence", "phase_execution", "boundary", "hop_timeout_seconds",
-            "checkout_preparation_hook",
+            "checkout_preparation_hook", DEVELOPMENT_ENVIRONMENT_KEY,
         },
     )
     _check_schema_version(data["schema_version"])
@@ -354,6 +365,14 @@ def consumer_config_from_yaml(text: str) -> ConsumerConfig:
         checkout_preparation_hook = _path(
             data["checkout_preparation_hook"], context="Consumer Config.checkout_preparation_hook",
         )
+    development_environment = None
+    if DEVELOPMENT_ENVIRONMENT_KEY in data:
+        try:
+            development_environment = development_environment_from_data(
+                data[DEVELOPMENT_ENVIRONMENT_KEY], context=f"Consumer Config.{DEVELOPMENT_ENVIRONMENT_KEY}",
+            )
+        except DevelopmentEnvironmentError as error:
+            raise CommissionError(str(error)) from error
     return ConsumerConfig(
         schema_version=CONSUMER_CONFIG_SCHEMA_VERSION,
         repository_name=_text(data["repository_name"], context="Consumer Config.repository_name"),
@@ -367,6 +386,7 @@ def consumer_config_from_yaml(text: str) -> ConsumerConfig:
         boundary=boundary,
         hop_timeout_seconds=hop_timeout_seconds,
         checkout_preparation_hook=checkout_preparation_hook,
+        development_environment=development_environment,
     )
 
 
@@ -410,6 +430,11 @@ def resolve_execution(
     Fail-closed throughout: a key that is not an executing phase, an
     incomplete effective binding, an invalid value and a mixed-adapter result
     are each refused, never defaulted.
+
+    A ``development_environment`` declaration enters the envelope only when
+    present, after ``boundary``, in its normalized form (S6, D2); its
+    ``phases`` must name executing phases. Without it the envelope text, and
+    so its digest, is exactly what it was before S6.
     """
 
     phases = tuple(dict.fromkeys(executing_phases))
@@ -424,6 +449,12 @@ def resolve_execution(
     unknown_phases = sorted(set(config.phase_execution) - set(phases))
     if unknown_phases:
         raise _unknown_phase_refusal("phase_execution names", unknown_phases, phases)
+    development = config.development_environment
+    if development is not None and development.phases is not None:
+        unknown_development = sorted(set(development.phases) - set(phases))
+        if unknown_development:
+            raise _unknown_phase_refusal(
+                f"{DEVELOPMENT_ENVIRONMENT_KEY}.phases names", unknown_development, phases)
 
     bindings: dict[str, dict[str, str]] = {}
     sources: dict[str, dict[str, str]] = {}
@@ -460,6 +491,8 @@ def resolve_execution(
     envelope: dict[str, object] = {"schema_version": 2, "phase_bindings": bindings}
     if config.boundary != "direct":
         envelope["boundary"] = config.boundary
+    if development is not None:
+        envelope[DEVELOPMENT_ENVIRONMENT_KEY] = development.to_data()
     text = yaml.safe_dump(envelope, sort_keys=False, allow_unicode=True)
     configuration = run_execution_configuration_from_yaml(text)
     return ExecutionEnvelope(

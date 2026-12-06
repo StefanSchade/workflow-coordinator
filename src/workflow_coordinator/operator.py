@@ -103,9 +103,12 @@ from . import execution_boundary
 from . import execution_launcher
 from .execution_launcher import BoundaryGrant
 from .resource_plan import (
+    DevelopmentPlan,
     ProviderStateDeclaration,
     ResourcePlanError,
+    development_record,
     provider_state_required,
+    resolve_development_environment,
     validate_provider_state_declaration,
     work_area_required,
 )
@@ -128,13 +131,22 @@ _WORK_AREA_BUDGET_VARIABLES = (
     ("WFC_WORK_AREA_MAX_FILES", "max_files"),
 )
 WORK_AREA_RECORD = "work-areas.json"
+# The per-invocation record of resolved development resources (S6, I-8),
+# Coordinator-owned Run state beside ``work-areas.json``, outside every view.
+DEVELOPMENT_RECORD = "development-resources.json"
 
 
-def _work_area_budget() -> execution_launcher.WorkAreaBudget:
-    """The work-area budget from the operator's environment; an unset or
-    empty variable keeps its default, anything but a positive decimal integer
-    is a named refusal before any dispatch."""
+def _work_area_budget(development: DevelopmentPlan | None = None) -> execution_launcher.WorkAreaBudget:
+    """The work-area budget: the WFC default, replaced by the budget the
+    invocation's development declaration states (S6), replaced in turn by the
+    operator's environment variable where one is set. An unset or empty
+    variable changes nothing; anything but a positive decimal integer is a
+    named refusal before any dispatch."""
     values: dict[str, int] = {}
+    if development is not None and development.work_area_budget_mib is not None:
+        values["max_bytes"] = development.work_area_budget_mib * 1024 * 1024
+    if development is not None and development.work_area_budget_files is not None:
+        values["max_files"] = development.work_area_budget_files
     for variable, name in _WORK_AREA_BUDGET_VARIABLES:
         raw = os.environ.get(variable)
         if not raw:
@@ -159,6 +171,47 @@ def _record_work_area(run_root: Path, record: Mapping[str, object]) -> None:
     )
     document["records"].append(dict(record))
     atomic_write_json(path, document)
+
+
+def _record_development(run_root: Path, record: Mapping[str, object]) -> None:
+    """Append one invocation's resolved development resources to the Run's
+    Coordinator-owned ``development-resources.json`` (S6, I-8): names,
+    classes, resolved paths, identity facts and store-selection outcomes,
+    never a variable value. Not best-effort, like every Run-state write."""
+    path = run_root / DEVELOPMENT_RECORD
+    document = (
+        json.loads(path.read_text(encoding="utf-8")) if path.exists()
+        else {"schema_version": 1, "records": []}
+    )
+    document["records"].append(dict(record))
+    atomic_write_json(path, document)
+
+
+def _resolve_development(
+    configuration: RunExecutionConfiguration, phase: str, *, repository: Path, state_root: Path,
+    provider_channel: Path,
+) -> tuple[DevelopmentPlan | None, dict[str, object]]:
+    """The executing phase's resolved development declaration and its
+    resources' identity facts, or ``(None, {})``. Every refusal -- an
+    unresolvable or inadmissible path, a store-selection mismatch, an I-2
+    overlap -- is a named `OperatorPreflightError` before any dispatch
+    (FR-7, I-9). Reads the launch environment the gates inherit."""
+    try:
+        plan = resolve_development_environment(
+            configuration.development_environment, phase=phase, launch_environment=os.environ)
+    except ResourcePlanError as error:
+        raise OperatorPreflightError(f"the development environment is refused for phase {phase}: {error}") from error
+    if plan is None:
+        return None, {}
+    try:
+        identities = execution_launcher.check_development_resources(
+            tuple((item.name, Path(str(item.path))) for item in plan.resources),
+            repository=repository, run_state=state_root, provider_channel=provider_channel,
+            authentication_path=_boundary_authentication_path(),
+        )
+    except execution_boundary.BoundaryConfigurationError as error:
+        raise OperatorPreflightError(f"the development environment is refused for phase {phase}: {error}") from error
+    return plan, {PurePosixPath(str(path)): facts for path, facts in identities.items()}
 
 
 def _sweep_work_areas(run_root: Path, run) -> None:
@@ -341,17 +394,21 @@ class _WorkAreaScope:
 
 def _execution_adapter(
     binding: ExecutionBinding, *, result_directory: Path, executable: str, boundary: BoundaryGrant,
+    development: DevelopmentPlan | None = None,
 ):
-    """Construct one admitted provider without a registry or fallback."""
+    """Construct one admitted provider without a registry or fallback.
+    ``development`` is the executing phase's resolved declaration (S6); the
+    dispatch frame passes it only when there is one."""
+    extra = {} if development is None else {"development": development}
     if binding.adapter == "codex_cli":
         return CodexCliAdapter(
             result_directory, model=binding.model, reasoning_effort=binding.reasoning,
-            executable=executable, boundary=boundary,
+            executable=executable, boundary=boundary, **extra,
         )
     if binding.adapter == "claude_cli":
         return ClaudeCliAdapter(
             result_directory, model=binding.model, reasoning_effort=binding.reasoning,
-            executable=executable, boundary=boundary,
+            executable=executable, boundary=boundary, **extra,
         )
     raise OperatorPreflightError(f"unsupported execution adapter: {binding.adapter}")
 
@@ -1628,6 +1685,14 @@ def run_serial_hops(
             # `shutil.which` calls could otherwise check one executable
             # identity while granting or dispatching another.
             resolved_executable = shutil.which(executable)
+            # S6: the executing phase's consumer-declared development
+            # resources, resolved against the launch environment the gates
+            # inherit and checked against the whole I-2 list -- a named
+            # refusal here, before anything is created or dispatched.
+            development, development_identities = _resolve_development(
+                execution_configuration, phase_key, repository=repository, state_root=state_root,
+                provider_channel=channel_dir,
+            )
             try:
                 grant = execution_launcher.derive_boundary_grant(
                     mode=execution_configuration.boundary,
@@ -1639,6 +1704,9 @@ def run_serial_hops(
                     authentication_path=_boundary_authentication_path(),
                     provider_executable_paths=_boundary_provider_executable_paths(),
                     automatic_provider_executable=_automatic_candidate_from_resolved(resolved_executable),
+                    readable_resource_paths=(
+                        () if development is None
+                        else tuple(Path(str(path)) for path in development.readable_paths)),
                 )
             except execution_boundary.BoundaryConfigurationError as error:
                 raise OperatorPreflightError(
@@ -1668,6 +1736,7 @@ def run_serial_hops(
                     ) from error
             execution_adapter = _execution_adapter(
                 resolved_binding, result_directory=channel_dir, executable=executable, boundary=grant,
+                **({} if development is None else {"development": development}),
             )
             # S4: the adapter's own code-declared provider state, read from
             # its class, never from a consumer input (I-1).
@@ -1677,12 +1746,23 @@ def run_serial_hops(
             except ResourcePlanError as error:
                 raise OperatorPreflightError(
                     f"the adapter's provider-state declaration is refused: {error}") from error
-            needs_area = work_area_required(resolved_binding.adapter, grant.mode)
+            needs_area = work_area_required(
+                resolved_binding.adapter, grant.mode, development=development is not None)
+            invocation_budget = work_area_budget
+            if development is not None:
+                invocation_budget = _work_area_budget(development)
+                # The invocation record (I-8): Coordinator-owned Run state,
+                # outside the view, written once every check has passed.
+                _record_development(run_root, {
+                    "run_id": run.run_id, "invocation_id": invocation_id,
+                    "adapter": resolved_binding.adapter, "boundary": grant.mode,
+                    **development_record(development, development_identities),
+                })
             if needs_area or needs_state:
                 authentication = _boundary_authentication_path()
                 execution_adapter = _WorkAreaScope(
                     execution_adapter, adapter_kind=resolved_binding.adapter,
-                    root=execution_launcher.work_area_root(), budget=work_area_budget,
+                    root=execution_launcher.work_area_root(), budget=invocation_budget,
                     run_root=run_root,
                     evidence_environments=(
                         *(command.environment.values for command in (evidence_commands or {}).values()),
