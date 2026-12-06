@@ -4,7 +4,8 @@
 Standard library only. Drives the real installed ``wfc`` (the same
 resolution as ``make_workspace.py``: ``--wfc``, else ``$WFC_BIN``, else
 ``wfc`` on ``PATH``) against the kit's own scripted provider
-(``scripted_provider.py``); never an internal shortcut, and never a real
+(``scripted_provider.py``, launched through a per-rehearsal wrapper that
+names the scenario script); never an internal shortcut, and never a real
 provider. A rehearsal is clearly labelled: the banner below is printed
 before and after WFC's own output, and the model name bound to every Hop is
 ``rehearsal-no-model``. See
@@ -18,6 +19,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -110,20 +112,38 @@ def _copy_script(workspace: Path, scenario: str) -> Path:
     return destination
 
 
-def _rehearsal_env(workspace: Path, script_path: Path) -> dict[str, str]:
+def _write_provider_wrapper(script_path: Path) -> Path:
+    """The executable ``wfc run`` launches: it sets ``WFC_DEMO_SCRIPT`` to the
+    copied script and runs the kit's scripted provider.
+
+    WFC hands the Codex adapter's provider only an explicitly composed
+    environment, never the launch environment, so the script path travels in
+    this per-rehearsal wrapper beside the copied script."""
+    wrapper = script_path.with_name(f"{script_path.stem}-provider")
+    wrapper.write_text(
+        "#!/bin/sh\n"
+        f"WFC_DEMO_SCRIPT={shlex.quote(str(script_path))}\n"
+        "export WFC_DEMO_SCRIPT\n"
+        f'exec {shlex.quote(str(SCRIPTED_PROVIDER))} "$@"\n',
+        encoding="utf-8",
+    )
+    wrapper.chmod(0o755)
+    return wrapper
+
+
+def _rehearsal_env(workspace: Path) -> dict[str, str]:
     home = workspace / "rehearsal-home"
     tmp = home / "tmp"
     tmp.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ)
     env["HOME"] = str(home)
     env["TMPDIR"] = str(tmp)
-    env["WFC_DEMO_SCRIPT"] = str(script_path)
     for name in ("XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME"):
         env.pop(name, None)
     return env
 
 
-def _run_argv(wfc_bin: str, workspace: Path, worktree: Path, scenario: str) -> list[str]:
+def _run_argv(wfc_bin: str, workspace: Path, worktree: Path, scenario: str, provider: Path) -> list[str]:
     """One Run-wide execution binding for every executing phase.
 
     Execution selection is phase-only, and the rehearsal wants the same
@@ -137,7 +157,7 @@ def _run_argv(wfc_bin: str, workspace: Path, worktree: Path, scenario: str) -> l
         wfc_bin, "run",
         "--repository", str(worktree),
         "--request", str(workspace / "requests" / f"{scenario}.request.yaml"),
-        "--executable", str(SCRIPTED_PROVIDER),
+        "--executable", str(provider),
         "--execution-default", "adapter=codex_cli",
         "--execution-default", f"model={REHEARSAL_MODEL}",
         "--execution-default", "reasoning=medium",
@@ -195,12 +215,13 @@ def rehearse(workspace: Path, scenario: str, wfc_bin: str) -> int:
     try:
         _create_worktree(workspace, worktree, scenario)
         script_path = _copy_script(workspace, scenario)
+        provider = _write_provider_wrapper(script_path)
     except PreconditionError as error:
         print(f"rehearse.py: {error}", file=sys.stderr)
         return 2
 
-    env = _rehearsal_env(workspace, script_path)
-    argv = _run_argv(wfc_bin, workspace, worktree, scenario)
+    env = _rehearsal_env(workspace)
+    argv = _run_argv(wfc_bin, workspace, worktree, scenario, provider)
 
     print(BANNER)
     run = subprocess.run(argv, capture_output=True, text=True, env=env)

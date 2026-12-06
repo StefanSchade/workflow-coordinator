@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import replace
 import hashlib
+from pathlib import Path
+import shlex
 
 from workflow_coordinator.model import (
     ConvergenceAssessment,
@@ -59,6 +61,25 @@ from workflow_coordinator.serialization import (
     execution_evidence_to_json,
     pre_route_anchor_sha256,
 )
+
+
+def scripted_provider_wrapper(
+    provider: Path, variable: str, script: Path, *, wrapper: Path | None = None,
+) -> Path:
+    """An executable (``wrapper``, by default beside ``script``) that sets
+    ``variable`` to ``script`` and runs the fixture ``provider``.
+
+    WFC launches a Codex provider with its composed environment, never the
+    launch environment (D5 of FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION), so a
+    fixture provider's script path travels in the executable itself."""
+    wrapper = wrapper or script.with_name(f"{script.name}.provider")
+    wrapper.write_text(
+        f"#!/bin/sh\n{variable}={shlex.quote(str(script))}\nexport {variable}\n"
+        f'exec {shlex.quote(str(provider))} "$@"\n',
+        encoding="utf-8",
+    )
+    wrapper.chmod(0o755)
+    return wrapper
 
 
 def route(effect: str, target: str | None = None, *, supervisor: bool = False) -> Route:

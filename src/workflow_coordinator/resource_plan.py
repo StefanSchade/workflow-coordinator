@@ -30,6 +30,16 @@ system. The plan holds environment *names* taken from the launch environment,
 never their values, so it cannot carry a credential value; the operator's
 authentication path is a read-only `ResourceClass.CREDENTIAL` resource, never
 a development resource (I-5).
+
+Slice S3 adds the one environment composition both adapters launch with
+(<<target-environment>>, D5): `compose_environment` turns the launch
+environment it is handed, the adapter's code-declared names, the Claude
+operator names of ``WFC_CLAUDE_EXTRA_ENV_NAMES`` and the invocation's scratch
+fact into the provider process's exact environment plus a per-name source
+record. It also holds the code-owned reserved-name table
+(`RESERVED_ENVIRONMENT_NAMES`, `validate_name`), which no consumer input
+reaches yet (S6), and the adapter-declaration check
+(`validate_adapter_environment_names`).
 """
 from __future__ import annotations
 
@@ -37,6 +47,8 @@ import re
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import PurePosixPath
+from types import MappingProxyType
+from typing import Mapping
 
 from .execution_boundary import EXTERNAL_SCRATCH_DESTINATION
 from .execution_launcher import BOUNDARY_MODES, BUBBLEWRAP, DIRECT, BoundaryGrant
@@ -185,9 +197,9 @@ class EnvironmentPlan:
     environment is composed, without any value read from the launch
     environment.
 
-    ``inherits_launch_environment`` is the Codex adapter's behaviour today
-    (no ``env`` for the process; D5 replaces it in S3). Otherwise the
-    environment is ``passed_names`` -- each copied from the launch
+    ``inherits_launch_environment`` describes a launch that passes no
+    ``env`` to the process; since S3 (D5) no adapter launches that way.
+    Otherwise the environment is ``passed_names`` -- each copied from the launch
     environment when present there, in this order -- followed by
     ``assigned``, WFC-set ``(name, value)`` pairs such as the scratch
     variables. The two are disjoint; an inherited environment lists
@@ -266,9 +278,9 @@ def work_area_required(adapter: str, mode: str) -> bool:
     """Whether a launch of ``adapter`` under ``mode`` references a work area.
 
     Claude names it in its settings and its ``TMPDIR`` in both modes; Codex
-    sees it only as the ``/tmp/s`` bind under ``bubblewrap``. Codex under
-    ``direct`` gets none, because the only way to hand it a path there would
-    change its environment composition, which slice S3 owns."""
+    sees it as the ``/tmp/s`` bind, and its ``TMPDIR``, under ``bubblewrap``
+    only. Codex under ``direct`` gets none: its temporary variables stay the
+    launch environment's own (`compose_environment`)."""
     if adapter not in ADAPTER_KINDS:
         raise ResourcePlanError(f"unknown adapter kind: {adapter!r}")
     if mode not in BOUNDARY_MODES:
@@ -385,3 +397,278 @@ def resolve_resource_plan(
                 and earlier.path is not None:
             raise ResourcePlanError(f"{later.resource_class.value} path named twice: {later.path}")
     return ResourcePlan(adapter, mode, ordered, environment, tmp_size_bytes)
+
+
+# -- Environment composition (S3; <<target-environment>>, D5) -----------------
+
+# The WFC base: copied from the launch environment when present, in this order.
+BASE_ENVIRONMENT_NAMES = ("PATH", "HOME", "USER", "LANG")
+# The scratch variables: set to the invocation's scratch when it has one.
+SCRATCH_ENVIRONMENT_NAMES = ("TMPDIR", "TMP", "TEMP")
+
+# A consumer development name follows the preparation hook's rule
+# (`frontdoor.prepare_checkout.DECLARATION_NAME_RE`). An adapter-declared name
+# follows the portable shell grammar instead, because the proxy convention
+# has lower-case names (``https_proxy``) that a provider honours.
+CONSUMER_NAME_GRAMMAR = re.compile(r"[A-Z][A-Z0-9_]*")
+ADAPTER_NAME_GRAMMAR = _ENVIRONMENT_NAME
+
+
+class EnvironmentNameError(ResourcePlanError):
+    """Named refusal: an environment name is malformed or reserved."""
+
+
+class ReservedClass(Enum):
+    """Why a name is kept from a consumer declaration."""
+
+    WFC_OWNED = "wfc_owned"
+    RUNTIME_CONTROL = "runtime_control"
+    PROVIDER_OWNED = "provider_owned"
+    INJECTION = "injection"
+
+
+@dataclass(frozen=True)
+class ReservedName:
+    """One entry of the reserved-name table: an exact name, or a family
+    written ``PREFIX*``. ``owner`` is the adapter kind of a provider-owned
+    entry; that adapter alone may declare names inside it."""
+
+    pattern: str
+    reserved_class: ReservedClass
+    owner: str | None = None
+
+    def matches(self, name: str) -> bool:
+        if self.pattern.endswith("*"):
+            return name.startswith(self.pattern[:-1])
+        return name == self.pattern
+
+
+_WFC = ReservedClass.WFC_OWNED
+_CONTROL = ReservedClass.RUNTIME_CONTROL
+_INJECTION = ReservedClass.INJECTION
+
+# The one code-owned table (<<target-environment>>). Runtime control variables
+# are covered as families; the Runtime reads WFC_BOUNDARY_AUTHENTICATION_PATH,
+# WFC_BOUNDARY_PROVIDER_EXECUTABLE_PATHS, WFC_CLAUDE_EXTRA_ENV_NAMES,
+# WFC_PREPARE_PATH_PREPEND and, since S2, WFC_WORK_AREA_MAX_BYTES and
+# WFC_WORK_AREA_MAX_FILES. The whole WFC_* prefix is deliberately not reserved:
+# WFC_TEST_INPUTS and WFC_TEST_PROFILE are project variables. Injection names
+# make a dynamic loader, a runtime or a shell load or run code the process did
+# not name itself; the composed environment reaches the provider process and
+# its shells, not only the consumer's tools.
+RESERVED_ENVIRONMENT_NAMES: tuple[ReservedName, ...] = (
+    ReservedName("PATH", _WFC),
+    ReservedName("HOME", _WFC),
+    ReservedName("TMPDIR", _WFC),
+    ReservedName("TMP", _WFC),
+    ReservedName("TEMP", _WFC),
+    ReservedName("WFC_BOUNDARY_*", _CONTROL),
+    ReservedName("WFC_CLAUDE_*", _CONTROL),
+    ReservedName("WFC_PREPARE_*", _CONTROL),
+    ReservedName("WFC_WORK_AREA_*", _CONTROL),
+    ReservedName("CLAUDE_CODE_*", ReservedClass.PROVIDER_OWNED, CLAUDE_CLI),
+    ReservedName("CODEX_*", ReservedClass.PROVIDER_OWNED, CODEX_CLI),
+    ReservedName("LD_*", _INJECTION),
+    ReservedName("DYLD_*", _INJECTION),
+    ReservedName("GCONV_PATH", _INJECTION),
+    ReservedName("NODE_OPTIONS", _INJECTION),
+    ReservedName("BASH_ENV", _INJECTION),
+    ReservedName("ENV", _INJECTION),
+    ReservedName("BASH_FUNC_*", _INJECTION),
+    ReservedName("SHELLOPTS", _INJECTION),
+    ReservedName("BASHOPTS", _INJECTION),
+    ReservedName("PERL5OPT", _INJECTION),
+    ReservedName("RUBYOPT", _INJECTION),
+    ReservedName("JAVA_TOOL_OPTIONS", _INJECTION),
+)
+
+# A name is credential-class when one of its ``_``-separated words is one of
+# these. Deliberately broad: it is applied to adapter declarations, where a
+# false positive costs an explicit code change and a miss could hand a
+# provider a secret by WFC's doing (I-5).
+_CREDENTIAL_WORDS = frozenset({
+    "TOKEN", "TOKENS", "SECRET", "SECRETS", "PASSWORD", "PASSWORDS", "PASSWD", "PASSPHRASE",
+    "CREDENTIAL", "CREDENTIALS", "KEY", "KEYS", "APIKEY", "AUTH", "OAUTH", "AUTHENTICATION",
+    "COOKIE", "COOKIES", "NETRC",
+})
+
+
+def reserved_entry(name: str) -> ReservedName | None:
+    """The first table entry matching ``name`` exactly (case-sensitive),
+    else ``None``."""
+    return next((entry for entry in RESERVED_ENVIRONMENT_NAMES if entry.matches(name)), None)
+
+
+def is_reserved(name: str) -> bool:
+    """Whether ``name`` is in the reserved-name table."""
+    return reserved_entry(name) is not None
+
+
+def is_credential_name(name: str) -> bool:
+    """Whether ``name``, compared case-insensitively, is credential-class."""
+    return any(word in _CREDENTIAL_WORDS for word in name.upper().split("_"))
+
+
+def validate_name(name: object) -> str:
+    """``name`` if a consumer may declare it: the grammar
+    ``[A-Z][A-Z0-9_]*`` and no reserved entry; else `EnvironmentNameError`.
+    Nothing calls this for a consumer before S6."""
+    if not isinstance(name, str) or not CONSUMER_NAME_GRAMMAR.fullmatch(name):
+        raise EnvironmentNameError(f"environment name {name!r} does not match [A-Z][A-Z0-9_]*")
+    entry = reserved_entry(name)
+    if entry is not None:
+        raise EnvironmentNameError(
+            f"environment name {name} is reserved ({entry.reserved_class.value}: {entry.pattern})")
+    return name
+
+
+def validate_adapter_environment_names(adapter: str, names: object) -> tuple[str, ...]:
+    """``names`` if ``adapter`` may declare them in code; else
+    `EnvironmentNameError` (I-5, I-9).
+
+    The table applies case-insensitively, with one explicit exemption: a
+    provider-owned family is declarable by its owning adapter (``CODEX_*`` by
+    Codex). Credential-class names, names of the WFC base and repeated names
+    are refused."""
+    if adapter not in ADAPTER_KINDS:
+        raise ResourcePlanError(f"unknown adapter kind: {adapter!r}")
+    if not isinstance(names, tuple):
+        raise EnvironmentNameError(f"{adapter} environment names must be a tuple")
+    seen: set[str] = set()
+    for name in names:
+        if not isinstance(name, str) or not ADAPTER_NAME_GRAMMAR.fullmatch(name):
+            raise EnvironmentNameError(f"{adapter} declares an invalid environment name: {name!r}")
+        if name in seen:
+            raise EnvironmentNameError(f"{adapter} declares the environment name {name} twice")
+        seen.add(name)
+        if name.upper() in BASE_ENVIRONMENT_NAMES:
+            raise EnvironmentNameError(f"{adapter} declares {name}, which the WFC base already composes")
+        entry = reserved_entry(name.upper())
+        if entry is not None and not (
+                entry.reserved_class is ReservedClass.PROVIDER_OWNED and entry.owner == adapter):
+            raise EnvironmentNameError(
+                f"{adapter} declares the reserved name {name} ({entry.reserved_class.value}: {entry.pattern})")
+        if is_credential_name(name):
+            raise EnvironmentNameError(f"{adapter} declares the credential-class name {name} (I-5)")
+    return names
+
+
+def validate_claude_extra_environment_names(names: object) -> tuple[str, ...]:
+    """``names`` if valid as ``WFC_CLAUDE_EXTRA_ENV_NAMES`` entries, under the
+    rule that predates S3 and is kept for compatibility: the portable
+    grammar, no ``CLAUDE_CODE_*``, no scratch variable."""
+    if not isinstance(names, tuple):
+        raise EnvironmentNameError("Claude CLI extra environment names must be a tuple")
+    for name in names:
+        if (not isinstance(name, str) or not _ENVIRONMENT_NAME.fullmatch(name)
+                or name.startswith("CLAUDE_CODE_") or name in SCRATCH_ENVIRONMENT_NAMES):
+            raise EnvironmentNameError(f"invalid or reserved Claude CLI extra environment name: {name!r}")
+    return names
+
+
+class EnvironmentSource(Enum):
+    """Where a composed name came from."""
+
+    BASE = "wfc_base"
+    ADAPTER = "adapter"
+    EXTRA_NAMES = "wfc_claude_extra_env_names"
+    CONSUMER = "consumer"
+    SCRATCH = "wfc_scratch"
+
+
+@dataclass(frozen=True)
+class ComposedEnvironment:
+    """The provider process's exact environment.
+
+    ``environment`` is a read-only view of a mapping no caller holds;
+    ``sources`` names the source of every name in it, in its order; ``plan``
+    is the same composition as an `EnvironmentPlan` (names copied, present or
+    not, and WFC's assignments)."""
+
+    environment: Mapping[str, str]
+    sources: tuple[tuple[str, EnvironmentSource], ...]
+    plan: EnvironmentPlan
+
+    def source_of(self, name: str) -> EnvironmentSource | None:
+        return dict(self.sources).get(name)
+
+
+def compose_environment(
+    *,
+    adapter: str,
+    mode: str,
+    launch_environment: Mapping[str, str],
+    declared_names: tuple[str, ...],
+    scratch: str | None,
+    extra_names: tuple[str, ...] = (),
+    consumer: tuple[tuple[str, str], ...] = (),
+) -> ComposedEnvironment:
+    """Compose the provider process's environment; pure, and nothing from
+    ``launch_environment`` passes unless named here.
+
+    Order (<<target-environment>>): the WFC base names, ``declared_names``
+    (the adapter's code-declared list), ``extra_names`` (Claude's
+    ``WFC_CLAUDE_EXTRA_ENV_NAMES``), the consumer part, then the scratch
+    variables. Each named value is copied when present; a name named again
+    keeps its first place and source. ``scratch`` is the path the child sees
+    as its scratch and sets ``TMPDIR``/``TMP``/``TEMP``; ``None`` -- only for a
+    launch referencing no work area (`work_area_required`), Codex under
+    ``direct`` -- copies the launch environment's own instead. ``consumer`` is
+    refused until S6 fills it. ``launch_environment`` is only read; the result
+    shares no mutable object with it. Every inadmissible input is a
+    `ResourcePlanError`."""
+    if adapter not in ADAPTER_KINDS:
+        raise ResourcePlanError(f"unknown adapter kind: {adapter!r}")
+    if mode not in BOUNDARY_MODES:
+        raise ResourcePlanError(f"unrecognised boundary mode: {mode!r}")
+    if not isinstance(launch_environment, Mapping):
+        raise ResourcePlanError("the launch environment must be a mapping")
+    declared = validate_adapter_environment_names(adapter, declared_names)
+    extra = validate_claude_extra_environment_names(extra_names)
+    if extra and adapter != CLAUDE_CLI:
+        raise ResourcePlanError("WFC_CLAUDE_EXTRA_ENV_NAMES applies to the Claude adapter only")
+    if consumer != ():
+        raise ResourcePlanError("a consumer development environment is not admitted yet (slice S6)")
+    if work_area_required(adapter, mode):
+        if not isinstance(scratch, str):
+            raise ResourcePlanError(f"a {adapter} launch under {mode} requires its scratch as a path string")
+        canonical_path(scratch, what="scratch")
+        if mode == BUBBLEWRAP and scratch != str(EXTERNAL_SCRATCH_DESTINATION):
+            raise ResourcePlanError(
+                f"under bubblewrap the scratch is {EXTERNAL_SCRATCH_DESTINATION}, not {scratch!r}")
+    elif scratch is not None:
+        raise ResourcePlanError(f"a {adapter} launch under {mode} references no scratch")
+
+    passed: list[str] = []
+    environment: dict[str, str] = {}
+    sources: list[tuple[str, EnvironmentSource]] = []
+
+    def copy(name: str, source: EnvironmentSource) -> None:
+        if name in passed:
+            return
+        passed.append(name)
+        if name in launch_environment:
+            value = launch_environment[name]
+            if not isinstance(value, str) or "\0" in value:
+                raise ResourcePlanError(f"the launch environment's {name} is not a valid value")
+            environment[name] = value
+            sources.append((name, source))
+
+    for name in BASE_ENVIRONMENT_NAMES:
+        copy(name, EnvironmentSource.BASE)
+    for name in declared:
+        copy(name, EnvironmentSource.ADAPTER)
+    for name in extra:
+        copy(name, EnvironmentSource.EXTRA_NAMES)
+    assigned: tuple[tuple[str, str], ...] = ()
+    if scratch is None:
+        for name in SCRATCH_ENVIRONMENT_NAMES:
+            copy(name, EnvironmentSource.SCRATCH)
+    else:
+        assigned = tuple((name, scratch) for name in SCRATCH_ENVIRONMENT_NAMES)
+        for name, value in assigned:
+            environment[name] = value
+            sources.append((name, EnvironmentSource.SCRATCH))
+    return ComposedEnvironment(
+        MappingProxyType(environment), tuple(sources),
+        EnvironmentPlan(passed_names=tuple(passed), assigned=assigned))

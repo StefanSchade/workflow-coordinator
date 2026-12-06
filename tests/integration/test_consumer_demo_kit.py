@@ -502,9 +502,11 @@ phase_execution:
 
     script = tmp_path / "scenario.json"
     script.write_bytes((SCENARIOS_DIR / f"{name}.json").read_bytes())
-    monkeypatch.setenv("WFC_DEMO_SCRIPT", str(script))
+    # The provider receives WFC's composed environment, not the test's, so
+    # the script path is written into the provider itself.
     provider = tmp_path / "checking-provider"
     provider.write_text(f'''#!{sys.executable}
+import os
 import subprocess
 import sys
 
@@ -516,7 +518,8 @@ model, reasoning = {{"broad_review": ("broad-model", "high"),
 assert argv[argv.index("--model") + 1] == model, argv
 assert f'model_reasoning_effort="{{reasoning}}"' in argv, argv
 raise SystemExit(subprocess.run([sys.executable, {str(KIT_DIR / 'scripted_provider.py')!r}, *argv],
-                                input=prompt, text=True).returncode)
+                                input=prompt, text=True,
+                                env={{**os.environ, "WFC_DEMO_SCRIPT": {str(script)!r}}}).returncode)
 ''', encoding="utf-8")
     provider.chmod(0o755)
     overrides = []
@@ -655,6 +658,54 @@ def _run_provider(cd: Path, output: Path, script: Path) -> subprocess.CompletedP
         [sys.executable, str(SCRIPTED_PROVIDER), "--cd", str(cd), "--output-last-message", str(output)],
         input="phase=implement\n\n", capture_output=True, text=True, env=env,
     )
+
+
+def _load_rehearse():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("consumer_demo_rehearse", REHEARSE)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_rehearsal_wrapper_carries_the_script_path_without_the_launch_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    """WFC composes the Codex provider's environment (D5), so a launch
+    variable never reaches the scripted provider: the per-rehearsal wrapper
+    names the script itself and is what ``wfc run`` launches."""
+    rehearse = _load_rehearse()
+    monkeypatch.delenv("WFC_DEMO_SCRIPT", raising=False)
+    assert "WFC_DEMO_SCRIPT" not in rehearse._rehearsal_env(tmp_path)
+    monkeypatch.setenv("WFC_DEMO_SCRIPT", str(tmp_path / "not-this-one.json"))
+    scripts = tmp_path / "home with space" / "scripts"
+    scripts.mkdir(parents=True)
+    script = scripts / "t1-hello-page.json"
+    script.write_text(json.dumps({"steps": [{"write": {"a.txt": "from the script\n"}, "result": {
+        "disposition": "completed", "requested_route": "accept", "scope_changed": False,
+        "requires_human": False, "escalation": None, "findings": [], "claimed_commits": [],
+        "commit_intent": None, "evidence_refs": [], "summary": "ok"}}]}), encoding="utf-8")
+
+    wrapper = rehearse._write_provider_wrapper(script)
+
+    assert wrapper == scripts / "t1-hello-page-provider"
+    assert os.access(wrapper, os.X_OK)
+    argv = rehearse._run_argv("wfc", tmp_path, tmp_path / "wt", "t1-hello-page", wrapper)
+    assert argv[argv.index("--executable") + 1] == str(wrapper)
+    repository = tmp_path / "repo"
+    repository.mkdir()
+    output = tmp_path / "output.json"
+    environment = {name: value for name, value in os.environ.items() if name != "WFC_DEMO_SCRIPT"}
+    header = ("phase=implement\noutput_contract=work-result_v1\nrun_id=RUN\nhop_id=H001\n"
+              "invocation_id=INV\nwork_item_id=WI\n\n")
+    result = subprocess.run(
+        [str(wrapper), "--cd", str(repository), "--output-last-message", str(output)],
+        input=header, capture_output=True, text=True, env=environment,
+    )
+    assert result.returncode == 0, result.stderr
+    assert (repository / "a.txt").read_text() == "from the script\n"
+    assert json.loads(output.read_text())["result"]["status"] == "completed"
 
 
 def test_scripted_provider_refuses_an_absolute_write_path(tmp_path: Path):

@@ -24,6 +24,7 @@ from .adapter import (
     ExecutionNotStartedError,
     Invocation,
 )
+from .execution_boundary import EXTERNAL_SCRATCH_DESTINATION
 from .execution_launcher import (
     BUBBLEWRAP,
     BoundaryGrant,
@@ -67,11 +68,38 @@ from .model import (
     StrategyAssessmentResult,
     StrategyRevisionKind,
 )
+from .resource_plan import CODEX_CLI, compose_environment, validate_adapter_environment_names
 from .structured_result_schema import StructuredResultSchemaError, structured_result_envelope_schema
 
 
 class CodexCliError(ExecutionNotStartedError, RuntimeError):
     """A local pre-launch Codex setup or launch failure."""
+
+
+# The names the Codex adapter declares beyond the WFC base (`PATH`, `HOME`,
+# `USER`, `LANG`) and the scratch variables; nothing else of the launch
+# environment reaches the Codex process (D5 of
+# `docs/backlog/FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION.adoc`). What the CLI
+# needs to start, reach its model endpoint and run commands:
+#
+# * the proxy variables, in both spellings, because the provider's network
+#   client and the commands it runs honour either;
+# * the CA-bundle overrides `SSL_CERT_FILE`, `SSL_CERT_DIR` and Codex's own
+#   `CODEX_CA_CERTIFICATE`, for a host behind a TLS-intercepting proxy;
+# * the locale `LC_ALL`, `LC_CTYPE` beside the base's `LANG`.
+#
+# No credential (Codex reads its file credential through `HOME` under
+# `direct` and the operator's authentication path under `bubblewrap`; an API
+# key in the environment is not part of WFC's provider contract), no
+# `CODEX_HOME` (slice S4), no loader or runtime injection name. An assumption
+# until the operator's real direct-mode Codex smoke confirms it; amend here
+# only, `validate_adapter_environment_names` checks every entry.
+ENVIRONMENT_NAMES: tuple[str, ...] = (
+    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+    "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+    "SSL_CERT_FILE", "SSL_CERT_DIR", "CODEX_CA_CERTIFICATE",
+    "LC_ALL", "LC_CTYPE",
+)
 
 
 class OpenAIStrictSchemaError(ValueError):
@@ -423,6 +451,7 @@ class CodexCliAdapter:
                 raise ValueError(f"Codex CLI {name} must be explicit and non-empty")
             if value.splitlines() != [value] or "\0" in value:
                 raise ValueError(f"Codex CLI {name} must be a single-line value")
+        validate_adapter_environment_names(CODEX_CLI, ENVIRONMENT_NAMES)
 
     def argv(self, request: AgentExecutionRequest, schema: Path, result: Path) -> tuple[str, ...]:
         return (
@@ -459,8 +488,9 @@ class CodexCliAdapter:
                     # Used outside the Coordinator's dispatch frame, which
                     # otherwise creates the work area and hands it over on
                     # the grant: provision one through the same mechanism.
-                    # Under `direct` Codex references none (S3 owns its
-                    # environment), so none is made.
+                    # Under `direct` Codex references none (its temporary
+                    # variables stay the launch environment's), so none is
+                    # made.
                     invocation = request.invocation
                     own_area = create_work_area(work_area_root(), work_area_name(
                         "codex_cli", invocation.run_id, invocation.hop_id, invocation.invocation_id))
@@ -477,14 +507,21 @@ class CodexCliAdapter:
                     ),
                 )
                 atomic_write_text(result, "")
+                # D5: the composed environment, never the inherited one. The
+                # work area is the child's scratch at /tmp/s under bubblewrap.
+                environment = dict(compose_environment(
+                    adapter=CODEX_CLI, mode=grant.mode, launch_environment=os.environ,
+                    declared_names=ENVIRONMENT_NAMES,
+                    scratch=str(EXTERNAL_SCRATCH_DESTINATION) if grant.mode == BUBBLEWRAP else None,
+                ).environment)
                 plan = LaunchPlan(
-                    grant, self.argv(request, schema, result), None, None,
+                    grant, self.argv(request, schema, result), None, environment,
                     status_fd=None if started_signal is None else started_signal.write_fd,
                 )
                 prepared = prepare(plan)
                 child = subprocess.Popen(
                     prepared.argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE, text=True, start_new_session=True,
+                    stderr=subprocess.PIPE, text=True, start_new_session=True, env=prepared.environment,
                     pass_fds=() if started_signal is None else (started_signal.write_fd,),
                 )
             except (OSError, ValueError) as error:

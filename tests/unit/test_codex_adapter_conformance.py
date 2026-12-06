@@ -15,6 +15,7 @@ from workflow_coordinator.adapter import (
     validated_result,
 )
 from workflow_coordinator.codex_adapter import (
+    ENVIRONMENT_NAMES as CODEX_ENVIRONMENT_NAMES,
     CodexCliAdapter,
     OpenAIStrictSchemaError,
     assert_openai_strict_schema,
@@ -239,11 +240,18 @@ def test_codex_argv_is_adapter_owned_and_request_is_provider_neutral(tmp_path: P
 
 
 @pytest.mark.parametrize("returncode", [0, 7])
-def test_execute_preserves_cwd_input_environment_and_results(tmp_path: Path, monkeypatch, returncode: int):
+def test_execute_preserves_cwd_input_and_results_with_the_composed_environment(
+        tmp_path: Path, monkeypatch, returncode: int):
+    """D5: the child receives the composed environment, not the inherited
+    one -- an unrelated launch variable and a credential stay behind, a
+    declared name and the base pass."""
     repository = tmp_path / "repository"
     repository.mkdir()
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("WFC_CODEX_TEST_INHERITED", "synthetic-parent-value")
+    monkeypatch.setenv("OPENAI_API_KEY", "synthetic-secret")
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example:3128")
+    monkeypatch.setenv("HOME", "/example/home")
     captured = tmp_path / "captured.json"
     candidate = json.dumps({
         "schema_version": 1, "run_id": "RUN", "hop_id": "H001", "invocation_id": "INV",
@@ -257,7 +265,7 @@ def test_execute_preserves_cwd_input_environment_and_results(tmp_path: Path, mon
         "#!/usr/bin/env python3\nimport json, os, sys\nfrom pathlib import Path\n"
         f"Path({str(captured)!r}).write_text(json.dumps({{\n"
         "'argv': sys.argv[1:], 'cwd': os.getcwd(), 'prompt': sys.stdin.read(),\n"
-        "'inherited': os.environ.get('WFC_CODEX_TEST_INHERITED')}))\n"
+        "'environment': dict(os.environ)}))\n"
         "output = Path(sys.argv[sys.argv.index('--output-last-message') + 1])\n"
         f"output.write_text({candidate!r})\n"
         "print('synthetic stdout')\nprint('synthetic stderr', file=sys.stderr)\n"
@@ -276,12 +284,20 @@ def test_execute_preserves_cwd_input_environment_and_results(tmp_path: Path, mon
     outcome = adapter.execute(request)
 
     observed = json.loads(captured.read_text(encoding="utf-8"))
+    environment = observed.pop("environment")
     assert observed == {
         "argv": list(adapter.argv(
             request, tmp_path / "structured-result.schema.json", tmp_path / "result-message.json"
         )[1:]),
-        "cwd": str(tmp_path), "prompt": request.prompt, "inherited": "synthetic-parent-value",
+        "cwd": str(tmp_path), "prompt": request.prompt,
     }
+    assert "WFC_CODEX_TEST_INHERITED" not in environment and "OPENAI_API_KEY" not in environment
+    assert environment["HTTPS_PROXY"] == "http://proxy.example:3128"
+    assert environment["HOME"] == "/example/home"
+    # The interpreter may itself add a coerced LC_CTYPE (PEP 538), which is a
+    # declared name anyway; nothing outside the composition appears.
+    assert set(environment) <= {
+        "PATH", "HOME", "USER", "LANG", "TMPDIR", "TMP", "TEMP", *CODEX_ENVIRONMENT_NAMES}
     assert observed["argv"][observed["argv"].index("--cd") + 1] == str(repository.resolve())
     assert outcome.candidate_result == candidate
     assert validated_result(outcome.candidate_result, request.invocation).requested_route == "accept"

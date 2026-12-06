@@ -92,7 +92,7 @@ from workflow_coordinator.slice4 import (
     complete_accepted_hop,
     validate_checkout,
 )
-from tests.support import simulated_observation
+from tests.support import scripted_provider_wrapper, simulated_observation
 
 FIXTURES = Path(__file__).resolve().parent.parent / "fixtures"
 WFC_ENTRY = FIXTURES / "bp9" / "wfc_entry.py"
@@ -114,10 +114,15 @@ def _restore_engine_command():
     L._ENGINE_COMMAND = original
 
 
-@pytest.fixture(autouse=True)
-def _clear_script_env():
-    yield
-    os.environ.pop("WFC_BP9_SCRIPT", None)
+def _provider(tmp_path: Path) -> Path:
+    """The executable every Run here launches. It names the script the last
+    `_write_script`/`_write_review_script` wrote: the Codex provider receives
+    WFC's composed environment, never the launch environment."""
+    return tmp_path / "scripted-provider"
+
+
+def _use_script(tmp_path: Path, script: Path) -> None:
+    scripted_provider_wrapper(SCRIPTED_PROVIDER, "WFC_BP9_SCRIPT", script, wrapper=_provider(tmp_path))
 
 
 @pytest.fixture
@@ -316,7 +321,7 @@ def _write_script(tmp_path: Path, *, commit: bool = True) -> Path:
     script = tmp_path / "provider-script.json"
     script.write_text(json.dumps([step]), encoding="utf-8")
     script.with_name(script.name + ".cursor").unlink(missing_ok=True)
-    os.environ["WFC_BP9_SCRIPT"] = str(script)
+    _use_script(tmp_path, script)
     return script
 
 
@@ -325,7 +330,7 @@ def _run(repository: Path, tmp_path: Path) -> L.LifecycleResult:
     request_path = _write_request(repository, tmp_path / "request.yaml")
     return L.run_lifecycle(L.RunInputs(
         repository=repository, config_path=L.DEFAULT_CONFIG_PATH, request_path=request_path,
-        target_dir=None, overrides=_OVERRIDES, executable=str(SCRIPTED_PROVIDER),
+        target_dir=None, overrides=_OVERRIDES, executable=str(_provider(tmp_path)),
         hop_timeout_seconds=120.0, confirm=lambda a, b: True,
     ))
 
@@ -632,7 +637,7 @@ def _start_driver(
                 if request is not None
                 else _write_request(repository, tmp_path / "request.yaml")
             ),
-            executable=str(SCRIPTED_PROVIDER),
+            executable=str(_provider(tmp_path)),
             patch=patch, overrides=overrides,
         ),
         encoding="utf-8",
@@ -1059,7 +1064,7 @@ def _write_review_script(tmp_path: Path) -> Path:
     script = tmp_path / "review-script.json"
     script.write_text(json.dumps(script_steps), encoding="utf-8")
     script.with_name(script.name + ".cursor").unlink(missing_ok=True)
-    os.environ["WFC_BP9_SCRIPT"] = str(script)
+    _use_script(tmp_path, script)
     return script
 
 
@@ -1114,7 +1119,7 @@ def test_a_resumed_gate_review_applies_its_own_stored_verdict_and_findings(
         repository=repository, config_path=L.DEFAULT_CONFIG_PATH,
         request_path=_write_review_request(repository, tmp_path / "request.yaml"),
         target_dir=None, overrides=_REVIEW_OVERRIDES,
-        executable=str(SCRIPTED_PROVIDER), hop_timeout_seconds=120.0,
+        executable=str(_provider(tmp_path)), hop_timeout_seconds=120.0,
         confirm=lambda a, b: True,
     ))
 

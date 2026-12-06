@@ -11,7 +11,9 @@ path given by the ``WFC_BP9_SCRIPT`` environment variable) so each real
 engine Hop -- across several separate process launches -- can return a
 different worker status or review verdict, Finding delta, file edit and
 CommitIntent. A small on-disk cursor file next to the script tracks which
-step runs next.
+step runs next. WFC hands a Codex provider only its composed environment,
+never the launch environment, so tests launch this file through a wrapper
+that sets ``WFC_BP9_SCRIPT`` (``tests.support.scripted_provider_wrapper``).
 
 Each script step is a JSON object:
   ``expect_phase``   (optional) asserted against this Hop's ``phase=`` header.

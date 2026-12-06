@@ -75,8 +75,66 @@ to that area, setting `network.allowedDomains` to the empty list and denying
 symlink to the area because Claude Code derives AF_UNIX socket paths from
 `TMPDIR` and the 108-byte `sun_path` limit would otherwise break its Bash
 sandbox bridge; under `boundary: bubblewrap` `TMPDIR` names the area's view
-destination `/tmp/s` instead. The environment is reduced to `PATH`, `HOME`,
-`USER`, `LANG` plus an explicit, validated allowlist.
+destination `/tmp/s` instead. Its environment is composed as described in
+<<environment-composition>>.
+
+[[environment-composition]]
+=== Provider environment composition
+
+Both adapters launch the provider with one explicitly composed environment
+(slice S3 of
+link:{tech-docs}/backlog/FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION.adoc#target-environment[the
+controlled development execution record], D5);
+`resource_plan.compose_environment` builds it, purely, from the launch
+environment the adapter passes in. Nothing else of the launch environment
+reaches the provider process. In this order:
+
+. the WFC base `PATH`, `HOME`, `USER`, `LANG`, each copied when present;
+. the adapter's code-declared names (`ENVIRONMENT_NAMES` in each adapter
+  module), each copied when present: none for Claude; for Codex the proxy
+  variables in both spellings (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`,
+  `NO_PROXY`, `http_proxy`, `https_proxy`, `all_proxy`, `no_proxy`), the
+  CA-bundle overrides `SSL_CERT_FILE`, `SSL_CERT_DIR` and
+  `CODEX_CA_CERTIFICATE`, and the locale `LC_ALL`, `LC_CTYPE`;
+. for Claude only, the operator's `WFC_CLAUDE_EXTRA_ENV_NAMES`
+  (comma-separated names read once when the adapter is constructed, values
+  read at launch; a name outside `[A-Za-z_][A-Za-z0-9_]*`, a `CLAUDE_CODE_*`
+  name or a scratch variable is refused);
+. a consumer part that is empty and refused when given until slice S6;
+. the scratch variables `TMPDIR`, `TMP`, `TEMP`: the invocation's work area
+  (Claude: `/tmp/s` under `boundary: bubblewrap`, otherwise the short
+  symlink; Codex: `/tmp/s` under `boundary: bubblewrap`). Codex under
+  `direct` has no work area and receives the launch environment's own
+  `TMPDIR`, `TMP` and `TEMP`.
+
+A name named twice keeps its first place; the composition records the source
+of every name. For Claude the result is byte for byte the environment it had
+before the composition existed. The Codex list carries no credential: Codex
+authenticates through its file credential (`~/.codex` through `HOME` under
+`direct`, the operator's authentication path under `bubblewrap`), and an API
+key in the environment is not part of WFC's provider contract; `CODEX_HOME`
+is left to slice S4. Which of these names the Codex CLI needs is an
+assumption that the operator's real direct-mode Codex smoke confirms. Every
+adapter-declared name is checked when the adapter is constructed: a name of
+the reserved-name table below (except a provider-owned family declared by
+its own adapter), a credential-class name (any `_`-separated word such as
+`TOKEN`, `SECRET`, `KEY`, `PASSWORD`, `AUTH`) or a WFC base name is a named
+refusal. Proxy values are copied verbatim, so a proxy URL the operator wrote
+with embedded credentials reaches Codex as before.
+
+The code-owned reserved-name table (`RESERVED_ENVIRONMENT_NAMES`, with
+`validate_name`, `is_reserved` and the grammar `[A-Z][A-Z0-9_]*`) names
+what a consumer declaration may never use: `PATH`, `HOME`, `TMPDIR`, `TMP`,
+`TEMP`; the Runtime's control families `WFC_BOUNDARY_*`, `WFC_CLAUDE_*`,
+`WFC_PREPARE_*`, `WFC_WORK_AREA_*`; the provider-owned families
+`CLAUDE_CODE_*` and `CODEX_*`; and loader, runtime and shell injection names
+(`LD_*`, `DYLD_*`, `GCONV_PATH`, `NODE_OPTIONS`, `BASH_ENV`, `ENV`,
+`BASH_FUNC_*`, `SHELLOPTS`, `BASHOPTS`, `PERL5OPT`, `RUBYOPT`,
+`JAVA_TOOL_OPTIONS`). The whole `WFC_*` prefix is not reserved, so
+`WFC_TEST_INPUTS` and `WFC_TEST_PROFILE` stay declarable. No consumer input
+reaches the table yet. The evidence environment is unaffected: it stays a
+snapshot of the Coordinator's own environment, and the composition only reads
+its input.
 
 [[work-areas]]
 === Per-invocation work areas
@@ -85,9 +143,10 @@ Each provider invocation that references one gets a Coordinator-owned,
 host-disk work area (slice S2 of
 link:{tech-docs}/backlog/FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION.adoc#target-work-areas[the
 controlled development execution record]): Claude in both boundary modes,
-Codex under `boundary: bubblewrap` only, where it appears writable at `/tmp/s`;
-Codex under `direct` gets none, because handing it a path there would change
-its environment composition, which slice S3 owns. The mechanism is in
+Codex under `boundary: bubblewrap` only, where it appears writable at `/tmp/s`
+and is its `TMPDIR`; Codex under `direct` gets none and keeps the launch
+environment's own temporary variables (<<environment-composition>>). The
+mechanism is in
 `execution_launcher.py`; `operator.py`'s dispatch frame owns the lifecycle
 through `_WorkAreaScope`, which stands in for the adapter as the execution
 port.

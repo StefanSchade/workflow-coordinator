@@ -134,8 +134,8 @@ def test_the_area_is_writable_and_empty_at_tmp_s_and_nothing_else_became_writabl
     assert outcome.returncode == 0 and not outcome.timed_out, outcome.stderr
     facts = json.loads(outcome.stdout.strip().splitlines()[-1])
     assert facts["is_dir"] is True and facts["initial"] == [] and facts["written"] == 4096
-    if kind == "claude_cli":
-        assert facts["tmpdir"] == "/tmp/s"
+    # Both adapters' composed environments name the area as TMPDIR (S3).
+    assert facts["tmpdir"] == "/tmp/s"
     assert facts["writes"] and all(result != "written" for result in facts["writes"].values()), facts
     for target in facts["writes"]:
         assert not os.path.lexists(os.path.join(target, "wfc-probe-write"))

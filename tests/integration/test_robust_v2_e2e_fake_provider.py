@@ -53,6 +53,8 @@ from workflow_coordinator.hop_journal import (
 from workflow_coordinator.reducer import BUDGET_EXHAUSTED_STOP_REASON, HOP_COMPLETION_RECONCILE_REASON
 from workflow_coordinator.serialization import load_run
 
+from tests.support import scripted_provider_wrapper
+
 FIXTURES = Path(__file__).resolve().parent.parent / "fixtures" / "bp9"
 WFC_ENTRY = FIXTURES / "wfc_entry.py"
 SCRIPTED_PROVIDER = FIXTURES / "scripted_provider.py"
@@ -76,12 +78,6 @@ def _restore_engine_command():
 @pytest.fixture(autouse=True)
 def _in_process_engine():
     L._ENGINE_COMMAND = (sys.executable, str(WFC_ENTRY))
-
-
-@pytest.fixture(autouse=True)
-def _clear_script_env():
-    yield
-    os.environ.pop("WFC_BP9_SCRIPT", None)
 
 
 @pytest.fixture
@@ -195,15 +191,20 @@ def _write_script(tmp_path: Path, steps: list[dict], *, name: str = "script.json
     script_path = tmp_path / name
     script_path.write_text(json.dumps(steps), encoding="utf-8")
     script_path.with_name(script_path.name + ".cursor").unlink(missing_ok=True)
-    os.environ["WFC_BP9_SCRIPT"] = str(script_path)
     return script_path
+
+
+def _provider(tmp_path: Path) -> Path:
+    """The executable for the default script: the Codex provider receives
+    WFC's composed environment, so the wrapper names the script."""
+    return scripted_provider_wrapper(SCRIPTED_PROVIDER, "WFC_BP9_SCRIPT", tmp_path / "script.json")
 
 
 def _run(repository: Path, tmp_path: Path, *, max_autonomous_hops: int = 5) -> L.LifecycleResult:
     request_path = _write_request(repository, tmp_path / "request.yaml", max_autonomous_hops=max_autonomous_hops)
     return L.run_lifecycle(L.RunInputs(
         repository=repository, config_path=L.DEFAULT_CONFIG_PATH, request_path=request_path,
-        target_dir=None, overrides={}, executable=str(SCRIPTED_PROVIDER),
+        target_dir=None, overrides={}, executable=str(_provider(tmp_path)),
         hop_timeout_seconds=120.0, confirm=lambda a, b: True, execution_defaults=_RUN_WIDE_EXECUTION,
     ))
 
@@ -394,7 +395,7 @@ def _start_driver(repository: Path, tmp_path: Path) -> subprocess.Popen:
             src=str(Path(__file__).resolve().parents[2] / "src"),
             entry=str(WFC_ENTRY), repository=str(repository),
             request=str(_write_request(repository, tmp_path / "request.yaml")),
-            executable=str(SCRIPTED_PROVIDER), execution_defaults=_RUN_WIDE_EXECUTION,
+            executable=str(_provider(tmp_path)), execution_defaults=_RUN_WIDE_EXECUTION,
         ),
         encoding="utf-8",
     )

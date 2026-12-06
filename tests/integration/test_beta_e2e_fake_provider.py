@@ -59,9 +59,17 @@ from workflow_coordinator.frontdoor import lifecycle as L
 from workflow_coordinator.frontdoor import postrun as PR
 from workflow_coordinator.frontdoor.cli import main as cli_main
 
+from tests.support import scripted_provider_wrapper
+
 FIXTURES = Path(__file__).resolve().parent.parent / "fixtures" / "bp9"
 WFC_ENTRY = FIXTURES / "wfc_entry.py"
 SCRIPTED_PROVIDER = FIXTURES / "scripted_provider.py"
+
+
+def _provider(script_path: Path) -> Path:
+    """The executable a Run launches for ``script_path``: the Codex provider
+    receives WFC's composed environment, so the wrapper names the script."""
+    return scripted_provider_wrapper(SCRIPTED_PROVIDER, "WFC_BP9_SCRIPT", script_path)
 
 # One Run-wide binding, stated once: phase-only selection needs no role key
 # and no per-phase repetition for a Run that uses one model everywhere.
@@ -275,12 +283,12 @@ def test_happy_path_cli_init_plan_run_yes_status_audit_report_archives_automatic
                     "claimed_commits": [], "evidence_refs": [], "summary": "implemented the happy path",
                     "commit_intent": {"paths": ["src/app.txt"], "type": "feat", "description": "greet happily"}}},
     ]
-    script_path = _write_script(tmp_path, script)
-    env = {**os.environ, "WFC_BP9_SCRIPT": str(script_path)}
+    provider = _provider(_write_script(tmp_path, script))
+    env = dict(os.environ)
 
     run = subprocess.run(
         [sys.executable, str(WFC_ENTRY), "run", "--repository", str(repo), "--request", str(request_path),
-         "--executable", str(SCRIPTED_PROVIDER), "--execution-override", "implement.adapter=codex_cli",
+         "--executable", str(provider), "--execution-override", "implement.adapter=codex_cli",
          "--execution-override", "implement.model=fixture-model",
          "--execution-override", "implement.reasoning=medium",
          "--yes"],
@@ -419,12 +427,8 @@ def test_robust_v1_correction_and_review_cycle_resolves_finding_and_completes(
                     "claimed_commits": [], "evidence_refs": [], "summary": "fresh review accepts",
                     "commit_intent": {"paths": ["docs/reviews/broad.md"], "type": "docs", "description": "record renewed broad review"}}},
     ]
-    _write_script(tmp_path, script)
-    os.environ["WFC_BP9_SCRIPT"] = str(tmp_path / "script.json")
-    try:
-        result = L.run_lifecycle(_inputs(repo, request_path))
-    finally:
-        os.environ.pop("WFC_BP9_SCRIPT", None)
+    provider = _provider(_write_script(tmp_path, script))
+    result = L.run_lifecycle(_inputs(repo, request_path, executable=provider))
 
     assert result.classification == "completed"
     assert result.run_status == "completed"
@@ -470,12 +474,8 @@ def test_hop_ceiling_stop_is_classified_awaiting_human_budget_never_completed(
                     "claimed_commits": [], "evidence_refs": [], "summary": "wants to continue past the ceiling",
                     "commit_intent": {"paths": ["src/app.txt"], "type": "feat", "description": "update app"}}},
     ]
-    _write_script(tmp_path, script)
-    os.environ["WFC_BP9_SCRIPT"] = str(tmp_path / "script.json")
-    try:
-        result = L.run_lifecycle(_inputs(repo, request_path))
-    finally:
-        os.environ.pop("WFC_BP9_SCRIPT", None)
+    provider = _provider(_write_script(tmp_path, script))
+    result = L.run_lifecycle(_inputs(repo, request_path, executable=provider))
 
     assert result.classification == "awaiting_human_budget"
     assert result.exit_code == L.EXIT_CODES["awaiting_human_budget"] == 11
@@ -501,12 +501,8 @@ def test_human_required_stop_is_classified_awaiting_human_never_completed(
                     "findings": [], "claimed_commits": [], "evidence_refs": [], "summary": "cannot proceed",
                     "commit_intent": None}},
     ]
-    _write_script(tmp_path, script)
-    os.environ["WFC_BP9_SCRIPT"] = str(tmp_path / "script.json")
-    try:
-        result = L.run_lifecycle(_inputs(repo, request_path))
-    finally:
-        os.environ.pop("WFC_BP9_SCRIPT", None)
+    provider = _provider(_write_script(tmp_path, script))
+    result = L.run_lifecycle(_inputs(repo, request_path, executable=provider))
 
     assert result.classification == "awaiting_human"
     assert result.exit_code == L.EXIT_CODES["awaiting_human"] == 10
@@ -538,18 +534,14 @@ def test_archive_retry_after_interrupted_archive_is_idempotent_no_duplicate_comm
                     "claimed_commits": [], "evidence_refs": [], "summary": "will be archived twice",
                     "commit_intent": {"paths": ["src/app.txt"], "type": "feat", "description": "archive retry smoke"}}},
     ]
-    _write_script(tmp_path, script)
+    provider = _provider(_write_script(tmp_path, script))
 
     checkout, checkout_dir, journal = L._prepare_checkout(repo)
 
     def authorize():
-        return L._authorize(_inputs(repo, request_path), checkout_dir, journal)
+        return L._authorize(_inputs(repo, request_path, executable=provider), checkout_dir, journal)
 
-    os.environ["WFC_BP9_SCRIPT"] = str(tmp_path / "script.json")
-    try:
-        result = L._advance(repo, checkout_dir, journal, authorize=authorize)
-    finally:
-        os.environ.pop("WFC_BP9_SCRIPT", None)
+    result = L._advance(repo, checkout_dir, journal, authorize=authorize)
     assert result.classification == "completed"
 
     classified = journal.latest(("classified",))
@@ -627,12 +619,8 @@ def test_malformed_provider_output_is_never_accepted(
     request_path = _simple_request(repo, tmp_path / "request.yaml", commission_id=f"bp9-malformed-{malformed}")
 
     script = [{"expect_phase": "implement", "malformed": malformed}]
-    _write_script(tmp_path, script)
-    os.environ["WFC_BP9_SCRIPT"] = str(tmp_path / "script.json")
-    try:
-        result = L.run_lifecycle(_inputs(repo, request_path))
-    finally:
-        os.environ.pop("WFC_BP9_SCRIPT", None)
+    provider = _provider(_write_script(tmp_path, script))
+    result = L.run_lifecycle(_inputs(repo, request_path, executable=provider))
 
     assert result.classification != "completed"
     assert result.classification == "reconcile_required"

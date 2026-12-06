@@ -5,7 +5,6 @@ from __future__ import annotations
 import contextlib
 import json
 import os
-import re
 import shutil
 import signal
 import stat
@@ -50,6 +49,12 @@ from .model import (
     usage_coverage_for,
 )
 from .persistence import atomic_write_json
+from .resource_plan import (
+    CLAUDE_CLI,
+    compose_environment,
+    validate_adapter_environment_names,
+    validate_claude_extra_environment_names,
+)
 from .structured_result_schema import structured_result_envelope_schema
 
 
@@ -58,7 +63,12 @@ class ClaudeCliError(ExecutionNotStartedError, RuntimeError):
 
 
 _TOOLS = "Read,Glob,Grep,Edit,Write,Bash,WebFetch,WebSearch"
-_ENVIRONMENT_NAMES = ("PATH", "HOME", "USER", "LANG")
+
+# The names this adapter declares beyond the WFC base (`PATH`, `HOME`, `USER`,
+# `LANG`) and its scratch variables, which `resource_plan.compose_environment`
+# composes for both adapters: none. The operator adds names through
+# WFC_CLAUDE_EXTRA_ENV_NAMES.
+ENVIRONMENT_NAMES: tuple[str, ...] = ()
 
 
 def _extra_environment_names() -> tuple[str, ...]:
@@ -209,12 +219,8 @@ class ClaudeCliAdapter:
     boundary: BoundaryGrant | None = None
 
     def __post_init__(self) -> None:
-        if not isinstance(self.extra_environment_names, tuple):
-            raise ValueError("Claude CLI extra environment names must be a tuple")
-        for name in self.extra_environment_names:
-            if (not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name)
-                    or name.startswith("CLAUDE_CODE_") or name in {"TMPDIR", "TMP", "TEMP"}):
-                raise ValueError("invalid or reserved Claude CLI extra environment name")
+        validate_claude_extra_environment_names(self.extra_environment_names)
+        validate_adapter_environment_names(CLAUDE_CLI, ENVIRONMENT_NAMES)
         for name, value in (("model", self.model), ("reasoning_effort", self.reasoning_effort)):
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"Claude CLI {name} must be explicit and non-empty")
@@ -355,14 +361,11 @@ class ClaudeCliAdapter:
                 started_signal = open_started_signal() if grant.mode == BUBBLEWRAP else None
                 atomic_write_json(schema, schema_object)
                 atomic_write_json(settings, self._settings(request, scratch_for_settings))
-                environment = {
-                    name: os.environ[name]
-                    for name in (*_ENVIRONMENT_NAMES, *self.extra_environment_names)
-                    if name in os.environ
-                }
-                environment.update(
-                    TMPDIR=scratch_for_child_env, TMP=scratch_for_child_env, TEMP=scratch_for_child_env
-                )
+                environment = dict(compose_environment(
+                    adapter=CLAUDE_CLI, mode=grant.mode, launch_environment=os.environ,
+                    declared_names=ENVIRONMENT_NAMES, scratch=scratch_for_child_env,
+                    extra_names=self.extra_environment_names,
+                ).environment)
                 plan = LaunchPlan(
                     grant,
                     self.argv(

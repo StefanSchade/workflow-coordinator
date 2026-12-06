@@ -30,9 +30,12 @@ Normalized, and only these, because they are volatile or host-specific:
 `bwrap` is never executed: `shutil.which` is pointed at a fake executable and
 each adapter's `subprocess` is replaced by a recorder. The short Claude
 ``TMPDIR`` root is redirected below the temporary root after its literal
-value (``/tmp``) is pinned. Codex's environment is recorded as ``null``:
-today it passes no ``env`` and inherits the launch environment, which D5
-replaces only in S3.
+value (``/tmp``) is pinned. The launch environment is fixed: every name an
+adapter declares is removed and only ``HTTPS_PROXY`` is set among them, so
+the host's own proxy or locale settings cannot reach a golden. Since S3 (D5)
+Codex's environment is the composed one; until then it was ``null`` (no
+``env``, the launch environment inherited). A golden entry's ``_note`` key
+records a deliberate change and is not compared.
 """
 from __future__ import annotations
 
@@ -57,7 +60,7 @@ from workflow_coordinator.execution_launcher import (
     BoundaryGrant, LaunchPlan, automatic_provider_executable_paths, derive_boundary_grant, finish, prepare,
 )
 from workflow_coordinator.resource_plan import (
-    Access, EnvironmentPlan, ResourceClass, resolve_resource_plan,
+    Access, EnvironmentPlan, ResourceClass, compose_environment, resolve_resource_plan,
 )
 from workflow_coordinator.structured_result_schema import structured_result_envelope_schema
 
@@ -124,6 +127,10 @@ def _isolate(monkeypatch: pytest.MonkeyPatch, paths: dict[str, Path]) -> None:
     monkeypatch.setenv("USER", "example")
     monkeypatch.setenv("LANG", "C.UTF-8")
     monkeypatch.setenv("UNRELATED_SECRET", "never-copied")
+    monkeypatch.setenv("OPENAI_API_KEY", "never-copied")
+    for name in (*claude_adapter_module.ENVIRONMENT_NAMES, *codex_adapter_module.ENVIRONMENT_NAMES):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example:3128")
     monkeypatch.setenv("WFC_CLAUDE_EXTRA_ENV_NAMES", "EXTRA_ONE,MISSING_NAME")
     monkeypatch.setenv("EXTRA_ONE", "extra-value")
     monkeypatch.delenv("MISSING_NAME", raising=False)
@@ -314,20 +321,42 @@ def capture_adapter(case: str, root: Path, monkeypatch: pytest.MonkeyPatch) -> d
     return captured
 
 
+def _adapter_golden(case: str) -> dict:
+    """The golden entry without its ``_note``."""
+    return {key: value for key, value in _golden()["adapters"][case].items() if key != "_note"}
+
+
 @pytest.mark.parametrize("case", ADAPTER_CASES)
 def test_adapter_launch_matches_the_golden(case: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    assert capture_adapter(case, tmp_path, monkeypatch) == _golden()["adapters"][case]
+    captured = capture_adapter(case, tmp_path, monkeypatch)
+    assert captured == _adapter_golden(case)
+    # Byte for byte, including the order the child's environment is built in.
+    assert list(captured["environment"]) == list(_adapter_golden(case)["environment"])
 
 
 def test_every_golden_adapter_case_is_exercised():
     assert tuple(_golden()["adapters"]) == ADAPTER_CASES
 
 
-def test_codex_inherits_the_launch_environment_today():
-    """Recorded as it is (D5 changes it only in S3): no ``env`` reaches
-    ``Popen``, so the child sees the whole launch environment."""
+def test_only_the_codex_entries_carry_a_deliberate_s3_note():
+    """D5 changed the Codex environment and nothing else; the Claude entries
+    carry no note and stay as S1 recorded them (AC-1)."""
+    adapters = _golden()["adapters"]
+    assert {case for case, entry in adapters.items() if "_note" in entry} == {
+        "codex_cli/direct", "codex_cli/bubblewrap"}
     for case in ("codex_cli/direct", "codex_cli/bubblewrap"):
-        assert _golden()["adapters"][case]["environment"] is None
+        assert adapters[case]["_note"].startswith("S3 change (deliberate, D5; environment only)")
+
+
+def test_codex_launches_with_the_composed_environment_never_the_inherited_one(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """D5: ``Popen`` receives an ``env``; nothing of the launch environment
+    outside the WFC base, the Codex declared names and (under ``direct``)
+    the temporary variables reaches the child."""
+    for case in ("codex_cli/direct", "codex_cli/bubblewrap"):
+        environment = capture_adapter(case, tmp_path / case.replace("/", "-"), monkeypatch)["environment"]
+        assert environment is not None
+        assert not {"UNRELATED_SECRET", "OPENAI_API_KEY", "WFC_CLAUDE_EXTRA_ENV_NAMES", "EXTRA_ONE"} & set(environment)
 
 
 # -- the resource plan describes the captured launch and changes nothing ----
@@ -343,7 +372,11 @@ def _plan_inputs(case: str, paths: dict[str, Path]):
     adapter, mode = case.split("/")
     grant = _adapter_grant(adapter, mode, paths)
     if adapter == "codex_cli":
-        return adapter, grant, EnvironmentPlan(inherits_launch_environment=True), None
+        composed = compose_environment(
+            adapter=adapter, mode=mode, launch_environment={},
+            declared_names=codex_adapter_module.ENVIRONMENT_NAMES,
+            scratch="/tmp/s" if mode == "bubblewrap" else None)
+        return adapter, grant, composed.plan, None
     token = ClaudeCliAdapter._invocation_token(_request(paths["repo"]))
     work_area = paths["ambient"] / f"wfc-claude-{token}"
     child = "/tmp/s" if mode == "bubblewrap" else str(paths["short"] / f"wfc-claude-{token}")
@@ -357,15 +390,14 @@ def test_resource_plan_describes_the_captured_launch(case: str, tmp_path: Path, 
     adapter, grant, environment, work_area = _plan_inputs(case, paths)
     plan = resolve_resource_plan(adapter=adapter, grant=grant, environment=environment, work_area=work_area)
     assert plan.adapter == adapter and plan.mode == grant.mode
-    if environment.inherits_launch_environment:
-        assert captured["environment"] is None
-    else:
-        launch = {"PATH", "HOME", "USER", "LANG", "EXTRA_ONE"}
-        expected = {name for name in environment.passed_names if name in launch}
-        expected |= {name for name, _ in environment.assigned}
-        assert set(captured["environment"]) == expected
-        for name, value in environment.assigned:
-            assert captured["environment"][name] == _text(value, tmp_path)
+    assert not environment.inherits_launch_environment
+    # The names `_isolate` sets that any adapter could pass.
+    launch = {"PATH", "HOME", "USER", "LANG", "EXTRA_ONE", "HTTPS_PROXY", "TMPDIR", "TMP", "TEMP"}
+    expected = {name for name in environment.passed_names if name in launch}
+    expected |= {name for name, _ in environment.assigned}
+    assert set(captured["environment"]) == expected
+    for name, value in environment.assigned:
+        assert captured["environment"][name] == _text(value, tmp_path)
     [credential] = plan.of_class(ResourceClass.CREDENTIAL)
     assert credential.path == PurePosixPath(str(paths["auth"])) and credential.access is Access.READ_ONLY
     if grant.mode == "direct":

@@ -16,10 +16,11 @@ from unittest.mock import patch
 import pytest
 
 from workflow_coordinator import resource_plan
+from workflow_coordinator.codex_adapter import ENVIRONMENT_NAMES as CODEX_ENVIRONMENT_NAMES
 from workflow_coordinator.execution_launcher import BoundaryGrant, direct_grant
 from workflow_coordinator.resource_plan import (
     Access, EnvironmentPlan, Origin, Resource, ResourceClass, ResourcePlan, ResourcePlanError,
-    canonical_path, resolve_resource_plan,
+    canonical_path, compose_environment, resolve_resource_plan,
 )
 
 REPO = Path("/work/repo")
@@ -40,7 +41,11 @@ CLAUDE_VIEW_ENV = EnvironmentPlan(
     passed_names=("PATH", "HOME", "USER", "LANG"),
     assigned=(("TMPDIR", "/tmp/s"), ("TMP", "/tmp/s"), ("TEMP", "/tmp/s")),
 )
-CODEX_ENV = EnvironmentPlan(inherits_launch_environment=True)
+# Since S3 (D5) Codex's environment is composed like Claude's.
+CODEX_ENV = compose_environment(
+    adapter="codex_cli", mode="bubblewrap", launch_environment={},
+    declared_names=CODEX_ENVIRONMENT_NAMES, scratch="/tmp/s",
+).plan
 
 
 def _bubblewrap(**overrides) -> BoundaryGrant:

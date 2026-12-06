@@ -23,7 +23,10 @@ archived Hop of a rehearsal names the model `rehearsal-no-model`, and a
 banner says so before and after WFC's own output -- this shows WFC's
 control flow, commits and evidence, never what a real model would do.
 Reusing a scenario's worktree is refused; create a new workspace to
-rehearse it again.
+rehearse it again. The stand-in is launched through a small wrapper,
+`rehearsal-home/scripts/SCENARIO-provider`, which names the scenario
+script: WFC gives a provider only an explicitly composed environment, never
+the variables of the shell that started `wfc run`.
 
 Once the workspace exists, inspect `requests/` and run any of the three
 tasks live, with your own provider credentials, in a fresh checkout of your
