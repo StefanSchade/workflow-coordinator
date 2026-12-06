@@ -101,6 +101,7 @@ from .config import (
 from . import postrun, preservation
 from ..execution_boundary import BoundaryConfigurationError
 from ..execution_launcher import check_development_resources
+from ..operator import check_development_composition
 from ..resource_plan import ResourcePlanError, resolve_development_environment
 from .plan import boundary_scope_report, render_development_environment_lines, render_effective_execution_lines
 from .journal import (
@@ -584,7 +585,9 @@ def development_prelaunch_lines(
     configuration, *, repository: Path, run_state: Path, environ: Mapping[str, str] | None = None,
 ) -> list[str]:
     """The pre-launch check of a development declaration (S6): resolve it
-    against the launch environment the gates and the engine inherit, check
+    against the launch environment the gates and the engine inherit, refuse
+    a variable each receiving phase's adapter composition already owns
+    (`operator.check_development_composition`), check
     every resource against the I-2 list the Front Door can see (the engine
     re-checks with the Run's own locations at every dispatch) and return the
     resolved paths and the store-selection outcomes. A refusal is a
@@ -600,6 +603,9 @@ def development_prelaunch_lines(
         return []
     try:
         plan = resolve_development_environment(declaration, phase=receiving[0], launch_environment=environment)
+        for phase in receiving:
+            check_development_composition(plan, adapter=configuration.phase_bindings[phase].adapter,
+                                          mode=configuration.boundary, environ=environment)
         authentication = environment.get("WFC_BOUNDARY_AUTHENTICATION_PATH")
         identities = check_development_resources(
             tuple((item.name, Path(str(item.path))) for item in plan.resources),

@@ -96,8 +96,10 @@ from .slice4 import (
     EvidenceLivenessRefused, HopCompletionNotApplicable, Slice4Error, checkout_state_root,
     complete_accepted_hop, register_checkout, run_real_one_hop, validate_checkout,
 )
-from .codex_adapter import CodexCliAdapter
-from .claude_adapter import ClaudeCliAdapter
+from .codex_adapter import CodexCliAdapter, ENVIRONMENT_NAMES as CODEX_ENVIRONMENT_NAMES
+from .claude_adapter import (
+    ClaudeCliAdapter, ENVIRONMENT_NAMES as CLAUDE_ENVIRONMENT_NAMES, launch_extra_environment_names,
+)
 from .vertical import convergence_prompt_context
 from . import execution_boundary
 from . import execution_launcher
@@ -106,6 +108,7 @@ from .resource_plan import (
     DevelopmentPlan,
     ProviderStateDeclaration,
     ResourcePlanError,
+    check_development_names,
     development_record,
     provider_state_required,
     resolve_development_environment,
@@ -212,6 +215,25 @@ def _resolve_development(
     except execution_boundary.BoundaryConfigurationError as error:
         raise OperatorPreflightError(f"the development environment is refused for phase {phase}: {error}") from error
     return plan, {PurePosixPath(str(path)): facts for path, facts in identities.items()}
+
+
+def check_development_composition(
+    development: DevelopmentPlan, *, adapter: str, mode: str, environ: Mapping[str, str],
+) -> None:
+    """Refuse a consumer variable the ``adapter``'s composition already owns
+    (`resource_plan.check_development_names`), with the inputs that adapter's
+    launch composes from: its code-declared ``ENVIRONMENT_NAMES``, its class's
+    provider-state declaration and, for Claude, the ``environ``'s
+    ``WFC_CLAUDE_EXTRA_ENV_NAMES``. A `ResourcePlanError` on a clash."""
+    if adapter == "codex_cli":
+        declared, extra, state = CODEX_ENVIRONMENT_NAMES, (), CodexCliAdapter.PROVIDER_STATE
+    elif adapter == "claude_cli":
+        declared, extra, state = (
+            CLAUDE_ENVIRONMENT_NAMES, launch_extra_environment_names(environ), ClaudeCliAdapter.PROVIDER_STATE)
+    else:
+        raise ResourcePlanError(f"unknown adapter kind: {adapter!r}")
+    check_development_names(development, adapter=adapter, mode=mode, declared_names=declared,
+                            extra_names=extra, provider_state=state)
 
 
 def _sweep_work_areas(run_root: Path, run) -> None:
@@ -1687,12 +1709,21 @@ def run_serial_hops(
             resolved_executable = shutil.which(executable)
             # S6: the executing phase's consumer-declared development
             # resources, resolved against the launch environment the gates
-            # inherit and checked against the whole I-2 list -- a named
-            # refusal here, before anything is created or dispatched.
+            # inherit, checked against the whole I-2 list and against the
+            # names the bound adapter's composition owns -- a named refusal
+            # here, before anything is created or dispatched.
             development, development_identities = _resolve_development(
                 execution_configuration, phase_key, repository=repository, state_root=state_root,
                 provider_channel=channel_dir,
             )
+            if development is not None:
+                try:
+                    check_development_composition(
+                        development, adapter=resolved_binding.adapter, mode=execution_configuration.boundary,
+                        environ=os.environ)
+                except ResourcePlanError as error:
+                    raise OperatorPreflightError(
+                        f"the development environment is refused for phase {phase_key}: {error}") from error
             try:
                 grant = execution_launcher.derive_boundary_grant(
                     mode=execution_configuration.boundary,

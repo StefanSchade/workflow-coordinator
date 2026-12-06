@@ -833,8 +833,8 @@ def compose_environment(
     Its ``shared`` values and its ``agent_only`` values, with ``{work}``
     replaced by ``scratch`` (the work area as the child sees it), are
     assigned after the extra names, ``shared`` first, each in name order. A
-    consumer name the adapter, its provider state or the extra names
-    already compose is refused, never overridden. ``PATH`` stays the launch
+    consumer name the composition already owns is refused, never
+    overridden (`check_development_names`). ``PATH`` stays the launch
     environment's own: the plan's store-selection check proved it begins
     with the declared ``path_prepend`` entries.
 
@@ -870,14 +870,9 @@ def compose_environment(
         raise ResourcePlanError(f"a {adapter} launch under {mode} references no scratch")
     consumer: tuple[tuple[str, str], ...] = ()
     if development is not None:
+        check_development_names(development, adapter=adapter, mode=mode, declared_names=declared,
+                                extra_names=extra, provider_state=provider_state)
         consumer = development.consumer_environment(scratch)
-        taken = {*BASE_ENVIRONMENT_NAMES, *declared, *(name for name, _ in state_assignment), *extra,
-                 *SCRATCH_ENVIRONMENT_NAMES}
-        clashing = sorted(name for name, _ in consumer if name in taken)
-        if clashing:
-            raise ResourcePlanError(
-                f"the development environment declares {', '.join(clashing)}, which the {adapter} "
-                "composition already sets; a consumer value never overrides it")
 
     passed: list[str] = []
     environment: dict[str, str] = {}
@@ -919,6 +914,41 @@ def compose_environment(
     return ComposedEnvironment(
         MappingProxyType(environment), tuple(sources),
         EnvironmentPlan(passed_names=tuple(passed), assigned=assigned))
+
+
+def check_development_names(
+    development: DevelopmentPlan,
+    *,
+    adapter: str,
+    mode: str,
+    declared_names: tuple[str, ...],
+    extra_names: tuple[str, ...] = (),
+    provider_state: ProviderStateDeclaration | None = None,
+) -> None:
+    """Refuse a consumer variable whose name the ``adapter``'s composition
+    already owns; pure. Owned are the WFC base, ``declared_names``, the
+    provider-state variable where `provider_state_required`, ``extra_names``
+    and the scratch variables. `compose_environment` applies it at launch;
+    the dispatch frame applies it with the same inputs before anything is
+    created (AC-7, I-9). A clash is a `DevelopmentEnvironmentError` naming
+    every clashing name."""
+    if adapter not in ADAPTER_KINDS:
+        raise ResourcePlanError(f"unknown adapter kind: {adapter!r}")
+    if mode not in BOUNDARY_MODES:
+        raise ResourcePlanError(f"unrecognised boundary mode: {mode!r}")
+    if not isinstance(development, DevelopmentPlan):
+        raise ResourcePlanError(f"not a DevelopmentPlan: {development!r}")
+    declared = validate_adapter_environment_names(adapter, declared_names)
+    extra = validate_claude_extra_environment_names(extra_names)
+    state: tuple[str, ...] = ()
+    if provider_state_required(adapter, mode, provider_state) and provider_state is not None:
+        state = (provider_state.environment_name,)
+    owned = {*BASE_ENVIRONMENT_NAMES, *declared, *state, *extra, *SCRATCH_ENVIRONMENT_NAMES}
+    clashing = sorted(name for name, _ in (*development.shared, *development.agent_only) if name in owned)
+    if clashing:
+        raise DevelopmentEnvironmentError(
+            f"the development environment declares {', '.join(clashing)}, which the {adapter} "
+            "composition already sets; a consumer value never overrides it")
 
 
 # -- Consumer-declared development resources (S6; <<authority-config>>) ------
@@ -1166,6 +1196,9 @@ def development_environment_from_data(
             for name in sorted(raw):
                 where = f"{context}.{key}.{name}"
                 _variable_name(name, context=where)
+                if name in BASE_ENVIRONMENT_NAMES:
+                    raise _refuse(where, f"{name} is composed by the WFC base from the launch environment; "
+                                         "a consumer value never overrides it")
                 text = _value_text(raw[name], context=where)
                 _placeholders(text, context=where, resources=resources,
                               admit_resource=admit_resource, admit_work=not admit_resource)

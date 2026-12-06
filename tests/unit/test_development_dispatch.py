@@ -149,7 +149,8 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
                            store=store)
 
 
-def _run(env, declaration: dict | None, *, repository: Path | None = None, state_name: str = "state"):
+def _run(env, declaration: dict | None, *, repository: Path | None = None, state_name: str = "state",
+         adapter: str = "codex_cli"):
     repository = env.repository if repository is None else repository
     baseline = _git(repository, "rev-parse", "HEAD")
     workflow = profile({
@@ -169,7 +170,7 @@ def _run(env, declaration: dict | None, *, repository: Path | None = None, state
     runner = _Runner(env.root)
     configuration = RunExecutionConfiguration(
         schema_version=1,
-        bindings=MappingProxyType({role: ExecutionBinding("codex_cli", "fixture-model", "high")
+        bindings=MappingProxyType({role: ExecutionBinding(adapter, "fixture-model", "high")
                                    for role in PERSONAS}),
         development_environment=None if declaration is None else development_environment_from_data(declaration),
     )
@@ -272,6 +273,33 @@ def test_a_refusal_lands_before_any_area_record_or_dispatch(env, monkeypatch: py
     assert [name for name in os.listdir(env.root) if name.startswith("wfc-")] == []
     run_roots = list((env.tmp_path / "state").rglob(operator.DEVELOPMENT_RECORD))
     assert run_roots == []
+
+
+@pytest.mark.parametrize(("adapter", "shared", "launch", "message"), [
+    # A name the Codex adapter's code-declared list already composes.
+    ("codex_cli", {"HTTPS_PROXY": "http://proxy.example:3128"}, {"HTTPS_PROXY": "http://proxy.example:3128"},
+     "declares HTTPS_PROXY, which the codex_cli composition already sets"),
+    ("codex_cli", {"LC_ALL": "C.UTF-8"}, {"LC_ALL": "C.UTF-8"},
+     "declares LC_ALL, which the codex_cli composition already sets"),
+    # A name the operator's WFC_CLAUDE_EXTRA_ENV_NAMES already composes.
+    ("claude_cli", {}, {"WFC_CLAUDE_EXTRA_ENV_NAMES": "FIXTURE_OFFLINE"},
+     "declares FIXTURE_OFFLINE, which the claude_cli composition already sets"),
+])
+def test_a_name_the_composition_owns_is_refused_before_any_area_record_or_dispatch(
+        env, monkeypatch: pytest.MonkeyPatch, adapter, shared, launch, message):
+    """F001 of the S6 broad review (AC-7, I-9): refused by name in the
+    dispatch frame, not as an unnamed launch failure inside the adapter."""
+    for name, value in launch.items():
+        monkeypatch.setenv(name, value)
+    declaration = {**DECLARATION, "shared": {**DECLARATION["shared"], **shared}}
+    with pytest.raises(OperatorPreflightError,
+                       match="the development environment is refused for phase prepare") as caught:
+        _run(env, declaration, adapter=adapter)
+    assert message in str(caught.value)
+    assert env.log == []
+    assert [name for name in os.listdir(env.root) if name.startswith("wfc-")] == []
+    assert list((env.tmp_path / "state").rglob(operator.DEVELOPMENT_RECORD)) == []
+    assert list((env.tmp_path / "state").rglob("provider-channel")) == []
 
 
 def test_the_evidence_environment_is_byte_identical_with_and_without_a_declaration(env):

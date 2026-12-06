@@ -34,7 +34,8 @@ from workflow_coordinator.frontdoor.journal import JournalRecord
 from workflow_coordinator.frontdoor.plan import render_development_environment_lines
 from workflow_coordinator.resource_plan import (
     Access, DevelopmentEnvironment, DevelopmentEnvironmentError, EnvironmentSource, Origin, ResourceClass,
-    ResourcePlanError, StoreSelectionOutcome, check_store_selection, compose_environment, development_record,
+    ResourcePlanError, StoreSelectionOutcome, check_development_names, check_store_selection, compose_environment,
+    development_record,
     development_environment_from_data, resolve_development_environment, resolve_resource_plan,
     work_area_required,
 )
@@ -140,6 +141,8 @@ REFUSALS = [
     ({"shared": {"PATH": "/x"}}, "PATH is reserved"),
     ({"shared": {"TMPDIR": "/x"}}, "TMPDIR is reserved"),
     ({"agent_only": {"HOME": "/x"}}, "HOME is reserved"),
+    ({"shared": {"LANG": "C.UTF-8"}}, "shared.LANG: LANG is composed by the WFC base"),
+    ({"agent_only": {"USER": "agent"}}, "agent_only.USER: USER is composed by the WFC base"),
     ({"shared": {"CODEX_HOME": "/x"}}, "CODEX_HOME is reserved (provider_owned"),
     ({"agent_only": {"CLAUDE_CODE_X": "1"}}, "CLAUDE_CODE_X is reserved (provider_owned"),
     ({"shared": {"LD_PRELOAD": "/x.so"}}, "LD_PRELOAD is reserved (injection"),
@@ -469,6 +472,24 @@ def test_a_consumer_name_never_overrides_the_adapters_composition():
                             extra_names=("HTTPS_PROXY",), scratch="/tmp/s", development=plan)
 
 
+def test_the_clash_check_is_one_pure_helper_the_dispatch_frame_shares():
+    """F001 of the S6 broad review: the check compose_environment applies at
+    launch is callable before anything exists, with the same inputs and the
+    same named refusal; it needs no scratch."""
+    declaration = {"shared": {"HTTPS_PROXY": "http://proxy.example:3128"}, "agent_only": {"LC_ALL": "C"}}
+    plan = _plan(declaration, {**LAUNCH, "HTTPS_PROXY": "http://proxy.example:3128"})
+    with pytest.raises(DevelopmentEnvironmentError,
+                       match="declares HTTPS_PROXY, LC_ALL, which the codex_cli composition already sets"):
+        check_development_names(plan, adapter="codex_cli", mode="direct",
+                                declared_names=("HTTPS_PROXY", "LC_ALL"))
+    with pytest.raises(DevelopmentEnvironmentError, match="declares HTTPS_PROXY, which the claude_cli"):
+        check_development_names(plan, adapter="claude_cli", mode="direct", declared_names=(),
+                                extra_names=("HTTPS_PROXY",))
+    check_development_names(plan, adapter="claude_cli", mode="direct", declared_names=())
+    check_development_names(_plan(), adapter="codex_cli", mode="bubblewrap",
+                            declared_names=("HTTPS_PROXY", "LC_ALL"))
+
+
 # -- the file-system half of I-2 ------------------------------------------------
 
 @pytest.fixture
@@ -746,6 +767,22 @@ def test_wfc_run_repeats_resolved_paths_and_check_outcomes(host):
     assert lifecycle.development_prelaunch_lines(
         resolve_execution(consumer_config_from_yaml(_config()), {}, PHASES).configuration,
         repository=host["repository"], run_state=host["state"], environ=environ) == []
+
+
+def test_wfc_run_refuses_a_variable_the_bound_adapters_composition_owns(host):
+    """F001 of the S6 broad review: the operator's WFC_CLAUDE_EXTRA_ENV_NAMES
+    already composes the name, so wfc run refuses it by name."""
+    store = host["stores"] / "one"
+    declaration = {"resources": {"store": {"class": "dependency_store", "path_from": "FIXTURE_STORE_DIR"}},
+                   "shared": {"FIXTURE_STORE": "{resource:store}"}}
+    configuration = resolve_execution(consumer_config_from_yaml(_config(declaration)), {}, PHASES).configuration
+    environ = {"FIXTURE_STORE_DIR": str(store), "FIXTURE_STORE": str(store), "PATH": "/usr/bin",
+               "TMPDIR": str(host["scratch"] / "tmp"), "WFC_CLAUDE_EXTRA_ENV_NAMES": "FIXTURE_STORE"}
+    with pytest.raises(lifecycle.LifecycleError,
+                       match="declares FIXTURE_STORE, which the claude_cli composition already sets") as caught:
+        lifecycle.development_prelaunch_lines(configuration, repository=host["repository"],
+                                              run_state=host["state"], environ=environ)
+    assert caught.value.classification == "refused_prelaunch"
 
 
 def test_the_declaration_type_is_the_one_the_envelope_carries():

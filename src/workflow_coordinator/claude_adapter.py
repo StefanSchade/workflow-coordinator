@@ -14,7 +14,7 @@ import subprocess
 import tempfile  # noqa: F401
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import ClassVar
+from typing import ClassVar, Mapping
 
 from .adapter import (
     ROUTING_RESULT_ENVELOPE_CONTRACT,
@@ -74,9 +74,11 @@ _TOOLS = "Read,Glob,Grep,Edit,Write,Bash,WebFetch,WebSearch"
 ENVIRONMENT_NAMES: tuple[str, ...] = ()
 
 
-def _extra_environment_names() -> tuple[str, ...]:
-    """Read comma-separated additional environment names once at construction."""
-    value = os.environ.get("WFC_CLAUDE_EXTRA_ENV_NAMES", "")
+def launch_extra_environment_names(environ: Mapping[str, str] | None = None) -> tuple[str, ...]:
+    """The comma-separated ``WFC_CLAUDE_EXTRA_ENV_NAMES`` of ``environ``
+    (default: this process's); read once at construction, and by the
+    dispatch frame's pre-dispatch name check."""
+    value = (os.environ if environ is None else environ).get("WFC_CLAUDE_EXTRA_ENV_NAMES", "")
     return tuple(name.strip() for name in value.split(",")) if value else ()
 
 # Claude Code derives its own per-session IPC directory from TMPDIR (keyed by
@@ -219,7 +221,7 @@ class ClaudeCliAdapter:
     model: str
     reasoning_effort: str
     executable: str = "claude"
-    extra_environment_names: tuple[str, ...] = field(default_factory=_extra_environment_names)
+    extra_environment_names: tuple[str, ...] = field(default_factory=launch_extra_environment_names)
     # None (the default) means today's unisolated behaviour: this adapter
     # does not and cannot choose the boundary; it reads grant.mode alone,
     # through the launcher seam, and refuses by name on an unrecognised one.
