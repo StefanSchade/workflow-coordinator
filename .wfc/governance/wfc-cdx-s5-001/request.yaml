@@ -1,0 +1,210 @@
+authority_source: 'Implementation mandate of the maintainer of 2026-12-06 (Controlled
+  Development Execution): implementation of slices S1-S8 of the approved FTR as a
+  Level-1-orchestrated, strictly serial program of robust Commissions (Opus for implement/correct/broad_review,
+  Sonnet for focused_review); this Commission is slice S5 (gate isolation for agent-written
+  ignored state, D4 refuse by name).'
+commission_id: wfc-cdx-s5-001
+durable_artifacts:
+  broad_review:
+  - docs/warm_storage/post-beta-planning/cdx-s5-broad-review.adoc
+  focused_review:
+  - docs/warm_storage/post-beta-planning/cdx-s5-focused-review.adoc
+evidence:
+- argv:
+  - make
+  - lint
+  name: lint
+  timeout_seconds: 900
+- argv:
+  - make
+  - docs-render
+  name: docs-render
+  timeout_seconds: 900
+- argv:
+  - make
+  - test
+  name: task-check
+  timeout_seconds: 900
+guidance:
+  path: .wfc/governance/repository-policy.md
+  source_commit: 9a25b9a1029664a6196de5cb5c25ff4c47090457
+max_autonomous_hops: 12
+personas:
+  independent_reviewer: 'Review against the FTR slice S5, I-6 and D4: detection soundness
+    (created/modified/deleted/symlink), preparation-provided state not refused, evidence
+    demonstrably not run on refusal, existing recovery route, bounded fail-closed
+    walk, no scope creep into S6-S8, lint/test health.'
+  worker: 'Implement slice S5 of the approved FTR exactly: detect agent-written ignored
+    state inside writable grants before trusted evidence and refuse by name through
+    an existing recovery route; no purge, no new recovery architecture.'
+program:
+  id: robust
+  revision: v1
+schema_version: 1
+scope:
+- src/workflow_coordinator/resource_plan.py
+- src/workflow_coordinator/git_facts.py
+- src/workflow_coordinator/slice4.py
+- src/workflow_coordinator/reducer.py
+- src/workflow_coordinator/model.py
+- src/workflow_coordinator/operator.py
+- src/workflow_coordinator/evidence.py
+- src/workflow_coordinator/vertical.py
+- src/workflow_coordinator/hop_journal.py
+- src/workflow_coordinator/frontdoor
+- src/workflow_coordinator/execution_launcher.py
+- src/workflow_coordinator/execution_boundary.py
+- src/workflow_coordinator/claude_adapter.py
+- src/workflow_coordinator/codex_adapter.py
+- tests
+- docs/technical_model
+- docs/operator_manual
+- docs/backlog/FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION.adoc
+- docs/warm_storage/post-beta-planning/cdx-s5-broad-review.adoc
+- docs/warm_storage/post-beta-planning/cdx-s5-focused-review.adoc
+task:
+  acceptance: '- Agent-written Git-ignored state inside writable repository grants
+    is detected before trusted evidence and refused by name with a path-naming diagnostic
+    through an existing stop/recovery route; unchanged preparation-provided state
+    is not refused; no silent purge, no report-and-continue; bounded, fail-closed,
+    cheap; no change for Runs that write none; Layer 1 and Layer 2 tests as specified;
+    operator-facing documentation and the FTR S5 line in step; existing suite green;
+    lint, docs-render and task-check pass; no file outside the declared scope changed;
+    none of S6 to S8 started.'
+  body: 'This is slice S5 of the maintainer-approved implementation program in `docs/backlog/FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION.adoc`
+    (the FTR; approved by the maintainer on 2026-12-06). S1-S4 (including S4b) are
+    integrated. Read first in the FTR: observations O-11 (the post-evidence observation
+    does not see ignored paths) and its neighbours, hypothesis H-3, `invariants` I-6
+    (the controlling text), the threat-table row for planted ignored files, decision
+    D4, `qualification` (Layer 1 and 2 entries for D4), AC-6 and the slice entry S5.
+    This task adds nothing to them. S6 to S8 are later, separate Commissions; do none
+    of their work.
+
+
+    ## Goal (D4: refuse by name)
+
+
+    Close the gate-integrity gap for Git-ignored state written by an agent: today
+    the Coordinator''s post-evidence observation reports tracked and non-ignored changes
+    (`git_facts.py`, `--untracked-files=all`, no ignored paths; `vertical.py` stop
+    text around line 600) but never sees an ignored file an agent wrote inside a writable
+    repository grant (for example a planted ignored script, a modified ignored configuration
+    or a poisoned ignored cache that a gate then reads), which would bypass scope
+    and the trusted commit and influence trusted evidence.
+
+
+    Implement exactly the maintainer''s decision:
+
+
+    1. **Detect** newly created or modified Git-ignored state inside the agent-writable
+    repository grants of a Hop (the Hop''s scope grants: writable file grants, directory
+    grants and creation grants; use the grant data the launcher already computes),
+    by comparing a Coordinator-side snapshot of the ignored paths inside those grants
+    taken before the Hop''s provider dispatch against the state after the Hop and
+    before trusted evidence runs for that Hop. "Modified" includes content, type and
+    (for symlinks) target changes, and deletions of ignored state that existed before;
+    choose a cheap, robust fingerprint (for example path, type, size, mtime_ns and
+    a content hash for regular files up to a documented bound, with a conservative
+    fallback for larger files; justify the choice) and keep the walk bounded and cheap
+    (cap entries, say so when capped, and fail closed on cap exhaustion with a named
+    refusal rather than skipping). Use Git''s own ignore rules (via the repository''s
+    existing git helper functions in `git_facts.py`; no re-implementation of ignore
+    matching); never follow symlinks out of the grant.
+
+    2. **Distinguish** agent-written state from unchanged state legitimately provided
+    by authorized checkout preparation (for example the hook-built environment, scratch
+    directories, vendored stores placed in ignored locations by `prepare-checkout`):
+    by construction anything unchanged between the pre-dispatch snapshot and the post-Hop
+    state is not agent-written; and state that preparation provided and the agent
+    did not touch must never trigger a refusal. Test both directions, including an
+    ignored directory the agent only reads and a preparation-provided ignored tree
+    that is byte-identical afterwards.
+
+    3. **Refuse by name**: when agent-written ignored state is detected, the Run stops
+    *before* trusted evidence executes for that Hop, with a named stop reason and
+    a diagnostic that lists the affected paths (bounded list, with a count when truncated),
+    the grant they lie in, and the kind of change (created, modified, deleted, type
+    changed). It neither silently purges nor merely reports and continues. The stop
+    must be of an *existing* class and recovery route compatible with the current
+    authority and recovery model (study the stop classes, `mechanical_preemption`
+    variants and the resume recovery classes in `vertical.py`, `frontdoor/lifecycle.py`,
+    the Operator Manual''s stop/recovery chapters and `docs/technical_model`; the
+    existing "non-ignored untracked state / worktree is not clean" mechanical stop
+    and its repair route are the model). Do **not** introduce a new recovery architecture;
+    if no existing route is compatible, stop and escalate instead of inventing one.
+    Document precisely what the operator does after such a stop and whether `wfc resume`
+    can recover it (it must not be recoverable by simply continuing as if nothing
+    happened; a successor Run on a clean checkout is acceptable if that is what the
+    existing model prescribes for comparable stops).
+
+    4. The snapshot and the comparison are Coordinator-side and independent of the
+    agent (the agent cannot influence either; snapshot data lives in Coordinator-owned
+    state outside the repository view). A Hop that writes no ignored state, and every
+    Run on repositories without writable grants that could contain ignored paths,
+    behaves exactly as today: no new stop, no change to goldens or journals beyond
+    a bounded, additive record that the check ran and found nothing (keep that record
+    minimal).
+
+    5. Reviewers and any Hop with only read-only repository access are naturally covered:
+    the check applies to every Hop whose grants include writable repository paths;
+    for a Hop with none, nothing is computed.
+
+
+    ## Hard constraints
+
+
+    * No weakening of any existing guarantee; no change to the evidence environment,
+    the gates, the trusted commit, scope handling or the `.git` mask; no new CLI option,
+    Consumer Config key, operator input or envelope entry; no silent purge, no auto-delete
+    of any file in the checkout.
+
+    * Performance: the walk is cheap and bounded, including large ignored trees such
+    as `target/` and `node_modules`-like directories: inside writable *grants* only
+    (a scope grant on `src` does not walk an ignored `target/` elsewhere in the repository).
+    Think about the Code Breaker shape: scope grants are individual files and a few
+    documentation paths; and the WFC self-development shape: scope grants like `src`,
+    `tests`, `docs` (tests directories may contain ignored `__pycache__`/`.pytest_cache`-like
+    trees; decide deliberately how bytecode caches under a writable grant are treated
+    -- they are agent-written ignored state by definition, and the FTR''s AC-3 says
+    no bytecode or tool cache lands in the checkout when the declared environment
+    is used; do not special-case away the refusal, but make the diagnostic name the
+    paths so that the consumer can fix its environment, and document that consequence
+    prominently).
+
+    * Layer 1 tests (deterministic, git fixtures): created/modified/deleted/type-changed/symlink
+    ignored files inside a writable grant are refused by name with the exact paths;
+    unchanged preparation-provided state is not; ignored state outside every grant
+    is not examined; read-only Hop not examined; cap exhaustion fails closed; diagnostics
+    bounded; the stop class and recovery behaviour match the existing model (assert
+    the reason string and the resume classification); no change for Runs that write
+    none (existing suite unchanged and green). Layer 2: an end-to-end lifecycle test
+    with a fixture provider (the repository already has fake/scripted providers for
+    e2e tests, for example under `tests/fixtures/bp9` and `tests/integration/test_beta_e2e_fake_provider.py`)
+    that plants an ignored file inside its grant and is refused before evidence executes
+    (evidence must demonstrably not run), and one that does not and completes.
+
+    * Documentation in step: the Operator Manual stop/recovery text and the technical-model
+    pages that describe the observation of the worktree, trusted evidence and stops
+    (edit only what S5 makes inaccurate or incomplete); the S5 line in the FTR slice
+    list (implemented; one or two sentences). Do not edit release notes (S8) or other
+    FTR content.
+
+
+    ## Evidence discipline
+
+
+    The Worker and the Reviewers may run the project''s own commands inside their
+    Hop (formatter, linter, the relevant tests with `pytest`) and are expected to;
+    those results are untrusted observations and never replace the Coordinator''s
+    gates. Do not run a real provider.'
+  escalation_default: Stop on genuinely necessary out-of-scope work, on a necessary
+    expansion of the approved security or authority model, when no existing recovery
+    route is compatible, or on an FTR statement that cannot be implemented as written.
+  title: 'S5 -- Controlled Development Execution: gate isolation for agent-written
+    ignored state (D4, refuse by name)'
+  withheld_authority: No new CLI option, Consumer Config key, envelope change, operator
+    input, mount or network grant; no new recovery architecture; no workflow/skill/governance
+    change; no push, tag or release; no Git mutation by an agent (provide a CommitIntent
+    with the WorkItem and Hop IDs); no weakening of the Execution Boundary, the `.git`
+    mask, the trusted-Git write monopoly, scope or commit authority.
+work_item_id: WI-WFC-CDX-S5-001
