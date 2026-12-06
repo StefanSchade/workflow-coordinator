@@ -1,0 +1,161 @@
+= Controlled Development Execution S3 -- independent broad review
+
+Independent review of slice S3 of
+`docs/backlog/FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION.adoc`
+(provider-neutral environment composition, D5), Commission
+`wfc-cdx-s3b-002`. The review checks the candidate against the Commission's
+task, including its scope amendment for the consumer demo kit, and these FTR
+sections: `target-environment` (D5), `codex`, the invariants I-1, I-4, I-5,
+I-6, I-9 and I-10, `boundary-modes`, AC-1, `qualification` (Layer 1) and
+the S3 slice entry. This record changes no product code, no test and no
+backlog record.
+
+WorkItem:: `WI-WFC-CDX-S3-002`
+Run:: `RUN-61e8dae8f54e4a54bbd153633f6e5e3d`
+Hop recorded here:: `H002` (broad review)
+Invocation:: `INV-3617a32ac82145afbf0f8bdcfdf7d297`
+Review base HEAD:: `2e26b2dc7f423e9c70233be473c871f6ee9a5066`
+Under review:: `ae799393..2e26b2dc`, the single commit `2e26b2dc` (22
+paths: `resource_plan.py`, both adapters, the golden fixture, the consumer
+demo kit's `rehearse.py` and README, the bp9 scripted provider's docstring,
+`tests/support.py`, one new and eight updated test modules, the technical
+model's component view and persistence/adapters page, the ch05 topology
+page, the consumer-demo FTR and the S3 entry of the controlling FTR)
+Authority:: informative. This is a review record, not a contract. Finding
+state is dispositioned by the Coordinator.
+
+[[h002]]
+== Verdict -- `H002`, broad review: accept
+
+*Accept.* There is no blocking Finding. Every item of the task's acceptance
+list that this Hop could check holds, by reading the code and by the
+agent-side checks in <<method>>. None of S4 to S8 is started. The
+observations in <<observations>> are non-blocking.
+
+[[method]]
+=== Method and limits
+
+Agent-side checks, all untrusted observations (none replaces Coordinator
+evidence):
+
+* `python3 scripts/wfc_docs_render.py docs`: "740 file(s) rendered strictly,
+  all passed".
+* `python3 -m py_compile` of the changed source, example and test modules:
+  no error.
+* `pytest` and `ruff` are not installed in this sandbox, so the test suite
+  and lint were not run here; they remain for the Coordinator's trusted
+  `task-check` and `lint`.
+* A throwaway script (ignored `tmp/`, deleted afterwards) compared
+  `compose_environment` for Claude with the pre-S3 construction, copied
+  verbatim from the parent commit, over both modes and the extra-name cases
+  `()`, a present name, `PATH` plus a repeated name, an absent name and a
+  lower-case name. Items and key order were identical in every case. The
+  same script composed Codex under `direct` from this shell's real
+  environment: only the base, the proxy variables present and the temporary
+  variables passed.
+
+[[checks]]
+=== What was checked
+
+One composition (task item 1):: `resource_plan.compose_environment` takes
+the launch environment as an argument and never reads `os.environ` (the
+purity test patches `open`, `os.stat`, `os.getenv` and `Popen` and clears
+the process environment). It validates every input and returns a
+`MappingProxyType` over a fresh dict, a per-name source record and the S1
+`EnvironmentPlan`. Order: base, adapter names, Claude extra names, consumer
+part (refused when non-empty until S6), scratch. Both adapters call it, and
+the two ad-hoc constructions are gone. A later consumer part or
+`path_prepend` is a new keyword argument, which is a pure addition.
+Claude byte identity (task item 2, AC-1):: The new code reproduces the old
+dict comprehension plus `update` exactly, including first-place keeping for
+repeated names and the scratch variables last. The extra-name rule
+(`validate_claude_extra_environment_names`) keeps the same regex, the
+`CLAUDE_CODE_*` and scratch exclusions and the `ValueError` lineage
+(`ResourcePlanError` subclasses `ValueError`). A parametrized test compares
+against a verbatim copy of the pre-S3 construction. The golden diff touches
+only the two Codex entries and the top-level note. The Claude entries are
+unchanged, and the golden test now also pins key order.
+Codex composed environment (task item 3, D5):: `Popen` now receives
+`env=prepared.environment`. `ENVIRONMENT_NAMES` in `codex_adapter.py` is one
+commented constant: proxy variables in both spellings, `SSL_CERT_FILE`,
+`SSL_CERT_DIR`, `CODEX_CA_CERTIFICATE`, `LC_ALL`, `LC_CTYPE`. A test pins
+it. It contains no credential and no `CODEX_HOME`. `TMPDIR`/`TMP`/`TEMP`
+are `/tmp/s` under `bubblewrap` and are copied from the launch environment
+under `direct`, where no work area exists. The commit message, the code
+comment, the technical model and the FTR S3 line name the list as the
+assumption for the operator's direct-mode smoke. The Codex goldens changed
+only in `environment`, each with a `_note`.
+Reserved-name table (task item 4):: There is one table,
+`RESERVED_ENVIRONMENT_NAMES`, with `validate_name`, `is_reserved` and the
+grammar `[A-Z][A-Z0-9_]*`. It covers the FTR's names and families and adds
+`WFC_WORK_AREA_*`, the operator input S2 introduced (S2 review N7). The
+whole `WFC_*` prefix is not reserved, and a test shows `WFC_TEST_INPUTS` and
+`WFC_TEST_PROFILE` stay declarable. Another test scans the source so that
+every quoted `WFC_*` name the Runtime reads is a reserved control variable.
+A third test shows that nothing outside `resource_plan.py` calls the
+consumer API. Adapter lists are checked when the adapter is constructed:
+injection, credential-class, WFC base, foreign-provider and malformed names
+are refused, tested for both adapters by patching their constants. The
+provider-owned exemption is an explicit `owner` field, so the table itself
+is not weakened.
+Evidence environment (task item 5, I-6):: No evidence code changed. A test
+composes all four adapter/mode cases from a `snapshot_environment` value
+and checks that the snapshot is not aliased and not altered. An end-to-end
+test checks that `os.environ` and the snapshot are equal before and after
+a real adapter `execute`.
+No credential (I-5):: For both adapters, an end-to-end test runs a fake
+provider with a launch environment holding API keys, tokens,
+`SSH_AUTH_SOCK`, `WFC_BOUNDARY_AUTHENTICATION_PATH`, injection names and
+unrelated variables. None of them reaches the child.
+Named refusal (I-9):: Unknown adapter, unknown mode, a non-mapping input,
+bad declared or extra names, extra names given for Codex, a non-empty
+consumer part, a missing or non-`/tmp/s` scratch under `bubblewrap`, a
+non-canonical scratch and a non-string or NUL-carrying value each raise a
+named `ResourcePlanError`. Nothing falls back to inheritance.
+Scope amendment:: `rehearse.py` writes `rehearsal-home/scripts/<scenario>-provider`,
+quoted with `shlex`, and passes it as `--executable`. The demo CLI is
+unchanged. The demo-kit test builds the wrapper under a path containing a
+space and runs it with `WFC_DEMO_SCRIPT` removed from the environment. The
+bp9 users (hop-completion lifecycle, both e2e suites) launch through
+`tests.support.scripted_provider_wrapper`. The checking-provider test passes
+the script explicitly. The Codex conformance test now asserts D5 instead of
+inheritance. The `bwrap` work-area test asserts `TMPDIR=/tmp/s` for both
+adapters. A search of `tests/` and `examples/` found no other provider that
+reads a launch variable. The `WFC_FAKE_ENGINE_*` variables reach an engine
+process, not a provider, so they are unaffected.
+Documentation:: The technical model has a new `environment-composition`
+section, and the component view and work-areas paragraph are updated.
+The ch05 topology statement about Codex inheritance is replaced. The
+consumer-demo FTR and README describe the wrapper. The controlling FTR
+changed only in its S3 status sentence. `docs/release_notes` is untouched
+(S8).
+Scope and slicing:: All 22 paths lie in the Commission's scope. There is no
+`CODEX_HOME`, provider-state or credential placement, no Consumer Config
+key, no `shared`/`agent_only` map, no mount and no D4 detection. No bwrap
+argument, setting, work area, lifecycle, CLI or envelope changed.
+
+[[observations]]
+=== Non-blocking observations
+
+N1 -- order versus the FTR's wording:: The FTR lists the scratch variables
+in the WFC base, ahead of the adapter names. The composition places them
+last. This is required for Claude byte identity (AC-1). Because the scratch
+names are reserved and refused in every list, the precedence is the same
+either way. The docstring and the technical model state the order as built.
+N2 -- direct-mode residuals until S4:: A `direct` operator who relies on
+`CODEX_HOME` or on an API key in the environment loses it with D5 until S4
+places provider state. Proxy URLs with embedded credentials still pass
+verbatim. The Worker reported both, and the technical model states the
+proxy case. Both belong in the S8 release note for D5.
+N3 -- assumption for the operator smoke:: The Codex list contains no
+terminal variable (`TERM`) and no `SHELL`. For `codex exec`, which is
+non-interactive, that is plausible, but only the real direct-mode smoke
+confirms it. If the smoke shows a need, the one constant in
+`codex_adapter.py` can be amended, and it is checked by
+`validate_adapter_environment_names`.
+N4 -- small redundancies:: Each adapter validates its declared list in
+`__post_init__`, and `compose_environment` validates it again on every
+launch. `ADAPTER_NAME_GRAMMAR` is an alias of the module's existing
+`_ENVIRONMENT_NAME`. `EnvironmentPlan.inherits_launch_environment` is now
+produced by no adapter, but it remains S1 resolver vocabulary. None of
+these adds a failure state.
