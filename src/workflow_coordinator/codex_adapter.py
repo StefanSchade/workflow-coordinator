@@ -14,7 +14,9 @@ import copy
 import signal
 import subprocess
 from dataclasses import dataclass, replace
+from collections.abc import Mapping
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, ClassVar
 
 from .adapter import (
@@ -27,6 +29,7 @@ from .adapter import (
 from .execution_boundary import EXTERNAL_SCRATCH_DESTINATION
 from .execution_launcher import (
     BUBBLEWRAP,
+    DIRECT,
     BoundaryGrant,
     LaunchPlan,
     close_started_signal_write_end,
@@ -126,6 +129,28 @@ PROVIDER_STATE = ProviderStateDeclaration(
     environment_name="CODEX_HOME",
     credential_placements=(CredentialPlacement("auth.json"),),
 )
+
+# Codex's native sandbox (`--sandbox`) as a fixed function of the boundary
+# mode the adapter is constructed with (slice S4b of
+# `docs/backlog/FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION.adoc`, decision
+# "codex-native-sandbox" under "boundary-modes"). Under `bubblewrap` Codex's nested sandbox cannot create
+# its protected metadata mount targets (`<repository>/.agents`) in the
+# repository WFC's view keeps read-only, so no command could run; WFC's view
+# is the enforcing boundary there and Codex's own confinement is not
+# requested. Under `direct` it stays `workspace-write`. No input selects
+# another value; an unrecognised mode is refused, never defaulted.
+NATIVE_SANDBOX: Mapping[str, str] = MappingProxyType({
+    DIRECT: "workspace-write",
+    BUBBLEWRAP: "danger-full-access",
+})
+
+
+def native_sandbox(mode: str) -> str:
+    """The `--sandbox` value for one boundary mode; fails closed."""
+    try:
+        return NATIVE_SANDBOX[mode]
+    except (KeyError, TypeError):
+        raise ValueError(f"no Codex native sandbox for boundary mode {mode!r}") from None
 
 
 class OpenAIStrictSchemaError(ValueError):
@@ -484,9 +509,15 @@ class CodexCliAdapter:
         validate_adapter_environment_names(CODEX_CLI, ENVIRONMENT_NAMES)
 
     def argv(self, request: AgentExecutionRequest, schema: Path, result: Path) -> tuple[str, ...]:
+        # The native sandbox follows the mode this adapter was constructed
+        # with (`NATIVE_SANDBOX`); `execute` launches under that same mode.
+        # The network setting configures only `workspace-write`; under
+        # `danger-full-access` it is inert and kept, so the vector differs
+        # between the modes in the `--sandbox` value alone.
+        mode = DIRECT if self.boundary is None else self.boundary.mode
         return (
             self.executable, "--ask-for-approval", "never", "exec", "--ephemeral", "--json",
-            "--color", "never", "--sandbox", "workspace-write", "--model", self.model,
+            "--color", "never", "--sandbox", native_sandbox(mode), "--model", self.model,
             "-c", f'model_reasoning_effort="{self.reasoning_effort}"',
             "-c", "sandbox_workspace_write.network_access=true", "--cd", str(request.repository.resolve()),
             "--output-schema", str(schema), "--output-last-message", str(result), "-",

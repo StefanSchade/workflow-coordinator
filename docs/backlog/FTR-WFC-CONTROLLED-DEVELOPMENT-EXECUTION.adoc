@@ -1199,8 +1199,15 @@ development resources are declared, except D5.
 |Provider-enforced or operator-provided; not Coordinator-verified
 
 |Writes confined to scope grants and the areas
-|WFC-enforced (view), provider sandbox as an additional layer
+|WFC-enforced (view); Claude's provider sandbox as an additional layer; no
+Codex native layer (<<codex-native-sandbox>>)
 |Provider-enforced or operator-provided
+
+|A provider's commands additionally confined inside what the boundary allows
+|Claude: provider sandbox (additional layer). Codex: not provider-enforced;
+`danger-full-access`, the view alone confines them (<<codex-native-sandbox>>)
+|Claude: provider sandbox. Codex: `workspace-write`, provider-enforced, not
+Coordinator-verified
 
 |Areas fresh, exclusive, removed before evidence, never reused
 |WFC-enforced (Coordinator lifecycle)
@@ -1228,13 +1235,95 @@ development resources are declared, except D5.
 |Provider-granted (O-13); not changed
 
 |Invocability of commands (FR-11)
-|Provider tool policy; qualified by real flows
+|Provider tool policy; qualified by real flows. Codex: `danger-full-access`
+fixed by the mode (<<codex-native-sandbox>>)
 |Provider tool policy; qualified by real flows
 
 |CPU, memory, process count
 |Not limited
 |Not limited
 |===
+
+[[codex-native-sandbox]]
+=== Decision S4b: Codex native sandbox under Bubblewrap
+
+Recorded by the Level-1 operator under the maintainer's mandate above
+(WI-WFC-CDX-S4B-001, 2026-12-06). Under `boundary: bubblewrap`, and only
+there, the Codex adapter runs Codex with `--sandbox danger-full-access`
+instead of `--sandbox workspace-write`. Everything else in its arguments
+stays: `--ask-for-approval never` and
+`-c sandbox_workspace_write.network_access=true`. That setting configures
+only `workspace-write` and is inert under `danger-full-access`. It is kept
+because Codex parses it as an ordinary typed configuration key (the
+installed parser's field diagnostic in
+link:FTR-WFC-AGENT-PUBLIC-INTERNET-CAPABILITY.adoc[the public-internet record])
+and nothing shows the CLI requires its removal. Under `boundary: direct`,
+for the Claude adapter and for every other entry, nothing changes.
+
+*Why.* The live qualification of S4 (codex-cli `0.172.0`, consumer Code
+Breaker, `boundary: bubblewrap`) found that Codex started with its provider
+state, but no command could run. Codex's `workspace-write` sandbox runs each
+command in a nested `bwrap` that must create protected metadata mount targets
+inside the workspace. The diagnostic was `bwrap: Can't mkdir
+<repository>/.agents: Read-only file system`. The view binds the
+repository read-only except for the staged scope grants, deliberately, so
+the nested sandbox cannot be established and FR-11 fails. The code shows
+the same thing: the golden `codex_cli/bubblewrap` view binds the repository
+`--ro-bind` and ends with `--remount-ro /`. The bug record's earlier finding
+that the inner sandbox works nested was made with a tool-free prompt, so it
+never exercised a command. Making `.agents` (or other metadata targets)
+writable in the repository would widen the view. It is not done.
+
+*The mandate's conditions, and how each is met:*
+
+* _A concrete provider-integration problem makes retention impractical:_ the
+  nested sandbox needs writable mount targets in a repository the
+  authoritative boundary keeps read-only. Retention would mean either no
+  command execution or a wider view.
+* _Explicit and documented:_ this subsection; the code-owned mapping
+  `codex_adapter.NATIVE_SANDBOX`; the S4b note on the `codex_cli/bubblewrap`
+  golden entry; the bug record's status; the technical model's adapter
+  section.
+* _The qualified WFC guarantees remain intact:_ the view is unchanged.
+  The golden `codex_cli/bubblewrap` entry moved in the one provider argument
+  after `--sandbox`; its `bwrap` arguments, environment and descriptors did
+  not. The repository is read-only outside the scope grants, `.git` is
+  masked, and repository grants, staging, work area, provider state,
+  credential placement and network posture are as qualified. Scope, the
+  trusted commit, the Coordinator's Git write monopoly and the gates are
+  Coordinator-side and untouched.
+* _No authority outside the authorized WFC boundary:_ the Codex process and
+  every command it runs stay inside the same `bwrap` view. Dropping Codex's
+  own confinement adds no path, mount, variable or network reach that the
+  view did not already give the Codex process.
+* _No silent fallback to unconfined execution:_ the value is a fixed
+  function of the boundary mode the adapter is constructed with, held in a
+  read-only mapping. An unrecognised mode is refused before launch, never
+  defaulted. No CLI option, Consumer Config key, environment variable or
+  task input selects it. A `bubblewrap` adapter cannot run with
+  `workspace-write` (FR-11 would fail), and a `direct` adapter cannot be
+  switched to `danger-full-access`. A Bubblewrap setup failure remains a
+  not-started error, never a launch without the view. This is not a general
+  sandbox-disabling mechanism (NG-13).
+
+*Residual, stated plainly.* Inside the view, Codex's commands are no longer
+additionally confined by Codex's native sandbox. The view's read-only
+repository and scope grants are now the only enforcement. Any command can
+write everything the view makes writable to the Codex process:
+
+* the Commission's scope grants, including metadata paths `workspace-write`
+  would have kept read-only (`.agents`, `.codex`) if the scope names them.
+  `.git` stays masked by the view;
+* the private `/tmp` with the work area `/tmp/s`;
+* the provider-state area `/wfc/provider-state`;
+* the provider channel (schema and result message), which the Codex process
+  writes anyway. Its content stays untrusted provider output that the
+  Coordinator validates.
+
+Reads and network reach are the view's, as before. Under
+`workspace-write` with `network_access=true` Codex restricted neither. The
+placed credential stays read-only by the view. Live qualification of a real
+Codex Hop with tool use under `bubblewrap` remains open (bug record).
 
 [[security]]
 == Security model and invariants

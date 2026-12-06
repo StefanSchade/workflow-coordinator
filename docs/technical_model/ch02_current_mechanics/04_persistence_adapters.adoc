@@ -61,35 +61,46 @@ Both implemented adapters sit behind `AgentExecutionPort` and return transport
 facts only.
 
 `codex_adapter.py` launches `codex --ask-for-approval never exec --ephemeral
---json --sandbox workspace-write -c sandbox_workspace_write.network_access=true
+--json --sandbox <native sandbox> -c sandbox_workspace_write.network_access=true
 --cd <repository> --output-schema <file> --output-last-message <file>`, writes
-the projected strict schema to a file and reads the last message back. Under
-`boundary: bubblewrap` it declares a provider-state area, `CODEX_HOME` and its
-credential placement (<<provider-state>>).
+the projected strict schema to a file and reads the last message back. The
+native sandbox is `codex_adapter.NATIVE_SANDBOX[mode]`, a fixed function of
+the boundary mode the adapter is constructed with: `workspace-write` under
+`boundary: direct`, `danger-full-access` under `boundary: bubblewrap`; an
+unrecognised mode is refused before launch. No CLI option, Consumer Config
+key, environment variable or task input selects it. Under
+`boundary: bubblewrap` the adapter also declares a provider-state area,
+`CODEX_HOME` and its credential placement (<<provider-state>>).
 
 What these arguments let the agent do (FR-11 of
 link:{tech-docs}/backlog/FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION.adoc#requirements[the
 controlled development execution record]): `--ask-for-approval never` means the
 CLI never stops to ask, so a command the model issues is executed, not held
-for approval; `--sandbox workspace-write` runs each such command inside the
-Codex CLI's own sandbox, which by that policy may write the `--cd` workspace
-and the temporary directories; `sandbox_workspace_write.network_access=true`
-lets those commands reach the network (O-13, unchanged). Nothing in the
-argument vector denies command execution, and slice S4 changes none of it.
-Under `boundary: bubblewrap` the native sandbox stays enabled inside WFC's
-view as an additional layer
-(link:{tech-docs}/backlog/FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION.adoc#boundary-modes[boundary
-modes]), so what a
-command can actually write is the intersection: the Commission's scope grants
-(the rest of the repository is read-only and `.git` is masked), the private
-`/tmp` and in it the work area `/tmp/s`, which is also `TMPDIR`. The
-provider-state area is written by the Codex process itself. No native
-restriction is relaxed and no sandbox-disabling mechanism exists. The bug
-record's experiments found the native sandbox working nested in a WFC-like
-view; a real multi-step Hop with tool use under `bubblewrap` is part of the
-pending live qualification
-(link:{tech-docs}/backlog/BUG-WFC-CODEX-PROVIDER-STATE-UNDER-BOUNDARY.adoc[the
-Codex provider-state bug record]).
+for approval. Nothing in the argument vector denies command execution.
+
+* Under `boundary: direct`, `--sandbox workspace-write` runs each such
+  command inside the Codex CLI's own sandbox, which by that policy may write
+  the `--cd` workspace and the temporary directories and keeps metadata such
+  as `.git`, `.agents` and `.codex` read-only;
+  `sandbox_workspace_write.network_access=true` lets those commands reach the
+  network (O-13). This is provider-owned and not Coordinator-verified.
+* Under `boundary: bubblewrap` WFC's view is the enforcing boundary and
+  Codex's own sandbox is not requested (slice S4b;
+  link:{tech-docs}/backlog/FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION.adoc#codex-native-sandbox[the
+  recorded decision]). `workspace-write` cannot work there: Codex runs each
+  command in a nested `bwrap` that must create its protected metadata mount
+  targets inside the workspace, and the view keeps the repository read-only
+  outside the scope grants. The S4 live qualification showed every command
+  failing with `bwrap: Can't mkdir <repository>/.agents: Read-only file
+  system`. With `danger-full-access` a command can do what the Codex process
+  can do inside the same view and no more. It can write the Commission's
+  scope grants (the rest of the repository is read-only, `.git` is masked),
+  the private `/tmp` with the work area `/tmp/s` (`TMPDIR`), the
+  provider-state area `/wfc/provider-state` and the provider channel. The
+  placed credential stays read-only. Network reach is the view's, as before.
+  The `network_access` setting configures only `workspace-write` and is
+  inert here. It is kept so that the two modes' vectors differ in the
+  `--sandbox` value alone.
 
 `claude_adapter.py` launches `claude -p --output-format json --json-schema
 <serialized> --restricted --safe-mode --strict-mcp-config --tools
@@ -322,8 +333,10 @@ qualification recorded in the bug record.
 `RunExecutionConfiguration` selects the adapter, model and reasoning effort
 for each Hop using its phase in a v2 envelope and its role in a v1 envelope.
 Admission requires one adapter for the Run. Both provider sandboxes are provider-owned and not
-Coordinator-verified (`DEC-WFC-009`); see link:{tech-docs}/architecture.md[architecture]
-for the standing containment statement.
+Coordinator-verified (`DEC-WFC-009`); under `boundary: bubblewrap` the Codex
+adapter requests none (see "Adapters" above). See
+link:{tech-docs}/architecture.md[architecture] for the standing containment
+statement.
 
 == Target execution containment direction
 
@@ -343,7 +356,10 @@ afterward -- but no preventive-isolation claim is made for any invocation
 yet: that claim requires both the Layer 1 deterministic tests and the
 Layer 2 live qualification with real authenticated providers, and Layer 2
 has not been performed. No provider-safeguard relaxation follows from the
-target direction beyond what that record states; confidentiality, per-phase
+target direction beyond what that record states and the one recorded
+exception, Codex's native sandbox under `boundary: bubblewrap`
+(link:{tech-docs}/backlog/FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION.adoc#codex-native-sandbox[slice
+S4b]); confidentiality, per-phase
 visibility, elevated privilege and network containment remain future work
 (Slice B and beyond).
 

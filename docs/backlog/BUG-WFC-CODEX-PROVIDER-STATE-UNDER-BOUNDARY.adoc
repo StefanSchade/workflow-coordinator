@@ -2,8 +2,8 @@
 :toc:
 :toclevels: 3
 
-Status:: Fix implementiert durch Slice S4 (WI-WFC-CDX-S4-001, 2026-12-06); Live-Qualifikation ausstehend. Siehe <<resolution>>. Bis dahin: Ursache bestätigt und außerhalb WFCs mit `bwrap`-Experimenten eng charakterisiert (Stand 2026-12-05).
-Datum:: 2026-12-05 (Befund); 2026-12-06 (Umsetzung S4)
+Status:: Fix implementiert durch Slice S4 (WI-WFC-CDX-S4-001, 2026-12-06). Die Live-Qualifikation von S4 bestätigte Start und Provider-Zustand, fand aber, dass unter `bubblewrap` kein Befehl lief (Codex' verschachtelte Sandbox); behoben durch Slice S4b (WI-WFC-CDX-S4B-001, 2026-12-06), siehe <<s4b>>. Live-Qualifikation eines Hops mit Werkzeugnutzung ausstehend. Siehe <<resolution>>.
+Datum:: 2026-12-05 (Befund); 2026-12-06 (Umsetzung S4 und S4b)
 Betroffene Komponente:: WFC Execution Boundary (`bubblewrap`), Codex-CLI-Adapter (`CodexCliAdapter.argv`, `src/workflow_coordinator/codex_adapter.py`), Credential-Handling (`WFC_BOUNDARY_AUTHENTICATION_PATH`).
 Priorität:: Vom Maintainer auf *nach dem `0.1.0b3`-Release* eingeordnet (Entscheidung 2026-12-05); kein kurzfristiger Codex-spezifischer Workaround gewünscht.
 Zugehörige Feature-Aufzeichnung:: link:FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION.adoc[FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION]. Die Korrektur dieses Defekts ist dort Slice S4, der erste konkrete Konsument der gemeinsamen Mechanismen für schreibbare Arbeitsbereiche (S2) und Umgebung (S3): ein gemeinsamer technischer Mechanismus, getrennte Deklarationsautoritäten und Sicherheitskategorien (Entscheidung D7 des Maintainers, 2026-12-06).
@@ -270,10 +270,10 @@ Modell, Kapitel 2, "Provider-state area and credential placement"]:
   Umgebungsvariablen genannt. Die Boundary selbst kennt keinen Provider.
 * Unter `boundary: direct` ändert sich nichts (kein Bereich, kein
   `CODEX_HOME`).
-* Die Codex-Argumente (`--ask-for-approval never`, `--sandbox
-  workspace-write`) bleiben unverändert; sie lassen den Agenten Befehle
-  ausführen, eingeschränkt auf die Schnittmenge aus Codex' eigener Sandbox
-  und WFCs Ansicht. Keine native Einschränkung wird gelockert.
+* S4 ließ die Codex-Argumente (`--ask-for-approval never`, `--sandbox
+  workspace-write`) unverändert. Die Live-Qualifikation zeigte, dass
+  `workspace-write` unter `bubblewrap` keinen Befehl ausführen kann; Slice
+  S4b ändert deshalb nur unter `bubblewrap` die native Sandbox (<<s4b>>).
 
 Stand der Akzeptanzkriterien (Tests sind Agent-seitig geschrieben; ob sie
 bestehen, entscheiden die Coordinator-Gates der Commission):
@@ -332,6 +332,46 @@ in `codex_adapter.py`.
 |Technisches Modell, Feature-Aufzeichnung (S4-Zeile) und dieser Eintrag
 aktualisiert. Release Notes folgen in Slice S8.
 |===
+
+[[s4b]]
+=== Nachtrag S4b: Codex' native Sandbox unter `bubblewrap`
+
+*Befund der S4-Live-Qualifikation* (Level-1-Operator, codex-cli `0.172.0`,
+Code Breaker, `boundary: bubblewrap`). Codex initialisierte mit dem
+Provider-Zustand von S4 und startete. Danach lief kein einziger Befehl:
+Codex' `--sandbox workspace-write` startet jeden Befehl in einem
+verschachtelten `bwrap`, das geschützte Metadaten-Mountziele im Workspace
+anlegen muss. Diagnose: `bwrap: Can't mkdir <repository>/.agents: Read-only
+file system`. WFCs Ansicht bindet das Repository außer den Scope-Grants
+bewusst read-only. Experiment 5 oben ("innere Sandbox funktioniert
+verschachtelt") lief mit dem Prompt "Do not use any tool" und hat daher
+keinen Befehl ausgeführt. Für die Initialisierung bleibt es richtig, für die
+Befehlsausführung nicht.
+
+*Entscheidung und Umsetzung* (WI-WFC-CDX-S4B-001, unter dem Mandat des
+Maintainers vom 2026-12-06, dokumentiert in
+link:FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION.adoc#codex-native-sandbox[der
+Feature-Aufzeichnung, Abschnitt "Decision S4b"]). Nur unter
+`boundary: bubblewrap` startet der Codex-Adapter Codex mit `--sandbox
+danger-full-access`. Das ist eine feste Funktion des Boundary-Modus
+(`codex_adapter.NATIVE_SANDBOX`), nicht konfigurierbar; ein unbekannter
+Modus wird vor dem Start abgelehnt. `--ask-for-approval never` und das unter
+`danger-full-access` wirkungslose `-c
+sandbox_workspace_write.network_access=true` bleiben. Unter
+`boundary: direct` bleibt `workspace-write` unverändert. Die Ansicht bleibt
+unverändert: Im Golden `codex_cli/bubblewrap` änderte sich nur der Wert nach
+`--sandbox`.
+
+*Rest-Risiko.* Innerhalb der Ansicht sind Codex' Befehle nicht mehr
+zusätzlich durch Codex' Sandbox eingeschränkt. Sie können alles schreiben,
+was die Ansicht dem Codex-Prozess schreibbar macht: die Scope-Grants (auch
+`.agents`/`.codex`, falls der Scope sie nennt; `.git` bleibt maskiert),
+`/tmp` mit `/tmp/s`, den Provider-Zustandsbereich und den Provider-Kanal. Die
+platzierte Credential bleibt read-only.
+
+*Stand.* Deterministische Tests: `tests/unit/test_codex_native_sandbox.py`
+und `tests/unit/test_launch_golden_baseline.py`. Die Live-Qualifikation
+eines echten Codex-Hops mit Werkzeugnutzung unter `bubblewrap` steht aus.
 
 == Referenzen
 

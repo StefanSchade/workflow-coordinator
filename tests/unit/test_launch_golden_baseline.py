@@ -36,7 +36,9 @@ the host's own proxy or locale settings cannot reach a golden. Since S3 (D5)
 Codex's environment is the composed one; until then it was ``null`` (no
 ``env``, the launch environment inherited). Since S4 the Codex launch under
 ``bubblewrap`` also binds its provider-state area and the credential
-placement and names the area as ``CODEX_HOME``. A golden entry's ``_note``
+placement and names the area as ``CODEX_HOME``. Since S4b its provider
+argument ``--sandbox`` is ``danger-full-access`` there (``workspace-write``
+under ``direct``, unchanged). A golden entry's ``_note``
 key records a deliberate change and is not compared.
 """
 from __future__ import annotations
@@ -368,6 +370,26 @@ def test_only_the_codex_bubblewrap_entry_carries_the_s4_note():
     for case in ("codex_cli/direct", "claude_cli/direct", "claude_cli/bubblewrap"):
         assert "CODEX_HOME" not in adapters[case]["environment"]
         assert not any("/wfc/provider-state" in item for item in adapters[case]["argv"])
+
+
+def test_only_the_codex_bubblewrap_entry_carries_the_s4b_note_and_runs_danger_full_access_behind_bwrap():
+    """S4b (the Codex native sandbox under bubblewrap) moved one provider
+    argument of the Codex/bubblewrap launch alone: the provider vector after
+    `bwrap`'s ``--`` equals the Codex/direct vector except for the
+    ``--sandbox`` value, and ``danger-full-access`` appears nowhere else."""
+    adapters = _golden()["adapters"]
+    assert {case for case, entry in adapters.items() if "S4b change" in entry.get("_note", "")} == {
+        "codex_cli/bubblewrap"}
+    direct = adapters["codex_cli/direct"]["argv"]
+    wrapped = adapters["codex_cli/bubblewrap"]["argv"]
+    assert wrapped[0] == "<root>/fake-bin/bwrap" and ["--remount-ro", "/"] == wrapped[
+        wrapped.index("--chdir") - 2:wrapped.index("--chdir")]
+    provider = wrapped[wrapped.index("--") + 1:]
+    sandbox = direct.index("--sandbox") + 1
+    assert [index for index, (a, b) in enumerate(zip(direct, provider, strict=True)) if a != b] == [sandbox]
+    assert (direct[sandbox], provider[sandbox]) == ("workspace-write", "danger-full-access")
+    for case in ("codex_cli/direct", "claude_cli/direct", "claude_cli/bubblewrap"):
+        assert "danger-full-access" not in adapters[case]["argv"]
 
 
 def test_codex_launches_with_the_composed_environment_never_the_inherited_one(
