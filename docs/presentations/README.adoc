@@ -1,0 +1,209 @@
+= Presentations
+
+Maturity:: tooling guide for outward-facing presentations
+Authority:: informative; the tooling and the layout reference are the executable sources
+
+Standalone, outward-facing presentations about engineering work, written as AsciiDoc and
+shown with Reveal.js. They are *distinguished from* the product, architecture and user
+documentation: they explain and illustrate, they define no contract, grant no authority and
+change no behavior. The tooling is documentation tooling only: it adds no dependency to the
+WFC product runtime and is neither imported by nor packaged into the product.
+
+== Prerequisites
+
+* Python 3 (standard library only) -- runs `scripts/wfc_presentations.py`.
+* Ruby with `asciidoctor` and exactly the pinned gem `asciidoctor-revealjs` 5.2.0
+  (the converter). `docs/presentations/Gemfile` records the pins:
+  `bundle install --gemfile docs/presentations/Gemfile`, or
+  `gem install asciidoctor -v 2.0.23` and `gem install asciidoctor-revealjs -v 5.2.0`.
+  The tool verifies both before building and names the missing component, the found and
+  the expected version and the install command.
+* No Node.js tooling at all. The Reveal.js browser runtime is vendored unchanged in
+  `vendor/reveal.js/` (provenance and checksums in `vendor/reveal.js/VENDOR.adoc`).
+  The repository's `.gitignore` rule `dist/` matches `vendor/reveal.js/dist/`, so those
+  three files (`reveal.js`, `reveal.css`, `reset.css`) are tracked only if added with
+  `git add -f`; the build stops with a message naming them when they are missing.
+
+Everything is offline: no CDN, no web fonts, no remote scripts or stylesheets, no network
+access by the tooling. The theme uses system font stacks.
+
+== Make targets
+
+[cols="2,5",options="header"]
+|===
+|Target |What it does
+
+|`make presentations` |Render all presentations and the overview page into `build/presentations/` (`index.html` is the overview, `<slug>/index.html` a presentation).
+|`make presentations-check` |Build into a temporary directory and verify: every presentation and the overview exist, the overview lists every presentation, every local reference resolves, and no generated HTML, CSS or SVG references an external resource. Exit status 0 only if all hold.
+|`make serve` |Build, then serve the output on `http://127.0.0.1:8000/`.
+|`make watch` |Build, then poll the sources and rebuild what a change affects (no server).
+|`make dev` |Build, serve, watch *and* live-reload the browser after each successful rebuild.
+|`make presentations-clean` |Remove the output directory (only an output directory created by the tool).
+|===
+
+`PRESENTATIONS_OUT` (default `build/presentations`) and `PORT` (default `8000`) can be
+overridden, for example `make dev PORT=8080`. The same commands, with `--help`, are available
+as `python3 scripts/wfc_presentations.py build|check|serve|watch|dev|clean`. `build` also
+takes slugs (`build layout-reference`); `serve`, `watch` and `dev` take `--host`, `--port` and
+`--interval`.
+
+`watch` and `dev` poll modification times (default every 0.5 s). A change below one
+presentation directory rebuilds that presentation and the overview; a change below `shared/`
+or `vendor/` (or to the tool) rebuilds everything. A failed build prints the Asciidoctor
+diagnostics in the terminal and keeps watching; the browser is not reloaded and the previous
+good output stays in place. `dev` injects a small reload script into *served* HTML only (never
+into the files on disk) and keeps the position in the presentation across a reload because
+Reveal.js maintains it in the URL fragment (`hash: true`, set by the build).
+
+The build uses `--failure-level WARN`: any Asciidoctor warning or error fails it.
+
+== Layout of this directory
+
+[cols="2,5",options="header"]
+|===
+|Path |Purpose
+
+|`<slug>/<slug>.adoc` |One directory per presentation with its source; `assets/` next to it holds images and other files and is copied to `<slug>/assets/` in the output.
+|`_template/` |A minimal, valid presentation to copy. Directories starting with `_` are not presentations.
+|`shared/` |The shared theme, layouts and building blocks, copied to `shared/` in the output: `theme/` (`tokens.css`, `wfc.css`, `wfc-layouts.css`, `overview.css`), `js/wfc.js` (browser helper that fits terminal blocks), `svg/` (flow arrow, node styles, layered-architecture sketch).
+|`vendor/` |Vendored third-party runtime (Reveal.js); never edited.
+|`layout-reference/` |The layout reference presentation: every layout as a copyable slide, and the visual regression sample for the theme.
+|`Gemfile` |Pinned Ruby gems.
+|===
+
+Generated output lives only below `build/presentations/` (ignored by Git).
+
+== Create a presentation
+
+. Copy `_template/` to `<slug>/` and rename `template.adoc` to `<slug>.adoc`. The slug is
+  lower case (`a-z`, `0-9`, `-`, `_`); directory, file name and slug must be identical.
+. Edit the header: the document title, `:description:` (or `:subtitle:`) and `:revdate:`
+  (or `:date:`) appear on the overview page.
+. Run `make dev` and open the printed address; saving the source reloads the browser.
+. Check with `make presentations-check` before committing.
+
+== View, live-edit, export
+
+`make dev` serves the overview at the printed address (`http://127.0.0.1:8000/` by default);
+the listening address is `127.0.0.1` unless `--host` says otherwise. Press `S` for the speaker
+view, `Esc` for the slide overview, `F` for full screen. For a PDF append `?print-pdf` to the
+presentation address and print from the browser (the standard Reveal.js print stylesheet
+mechanism; the theme keeps the dark surface and colors for printing).
+
+== Conventions
+
+* *Language*: one language per presentation, stated with `:lang:`; technical terms keep
+  their established English form. The layout reference is German.
+* *Sources and assets*: the source and its `assets/` stay inside the presentation directory;
+  shared images belong in `shared/`. Reference assets relatively (`image::assets/name.svg[]`,
+  `image::../shared/svg/name.svg[]`); relative paths keep the output relocatable.
+* *Slides*: one idea per slide, very little body text; put the rest into speaker notes.
+  Level-1 sections (`==`) are slides, level-2 sections (`===`) vertical sub-slides.
+* *Speaker notes*: an open block with the role `notes`:
++
+[source,asciidoc]
+-----
+[.notes]
+--
+What to say here.
+--
+-----
+* *Validity*: the sources must also pass the strict plain-Asciidoctor render of
+  `make docs-render` (Reveal.js specific attributes and roles are fine; `include::` targets
+  must exist).
+* *Naming*: lower-case file names; SVG and CSS rather than raster images where possible.
+
+== Privacy rules for outward-facing material
+
+Presentations are meant to be publishable. Authentic artifacts (terminal output, Git
+history, configuration, logs) make them convincing, but:
+
+* no secrets, tokens, keys or credentials, not even expired or redacted-looking ones;
+* no private absolute paths (home directories, usernames) -- show repository-relative paths
+  or replace the prefix;
+* no personal data and no employer-related information;
+* no verbatim provider (model) transcripts;
+* sanitize terminal output and Git history before pasting: review every line, shorten
+  hashes, replace identities.
+
+`presentations-check` rejects external references and absolute private paths in the generated
+files, but it cannot judge content: review the text yourself.
+
+== Typography and composition
+
+Reveal.js scales a fixed canvas (1280 x 720 px here; the build sets `revealjs_width` and
+`revealjs_height` to make that explicit) to the screen, so all sizes in the theme are `px`
+values on that canvas (`shared/theme/tokens.css`) and appear 1.5 times larger on a
+1920 x 1080 screen. They are minimums for a projector; shorten the text instead of lowering
+them:
+
+[cols="3,2",options="header"]
+|===
+|Element |Size
+|Slide title |46 px
+|Body text, list items |30 px
+|Card and callout text; card labels |28 px; 18 px
+|Captions, block titles, footnotes |20 px
+|KPI value; KPI label |92 px bold monospace; 24 px
+|Process-flow node text |32 px
+|Terminal and Git-history text; title bar |22 px; 18 px
+|Statement; divider title; quote |60 px; 72 px; 40 px
+|Title slide: title; subtitle; date and author |80 px; 32 px; 22 px
+|===
+
+The content of a slide is a flex column on the full canvas: the title stays at the top (50 px
+side margins, so 1180 px of usable width) and the content below it is centered vertically.
+Cards in a row share one height (comparison about 45 %, tiles about 38 %, the three callouts
+about 50 % of the slide). Keep a title to one line. The build sets Reveal.js's `display`
+option to `flex` for this (`revealjs_display`); in PDF export (`?print-pdf`) Reveal.js forces
+block display and the content is top-aligned instead.
+
+== Layouts
+
+The layout reference presentation shows every layout as a minimal, copyable slide. Apply a
+layout with a role: a *section role* goes on the line before the `==` title, a *block role*
+on the line before the block.
+
+[cols="2,3,5",options="header"]
+|===
+|Layout |Role |Use
+
+|Title slide |document header |`= Title: Subtitle` (the part after the colon becomes the subtitle), then a preamble: a `[.kicker]` line (shown above the title) and a plain line such as `Stand: {revdate}`; an author line (`:author:`) is styled automatically. The title is very large with generous negative space.
+|Section divider |`[.divider]` section |A large title; add `[.kicker]` for a small label below.
+|Big statement |`[.statement%notitle]` section |One sentence; `%notitle` hides the slide title; bold and emphasized words are accented.
+|Two-column comparison |`[.columns]` on a `====` block holding `[.column.old]` and `[.column.new]` open blocks (`--`) |Left muted and dashed, right accented. Aliases: `before`/`after`, `without`/`with`. A block title (`.Title`) labels a column. `[.columns.three]` gives three columns.
+|KPI tiles |`[.kpis]` list |Each item: the value in bold, a hard line break (a trailing plus sign) and the label on the next line. One row for up to three tiles, a 2 x 2 grid for four, two rows of three for five or six. Keep values short (up to about five characters).
+|Case study |`[.case]` section with `[.context]`, `[.facts]` (list) and `[.takeaway]` |Heading, context, facts, takeaway.
+|Diagram slot |`[.diagram]` image block |Centered SVG; the block title is the caption.
+|Process flow |`[.flow]` ordered list |Numbered steps joined by arrows. Up to seven steps fit one row; the text wraps inside the node, so use short words for six or seven steps.
+|Timeline |`[.timeline]` list |Each item: the date in bold, a hard line break and the text, as for KPI tiles.
+|Terminal |`[.terminal,subs="+quotes"]` listing block |Block title = window title bar. Fixed pitch, never wraps; `wfc.js` shrinks the font so the widest line fits. Variants `.small`, `.large`. Inline roles `prompt`, `cmd`, `dim`, `ok`, `warn`, `err`, `info` are applied as marked text, for example `+[.ok]#passed#+`.
+|Character-grid frame |`[.terminal.frame]` listing block (no `subs`) |The real output of a program, typically 100 columns by 30 rows plus an optional header line (31 rows). No window bar; the block title is a one-line caption below the frame. Text is 18 px with line pitch 1.06 so that 100 columns (about 1080 px of the 1180 px content width) and 31 rows (about 590 px) fit; a slide that holds a frame shows a slim title (the frame needs almost the whole height). The frame is centered, never wraps or scrolls; `wfc.js` lowers the size if a longer line would not fit. Paste the output unchanged and keep it plain (no markup). For a narrower grid (up to about 72 columns by 20 rows) use `[.terminal.frame.large]` (26 px), so that it does not sit small in the middle of the slide.
+|Git history |`[.git-log,subs="+quotes"]` listing block |Paste `git log --graph --oneline`; mark the roles `hash`, `ref`, `tag`, `merge` and the lane colors `g1` to `g4` the same way. Keep to one asterisk per line (quotes substitution would read two as bold).
+|Enforced / not enforced |`[.enforced]`, `[.probabilistic]`, `[.human]` blocks |Three distinct treatments: solid frame and bar (enforced), dashed (probabilistic), dotted (human); the block title is the label.
+|Quote |`[quote, Source, Work]` |Large quote mark with an accent bar.
+|Closing / limits |`[.closing]` section, `[.limits]` list |Closing slide; the list marks what is not claimed.
+|Appendix marker |`[.appendix]` section |Hatched band and an `A` tab.
+|===
+
+Utility roles: `.dim`, `.accent`, `.mono`, `.center`, `.right`, `.small`, `.kicker`.
+
+The SVG building blocks in `shared/svg/` (`flow-arrow.svg`, `node-styles.svg`,
+`layered-architecture.svg`) are hand-written; `node-styles.css` documents the node classes
+(`.node`, `.node.core`, `.node.enforced`, `.node.soft`, `.node.human`, `.edge`, `.label`).
+An SVG shown with `image::` is an `<img>` and cannot inherit page CSS, so each SVG carries
+its own `<style>` block: copy it from `node-styles.css` into a new diagram.
+
+== How the build works
+
+For each presentation the tool runs
+`asciidoctor -r asciidoctor-revealjs -b revealjs --failure-level WARN` with the attributes
+`revealjsdir=../reveal.js`, `revealjs_customtheme=../shared/theme/wfc.css` and
+`customcss=../shared/theme/wfc-layouts.css`, and soft defaults a presentation may override
+in its header (`revealjs_hash`, `revealjs_width`, `revealjs_height`, `revealjs_margin`,
+`revealjs_center`, `revealjs_display`, `revealjs_transition`, `revealjs_transitionspeed`,
+`revealjs_plugin_search`). It renders into a staging directory and swaps the result in only
+after success, adds `shared/js/wfc.js` to the page, copies `assets/`, copies the vendored
+Reveal.js subset to `reveal.js/` and the shared files to `shared/`, and writes the overview
+page. The syntax highlighter of Asciidoctor is not used (it would need a CDN); terminal and
+Git blocks are styled by the theme.
