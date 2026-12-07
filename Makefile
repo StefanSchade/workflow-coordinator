@@ -95,3 +95,32 @@ dist-audit:
 
 release-prepare:
 	$(PYTHON) scripts/wfc_release_prepare.py --version $(VERSION)
+
+# Standalone presentations (docs/presentations): documentation tooling that needs Ruby
+# (asciidoctor and the pinned asciidoctor-revealjs). No other target depends on any of
+# these, so `check`, `docs-render` and the product build stay independent of it.
+# See docs/presentations/README.adoc.
+
+PRESENTATIONS_OUT ?= build/presentations
+PORT ?= 8000
+PRESENTATIONS := $(PYTHON) scripts/wfc_presentations.py
+
+.PHONY: presentations presentations-check presentations-clean serve watch dev
+
+presentations:
+	$(PRESENTATIONS) build --out $(PRESENTATIONS_OUT)
+
+presentations-check:
+	$(PRESENTATIONS) check
+
+serve: presentations
+	$(PRESENTATIONS) serve --out $(PRESENTATIONS_OUT) --port $(PORT)
+
+watch:
+	$(PRESENTATIONS) watch --out $(PRESENTATIONS_OUT)
+
+dev:
+	$(PRESENTATIONS) dev --out $(PRESENTATIONS_OUT) --port $(PORT)
+
+presentations-clean:
+	$(PRESENTATIONS) clean --out $(PRESENTATIONS_OUT)
