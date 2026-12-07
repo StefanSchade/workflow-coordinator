@@ -71,6 +71,8 @@ SOFT_ATTRIBUTES = (
     ("revealjs_height", "720"),
     ("revealjs_margin", "0.04"),
     ("revealjs_center", "false"),
+    # slides are flex columns (title on top, content centred below): see theme/wfc.css
+    ("revealjs_display", "flex"),
     ("revealjs_transition", "fade"),
     ("revealjs_transitionspeed", "fast"),
     ("revealjs_plugin_search", "enabled"),
@@ -488,9 +490,11 @@ def copy_runtime(project: Project, out: Path) -> None:
 
 def inject_helper_script(page: str, source: str = HELPER_SCRIPT) -> str:
     """Add the shared browser helper just before `</body>` of a rendered presentation."""
-    marker = page.lower().rfind("</body>")
-    if marker < 0:
+    # search the original text: `str.lower()` may change the length of non-ASCII text
+    matches = list(re.finditer(r"</body\s*>", page, re.IGNORECASE))
+    if not matches:
         raise ToolError("the rendered presentation has no </body>; cannot add the helper script")
+    marker = matches[-1].start()
     return page[:marker] + f'<script src="../{source}"></script>\n' + page[marker:]
 
 

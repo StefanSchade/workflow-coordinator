@@ -4,7 +4,9 @@
  *
  * Terminal and Git-history blocks keep fixed-pitch text on one line each (no wrapping).
  * This helper reduces the font size of a block whose widest line does not fit, so that
- * terminal output and ASCII art always fit the slide without being re-flowed.
+ * terminal output and ASCII art always fit the slide without being re-flowed. The
+ * character-grid layout (`.terminal.frame`) is already sized by the theme for 100 columns;
+ * the helper only steps in when a line is wider than the available width.
  */
 (function () {
   "use strict";

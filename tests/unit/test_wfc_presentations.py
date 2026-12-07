@@ -235,6 +235,9 @@ def test_helper_script_is_injected_before_the_last_body_end_and_required(project
     assert result.index("wfc.js") < result.index("</BODY>")
     with pytest.raises(tool.ToolError, match="no </body>"):
         tool.inject_helper_script("<p>fragment</p>")
+    # a character whose lower-case form is longer ("İ") must not shift the insertion point
+    shifted = tool.inject_helper_script("<body>İİ</body>")
+    assert shifted.startswith("<body>İİ<script") and shifted.endswith("</body>")
 
 
 def test_output_directory_must_be_ours_and_outside_the_sources(project, tmp_path):
@@ -350,6 +353,7 @@ def test_asciidoctor_command_is_an_argument_list_with_strict_failure_level(tmp_p
     assert "revealjs_customtheme=../shared/theme/wfc.css" in command
     assert "customcss=../shared/theme/wfc-layouts.css" in command
     assert "revealjs_hash=true@" in command
+    assert "revealjs_display=flex@" in command  # slides are flex columns (theme/wfc.css)
     tail = ["-D", str(tmp_path / "staging"), "-o", "index.html", str(presentation.source)]
     assert command[-5:] == tail
     assert all(isinstance(part, str) for part in command)
@@ -991,6 +995,7 @@ LAYOUT_ROLES = (
     "flow",
     "timeline",
     "terminal",
+    "frame",
     "git-log",
     "enforced",
     "probabilistic",
@@ -998,6 +1003,7 @@ LAYOUT_ROLES = (
     "limits",
     "closing",
     "appendix",
+    "kicker",
     "notes",
 )
 
@@ -1015,6 +1021,181 @@ def test_layout_reference_demonstrates_every_layout_and_the_theme_styles_it():
             assert f".{role}" in css, f"{role} has no CSS rule"
     assert "[quote," in source
     assert "layered-architecture.svg" in source
+
+
+# The theme cannot be rendered in a unit test; these tests pin the numbers and the structure
+# that the visual requirements (type scale, box widths, frame fit, markers) depend on.
+
+CANVAS_WIDTH = 1280
+CANVAS_HEIGHT = 720
+MINIMUM_SIZES_PX = {
+    "wfc-fs-title": 46,
+    "wfc-fs-body": 30,
+    "wfc-fs-card": 28,
+    "wfc-fs-caption": 20,
+    "wfc-fs-label": 18,
+    "wfc-fs-kpi": 88,
+    "wfc-fs-kpi-label": 24,
+    "wfc-fs-flow": 32,
+    "wfc-fs-terminal": 22,
+    "wfc-fs-terminal-bar": 18,
+    "wfc-fs-statement": 56,
+    "wfc-fs-divider": 72,
+    "wfc-fs-quote": 40,
+    "wfc-fs-heading-slide": 72,
+    "wfc-fs-subtitle": 32,
+}
+
+
+def _theme_text(name: str) -> str:
+    text = (tool.Project().shared / "theme" / name).read_text(encoding="utf-8")
+    return re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL)
+
+
+def _tokens() -> dict[str, str]:
+    declarations = re.findall(r"--([\w-]+):\s*([^;]+);", _theme_text("tokens.css"))
+    return {name: value.strip() for name, value in declarations}
+
+
+def _px(value: str) -> float:
+    assert value.endswith("px"), value
+    return float(value[:-2])
+
+
+def _declarations(css: str, selector: str) -> dict[str, str]:
+    """The merged declarations of every rule whose selector list contains `selector`."""
+    merged: dict[str, str] = {}
+    for selectors, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css):
+        if selector in [part.strip() for part in selectors.split(",")]:
+            for entry in body.split(";"):
+                if ":" in entry:
+                    name, _, value = entry.partition(":")
+                    merged[name.strip()] = " ".join(value.split())
+    return merged
+
+
+def test_type_scale_meets_the_projector_minimums():
+    tokens = _tokens()
+    for name, minimum in MINIMUM_SIZES_PX.items():
+        assert _px(tokens[name]) >= minimum, name
+    assert 88 <= _px(tokens["wfc-fs-kpi"]) <= 96
+    wfc = _theme_text("wfc.css")
+    # Reveal.js leaves the base size to the theme: without this rule text is the browser default
+    assert _declarations(wfc, ".reveal")["font-size"] == "var(--wfc-fs-body)"
+    assert _declarations(wfc, ".reveal .slides h2")["font-size"] == "var(--wfc-fs-title)"
+
+
+def test_card_rows_have_a_common_generous_height():
+    tokens = _tokens()
+    assert _px(tokens["wfc-h-columns"]) >= 0.45 * CANVAS_HEIGHT
+    assert _px(tokens["wfc-h-tiles"]) >= 0.38 * CANVAS_HEIGHT
+    assert _px(tokens["wfc-h-callouts"]) >= 0.50 * CANVAS_HEIGHT
+    layouts = _theme_text("wfc-layouts.css")
+    two = _declarations(layouts, ".reveal .slides .columns > .content")
+    three = _declarations(layouts, ".reveal .slides .columns.three > .content")
+    assert two["min-height"] == "var(--wfc-h-columns)"
+    assert three["min-height"] == "var(--wfc-h-callouts)"
+
+
+def test_slides_are_full_height_flex_columns_with_centred_content():
+    wfc = _theme_text("wfc.css")
+    frame = _declarations(wfc, ".reveal .slides section")
+    assert frame["height"] == "100%" and frame["box-sizing"] == "border-box"
+    assert frame["flex-direction"] == "column"
+    assert "var(--wfc-pad-x)" in frame["padding"]
+    # the content is centred by auto margins around it; nothing sets display on all slides
+    assert "margin-top: auto" in wfc.replace("\n", " ")
+    assert "display" not in frame
+    soft = dict(tool.SOFT_ATTRIBUTES)
+    assert soft["revealjs_display"] == "flex"
+    assert (soft["revealjs_width"], soft["revealjs_height"]) == ("1280", "720")
+
+
+def test_terminal_bar_and_body_have_the_same_width_and_the_dots_do_not_cover_the_title():
+    layouts = _theme_text("wfc-layouts.css")
+    for selector in (
+        ".reveal .slides .terminal > .title",
+        ".reveal .slides .terminal pre",
+        ".reveal .slides .git-log pre",
+        ".reveal .slides .terminal",
+    ):
+        rule = _declarations(layouts, selector)
+        assert rule["box-sizing"] == "border-box", selector
+        assert rule["width"] == "100%", selector
+    base = _declarations(_theme_text("wfc.css"), ".reveal pre")
+    assert base["box-sizing"] == "border-box"
+    bar = _declarations(layouts, ".reveal .slides .terminal > .title")
+    dots = _declarations(layouts, ".reveal .slides .terminal > .title::before")
+    shadows = [_px(part) for part in re.findall(r"(\d+px) 0 0", dots["box-shadow"])]
+    dots_end = _px(dots["left"]) + max(shadows) + _px(dots["width"])
+    text_start = _px(bar["padding"].split()[3])
+    assert text_start >= dots_end + 16, (text_start, dots_end)
+
+
+def test_character_grid_frame_fits_100_columns_and_31_rows_below_a_slim_title():
+    tokens = _tokens()
+    font, pitch = _px(tokens["wfc-frame-font"]), float(tokens["wfc-frame-line"])
+    usable = CANVAS_WIDTH - 2 * _px(tokens["wfc-pad-x"])
+    frame_padding = 16  # horizontal padding of the frame, see the rule below
+    assert 100 * 0.62 * font + 2 * frame_padding <= usable  # glyph advance up to 0.62 em
+    assert font >= 17 and 1.0 <= pitch <= 1.2
+    layouts = _theme_text("wfc-layouts.css")
+    pre = _declarations(layouts, ".reveal .slides .terminal.frame > .content pre")
+    assert pre["width"] == "max-content" and pre["max-width"] == "100%"
+    assert _declarations(layouts, ".reveal .slides .terminal pre")["white-space"] == "pre"
+    assert pre["font-size"] == "var(--wfc-frame-font)"
+    assert pre["line-height"] == "var(--wfc-frame-line)"
+    assert pre["padding"] == "6px 16px"
+    slide = _declarations(layouts, ".reveal .slides section:has(.terminal.frame)")
+    title = _declarations(layouts, ".reveal .slides section:has(.terminal.frame) > h2")
+    caption = _declarations(layouts, ".reveal .slides .terminal.frame > .title")
+    assert caption["order"] == "2"  # the caption sits below the frame
+    height = (
+        _px(slide["padding-top"])
+        + _px(title["font-size"]) * float(title["line-height"])
+        + _px(title["margin"].split()[2])
+        + (31 * font * pitch + 2 * 6 + 2)  # rows, vertical padding, border
+        + _px(caption["margin"].split()[0])
+        + _px(tokens["wfc-fs-caption"]) * 1.3
+        + _px(slide["padding-bottom"])
+    )
+    assert height <= CANVAS_HEIGHT, height
+
+
+def test_title_slide_decoration_stays_within_the_margins_and_the_slide():
+    layouts = _theme_text("wfc-layouts.css")
+    after = _declarations(layouts, ".reveal .slides section.title::after")
+    assert after["left"] == after["right"] == "var(--wfc-pad-x)"
+    assert after["position"] == "absolute" and "space" in after["background"]
+    assert _px(after["bottom"]) >= 24  # inside the slide, above its lower edge
+    h1 = _declarations(layouts, ".reveal .slides section.title > h1")
+    assert _px(_tokens()["wfc-fs-heading-slide"]) >= 72
+    assert h1["font-size"] == "var(--wfc-fs-heading-slide)"
+
+
+def test_callout_markers_are_drawn_with_css_inside_the_card():
+    layouts = _theme_text("wfc-layouts.css")
+    marker = _declarations(layouts, ".reveal .slides .enforced::before")
+    assert marker["content"] == '""' and "\\25" not in layouts  # no glyph from a fallback font
+    assert 28 <= _px(marker["width"]) <= 32 and marker["height"] == marker["width"]
+    assert _px(marker["right"]) >= 16 and _px(marker["top"]) >= 8
+    borders = {
+        kind: _declarations(layouts, f".reveal .slides .{kind}::before")["border"]
+        for kind in ("enforced", "probabilistic", "human")
+    }
+    assert [value.split()[1] for value in borders.values()] == ["solid", "dashed", "solid"]
+    colours = {value.split()[2] for value in borders.values()}
+    assert len(colours) == 3  # three distinct treatments
+
+
+def test_diagram_slot_and_flow_use_the_available_space():
+    layouts = _theme_text("wfc-layouts.css")
+    image = _declarations(layouts, ".reveal .slides .imageblock.diagram img")
+    assert _px(image["height"]) >= 0.8 * 520 and image["object-fit"] == "contain"
+    node = _declarations(layouts, ".reveal .slides .flow li")
+    assert node["font-size"] == "var(--wfc-fs-flow)" and node["overflow-wrap"] == "break-word"
+    arrow = _declarations(layouts, ".reveal .slides .flow li:not(:last-child)::after")
+    assert "var(--flow-gap)" in arrow["width"]  # arrows scale with the gap between the nodes
 
 
 def test_repository_presentations_are_discovered_and_the_template_is_not():
