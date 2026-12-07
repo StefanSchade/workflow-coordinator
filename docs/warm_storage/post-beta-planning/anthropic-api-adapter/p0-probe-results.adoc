@@ -1,0 +1,42 @@
+= P0 probe results: what `claude auth status` reports under the authentication selectors (authorization A1)
+
+Maturity:: operator-run observations of 2026-12-07, free probes authorized as A1 of `FTR-WFC-ANTHROPIC-API-ADAPTER`
+Authority:: informative; *Operator-reported*, one run each; no inference request was possible or made
+
+== Method
+
+* CLI: Claude Code `2.1.322`. Command: `claude auth status --json`, which makes no inference request; every probe additionally ran inside `bwrap --unshare-net --ro-bind / / --tmpfs /tmp --dev /dev --proc /proc`, i.e. **with networking disabled**, so that no request could leave the machine.
+* Only *dummy* credential values (`sk-ant-DUMMY-not-a-real-key-0000`) and a dummy helper command (`printf dummy`) were used; no real credential was touched. Only the fields `loggedIn`, `authMethod`, `apiKeySource` and `apiProvider` are recorded here (the status JSON also carries account identifiers that are deliberately not reproduced).
+* The operator's session had the subscription login (`claude.ai`, plan `max`) and no Anthropic variable set.
+* `--settings` and `--restricted` are options of the main command, not of `auth status`: they must precede the subcommand (`claude --settings JSON auth status --json`); placed after it the CLI answers `unknown option`.
+* `--settings` accepts inline JSON; a settings *file* path was not tested successfully (the file was invisible inside the probe's temporary `/tmp`).
+
+== Observations
+
+[cols="3,2,2,1",options="header"]
+|===
+|Probe (all with networking disabled) |`authMethod` |`apiKeySource` |Exit
+
+|P0-0 baseline, no Anthropic variable |`claude.ai` (plan `max`) |-- |0
+|P0-1a dummy `ANTHROPIC_API_KEY` |`api_key` |`ANTHROPIC_API_KEY` |0
+|P0-1b dummy `ANTHROPIC_AUTH_TOKEN` |`oauth_token` |-- |0
+|P0-2a `--settings '{"apiKeyHelper":"printf dummy"}'` |`api_key_helper` |`apiKeyHelper` |0
+|P0-2b the same plus `--restricted` |`api_key_helper` |`apiKeyHelper` |0
+|P0-2c `--restricted` only |`claude.ai` |-- |0
+|P0-2d helper in settings *and* dummy `ANTHROPIC_API_KEY` |`api_key_helper` |**`ANTHROPIC_API_KEY`** |0
+|P0-3a `env -i` (only PATH, HOME, USER, LANG), no key |`claude.ai` |-- |0
+|P0-3b `env -i` plus dummy `ANTHROPIC_API_KEY` |`api_key` |`ANTHROPIC_API_KEY` |0
+|P0-3c `env -i` plus the settings helper |`api_key_helper` |`apiKeyHelper` |0
+|P0-4a `CLAUDE_CONFIG_DIR` pointing to an empty directory |`none` (`loggedIn: false`) |-- |1
+|P0-4b `--bare` plus the settings helper |`api_key_helper` |`apiKeyHelper` |0
+|P0-4c `--bare`, no key, no helper |`none` (`loggedIn: false`) |-- |1
+|P0-4d `--bare` plus dummy `ANTHROPIC_API_KEY` |`api_key` |`ANTHROPIC_API_KEY` |0
+|===
+
+== What this settles (and what it does not)
+
+* **The status command reports the effective method for the launch's own configuration**, including inline `--settings`: it is a usable pre-dispatch check (D5 is feasible). The check must read **both** fields: with an `apiKeyHelper` configured *and* an `ANTHROPIC_API_KEY` present, `authMethod` still says `api_key_helper` while `apiKeySource` names `ANTHROPIC_API_KEY` (P0-2d): the environment key is the effective source. A correct API-path check therefore requires `authMethod == api_key_helper` **and** `apiKeySource == apiKeyHelper` (and no Anthropic credential variable in the provider environment); a correct subscription-path check requires `authMethod == claude.ai`.
+* **Documented precedence is confirmed for `auth status`**: an `ANTHROPIC_API_KEY` outranks the subscription login (P0-1a); `ANTHROPIC_AUTH_TOKEN` yields `oauth_token` (a bearer-token path, not `api_key`), which a credential-selector refusal must cover as well; `CLAUDE_CONFIG_DIR` selects another credential store (P0-4a).
+* **`--restricted` does not change the authentication method** (P0-2b/2c); the reduced environment (`env -i`) changes nothing (P0-3).
+* **`--bare` behaves as documented for status** (no login without key or helper; helper and key honoured), consistent with the earlier `-p` probe in `operator-facts.adoc`.
+* **Not settled** (needs the live tests): whether an inference request with the helper-supplied key actually succeeds, is billed to the API workspace rather than the subscription, and whether the helper runs inside the bubblewrap view (L1 and L2); `auth status` reports what the CLI *would use*, not what a request experiences.
