@@ -1,0 +1,968 @@
+"""Access selection and the API path under ``direct`` (slice S2 of
+`docs/backlog/FTR-WFC-ANTHROPIC-API-ADAPTER.adoc`), qualification Layer 1.
+
+Deterministic, offline, without a credential: a scripted stand-in ``claude``
+answers the pre-dispatch ``auth status --json`` probe and the provider call.
+Covered: the ``access``/``max_budget_usd`` precedence and source labels,
+every refusal with its text, the byte-identical all-subscription envelope and
+the pinned ``api_key`` envelope, the plan display, the key-file admission by
+metadata alone, the generated settings and argv, the two-field probe rule
+through the adapter, the dispatch frame end to end, the key-shape redaction
+and the archive guard. Nothing here reads a key: the synthetic key file
+holds a sentinel that must never appear in any record.
+
+What the stand-in cannot show stays an *Assumption, needs live
+qualification (L2)*: that the real CLI accepts and enforces
+``sandbox.credentials.files``, that agent commands cannot read the key file,
+that ``auth status`` honours a settings file path, and how
+``--max-budget-usd`` stops an invocation.
+"""
+from __future__ import annotations
+
+import builtins
+import hashlib
+import io
+import json
+import os
+import re
+import shlex
+import stat
+import subprocess
+import tempfile
+import textwrap
+from dataclasses import replace
+from pathlib import Path
+from types import MappingProxyType, SimpleNamespace
+
+import pytest
+import yaml
+
+from workflow_coordinator import api_access, claude_adapter as claude_adapter_module, operator
+from workflow_coordinator.adapter import (
+    ROUTING_RESULT_ENVELOPE_CONTRACT,
+    AgentExecutionOutcome,
+    AgentExecutionRequest,
+    ExecutionNotStartedError,
+    Invocation,
+)
+from workflow_coordinator.api_access import (
+    API_KEY_FILE_VARIABLE,
+    KEY_SHAPE_MARKER,
+    REDACTED_KEY_FILE,
+    ApiAccessError,
+    admit_api_key_file,
+    evaluate_authentication,
+    max_budget_usd_value,
+    redact_key_shapes,
+    settings_name_a_key_file,
+)
+from workflow_coordinator.claude_adapter import ClaudeAuthenticationRefused, ClaudeCliAdapter, ClaudeCliError
+from workflow_coordinator.codex_adapter import CodexCliAdapter
+from workflow_coordinator.commissioning import CommissionError
+from workflow_coordinator.execution_launcher import BoundaryGrant
+from workflow_coordinator.frontdoor import audit as au
+from workflow_coordinator.frontdoor import lifecycle
+from workflow_coordinator.frontdoor import report as rp
+from workflow_coordinator.frontdoor.config import (
+    consumer_config_from_yaml,
+    execution_defaults_from_flags,
+    execution_overrides_from_flags,
+    resolve_execution,
+)
+from workflow_coordinator.frontdoor.plan import render_effective_execution_lines
+from workflow_coordinator.model import (
+    ExecutionBinding,
+    RepositoryPolicy,
+    RunExecutionConfiguration,
+    RunStatus,
+    WorkflowRole,
+    WorkItem,
+    new_run,
+)
+from workflow_coordinator.operator import OperatorPreflightError, run_serial_hops
+from workflow_coordinator.prompt import PromptComponent, load_agent_operating_contract
+from workflow_coordinator.resource_plan import compose_environment
+from workflow_coordinator.serialization import (
+    ValidationError,
+    execution_binding_to_data,
+    run_execution_configuration_from_yaml,
+)
+from workflow_coordinator.slice4 import Slice4Error, checkout_state_root, register_checkout
+from tests.fixtures.bp6 import archive_builder as ab
+from tests.support import phase, prepared_evidence, profile, route, simulated_observation
+
+PHASES = ("broad_review", "correct", "focused_review", "implement")
+SENTINEL = "sk-ant-api03-SYNTHETIC-sentinel-never-a-real-key-0000000000"
+CONFIG = """\
+schema_version: 2
+repository_name: fixture
+governance_dir: governance
+work_item_scope_ceiling: [src]
+max_autonomous_hops: 4
+default_execution: {adapter: claude_cli, model: m, reasoning: high}
+"""
+
+
+def _config(extra: str = "", *, default: str | None = None):
+    text = CONFIG if default is None else CONFIG.replace(
+        "default_execution: {adapter: claude_cli, model: m, reasoning: high}", default)
+    return consumer_config_from_yaml(text + extra)
+
+
+def _resolve(extra: str = "", *, overrides=(), defaults=(), default: str | None = None):
+    return resolve_execution(
+        _config(extra, default=default), execution_overrides_from_flags(list(overrides)), PHASES,
+        defaults=execution_defaults_from_flags(list(defaults)),
+    )
+
+
+# -- the binding fields: precedence, source labels, refusals ---------------
+
+def test_access_unnamed_by_every_layer_is_subscription_from_wfc_default():
+    """No layer decided it, so ``sources`` names none (as before S2) and the
+    display shows the default's own source label."""
+    envelope = _resolve()
+    for name in PHASES:
+        binding = envelope.configuration.phase_bindings[name]
+        assert (binding.access, binding.max_budget_usd) == ("subscription", None)
+        assert set(envelope.sources[name]) == {"adapter", "model", "reasoning"}
+    assert all(line.endswith("access=subscription [wfc:default]")
+               for line in render_effective_execution_lines(envelope)[1:])
+
+
+def test_an_all_subscription_envelope_keeps_todays_exact_bytes_and_digest():
+    """The envelope text is the pre-S2 text: no key is added, and naming
+    ``access: subscription`` explicitly changes nothing either."""
+    expected = yaml.safe_dump({"schema_version": 2, "phase_bindings": {
+        name: {"adapter": "claude_cli", "model": "m", "reasoning": "high"} for name in sorted(PHASES)}},
+        sort_keys=False, allow_unicode=True)
+    plain = _resolve()
+    explicit = _resolve(default="default_execution: {adapter: claude_cli, model: m, reasoning: high, "
+                                "access: subscription}")
+    assert plain.text == explicit.text == expected
+    assert plain.digest == explicit.digest == hashlib.sha256(expected.encode()).hexdigest()
+    assert "access" not in plain.text and "max_budget_usd" not in plain.text
+
+
+def test_each_layer_decides_access_field_by_field_with_its_source_label():
+    config_phase = "phase_execution:\n  implement: {access: api_key, max_budget_usd: '0.50'}\n"
+    envelope = _resolve(config_phase)
+    assert envelope.sources["implement"]["access"] == "config:phase_execution"
+    assert envelope.sources["implement"]["max_budget_usd"] == "config:phase_execution"
+    assert "access" not in envelope.sources["broad_review"]
+
+    envelope = _resolve(config_phase, overrides=["implement.max_budget_usd=2"])
+    assert envelope.configuration.phase_bindings["implement"].max_budget_usd == "2"
+    assert envelope.sources["implement"]["max_budget_usd"] == "cli:--execution-override"
+    assert envelope.sources["implement"]["access"] == "config:phase_execution"
+
+    envelope = _resolve(defaults=["access=api_key", "max_budget_usd=0.25"])
+    for name in PHASES:
+        assert envelope.sources[name]["access"] == "cli:--execution-default"
+        assert envelope.configuration.phase_bindings[name].max_budget_usd == "0.25"
+
+    envelope = _resolve(default="default_execution: {adapter: claude_cli, model: m, reasoning: high, "
+                                "access: api_key, max_budget_usd: '1.00'}")
+    assert envelope.sources["correct"]["access"] == "config:default_execution"
+    assert envelope.sources["correct"]["max_budget_usd"] == "config:default_execution"
+
+
+def test_a_cap_left_on_a_phase_moved_back_to_subscription_is_refused():
+    """A Run-wide cap meets a phase moved back to subscription: refused,
+    never silently dropped."""
+    with pytest.raises(CommissionError, match="max_budget_usd is set but access is subscription"):
+        _resolve(default="default_execution: {adapter: claude_cli, model: m, reasoning: high, "
+                         "access: api_key, max_budget_usd: '1.00'}",
+                 overrides=["broad_review.access=subscription"])
+
+
+def test_the_api_key_envelope_pins_access_and_cap_for_that_phase_only(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv(API_KEY_FILE_VARIABLE, "/home/example/.secrets/anthropic.key")
+    envelope = _resolve(overrides=["implement.access=api_key", "implement.max_budget_usd=0.50"])
+    # The key file is a launch-environment fact of each dispatch, never part
+    # of the pinned selection.
+    assert "anthropic.key" not in envelope.text and API_KEY_FILE_VARIABLE not in envelope.text
+    data = yaml.safe_load(envelope.text)
+    assert data["phase_bindings"]["implement"] == {
+        "adapter": "claude_cli", "model": "m", "reasoning": "high", "access": "api_key",
+        "max_budget_usd": "0.50"}
+    for name in ("broad_review", "correct", "focused_review"):
+        assert data["phase_bindings"][name] == {"adapter": "claude_cli", "model": "m", "reasoning": "high"}
+    # The pinned text parses back to the same bindings, the cap exactly as given.
+    parsed = run_execution_configuration_from_yaml(envelope.text)
+    assert parsed.phase_bindings["implement"] == ExecutionBinding("claude_cli", "m", "high", "api_key", "0.50")
+    assert parsed.sha256 == envelope.digest
+    assert execution_binding_to_data(parsed.phase_bindings["implement"])["max_budget_usd"] == "0.50"
+    assert execution_binding_to_data(parsed.phase_bindings["correct"]) == {
+        "adapter": "claude_cli", "model": "m", "reasoning": "high"}
+
+
+def test_a_yaml_number_cap_keeps_its_decimal_text_without_float_rounding():
+    envelope = _resolve("phase_execution:\n  implement: {access: api_key, max_budget_usd: 0.1}\n")
+    assert envelope.configuration.phase_bindings["implement"].max_budget_usd == "0.1"
+    assert max_budget_usd_value("0.10", context="c") == "0.10"
+    assert max_budget_usd_value(3, context="c") == "3"
+
+
+@pytest.mark.parametrize("value", ["0", "0.00", "-1", "1e3", "abc", "", " 1", "1.", ".5", "+1", True])
+def test_an_invalid_cap_is_refused_by_name(value):
+    with pytest.raises(ApiAccessError, match="max_budget_usd"):
+        max_budget_usd_value(value, context="phase.max_budget_usd")
+
+
+@pytest.mark.parametrize(("flags", "message"), [
+    (["implement.access=api_key"], "access api_key requires max_budget_usd"),
+    (["implement.max_budget_usd=1"], "max_budget_usd is set but access is subscription"),
+    (["implement.access=metered"], "access must be one of: subscription, api_key"),
+    (["implement.access=api_key", "implement.max_budget_usd=0"], "must be greater than zero"),
+])
+def test_every_selection_refusal_names_its_rule(flags, message):
+    with pytest.raises(CommissionError, match=message):
+        _resolve(overrides=flags)
+
+
+def test_codex_with_api_key_is_a_named_refusal_at_resolution():
+    with pytest.raises(CommissionError, match="access api_key is available for the claude_cli adapter only"):
+        _resolve(default="default_execution: {adapter: codex_cli, model: m, reasoning: high}",
+                 overrides=["implement.access=api_key", "implement.max_budget_usd=1"])
+
+
+def test_bubblewrap_with_api_key_is_a_named_refusal_until_s3():
+    with pytest.raises(CommissionError, match=r"not available under boundary: bubblewrap yet \(slice S3"):
+        _resolve("boundary: bubblewrap\n", overrides=["implement.access=api_key", "implement.max_budget_usd=1"])
+    # Subscription under bubblewrap is unchanged.
+    assert _resolve("boundary: bubblewrap\n").configuration.boundary == "bubblewrap"
+
+
+def test_the_flags_name_the_new_fields():
+    assert execution_overrides_from_flags(["implement.access=api_key"]) == {"implement": {"access": "api_key"}}
+    assert execution_defaults_from_flags(["max_budget_usd=0.5"]) == {"max_budget_usd": "0.5"}
+    with pytest.raises(CommissionError, match="adapter/model/reasoning/access/max_budget_usd"):
+        execution_defaults_from_flags(["budget=1"])
+
+
+@pytest.mark.parametrize(("binding", "message"), [
+    ("{adapter: claude_cli, model: m, reasoning: high, access: api_key}", "requires max_budget_usd"),
+    ("{adapter: claude_cli, model: m, reasoning: high, max_budget_usd: '1'}", "access is subscription"),
+    ("{adapter: codex_cli, model: m, reasoning: high, access: api_key, max_budget_usd: '1'}",
+     "claude_cli adapter only"),
+    ("{adapter: claude_cli, model: m, reasoning: high, access: other}", "access must be one of"),
+])
+def test_a_hand_authored_envelope_is_held_to_the_same_rules(binding, message):
+    with pytest.raises(ValidationError, match=message):
+        run_execution_configuration_from_yaml(f"schema_version: 2\nphase_bindings:\n  implement: {binding}\n")
+
+
+def test_a_format_one_envelope_admits_no_access_key():
+    with pytest.raises(ValidationError, match="access"):
+        run_execution_configuration_from_yaml(
+            "schema_version: 1\nbindings:\n  worker: {adapter: claude_cli, model: m, reasoning: high, "
+            "access: api_key, max_budget_usd: '1'}\n")
+
+
+def test_resume_refuses_a_changed_access_through_the_envelope_identity(tmp_path: Path):
+    envelope = _resolve(overrides=["implement.access=api_key", "implement.max_budget_usd=0.50"])
+    (tmp_path / "commission").mkdir()
+    pinned = tmp_path / "commission" / "envelope.yaml"
+    pinned.write_text(envelope.text, encoding="utf-8")
+    authorized = SimpleNamespace(data={"envelope_digest": envelope.digest})
+    assert lifecycle._pinned_configuration(tmp_path, authorized).phase_bindings["implement"].access == "api_key"
+    pinned.write_text(envelope.text.replace("max_budget_usd: '0.50'", "max_budget_usd: '5.00'"), encoding="utf-8")
+    with pytest.raises(lifecycle.LifecycleError, match="digest changed since authorization") as caught:
+        lifecycle._pinned_configuration(tmp_path, authorized)
+    assert caught.value.classification == "refused_drift"
+
+
+def test_plan_and_run_show_access_and_cap_per_phase_with_the_billing_line():
+    lines = render_effective_execution_lines(
+        _resolve(overrides=["implement.access=api_key", "implement.max_budget_usd=0.50"]))
+    text = "\n".join(lines)
+    assert ("  implement: adapter=claude_cli [config:default_execution] model=m [config:default_execution] "
+            "reasoning=high [config:default_execution] access=api_key [cli:--execution-override] "
+            "max_budget_usd=0.50 [cli:--execution-override]") in lines
+    assert ("  correct: adapter=claude_cli [config:default_execution] model=m [config:default_execution] "
+            "reasoning=high [config:default_execution] access=subscription [wfc:default]") in lines
+    assert "API billing: implement (cap USD 0.50 per invocation)" in text
+    assert "the only hard spend limit is the Console's" in text
+    plain = "\n".join(render_effective_execution_lines(_resolve()))
+    assert "API billing" not in plain and "max_budget_usd" not in plain
+
+
+# -- the key file: metadata only ---------------------------------------------
+
+def _key_file(root: Path, mode: int = 0o600) -> Path:
+    """A synthetic key file under the canonical form of ``root`` (a pytest
+    temporary root may lie behind a symbolic link)."""
+    directory = root.resolve() / "secrets"
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / "anthropic.key"
+    path.write_text(SENTINEL + "\n", encoding="utf-8")
+    path.chmod(mode)
+    return path
+
+
+def _admit(path_value: str | None, **protected) -> Path:
+    environ = {} if path_value is None else {API_KEY_FILE_VARIABLE: path_value}
+    return admit_api_key_file(environ, protected={name: Path(value) for name, value in protected.items()})
+
+
+def test_an_admissible_key_file_is_admitted_without_being_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    key = _key_file(tmp_path)
+    opened = []
+    real_open = builtins.open
+
+    def recording_open(file, *args, **kwargs):
+        opened.append(str(file))
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", recording_open)
+    monkeypatch.setattr(io, "open", recording_open)
+    assert _admit(str(key), repository=tmp_path.resolve() / "repo") == key
+    assert str(key) not in opened
+    assert _admit(str(_key_file(tmp_path / "ro", 0o400))) is not None
+
+
+@pytest.mark.parametrize(("mode", "message"), [
+    (0o640, "readable or writable by group or others (mode 0640)"),
+    (0o604, "readable or writable by group or others (mode 0604)"),
+    (0o620, "readable or writable by group or others (mode 0620)"),
+    (0o644, "readable or writable by group or others (mode 0644)"),
+    (0o200, "its owner cannot read (mode 0200)"),
+])
+def test_a_key_file_with_a_wrong_mode_is_refused(tmp_path: Path, mode: int, message: str):
+    key = _key_file(tmp_path, mode)
+    with pytest.raises(ApiAccessError) as caught:
+        _admit(str(key))
+    assert message in str(caught.value) and str(key) not in str(caught.value)
+
+
+def test_every_shape_refusal_names_the_variable_never_the_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    tmp_path = tmp_path.resolve()
+    key = _key_file(tmp_path)
+    link = tmp_path / "link.key"
+    link.symlink_to(key)
+    linked_dir = tmp_path / "linked-secrets"
+    linked_dir.symlink_to(key.parent, target_is_directory=True)
+    cases = [
+        (None, "is unset or empty"),
+        ("", "is unset or empty"),
+        ("secrets/anthropic.key", "must be an absolute, normalized path"),
+        (str(tmp_path / "secrets" / ".." / "secrets" / "anthropic.key"), "must be an absolute, normalized path"),
+        (str(key) + "/", "must be an absolute, normalized path"),
+        (str(tmp_path / "absent.key"), "names no accessible file"),
+        (str(link), "names a symbolic link"),
+        (str(linked_dir / "anthropic.key"), "is not canonical"),
+        (str(key.parent), "does not name a regular file"),
+    ]
+    for value, message in cases:
+        with pytest.raises(ApiAccessError) as caught:
+            _admit(value)
+        assert message in str(caught.value), value
+        assert API_KEY_FILE_VARIABLE in str(caught.value)
+        assert str(tmp_path) not in str(caught.value)
+    operator_uid = os.geteuid()
+    monkeypatch.setattr(api_access.os, "geteuid", lambda: operator_uid + 1)
+    with pytest.raises(ApiAccessError, match="not owned by the operator running wfc"):
+        _admit(str(key))
+
+
+@pytest.mark.parametrize("label", [
+    "repository", "Run state", "provider channel", "work-area root",
+    "Coordinator TMPDIR (gate temporaries, staging and Claude scratch root)",
+])
+def test_a_key_file_inside_a_protected_location_is_refused(tmp_path: Path, label: str):
+    key = _key_file(tmp_path)
+    with pytest.raises(ApiAccessError, match=f"inside the {re.escape(label)}"):
+        admit_api_key_file({API_KEY_FILE_VARIABLE: str(key)}, protected={label: tmp_path.resolve()})
+    with pytest.raises(ApiAccessError, match="inside the"):
+        admit_api_key_file({API_KEY_FILE_VARIABLE: str(key)}, protected={label: key})
+
+
+def test_a_key_file_overlapping_a_development_resource_is_refused(tmp_path: Path):
+    key = _key_file(tmp_path)
+    with pytest.raises(ApiAccessError, match="overlapping a declared development resource"):
+        admit_api_key_file({API_KEY_FILE_VARIABLE: str(key)}, protected={}, resources=(key.parent,))
+
+
+def test_the_prelaunch_check_runs_only_for_an_api_key_phase(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    tmp_path = tmp_path.resolve()
+    api = _resolve(overrides=["implement.access=api_key", "implement.max_budget_usd=1"]).configuration
+    plain = _resolve().configuration
+    monkeypatch.delenv(API_KEY_FILE_VARIABLE, raising=False)
+    lifecycle.refuse_unadmissible_api_key_file_prelaunch(plain, repository=tmp_path / "repo", run_state=tmp_path / "run")
+    with pytest.raises(lifecycle.LifecycleError, match="the API key file is refused: WFC_ANTHROPIC_API_KEY_FILE "
+                                                       "is unset or empty") as caught:
+        lifecycle.refuse_unadmissible_api_key_file_prelaunch(api, repository=tmp_path / "repo",
+                                                             run_state=tmp_path / "run")
+    assert caught.value.classification == "refused_prelaunch"
+    repository = tmp_path / "repo"
+    key = _key_file(repository)
+    with pytest.raises(lifecycle.LifecycleError, match="inside the repository"):
+        lifecycle.refuse_unadmissible_api_key_file_prelaunch(
+            api, repository=repository, run_state=tmp_path / "run", environ={API_KEY_FILE_VARIABLE: str(key)})
+
+
+def test_the_launch_environment_variable_never_enters_a_composed_environment():
+    launch = {"PATH": "/usr/bin", "HOME": "/home/example", "USER": "example", "LANG": "C.UTF-8",
+              API_KEY_FILE_VARIABLE: "/home/example/.secrets/anthropic.key"}
+    for adapter, mode in (("claude_cli", "direct"), ("claude_cli", "bubblewrap"), ("codex_cli", "direct")):
+        scratch = None if adapter == "codex_cli" else "/tmp/s"
+        composed = compose_environment(adapter=adapter, mode=mode, launch_environment=launch, declared_names=(),
+                                       scratch=scratch)
+        assert API_KEY_FILE_VARIABLE not in composed.environment
+        assert not any(name.startswith("ANTHROPIC_") for name in composed.environment)
+        assert launch[API_KEY_FILE_VARIABLE] not in composed.environment.values()
+
+
+# -- the probe's two-field rule ------------------------------------------------
+
+def _status(**fields) -> str:
+    return json.dumps({"loggedIn": True, "email": "someone@example.invalid", "orgId": "org-x", **fields})
+
+
+@pytest.mark.parametrize(("access", "method", "source", "outcome"), [
+    ("subscription", "claude.ai", None, "matched"),
+    ("subscription", "api_key", "ANTHROPIC_API_KEY", "refused"),
+    ("subscription", "oauth_token", None, "refused"),
+    ("subscription", "api_key_helper", "apiKeyHelper", "refused"),
+    ("subscription", "none", None, "refused"),
+    ("api_key", "api_key_helper", "apiKeyHelper", "matched"),
+    ("api_key", "api_key_helper", "ANTHROPIC_API_KEY", "refused"),
+    ("api_key", "api_key_helper", None, "refused"),
+    ("api_key", "api_key", "ANTHROPIC_API_KEY", "refused"),
+    ("api_key", "claude.ai", None, "refused"),
+    ("api_key", "oauth_token", None, "refused"),
+    ("api_key", "third_party", None, "refused"),
+])
+def test_the_two_field_rule(access, method, source, outcome):
+    fields = {"authMethod": method, **({"apiKeySource": source} if source else {})}
+    check = evaluate_authentication(access, stdout=_status(**fields), returncode=0, timed_out=False)
+    assert (check.outcome, check.auth_method, check.api_key_source) == (outcome, method, source)
+    if outcome == "refused":
+        message = check.refusal()
+        assert f"found authMethod {method}, apiKeySource {source or 'absent'}" in message
+        assert "nothing was started or charged" in message
+        assert "example.invalid" not in message and "org-x" not in message
+
+
+@pytest.mark.parametrize(("stdout", "returncode", "timed_out", "reason"), [
+    ("not json", 0, False, "printed no parsable authMethod"),
+    ("[]", 0, False, "printed no parsable authMethod"),
+    (_status(), 0, False, "printed no parsable authMethod"),
+    (_status(authMethod="claude.ai"), 1, False, "exited 1"),
+    ("", None, True, "timed out"),
+])
+def test_garbage_a_non_zero_exit_and_a_timeout_are_refusals(stdout, returncode, timed_out, reason):
+    check = evaluate_authentication("subscription", stdout=stdout, returncode=returncode, timed_out=timed_out)
+    assert check.outcome == "refused" and reason in check.reason and reason in check.refusal()
+
+
+def test_unknown_values_are_recorded_as_unrecognized_never_copied():
+    check = evaluate_authentication(
+        "api_key", stdout=_status(authMethod="/home/x/evil", apiKeySource=SENTINEL), returncode=0, timed_out=False)
+    assert check.to_record() == {
+        "expected_auth_method": "api_key_helper", "expected_api_key_source": "apiKeyHelper",
+        "auth_method": "unrecognized", "api_key_source": "unrecognized", "outcome": "refused"}
+    assert SENTINEL not in check.refusal()
+
+
+# -- the adapter: settings, argv, probe, redaction ---------------------------
+
+STAND_IN = textwrap.dedent("""\
+    #!/usr/bin/env python3
+    import json, os, sys, time
+    argv = sys.argv[1:]
+    log, mode_file = {log!r}, {mode!r}
+    mode = open(mode_file).read().strip() if os.path.exists(mode_file) else "real"
+    settings = json.loads(open(argv[argv.index("--settings") + 1]).read())
+    entry = {{"argv": argv, "env": dict(os.environ), "settings": settings}}
+    if "auth" in argv:
+        entry["kind"] = "auth"
+        with open(log, "a") as handle:
+            handle.write(json.dumps(entry) + "\\n")
+        if mode == "sleep":
+            time.sleep(30)
+        if mode == "garbage":
+            print("Not JSON at all")
+            sys.exit(0)
+        if mode == "exit":
+            print(json.dumps({{"loggedIn": False, "authMethod": "none"}}))
+            sys.exit(1)
+        if mode == "environment-key":
+            print(json.dumps({{"loggedIn": True, "authMethod": "api_key_helper", "apiKeySource": "ANTHROPIC_API_KEY"}}))
+            sys.exit(0)
+        if mode == "subscription-only":
+            print(json.dumps({{"loggedIn": True, "authMethod": "claude.ai"}}))
+            sys.exit(0)
+        # "real": what the CLI reports for this launch's own settings (P0).
+        if "apiKeyHelper" in settings:
+            print(json.dumps({{"loggedIn": True, "authMethod": "api_key_helper", "apiKeySource": "apiKeyHelper",
+                              "email": "someone@example.invalid"}}))
+        else:
+            print(json.dumps({{"loggedIn": True, "authMethod": "claude.ai", "email": "someone@example.invalid"}}))
+        sys.exit(0)
+    entry["kind"] = "provider"
+    with open(log, "a") as handle:
+        handle.write(json.dumps(entry) + "\\n")
+    schema = json.loads(argv[argv.index("--json-schema") + 1])
+    ids = {{key: schema["properties"][key]["enum"][0] for key in ("run_id", "hop_id", "invocation_id")}}
+    if mode == "fail":
+        print(json.dumps({{"type": "result", "subtype": "error", "is_error": True, "result": "failed"}}))
+        sys.stderr.write("upstream said: {key_shape} and more\\n")
+        sys.exit(1)
+    if ids["hop_id"] == "H001":
+        open("PROOF.md", "w").write("after " + ids["invocation_id"] + "\\n")
+        result = {{"schema_version": 1, "status": "completed", "requested_route": "verify",
+                   "scope_changed": False, "requires_human": False, "escalation": None, "findings": [],
+                   "claimed_commits": [],
+                   "commit_intent": {{"paths": ["PROOF.md"], "subject": "docs(workflow): WI-API H001 fixture"}},
+                   "evidence_refs": [], "summary": "prepared"}}
+    else:
+        result = {{"schema_version": 1, "outcome": "completed", "requested_route": "done",
+                   "scope_changed": False, "requires_human": False, "escalation": None, "findings": [],
+                   "claimed_commits": [], "commit_intent": None, "evidence_refs": [], "summary": "verified"}}
+    print(json.dumps({{"type": "result", "subtype": "success", "is_error": False,
+                      "structured_output": {{"schema_version": 1, **ids, "result": result}}}}))
+""")
+
+
+def _stand_in(root: Path) -> SimpleNamespace:
+    """A scripted ``claude`` that logs every call (argv, environment, the
+    settings it was handed) and answers the probe and the provider call."""
+    root.mkdir(parents=True, exist_ok=True)
+    log, mode = root / "calls.jsonl", root / "mode"
+    executable = root / "claude"
+    executable.write_text(STAND_IN.format(log=str(log), mode=str(mode), key_shape="sk-ant-" + "Z" * 40),
+                          encoding="utf-8")
+    executable.chmod(executable.stat().st_mode | stat.S_IXUSR)
+
+    def calls() -> list[dict]:
+        return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+    return SimpleNamespace(executable=executable, mode=mode, calls=calls)
+
+
+@pytest.fixture
+def host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """Every temporary root inside ``tmp_path``; the key file beside them,
+    outside each; the launch environment carrying the variable and an
+    unrelated secret that must stay out of every child."""
+    tmp_path = tmp_path.resolve()
+    coordinator_tmp = tmp_path / "coordinator-tmp"
+    short = tmp_path / "short"
+    for directory in (coordinator_tmp, short):
+        directory.mkdir()
+    for name in ("TMPDIR", "TMP", "TEMP"):
+        monkeypatch.setenv(name, str(coordinator_tmp))
+    monkeypatch.setattr(tempfile, "tempdir", str(coordinator_tmp))
+    monkeypatch.setattr(claude_adapter_module, "_SHORT_TMP_ROOT", short)
+    for name in ("WFC_CLAUDE_EXTRA_ENV_NAMES", "WFC_BOUNDARY_AUTHENTICATION_PATH",
+                 "WFC_WORK_AREA_MAX_BYTES", "WFC_WORK_AREA_MAX_FILES"):
+        monkeypatch.delenv(name, raising=False)
+    key = _key_file(tmp_path)
+    monkeypatch.setenv(API_KEY_FILE_VARIABLE, str(key))
+    monkeypatch.setenv("UNRELATED_SECRET", "never-copied")
+    return SimpleNamespace(tmp_path=tmp_path, key=key, stand_in=_stand_in(tmp_path / "provider"),
+                           coordinator_tmp=coordinator_tmp)
+
+
+def _request(repository: Path, hop_id: str = "H001") -> AgentExecutionRequest:
+    return AgentExecutionRequest(
+        Invocation("RUN-API", hop_id, f"INV-{hop_id}"), "make the bounded change", repository,
+        ROUTING_RESULT_ENVELOPE_CONTRACT, 30, permitted_routes=("verify",))
+
+
+def _adapter(host: SimpleNamespace, channel: Path, **fields) -> ClaudeCliAdapter:
+    channel.mkdir(parents=True, exist_ok=True)
+    return ClaudeCliAdapter(channel, model="m", reasoning_effort="high", executable=str(host.stand_in.executable),
+                            **fields)
+
+
+def _api_adapter(host, channel: Path, **fields) -> ClaudeCliAdapter:
+    return _adapter(host, channel, **{"access": "api_key", "max_budget_usd": "0.50", "api_key_file": host.key,
+                                      **fields})
+
+
+def _repository(root: Path) -> Path:
+    root.mkdir(parents=True)
+    return root
+
+
+def test_the_api_key_launch_adds_the_helper_denial_and_cap_and_nothing_else(host):
+    repository = _repository(host.tmp_path / "repo")
+    seen = []
+    outcome = _api_adapter(host, host.tmp_path / "channel-api",
+                           authentication_observer=lambda request, check: seen.append(check)).execute(
+        _request(repository))
+    plain = _adapter(host, host.tmp_path / "channel-plain").execute(_request(repository, "H002"))
+    assert outcome.returncode == plain.returncode == 0
+    auth, api, subscription = host.stand_in.calls()
+    assert [call["kind"] for call in (auth, api, subscription)] == ["auth", "provider", "provider"]
+    # The probe: the same executable and settings, before the subcommand.
+    settings_path = str(host.tmp_path / "channel-api" / "claude-closed-settings.json")
+    assert auth["argv"] == ["--restricted", "--settings", settings_path, "auth", "status", "--json"]
+    assert [check.outcome for check in seen] == ["matched"]
+    # The argv: the cap, exactly as given, right before the prompt; no --bare,
+    # and nothing else moved (the schema and settings path are per invocation).
+    assert api["argv"][-3:] == ["--max-budget-usd", "0.50", "make the bounded change"]
+    assert "--max-budget-usd" not in subscription["argv"] and "--bare" not in api["argv"]
+
+    def normalized(argv: list[str]) -> list[str]:
+        argv = list(argv)
+        for flag in ("--json-schema", "--settings"):
+            argv[argv.index(flag) + 1] = f"<{flag}>"
+        return argv
+
+    assert normalized(api["argv"][:-3]) + [api["argv"][-1]] == normalized(subscription["argv"])
+    # The settings: the helper and the credential denial, the rest as for subscription.
+    key = str(host.key)
+    settings = api["settings"]
+    assert settings["apiKeyHelper"] == f"cat -- {shlex.quote(key)}"
+    assert settings["sandbox"]["filesystem"]["denyRead"] == ["~/", key]
+    assert settings["sandbox"]["credentials"] == {"files": [{"path": key, "mode": "deny"}]}
+    stripped = json.loads(json.dumps(settings))
+    del stripped["apiKeyHelper"], stripped["sandbox"]["credentials"]
+    stripped["sandbox"]["filesystem"]["denyRead"].remove(key)
+    expected = json.loads(json.dumps(subscription["settings"]).replace(
+        "wfc-claude-" + ClaudeCliAdapter._invocation_token(_request(repository, "H002")),
+        "wfc-claude-" + ClaudeCliAdapter._invocation_token(_request(repository))))
+    assert stripped == expected
+    assert "apiKeyHelper" not in subscription["settings"] and "credentials" not in subscription["settings"]["sandbox"]
+
+
+def test_a_path_needing_quotes_is_quoted_for_the_helper(host):
+    spaced = host.tmp_path / "secret dir"
+    spaced.mkdir()
+    key = spaced / "it's.key"
+    key.write_text(SENTINEL)
+    key.chmod(0o600)
+    _api_adapter(host, host.tmp_path / "channel", api_key_file=key).execute(_request(_repository(host.tmp_path / "r")))
+    provider = host.stand_in.calls()[-1]
+    assert provider["settings"]["apiKeyHelper"] == "cat -- '" + str(key).replace("'", "'\"'\"'") + "'"
+
+
+def test_neither_child_receives_the_variable_or_a_selector(host):
+    _api_adapter(host, host.tmp_path / "channel").execute(_request(_repository(host.tmp_path / "repo")))
+    assert os.environ[API_KEY_FILE_VARIABLE] == str(host.key)
+    for call in host.stand_in.calls():
+        assert API_KEY_FILE_VARIABLE not in call["env"] and "UNRELATED_SECRET" not in call["env"]
+        assert not any(name.startswith("ANTHROPIC_") for name in call["env"])
+        assert str(host.key) not in json.dumps(call["env"])
+
+
+def test_the_retained_settings_no_longer_name_the_key_file(host):
+    channel = host.tmp_path / "channel"
+    _api_adapter(host, channel).execute(_request(_repository(host.tmp_path / "repo")))
+    retained = (channel / "claude-closed-settings.json").read_text()
+    assert str(host.key) not in retained and SENTINEL not in retained
+    data = json.loads(retained)
+    assert data["apiKeyHelper"] == f"cat -- '{REDACTED_KEY_FILE}'"
+    assert data["sandbox"]["credentials"] == {"files": [{"path": REDACTED_KEY_FILE, "mode": "deny"}]}
+    assert not settings_name_a_key_file(retained)
+    for path in channel.rglob("*"):
+        if path.is_file():
+            assert str(host.key) not in path.read_text() and SENTINEL not in path.read_text()
+
+
+@pytest.mark.parametrize(("access", "mode", "found"), [
+    ("subscription", "environment-key", "found authMethod api_key_helper, apiKeySource ANTHROPIC_API_KEY"),
+    ("api_key", "environment-key", "found authMethod api_key_helper, apiKeySource ANTHROPIC_API_KEY"),
+    ("api_key", "subscription-only", "found authMethod claude.ai, apiKeySource absent"),
+    ("subscription", "garbage", "found the status command printed no parsable authMethod"),
+    ("api_key", "exit", "found the status command exited 1"),
+])
+def test_a_mismatching_probe_refuses_before_the_provider_starts(host, access, mode, found):
+    host.stand_in.mode.write_text(mode)
+    fields = {"check_authentication": True} if access == "subscription" else {}
+    seen = []
+    adapter = (_adapter if access == "subscription" else _api_adapter)(
+        host, host.tmp_path / "channel", authentication_observer=lambda request, check: seen.append(check), **fields)
+    with pytest.raises(ClaudeAuthenticationRefused) as caught:
+        adapter.execute(_request(_repository(host.tmp_path / "repo")))
+    assert isinstance(caught.value, ExecutionNotStartedError) and isinstance(caught.value, ClaudeCliError)
+    assert found in str(caught.value) and "nothing was started or charged" in str(caught.value)
+    assert str(host.key) not in str(caught.value) and "example.invalid" not in str(caught.value)
+    assert [call["kind"] for call in host.stand_in.calls()] == ["auth"]
+    assert [check.outcome for check in seen] == ["refused"]
+
+
+def test_a_probe_that_hangs_is_killed_and_refused(host, monkeypatch: pytest.MonkeyPatch):
+    host.stand_in.mode.write_text("sleep")
+    monkeypatch.setattr(claude_adapter_module, "AUTHENTICATION_PROBE_TIMEOUT_SECONDS", 0.5)
+    with pytest.raises(ClaudeAuthenticationRefused, match="found the status command timed out"):
+        _api_adapter(host, host.tmp_path / "channel").execute(_request(_repository(host.tmp_path / "repo")))
+    assert [call["kind"] for call in host.stand_in.calls()] == ["auth"]
+
+
+def test_a_subscription_adapter_outside_the_dispatch_frame_launches_exactly_as_before(host):
+    _adapter(host, host.tmp_path / "channel").execute(_request(_repository(host.tmp_path / "repo")))
+    assert [call["kind"] for call in host.stand_in.calls()] == ["provider"]
+
+
+def test_bubblewrap_with_api_key_is_refused_by_the_adapter_before_anything(host):
+    grant = BoundaryGrant(mode="bubblewrap", repository=host.tmp_path)
+    with pytest.raises(ClaudeCliError, match=r"not available under bubblewrap yet \(slice S3"):
+        _api_adapter(host, host.tmp_path / "channel", boundary=grant).execute(_request(host.tmp_path))
+    assert host.stand_in.calls() == []
+
+
+def test_the_adapter_refuses_an_inconsistent_access_construction(host):
+    with pytest.raises(ValueError, match="max_budget_usd"):
+        _adapter(host, host.tmp_path / "c", access="api_key")
+    with pytest.raises(ValueError, match="belong to access api_key only"):
+        _adapter(host, host.tmp_path / "c", max_budget_usd="1")
+    with pytest.raises(ClaudeCliError, match="needs the key file"):
+        _adapter(host, host.tmp_path / "c", access="api_key", max_budget_usd="1").execute(_request(host.tmp_path))
+
+
+def test_codex_is_untouched():
+    assert not hasattr(CodexCliAdapter, "api_key_file")
+
+
+# -- the dispatch frame, end to end -------------------------------------------
+
+PERSONAS = {WorkflowRole.WORKER: "fixture worker", WorkflowRole.INDEPENDENT_REVIEWER: "fixture reviewer"}
+
+
+def _git(repository: Path, *args: str) -> str:
+    return subprocess.run(("git", "-C", str(repository), *args), check=True, text=True,
+                          capture_output=True).stdout.strip()
+
+
+class _Runner:
+    def observe(self, command):
+        return simulated_observation(command)
+
+
+def _git_repository(root: Path) -> Path:
+    subprocess.run(("git", "init", "-q", str(root)), check=True, capture_output=True)
+    _git(root, "config", "user.email", "fixture@example.invalid")
+    _git(root, "config", "user.name", "Fixture")
+    (root / "PROOF.md").write_text("before\n")
+    _git(root, "add", ".")
+    _git(root, "commit", "-q", "-m", "test: baseline")
+    return root
+
+
+def _dispatch(host, *, prepare: ExecutionBinding, verify: ExecutionBinding | None = None):
+    repository = _git_repository(host.tmp_path / "repo")
+    baseline = _git(repository, "rev-parse", "HEAD")
+    workflow = profile({
+        "prepare": replace(phase({"verify": route("goto", "verify")}), authorized_scope=("PROOF.md",),
+                           evidence=("tests",)),
+        "verify": replace(phase({"done": route("complete")}, role="independent_reviewer"),
+                          authorized_scope=("PROOF.md",), evidence=("tests",)),
+    })
+    item = WorkItem(2, "WI-API", "fixture", "profile.yml", "repo", ("PROOF.md",), "prepare", 2, PERSONAS)
+    policy = RepositoryPolicy(3, "policy", "1", ("repo",), ("governance",), ("PROOF.md",), 2, ("edit", "commit"), {})
+    run = new_run(item, workflow, policy, run_id="RUN-API", baseline_head=baseline, boundary="direct")
+    state = host.tmp_path / "state"
+    association = register_checkout(state, repository)
+    configuration = RunExecutionConfiguration(
+        schema_version=2, bindings=MappingProxyType({}),
+        phase_bindings=MappingProxyType({
+            "prepare": prepare, "verify": verify or ExecutionBinding("claude_cli", "m", "high")}),
+    )
+    run_root = checkout_state_root(state, association)
+    try:
+        final, rows = run_serial_hops(
+            run, workflow, repository,
+            {name: PromptComponent(name, name, baseline, name) for name in ("worker", "independent_reviewer",
+                                                                               "testing")},
+            state_root=state, association=association, agent_operating_contract=load_agent_operating_contract(),
+            task_payload="task", governing={}, timeout_seconds=30, personas=PERSONAS,
+            executable=str(host.stand_in.executable), execution_configuration=configuration,
+            evidence_runner=_Runner(), evidence_commands=prepared_evidence(repository),
+        )
+    except Exception as error:  # returned so each test asserts its own expectation
+        return SimpleNamespace(error=error, run_root=run_root, state=state)
+    return SimpleNamespace(error=None, final=final, rows=rows, run_root=run_root, state=state)
+
+
+def _access_records(run_root: Path) -> list[dict]:
+    path = run_root / operator.PROVIDER_ACCESS_RECORD
+    return json.loads(path.read_text())["records"] if path.exists() else []
+
+
+def _all_text(root: Path) -> str:
+    return "\n".join(path.read_text(errors="replace") for path in sorted(root.rglob("*")) if path.is_file())
+
+
+API_BINDING = ExecutionBinding("claude_cli", "m", "high", "api_key", "0.50")
+
+
+def test_a_run_with_an_api_key_phase_and_a_subscription_phase_records_both_and_leaks_nothing(host):
+    outcome = _dispatch(host, prepare=API_BINDING)
+    assert outcome.error is None, outcome.error
+    assert outcome.final.status is RunStatus.COMPLETED
+    calls = host.stand_in.calls()
+    assert [call["kind"] for call in calls] == ["auth", "provider", "auth", "provider"]
+    assert calls[1]["argv"][-3:-1] == ["--max-budget-usd", "0.50"] and "--max-budget-usd" not in calls[3]["argv"]
+    assert calls[1]["settings"]["apiKeyHelper"] == f"cat -- {shlex.quote(str(host.key))}"
+    assert "apiKeyHelper" not in calls[3]["settings"]
+    records = _access_records(outcome.run_root)
+    assert [(record["hop_id"], record["phase"], record["access"]) for record in records] == [
+        ("H001", "prepare", "api_key"), ("H002", "verify", "subscription")]
+    assert records[0]["max_budget_usd"] == "0.50" and records[0]["key_file"] == "admitted"
+    assert records[0]["authentication"] == {
+        "expected_auth_method": "api_key_helper", "expected_api_key_source": "apiKeyHelper",
+        "auth_method": "api_key_helper", "api_key_source": "apiKeyHelper", "outcome": "matched"}
+    assert records[1]["authentication"] == {
+        "expected_auth_method": "claude.ai", "auth_method": "claude.ai", "api_key_source": None,
+        "outcome": "matched"}
+    assert "key_file" not in records[1] and "max_budget_usd" not in records[1]
+    # Dispatch evidence: the api_key binding adds its access and cap; the
+    # subscription binding keeps exactly the keys it always had.
+    assert (outcome.rows[0]["access"], outcome.rows[0]["max_budget_usd"]) == ("api_key", "0.50")
+    assert "access" not in outcome.rows[1] and "max_budget_usd" not in outcome.rows[1]
+    # Neither the path nor the key file's content is anywhere in Run state.
+    recorded = _all_text(outcome.state)
+    assert str(host.key) not in recorded and SENTINEL not in recorded
+
+
+def test_an_unset_key_file_variable_is_refused_before_anything_is_created(host, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv(API_KEY_FILE_VARIABLE)
+    outcome = _dispatch(host, prepare=API_BINDING)
+    assert isinstance(outcome.error, OperatorPreflightError)
+    assert str(outcome.error) == (
+        "the API access is refused for phase prepare: WFC_ANTHROPIC_API_KEY_FILE is unset or empty; an "
+        "access: api_key phase needs it to name the operator's key file (exported in the shell that runs "
+        "wfc only)")
+    assert host.stand_in.calls() == []
+    assert not (outcome.run_root / "provider-channel").exists()
+    assert _access_records(outcome.run_root) == []
+
+
+def test_a_key_file_inside_the_coordinator_temporary_root_is_refused_in_the_frame(
+        host, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv(API_KEY_FILE_VARIABLE, str(_key_file(host.coordinator_tmp)))
+    outcome = _dispatch(host, prepare=API_BINDING)
+    assert isinstance(outcome.error, OperatorPreflightError)
+    assert "names a file inside the Coordinator TMPDIR" in str(outcome.error)
+    assert str(host.coordinator_tmp) not in str(outcome.error)
+    assert host.stand_in.calls() == []
+    assert not (outcome.run_root / "provider-channel").exists()
+
+
+def test_a_hand_authored_bubblewrap_api_key_binding_is_refused_in_the_frame(tmp_path: Path):
+    with pytest.raises(OperatorPreflightError, match=r"refused for phase implement: .*bubblewrap yet"):
+        operator._admitted_api_key_file(
+            API_BINDING, "implement", boundary="bubblewrap", repository=tmp_path, state_root=tmp_path / "s",
+            provider_channel=tmp_path / "c", development=None)
+    assert operator._admitted_api_key_file(
+        ExecutionBinding("claude_cli", "m", "high"), "implement", boundary="bubblewrap", repository=tmp_path,
+        state_root=tmp_path / "s", provider_channel=tmp_path / "c", development=None) is None
+
+
+def test_a_mismatching_probe_in_the_frame_charges_no_hop(host):
+    host.stand_in.mode.write_text("environment-key")
+    outcome = _dispatch(host, prepare=API_BINDING)
+    assert isinstance(outcome.error, Slice4Error)
+    assert "expected authMethod api_key_helper with apiKeySource apiKeyHelper" in str(outcome.error)
+    assert [call["kind"] for call in host.stand_in.calls()] == ["auth"]
+    assert not (outcome.run_root / "dispatch.json").exists()
+    [record] = _access_records(outcome.run_root)
+    assert record["authentication"]["outcome"] == "refused"
+    run = json.loads((outcome.run_root / "run.json").read_text())
+    assert run["hop_used"] == 0 and run["hops"] == []
+
+
+def test_a_subscription_run_is_probed_too_and_a_switched_method_stops_it(host):
+    host.stand_in.mode.write_text("environment-key")
+    outcome = _dispatch(host, prepare=ExecutionBinding("claude_cli", "m", "high"))
+    assert isinstance(outcome.error, Slice4Error)
+    assert "does not match access subscription" in str(outcome.error)
+    assert [call["kind"] for call in host.stand_in.calls()] == ["auth"]
+
+
+def test_key_shaped_provider_output_is_redacted_and_counted_in_the_persisted_tails(host):
+    host.stand_in.mode.write_text("fail")
+    outcome = _dispatch(host, prepare=ExecutionBinding("claude_cli", "m", "high"))
+    [path] = list((outcome.run_root / "invocation-diagnostics").glob("*.json"))
+    diagnostics = json.loads(path.read_text())
+    assert "sk-ant-" not in json.dumps(diagnostics)
+    assert KEY_SHAPE_MARKER in diagnostics["stderr_tail"] and diagnostics["key_shapes_redacted"] == 1
+
+
+def test_the_tail_writer_records_no_count_when_nothing_was_redacted(tmp_path: Path):
+    outcome = AgentExecutionOutcome(None, 1, False, "plain", "plain", ())
+    relative = operator._write_invocation_diagnostics(
+        tmp_path, run_id="R", hop_id="H001", invocation_id="INV", outcome=outcome, outcome_error=None)
+    assert "key_shapes_redacted" not in json.loads((tmp_path / relative).read_text())
+
+
+# -- redaction, the archive guard, audit and report ---------------------------
+
+def test_key_shapes_are_replaced_and_counted_value_agnostically():
+    text = f"a {'sk-ant-' + 'a' * 20} b sk-ant-api03-{'X_-9' * 10} c sk-ant- d sk-ant-short"
+    redacted, count = redact_key_shapes(text)
+    assert count == 2 and "sk-ant-a" not in redacted and "sk-ant-api03" not in redacted
+    assert redacted.count(KEY_SHAPE_MARKER) == 2 and "sk-ant- d sk-ant-short" in redacted
+
+
+def _attempt_with(tmp_path: Path, relpath: str, data: bytes) -> Path:
+    attempt_dir = ab.build_attempt(tmp_path)
+    manifest_path = attempt_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    if relpath.startswith("CHECKOUT/"):
+        checkout = next(entry["path"].split("/")[2] for entry in manifest["copied_files"]
+                        if entry["path"].startswith("run/checkouts/"))
+        relpath = relpath.replace("CHECKOUT", f"run/checkouts/{checkout}")
+    (attempt_dir / relpath).parent.mkdir(parents=True, exist_ok=True)
+    (attempt_dir / relpath).write_bytes(data)
+    manifest["copied_files"].append({"path": relpath, "source": "/state/" + relpath,
+                                     "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)})
+    manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+    return attempt_dir
+
+
+def test_the_archive_guard_refuses_a_raw_file_with_a_key_shape(tmp_path: Path):
+    attempt = _attempt_with(tmp_path, "CHECKOUT/invocation-note.txt", f"leaked {SENTINEL}\n".encode())
+    with pytest.raises(au.ProjectionError, match="contains an Anthropic-key-shaped string") as caught:
+        au.project_audit(attempt)
+    assert SENTINEL not in str(caught.value)
+
+
+def test_the_archive_guard_refuses_unredacted_settings_and_admits_redacted_ones(tmp_path: Path):
+    base = {"sandbox": {"filesystem": {"denyRead": ["~/"]}}, "permissions": {}}
+    key = Path("/home/example/.secrets/anthropic.key")
+    unredacted = api_access.api_key_settings(base, key)
+    relpath = "CHECKOUT/provider-channel/INV-1/claude-closed-settings.json"
+    with pytest.raises(au.ProjectionError, match="still names an API key file"):
+        au.project_audit(_attempt_with(tmp_path / "a", relpath, json.dumps(unredacted).encode()))
+    redacted = api_access.redact_key_file(unredacted, key)
+    audit = au.project_audit(_attempt_with(tmp_path / "b", relpath, json.dumps(redacted).encode()))
+    assert "access" not in audit
+    assert str(key) not in json.dumps(redacted)
+
+
+ACCESS_RECORD = {"schema_version": 1, "records": [
+    {"run_id": "RUN-1", "hop_id": "H001", "invocation_id": "INV-1", "phase": "implement", "adapter": "claude_cli",
+     "boundary": "direct", "access": "api_key", "max_budget_usd": "0.50", "key_file": "admitted",
+     "authentication": {"expected_auth_method": "api_key_helper", "expected_api_key_source": "apiKeyHelper",
+                        "auth_method": "api_key_helper", "api_key_source": "apiKeyHelper", "outcome": "matched"}},
+    {"run_id": "RUN-1", "hop_id": "H002", "invocation_id": "INV-2", "phase": "broad_review",
+     "adapter": "claude_cli", "boundary": "direct", "access": "subscription",
+     "authentication": {"expected_auth_method": "claude.ai", "auth_method": "claude.ai", "api_key_source": None,
+                        "outcome": "matched"}},
+]}
+
+
+def test_the_audit_projects_the_access_record_and_the_report_shows_it_per_hop(tmp_path: Path):
+    attempt = _attempt_with(tmp_path, "CHECKOUT/provider-access.json", json.dumps(ACCESS_RECORD).encode())
+    audit = au.project_audit(attempt, private_strings=(ab.DEFAULT_HOME,), private_tokens=(ab.DEFAULT_USER,))
+    assert [entry["access"] for entry in audit["access"]] == ["api_key", "subscription"]
+    assert audit["access"][0]["max_budget_usd"] == "0.50" and audit["access"][0]["key_file"] == "admitted"
+    assert "run_id" not in audit["access"][0]
+    report = rp.build_report(audit)
+    assert [item["access"] for item in report["access"]] == ["api_key", "subscription"]
+    text = rp.render_report_text(report)
+    assert "access      H001  implement  api_key  cap USD 0.50  auth api_key_helper/apiKeyHelper (matched)" in text
+    assert "access      H002  broad_review  subscription  auth claude.ai (matched)" in text
+
+
+def test_an_archive_without_the_record_projects_and_reports_no_access(tmp_path: Path):
+    audit = au.project_audit(ab.build_attempt(tmp_path))
+    assert "access" not in audit
+    report = rp.build_report(audit)
+    assert "access" not in report and "access " not in rp.render_report_text(report)

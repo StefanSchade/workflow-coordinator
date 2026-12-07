@@ -14,8 +14,19 @@ import subprocess
 import tempfile  # noqa: F401
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import ClassVar, Mapping
+from typing import Callable, ClassVar, Mapping
 
+from .api_access import (
+    ACCESS_API_KEY,
+    ACCESS_SUBSCRIPTION,
+    AUTHENTICATION_PROBE_TIMEOUT_SECONDS,
+    AuthenticationCheck,
+    api_key_settings,
+    authentication_not_run,
+    evaluate_authentication,
+    max_budget_usd_value,
+    redact_key_file,
+)
 from .adapter import (
     ROUTING_RESULT_ENVELOPE_CONTRACT,
     AgentExecutionOutcome,
@@ -63,6 +74,11 @@ from .structured_result_schema import structured_result_envelope_schema
 
 class ClaudeCliError(ExecutionNotStartedError, RuntimeError):
     """A local pre-launch Claude setup or launch failure."""
+
+
+class ClaudeAuthenticationRefused(ClaudeCliError):
+    """The pre-dispatch probe found an effective authentication method that
+    does not match the phase's access; the provider never started."""
 
 
 _TOOLS = "Read,Glob,Grep,Edit,Write,Bash,WebFetch,WebSearch"
@@ -233,6 +249,22 @@ class ClaudeCliAdapter:
     # modes (S7 for direct). None (the default) leaves the launch exactly as
     # before S6.
     development: DevelopmentPlan | None = None
+    # S2 of FTR-WFC-ANTHROPIC-API-ADAPTER. ``access`` is the phase's billing
+    # path; ``api_key`` adds the operator's key file (admitted by the
+    # dispatch frame from its metadata, never read here), the helper and the
+    # credential denial to the settings and ``--max-budget-usd`` to the argv,
+    # and is available under ``direct`` only until S3. The defaults leave
+    # the launch exactly as before S2.
+    access: str = ACCESS_SUBSCRIPTION
+    max_budget_usd: str | None = None
+    api_key_file: Path | None = None
+    # D5(a): run the CLI's own ``auth status --json`` for this launch before
+    # the provider starts and refuse a method that does not match ``access``
+    # (always on for ``api_key``; the dispatch frame turns it on for every
+    # Claude Hop). The observer receives each check, to record it per Hop.
+    check_authentication: bool = False
+    authentication_observer: Callable[[AgentExecutionRequest, AuthenticationCheck], None] | None = field(
+        default=None, compare=False)
 
     def __post_init__(self) -> None:
         validate_claude_extra_environment_names(self.extra_environment_names)
@@ -244,17 +276,65 @@ class ClaudeCliAdapter:
                 raise ValueError(f"Claude CLI {name} must be explicit and non-empty")
             if value.splitlines() != [value] or "\0" in value:
                 raise ValueError(f"Claude CLI {name} must be a single-line value")
+        if self.access == ACCESS_API_KEY:
+            max_budget_usd_value(self.max_budget_usd, context="Claude CLI max_budget_usd")
+        elif self.access != ACCESS_SUBSCRIPTION:
+            raise ValueError(f"Claude CLI access must be subscription or api_key, got: {self.access!r}")
+        elif self.max_budget_usd is not None or self.api_key_file is not None:
+            raise ValueError("Claude CLI max_budget_usd and api_key_file belong to access api_key only")
 
     def argv(
         self, request: AgentExecutionRequest, serialized_schema: str, settings: Path
     ) -> tuple[str, ...]:
+        # The cap goes to the CLI as the exact decimal text pinned in the
+        # envelope. Assumption, needs live qualification (L2): how the CLI
+        # stops on reaching it (documented as an estimate-based stop).
+        cap = ("--max-budget-usd", str(self.max_budget_usd)) if self.access == ACCESS_API_KEY else ()
         return (
             self.executable, "-p", "--output-format", "json", "--json-schema", serialized_schema,
             "--model", self.model, "--effort", self.reasoning_effort,
             "--restricted", "--safe-mode", "--strict-mcp-config", "--tools", _TOOLS,
             "--settings", str(settings), "--permission-mode", "acceptEdits",
-            "--permission-prompts", "none", "--no-session-persistence", request.prompt,
+            "--permission-prompts", "none", "--no-session-persistence", *cap, request.prompt,
         )
+
+    def authentication_argv(self, settings: Path) -> tuple[str, ...]:
+        """The pre-dispatch probe: the same executable, restricted to the same
+        generated settings, which must precede the ``auth`` subcommand (P0).
+        Makes no request (P0). Assumption, needs live qualification (L2):
+        that ``auth status`` honours a settings *file* path as it was
+        observed to honour the same settings inline."""
+        return (self.executable, "--restricted", "--settings", str(settings), "auth", "status", "--json")
+
+    def _authentication_check(
+        self, grant: BoundaryGrant, settings: Path, cwd: Path, environment: Mapping[str, str],
+    ) -> AuthenticationCheck:
+        """Run and judge the probe with the provider's own environment and
+        working directory, through the same launch-plan seam. Under
+        ``bubblewrap`` the probe would have to run inside the view, which is
+        slice S3: it is recorded as not run (no ``api_key`` phase reaches
+        ``bubblewrap`` before S3). The CLI's output is judged here and
+        never kept."""
+        if grant.mode != "direct":
+            return authentication_not_run(self.access, "the probe inside the bubblewrap view is slice S3")
+        prepared = prepare(LaunchPlan(grant, self.authentication_argv(settings), cwd, dict(environment)))
+        try:
+            child = subprocess.Popen(
+                prepared.argv, cwd=prepared.cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, text=True, start_new_session=True, env=prepared.environment,
+            )
+        except OSError:
+            return AuthenticationCheck(self.access, None, None, "refused", "the status command could not start")
+        timed_out = False
+        try:
+            stdout, _ = child.communicate(timeout=AUTHENTICATION_PROBE_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            with contextlib.suppress(OSError):
+                os.killpg(child.pid, signal.SIGKILL)
+            stdout, _ = child.communicate()
+        return evaluate_authentication(
+            self.access, stdout=stdout or "", returncode=child.returncode, timed_out=timed_out)
 
     @staticmethod
     def _settings(
@@ -342,6 +422,14 @@ class ClaudeCliAdapter:
             raise ClaudeCliError(
                 "current phase has no permitted routes; refusing to dispatch an unroutable invocation"
             )
+        if self.access == ACCESS_API_KEY:
+            if self.api_key_file is None:
+                raise ClaudeCliError(
+                    "access api_key needs the key file admitted from WFC_ANTHROPIC_API_KEY_FILE")
+            if self.boundary is not None and self.boundary.mode != "direct":
+                raise ClaudeCliError(
+                    "access api_key is not available under bubblewrap yet (slice S3 of "
+                    "FTR-WFC-ANTHROPIC-API-ADAPTER)")
         tmp_dir = self._short_subprocess_tmp_dir(request)
         # The Coordinator's dispatch frame creates and removes the work area
         # and hands it over on the grant; only an adapter used outside that
@@ -358,6 +446,7 @@ class ClaudeCliAdapter:
         started_signal = None
         prepared = None
         staging_notes: tuple[str, ...] = ()
+        written_settings: dict[str, object] | None = None
         try:
             try:
                 if provided is None:
@@ -395,12 +484,26 @@ class ClaudeCliAdapter:
                     tuple(str(path) for path in self.development.readable_paths)
                     if self.development is not None else ())
                 atomic_write_json(schema, schema_object)
-                atomic_write_json(settings, self._settings(request, scratch_for_settings, readable))
+                generated = self._settings(request, scratch_for_settings, readable)
+                if self.access == ACCESS_API_KEY:
+                    # The helper reads the key file in the CLI's own process
+                    # (L1: outside the sandbox that confines agent commands,
+                    # under direct); the path joins the read denials.
+                    generated = api_key_settings(generated, self.api_key_file)
+                atomic_write_json(settings, generated)
+                written_settings = generated
                 environment = dict(compose_environment(
                     adapter=CLAUDE_CLI, mode=grant.mode, launch_environment=os.environ,
                     declared_names=ENVIRONMENT_NAMES, scratch=scratch_for_child_env,
                     extra_names=self.extra_environment_names, development=self.development,
                 ).environment)
+                if self.check_authentication or self.access == ACCESS_API_KEY:
+                    check = self._authentication_check(
+                        grant, settings, request.repository.resolve(), environment)
+                    if self.authentication_observer is not None:
+                        self.authentication_observer(request, check)
+                    if check.outcome == "refused":
+                        raise ClaudeAuthenticationRefused(check.refusal())
                 plan = LaunchPlan(
                     grant,
                     self.argv(
@@ -420,6 +523,8 @@ class ClaudeCliAdapter:
                     start_new_session=True, env=prepared.environment,
                     pass_fds=() if started_signal is None else (started_signal.write_fd,),
                 )
+            except ClaudeCliError:
+                raise
             except (OSError, ValueError) as error:
                 raise ClaudeCliError("local pre-acceptance executable launch failure") from error
             finally:
@@ -448,6 +553,13 @@ class ClaudeCliAdapter:
             if started_signal is not None:
                 with contextlib.suppress(OSError):
                     os.close(started_signal.read_fd)
+            if written_settings is not None and self.access == ACCESS_API_KEY:
+                # The provider has exited (or never started): the retained
+                # settings, which the archive copies, keep the helper's shape
+                # but no longer name the key file. Should this rewrite fail,
+                # the archive's privacy guard refuses the unredacted copy.
+                with contextlib.suppress(OSError):
+                    atomic_write_json(settings, redact_key_file(written_settings, self.api_key_file))
             # The process has exited (or never started): carry authorized
             # staged files back and drop the staging directory, before the
             # caller observes the repository.

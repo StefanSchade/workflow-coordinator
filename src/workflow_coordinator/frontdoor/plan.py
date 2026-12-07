@@ -44,6 +44,7 @@ from typing import Any
 
 import yaml
 
+from ..api_access import ACCESS_API_KEY, API_KEY_FILE_VARIABLE, DEFAULT_ACCESS_SOURCE
 from ..commissioning import CommissionError, CompiledCommission, _path, compile_commission
 from ..execution_boundary import BoundaryConfigurationError
 from ..execution_launcher import BUBBLEWRAP, classify_writable_scope
@@ -401,16 +402,28 @@ def render_effective_execution_lines(envelope: ExecutionEnvelope) -> list[str]:
         "effective execution by phase (separate from the Commission; not published), "
         "with the layer that decided each field:"
     ]
+    billed = []
     for phase in sorted(envelope.configuration.phase_bindings):
         binding = envelope.configuration.phase_bindings[phase]
         sources = envelope.sources.get(phase, {})
+        shown = [
+            ("adapter", binding.adapter), ("model", binding.model), ("reasoning", binding.reasoning),
+            ("access", binding.access),
+        ]
+        if binding.access == ACCESS_API_KEY:
+            shown.append(("max_budget_usd", binding.max_budget_usd))
+            billed.append(f"{phase} (cap USD {binding.max_budget_usd} per invocation)")
+        defaults = {"access": DEFAULT_ACCESS_SOURCE}
         fields = " ".join(
-            f"{name}={value} [{sources.get(name, 'unknown')}]"
-            for name, value in (
-                ("adapter", binding.adapter), ("model", binding.model), ("reasoning", binding.reasoning),
-            )
-        )
+            f"{name}={value} [{sources.get(name, defaults.get(name, 'unknown'))}]" for name, value in shown)
         lines.append(f"  {phase}: {fields}")
+    if billed:
+        # A billed phase is never a surprise (S2 of FTR-WFC-ANTHROPIC-API-ADAPTER).
+        lines.append(
+            "API billing: " + ", ".join(billed) + " -- billed per token to the Console organization of "
+            f"the key file named by ${API_KEY_FILE_VARIABLE}; the cap stops one invocation on the CLI's "
+            "own estimate and can be overshot, it is no Run budget; the only hard spend limit is the "
+            "Console's")
     return lines
 
 
@@ -520,7 +533,8 @@ def add_plan_input_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--guidance-commit", default=None,
                          help="40-character pinned commit SHA; defaults to the repository's current HEAD")
     parser.add_argument("--execution-default", action="append", default=[], metavar="FIELD=VALUE",
-                         help="one Run-wide execution field (adapter/model/reasoning) for every "
+                         help="one Run-wide execution field (adapter/model/reasoning/access/"
+                              "max_budget_usd) for every "
                               "executing phase, above the committed default_execution (repeatable)")
     parser.add_argument("--execution-override", action="append", default=[], metavar="PHASE.FIELD=VALUE",
                          help="one execution field for one executing phase; the highest precedence "

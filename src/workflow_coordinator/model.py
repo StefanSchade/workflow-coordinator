@@ -192,11 +192,18 @@ class ResultContractKind(CoordinatorValue):
 
 @dataclass(frozen=True)
 class ExecutionBinding:
-    """One explicit, authority-neutral production execution choice."""
+    """One explicit, authority-neutral production execution choice.
+
+    ``access`` selects the provider's billing path (S2 of
+    FTR-WFC-ANTHROPIC-API-ADAPTER): ``subscription`` (today's behaviour) or
+    ``api_key``, which carries the per-invocation cap ``max_budget_usd`` as
+    the exact decimal text given (``api_access``)."""
 
     adapter: str
     model: str
     reasoning: str
+    access: str = "subscription"
+    max_budget_usd: str | None = None
 
 
 @dataclass(frozen=True)

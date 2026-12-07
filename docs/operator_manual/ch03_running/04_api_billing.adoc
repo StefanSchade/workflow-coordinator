@@ -1,0 +1,240 @@
+ifndef::assembled[]
+= WFC Operator Manual -- Running Claude on API billing
+:operator-docs: ../..
+
+Authority:: informative
+Updated::   2026-12-08
+Owns::      The operating procedure for Claude phases billed to an Anthropic API key (`access: api_key`): preparation, selection, the cap, what WFC checks and records, the refusals and the limits. The decisions and the remaining live qualification stay in the feature record.
+endif::[]
+
+[[api-billing]]
+== Running Claude on API billing
+
+A Claude phase can run on regularly billed Anthropic API access instead of
+the subscription login of the installed Claude Code CLI. The choice is a
+per-phase execution field, `access`, beside `adapter`, `model` and
+`reasoning`; the harness stays the same Claude Code CLI with the same flags,
+tools, system prompt and sandbox. The capability is in the Runtime after
+`0.1.0b3` and not yet in a release
+(link:{operator-docs}/release_notes/release_notes.adoc[release notes]).
+*It is available under `boundary: direct` only*; the `bubblewrap` path is a
+later slice. The design, its decisions and the open live qualification are in
+link:{operator-docs}/backlog/FTR-WFC-ANTHROPIC-API-ADAPTER.adoc[the feature
+record].
+
+An API-billed phase is a billing decision of the human who authorizes the
+Run. `wfc plan` and `wfc run` show it before authorization, so it is never a
+surprise.
+
+[[api-billing-preparation]]
+=== Preparation
+
+. In the Anthropic Console, create a dedicated workspace for WFC with a
+  monthly *spend limit*, and an API key in that workspace. The workspace
+  limit is the only hard spend guarantee (see <<api-billing-limits>>).
+. Store the key in a regular file of mode `0600` (or `0400`), owned by you,
+  outside every repository, Run state, work area and temporary directory, for
+  example `~/.config/wfc-secrets/anthropic.key` in a `0700` directory. Do not
+  reach it through a symbolic link.
+. In the shell that runs `wfc run` and `wfc resume`, and only there, export
+  the file's *path*:
++
+[source,shell]
+----
+export WFC_ANTHROPIC_API_KEY_FILE="$HOME/.config/wfc-secrets/anthropic.key"
+----
++
+WFC reads the variable and the file's metadata, never the file's content,
+and never passes the variable to the provider.
+. Never export the key itself as `ANTHROPIC_API_KEY` (or any other
+  `ANTHROPIC_*` credential) in that shell or in the shell of the Level-1
+  Claude session: Claude Code prefers it over every other credential, so the
+  Level-1 session's own calls would be billed to it too, and WFC refuses it in
+  `WFC_CLAUDE_EXTRA_ENV_NAMES` anyway
+  (link:{operator-docs}/operator_manual/ch03_running/01_preparation.adoc[Run
+  preparation]).
+
+*Stray credentials.* A Claude Code login can silently be replaced by another
+credential the CLI prefers: an `apiKeyHelper` in managed settings, an API key
+a Console login saved, or, under `direct`, an `ant` profile in
+`~/.config/anthropic` to which an expired claude.ai login falls back. WFC
+checks the effective method before every dispatch (below), but a credential
+that appears *during* a Hop is caught only at the next one. The operating
+rule: no `ant` profile and no saved Console key on a host that runs WFC.
+
+[[api-billing-selection]]
+=== Selecting API billing for a phase
+
+`access` and `max_budget_usd` travel through the same four layers as the other
+binding fields (`default_execution`, `--execution-default`,
+`phase_execution.PHASE`, `--execution-override PHASE.FIELD=VALUE`, lowest
+first, field by field). Unnamed by every layer, `access` is `subscription`,
+shown with the source `wfc:default`.
+
+[source,yaml]
+----
+schema_version: 2
+default_execution: {adapter: claude_cli, model: YOUR_MODEL, reasoning: medium}
+phase_execution:
+  implement: {access: api_key, max_budget_usd: "0.50"}
+----
+
+or, for one Run, on the command line of both `wfc plan` and `wfc run`:
+
+[source,shell]
+----
+--execution-override implement.access=api_key --execution-override implement.max_budget_usd=0.50
+----
+
+* `max_budget_usd` is *required* for an `api_key` phase and *refused* for a
+  `subscription` phase, including a Run-wide cap that reaches a phase moved
+  back to `subscription`: name the cap per phase in that case.
+* The cap is a plain positive decimal (`0.50`, `2`): no sign, exponent or
+  grouping. WFC passes the exact text to `--max-budget-usd`; quote it in YAML
+  to keep a spelling such as `1.00`, which YAML would otherwise read as `1.0`.
+* `access: api_key` is refused for `codex_cli` and, until the `bubblewrap`
+  slice, under `boundary: bubblewrap`.
+* The execution envelope pins `access` and `max_budget_usd` for each `api_key`
+  phase. An envelope whose phases are all `subscription` carries neither key
+  and keeps exactly the bytes and digest it had before these fields existed.
+  `wfc resume` refuses a changed value through the envelope digest, as for
+  every binding field: a changed selection needs a new authorization.
+
+`wfc plan` and the `wfc run` authorization ritual print, per phase,
+`access=... [LAYER]` and, for an API phase, `max_budget_usd=... [LAYER]`,
+followed by one `API billing:` line that names every API-billed phase with its
+cap and restates the limits. The `wfc run` pre-launch check also admits the
+key file (below) before the Commission commit.
+
+[[api-billing-dispatch]]
+=== What happens at every dispatch
+
+. *The key file is admitted by its metadata.* The engine reads
+  `WFC_ANTHROPIC_API_KEY_FILE` once per Hop and refuses by name, before
+  anything is created or charged: the variable unset or empty; a path that is
+  not absolute and normalized, or that is reached through a symbolic link; not
+  a regular file; not owned by you; any group or other permission bit set; not
+  readable by its owner; inside the repository, the Run state, the provider
+  channel, the Coordinator's `TMPDIR`, a work-area root, or overlapping a
+  declared development resource. The refusal names the variable, never the
+  path.
+. *The generated Claude settings gain the helper and the denial.* The
+  invocation's settings file in the provider channel gets
+  `"apiKeyHelper": "cat -- PATH"`, the path joins the sandbox's
+  `filesystem.denyRead`, and a `sandbox.credentials.files` entry with
+  `mode: deny` names it. The Claude CLI runs the helper in its own process;
+  WFC never does. The argv gains `--max-budget-usd CAP`; nothing else changes
+  (no `--bare`).
+. *The effective authentication method is checked.* Before *every* Claude
+  dispatch, in both access modes, WFC runs the CLI's own `claude --restricted
+  --settings SETTINGS auth status --json` with the provider's executable,
+  environment and working directory. It makes no request. An `api_key` phase
+  needs `authMethod` `api_key_helper` *and* `apiKeySource` `apiKeyHelper`; a
+  `subscription` phase needs `authMethod` `claude.ai`. Anything else -- another
+  method, an `ANTHROPIC_API_KEY` outranking the helper, unparsable output, a
+  non-zero exit or a hang beyond 20 seconds -- is a refusal before the
+  provider starts; no Hop is charged. Under `bubblewrap` the check would have
+  to run inside the view; until that slice it is recorded as not run, and
+  only `subscription` phases reach `bubblewrap`.
+. *After the provider exits* the retained settings in the provider channel
+  are rewritten with the marker `<WFC_ANTHROPIC_API_KEY_FILE>` in place of the
+  path, so the archive never holds it.
+
+[[api-billing-records]]
+=== What WFC records
+
+* `provider-access.json` in the Run state, one record per Claude invocation:
+  the phase, the intended `access`, for an API phase the cap and that a key
+  file was admitted, and the checked `authMethod`/`apiKeySource` as enum
+  values (an unknown value is recorded as `unrecognized`). Never a path, a key
+  or the CLI's output. The archive copies it; `audit.json` projects it as the
+  `access` section and `wfc report` prints one `access` line per Hop, for
+  example `access H001 implement api_key cap USD 0.50 auth
+  api_key_helper/apiKeyHelper (matched)`.
+* The Hop's execution evidence carries `access` and `max_budget_usd` for an
+  API phase; a subscription Hop's evidence keeps exactly its previous keys.
+* *Key-shaped strings are redacted.* Before WFC persists the bounded stdout
+  and stderr tails of a failed invocation, every string with the shape of an
+  Anthropic key (`sk-ant-` followed by at least 20 key characters) is replaced
+  by `[redacted: Anthropic key shape]` and the count is recorded as
+  `key_shapes_redacted`, never the string. WFC never knows the key; the check
+  is by shape only.
+* *The archive guard.* `wfc archive` refuses an Attempt whose copied files
+  still contain such a string, or whose retained Claude settings still name a
+  key file (a provider that ended before WFC could redact them).
+
+Usage figures, cost estimates and the access dimension of the usage report
+are a later slice; until then the Console is the only place that shows what a
+Run cost.
+
+[[api-billing-refusals]]
+=== Refusals and their meaning
+
+[cols="3,4",options="header"]
+|===
+|Message (abridged) |Meaning and what to do
+
+|`execution binding for phase P: access api_key requires max_budget_usd`
+|State the per-invocation cap for that phase.
+
+|`... max_budget_usd is set but access is subscription`
+|A cap reached a subscription phase, often through a Run-wide default; name
+the cap per API phase instead.
+
+|`... access api_key is available for the claude_cli adapter only`
+|Codex has no API access mode in WFC.
+
+|`... access api_key is not available under boundary: bubblewrap yet`
+|Use `boundary: direct` for this Run, or `access: subscription`.
+
+|`the API key file is refused: WFC_ANTHROPIC_API_KEY_FILE ...` (`wfc run`,
+`refused_prelaunch`) or `the API access is refused for phase P: ...` (at
+dispatch)
+|The variable is unset, or the file fails one of the metadata checks above;
+the message names which. Fix the file or the export and resume.
+
+|`the Claude CLI's effective authentication does not match access A: expected
+..., found ...; nothing was started or charged`
+|The CLI would use another credential than the phase selected: for an API
+phase, typically an `ANTHROPIC_API_KEY` in the environment or managed
+settings; for a subscription phase, a helper or key that outranks the login,
+or no login at all. Remove the stray credential, then `wfc resume`.
+
+|`wfc archive`: `privacy guard refused the archive: ... contains an
+Anthropic-key-shaped string` or `... still names an API key file`
+|A raw file holds a key-shaped string, or an interrupted invocation left its
+settings unredacted. Inspect the named file; replace the path by
+`<WFC_ANTHROPIC_API_KEY_FILE>` in the settings, or remove the leaked string,
+then archive again.
+|===
+
+[[api-billing-limits]]
+=== Limits
+
+* *The cap is no Run budget.* `--max-budget-usd` stops one invocation once the
+  CLI's own *estimate* reaches it; spend can overshoot, and the caps of
+  several Hops add up. The Run's Hop limit times the cap is only an
+  estimate-based bound. *The only hard spend guarantee is the Console
+  workspace's spend limit.*
+* *`direct` only for now.* Under `direct` the provider runs with your user
+  rights; the key file is denied to agent commands only by Claude Code's own
+  sandbox. If the engine is killed while a provider runs, the CLI keeps
+  running, and spending, until it finishes.
+* A login or credential change *during* a Hop is caught at the next dispatch
+  only.
+* An invalid or revoked key, an exhausted credit or a reached spend limit is
+  not visible to the pre-dispatch check (it makes no request); the Hop fails
+  as a provider failure and is charged as a Hop.
+
+*Assumptions, needs live qualification (L2).* Observed on Claude Code
+`2.1.322` by the operator so far: the helper outranks the subscription login,
+a failing helper does not fall back to it, the helper works under WFC's
+generated sandbox settings under `direct` with the key file below the denied
+home directory, and `auth status` reports the effective method for inline
+settings. *Not yet verified by any run*, and therefore not guaranteed:
+
+* that agent-executed commands cannot read the key file;
+* that this CLI version accepts and enforces `sandbox.credentials.files` with
+  `mode: deny`;
+* that `auth status` honours a settings *file* path as it does inline settings;
+* how `--max-budget-usd` stops an invocation in practice.

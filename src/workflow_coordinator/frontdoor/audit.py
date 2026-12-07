@@ -4,8 +4,11 @@
 run already copied and verified (``manifest.json``, ``run/operator-plan.json``,
 ``run/operator-summary.json``, ``run/checkouts/<id>/run.json``,
 ``run/checkouts/<id>/execution-evidence.json``, and, only for a Run that
-declared development resources, ``run/checkouts/<id>/development-resources.json``).
-Every field of the result is
+declared development resources, ``run/checkouts/<id>/development-resources.json``,
+and, only for a Run that dispatched Claude, ``run/checkouts/<id>/provider-access.json``).
+Before projecting, every copied raw file is checked for an Anthropic-key
+shape and an unredacted API key file in retained Claude settings
+(``_guard_raw_credentials``). Every field of the result is
 read from an explicit, named source key by an explicit allow-list -- there is
 no copy-and-scrub of any source object. A field whose source file or key is
 absent is omitted or set to ``null`` and the omission is named in ``limits``;
@@ -29,7 +32,11 @@ import tempfile
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from ..api_access import REDACTED_KEY_FILE, contains_key_shape, settings_name_a_key_file
+
 _RAW_RETENTION_CHOICES = ("local", "commit", "discard")
+# The provider-channel file an ``api_key`` launch's helper is written into.
+CLAUDE_SETTINGS_NAME = "claude-closed-settings.json"
 
 SCHEMA = "wfc.audit/1"
 
@@ -105,7 +112,18 @@ _RAW_FILE_KEYS = frozenset({"path", "sha256", "bytes"})
 _RAW_KEYS = frozenset({"retention", "manifest_sha256", "files"})
 _TOP_KEYS = frozenset({
     "schema", "attempt_id", "run", "governance", "hops", "findings",
-    "anomaly_count", "lifecycle", "raw", "limits", "usage", "development",
+    "anomaly_count", "lifecycle", "raw", "limits", "usage", "development", "access",
+})
+# S2 of FTR-WFC-ANTHROPIC-API-ADAPTER: one Claude invocation's intended access
+# and its checked effective authentication, from ``provider-access.json``.
+# Enum values and the cap only; the record never holds a path or a key.
+_ACCESS_KEYS = frozenset({
+    "invocation_id", "hop_id", "phase", "adapter", "boundary", "access", "max_budget_usd",
+    "key_file", "authentication",
+})
+_AUTHENTICATION_KEYS = frozenset({
+    "expected_auth_method", "expected_api_key_source", "auth_method", "api_key_source", "outcome",
+    "reason",
 })
 # S6 of FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION: one invocation's resolved
 # development resources, projected structurally. The resolved host paths and
@@ -629,6 +647,32 @@ def _build_development_section(development_doc: dict | None) -> list[dict] | Non
     return entries
 
 
+def _build_access_section(access_doc: dict | None) -> list[dict] | None:
+    """One entry per recorded Claude invocation of ``provider-access.json``,
+    or ``None`` when the Run recorded none -- so an archive without the file
+    reprojects byte-identically to before S2."""
+
+    if access_doc is None:
+        return None
+    entries = []
+    for record in access_doc.get("records") or []:
+        if not isinstance(record, Mapping):
+            continue
+        raw = record.get("authentication") if isinstance(record.get("authentication"), Mapping) else {}
+        authentication = {key: raw[key] for key in sorted(_AUTHENTICATION_KEYS) if key in raw}
+        entry = {
+            key: record.get(key)
+            for key in ("invocation_id", "hop_id", "phase", "adapter", "boundary", "access")
+        }
+        for key in ("max_budget_usd", "key_file"):
+            if key in record:
+                entry[key] = record.get(key)
+        entry["authentication"] = authentication
+        _assert_keys(entry, _ACCESS_KEYS, context="access entry")
+        entries.append(entry)
+    return entries
+
+
 def _build_findings_section(run_doc: dict) -> list[dict]:
     findings_section = []
     for finding in run_doc.get("findings", []) or []:
@@ -719,6 +763,28 @@ def _string_violation(
     return _whole_component_or_token_match(value, private_tokens)
 
 
+def _guard_raw_credentials(attempt_dir: Path, copied: frozenset[str]) -> None:
+    """Refuse an archive whose copied raw files still hold an Anthropic-key
+    shape, or a retained Claude settings document that still names an API
+    key file (S2 of FTR-WFC-ANTHROPIC-API-ADAPTER). Value-agnostic: WFC never
+    knows a key; it recognizes the shape and the unredacted helper only."""
+
+    for relpath in sorted(copied):
+        path = attempt_dir / relpath
+        if not path.is_file():
+            continue
+        data = path.read_bytes()
+        if contains_key_shape(data):
+            raise ProjectionError(
+                f"privacy guard refused the archive: {relpath} contains an Anthropic-key-shaped string")
+        if _basename(relpath) == CLAUDE_SETTINGS_NAME and settings_name_a_key_file(
+                data.decode("utf-8", errors="replace")):
+            raise ProjectionError(
+                f"privacy guard refused the archive: {relpath} still names an API key file (its "
+                "provider ended before WFC redacted it); replace the path by "
+                f"{REDACTED_KEY_FILE} in that file, then archive again")
+
+
 def _guard_privacy(
     value: Any, path: str, private_strings: Sequence[str], private_tokens: Sequence[str] = (),
 ) -> None:
@@ -786,6 +852,10 @@ def project_audit(
     development_doc = _read_copied_json(
         attempt_dir, f"run/checkouts/{checkout_id}/development-resources.json", copied,
     )
+    access_doc = _read_copied_json(
+        attempt_dir, f"run/checkouts/{checkout_id}/provider-access.json", copied,
+    )
+    _guard_raw_credentials(attempt_dir, copied)
 
     run_section = _build_run_section(run_doc, summary_doc, limits)
     governance_section = _build_governance_section(plan_doc, run_doc, limits)
@@ -824,6 +894,9 @@ def project_audit(
     development_section = _build_development_section(development_doc)
     if development_section is not None:
         audit["development"] = development_section
+    access_section = _build_access_section(access_doc)
+    if access_section is not None:
+        audit["access"] = access_section
     _assert_keys(audit, _TOP_KEYS, context="audit document")
 
     _guard_privacy(

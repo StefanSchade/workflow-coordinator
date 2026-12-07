@@ -713,3 +713,94 @@ def test_the_wfc_self_development_settings_add_reading_the_resources_and_nothing
         "RUFF_CACHE_DIR": f"{work}/ruff-cache",
     }
     assert golden["environment"]["PATH"].startswith("<root>/home/repo-scratch/venv/bin:")
+
+
+# -- S2 of FTR-WFC-ANTHROPIC-API-ADAPTER: the api_key launch under direct ----
+#
+# A section of its own, ``api_key``: the undeclared, declared and
+# self-development entries above are untouched, and every Claude launch
+# without ``access: api_key`` is still compared against them unchanged.
+
+class _ProbeRecorder(_Recorder):
+    """Stands in for ``subprocess`` and answers the pre-dispatch probe as the
+    CLI does for a helper in the launch's settings; records the settings each
+    call was handed."""
+
+    DEVNULL = subprocess.DEVNULL
+
+    def Popen(self, argv, **kwargs):  # noqa: N802 -- mirrors subprocess.Popen
+        argv = tuple(argv)
+        settings = json.loads(Path(argv[argv.index("--settings") + 1]).read_text())
+        self.calls.append((argv, kwargs, settings))
+        answer = json.dumps({"authMethod": "api_key_helper", "apiKeySource": "apiKeyHelper"}) if "auth" in argv else ""
+        return types.SimpleNamespace(pid=0, returncode=0, communicate=lambda *a, **k: (answer, ""))
+
+
+def capture_api_key_launch(root: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
+    paths = _layout(root)
+    _isolate(monkeypatch, paths)
+    key = root / "secrets" / "anthropic.key"
+    key.parent.mkdir()
+    key.write_text("synthetic, never read\n")
+    key.chmod(0o600)
+    recorder = _ProbeRecorder()
+    monkeypatch.setattr(claude_adapter_module, "subprocess", recorder)
+    ClaudeCliAdapter(paths["channel"], model="claude-model", reasoning_effort="high",
+                     executable=str(paths["provider"]), boundary=_adapter_grant("claude_cli", "direct", paths),
+                     access="api_key", max_budget_usd="0.50", api_key_file=key).execute(_request(paths["repo"]))
+    [(probe, probe_kwargs, probe_settings), (argv, kwargs, settings)] = recorder.calls
+    assert probe_kwargs["env"] == kwargs["env"] and probe_kwargs["cwd"] == kwargs["cwd"]
+    assert probe_settings == settings
+    request = _request(paths["repo"])
+    schema = json.dumps(structured_result_envelope_schema(
+        request.invocation, request.contract_version, request.result_contract_kind,
+        permitted_routes=request.permitted_routes, finding_authority=request.finding_authority,
+    ), separators=(",", ":"), sort_keys=True)
+    retained = (paths["channel"] / "claude-closed-settings.json").read_text()
+    return {
+        "probe_argv": [_text(item, root) for item in probe],
+        "argv": _normalized_argv(argv, root, schema=schema),
+        "cwd": _text(str(kwargs["cwd"]), root),
+        "environment": {name: _text(value, root) for name, value in kwargs["env"].items()},
+        "pass_fds": list(kwargs["pass_fds"]),
+        "settings": json.loads(_text(json.dumps(settings), root)),
+        "retained_settings": json.loads(_text(retained, root)),
+    }
+
+
+def _api_key_golden() -> dict:
+    return {key: value for key, value in _golden()["api_key"]["claude_cli/direct"].items() if key != "_note"}
+
+
+def test_the_api_key_launch_matches_the_golden(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    captured = capture_api_key_launch(tmp_path, monkeypatch)
+    assert captured == _api_key_golden()
+    assert list(captured["environment"]) == list(_api_key_golden()["environment"])
+    assert tuple(_golden()["api_key"]) == ("_note", "claude_cli/direct")
+
+
+def test_the_api_key_launch_differs_from_the_subscription_launch_only_by_the_cap_helper_and_denial():
+    """D4(a): the same flags, tools, system prompt and environment as a
+    subscription phase -- no ``--bare`` -- plus ``--max-budget-usd`` before
+    the prompt, the helper and the key path's read denial; the retained
+    settings name the redaction marker instead of the path. Assumption,
+    needs live qualification (L2): that the CLI enforces
+    ``sandbox.credentials.files``."""
+    api = _api_key_golden()
+    plain = _adapter_golden("claude_cli/direct")
+    assert api["argv"][:-1] == plain["argv"][:-1] + ["--max-budget-usd", "0.50"]
+    assert api["argv"][-1] == plain["argv"][-1] and "--bare" not in api["argv"]
+    assert api["environment"] == plain["environment"] and api["cwd"] == plain["cwd"]
+    assert api["probe_argv"] == [
+        "<root>/host/bin/provider", "--restricted", "--settings", "<root>/channel/claude-closed-settings.json",
+        "auth", "status", "--json"]
+    key = "<root>/secrets/anthropic.key"
+    expected = json.loads(json.dumps(plain["settings"]))
+    expected["apiKeyHelper"] = f"cat -- {key}"
+    expected["sandbox"]["filesystem"]["denyRead"] = ["~/", key]
+    expected["sandbox"]["credentials"] = {"files": [{"path": key, "mode": "deny"}]}
+    assert api["settings"] == expected
+    retained = json.loads(json.dumps(expected).replace(key, "<WFC_ANTHROPIC_API_KEY_FILE>").replace(
+        "cat -- <WFC_ANTHROPIC_API_KEY_FILE>", "cat -- '<WFC_ANTHROPIC_API_KEY_FILE>'"))
+    assert api["retained_settings"] == retained
+    assert not any(name.startswith(("ANTHROPIC_", "WFC_ANTHROPIC_")) for name in api["environment"])

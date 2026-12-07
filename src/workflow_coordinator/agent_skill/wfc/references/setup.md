@@ -183,6 +183,15 @@ beats `--execution-default`, so moving a Run to another adapter needs an
 and wrappers yourself. Read the effective bindings and their deciding layer in
 `wfc plan`, which `wfc run` reprints. WFC pins the envelope through launch and resume.
 
+**API billing.** A Claude phase's `access` is `subscription` (default) or
+`api_key`, which bills that phase per token to the key's Console organization
+and requires `max_budget_usd`, a per-invocation cap, not a Run budget. It is
+the human's billing decision: never select it yourself. The human exports
+`WFC_ANTHROPIC_API_KEY_FILE`, the path of a `0600` key file outside every
+repository, in the launch shell only; never read that file and never export
+`ANTHROPIC_API_KEY`. `wfc plan` shows access and cap per phase. `boundary:
+direct` only.
+
 ## Git identity and filters
 
 The trusted Git operations (Commission commit, candidate preservation, bounded

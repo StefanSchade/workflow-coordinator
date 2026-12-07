@@ -223,6 +223,25 @@ def build_report(audit: Mapping[str, Any], *, archive_ref: str | None = None) ->
         MECHANICAL_PREEMPTION_PREFIX
     )
 
+    # S2 of FTR-WFC-ANTHROPIC-API-ADAPTER: the access mode per Claude Hop and
+    # the checked authentication, carried over from the audit's enum-only
+    # projection; absent (and the report unchanged) for a Run without it.
+    access_report = None
+    if isinstance(audit.get("access"), list):
+        access_report = []
+        for entry in audit["access"]:
+            if not isinstance(entry, Mapping):
+                continue
+            authentication = entry.get("authentication")
+            authentication = authentication if isinstance(authentication, Mapping) else {}
+            access_report.append({
+                "hop_id": entry.get("hop_id"), "phase": entry.get("phase"), "access": entry.get("access"),
+                "max_budget_usd": entry.get("max_budget_usd"),
+                "auth_method": authentication.get("auth_method"),
+                "api_key_source": authentication.get("api_key_source"),
+                "check": authentication.get("outcome"),
+            })
+
     no_question = status == "awaiting_human" and run.get("human_question_present") is False
 
     # O10B: the audit's closed-enum projection of the Run's reconcile reason.
@@ -271,7 +290,7 @@ def build_report(audit: Mapping[str, Any], *, archive_ref: str | None = None) ->
         else:
             next_action = _NEXT_HUMAN_CHOICE.get(status, _UNKNOWN_NEXT_ACTION)
 
-    return {
+    report = {
         "schema": REPORT_SCHEMA,
         "attempt_id": audit.get("attempt_id"),
         "status": status,
@@ -295,6 +314,9 @@ def build_report(audit: Mapping[str, Any], *, archive_ref: str | None = None) ->
         "not_done": not_done,
         "usage": usage_report,
     }
+    if access_report is not None:
+        report["access"] = access_report
+    return report
 
 
 _USAGE_METRIC_LABELS = (
@@ -371,6 +393,16 @@ def render_report_text(report: Mapping[str, Any]) -> str:
         lines.append(f"usage total {_render_usage_metrics(usage['totals'])}")
         for role in sorted(usage["by_role"]):
             lines.append(f"usage role  {role}  {_render_usage_metrics(usage['by_role'][role])}")
+
+    for item in report.get("access") or []:
+        cap = f"  cap USD {item['max_budget_usd']}" if item.get("max_budget_usd") else ""
+        found = item.get("auth_method") or "not probed"
+        if item.get("api_key_source"):
+            found += f"/{item['api_key_source']}"
+        lines.append(
+            f"access      {item.get('hop_id')}  {item.get('phase')}  {item.get('access')}{cap}  "
+            f"auth {found} ({item.get('check')})"
+        )
 
     if report.get("archive_ref"):
         lines.append(f"archive     {report['archive_ref']}")

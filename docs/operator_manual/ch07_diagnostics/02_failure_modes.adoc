@@ -388,15 +388,66 @@ link:{operator-docs}/operator_manual/ch03_running/01_preparation.adoc[Run
 preparation], "Development resources".
 |Remove the name from `WFC_CLAUDE_EXTRA_ENV_NAMES` in the launch shell, or
 from the Consumer Config in a maintainer commit (which needs a new
-authorization). Claude runs use the CLI's own subscription login; until
-WFC's API-access slices land, WFC provides no way to run Claude on API
-billing, which is intended. A proxy previously passed as `ANTHROPIC_BASE_URL`
+authorization). Claude runs use the CLI's own subscription login unless a
+phase selects `access: api_key`, whose key reaches the CLI only through WFC's
+key-file helper
+(link:{operator-docs}/operator_manual/ch03_running/04_api_billing.adoc[Running
+Claude on API billing]). A proxy previously passed as `ANTHROPIC_BASE_URL`
 through `WFC_CLAUDE_EXTRA_ENV_NAMES` is refused as well.
 |Nothing is created, recorded or dispatched, and no Hop is charged, before
 such a refusal. WFC does not inspect the launch environment's own
 `ANTHROPIC_*` variables: it never copies them into the provider, but
 exporting `ANTHROPIC_API_KEY` in the shell that starts the Level-1 Claude
 session still affects that session's own calls.
+
+|`wfc plan`/`wfc run` refuses the execution binding of a phase: `access
+api_key requires max_budget_usd`, `max_budget_usd is set but access is
+subscription`, `access api_key is available for the claude_cli adapter only`
+or `access api_key is not available under boundary: bubblewrap yet`
+|The phase's `access` selection breaks one of its rules: an API-billed phase
+needs its per-invocation cap, a subscription phase takes none, Codex has no
+API access mode in WFC, and the `bubblewrap` API path is a later slice.
+|Correct the binding (per phase, or with `--execution-override`); see
+link:{operator-docs}/operator_manual/ch03_running/04_api_billing.adoc[Running
+Claude on API billing].
+|Refused at resolution, before authorization; a hand-authored envelope is held
+to the same rules when it is parsed and again at dispatch.
+
+|`wfc run` is `refused_prelaunch` with `the API key file is refused:
+WFC_ANTHROPIC_API_KEY_FILE ...`, or the dispatch frame refuses with `the API
+access is refused for phase PHASE: WFC_ANTHROPIC_API_KEY_FILE ...`
+|An `access: api_key` phase needs the variable to name a regular file of mode
+`0600`/`0400`, owned by you, not reached through a symbolic link and outside
+the repository, the Run state, the provider channel, the Coordinator's
+`TMPDIR`, the work-area roots and every declared development resource. The
+message names the failed check and the variable, never the path.
+|Fix the export in the launch shell, or move or `chmod` the file, then
+`wfc resume`.
+|WFC reads only the path and the file's metadata, never its content. Nothing is
+created, recorded or dispatched before the refusal.
+
+|A Hop stops before dispatch with `the Claude CLI's effective authentication
+does not match access ACCESS: expected ..., found ...; nothing was started or
+charged`
+|The pre-dispatch `claude auth status --json` check, run with the provider's
+own environment and settings, found another method: for an API phase an
+`ANTHROPIC_API_KEY` or other credential outranking the key file's helper, for
+a subscription phase a helper, key or token outranking the login, or no
+login; or the status command failed, printed nothing usable or hung (20 s).
+|Remove the stray credential (shell, managed settings, a Console login's
+saved key, an `ant` profile), or log the CLI in, then `wfc resume`.
+|The check makes no request, so an invalid or revoked key passes it and fails
+in the Hop. Under `bubblewrap` it is not run yet (recorded as `not_run`).
+
+|`wfc archive` refuses with `privacy guard refused the archive: PATH contains
+an Anthropic-key-shaped string` or `PATH still names an API key file`
+|A copied raw file holds a string with the shape of an Anthropic key
+(`sk-ant-` and at least 20 key characters), or an `api_key` invocation ended
+before WFC redacted its retained Claude settings.
+|Inspect the named file. Remove the leaked string, or replace the key path in
+the settings by `<WFC_ANTHROPIC_API_KEY_FILE>`, then archive again.
+|Provider tails are redacted before WFC persists them, with the count recorded
+as `key_shapes_redacted`; the guard is the backstop for everything else.
 
 |After a Hop, an authorized new file is missing and a note reads
 `execution boundary: authorized new file not created in the repository (...)`

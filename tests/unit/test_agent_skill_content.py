@@ -90,7 +90,13 @@ DEFAULT_REFERENCE_LINE_LIMIT = 225
 # 256 (who runs the gates and the development commands, scoping the tests and
 # fixtures that pin a digest, and the lockfile). Measured, not estimated.
 # stops-and-evidence.md stays inside the default bound, which is untouched.
-REFERENCE_LINE_LIMITS = {"setup.md": 274, "commission.md": 256}
+#
+# WI-API-S2-001 moves setup.md to 283: one paragraph of nine lines (with its
+# separating blank line) in *Execution bindings and adapters* for the `access`
+# field, its cap, the key-file variable and its never-read/never-export rules
+# (slice S2 of FTR-WFC-ANTHROPIC-API-ADAPTER). Measured, not estimated.
+# commission.md and the default bound are untouched.
+REFERENCE_LINE_LIMITS = {"setup.md": 283, "commission.md": 256}
 
 # One subcommand invoker per real CLI dispatch branch (``frontdoor/cli.py``),
 # so the drift guard runs each subcommand's own real argparse parser.
@@ -756,6 +762,16 @@ FIXES002_EVIDENCE_RECOVERY_TOTAL_ALLOWANCE = 48
 CDX_S8_SKILL_ALLOWANCE = 25
 CDX_S8_TOTAL_ALLOWANCE = 395
 
+# WI-API-S2-001: its own named allowance, the exact measured cost of the
+# minimum Level-1 guidance slice S2 of FTR-WFC-ANTHROPIC-API-ADAPTER adds.
+# references/setup.md (+80 words), one paragraph in *Execution bindings and
+# adapters*: the `access` field and its required per-invocation
+# `max_budget_usd` cap, that an API-billed phase is the human's billing
+# decision, the `WFC_ANTHROPIC_API_KEY_FILE` key-file rule with the
+# never-read and never-export rules, that `wfc plan` shows it, and `direct`
+# only. SKILL.md, commission.md and stops-and-evidence.md do not grow.
+API_S2_TOTAL_ALLOWANCE = 80
+
 LEVEL1_CHAPTER = (
     ROOT / "docs/operator_manual/ch10_level1_orchestration/01_operating_pattern.adoc"
 )
@@ -1014,6 +1030,7 @@ def test_skill_size_stays_inside_the_slice_skq_budget():
         + S4_EVIDENCE_RECOVERY_TOTAL_ALLOWANCE
         + FIXES002_EVIDENCE_RECOVERY_TOTAL_ALLOWANCE
         + CDX_S8_TOTAL_ALLOWANCE
+        + API_S2_TOTAL_ALLOWANCE
     ), total_words
 
 
@@ -1212,6 +1229,20 @@ def test_setup_states_phase_only_execution_selection_and_its_precedence():
     # No role-keyed binding example may survive in the skill.
     assert "default_execution:\n  worker:" not in section
     assert "ROLE.FIELD" not in _all_skill_text()
+
+
+def test_setup_states_the_api_billing_rules():
+    """Slice S2 of FTR-WFC-ANTHROPIC-API-ADAPTER: the minimum Level-1
+    guidance -- the field and its cap, that billing is the human's decision,
+    the key-file variable with the never-read and never-export rules, and
+    where the selection is shown."""
+    section = _setup_section("## Execution bindings and adapters")
+    assert "A Claude phase's `access` is `subscription` (default) or `api_key`" in section
+    assert "requires `max_budget_usd`, a per-invocation cap, not a Run budget" in section
+    assert "It is the human's billing decision: never select it yourself." in section
+    assert "exports `WFC_ANTHROPIC_API_KEY_FILE`" in section
+    assert "never read that file and never export `ANTHROPIC_API_KEY`" in section
+    assert "`wfc plan` shows access and cap per phase" in section
 
 
 def test_the_clarification_is_host_neutral():

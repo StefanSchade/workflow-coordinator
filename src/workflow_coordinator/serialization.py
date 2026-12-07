@@ -95,10 +95,34 @@ from .resource_plan import (
     DevelopmentEnvironmentError,
     development_environment_from_data,
 )
+from .api_access import (
+    ACCESS_API_KEY,
+    ACCESS_SUBSCRIPTION,
+    ApiAccessError,
+    check_access_selection,
+    max_budget_usd_value,
+)
+
+# The optional keys of a format-2 phase binding (S2 of
+# FTR-WFC-ANTHROPIC-API-ADAPTER); present only for an ``access: api_key``
+# phase, so an all-subscription envelope keeps its bytes.
+ACCESS_BINDING_KEYS = ("access", "max_budget_usd")
 
 
 class ValidationError(ValueError):
     """A deliberate fail-closed structured-data diagnostic."""
+
+
+def execution_binding_to_data(binding: ExecutionBinding) -> dict[str, str]:
+    """One binding as written in an envelope or a Run plan: the access keys
+    only for an ``api_key`` binding, so a subscription binding keeps the
+    exact three keys it always had."""
+
+    data = {"adapter": binding.adapter, "model": binding.model, "reasoning": binding.reasoning}
+    if binding.access == ACCESS_API_KEY:
+        data["access"] = binding.access
+        data["max_budget_usd"] = str(binding.max_budget_usd)
+    return data
 
 
 @dataclass(frozen=True)
@@ -1085,6 +1109,12 @@ def run_execution_configuration_from_yaml(text: str) -> RunExecutionConfiguratio
     Consumer Config declares one; its strict validation is
     ``resource_plan.development_environment_from_data``, and the digest stays
     the digest of the exact text, as for every envelope.
+
+    A format-2 phase binding may carry ``access`` and ``max_budget_usd``
+    (FTR-WFC-ANTHROPIC-API-ADAPTER, S2); absent, the phase is
+    ``subscription``. The selection rules of
+    ``api_access.check_access_selection`` apply here too, so a hand-authored
+    envelope cannot reach a dispatch the Front Door would have refused.
     """
 
     context = "Run execution configuration"
@@ -1114,16 +1144,29 @@ def run_execution_configuration_from_yaml(text: str) -> RunExecutionConfiguratio
             raw_binding,
             context=binding_context,
             required={"adapter", "model", "reasoning"},
+            optional=set(ACCESS_BINDING_KEYS) if version == 2 else set(),
         )
         adapter = _string(binding["adapter"], context=f"{binding_context}.adapter")
         if adapter not in {"codex_cli", "claude_cli"}:
             raise ValidationError(f"{binding_context}.adapter must be codex_cli or claude_cli")
+        access = _string(binding.get("access", ACCESS_SUBSCRIPTION), context=f"{binding_context}.access")
+        max_budget_usd = None
+        try:
+            if "max_budget_usd" in binding:
+                max_budget_usd = max_budget_usd_value(
+                    binding["max_budget_usd"], context=f"{binding_context}.max_budget_usd")
+            check_access_selection(adapter=adapter, access=access, max_budget_usd=max_budget_usd,
+                                   boundary=boundary, context=binding_context)
+        except ApiAccessError as error:
+            raise ValidationError(str(error)) from error
         resolved = ExecutionBinding(
             adapter=adapter,
             model=execution_binding_value(binding["model"], context=f"{binding_context}.model"),
             reasoning=execution_binding_value(
                 binding["reasoning"], context=f"{binding_context}.reasoning"
             ),
+            access=access,
+            max_budget_usd=max_budget_usd,
         )
         if version == 2:
             phase_bindings[execution_binding_value(name, context=f"{context}.{key} phase")] = resolved

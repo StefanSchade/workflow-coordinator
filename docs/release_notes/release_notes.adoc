@@ -129,11 +129,46 @@ Neither adapter ever copied them from your shell into the provider; that is
 now tested. *If you deliberately passed `ANTHROPIC_BASE_URL` (a proxy) or
 another selector through `WFC_CLAUDE_EXTRA_ENV_NAMES`, that Run is now
 refused* -- a deliberate change under the Beta rule; remove the name.
-Claude Runs use the CLI's own subscription login, and WFC provides no way to
-run Claude on API billing yet. Everything else, including every golden launch
-shape, is unchanged. See
+Claude Runs use the CLI's own subscription login unless a phase selects API
+billing through WFC's own key-file mechanism (next section). Everything else,
+including every golden launch shape, is unchanged. See
 link:../operator_manual/ch03_running/01_preparation.adoc[run preparation] and
 link:../backlog/FTR-WFC-ANTHROPIC-API-ADAPTER.adoc#current-gap[the record].
+
+[[b4-api-billing]]
+=== Claude phases on API billing, and an authentication check before every Claude Hop
+
+A Claude phase can now run on an Anthropic API key instead of the CLI's
+subscription login. Two optional execution-binding fields travel through the
+usual four layers: `access` (`subscription`, the default, or `api_key`) and
+`max_budget_usd`, the per-invocation cap an `api_key` phase requires (passed
+as `--max-budget-usd`). The operator exports `WFC_ANTHROPIC_API_KEY_FILE`, the
+path of a `0600` key file outside every repository, in the shell that runs
+`wfc`; WFC checks only the path and the file's metadata, never reads it, and
+the generated Claude settings name an `apiKeyHelper` that reads the file in
+the CLI's own process, with the path denied to agent commands. `wfc plan` and
+`wfc run` print the access mode and the cap per phase before authorization.
+Available under `boundary: direct` only; `access: api_key` is refused for
+Codex and under `bubblewrap` for now. An envelope whose phases are all
+`subscription` keeps its exact bytes and digest, and every subscription launch
+shape is unchanged. Usage figures and cost estimates per access mode are a
+later slice. See
+link:../operator_manual/ch03_running/04_api_billing.adoc[running Claude on API
+billing] and
+link:../backlog/FTR-WFC-ANTHROPIC-API-ADAPTER.adoc[the record], which lists
+what still needs live qualification (among others: that agent commands cannot
+read the key file, and how the cap stops an invocation).
+
+*Every Claude Hop, in both access modes, now first runs the CLI's own
+`auth status --json`* with the provider's environment and settings and is
+refused before dispatch, without charging the Hop, when the effective method
+does not match the phase: a subscription phase needs the claude.ai login, an
+API phase the key file's helper. The result is recorded per Hop in the new
+Run-state file `provider-access.json`, which the archive, `audit.json` (an
+optional `access` section) and `wfc report` (one `access` line per Hop) carry.
+Provider stdout and stderr tails are persisted with Anthropic-key-shaped
+strings redacted, and `wfc archive` refuses an Attempt that still contains
+one.
 
 [[b4-not-included]]
 === Not included
@@ -154,7 +189,8 @@ adopting it is the maintainer's decision.
 
 * *Nothing to do* if you declare nothing and use Claude: launches are
   byte-identical to before, except that agent-written ignored state inside a
-  writable grant now stops the Run.
+  writable grant now stops the Run and that every Claude Hop first checks the
+  CLI's effective authentication (see the Claude users note below).
 * *Codex users*: check whether your Codex Runs relied on an inherited
   variable, and declare it. Under `bubblewrap`, Codex now runs; read the S4b
   residual above before enabling it.
@@ -171,6 +207,14 @@ adopting it is the maintainer's decision.
 * *If `WFC_CLAUDE_EXTRA_ENV_NAMES` names an `ANTHROPIC_*` variable or
   `CLAUDE_CONFIG_DIR`* (for example a proxy's `ANTHROPIC_BASE_URL`), remove it:
   such a Run is now refused by name before dispatch.
+* *Claude users (breaking for one case)*: the pre-dispatch check refuses a
+  subscription phase whose CLI would not use the claude.ai login -- for
+  example a CLI logged in with a Console API key, an `apiKeyHelper` in
+  managed settings, or no login at all. Such a Run would have been billed per
+  token without a record; select `access: api_key` for it instead. A scripted
+  stand-in `claude` must now also answer `--settings FILE auth status --json`.
+* *A Runtime older than this one* refuses an execution envelope or Consumer
+  Config that names `access` or `max_budget_usd`.
 
 == 0.1.0b3 -- (released)
 

@@ -110,6 +110,11 @@ RUN_ROOT_ALLOW = [
 # resolved development resources (I-8), written by ``operator`` only and
 # present only for a Run whose Consumer Config declares them, so every other
 # Run archives exactly as before.
+#
+# ``provider-access.json`` (FTR-WFC-ANTHROPIC-API-ADAPTER S2) is one more such
+# leaf: the Coordinator's per-invocation record of a Claude Hop's intended
+# access and its checked authentication method (enum values and the cap,
+# never a path or a key), present only for a Run that dispatched Claude.
 CHECKOUT_ALLOW = [
     "checkpoint.json",
     "result-message.json",
@@ -120,6 +125,7 @@ CHECKOUT_ALLOW = [
     "usage.json",
     "hop-journal.jsonl",
     "development-resources.json",
+    "provider-access.json",
 ]
 
 # The per-invocation provider channel directory (<<channel>>): the three
