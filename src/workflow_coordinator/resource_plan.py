@@ -660,7 +660,15 @@ _INJECTION = ReservedClass.INJECTION
 # variables WFC_*, and the product knows none of them. Injection names
 # make a dynamic loader, a runtime or a shell load or run code the process did
 # not name itself; the composed environment reaches the provider process and
-# its shells, not only the consumer's tools.
+# its shells, not only the consumer's tools. `ANTHROPIC_*` and
+# `CLAUDE_CONFIG_DIR` are the Claude CLI's credential selectors (an API key, a
+# bearer token, a profile, an endpoint, another credential store): they decide
+# which billing path a Run is charged to, so they are provider-owned and
+# neither a consumer nor the operator's extra names may pass them
+# (`credential_selector_entry`); `WFC_ANTHROPIC_*` is Runtime control for the
+# API-access slices of FTR-WFC-ANTHROPIC-API-ADAPTER. Matching is
+# case-sensitive, as is the environment on Linux: `anthropic_api_key` is not a
+# selector the CLI reads.
 RESERVED_ENVIRONMENT_NAMES: tuple[ReservedName, ...] = (
     ReservedName("PATH", _WFC),
     ReservedName("HOME", _WFC),
@@ -671,7 +679,10 @@ RESERVED_ENVIRONMENT_NAMES: tuple[ReservedName, ...] = (
     ReservedName("WFC_CLAUDE_*", _CONTROL),
     ReservedName("WFC_PREPARE_*", _CONTROL),
     ReservedName("WFC_WORK_AREA_*", _CONTROL),
+    ReservedName("WFC_ANTHROPIC_*", _CONTROL),
     ReservedName("CLAUDE_CODE_*", ReservedClass.PROVIDER_OWNED, CLAUDE_CLI),
+    ReservedName("ANTHROPIC_*", ReservedClass.PROVIDER_OWNED, CLAUDE_CLI),
+    ReservedName("CLAUDE_CONFIG_DIR", ReservedClass.PROVIDER_OWNED, CLAUDE_CLI),
     ReservedName("CODEX_*", ReservedClass.PROVIDER_OWNED, CODEX_CLI),
     ReservedName("LD_*", _INJECTION),
     ReservedName("DYLD_*", _INJECTION),
@@ -714,16 +725,39 @@ def is_credential_name(name: str) -> bool:
     return any(word in _CREDENTIAL_WORDS for word in name.upper().split("_"))
 
 
+# The table entries that are the Claude CLI's credential selectors.
+CREDENTIAL_SELECTOR_PATTERNS = ("ANTHROPIC_*", "CLAUDE_CONFIG_DIR")
+
+
+def credential_selector_entry(name: str) -> ReservedName | None:
+    """The table entry when ``name`` is a Claude credential selector
+    (``ANTHROPIC_*``, ``CLAUDE_CONFIG_DIR``), else ``None``; case-sensitive."""
+    entry = reserved_entry(name)
+    return entry if entry is not None and entry.pattern in CREDENTIAL_SELECTOR_PATTERNS else None
+
+
+def _selector_reason(where: str) -> str:
+    """Why a credential selector is refused and what to do instead; ``where``
+    names the declaration the operator edits."""
+    return (
+        "it selects which credential or credential store the Claude CLI uses, and with it the billing "
+        "path of a Run (an API key or token bills per token instead of the subscription); WFC reserves "
+        f"it and provides no way to run Claude on API billing. Remove it from {where}: Claude runs use "
+        "the CLI's own subscription login")
+
+
 def validate_name(name: object) -> str:
     """``name`` if a consumer may declare it: the grammar
     ``[A-Z][A-Z0-9_]*`` and no reserved entry; else `EnvironmentNameError`.
-    Nothing calls this for a consumer before S6."""
+    Applies to every consumer variable and ``path_from`` name."""
     if not isinstance(name, str) or not CONSUMER_NAME_GRAMMAR.fullmatch(name):
         raise EnvironmentNameError(f"environment name {name!r} does not match [A-Z][A-Z0-9_]*")
     entry = reserved_entry(name)
     if entry is not None:
-        raise EnvironmentNameError(
-            f"environment name {name} is reserved ({entry.reserved_class.value}: {entry.pattern})")
+        message = f"environment name {name} is reserved ({entry.reserved_class.value}: {entry.pattern})"
+        if credential_selector_entry(name) is not None:
+            message += f": {_selector_reason('the development_environment declaration')}"
+        raise EnvironmentNameError(message)
     return name
 
 
@@ -751,19 +785,45 @@ def validate_adapter_environment_names(adapter: str, names: object) -> tuple[str
         entry = reserved_entry(name.upper())
         if entry is not None and not (
                 entry.reserved_class is ReservedClass.PROVIDER_OWNED and entry.owner == adapter):
-            raise EnvironmentNameError(
-                f"{adapter} declares the reserved name {name} ({entry.reserved_class.value}: {entry.pattern})")
+            message = f"{adapter} declares the reserved name {name} ({entry.reserved_class.value}: {entry.pattern})"
+            if credential_selector_entry(name.upper()) is not None:
+                message += f"; it is a credential selector that only {entry.owner} may declare"
+            raise EnvironmentNameError(message)
         if is_credential_name(name):
             raise EnvironmentNameError(f"{adapter} declares the credential-class name {name} (I-5)")
     return names
 
 
+def refuse_claude_extra_environment_selectors(names: tuple[str, ...]) -> None:
+    """Refuse by name every entry of ``WFC_CLAUDE_EXTRA_ENV_NAMES`` that is a
+    Claude credential selector (``ANTHROPIC_*``, ``CLAUDE_CONFIG_DIR``) or
+    Runtime control of the API-access slices (``WFC_ANTHROPIC_*``); other
+    entries are not judged here (`validate_claude_extra_environment_names`).
+    Case-sensitive, like the environment; an `EnvironmentNameError`."""
+    for name in names:
+        if not isinstance(name, str) or not _ENVIRONMENT_NAME.fullmatch(name):
+            continue
+        if credential_selector_entry(name) is not None:
+            raise EnvironmentNameError(
+                f"WFC_CLAUDE_EXTRA_ENV_NAMES names {name}, a Claude credential selector: "
+                f"{_selector_reason('WFC_CLAUDE_EXTRA_ENV_NAMES')}")
+        entry = reserved_entry(name)
+        if entry is not None and entry.pattern == "WFC_ANTHROPIC_*":
+            raise EnvironmentNameError(
+                f"WFC_CLAUDE_EXTRA_ENV_NAMES names {name}, which is reserved Runtime control "
+                f"({entry.pattern}) for WFC's own use and never reaches the provider; remove it from "
+                "WFC_CLAUDE_EXTRA_ENV_NAMES")
+
+
 def validate_claude_extra_environment_names(names: object) -> tuple[str, ...]:
     """``names`` if valid as ``WFC_CLAUDE_EXTRA_ENV_NAMES`` entries, under the
     rule that predates S3 and is kept for compatibility: the portable
-    grammar, no ``CLAUDE_CODE_*``, no scratch variable."""
+    grammar, no ``CLAUDE_CODE_*``, no scratch variable; and, by name, no
+    credential selector and no ``WFC_ANTHROPIC_*``
+    (`refuse_claude_extra_environment_selectors`)."""
     if not isinstance(names, tuple):
         raise EnvironmentNameError("Claude CLI extra environment names must be a tuple")
+    refuse_claude_extra_environment_selectors(names)
     for name in names:
         if (not isinstance(name, str) or not _ENVIRONMENT_NAME.fullmatch(name)
                 or name.startswith("CLAUDE_CODE_") or name in SCRATCH_ENVIRONMENT_NAMES):

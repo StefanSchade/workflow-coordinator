@@ -101,7 +101,7 @@ from .config import (
 from . import postrun, preservation
 from ..execution_boundary import BoundaryConfigurationError
 from ..execution_launcher import check_development_resources
-from ..operator import check_development_composition
+from ..operator import check_claude_credential_selectors, check_development_composition
 from ..resource_plan import ResourcePlanError, resolve_development_environment
 from .plan import boundary_scope_report, render_development_environment_lines, render_effective_execution_lines
 from .journal import (
@@ -462,6 +462,7 @@ def _authorize(inputs: RunInputs, checkout_dir: Path, journal: Journal) -> tuple
         inputs.announce(line)
     for line in render_development_environment_lines(envelope):
         inputs.announce(line)
+    refuse_credential_selectors_prelaunch(envelope.configuration)
     for line in development_prelaunch_lines(envelope.configuration, repository=inputs.repository,
                                             run_state=checkout_dir):
         inputs.announce(line)
@@ -581,6 +582,25 @@ def _refuse_unconstructible_initial_boundary(repository: Path, checkout_dir: Pat
         raise LifecycleError(report.refusal, classification="refused_prelaunch")
 
 
+def refuse_credential_selectors_prelaunch(
+    configuration, *, environ: Mapping[str, str] | None = None,
+) -> None:
+    """Refuse by name a Claude credential selector or ``WFC_ANTHROPIC_*`` name
+    in the launch environment's ``WFC_CLAUDE_EXTRA_ENV_NAMES`` when any phase
+    binds the Claude adapter (`operator.check_claude_credential_selectors`),
+    before authorization and before the Commission commit. A
+    ``refused_prelaunch`` ``LifecycleError`` naming the entry."""
+
+    environment = os.environ if environ is None else environ
+    for adapter in sorted({binding.adapter for binding in configuration.phase_bindings.values()}):
+        try:
+            check_claude_credential_selectors(adapter=adapter, environ=environment)
+        except ResourcePlanError as error:
+            raise LifecycleError(
+                f"the Claude provider environment is refused: {error}", classification="refused_prelaunch",
+            ) from error
+
+
 def development_prelaunch_lines(
     configuration, *, repository: Path, run_state: Path, environ: Mapping[str, str] | None = None,
 ) -> list[str]:
@@ -666,6 +686,7 @@ def _do_prelaunch(repository: Path, checkout_dir: Path, journal: Journal, author
     if engine_state_root.exists():
         raise LifecycleError("engine state root already exists", classification="refused_prelaunch")
     _refuse_unconstructible_initial_boundary(repository, checkout_dir, authorized)
+    refuse_credential_selectors_prelaunch(_pinned_configuration(checkout_dir, authorized))
     _refuse_unprovidable_development(repository, checkout_dir, authorized)
 
     return journal.append("prelaunch_passed", {

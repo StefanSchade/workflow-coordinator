@@ -111,6 +111,7 @@ from .resource_plan import (
     check_development_names,
     development_record,
     provider_state_required,
+    refuse_claude_extra_environment_selectors,
     resolve_development_environment,
     validate_provider_state_declaration,
     work_area_required,
@@ -234,6 +235,16 @@ def check_development_composition(
         raise ResourcePlanError(f"unknown adapter kind: {adapter!r}")
     check_development_names(development, adapter=adapter, mode=mode, declared_names=declared,
                             extra_names=extra, provider_state=state)
+
+
+def check_claude_credential_selectors(*, adapter: str, environ: Mapping[str, str]) -> None:
+    """Refuse by name a credential selector (``ANTHROPIC_*``,
+    ``CLAUDE_CONFIG_DIR``) or ``WFC_ANTHROPIC_*`` name in the ``environ``'s
+    ``WFC_CLAUDE_EXTRA_ENV_NAMES`` when ``adapter`` is Claude, so a Run never
+    starts on a credential or billing path WFC did not select. Other adapters
+    never read that variable. A `ResourcePlanError` naming the entry."""
+    if adapter == "claude_cli":
+        refuse_claude_extra_environment_selectors(launch_extra_environment_names(environ))
 
 
 def _sweep_work_areas(run_root: Path, run) -> None:
@@ -1687,6 +1698,13 @@ def run_serial_hops(
                     f"no admitted execution binding for phase {phase_key} ({workflow_role.value})"
                 ) from error
             run_root = checkout_state_root(state_root, association)
+            # A credential selector in the operator's extra names is refused
+            # by name here, before anything is created or charged.
+            try:
+                check_claude_credential_selectors(adapter=resolved_binding.adapter, environ=os.environ)
+            except ResourcePlanError as error:
+                raise OperatorPreflightError(
+                    f"the Claude provider environment is refused for phase {phase_key}: {error}") from error
             # Per-invocation, never per-checkout (F2): identity and
             # lifetime match this one invocation, so a Hop-N marker (or
             # any Hop-N state) can never be read back by Hop N+1. Grant
