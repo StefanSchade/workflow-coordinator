@@ -1,0 +1,250 @@
+= Anthropic API adapter slice S3 -- independent broad review
+
+Independent review of slice S3 (the API path under `boundary: bubblewrap`)
+as delivered by `WI-API-S3-001` `H001` (`93ad7acd`). The review measures it
+against the Commission task, the slice S3 entry, the section "Trust and
+execution boundary" and D1 to D7 of
+link:../../../backlog/FTR-WFC-ANTHROPIC-API-ADAPTER.adoc[FTR-WFC-ANTHROPIC-API-ADAPTER],
+the S2 foundation (link:api-s2-broad-review.adoc[its review]) and the
+operator records link:p0-probe-results.adoc[P0] and
+link:l1-live-check-results.adoc[L1]. This record changes no product code, no
+test and none of the reviewed documents.
+
+WorkItem:: `WI-API-S3-001`
+Run:: `RUN-ae218ca2811441c5a7b87af90adec7c6`
+Hop recorded here:: `H002` (broad review)
+Invocation:: `INV-99bbc53cce524307988a753a9573a665`
+Review base HEAD:: `93ad7acd2729e76737fba431b180b412e10ec84f`
+Under review:: the whole product of the slice against its pre-slice baseline
+`7c4783da` (the Coordinator's Commission commit): 22 files. Source:
+`api_access.py`, `claude_adapter.py`, `execution_launcher.py` (new
+`discard`), `frontdoor/config.py`, `operator.py`, `resource_plan.py`
+(docstring), `serialization.py`, the skill reference `setup.md`. Tests: one
+new `claude_cli/bubblewrap` entry in the `api_key` section of
+`tests/fixtures/launch_baseline/golden.json` with its tests in
+`test_launch_golden_baseline.py`, the extended `test_api_access.py`, the new
+real-`bwrap` test `tests/integration/test_api_key_bwrap.py` and a comment in
+`test_agent_skill_content.py`. Documentation: the Operator Manual
+(`04_api_billing`, `03_development_execution`, `01_preparation`,
+`02_boundaries`, `02_failure_modes`), the technical model
+(`04_persistence_adapters`), the release notes, the FTR and its `_open.adoc`
+card.
+Authority:: informative. This is a review record, not a contract. Finding
+state is dispositioned by the Coordinator; the labels N1 to N6 below are
+non-blocking observations of this record, not Finding identifiers.
+
+[[h002]]
+== Verdict -- `H002`, broad review: accept
+
+*Accept.* No blocking Finding. Every acceptance criterion of the task is met
+by the code and tests as read. The key file is the `api_key` phase's one
+read-only credential in the view, bound at its own path by the existing
+authentication-path mechanism. The subscription credential is not bound in
+that phase. The `auth status` probe runs through the provider's own launch
+plan and view for both access modes, and every refusal comes before the
+provider starts. Every existing golden entry is byte-identical; the only
+golden change is the added `api_key`/`claude_cli/bubblewrap` entry and its
+section note. The tests use stand-ins and fixture files only. The
+documentation, skill, release notes and FTR are in step, and every real-CLI
+behaviour is labelled for L2. Neither S4 nor S5 was started.
+
+*Evidence limitation, stated plainly:* this Hop ran no test. The sandbox has
+no `pytest`, and `bwrap` cannot create a user namespace inside it ("No
+permissions to create new namespace"), so the real-`bwrap` tests could not
+run here either. The only execution was importing the package from a
+`git archive` copy of HEAD in the scratch directory, with bytecode writing
+disabled; nothing ran inside the checkout. The `__pycache__` directories in
+the worktree predate this Hop (timestamps after `H001`'s gate run); this Hop
+created none. Everything below comes from reading code, tests and goldens.
+The Coordinator's `lint`, `docs-render` and full-suite gates are the
+authoritative evidence.
+
+[[acceptance]]
+== Acceptance criteria, one by one
+
+The S2 refusal is lifted and the key file bound::
+`check_access_selection` loses its `boundary` parameter and its `bubblewrap`
+refusal. That covers all three call sites: resolution
+(`frontdoor/config.py`), envelope parse (`serialization.py`) and the dispatch
+frame. In `run_serial_hops` the grant is derived with
+`authentication_path=_invocation_credential(api_key_file)`: for an `api_key`
+phase that is the admitted key file, otherwise
+`WFC_BOUNDARY_AUTHENTICATION_PATH` as before. This reuses
+`readable_host_paths` unchanged. `execution_boundary.build_argv` emits
+`--ro-bind PATH PATH` for it, and `resolve_resource_plan` derives a
+read-only, operator-origin `ResourceClass.CREDENTIAL` from it. A subscription
+phase takes exactly the pre-S3 expression, so its grant is unchanged.
+
+Validation of the view::
+The key file is validated as a "provider authentication path". It must lie
+outside the repository, the system roots and the generated system view
+(`/tmp` included), be disjoint from the provider channel, the external
+scratch (the work area), every provider-executable path and every
+development resource, and not overlap a second credential. The Run state,
+the Coordinator `TMPDIR`, the work-area roots and the subscription credential
+path are refused earlier, by S2's admission, which the frame now feeds with
+the subscription credential's path as well. A view-validation refusal
+replaces the path with `<WFC_ANTHROPIC_API_KEY_FILE>` and drops the chained
+cause (`from None` equivalent), so the path survives in neither the message
+nor `__cause__`. As a second check, the adapter refuses, before writing a
+file or starting a process, an `api_key` `bubblewrap` grant whose
+`readable_host_paths` is anything but exactly the key file (none, the
+subscription credential, or two credentials; all three tested).
+
+The view of an `api_key` phase equals the subscription view except for the credential::
+The new golden entry and
+`test_the_api_key_view_binds_the_key_file_instead_of_the_subscription_credential_and_is_otherwise_equal`
+pin this. The argv is the subscription argv with the credential path
+exchanged and `--max-budget-usd 0.50` added before the prompt. The key path
+appears exactly twice, as `--ro-bind` source and destination, and never as
+`--bind`. The subscription credential appears in neither the provider argv
+nor the probe argv. The environment (names and order), working directory and
+descriptors are the subscription launch's. The settings are the subscription
+settings plus the helper, the `denyRead` entry and
+`sandbox.credentials.files`, and the retained copy is redacted. `HOME`, the
+executable closure and the composed environment therefore do not differ. The
+possible need for a state location that the subscription credential's
+directory provided (for example `~/.claude`) is labelled as an L2 assumption
+in the manual, the FTR and the golden note.
+
+The probe through the same view::
+`_authentication_check` and the provider call both build their plan through
+`ClaudeCliAdapter._launch_plan`: the same grant (with the same work area),
+working directory, environment object and settings file. Only the command
+differs, and under `bubblewrap` each call gets its own started-signal pipe.
+`test_the_probe_launch_plan_is_the_providers_except_for_the_command`
+asserts `replace(probe, argv=..., status_fd=...) == provider` and that the
+environment is the same object. Under `bubblewrap`, the probe's write end is
+closed after spawn and its read end in a `finally`. A non-zero exit without
+an `exit-code` status counts as a `bwrap` setup failure and is a named
+refusal. The probe's staging is removed by the new
+`execution_launcher.discard` and never carried back (tested with a probe
+that writes into its staged view). The two-field rule is unchanged.
+`authentication_not_run` is removed, and the record comment keeps `not_run`
+readable for older Runs; the audit projection allow-lists keys, not values.
+
+Subscription behaviour byte-identical::
+No existing golden entry moved: the fixture diff touches only the `api_key`
+section, with one extended `_note` and one new entry.
+`test_the_subscription_probe_under_bubblewrap_moves_nothing_of_the_launch`
+runs a subscription adapter under `bubblewrap` with the probe on and
+compares the provider's argv, environment and settings with the unchanged
+`adapters/claude_cli/bubblewrap` golden. The probe is the one new process per
+Hop, documented in the manual, the technical model and the release notes as
+the task requires.
+
+Refusals before dispatch::
+Admission (unset variable, a key file in the Coordinator `TMPDIR`, a key
+file inside the subscription credential path), view validation, the adapter's
+grant check and a mismatching probe are each tested under `bubblewrap`. The
+tests assert no stand-in call (or only `auth`), no `dispatch.json`,
+`hop_used == 0` and no provider-channel directory where applicable.
+
+No key path in any envelope, record or archive::
+`test_a_bubblewrap_run_with_an_api_key_phase_records_both_and_leaks_nothing`
+runs a two-phase Run (`api_key` then `subscription`) through the real
+dispatch frame. Only `prepare` is replaced, by an unconfined launch; the
+view's own mechanics are Layer 2's. Each phase has the expected single
+credential. The probe precedes each provider call. The records hold enum
+values only. Neither the key path nor the sentinel content appears in Run
+state or in the archive copy, and the archive guard passes. No other place
+serializes `readable_host_paths`: `_binding_evidence` and the resource plan
+are not persisted.
+
+Environment composition unchanged::
+`compose_environment` is called exactly as before. The golden relation test
+and the I-5 test (`environment assignment ... names the credential path`)
+keep the key file out of every environment.
+
+Layer 2 with real `bwrap`::
+`tests/integration/test_api_key_bwrap.py` follows the existing pattern
+(module-level `skipif` on `bwrap`, the real adapter through
+`operator._WorkAreaScope`, `tmp_path` outside `/tmp` by the suite's
+`conftest`). It uses a stand-in `claude` committed into the fixture repository
+and fixture files only. The stand-in reads `--settings`, runs the
+`apiKeyHelper` inside the view and reports a digest, never the content. The
+tests assert: in an `api_key` phase the key is readable at its own path, an
+append fails with `EROFS`, the subscription credential and a fixture home,
+Run state and another checkout are absent, and `/tmp/s` is empty when the
+provider starts; in a `subscription` phase the credential is visible and the
+key file absent; a view without the phase's credential is refused by the
+probe. Because the stand-in answers `matched` only when it is confined and
+its credential is readable, a matched probe shows that the probe ran in the
+view.
+
+Documentation in step::
+The API billing page drops "direct only" and has a new `bubblewrap` section
+(what is bound, what is not, what is unchanged, which layer enforces what:
+the view guarantees absence, the provider sandbox the denial to agent
+commands) with the L2 assumptions. The CDX guarantees table gains two
+credential rows. The boundaries page, a stale preparation sentence, the
+failure modes, the technical model and the release notes (including the
+upgrade note that a stand-in must answer the probe under `bubblewrap` too)
+are consistent with the code. The skill sentence keeps its word and line
+count, so the budget constant is unchanged, with a comment saying why. The
+FTR marks S3 implemented and lists the four L2 assumptions the task names,
+plus the Q4 question and the subscription probe's login visibility. The card
+reads "awaiting independent review".
+
+Scope and withheld authority::
+No change to `.wfc/`, `pyproject.toml`, workflows, the provider port, the Hop
+journal, recovery, usage or cost accounting, or the timeout signal. No new
+dependency. No real CLI or credential appears in any test.
+
+[[simplicity]]
+== Simplicity and maintainability
+
+The slice reuses the existing single-credential mechanism instead of adding
+a new mount kind. The change in the frame is one expression
+(`_invocation_credential`), so validation, argv construction, the resource
+plan and I-5 apply without new code. Folding the plan construction of probe
+and provider into `_launch_plan` makes "the same view" true by construction
+rather than by a parallel copy. The adapter's grant check duplicates what
+the frame guarantees, but it guards an adapter built outside the frame, as
+S2's checks do, and it is one comparison. `discard` is a three-line
+counterpart of `finish`. Removing `authentication_not_run` removes a state.
+I see no materially simpler design with the same guarantees.
+
+[[observations]]
+== Non-blocking observations
+
+N1 -- Stale S1 refusal text::
+`resource_plan._selector_reason` still tells the operator that WFC "provides
+no way to run Claude on API billing". That has been untrue since S2. `H001`
+reported it and left it unchanged, because tests pin it and it lies outside
+the task's list. A later Commission could point the text to the API billing
+page.
+
+N2 -- The probe shares the provider's work area and direct writable binds::
+The probe runs in the provider's view with the same `/tmp/s` work area and
+the same directly bound writable directories. Only staged file grants are
+discarded. Anything the real CLI's `auth status` writes there (for example a
+temporary file under `TMPDIR`) would be visible to the provider. The work
+area is then fresh when the probe starts rather than when the provider
+starts. It stays exclusive to the invocation. The Layer 2 freshness assertion
+holds for the stand-in only. L2 could check that `/tmp/s` and the scope stay
+unchanged after a real probe.
+
+N3 -- Subscription Runs under `bubblewrap` now depend on the real probe::
+The task requires every subscription Hop under `bubblewrap` to probe first.
+If the real CLI inside the view does not report `claude.ai` from the bound
+`WFC_BOUNDARY_AUTHENTICATION_PATH` (for example because it also needs
+`~/.claude.json`), every such Hop is refused before dispatch. That fails
+closed, uncharged, and is labelled as an L2 assumption in the FTR and the
+release notes. Since this affects today's working subscription `bubblewrap`
+Runs, L2 should check it first.
+
+N4 -- The subscription credential stays on the key file's I-2 list::
+In an `api_key` phase, `WFC_BOUNDARY_AUTHENTICATION_PATH`, when set, is still
+protected: the key file and development resources must not overlap it, and
+the work-area scope protects it, although it is not bound. This is
+conservative, documented and harmless.
+
+N5 -- Golden note says "<root>/ambient" work area::
+The new entry shows the adapter-provisioned work area (no dispatch frame),
+like the existing subscription entry. The probe and provider vectors are
+equal up to `--` by the test, so the shared area is pinned as well.
+
+N6 -- Evidence limitation::
+See the verdict: neither `pytest` nor a usable `bwrap` was available to this
+Hop.
