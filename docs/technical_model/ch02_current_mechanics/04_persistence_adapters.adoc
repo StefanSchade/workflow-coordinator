@@ -223,21 +223,21 @@ environment, and the composition only reads its input.
 [[provider-access]]
 === Provider access of a Claude phase: subscription or API key
 
-Slice S2 of
+Slices S2 and S3 of
 link:{tech-docs}/backlog/FTR-WFC-ANTHROPIC-API-ADAPTER.adoc[the Anthropic API
-adapter record] adds a per-phase billing path to the existing `claude_cli`
-adapter; the deterministic decisions live in `api_access`, the effects at
-the existing boundaries.
+adapter record] add a per-phase billing path to the existing `claude_cli`
+adapter, in both boundary modes; the deterministic decisions live in
+`api_access`, the effects at the existing boundaries.
 
 * *Binding.* `ExecutionBinding` carries `access` (`subscription`, the default,
   or `api_key`) and `max_budget_usd`, the exact decimal text of the
   per-invocation cap. `frontdoor.config.resolve_execution` layers both like
   the other fields; an unnamed `access` is `subscription` with the source
   `wfc:default`. `api_access.check_access_selection` refuses a missing cap for
-  `api_key`, a cap for `subscription`, `api_key` with `codex_cli`, and
-  `api_key` under `bubblewrap` (until slice S3); the envelope parser applies the
-  same rules to a hand-authored envelope, and the dispatch frame re-checks the
-  boundary. Both keys enter a format-2 phase binding only for `api_key`
+  `api_key`, a cap for `subscription` and `api_key` with `codex_cli`; both
+  boundary modes admit `api_key` (S3). The envelope parser applies the
+  same rules to a hand-authored envelope, and the dispatch frame re-checks
+  them. Both keys enter a format-2 phase binding only for `api_key`
   (`serialization.execution_binding_to_data`, also used for the Run plan's
   `phase_bindings`), so an all-subscription envelope and plan keep their bytes.
 * *Key file.* The dispatch frame (`operator._admitted_api_key_file`) and the
@@ -247,8 +247,28 @@ the existing boundaries.
   user with no group or other bits and owner-readable, outside every location
   of `execution_launcher.development_resource_locations` (repository, Run
   state, provider channel, Coordinator `TMPDIR`, work-area roots, prepared
-  launch-environment file) and every development resource. The file is never
+  launch-environment file, the dispatch frame's subscription credential path
+  when set) and every development resource. The file is never
   opened; the refusal names the variable, never the path.
+* *The credential under `bubblewrap` (S3).* The dispatch frame derives the
+  grant with `operator._invocation_credential`: for an `api_key` phase the
+  admitted key file is the grant's one `readable_host_paths` entry, in place
+  of `WFC_BOUNDARY_AUTHENTICATION_PATH`, which is then neither needed nor
+  bound; for a `subscription` phase nothing changes. The existing
+  authentication-path mechanism binds it read-only at its own canonical path
+  (`execution_boundary.build_argv`), so the helper's path resolves in the
+  view, and `execution_boundary.validate` applies the existing checks of that
+  mount kind (outside the repository, the system roots and the generated
+  system view, disjoint from the provider channel, the work area, every
+  provider-executable path and every development resource). The frame's
+  refusal of such a validation names `api_access.REDACTED_KEY_FILE` instead
+  of the path. `resource_plan.resolve_resource_plan` describes it as the
+  invocation's `ResourceClass.CREDENTIAL`, never a development resource and
+  never in an environment (I-5). The adapter refuses, before anything is
+  written or started, an `api_key` launch under `bubblewrap` whose grant
+  binds anything but exactly its key file. Everything else of the view, the
+  composed environment and `HOME` is the subscription launch's; the launch
+  golden holds both entries.
 * *Launch.* For `api_key` the adapter adds `--max-budget-usd CAP` before the
   prompt and, to the generated settings, `apiKeyHelper` (`cat -- PATH`,
   shell-quoted), the path in `sandbox.filesystem.denyRead` and a
@@ -260,16 +280,22 @@ the existing boundaries.
 * *Effective authentication (D5(a)).* With `check_authentication` (set by the
   dispatch frame for every Claude Hop) or for any `api_key` adapter,
   `ClaudeCliAdapter.execute` runs `EXECUTABLE --restricted --settings SETTINGS
-  auth status --json` through the launch-plan seam with the provider's own
-  environment and working directory, 20 s timeout, before the provider starts,
-  and judges it by the two-field rule (`api_access.evaluate_authentication`):
+  auth status --json` before the provider starts, 20 s timeout, through the
+  provider's own launch plan (`ClaudeCliAdapter._launch_plan`, the one
+  construction of both calls): the same grant -- under `bubblewrap` the same
+  view, with its own started-signal pipe -- working directory, composed
+  environment and generated settings; only the command differs. A staged
+  view the probe used is dropped with `execution_launcher.discard`, never
+  carried back. It judges the output by the two-field rule
+  (`api_access.evaluate_authentication`):
   `api_key` needs `authMethod == api_key_helper` and `apiKeySource ==
   apiKeyHelper`, `subscription` needs `authMethod == claude.ai`. A mismatch,
-  unparsable output, a non-zero exit or a timeout raises
+  unparsable output, a non-zero exit, a timeout or a `bwrap` that failed
+  before the command ran (no `exit-code` status) raises
   `ClaudeAuthenticationRefused`, a `ClaudeCliError` and so an
   `ExecutionNotStartedError`: the dispatch marker is retired and no Hop is
-  charged. Under `bubblewrap` the probe would have to run in the view (slice
-  S3); it is recorded as `not_run`.
+  charged. Under `bubblewrap` the probe adds one short process per Claude Hop
+  for `subscription` phases too; the provider's launch is unchanged.
 * *Records.* The adapter hands each check to an observer the dispatch frame
   supplies, which appends one record per Claude invocation to the Run's
   `provider-access.json` (phase, adapter, boundary, intended access, for
@@ -289,7 +315,15 @@ the existing boundaries.
 Assumptions, needs live qualification (L2): that the Claude CLI accepts and
 enforces `sandbox.credentials.files`, so agent-executed commands cannot read
 the key file; that `auth status` honours a settings file path as observed for
-inline settings; and how `--max-budget-usd` stops an invocation. Observed on
+inline settings; how `--max-budget-usd` stops an invocation; and, under
+`bubblewrap`, that the real CLI starts in the view without the subscription
+credential (needing no state location its directory provided), runs the
+helper there, which reads the key file, and that `auth status` reports in
+the view what the provider's launch would use. The view guarantees only the
+absence of everything undeclared; the denial of the key file to agent
+commands is the provider sandbox's. Layer 2
+(`tests/integration/test_api_key_bwrap.py`) shows the mechanics with a
+stand-in, never the real CLI. Observed on
 Claude Code `2.1.322` (operator-reported): the helper outranks the
 subscription login, a failing helper does not fall back to it, and under
 `direct` it works with WFC's generated sandbox settings.

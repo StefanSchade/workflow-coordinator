@@ -22,7 +22,6 @@ from .api_access import (
     AUTHENTICATION_PROBE_TIMEOUT_SECONDS,
     AuthenticationCheck,
     api_key_settings,
-    authentication_not_run,
     evaluate_authentication,
     max_budget_usd_value,
     redact_key_file,
@@ -40,9 +39,11 @@ from .execution_launcher import (
     WORK_AREA_SHORT_ROOT,
     BoundaryGrant,
     LaunchPlan,
+    StartedSignal,
     close_started_signal_write_end,
     create_work_area,
     direct_grant,
+    discard,
     finish,
     open_started_signal,
     prepare,
@@ -249,16 +250,18 @@ class ClaudeCliAdapter:
     # modes (S7 for direct). None (the default) leaves the launch exactly as
     # before S6.
     development: DevelopmentPlan | None = None
-    # S2 of FTR-WFC-ANTHROPIC-API-ADAPTER. ``access`` is the phase's billing
-    # path; ``api_key`` adds the operator's key file (admitted by the
+    # S2 and S3 of FTR-WFC-ANTHROPIC-API-ADAPTER. ``access`` is the phase's
+    # billing path; ``api_key`` adds the operator's key file (admitted by the
     # dispatch frame from its metadata, never read here), the helper and the
-    # credential denial to the settings and ``--max-budget-usd`` to the argv,
-    # and is available under ``direct`` only until S3. The defaults leave
-    # the launch exactly as before S2.
+    # credential denial to the settings and ``--max-budget-usd`` to the argv.
+    # Under ``bubblewrap`` the grant must bind that key file, read-only at
+    # its own path, as its one credential (S3). The defaults leave the
+    # launch exactly as before S2.
     access: str = ACCESS_SUBSCRIPTION
     max_budget_usd: str | None = None
     api_key_file: Path | None = None
-    # D5(a): run the CLI's own ``auth status --json`` for this launch before
+    # D5(a): run the CLI's own ``auth status --json`` for this launch, through
+    # the provider's own launch plan (under ``bubblewrap`` its view), before
     # the provider starts and refuse a method that does not match ``access``
     # (always on for ``api_key``; the dispatch frame turns it on for every
     # Claude Hop). The observer receives each check, to record it per Hop.
@@ -306,35 +309,65 @@ class ClaudeCliAdapter:
         observed to honour the same settings inline."""
         return (self.executable, "--restricted", "--settings", str(settings), "auth", "status", "--json")
 
+    @staticmethod
+    def _launch_plan(
+        grant: BoundaryGrant, argv: tuple[str, ...], cwd: Path, environment: Mapping[str, str],
+        started_signal: StartedSignal | None,
+    ) -> LaunchPlan:
+        """The one launch-plan construction of the provider call and of the
+        pre-dispatch probe: the same grant (under ``bubblewrap`` the same
+        view), working directory and composed environment; only the command
+        and the started-signal pipe differ."""
+        return LaunchPlan(grant, argv, cwd, environment,
+                          status_fd=None if started_signal is None else started_signal.write_fd)
+
     def _authentication_check(
         self, grant: BoundaryGrant, settings: Path, cwd: Path, environment: Mapping[str, str],
     ) -> AuthenticationCheck:
-        """Run and judge the probe with the provider's own environment and
-        working directory, through the same launch-plan seam. Under
-        ``bubblewrap`` the probe would have to run inside the view, which is
-        slice S3: it is recorded as not run (no ``api_key`` phase reaches
-        ``bubblewrap`` before S3). The CLI's output is judged here and
-        never kept."""
-        if grant.mode != "direct":
-            return authentication_not_run(self.access, "the probe inside the bubblewrap view is slice S3")
-        prepared = prepare(LaunchPlan(grant, self.authentication_argv(settings), cwd, dict(environment)))
+        """Run and judge the probe through the provider's own launch plan, so
+        it observes what the provider will see: under ``bubblewrap`` inside
+        the same view, with its own started-signal pipe (S3). Nothing it
+        writes into a staged view is carried back. The CLI's output is
+        judged here and never kept. Assumption, needs live qualification
+        (L2): that the real CLI's status command runs inside the view and
+        reports there the method its ``-p`` launch would use."""
+        started_signal = open_started_signal() if grant.mode == BUBBLEWRAP else None
+        prepared = None
         try:
-            child = subprocess.Popen(
-                prepared.argv, cwd=prepared.cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE, text=True, start_new_session=True, env=prepared.environment,
-            )
-        except OSError:
-            return AuthenticationCheck(self.access, None, None, "refused", "the status command could not start")
-        timed_out = False
-        try:
-            stdout, _ = child.communicate(timeout=AUTHENTICATION_PROBE_TIMEOUT_SECONDS)
-        except subprocess.TimeoutExpired:
-            timed_out = True
-            with contextlib.suppress(OSError):
-                os.killpg(child.pid, signal.SIGKILL)
-            stdout, _ = child.communicate()
-        return evaluate_authentication(
-            self.access, stdout=stdout or "", returncode=child.returncode, timed_out=timed_out)
+            try:
+                prepared = prepare(self._launch_plan(
+                    grant, self.authentication_argv(settings), cwd, environment, started_signal))
+                child = subprocess.Popen(
+                    prepared.argv, cwd=prepared.cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE, text=True, start_new_session=True, env=prepared.environment,
+                    pass_fds=() if started_signal is None else (started_signal.write_fd,),
+                )
+            except OSError:
+                return AuthenticationCheck(self.access, None, None, "refused",
+                                           "the status command could not start")
+            finally:
+                if started_signal is not None:
+                    close_started_signal_write_end(started_signal)
+            timed_out = False
+            try:
+                stdout, _ = child.communicate(timeout=AUTHENTICATION_PROBE_TIMEOUT_SECONDS)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                with contextlib.suppress(OSError):
+                    os.killpg(child.pid, signal.SIGKILL)
+                stdout, _ = child.communicate()
+            if (started_signal is not None and not timed_out and child.returncode != 0
+                    and not provider_started(started_signal)):
+                # bwrap's own setup failed: the status command never ran.
+                return AuthenticationCheck(self.access, None, None, "refused",
+                                           "the status command could not start inside the bubblewrap view")
+            return evaluate_authentication(
+                self.access, stdout=stdout or "", returncode=child.returncode, timed_out=timed_out)
+        finally:
+            if started_signal is not None:
+                with contextlib.suppress(OSError):
+                    os.close(started_signal.read_fd)
+            discard(prepared)
 
     @staticmethod
     def _settings(
@@ -426,10 +459,14 @@ class ClaudeCliAdapter:
             if self.api_key_file is None:
                 raise ClaudeCliError(
                     "access api_key needs the key file admitted from WFC_ANTHROPIC_API_KEY_FILE")
-            if self.boundary is not None and self.boundary.mode != "direct":
+            if self.boundary is not None and self.boundary.mode != "direct" and tuple(
+                    Path(path) for path in self.boundary.readable_host_paths) != (Path(self.api_key_file),):
+                # S3: the key file replaces the subscription credential as the
+                # view's one read-only credential bind; anything else is refused
+                # before a file is written or a process started.
                 raise ClaudeCliError(
-                    "access api_key is not available under bubblewrap yet (slice S3 of "
-                    "FTR-WFC-ANTHROPIC-API-ADAPTER)")
+                    "access api_key under bubblewrap binds the admitted key file as the invocation's only "
+                    "credential; the grant binds another credential or a second one")
         tmp_dir = self._short_subprocess_tmp_dir(request)
         # The Coordinator's dispatch frame creates and removes the work area
         # and hands it over on the grant; only an adapter used outside that
@@ -488,7 +525,11 @@ class ClaudeCliAdapter:
                 if self.access == ACCESS_API_KEY:
                     # The helper reads the key file in the CLI's own process
                     # (L1: outside the sandbox that confines agent commands,
-                    # under direct); the path joins the read denials.
+                    # under direct); the path joins the read denials. Under
+                    # bubblewrap the view binds the file read-only at the same
+                    # path, so the settings are those of direct. Assumption,
+                    # needs live qualification (L2): that the helper runs and
+                    # reads the file inside the view.
                     generated = api_key_settings(generated, self.api_key_file)
                 atomic_write_json(settings, generated)
                 written_settings = generated
@@ -504,7 +545,7 @@ class ClaudeCliAdapter:
                         self.authentication_observer(request, check)
                     if check.outcome == "refused":
                         raise ClaudeAuthenticationRefused(check.refusal())
-                plan = LaunchPlan(
+                plan = self._launch_plan(
                     grant,
                     self.argv(
                         request,
@@ -513,7 +554,7 @@ class ClaudeCliAdapter:
                     ),
                     request.repository.resolve(),
                     environment,
-                    status_fd=None if started_signal is None else started_signal.write_fd,
+                    started_signal,
                 )
                 prepared = prepare(plan)
                 child = subprocess.Popen(

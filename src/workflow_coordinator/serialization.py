@@ -1156,7 +1156,7 @@ def run_execution_configuration_from_yaml(text: str) -> RunExecutionConfiguratio
                 max_budget_usd = max_budget_usd_value(
                     binding["max_budget_usd"], context=f"{binding_context}.max_budget_usd")
             check_access_selection(adapter=adapter, access=access, max_budget_usd=max_budget_usd,
-                                   boundary=boundary, context=binding_context)
+                                   context=binding_context)
         except ApiAccessError as error:
             raise ValidationError(str(error)) from error
         resolved = ExecutionBinding(

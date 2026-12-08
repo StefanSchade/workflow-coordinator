@@ -897,6 +897,14 @@ def finish(prepared: PreparedLaunch | None) -> tuple[str, ...]:
         execution_boundary.discard_staging(prepared.staging.root)
 
 
+def discard(prepared: PreparedLaunch | None) -> None:
+    """Call instead of `finish` for a launch whose writes are never wanted
+    -- the pre-dispatch authentication probe through the provider's own
+    view: the staging directory is removed and nothing is carried back."""
+    if prepared is not None and prepared.staging is not None:
+        execution_boundary.discard_staging(prepared.staging.root)
+
+
 # -- Per-invocation work areas (FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION, S2) --
 #
 # Under ``bubblewrap`` the area is bound at the existing external-scratch

@@ -770,6 +770,8 @@ CDX_S8_TOTAL_ALLOWANCE = 395
 # decision, the `WFC_ANTHROPIC_API_KEY_FILE` key-file rule with the
 # never-read and never-export rules, that `wfc plan` shows it, and `direct`
 # only. SKILL.md, commission.md and stops-and-evidence.md do not grow.
+# WI-API-S3-001 replaced "`boundary: direct` only." by "Both boundary modes."
+# at the same word and line count: no allowance of its own.
 API_S2_TOTAL_ALLOWANCE = 80
 
 LEVEL1_CHAPTER = (

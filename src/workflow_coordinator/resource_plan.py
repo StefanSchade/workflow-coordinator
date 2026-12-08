@@ -28,8 +28,9 @@ or ``..`` component, no repeated or trailing separator) in the plan's own
 representation; symlinks are not resolved, since that would read the file
 system. The plan holds environment *names* taken from the launch environment,
 never their values, so it cannot carry a credential value; the operator's
-authentication path is a read-only `ResourceClass.CREDENTIAL` resource, never
-a development resource (I-5).
+authentication path -- for an ``access: api_key`` Claude phase its key file
+(S3 of FTR-WFC-ANTHROPIC-API-ADAPTER) -- is a read-only
+`ResourceClass.CREDENTIAL` resource, never a development resource (I-5).
 
 Slice S3 adds the one environment composition both adapters launch with
 (<<target-environment>>, D5): `compose_environment` turns the launch

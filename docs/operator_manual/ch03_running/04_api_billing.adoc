@@ -17,8 +17,10 @@ per-phase execution field, `access`, beside `adapter`, `model` and
 tools, system prompt and sandbox. The capability is in the Runtime after
 `0.1.0b3` and not yet in a release
 (link:{operator-docs}/release_notes/release_notes.adoc[release notes]).
-*It is available under `boundary: direct` only*; the `bubblewrap` path is a
-later slice. The design, its decisions and the open live qualification are in
+It is available under both boundary modes; under `boundary: bubblewrap` the
+key file replaces the subscription credential in the view
+(<<api-billing-bubblewrap>>). The design, its decisions and the open live
+qualification are in
 link:{operator-docs}/backlog/FTR-WFC-ANTHROPIC-API-ADAPTER.adoc[the feature
 record].
 
@@ -92,8 +94,7 @@ or, for one Run, on the command line of both `wfc plan` and `wfc run`:
 * The cap is a plain positive decimal (`0.50`, `2`): no sign, exponent or
   grouping. WFC passes the exact text to `--max-budget-usd`; quote it in YAML
   to keep a spelling such as `1.00`, which YAML would otherwise read as `1.0`.
-* `access: api_key` is refused for `codex_cli` and, until the `bubblewrap`
-  slice, under `boundary: bubblewrap`.
+* `access: api_key` is refused for `codex_cli`.
 * The execution envelope pins `access` and `max_budget_usd` for each `api_key`
   phase. An envelope whose phases are all `subscription` carries neither key
   and keeps exactly the bytes and digest it had before these fields existed.
@@ -125,20 +126,76 @@ key file (below) before the Commission commit.
   `mode: deny` names it. The Claude CLI runs the helper in its own process;
   WFC never does. The argv gains `--max-budget-usd CAP`; nothing else changes
   (no `--bare`).
+. *Under `bubblewrap`, the key file is the view's credential*
+  (<<api-billing-bubblewrap>>): bound read-only at its own path, in place of
+  the subscription credential, which is not bound.
 . *The effective authentication method is checked.* Before *every* Claude
-  dispatch, in both access modes, WFC runs the CLI's own `claude --restricted
-  --settings SETTINGS auth status --json` with the provider's executable,
-  environment and working directory. It makes no request. An `api_key` phase
+  dispatch, in both access modes and both boundary modes, WFC runs the CLI's
+  own `claude --restricted --settings SETTINGS auth status --json` through
+  the provider's own launch plan: the same executable, composed environment,
+  working directory and generated settings, and under `bubblewrap` the same
+  view. It makes no request. An `api_key` phase
   needs `authMethod` `api_key_helper` *and* `apiKeySource` `apiKeyHelper`; a
   `subscription` phase needs `authMethod` `claude.ai`. Anything else -- another
   method, an `ANTHROPIC_API_KEY` outranking the helper, unparsable output, a
-  non-zero exit or a hang beyond 20 seconds -- is a refusal before the
-  provider starts; no Hop is charged. Under `bubblewrap` the check would have
-  to run inside the view; until that slice it is recorded as not run, and
-  only `subscription` phases reach `bubblewrap`.
+  non-zero exit, a view `bwrap` could not set up, or a hang beyond 20 seconds
+  -- is a refusal before the provider starts; no Hop is charged. Under
+  `bubblewrap` this check is new for `subscription` phases as well: one short
+  extra process per Hop, before the provider, inside the same view. The
+  provider's own launch is unchanged by it.
 . *After the provider exits* the retained settings in the provider channel
   are rewritten with the marker `<WFC_ANTHROPIC_API_KEY_FILE>` in place of the
   path, so the archive never holds it.
+
+[[api-billing-bubblewrap]]
+=== Under `boundary: bubblewrap`
+
+The view of an `api_key` phase is the view of a `subscription` phase with
+one read-only bind exchanged:
+
+* *Bound:* the key file named by `WFC_ANTHROPIC_API_KEY_FILE`, read-only at
+  its own path, as the invocation's one credential, so the helper's `cat --
+  PATH` finds it inside the view. A write to it fails with `EROFS`. It is a
+  credential, never a development resource, and never named in any
+  environment.
+* *Not bound:* the subscription credential
+  (`WFC_BOUNDARY_AUTHENTICATION_PATH`). An `api_key` phase does not need that
+  variable; when it is set, the key file must still lie outside it.
+* *Unchanged:* everything else -- the repository and scope grants, the
+  private `/tmp` with the work area at `/tmp/s`, the provider channel, the
+  provider executable, the development resources, `HOME` and the composed
+  environment, the tools and the sandbox settings.
+
+The key file is admitted by the checks above and, in the view's own
+validation, refused by name where its bind would overlap the repository, the
+provider channel, the work area, a provider executable, a development
+resource or the generated system view (for example a key file under `/tmp`);
+such a refusal names the variable, never the path. A grant that binds any
+other credential, or a second one, in an `api_key` phase is refused before
+anything is started.
+
+*Which layer does what.* WFC's view guarantees the *absence* of everything
+not declared: in an `api_key` phase no subscription credential, no home
+directory and no other host path is visible. The view cannot hide the key
+file from the agent's commands, because the Claude process, whose helper must
+read it, runs in the same view. Denying the key file *to agent commands* is
+the provider's sandbox: the `denyRead` entry and `sandbox.credentials.files`
+with `mode: deny` in the generated settings, and Claude's file tools confined
+to the working directories. Under `direct` the provider's sandbox is the only
+layer for both.
+
+*Assumptions, needs live qualification (L2)*, under `bubblewrap`:
+
+* that the real CLI starts and runs in this view without the subscription
+  credential, and that nothing else of its startup needs a state location the
+  subscription credential's directory provided (for example `~/.claude`,
+  absent and not creatable in the read-only view);
+* that the CLI honours the helper in the view and that the helper reads the
+  key file there (the automated tests show this only for a stand-in);
+* that the documented sandbox credential-denial keys are accepted and
+  enforced inside the view;
+* that `auth status` runs in the view and reports there the method the
+  provider's launch would use, for both access modes.
 
 [[api-billing-records]]
 === What WFC records
@@ -184,8 +241,16 @@ the cap per API phase instead.
 |`... access api_key is available for the claude_cli adapter only`
 |Codex has no API access mode in WFC.
 
-|`... access api_key is not available under boundary: bubblewrap yet`
-|Use `boundary: direct` for this Run, or `access: subscription`.
+|`execution boundary selected but the generated view failed validation: ...
+<WFC_ANTHROPIC_API_KEY_FILE>` (`bubblewrap`, at dispatch)
+|The key file's bind would overlap another mount or the generated system
+view (`/tmp`, `/usr`, ...). Move the key file to an ordinary directory of
+your own and resume.
+
+|`access api_key under bubblewrap binds the admitted key file as the
+invocation's only credential ...`
+|An internal consistency refusal: the grant of an API phase bound another
+credential or a second one. Nothing was started; report it.
 
 |`the API key file is refused: WFC_ANTHROPIC_API_KEY_FILE ...` (`wfc run`,
 `refused_prelaunch`) or `the API access is refused for phase P: ...` (at
@@ -216,10 +281,13 @@ then archive again.
   several Hops add up. The Run's Hop limit times the cap is only an
   estimate-based bound. *The only hard spend guarantee is the Console
   workspace's spend limit.*
-* *`direct` only for now.* Under `direct` the provider runs with your user
-  rights; the key file is denied to agent commands only by Claude Code's own
-  sandbox. If the engine is killed while a provider runs, the CLI keeps
-  running, and spending, until it finishes.
+* *Under `direct`* the provider runs with your user rights; the key file is
+  denied to agent commands only by Claude Code's own sandbox, and the
+  subscription login stays in `HOME`, outranked by the helper. If the engine
+  is killed while a provider runs, the CLI keeps running, and spending, until
+  it finishes. *Under `bubblewrap`* the provider ends with the engine
+  (`--die-with-parent`), and the view leaves out the subscription credential
+  (<<api-billing-bubblewrap>>).
 * A login or credential change *during* a Hop is caught at the next dispatch
   only.
 * An invalid or revoked key, an exhausted credit or a reached spend limit is
@@ -237,4 +305,6 @@ settings. *Not yet verified by any run*, and therefore not guaranteed:
 * that this CLI version accepts and enforces `sandbox.credentials.files` with
   `mode: deny`;
 * that `auth status` honours a settings *file* path as it does inline settings;
-* how `--max-budget-usd` stops an invocation in practice.
+* how `--max-budget-usd` stops an invocation in practice;
+* everything the real CLI does inside the `bubblewrap` view
+  (<<api-billing-bubblewrap>>).

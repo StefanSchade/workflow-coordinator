@@ -54,6 +54,13 @@ resources as under ``bubblewrap`` (that entry's ``_note``), and the
 WFC's own reference declaration
 (``tests/fixtures/development_environment/wfc_self_development.yaml``)
 resolved against a hook-shaped launch environment. No undeclared entry moved.
+
+The ``api_key`` section (S2 and S3 of FTR-WFC-ANTHROPIC-API-ADAPTER) holds the
+Claude launch of an API-billed phase with its pre-dispatch probe, under
+``direct`` and, since S3, under ``bubblewrap``, where the key file replaces
+the subscription credential as the view's one read-only credential bind.
+Every subscription entry is unchanged, and the probe the dispatch frame now
+also runs for a subscription launch under ``bubblewrap`` moves none of it.
 """
 from __future__ import annotations
 
@@ -293,13 +300,24 @@ def _request(repository: Path) -> AgentExecutionRequest:
         INVOCATION, PROMPT, repository, ROUTING_RESULT_ENVELOPE_CONTRACT, 30, permitted_routes=ROUTES)
 
 
-def _adapter_grant(adapter: str, mode: str, paths: dict[str, Path]) -> BoundaryGrant:
-    """As `operator.py`'s per-Hop dispatch frame derives it."""
+def _adapter_grant(
+        adapter: str, mode: str, paths: dict[str, Path], *, credential: Path | None = None) -> BoundaryGrant:
+    """As `operator.py`'s per-Hop dispatch frame derives it; ``credential``
+    replaces the subscription credential (an ``api_key`` phase's key file)."""
     return derive_boundary_grant(
         mode=mode, repository=paths["repo"], authorized_scope=SCOPE,
         provider_channel=paths["channel"], provider_channel_writable=(adapter == "codex_cli"),
-        authentication_path=paths["auth"], automatic_provider_executable=paths["provider"],
+        authentication_path=credential or paths["auth"], automatic_provider_executable=paths["provider"],
     )
+
+
+def _schema() -> str:
+    """The canonical ``--json-schema`` value of the golden invocation."""
+    request = _request(Path("/"))
+    return json.dumps(structured_result_envelope_schema(
+        request.invocation, request.contract_version, request.result_contract_kind,
+        permitted_routes=request.permitted_routes, finding_authority=request.finding_authority,
+    ), separators=(",", ":"), sort_keys=True)
 
 
 ADAPTER_CASES = ("claude_cli/direct", "claude_cli/bubblewrap", "codex_cli/direct", "codex_cli/bubblewrap")
@@ -723,20 +741,38 @@ def test_the_wfc_self_development_settings_add_reading_the_resources_and_nothing
 
 class _ProbeRecorder(_Recorder):
     """Stands in for ``subprocess`` and answers the pre-dispatch probe as the
-    CLI does for a helper in the launch's settings; records the settings each
-    call was handed."""
+    CLI does for the launch's settings (``status``: by default a helper);
+    records the settings each call was handed."""
 
     DEVNULL = subprocess.DEVNULL
+
+    def __init__(self, status: dict | None = None) -> None:
+        super().__init__()
+        self.status = status or {"authMethod": "api_key_helper", "apiKeySource": "apiKeyHelper"}
 
     def Popen(self, argv, **kwargs):  # noqa: N802 -- mirrors subprocess.Popen
         argv = tuple(argv)
         settings = json.loads(Path(argv[argv.index("--settings") + 1]).read_text())
         self.calls.append((argv, kwargs, settings))
-        answer = json.dumps({"authMethod": "api_key_helper", "apiKeySource": "apiKeyHelper"}) if "auth" in argv else ""
+        answer = json.dumps(self.status) if "auth" in argv else ""
         return types.SimpleNamespace(pid=0, returncode=0, communicate=lambda *a, **k: (answer, ""))
 
 
-def capture_api_key_launch(root: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
+def _status_fd(kwargs: dict) -> int | None:
+    """The one started-signal descriptor a recorded call was handed."""
+    passed = kwargs.get("pass_fds") or ()
+    return passed[0] if passed else None
+
+
+API_KEY_CASES = ("claude_cli/direct", "claude_cli/bubblewrap")
+
+
+def capture_api_key_launch(root: Path, monkeypatch: pytest.MonkeyPatch, case: str = "claude_cli/direct") -> dict:
+    """The ``api_key`` launch of ``case``. Under ``bubblewrap`` the grant
+    binds the key file as its one credential, as the dispatch frame derives
+    it (S3); under ``direct`` the grant is S2's, which a direct launch never
+    reads."""
+    mode = case.split("/")[1]
     paths = _layout(root)
     _isolate(monkeypatch, paths)
     key = root / "secrets" / "anthropic.key"
@@ -745,38 +781,36 @@ def capture_api_key_launch(root: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
     key.chmod(0o600)
     recorder = _ProbeRecorder()
     monkeypatch.setattr(claude_adapter_module, "subprocess", recorder)
+    grant = _adapter_grant("claude_cli", mode, paths, credential=key if mode == "bubblewrap" else None)
     ClaudeCliAdapter(paths["channel"], model="claude-model", reasoning_effort="high",
-                     executable=str(paths["provider"]), boundary=_adapter_grant("claude_cli", "direct", paths),
+                     executable=str(paths["provider"]), boundary=grant,
                      access="api_key", max_budget_usd="0.50", api_key_file=key).execute(_request(paths["repo"]))
     [(probe, probe_kwargs, probe_settings), (argv, kwargs, settings)] = recorder.calls
     assert probe_kwargs["env"] == kwargs["env"] and probe_kwargs["cwd"] == kwargs["cwd"]
     assert probe_settings == settings
-    request = _request(paths["repo"])
-    schema = json.dumps(structured_result_envelope_schema(
-        request.invocation, request.contract_version, request.result_contract_kind,
-        permitted_routes=request.permitted_routes, finding_authority=request.finding_authority,
-    ), separators=(",", ":"), sort_keys=True)
+    status_fd = _status_fd(kwargs)
     retained = (paths["channel"] / "claude-closed-settings.json").read_text()
     return {
-        "probe_argv": [_text(item, root) for item in probe],
-        "argv": _normalized_argv(argv, root, schema=schema),
-        "cwd": _text(str(kwargs["cwd"]), root),
+        "probe_argv": _normalized_argv(probe, root, status_fd=_status_fd(probe_kwargs)),
+        "argv": _normalized_argv(argv, root, status_fd=status_fd, schema=_schema()),
+        "cwd": None if kwargs.get("cwd") is None else _text(str(kwargs["cwd"]), root),
         "environment": {name: _text(value, root) for name, value in kwargs["env"].items()},
-        "pass_fds": list(kwargs["pass_fds"]),
+        "pass_fds": ["<status-fd>"] if status_fd is not None else [],
         "settings": json.loads(_text(json.dumps(settings), root)),
         "retained_settings": json.loads(_text(retained, root)),
     }
 
 
-def _api_key_golden() -> dict:
-    return {key: value for key, value in _golden()["api_key"]["claude_cli/direct"].items() if key != "_note"}
+def _api_key_golden(case: str = "claude_cli/direct") -> dict:
+    return {key: value for key, value in _golden()["api_key"][case].items() if key != "_note"}
 
 
-def test_the_api_key_launch_matches_the_golden(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    captured = capture_api_key_launch(tmp_path, monkeypatch)
-    assert captured == _api_key_golden()
-    assert list(captured["environment"]) == list(_api_key_golden()["environment"])
-    assert tuple(_golden()["api_key"]) == ("_note", "claude_cli/direct")
+@pytest.mark.parametrize("case", API_KEY_CASES)
+def test_the_api_key_launch_matches_the_golden(case: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    captured = capture_api_key_launch(tmp_path, monkeypatch, case)
+    assert captured == _api_key_golden(case)
+    assert list(captured["environment"]) == list(_api_key_golden(case)["environment"])
+    assert tuple(_golden()["api_key"]) == ("_note", *API_KEY_CASES)
 
 
 def test_the_api_key_launch_differs_from_the_subscription_launch_only_by_the_cap_helper_and_denial():
@@ -804,3 +838,134 @@ def test_the_api_key_launch_differs_from_the_subscription_launch_only_by_the_cap
         "cat -- <WFC_ANTHROPIC_API_KEY_FILE>", "cat -- '<WFC_ANTHROPIC_API_KEY_FILE>'"))
     assert api["retained_settings"] == retained
     assert not any(name.startswith(("ANTHROPIC_", "WFC_ANTHROPIC_")) for name in api["environment"])
+
+
+# -- S3 of FTR-WFC-ANTHROPIC-API-ADAPTER: the api_key launch under bubblewrap --
+#
+# One more entry of the ``api_key`` section; the subscription entries above
+# stay byte-identical, and the probe a dispatch adds to a subscription
+# launch under bubblewrap moves nothing of the launch itself.
+
+KEY = "<root>/secrets/anthropic.key"
+SUBSCRIPTION_CREDENTIAL = "<root>/host/auth.json"
+
+
+def test_the_api_key_view_binds_the_key_file_instead_of_the_subscription_credential_and_is_otherwise_equal():
+    """The view of an ``api_key`` phase is the subscription view with one
+    read-only bind exchanged -- the key file at its own path where the
+    subscription credential was -- and nothing else bound; the argv adds the
+    cap before the prompt; the environment, working directory and
+    descriptors are the subscription launch's; the settings are those of the
+    direct ``api_key`` launch with the in-view work area. Assumption, needs
+    live qualification (L2): that the real CLI needs nothing the absent
+    subscription credential provided."""
+    api = _api_key_golden("claude_cli/bubblewrap")
+    plain = _adapter_golden("claude_cli/bubblewrap")
+    exchanged = [item.replace(SUBSCRIPTION_CREDENTIAL, KEY) for item in plain["argv"]]
+    assert api["argv"] == exchanged[:-1] + ["--max-budget-usd", "0.50", exchanged[-1]]
+    triples = [tuple(api["argv"][index:index + 3]) for index in range(len(api["argv"]) - 2)]
+    assert ("--ro-bind", KEY, KEY) in triples and ("--bind", KEY, KEY) not in triples
+    assert sum(KEY in item for item in api["argv"]) == 2
+    for vector in (api["argv"], api["probe_argv"]):
+        assert not any(SUBSCRIPTION_CREDENTIAL in item for item in vector)
+    assert (api["environment"], api["cwd"], api["pass_fds"]) == (plain["environment"], plain["cwd"], plain["pass_fds"])
+    assert list(api["environment"]) == list(plain["environment"])
+    expected = json.loads(json.dumps(plain["settings"]))
+    expected["apiKeyHelper"] = f"cat -- {KEY}"
+    expected["sandbox"]["filesystem"]["denyRead"] = ["~/", KEY]
+    expected["sandbox"]["credentials"] = {"files": [{"path": KEY, "mode": "deny"}]}
+    assert api["settings"] == expected
+    assert api["retained_settings"] == json.loads(json.dumps(expected).replace(
+        f"cat -- {KEY}", "cat -- '<WFC_ANTHROPIC_API_KEY_FILE>'").replace(KEY, "<WFC_ANTHROPIC_API_KEY_FILE>"))
+
+
+def test_the_api_key_probe_runs_in_the_providers_own_view():
+    """The probe's ``bwrap`` vector up to ``--`` is the provider's; after it,
+    the probe command of the direct entry."""
+    api = _api_key_golden("claude_cli/bubblewrap")
+    cut = api["argv"].index("--") + 1
+    assert api["probe_argv"][:cut] == api["argv"][:cut]
+    assert api["probe_argv"][cut:] == _api_key_golden("claude_cli/direct")["probe_argv"]
+
+
+@pytest.mark.parametrize("case", API_KEY_CASES)
+def test_the_probe_launch_plan_is_the_providers_except_for_the_command(
+        case: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """One plan construction for both calls: the same grant, working
+    directory and environment object; only the command and, under
+    ``bubblewrap``, the started-signal descriptor (each call its own pipe)
+    differ."""
+    plans: list[LaunchPlan] = []
+    real_prepare = claude_adapter_module.prepare
+
+    def recording_prepare(plan: LaunchPlan):
+        plans.append(plan)
+        return real_prepare(plan)
+
+    monkeypatch.setattr(claude_adapter_module, "prepare", recording_prepare)
+    capture_api_key_launch(tmp_path, monkeypatch, case)
+    probe, provider = plans
+    assert probe.argv[1:] == ("--restricted", "--settings", str(tmp_path / "channel" / "claude-closed-settings.json"),
+                              "auth", "status", "--json")
+    assert probe.argv[0] == provider.argv[0] and probe.argv != provider.argv
+    assert replace(probe, argv=provider.argv, status_fd=provider.status_fd) == provider
+    assert probe.environment is provider.environment
+    if case == "claude_cli/bubblewrap":
+        assert None not in (probe.status_fd, provider.status_fd) and probe.status_fd != provider.status_fd
+        assert probe.grant.readable_host_paths == (tmp_path / "secrets" / "anthropic.key",)
+    else:
+        assert probe.status_fd is provider.status_fd is None
+
+
+def test_the_subscription_probe_under_bubblewrap_moves_nothing_of_the_launch(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """The dispatch frame probes every Claude Hop; under bubblewrap that is
+    new for subscription phases too (one short process before the provider,
+    inside the same view). The provider's launch stays exactly the golden."""
+    paths = _layout(tmp_path)
+    _isolate(monkeypatch, paths)
+    recorder = _ProbeRecorder({"authMethod": "claude.ai"})
+    monkeypatch.setattr(claude_adapter_module, "subprocess", recorder)
+    seen = []
+    ClaudeCliAdapter(paths["channel"], model="claude-model", reasoning_effort="high",
+                     executable=str(paths["provider"]), boundary=_adapter_grant("claude_cli", "bubblewrap", paths),
+                     check_authentication=True, authentication_observer=lambda request, check: seen.append(check),
+                     ).execute(_request(paths["repo"]))
+    [(probe, probe_kwargs, _), (argv, kwargs, settings)] = recorder.calls
+    golden = _adapter_golden("claude_cli/bubblewrap")
+    launched = _normalized_argv(argv, tmp_path, status_fd=_status_fd(kwargs), schema=_schema())
+    assert launched == golden["argv"]
+    assert {name: _text(value, tmp_path) for name, value in kwargs["env"].items()} == golden["environment"]
+    assert json.loads(_text(json.dumps(settings), tmp_path)) == golden["settings"]
+    probed = _normalized_argv(probe, tmp_path, status_fd=_status_fd(probe_kwargs))
+    cut = golden["argv"].index("--") + 1
+    assert probed[:cut] == golden["argv"][:cut]
+    assert probed[cut:] == ["<root>/host/bin/provider", "--restricted", "--settings",
+                            "<root>/channel/claude-closed-settings.json", "auth", "status", "--json"]
+    assert probe_kwargs["env"] == kwargs["env"]
+    assert [(check.access, check.outcome) for check in seen] == [("subscription", "matched")]
+
+
+def test_nothing_the_probe_writes_into_a_staged_view_is_carried_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """The probe shares the provider's view, staged writable files included;
+    its staging directory is discarded, never carried back, so only the
+    provider's own writes can reach the repository."""
+    paths = _layout(tmp_path)
+    _isolate(monkeypatch, paths)
+    repository = str(paths["repo"])
+
+    class _WritingProbe(_ProbeRecorder):
+        def Popen(self, argv, **kwargs):  # noqa: N802 -- mirrors subprocess.Popen
+            argv = tuple(argv)
+            if "auth" in argv:
+                [staged] = [argv[index + 1] for index in range(len(argv) - 2)
+                            if argv[index] == "--bind" and argv[index + 2] == repository]
+                (Path(staged) / "README.md").write_text("written by the probe\n")
+            return super().Popen(argv, **kwargs)
+
+    monkeypatch.setattr(claude_adapter_module, "subprocess", _WritingProbe({"authMethod": "claude.ai"}))
+    ClaudeCliAdapter(paths["channel"], model="claude-model", reasoning_effort="high",
+                     executable=str(paths["provider"]), boundary=_adapter_grant("claude_cli", "bubblewrap", paths),
+                     check_authentication=True).execute(_request(paths["repo"]))
+    assert (paths["repo"] / "README.md").read_text() == "readme\n"
+    assert list(paths["coordinator_tmp"].glob(execution_boundary.STAGING_PREFIX + "*")) == []

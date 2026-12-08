@@ -1,5 +1,14 @@
-"""Access selection and the API path under ``direct`` (slice S2 of
+"""Access selection and the API path (slices S2 and S3 of
 `docs/backlog/FTR-WFC-ANTHROPIC-API-ADAPTER.adoc`), qualification Layer 1.
+
+Since S3 ``access: api_key`` is admitted under ``bubblewrap`` too: the
+dispatch frame binds the admitted key file as the invocation's one
+credential in place of the subscription credential, the view's validation
+refuses an overlapping key file by name without printing its path, and the
+probe runs through the provider's own launch plan. Here the frame's
+decisions and records are observed with the launch run outside a view
+(``_unconfined_bubblewrap``); the launch shapes are pinned by the golden
+baseline and the real view by ``tests/integration/test_api_key_bwrap.py``.
 
 Deterministic, offline, without a credential: a scripted stand-in ``claude``
 answers the pre-dispatch ``auth status --json`` probe and the provider call.
@@ -27,6 +36,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -60,7 +70,8 @@ from workflow_coordinator.api_access import (
 from workflow_coordinator.claude_adapter import ClaudeAuthenticationRefused, ClaudeCliAdapter, ClaudeCliError
 from workflow_coordinator.codex_adapter import CodexCliAdapter
 from workflow_coordinator.commissioning import CommissionError
-from workflow_coordinator.execution_launcher import BoundaryGrant
+from workflow_coordinator.execution_boundary import BoundaryConfigurationError
+from workflow_coordinator.execution_launcher import BoundaryGrant, LaunchPlan, PreparedLaunch, validate_grant
 from workflow_coordinator.frontdoor import archive as ar
 from workflow_coordinator.frontdoor import audit as au
 from workflow_coordinator.frontdoor import lifecycle
@@ -83,7 +94,15 @@ from workflow_coordinator.model import (
 )
 from workflow_coordinator.operator import OperatorPreflightError, run_serial_hops
 from workflow_coordinator.prompt import PromptComponent, load_agent_operating_contract
-from workflow_coordinator.resource_plan import compose_environment
+from workflow_coordinator.resource_plan import (
+    Access,
+    EnvironmentPlan,
+    Origin,
+    ResourceClass,
+    ResourcePlanError,
+    compose_environment,
+    resolve_resource_plan,
+)
 from workflow_coordinator.serialization import (
     ValidationError,
     execution_binding_to_data,
@@ -231,9 +250,15 @@ def test_codex_with_api_key_is_a_named_refusal_at_resolution():
                  overrides=["implement.access=api_key", "implement.max_budget_usd=1"])
 
 
-def test_bubblewrap_with_api_key_is_a_named_refusal_until_s3():
-    with pytest.raises(CommissionError, match=r"not available under boundary: bubblewrap yet \(slice S3"):
-        _resolve("boundary: bubblewrap\n", overrides=["implement.access=api_key", "implement.max_budget_usd=1"])
+def test_bubblewrap_with_api_key_is_admitted_since_s3():
+    """S3 lifted S2's named refusal: the selection resolves, the envelope
+    pins it beside the boundary, and the pinned text parses back."""
+    envelope = _resolve("boundary: bubblewrap\n", overrides=["implement.access=api_key", "implement.max_budget_usd=1"])
+    assert envelope.configuration.boundary == "bubblewrap"
+    assert envelope.configuration.phase_bindings["implement"] == ExecutionBinding(
+        "claude_cli", "m", "high", "api_key", "1")
+    parsed = run_execution_configuration_from_yaml(envelope.text)
+    assert parsed.boundary == "bubblewrap" and parsed.phase_bindings["implement"].access == "api_key"
     # Subscription under bubblewrap is unchanged.
     assert _resolve("boundary: bubblewrap\n").configuration.boundary == "bubblewrap"
 
@@ -771,11 +796,20 @@ def test_a_subscription_adapter_outside_the_dispatch_frame_launches_exactly_as_b
     assert [call["kind"] for call in host.stand_in.calls()] == ["provider"]
 
 
-def test_bubblewrap_with_api_key_is_refused_by_the_adapter_before_anything(host):
-    grant = BoundaryGrant(mode="bubblewrap", repository=host.tmp_path)
-    with pytest.raises(ClaudeCliError, match=r"not available under bubblewrap yet \(slice S3"):
-        _api_adapter(host, host.tmp_path / "channel", boundary=grant).execute(_request(host.tmp_path))
+@pytest.mark.parametrize("bound", ["nothing", "the subscription credential", "a second credential"])
+def test_an_api_key_launch_under_bubblewrap_must_bind_exactly_its_key_file(host, bound):
+    """S3: the key file is the view's one credential bind. A grant that binds
+    none, the subscription credential instead, or a second credential beside
+    it is refused before a file is written or a process started."""
+    subscription = host.tmp_path / "subscription" / ".credentials.json"
+    readable = {"nothing": (), "the subscription credential": (subscription,),
+                "a second credential": (host.key, subscription)}[bound]
+    grant = BoundaryGrant(mode="bubblewrap", repository=host.tmp_path, readable_host_paths=readable)
+    channel = host.tmp_path / "channel"
+    with pytest.raises(ClaudeCliError, match="binds the admitted key file as the invocation's only credential"):
+        _api_adapter(host, channel, boundary=grant).execute(_request(host.tmp_path))
     assert host.stand_in.calls() == []
+    assert list(channel.iterdir()) == []
 
 
 def test_the_adapter_refuses_an_inconsistent_access_construction(host):
@@ -816,8 +850,13 @@ def _git_repository(root: Path) -> Path:
     return root
 
 
-def _dispatch(host, *, prepare: ExecutionBinding, verify: ExecutionBinding | None = None):
-    repository = _git_repository(host.tmp_path / "repo")
+def _dispatch(host, *, prepare: ExecutionBinding, verify: ExecutionBinding | None = None,
+              boundary: str = "direct", root: str | None = None):
+    """One Run through the real dispatch frame; ``root`` names a fresh
+    subdirectory for a second Run in the same test."""
+    base = host.tmp_path if root is None else host.tmp_path / root
+    base.mkdir(parents=True, exist_ok=True)
+    repository = _git_repository(base / "repo")
     baseline = _git(repository, "rev-parse", "HEAD")
     workflow = profile({
         "prepare": replace(phase({"verify": route("goto", "verify")}), authorized_scope=("PROOF.md",),
@@ -827,13 +866,14 @@ def _dispatch(host, *, prepare: ExecutionBinding, verify: ExecutionBinding | Non
     })
     item = WorkItem(2, "WI-API", "fixture", "profile.yml", "repo", ("PROOF.md",), "prepare", 2, PERSONAS)
     policy = RepositoryPolicy(3, "policy", "1", ("repo",), ("governance",), ("PROOF.md",), 2, ("edit", "commit"), {})
-    run = new_run(item, workflow, policy, run_id="RUN-API", baseline_head=baseline, boundary="direct")
-    state = host.tmp_path / "state"
+    run = new_run(item, workflow, policy, run_id="RUN-API", baseline_head=baseline, boundary=boundary)
+    state = base / "state"
     association = register_checkout(state, repository)
     configuration = RunExecutionConfiguration(
         schema_version=2, bindings=MappingProxyType({}),
         phase_bindings=MappingProxyType({
             "prepare": prepare, "verify": verify or ExecutionBinding("claude_cli", "m", "high")}),
+        boundary=boundary,
     )
     run_root = checkout_state_root(state, association)
     try:
@@ -910,9 +950,11 @@ def test_the_archive_copy_of_an_api_key_run_never_names_the_key_file_and_passes_
     au._guard_raw_credentials(attempt, paths)
 
 
-def test_an_unset_key_file_variable_is_refused_before_anything_is_created(host, monkeypatch: pytest.MonkeyPatch):
+@pytest.mark.parametrize("boundary", ["direct", "bubblewrap"])
+def test_an_unset_key_file_variable_is_refused_before_anything_is_created(
+        host, monkeypatch: pytest.MonkeyPatch, boundary: str):
     monkeypatch.delenv(API_KEY_FILE_VARIABLE)
-    outcome = _dispatch(host, prepare=API_BINDING)
+    outcome = _dispatch(host, prepare=API_BINDING, boundary=boundary)
     assert isinstance(outcome.error, OperatorPreflightError)
     assert str(outcome.error) == (
         "the API access is refused for phase prepare: WFC_ANTHROPIC_API_KEY_FILE is unset or empty; an "
@@ -923,10 +965,11 @@ def test_an_unset_key_file_variable_is_refused_before_anything_is_created(host, 
     assert _access_records(outcome.run_root) == []
 
 
+@pytest.mark.parametrize("boundary", ["direct", "bubblewrap"])
 def test_a_key_file_inside_the_coordinator_temporary_root_is_refused_in_the_frame(
-        host, monkeypatch: pytest.MonkeyPatch):
+        host, monkeypatch: pytest.MonkeyPatch, boundary: str):
     monkeypatch.setenv(API_KEY_FILE_VARIABLE, str(_key_file(host.coordinator_tmp)))
-    outcome = _dispatch(host, prepare=API_BINDING)
+    outcome = _dispatch(host, prepare=API_BINDING, boundary=boundary)
     assert isinstance(outcome.error, OperatorPreflightError)
     assert "names a file inside the Coordinator TMPDIR" in str(outcome.error)
     assert str(host.coordinator_tmp) not in str(outcome.error)
@@ -934,14 +977,229 @@ def test_a_key_file_inside_the_coordinator_temporary_root_is_refused_in_the_fram
     assert not (outcome.run_root / "provider-channel").exists()
 
 
-def test_a_hand_authored_bubblewrap_api_key_binding_is_refused_in_the_frame(tmp_path: Path):
-    with pytest.raises(OperatorPreflightError, match=r"refused for phase implement: .*bubblewrap yet"):
+def test_a_hand_authored_bubblewrap_api_key_envelope_is_admitted_and_so_is_its_key_file(host):
+    parsed = run_execution_configuration_from_yaml(
+        "schema_version: 2\nboundary: bubblewrap\nphase_bindings:\n  implement: {adapter: claude_cli, model: m, "
+        "reasoning: high, access: api_key, max_budget_usd: '0.50'}\n")
+    assert parsed.boundary == "bubblewrap" and parsed.phase_bindings["implement"] == API_BINDING
+    locations = {"repository": host.tmp_path / "repo", "state_root": host.tmp_path / "s",
+                 "provider_channel": host.tmp_path / "c", "development": None}
+    assert operator._admitted_api_key_file(API_BINDING, "implement", **locations) == host.key
+    assert operator._admitted_api_key_file(ExecutionBinding("claude_cli", "m", "high"), "implement",
+                                           **locations) is None
+
+
+def test_a_key_file_inside_the_subscription_credential_path_is_refused_in_the_frame(
+        host, monkeypatch: pytest.MonkeyPatch):
+    """The subscription credential's path stays on the I-2 list of the key
+    file in an api_key phase, although it is not bound then."""
+    monkeypatch.setenv("WFC_BOUNDARY_AUTHENTICATION_PATH", str(host.key.parent))
+    message = r"inside the credential \(WFC_BOUNDARY_AUTHENTICATION_PATH\)"
+    with pytest.raises(OperatorPreflightError, match=message) as caught:
         operator._admitted_api_key_file(
-            API_BINDING, "implement", boundary="bubblewrap", repository=tmp_path, state_root=tmp_path / "s",
-            provider_channel=tmp_path / "c", development=None)
-    assert operator._admitted_api_key_file(
-        ExecutionBinding("claude_cli", "m", "high"), "implement", boundary="bubblewrap", repository=tmp_path,
-        state_root=tmp_path / "s", provider_channel=tmp_path / "c", development=None) is None
+            API_BINDING, "implement", repository=host.tmp_path / "repo", state_root=host.tmp_path / "s",
+            provider_channel=host.tmp_path / "c", development=None)
+    assert str(host.key) not in str(caught.value)
+
+
+def _stop_at_the_adapter(monkeypatch: pytest.MonkeyPatch) -> list[ClaudeCliAdapter]:
+    """Replace the bwrap preflight and the Claude launch: the frame's checks
+    and grant derivation run for real, then the adapter the frame built is
+    recorded and refuses as not started, so nothing is dispatched."""
+    built: list[ClaudeCliAdapter] = []
+
+    def stop(self, request):
+        built.append(self)
+        raise ClaudeCliError("stopped by the test before any process")
+
+    monkeypatch.setattr(operator, "_preflight_boundary", lambda *args, **kwargs: None)
+    monkeypatch.setattr(operator.execution_launcher, "validate_grant", lambda grant: None)
+    monkeypatch.setattr(ClaudeCliAdapter, "execute", stop)
+    return built
+
+
+def test_under_bubblewrap_the_frame_binds_the_key_file_instead_of_the_subscription_credential(
+        host, monkeypatch: pytest.MonkeyPatch):
+    """S3: in an api_key phase the grant's one credential is the admitted key
+    file; the operator's subscription credential is not bound. A subscription
+    phase of the same Run binds the subscription credential, as before; both
+    are probed."""
+    subscription = host.tmp_path / "subscription" / ".credentials.json"
+    subscription.parent.mkdir()
+    subscription.write_text("{}\n")
+    monkeypatch.setenv("WFC_BOUNDARY_AUTHENTICATION_PATH", str(subscription))
+    built = _stop_at_the_adapter(monkeypatch)
+    outcome = _dispatch(host, prepare=API_BINDING, boundary="bubblewrap")
+    assert outcome.error is not None and host.stand_in.calls() == []
+    [adapter] = built
+    assert adapter.boundary.mode == "bubblewrap"
+    assert adapter.boundary.readable_host_paths == (host.key,)
+    assert (adapter.access, adapter.api_key_file, adapter.check_authentication) == ("api_key", host.key, True)
+    assert str(subscription) not in repr(adapter.boundary)
+    assert not (outcome.run_root / "dispatch.json").exists()
+
+    built.clear()
+    plain = _dispatch(host, prepare=ExecutionBinding("claude_cli", "m", "high"), boundary="bubblewrap",
+                      root="subscription-run")
+    assert plain.error is not None
+    [adapter] = built
+    assert adapter.boundary.readable_host_paths == (subscription,)
+    assert (adapter.access, adapter.api_key_file, adapter.check_authentication) == ("subscription", None, True)
+
+
+def test_an_api_key_phase_under_bubblewrap_needs_no_subscription_credential(host, monkeypatch: pytest.MonkeyPatch):
+    """The key file is the invocation's credential: an unset
+    WFC_BOUNDARY_AUTHENTICATION_PATH does not stop an api_key phase."""
+    monkeypatch.delenv("WFC_BOUNDARY_AUTHENTICATION_PATH", raising=False)
+    built = _stop_at_the_adapter(monkeypatch)
+    _dispatch(host, prepare=API_BINDING, boundary="bubblewrap")
+    [adapter] = built
+    assert adapter.boundary.readable_host_paths == (host.key,)
+
+
+def test_a_view_refusal_of_the_key_file_names_the_variable_never_the_path(host, monkeypatch: pytest.MonkeyPatch):
+    """A validation failure of the key file's bind (here: inside the
+    generated system view) is a named refusal before dispatch whose text,
+    and chained cause, never carry the path."""
+    monkeypatch.setattr(operator, "_preflight_boundary", lambda *args, **kwargs: None)
+
+    def refuse(grant):
+        [credential] = grant.readable_host_paths
+        raise BoundaryConfigurationError(
+            f"provider authentication path destination overlaps the generated system view: {credential}")
+
+    monkeypatch.setattr(operator.execution_launcher, "validate_grant", refuse)
+    outcome = _dispatch(host, prepare=API_BINDING, boundary="bubblewrap")
+    assert isinstance(outcome.error, OperatorPreflightError)
+    assert str(outcome.error) == (
+        "execution boundary selected but the generated view failed validation: provider authentication path "
+        f"destination overlaps the generated system view: {REDACTED_KEY_FILE}")
+    assert outcome.error.__cause__ is None and outcome.error.__suppress_context__
+    assert host.stand_in.calls() == [] and not (outcome.run_root / "dispatch.json").exists()
+
+
+@pytest.mark.parametrize(("place", "message"), [
+    ("repository", "provider authentication path overlaps the repository"),
+    ("provider channel", "provider authentication path overlaps the provider channel directory"),
+    ("work area", "provider authentication path overlaps the external scratch root"),
+    ("declared resource", "overlaps the provider authentication path"),
+])
+def test_the_view_refuses_a_key_file_overlapping_another_mount_by_name(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, place: str, message: str):
+    """The second line of defence behind the key file's admission: the
+    view's own validation refuses the key file's bind where it would
+    overlap the repository, the provider channel, the work area or a
+    declared development resource (without a real bwrap: only its path is
+    resolved)."""
+    tmp_path = tmp_path.resolve()
+    fake = tmp_path / "fake-bin" / "bwrap"
+    fake.parent.mkdir()
+    fake.write_text("#!/bin/sh\nexit 99\n")
+    fake.chmod(0o755)
+    real_which = shutil.which
+    monkeypatch.setattr(shutil, "which",
+                        lambda name, *a, **k: str(fake) if name == "bwrap" else real_which(name, *a, **k))
+    repository, channel, area, resource = (tmp_path / name for name in ("repo", "channel", "area", "toolchain"))
+    (repository / ".git").mkdir(parents=True)
+    for directory in (channel, area, resource):
+        directory.mkdir()
+    home = {"repository": repository, "provider channel": channel, "work area": area,
+            "declared resource": resource}[place]
+    key = _key_file(home)
+    grant = BoundaryGrant(mode="bubblewrap", repository=repository, provider_channel=channel,
+                          external_scratch=area, readable_host_paths=(key,), readable_resource_paths=(resource,))
+    with pytest.raises(BoundaryConfigurationError, match=message):
+        validate_grant(grant)
+    # The same grant with the key file elsewhere is valid.
+    elsewhere = _key_file(tmp_path / "outside")
+    validated = validate_grant(replace(grant, readable_host_paths=(elsewhere,)))
+    assert validated.readable_host_paths == (elsewhere,)
+
+
+def test_the_key_file_is_the_invocations_credential_resource_and_never_in_an_environment():
+    """I-5 as written: under bubblewrap the key file is the plan's one
+    read-only, operator-declared credential, no development resource; an
+    environment assignment naming it is refused."""
+    key = "/home/example/.secrets/anthropic.key"
+    grant = BoundaryGrant(mode="bubblewrap", repository=Path("/work/repo"), readable_host_paths=(Path(key),))
+    environment = EnvironmentPlan(passed_names=("PATH", "HOME", "USER", "LANG"),
+                                  assigned=(("TMPDIR", "/tmp/s"), ("TMP", "/tmp/s"), ("TEMP", "/tmp/s")))
+    plan = resolve_resource_plan(adapter="claude_cli", grant=grant, environment=environment)
+    [credential] = plan.of_class(ResourceClass.CREDENTIAL)
+    assert (str(credential.path), credential.access, credential.origin, credential.destination) == (
+        key, Access.READ_ONLY, Origin.OPERATOR, None)
+    assert plan.of_class(ResourceClass.TOOLCHAIN) == plan.of_class(ResourceClass.DEPENDENCY_STORE) == ()
+    with pytest.raises(ResourcePlanError, match=r"names the credential path \(I-5\)"):
+        resolve_resource_plan(adapter="claude_cli", grant=grant, environment=EnvironmentPlan(
+            passed_names=("PATH",), assigned=(("HELPER_INPUT", key),)))
+
+
+def _unconfined_bubblewrap(monkeypatch: pytest.MonkeyPatch) -> list[LaunchPlan]:
+    """For a host without a usable bwrap: the frame's bwrap preflight and
+    view validation are skipped, and each launch plan of the Claude adapter
+    runs without the view (its own argv, working directory and composed
+    environment), so the frame's decisions and records can be observed.
+    The view itself is Layer 2's (tests/integration/test_api_key_bwrap.py)."""
+    plans: list[LaunchPlan] = []
+    monkeypatch.setattr(operator, "_preflight_boundary", lambda *args, **kwargs: None)
+    monkeypatch.setattr(operator.execution_launcher, "validate_grant", lambda grant: None)
+
+    def unconfined(plan: LaunchPlan) -> PreparedLaunch:
+        assert plan.grant.mode == "bubblewrap"
+        plans.append(plan)
+        return PreparedLaunch(tuple(plan.argv), plan.cwd, plan.environment, "bubblewrap")
+
+    monkeypatch.setattr(claude_adapter_module, "prepare", unconfined)
+    return plans
+
+
+def test_a_bubblewrap_run_with_an_api_key_phase_records_both_and_leaks_nothing(
+        host, monkeypatch: pytest.MonkeyPatch):
+    """S2's end-to-end assertions under bubblewrap: both phases probed
+    through their own plan before their provider, the key file the api_key
+    phase's only credential and the subscription credential the
+    subscription phase's, the records enum values only, and neither the
+    key path nor the key file's content in Run state or the archive copy."""
+    subscription = host.tmp_path / "subscription" / ".credentials.json"
+    subscription.parent.mkdir()
+    subscription.write_text("{}\n")
+    monkeypatch.setenv("WFC_BOUNDARY_AUTHENTICATION_PATH", str(subscription))
+    plans = _unconfined_bubblewrap(monkeypatch)
+    outcome = _dispatch(host, prepare=API_BINDING, boundary="bubblewrap")
+    assert outcome.error is None, outcome.error
+    assert outcome.final.status is RunStatus.COMPLETED
+    calls = host.stand_in.calls()
+    assert [call["kind"] for call in calls] == ["auth", "provider", "auth", "provider"]
+    assert [plan.grant.readable_host_paths for plan in plans] == [(host.key,)] * 2 + [(subscription,)] * 2
+    assert calls[1]["argv"][-3:-1] == ["--max-budget-usd", "0.50"] and "--max-budget-usd" not in calls[3]["argv"]
+    assert calls[1]["settings"]["sandbox"]["filesystem"]["allowWrite"] == ["/tmp/s"]
+    records = _access_records(outcome.run_root)
+    assert [(record["hop_id"], record["boundary"], record["access"], record["authentication"]["outcome"])
+            for record in records] == [("H001", "bubblewrap", "api_key", "matched"),
+                                       ("H002", "bubblewrap", "subscription", "matched")]
+    assert outcome.rows[0]["boundary"] == "bubblewrap" and outcome.rows[0]["access"] == "api_key"
+    recorded = _all_text(outcome.state)
+    assert str(host.key) not in recorded and SENTINEL not in recorded
+    attempt = host.tmp_path / "attempt"
+    copied: list[dict] = []
+    ar.collect_run_files(outcome.state, attempt, copied)
+    archived = _all_text(attempt)
+    assert str(host.key) not in archived and SENTINEL not in archived
+    au._guard_raw_credentials(attempt, frozenset(entry["path"] for entry in copied))
+
+
+def test_a_mismatching_probe_under_bubblewrap_charges_no_hop(host, monkeypatch: pytest.MonkeyPatch):
+    host.stand_in.mode.write_text("environment-key")
+    _unconfined_bubblewrap(monkeypatch)
+    outcome = _dispatch(host, prepare=API_BINDING, boundary="bubblewrap")
+    assert isinstance(outcome.error, Slice4Error)
+    assert "expected authMethod api_key_helper with apiKeySource apiKeyHelper" in str(outcome.error)
+    assert [call["kind"] for call in host.stand_in.calls()] == ["auth"]
+    assert not (outcome.run_root / "dispatch.json").exists()
+    [record] = _access_records(outcome.run_root)
+    assert (record["boundary"], record["authentication"]["outcome"]) == ("bubblewrap", "refused")
+    run = json.loads((outcome.run_root / "run.json").read_text())
+    assert run["hop_used"] == 0 and run["hops"] == []
 
 
 def test_a_mismatching_probe_in_the_frame_charges_no_hop(host):

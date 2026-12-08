@@ -23,6 +23,7 @@ from typing import Callable, Mapping, Sequence
 from .implementation_identity import implementation_identity
 from .api_access import (
     ACCESS_API_KEY,
+    REDACTED_KEY_FILE,
     ApiAccessError,
     AuthenticationCheck,
     admit_api_key_file,
@@ -474,21 +475,23 @@ def _execution_adapter(
 
 
 def _admitted_api_key_file(
-    binding: ExecutionBinding, phase: str, *, boundary: str, repository: Path, state_root: Path,
+    binding: ExecutionBinding, phase: str, *, repository: Path, state_root: Path,
     provider_channel: Path, development: DevelopmentPlan | None,
 ) -> Path | None:
     """The admitted key file of an ``access: api_key`` phase, else ``None``.
 
-    The selection is re-checked against this Run's boundary (an
-    ``api_key`` phase under ``bubblewrap`` is refused until S3), and the
-    file is admitted by `api_access.admit_api_key_file` against the I-2
-    locations of this dispatch and the phase's development resources. A
-    named `OperatorPreflightError` that never contains the path."""
+    The selection is re-checked, and the file is admitted by
+    `api_access.admit_api_key_file` against the I-2 locations of this
+    dispatch (the subscription credential's path among them) and the
+    phase's development resources, in either boundary mode. Under
+    ``bubblewrap`` the admitted file is the invocation's one credential
+    bind (S3). A named `OperatorPreflightError` that never contains the
+    path."""
     if binding.access != ACCESS_API_KEY:
         return None
     try:
         check_access_selection(adapter=binding.adapter, access=binding.access,
-                               max_budget_usd=binding.max_budget_usd, boundary=boundary,
+                               max_budget_usd=binding.max_budget_usd,
                                context=f"execution binding for phase {phase}")
         protected, _ = execution_launcher.development_resource_locations(
             repository=repository, run_state=state_root, provider_channel=provider_channel,
@@ -530,6 +533,15 @@ def _boundary_authentication_path() -> Path | None:
     silently omitting the mount."""
     value = os.environ.get("WFC_BOUNDARY_AUTHENTICATION_PATH")
     return Path(value) if value else None
+
+
+def _invocation_credential(api_key_file: Path | None) -> Path | None:
+    """The one credential an invocation's grant binds read-only at its own
+    path: the admitted key file of an ``access: api_key`` phase (S3 of
+    FTR-WFC-ANTHROPIC-API-ADAPTER), which replaces the subscription
+    credential, so ``WFC_BOUNDARY_AUTHENTICATION_PATH`` is neither needed
+    nor bound then; otherwise that operator path, as before."""
+    return api_key_file if api_key_file is not None else _boundary_authentication_path()
 
 
 def _boundary_provider_executable_paths() -> tuple[Path, ...]:
@@ -1841,7 +1853,7 @@ def run_serial_hops(
             # file, admitted by its metadata alone against the Run's own
             # locations, before anything is created or charged.
             api_key_file = _admitted_api_key_file(
-                resolved_binding, phase_key, boundary=execution_configuration.boundary,
+                resolved_binding, phase_key,
                 repository=repository, state_root=state_root, provider_channel=channel_dir,
                 development=development,
             )
@@ -1853,7 +1865,10 @@ def run_serial_hops(
                     artifact_paths=phase_artifacts,
                     provider_channel=channel_dir,
                     provider_channel_writable=(resolved_binding.adapter == "codex_cli"),
-                    authentication_path=_boundary_authentication_path(),
+                    # S3 of FTR-WFC-ANTHROPIC-API-ADAPTER: an API-billed
+                    # phase's one credential is its key file, which replaces
+                    # the subscription credential; that is not bound.
+                    authentication_path=_invocation_credential(api_key_file),
                     provider_executable_paths=_boundary_provider_executable_paths(),
                     automatic_provider_executable=_automatic_candidate_from_resolved(resolved_executable),
                     readable_resource_paths=(
@@ -1883,9 +1898,15 @@ def run_serial_hops(
                 try:
                     execution_launcher.validate_grant(grant)
                 except execution_boundary.BoundaryConfigurationError as error:
+                    # A refusal of the key file's bind (an overlap with the
+                    # generated system view, a provider executable or a
+                    # mount) names the variable, never the path.
+                    message, cause = str(error), error
+                    if api_key_file is not None:
+                        message, cause = message.replace(str(api_key_file), REDACTED_KEY_FILE), None
                     raise OperatorPreflightError(
-                        f"execution boundary selected but the generated view failed validation: {error}"
-                    ) from error
+                        f"execution boundary selected but the generated view failed validation: {message}"
+                    ) from cause
             execution_adapter = _execution_adapter(
                 resolved_binding, result_directory=channel_dir, executable=executable, boundary=grant,
                 **({} if development is None else {"development": development}),

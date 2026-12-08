@@ -1,6 +1,6 @@
 """Per-phase provider access for Claude Hops: subscription or API billing.
 
-Slice S2 of FTR-WFC-ANTHROPIC-API-ADAPTER: the deterministic decisions about
+Slices S2 and S3 of FTR-WFC-ANTHROPIC-API-ADAPTER: the deterministic decisions about
 the ``access`` binding field and its ``max_budget_usd`` cap, the admission of
 the operator's key file by its metadata alone, the expected effective
 authentication method of the pre-dispatch probe (the two-field rule), the
@@ -69,10 +69,12 @@ def max_budget_usd_value(value: Any, *, context: str) -> str:
 
 
 def check_access_selection(
-    *, adapter: str, access: str, max_budget_usd: str | None, boundary: str, context: str,
+    *, adapter: str, access: str, max_budget_usd: str | None, context: str,
 ) -> None:
     """Refuse an inadmissible access selection by name (the FTR's
-    <<access-field>> rules and D7(a)); ``boundary`` is the Run-wide value."""
+    <<access-field>> rules and D7(a)). Both boundary modes admit
+    ``api_key`` since slice S3: under ``bubblewrap`` the key file is the
+    invocation's one credential bind (`operator._invocation_credential`)."""
 
     if access not in ACCESS_MODES:
         raise ApiAccessError(f"{context}.access must be one of: {', '.join(ACCESS_MODES)}, got: {access!r}")
@@ -89,10 +91,6 @@ def check_access_selection(
         raise ApiAccessError(
             f"{context}: access api_key requires max_budget_usd, the per-invocation spend cap in US "
             "dollars (an estimate-based stop, not a hard limit)")
-    if boundary != "direct":
-        raise ApiAccessError(
-            f"{context}: access api_key is not available under boundary: {boundary} yet (slice S3 of "
-            "FTR-WFC-ANTHROPIC-API-ADAPTER); use boundary: direct or access: subscription")
 
 
 # -- the key file: path and metadata only -----------------------------------
@@ -239,7 +237,9 @@ class AuthenticationCheck:
     access: str
     auth_method: str | None
     api_key_source: str | None
-    outcome: str  # "matched", "refused" or "not_run"
+    # "matched" or "refused"; records of Runs before slice S3 may also hold
+    # "not_run" (the probe was not yet run under bubblewrap).
+    outcome: str
     reason: str | None = None
 
     @property
@@ -314,10 +314,6 @@ def evaluate_authentication(
     expected_method, expected_source = EXPECTED_AUTHENTICATION[access]
     matched = method == expected_method and (expected_source is None or source == expected_source)
     return AuthenticationCheck(access, method, source, "matched" if matched else "refused")
-
-
-def authentication_not_run(access: str, reason: str) -> AuthenticationCheck:
-    return AuthenticationCheck(access, None, None, "not_run", reason)
 
 
 # -- key-shaped strings (value-agnostic; WFC never knows the key) ----------

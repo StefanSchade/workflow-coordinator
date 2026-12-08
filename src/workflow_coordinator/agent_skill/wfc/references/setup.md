@@ -189,8 +189,8 @@ and requires `max_budget_usd`, a per-invocation cap, not a Run budget. It is
 the human's billing decision: never select it yourself. The human exports
 `WFC_ANTHROPIC_API_KEY_FILE`, the path of a `0600` key file outside every
 repository, in the launch shell only; never read that file and never export
-`ANTHROPIC_API_KEY`. `wfc plan` shows access and cap per phase. `boundary:
-direct` only.
+`ANTHROPIC_API_KEY`. `wfc plan` shows access and cap per phase. Both boundary
+modes.
 
 ## Git identity and filters
 

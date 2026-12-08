@@ -525,8 +525,7 @@ def resolve_execution(
         try:
             check_access_selection(
                 adapter=fields["adapter"], access=fields["access"],
-                max_budget_usd=fields.get("max_budget_usd"), boundary=config.boundary,
-                context=f"execution binding for phase {phase}",
+                max_budget_usd=fields.get("max_budget_usd"), context=f"execution binding for phase {phase}",
             )
         except ApiAccessError as error:
             raise CommissionError(str(error)) from error
