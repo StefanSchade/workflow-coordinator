@@ -209,7 +209,7 @@ found there, refusing by name for none or more than one. Pass exactly one.
 It renders already-archived, already-classified facts, plus whatever
 provider-reported token usage was captured -- its `limits` line names
 `usage_not_reported`/`usage_partially_reported` when capture was absent or
-incomplete, it is never a price, and an unreported figure is never estimated.
+incomplete, it is never the bill, and an unreported figure is never estimated.
 `preservation_not_recorded` there is a correctly reported limit of the
 archived-audit view (the lifecycle record holds no preservation fact), not an
 operator task. A recorded Hop-budget extension gets its own line, and the

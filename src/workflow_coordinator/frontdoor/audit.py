@@ -25,10 +25,12 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import sys
 import tempfile
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -79,21 +81,51 @@ _HOP_KEYS = frozenset({
     "outcome", "applied_route", "commits", "finding_delta_ids", "usage",
     "evidence",
 })
-_HOP_USAGE_KEYS = frozenset({
+# S4 of FTR-WFC-ANTHROPIC-API-ADAPTER added to the per-Hop and per-model usage
+# entries: ``access``, the cache-creation split, ``server_tool_requests``,
+# ``turns`` and, for an ``api_key`` Hop only, the provider's estimate. Each is
+# projected only when the record reports it, so an archive without them
+# reprojects byte-identically.
+_HOP_USAGE_BASE_KEYS = frozenset({
     "coverage", "input_tokens", "output_tokens", "cache_read_tokens",
     "cache_creation_tokens", "reasoning_output_tokens",
     "input_includes_cache_read", "per_model",
 })
-_MODEL_USAGE_KEYS = frozenset({
+_HOP_USAGE_KEYS = _HOP_USAGE_BASE_KEYS | {
+    "access", "server_tool_requests", "cache_creation_5m_tokens", "cache_creation_1h_tokens",
+    "turns", "estimated_cost_usd", "cost_basis",
+}
+_MODEL_USAGE_BASE_KEYS = frozenset({
     "model", "input_tokens", "output_tokens", "cache_read_tokens",
     "cache_creation_tokens", "reasoning_output_tokens",
 })
+_MODEL_USAGE_KEYS = _MODEL_USAGE_BASE_KEYS | {
+    "server_tool_requests", "cache_creation_5m_tokens", "cache_creation_1h_tokens",
+    "estimated_cost_usd", "cost_basis",
+}
 _USAGE_METRIC_NAMES = (
     "input_tokens", "output_tokens", "cache_read_tokens",
     "cache_creation_tokens", "reasoning_output_tokens",
 )
+# Aggregated only when some invocation reports them: (name, path in a record).
+_USAGE_OPTIONAL_METRICS = (
+    ("cache_creation_5m_tokens", ("cache_creation_5m_tokens",)),
+    ("cache_creation_1h_tokens", ("cache_creation_1h_tokens",)),
+    ("web_search_requests", ("server_tool_requests", "web_search")),
+    ("web_fetch_requests", ("server_tool_requests", "web_fetch")),
+)
+_USAGE_ALL_METRIC_NAMES = frozenset({
+    *_USAGE_METRIC_NAMES, *(name for name, _ in _USAGE_OPTIONAL_METRICS), "estimated_cost_usd",
+})
 _USAGE_FIGURE_KEYS = frozenset({"value", "lower_bound"})
-_USAGE_SUMMARY_KEYS = frozenset({"coverage_counts", "totals", "by_role", "by_model"})
+_ESTIMATE_FIGURE_KEYS = frozenset({"value", "lower_bound", "basis", "access"})
+_USAGE_SUMMARY_KEYS = frozenset({
+    "coverage_counts", "totals", "by_role", "by_model", "by_access", "billed_usage_unmeasured_hops",
+})
+_ACCESS_BUCKETS = ("subscription", "api_key")
+_ACCESS_UNSPECIFIED = "unspecified"
+_ACCESS_API_KEY = "api_key"
+_COST_BASIS_RE = re.compile(r"[a-z][a-z0-9_]{0,31}")
 _COVERAGE_COUNT_KEYS = frozenset({"complete", "partial", "none"})
 _EVIDENCE_KEYS = frozenset({
     "command_name", "status", "exit_code", "argv_digest", "error_class",
@@ -139,6 +171,9 @@ _STORE_SELECTION_KEYS = frozenset({"kind", "name", "outcome"})
 
 _LIMIT_USAGE_NOT_REPORTED = "usage_not_reported"
 _LIMIT_USAGE_PARTIALLY_REPORTED = "usage_partially_reported"
+# S4: an ``api_key`` Hop whose usage is unknown (a timeout, a killed provider,
+# no result) -- the invocation was billed all the same.
+_LIMIT_BILLED_USAGE_UNMEASURED = "billed_usage_unmeasured"
 _LIMIT_NO_LIFECYCLE_FACTS = "no_lifecycle_facts"
 _LIMIT_PRESERVATION_NOT_RECORDED = "preservation_not_recorded"
 _LIMIT_GOVERNANCE_NOT_RECORDED = "governance_not_recorded"
@@ -423,6 +458,7 @@ def _hop_usage_entry(raw_record: Mapping[str, Any] | None) -> dict | None:
 
     if raw_record is None:
         return None
+    access = _record_access(raw_record)
     per_model = []
     for item in raw_record.get("per_model") or []:
         if not isinstance(item, Mapping):
@@ -434,6 +470,7 @@ def _hop_usage_entry(raw_record: Mapping[str, Any] | None) -> dict | None:
             "cache_read_tokens": item.get("cache_read_tokens"),
             "cache_creation_tokens": item.get("cache_creation_tokens"),
             "reasoning_output_tokens": item.get("reasoning_output_tokens"),
+            **_usage_additions(item, access=access, per_model=True),
         }
         _assert_keys(model_entry, _MODEL_USAGE_KEYS, context="hop usage per_model entry")
         per_model.append(model_entry)
@@ -446,9 +483,55 @@ def _hop_usage_entry(raw_record: Mapping[str, Any] | None) -> dict | None:
         "reasoning_output_tokens": raw_record.get("reasoning_output_tokens"),
         "input_includes_cache_read": raw_record.get("input_includes_cache_read"),
         "per_model": per_model,
+        **({} if access is None else {"access": access}),
+        **_usage_additions(raw_record, access=access, per_model=False),
     }
     _assert_keys(entry, _HOP_USAGE_KEYS, context="hop usage entry")
     return entry
+
+
+def _count(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def _cost(value: Any) -> float | None:
+    """A finite non-negative estimate, else ``None`` (never a guess)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if math.isfinite(value) and value >= 0 else None
+
+
+def _record_access(record: Mapping[str, Any]) -> str | None:
+    access = record.get("access")
+    return access if access in _ACCESS_BUCKETS else None
+
+
+def _usage_additions(
+    record: Mapping[str, Any], *, access: str | None, per_model: bool,
+) -> dict[str, Any]:
+    """The S4 figures a record reports, allow-listed: the cache-creation
+    split, the server-tool requests, the Hop's ``turns`` and -- only for an
+    ``api_key`` record -- the provider's estimate and its basis. Absent when
+    not reported, so an older record projects as it always did."""
+
+    additions: dict[str, Any] = {}
+    for key in ("cache_creation_5m_tokens", "cache_creation_1h_tokens"):
+        if _count(record.get(key)) is not None:
+            additions[key] = record[key]
+    requests = record.get("server_tool_requests")
+    if isinstance(requests, Mapping):
+        projected = {name: _count(requests.get(name)) for name in ("web_search", "web_fetch")}
+        if any(value is not None for value in projected.values()):
+            additions["server_tool_requests"] = projected
+    if not per_model and _count(record.get("turns")) is not None:
+        additions["turns"] = record["turns"]
+    if access == _ACCESS_API_KEY:
+        if _cost(record.get("estimated_cost_usd")) is not None:
+            additions["estimated_cost_usd"] = float(record["estimated_cost_usd"])
+        basis = record.get("cost_basis")
+        if isinstance(basis, str) and _COST_BASIS_RE.fullmatch(basis):
+            additions["cost_basis"] = basis
+    return additions
 
 
 def _usage_figure(values: Sequence[Any]) -> dict:
@@ -461,26 +544,108 @@ def _usage_figure(values: Sequence[Any]) -> dict:
     return figure
 
 
-def _usage_metrics(raw_records: Sequence[Mapping[str, Any] | None]) -> dict:
+def _field(record: Mapping[str, Any] | None, path: tuple[str, ...]) -> Any:
+    value: Any = record
+    for key in path:
+        value = value.get(key) if isinstance(value, Mapping) else None
+    return value
+
+
+def _estimate_figure(
+    raw_records: Sequence[Mapping[str, Any] | None], accesses: Sequence[str | None],
+) -> dict | None:
+    """The provider's estimated cost over the ``api_key`` Hops among these
+    records -- and only those: a ``subscription`` Hop has no estimate, so
+    nothing of another access mode is ever added in. ``None`` when no Hop is
+    ``api_key``. ``lower_bound`` marks an ``api_key`` Hop with no estimate;
+    ``basis`` lists the provider's labels (observed: ``list``). The figures
+    are summed as exact decimals."""
+
+    api_key = [
+        record for record, access in zip(raw_records, accesses, strict=True) if access == _ACCESS_API_KEY
+    ]
+    if not api_key:
+        return None
+    values = [_cost(_field(record, ("estimated_cost_usd",))) for record in api_key]
+    known = [value for value in values if value is not None]
+    bases = sorted({
+        basis for basis in (_field(record, ("cost_basis",)) for record in api_key)
+        if isinstance(basis, str) and _COST_BASIS_RE.fullmatch(basis)
+    })
+    figure = {
+        "value": float(sum(Decimal(repr(value)) for value in known)) if known else None,
+        "lower_bound": bool(known) and len(known) != len(values),
+        "basis": bases,
+        "access": _ACCESS_API_KEY,
+    }
+    _assert_keys(figure, _ESTIMATE_FIGURE_KEYS, context="usage estimate figure")
+    return figure
+
+
+def _usage_metrics(
+    raw_records: Sequence[Mapping[str, Any] | None], accesses: Sequence[str | None] | None = None,
+    *, with_estimate: bool = False,
+) -> dict:
+    """The token figures of ``raw_records``; the optional S4 figures only when
+    some record reports them; with ``with_estimate`` the ``api_key`` estimate
+    (and only that mode's) when any of the records is an ``api_key`` Hop."""
+
     metrics = {
         name: _usage_figure([record.get(name) if record is not None else None for record in raw_records])
         for name in _USAGE_METRIC_NAMES
     }
-    _assert_keys(metrics, frozenset(_USAGE_METRIC_NAMES), context="usage metrics")
+    for name, path in _USAGE_OPTIONAL_METRICS:
+        values = [_field(record, path) for record in raw_records]
+        if any(_count(value) is not None for value in values):
+            metrics[name] = _usage_figure(values)
+    if with_estimate and accesses is not None:
+        estimate = _estimate_figure(raw_records, accesses)
+        if estimate is not None:
+            metrics["estimated_cost_usd"] = estimate
+    _assert_keys(metrics, _USAGE_ALL_METRIC_NAMES, context="usage metrics")
     return metrics
+
+
+def _build_by_access(
+    raw_records: Sequence[Mapping[str, Any] | None], accesses: Sequence[str | None],
+) -> dict | None:
+    """Token totals per access mode and, for ``api_key`` only, the estimate
+    total: the estimates of different modes are never added together. Absent
+    when no Hop names its access (an archive from before S4 without a
+    provider-access record), so such an archive reprojects as it was. A Hop
+    naming no access is counted under ``unspecified`` (for example a Codex
+    Hop)."""
+
+    if not any(access in _ACCESS_BUCKETS for access in accesses):
+        return None
+    by_access: dict[str, dict] = {}
+    for bucket in (*_ACCESS_BUCKETS, _ACCESS_UNSPECIFIED):
+        indices = [
+            index for index, access in enumerate(accesses)
+            if (access if access in _ACCESS_BUCKETS else _ACCESS_UNSPECIFIED) == bucket
+        ]
+        if indices:
+            by_access[bucket] = _usage_metrics(
+                [raw_records[index] for index in indices], [accesses[index] for index in indices],
+                with_estimate=True)
+    return by_access
 
 
 def _build_usage_section(
     raw_records: Sequence[Mapping[str, Any] | None], hop_roles: Sequence[str | None],
+    hop_accesses: Sequence[str | None] | None = None, hop_ids: Sequence[str | None] | None = None,
 ) -> dict | None:
     """Only when at least one Hop carries a persisted usage record (even one
-    whose own coverage is ``none``): the Run-wide totals, per-role and
-    per-model aggregates, and coverage counts. Omitted entirely otherwise, so
-    an archive with no usage capture at all reprojects byte-identically to
-    before this field existed."""
+    whose own coverage is ``none``): the Run-wide totals, per-role, per-model
+    and (S4) per-access aggregates, coverage counts and the ``api_key`` Hops
+    whose usage is unmeasured. Omitted entirely otherwise, so an archive with
+    no usage capture at all reprojects byte-identically to before this field
+    existed. ``hop_accesses`` is each Hop's access mode (its record's, else
+    ``provider-access.json``'s), ``None`` where unknown."""
 
     if not any(record is not None for record in raw_records):
         return None
+    accesses = list(hop_accesses) if hop_accesses is not None else [None] * len(raw_records)
     coverage_counts = {"complete": 0, "partial": 0, "none": 0}
     for record in raw_records:
         coverage = record.get("coverage") if record is not None else None
@@ -492,11 +657,10 @@ def _build_usage_section(
 
     by_role: dict[str, dict] = {}
     for role in sorted({role for role in hop_roles if role is not None}):
-        subset = [
-            record for record, hop_role in zip(raw_records, hop_roles, strict=True)
-            if hop_role == role
-        ]
-        by_role[role] = _usage_metrics(subset)
+        indices = [index for index, hop_role in enumerate(hop_roles) if hop_role == role]
+        by_role[role] = _usage_metrics(
+            [raw_records[index] for index in indices], [accesses[index] for index in indices],
+            with_estimate=True)
 
     by_model: dict[str, dict] = {}
     models = sorted({
@@ -504,17 +668,46 @@ def _build_usage_section(
         if record is not None and isinstance(record.get("model"), str)
     })
     for model in models:
-        subset = [
-            record for record in raw_records
+        indices = [
+            index for index, record in enumerate(raw_records)
             if record is not None and record.get("model") == model
         ]
-        by_model[model] = _usage_metrics(subset)
+        by_model[model] = _usage_metrics(
+            [raw_records[index] for index in indices], [accesses[index] for index in indices],
+            with_estimate=True)
 
     section = {
         "coverage_counts": coverage_counts, "totals": totals, "by_role": by_role, "by_model": by_model,
     }
+    by_access = _build_by_access(raw_records, accesses)
+    if by_access is not None:
+        section["by_access"] = by_access
+    ids = list(hop_ids) if hop_ids is not None else [None] * len(raw_records)
+    unmeasured = [
+        hop_id for hop_id, record, access in zip(ids, raw_records, accesses, strict=True)
+        if isinstance(hop_id, str) and access == _ACCESS_API_KEY and record is not None
+        and record.get("coverage") == "none"
+    ]
+    if unmeasured:
+        section["billed_usage_unmeasured_hops"] = unmeasured
     _assert_keys(section, _USAGE_SUMMARY_KEYS, context="usage section")
     return section
+
+
+def _hop_accesses(
+    raw_records: Sequence[Mapping[str, Any] | None], hop_ids: Sequence[Any], access_doc: dict | None,
+) -> list[str | None]:
+    """Each Hop's access mode: its usage record's own ``access`` (S4), else the
+    one ``provider-access.json`` recorded for that Hop, else ``None``."""
+
+    recorded: dict[Any, str] = {}
+    for record in (access_doc or {}).get("records") or []:
+        if isinstance(record, Mapping) and record.get("access") in _ACCESS_BUCKETS:
+            recorded[record.get("hop_id")] = record["access"]
+    return [
+        (None if record is None else _record_access(record)) or recorded.get(hop_id)
+        for record, hop_id in zip(raw_records, hop_ids, strict=True)
+    ]
 
 
 def _build_hops_section(
@@ -866,11 +1059,15 @@ def project_audit(
     anomaly_count = len(run_doc.get("anomalies") or [])
     lifecycle_section = _build_lifecycle_section(lifecycle, limits)
     raw_section = _build_raw_section(manifest, manifest_path, raw_retention)
-    usage_section = _build_usage_section(raw_usage_records, hop_roles)
+    hop_ids = [hop.get("hop_id") for hop in hops_section]
+    usage_section = _build_usage_section(
+        raw_usage_records, hop_roles, _hop_accesses(raw_usage_records, hop_ids, access_doc), hop_ids)
 
     if usage_section is None:
         limits.append(_LIMIT_USAGE_NOT_REPORTED)
     else:
+        if usage_section.get("billed_usage_unmeasured_hops"):
+            limits.append(_LIMIT_BILLED_USAGE_UNMEASURED)
         counts = usage_section["coverage_counts"]
         if counts["complete"] + counts["partial"] == 0:
             limits.append(_LIMIT_USAGE_NOT_REPORTED)

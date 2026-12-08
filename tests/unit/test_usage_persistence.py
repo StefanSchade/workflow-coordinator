@@ -67,6 +67,58 @@ class TestUsageRecordToData:
         json.dumps(data)  # must not raise
 
 
+class TestS4Additions:
+    """WI-API-S4-001: the additive keys, absent unless reported, and the
+    estimate for ``api_key`` only."""
+
+    def _full(self, access):
+        from workflow_coordinator.model import ServerToolRequests
+
+        return _record(
+            access=access, server_tool_requests=ServerToolRequests(1, None),
+            cache_creation_5m_tokens=100, cache_creation_1h_tokens=0, turns=3,
+            estimated_cost_usd=0.0021, cost_basis="list",
+            per_model=(ModelUsage(
+                "claude-haiku-5-5", 2, 4, 9074, 12736, 0, 100, 0, ServerToolRequests(1, None), 0.0021, "list"),),
+        )
+
+    def test_a_record_without_the_additions_projects_exactly_as_before(self):
+        data = usage_record_to_data(
+            _record(), invocation_id="INV-1", role="worker", adapter="claude_cli", model="m")
+        for key in ("access", "server_tool_requests", "cache_creation_5m_tokens", "cache_creation_1h_tokens",
+                    "turns", "estimated_cost_usd", "cost_basis"):
+            assert key not in data
+            assert all(key not in entry for entry in data["per_model"])
+
+    def test_an_api_key_record_carries_the_figures_and_the_estimate(self):
+        data = usage_record_to_data(
+            self._full("api_key"), invocation_id="INV-1", role="worker", adapter="claude_cli", model="m")
+        assert data["access"] == "api_key"
+        assert data["server_tool_requests"] == {"web_search": 1, "web_fetch": None}
+        assert (data["cache_creation_5m_tokens"], data["cache_creation_1h_tokens"], data["turns"]) == (100, 0, 3)
+        assert (data["estimated_cost_usd"], data["cost_basis"]) == (0.0021, "list")
+        [entry] = data["per_model"]
+        assert (entry["estimated_cost_usd"], entry["cost_basis"]) == (0.0021, "list")
+        assert entry["cache_creation_5m_tokens"] == 100 and entry["server_tool_requests"] == {
+            "web_search": 1, "web_fetch": None}
+        json.dumps(data)
+
+    @pytest.mark.parametrize("access", ["subscription", None])
+    def test_the_estimate_is_never_written_for_another_access(self, access):
+        data = usage_record_to_data(
+            self._full(access), invocation_id="INV-1", role="worker", adapter="claude_cli", model="m")
+        rendered = json.dumps(data)
+        assert "estimated_cost_usd" not in rendered and "cost_basis" not in rendered
+        # tokens and the other additions are kept
+        assert data["cache_creation_5m_tokens"] == 100 and data["turns"] == 3
+        assert ("access" in data) == (access is not None)
+
+    def test_an_unreported_figure_inside_a_reported_request_pair_stays_none(self):
+        data = usage_record_to_data(
+            self._full("api_key"), invocation_id="INV-1", role="worker", adapter="claude_cli", model="m")
+        assert data["server_tool_requests"]["web_fetch"] is None
+
+
 class TestWriteUsageRecord:
     def test_first_write_creates_the_schema_1_keyed_document(self, tmp_path):
         path = tmp_path / "usage.json"

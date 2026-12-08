@@ -156,15 +156,15 @@ nor needed for that phase, and the rest of the view is the subscription
 phase's; the view guarantees that nothing else is visible, while denying the
 key file to agent commands stays with Claude Code's own sandbox. An envelope whose phases are all
 `subscription` keeps its exact bytes and digest, and every subscription launch
-shape is unchanged. Usage figures and cost estimates per access mode are a
-later slice. See
+shape is unchanged. Usage figures and cost estimates per access mode are
+described in the next entry. See
 link:../operator_manual/ch03_running/04_api_billing.adoc[running Claude on API
 billing] and
 link:../backlog/FTR-WFC-ANTHROPIC-API-ADAPTER.adoc[the record], which lists
 what still needs live qualification (among others: that agent commands cannot
-read the key file, how the cap stops an invocation, and that the real CLI runs
-in the `bubblewrap` view without the subscription credential and reads the key
-file there; the automated tests show this with a stand-in only).
+read the key file, and that the real CLI runs in the `bubblewrap` view without
+the subscription credential and reads the key file there; the automated tests
+show this with a stand-in only).
 
 *Every Claude Hop, in both access modes and both boundary modes, now first
 runs the CLI's own `auth status --json`* through the provider's own launch
@@ -179,6 +179,53 @@ optional `access` section) and `wfc report` (one `access` line per Hop) carry.
 Provider stdout and stderr tails are persisted with Anthropic-key-shaped
 strings redacted, and `wfc archive` refuses an Attempt that still contains
 one.
+
+=== Usage and cost accounting for API-billed Hops, and two corrections to Claude token figures
+
+*Two corrections change reported Claude token numbers, for subscription Hops
+as well.* (1) The headline figures of a Claude invocation (input, output,
+cache read, cache creation, reasoning) are now the *sums over the CLI's
+`modelUsage`* whenever it is present, as the CLI's per-model figures also count
+internal calls (for example compaction) that its top-level `usage` omits; only
+without `modelUsage` do they come from `usage` as before. A figure that not
+every model entry reports comes from `usage`, and stays unknown when `usage`
+carries no positive count. For a typical single-model Hop the two agree; with
+internal calls the new figures are somewhat larger, and a Hop whose
+top-level `usage` was defective but whose `modelUsage` was sound is now
+reported from the latter. (2) Usage is read from error results as well (the
+parse was never gated on success) *and, for them, from `modelUsage`*: the
+observed effect (operator L2, Claude Code `2.1.322`) is the stop at a
+per-invocation cap, whose final result has a zero top-level `usage` next to a
+`modelUsage` with the real tokens. WFC recorded such a Hop as `coverage:
+complete` with zeros, a silent under-accounting; it now records the real
+figures and never a complete zero from an empty `usage` next to a non-empty
+`modelUsage`. Archives and
+`audit.json` files written before this change are not rewritten.
+
+*New usage fields* (additive; `usage.json` stays schema 1, an absent key means
+"not reported", and an older archive reprojects as it did): `access`, the
+cache-creation tokens by time to live (`cache_creation_5m_tokens`,
+`cache_creation_1h_tokens`), `server_tool_requests` (`web_search`,
+`web_fetch`) and `turns`, per invocation and, where the CLI reports them, per
+model. For `api_key` invocations *only*, the Claude CLI's own estimate:
+`estimated_cost_usd` and `cost_basis` (observed `list`), per invocation and
+per model. WFC never computes a price and records no estimate for a
+`subscription` invocation. `audit.json` and `wfc report` gain `by_access`
+(tokens per access mode and, for `api_key`, the estimate total), the estimate
+in `by_role` and `by_model` for the `api_key` Hops, and the limit
+`billed_usage_unmeasured` for an `api_key` Hop whose usage could not be
+measured: a Hop timeout ends the CLI with `SIGTERM` and no result, so the
+invocation was billed while its usage is unknown (the signal order is
+unchanged, as no experiment showed that another signal yields a result). The
+report puts the word "estimate" beside every cost figure; estimates of different
+access modes are never added together, and the billed cost is the Console's.
+For an `api_key` invocation that ends in an error result, its bounded
+provider diagnostics now name the billing stop (a reached cap with the
+estimated overshoot, exhausted credit, a spend limit or tier cap, a rejected
+key or failing helper, a rate limit or overload) and the key file's path is
+replaced in the persisted stdout and stderr tails. See
+link:../operator_manual/ch03_running/04_api_billing.adoc#api-billing-accounting[running
+Claude on API billing].
 
 [[b4-not-included]]
 === Not included
@@ -708,7 +755,9 @@ per-model aggregates with an explicit lower-bound marker) and into
 `wfc report`; a missing figure stays unknown, never estimated or zero-filled.
 `usage_not_reported` remains the limit exactly when no invocation captured any
 usable figure, and `usage_partially_reported` names an incomplete capture
-instead of pretending completeness.
+instead of pretending completeness. (As released in `0.1.0b2` and unchanged
+there; the planned `0.1.0b4` reads Claude's `modelUsage` sums and adds the
+estimate for API-billed Hops, see its entry.)
 
 === The opt-in `boundary: bubblewrap` Execution Boundary
 

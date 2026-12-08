@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -213,9 +214,17 @@ def build_report(audit: Mapping[str, Any], *, archive_ref: str | None = None) ->
             "coverage_counts": dict(usage["coverage_counts"]),
             "totals": usage["totals"],
             "by_role": usage["by_role"],
+            # S4: tokens and (api_key only) the provider's estimate per access mode.
+            **({"by_access": usage["by_access"]} if "by_access" in usage else {}),
         }
         if usage_reported
         else None
+    )
+    # S4: api_key Hops whose usage is unknown although the invocation was
+    # billed; reported even when no invocation reported any usage at all.
+    unmeasured = (
+        [hop_id for hop_id in usage.get("billed_usage_unmeasured_hops") or [] if isinstance(hop_id, str)]
+        if isinstance(usage, Mapping) else []
     )
 
     stop_reason = run.get("stop_reason")
@@ -316,6 +325,8 @@ def build_report(audit: Mapping[str, Any], *, archive_ref: str | None = None) ->
     }
     if access_report is not None:
         report["access"] = access_report
+    if unmeasured:
+        report["billed_usage_unmeasured"] = unmeasured
     return report
 
 
@@ -326,20 +337,48 @@ _USAGE_METRIC_LABELS = (
     ("cache_creation_tokens", "cache_creation"),
     ("reasoning_output_tokens", "reasoning"),
 )
+# Shown only when the audit carries them (an invocation reported them).
+_USAGE_OPTIONAL_LABELS = (
+    ("cache_creation_5m_tokens", "cache_creation_5m"),
+    ("cache_creation_1h_tokens", "cache_creation_1h"),
+    ("web_search_requests", "web_search"),
+    ("web_fetch_requests", "web_fetch"),
+)
+_ESTIMATE_NOTE = (
+    "usage note  every cost figure is the provider's own list-price estimate for api_key Hops, "
+    "never the bill; the billed cost is the Console's"
+)
+
+
+def _render_estimate(figure: Mapping[str, Any]) -> str | None:
+    """``estimate USD x`` for one estimate figure, with its basis; a trailing
+    ``+`` marks a lower bound. The word "estimate" always stands beside the
+    amount, and the figure is labelled as covering ``api_key`` Hops only."""
+
+    if figure.get("value") is None:
+        return None
+    marker = "+" if figure.get("lower_bound") else ""
+    basis = ", ".join(figure.get("basis") or []) or "basis not reported"
+    amount = format(Decimal(repr(figure["value"])), "f")
+    return f"estimate USD {amount}{marker} (api_key Hops only, {basis})"
 
 
 def _render_usage_metrics(metrics: Mapping[str, Any]) -> str:
     """One compact line fragment per figure; a trailing ``+`` marks a total
     that is a lower bound (some contributing invocation's figure was
-    unknown) -- never presented as exact when it is not."""
+    unknown) -- never presented as exact when it is not. The estimate, when
+    the group has one, follows the token figures."""
 
     parts = []
-    for key, label in _USAGE_METRIC_LABELS:
-        figure = metrics[key]
-        if figure["value"] is None:
+    for key, label in (*_USAGE_METRIC_LABELS, *_USAGE_OPTIONAL_LABELS):
+        figure = metrics.get(key)
+        if figure is None or figure["value"] is None:
             continue
         marker = "+" if figure["lower_bound"] else ""
         parts.append(f"{label}={figure['value']}{marker}")
+    estimate = _render_estimate(metrics.get("estimated_cost_usd") or {})
+    if estimate is not None:
+        parts.append(estimate)
     return " ".join(parts) if parts else "none reported"
 
 
@@ -393,6 +432,21 @@ def render_report_text(report: Mapping[str, Any]) -> str:
         lines.append(f"usage total {_render_usage_metrics(usage['totals'])}")
         for role in sorted(usage["by_role"]):
             lines.append(f"usage role  {role}  {_render_usage_metrics(usage['by_role'][role])}")
+        for mode in usage.get("by_access") or {}:
+            lines.append(f"usage mode  {mode}  {_render_usage_metrics(usage['by_access'][mode])}")
+        if any(
+            isinstance(metrics, Mapping) and "estimated_cost_usd" in metrics
+            for group in (usage["by_role"], usage.get("by_access") or {})
+            for metrics in group.values()
+        ):
+            lines.append(_ESTIMATE_NOTE)
+
+    if report.get("billed_usage_unmeasured"):
+        lines.append(
+            "unmeasured  api_key hops " + ", ".join(report["billed_usage_unmeasured"])
+            + ": billed_usage_unmeasured -- the invocation was billed but its usage is unknown "
+            "(a timeout, a killed provider or no result); the Console shows what it cost"
+        )
 
     for item in report.get("access") or []:
         cap = f"  cap USD {item['max_budget_usd']}" if item.get("max_budget_usd") else ""

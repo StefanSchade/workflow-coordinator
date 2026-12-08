@@ -311,11 +311,48 @@ adapter, in both boundary modes; the deterministic decisions live in
   count as `key_shapes_redacted`. `frontdoor.audit._guard_raw_credentials`
   refuses an archive whose copied files still contain such a shape or whose
   retained Claude settings still name a key file.
+* *Usage record (S4).* `model.UsageRecord` and its per-model `ModelUsage`
+  carry each figure as a non-negative integer or `None` (never zero-filled)
+  and, additively and each `None` when not reported: `access` (the billing
+  path of every figure), `server_tool_requests` (`ServerToolRequests`:
+  `web_search`, `web_fetch`), `cache_creation_5m_tokens` and
+  `cache_creation_1h_tokens`, `turns` (informational) and, for an `api_key`
+  record only, the provider's own `estimated_cost_usd` and `cost_basis` (a
+  short lowercase identifier, observed `list`; never computed by WFC). The
+  Claude adapter's `_usage_from_wrapper_stdout(stdout, access)` reads the
+  headline figures as the sums over `modelUsage` when it is present (a figure
+  is summed only when every entry reports it, else it comes from `usage`, and
+  stays unknown when `usage` carries no positive token count while
+  `modelUsage` has entries -- the zeros of a budget stop are not a
+  measurement), reads error results as well, stamps `access` and reads the
+  CLI's `total_cost_usd`, `costUSD` and `costBasis` for `api_key` only. A
+  result without usage fields, or none at all (a timeout), is coverage `none`
+  with the access stamped. `serialization.usage_record_to_data` writes the
+  S4 keys only when reported and the estimate only for `api_key`, so a record
+  without them keeps its bytes; `usage.json` stays schema 1.
+  `frontdoor.audit` projects them allow-listed and only when present, derives
+  each Hop's access from its record, else from `provider-access.json`, and
+  adds `usage.by_access` (token figures per access mode, `unspecified` for a
+  Hop naming none; the `api_key` entry carries the estimate total, an exact
+  decimal sum with `lower_bound`, `basis` and `access`), the estimate of its
+  `api_key` Hops in `by_role` and `by_model`, and the limit
+  `billed_usage_unmeasured` with `usage.billed_usage_unmeasured_hops` for an
+  `api_key` Hop of coverage `none`. The Run-wide `totals` never carry an
+  estimate; estimates of different modes are never added. `wfc report`
+  prints them labelled "estimate".
+* *Billing-stop diagnostics (S4).* For `api_key` only, the adapter appends
+  `api_access.billing_stop_diagnostic`'s fixed sentence to the outcome's
+  diagnostics when the CLI's structured result is an error result naming a
+  reached cap (`error_max_budget_usd`/`budget_exhausted`, with the configured
+  cap and the estimated overshoot), exhausted credit, a spend limit or tier
+  cap, a rejected key or failing helper, or a rate limit or overload. No
+  provider text is echoed, no recovery class is added, and the key file's path
+  is replaced in the returned stdout and stderr tails.
 
 Assumptions, needs live qualification (L2): that the Claude CLI accepts and
 enforces `sandbox.credentials.files`, so agent-executed commands cannot read
 the key file; that `auth status` honours a settings file path as observed for
-inline settings; how `--max-budget-usd` stops an invocation; and, under
+inline settings; and, under
 `bubblewrap`, that the real CLI starts in the view without the subscription
 credential (needing no state location its directory provided), runs the
 helper there, which reads the key file, and that `auth status` reports in
@@ -325,8 +362,12 @@ commands is the provider sandbox's. Layer 2
 (`tests/integration/test_api_key_bwrap.py`) shows the mechanics with a
 stand-in, never the real CLI. Observed on
 Claude Code `2.1.322` (operator-reported): the helper outranks the
-subscription login, a failing helper does not fall back to it, and under
-`direct` it works with WFC's generated sandbox settings.
+subscription login, a failing helper does not fall back to it, under
+`direct` it works with WFC's generated sandbox settings, `--max-budget-usd`
+stops an invocation after the turn that crossed the cap (an overshoot; the
+final result has `subtype: error_max_budget_usd`, a zero top-level `usage`
+and a `modelUsage` with the real figures), and a Hop timeout ends the CLI
+with `SIGTERM` and no result at all (the signal order is unchanged).
 
 [[work-areas]]
 === Per-invocation work areas

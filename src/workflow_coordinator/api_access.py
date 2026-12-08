@@ -334,3 +334,81 @@ def redact_key_shapes(text: str) -> tuple[str, int]:
 def contains_key_shape(data: bytes | str) -> bool:
     text = data.decode("utf-8", errors="replace") if isinstance(data, bytes) else data
     return KEY_SHAPE.search(text) is not None
+
+
+def redact_key_file_path(text: str, key_file: Path) -> str:
+    """``text`` with the key file's path replaced by `REDACTED_KEY_FILE`
+    (the helper's own failure message names it on stderr)."""
+
+    return text.replace(str(key_file), REDACTED_KEY_FILE)
+
+
+# -- billing stops (S4) ---------------------------------------------------
+
+# The bounded part of the CLI's ``result`` and ``errors`` text that is matched;
+# the matched text is never echoed: a diagnostic is a fixed sentence.
+BILLING_STOP_TEXT_LIMIT = 2_000
+_BILLING_PREFIX = "API billing stop: "
+
+
+def _budget_overshoot(wrapper: Mapping[str, Any], max_budget_usd: str | None) -> str:
+    """``"; the CLI's estimate was USD X, about USD Y over the cap"`` when both
+    are known and the estimate exceeds the cap, else the empty string. Both
+    figures are estimates at the CLI's list price."""
+
+    total = wrapper.get("total_cost_usd")
+    if max_budget_usd is None or isinstance(total, bool) or not isinstance(total, (int, float)):
+        return ""
+    try:
+        estimate, cap = Decimal(repr(total)), Decimal(max_budget_usd)
+    except InvalidOperation:
+        return ""
+    if not estimate.is_finite() or estimate <= cap:
+        return ""
+    return (f"; the CLI's estimate was USD {format(estimate, 'f')}, about USD "
+            f"{format(estimate - cap, 'f')} over the cap (estimates, not the bill)")
+
+
+def billing_stop_diagnostic(wrapper: Mapping[str, Any], *, max_budget_usd: str | None) -> str | None:
+    """Name the billing-relevant stop of an ``api_key`` invocation from the
+    CLI's structured error result, or ``None``.
+
+    Read from ``subtype``/``terminal_reason``/``api_error_status`` and the
+    bounded ``result``/``errors`` text, and only for an error result (a
+    successful result's text is the model's). The returned sentence is fixed
+    text plus the configured cap and the CLI's estimate: it never repeats
+    provider text, a credential or a path."""
+
+    subtype, reason = wrapper.get("subtype"), wrapper.get("terminal_reason")
+    if not (wrapper.get("is_error") is True or (isinstance(subtype, str) and subtype.startswith("error"))):
+        return None
+    if subtype == "error_max_budget_usd" or reason == "budget_exhausted":
+        cap = "the configured cap" if max_budget_usd is None else f"the configured cap of USD {max_budget_usd}"
+        return (f"{_BILLING_PREFIX}the per-invocation cap was reached (error_max_budget_usd, "
+                f"budget_exhausted): the CLI stops on its own estimate against {cap}, so the "
+                f"invocation overshoots it and is charged{_budget_overshoot(wrapper, max_budget_usd)}")
+    parts = []
+    result, errors = wrapper.get("result"), wrapper.get("errors")
+    if isinstance(result, str):
+        parts.append(result[:BILLING_STOP_TEXT_LIMIT])
+    if isinstance(errors, list):
+        parts.extend(item[:BILLING_STOP_TEXT_LIMIT] for item in errors[:8] if isinstance(item, str))
+    text = "\n".join(parts).lower()
+    status = wrapper.get("api_error_status")
+    status = status if isinstance(status, int) and not isinstance(status, bool) else None
+    if "credit balance" in text and "too low" in text:
+        return (f"{_BILLING_PREFIX}credit exhausted (Credit balance too low): add credit in the "
+                "Console or raise the limit before the next Hop")
+    if "enforced_spend_limit_reached" in text or "spend limit" in text or "api usage limits" in text:
+        return (f"{_BILLING_PREFIX}a spend limit or tier cap was reached (enforced_spend_limit_reached "
+                "or an API usage limit): raise the Console workspace or organization limit, or wait "
+                "for its reset")
+    if "apikeyhelper script is failing" in text:
+        return (f"{_BILLING_PREFIX}the API key helper failed (Your apiKeyHelper script is failing): the "
+                "key file may be missing or unreadable")
+    if status == 401 or "invalid x-api-key" in text or "invalid api key" in text:
+        return (f"{_BILLING_PREFIX}the API key was rejected (HTTP 401): it may be invalid or revoked")
+    if status in (429, 529) or "overloaded" in text or "rate limit" in text:
+        return (f"{_BILLING_PREFIX}rate limit or overload (HTTP 429 or 529) after the CLI's own "
+                "retries: wait, then continue")
+    return None

@@ -2667,14 +2667,44 @@ def usage_record_to_data(
     """Project one invocation's provider-neutral usage, plus the persisted
     identity/binding facts a checkout's ``usage.json`` keys it by, into the
     exact JSON shape written to disk. Numbers, enumerations, and provider/
-    model identifiers only -- no prompt, output, path or credential."""
+    model identifiers only -- no prompt, output, path or credential.
 
+    The figures S4 of FTR-WFC-ANTHROPIC-API-ADAPTER added (``access``, the
+    cache-creation split, ``server_tool_requests``, ``turns`` and the
+    provider's estimate) are written only when reported, so a record without
+    them keeps exactly its earlier bytes and an older ``usage.json`` stays
+    readable; an absent key means "not reported". The estimate is written for
+    an ``api_key`` record only, whatever the record carries."""
+
+    data = _json_value(record)
+    api_key = record.access == "api_key"
+    per_model = [_without_unreported(item, api_key=api_key) for item in data["per_model"]]
+    data = _without_unreported(data, api_key=api_key)
+    data["per_model"] = per_model
     return {
         "invocation_id": invocation_id,
         "role": role,
         "adapter": adapter,
         "model": model,
-        **_json_value(record),
+        **data,
+    }
+
+
+_USAGE_ADDITIONS = (
+    "access", "server_tool_requests", "cache_creation_5m_tokens", "cache_creation_1h_tokens",
+    "turns", "estimated_cost_usd", "cost_basis",
+)
+_USAGE_ESTIMATE_KEYS = ("estimated_cost_usd", "cost_basis")
+
+
+def _without_unreported(data: dict[str, Any], *, api_key: bool) -> dict[str, Any]:
+    """``data`` without the S4 additions that are ``None``, and without the
+    estimate unless the invocation's access is ``api_key``."""
+
+    return {
+        key: value
+        for key, value in data.items()
+        if not (key in _USAGE_ADDITIONS and (value is None or (key in _USAGE_ESTIMATE_KEYS and not api_key)))
     }
 
 

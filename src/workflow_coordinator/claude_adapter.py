@@ -22,9 +22,11 @@ from .api_access import (
     AUTHENTICATION_PROBE_TIMEOUT_SECONDS,
     AuthenticationCheck,
     api_key_settings,
+    billing_stop_diagnostic,
     evaluate_authentication,
     max_budget_usd_value,
     redact_key_file,
+    redact_key_file_path,
 )
 from .adapter import (
     ROUTING_RESULT_ENVELOPE_CONTRACT,
@@ -56,8 +58,11 @@ from .model import (
     ModelUsage,
     NO_USAGE_REPORTED,
     ResultContractKind,
+    ServerToolRequests,
     UsageRecord,
     admits_result_contract_version,
+    coerce_cost_basis,
+    coerce_cost_usd,
     coerce_token_count,
     usage_coverage_for,
 )
@@ -161,9 +166,43 @@ def _bounded(value: str, limit: int = 16_384) -> str:
     return value[-limit:]
 
 
-def _claude_model_usage(model_usage: object) -> tuple[ModelUsage, ...]:
+# The figures summed over ``modelUsage`` and read from ``usage``, by the name
+# a ``UsageRecord`` gives them: (name, ``modelUsage`` key, path inside ``usage``).
+_HEADLINE_FIGURES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("input_tokens", "inputTokens", ("input_tokens",)),
+    ("output_tokens", "outputTokens", ("output_tokens",)),
+    ("cache_read_tokens", "cacheReadInputTokens", ("cache_read_input_tokens",)),
+    ("cache_creation_tokens", "cacheCreationInputTokens", ("cache_creation_input_tokens",)),
+    ("reasoning_output_tokens", "thinkingTokens", ("output_tokens_details", "thinking_tokens")),
+    ("cache_creation_5m_tokens", "cacheCreationEphemeral5mInputTokens",
+     ("cache_creation", "ephemeral_5m_input_tokens")),
+    ("cache_creation_1h_tokens", "cacheCreationEphemeral1hInputTokens",
+     ("cache_creation", "ephemeral_1h_input_tokens")),
+    ("web_search", "webSearchRequests", ("server_tool_use", "web_search_requests")),
+    ("web_fetch", "webFetchRequests", ("server_tool_use", "web_fetch_requests")),
+)
+# The token figures whose presence shows that ``usage`` carries real counts.
+_USAGE_TOKEN_FIGURES = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens")
+
+
+def _server_tool_requests(figures: Mapping[str, int | None]) -> ServerToolRequests | None:
+    web_search, web_fetch = figures.get("web_search"), figures.get("web_fetch")
+    return None if web_search is None and web_fetch is None else ServerToolRequests(web_search, web_fetch)
+
+
+def _nested(mapping: object, path: tuple[str, ...]) -> object:
+    for key in path:
+        if not isinstance(mapping, dict):
+            return None
+        mapping = mapping.get(key)
+    return mapping
+
+
+def _claude_model_usage(model_usage: object, *, estimate: bool = False) -> tuple[ModelUsage, ...]:
     """Project Claude's ``modelUsage`` (keyed by model id) defensively; an
-    entry whose own shape is wrong is skipped, never raised."""
+    entry whose own shape is wrong is skipped, never raised. ``estimate``
+    (an ``api_key`` invocation) also carries the CLI's own ``costUSD`` and
+    ``costBasis``."""
 
     if not isinstance(model_usage, dict):
         return ()
@@ -171,58 +210,115 @@ def _claude_model_usage(model_usage: object) -> tuple[ModelUsage, ...]:
     for model_id, raw_entry in model_usage.items():
         if not isinstance(model_id, str) or not model_id or not isinstance(raw_entry, dict):
             continue
+        figures = {name: coerce_token_count(raw_entry.get(key)) for name, key, _ in _HEADLINE_FIGURES}
         entries.append(
             ModelUsage(
                 model=model_id,
-                input_tokens=coerce_token_count(raw_entry.get("inputTokens")),
-                output_tokens=coerce_token_count(raw_entry.get("outputTokens")),
-                cache_read_tokens=coerce_token_count(raw_entry.get("cacheReadInputTokens")),
-                cache_creation_tokens=coerce_token_count(raw_entry.get("cacheCreationInputTokens")),
-                reasoning_output_tokens=coerce_token_count(raw_entry.get("thinkingTokens")),
+                input_tokens=figures["input_tokens"],
+                output_tokens=figures["output_tokens"],
+                cache_read_tokens=figures["cache_read_tokens"],
+                cache_creation_tokens=figures["cache_creation_tokens"],
+                reasoning_output_tokens=figures["reasoning_output_tokens"],
+                cache_creation_5m_tokens=figures["cache_creation_5m_tokens"],
+                cache_creation_1h_tokens=figures["cache_creation_1h_tokens"],
+                server_tool_requests=_server_tool_requests(figures),
+                estimated_cost_usd=coerce_cost_usd(raw_entry.get("costUSD")) if estimate else None,
+                cost_basis=coerce_cost_basis(raw_entry.get("costBasis")) if estimate else None,
             )
         )
     return tuple(sorted(entries, key=lambda item: item.model))
 
 
-def _usage_from_wrapper_stdout(stdout: str) -> UsageRecord:
+def _model_figures(entry: ModelUsage) -> dict[str, int | None]:
+    figures: dict[str, int | None] = {
+        name: getattr(entry, name) for name, _, _ in _HEADLINE_FIGURES if hasattr(entry, name)
+    }
+    requests = entry.server_tool_requests
+    figures["web_search"] = None if requests is None else requests.web_search
+    figures["web_fetch"] = None if requests is None else requests.web_fetch
+    return figures
+
+
+def _headline_figures(usage: object, models: tuple[ModelUsage, ...]) -> dict[str, int | None]:
+    """The invocation's figures: the sum over ``modelUsage`` when it is
+    present (it also counts internal calls ``usage`` omits, and on a budget
+    stop it is the only one that carries the real counts), else ``usage``.
+
+    A figure is summed only when every model entry reports it. Otherwise it
+    comes from ``usage`` -- except when ``usage`` carries no positive token
+    count at all while ``modelUsage`` has entries (the budget-stop shape): its
+    zeros are then "empty", not measured, and the figure stays unknown rather
+    than becoming a complete zero."""
+
+    from_usage = {
+        name: coerce_token_count(_nested(usage, path)) for name, _, path in _HEADLINE_FIGURES
+    }
+    if not models:
+        return from_usage
+    usage_is_empty = not any(from_usage[name] for name in _USAGE_TOKEN_FIGURES)
+    from_models = [_model_figures(entry) for entry in models]
+    figures: dict[str, int | None] = {}
+    for name, _, _ in _HEADLINE_FIGURES:
+        values = [item[name] for item in from_models]
+        if all(value is not None for value in values):
+            figures[name] = sum(values)
+        else:
+            figures[name] = None if usage_is_empty else from_usage[name]
+    return figures
+
+
+def _estimate_from_wrapper(wrapper: dict, models: tuple[ModelUsage, ...]) -> tuple[float | None, str | None]:
+    """The CLI's own ``total_cost_usd`` and the one ``costBasis`` its model
+    entries share (``None`` when they differ or none is given); never a sum
+    or a price computed here."""
+
+    bases = {entry.cost_basis for entry in models if entry.cost_basis is not None}
+    return coerce_cost_usd(wrapper.get("total_cost_usd")), bases.pop() if len(bases) == 1 else None
+
+
+def _usage_from_wrapper_stdout(stdout: str, access: str | None = None) -> UsageRecord:
     """Parse Claude's token usage from the full, un-bounded wrapper stdout.
 
     Independent of ``_candidate_from_wrapper``'s success criteria: the
-    invocation's cost already occurred even when the wrapper reports failure,
-    so usage is read whenever the wrapper itself parses as a JSON object,
-    never gated on ``type``/``subtype``/``is_error``. A monetary field such
-    as ``total_cost_usd``/``costUSD`` is never read here.
+    invocation's cost already occurred even when the wrapper reports failure
+    (an error result, a budget stop), so usage is read whenever the wrapper
+    itself parses as a JSON object, never gated on ``type``/``subtype``/
+    ``is_error``. The headline figures are the sums over ``modelUsage`` when
+    it is present (`_headline_figures`). ``access`` is stamped on the record;
+    for ``api_key`` it also carries the CLI's own estimate (``total_cost_usd``,
+    per-model ``costUSD`` and ``costBasis``), never for any other access.
     """
 
+    unreported = NO_USAGE_REPORTED if access is None else replace(NO_USAGE_REPORTED, access=access)
     try:
         wrapper = json.loads(stdout)
     except (json.JSONDecodeError, ValueError, RecursionError):
-        return NO_USAGE_REPORTED
+        return unreported
     if not isinstance(wrapper, dict):
-        return NO_USAGE_REPORTED
-    usage = wrapper.get("usage")
-    input_tokens = output_tokens = cache_read_tokens = cache_creation_tokens = None
-    reasoning_output_tokens = None
-    if isinstance(usage, dict):
-        input_tokens = coerce_token_count(usage.get("input_tokens"))
-        output_tokens = coerce_token_count(usage.get("output_tokens"))
-        cache_read_tokens = coerce_token_count(usage.get("cache_read_input_tokens"))
-        cache_creation_tokens = coerce_token_count(usage.get("cache_creation_input_tokens"))
-        details = usage.get("output_tokens_details")
-        if isinstance(details, dict):
-            reasoning_output_tokens = coerce_token_count(details.get("thinking_tokens"))
+        return unreported
+    estimate = access == ACCESS_API_KEY
+    models = _claude_model_usage(wrapper.get("modelUsage"), estimate=estimate)
+    figures = _headline_figures(wrapper.get("usage"), models)
+    cost, basis = _estimate_from_wrapper(wrapper, models) if estimate else (None, None)
     return UsageRecord(
-        coverage=usage_coverage_for(input_tokens, output_tokens),
-        input_tokens=input_tokens,
-        output_tokens=output_tokens,
-        cache_read_tokens=cache_read_tokens,
-        cache_creation_tokens=cache_creation_tokens,
-        reasoning_output_tokens=reasoning_output_tokens,
+        coverage=usage_coverage_for(figures["input_tokens"], figures["output_tokens"]),
+        input_tokens=figures["input_tokens"],
+        output_tokens=figures["output_tokens"],
+        cache_read_tokens=figures["cache_read_tokens"],
+        cache_creation_tokens=figures["cache_creation_tokens"],
+        reasoning_output_tokens=figures["reasoning_output_tokens"],
         # Claude's ``input_tokens`` is reported net of both cache read and
         # cache creation (see the fixture README and the verification
         # record); never includes them the way Codex's does.
         input_includes_cache_read=False,
-        per_model=_claude_model_usage(wrapper.get("modelUsage")),
+        per_model=models,
+        access=access,
+        server_tool_requests=_server_tool_requests(figures),
+        cache_creation_5m_tokens=figures["cache_creation_5m_tokens"],
+        cache_creation_1h_tokens=figures["cache_creation_1h_tokens"],
+        turns=coerce_token_count(wrapper.get("num_turns")),
+        estimated_cost_usd=cost,
+        cost_basis=basis,
     )
 
 
@@ -619,12 +715,33 @@ class ClaudeCliAdapter:
         stdout = stdout or ""
         stderr = stderr or ""
         candidate = None if timed_out or child.returncode != 0 else self._candidate_from_wrapper(stdout)
-        usage = _usage_from_wrapper_stdout(stdout)
+        usage = _usage_from_wrapper_stdout(stdout, self.access)
         diagnostics = () if child.returncode == 0 and not timed_out else (
             "Claude CLI timed out" if timed_out else f"Claude CLI exited {child.returncode}",
         )
+        if self.access == ACCESS_API_KEY:
+            billing = self._billing_stop(stdout, timed_out)
+            diagnostics += () if billing is None else (billing,)
+            # The helper's own failure message names the key file on stderr
+            # (L1); neither tail may carry the path out of the invocation.
+            stdout = redact_key_file_path(stdout, self.api_key_file)
+            stderr = redact_key_file_path(stderr, self.api_key_file)
         diagnostics += staging_notes
         return AgentExecutionOutcome(
             candidate, child.returncode, timed_out, _bounded(stdout), _bounded(stderr), diagnostics,
             usage=usage,
         )
+
+    def _billing_stop(self, stdout: str, timed_out: bool) -> str | None:
+        """The billing-relevant stop named by the CLI's structured result
+        (`api_access.billing_stop_diagnostic`); diagnostics only, the
+        outcome and the recovery are unchanged."""
+        if timed_out:
+            return None
+        try:
+            wrapper = json.loads(stdout)
+        except (ValueError, RecursionError):
+            return None
+        if not isinstance(wrapper, dict):
+            return None
+        return billing_stop_diagnostic(wrapper, max_budget_usd=self.max_budget_usd)

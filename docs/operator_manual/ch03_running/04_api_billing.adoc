@@ -4,7 +4,7 @@ ifndef::assembled[]
 
 Authority:: informative
 Updated::   2026-12-08
-Owns::      The operating procedure for Claude phases billed to an Anthropic API key (`access: api_key`): preparation, selection, the cap, what WFC checks and records, the refusals and the limits. The decisions and the remaining live qualification stay in the feature record.
+Owns::      The operating procedure for Claude phases billed to an Anthropic API key (`access: api_key`): preparation, selection, the cap, what WFC checks and records, the usage and cost accounting, the refusals and the limits. The decisions and the remaining live qualification stay in the feature record.
 endif::[]
 
 [[api-billing]]
@@ -220,9 +220,132 @@ layer for both.
   still contain such a string, or whose retained Claude settings still name a
   key file (a provider that ended before WFC could redact them).
 
-Usage figures, cost estimates and the access dimension of the usage report
-are a later slice; until then the Console is the only place that shows what a
-Run cost.
+The usage and cost figures of an invocation are recorded too
+(<<api-billing-accounting>>).
+
+[[api-billing-accounting]]
+=== Usage and cost accounting
+
+Three kinds of figure exist, and WFC never mixes them:
+
+* *Measured usage*: token and request counts the Claude CLI reports, carried
+  over unchanged.
+* *Estimated cost*: the CLI's *own* estimate (`total_cost_usd`, and per model
+  `costUSD` with `costBasis`, observed `list`), at list price and computed by
+  the CLI from its price table, never by WFC. WFC records it for `api_key`
+  invocations *only*; a `subscription` invocation records tokens only, as it
+  always did. It is an estimate: it can differ from the bill, and a
+  `list` basis does not know a discount or a credit.
+* *Billed cost*: only the Anthropic Console knows it. WFC does not call the
+  billing API, and nothing WFC prints is the bill.
+
+*What `usage.json` records per invocation* (every figure absent, shown as
+`None` in the model, when the provider did not report it; never zero-filled):
+
+[cols="2,5",options="header"]
+|===
+|Field |Meaning
+
+|`access`
+|The billing path the figures belong to: `api_key` or `subscription`.
+
+|`input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_creation_tokens`, `reasoning_output_tokens`
+|As before; `coverage` is `complete` only when both input and output are known.
+
+|`cache_creation_5m_tokens`, `cache_creation_1h_tokens`
+|The cache-creation tokens by time to live; an API account bills the two
+differently.
+
+|`server_tool_requests` (`web_search`, `web_fetch`)
+|Requests of the provider's server-side tools; an API account bills web search
+per request.
+
+|`turns`
+|The CLI's `num_turns`; informational, not a count of API calls.
+
+|`estimated_cost_usd`, `cost_basis`
+|The CLI's own estimate and its basis; `api_key` invocations only.
+
+|`per_model`
+|The same figures per model, from the CLI's `modelUsage`.
+|===
+
+*How the figures are read.* The headline token figures of an invocation are
+the *sums over the CLI's `modelUsage`* whenever it is present, because the
+top-level `usage` omits internal calls (for example compaction); only when
+`modelUsage` is absent do they come from `usage`. A figure is summed only
+when every model entry reports it; otherwise it comes from `usage`, and stays
+unknown when `usage` is empty. Usage is read from *error results* as well.
+This matters for a stop at the per-invocation cap: there the CLI's top-level
+`usage` is all zero while `modelUsage` carries the real tokens and
+`costUSD`, so an earlier WFC recorded such a Hop as `complete` with zeros
+(operator-observed, L2); it now records the real figures, and a figure
+`modelUsage` does not report stays unknown instead of becoming a zero. For a
+Hop that returned no result at all (a timeout) nothing is known
+(<<api-billing-unmeasured>>).
+
+*Reading `audit.json` and `wfc report`.* The usage section gains `by_access`:
+the token totals per access mode (`api_key`, `subscription`, and
+`unspecified` for a Hop that names none, for example a Codex Hop, or one
+recorded before this existed) and, in the `api_key` entry, the estimate total
+`estimated_cost_usd` with its `lower_bound` marker, `basis` and `access`. The
+estimate of one mode is never added to another's, and the Run-wide `totals`
+carry no estimate. `by_role` and `by_model` carry the estimate of their
+`api_key` Hops only, so the ratio of implementation to assurance cost is
+`by_role.worker` against `by_role.independent_reviewer`. A Run without any of
+this reprojects as it did. `wfc report` prints, for example:
+
+----
+usage total input=13 output=2017
+usage role  worker  input=13 output=2017 estimate USD 0.0031 (api_key Hops only, list)
+usage mode  api_key  input=6 output=1911 estimate USD 0.0031 (api_key Hops only, list)
+usage mode  subscription  input=7 output=106
+usage note  every cost figure is the provider's own list-price estimate for api_key Hops, never the bill; the billed cost is the Console's
+----
+
+Every cost figure carries the word *estimate* and the note says that the
+billed cost is the Console's. A trailing `+` marks a total that is only a lower
+bound (a contributing Hop did not report).
+
+*Summing a Commission.* A Commission is a Run and its successors, each in its
+own archive; WFC reports per Hop and per Run, and the sum across archives is
+yours. Per access mode, add the `by_access` figures of each archive's
+`audit.json`; for the estimate:
+
+[source,shell]
+----
+jq '.usage.by_access.api_key.estimated_cost_usd' ARCHIVE_ROOT/*/audit.json
+----
+
+prints one object per archive; add the `value` fields. If any object has
+`lower_bound: true`, or an archive's `limits` names `billed_usage_unmeasured`,
+the sum is a lower bound. Never add an `api_key` estimate to anything of the
+other mode, and never read the sum as the bill.
+
+[[api-billing-unmeasured]]
+*A timeout leaves the usage unknown.* A Hop timeout ends the CLI with
+`SIGTERM` and no result at all, so an `api_key` invocation was billed while
+its usage and estimate are unknown (`coverage: none`). The signal order is
+unchanged: no experiment showed that an earlier `SIGINT` yields a result with
+usage. The audit names such a Hop with the limit `billed_usage_unmeasured`
+(next to `usage_partially_reported` or `usage_not_reported`), lists it in
+`usage.billed_usage_unmeasured_hops`, and `wfc report` says that the
+invocation was billed but its usage is unknown; the Console has the cost. A
+`subscription` Hop with no usage keeps today's limits.
+
+[[api-billing-stops]]
+*Billing stops are named.* For an `api_key` invocation that ends in an error
+result, the bounded provider diagnostics gain one fixed sentence that names the
+billing-relevant stop: a reached per-invocation cap (with the configured cap
+and, as an estimate, how far the CLI's estimate overshot it), exhausted
+credit, a spend limit or tier cap, a rejected or revoked key or a failing key
+helper, and a rate limit or overload. Nothing else changes: it is not a new
+failure class and the recovery is the existing one. What each means, and what
+to do, is in
+link:{operator-docs}/operator_manual/ch07_diagnostics/02_failure_modes.adoc#api-billing-stops[the
+failure modes]. The sentence never repeats provider text, a credential or the
+key file's path, and the persisted stdout and stderr tails have the key file's
+path replaced by `<WFC_ANTHROPIC_API_KEY_FILE>`.
 
 [[api-billing-refusals]]
 === Refusals and their meaning
@@ -277,10 +400,15 @@ then archive again.
 === Limits
 
 * *The cap is no Run budget.* `--max-budget-usd` stops one invocation once the
-  CLI's own *estimate* reaches it; spend can overshoot, and the caps of
-  several Hops add up. The Run's Hop limit times the cap is only an
-  estimate-based bound. *The only hard spend guarantee is the Console
-  workspace's spend limit.*
+  CLI's own *estimate* reaches it; spend can overshoot (observed by the
+  operator: a cap of USD 0.001 stopped at an estimate of USD 0.001857, one
+  turn over), and the caps of several Hops add up. The Run's Hop limit times
+  the cap is only an estimate-based bound. *The only hard spend guarantee is
+  the Console workspace's spend limit.* Each means limits something
+  different: the cap bounds one invocation by an estimate, the Hop limit
+  bounds the number of invocations, the Hop timeout bounds wall-clock time
+  and not spend, and the workspace or organization limit, or the credit
+  balance, is the server-enforced stop, shared by everything that uses it.
 * *Under `direct`* the provider runs with your user rights; the key file is
   denied to agent commands only by Claude Code's own sandbox, and the
   subscription login stays in `HOME`, outranked by the helper. If the engine
@@ -292,7 +420,10 @@ then archive again.
   only.
 * An invalid or revoked key, an exhausted credit or a reached spend limit is
   not visible to the pre-dispatch check (it makes no request); the Hop fails
-  as a provider failure and is charged as a Hop.
+  as a provider failure and is charged as a Hop, and its diagnostics name the
+  stop (<<api-billing-stops>>).
+* The estimate is the CLI's, at list price; a Hop that timed out has none and
+  is named `billed_usage_unmeasured` (<<api-billing-unmeasured>>).
 
 *Assumptions, needs live qualification (L2).* Observed on Claude Code
 `2.1.322` by the operator so far: the helper outranks the subscription login,
@@ -305,6 +436,5 @@ settings. *Not yet verified by any run*, and therefore not guaranteed:
 * that this CLI version accepts and enforces `sandbox.credentials.files` with
   `mode: deny`;
 * that `auth status` honours a settings *file* path as it does inline settings;
-* how `--max-budget-usd` stops an invocation in practice;
 * everything the real CLI does inside the `bubblewrap` view
   (<<api-billing-bubblewrap>>).
