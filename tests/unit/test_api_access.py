@@ -20,6 +20,7 @@ that ``auth status`` honours a settings file path, and how
 from __future__ import annotations
 
 import builtins
+import contextlib
 import hashlib
 import io
 import json
@@ -60,6 +61,7 @@ from workflow_coordinator.claude_adapter import ClaudeAuthenticationRefused, Cla
 from workflow_coordinator.codex_adapter import CodexCliAdapter
 from workflow_coordinator.commissioning import CommissionError
 from workflow_coordinator.execution_launcher import BoundaryGrant
+from workflow_coordinator.frontdoor import archive as ar
 from workflow_coordinator.frontdoor import audit as au
 from workflow_coordinator.frontdoor import lifecycle
 from workflow_coordinator.frontdoor import report as rp
@@ -92,7 +94,9 @@ from tests.fixtures.bp6 import archive_builder as ab
 from tests.support import phase, prepared_evidence, profile, route, simulated_observation
 
 PHASES = ("broad_review", "correct", "focused_review", "implement")
-SENTINEL = "sk-ant-api03-SYNTHETIC-sentinel-never-a-real-key-0000000000"
+# Synthetic, and assembled at run time so this source file holds no
+# key-shaped literal (a repository scan or an archived diff never meets one).
+SENTINEL = "sk-ant-" + "api03-SYNTHETIC-sentinel-never-a-real-key-0000000000"
 CONFIG = """\
 schema_version: 2
 repository_name: fixture
@@ -286,6 +290,74 @@ def test_plan_and_run_show_access_and_cap_per_phase_with_the_billing_line():
     assert "the only hard spend limit is the Console's" in text
     plain = "\n".join(render_effective_execution_lines(_resolve()))
     assert "API billing" not in plain and "max_budget_usd" not in plain
+
+
+PLAN_TASK = """# Bounded API-billing plan preview
+
+Preview one API-billed phase.
+
+## Acceptance
+
+The preview names the access mode and the cap.
+
+## Withheld authority
+
+No provider call, Commission write or Git mutation.
+
+## Default escalation
+
+Stop if an input is unclear.
+"""
+
+
+def test_wfc_plan_and_its_projected_commission_never_meet_the_key_file(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """The real `wfc plan`: its output, the projected Commission files and
+    their manifest digest are the same with and without the variable, and
+    never name the path; the key file is a fact of each dispatch only."""
+    from workflow_coordinator.frontdoor.cli import main
+
+    tmp_path = tmp_path.resolve()
+    repository = _git_repository(tmp_path / "consumer")
+    (repository / "src").mkdir()
+    (repository / "src" / "app.txt").write_text("hello\n")
+    (repository / "GUIDANCE.md").write_text("Keep changes small.\n")
+    (repository / "checks").mkdir()
+    (repository / "checks" / "check.sh").write_text("#!/bin/sh\nexit 0\n")
+    (repository / "checks" / "check.sh").chmod(0o755)
+    _git(repository, "add", ".")
+    _git(repository, "commit", "-q", "-m", "chore: seed")
+
+    def run(args: list[str]) -> str:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            assert main(args) == 0, err.getvalue()
+        return out.getvalue()
+
+    run(["init", "--repository", str(repository), "--scope-ceiling", "src"])
+    _git(repository, "add", ".")
+    _git(repository, "commit", "-q", "-m", "chore: commit Consumer Config")
+    task = repository / "task.md"
+    task.write_text(PLAN_TASK)
+    args = [
+        "plan", str(task), "--repository", str(repository), "--scope", "src",
+        "--commission-id", "api-plan", "--work-item-id", "WI-API-PLAN",
+        "--authority-source", "Maintainer authorizes this bounded preview only.",
+        "--program", "simple@v1", "--persona", "worker=Bounded worker persona.",
+        "--evidence-argv", "sh", "--evidence-argv", "checks/check.sh", "--guidance-path", "GUIDANCE.md",
+        "--execution-override", "implement.adapter=claude_cli", "--execution-override", "implement.model=m",
+        "--execution-override", "implement.reasoning=high", "--execution-override", "implement.access=api_key",
+        "--execution-override", "implement.max_budget_usd=0.50",
+    ]
+    key = _key_file(tmp_path / "home")
+    monkeypatch.setenv(API_KEY_FILE_VARIABLE, str(key))
+    with_variable = run(args)
+    monkeypatch.delenv(API_KEY_FILE_VARIABLE)
+    assert run(args) == with_variable
+    assert "access=api_key [cli:--execution-override] max_budget_usd=0.50" in with_variable
+    assert "API billing: implement (cap USD 0.50 per invocation)" in with_variable
+    assert "projected Commission manifest digest" in with_variable
+    assert str(key) not in with_variable and "anthropic.key" not in with_variable
 
 
 # -- the key file: metadata only ---------------------------------------------
@@ -818,6 +890,24 @@ def test_a_run_with_an_api_key_phase_and_a_subscription_phase_records_both_and_l
     # Neither the path nor the key file's content is anywhere in Run state.
     recorded = _all_text(outcome.state)
     assert str(host.key) not in recorded and SENTINEL not in recorded
+
+
+def test_the_archive_copy_of_an_api_key_run_never_names_the_key_file_and_passes_the_guard(host):
+    """What `wfc archive` copies from this Run's state (the allow-listed
+    leaves, `provider-access.json` and the retained provider-channel
+    settings among them) holds neither the path nor the file's content, and
+    the archive guard admits it."""
+    outcome = _dispatch(host, prepare=API_BINDING)
+    assert outcome.error is None, outcome.error
+    attempt = host.tmp_path / "attempt"
+    copied: list[dict] = []
+    ar.collect_run_files(outcome.state, attempt, copied)
+    paths = frozenset(entry["path"] for entry in copied)
+    names = {Path(path).name for path in paths}
+    assert {operator.PROVIDER_ACCESS_RECORD, "claude-closed-settings.json"} <= names
+    archived = _all_text(attempt)
+    assert str(host.key) not in archived and SENTINEL not in archived
+    au._guard_raw_credentials(attempt, paths)
 
 
 def test_an_unset_key_file_variable_is_refused_before_anything_is_created(host, monkeypatch: pytest.MonkeyPatch):
