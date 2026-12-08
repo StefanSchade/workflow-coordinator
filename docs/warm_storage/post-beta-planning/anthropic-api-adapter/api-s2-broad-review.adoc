@@ -1,0 +1,242 @@
+= Anthropic API adapter slice S2 -- independent broad review
+
+Independent review of slice S2 (per-phase access selection and the API path
+under `boundary: direct`) as delivered by `WI-API-S2-001` (`886a700b`,
+unreviewed and ungated when its Run stopped) and verified and completed by
+`WI-API-S2-002` `H001` (`d5e08aef`). The review measures it against the
+Commission task, the slice S2 entry and D1 to D7 of
+link:../../../backlog/FTR-WFC-ANTHROPIC-API-ADAPTER.adoc[FTR-WFC-ANTHROPIC-API-ADAPTER],
+link:exploration-dossier.adoc[the exploration dossier], and the operator
+records link:p0-probe-results.adoc[P0] and
+link:l1-live-check-results.adoc[L1]. This record changes no product code, no
+test and none of the reviewed documents.
+
+WorkItem:: `WI-API-S2-002` (successor of `WI-API-S2-001`)
+Run:: `RUN-43c157f6d14f440aae37238698ab274a`
+Hop recorded here:: `H002` (broad review)
+Invocation:: `INV-f3093e6e7234466c95caa8e68b76019d`
+Review base HEAD:: `d5e08aef291a52c7199aa5da899874f467a372ae`
+Under review:: the whole product of the slice against its pre-slice baseline,
+`8ec553a4..d5e08aef` without the two Coordinator Commission commits, i.e.
+`886a700b` and `d5e08aef`. That is 27 non-governance files: the new
+`api_access.py`; `claude_adapter.py`, `model.py`, `serialization.py`,
+`operator.py`, `frontdoor/{config,plan,lifecycle,report,audit,archive}.py`;
+the skill reference `setup.md`; the new `tests/unit/test_api_access.py`, a
+new `api_key` section in `tests/fixtures/launch_baseline/golden.json` (139
+added lines, none removed) with its tests in `test_launch_golden_baseline.py`,
+and deliberate updates to `test_agent_skill_content.py`,
+`test_audit_projection.py` and `test_codex_native_sandbox.py`; the Operator
+Manual (new `ch03_running/04_api_billing.adoc`, `01_preparation`,
+`_chapter`, `ch07_diagnostics/02_failure_modes`, `ch09` first-run example),
+the technical model (`04_persistence_adapters`), the release notes, the FTR
+and its `_open.adoc` card.
+Authority:: informative. This is a review record, not a contract. Finding
+state is dispositioned by the Coordinator; the labels N1 to N6 below are
+non-blocking observations of this record, not Finding identifiers.
+
+[[h002]]
+== Verdict -- `H002`, broad review: accept
+
+*Accept.* No blocking Finding. Every acceptance criterion of the task is met
+by the code as read. The subscription path is byte-identical by construction
+in every persisted or launched artifact: envelope text and digest, Run-plan
+bindings, execution evidence, argv, settings, composed environment and launch
+goldens. The one deliberate behaviour change for subscription phases is the
+D5(a) pre-dispatch probe that the task requires. The `api_key` path is
+complete under `direct`, refused by name under `bubblewrap` and for
+`codex_cli`, and fails closed. The tests are deterministic and use stand-ins
+only. The documentation, skill and FTR are in step, and every unverified
+behaviour is marked as an assumption. None of S3 to S5 was started.
+
+*Evidence limitation, stated plainly:* this Hop ran no tests. The sandbox has
+neither `pytest` nor `ruff` nor `pyflakes`. The only things executed were two
+AST scans with bytecode writing disabled, reading the changed files without
+importing repository code. They found no new unused import and no new unused
+local in the changed modules and tests. The only hit was the pre-existing
+`tempfile  # noqa: F401` in `claude_adapter.py`. Lint selects `F` only
+(`pyproject.toml`). Everything else below comes from reading. The
+Coordinator's `lint`, `docs-render` and full-suite gates are the authoritative
+evidence.
+
+[[acceptance]]
+== Acceptance criteria, one by one
+
+`access` and `max_budget_usd` through every layer::
+`ExecutionBinding` gains both fields with defaults (`subscription`, `None`),
+so every existing construction and equality holds.
+`frontdoor.config._execution_fields` admits them in all four layers. The cap
+is validated by `api_access.max_budget_usd_value`: a plain positive decimal
+kept as its exact text, a YAML number spelled as its shortest round-trip
+text, never a float in the argv. `resolve_execution` defaults `access` to
+`subscription` without adding a source, so `sources` stays the pre-S2 three
+keys, and the display labels it `wfc:default`. `check_access_selection`
+refuses, by name, a missing cap for `api_key`, a cap on a `subscription`
+phase (including a Run-wide cap reaching a phase moved back), `api_key` with
+`codex_cli`, and `api_key` under `bubblewrap`. The same rules apply again
+when a hand-authored envelope is parsed (`serialization`), in the dispatch
+frame (`operator._admitted_api_key_file`) and in the adapter.
+
+Envelope byte-identity and pinning::
+`resolve_execution` writes `access`/`max_budget_usd` into a phase binding
+only for `api_key`. `serialization.execution_binding_to_data` replaces
+`asdict` for the Run plan's `phase_bindings`/`role_bindings`, so an
+all-subscription `operator-plan.json` also keeps its bytes. `_binding_evidence`
+adds the keys only for `api_key`. No other binding serialization exists (no
+`asdict`, `vars` or `astuple` of a binding remains under `src/`).
+`test_an_all_subscription_envelope_keeps_todays_exact_bytes_and_digest`
+pins text and digest, including when `access: subscription` is named
+explicitly. A format-1 envelope admits neither key. A changed cap or access
+on resume is `refused_drift` through the existing digest identity (tested).
+
+Display::
+`render_effective_execution_lines` appends `access=... [LAYER]` (and
+`max_budget_usd=...` for `api_key`) in the existing style, plus one
+`API billing:` line naming each billed phase, its cap and the limits. Existing
+plan-display tests assert substrings, so the appended field does not break
+them. The `ch09` example was updated accordingly.
+
+Key file and its admission::
+`admit_api_key_file` uses `lstat`/`realpath` only and never opens the file
+(tested by recording `open`). It refuses by name: unset or empty; not
+absolute or not normalized; a symlink; a non-canonical path (symlinked
+directory); not a regular file; foreign owner (tested through a patched
+`geteuid`); any group or other bit; not owner-readable; and overlap with
+every `development_resource_locations` entry (repository, Run state, provider
+channel, Coordinator `TMPDIR`, work-area roots, prepared launch-environment
+file) or a development resource. The refusals name the variable and never
+the path. The check runs in `wfc run`'s authorization and pre-launch, and at
+every dispatch before the grant, channel or work area exists. The tests
+assert there is no `provider-channel` directory and no stand-in call.
+
+Settings and argv::
+`api_key_settings` adds `apiKeyHelper: cat -- <shlex-quoted path>`, appends
+the path to `sandbox.filesystem.denyRead` and sets
+`sandbox.credentials.files: [{path, mode: deny}]`. The last is marked
+*Assumption, needs live qualification (L2)* in code, tests and documentation.
+The argv gains `--max-budget-usd <exact text>` right before the prompt.
+There is no `--bare`, and no other flag, tool or environment change. The
+golden test proves that the `api_key` launch differs from the subscription
+golden only by these entries, and that the existing golden entries are
+unchanged. After the provider exits, the retained settings are rewritten
+with `<WFC_ANTHROPIC_API_KEY_FILE>` in place of the path, so the archived
+provider channel never holds it (tested through `collect_run_files`).
+
+Pre-dispatch probe (D5(a))::
+Every Claude dispatch from the frame (`check_authentication=True`), and any
+`api_key` adapter, runs `EXECUTABLE --restricted --settings FILE auth status
+--json`. Settings come before `auth`, as P0 requires. The probe uses the
+provider's composed environment and working directory through the
+launch-plan seam (`prepare(LaunchPlan(...))`), with a 20 s timeout and a
+process-group kill. `evaluate_authentication` applies the two-field rule
+exactly as the live facts state. Unknown enum values are recorded as
+`unrecognized`, and provider text is never copied. Garbage output, a non-zero
+exit and a timeout are refusals. `ClaudeAuthenticationRefused` is a
+`ClaudeCliError` and therefore an `ExecutionNotStartedError`. The frame test
+asserts `hop_used == 0` and that the only stand-in call was `auth`. The
+refusal text holds enum values and a remedy, never environment values or the
+stand-in's `email`. Under `bubblewrap` the probe is recorded as `not_run`,
+which the task allows: "implement it for `direct` now". Only subscription
+phases reach `bubblewrap`. The adapter's added `except ClaudeCliError: raise`
+changes nothing for subscription, because no `ClaudeCliError` was raised
+inside that block before.
+
+Records and report::
+`provider-access.json` (Coordinator-owned Run state, added to the archive's
+`CHECKOUT_ALLOW`) holds one record per Claude invocation: phase, adapter,
+boundary, access, for `api_key` the cap and `key_file: admitted`, and the
+expected and found enum values. `audit.json` projects it through explicit
+allow-lists as an optional `access` section, absent for older archives, so
+reprojection is byte-identical. `wfc report` adds an optional `access` list
+and one text line per Hop. All of this is additive only.
+
+Redaction and archive guard::
+`_write_invocation_diagnostics` redacts `sk-ant-` plus at least 20 key
+characters in both tails and records `key_shapes_redacted` only when it is
+non-zero, so the tails file is unchanged otherwise.
+`audit._guard_raw_credentials` runs in `project_audit` on the staged copy
+before placement or commit. It refuses any key shape and any retained
+`claude-closed-settings.json` whose helper is not the redacted one. Both are
+tested with synthetic strings, and the test source holds no key-shaped
+literal.
+
+No credential in any composed environment or record::
+The stand-in records its full environment for the probe and the provider
+call. Neither `WFC_ANTHROPIC_API_KEY_FILE` nor any `ANTHROPIC_*` name appears,
+and nor does the path. The whole Run state and the archive copy are scanned
+for the path and the sentinel content. `wfc plan` output and the projected
+Commission digest are identical with and without the variable.
+
+Documentation, skill, FTR::
+The new Operator Manual page covers every item the task lists: preparation,
+selection, cap, plan display, refusals, limits, `direct` only, the
+assumptions and the stray-credential rule. The diagnostics rows, technical
+model and release notes are consistent with the code; the release notes
+include the upgrade note that a scripted stand-in must now answer the probe.
+The skill paragraph measures exactly 80 words and 9 lines, matching the
+raised constants and their stated reasons. The FTR marks S2 implemented and
+carries the L2 assumption labels, and the card reads "awaiting review".
+
+Scope and withheld authority::
+No change to `.wfc/` (only the Coordinator's Commission commits),
+`pyproject.toml`, workflows, the Codex adapter, the provider port, the Hop
+journal or recovery classes. No usage or cost change, no timeout-signal
+change, no `bubblewrap` API path, and no new dependency.
+
+[[simplicity]]
+== Simplicity and maintainability
+
+The decisions sit in one pure module (`api_access`), and the effects sit at
+the existing boundaries: the adapter, the dispatch frame and the
+audit/archive. Repeated selection checks at resolution, envelope parse,
+dispatch frame and adapter look redundant. Each guards a distinct entry point
+(CLI resolution, hand-authored envelope, a direct `run_serial_hops` caller,
+an adapter constructed outside the frame), and all call one function, which
+matches the S1/S6 pattern. Rewriting the retained settings after exit is
+small, and it is the simplest way to keep the path out of the archived
+provider channel without changing the archive allow-list. The observer
+callback keeps the adapter free of Run-state writes. I see no materially
+simpler design that gives the same guarantees.
+
+[[observations]]
+== Non-blocking observations
+
+N1 -- Codex phases display `access=subscription [wfc:default]`::
+The plan display shows the default `access` for every phase, Codex included.
+Codex has no access notion in WFC, so the label is harmless but slightly
+misleading. A later slice could omit `access` for `codex_cli` phases.
+
+N2 -- Archive-time behaviour is refuse, not redact::
+The FTR sentence "before WFC persists the bounded tails or archives a Run,
+[key shapes] are replaced ... and the guard refuses an archive that still
+contains one" is implemented as redaction at the only provider-text write
+(the tails) plus a refusing guard over everything archived. A key shape
+emitted by an agent into, for example, its result summary therefore blocks
+the archive and needs a manual fix instead of being redacted. That is fail
+closed and documented in the failure-mode row. I read it as the intended
+backstop, not as a gap.
+
+N3 -- An undecodable probe output is not recorded::
+A `UnicodeDecodeError` from the probe's `communicate` (text mode) reaches the
+adapter's outer `except (OSError, ValueError)` as a generic pre-launch
+failure. That is still a not-started refusal, but the observer is not called,
+so `provider-access.json` has no record for that attempt. This is a narrow
+diagnostic gap only.
+
+N4 -- Unredacted settings window::
+While the provider runs, and after an engine crash during that time, the
+retained settings name the key path. The archive guard refuses such an
+Attempt with a remedy. This is documented in the manual and the diagnostics
+chapter.
+
+N5 -- Probe always on for subscription Claude Hops under `direct`::
+The probe passes a settings *file*. That `auth status` honours a file path
+as observed for inline settings is the marked L2 assumption. If it does not,
+an `api_key` phase fails closed, and a subscription phase still matches on
+the stored login. The release notes flag the stand-in obligation for
+scripted executables.
+
+N6 -- Pre-existing ignored bytecode in the checkout::
+`__pycache__` directories exist in the worktree, for example under
+`tests/fixtures/bp6/` and `src/workflow_coordinator/frontdoor/`. `H001`
+reported that they predate its Hop. They are ignored, are not part of any
+commit and do not affect the candidate. This Hop created none.
