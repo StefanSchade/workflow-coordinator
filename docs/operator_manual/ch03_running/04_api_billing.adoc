@@ -4,7 +4,7 @@ ifndef::assembled[]
 
 Authority:: informative
 Updated::   2026-12-08
-Owns::      The operating procedure for Claude phases billed to an Anthropic API key (`access: api_key`): preparation, selection, the cap, what WFC checks and records, the usage and cost accounting, the refusals and the limits. The decisions and the remaining live qualification stay in the feature record.
+Owns::      The operator's guide to Claude phases billed to an Anthropic API key (`access: api_key`): when to choose it, preparation, selection per phase, mixed Runs, what WFC checks, records and prints, how to read and sum the usage and estimates, the refusals, and the stated limits with what the live records did and did not show. The decisions and the qualification record stay in the feature record.
 endif::[]
 
 [[api-billing]]
@@ -19,7 +19,7 @@ tools, system prompt and sandbox. The capability is in the Runtime after
 (link:{operator-docs}/release_notes/release_notes.adoc[release notes]).
 It is available under both boundary modes; under `boundary: bubblewrap` the
 key file replaces the subscription credential in the view
-(<<api-billing-bubblewrap>>). The design, its decisions and the open live
+(<<api-billing-bubblewrap>>). The design, its decisions and the live
 qualification are in
 link:{operator-docs}/backlog/FTR-WFC-ANTHROPIC-API-ADAPTER.adoc[the feature
 record].
@@ -28,16 +28,59 @@ An API-billed phase is a billing decision of the human who authorizes the
 Run. `wfc plan` and `wfc run` show it before authorization, so it is never a
 surprise.
 
+*What was observed, and what that is worth.* The behaviour described here was
+observed live by the operator on Claude Code `2.1.322` only, in three
+recorded qualification steps (a first billable check, a qualification of the
+implemented path under both boundary modes, and complete consumer Runs; each
+one run per row). Those are single observations, not guarantees: they are
+cited where they matter, with what they did not show, and no other Claude
+Code version is qualified. Where this page says "observed", the records show
+it once or a few times; where it says nothing was shown, nothing was.
+
+[[api-billing-when]]
+=== When to choose `api_key`
+
+Stay on `subscription` (the default) unless one of these applies:
+
+* the subscription's quota or reset times stop your Runs, and you accept
+  per-token billing for the phases that would otherwise wait;
+* you want the cost of a Commission attributed per Hop, role and model, which
+  an API-billed phase records as the CLI's own estimate and a subscription
+  phase does not;
+* one phase should run on a different billing path than the others, for
+  example the Worker on the subscription and an independent review on the
+  API (<<api-billing-mixed>>).
+
+Costs and limits differ: an API phase is billed per token to the Console
+organization of the key, a spend overshoot of one invocation is possible, and
+only the Console workspace limit is a hard stop (<<api-billing-limits>>).
+Nothing else about the Run changes: governance, scope, evidence, review and
+recovery are the same.
+
 [[api-billing-preparation]]
 === Preparation
 
 . In the Anthropic Console, create a dedicated workspace for WFC with a
-  monthly *spend limit*, and an API key in that workspace. The workspace
-  limit is the only hard spend guarantee (see <<api-billing-limits>>).
+  monthly *spend limit* (the operator's own qualification used USD 10 and
+  automatic top-up disabled; choose your own figure), and an API key in that
+  workspace. The workspace limit is the only hard spend guarantee (see
+  <<api-billing-limits>>), and it is shared by everything that uses the
+  workspace, so keep other uses out of it.
 . Store the key in a regular file of mode `0600` (or `0400`), owned by you,
   outside every repository, Run state, work area and temporary directory, for
   example `~/.config/wfc-secrets/anthropic.key` in a `0700` directory. Do not
-  reach it through a symbolic link.
+  reach it through a symbolic link. One way that never puts the key on a
+  command line or into the shell history is to paste it on standard input and
+  end with Ctrl-D:
++
+[source,shell]
+----
+install -d -m 0700 "$HOME/.config/wfc-secrets"
+( umask 077; cat > "$HOME/.config/wfc-secrets/anthropic.key" )
+----
++
+Never print the file, commit it, paste it into a task, a prompt or a chat, or
+put it into any file of a repository.
 . In the shell that runs `wfc run` and `wfc resume`, and only there, export
   the file's *path*:
 +
@@ -47,7 +90,8 @@ export WFC_ANTHROPIC_API_KEY_FILE="$HOME/.config/wfc-secrets/anthropic.key"
 ----
 +
 WFC reads the variable and the file's metadata, never the file's content,
-and never passes the variable to the provider.
+and never passes the variable to the provider. The variable must be set for
+the whole Run: `wfc resume` reads it again at every dispatch.
 . Never export the key itself as `ANTHROPIC_API_KEY` (or any other
   `ANTHROPIC_*` credential) in that shell or in the shell of the Level-1
   Claude session: Claude Code prefers it over every other credential, so the
@@ -88,6 +132,39 @@ or, for one Run, on the command line of both `wfc plan` and `wfc run`:
 --execution-override implement.access=api_key --execution-override implement.max_budget_usd=0.50
 ----
 
+and, for every executing phase of one Run, with the Run-wide layer:
+
+[source,shell]
+----
+--execution-default access=api_key --execution-default max_budget_usd=0.50
+----
+
+Which phases exist depends on the program (for `robust@v1`: `implement`,
+`broad_review`, `correct`, `focused_review`; for `simple@v1`: `implement`);
+an unknown phase key is refused by name, as for every binding field. Choose
+the cap per phase from the size of the work: it is a limit for *one
+invocation*, so a phase that may run several Hops (a correction loop) can
+spend several caps.
+
+The two fields, with their rules:
+
+[cols="2,5",options="header"]
+|===
+|Field |Rule
+
+|`access`
+|`subscription` (default) or `api_key`; any other value is refused. Optional
+at every layer; unnamed by every layer it is `subscription` with the source
+`wfc:default`. `api_key` is refused for the `codex_cli` adapter.
+
+|`max_budget_usd`
+|A plain positive decimal such as `0.50` or `2`, passed unchanged to
+`--max-budget-usd`. Required for an `api_key` phase, refused for a
+`subscription` phase. Sign, exponent, grouping, zero and non-numbers are
+refused. A YAML number is accepted and spelled as its shortest text (`1.00`
+becomes `1.0`); quote it to keep a spelling.
+|===
+
 * `max_budget_usd` is *required* for an `api_key` phase and *refused* for a
   `subscription` phase, including a Run-wide cap that reaches a phase moved
   back to `subscription`: name the cap per phase in that case.
@@ -106,6 +183,64 @@ or, for one Run, on the command line of both `wfc plan` and `wfc run`:
 followed by one `API billing:` line that names every API-billed phase with its
 cap and restates the limits. The `wfc run` pre-launch check also admits the
 key file (below) before the Commission commit.
+
+[[api-billing-shown]]
+==== What `wfc plan`, `wfc status` and `wfc report` show
+
+* *`wfc plan` and the `wfc run` authorization.* The effective binding of every
+  phase with the layer that decided each field, and the `API billing:` line.
+  The shape (an example; your model, phase and cap differ):
++
+----
+effective execution by phase (separate from the Commission; not published), with the layer that decided each field:
+  implement: adapter=claude_cli [config:default_execution] model=MODEL [config:default_execution] reasoning=medium [config:default_execution] access=api_key [cli:--execution-override] max_budget_usd=0.30 [cli:--execution-override]
+API billing: implement (cap USD 0.30 per invocation) -- billed per token to the Console organization of the key file named by $WFC_ANTHROPIC_API_KEY_FILE; the cap stops one invocation on the CLI's own estimate and can be overshot, it is no Run budget; the only hard spend limit is the Console's
+----
++
+There is no printed Run-wide cost bound: the Hop limit times the cap is an
+estimate-based figure you can compute yourself, and it is not enforced as a
+sum (<<api-billing-limits>>).
+* *`wfc status`* shows no billing information: it is the Run's
+  classification and recovery state, as for any Run. Billing figures appear
+  in the report and the archive.
+* *`wfc report`* (and `audit.json`, the archived projection it reads) shows
+  the access of every Hop, the usage and the estimate lines, and the
+  unmeasured-Hop line (<<api-billing-reading>>).
+
+[[api-billing-mixed]]
+=== Mixed Runs: some phases on the subscription, some on the API
+
+The field is per phase, so one Run can mix billing paths, for example the
+Worker (`implement`) on `subscription` and the independent review
+(`broad_review`) on `api_key`:
+
+[source,yaml]
+----
+schema_version: 2
+default_execution: {adapter: claude_cli, model: YOUR_MODEL, reasoning: medium}
+phase_execution:
+  broad_review: {access: api_key, max_budget_usd: "0.60"}
+----
+
+Rules for a mixed Run:
+
+* Name the cap on every `api_key` phase, never in a layer that also reaches a
+  `subscription` phase: a Run-wide `--execution-default max_budget_usd=...`
+  reaches every phase and is refused for the ones left on `subscription`.
+* *A `subscription` phase under `boundary: bubblewrap` still needs
+  `WFC_BOUNDARY_AUTHENTICATION_PATH`* (the path of the subscription
+  credential, bound read-only in that phase's view), in addition to
+  `WFC_ANTHROPIC_API_KEY_FILE` for the API phase. Observed in the
+  qualification: a mixed launch without it was refused before any Hop with
+  `execution boundary selected but no provider authentication location is
+  configured`; a Run whose phases are all `api_key` needs no such path
+  (<<api-billing-bubblewrap>>). Under `boundary: direct` neither phase needs
+  it.
+* Both phases use the same `claude_cli` adapter and the same `--executable`;
+  the mixed-adapter refusal is not affected.
+* The report attributes every Hop to its access mode and keeps the modes
+  apart: separate usage lines, an estimate for the `api_key` Hops only, no
+  cross-mode sum (<<api-billing-reading>>).
 
 [[api-billing-dispatch]]
 === What happens at every dispatch
@@ -184,18 +319,23 @@ with `mode: deny` in the generated settings, and Claude's file tools confined
 to the working directories. Under `direct` the provider's sandbox is the only
 layer for both.
 
-*Assumptions, needs live qualification (L2)*, under `bubblewrap`:
+*Observed under `bubblewrap`* (operator-reported, Claude Code `2.1.322`, one
+Run per row; see <<api-billing-isolation>> for what that does and does not
+establish):
 
-* that the real CLI starts and runs in this view without the subscription
-  credential, and that nothing else of its startup needs a state location the
-  subscription credential's directory provided (for example `~/.claude`,
-  absent and not creatable in the read-only view);
-* that the CLI honours the helper in the view and that the helper reads the
-  key file there (the automated tests show this only for a stand-in);
-* that the documented sandbox credential-denial keys are accepted and
-  enforced inside the view;
-* that `auth status` runs in the view and reports there the method the
-  provider's launch would use, for both access modes.
+* the real CLI started and completed a Hop in this view without the
+  subscription credential; nothing else of its startup needed it (`~/.claude`,
+  the subscription credential directory, was not in the view and the Hop
+  completed);
+* the CLI honoured the helper in the view and the helper read the key file
+  there (the effective source was `apiKeyHelper`);
+* the pre-dispatch `auth status` probe ran in the view and matched, for an
+  `api_key` phase, and, in a complete Run, for a `subscription` phase
+  (authenticated as `claude.ai`).
+
+*Not shown:* which of the generated sandbox settings (`denyRead` or
+`sandbox.credentials.files`) caused the denial of the key file to the agent's
+command: the records observe the denial, not its cause.
 
 [[api-billing-records]]
 === What WFC records
@@ -284,6 +424,7 @@ This matters for a stop at the per-invocation cap: there the CLI's top-level
 Hop that returned no result at all (a timeout) nothing is known
 (<<api-billing-unmeasured>>).
 
+[[api-billing-reading]]
 *Reading `audit.json` and `wfc report`.* The usage section gains `by_access`:
 the token totals per access mode (`api_key`, `subscription`, and
 `unspecified` for a Hop that names none, for example a Codex Hop, or one
@@ -307,31 +448,152 @@ Every cost figure carries the word *estimate* and the note says that the
 billed cost is the Console's. A trailing `+` marks a total that is only a lower
 bound (a contributing Hop did not report).
 
+*Reading the lines.*
+
+* `usage coverage complete=N partial=N none=N` counts the Hops by how much of
+  their usage the provider reported; `none` is a Hop with no usage at all (a
+  timeout, or a provider that reported nothing).
+* `usage total` is the token sum over *all* Hops, whatever their access; it
+  carries no estimate, because an estimate exists for `api_key` Hops only.
+* `usage role ROLE` and `usage mode MODE` split the same tokens by role and by
+  access mode. The `estimate` on a role line covers that role's `api_key`
+  Hops only (so a Worker on the subscription shows tokens and no estimate);
+  the `usage mode api_key` line is the estimate total of the Run. The
+  `subscription` mode line never has one.
+* `estimate USD X (api_key Hops only, list)` is the CLI's own list-price
+  estimate. It is never the bill: it knows no discount or credit, and the
+  Console is authoritative.
+* `access HOP PHASE MODE [cap USD C] auth METHOD/SOURCE (CHECK)` is the
+  per-Hop record of what was intended and what the pre-dispatch check found:
+  `api_key_helper/apiKeyHelper (matched)` for an API Hop, `claude.ai
+  (matched)` for a subscription Hop.
+* `unmeasured api_key hops H00N: billed_usage_unmeasured -- ...` names a Hop
+  that was billed but has no usage (<<api-billing-unmeasured>>); the Console
+  shows what it cost.
+
+*Known cosmetic defect: the estimate is printed unrounded.* The report prints
+the stored float at full precision, so a figure that is about `USD 0.0592`
+appears with its binary-float tail (observed in the qualification:
+`USD 0.059190900000000005`). Read it as the rounded value; the extra digits
+carry no information. This is recorded as a known limitation and not fixed in
+this epic.
+
 *Summing a Commission.* A Commission is a Run and its successors, each in its
 own archive; WFC reports per Hop and per Run, and the sum across archives is
-yours. Per access mode, add the `by_access` figures of each archive's
-`audit.json`; for the estimate:
+yours. *Include every Run of the Commission, also a stopped first attempt*:
+its Hops were billed like any other (the qualification's per-Commission spend
+was the sum over the archives of all its Runs, including a stopped first
+attempt). Per access mode, add the `by_access` figures of each archive's
+`audit.json` (an archive is `archive/CLASSIFICATION/ATTEMPT/` in the Evidence
+repository; `wfc report` names it on its `archive` line); for the estimate:
 
 [source,shell]
 ----
-jq '.usage.by_access.api_key.estimated_cost_usd' ARCHIVE_ROOT/*/audit.json
+jq '.usage.by_access.api_key.estimated_cost_usd' ARCHIVE_DIR_ONE/audit.json ARCHIVE_DIR_TWO/audit.json
 ----
 
-prints one object per archive; add the `value` fields. If any object has
-`lower_bound: true`, or an archive's `limits` names `billed_usage_unmeasured`,
-the sum is a lower bound. Never add an `api_key` estimate to anything of the
+prints one object per archive; add the `value` fields and round the result.
+If any object has `lower_bound: true`, or an archive's `limits` names
+`billed_usage_unmeasured`, the sum is a lower bound. A Run with no `api_key`
+Hop prints `null`, which counts as nothing. Never add an `api_key` estimate to anything of the
 other mode, and never read the sum as the bill.
+
+[[api-billing-evidence-repository]]
+=== Evidence repository prerequisites
+
+Archiving a Run needs an Evidence
+repository prepared as `wfc init` prepares it: with its managed `.gitignore`
+block (the raw-retention paths) and an `archive/` directory; `wfc init`
+creates both. Observed in the qualification: a hand-built Evidence
+repository without the managed block made the archive refuse
+(`archive_refused`: the repository's `.gitignore` does not exclude every raw
+path a local-retention archive would place on disk), and a hand-built one
+without an `archive/` directory needed one before the first archive. Creating
+the repository through `wfc init`, or running `wfc init` against it as the
+refusal says, avoids the first. The refusal is the same for subscription
+Runs; it matters here because the archive carries the billing records.
+
+[[api-billing-examples]]
+=== Worked examples
+
+Both examples are the *shape* of what `wfc report` printed in the operator's
+qualification Runs, as an *example*: identifiers, commit and token figures are
+placeholders (`N`), the key is shown nowhere, and the estimate is the one
+unrounded figure the record quotes (the record gives about USD 0.059 for each
+of the two Runs; the digits of the example are not a measurement of either).
+
+*A complete `api_key` Run* (`simple@v1`, one Worker Hop, `access: api_key`,
+`max_budget_usd: 0.30`, `boundary: bubblewrap`, only `WFC_ANTHROPIC_API_KEY_FILE`
+set; observed: `completed`, 1 of 4 Hops, the gate `unit` passed on the
+Coordinator's own run, no open Finding, Evidence archived):
+
+----
+WFC RUN  ATTEMPT_ID
+
+outcome     completed  simple@v1  1 of 4 hops  run RUN_ID
+commits     COMMIT
+evidence    unit  pass  exit 0  (H001)
+findings    none open
+usage       coverage complete=1 partial=0 none=0
+usage total input=N output=N cache_read=N cache_creation=N
+usage role  worker  input=N output=N cache_read=N cache_creation=N estimate USD 0.059190900000000005 (api_key Hops only, list)
+usage mode  api_key  input=N output=N cache_read=N cache_creation=N estimate USD 0.059190900000000005 (api_key Hops only, list)
+usage note  every cost figure is the provider's own list-price estimate for api_key Hops, never the bill; the billed cost is the Console's
+access      H001  implement  api_key  cap USD 0.30  auth api_key_helper/apiKeyHelper (matched)
+archive     ARCHIVE_REF
+----
+
+*A mixed Run* (`robust@v1`; `implement` on `subscription`, `broad_review` on
+`api_key` with `max_budget_usd: 0.60`, `boundary: bubblewrap`, both
+`WFC_ANTHROPIC_API_KEY_FILE` and `WFC_BOUNDARY_AUTHENTICATION_PATH` set;
+observed: `completed`, 2 of 8 Hops, the gate passed, no open Finding):
+
+----
+outcome     completed  robust@v1  2 of 8 hops  run RUN_ID
+usage       coverage complete=2 partial=0 none=0
+usage total input=N output=N cache_read=N cache_creation=N
+usage role  worker  input=N output=N cache_read=N cache_creation=N
+usage role  independent_reviewer  input=N output=N cache_read=N cache_creation=N estimate USD 0.059190900000000005 (api_key Hops only, list)
+usage mode  subscription  input=N output=N cache_read=N cache_creation=N
+usage mode  api_key  input=N output=N cache_read=N cache_creation=N estimate USD 0.059190900000000005 (api_key Hops only, list)
+usage note  every cost figure is the provider's own list-price estimate for api_key Hops, never the bill; the billed cost is the Console's
+access      H001  implement  subscription  auth claude.ai (matched)
+access      H002  broad_review  api_key  cap USD 0.60  auth api_key_helper/apiKeyHelper (matched)
+----
+
+What to read from it: each Hop is attributed to its access mode; the
+subscription Hop has tokens and no cost; the estimate belongs to the API Hop
+only and appears on the reviewer's role line because that role's only Hop
+was on the API; no figure adds the two modes. The two modes' token fields can
+differ in the cache-creation time to live as the CLI reported them (5 minutes
+on the API path, 1 hour on the subscription path in the qualification).
+
+[[api-billing-interrupted]]
+=== Interrupted calls and billing stops
 
 [[api-billing-unmeasured]]
 *A timeout leaves the usage unknown.* A Hop timeout ends the CLI with
 `SIGTERM` and no result at all, so an `api_key` invocation was billed while
-its usage and estimate are unknown (`coverage: none`). The signal order is
-unchanged: no experiment showed that an earlier `SIGINT` yields a result with
-usage. The audit names such a Hop with the limit `billed_usage_unmeasured`
-(next to `usage_partially_reported` or `usage_not_reported`), lists it in
-`usage.billed_usage_unmeasured_hops`, and `wfc report` says that the
-invocation was billed but its usage is unknown; the Console has the cost. A
-`subscription` Hop with no usage keeps today's limits.
+its usage and estimate are unknown (`coverage: none`; observed once,
+operator-reported: return code `-15`, empty stdout, no candidate). The signal
+order is unchanged: a separate experiment sending `SIGINT` and `SIGTERM` to a
+running invocation was inconclusive (the model moved the waiting command into
+the background), so there is *no evidence that another signal order yields a
+result with usage*. The audit names such a Hop with the limit
+`billed_usage_unmeasured` (next to `usage_partially_reported` or
+`usage_not_reported`), lists it in `usage.billed_usage_unmeasured_hops`, and
+`wfc report` says that the invocation was billed but its usage is unknown; the
+Console has the cost. The Run classifies as for any provider timeout
+(`reconcile_required`). A `subscription` Hop with no usage keeps today's
+limits.
+
+*A stop at the per-invocation cap does report usage, but not where one would
+look.* Observed once (operator-reported): the CLI's final result carried
+`subtype: error_max_budget_usd`, a top-level `usage` with every count zero and
+a `modelUsage` with the real figures. WFC now reads `modelUsage` (an earlier
+WFC recorded such a Hop as complete with zeros), so the Hop's tokens and
+estimate are recorded; the Hop is still a failure of the invocation, not a
+success.
 
 [[api-billing-stops]]
 *Billing stops are named.* For an `api_key` invocation that ends in an error
@@ -399,42 +661,105 @@ then archive again.
 [[api-billing-limits]]
 === Limits
 
-* *The cap is no Run budget.* `--max-budget-usd` stops one invocation once the
-  CLI's own *estimate* reaches it; spend can overshoot (observed by the
-  operator: a cap of USD 0.001 stopped at an estimate of USD 0.001857, one
-  turn over), and the caps of several Hops add up. The Run's Hop limit times
-  the cap is only an estimate-based bound. *The only hard spend guarantee is
-  the Console workspace's spend limit.* Each means limits something
-  different: the cap bounds one invocation by an estimate, the Hop limit
-  bounds the number of invocations, the Hop timeout bounds wall-clock time
-  and not spend, and the workspace or organization limit, or the credit
-  balance, is the server-enforced stop, shared by everything that uses it.
-* *Under `direct`* the provider runs with your user rights; the key file is
-  denied to agent commands only by Claude Code's own sandbox, and the
-  subscription login stays in `HOME`, outranked by the helper. If the engine
-  is killed while a provider runs, the CLI keeps running, and spending, until
-  it finishes. *Under `bubblewrap`* the provider ends with the engine
-  (`--die-with-parent`), and the view leaves out the subscription credential
-  (<<api-billing-bubblewrap>>).
+The limits below are stated as the live records show them. Everything marked
+*observed* was seen once or a few times by the operator on Claude Code
+`2.1.322`; none of it is a guarantee, and no other CLI version is qualified.
+
+[[api-billing-limit-budget]]
+==== Budget limiting
+
+* *`max_budget_usd` is the CLI's own estimate-based stop per invocation, and
+  it is overshot.* Observed: a cap of USD 0.001 ended the invocation at an
+  estimate of about USD 0.0019 (USD 0.001857, 86 percent above the cap): the
+  CLI stops after the turn that crossed the cap. It is no Run budget and no
+  Commission budget.
+* *The Hop limit times the cap is an estimate-based upper bound, not enforced
+  as a sum.* The caps of several Hops add up, overshoots add up, and a
+  correction loop uses more Hops. WFC enforces no sum.
+* *Only the Console workspace's (or organization's) spend limit, or a credit
+  balance at zero, is a hard stop,* enforced by the server and shared by
+  everything that uses it. The Hop timeout bounds wall-clock time, not spend.
 * A login or credential change *during* a Hop is caught at the next dispatch
-  only.
-* An invalid or revoked key, an exhausted credit or a reached spend limit is
-  not visible to the pre-dispatch check (it makes no request); the Hop fails
-  as a provider failure and is charged as a Hop, and its diagnostics name the
-  stop (<<api-billing-stops>>).
-* The estimate is the CLI's, at list price; a Hop that timed out has none and
-  is named `billed_usage_unmeasured` (<<api-billing-unmeasured>>).
+  only. An invalid or revoked key, an exhausted credit or a reached spend
+  limit is not visible to the pre-dispatch check (it makes no request): the
+  Hop fails as a provider failure, is charged as a Hop, and its diagnostics
+  name the stop (<<api-billing-stops>>).
+* *Under `direct`*, if the engine is killed while a provider runs, the CLI
+  keeps running, and spending, until it finishes. *Under `bubblewrap`* the
+  provider ends with the engine (`--die-with-parent`).
 
-*Assumptions, needs live qualification (L2).* Observed on Claude Code
-`2.1.322` by the operator so far: the helper outranks the subscription login,
-a failing helper does not fall back to it, the helper works under WFC's
-generated sandbox settings under `direct` with the key file below the denied
-home directory, and `auth status` reports the effective method for inline
-settings. *Not yet verified by any run*, and therefore not guaranteed:
+[[api-billing-limit-usage]]
+==== Usage of interrupted calls
 
-* that agent-executed commands cannot read the key file;
-* that this CLI version accepts and enforces `sandbox.credentials.files` with
-  `mode: deny`;
-* that `auth status` honours a settings *file* path as it does inline settings;
-* everything the real CLI does inside the `bubblewrap` view
-  (<<api-billing-bubblewrap>>).
+* A Hop timeout ends the CLI with `SIGTERM` and yields no result: the
+  invocation is billed but its usage is unmeasured (`billed_usage_unmeasured`,
+  `coverage: none`). There is no evidence that another signal order yields
+  usage (<<api-billing-unmeasured>>).
+* On a stop at the per-invocation cap the CLI's `usage` is zero while
+  `modelUsage` carries the figures, which WFC now reads.
+
+[[api-billing-isolation]]
+==== Credential isolation: what was observed, and what was not
+
+Observed, for the *one* command tested (reading the key file) and for the
+environment, in single qualification Runs:
+
+* *Under `bubblewrap`:* the key file was bound read-only as the invocation's
+  single credential; the subscription credential directory was not in the
+  view (`ls ~/.claude`: no such file); no `ANTHROPIC_*` variable reached the
+  provider (a count of matching variables in the provider's environment was
+  `0`); a command asking to read the key file was denied.
+* *Under `direct`:* the same observations, with a difference in what enforces
+  them. The agent's command could not read the key file either, but there the
+  denial was enforced by the provider's own permission layer and sandbox
+  settings, *not by a filesystem boundary of WFC*: a host-level read path to
+  the file is not removed. Under `direct` the provider also runs with your
+  user rights and the subscription login stays in `HOME`, outranked by the
+  helper.
+* *In both modes* the operator's non-disclosure scans (the exact key held in
+  memory, compared with the files of the Run state, checkouts, scratch
+  directories, the Evidence repository and the launch logs) found no file with
+  the key and no key-shaped string: in about 4,000 files after the
+  qualification Runs of both modes, and in about 4,200 files after the complete
+  Runs (`bubblewrap`).
+
+*Not shown:* any other read path to the key file; an adversarial agent (the
+probes were cooperative commands of a model); a read of `/proc/self/environ`,
+which the provider denied before running it, so it is *untested*; and which
+of the generated settings caused the denial. These are single observations,
+not guarantees. WFC's own non-disclosure measures (the key file's content is
+never read, its path is replaced in retained settings and tails, key-shaped
+strings are redacted by shape, the archive refuses a leftover) are
+deterministic and tested; the isolation of the provider's commands is not
+WFC's guarantee.
+
+[[api-billing-limit-estimates]]
+==== Estimates
+
+* The cost figure is the provider's *list-price estimate*, never the bill.
+  The Console is authoritative. Whether an estimate and the Console's figure
+  agree for a Commission had not been reconciled when the qualification was
+  recorded.
+* The report prints the estimate unrounded: a known cosmetic defect, recorded
+  as a known limitation and not fixed here.
+* A Hop that timed out has no estimate (<<api-billing-unmeasured>>).
+
+[[api-billing-limit-other]]
+==== Other limits
+
+* *One CLI version.* Everything above was observed on Claude Code `2.1.322`;
+  other versions are unqualified, and a newer CLI may change the flags,
+  settings, result fields or precedence this relies on.
+* *Under `bubblewrap`* the provider-side isolation is as observed above and
+  nothing more; the view guarantees the absence of what is not bound.
+* *Not settled by any run:* whether the key's usage is covered by a
+  promotional credit (only the Console's balance and usage page tell), and a
+  reconciliation of the estimates with the Console's bill.
+* *Mechanical friction, not specific to billing:* agent-written Git-ignored
+  state inside a writable grant (for example `__pycache__` from a Python run)
+  stops a Run before the gates; a task rule not to write bytecode avoided it
+  in the qualification
+  (link:{operator-docs}/operator_manual/ch06_recovery/01_outcomes.adoc#ignored-state-stop[the
+  ignored-state stop]; recorded as a
+  link:{operator-docs}/backlog/BUG-WFC-AGENT-WRITTEN-IGNORED-STATE.adoc[backlog
+  candidate]).

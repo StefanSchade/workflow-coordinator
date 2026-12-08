@@ -160,11 +160,9 @@ shape is unchanged. Usage figures and cost estimates per access mode are
 described in the next entry. See
 link:../operator_manual/ch03_running/04_api_billing.adoc[running Claude on API
 billing] and
-link:../backlog/FTR-WFC-ANTHROPIC-API-ADAPTER.adoc[the record], which lists
-what still needs live qualification (among others: that agent commands cannot
-read the key file, and that the real CLI runs in the `bubblewrap` view without
-the subscription credential and reads the key file there; the automated tests
-show this with a stand-in only).
+link:../backlog/FTR-WFC-ANTHROPIC-API-ADAPTER.adoc[the record], which holds
+the live qualification results and the limits stated in
+<<b4-api-billing-limits>>.
 
 *Every Claude Hop, in both access modes and both boundary modes, now first
 runs the CLI's own `auth status --json`* through the provider's own launch
@@ -227,6 +225,62 @@ replaced in the persisted stdout and stderr tails. See
 link:../operator_manual/ch03_running/04_api_billing.adoc#api-billing-accounting[running
 Claude on API billing].
 
+[[b4-api-billing-limits]]
+=== API billing: live qualification and the limits, stated as observed
+
+The operator ran the implemented path live, in the dedicated Console workspace
+of a disposable consumer, on Claude Code `2.1.322` (operator-reported, one run
+per row; the records are linked from
+link:../backlog/FTR-WFC-ANTHROPIC-API-ADAPTER.adoc[the feature record]). What
+was observed: the helper-supplied key outranks the subscription login and a
+failing helper does not fall back to it; under `bubblewrap` the real CLI starts
+in the view without the subscription credential and reads the key file there;
+complete `api_key` Runs and a mixed Run (Worker on `subscription`, a review on
+`api_key`) ran end to end with gates, review, archive and report, and the
+subscription path was unchanged. These are single observations, not
+guarantees, and *no other Claude Code version is qualified*. The limits, in
+plain terms (the operator guide has the detail, `direct` and `bubblewrap`
+kept apart):
+
+* *Budget limiting.* `max_budget_usd` is the CLI's own estimate-based stop per
+  invocation and is overshot (observed: a cap of USD 0.001 ended at about
+  USD 0.0019, 86 percent above). It is no Run or Commission budget; the Hop
+  limit times the cap is an estimate-based bound, not enforced as a sum; only
+  the Console workspace limit is a hard stop.
+* *Usage of interrupted calls.* A Hop timeout ends the CLI with `SIGTERM` and
+  no result: the invocation is billed but its usage is unmeasured
+  (`billed_usage_unmeasured`, coverage `none`); no evidence shows that another
+  signal order yields usage. On a stop at the cap the CLI's `usage` is zero
+  while `modelUsage` carries the figures, which WFC now reads (the second
+  number correction above).
+* *Credential isolation, as observed.* For the one command tested (reading the
+  key file) and for the environment: under `bubblewrap` the key file is bound
+  read-only as the invocation's single credential, the subscription credential
+  directory is not in the view and no `ANTHROPIC_*` variable reaches the
+  provider; under `direct` the agent's command could not read the key file
+  either, but there the denial is enforced by the provider's own permission
+  layer and sandbox settings, *not by a filesystem boundary of WFC* (a
+  host-level read path is not removed). In both modes a non-disclosure scan
+  found no key and no key-shaped string in about 4,200 files. Not shown: other
+  read paths, adversarial agents, and `/proc/self/environ` (denied by the
+  provider before it ran, so untested).
+* *Estimates.* The provider's list-price estimate, never the bill; the Console
+  is authoritative. The report prints the estimate unrounded (for example
+  `USD 0.059190900000000005`): a known cosmetic defect, not fixed here.
+* *Mixed Runs and the Evidence repository.* A `subscription` phase under
+  `bubblewrap` still needs `WFC_BOUNDARY_AUTHENTICATION_PATH` (a mixed launch
+  without it is refused before any Hop; an all-`api_key` Run needs none), and
+  an Evidence repository built by hand without the managed `.gitignore` block
+  makes the archive refuse; `wfc init` creates the repository correctly.
+* *Not settled.* Whether the key's usage is covered by a promotional credit
+  and the reconciliation of the estimates with the Console bill.
+* *Known friction, not changed.* Agent-written Git-ignored state inside a
+  writable grant (for example `__pycache__`, or `.claude/.cc-writes` created
+  by the provider) stops a Run before the gates; it is recorded as a backlog
+  candidate in
+  link:../backlog/BUG-WFC-AGENT-WRITTEN-IGNORED-STATE.adoc[the bug record]; the
+  API epic implements nothing for it.
+
 [[b4-not-included]]
 === Not included
 
@@ -270,10 +324,16 @@ adopting it is the maintainer's decision.
   managed settings, or no login at all. Such a Run would have been billed per
   token without a record; select `access: api_key` for it instead. Under
   `bubblewrap` the check runs inside the view, so the login must be readable
-  from `WFC_BOUNDARY_AUTHENTICATION_PATH` there (assumed to hold for the real
-  CLI, not yet live-qualified). A scripted stand-in `claude` must now also
+  from `WFC_BOUNDARY_AUTHENTICATION_PATH` there (observed to hold for the real
+  CLI `2.1.322` in one complete mixed Run). A scripted stand-in `claude` must now also
   answer `--restricted --settings FILE auth status --json`, under `bubblewrap`
   too.
+* *To use API billing:* follow
+  link:../operator_manual/ch03_running/04_api_billing.adoc[running Claude on
+  API billing] (a Console workspace with a spend limit, a `0600` key file,
+  `WFC_ANTHROPIC_API_KEY_FILE`, `access` and `max_budget_usd` per phase); a
+  mixed Run needs `WFC_BOUNDARY_AUTHENTICATION_PATH` for its `subscription`
+  phases under `bubblewrap`.
 * *A Runtime older than this one* refuses an execution envelope or Consumer
   Config that names `access` or `max_budget_usd`.
 

@@ -190,7 +190,14 @@ the human's billing decision: never select it yourself. The human exports
 `WFC_ANTHROPIC_API_KEY_FILE`, the path of a `0600` key file outside every
 repository, in the launch shell only; never read that file and never export
 `ANTHROPIC_API_KEY`. `wfc plan` shows access and cap per phase. Both boundary
-modes.
+modes. `access` and `max_budget_usd` travel the four layers like a model and
+are the human's authority facts: never add, raise or drop them yourself. The key
+file is the human's to provide; never print, copy, commit or record it. A
+`subscription` phase under `bubblewrap` still needs
+`WFC_BOUNDARY_AUTHENTICATION_PATH`, so a mixed Run without it is refused before
+any Hop; an all-`api_key` Run needs none. A hand-built Evidence repository
+without the managed `.gitignore` block makes the archive refuse; `wfc init`
+writes it.
 
 ## Git identity and filters
 

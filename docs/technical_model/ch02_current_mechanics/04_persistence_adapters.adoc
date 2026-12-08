@@ -211,8 +211,9 @@ provider-owned by `claude_cli` and `credential_selector_entry` names them;
 the owning adapter's own declaration stays possible (still subject to the
 credential-class rule), a consumer's and the operator's never is, and another
 adapter's is refused by name. `WFC_ANTHROPIC_*` is Runtime control, reserved
-for the API-access slices of
-link:{tech-docs}/backlog/FTR-WFC-ANTHROPIC-API-ADAPTER.adoc[the Anthropic API adapter record].
+for the API-access path of
+link:{tech-docs}/backlog/FTR-WFC-ANTHROPIC-API-ADAPTER.adoc[the Anthropic API adapter record]
+(its one member in use is `WFC_ANTHROPIC_API_KEY_FILE`, <<provider-access>>).
 Neither adapter's composition copies any of them from the launch
 environment. Since S6 the
 Consumer Config's `development_environment` parser applies the table to every
@@ -226,8 +227,12 @@ environment, and the composition only reads its input.
 Slices S2 and S3 of
 link:{tech-docs}/backlog/FTR-WFC-ANTHROPIC-API-ADAPTER.adoc[the Anthropic API
 adapter record] add a per-phase billing path to the existing `claude_cli`
-adapter, in both boundary modes; the deterministic decisions live in
-`api_access`, the effects at the existing boundaries.
+adapter, in both boundary modes (S4 added the usage and cost accounting, S5
+the live qualification and the documentation close-out); the deterministic
+decisions live in `api_access`, the effects at the existing boundaries.
+The operator-facing guide is
+link:{tech-docs}/operator_manual/ch03_running/04_api_billing.adoc[Running Claude
+on API billing].
 
 * *Binding.* `ExecutionBinding` carries `access` (`subscription`, the default,
   or `api_key`) and `max_budget_usd`, the exact decimal text of the
@@ -349,25 +354,58 @@ adapter, in both boundary modes; the deterministic decisions live in
   provider text is echoed, no recovery class is added, and the key file's path
   is replaced in the returned stdout and stderr tails.
 
-Assumptions, needs live qualification (L2): that the Claude CLI accepts and
-enforces `sandbox.credentials.files`, so agent-executed commands cannot read
-the key file; that `auth status` honours a settings file path as observed for
-inline settings; and, under
-`bubblewrap`, that the real CLI starts in the view without the subscription
-credential (needing no state location its directory provided), runs the
-helper there, which reads the key file, and that `auth status` reports in
-the view what the provider's launch would use. The view guarantees only the
-absence of everything undeclared; the denial of the key file to agent
-commands is the provider sandbox's. Layer 2
+* *Two corrections to reported numbers (S4).* The headline token figures of a
+  Claude invocation are the sums over `modelUsage` when it is present (they
+  count internal calls the top-level `usage` omits), for `subscription`
+  Hops as well, and usage is read from error results, where a stop at the
+  per-invocation cap has an all-zero `usage` next to a `modelUsage` with the
+  real figures. Archives written before the change are not rewritten.
+* *Credential handling.* The key is never read, held, logged or recorded by
+  WFC: only the path of the key file (from `WFC_ANTHROPIC_API_KEY_FILE`, read
+  once per Hop) and its `lstat` metadata are used; the path appears in the
+  generated settings of the invocation and, after the provider exits, is
+  replaced by `api_access.REDACTED_KEY_FILE` in the retained settings and in
+  the persisted tails; key-shaped strings are redacted by shape. Which agent
+  commands can read the file is the provider sandbox's matter, not a WFC
+  filesystem boundary (see below).
+* *New limit code.* `billed_usage_unmeasured` (with
+  `usage.billed_usage_unmeasured_hops`), for an `api_key` Hop of coverage
+  `none`: a Hop timeout ends the CLI with `SIGTERM` and no result, so the
+  invocation is billed and its usage unknown.
+
+*Observed behaviour and accepted limitations.* The operator ran the
+implemented path live on Claude Code `2.1.322` (operator-reported, one run per
+row; recorded in the L1 to L3 records linked from
+link:{tech-docs}/backlog/FTR-WFC-ANTHROPIC-API-ADAPTER.adoc[the record]).
+Observed: the helper outranks the subscription login and a failing helper does
+not fall back to it; the helper works under the generated settings under
+`direct`, and under `bubblewrap` the real CLI starts in the view without the
+subscription credential, reads the key file there and completes a Hop; the
+probe `auth status` matched through the generated settings *file* in both
+modes, and for a subscription phase under `bubblewrap` in a complete mixed
+Run; `--max-budget-usd` stops an invocation after the turn that crossed the
+cap (an overshoot: a cap of USD 0.001 ended at about USD 0.0019, with
+`subtype: error_max_budget_usd`); a Hop timeout ends the CLI with `SIGTERM`
+and no result (an experiment with another signal order was inconclusive, so
+the order is unchanged); complete `api_key` and mixed Runs ran end to end with
+the gates, review, archive and report; no `ANTHROPIC_*` variable reached the
+provider, the subscription credential directory was not in the `bubblewrap`
+view, and a command reading the key file was denied in both boundary modes, by
+the provider's own permission layer under `direct` (a host-level read path is
+not removed by WFC there); scans of about 4,000 and 4,200 files found neither
+the key nor a key-shaped string. The accepted limitations: this is one CLI
+version, and others are unqualified; the isolation is as observed for one
+command and the environment, not shown for other read paths, adversarial
+agents or `/proc/self/environ` (denied by the provider before it ran, so
+untested), and which generated setting caused the denial is not isolated; the
+view guarantees only the absence of everything undeclared; `max_budget_usd`
+is an estimate-based per-invocation stop, no Run budget, and only a Console
+limit is a hard stop; usage of a timed-out invocation is unmeasured; the
+estimate is the CLI's list-price estimate, printed unrounded by the report (a
+known cosmetic defect), and not reconciled with the Console's bill when
+recorded; credit coverage of the key is unsettled. Layer 2
 (`tests/integration/test_api_key_bwrap.py`) shows the mechanics with a
-stand-in, never the real CLI. Observed on
-Claude Code `2.1.322` (operator-reported): the helper outranks the
-subscription login, a failing helper does not fall back to it, under
-`direct` it works with WFC's generated sandbox settings, `--max-budget-usd`
-stops an invocation after the turn that crossed the cap (an overshoot; the
-final result has `subtype: error_max_budget_usd`, a zero top-level `usage`
-and a `modelUsage` with the real figures), and a Hop timeout ends the CLI
-with `SIGTERM` and no result at all (the signal order is unchanged).
+stand-in, never the real CLI.
 
 [[work-areas]]
 === Per-invocation work areas

@@ -215,6 +215,21 @@ archived-audit view (the lifecycle record holds no preservation fact), not an
 operator task. A recorded Hop-budget extension gets its own line, and the
 `next` line names the continuation channel that exists for the reported stop.
 
+For `api_key` Hops the report adds one `access` line per Hop (expected
+`api_key_helper/apiKeyHelper (matched)`), usage per access mode, and the CLI's
+list-price *estimate* for those Hops only, printed unrounded (a known cosmetic
+defect). Quote it as an estimate, never the bill and never summed across modes;
+the Console is authoritative. A Commission's cost is summed over the archives of
+all its Runs. `billed_usage_unmeasured` names a billed Hop with unknown usage (a
+timeout ends the CLI with `SIGTERM` and no result). A billing stop is named in
+the diagnostics; recovery is the existing one, and raising a cap or limit is the
+human's. Limits, observed on Claude Code `2.1.322` only and not guaranteed:
+`max_budget_usd` is an estimate-based stop per invocation that was overshot, no
+Run budget, and only the Console workspace limit is a hard stop. Reading the key
+file was denied to the agent's command in both boundary modes, once each; under
+`direct` by the provider's own permission layer, not a WFC filesystem boundary.
+Other read paths and adversarial agents were not tested.
+
 ## What to bring to the human
 
 The printed `CLASSIFICATION` and `MESSAGE`; for `awaiting_human`, the

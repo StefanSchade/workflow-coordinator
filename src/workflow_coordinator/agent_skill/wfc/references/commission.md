@@ -168,7 +168,8 @@ before the reviewer, not only after it. For small, low-risk tasks, consider
 `simple@v1` and inexpensive models as a starting point. Justify proposing
 `robust@v1`/`robust@v2` or expensive frontier models by the task's risk,
 complexity or assurance needs. Keep the human-authorized program and model
-bindings unless the human authorizes a change.
+bindings unless the human authorizes a change. A phase's `access` and
+`max_budget_usd` are such bindings: `wfc plan` shows them.
 
 ## Hop budget
 

@@ -96,7 +96,14 @@ DEFAULT_REFERENCE_LINE_LIMIT = 225
 # field, its cap, the key-file variable and its never-read/never-export rules
 # (slice S2 of FTR-WFC-ANTHROPIC-API-ADAPTER). Measured, not estimated.
 # commission.md and the default bound are untouched.
-REFERENCE_LINE_LIMITS = {"setup.md": 283, "commission.md": 256}
+#
+# WI-API-S5-001 moves setup.md to 290, commission.md to 257 and
+# stops-and-evidence.md to 240 (a bound of its own, above the default): the API
+# access facts of the documentation close-out of FTR-WFC-ANTHROPIC-API-ADAPTER
+# (authority facts, the mixed-Run authentication rule, the Evidence repository
+# prerequisite, reading the report's access lines and estimates, and the
+# stated limits). Measured, not estimated.
+REFERENCE_LINE_LIMITS = {"setup.md": 290, "commission.md": 257, "stops-and-evidence.md": 240}
 
 # One subcommand invoker per real CLI dispatch branch (``frontdoor/cli.py``),
 # so the drift guard runs each subcommand's own real argparse parser.
@@ -774,6 +781,20 @@ CDX_S8_TOTAL_ALLOWANCE = 395
 # at the same word and line count: no allowance of its own.
 API_S2_TOTAL_ALLOWANCE = 80
 
+# WI-API-S5-001: its own named allowance, the exact measured cost of the
+# API access facts the documentation close-out adds. references/setup.md (+79
+# words): `access` and `max_budget_usd` are the human's authority facts, the
+# key file is the human's to provide and never printed or recorded, a
+# `subscription` phase under `bubblewrap` still needs
+# `WFC_BOUNDARY_AUTHENTICATION_PATH` in a mixed Run, and the Evidence
+# repository needs the managed `.gitignore` block. references/commission.md
+# (+12): `wfc plan` shows them. references/stops-and-evidence.md (+173):
+# reading the report's `access` lines and the estimate, `billed_usage_unmeasured`,
+# billing stops, and the limits stated as observed (the budget cap overshot,
+# the Console limit the only hard stop, the key file's denial observed once per
+# boundary mode and provider-enforced under `direct`). SKILL.md does not grow.
+API_S5_TOTAL_ALLOWANCE = 264
+
 LEVEL1_CHAPTER = (
     ROOT / "docs/operator_manual/ch10_level1_orchestration/01_operating_pattern.adoc"
 )
@@ -1033,6 +1054,7 @@ def test_skill_size_stays_inside_the_slice_skq_budget():
         + FIXES002_EVIDENCE_RECOVERY_TOTAL_ALLOWANCE
         + CDX_S8_TOTAL_ALLOWANCE
         + API_S2_TOTAL_ALLOWANCE
+        + API_S5_TOTAL_ALLOWANCE
     ), total_words
 
 
@@ -1245,6 +1267,29 @@ def test_setup_states_the_api_billing_rules():
     assert "exports `WFC_ANTHROPIC_API_KEY_FILE`" in section
     assert "never read that file and never export `ANTHROPIC_API_KEY`" in section
     assert "`wfc plan` shows access and cap per phase" in section
+
+
+def test_the_skill_states_the_api_access_facts_and_limits_of_the_close_out():
+    """Slice S5 of FTR-WFC-ANTHROPIC-API-ADAPTER: the authority facts, the
+    mixed-Run authentication rule, how to read the report's access lines and
+    estimate, and the limits as observed -- never stronger than the records."""
+    setup = _setup_section("## Execution bindings and adapters")
+    assert "are the human's authority facts: never add, raise or drop them yourself" in setup
+    assert "never print, copy, commit or record it" in setup
+    assert "still needs `WFC_BOUNDARY_AUTHENTICATION_PATH`" in setup
+    assert "an all-`api_key` Run needs none" in setup
+    assert "without the managed `.gitignore` block makes the archive refuse" in setup
+    stops = _normalized((SKILL_ROOT / "references/stops-and-evidence.md").read_text(encoding="utf-8"))
+    assert "`api_key_helper/apiKeyHelper (matched)`" in stops
+    assert "never the bill and never summed across modes" in stops
+    assert "`billed_usage_unmeasured` names a billed Hop with unknown usage" in stops
+    assert "observed on Claude Code `2.1.322` only and not guaranteed" in stops
+    assert "an estimate-based stop per invocation that was overshot" in stops
+    assert "only the Console workspace limit is a hard stop" in stops
+    assert "under `direct` by the provider's own permission layer, not a WFC filesystem boundary" in stops
+    assert "Other read paths and adversarial agents were not tested" in stops
+    for text in (setup, stops):
+        assert "guaranteed by WFC" not in text
 
 
 def test_the_clarification_is_host_neutral():
