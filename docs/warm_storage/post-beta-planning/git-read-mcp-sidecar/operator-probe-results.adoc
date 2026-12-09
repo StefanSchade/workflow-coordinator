@@ -42,3 +42,50 @@ Authority:: informative; *Operator-reported* observations, each from one run. Th
 * Timeout/cancellation order for a hung server, MCP tool timeouts, output-size behaviour of the providers.
 * Tool-result size limits and truncation; concurrency of calls.
 * The Codex adapter's sandbox arguments under `bubblewrap` and its permission model for MCP tools in an actual WFC Hop.
+
+== Second probe series (OP-1 to OP-5 of the exploration dossier), 2026-12-09
+
+Same conditions as above (Claude Code `2.1.322`, Codex `0.172.0`, throwaway stdlib stdio server with tools `echo`, `other`, `sleep` (30 s) and `big` (`kib` KiB of text), subscription only, outside WFC and outside any Execution Boundary, one run each). The argv shapes are the ones the dossier names (the WFC adapter's flag set).
+
+[cols="1,2,4",options="header"]
+|===
+|Probe |Question |Observation
+
+|OP-1a, OP-1b
+|With WFC's exact flag set (`--restricted --safe-mode --strict-mcp-config --tools Read --permission-mode acceptEdits --permission-prompts none`, a settings file with `permissions.allow`), is a `--mcp-config` server started?
+|*No.* `mcp_servers` in the init event was empty, no MCP tool was listed, the server log shows no `initialize` and no call, and the model reported the tool unavailable. This was identical with `--allowedTools` plus the settings allow-list (a) and with the settings allow-list alone (b).
+
+|OP-1c
+|The same without `--safe-mode`
+|*Yes.* `mcp_servers: [{name: probe, status: connected}]`, four MCP tools listed, `initialize` and `tools/call` seen, answer `ECHO:hello`. **`--safe-mode` is what disables `--mcp-config` servers** in this argv shape; a Claude Hop cannot use a sidecar under the qualified launch profile without a change to it (decision input for the plan's MD-10). Whether other effects of `--safe-mode` matter was not probed.
+
+|OP-1d
+|Without `--safe-mode`, with WFC's sandbox settings block (`denyRead ["~/"]`, `allowRead`/`allowWrite` the working directory, no network), the server file under the home directory outside the working directory
+|The server *started and answered* (`connected`, one call). Claude Code's own command sandbox therefore does *not* confine the stdio MCP server it starts (observed here for a server outside the sandbox's read allowance): assumption A-11 is answered for this version, observed once.
+
+|OP-2a
+|`"timeout": 5000` on the server entry; a tool that sleeps 30 s
+|The call ended after 5 s with the tool error `MCP server "probe" tool "sleep" timed out after 5s` (`is_error: true`); the model received that text; the whole invocation took 9 s. The per-call timeout is the provider's and is configurable per server entry.
+
+|OP-2b
+|Results of 200 KiB and 2 MiB
+|Both were *refused to the model*: `result (204,800 characters across 1 line) exceeds maximum allowed tokens` and the same for 2,097,152; the text was *saved to a file* under the provider's own project directory in the home directory. So a result above the provider's token limit does not reach the model and is written to a provider-side file; the real threshold lies below 200 KiB (not bisected here).
+
+|OP-3
+|A stdio server whose command does not exist, in `-p`
+|The invocation did *not* abort (exit 0); the init event shows `{name: probe, status: failed}`, the tool is absent and the model reports it cannot call it. Claude Code therefore fails *open for the run* and *closed for the tool*; a sidecar needing fail-closed behaviour must enforce that itself or verify `mcp_servers` in the stream.
+
+|OP-4a
+|Codex with `-c mcp_servers.probe.required=true` and a nonexistent command
+|`codex exec` failed *before the model ran*: `Failed to create session: required MCP servers failed to initialize: probe: No such file or directory`, exit code 1. *Without* `required` the run continued (exit 0) and the model reported that no echo tool exists: `required=true` gives the fail-closed start Codex needs.
+
+|OP-4b
+|`tool_timeout_sec=5` with the 30 s tool
+|The call failed after 5 s (`timed out awaiting tools/call after 5s`, item status `failed`), the invocation took 15 s, exit 0.
+
+|OP-5
+|Protocol versions offered in `initialize`
+|Claude Code `2.1.322`: `protocolVersion: "2025-11-25"`, capabilities `roots.listChanged`, `elicitation` (`form`, `url`). Codex `0.172.0`: `protocolVersion: "2025-06-18"`, capabilities `experimental` (`codex/auth-change`) and `elicitation`. The probe server answered each with the version it was offered and both clients proceeded; a server must therefore accept at least these two versions.
+|===
+
+Not determined by these probes: behaviour inside the WFC `bubblewrap` view (an in-view relay reaching a host-side sidecar through the provider channel is a deterministic test of the later slices, then a live qualification); the bisected result-size threshold; effects of `--safe-mode` other than disabling `--mcp-config` servers; Codex under `bubblewrap`.
