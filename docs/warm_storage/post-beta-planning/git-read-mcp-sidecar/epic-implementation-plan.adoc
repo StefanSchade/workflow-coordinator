@@ -4,7 +4,7 @@
 
 Maturity:: *proposed* -- planning output of `WI-GIT-SIDECAR-EXPLORE-001`; no Commission below is authorized
 Authority:: informative until the maintainer decides link:maintainer-decisions.adoc[MD-1 to MD-16]; the slice specifications with their acceptance criteria are owned by link:../../../backlog/FTR-WFC-GIT-READ-MCP-SIDECAR.adoc#slices[the controlling record]. This plan owns the order, the bindings, the dependencies and the test and qualification strategy.
-Updated:: 2026-12-09
+Updated:: 2026-12-09; corrected after link:git-sidecar-broad-review.adoc[the broad review] (no worktree tests, call-log tests, unambiguous identifiers)
 
 [[shape]]
 == Shape of the work
@@ -37,8 +37,8 @@ in code as typed functions.
 |S1.
 
 |MCP transport and lifecycle
-|S2 (sidecar process, protocol, relay, lifeline, call log); the dispatch-frame
-part of the lifecycle is S3.
+|S2 (sidecar process, protocol, relay, lifeline, call-log writer); the
+dispatch-frame part of the lifecycle is S3.
 
 |Integration into Coordinator and adapters
 |S3.
@@ -48,7 +48,8 @@ part of the lifecycle is S3.
 qualification L after S3.
 
 |Evidence, diagnostics and documentation
-|The call log in S2, its Run-state record and archive entry in S3; each slice
+|The call-log writer in S2, the call-log file's creation, `start`/`stop`
+lines and archive entry in S3; each slice
 documents what it implements; S4 closes out.
 
 |Real consumer qualification
@@ -63,14 +64,14 @@ documents what it implements; S4 closes out.
 
 [source,text]
 ----
-S0  operator probes P-1..P-5, maintainer decisions MD-1..MD-16
+S0  operator probes OP-1..OP-5, maintainer decisions MD-1..MD-16
  |
-S1  git_read core: grant, grammars, controlled Git execution, nine capabilities
+S1  git_read core: grant, grammars, controlled Git execution, eight capabilities
  |
-S2  git_read_server: MCP subset, socket, relay, lifeline, call log
+S2  git_read_server: MCP subset, socket, relay, lifeline, call-log writer
  |        (depends on S1's capability interface)
 S3  WFC integration: config + envelope + plan, dispatch scope, adapters, prompt,
- |        archive, Operator Manual, skill (needs P-1 result and MD-10 if relevant)
+ |        archive, Operator Manual, skill (needs OP-1 result and MD-10 if relevant)
 L   live qualification L-1..L-8 (operator), correction Commission only if needed
  |
 S4  documentation close-out, consumer qualification Q-C, record update
@@ -79,9 +80,14 @@ maintainer: acceptance, integration epic line -> main, Runtime promotion
 ----
 
 Real dependencies: S2 needs S1's function signatures and answer types; S3
-needs S2's process interface (start arguments, ready line, call-log lines) and
-P-1's answer for the Claude registration; L needs S3; Q-C needs L to have
-shown that both providers start and call the tools.
+needs S2's process interface (start arguments, ready line, call-log line
+kinds) and OP-1's answer for the Claude registration; L needs S3; Q-C needs L
+to have shown that both providers start and call the tools.
+
+A slice is *complete* when its Run has reached the `accept` route and its
+commits are on the epic line; that is what a later slice's prerequisite
+"S1 complete" means. The maintainer's acceptance of the epic is a separate
+act after S4.
 
 Independently executable: S0's probes need no code and can run at once; the
 probes and MD decisions do not block S1 except MD-1, MD-5 to MD-9, MD-13 and
@@ -108,7 +114,7 @@ identifiers are the maintainer's at commissioning.
 |Commission |Scope (write) |Bindings |Hops |Size |Depends
 
 |S0 (no Commission)
-|Operator runs P-1 to P-5 and records them beside
+|Operator runs the probe requests OP-1 to OP-5 and records them beside
 link:operator-probe-results.adoc[the probe record]; maintainer decides MD-1
 to MD-16.
 |--
@@ -125,7 +131,7 @@ section.
 |implement, correct, broad review: Opus, high; focused review: Sonnet, high.
 Security-critical: the broad review is Opus.
 |12
-|L (about 700-900 lines of product code, 1,200-1,600 lines of tests)
+|L (about 600-800 lines of product code, 1,000-1,400 lines of tests)
 |S0 (MD-1, MD-5 to MD-9, MD-13, MD-16)
 
 |`WI-GIT-READ-S2-001`
@@ -148,7 +154,7 @@ limitation list, the configuration reference); the Agent Skill's references;
 |12
 |L (about 500-700 lines across eight modules, 900-1,200 lines of tests,
 documentation)
-|S2, P-1, MD-10 if triggered
+|S2, OP-1, MD-10 if triggered
 
 |L (no Commission)
 |Operator live qualification L-1 to L-8 (<<live>>), recorded in this
@@ -184,6 +190,10 @@ wanted.
 |S4
 |===
 
+In total: four Commissions -- three implementation Commissions (S1 to S3)
+and the close-out S4 -- plus the correction Commission `WI-GIT-READ-S3-002`
+only if L requires it.
+
 The Agent Skill change in S3 alters the packaged skill's digest; whether that
 needs the skill's fresh-context requalification is the maintainer's call, as
 for earlier skill edits.
@@ -196,14 +206,19 @@ for earlier skill edits.
   stable code; S2 maps these to MCP results without re-validating Git
   semantics, but validates JSON shapes itself.
 * S2 to S3: the sidecar's command line is fixed (module entry point, no
-  options); the grant arrives as the first standard-input line; `ready` and
-  call-log lines leave on standard output; the lifeline is standard input.
+  options); the grant, including the call-log path, arrives as the first
+  standard-input line; exactly one `ready` line leaves on standard output,
+  which the sidecar then closes; standard error is `/dev/null`; the lifeline
+  is standard input. Call-log lines go only to the call-log file the
+  Coordinator created (`start` and `stop` written by S3's scope, the other
+  kinds by S2's sidecar), so no pipe needs draining while the scope is blocked
+  in the adapter call.
 * S3 and the existing frame: `_GitReadScope` is the outermost wrapper; the
   adapter's new optional endpoint field is set at construction; the work-area
   and provider-state scopes are unchanged.
 * S3 and the prompt: only the reconstruction context changes; the operating
   contract's reviewed digest stays.
-* S3 and the archive: one more checkout allow-list entry.
+* S3 and the archive: one more checkout allow-list entry (`git-read.jsonl`).
 
 [[tests]]
 == Test and qualification strategy
@@ -228,25 +243,34 @@ for earlier skill edits.
 
 === Test matrix
 
+*Identifiers.* Every test ID begins with `T` and a letter for its kind:
+`TU-` unit tests of the grammars, `TI-` integration tests of the Git read
+core, `TP-` tests of the sidecar process and its protocol, `TW-` tests of the
+WFC integration. They are distinct from the operator probe requests `OP-1` to
+`OP-5` (link:exploration-dossier.adoc#probe-requests[the dossier]), from the
+threats `T1` to `T15` of the design (no letter after the `T`), and from
+Controlled Development Execution's invariants `I-1` to `I-10`, which this
+package cites only as invariants.
+
 [cols="1,4,2,1",options="header"]
 |===
 |ID |Property and test |Kind |Slice
 
-|U-1
+|TU-1
 |Revision grammar: accepted tokens resolve to full IDs; `:/x`, `@{-1}`,
-`HEAD@{0}`, `main`, `A..B`, `A^!`, `-x`, `--output=f`, blob and tree IDs,
-ambiguous abbreviations, commits on another branch or worktree and dangling
-commits are refused by name; no file is created.
+`HEAD@{0}`, `main`, `A..B`, `A^!`, `-x`, `--output=f`, `WORKTREE`, blob and
+tree IDs, ambiguous abbreviations, commits on another branch or worktree and
+dangling commits are refused by name; no file is created.
 |unit and integration, real repository
 |S1
 
-|U-2
+|TU-2
 |Path grammar: absolute, `..`, `.git` in any case, NUL, newline, over-length,
 more than 32 paths refused; pathspec magic is literal; a gitlink is refused.
 |unit
 |S1
 
-|I-1
+|TI-1
 |Hostile configuration: `core.fsmonitor` (direct and via `include.path`),
 `diff.external`, a textconv driver selected by `.gitattributes`, `gpg.program`
 with `log.showSignature=true` on a commit with a `gpgsig` header,
@@ -255,37 +279,40 @@ marker file appears.
 |integration
 |S1
 
-|I-2
-|Filters: with an effective `filter.*.clean` or `.process`, `status` and
-worktree `diff` are refused by name; history tools still answer; no filter
-program runs.
+|TI-2
+|No worktree input: a `.gitattributes` and a `.mailmap` placed in the
+worktree, and `filter.*.clean`, `.smudge` and `.process` drivers configured
+for every path, have no effect on any answer and no filter program runs; the
+argument vector of every Git process binds no worktree path and passes
+`--git-dir` and the private empty `--work-tree`.
 |integration
 |S1
 
-|I-3
+|TI-3
 |Unchanged repository: a fingerprint of `HEAD`, refs, packed refs, index
 bytes and timestamp, config, object directory listing, logs and worktree
 administration, and of the worktree, is identical before and after the full
-tool matrix, also with a stale-stat worktree that would trigger an index
+tool matrix, also with a stale-stat worktree that a `git status` would
 refresh.
 |integration
 |S1
 
-|I-4
+|TI-4
 |Confinement: a deliberately writing Git invocation through the confined
 execution function (test-only hook) fails with a read-only file-system
-error; a network attempt fails; the index copy is the only extra bind.
+error; a network attempt fails; the common Git directory is the only
+repository bind.
 |integration, real `bwrap`
 |S1
 
-|I-5
+|TI-5
 |Partial clone: a `blob:none` clone from a `file://` remote with a missing
 blob answers a named error; the remote's pack count and the clone's object
 store are unchanged.
 |integration
 |S1
 
-|I-6
+|TI-6
 |Bounds: a 10 MiB blob, a diff over many files, a `log` over thousands of
 commits are truncated with `truncated: true`; a fake slow `git` hits the
 wall-clock limit and its process group is gone; the per-Hop budgets refuse by
@@ -293,33 +320,34 @@ name.
 |integration
 |S1
 
-|I-7
+|TI-7
 |Provenance: every answer carries repository, resolved full IDs and paths; a
 `sha256` repository works; `.mailmap`, replace refs and
 `blame.ignoreRevsFile` do not alter answers.
 |integration
 |S1
 
-|I-8
-|Worktree semantics: status after add, modify, delete, mode change, symlink,
-untracked and ignored files matches `git status` of the host; a path through
-a symlinked directory is refused; untracked content is never returned.
+|TI-8
+|Tree-path semantics: a symlink entry is returned by `read_file` as its link
+text; a path through a symlink entry does not resolve and is refused by name;
+a host file a symlink points at is never returned; a gitlink is refused.
 |integration
 |S1
 
-|I-9
+|TI-9
 |Linked worktrees: the own Run branch is readable, another worktree's branch
 is refused, the main checkout's files are not in the confined view.
 |integration
 |S1
 
-|I-10
-|Start checks: Git below 2.45 (fake `git --version`), alternates, `HEAD` not
-the Hop base, association mismatch each refuse the start by name.
+|TI-10
+|Start checks: Git below 2.45 (fake `git --version`), a Git that rejects
+`--no-lazy-fetch`, alternates, `HEAD` not the Hop base, association mismatch,
+a missing call log each refuse the start by name.
 |unit
 |S1
 
-|P-1
+|TP-1
 |MCP subset: `initialize` (version negotiation over the pinned set),
 `notifications/initialized`, `tools/list` (exact schemas), `tools/call`
 success and error shapes, `ping`, unknown method, unknown tool, invalid
@@ -328,20 +356,21 @@ mid-call.
 |unit, scripted client
 |S2
 
-|P-2
-|Lifecycle: `ready` only after listen; lifeline EOF ends the process within
-2 s; SIGKILL mid-call leaves no child; socket name removed on graceful stop;
-connect after stop fails; call-log lines arrive in order and bounded.
+|TP-2
+|Lifecycle: `ready` only after listen and after the call log is open;
+standard output closed after `ready`; lifeline EOF ends the process within
+2 s with an `exit` line; SIGKILL mid-call leaves no child; socket name removed
+on graceful stop; connect after stop fails.
 |integration
 |S2
 
-|P-3
+|TP-3
 |Socket: mode `0600`; relative bind and connect for a channel path longer
 than 108 bytes.
 |integration
 |S2
 
-|P-4
+|TP-4
 |Relay through the real view: a fake provider process, launched through
 `execution_boundary.build_argv` exactly as an adapter would (channel
 read-only as for Claude, writable as for Codex), starts the relay with the
@@ -350,36 +379,52 @@ against a real sidecar and repository.
 |integration, real `bwrap`, no provider
 |S2
 
-|P-5
+|TP-5
 |Isolation: two concurrent invocations have distinct sockets; the view of one
 does not contain the other's channel; a sidecar refuses a second concurrent
 connection beyond its limit.
 |integration
 |S2
 
-|W-1
+|TP-6
+|Call log without a reader: the parent reads `ready` and then *never* reads
+the sidecar's pipes again, while a scripted client makes calls whose
+requests are near the 64 KiB line cap until more than 1 MiB of call log has
+been written -- every call is answered within its limit and the file holds
+one `call` line per answer, in order; each `call` line is in the file before
+its answer reaches the client; with the file made unwritable mid-run, the
+next call and every later one are answered `log_unavailable`; after SIGKILL
+of the sidecar every answered call is in the file.
+|integration
+|S2
+
+|TW-1
 |Configuration: the key's parsing and refusals; unknown phases refused; an
 envelope without the key is byte-identical to today's; with the key it is
 pinned and `wfc resume` refuses drift; older-format refusals unchanged.
 |unit, golden
 |S3
 
-|W-2
+|TW-2
 |Plan and pre-launch: `wfc plan` shows active, inert under `direct`, and the
 named refusals (no system `python3`, old Git, alternates).
 |unit
 |S3
 
-|W-3
+|TW-3
 |Dispatch: under `bubblewrap` a declared phase starts exactly one sidecar per
 invocation; an undeclared phase and every `direct` invocation start none; a
-start failure refuses as not started; the sidecar is stopped and
-`git-read.json` written before the trusted commit and the first evidence
-command (ordering asserted); a pending-Hop completion starts none.
+start failure refuses as not started; the sidecar is stopped and the `stop`
+line written before the trusted commit and the first evidence command
+(ordering asserted); a pending-Hop completion starts none; a fake provider
+that makes calls through the real relay producing more than 1 MiB of call log
+while the scope is blocked in the adapter call completes without a stall; a
+Coordinator process killed mid-Hop leaves the `call` lines and no `stop`
+line.
 |integration, fake provider
 |S3
 
-|W-4
+|TW-4
 |Adapters: Claude's argument vector gains exactly `--mcp-config=<file>` (and
 the allow entries in the settings or `--allowedTools=`), the file's content is
 exact; Codex's gains exactly the `-c mcp_servers.wfc_git.*` entries with
@@ -388,22 +433,23 @@ byte-identical to today's; the authentication probe's vector is unchanged.
 |unit, golden
 |S3
 
-|W-5
+|TW-5
 |Prompt: with the capability, the four context lines appear; without it the
 prompt is byte-identical; the operating contract digest is unchanged.
 |unit, golden
 |S3
 
-|W-6
-|Archive: `git-read.json` is archived; the socket and relay files are not;
+|TW-6
+|Archive: `git-read.jsonl` is archived; the socket and relay files are not;
 the archive's privacy guard accepts the record.
 |integration
 |S3
 
-|W-7
+|TW-7
 |Gate integrity: the D4 ignored-state check sees no change caused by the
 sidecar (no bytecode written into `src/`); trusted commit and evidence
-behave as without the capability.
+behave as without the capability, also when the phase's scope consists of
+file and creation grants that the launcher stages.
 |integration
 |S3
 |===
@@ -413,7 +459,7 @@ behave as without the capability.
 
 Run on the development host with real, subscription-authenticated CLIs in a
 synthetic consumer repository under `boundary: bubblewrap`, a linked worktree,
-and the capability declared. Recorded with Run IDs and the `git-read.json`
+and the capability declared. Recorded with Run IDs and the `git-read.jsonl`
 records.
 
 [cols="1,4,2",options="header"]
@@ -421,10 +467,12 @@ records.
 |ID |Scenario |Shows
 
 |L-1
-|Claude Worker task requiring `status`, `diff` against `HOP_BASE`, `log`,
-`read_file` at an old revision and `blame`.
+|Claude Worker task with a scope of file grants and one creation grant (so
+the launcher stages), requiring `read_file` at `HOP_BASE` of a file it then
+edits, `log`, `read_file` at an old revision, `diff` between two commits and
+`blame`; the Worker's CommitIntent is checked against the trusted commit.
 |Claude starts the relay in the view, lists and calls the tools; settles A-3
-and A-6 for Claude.
+and A-6 for Claude; shows the UC-1 path without a worktree tool.
 
 |L-2
 |The same with Codex.
@@ -441,7 +489,7 @@ the projected `prior_range`.
 
 |L-5
 |Hop timeout while a call runs.
-|No sidecar, relay or Git process survives; the record shows the stop.
+|No sidecar, relay or Git process survives; the `stop` line shows the stop.
 
 |L-6
 |The operator kills the sidecar mid-Hop.
@@ -457,8 +505,8 @@ the projected `prior_range`.
 |===
 
 What the live layer cannot show and is not asked to: that an agent cannot
-bypass the sidecar's authorization. That is shown by U-1, U-2, I-1 to I-9 and
-P-1 to P-5.
+bypass the sidecar's authorization. That is shown by TU-1, TU-2, TI-1 to TI-9
+and TP-1 to TP-6.
 
 [[consumer]]
 === Consumer qualification (Q-C, in S4)
@@ -493,35 +541,39 @@ repositories themselves were not readable from the planning Hop):
 
 |No Git write, no lock, unchanged index and refs
 |Deterministic
-|I-3, I-4
+|TI-3, TI-4
 
 |No program execution through configuration or attributes (known keys)
 |Deterministic
-|I-1, I-2
+|TI-1, TI-2
 
-|No access beyond the authorized history, worktree and repository
+|No access beyond the authorized history and repository; no worktree input
 |Deterministic
-|U-1, U-2, I-8, I-9
+|TU-1, TU-2, TI-2, TI-8, TI-9
 
 |No network
 |Deterministic
-|I-4, I-5
+|TI-4, TI-5
 
 |Bounded size, time and calls
 |Deterministic (sidecar side); empirical (provider side)
-|I-6; L-4
+|TI-6; L-4
+
+|Every answered call recorded, no stall, crash-robust record
+|Deterministic
+|TP-6, TW-3
 
 |Isolation between Runs, Hops and worktrees
 |Deterministic
-|P-5, I-9, W-3
+|TP-5, TI-9, TW-3
 
 |Lifecycle and cleanup
 |Deterministic; empirical for real provider kill paths
-|P-2, W-3; L-5, L-6
+|TP-2, TW-3; L-5, L-6
 
 |Unchanged behaviour without the capability
 |Deterministic (golden bytes); empirical smoke
-|W-1, W-4, W-5; L-7
+|TW-1, TW-4, TW-5; L-7
 
 |Providers wire the relay up inside the view
 |Empirical only
@@ -529,7 +581,7 @@ repositories themselves were not readable from the planning Hop):
 
 |Provider allow-lists, startup failure, timeouts, result size limits
 |Empirical only
-|S0 P-1 to P-4; L-1, L-2, L-4
+|operator probes OP-1 to OP-4 (S0); L-1, L-2, L-4
 
 |Usefulness for real work
 |Empirical only
@@ -539,7 +591,7 @@ repositories themselves were not readable from the planning Hop):
 [[risks]]
 == Risks
 
-* *Claude's `--safe-mode` suppresses the server (P-1).* Then MD-10 decides
+* *Claude's `--safe-mode` suppresses the server (OP-1).* Then MD-10 decides
   before S3; the Codex path is unaffected.
 * *The relay cannot connect through the read-only channel (A-1).* Detected
   deterministically in S2; fallback T-C (MD-2).

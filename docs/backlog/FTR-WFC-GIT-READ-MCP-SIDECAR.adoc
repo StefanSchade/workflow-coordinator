@@ -23,7 +23,7 @@ link:../warm_storage/post-beta-planning/git-read-mcp-sidecar/epic-implementation
 (sequence, bindings, test and qualification strategy),
 link:../warm_storage/post-beta-planning/git-read-mcp-sidecar/maintainer-decisions.adoc[maintainer decisions],
 and link:../warm_storage/post-beta-planning/git-read-mcp-sidecar/operator-probe-results.adoc[the operator probes of 2026-12-09].
-Next action:: S0: the operator runs the probe requests P-1 to P-5 of the
+Next action:: S0: the operator runs the probe requests OP-1 to OP-5 of the
 dossier; the maintainer decides MD-1 to MD-16. No agent action until then.
 Not authorized here:: Any implementation; any `src/`, test, script,
 `Makefile`, `.wfc/` or workflow change; any weakening of the Execution
@@ -57,13 +57,19 @@ for each provider invocation of a phase that declares the capability, the
 Coordinator starts a host-side *Git read sidecar* bound to exactly that Run,
 Hop, worktree and starting commit. It listens on a Unix socket in the
 invocation's existing provider channel; the provider starts a byte-copying
-*relay* inside the view as its stdio MCP server. The sidecar offers nine
-narrowly typed read tools (seven required, two recommended optional, MD-8),
-answers each with fixed read-only Git invocations
-inside a read-only, network-less `bwrap` view of the checkout's Git data,
-attaches full commit IDs and paths to every answer, stops before the trusted
-commit and evidence, and leaves a call log in Run state. The agent's view, the
-`.git` mask, trusted Git, the provider port, the Hop journal and the recovery
+*relay* inside the view as its stdio MCP server. The sidecar offers eight
+narrowly typed read tools over committed history (six required, two
+recommended optional, MD-8), answers each with fixed read-only Git
+invocations inside a read-only, network-less `bwrap` view of the checkout's
+Git directories, attaches full commit IDs and paths to every answer, appends
+every call to a Coordinator-owned call log outside the view before answering,
+and stops before the trusted commit and evidence. It reads no worktree state:
+under `bubblewrap` the Worker's in-Hop edits to file and creation grants live
+in the launcher's staging directory until the provider exits, so a
+host-side worktree answer would be wrong; a Worker therefore compares its
+current files with `HOP_BASE` file by file instead of calling a `status`
+(UC-1 and UC-2 met only partly). The agent's view, the `.git` mask, the launcher and
+its staging, trusted Git, the provider port, the Hop journal and the recovery
 classes do not change. Detail and reasoning:
 link:../warm_storage/post-beta-planning/git-read-mcp-sidecar/architecture-and-design.adoc[the
 design].
@@ -207,14 +213,21 @@ design document].
 * *Git execution:* composed environment without global or system
   configuration; every program-running key overridden; `--no-optional-locks
   --no-lazy-fetch --no-replace-objects --literal-pathspecs`, `--no-ext-diff
-  --no-textconv`, `--end-of-options`, `--`; every Git process inside a
-  read-only, network-less `bwrap` view of the worktree and its Git
-  directories.
+  --no-textconv`, `--end-of-options`, `--`; every Git process with an explicit
+  `--git-dir` and an empty private `--work-tree`, inside a read-only,
+  network-less `bwrap` view of the checkout's Git directories only (no
+  worktree).
 * *Lifecycle:* started, supervised and stopped by an outermost wrapper of the
   adapter in the dispatch frame, like the work-area scope; a lifeline pipe
-  ends it if the Coordinator dies.
-* *Unchanged:* the agent view, the `.git` mask, trusted Git, the provider port,
-  the Hop journal, the recovery classes, scope observation, the D4 check.
+  ends it if the Coordinator dies; its standard output carries one `ready`
+  line and nothing else.
+* *Call log:* `git-read.jsonl` in the Run root, created and framed (`start`,
+  `stop`) by the Coordinator, appended by the sidecar line by line *before*
+  each answer, so no pipe has to be drained during the Hop and a crash keeps
+  every answered call.
+* *Unchanged:* the agent view, the `.git` mask, the launcher and its staging,
+  trusted Git, the provider port, the Hop journal, the recovery classes, scope
+  observation, the D4 check.
 
 [[capabilities]]
 == Capability scope (*proposed*, MD-7, MD-8)
@@ -224,15 +237,19 @@ design document].
 |Class |Tools or exclusions
 
 |Required
-|`context`, `status` (worktree versus Hop base, names only), `diff` (two
-revisions, or a revision and the worktree), `log`, `show_commit`,
+|`context`, `diff` (two authorized revisions), `log`, `show_commit`,
 `read_file`, `list_tree`
 
 |Useful optional, recommended into the first delivery
 |`blame`, `list_tags`
 
 |Deferred
-|history search (`log -S`/`-G`, `grep` at a revision); rename detection
+|history search (`log -S`/`-G`, `grep` at a revision); rename detection;
+worktree state (`status`, a diff against the worktree) -- a faithful answer
+needs the launcher's staging root, which only the adapter's `execute` sees
+(design,
+link:../warm_storage/post-beta-planning/git-read-mcp-sidecar/architecture-and-design.adoc#worktree[why
+no worktree state]); superseded proposal of the first planning draft
 
 |Not offered
 |any write; arbitrary subcommands, options or revision expressions; other
@@ -242,12 +259,26 @@ archive, bundle or patch export; signature verification
 |===
 
 *Authorized history:* the Hop base (`run.current_head`) and every ancestor
-of it; the worktree for `status` and `diff` (MD-5). Workers and Reviewers get
-the same set; a consumer restricts phases through the declaration (MD-7).
-*Not a confidentiality boundary* (MD-6).
+of it; no worktree or index state (MD-5). Workers and Reviewers get the same
+set; a consumer restricts phases through the declaration (MD-7). *Not a
+confidentiality boundary* (MD-6).
+
+*Use-case coverage:* UC-3 to UC-9 are met. UC-1 (enumerate my own changes)
+and UC-2 (what did I change in a file) are met only partly: the agent reads
+its current files in its own view and their Hop-base content through
+`read_file` and `list_tree`, and compares them itself; there is no one-call
+enumeration and no sidecar diff against the worktree. The Coordinator's
+post-Hop scope observation remains the enforcement.
 
 [[invariants]]
 == Invariants and trust properties to preserve
+
+Label conventions of this record and its planning package: `GR-n` are the
+invariants below; `I-n` always names an invariant of Controlled Development
+Execution; `OP-n` the operator probe requests; test IDs begin with `T` and a
+letter (`TU-`, `TI-`, `TP-`, `TW-`) and are defined in
+link:../warm_storage/post-beta-planning/git-read-mcp-sidecar/epic-implementation-plan.adoc#tests[the
+plan's test matrix]; `L-n` are live-qualification scenarios.
 
 GR-1 No Git write:: The sidecar and its Git processes change no byte of the
 Git administration or the worktree; enforced by a read-only view, not only by
@@ -262,20 +293,21 @@ GR-4 Authorized history only:: Every revision is resolved by the sidecar to a
 full commit ID that equals the Hop base or is its ancestor; nothing names a
 blob, tree or reference outside that.
 GR-5 No program execution through repository configuration or attributes::
-Every known program-running key is overridden or disabled; the worktree tools
-refuse while a clean or process filter is effective.
+Every known program-running key is overridden or disabled; no tool reads the
+worktree, so no filter has occasion to run and no worktree file (a
+`.gitattributes`, a `.mailmap`) is an input to Git.
 GR-6 No network:: No fetch-capable subcommand, lazy fetch disabled, network
 unshared in the Git view.
 GR-7 Bounded:: Per answer, per call, per Hop; truncation is explicit.
 GR-8 One invocation:: Reachable only from that invocation's view, only during
 its provider call.
 GR-9 Gate integrity:: Stopped and recorded before the trusted commit and the
-first evidence command; nothing written into the repository (I-6).
+first evidence command; nothing written into the repository (invariant I-6).
 GR-10 Provenance:: Repository, full IDs and paths on every answer.
 GR-11 Untrusted input:: Every request is validated completely; protocol
 errors never change the sidecar's state.
 GR-12 Fail closed before dispatch:: Every setup failure refuses the dispatch
-by name as not started (I-9).
+by name as not started (invariant I-9).
 GR-13 Absent declaration, absent change:: Byte-identical envelopes, launches,
 settings and prompts.
 GR-14 Port, journal, recovery unchanged:: No change to the provider port, the
@@ -284,6 +316,9 @@ rule.
 GR-15 Honest limits:: Documented as not a confidentiality boundary; the
 provider allow-list is never claimed as enforcement; no security property is
 claimed from a model's refusal.
+GR-16 Log before answer, no undrained pipe:: Every call is in the
+Coordinator-owned call log before its answer leaves; a call that cannot be
+logged is refused; after `ready` the sidecar writes to no pipe.
 
 [[questions-answered]]
 == The 2026-11-29 open questions and their proposed answers
@@ -303,8 +338,8 @@ claimed from a model's refusal.
   gains nothing it does not already have. (MD-2)
 . *Which accesses are logged, and how they become traceable Evidence.* Every
   call's tool, normalized arguments with resolved full IDs, outcome, sizes,
-  duration and answer digest, in `git-read.json` in Run state, archived with
-  the Run; no content. (MD-12)
+  duration and answer digest, in `git-read.jsonl` in Run state, written
+  before the answer, archived with the Run; no content. (MD-12)
 . *How different sidecars are isolated from each other.* One process per
   capability and invocation, no inter-sidecar calls; a future service would be
   its own process with its own grant. A compromised Git sidecar can reach what
@@ -323,7 +358,10 @@ The two further questions: *Reviewer versus Worker* -- the same set (MD-7);
 == Slices
 
 Each slice is one Commission (S0 and L are operator activities), strictly in
-the order S0, S1, S2, S3, L, S4 (MD-15). Test IDs refer to
+the order S0, S1, S2, S3, L, S4 (MD-15). A slice is *complete* when its Run
+has reached the `accept` route and its commits are on the epic line; the
+maintainer's acceptance of the epic is a separate act after S4. Test IDs
+(`TU-`, `TI-`, `TP-`, `TW-`) refer to
 link:../warm_storage/post-beta-planning/git-read-mcp-sidecar/epic-implementation-plan.adoc#tests[the
 plan's test matrix]; bindings and sizes are in
 link:../warm_storage/post-beta-planning/git-read-mcp-sidecar/epic-implementation-plan.adoc#commissions[its
@@ -334,7 +372,7 @@ Commission table].
 
 Goal and benefit:: Settle the provider facts the design cannot settle without
 a real CLI, and the decisions that shape S1.
-Scope:: Probe requests P-1 to P-5 of
+Scope:: Operator probe requests OP-1 to OP-5 of
 link:../warm_storage/post-beta-planning/git-read-mcp-sidecar/exploration-dossier.adoc#probe-requests[the
 dossier], recorded beside the 2026-12-09 probe record; MD-1 to MD-16 recorded
 in <<decisions>>.
@@ -347,16 +385,18 @@ Acceptance:: Each probe's command, CLI version, observation and the
 
 Goal and benefit:: Every security-relevant Git behaviour of the capability in
 one module that is testable without MCP, a provider or WFC wiring.
-Scope:: A new module `git_read.py`: the `GitReadGrant` value; the revision,
-endpoint and path grammars; the controlled Git execution function (composed
-environment, fixed configuration overrides and flags, bounds, the confined
-`bwrap` Git view); start checks; the nine tool functions returning data with
-provenance or a refusal with a stable reason code. A public variant of the
-system-view helper in `execution_boundary.py` with byte-identical output for
-the agent view.
-Non-scope:: MCP, sockets, processes other than Git, configuration, envelope,
-adapters, operator wiring, prompts, documentation outside the technical model
-and this record.
+Scope:: A new module `git_read.py`: the `GitReadGrant` value; the revision
+and path grammars; the controlled Git execution function (composed
+environment, fixed configuration overrides and flags, explicit `--git-dir`
+and empty private `--work-tree`, bounds, the confined `bwrap` Git view of the
+Git directories only); start checks; the eight tool functions returning data
+with provenance or a refusal with a stable reason code. A public variant of
+the system-view helper in `execution_boundary.py` with byte-identical output
+for the agent view.
+Non-scope:: Any worktree or index read (`status`, a `WORKTREE` endpoint, an
+index copy); MCP, sockets, processes other than Git, the call log,
+configuration, envelope, adapters, operator wiring, prompts, documentation
+outside the technical model and this record.
 Prerequisites:: MD-1, MD-5 to MD-9, MD-13, MD-16 decided.
 Affected components:: `git_read.py` (new), `execution_boundary.py` (helper
 visibility only).
@@ -367,42 +407,51 @@ Implementation requirements::
   call in the module.
 * Inputs typed and validated before any Git call; resolved full IDs only
   after `--end-of-options`; paths only after `--`.
-* Worktree tools use an isolated index copy (the `_isolated_index_copy`
-  pattern) bound read-only into the Git view, and refuse while a clean or
-  process filter is effective (the trusted commit's own check).
+* The Git view binds the common Git directory read-only and no worktree;
+  every Git process gets `--git-dir=<git_dir>`, the view's empty private
+  `/tmp` as `--work-tree` and working directory, and `GIT_INDEX_FILE` naming a
+  non-existent file there.
+* The `--no-lazy-fetch` start check runs the option, not only a version
+  comparison.
 * The agent view's `bwrap` vector is unchanged (golden test).
 Expected artifacts:: `src/workflow_coordinator/git_read.py`; tests under
 `tests/unit` and `tests/integration`; a technical-model section on the
 mechanism; this record's implementation entry.
 Acceptance criteria::
-AC-S1-1::: With each hostile configuration of test I-1, every tool answers and
-no configured program runs (marker files absent).
-AC-S1-2::: With an effective clean or process filter, `status` and worktree
-`diff` refuse with `worktree_tools_unavailable`; history tools answer (I-2).
-AC-S1-3::: The repository and worktree fingerprints of I-3 are identical
-before and after the full tool matrix, including the stale-stat case.
-AC-S1-4::: A write and a network attempt inside the Git view fail (I-4).
-AC-S1-5::: Every refused revision form of U-1 is refused by name and creates
-no file.
-AC-S1-6::: Every refused path form of U-2 is refused; pathspec magic is
-literal; a path beyond a worktree symlink is refused; untracked content is
-never returned (U-2, I-8).
+AC-S1-1::: With each hostile configuration of test TI-1, every tool answers
+and no configured program runs (marker files absent).
+AC-S1-2::: A worktree `.gitattributes` and `.mailmap` and configured clean,
+smudge and process filters change no answer and run no program; no Git
+process of the module binds a worktree path (test TI-2).
+AC-S1-3::: The repository and worktree fingerprints of test TI-3 are
+identical before and after the full tool matrix, including the stale-stat
+case.
+AC-S1-4::: A write and a network attempt inside the Git view fail (test
+TI-4).
+AC-S1-5::: Every refused revision form of test TU-1, `WORKTREE` included, is
+refused by name and creates no file.
+AC-S1-6::: Every refused path form of test TU-2 is refused; pathspec magic is
+literal; a symlink entry is returned as link text and a path through it is
+refused; no host file a symlink points at is returned (tests TU-2, TI-8).
 AC-S1-7::: In a partial clone a missing object is a named error and no fetch
-happens (I-5).
-AC-S1-8::: The bounds of I-6 hold, with `truncated: true` or the named
+happens (test TI-5).
+AC-S1-8::: The bounds of test TI-6 hold, with `truncated: true` or the named
 refusal, and no Git process survives a timeout.
 AC-S1-9::: Every answer carries repository, full IDs and paths; a `sha256`
-repository works (I-7).
+repository works (test TI-7).
 AC-S1-10::: `.mailmap`, replace refs and `blame.ignoreRevsFile` do not change
-answers (I-7).
-AC-S1-11::: Each start-check failure of I-10 refuses the start by name.
+answers (test TI-7).
+AC-S1-11::: Each start-check failure of test TI-10 refuses the start by name.
 AC-S1-12::: Another worktree's branch is refused; the own Run branch is
-readable (I-9).
-AC-S1-13::: On a reference repository each tool's data equals what the host's
-`git` reports for the same question (functional correctness, one test per
-tool).
-Tests and evidence:: U-1, U-2, I-1 to I-10 with real temporary repositories,
-the real Git and real `bwrap`, under the Coordinator's `task-check`.
+readable (test TI-9).
+AC-S1-13::: On a reference repository, a linked worktree of it and a
+`sha256` repository, each tool's data equals what the host's `git` reports for
+the same question when run normally in the checkout (functional correctness
+with the explicit `--git-dir` and empty work tree, one test per tool;
+settles assumption A-12).
+Tests and evidence:: TU-1, TU-2, TI-1 to TI-10 with real temporary
+repositories, the real Git and real `bwrap`, under the Coordinator's
+`task-check`.
 Documentation:: The technical model's mechanism section; this record.
 Migration and compatibility:: None: nothing calls the module yet.
 Remaining decisions:: None beyond S0.
@@ -412,38 +461,54 @@ Remaining decisions:: None beyond S0.
 
 Goal and benefit:: A process that serves S1's tools to exactly one client over
 a Unix socket, with the relay that providers start inside the view.
-Scope:: A new module `git_read_server.py` with its entry point: grant on the
-first standard-input line, lifeline on standard input, `ready` and call-log
-lines on standard output; socket bind relative to the channel, mode `0600`;
-the MCP subset with bounded framing, protocol-version negotiation over the
-set pinned from P-5, tool schemas; sequential request handling; per-Hop
-budgets; the relay source as an embedded string constant (Python 3.6+
-standard library) and a function writing it.
-Non-scope:: Configuration, envelope, dispatch wiring, adapters, prompts.
-Prerequisites:: S1 accepted; P-5 recorded.
+Scope:: A new module `git_read_server.py` with its entry point: grant
+(including the call-log path) on the first standard-input line, lifeline on
+standard input, exactly one `ready` line on standard output, which is then
+closed; the call-log writer (`connect`, `call`, `budget_exhausted`, `exit`,
+`fatal` lines appended to the Coordinator-created file before each answer);
+socket bind relative to the channel, mode `0600`; the MCP subset with bounded
+framing, protocol-version negotiation over the set pinned from probe OP-5,
+tool schemas; sequential request handling; per-Hop budgets; the relay source
+as an embedded string constant (Python 3.6+ standard library) and a function
+writing it.
+Non-scope:: Configuration, envelope, dispatch wiring, the call log's
+creation and its `start`/`stop` lines, adapters, prompts.
+Prerequisites:: S1 complete; probe OP-5 recorded.
 Affected components:: `git_read_server.py` (new).
-Invariants:: GR-7, GR-8, GR-10, GR-11, GR-15.
+Invariants:: GR-7, GR-8, GR-10, GR-11, GR-15, GR-16.
 Implementation requirements::
 * No dependency beyond the standard library; no import of provider adapters.
 * Transport and MCP framing functions free of Git imports (a later
   extraction is a move, not a rewrite), without any registry or plugin type.
 * Exit within 2 s of lifeline EOF; never more than one client at a time.
+* The call log is opened once with `O_WRONLY|O_APPEND|O_NOFOLLOW` and
+  without `O_CREAT`; each `call` line is one `write` and is flushed before
+  the answer is sent; a failed write answers `log_unavailable` and refuses
+  every later call; standard error is not written (it is `/dev/null`), an
+  unexpected exception becomes one bounded `fatal` line.
 Expected artifacts:: The module; tests; technical-model section; this
 record's implementation entry.
 Acceptance criteria::
-AC-S2-1::: The MCP subset of P-1 behaves as specified for valid traffic.
+AC-S2-1::: The MCP subset of test TP-1 behaves as specified for valid
+traffic.
 AC-S2-2::: Malformed, oversized, unknown and out-of-order frames are answered
-or dropped without crashing or changing state (P-1).
-AC-S2-3::: The lifecycle properties of P-2 hold.
+or dropped without crashing or changing state (test TP-1).
+AC-S2-3::: The lifecycle properties of test TP-2 hold.
 AC-S2-4::: Through a real `bwrap` view built by
 `execution_boundary.build_argv`, with the channel read-only and with it
 writable, a fake provider's relay completes `initialize`, `tools/list` and a
 `tools/call` against a real repository; a channel path over 108 bytes works
-(P-3, P-4).
-AC-S2-5::: The isolation properties of P-5 hold.
-AC-S2-6::: The call-log lines contain the fields of requirement 18 and the
-answer digest, never answer content, and stay bounded by the call budget.
-Tests and evidence:: P-1 to P-5 under the `task-check`.
+(tests TP-3, TP-4).
+AC-S2-5::: The isolation properties of test TP-5 hold.
+AC-S2-6::: The `call` lines contain the fields of requirement 18 and the
+answer digest, never answer content, and stay bounded by the call budget and
+the request-line cap.
+AC-S2-7::: With the parent never reading the sidecar's pipes after `ready`,
+more than 1 MiB of call log is written without any call stalling; every
+`call` line is in the file before its answer; a failed log write refuses that
+and every later call with `log_unavailable`; after SIGKILL every answered
+call is in the file (test TP-6).
+Tests and evidence:: TP-1 to TP-6 under the `task-check`.
 Documentation:: The technical model; this record.
 Migration and compatibility:: None: nothing starts the process yet.
 Remaining decisions:: None beyond S0.
@@ -461,27 +526,30 @@ Scope::
 * `wfc plan` and `wfc run` display per phase; pre-launch refusals (no system
   `python3` in the view, Git older than 2.45, alternates).
 * `_GitReadScope` in the dispatch frame as the outermost adapter wrapper:
-  grant derivation, sidecar start with `-B` and `PYTHONDONTWRITEBYTECODE=1`,
-  readiness, relay file, stop, socket removal, `git-read.json`, the outcome
-  diagnostic line.
+  grant derivation, creation of `git-read.jsonl` and its `start` line,
+  sidecar start with `-B`, `PYTHONDONTWRITEBYTECODE=1` and standard error to
+  `/dev/null`, the single `ready` line, relay file, stop, socket removal, the
+  `stop` line, the outcome diagnostic line. The scope reads no pipe of the
+  sidecar after `ready`.
 * An optional endpoint field on both adapters: Claude's configuration file in
   the channel with `--mcp-config=<file>` and the tool allow entries; Codex's
   `-c mcp_servers.wfc_git.*` entries including `required=true` and the
-  timeouts. The P-1 result decides the Claude allow route; MD-10 applies if
-  `--safe-mode` suppresses the server.
+  timeouts. The probe OP-1 result decides the Claude allow route; MD-10
+  applies if `--safe-mode` suppresses the server.
 * The four context lines in the Coordinator reconstruction; the archive
-  allow-list entry for `git-read.json`.
+  allow-list entry for `git-read.jsonl`.
 * The Operator Manual, the Agent Skill references, the technical model and the
   release notes.
 Non-scope:: `direct` activation (MD-3); limits configuration (MD-13); any
-change to the agent view, the provider port, the Hop journal or the recovery
-classes; the Reviewer diff projection (MD-14).
-Prerequisites:: S2 accepted; P-1 recorded; MD-3, MD-4, MD-10 (if triggered),
-MD-11, MD-12 decided.
+change to the agent view, the launcher or its staging, the provider port, the
+Hop journal or the recovery classes; worktree state; the Reviewer diff
+projection (MD-14).
+Prerequisites:: S2 complete; probe OP-1 recorded; MD-3, MD-4, MD-10 (if
+triggered), MD-11, MD-12 decided.
 Affected components:: `frontdoor/config.py`, `frontdoor/plan.py`, the
 pre-launch check, `serialization.py`, `operator.py`, `claude_adapter.py`,
 `codex_adapter.py`, `frontdoor/archive.py`.
-Invariants:: GR-2, GR-3, GR-8, GR-9, GR-12, GR-13, GR-14.
+Invariants:: GR-2, GR-3, GR-8, GR-9, GR-12, GR-13, GR-14, GR-16.
 Implementation requirements::
 * Without the declaration nothing changes (GR-13), proven by golden tests
   before the behaviour lands.
@@ -492,20 +560,24 @@ Implementation requirements::
 Expected artifacts:: The code and tests; the documentation listed below;
 this record's implementation entry.
 Acceptance criteria::
-AC-S3-1::: Configuration and envelope behave as W-1 states, including
+AC-S3-1::: Configuration and envelope behave as test TW-1 states, including
 byte-identical envelopes without the key and drift refusal on resume.
-AC-S3-2::: Plan display and pre-launch refusals as W-2.
-AC-S3-3::: Dispatch lifecycle and ordering as W-3.
+AC-S3-2::: Plan display and pre-launch refusals as test TW-2.
+AC-S3-3::: Dispatch lifecycle and ordering as test TW-3, including no stall
+with more than 1 MiB of call log while the scope is blocked in the adapter
+call, and the `call` lines without a `stop` line after a killed Coordinator.
 AC-S3-4::: Exact launch additions and byte-identical launches without an
-endpoint as W-4; the authentication probe is unchanged.
+endpoint as test TW-4; the authentication probe is unchanged.
 AC-S3-5::: Prompt context lines and byte-identical prompts without the
-capability as W-5; the operating contract digest is unchanged.
-AC-S3-6::: Archive behaviour as W-6.
-AC-S3-7::: Gate integrity as W-7.
+capability as test TW-5; the operating contract digest is unchanged.
+AC-S3-6::: Archive behaviour as test TW-6.
+AC-S3-7::: Gate integrity as test TW-7, also with a staged scope of file and
+creation grants.
 AC-S3-8::: The documentation below names the capability, its declaration,
-its prerequisites, its limits, what it does not protect (MD-6), and the
-updated `boundary-no-git` action.
-Tests and evidence:: W-1 to W-7 under the `task-check`.
+its prerequisites, its limits, that it reads no worktree state and how a
+Worker checks its own changes instead, what it does not protect (MD-6), and
+the updated `boundary-no-git` action.
+Tests and evidence:: TW-1 to TW-7 under the `task-check`.
 Documentation:: Operator Manual: the failure-mode entry `boundary-no-git`
 (action: declare `git_read`), chapter 10 `level1-git-history` (the workaround
 remains for undeclared Runs), chapter 9's limitation list, the configuration
@@ -514,14 +586,14 @@ reference; the technical model; the release notes.
 Migration and compatibility:: Consumer Config stays format 2; the key is
 optional; existing Runs, envelopes, archives and resumes are unchanged; older
 Runtimes refuse the key by name.
-Remaining decisions:: MD-10 if P-1 shows suppression.
+Remaining decisions:: MD-10 if probe OP-1 shows suppression.
 
 [[live]]
 === L -- Live qualification (operator, no Commission)
 
 Scenarios L-1 to L-8 of
 link:../warm_storage/post-beta-planning/git-read-mcp-sidecar/epic-implementation-plan.adoc#live[the
-plan], recorded with Run IDs, CLI versions and the `git-read.json` records. A
+plan], recorded with Run IDs, CLI versions and the `git-read.jsonl` records. A
 correction Commission `WI-GIT-READ-S3-002` only for defects L found.
 Acceptance:: L-1 to L-7 performed and recorded, every unperformed check
 named; L-8 only with its own authorization and cost cap.
@@ -570,12 +642,12 @@ decisions file]. The maintainer records each decision here with its date.
 |MD-2 |Transport |Unix socket in the provider channel plus in-view relay |open
 |MD-3 |Boundary modes |`bubblewrap` only; inert and shown under `direct` |open
 |MD-4 |Activation |Optional Consumer Config key `git_read` with `phases`, pinned when present |open
-|MD-5 |Authorized history |Hop base and all ancestors, plus the worktree |open
+|MD-5 |Authorized history |Hop base and all ancestors; no worktree state |open
 |MD-6 |Confidentiality |No path filter; documented as not a confidentiality boundary; extensible for Slice B |open
 |MD-7 |Workers and Reviewers |One set for all declared phases |open
-|MD-8 |First tool set |Seven required tools plus `blame` and `list_tags` |open
+|MD-8 |First tool set |Six required history tools plus `blame` and `list_tags`; no worktree tools |open
 |MD-9 |Confined Git processes |Yes, read-only and network-less `bwrap` view |open
-|MD-10 |Claude `--safe-mode` (if P-1 shows suppression) |Codex first, re-probe; dropping `--safe-mode` only with an explicit profile change |open, conditional
+|MD-10 |Claude `--safe-mode` (if probe OP-1 shows suppression) |Codex first, re-probe; dropping `--safe-mode` only with an explicit profile change |open, conditional
 |MD-11 |Failure policy |Refuse before dispatch; diagnostic during the Hop |open
 |MD-12 |Call-log content |Metadata and answer digest, no content |open
 |MD-13 |Limits |Code constants at the proposed values |open
@@ -638,11 +710,13 @@ into a general sidecar-framework project.
 * link:FTR-WFC-ANTHROPIC-API-ADAPTER.adoc[API access]: unaffected in both
   directions; tool output is billed as input tokens for `api_key` phases.
 * link:FTR-WFC-TRUSTED-GIT-FILTER-COMPATIBILITY.adoc[Trusted Git and filters]:
-  the worktree tools adopt the same refusal of effective clean and process
-  filters.
-* link:FTR-WFC-COMMIT-INTENT-ENUMERATION.adoc[CommitIntent enumeration]: the
-  `status` tool gives a Worker under `bubblewrap` the enumeration it lacks;
-  no change to that record.
+  no interaction; the sidecar reads no worktree, so no filter applies (the
+  first planning draft adopted that record's filter refusal for worktree
+  tools, which are no longer proposed).
+* link:FTR-WFC-COMMIT-INTENT-ENUMERATION.adoc[CommitIntent enumeration]:
+  without a worktree `status`, the sidecar does *not* give a Worker under
+  `bubblewrap` a one-call enumeration of its changes; it makes the per-file
+  check against `HOP_BASE` possible. No change to that record.
 * link:FTR-WFC-INTEGRATION-TARGET-FEATURE-BRANCHES.adoc[The integration-target
   record] is independent, as stated in the header of both records.
 
@@ -659,3 +733,18 @@ into a general sidecar-framework project.
   "no MCP server, library, transport or process model is binding here" still
   holds until the maintainer decides. Requirements 1 to 14 keep their numbers;
   the line references were updated to `a9e7cbd1`. Nothing is accepted.
+* *2026-12-09, after the planning Commission's broad review:* three
+  corrections, still *proposed*. (1) The worktree tools of the first draft
+  (`status`, the `WORKTREE` diff endpoint, with an isolated index copy and a
+  filter refusal) are *superseded*: under `bubblewrap` file and creation
+  grants are staged until the provider exits, so a host-side worktree answer
+  would miss the Worker's own edits; the first delivery reads history only,
+  and UC-1 is met only partly. (2) The call log moved from the sidecar's
+  standard output to the Coordinator-owned file `git-read.jsonl`, written
+  before each answer, so no undrained pipe can stall the sidecar and a crash
+  keeps the record (GR-16). (3) Identifiers were made unambiguous: operator
+  probe requests are `OP-1` to `OP-5`, tests `TU-`, `TI-`, `TP-`, `TW-`;
+  `I-n` names only Controlled Development Execution's invariants. Record of
+  the review:
+  link:../warm_storage/post-beta-planning/git-read-mcp-sidecar/git-sidecar-broad-review.adoc[the
+  broad review].

@@ -4,7 +4,7 @@
 
 Maturity:: planning record of `WI-GIT-SIDECAR-EXPLORE-001` (Commission `wfc-git-sidecar-explore-001`), read at base `HEAD` `a9e7cbd1`; every line reference below is to that commit
 Authority:: informative. It establishes facts and labels them; it decides nothing. The proposal built on it is link:architecture-and-design.adoc[the architecture and design] (*proposed*), its delivery is link:epic-implementation-plan.adoc[the epic plan] (*proposed*), and the open choices are link:maintainer-decisions.adoc[the maintainer decisions]. The controlling backlog record is link:../../../backlog/FTR-WFC-GIT-READ-MCP-SIDECAR.adoc[FTR-WFC-GIT-READ-MCP-SIDECAR].
-Updated:: 2026-12-09
+Updated:: 2026-12-09; corrected after link:git-sidecar-broad-review.adoc[the broad review] (the staged view and UC-1/UC-2, probe labels `OP-n`)
 
 [[labels]]
 == How facts are labelled
@@ -172,7 +172,8 @@ to `:297`/`:330`, the `--no-verify` commits from `:816`/`:1235` to
   under `bubblewrap` it cannot run `git status` to enumerate what it changed.
   The recorded CommitIntent enumeration incidents
   (`FTR-WFC-COMMIT-INTENT-ENUMERATION.adoc`) are the kind of error a status
-  capability makes cheaper to avoid.
+  capability would make cheaper to avoid; the proposal can answer it only
+  partly, because of the staged view (see <<use-cases>>).
 * *Accepted decision:* the failure-mode entry states the loss plainly:
   bugfixes, historical analyses and architecture work lose `log`, `show`,
   `blame`, `diff HEAD`, `status` and every revision, branch or tag query
@@ -249,6 +250,16 @@ inside that Hop. A Run with `boundary: direct` is unaffected
   per invocation under `bubblewrap` (`:129-133`).
 * The isolated-index pattern for side-effect-free observation
   (`_isolated_index_copy`, `git_facts.py:1396-1426`).
+* Under `bubblewrap`, writable file and creation grants are staged: the
+  launcher creates a fresh staging root inside the launch
+  (`execution_launcher.py:861-884`), `stage` copies the granted files there
+  (`execution_boundary.py:1082-1118`), `build_argv` binds the staged
+  directories over the real ones (`:1457-1476`), and `carry_back` copies the
+  results into the repository only after the provider has exited
+  (`execution_launcher.py:887-897`, `execution_boundary.py:1325-1334`).
+  `prepare` and `finish` are called inside the adapters' `execute`
+  (`claude_adapter.py:655`, `:703`; `codex_adapter.py:609`, `:646`). Only
+  directory grants are writable in place.
 * Runtime dependencies: `PyYAML` only (`pyproject.toml:25`); Python `>=3.10`.
 
 === Accepted decisions
@@ -370,6 +381,19 @@ verification, history of other repositories. The integration target
 ("compare with `main` now") is the integration-target record's subject and is
 not derived here.
 
+*UC-1 and UC-2 against the staged view (Implemented fact, consequence
+proposed).* Under `bubblewrap` a Worker's edits to file and creation grants
+live in a staging directory that the launcher creates inside the adapter's
+`execute` and carries back only after the provider exits
+(`execution_launcher.py:861-897`, `execution_boundary.py:1082-1118`,
+`:1325-1334`, `:1457-1476`; `claude_adapter.py:655`, `:703`;
+`codex_adapter.py:609`, `:646`). A reader outside the view sees the pre-Hop
+worktree during the Hop. The worktree half of UC-1 and UC-2 therefore cannot
+be answered correctly from the host without a new seam into the launcher;
+the proposal meets them only partly, through the agent's own view of its
+current files and the Hop-base content from the sidecar
+(link:architecture-and-design.adoc#worktree[the design's reasoning]).
+
 *Worker versus Reviewer.* The table shows no information a Reviewer needs that
 a Worker must not have, or the reverse: both read the same worktree in their
 views today, both are bounded by the same Commission, and reading history
@@ -406,7 +430,7 @@ environment and working directory, and is terminated by signal at the end.
 installed plugins, hooks, MCP servers, ...) disabled".
 |Documented (CLI help 2.1.322)
 |*WFC passes `--safe-mode`.* Whether it also suppresses servers named by
-`--mcp-config` is *not* stated and was not probed: probe request P-1.
+`--mcp-config` is *not* stated and was not probed: probe request OP-1.
 
 |Claude: `--restricted` ignores user, project and local settings; "add
 `--strict-mcp-config` to skip MCP servers too"; `--settings` still applies.
@@ -422,7 +446,7 @@ startup; stdio idle window 30 minutes.
 
 |Claude: tool-output size limits.
 |Not established
-|The documentation section could not be read; probe request P-2. The
+|The documentation section could not be read; probe request OP-2. The
 sidecar bounds its own answers regardless.
 
 |Claude: whether stdio MCP servers run inside Claude Code's own command
@@ -430,7 +454,7 @@ sandbox.
 |Not documented in the part read
 |Relevant even under `bubblewrap`: WFC's generated settings deny reads of
 `~/` to sandboxed commands, and the provider channel lies under the operator's
-home. Probe request P-1 d).
+home. Probe request OP-1 d).
 
 |Codex: `-c mcp_servers.<id>.command/args` start a server for one
 invocation; `enabled_tools` hides other tools from the model.
@@ -443,7 +467,7 @@ enabled server to be ready at startup"), `enabled_tools`, `disabled_tools`,
 `startup_timeout_sec` (default 10 s), `tool_timeout_sec` (default 60 s);
 transports stdio and streamable HTTP.
 |Documented (2026-12-09)
-|`required` gives a fail-closed start; behaviour in `exec` unprobed (P-4).
+|`required` gives a fail-closed start; behaviour in `exec` unprobed (OP-4).
 
 |Codex: the server process started under `--sandbox read-only`.
 |Observed (probe)
@@ -555,7 +579,8 @@ the design uses.
 |X-5
 |Index identity before and after `status` with and without
 `--no-optional-locks`.
-|AC-S1-3
+|AC-S1-3 (no tool runs `status` any more; the stale-stat fingerprint stays as
+the check that no tool refreshes the index)
 
 |X-6
 |`log.showSignature=true` and `gpg.program` on a commit carrying a `gpgsig`
@@ -578,9 +603,9 @@ repository.
 |AC-S1-6
 
 |X-10
-|A worktree path through a symlinked directory; an untracked symlink to a
-host file.
-|AC-S1-6
+|A path through a committed symlink entry; a committed symlink to a host
+file read with `read_file`.
+|AC-S1-6 (tree entries only; the worktree is no longer read)
 
 |X-11
 |A linked worktree reading another worktree's branch and commits.
@@ -594,7 +619,7 @@ and without `--no-lazy-fetch`.
 |X-13
 |A `.mailmap` in the worktree and a replace ref altering what `log`/`show`
 report.
-|AC-S1-10
+|AC-S1-2, AC-S1-10
 
 |X-14
 |A Unix socket in a directory bound read-only into a real `bwrap` view:
@@ -610,9 +635,11 @@ These need a real provider CLI, which a Hop must not run. Each is free
 like the one of the 2026-12-09 probes (`$PROBE` below is its directory, with
 `server.py` exposing tools `echo` and `other`, logging every received message
 to `$PROBE/server.log`). Results belong beside
-link:operator-probe-results.adoc[the probe record].
+link:operator-probe-results.adoc[the probe record]. The labels `OP-1` to
+`OP-5` name these operator probe requests only; test IDs of the plan begin
+with `T` and a letter (`TU-`, `TI-`, `TP-`, `TW-`).
 
-P-1 -- Does WFC's Claude argv keep `--mcp-config` servers?::
+OP-1 -- Does WFC's Claude argv keep `--mcp-config` servers?::
 *Question:* with WFC's exact flag set, in particular `--safe-mode` and
 `--restricted`, does Claude Code start a server named by `--mcp-config` and
 let an allowed tool be called? Does `permissions.allow` in the `--settings`
@@ -652,25 +679,25 @@ Variant d) answers whether Claude Code's own command sandbox confines the
 stdio server it starts (assumption A-11 of the design): the provider channel
 lies under the operator's home, which WFC's settings deny for reading.
 
-P-2 -- Claude tool timeout and output size::
+OP-2 -- Claude tool timeout and output size::
 *Question:* with `"timeout": 5000` on the server entry, what happens to a tool
 call that sleeps 30 s? What does the model receive for a 200 KiB and a 2 MiB
 text result?
 *Why it matters:* sizing of the sidecar's own per-call cap and timeout so
 that the sidecar, not the provider, is the binding limit.
-*Commands:* as P-1 a) with a server tool `sleep` (30 s) and a tool `big`
+*Commands:* as OP-1 a) with a server tool `sleep` (30 s) and a tool `big`
 (argument `kib`), the server entry carrying `"timeout": 5000`; prompts
 "Call mcp__probe__sleep." and "Call mcp__probe__big with kib 200, then with
 kib 2048, and report the length of each answer you received."
 
-P-3 -- Claude with a server that cannot start::
+OP-3 --Claude with a server that cannot start::
 *Question:* in `-p`, does a failing stdio server (nonexistent command) abort
 the run, and what does the init event and the exit code show?
 *Why it matters:* the fail-closed policy for a relay that cannot reach the
 sidecar (decision MD-11).
-*Command:* as P-1 a) with `"command":"/nonexistent"`.
+*Command:* as OP-1 a) with `"command":"/nonexistent"`.
 
-P-4 -- Codex `required` and timeouts in WFC's argv shape::
+OP-4 -- Codex `required` and timeouts in WFC's argv shape::
 *Question:* with `-c mcp_servers.probe.required=true` and a nonexistent
 command, does `codex exec` fail before the model runs, with which exit code?
 Does `tool_timeout_sec` bound a sleeping tool?
@@ -690,11 +717,11 @@ codex --ask-for-approval never exec --ephemeral --json --color never \
 then with `command="python3"`, `args=["$PROBE/server.py"]`, a `sleep` tool
 and `-c 'mcp_servers.probe.tool_timeout_sec=5'`.
 
-P-5 -- The MCP protocol version each client offers::
+OP-5 --The MCP protocol version each client offers::
 *Question:* which `protocolVersion` and capabilities does each CLI send in
 `initialize`, and does it accept a server answering with the same version?
 *Why it matters:* the sidecar pins the set of versions it answers.
-*Command:* none beyond P-1 a) and P-4; read the `initialize` request from
+*Command:* none beyond OP-1 a) and OP-4; read the `initialize` request from
 `server.log`.
 
 What is *not* an operator probe: whether the relay can start inside the WFC

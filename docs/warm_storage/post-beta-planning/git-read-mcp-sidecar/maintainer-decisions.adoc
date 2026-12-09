@@ -4,7 +4,7 @@
 
 Maturity:: *proposed* -- every decision below is open; the recommendations are the planning Commission's (`WI-GIT-SIDECAR-EXPLORE-001`), not the maintainer's
 Authority:: informative until decided. Each decision is recorded as decided in link:../../../backlog/FTR-WFC-GIT-READ-MCP-SIDECAR.adoc#decisions[the controlling record] by the maintainer; this file keeps the options, reasoning and fallbacks.
-Updated:: 2026-12-09
+Updated:: 2026-12-09; corrected after link:git-sidecar-broad-review.adoc[the broad review] (MD-5, MD-8 without worktree state; Commission counts)
 
 Every entry has the same shape: the question, the options, the
 recommendation, the reasoning, the consequences, and the fallback that
@@ -12,7 +12,7 @@ applies if the recommendation is rejected or a named condition fails.
 References: link:exploration-dossier.adoc[dossier], link:architecture-and-design.adoc[design],
 link:epic-implementation-plan.adoc[plan]. MD-1 to MD-9, MD-13 and MD-16 shape
 the design and S1 and should be decided together before S1; MD-10 depends on
-probe P-1 and is needed before S3; MD-11, MD-12 and MD-14 can be decided with
+probe OP-1 and is needed before S3; MD-11, MD-12 and MD-14 can be decided with
 MD-1 or before S3; MD-15 is scheduling, not design.
 
 [[md-1]]
@@ -31,9 +31,10 @@ mechanisms (Git invocation discipline, channel, dispatch-frame scope, envelope
 pinning, `bwrap`) and adds no dependency. (b) is cheap but repeats the
 workaround's limit. A generic executor (V2) and Git libraries (V3) are
 rejected in the design's comparison.
-Consequences:: (a) Three implementation Commissions, operator probes before,
-a live qualification after, and documentation; the sidecar becomes a new
-trusted component with its own review burden. (b) One small Commission;
+Consequences:: (a) Three implementation Commissions (S1 to S3) and a
+close-out Commission (S4), operator probes before, a live qualification
+after; the sidecar becomes a new trusted component with its own review
+burden. (b) One small Commission;
 Workers gain nothing mid-Hop. (c) No cost; the limitation stays as
 documented.
 Fallback:: (b) if the maintainer wants the smallest step now, or if S0 shows
@@ -105,9 +106,9 @@ decision.
 == MD-5 -- Authorized history
 
 Question:: Which commits may an agent read?
-Options:: (a) The Hop base and all its ancestors, plus the worktree for
-`status` and `diff`. (b) Only the Run's own range (baseline to Hop base) plus
-the worktree. (c) (a) plus further declared references (for example `main`).
+Options:: (a) The Hop base and all its ancestors; no worktree state. (b)
+Only the Run's own range (baseline to Hop base). (c) (a) plus further
+declared references (for example `main`).
 Recommendation:: (a).
 Reasoning:: The motivating work classes -- bugfixes, historical analysis,
 architecture work -- need history before the Run started; (b) would serve
@@ -115,7 +116,8 @@ review only. Other references (c) are other Runs' work or the integration
 target, which belong to other authority decisions.
 Consequences:: (a) Every commit and file content reachable from the Hop base
 is readable (see MD-6). Other branches, other worktrees and dangling objects
-are refused by an ancestry check.
+are refused by an ancestry check. Why the worktree is not part of the
+authorization is MD-8's subject.
 Fallback:: (b) as a code constant if the maintainer judges pre-baseline
 history too broad; UC-5 to UC-7 are then lost.
 
@@ -162,19 +164,35 @@ Fallback:: (b) through the `phases` list; (c) only with MD-5 (b).
 [[md-8]]
 == MD-8 -- The first delivery's tool set
 
-Question:: Which tools ship first?
-Options:: (a) The seven required tools (`context`, `status`, `diff`, `log`,
-`show_commit`, `read_file`, `list_tree`) plus `blame` and `list_tags`. (b) The
-seven required tools only. (c) (a) plus history search (`log -S`/`-G`,
-`grep` at a revision).
+Question:: Which tools ship first, and do they include worktree state?
+Options:: (a) The six required history tools (`context`, `diff` between two
+revisions, `log`, `show_commit`, `read_file`, `list_tree`) plus `blame` and
+`list_tags`; no worktree tools. (b) The six required tools only. (c) (a) plus
+history search (`log -S`/`-G`, `grep` at a revision). (d) (a) plus worktree
+tools (`status`, a diff against the worktree) with a faithful view of the
+launcher's staged grants. (The first planning draft proposed worktree tools
+reading the host worktree; superseded, see the reasoning.)
 Recommendation:: (a).
 Reasoning:: `blame` serves the bugfix and architecture use cases directly and
 needs only the same hardening (`--no-textconv`, mailmap off, ignore-revs
 reset); `list_tags` makes release citations checkable. History search is the
-least bounded operation and no recorded incident needs it yet.
-Consequences:: (a) Nine tools to specify and test in S1.
+least bounded operation and no recorded incident needs it yet. Worktree
+tools are left out because under `bubblewrap` a Worker's edits to file and
+creation grants exist only in the launcher's staging root until the provider
+exits; a host-side reader would report them as absent
+(link:architecture-and-design.adoc#worktree[the design]). (d) would need a
+new seam carrying the staging layout from inside the adapter's `execute` to
+the sidecar -- the most delicate boundary code -- for a convenience the agent
+can approximate itself by comparing its current files with `read_file` at
+`HOP_BASE`.
+Consequences:: (a) Eight tools to specify and test in S1; no index copy, no
+filter refusal, no worktree in the Git view. UC-1 and UC-2 are met only
+partly: no one-call enumeration of the Worker's changes; the Worker's
+CommitIntent enumeration stays its own duty and the post-Hop scope
+observation stays the enforcement.
 Fallback:: (b) if S1's size has to shrink; `blame` then follows as a small
-successor Commission.
+successor Commission. (d) only as its own later record and decision, if the
+consumer qualification shows the missing enumeration costs real work.
 
 [[md-9]]
 == MD-9 -- Operating-system confinement of the sidecar's Git processes
@@ -195,9 +213,9 @@ Fallback:: (b) if S1 measures an unacceptable per-call cost; T1 then needs an
 additional fingerprint check of the Git directory after each Hop.
 
 [[md-10]]
-== MD-10 -- Claude `--safe-mode` (conditional on probe P-1)
+== MD-10 -- Claude `--safe-mode` (conditional on probe OP-1)
 
-Question:: If P-1 shows that `--safe-mode` suppresses servers named by
+Question:: If OP-1 shows that `--safe-mode` suppresses servers named by
 `--mcp-config`, how do Claude Hops get the capability?
 Options:: (a) Ship the capability for Codex first and re-probe on the next
 Claude Code version. (b) Omit `--safe-mode` for Claude Hops where the
@@ -205,7 +223,7 @@ capability is active, accepting what it then no longer disables
 (repository `CLAUDE.md`, the operator's installed skills and plugins, custom
 commands and agents, output styles), with that change documented and
 qualified. (c) Do not offer the capability to Claude.
-Recommendation:: Decide after P-1. If P-1 shows no suppression, nothing is
+Recommendation:: Decide after OP-1. If OP-1 shows no suppression, nothing is
 needed. If it does: (a), and (b) only with an explicit list of what changes in
 the launch profile and a live comparison.
 Reasoning:: `--safe-mode` is part of the qualified Claude launch; dropping it
@@ -232,7 +250,7 @@ escalate a missing prerequisite. Before dispatch WFC can still refuse cleanly
 and without cost (I-9); after dispatch, failing a Hop that may have done good
 work for a lost convenience wastes it. (c) violates I-9.
 Consequences:: (a) The record and the diagnostics show every degradation;
-Codex may still fail at startup by its own `required` setting (P-4).
+Codex may still fail at startup by its own `required` setting (probe OP-4).
 Fallback:: (b) if the qualification shows agents work on silently with wrong
 assumptions when the tools vanish.
 
@@ -290,7 +308,7 @@ spend most calls on the projected range.
 == MD-15 -- Sequence, bindings and authorizations (scheduling, not design)
 
 Question:: How is the epic scheduled and executed?
-Options:: (a) S0 operator probes P-1 to P-5 and these decisions first; then
+Options:: (a) S0 operator probes OP-1 to OP-5 and these decisions first; then
 strictly serial Commissions S1, S2, S3 on the epic line
 `epic/git-read-mcp-sidecar`, each `robust@v1` with Opus at high reasoning for
 implement, correct and broad review and Sonnet at high reasoning for the
@@ -304,8 +322,9 @@ interfaces; serial execution with an independent review per slice is the
 practice that worked for the API-access and Controlled Development epics.
 (b) saves calendar time at the cost of an integration step; (c) would exceed a
 Hop budget and blur review.
-Consequences:: (a) Five Commissions including S4, plus operator time for S0
-and the live qualification; no release date is implied.
+Consequences:: (a) Four Commissions (S1 to S4), plus a correction Commission
+only if the live qualification requires one, plus operator time for S0 and
+the live qualification; no release date is implied.
 Fallback:: (b) if calendar time matters more than integration cost.
 
 [[md-16]]
