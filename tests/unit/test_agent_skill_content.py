@@ -1282,10 +1282,10 @@ def test_the_skill_states_the_api_access_facts_and_limits_of_the_close_out():
     stops = _normalized((SKILL_ROOT / "references/stops-and-evidence.md").read_text(encoding="utf-8"))
     assert "`api_key_helper/apiKeyHelper (matched)`" in stops
     assert "never the bill and never summed across modes" in stops
-    assert "`billed_usage_unmeasured` names a billed Hop with unknown usage" in stops
+    assert "`billed_usage_unmeasured` names a Hop with unknown usage and possible cost of unknown amount" in stops
     assert "observed on Claude Code `2.1.322` only and not guaranteed" in stops
     assert "an estimate-based stop per invocation that was overshot" in stops
-    assert "only the Console workspace limit is a hard stop" in stops
+    assert "the Console workspace limit is the only server-side control (enforcement untested)" in stops
     assert "under `direct` by the provider's own permission layer, not a WFC filesystem boundary" in stops
     assert "Other read paths and adversarial agents were not tested" in stops
     for text in (setup, stops):

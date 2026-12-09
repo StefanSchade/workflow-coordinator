@@ -422,8 +422,8 @@ def render_effective_execution_lines(envelope: ExecutionEnvelope) -> list[str]:
         lines.append(
             "API billing: " + ", ".join(billed) + " -- billed per token to the Console organization of "
             f"the key file named by ${API_KEY_FILE_VARIABLE}; the cap stops one invocation on the CLI's "
-            "own estimate and can be overshot, it is no Run budget; the only hard spend limit is the "
-            "Console's")
+            "own estimate and can be overshot, it is no Run budget; the only server-side spend control is the "
+            "Console's (enforcement untested)")
     return lines
 
 

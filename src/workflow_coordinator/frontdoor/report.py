@@ -444,8 +444,8 @@ def render_report_text(report: Mapping[str, Any]) -> str:
     if report.get("billed_usage_unmeasured"):
         lines.append(
             "unmeasured  api_key hops " + ", ".join(report["billed_usage_unmeasured"])
-            + ": billed_usage_unmeasured -- the invocation was billed but its usage is unknown "
-            "(a timeout, a killed provider or no result); the Console shows what it cost"
+            + ": billed_usage_unmeasured -- its usage is unknown and cost of unknown amount may have been incurred "
+            "(a timeout, a killed provider or no result); the Console is where to look"
         )
 
     for item in report.get("access") or []:

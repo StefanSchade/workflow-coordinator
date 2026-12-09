@@ -281,7 +281,7 @@ class TestReport:
         text = rp.render_report_text(report)
         assert not any(line.startswith("usage ") for line in text.splitlines())
         line = next(line for line in text.splitlines() if line.startswith("unmeasured"))
-        assert "H001" in line and "billed but its usage is unknown" in line
+        assert "H001" in line and "its usage is unknown and cost of unknown amount may have been incurred" in line
         assert "limits: " in text and "billed_usage_unmeasured" in text
 
     def test_a_run_without_s4_figures_reports_exactly_as_before(self, tmp_path):

@@ -53,7 +53,8 @@ Stay on `subscription` (the default) unless one of these applies:
 
 Costs and limits differ: an API phase is billed per token to the Console
 organization of the key, a spend overshoot of one invocation is possible, and
-only the Console workspace limit is a hard stop (<<api-billing-limits>>).
+the Console workspace limit is the only server-side spend control, whose
+enforcement was not tested here, so no hard cap is claimed (<<api-billing-limits>>).
 Nothing else about the Run changes: governance, scope, evidence, review and
 recovery are the same.
 
@@ -63,7 +64,8 @@ recovery are the same.
 . In the Anthropic Console, create a dedicated workspace for WFC with a
   monthly *spend limit* (the operator's own qualification used USD 10 and
   automatic top-up disabled; choose your own figure), and an API key in that
-  workspace. The workspace limit is the only hard spend guarantee (see
+  workspace. The workspace limit is the only server-side spend control, but
+  its enforcement was not tested here and no hard cap is claimed (see
   <<api-billing-limits>>), and it is shared by everything that uses the
   workspace, so keep other uses out of it.
 . Store the key in a regular file of mode `0600` (or `0400`), owned by you,
@@ -194,7 +196,7 @@ key file (below) before the Commission commit.
 ----
 effective execution by phase (separate from the Commission; not published), with the layer that decided each field:
   implement: adapter=claude_cli [config:default_execution] model=MODEL [config:default_execution] reasoning=medium [config:default_execution] access=api_key [cli:--execution-override] max_budget_usd=0.30 [cli:--execution-override]
-API billing: implement (cap USD 0.30 per invocation) -- billed per token to the Console organization of the key file named by $WFC_ANTHROPIC_API_KEY_FILE; the cap stops one invocation on the CLI's own estimate and can be overshot, it is no Run budget; the only hard spend limit is the Console's
+API billing: implement (cap USD 0.30 per invocation) -- billed per token to the Console organization of the key file named by $WFC_ANTHROPIC_API_KEY_FILE; the cap stops one invocation on the CLI's own estimate and can be overshot, it is no Run budget; the only server-side spend control is the Console's (enforcement untested)
 ----
 +
 There is no printed Run-wide cost bound: the Hop limit times the cap is an
@@ -471,8 +473,9 @@ bound (a contributing Hop did not report).
   `api_key_helper/apiKeyHelper (matched)` for an API Hop, `claude.ai
   (matched)` for a subscription Hop.
 * `unmeasured api_key hops H00N: billed_usage_unmeasured -- ...` names a Hop
-  that was billed but has no usage (<<api-billing-unmeasured>>); the Console
-  shows what it cost.
+  whose usage is unknown (<<api-billing-unmeasured>>); cost may have been
+  incurred, its amount and actual billing are unknown to WFC, and the Console is
+  where to look.
 
 *Known cosmetic defect: the estimate is printed unrounded.* The report prints
 the stored float at full precision, so a figure that is about `USD 0.0592`
@@ -582,8 +585,9 @@ on the API path, 1 hour on the subscription path in the qualification).
 
 [[api-billing-unmeasured]]
 *A timeout leaves the usage unknown.* A Hop timeout ends the CLI with
-`SIGTERM` and no result at all, so an `api_key` invocation was billed while
-its usage and estimate are unknown (`coverage: none`; observed once,
+`SIGTERM` and no result at all, so an `api_key` invocation may have incurred
+cost whose amount and actual billing are unknown, and its usage and estimate are
+unknown (`coverage: none`; observed once,
 operator-reported: return code `-15`, empty stdout, no candidate). The signal
 order is unchanged: a separate experiment sending `SIGINT` and `SIGTERM` to a
 running invocation was inconclusive (the model moved the waiting command into
@@ -591,8 +595,8 @@ the background), so there is *no evidence that another signal order yields a
 result with usage*. The audit names such a Hop with the limit
 `billed_usage_unmeasured` (next to `usage_partially_reported` or
 `usage_not_reported`), lists it in `usage.billed_usage_unmeasured_hops`, and
-`wfc report` says that the invocation was billed but its usage is unknown; the
-Console has the cost. The Run classifies as for any provider timeout
+`wfc report` says that cost may have been incurred but its usage, amount and actual
+billing are unknown; the Console is where to look. The Run classifies as for any provider timeout
 (`reconcile_required`). A `subscription` Hop with no usage keeps today's
 limits.
 
@@ -685,9 +689,11 @@ The limits below are stated as the live records show them. Everything marked
 * *The Hop limit times the cap is an estimate-based upper bound, not enforced
   as a sum.* The caps of several Hops add up, overshoots add up, and a
   correction loop uses more Hops. WFC enforces no sum.
-* *Only the Console workspace's (or organization's) spend limit, or a credit
-  balance at zero, is a hard stop,* enforced by the server and shared by
-  everything that uses it. The Hop timeout bounds wall-clock time, not spend.
+* *The Console workspace's (or organization's) spend limit, or a credit
+  balance at zero, is the only server-side spend control* and is shared by
+  everything that uses it. Its enforcement was *not tested* here (no limit
+  was reached in the qualification), so it is not claimed to be an
+  empirically verified hard cap. The Hop timeout bounds wall-clock time, not spend.
 * A login or credential change *during* a Hop is caught at the next dispatch
   only. An invalid or revoked key, an exhausted credit or a reached spend
   limit is not visible to the pre-dispatch check (it makes no request): the
@@ -701,8 +707,8 @@ The limits below are stated as the live records show them. Everything marked
 ==== Usage of interrupted calls
 
 * A Hop timeout ends the CLI with `SIGTERM` and yields no result: the
-  invocation is billed but its usage is unmeasured (`billed_usage_unmeasured`,
-  `coverage: none`). There is no evidence that another signal order yields
+  invocation may have incurred cost whose amount and actual billing are
+  unknown (`billed_usage_unmeasured`, `coverage: none`). There is no evidence that another signal order yields
   usage (<<api-billing-unmeasured>>).
 * On a stop at the per-invocation cap the CLI's `usage` is zero while
   `modelUsage` carries the figures, which WFC now reads.

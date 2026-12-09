@@ -312,7 +312,7 @@ def test_plan_and_run_show_access_and_cap_per_phase_with_the_billing_line():
     assert ("  correct: adapter=claude_cli [config:default_execution] model=m [config:default_execution] "
             "reasoning=high [config:default_execution] access=subscription [wfc:default]") in lines
     assert "API billing: implement (cap USD 0.50 per invocation)" in text
-    assert "the only hard spend limit is the Console's" in text
+    assert "the only server-side spend control is the Console's" in text
     plain = "\n".join(render_effective_execution_lines(_resolve()))
     assert "API billing" not in plain and "max_budget_usd" not in plain
 
