@@ -192,11 +192,18 @@ class ResultContractKind(CoordinatorValue):
 
 @dataclass(frozen=True)
 class ExecutionBinding:
-    """One explicit, authority-neutral production execution choice."""
+    """One explicit, authority-neutral production execution choice.
+
+    ``access`` selects the provider's billing path (S2 of
+    FTR-WFC-ANTHROPIC-API-ADAPTER): ``subscription`` (today's behaviour) or
+    ``api_key``, which carries the per-invocation cap ``max_budget_usd`` as
+    the exact decimal text given (``api_access``)."""
 
     adapter: str
     model: str
     reasoning: str
+    access: str = "subscription"
+    max_budget_usd: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1055,11 +1062,55 @@ def usage_coverage_for(input_tokens: int | None, output_tokens: int | None) -> U
     return UsageCoverage.NONE
 
 
+# Sanity bound for the provider's own cost estimate in US dollars (a
+# corrupted or placeholder value is unknown, like an implausible token count).
+MAX_PLAUSIBLE_COST_USD = 1_000_000_000.0
+_COST_BASIS_MAX_LENGTH = 32
+
+
+def coerce_cost_usd(value: object) -> float | None:
+    """Defensively parse the provider's own cost estimate (never computed by
+    WFC): a finite, non-negative ``int``/``float`` within
+    ``MAX_PLAUSIBLE_COST_USD``; anything else is ``None`` (unknown)."""
+
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    if number != number or number < 0 or number > MAX_PLAUSIBLE_COST_USD:
+        return None
+    return number
+
+
+def coerce_cost_basis(value: object) -> str | None:
+    """The provider's label of what an estimate is based on (observed:
+    ``list``), kept only as a short lowercase identifier; provider text of any
+    other shape is dropped."""
+
+    if not isinstance(value, str) or not 0 < len(value) <= _COST_BASIS_MAX_LENGTH:
+        return None
+    if not value.isascii() or not value[0].isalpha():
+        return None
+    if not all(c.islower() or c.isdigit() or c == "_" for c in value):
+        return None
+    return value
+
+
+@dataclass(frozen=True)
+class ServerToolRequests:
+    """Provider-reported requests of the provider's server-side tools, which
+    an API account bills per request; each figure ``None`` when not reported."""
+
+    web_search: int | None = None
+    web_fetch: int | None = None
+
+
 @dataclass(frozen=True)
 class ModelUsage:
     """One model's token figures from a provider's own per-model breakdown
     (for example Claude's ``modelUsage``); absent when the provider reports
-    only an invocation-level aggregate (for example Codex)."""
+    only an invocation-level aggregate (for example Codex). The cache-creation
+    split, the server-tool requests and, for an ``api_key`` invocation only,
+    the provider's estimate are each ``None`` when not reported."""
 
     model: str
     input_tokens: int | None
@@ -1067,6 +1118,11 @@ class ModelUsage:
     cache_read_tokens: int | None
     cache_creation_tokens: int | None
     reasoning_output_tokens: int | None
+    cache_creation_5m_tokens: int | None = None
+    cache_creation_1h_tokens: int | None = None
+    server_tool_requests: ServerToolRequests | None = None
+    estimated_cost_usd: float | None = None
+    cost_basis: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1075,7 +1131,7 @@ class UsageRecord:
 
     Every figure is either a non-negative integer the provider reported or
     ``None`` (unknown) -- never estimated and never zero-filled for "not
-    reported". No monetary/price figure is ever carried here.
+    reported".
 
     ``input_includes_cache_read`` preserves the one real cross-provider
     semantic difference this record keeps rather than silently normalising
@@ -1083,6 +1139,12 @@ class UsageRecord:
     (cache read); Claude's ``input_tokens`` excludes both cache read and
     cache creation. It is meaningful only when ``input_tokens`` is not
     ``None``.
+
+    ``access`` attributes every figure to its billing path (S4 of
+    FTR-WFC-ANTHROPIC-API-ADAPTER). ``estimated_cost_usd`` and ``cost_basis``
+    are the *provider's own* estimate, carried for an ``api_key`` invocation
+    only and never computed by WFC; a ``subscription`` record carries tokens
+    only. ``turns`` is informational.
     """
 
     coverage: UsageCoverage
@@ -1093,6 +1155,13 @@ class UsageRecord:
     reasoning_output_tokens: int | None
     input_includes_cache_read: bool
     per_model: tuple[ModelUsage, ...] = ()
+    access: str | None = None
+    server_tool_requests: ServerToolRequests | None = None
+    cache_creation_5m_tokens: int | None = None
+    cache_creation_1h_tokens: int | None = None
+    turns: int | None = None
+    estimated_cost_usd: float | None = None
+    cost_basis: str | None = None
 
 
 # The one shared "nothing captured" value: every adapter returns this,

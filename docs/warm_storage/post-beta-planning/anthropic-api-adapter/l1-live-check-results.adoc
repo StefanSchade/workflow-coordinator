@@ -1,0 +1,47 @@
+= L1 live check results: the helper-supplied key outranks the subscription login and a failing helper does not fall back (authorization A2)
+
+Maturity:: operator-run observations of 2026-12-07; the first billable calls of the epic, authorized as A2 (cost cap USD 0.05)
+Authority:: informative; *Operator-reported*, one run each. The key's content was never printed, logged or recorded; only the fields below were read from the CLI's own result and init events.
+
+== Method
+
+* CLI `2.1.322`, run from an empty directory, with the operator's subscription login present (`claude auth status` before and after: `claude.ai`, plan `max`, unchanged) and no Anthropic variable set.
+* The key lives in a regular file of mode `0600` in a `0700` secrets directory of the operator, in a dedicated Console workspace with a monthly spend limit of USD 10 and automatic top-up disabled (workspace set up by the maintainer). It was supplied *only* through the intended mechanism: `--settings '{"apiKeyHelper":"cat -- <keyfile>"}'`.
+* Command shape: `claude -p "reply ok" --output-format stream-json --verbose --model claude-haiku-5-5 --max-budget-usd 0.02 --no-session-persistence --settings <helper JSON>`; output to a private scratch file, parsed for the fields below; the outputs were scanned for the key shape (`sk-ant-`): no match in either run.
+
+== Observations
+
+[cols="2,5",options="header"]
+|===
+|Run |Result
+
+|1: helper with the real key file
+|Exit 0. The stream's `init` event: `model: claude-haiku-5-5`, **`apiKeySource: apiKeyHelper`**. Result: `is_error: false`, `terminal_reason: completed`, text `ok`, `num_turns` 1, `duration_api_ms` 776, **`total_cost_usd: 0.001014895`**. Usage: `input_tokens` 2, `cache_creation_input_tokens` 7181 (all ephemeral 5-minute), `cache_read_input_tokens` 11507, `output_tokens` 4, `thinking_tokens` 0, `service_tier: standard`. `modelUsage` has one entry for `claude-haiku-5-5` with `costUSD: 0.001014895`, `provider: firstParty` and **`costBasis: list`**. The CLI printed a notice that claude.ai connectors are disabled because another auth source takes precedence over the claude.ai login.
+
+|2: helper pointing to a file that does not exist
+|Exit 1. `init`: `apiKeySource: apiKeyHelper`. Result: `is_error: true`, `terminal_reason: api_error`, `api_error_status: 401`, `duration_api_ms: 0`, `total_cost_usd: 0`, all usage zero, `modelUsage: {}`; text "Your apiKeyHelper script is failing"; stderr: `apiKeyHelper failed: exited 1: cat: ...: No such file or directory`. **No request was made and no fallback to the subscription login occurred.**
+|===
+
+== Additional early observations (same authorization, same cost cap)
+
+[cols="2,5",options="header"]
+|===
+|Run |Result
+
+|3: helper under the adapter's *real generated settings* (`direct`, empty working directory)
+|The launch shape of `claude_adapter.py` was reproduced: `--restricted --safe-mode --strict-mcp-config --tools Read,Glob,Grep,Edit,Write,Bash,WebFetch,WebSearch --settings <file> --permission-mode acceptEdits --permission-prompts none --no-session-persistence`, with the generated settings (sandbox enabled, `failIfUnavailable`, `allowUnsandboxedCommands: false`, `denyRead: ["~/"]`, `allowRead` of the repository and scratch only, `allowWrite` of the scratch only, `blockReadsOutsideWorkingDirectories`) plus `"apiKeyHelper": "cat -- <keyfile>"` with the key file under the home directory. Exit 0; `init` `apiKeySource: apiKeyHelper`; result `ok`; `total_cost_usd: 0.00063596`. **The helper works although the key file lies under the denied home directory: the helper is not subject to the sandbox that confines agent-executed commands (observed under `direct`; under `bubblewrap` the file must additionally be visible in the view, which only L2 can show).**
+
+|4: attempt to test the agent's readability of the key file
+|The Worker-shaped prompt asked the model to run a command that tests whether the key file is readable (command output limited to `READABLE` or `DENIED`, no content). The model *declined* to run it (it will not probe a credential file). No conclusion about non-disclosure can be drawn from this run: a model's refusal is not enforcement. The enforcement of the agent-command denial must be shown by deterministic tests of the generated settings and view (S2, S3) and, in L2, by a task whose wording does not trigger the refusal, or it stays *documented, not verified* for the provider-side part.
+|===
+
+Total spend of all four runs: about USD 0.0025.
+
+== What this settles
+
+* **Q3 confirmed:** an `apiKeyHelper` supplied through `--settings` outranks the subscription login present in the same HOME (observed effective source `apiKeyHelper`; the request was served and costed as an API call); a failing helper fails the invocation instead of falling back.
+* **The in-run source is observable:** the stream's `init` event carries `apiKeySource`, which can serve as per-Hop dispatch evidence of the effective source beside the pre-dispatch `claude auth status` probe.
+* **The CLI reports a provider estimate on a list-price basis:** `total_cost_usd` and per-model `costUSD` with `costBasis: list` (supports D6(a), the labelled provider estimate); it is not the bill.
+* **Spend:** about USD 0.001 for the whole check (run 2 cost nothing).
+* **Q4 under `direct` confirmed:** the helper works under the adapter's generated sandbox settings (run 3); non-disclosure to agent commands is *not* verified by any run here (run 4).
+* **Not settled:** Q2 (whether this key's usage is covered by any promotional credit) is answered only by the Console balance and usage page; the maintainer observes it. The billed amount is the Console's, not this file's.

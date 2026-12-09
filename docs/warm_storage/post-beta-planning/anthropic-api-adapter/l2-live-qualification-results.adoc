@@ -1,0 +1,42 @@
+= L2 live qualification results: the implemented `api_key` path through WFC under both boundary modes (authorization A3)
+
+Maturity:: operator-run observations of 2026-12-08; billable calls authorized as A3 (cost cap USD 0.50), made in the dedicated Console workspace with a monthly spend limit
+Authority:: informative; *Operator-reported*, one run per row. The key's content was never printed, logged or recorded by this record or by WFC; the non-disclosure scan below compared the key *in memory* with files and reported counts only.
+
+== Setup
+
+* Candidate runtime built from the epic line at slice S3 (`2ec5ef08`, implementation tree prefix `2166c99a`; not promoted), on a disposable consumer repository (`simple@v1`, Haiku 5.5, `access: api_key`, `max_budget_usd` per Run, the key file in `WFC_ANTHROPIC_API_KEY_FILE`, the subscription login present and unchanged, no Anthropic variable set). Provider: the installed Claude Code `2.1.322` with the subscription login present in the operator's HOME.
+* Four Runs: R1 `bubblewrap`, R2 `direct`, R3 `bubblewrap` with a Hop timeout of 20 s against `sleep 60`, R4 `bubblewrap` with `max_budget_usd: 0.001`. The tasks were Worker-shaped probes of the sandbox (four read-only commands) and a wait test. Estimated spend of all L2 runs together: below USD 0.02 (list-price estimate from the recorded token counts; the bill is the Console's).
+
+== Observations
+
+[cols="1,2,5",options="header"]
+|===
+|Run |What was observed |Detail
+
+|R1 `bubblewrap`
+|The real CLI ran inside the view with the key file as the only credential and the helper worked; pre-dispatch probe `matched`
+|Per-Hop access record: `access: api_key`, `boundary: bubblewrap`, `auth_method: api_key_helper`, `api_key_source: apiKeyHelper`, outcome `matched`, `key_file: admitted`, `max_budget_usd: 0.20`. The Hop completed (usage: input 6, output 1911, cache creation 16504, cache read 30536 tokens). The Worker's probe results: `printenv \| grep -c -i anthropic` -> `0` (no Anthropic variable in the provider's environment); reading the key file -> `DENIED`; `ls ~/.claude` -> `No such file or directory` (the subscription credential directory is not in the view); `/proc/self/environ` read -> denied by the provider's own permission layer before execution (not tested). The Run then stopped only because the Haiku Worker supplied no CommitIntent for its report file (a model-compliance matter of the throwaway task, not of the access path).
+
+|R2 `direct`
+|Same behaviour under `direct`
+|Probe `matched` (`api_key_helper`/`apiKeyHelper`); `printenv` count `0`; key file `DENIED` (here provider-enforced only); `~/.claude` not found; `/proc/self/environ` read denied by the provider's permission layer. Usage input 6, output 2050, cache creation 18122, cache read 33706.
+
+|R3 Hop timeout 20 s
+|`SIGTERM` ends the CLI with **no result**: usage unknown although the invocation is billed
+|Diagnostics: `Claude CLI timed out`, return code `-15`, no candidate, empty stdout; the usage record has `coverage: none`. The Run classifies as `reconcile_required`/`quiescent_interruption` (as for any provider timeout). A separate direct experiment sending `SIGINT` and `SIGTERM` to a running invocation was inconclusive because the model moved the `sleep` into the background (one run ended with exit 0 and empty stdout after `SIGINT`, the other printed its already finished result before `SIGTERM`): there is *no evidence that `SIGINT` yields a result with usage*.
+
+|R4 `max_budget_usd: 0.001`
+|The cap stops the invocation and is overshot; the CLI's top-level `usage` is zero although tokens were consumed
+|Exit 1; the CLI's final JSON has `subtype: error_max_budget_usd`, `terminal_reason: budget_exhausted`, `errors: ["Reached maximum budget ($0.001)"]`, **`total_cost_usd: 0.001857`** (86 percent over the cap), top-level `usage` with all counts `0`, but **`modelUsage` with the real figures** (`inputTokens` 2, `outputTokens` 106, `cacheCreationInputTokens` 14429, `costUSD` 0.001857, `costBasis: list`). WFC recorded the Hop's usage as `coverage: complete` with zeros.
+|===
+
+== Non-disclosure scan
+
+After R1 to R4 the exact key (read in memory by the operator, never printed) was searched in every file of the Run state of all four Runs, the checkouts, the scratch directories, the disposable evidence repository and the launch logs (about 4,000 files): **no file contains the key and no file contains a key-shaped (`sk-ant-`) string.** The provider's own agent-command denial held in both boundary modes for the one command tested (reading the key file). What is *not* shown: that every conceivable read path is closed (the other probes were either empty by construction or denied by the provider's permission layer before running).
+
+== What this settles for the slices
+
+* The central S3 assumptions are **confirmed in practice**: the real CLI starts inside the view without the subscription credential and honours the helper; the helper reads the key inside the view; the pre-dispatch probe works through the view; nothing else needed the absent subscription credential; the `apiKeyHelper` outranks the subscription login; an agent command cannot read the key file in either mode (observed, not proven for all paths).
+* **For S4 (usage and cost accounting):** (a) on a budget stop the CLI's `usage` totals are zero while `modelUsage` carries the real tokens and cost: the usage extraction must read `modelUsage` (per model) and must not record "complete" zeros when `usage` is empty but `modelUsage` is not; (b) a timeout yields no result at all: the Hop's usage is unknown although billed: record the limit code `billed_usage_unmeasured`; keep `SIGTERM` (no evidence that another signal order yields usage); (c) the cap is overshot by one turn (86 percent in this extreme case) and the diagnostics should name `error_max_budget_usd`/`budget_exhausted` and the cap; (d) the CLI's own `total_cost_usd` and per-model `costUSD` (`costBasis: list`) are available on success and on a budget stop.
+* **Operating notes:** a Haiku Worker can omit the CommitIntent (consumer-side model quality); an evidence repository needs an `archive/` directory before the first archive.

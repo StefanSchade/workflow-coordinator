@@ -16,11 +16,20 @@ import tempfile
 import uuid
 import shutil
 from datetime import datetime, timezone
-from dataclasses import asdict, replace
+from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from typing import Callable, Mapping, Sequence
 
 from .implementation_identity import implementation_identity
+from .api_access import (
+    ACCESS_API_KEY,
+    REDACTED_KEY_FILE,
+    ApiAccessError,
+    AuthenticationCheck,
+    admit_api_key_file,
+    check_access_selection,
+    redact_key_shapes,
+)
 from .git_facts import (
     GitPreflightError, observe_repository, preflight_hop, repository_identity,
     salvage_inventory, salvage_omissions,
@@ -89,6 +98,7 @@ from .serialization import (
     workflow_profile_from_yaml,
     load_run,
     execution_attempt_to_data,
+    execution_binding_to_data,
     execution_evidence_from_json,
     usage_record_to_data,
 )
@@ -111,6 +121,7 @@ from .resource_plan import (
     check_development_names,
     development_record,
     provider_state_required,
+    refuse_claude_extra_environment_selectors,
     resolve_development_environment,
     validate_provider_state_declaration,
     work_area_required,
@@ -137,6 +148,9 @@ WORK_AREA_RECORD = "work-areas.json"
 # The per-invocation record of resolved development resources (S6, I-8),
 # Coordinator-owned Run state beside ``work-areas.json``, outside every view.
 DEVELOPMENT_RECORD = "development-resources.json"
+# The per-invocation record of a Claude Hop's intended access and its checked
+# effective authentication (S2 of FTR-WFC-ANTHROPIC-API-ADAPTER), beside it.
+PROVIDER_ACCESS_RECORD = "provider-access.json"
 
 
 def _work_area_budget(development: DevelopmentPlan | None = None) -> execution_launcher.WorkAreaBudget:
@@ -190,6 +204,20 @@ def _record_development(run_root: Path, record: Mapping[str, object]) -> None:
     atomic_write_json(path, document)
 
 
+def _record_provider_access(run_root: Path, record: Mapping[str, object]) -> None:
+    """Append one Claude invocation's access record to the Run's
+    Coordinator-owned ``provider-access.json`` (S2 of
+    FTR-WFC-ANTHROPIC-API-ADAPTER): enum values and the cap only. Not
+    best-effort, like every Run-state write."""
+    path = run_root / PROVIDER_ACCESS_RECORD
+    document = (
+        json.loads(path.read_text(encoding="utf-8")) if path.exists()
+        else {"schema_version": 1, "records": []}
+    )
+    document["records"].append(dict(record))
+    atomic_write_json(path, document)
+
+
 def _resolve_development(
     configuration: RunExecutionConfiguration, phase: str, *, repository: Path, state_root: Path,
     provider_channel: Path,
@@ -234,6 +262,16 @@ def check_development_composition(
         raise ResourcePlanError(f"unknown adapter kind: {adapter!r}")
     check_development_names(development, adapter=adapter, mode=mode, declared_names=declared,
                             extra_names=extra, provider_state=state)
+
+
+def check_claude_credential_selectors(*, adapter: str, environ: Mapping[str, str]) -> None:
+    """Refuse by name a credential selector (``ANTHROPIC_*``,
+    ``CLAUDE_CONFIG_DIR``) or ``WFC_ANTHROPIC_*`` name in the ``environ``'s
+    ``WFC_CLAUDE_EXTRA_ENV_NAMES`` when ``adapter`` is Claude, so a Run never
+    starts on a credential or billing path WFC did not select. Other adapters
+    never read that variable. A `ResourcePlanError` naming the entry."""
+    if adapter == "claude_cli":
+        refuse_claude_extra_environment_selectors(launch_extra_environment_names(environ))
 
 
 def _sweep_work_areas(run_root: Path, run) -> None:
@@ -430,9 +468,62 @@ def _execution_adapter(
     if binding.adapter == "claude_cli":
         return ClaudeCliAdapter(
             result_directory, model=binding.model, reasoning_effort=binding.reasoning,
-            executable=executable, boundary=boundary, **extra,
+            executable=executable, boundary=boundary, access=binding.access,
+            max_budget_usd=binding.max_budget_usd, **extra,
         )
     raise OperatorPreflightError(f"unsupported execution adapter: {binding.adapter}")
+
+
+def _admitted_api_key_file(
+    binding: ExecutionBinding, phase: str, *, repository: Path, state_root: Path,
+    provider_channel: Path, development: DevelopmentPlan | None,
+) -> Path | None:
+    """The admitted key file of an ``access: api_key`` phase, else ``None``.
+
+    The selection is re-checked, and the file is admitted by
+    `api_access.admit_api_key_file` against the I-2 locations of this
+    dispatch (the subscription credential's path among them) and the
+    phase's development resources, in either boundary mode. Under
+    ``bubblewrap`` the admitted file is the invocation's one credential
+    bind (S3). A named `OperatorPreflightError` that never contains the
+    path."""
+    if binding.access != ACCESS_API_KEY:
+        return None
+    try:
+        check_access_selection(adapter=binding.adapter, access=binding.access,
+                               max_budget_usd=binding.max_budget_usd,
+                               context=f"execution binding for phase {phase}")
+        protected, _ = execution_launcher.development_resource_locations(
+            repository=repository, run_state=state_root, provider_channel=provider_channel,
+            authentication_path=_boundary_authentication_path())
+        return admit_api_key_file(
+            os.environ, protected=protected,
+            resources=() if development is None else tuple(Path(str(path)) for path in development.readable_paths))
+    except ApiAccessError as error:
+        raise OperatorPreflightError(f"the API access is refused for phase {phase}: {error}") from error
+
+
+def _provider_access_recorder(
+    run_root: Path, *, phase: str, binding: ExecutionBinding, boundary: str, key_file_admitted: bool,
+) -> Callable[[AgentExecutionRequest, AuthenticationCheck], None]:
+    """The observer the Claude adapter calls with its pre-dispatch
+    authentication check: one record per invocation in the Run's
+    Coordinator-owned ``provider-access.json`` -- the intended access, the
+    cap, whether a key file was admitted and the probed enum values; never a
+    path, a key or the CLI's output."""
+    def record(request: AgentExecutionRequest, check: AuthenticationCheck) -> None:
+        invocation = request.invocation
+        entry: dict[str, object] = {
+            "run_id": invocation.run_id, "hop_id": invocation.hop_id,
+            "invocation_id": invocation.invocation_id, "phase": phase, "adapter": binding.adapter,
+            "boundary": boundary, "access": binding.access,
+        }
+        if binding.access == ACCESS_API_KEY:
+            entry["max_budget_usd"] = binding.max_budget_usd
+            entry["key_file"] = "admitted" if key_file_admitted else "absent"
+        entry["authentication"] = check.to_record()
+        _record_provider_access(run_root, entry)
+    return record
 
 
 def _boundary_authentication_path() -> Path | None:
@@ -442,6 +533,15 @@ def _boundary_authentication_path() -> Path | None:
     silently omitting the mount."""
     value = os.environ.get("WFC_BOUNDARY_AUTHENTICATION_PATH")
     return Path(value) if value else None
+
+
+def _invocation_credential(api_key_file: Path | None) -> Path | None:
+    """The one credential an invocation's grant binds read-only at its own
+    path: the admitted key file of an ``access: api_key`` phase (S3 of
+    FTR-WFC-ANTHROPIC-API-ADAPTER), which replaces the subscription
+    credential, so ``WFC_BOUNDARY_AUTHENTICATION_PATH`` is neither needed
+    nor bound then; otherwise that operator path, as before."""
+    return api_key_file if api_key_file is not None else _boundary_authentication_path()
 
 
 def _boundary_provider_executable_paths() -> tuple[Path, ...]:
@@ -1230,15 +1330,24 @@ def _reconstructed_context(
 
 
 def _binding_evidence(binding: ExecutionBinding, *, executable: str, boundary: str) -> dict[str, object]:
-    """Project the same admitted value used to construct the production adapter."""
+    """Project the same admitted value used to construct the production adapter.
 
-    return {
+    An ``access: api_key`` binding adds its access and cap (S2 of
+    FTR-WFC-ANTHROPIC-API-ADAPTER); a subscription binding's evidence keeps
+    exactly the keys it always had. The probed authentication method of
+    every Claude Hop is in ``provider-access.json``."""
+
+    evidence: dict[str, object] = {
         "adapter": binding.adapter,
         "executable": executable,
         "model": binding.model,
         "reasoning": binding.reasoning,
         "boundary": boundary,
     }
+    if binding.access == ACCESS_API_KEY:
+        evidence["access"] = binding.access
+        evidence["max_budget_usd"] = binding.max_budget_usd
+    return evidence
 
 
 def _prepared_evidence_plan(
@@ -1356,7 +1465,12 @@ def _write_invocation_diagnostics(
     outcome,
     outcome_error: str | None,
 ) -> str | None:
-    """Best-effort local-only provider telemetry for one failed invocation."""
+    """Best-effort local-only provider telemetry for one failed invocation.
+
+    The bounded tails are persisted with every Anthropic-key-shaped string
+    replaced by a fixed marker (S2 of FTR-WFC-ANTHROPIC-API-ADAPTER,
+    value-agnostic: WFC never knows a key); a non-zero count is recorded as
+    ``key_shapes_redacted``, never the string."""
     relative_path = _invocation_diagnostics_relative_path(invocation_id)
     path = run_root / relative_path
     try:
@@ -1364,6 +1478,9 @@ def _write_invocation_diagnostics(
             return relative_path
         if path.exists():
             return None
+        stdout_tail, stdout_redacted = redact_key_shapes(outcome.stdout)
+        stderr_tail, stderr_redacted = redact_key_shapes(outcome.stderr)
+        redacted = stdout_redacted + stderr_redacted
         atomic_write_json(
             path,
             {
@@ -1375,8 +1492,9 @@ def _write_invocation_diagnostics(
                 "timed_out": outcome.timed_out,
                 "candidate_result_present": outcome.candidate_result is not None,
                 "diagnostics": _outcome_diagnostics(outcome, outcome_error),
-                "stdout_tail": outcome.stdout,
-                "stderr_tail": outcome.stderr,
+                "stdout_tail": stdout_tail,
+                "stderr_tail": stderr_tail,
+                **({"key_shapes_redacted": redacted} if redacted else {}),
             },
         )
     except Exception:
@@ -1687,6 +1805,13 @@ def run_serial_hops(
                     f"no admitted execution binding for phase {phase_key} ({workflow_role.value})"
                 ) from error
             run_root = checkout_state_root(state_root, association)
+            # A credential selector in the operator's extra names is refused
+            # by name here, before anything is created or charged.
+            try:
+                check_claude_credential_selectors(adapter=resolved_binding.adapter, environ=os.environ)
+            except ResourcePlanError as error:
+                raise OperatorPreflightError(
+                    f"the Claude provider environment is refused for phase {phase_key}: {error}") from error
             # Per-invocation, never per-checkout (F2): identity and
             # lifetime match this one invocation, so a Hop-N marker (or
             # any Hop-N state) can never be read back by Hop N+1. Grant
@@ -1724,6 +1849,14 @@ def run_serial_hops(
                 except ResourcePlanError as error:
                     raise OperatorPreflightError(
                         f"the development environment is refused for phase {phase_key}: {error}") from error
+            # S2 of FTR-WFC-ANTHROPIC-API-ADAPTER: an API-billed phase's key
+            # file, admitted by its metadata alone against the Run's own
+            # locations, before anything is created or charged.
+            api_key_file = _admitted_api_key_file(
+                resolved_binding, phase_key,
+                repository=repository, state_root=state_root, provider_channel=channel_dir,
+                development=development,
+            )
             try:
                 grant = execution_launcher.derive_boundary_grant(
                     mode=execution_configuration.boundary,
@@ -1732,7 +1865,10 @@ def run_serial_hops(
                     artifact_paths=phase_artifacts,
                     provider_channel=channel_dir,
                     provider_channel_writable=(resolved_binding.adapter == "codex_cli"),
-                    authentication_path=_boundary_authentication_path(),
+                    # S3 of FTR-WFC-ANTHROPIC-API-ADAPTER: an API-billed
+                    # phase's one credential is its key file, which replaces
+                    # the subscription credential; that is not bound.
+                    authentication_path=_invocation_credential(api_key_file),
                     provider_executable_paths=_boundary_provider_executable_paths(),
                     automatic_provider_executable=_automatic_candidate_from_resolved(resolved_executable),
                     readable_resource_paths=(
@@ -1762,13 +1898,30 @@ def run_serial_hops(
                 try:
                     execution_launcher.validate_grant(grant)
                 except execution_boundary.BoundaryConfigurationError as error:
+                    # A refusal of the key file's bind (an overlap with the
+                    # generated system view, a provider executable or a
+                    # mount) names the variable, never the path.
+                    message, cause = str(error), error
+                    if api_key_file is not None:
+                        message, cause = message.replace(str(api_key_file), REDACTED_KEY_FILE), None
                     raise OperatorPreflightError(
-                        f"execution boundary selected but the generated view failed validation: {error}"
-                    ) from error
+                        f"execution boundary selected but the generated view failed validation: {message}"
+                    ) from cause
             execution_adapter = _execution_adapter(
                 resolved_binding, result_directory=channel_dir, executable=executable, boundary=grant,
                 **({} if development is None else {"development": development}),
             )
+            if isinstance(execution_adapter, ClaudeCliAdapter):
+                # D5(a): every Claude dispatch of this frame checks the CLI's
+                # effective authentication first and records it per Hop;
+                # an api_key phase also carries its admitted key file.
+                execution_adapter = replace(
+                    execution_adapter, api_key_file=api_key_file, check_authentication=True,
+                    authentication_observer=_provider_access_recorder(
+                        run_root, phase=phase_key, binding=resolved_binding, boundary=grant.mode,
+                        key_file_admitted=api_key_file is not None,
+                    ),
+                )
             # S4: the adapter's own code-declared provider state, read from
             # its class, never from a consumer input (I-1).
             declared_state = getattr(type(execution_adapter), "PROVIDER_STATE", None)
@@ -2902,12 +3055,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         # Run to the audit projection, which reads whichever one is present.
         if execution_configuration.phase_bindings:
             plan["phase_bindings"] = {
-                phase: asdict(binding)
+                phase: execution_binding_to_data(binding)
                 for phase, binding in execution_configuration.phase_bindings.items()
             }
         else:
             plan["role_bindings"] = {
-                role.value: asdict(binding)
+                role.value: execution_binding_to_data(binding)
                 for role, binding in execution_configuration.bindings.items()
             }
         atomic_write_json(state_root / "operator-plan.json", plan)

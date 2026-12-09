@@ -132,10 +132,13 @@ def test_no_configuration_surface_carries_a_sandbox_choice():
     """The adapter's only constructor inputs and the Consumer-Config-derived
     execution binding have no sandbox field: the boundary mode is the one key.
     S6 added the resolved development declaration, which carries none
-    either, and whose parser refuses any key it does not know."""
+    either, and whose parser refuses any key it does not know. S2 of
+    FTR-WFC-ANTHROPIC-API-ADAPTER added the billing path, ``access`` and its
+    cap, which carry no sandbox choice either."""
     assert {field.name for field in dataclasses.fields(CodexCliAdapter)} == {
         "result_directory", "model", "reasoning_effort", "executable", "boundary", "development"}
-    assert {field.name for field in dataclasses.fields(ExecutionBinding)} == {"adapter", "model", "reasoning"}
+    assert {field.name for field in dataclasses.fields(ExecutionBinding)} == {
+        "adapter", "model", "reasoning", "access", "max_budget_usd"}
     assert not any("sandbox" in field.name for field in dataclasses.fields(BoundaryGrant))
     for declared in (DevelopmentPlan, DevelopmentEnvironment):
         assert not any("sandbox" in field.name for field in dataclasses.fields(declared))

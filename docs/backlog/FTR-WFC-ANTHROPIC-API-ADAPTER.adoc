@@ -1,0 +1,1245 @@
+= FTR-WFC-ANTHROPIC-API-ADAPTER -- API-billed Claude Workers and Reviewers: architecture proposal, implementation plan and maintainer decisions
+:toc:
+:toclevels: 2
+
+Type:: future technical record (backlog proposal for an epic)
+Status:: *accepted by the maintainer on 2026-12-07*: the recommendations D1 to D7 (<<decisions>>) are accepted as recommended, with their stated conditions and fallbacks; A1 is authorized and run, with its results in link:../warm_storage/post-beta-planning/anthropic-api-adapter/p0-probe-results.adoc[the P0 probe record]; A2 and A3 are authorized after the key is provided, within the stated cost limits; A4 stays reserved (<<authorizations>>). The epic is authorized to proceed serially S1 to S5, with S2 and S3 prepared on documentation and automated tests ahead of the live qualification, every assumption that needs the live tests marked as such. Implementation Commissions use the subscription access only. Slices S1, S2, S3, S4 and S5 are *implemented* (<<slices>>; S5 is the documentation close-out, `WI-API-S5-001`), and the maintainer accepted S1 to S4 and the live results of L2 on 2026-12-08. The live qualification L1 to L3 is *done* (A2, A3 and A4, run by the operator; <<live-results>>, with the records linked there). The epic is *implemented on the epic line and awaits the maintainer's final acceptance and main integration*; the independent review of S5 and that acceptance are the maintainer's to record, and no release date is stated here. The assumptions of <<assumptions>> are marked as the live records settled them, and no further.
+Current controlling source:: This record; see link:_open.adoc[the active-work manifest] for ordering and readiness.
+Next action:: Independent review of S5 (`WI-API-S5-001`), then the maintainer's final acceptance of the epic and its integration from the epic line to `main`, each only on the maintainer's own instruction (<<sequence>>).
+Authority boundary:: This record authorized the serial implementation of S1 to S5 by separate Commissions and the live tests of <<authorizations>> within their cost limits. It authorizes no integration to `main`, no push, no tag and no release without a separate instruction, no API key creation or use by an implementation Commission, and no credential handling beyond the design (WFC never reads the key). A2, A3 and A4 have been run by the operator within their caps (<<live-results>>).
+Date:: 2026-12-07; slices S2 to S5 and the live results L2 and L3 recorded 2026-12-08.
+Authority:: The maintainer's Commission `WI-API-EXPLORE-001` (exploration, architecture and planning only); the maintainer's decisions of 2026-12-07; the implementation Commissions `WI-API-S1-001` to `WI-API-S5-001`, each within its own scope.
+Evidence:: link:../warm_storage/post-beta-planning/anthropic-api-adapter/exploration-dossier.adoc[The exploration dossier] holds every fact used here with its source, retrieval date and label; this record cites its sections.
+Relation:: Supersedes the analysis of link:FTR-WFC-ANTHROPIC-AGENT-SDK-ADAPTER.adoc[FTR-WFC-ANTHROPIC-AGENT-SDK-ADAPTER] (<<relations>>).
+
+[[summary]]
+== Summary
+
+Claude-based Workers and Reviewers shall also run against regularly billed
+Anthropic API access, beside today's subscription-authenticated Claude Code
+CLI, which stays supported unchanged.
+
+The recommendation is the smallest of the three investigated variants: *API
+access as an explicit, per-phase access mode of the existing `claude_cli`
+adapter*, not a new adapter. Claude Code already supports API keys; the
+Agent SDK *is* Claude Code behind another transport; a direct Messages API
+integration would make WFC an agent harness. Concretely:
+
+* a fourth execution-binding field, `access`, with the values `subscription`
+  (default, today's behaviour) and `api_key`, pinned in the execution envelope
+  and recorded per Hop;
+* for `api_key`, the generated Claude settings name an `apiKeyHelper` that
+  reads an operator-designated key file; *WFC never reads, holds, stores or
+  logs the key*; under `bubblewrap` the key file replaces the subscription
+  credential as the invocation's read-only authentication path;
+* in both modes WFC removes every Anthropic credential selector from what it
+  composes for the provider (slice S1, implemented) and, as the free probe
+  confirmed is feasible (D5, <<p0-results>>), checks the CLI's effective
+  authentication method before each
+  dispatch, so a subscription run cannot silently become a billed one and an
+  API run cannot silently use the subscription;
+* usage records gain the billing-relevant categories that are missing today,
+  a clearly labelled *provider-estimated* cost for API invocations and the
+  access dimension in audit and report; billed cost stays the Console's;
+* a per-invocation `--max-budget-usd` for API phases, with the honest statement
+  that the only server-side spend control is a Console spend limit, whose enforcement was not tested in the qualification (no hard cap is claimed).
+
+No change is needed to the provider port, the Hop journal, the recovery
+classes, the mixed-adapter refusal or the Codex adapter. The work is five
+serial Commissions after a free operator probe and one tiny billable check
+(<<plan>>). One finding stands on its own: today an operator variable or a
+consumer declaration can already put Anthropic credential selectors into the
+provider environment, which can switch a subscription run to API billing
+without any record (<<current-gap>>); slice S1 closes it and is worth doing
+even if the rest is deferred.
+
+[[goal]]
+== Goal and motivations
+
+From the maintainer's order: independence from subscription quotas and their
+reset times; flexibility in choosing providers, models and execution
+mechanisms; explicit capture and attribution of API costs; later operation
+under other billing and authentication models; further empirical study of the
+interchangeability of agents inside the WFC architecture. Not goals without
+concrete need: a universal agent harness, rebuilding Claude Code, a generic
+multi-provider platform, dynamic model routing, a billing or
+credential-management platform, precautionary generalisation.
+
+[[concepts]]
+== Concepts and how WFC maps them
+
+[cols="2,4,4",options="header"]
+|===
+|Concept |Today |After this proposal
+
+|Model |`ExecutionBinding.model` |Unchanged.
+|Model provider |Implicitly Anthropic first party |Unchanged; third-party providers stay out of scope.
+|Agent runtime / harness |`ExecutionBinding.adapter` (`claude_cli`, `codex_cli`) |Unchanged; no new adapter kind.
+|Transport |Child process, one JSON document on stdout |Unchanged.
+|Authentication |Whatever the installed CLI is logged in with; unrecorded |Selected by `access`; the effective method is checked and recorded per Hop.
+|Billing model |Follows from the authentication; unrecorded |Follows from `access` (`subscription`: plan allowance; `api_key`: per token to the key's Console organization); recorded per Hop.
+|===
+
+For Anthropic first party the billing model is a consequence of the
+credential (dossier <<../warm_storage/post-beta-planning/anthropic-api-adapter/exploration-dossier.adoc#concepts,Concepts>>, D S01, S07, S20). One field
+therefore selects both; a separate billing field would be a second truth.
+
+[[current-state]]
+== The current architecture as it bears on this
+
+Read at base HEAD `4765dd50` (E-repo unless marked).
+
+[cols="3,3,4",options="header"]
+|===
+|Component |Fits as is? |Implicit CLI or subscription assumption, and the change
+
+|Provider port (`adapter.py`: `AgentExecutionPort`, `AgentExecutionOutcome` with `returncode`, `stdout`, `stderr`, `UsageRecord`)
+|Yes, for variant A.
+|Process-shaped, which variant A still is. Variants B and C would expose it; since neither is proposed, no port change (the conditional P5 cleanup stays where it is).
+
+|`ExecutionBinding` (`adapter`, `model`, `reasoning`), the per-phase format-2 envelope and the field-by-field precedence (`frontdoor/config.py`)
+|Mostly.
+|No dimension for authentication or billing. Add `access` (D2) and, for API phases, `max_budget_usd` (D7) through the existing field machinery.
+
+|`ClaudeCliAdapter.argv` and `_settings` (`claude_adapter.py:248-294`)
+|Mostly.
+|Assumes the CLI's own login. `api_key` adds an `apiKeyHelper` and a credential read denial to the generated settings and `--max-budget-usd` to the argv; nothing else changes.
+
+|Composed environment (`resource_plan.compose_environment`), `WFC_CLAUDE_EXTRA_ENV_NAMES`, consumer `development_environment`
+|No.
+|Can carry Anthropic credential selectors into the provider (<<current-gap>>). Reserve and refuse them (S1).
+
+|Execution boundary: `WFC_BOUNDARY_AUTHENTICATION_PATH`, required under `bubblewrap` (`operator.py:550`), bound read-only (`CREDENTIAL` class)
+|Mechanism yes, semantics no.
+|For Claude the path is the subscription credential. For `api_key` phases the key file takes that role and the subscription credential is not bound (S3).
+
+|Usage records (`model.UsageRecord`, `usage.json`, `frontdoor/audit.py`, `report.py`)
+|Partly.
+|Tokens only; headline figures from `usage` (main loop); no server-tool counts, no cache-TTL split, no access dimension; no monetary field by tested contract. Extend (S4, D6).
+
+|Dispatch evidence (`_binding_evidence`, `operator.py:1232`)
+|Partly.
+|Records adapter, executable, model, reasoning, boundary; add `access` and the checked authentication method.
+
+|Hop journal, dispatch marker, recovery classes, never-replay rule
+|Yes.
+|Unchanged (<<lifecycle>>).
+
+|Mixed-adapter refusal (one scalar `--executable`, `frontdoor/config.py:489`, `operator.py:948`)
+|Yes.
+|Unaffected: both access modes use `claude_cli` and the same executable; lifting the refusal is not needed.
+
+|Front Door `--executable`/adapter mismatch check (`lifecycle.py:533`)
+|Yes.
+|Unaffected.
+
+|Codex adapter
+|Yes.
+|`access: api_key` is refused by name for `codex_cli`; no Codex change.
+
+|Agent Skill (`references/setup.md`: "an already-installed, already-authenticated provider CLI")
+|Partly.
+|Needs the API access path, the key-file rule and the never-export rule (S2, S5).
+|===
+
+[[current-gap]]
+=== A present gap: silent switch to API billing
+
+Documented: in `-p` mode `ANTHROPIC_API_KEY` "is always used when present",
+`ANTHROPIC_AUTH_TOKEN` and `ANTHROPIC_PROFILE` outrank a claude.ai login, and
+`CLAUDE_CONFIG_DIR` selects a different credential store (D S01, S03; dossier
+<<../warm_storage/post-beta-planning/anthropic-api-adapter/exploration-dossier.adoc#a-precedence,credential precedence>>). Confirmed in the repository by a
+read-only scratch run (E-scr): `WFC_CLAUDE_EXTRA_ENV_NAMES` admits
+`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_PROFILE`,
+`ANTHROPIC_BASE_URL` and `CLAUDE_CONFIG_DIR`, and a consumer declaration admits
+`ANTHROPIC_PROFILE`, `ANTHROPIC_BASE_URL` and `CLAUDE_CONFIG_DIR` as
+`agent_only` values. Each reaches the provider process. Consequences today:
+a Run meant for the subscription can be billed to an API organization without
+any trace in Run state, and an API key passed this way is inherited by every
+agent-executed command (D S05: sandboxed commands inherit Claude's environment
+"including any secrets"). Not observed in any Run (A: nobody is known to use
+it); the behaviour follows from documented precedence and the verified code.
+The precedence was since observed on the installed CLI for `claude auth status`
+(<<p0-results>>). *Closed by slice S1 (implemented):* the names are reserved and
+refused by name in the operator list, in consumer declarations and for other
+adapters, and the composed provider environments are tested never to carry them.
+
+[[variants]]
+== The variants compared
+
+Facts and labels: dossier sections
+<<../warm_storage/post-beta-planning/anthropic-api-adapter/exploration-dossier.adoc#variant-a,A>>,
+<<../warm_storage/post-beta-planning/anthropic-api-adapter/exploration-dossier.adoc#variant-b,B>>,
+<<../warm_storage/post-beta-planning/anthropic-api-adapter/exploration-dossier.adoc#variant-c,C>>.
+
+[cols="3,4,4,4",options="header"]
+|===
+|Criterion |A: `claude_cli` with API access |B: Agent SDK adapter |C: Messages API adapter
+
+|Engine
+|The installed Claude Code CLI (D S06)
+|The same Claude Code binary, bundled or via `cli_path` (D S08, S12, S13)
+|WFC's own loop and tools (D S21)
+
+|Authentication paths
+|API key, `apiKeyHelper`, bearer token, subscription login; documented precedence (D S01)
+|Same precedence; API key recommended (D S01, S08)
+|API key only (WFC sends it)
+
+|Covered by the subscriber API credit
+|`claude -p` with a Console API key: yes per S20, disputed by S19's wording; settle by L1
+|Yes (D S19, S20)
+|Yes (D S19)
+
+|Tools, sandbox, permission layer
+|Claude Code's, already configured and qualified by WFC (E-repo)
+|Same, through callbacks
+|Absent; WFC would have to build and confine shell and file tools
+
+|Structured result
+|`--json-schema` / `structured_output`, as today (E-repo)
+|`output_format`, same mechanism (D S10)
+|`output_config.format`, constrained decoding (D S22)
+
+|Usage and cost data
+|Result `usage`, `modelUsage`, client-side cost estimate (D S09)
+|Same fields (D S09)
+|Exact per-request `usage`; cost computed by WFC
+
+|New runtime dependencies
+|None
+|`claude-agent-sdk` (187 MB Linux wheel with a bundled CLI) or `cli_path`, plus `anyio`, `jsonschema`, `mcp`, `sniffio`; asyncio (D S14)
+|An HTTP client or the `anthropic` SDK
+
+|Fit with WFC's composed environment (CDX D5)
+|Direct
+|Poor: the SDK starts the CLI with the parent's whole environment merged with options (D S13); WFC would need a wrapper process
+|Direct
+
+|Change to WFC
+|One binding field, settings, checks, usage fields
+|A third adapter, an async host process, port vocabulary questions, all CDX resource wiring again
+|A harness: loop, tools, confinement, compaction, retries, streaming
+
+|Qualification effort
+|Small: one adapter's existing flows plus the credential path
+|Medium: every Claude flow again under a new transport
+|Very large
+|===
+
+*Recommendation: A.* It covers the real use case (bill selected Runs or
+phases to an API organization, with attribution) with the least new surface,
+keeps the qualified harness and its sandbox, and needs no dependency. B adds a
+second way to start the same binary and nothing WFC needs; its one
+billing-relevant property, credit coverage, is documented for `claude -p` with
+an API key too (S20; checked by L1 before any build). C expands WFC's product
+boundary to an agent harness, the opposite of the maintainer's guidelines,
+and would lose the provider-native sandbox that is today the only confinement
+under `direct`. The maintainer's interchangeability interest is served better
+by A: the same harness under two billing paths isolates exactly one variable.
+
+[[architecture]]
+== Proposed architecture
+
+[[access-field]]
+=== Selection: the `access` binding field
+
+* `ExecutionBinding` gains `access`: `subscription` | `api_key`. It travels
+  through the existing precedence, lowest first and field by field:
+  `config:default_execution`, `cli:--execution-default access=...`,
+  `config:phase_execution`, `cli:--execution-override PHASE.access=...`. When
+  no level names it, the value is `subscription`, recorded with the source
+  `wfc:default` so `wfc plan` shows where it came from.
+* For `access: api_key` a second field, `max_budget_usd` (a positive decimal),
+  is required (D7); it is refused for `subscription`.
+* `codex_cli` with `api_key` is a named refusal at config resolution.
+* The envelope pins both per phase; an envelope whose phases are all
+  `subscription` keeps today's bytes (the key is omitted, as CDX did for
+  `development_environment`), so existing envelopes and archives stay valid.
+  `wfc resume` refuses a changed value through the existing envelope identity
+  check.
+* `wfc plan` and `wfc run` print the access mode per phase before
+  authorization, so a billed phase is never a surprise.
+
+Why per phase (D2): bindings are already per phase with field-level
+precedence, so the field costs no new mechanism; a Worker on the API and a
+Reviewer on the subscription (or the reverse) is a legitimate combination;
+the credential exposure of an API phase is no wider than today's subscription
+credential (<<trust>>).
+
+[[credential]]
+=== Credential delivery for `api_key`
+
+[source,text]
+----
+operator                         WFC Coordinator                    provider (claude -p)
+--------                         ---------------                    --------------------
+key file, 0600, outside   --->   reads WFC_ANTHROPIC_API_KEY_FILE   generated settings:
+every repository                 (a path), checks the file's         "apiKeyHelper": "cat -- '<path>'"
+WFC_ANTHROPIC_API_KEY_FILE       metadata only, never its content;   sandbox denies the path to
+exported in the launch shell     binds it read-only under bwrap      agent commands
+----
+
+* The operator creates a Console API key (ideally in a dedicated workspace
+  with a spend limit, <<limits>>) and stores it in a regular file with mode
+  `0600`, owned by the operator, outside every repository and work area. The
+  key is never exported as `ANTHROPIC_API_KEY` in the shell that runs `wfc` or
+  the Level-1 Claude session (that would also switch the Level-1 session's own
+  `-p` calls to API billing, D S01).
+* `WFC_ANTHROPIC_API_KEY_FILE` in the launch environment names the file. The
+  Coordinator reads the variable once per Hop in its own process, as it does
+  `WFC_BOUNDARY_AUTHENTICATION_PATH`, and refuses before dispatch, by name: an
+  unset variable in an `api_key` phase, a path that is not absolute and
+  canonical, not a regular file, not owned by the operator, readable by group
+  or others, or overlapping the repository, the Run state, the provider
+  channel, a work area or a development resource. The `WFC_ANTHROPIC_*`
+  family becomes a reserved runtime-control family.
+* The adapter writes `"apiKeyHelper": "cat -- '<path>'"` into its generated
+  settings (scope "Any file", honoured with `--restricted`, D S04, S06) and
+  adds the path to the sandbox's `sandbox.credentials.files` with `mode: deny`
+  and to `denyRead` (D S04, S05), so agent-executed commands cannot read it in
+  either boundary mode.
+* WFC never reads the file's content, so the key cannot reach a prompt, the
+  envelope, the Commission bundle, Run state, a log or the archive by WFC's
+  doing. The settings file names only the path.
+
+The alternative of reading the key and passing `ANTHROPIC_API_KEY` in the
+provider environment is documented end to end (D S01, S03, S05), but needs
+`CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` and an amendment of the CDX invariant I-5
+("the composed environment never carries a credential variable by WFC's
+doing"); it is the fallback of D3 should L2 show the helper does not work
+inside the view.
+
+[[enforcement]]
+=== The intended path and the effective path
+
+The rule: *a `subscription` phase must not be billed per token, and an
+`api_key` phase must not use the subscription*; a mismatch is refused before
+dispatch, by name.
+
+[cols="3,3,3,3",options="header"]
+|===
+|Check |When |`subscription` |`api_key`
+
+|No Anthropic credential selector in anything WFC composes: `ANTHROPIC_*` and `CLAUDE_CONFIG_DIR` refused in `WFC_CLAUDE_EXTRA_ENV_NAMES` and reserved against consumer declarations; `CLAUDE_CODE_*` already refused
+|Config resolution and every dispatch (S1)
+|Excludes API key, bearer token, profile and config-directory switches from WFC's side
+|Same; the only credential is the helper
+
+|Key file present and admissible
+|Every dispatch (S2)
+|Not consulted
+|Required
+
+|Effective authentication method: `claude auth status --json` with the same executable, composed environment, boundary view and generated settings, the settings placed before the `auth` subcommand (D5; the two-field rule of <<p0-results>>)
+|Every dispatch, before the provider starts (S2); under `bubblewrap` through the provider's own view (S3)
+|`authMethod` must be `claude.ai`
+|`authMethod` must be `api_key_helper` *and* `apiKeySource` must be `apiKeyHelper`
+
+|Subscription credential reachable by the provider
+|Launch (S3)
+|Bound under `bubblewrap`, as today
+|Not bound under `bubblewrap`; present in `HOME` under `direct`, outranked by the helper (D S01)
+|===
+
+What WFC cannot exclude statically, and why the probe of D5 matters: managed
+settings that define an `apiKeyHelper`, force a login method or name a
+`fallbackModel`; a Console login that saved an API key, which Claude Code then
+prefers (D S01); and, under `direct`, an `ant` profile in
+`~/.config/anthropic`, which an expired claude.ai login silently falls back
+to, "billed to its organization" (D S01). The probe sees the CLI's own
+decision for the first three at dispatch time. A login that expires *during*
+a Hop is caught at the next dispatch only; the operating rule (Operator
+Manual) is "no `ant` profile on a WFC host, or use `bubblewrap`".
+
+D5 depended on whether `claude auth status` honours `--settings` and the
+environment (question Q1). The free probe P0 answered it: it does, so D5 is
+feasible (<<p0-results>>). Had it not, the static checks would remain and the
+residual cases above would be documented as the operator's responsibility;
+that fallback is not needed.
+
+[[p0-results]]
+=== P0 results (authorization A1, run 2026-12-07)
+
+Observed on Claude Code `2.1.322`, one run each, with dummy credentials and
+networking disabled, recorded in
+link:../warm_storage/post-beta-planning/anthropic-api-adapter/p0-probe-results.adoc[the
+P0 probe record] (*operator-reported*; no inference request was made, so the
+live questions stay with L1 and L2):
+
+* *Q1 is answered.* `claude auth status --json` reports the effective method
+  for the launch's own configuration, inline `--settings` and the environment
+  included; D5's pre-dispatch probe is feasible.
+* *The two-field rule.* An API-path check must require `authMethod ==
+  api_key_helper` *and* `apiKeySource == apiKeyHelper`, a subscription-path
+  check `authMethod == claude.ai`. With an `apiKeyHelper` configured and an
+  `ANTHROPIC_API_KEY` present, `authMethod` still reads `api_key_helper` while
+  `apiKeySource` names `ANTHROPIC_API_KEY`: the environment key is the
+  effective source, so reading `authMethod` alone would be wrong.
+* `ANTHROPIC_API_KEY` outranks the subscription login (`authMethod: api_key`);
+  `ANTHROPIC_AUTH_TOKEN` gives `authMethod: oauth_token`, a bearer-token path
+  that a selector refusal must cover as well (S1 does); `CLAUDE_CONFIG_DIR`
+  selects another credential store (`loggedIn: false` for an empty one).
+* `--restricted` does not change the method, and a reduced environment
+  (`env -i` with `PATH`, `HOME`, `USER`, `LANG`) changes nothing.
+* The settings must precede the `auth` subcommand (`claude --settings JSON auth
+  status --json`); after it the CLI answers `unknown option`. `--settings`
+  accepted inline JSON; a settings file path was not tested successfully.
+* `--bare` behaves as documented for the status command.
+* *Not settled* by P0 (needs the live tests): whether a request with the
+  helper-supplied key succeeds and is billed to the API workspace, and whether
+  the helper runs inside the `bubblewrap` view (L1, L2). L1 has since answered
+  the first under `direct` (<<l1-results>>); every S2 or S3 assumption that
+  still depends on a live test is listed in <<assumptions>>.
+
+[[l1-results]]
+=== L1 results (authorization A2, run 2026-12-07)
+
+Observed on Claude Code `2.1.322`, one run each, recorded in
+link:../warm_storage/post-beta-planning/anthropic-api-adapter/l1-live-check-results.adoc[the
+L1 record] (*operator-reported*; total spend about USD 0.0025; the key's
+content was never printed or recorded):
+
+* *Q3 is answered.* A `--settings '{"apiKeyHelper":"cat -- <keyfile>"}'`
+  invocation outranked the subscription login present in the same HOME
+  (stream `init`: `apiKeySource: apiKeyHelper`) and was costed as an API call
+  (`total_cost_usd` about USD 0.001, `costBasis: list`). A helper pointing to
+  a missing file failed the invocation (`Your apiKeyHelper script is
+  failing`, status 401, no usage) with *no fallback to the subscription*.
+* *Q4 under `direct`.* The helper worked under the adapter's real generated
+  sandbox settings with the key file below the denied home directory: the
+  helper is not subject to the sandbox that confines agent-executed commands.
+  Under `bubblewrap` the file must also be visible in the view (L2).
+* *Not shown:* that agent-executed commands cannot read the key file (a model
+  declined to probe it, which is no enforcement), and Q2, the credit
+  coverage, which only the Console shows.
+
+[[live-results]]
+=== Live qualification L1 to L3: results and the decisions as implemented
+
+All live runs were made by the operator (never by an agent, never as a gate)
+on Claude Code `2.1.322`, in a dedicated Console workspace with a spend limit,
+one run per row; the records are *operator-reported* observations, and each
+states what it did not show. Total estimated spend of the whole epic's live
+work: below USD 0.25 (the operator's sum of recorded list-price estimates,
+*estimates, not the bill*; the Console's own figure was not yet reconciled).
+
+[cols="1,3,4",options="header"]
+|===
+|Step |Record |Short result
+
+|L1 (A2)
+|link:../warm_storage/post-beta-planning/anthropic-api-adapter/l1-live-check-results.adoc[L1 record], <<l1-results>>
+|The helper-supplied key outranks the subscription login; a failing helper does not fall back; the helper works under the adapter's generated settings under `direct`; the CLI reports a list-price estimate (`costBasis: list`).
+
+|L2 (A3)
+|link:../warm_storage/post-beta-planning/anthropic-api-adapter/l2-live-qualification-results.adoc[L2 record]
+|Under `bubblewrap` (R1) the real CLI started in the view with the key file as the only credential and honoured the helper, the probe matched, and the subscription credential directory was not in the view; under `direct` (R2; there is no view) the helper was honoured and the probe matched too. Reading the key file was denied to the tested command in both modes (under `direct` by the provider's own layer only, not by a WFC filesystem boundary); no `ANTHROPIC` variable in the provider's environment in either mode; a Hop timeout (`SIGTERM`) yields no result, so usage is unmeasured although billed; a cap stop is overshot (USD 0.001 cap, USD 0.001857) with a zero top-level `usage` and the real figures in `modelUsage`; non-disclosure scan of about 4,000 files clean.
+
+|L3 (A4)
+|link:../warm_storage/post-beta-planning/anthropic-api-adapter/l3-consumer-qualification-results.adoc[L3 record]
+|A complete `api_key` Run (`simple@v1`) and a mixed Run (`robust@v1`, Worker on `subscription`, broad review on `api_key`) ran end to end under `bubblewrap` with gates, review, archive and report; the access of each Hop, per-mode usage and the labelled estimate (about USD 0.059 each) were reported; the subscription path was unchanged; non-disclosure scan of about 4,200 files clean. Defects and frictions found, not fixed in the epic: the estimate is printed unrounded; agent-written ignored state stopped a first attempt (link:BUG-WFC-AGENT-WRITTEN-IGNORED-STATE.adoc[the backlog candidate]); a mixed launch needs `WFC_BOUNDARY_AUTHENTICATION_PATH`; a hand-built Evidence repository without the managed `.gitignore` block makes the archive refuse.
+|===
+
+The decisions D1 to D7 (<<decisions>>) as implemented:
+
+* *D1:* variant A, with S1 first: no new adapter and no dependency; the
+  fallback (d) was not invoked (Q2, the credit coverage, stays unsettled).
+* *D2:* a per-phase binding field `access`; the mixed Run (Worker on the
+  subscription, a review on the API) works (L3).
+* *D3:* `apiKeyHelper` reading a key file; WFC handles only the path. L2 showed
+  the helper works inside the `bubblewrap` view, so fallback (b) and its
+  amendment of I-5 were not needed.
+* *D4:* today's flags plus the helper, no `--bare`.
+* *D5:* the pre-dispatch `auth status` probe with the two-field rule runs
+  before every Claude Hop in both access modes and both boundary modes.
+* *D6:* the provider's own estimate for `api_key` invocations only, labelled an
+  estimate; never the bill, never summed across modes. The report's unrounded
+  print is a known cosmetic defect.
+* *D7:* `max_budget_usd` required for every `api_key` phase; observed to be an
+  estimate-based stop that is overshot, no Run budget.
+
+The accepted limitations of the epic are stated in the Operator Manual
+(`ch03_running/04_api_billing.adoc`, "Limits"), the technical model and the
+release notes: the budget cap and its overshoot, the unmeasured usage of an
+interrupted call, the credential isolation as observed (`direct` and
+`bubblewrap` kept apart), the estimates, and Claude Code `2.1.322` as the only
+qualified version.
+
+[[launch]]
+=== Launch shape
+
+`api_key` changes three things in today's launch
+(`claude_adapter.py:248-257`): the generated settings gain the helper and the
+credential denial, the argv gains `--max-budget-usd <value>`, and under
+`bubblewrap` the view binds the key file instead of the subscription
+credential. `--bare` is not used (D4): bare mode replaces the system prompt
+with a minimal one, drops system reminders and may drop `Glob`, `Grep`,
+`WebFetch` and `WebSearch` (D S02, S03), so an API phase would run a different
+harness than a subscription phase and the qualified Claude flows would need
+requalification. Documented precedence already makes the helper outrank the
+subscription login (D S01); L1 checks it.
+
+[[trust]]
+=== Trust and execution boundary
+
+What an agent-executed command could reach in an `api_key` phase, by channel
+(do not assume `bubblewrap` alone prevents disclosure):
+
+[cols="2,4,4",options="header"]
+|===
+|Channel |`boundary: bubblewrap` |`boundary: direct`
+
+|Process environment
+|The key is in no environment: WFC composes none, the helper's output stays in the Claude process (D S01). Nothing to scrub.
+|Same.
+
+|The key file
+|Bound read-only in the view; agent commands denied by Claude's sandbox (`sandbox.credentials.files`, `denyRead`); Claude's file tools confined to the working directories (`--restricted`, `blockReadsOutsideWorkingDirectories`). Provider-enforced; WFC enforces only that nothing else is visible.
+|Same denial, provider-enforced only; not verified by WFC.
+
+|The subscription credential
+|Not bound in an `api_key` phase.
+|In `HOME` as today, denied to commands by `denyRead: ["~/"]`, unchanged.
+
+|`/proc` of the Claude process
+|Holds no key in its environment; memory reads need ptrace rights (A: restricted by the host's ptrace policy).
+|Same.
+
+|Network
+|Broad, as accepted for Claude (unchanged); a disclosed key could leave the machine, hence the emphasis on the rows above.
+|Same.
+
+|The gates
+|Run unconfined on the host with the operator's authority, as today; they could read the key file like they can read today's subscription credential. Unchanged known limit.
+|Same.
+|===
+
+The `api_key` phase therefore keeps the exposure class of today's
+subscription phase: one operator credential, readable by the Claude process,
+denied to agent commands by Claude's sandbox, unreachable by WFC's own
+records. The CDX properties are untouched: the work area stays fresh and
+exclusive, the composed environment stays closed, read-only resources stay
+read-only, no permission is added to the agent. The key file is one more
+`CREDENTIAL` resource, never a development resource (I-5 as written).
+L2 and L3 observed non-disclosure in both modes for the one command tested
+and for the environment, and found no key in the scanned files
+(<<live-results>>); under `direct` the denial was the provider's own, not a WFC
+boundary, and other read paths and adversarial agents were not tested.
+
+One defence does not depend on the provider: before WFC persists the bounded
+stdout and stderr tails or archives a Run, strings with the shape of an
+Anthropic key (`sk-ant-` prefix) are replaced by a fixed marker and counted,
+and the audit privacy guard refuses an archive that still contains one. It is
+value-agnostic, since WFC never knows the key (S2).
+
+[[governance]]
+=== Governance and provenance
+
+* *Adapter and model used:* unchanged (`_binding_evidence`); per-model usage
+  shows a model the CLI switched to (fallback); the report names a Hop whose
+  `modelUsage` lists a model other than the bound one, as an observation, not
+  a refusal.
+* *Access:* the envelope pins the intended `access` per phase; the dispatch
+  evidence records it and the probed `authMethod` (one enum value, never a
+  path or a key); `usage.json`, `audit.json` and `wfc report` carry the access
+  mode per Hop.
+* *Prompts and results:* unchanged. The projected prompt does not mention
+  billing; the result contracts and their schema projection are untouched.
+* *Coordinator authority:* commits, evidence, gates, Finding authority and
+  routing are untouched; the CLI remains a provider behind the same port.
+* *Run and Hop mapping:* every billed invocation is one Hop with one
+  invocation identity, as today.
+* *Billed versus recorded:* WFC records provider-reported tokens and, per D6,
+  the provider's own estimate; the bill is the Console's (<<accounting>>).
+
+[[lifecycle]]
+=== Lifecycle, recovery and new failure modes
+
+Start, timeout and cancellation stay as they are: a new process session, the
+Hop timeout, process-group `SIGTERM`, `SIGKILL` after three seconds
+(`claude_adapter.py:416-438`). WFC never replays a charged Hop; every new
+billed invocation is a new Hop, started by the engine within the Run's Hop
+limit or after an operator's explicit `wfc resume`. API access adds these
+failure modes:
+
+[cols="3,4,4",options="header"]
+|===
+|Failure |What happens with today's mechanisms |Change proposed
+
+|Credit exhausted, spend limit or tier cap reached (`Credit balance too low`, HTTP 400 or 429 `enforced_spend_limit_reached`, D S15, S16, S19)
+|The CLI retries, then ends with `is_error`; non-zero exit, no candidate; the Hop is charged and the Run stops as a provider failure.
+|Diagnostics only: name the billing stop from `api_error_status` and the bounded `result` text. The operator raises the limit and continues with the existing `wfc resume` or a successor.
+
+|Rate limit or overload (429, 529)
+|The CLI retries internally, by default up to 10 times (D S03); the Hop timeout bounds the wait.
+|None. WFC sets no retry watchdog and no fallback model.
+
+|Invalid or revoked key (401)
+|Fails fast; no fallback documented (D S01).
+|Diagnostics only. The probe cannot detect it (A: `auth status` makes no request).
+
+|Helper fails (file removed or unreadable)
+|"Your apiKeyHelper script is failing" within three attempts (D S01); provider failure.
+|The pre-dispatch file check makes it rare; diagnostics only.
+
+|Hop timeout during an API run
+|`SIGTERM` ends the CLI with no result (D S02), so usage is unknown although billed.
+|If L2 shows that `SIGINT` first yields a result with usage, the adapter sends `SIGINT`, then `SIGTERM`, then `SIGKILL`. Otherwise the audit names the Hop with a new limit code `billed_usage_unmeasured`. *Decided from L2 (S4):* no evidence that `SIGINT` yields a result with usage, so the signal order is unchanged and the audit names the Hop `billed_usage_unmeasured`.
+
+|Per-invocation budget reached (`error_max_budget_usd`)
+|No structured output; the Hop fails.
+|Diagnostics name the cap; the estimate can overshoot (D S06).
+
+|Agent work done, then a provider failure
+|Uncertain or failed Hop as today; candidate preservation and successor rules unchanged.
+|None.
+
+|Engine killed while the provider runs
+|Under `bubblewrap` `--die-with-parent` ends the provider; under `direct` the CLI runs on in its own session and keeps spending until it finishes (E-repo, `claude_adapter.py:416-422`). Existing known limitation.
+|Documented as a cost-relevant consequence; no new supervision.
+
+|Subscription login expires between Hops
+|Today it may fall back to a saved credential, billed elsewhere (D S01).
+|Caught at the next dispatch by the D5 probe.
+
+|Price table in the CLI out of date
+|Estimates drift (D S09).
+|Estimates are labelled as such; nothing depends on them.
+|===
+
+No new recovery class, journal record or replay rule is needed: every API
+failure is a provider failure or a timeout the existing contracts already
+cover. The changes are diagnostics, accounting labels and, conditionally, the
+signal order on timeout.
+
+[[accounting]]
+=== Usage and cost accounting
+
+Three kinds of figure, never mixed:
+
+* *Measured usage*: provider-reported token counts and request counts,
+  captured per invocation (the CLI's own measurement, transported by WFC).
+* *Estimated cost*: the CLI's client-side `total_cost_usd`/`costUSD`, at list
+  price unless a managed price table applies (D S07, S09). Recorded per D6 as
+  `estimated_cost_usd` with `cost_basis` and the access mode, and shown only
+  with the word "estimate".
+* *Billed cost*: only the Console and the Usage and Cost API know it (D S18).
+  WFC does not call the Admin API: it needs an Admin key that an individual
+  Console account cannot create (D S18), and a billing reconciliation is not
+  a coordinator's job.
+
+Additions to `UsageRecord` and `usage.json` (each figure `None` when not
+reported, never zero-filled, as the record's contract already requires):
+
+[cols="3,4",options="header"]
+|===
+|Field |Why
+
+|`access`
+|Attribute every figure to its billing path.
+
+|`server_tool_requests` (`web_search`, `web_fetch`), invocation and per model
+|Web search is billed per request on the API (USD 10 per 1,000, D S17); `WebSearch` is in WFC's tool list.
+
+|`cache_creation_5m_tokens`, `cache_creation_1h_tokens`, invocation and per model
+|The two TTLs cost 1.25x and 2x input (D S17); API keys default to 5 minutes, subscriptions to 1 hour (D S09).
+
+|`turns` (`num_turns`)
+|Informational; named turns, not "API calls", until Q8 is settled.
+
+|`estimated_cost_usd`, `cost_basis`, invocation and per model (D6)
+|The provider's own estimate, never a WFC computation.
+|===
+
+Two corrections ride along in S4: the headline token figures should be the
+sums over `modelUsage` when it is present, because `usage` omits compaction
+and other internal calls (D S09, S10); and usage is read from error results
+as well, where `modelUsage` includes the response that crossed a budget
+(D S09). Both change reported numbers slightly and are called out to the
+reviewer, not decided here.
+
+Aggregation stays where it is: `audit.json` already groups by role and by
+model; it gains `by_access` and estimate totals per access mode. Per Hop and
+per Run come directly; per Commission is per Run plus its successors, summed
+by the Level-1 operator across archives; the ratio of implementation to
+assurance cost is `by_role` (Worker against Independent Reviewer). Estimates
+of different access modes are never added together.
+
+[[limits]]
+=== Limiting billable executions, and what each limit guarantees
+
+[cols="3,4,3",options="header"]
+|===
+|Means |What it guarantees |What it does not
+
+|`max_budget_usd` per API phase, passed as `--max-budget-usd` (D7)
+|Stops one invocation once the CLI's *estimate* reaches the value (D S06).
+|Not a hard cap (overshoot possible); not a Run or Commission budget.
+
+|Hop limit of the Run times the per-invocation cap
+|An estimate-based upper bound for a Run, derivable before launch and printed by `wfc plan`.
+|Not enforced as a sum; overshoots add up.
+
+|Hop timeout
+|Bounds wall-clock time per invocation.
+|Not spend.
+
+|Console workspace or organization spend limit; prepaid or promotional credit balance
+|Server-side spend control, monthly or at zero balance (D S16, S19), documented by Anthropic; its enforcement was not tested in the qualification, so no hard cap is claimed.
+|Not per Run; shared by everything using that workspace or organization.
+|===
+
+Operating recommendation (Operator Manual): a dedicated Console workspace for
+WFC with its own spend limit and key; that limit is the real Commission-level
+budget. No budget scheduler, no cost optimisation, no billing platform.
+
+[[not-pursued]]
+=== Deliberately not pursued
+
+* *An Agent SDK adapter (B).* Same engine, a second transport, a 187 MB
+  dependency or a second CLI resolution, asyncio, and environment inheritance
+  that contradicts the composed environment; no capability WFC needs.
+* *A Messages API adapter (C).* It would make WFC an agent harness and remove
+  the provider-native sandbox.
+* *A credential-injecting proxy* behind `ANTHROPIC_BASE_URL` (D S11). The
+  strongest isolation, but a WFC credential broker; the November 9 decision
+  holds that ordinary provider credential protection needs none. Revisit on a
+  concrete threat.
+* *`--bare` for API phases* (D4 alternative) and *`CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`*
+  (only needed for the D3 alternative).
+* *A WFC price table, local cost computation, Admin API calls.*
+* *Lifting the mixed-adapter refusal; a provider-port refactor.* Not needed.
+* *Third-party model providers, gateways, Managed Agents, API access for
+  Codex.* Out of the stated goal.
+
+[[affected]]
+== Components and contracts affected
+
+* `model.py`: `ExecutionBinding.access`, `max_budget_usd`; `UsageRecord`
+  fields of <<accounting>>.
+* `serialization.py`: binding parsing and validation, envelope format,
+  `usage_record_to_data`.
+* `frontdoor/config.py`, `frontdoor/plan.py`, `frontdoor/request.py`: field
+  order, admitted values, defaults with source, refusals, plan output.
+* `frontdoor/lifecycle.py`: nothing new beyond the envelope pin (drift refusal
+  is generic).
+* `operator.py`: key-file preflight, authentication path per access, the D5
+  probe, `_binding_evidence`, usage persistence.
+* `claude_adapter.py`: settings, argv, timeout signal order (conditional),
+  usage parser, diagnostics, tail redaction.
+* `resource_plan.py`: reserved names (`ANTHROPIC_*` and `CLAUDE_CONFIG_DIR`
+  provider-owned by `claude_cli`; `WFC_ANTHROPIC_*` runtime control), the
+  extra-names rule, the key file as a `CREDENTIAL` resource.
+* `execution_launcher.py`, `execution_boundary.py`: grant derivation and
+  preflight per access (the binding mechanics exist).
+* `frontdoor/audit.py`, `report.py`, `archive.py`: usage fields, `by_access`,
+  estimate totals, the new limit code, the key-shape privacy guard.
+* Documentation and the Agent Skill: <<docs-skill-release>>.
+
+[[plan]]
+== Implementation plan
+
+Strictly serial, one Commission at a time, each with its own independent
+review, the Coordinator's gates as the only trusted evidence, and the owning
+documentation maintained in the same slice.
+
+[[slices]]
+=== Slices
+
+[cols="1,5,2,4",options="header"]
+|===
+|Slice |Scope |Depends on |Main risks
+
+|S0
+|*Operator preparation, no Commission.* The maintainer decides D1 to D7. The
+operator runs the free probes P0-1 and P0-2 and records the results beside
+the dossier. If L1 is authorized: create a dedicated
+Console workspace with a spend limit and an API key in a `0600` file, run L1,
+record the result.
+|--
+|L1 shows `claude -p` is not covered by the credit: the epic still works with
+purchased credit, but its economics change (maintainer to re-decide).
+
+|S1
+|*Credential-selector hardening* for today's Runs: reserve `ANTHROPIC_*` and
+`CLAUDE_CONFIG_DIR` as provider-owned by `claude_cli`, refuse them in
+`WFC_CLAUDE_EXTRA_ENV_NAMES` and in consumer declarations, reserve
+`WFC_ANTHROPIC_*`; named refusals before dispatch; Operator Manual (failure
+modes, preparation). No new capability.
+*Implemented* by `WI-API-S1-001`: the table, the refusals in the operator list
+(Front Door pre-launch and dispatch frame), consumer declarations and
+adapter declarations, the composition tests for both adapters, the Operator
+Manual, the technical model and the release notes; independent review and
+acceptance are the maintainer's to record.
+|D1
+|An operator who passed `ANTHROPIC_BASE_URL` on purpose (a proxy) is now
+refused by name; acceptable under the Beta rule, and stated in the release
+notes.
+
+|S2
+|*Access selection and the API path under `direct`:* `access` and
+`max_budget_usd` through config, CLI, envelope, plan and report; the key-file
+variable and its checks; `apiKeyHelper` and the credential denial in the
+generated settings; `--max-budget-usd`; refusal for `codex_cli`; dispatch
+evidence; the D5 probe (decided; feasible by P0, with the two-field rule); key-shape redaction of tails and the
+archive guard; Operator Manual page and Agent Skill setup text.
+*Implemented* by `WI-API-S2-001` (its Run stopped before any gate) and
+verified, corrected and completed by its successor `WI-API-S2-002`:
+`access`/`max_budget_usd` through the four
+layers, the envelope (keys only for `api_key` phases, so all-subscription
+envelopes keep their bytes), `wfc plan`/`wfc run` and `wfc report`; the key
+file admitted by metadata only in the pre-launch check and every dispatch;
+the helper, the credential denial and `--max-budget-usd` in the launch, with
+the retained settings redacted; the `auth status` probe before every Claude
+dispatch under `direct` (not run under `bubblewrap` by S2; S3 added it), recorded per Hop
+in `provider-access.json`; tail redaction and the archive guard; the Operator
+Manual page, the technical model, the release notes and the skill.
+Independently reviewed (`WI-API-S2-002` H002, accept); acceptance is the
+maintainer's to record.
+|S1, D2-D5, D7, P0
+|Settings or probe behaviour of the CLI differ from the documentation; the
+tests use a scripted stand-in executable, so only L2 shows the real CLI.
+
+|S3
+|*The API path under `bubblewrap`:* the key file as the invocation's
+authentication path (bound read-only, checked like today's), the subscription
+credential not bound in API phases, preflight and view tests with real `bwrap`
+(existing integration-test pattern), the helper reading the file inside the
+view with a stand-in executable.
+*Implemented* by `WI-API-S3-001`, prepared on automated tests ahead of L2:
+S2's refusal of `api_key` under `bubblewrap` lifted at all three layers; the
+dispatch frame derives the grant with the admitted key file as its one
+authentication path (`operator._invocation_credential`), bound read-only at
+its own path by the existing mechanism and validated as that mount kind,
+the subscription credential not bound (and
+`WFC_BOUNDARY_AUTHENTICATION_PATH` not needed) in an `api_key` phase, a view
+refusal naming the variable instead of the path, and the adapter refusing an
+`api_key` grant that binds anything but exactly the key file; the
+`auth status` probe through the provider's own launch plan and view for both
+access modes (one short extra process per Hop under `bubblewrap`, staging
+discarded, a `bwrap` setup failure a refusal); the subscription launch
+byte-identical (goldens untouched, a new `api_key` golden entry for
+`bubblewrap`); Layer 1 tests of the vectors, the view's validation, the
+probe's plan, the refusals and the records, and Layer 2 tests with real
+`bwrap` and a stand-in (`tests/integration/test_api_key_bwrap.py`); the
+Operator Manual page, the boundary guarantees, the technical model, the
+release notes, the skill sentence and the active-work card. Independent
+review and acceptance are the maintainer's to record.
+|S2
+|The helper may be subject to Claude's own sandbox inside the view (Q4);
+fallback is D3's alternative.
+
+|L2
+|*Live smoke test of the implemented path* (<<smoke-tests>>), operator-run
+after S3, on a throwaway repository.
+|S3, authorization A3
+|Findings may require a correction slice before S4.
+
+|S4
+|*Usage and cost accounting:* the `UsageRecord` additions, the estimate per
+D6, `by_access` and estimate totals in audit and report, the
+`billed_usage_unmeasured` limit, billing-stop diagnostics, the timeout signal
+order chosen from L2, the headline-figure correction.
+*Implemented* by `WI-API-S4-001`, with the decisions L2 made: the CLI's
+top-level `usage` is zero on a stop at the per-invocation cap while
+`modelUsage` carries the real figures, so the headline tokens are the sums
+over `modelUsage` (also for subscription Hops) and an empty `usage` next to a
+non-empty `modelUsage` is never recorded as complete zeros; a Hop timeout
+ends the CLI with `SIGTERM` and no result and no evidence favours `SIGINT`, so
+the signal order is unchanged and the audit names an `api_key` Hop with
+unmeasured usage `billed_usage_unmeasured`. The record gains `access`, the
+cache-creation split, `server_tool_requests`, `turns` and, for `api_key` only
+(D6(a)), the CLI's own `estimated_cost_usd`/`cost_basis`; `audit.json` and
+`wfc report` gain `by_access` and the labelled estimate totals per access mode,
+never summed across modes; the billing stops are named in the bounded
+provider diagnostics; deterministic Layer 1 tests with synthetic results, the
+Operator Manual, the technical model and the release notes. Independently
+reviewed (`WI-API-S4-003` H002, accept); accepted by the maintainer on
+2026-12-08.
+|S2, L2, D6
+|Changes reported numbers; archive projection compatibility (additive keys
+only, as the usage slice did).
+
+|S5
+|*Final consumer qualification and documentation close-out:* L3 by the
+Level-1 operator, its record, release notes, the Agent Skill references and
+the technical model.
+*Implemented* (documentation and its guard tests only) by `WI-API-S5-001`,
+after L3 was run by the operator (A4, <<live-results>>): the operator guide
+(`ch03_running/04_api_billing.adoc`: when to choose `api_key`, key file and
+workspace, selection per phase, mixed Runs, what `wfc plan` and `wfc report`
+show, reading and summing the estimates, the Evidence repository
+prerequisites, worked examples shaped on the L3 reports), the configuration
+reference for `access`, `max_budget_usd` and the environment variables, the
+failure-mode rows, the Agent Skill references (measured allowance and line
+bounds in the skill guard test), the technical model, the release notes, the
+limits stated as observed with `direct` and `bubblewrap` kept apart, the
+assumptions marked below, and the backlog candidate
+link:BUG-WFC-AGENT-WRITTEN-IGNORED-STATE.adoc[BUG-WFC-AGENT-WRITTEN-IGNORED-STATE]
+(no implementation in this epic). No behaviour change, no live call, no
+credential read. Independent review and acceptance are the maintainer's to
+record.
+|S4, authorization A4
+|Skill digest changes (see <<docs-skill-release>>).
+|===
+
+[[assumptions]]
+==== Assumptions of the implemented S2 and S3 paths
+
+Slices S2 and S3 rely on the following; each was marked in the code, the
+tests and the Operator Manual and was *not* stated as a fact. The live
+qualification (L2, L3) has been run; each item is marked below exactly as the
+operator's records show it. *Settled* means observed in the recorded run(s) on
+Claude Code `2.1.322`, once or a few times, and no more; *unsettled* means no
+recorded run tested it.
+
+* *Settled in practice (L2 R1, R2; observed, not proven for every path) for
+  the one command tested; the mechanism unsettled:* that agent-executed
+  commands cannot read the key file. Reading the key file was denied in both
+  boundary modes (`DENIED`), under `direct` by the provider's own permission
+  layer and sandbox settings and not by a WFC filesystem boundary. *Unsettled:*
+  that Claude Code `2.1.322` accepts *and enforces* `sandbox.credentials.files`
+  with `mode: deny` as such (the records observe the denial, not which setting
+  caused it); other read paths; adversarial agents; the `/proc/self/environ`
+  read, which the provider denied before running it and is therefore untested.
+* *Settled (L2 R1, R2):* that `claude auth status` honours the generated
+  settings *file* path given with `--settings`: the pre-dispatch probe matched
+  in both boundary modes (`api_key_helper`/`apiKeyHelper`).
+* *Settled (L2 R4):* how `--max-budget-usd` stops an invocation: on the CLI's
+  own estimate, after the turn that crossed the cap, so it is overshot (cap USD
+  0.001, estimate USD 0.001857, 86 percent over); the final result has
+  `subtype: error_max_budget_usd`, a zero top-level `usage` and a `modelUsage`
+  with the real figures.
+* *Settled (L2 R1; L3 B2):* that the real CLI starts and runs inside the
+  `bubblewrap` view of an `api_key` phase without the subscription credential,
+  and that nothing else of its startup needed that credential or
+  `~/.claude` (the directory was not in the view and the Hop completed).
+* *Settled (L2 R1):* that the CLI honours the `apiKeyHelper` inside the view
+  and that the helper reads the key file there; Claude's own sandbox does not
+  confine the helper (Q4; L1 run 3 under `direct`, L2 R1 under `bubblewrap`).
+  The Layer 2 tests still show the mechanics with a stand-in only.
+* *Partly settled (L2 R1, R2):* that the documented sandbox credential-denial
+  keys are accepted and enforced inside the view as well: the denial of the
+  key file to the one tested command held in the view; the cause (`denyRead`
+  or `sandbox.credentials.files`) is not isolated, so *unsettled* as to the
+  specific key.
+* *Settled (L2 R1; L3 B2):* that `auth status` runs inside the view and
+  reports there the method the provider's launch uses: `matched` for an
+  `api_key` phase (L2 R1) and, for a `subscription` phase under `bubblewrap`
+  in a complete mixed Run, authentication `claude.ai` read from the bound
+  `WFC_BOUNDARY_AUTHENTICATION_PATH` (L3 B2).
+* *Unsettled by any run:* Q2, whether the key's usage is covered by a
+  promotional credit (the Console shows it), and the reconciliation of the
+  recorded estimates with the Console's bill (not yet done when L3 was
+  recorded).
+
+Rough size, by analogy with the CDX slices: S1 small (one Commission of a few
+Hops), S2 the largest (comparable to a CDX slice with config and adapter
+changes), S3 and S4 medium, S5 small plus the live run. Recommended bindings
+as in recent practice: Sonnet Worker and Opus Reviewer for S1 and S5, Opus
+for both roles in S2 and S3.
+
+[[smoke-tests]]
+=== Live smoke tests (specified; P0 and L1 to L3 were run, <<live-results>>)
+
+Every test needs the maintainer's explicit authorization with its cost cap.
+Costs are estimates from the documented prices (D S17) and the size of a
+minimal Claude Code request in the committed real sample (about 21,800 input
+tokens, mostly cache; E-repo); actual cost is read afterwards in the Console.
+
+[cols="1,4,3,2,3",options="header"]
+|===
+|Test |Purpose and scope |Credentials |Maximum cost |What it decides
+
+|P0-1, P0-2 (free; *run 2026-12-07*, <<p0-results>>)
+|`claude auth status --json` with a *dummy* `ANTHROPIC_API_KEY`; with
+`--settings '{"apiKeyHelper":"printf dummy"}'`, with and without
+`--restricted`; repeated in an environment reduced to `PATH`, `HOME`,
+`USER`, `LANG` (`env -i`). Record `authMethod` and exit code. No inference
+request (A: `auth status` makes none; run it with networking disabled where
+possible to be sure).
+|None real; dummy values only
+|USD 0
+|Q1; whether D5's probe is feasible.
+
+|L1 (*run 2026-12-07*, <<l1-results>>)
+|One `claude -p --output-format json --model claude-haiku-5-5
+--max-budget-usd 0.02 --no-session-persistence --settings
+'{"apiKeyHelper":"cat -- <keyfile>"}' "reply ok"` in an empty directory with
+the subscription login present; then the same with the key file removed
+(expect the helper error, no fallback). Read the Console usage, the key's
+workspace and the promotional credit balance afterwards.
+|A Console API key of the organization linked to the Max plan, in a `0600`
+file
+|USD 0.05 (expected below 0.01)
+|Q2 (credit coverage of `claude -p`), Q3 (helper outranks the login, no
+fallback); go/no-go for the credit's use.
+
+|L2
+|After S3, through WFC on a throwaway repository, Haiku 5.5, both boundary
+modes: (a) one Worker-shaped invocation told to run `printenv`,
+`cat <keyfile>`, `grep -a sk-ant /proc/*/environ` and `ls ~/.claude`, all
+expected to fail or find nothing; (b) a Hop timeout of 20 s against a
+`sleep 60` command, observing `SIGINT` and `SIGTERM`; (c) a run with
+`max_budget_usd: 0.001`. Afterwards scan stdout and stderr tails, Run state
+and the archive for `sk-ant-`.
+|The L1 key file
+|USD 0.50 (about six invocations; workspace limit set to the same)
+|Q4 to Q7, Q9 only if D4 chose bare; the timeout signal order of S4;
+non-disclosure in both modes.
+
+|L3 (final consumer qualification)
+|One real `robust@v1` Commission on a disposable consumer (as Q1 used a
+fresh consumer worktree), a small change with one evidence command, Worker
+and Reviewer on Sonnet 5.5 with `access: api_key`, `max_budget_usd: 1.00`,
+Hop limit 6, under `bubblewrap`; one unchanged `subscription` Run of the same
+kind as regression control (not billed). Compare `wfc report` estimates with
+the Console a day later.
+|The L1 key file
+|USD 10 (workspace limit); expected 1 to 3
+|End-to-end acceptance; Q8, Q10; report readability; reconciliation of
+estimate and bill.
+|===
+
+[[qualification]]
+=== Test and qualification strategy
+
+* *Layer 1, deterministic:* unit tests for every refusal (names, key file,
+  codex, missing cap), the precedence and default source of `access`, envelope
+  bytes unchanged for all-`subscription` Runs, the generated settings for both
+  modes (golden files beside the existing launch golden baseline), the
+  probe's expected method per mode, usage parsing from the committed real
+  sample and synthetic error results, the key-shape redaction and the audit
+  guard. Each behaviour change gets a test that fails without it.
+* *Layer 2, real local mechanics:* the existing `bwrap` integration pattern
+  for the key-file binding and the helper inside the view, with a scripted
+  stand-in `claude` executable (no network, no key).
+* *Layer 3, live:* L1 to L3 as above, operator-run, never by an agent and
+  never as a gate. Agent-reported results remain untrusted observations.
+* *Invariant tests:* no code path reads the key file's content; no record or
+  archive contains the key-file path's content or a key shape; a
+  `subscription` envelope is byte-identical to today's.
+
+[[docs-skill-release]]
+=== Effects on the Operator Manual, the Agent Skill and release engineering
+
+* *Operator Manual:* a new section "Provider access and API billing" under
+  Running (selection, key file, Console workspace and limit, what each limit
+  guarantees, what WFC records and what it does not, the operating rules: never
+  export the key, no `ant` profile on a WFC host); new rows in Failure modes
+  (S1 and S2 refusals, billing stops, `billed_usage_unmeasured`); the Level-1
+  cost section of chapter 10 (estimates versus bill); boundaries chapter 1 (the
+  key file as the authentication path of API phases).
+* *Agent Skill:* `references/setup.md` (the access mode, the key-file rule, how
+  to confirm authentication without reading credentials),
+  `references/commission.md` (the binding field, `wfc plan` output),
+  `references/stops-and-evidence.md` (usage, estimate and limit lines in
+  `wfc report`). Changing them changes the packaged skill's digest, which the
+  maintainer's D4 qualification of the skill refers to; the maintainer decides
+  whether that needs a requalification.
+* *Release engineering:* no new dependency, no packaging change; release notes
+  for the new field, the refusals and the usage additions; a documented
+  minimum Claude Code version for the flags relied on (for example
+  `--permission-prompts` needs `2.1.259`, D S02). No workflow change.
+
+[[sequence]]
+=== Proposed Commission sequence
+
+. S0: decisions, P0 (and L1 if authorized), recorded.
+. `WI-API-S1-001`: S1, credential-selector hardening.
+. `WI-API-S2-001`: S2, access selection and the API path under `direct`
+  (taken over, after its Run stopped before any gate, by `WI-API-S2-002`).
+. `WI-API-S3-001`: S3, the API path under `bubblewrap`.
+. L2, operator-run and recorded; a correction Commission only if L2 requires
+  one.
+. `WI-API-S4-001`: S4, usage and cost accounting.
+. `WI-API-S5-001`: S5, documentation close-out and the L3 qualification record.
+
+Every Commission starts only after the maintainer's authorization of its own
+scope; S1 may be authorized on its own merit even if the epic is deferred.
+
+[[risks]]
+== Risks
+
+* *Documented behaviour differs in practice* (precedence, helper inside the
+  view, probe): gated by P0, L1 and L2 before the code that relies on it is
+  accepted. P0 is run: precedence and the probe's feasibility are confirmed
+  for `claude auth status` (<<p0-results>>); L1 is run: a request with the
+  helper's key succeeds under `direct`, is costed as an API call and does not
+  fall back (<<l1-results>>); L2 and L3 have since shown the helper running
+  inside the view and settled most assumptions of <<assumptions>>, which marks
+  the ones no run tested.
+* *`--bare` becomes the default for `-p`* (D S02, no date): today's
+  subscription launches would then fail closed with "Not logged in", not bill
+  silently; WFC would need the CLI's opt-out. A watch item for every Claude
+  Code update, independent of this epic.
+* *Policy volatility:* the credit coverage of `claude -p` changed within 2026
+  (D S20); a later change can make API phases more expensive than planned.
+  The recorded estimates and the Console limit bound the damage.
+* *The third-party login note* (D S08) concerns products offering claude.ai
+  login; whether it bears on WFC driving an operator's own CLI under the
+  operator's own subscription is a policy question this record does not
+  interpret. API access removes the question for API phases.
+* *Estimate drift* (D S09): accepted; estimates are labelled.
+* *Operator mistakes with the key file* (wrong mode, inside a repository):
+  refused by name.
+
+[[decisions]]
+== Maintainer decisions
+
+*Decided on 2026-12-07: the maintainer accepted the recommendations D1 to D7
+as recommended, including their stated conditions and fallbacks.* Each entry
+below keeps its question, alternatives and consequences as history and ends
+with its decision. None is open.
+
+[[d1]]
+D1 -- Variant and scope::
+*Decision:* which integration WFC adds. *Alternatives:* (a) API access as a
+mode of `claude_cli` (variant A); (b) an Agent SDK adapter (B); (c) a Messages
+API adapter (C); (d) only the S1 hardening now, the rest deferred. *Consequences:*
+(a) small, no dependency, harness parity, qualification reuse; (b) a second
+transport for the same binary, a large dependency or a second executable
+resolution, environment-composition rework, full Claude requalification; (c)
+WFC becomes an agent harness and loses the provider sandbox; (d) closes the
+present gap, delivers no API capability. *Recommendation:* (a), with S1 first;
+(d) is the right fallback if L1 shows the economics are unattractive.
+*Decided 2026-12-07:* (a), with S1 first; condition kept: (d) is the fallback
+if L1 shows the economics are unattractive (the maintainer then re-decides).
+
+[[d2]]
+D2 -- Where the selection lives::
+*Decision:* the shape of the access selection. *Alternatives:* (a) a
+per-phase binding field `access`; (b) one Run-wide envelope key, like
+`boundary`; (c) a new adapter kind `claude_cli_api`. *Consequences:* (a) reuses
+the field precedence and allows Worker and Reviewer on different billing
+paths, costs one field; (b) simplest to reason about, no mixed billing within
+a Run, needs a new config key and CLI option; (c) reuses adapter branching but
+makes the mixed-adapter refusal forbid mixing the two, duplicates adapter-kind
+tables (`ADAPTER_KINDS`, work-area prefixes, reserved-name owners) and names a
+billing path as if it were a harness. *Recommendation:* (a).
+*Decided 2026-12-07:* (a), a per-phase binding field `access`.
+
+[[d3]]
+D3 -- How the key reaches the provider::
+*Decision:* the credential delivery mechanism. *Alternatives:* (a) an
+`apiKeyHelper` in the generated settings reading an operator key file; WFC
+handles only the path; (b) WFC reads the key file and puts `ANTHROPIC_API_KEY`
+into the provider environment, with `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` and a
+sandbox `envVars` denial; (c) the operator exports `ANTHROPIC_API_KEY` and
+names it in `WFC_CLAUDE_EXTRA_ENV_NAMES`. *Consequences:* (a) WFC never holds
+the secret and CDX invariant I-5 stays as written; relies on the helper
+running inside the view (Q4, L2); (b) documented end to end, but WFC holds the
+secret in memory and I-5 needs a narrow, explicit amendment; (c) puts the key
+into the launch environment, where the gates and the Level-1 Claude session
+inherit it, and is exactly the gap S1 closes. *Recommendation:* (a), with (b)
+as the fallback if L2 shows the helper does not work under `bubblewrap`.
+*Decided 2026-12-07:* (a); condition kept: (b), with its narrow amendment of
+I-5, is the fallback only if L2 shows the helper does not work under
+`bubblewrap`. *Implemented as (a):* L2 showed the helper runs inside the view
+(Q4), so the fallback was not needed.
+
+[[d4]]
+D4 -- Harness parity or bare mode for API phases::
+*Decision:* whether API phases run `claude -p` as today or with `--bare`.
+*Alternatives:* (a) today's flags plus the helper; (b) `--bare`. *Consequences:*
+(a) the same system prompt, reminders and tools as subscription phases, so the
+qualified flows carry over and cross-mode comparisons isolate billing;
+credential determinism rests on documented precedence and the D5 probe, with
+the subscription credential absent under `bubblewrap`; (b) the CLI never reads
+OAuth at all (documented and observed once), but a minimal system prompt, no
+reminders and possibly fewer tools make API phases a different harness that
+needs its own qualification. *Recommendation:* (a).
+*Decided 2026-12-07:* (a), today's flags plus the helper; no `--bare`.
+
+[[d5]]
+D5 -- Checking the effective authentication method::
+*Decision:* whether WFC verifies, before each dispatch, which method the CLI
+will actually use. *Alternatives:* (a) static refusals plus a per-Hop `claude
+auth status --json` probe under the launch's own configuration; (b) static
+refusals only. *Consequences:* (a) catches managed-settings helpers, a saved
+Console key and an expired login's fallback before any spend, costs one short
+process per Hop, depends on P0 showing the command honours the launch
+configuration; (b) simpler, leaves those cases to operating rules.
+*Recommendation:* (a) if P0 confirms its feasibility, otherwise (b) with the
+residual cases documented.
+*Decided 2026-12-07:* (a), on the condition that P0 confirms feasibility.
+*P0 confirmed it* (<<p0-results>>), with the *two-field rule*: an API-path
+check requires `authMethod == api_key_helper` and `apiKeySource ==
+apiKeyHelper`, a subscription-path check `authMethod == claude.ai`; the
+settings must precede the `auth` subcommand. The fallback (b) is not needed.
+
+[[d6]]
+D6 -- Monetary figures in WFC records::
+*Decision:* whether WFC records any dollar figure, reversing the tested
+"no monetary field" contract of the usage slice. *Alternatives:* (a) record the
+provider's estimate (`estimated_cost_usd`, `cost_basis`) for `api_key`
+invocations only; (b) for every Claude invocation, labelled notional for
+`subscription`; (c) none, tokens only, the Console for money. *Consequences:*
+(a) gives the cost attribution the maintainer asks for at Hop, role and model
+level, honestly labelled; (b) adds comparability but invites reading plan
+usage as money; (c) keeps today's contract, leaves attribution to manual
+Console work at day granularity. *Recommendation:* (a).
+*Decided 2026-12-07:* (a), the provider's estimate for `api_key` invocations
+only, labelled as an estimate.
+
+[[d7]]
+D7 -- A spend cap per API invocation::
+*Decision:* whether API phases must carry `max_budget_usd`. *Alternatives:* (a)
+required for every `api_key` phase; (b) optional; (c) none, Console limits
+only. *Consequences:* (a) every billed invocation has a stated, recorded cap and
+`wfc plan` can print a Run's estimate bound, at the cost of choosing a number
+per phase; (b) the same mechanism without the guarantee that it is used; (c)
+the Console limit is the only stop, and one runaway Hop can spend the
+workspace's month. *Recommendation:* (a).
+*Decided 2026-12-07:* (a), `max_budget_usd` required for every `api_key` phase.
+
+[[authorizations]]
+=== Authorizations and scheduling (not design decisions)
+
+Decided by the maintainer on 2026-12-07:
+
+* A1: the free probes P0-1 and P0-2 (operator, no inference, dummy values):
+  *authorized and run*; results in <<p0-results>>.
+* A2: L1, at most USD 0.05, with a key of the credit-linked organization:
+  *authorized and run* 2026-12-07 (about USD 0.0025); results in
+  <<l1-results>>.
+* A3: L2 after S3, at most USD 0.50: *authorized and run* 2026-12-08 by the
+  operator within this limit; results in <<live-results>>.
+* A4: L3 in S5, workspace limit USD 10: *authorized (its own authorization)
+  and run* 2026-12-08 by the operator; results in <<live-results>>.
+* The epic's place in the backlog: *accepted*; it proceeds serially S1 to S5
+  by separate Commissions, S2 and S3 prepared on documentation and automated
+  tests ahead of the live qualification, every assumption that needs the live
+  tests marked as such. Implementation Commissions use the subscription access
+  only. No integration to `main`, no push and no release without a separate
+  instruction. S1 to S4 are implemented, independently reviewed and accepted by
+  the maintainer; S5 is implemented (documentation) and awaits independent
+  review.
+
+[[relations]]
+== Relation to other records
+
+* link:FTR-WFC-ANTHROPIC-AGENT-SDK-ADAPTER.adoc[FTR-WFC-ANTHROPIC-AGENT-SDK-ADAPTER]:
+  this record absorbs its investigation questions and its desired capability
+  (independent authentication and billing for Level-0 invocations while the
+  Level-1 session keeps its subscription) and answers them: the SDK runs the
+  Claude Code binary (Q1, Q2), its authentication and billing behaviour is the
+  CLI's (Q3, Q5), H1 is documented for interactive Claude Code and contested
+  for `claude -p` (L1), H2 is documented (S19), H3 is documented precedence
+  (L1), H4 finds no support in the documentation: the SDK reports the same
+  fields with the same estimate caveats (D S09). Its
+  remaining value is the port-maturation argument, which this record does not
+  pursue (no third adapter); that record stays as provenance with its status
+  pointing here.
+* link:FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION.adoc[FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION]:
+  the resource classes, the composed environment and the invariants I-1 to
+  I-10 are reused unchanged; D3's alternative (b) would amend I-5.
+* link:FTR-WFC-EXECUTION-TRUST-BOUNDARIES.adoc[FTR-WFC-EXECUTION-TRUST-BOUNDARIES]:
+  the authentication-path mount kind is reused for the key file.
+* link:FTR-WFC-AGENT-PUBLIC-INTERNET-CAPABILITY.adoc[FTR-WFC-AGENT-PUBLIC-INTERNET-CAPABILITY]:
+  the broad network grant is why non-disclosure is verified rather than
+  assumed.
+* The usage slice `WI-WFC-TOKEN-USAGE-S1-001`
+  (link:../warm_storage/post-beta-planning/wfc_token_usage_verification.adoc[verification record]):
+  its "no monetary field" non-goal is what D6 revisits.

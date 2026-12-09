@@ -4,7 +4,7 @@ ifndef::assembled[]
 
 Maturity::  stable
 Authority:: normative
-Updated::   2026-11-20
+Updated::   2026-12-08
 Owns::      The unchanged generic deterministic Run-preparation contract across WFC-operated repositories; the product-Front-Door subsection describes its current self-development implementation.
 endif::[]
 
@@ -574,6 +574,88 @@ audit projection reports whichever keying its Run actually recorded and
 invents neither). Per-Hop execution evidence records the actual phase, role,
 adapter, model and reasoning.
 
+Two further, optional fields choose a Claude phase's billing path through the
+same four layers: `access` (`subscription`, the default, shown with the source
+`wfc:default`, or `api_key`) and `max_budget_usd`, the per-invocation cap an
+`api_key` phase requires and a `subscription` phase refuses. Both enter the
+envelope only for an `api_key` phase, so an envelope whose phases are all
+`subscription` keeps exactly the bytes and digest it had before these fields
+existed. See
+link:{operator-docs}/operator_manual/ch03_running/04_api_billing.adoc[Running
+Claude on API billing].
+
+[[execution-bindings-access]]
+==== Reference: `access` and `max_budget_usd`
+
+[cols="2,5",options="header"]
+|===
+|Field |Rules
+
+|`access`
+|Optional at every layer. `subscription` (the default) or `api_key`; any
+other value is refused. Unnamed by every layer: `subscription`, shown with
+the source `wfc:default`. `api_key` is refused for `codex_cli`. It selects the
+billing path of a Claude phase and is a human authority fact like the model
+binding: `wfc plan` and the `wfc run` authorization show it per phase, with
+its deciding layer, before anything is billed.
+
+|`max_budget_usd`
+|A plain positive decimal such as `0.50` or `2` (no sign, exponent, grouping
+or zero), kept as the exact text and passed to `--max-budget-usd`. *Required*
+for an `api_key` phase, *refused* for a `subscription` phase (also when a
+Run-wide layer reaches a phase left on `subscription`: name it per phase).
+It stops one invocation on the CLI's own estimate and can be overshot; it is
+no Run budget.
+|===
+
+Both fields are keyed like the others: `default_execution`,
+`--execution-default access=VALUE`, `phase_execution.PHASE` and
+`--execution-override PHASE.access=VALUE` (likewise `max_budget_usd`). The
+envelope pins both for each `api_key` phase and omits both for every
+`subscription` phase, so an envelope whose phases are all `subscription` is
+byte-identical to, and has the digest of, one written before the fields
+existed; `wfc resume` refuses a changed value through the envelope digest. A
+Runtime older than this one refuses a Consumer Config or an envelope that
+names either field.
+
+*Environment variables.* Each is read from the environment of the `wfc`
+process that dispatches, never from a Run's record, and none of them is
+passed to the provider:
+
+[cols="3,3,4",options="header"]
+|===
+|Name |Read by and when |Meaning
+
+|`WFC_ANTHROPIC_API_KEY_FILE`
+|`wfc run` at pre-launch, and the engine's dispatch frame once per Claude Hop
+of an `api_key` phase (so also on `wfc resume`)
+|The absolute, normalized path of the key file. Only the path and the file's
+metadata are read, never the content. Needed only when a phase is `api_key`;
+not consulted for `subscription` phases.
+
+|`WFC_BOUNDARY_AUTHENTICATION_PATH`
+|The engine's dispatch frame, per Hop, under `boundary: bubblewrap`
+|The subscription credential bound read-only into a `subscription` phase's
+view. Needed for every `subscription` phase under `bubblewrap`, including in a
+mixed Run; not needed by, and not bound in, an `api_key` phase, so a Run whose
+phases are all `api_key` needs none.
+
+|`WFC_CLAUDE_EXTRA_ENV_NAMES`
+|`wfc run` (before authorization and at pre-launch) and the dispatch frame
+|Operator-named variables passed to the Claude provider. It refuses
+`ANTHROPIC_*`, `CLAUDE_CONFIG_DIR` and `WFC_ANTHROPIC_*` by name.
+|===
+
+*Reserved names.* `ANTHROPIC_*` (an API key, a bearer token, a profile, an
+endpoint) and `CLAUDE_CONFIG_DIR` are the Claude CLI's credential selectors,
+provider-owned and refused in `WFC_CLAUDE_EXTRA_ENV_NAMES`, in
+`development_environment` and for the other adapter; `WFC_ANTHROPIC_*` is
+Runtime control, refused in the same places. Never export `ANTHROPIC_API_KEY`
+in the shell that runs `wfc` or in the Level-1 session's shell: the Claude CLI
+prefers it over every other credential, so the session's own calls would be
+billed to it. WFC refuses it only where it could enter the provider; it does
+not inspect your shell.
+
 [[development-resources]]
 === Development resources: `development_environment`
 
@@ -635,8 +717,9 @@ area.
 
 Names follow `[A-Z][A-Z0-9_]*`. Refused by name: `PATH`, `HOME`, `TMPDIR`,
 `TMP`, `TEMP`; the Runtime's control families (`WFC_BOUNDARY_*`,
-`WFC_CLAUDE_*`, `WFC_PREPARE_*`, `WFC_WORK_AREA_*`); the provider-owned
-families `CLAUDE_CODE_*` and `CODEX_*`; loader and shell injection names
+`WFC_CLAUDE_*`, `WFC_PREPARE_*`, `WFC_WORK_AREA_*`, `WFC_ANTHROPIC_*`); the
+provider-owned families `CLAUDE_CODE_*`, `ANTHROPIC_*` and `CODEX_*` and the
+provider-owned name `CLAUDE_CONFIG_DIR`; loader and shell injection names
 (`LD_*`, `NODE_OPTIONS`, `BASH_ENV` and similar); and every credential-class
 name (any `_`-separated word such as `TOKEN`, `SECRET`, `KEY`, `PASSWORD`,
 `AUTH`). `USER` and `LANG` are refused as `shared` or `agent_only` names:
@@ -651,6 +734,29 @@ well, never overridden: for Codex its proxy, CA-bundle and locale names
 lists), for Claude every name in your `WFC_CLAUDE_EXTRA_ENV_NAMES`. `wfc run`
 refuses it before authorization and again at pre-launch, and the engine
 before each dispatch, before any work area or record exists.
+
+*Credential selectors are never passed to Claude.* `ANTHROPIC_API_KEY`,
+`ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_PROFILE`, `ANTHROPIC_BASE_URL`, every other
+`ANTHROPIC_*` name and `CLAUDE_CONFIG_DIR` choose which credential or
+credential store the Claude CLI uses, and with it whether a Run is billed to
+your subscription or per token to an API organization; an API key passed in
+the environment would also be inherited by every command the agent runs.
+WFC composes the provider's environment from the names listed above only and
+never copies these from your shell, and it refuses them by name, naming the
+variable, the reason and the remedy, wherever a name could enter that
+environment: in a consumer declaration (`shared`, `agent_only` and a
+resource's `path_from`, a refusal of `wfc plan` and `wfc run`), and in your
+`WFC_CLAUDE_EXTRA_ENV_NAMES` (a `refused_prelaunch` of `wfc run` before
+authorization and at pre-launch, and a refusal of the engine's dispatch frame
+before any Hop is charged). Remove the name; Claude runs use the CLI's own
+subscription login unless a phase selects API billing through WFC's own
+key-file mechanism
+(link:{operator-docs}/operator_manual/ch03_running/04_api_billing.adoc[Running
+Claude on API billing]). A variable such as `ANTHROPIC_BASE_URL` that you passed on
+purpose, for a proxy, is refused too. `WFC_ANTHROPIC_*` is reserved for WFC's
+own runtime control and is refused in both places as well. Names are matched
+exactly as the environment is, case-sensitively: `ANTHROPIC` alone,
+`MY_ANTHROPIC_X` and `CLAUDE_CONFIGURATION` are ordinary names.
 
 A Rust consumer whose hook prepares a vendored Cargo home in the checkout's
 scratch directory, with a `config.toml` that replaces `crates-io` by the

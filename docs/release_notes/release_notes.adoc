@@ -108,6 +108,179 @@ agent did not touch never stops a Run. See
 link:../operator_manual/ch06_recovery/01_outcomes.adoc#ignored-state-stop[the
 ignored-state stop].
 
+[[b4-credential-selectors]]
+=== Claude credential selectors are refused by name (breaking for one case)
+
+The Claude CLI picks its credential from its environment: `ANTHROPIC_API_KEY`
+outranks the subscription login, `ANTHROPIC_AUTH_TOKEN` selects a bearer
+token, `CLAUDE_CONFIG_DIR` selects another credential store, and
+`ANTHROPIC_PROFILE` and `ANTHROPIC_BASE_URL` belong to the same family. Until
+now the operator's `WFC_CLAUDE_EXTRA_ENV_NAMES` or a consumer's
+`development_environment` could carry any of them into the provider process,
+which could switch a Run meant for the subscription to API billing with no
+record in the Run, and hand an API key to every command the agent ran.
+`ANTHROPIC_*` and `CLAUDE_CONFIG_DIR` are now reserved as provider-owned by
+the Claude adapter, and `WFC_ANTHROPIC_*` as Runtime control for later work.
+WFC refuses them by name, with the reason and the remedy, in
+`WFC_CLAUDE_EXTRA_ENV_NAMES` (`wfc run` before authorization and at
+pre-launch, and the engine before any Hop is charged) and in every
+`development_environment` map and `path_from` (`wfc plan` and `wfc run`).
+Neither adapter ever copied them from your shell into the provider; that is
+now tested. *If you deliberately passed `ANTHROPIC_BASE_URL` (a proxy) or
+another selector through `WFC_CLAUDE_EXTRA_ENV_NAMES`, that Run is now
+refused* -- a deliberate change under the Beta rule; remove the name.
+Claude Runs use the CLI's own subscription login unless a phase selects API
+billing through WFC's own key-file mechanism (next section). Everything else,
+including every golden launch shape, is unchanged. See
+link:../operator_manual/ch03_running/01_preparation.adoc[run preparation] and
+link:../backlog/FTR-WFC-ANTHROPIC-API-ADAPTER.adoc#current-gap[the record].
+
+[[b4-api-billing]]
+=== Claude phases on API billing, and an authentication check before every Claude Hop
+
+A Claude phase can now run on an Anthropic API key instead of the CLI's
+subscription login. Two optional execution-binding fields travel through the
+usual four layers: `access` (`subscription`, the default, or `api_key`) and
+`max_budget_usd`, the per-invocation cap an `api_key` phase requires (passed
+as `--max-budget-usd`). The operator exports `WFC_ANTHROPIC_API_KEY_FILE`, the
+path of a `0600` key file outside every repository, in the shell that runs
+`wfc`; WFC checks only the path and the file's metadata, never reads it, and
+the generated Claude settings name an `apiKeyHelper` that reads the file in
+the CLI's own process, with the path denied to agent commands. `wfc plan` and
+`wfc run` print the access mode and the cap per phase before authorization.
+Available under both boundary modes; `access: api_key` is refused for Codex.
+Under `boundary: bubblewrap` the key file replaces the subscription
+credential in the view: it is bound read-only at its own path, the
+subscription credential (`WFC_BOUNDARY_AUTHENTICATION_PATH`) is neither bound
+nor needed for that phase, and the rest of the view is the subscription
+phase's; the view guarantees that nothing else is visible, while denying the
+key file to agent commands stays with Claude Code's own sandbox. An envelope whose phases are all
+`subscription` keeps its exact bytes and digest, and every subscription launch
+shape is unchanged. Usage figures and cost estimates per access mode are
+described in the next entry. See
+link:../operator_manual/ch03_running/04_api_billing.adoc[running Claude on API
+billing] and
+link:../backlog/FTR-WFC-ANTHROPIC-API-ADAPTER.adoc[the record], which holds
+the live qualification results and the limits stated in
+<<b4-api-billing-limits>>.
+
+*Every Claude Hop, in both access modes and both boundary modes, now first
+runs the CLI's own `auth status --json`* through the provider's own launch
+plan -- environment, settings and, under `bubblewrap`, the same view, one
+short extra process per Hop that leaves the provider's launch unchanged --
+and is refused before dispatch, without charging the
+Hop, when the effective method does not match the phase: a subscription phase
+needs the claude.ai login, an
+API phase the key file's helper. The result is recorded per Hop in the new
+Run-state file `provider-access.json`, which the archive, `audit.json` (an
+optional `access` section) and `wfc report` (one `access` line per Hop) carry.
+Provider stdout and stderr tails are persisted with Anthropic-key-shaped
+strings redacted, and `wfc archive` refuses an Attempt that still contains
+one.
+
+=== Usage and cost accounting for API-billed Hops, and two corrections to Claude token figures
+
+*Two corrections change reported Claude token numbers, for subscription Hops
+as well.* (1) The headline figures of a Claude invocation (input, output,
+cache read, cache creation, reasoning) are now the *sums over the CLI's
+`modelUsage`* whenever it is present, as the CLI's per-model figures also count
+internal calls (for example compaction) that its top-level `usage` omits; only
+without `modelUsage` do they come from `usage` as before. A figure that not
+every model entry reports comes from `usage`, and stays unknown when `usage`
+carries no positive count. For a typical single-model Hop the two agree; with
+internal calls the new figures are somewhat larger, and a Hop whose
+top-level `usage` was defective but whose `modelUsage` was sound is now
+reported from the latter. (2) Usage is read from error results as well (the
+parse was never gated on success) *and, for them, from `modelUsage`*: the
+observed effect (operator L2, Claude Code `2.1.322`) is the stop at a
+per-invocation cap, whose final result has a zero top-level `usage` next to a
+`modelUsage` with the real tokens. WFC recorded such a Hop as `coverage:
+complete` with zeros, a silent under-accounting; it now records the real
+figures and never a complete zero from an empty `usage` next to a non-empty
+`modelUsage`. Archives and
+`audit.json` files written before this change are not rewritten.
+
+*New usage fields* (additive; `usage.json` stays schema 1, an absent key means
+"not reported", and an older archive reprojects as it did): `access`, the
+cache-creation tokens by time to live (`cache_creation_5m_tokens`,
+`cache_creation_1h_tokens`), `server_tool_requests` (`web_search`,
+`web_fetch`) and `turns`, per invocation and, where the CLI reports them, per
+model. For `api_key` invocations *only*, the Claude CLI's own estimate:
+`estimated_cost_usd` and `cost_basis` (observed `list`), per invocation and
+per model. WFC never computes a price and records no estimate for a
+`subscription` invocation. `audit.json` and `wfc report` gain `by_access`
+(tokens per access mode and, for `api_key`, the estimate total), the estimate
+in `by_role` and `by_model` for the `api_key` Hops, and the limit
+`billed_usage_unmeasured` for an `api_key` Hop whose usage could not be
+measured: a Hop timeout ends the CLI with `SIGTERM` and no result, so the
+invocation may have incurred cost whose amount and actual billing are unknown, with its usage unknown (the signal order is
+unchanged, as no experiment showed that another signal yields a result). The
+report puts the word "estimate" beside every cost figure; estimates of different
+access modes are never added together, and the billed cost is the Console's.
+For an `api_key` invocation that ends in an error result, its bounded
+provider diagnostics now name the billing stop (a reached cap with the
+estimated overshoot, exhausted credit, a spend limit or tier cap, a rejected
+key or failing helper, a rate limit or overload) and the key file's path is
+replaced in the persisted stdout and stderr tails. See
+link:../operator_manual/ch03_running/04_api_billing.adoc#api-billing-accounting[running
+Claude on API billing].
+
+[[b4-api-billing-limits]]
+=== API billing: live qualification and the limits, stated as observed
+
+The operator ran the implemented path live, in the dedicated Console workspace
+of a disposable consumer, on Claude Code `2.1.322` (operator-reported, one run
+per row; the records are linked from
+link:../backlog/FTR-WFC-ANTHROPIC-API-ADAPTER.adoc[the feature record]). What
+was observed: the helper-supplied key outranks the subscription login and a
+failing helper does not fall back to it; under `bubblewrap` the real CLI starts
+in the view without the subscription credential and reads the key file there;
+complete `api_key` Runs and a mixed Run (Worker on `subscription`, a review on
+`api_key`) ran end to end with gates, review, archive and report, and the
+subscription path was unchanged. These are single observations, not
+guarantees, and *no other Claude Code version is qualified*. The limits, in
+plain terms (the operator guide has the detail, `direct` and `bubblewrap`
+kept apart):
+
+* *Budget limiting.* `max_budget_usd` is the CLI's own estimate-based stop per
+  invocation and is overshot (observed: a cap of USD 0.001 ended at about
+  USD 0.0019, 86 percent above). It is no Run or Commission budget; the Hop
+  limit times the cap is an estimate-based bound, not enforced as a sum; only
+  the Console workspace limit is the only server-side spend control, its enforcement not tested here (no hard cap claimed).
+* *Usage of interrupted calls.* A Hop timeout ends the CLI with `SIGTERM` and
+  no result: the invocation may have incurred cost of unknown amount and actual billing, usage unmeasured
+  (`billed_usage_unmeasured`, coverage `none`); no evidence shows that another
+  signal order yields usage. On a stop at the cap the CLI's `usage` is zero
+  while `modelUsage` carries the figures, which WFC now reads (the second
+  number correction above).
+* *Credential isolation, as observed.* For the one command tested (reading the
+  key file) and for the environment: under `bubblewrap` the key file is bound
+  read-only as the invocation's single credential, the subscription credential
+  directory is not in the view and no `ANTHROPIC_*` variable reaches the
+  provider; under `direct` the agent's command could not read the key file
+  either, but there the denial is enforced by the provider's own permission
+  layer and sandbox settings, *not by a filesystem boundary of WFC* (a
+  host-level read path is not removed). In both modes a non-disclosure scan
+  found no key and no key-shaped string in about 4,200 files. Not shown: other
+  read paths, adversarial agents, and `/proc/self/environ` (denied by the
+  provider before it ran, so untested).
+* *Estimates.* The provider's list-price estimate, never the bill; the Console
+  is authoritative. The report prints the estimate unrounded (for example
+  `USD 0.059190900000000005`): a known cosmetic defect, not fixed here.
+* *Mixed Runs and the Evidence repository.* A `subscription` phase under
+  `bubblewrap` still needs `WFC_BOUNDARY_AUTHENTICATION_PATH` (a mixed launch
+  without it is refused before any Hop; an all-`api_key` Run needs none), and
+  an Evidence repository built by hand without the managed `.gitignore` block
+  makes the archive refuse; `wfc init` creates the repository correctly.
+* *Not settled.* Whether the key's usage is covered by a promotional credit
+  and the reconciliation of the estimates with the Console bill.
+* *Known friction, not changed.* Agent-written Git-ignored state inside a
+  writable grant (for example `__pycache__`, or `.claude/.cc-writes` created
+  by the provider) stops a Run before the gates; it is recorded as a backlog
+  candidate in
+  link:../backlog/BUG-WFC-AGENT-WRITTEN-IGNORED-STATE.adoc[the bug record]; the
+  API epic implements nothing for it.
+
 [[b4-not-included]]
 === Not included
 
@@ -127,7 +300,8 @@ adopting it is the maintainer's decision.
 
 * *Nothing to do* if you declare nothing and use Claude: launches are
   byte-identical to before, except that agent-written ignored state inside a
-  writable grant now stops the Run.
+  writable grant now stops the Run and that every Claude Hop first checks the
+  CLI's effective authentication (see the Claude users note below).
 * *Codex users*: check whether your Codex Runs relied on an inherited
   variable, and declare it. Under `bubblewrap`, Codex now runs; read the S4b
   residual above before enabling it.
@@ -141,6 +315,27 @@ adopting it is the maintainer's decision.
   commands the Worker runs.
 * *A Runtime older than this one* refuses a Consumer Config containing
   `development_environment` by name.
+* *If `WFC_CLAUDE_EXTRA_ENV_NAMES` names an `ANTHROPIC_*` variable or
+  `CLAUDE_CONFIG_DIR`* (for example a proxy's `ANTHROPIC_BASE_URL`), remove it:
+  such a Run is now refused by name before dispatch.
+* *Claude users (breaking for one case)*: the pre-dispatch check refuses a
+  subscription phase whose CLI would not use the claude.ai login -- for
+  example a CLI logged in with a Console API key, an `apiKeyHelper` in
+  managed settings, or no login at all. Such a Run would have been billed per
+  token without a record; select `access: api_key` for it instead. Under
+  `bubblewrap` the check runs inside the view, so the login must be readable
+  from `WFC_BOUNDARY_AUTHENTICATION_PATH` there (observed to hold for the real
+  CLI `2.1.322` in one complete mixed Run). A scripted stand-in `claude` must now also
+  answer `--restricted --settings FILE auth status --json`, under `bubblewrap`
+  too.
+* *To use API billing:* follow
+  link:../operator_manual/ch03_running/04_api_billing.adoc[running Claude on
+  API billing] (a Console workspace with a spend limit, a `0600` key file,
+  `WFC_ANTHROPIC_API_KEY_FILE`, `access` and `max_budget_usd` per phase); a
+  mixed Run needs `WFC_BOUNDARY_AUTHENTICATION_PATH` for its `subscription`
+  phases under `bubblewrap`.
+* *A Runtime older than this one* refuses an execution envelope or Consumer
+  Config that names `access` or `max_budget_usd`.
 
 == 0.1.0b3 -- (released)
 
@@ -620,7 +815,9 @@ per-model aggregates with an explicit lower-bound marker) and into
 `wfc report`; a missing figure stays unknown, never estimated or zero-filled.
 `usage_not_reported` remains the limit exactly when no invocation captured any
 usable figure, and `usage_partially_reported` names an incomplete capture
-instead of pretending completeness.
+instead of pretending completeness. (As released in `0.1.0b2` and unchanged
+there; the planned `0.1.0b4` reads Claude's `modelUsage` sums and adds the
+estimate for API-billed Hops, see its entry.)
 
 === The opt-in `boundary: bubblewrap` Execution Boundary
 

@@ -4,7 +4,7 @@ ifndef::assembled[]
 
 Maturity::  stable
 Authority:: informative
-Updated::   2026-11-29
+Updated::   2026-12-08
 Owns::      Source-verified candidate, stop, provider, boundary and scratch diagnosis; acceptance and recovery procedures retain their canonical owners.
 endif::[]
 
@@ -369,6 +369,114 @@ needs a new authorization: `wfc resume` refuses a changed envelope.
 |Nothing is created, recorded or dispatched before such a refusal; the gates
 keep their environment.
 
+|`wfc run` is `refused_prelaunch` with `the Claude provider environment is
+refused: WFC_CLAUDE_EXTRA_ENV_NAMES names NAME, a Claude credential
+selector: ...`, or the dispatch frame refuses with `the Claude provider
+environment is refused for phase PHASE: ...`; or `wfc plan`/`wfc run` refuses
+the Consumer Config with `environment name NAME is reserved (provider_owned:
+...)` naming a `development_environment` entry
+|NAME is `ANTHROPIC_*` (an API key, a bearer token, a profile, an endpoint or
+a model variable), `CLAUDE_CONFIG_DIR`, or `WFC_ANTHROPIC_*`. The first two
+select which credential or credential store the Claude CLI uses and thereby
+the billing path of the Run: an API key or token would bill per token instead
+of the subscription, without any record in the Run, and every command the
+agent runs would inherit it. WFC reserves them for the provider and refuses
+them in the operator's `WFC_CLAUDE_EXTRA_ENV_NAMES` and in a consumer
+declaration (`shared`, `agent_only` and `path_from`). `WFC_ANTHROPIC_*` is
+reserved for WFC's own runtime control. See
+link:{operator-docs}/operator_manual/ch03_running/01_preparation.adoc[Run
+preparation], "Development resources".
+|Remove the name from `WFC_CLAUDE_EXTRA_ENV_NAMES` in the launch shell, or
+from the Consumer Config in a maintainer commit (which needs a new
+authorization). Claude runs use the CLI's own subscription login unless a
+phase selects `access: api_key`, whose key reaches the CLI only through WFC's
+key-file helper
+(link:{operator-docs}/operator_manual/ch03_running/04_api_billing.adoc[Running
+Claude on API billing]). A proxy previously passed as `ANTHROPIC_BASE_URL`
+through `WFC_CLAUDE_EXTRA_ENV_NAMES` is refused as well.
+|Nothing is created, recorded or dispatched, and no Hop is charged, before
+such a refusal. WFC does not inspect the launch environment's own
+`ANTHROPIC_*` variables: it never copies them into the provider, but
+exporting `ANTHROPIC_API_KEY` in the shell that starts the Level-1 Claude
+session still affects that session's own calls.
+
+|`wfc plan`/`wfc run` refuses the execution binding of a phase: `access
+api_key requires max_budget_usd`, `max_budget_usd is set but access is
+subscription` or `access api_key is available for the claude_cli adapter only`
+|The phase's `access` selection breaks one of its rules: an API-billed phase
+needs its per-invocation cap, a subscription phase takes none, and Codex has
+no API access mode in WFC. Both boundary modes admit `access: api_key`.
+|Correct the binding (per phase, or with `--execution-override`); see
+link:{operator-docs}/operator_manual/ch03_running/04_api_billing.adoc[Running
+Claude on API billing].
+|Refused at resolution, before authorization; a hand-authored envelope is held
+to the same rules when it is parsed and again at dispatch.
+
+|`wfc run` is `refused_prelaunch` with `the API key file is refused:
+WFC_ANTHROPIC_API_KEY_FILE ...`, or the dispatch frame refuses with `the API
+access is refused for phase PHASE: WFC_ANTHROPIC_API_KEY_FILE ...`
+|An `access: api_key` phase needs the variable to name a regular file of mode
+`0600`/`0400`, owned by you, not reached through a symbolic link and outside
+the repository, the Run state, the provider channel, the Coordinator's
+`TMPDIR`, the work-area roots, the subscription credential's path and every
+declared development resource. Under `bubblewrap` the view's validation also
+refuses, with `the generated view failed validation: ...
+<WFC_ANTHROPIC_API_KEY_FILE>`, a key file whose bind would overlap another
+mount or the generated system view (`/tmp` included). The message names the
+failed check and the variable, never the path.
+|Fix the export in the launch shell, or move or `chmod` the file, then
+`wfc resume`.
+|WFC reads only the path and the file's metadata, never its content. Nothing is
+created, recorded or dispatched before the refusal.
+
+|A Hop stops before dispatch with `the Claude CLI's effective authentication
+does not match access ACCESS: expected ..., found ...; nothing was started or
+charged`
+|The pre-dispatch `claude auth status --json` check, run through the
+provider's own launch plan (environment, settings and, under `bubblewrap`,
+view), found another method: for an API phase an
+`ANTHROPIC_API_KEY` or other credential outranking the key file's helper, for
+a subscription phase a helper, key or token outranking the login, or no
+login; or the status command failed, printed nothing usable, hung (20 s) or
+could not start inside the `bubblewrap` view.
+|Remove the stray credential (shell, managed settings, a Console login's
+saved key, an `ant` profile), or log the CLI in, then `wfc resume`. Under
+`bubblewrap`, a subscription phase also needs `WFC_BOUNDARY_AUTHENTICATION_PATH`
+to name what the CLI reads its login from.
+|The check makes no request, so an invalid or revoked key passes it and fails
+in the Hop.
+
+|A mixed Run (a `subscription` phase and an `api_key` phase) under `boundary:
+bubblewrap` fails before any Hop with `execution boundary selected but no
+provider authentication location is configured`
+|The `subscription` phase needs `WFC_BOUNDARY_AUTHENTICATION_PATH`, the
+subscription credential bound read-only in its view. Observed in the
+qualification: the `api_key` phase needs only `WFC_ANTHROPIC_API_KEY_FILE`,
+and a Run whose phases are all `api_key` needs no authentication path.
+|Export `WFC_BOUNDARY_AUTHENTICATION_PATH` in the launch shell, then launch
+again (the refusal came before any Hop); see
+link:{operator-docs}/operator_manual/ch03_running/04_api_billing.adoc#api-billing-mixed[mixed
+Runs].
+|Nothing was started or charged.
+
+|The archive refuses (`archive_refused`) because the Evidence repository's
+`.gitignore` does not exclude the raw-retention paths
+|The Evidence repository was built by hand without the managed raw-retention
+block of `.gitignore` that `wfc init` writes (observed in the qualification).
+|Run `wfc init` against the repository (or add the managed block), then
+archive again with `wfc archive`.
+|Not specific to API billing; the archive carries the billing records.
+
+|`wfc archive` refuses with `privacy guard refused the archive: PATH contains
+an Anthropic-key-shaped string` or `PATH still names an API key file`
+|A copied raw file holds a string with the shape of an Anthropic key
+(`sk-ant-` and at least 20 key characters), or an `api_key` invocation ended
+before WFC redacted its retained Claude settings.
+|Inspect the named file. Remove the leaked string, or replace the key path in
+the settings by `<WFC_ANTHROPIC_API_KEY_FILE>`, then archive again.
+|Provider tails are redacted before WFC persists them, with the count recorded
+as `key_shapes_redacted`; the guard is the backstop for everything else.
+
 |After a Hop, an authorized new file is missing and a note reads
 `execution boundary: authorized new file not created in the repository (...)`
 |The provider left something other than a single-link regular file at the
@@ -553,6 +661,63 @@ apply the existing
 link:{operator-docs}/operator_manual/ch06_recovery/01_outcomes.adoc#recovery-outcomes[recovery outcomes]
 and obtain the applicable maintainer decision and authority before any
 continuation. Keep the original Run outcome unchanged.
+
+[[failure-api-billing-stops]]
+=== API billing stops (`access: api_key`)
+
+For an `api_key` invocation that ends in an error result, the bounded
+provider diagnostics (the `diagnostics` list of the invocation diagnostics
+artifact) carry one sentence beginning `API billing stop:` that names the
+stop. It is read from the CLI's structured result (`subtype`,
+`terminal_reason`, `api_error_status`) and the bounded start of its `result`
+and `errors` text, and is fixed wording: it never repeats provider text, a
+credential or a path. There is no new failure class: the Hop is charged and
+the Run stops as for any provider failure, and recovery is the existing
+`wfc resume` or a successor
+(link:{operator-docs}/operator_manual/ch06_recovery/01_outcomes.adoc#recovery-outcomes[recovery
+outcomes]).
+
+[cols="3,4,4",options="header"]
+|===
+|Diagnostic names |Meaning |What to do
+
+|the per-invocation cap was reached (`error_max_budget_usd`, `budget_exhausted`)
+|The CLI stopped at its own *estimate* of the configured `max_budget_usd`. The
+sentence names the cap and, when the estimate is above it, the overshoot as an
+estimate (the CLI stops after the turn that crossed the cap). The Hop is
+charged, the usage is recorded from the CLI's `modelUsage`, and the Hop is not
+a success.
+|Raise `max_budget_usd` for the phase (a new authorization) or narrow the
+task; the Console workspace limit is the real budget.
+
+|credit exhausted (`Credit balance too low`)
+|The Console's prepaid credit is at zero.
+|Add credit, or raise the limit, in the Console; then continue.
+
+|a spend limit or tier cap was reached (`enforced_spend_limit_reached`)
+|The Console workspace's or organization's spend limit, or the account's tier
+cap, was reached (HTTP 400 or 429).
+|Raise the limit in the Console or wait for its reset; then continue.
+
+|the API key was rejected (HTTP 401), or the key helper failed
+(`Your apiKeyHelper script is failing`)
+|The key is invalid or revoked, or the helper could not read the key file
+(removed, unreadable). The pre-dispatch check makes no request and cannot see a
+revoked key.
+|Replace the key or restore the file named by `WFC_ANTHROPIC_API_KEY_FILE`;
+then continue.
+
+|rate limit or overload (HTTP 429 or 529)
+|The provider refused after the CLI's own retries (it retries by default up to
+ten times; the Hop timeout bounds the wait).
+|Wait; then continue. WFC sets no retry watchdog and no fallback model.
+|===
+
+A Hop that timed out has no result to read, so none of these is named; its
+usage is unknown and the audit names it `billed_usage_unmeasured`
+(link:{operator-docs}/operator_manual/ch03_running/04_api_billing.adoc#api-billing-unmeasured[Running
+Claude on API billing]). Subscription Hops keep their existing diagnostics;
+the usage-limit failure above is the subscription form.
 
 [[provider-persistence-limits]]
 === Provider diagnostics and what was not persisted

@@ -151,7 +151,12 @@ reaches the provider process. In this order:
 . for Claude only, the operator's `WFC_CLAUDE_EXTRA_ENV_NAMES`
   (comma-separated names read once when the adapter is constructed, values
   read at launch; a name outside `[A-Za-z_][A-Za-z0-9_]*`, a `CLAUDE_CODE_*`
-  name or a scratch variable is refused);
+  name or a scratch variable is refused, and so, by name with the reason and
+  the remedy, is every Claude credential selector -- `ANTHROPIC_*` and
+  `CLAUDE_CONFIG_DIR` -- and every `WFC_ANTHROPIC_*` name, by
+  `resource_plan.refuse_claude_extra_environment_selectors`; the dispatch
+  frame and the Front Door's pre-launch check apply it before anything is
+  created or any Hop is charged);
 . the consumer part (slice S6, <<development-resources>>), only when the
   executing phase receives a development declaration: its `shared` values,
   resolved and equal to the launch environment's, then its `agent_only`
@@ -190,16 +195,218 @@ The code-owned reserved-name table (`RESERVED_ENVIRONMENT_NAMES`, with
 `validate_name`, `is_reserved` and the grammar `[A-Z][A-Z0-9_]*`) names
 what a consumer declaration may never use: `PATH`, `HOME`, `TMPDIR`, `TMP`,
 `TEMP`; the Runtime's control families `WFC_BOUNDARY_*`, `WFC_CLAUDE_*`,
-`WFC_PREPARE_*`, `WFC_WORK_AREA_*`; the provider-owned families
-`CLAUDE_CODE_*` and `CODEX_*`; and loader, runtime and shell injection names
+`WFC_PREPARE_*`, `WFC_WORK_AREA_*`, `WFC_ANTHROPIC_*`; the provider-owned
+families `CLAUDE_CODE_*`, `ANTHROPIC_*` and `CODEX_*` and the provider-owned
+name `CLAUDE_CONFIG_DIR`; and loader, runtime and shell injection names
 (`LD_*`, `DYLD_*`, `GCONV_PATH`, `NODE_OPTIONS`, `BASH_ENV`, `ENV`,
 `BASH_FUNC_*`, `SHELLOPTS`, `BASHOPTS`, `PERL5OPT`, `RUBYOPT`,
 `JAVA_TOOL_OPTIONS`). The whole `WFC_*` prefix is not reserved, so
-`WFC_TEST_INPUTS` and `WFC_TEST_PROFILE` stay declarable. Since S6 the
+`WFC_TEST_INPUTS` and `WFC_TEST_PROFILE` stay declarable. Matching is
+case-sensitive, like the environment, and a family reserves its prefix only
+(`ANTHROPIC_`, so `ANTHROPIC` and `MY_ANTHROPIC_X` are ordinary names).
+`ANTHROPIC_*` and `CLAUDE_CONFIG_DIR` are the Claude CLI's credential
+selectors (an API key, a bearer token, a profile, an endpoint, another
+credential store): they decide the billing path of a Run, so they are
+provider-owned by `claude_cli` and `credential_selector_entry` names them;
+the owning adapter's own declaration stays possible (still subject to the
+credential-class rule), a consumer's and the operator's never is, and another
+adapter's is refused by name. `WFC_ANTHROPIC_*` is Runtime control, reserved
+for the API-access path of
+link:{tech-docs}/backlog/FTR-WFC-ANTHROPIC-API-ADAPTER.adoc[the Anthropic API adapter record]
+(its one member in use is `WFC_ANTHROPIC_API_KEY_FILE`, <<provider-access>>).
+Neither adapter's composition copies any of them from the launch
+environment. Since S6 the
 Consumer Config's `development_environment` parser applies the table to every
 consumer name, and refuses credential-class names as well. The evidence
 environment is unaffected: it stays a snapshot of the Coordinator's own
 environment, and the composition only reads its input.
+
+[[provider-access]]
+=== Provider access of a Claude phase: subscription or API key
+
+Slices S2 and S3 of
+link:{tech-docs}/backlog/FTR-WFC-ANTHROPIC-API-ADAPTER.adoc[the Anthropic API
+adapter record] add a per-phase billing path to the existing `claude_cli`
+adapter, in both boundary modes (S4 added the usage and cost accounting, S5
+the live qualification and the documentation close-out); the deterministic
+decisions live in `api_access`, the effects at the existing boundaries.
+The operator-facing guide is
+link:{tech-docs}/operator_manual/ch03_running/04_api_billing.adoc[Running Claude
+on API billing].
+
+* *Binding.* `ExecutionBinding` carries `access` (`subscription`, the default,
+  or `api_key`) and `max_budget_usd`, the exact decimal text of the
+  per-invocation cap. `frontdoor.config.resolve_execution` layers both like
+  the other fields; an unnamed `access` is `subscription` with the source
+  `wfc:default`. `api_access.check_access_selection` refuses a missing cap for
+  `api_key`, a cap for `subscription` and `api_key` with `codex_cli`; both
+  boundary modes admit `api_key` (S3). The envelope parser applies the
+  same rules to a hand-authored envelope, and the dispatch frame re-checks
+  them. Both keys enter a format-2 phase binding only for `api_key`
+  (`serialization.execution_binding_to_data`, also used for the Run plan's
+  `phase_bindings`), so an all-subscription envelope and plan keep their bytes.
+* *Key file.* The dispatch frame (`operator._admitted_api_key_file`) and the
+  Front Door's pre-launch check read `WFC_ANTHROPIC_API_KEY_FILE` once and
+  admit the file by `lstat` facts alone (`api_access.admit_api_key_file`):
+  absolute, normalized and canonical, a regular file owned by the effective
+  user with no group or other bits and owner-readable, outside every location
+  of `execution_launcher.development_resource_locations` (repository, Run
+  state, provider channel, Coordinator `TMPDIR`, work-area roots, prepared
+  launch-environment file, the dispatch frame's subscription credential path
+  when set) and every development resource. The file is never
+  opened; the refusal names the variable, never the path.
+* *The credential under `bubblewrap` (S3).* The dispatch frame derives the
+  grant with `operator._invocation_credential`: for an `api_key` phase the
+  admitted key file is the grant's one `readable_host_paths` entry, in place
+  of `WFC_BOUNDARY_AUTHENTICATION_PATH`, which is then neither needed nor
+  bound; for a `subscription` phase nothing changes. The existing
+  authentication-path mechanism binds it read-only at its own canonical path
+  (`execution_boundary.build_argv`), so the helper's path resolves in the
+  view, and `execution_boundary.validate` applies the existing checks of that
+  mount kind (outside the repository, the system roots and the generated
+  system view, disjoint from the provider channel, the work area, every
+  provider-executable path and every development resource). The frame's
+  refusal of such a validation names `api_access.REDACTED_KEY_FILE` instead
+  of the path. `resource_plan.resolve_resource_plan` describes it as the
+  invocation's `ResourceClass.CREDENTIAL`, never a development resource and
+  never in an environment (I-5). The adapter refuses, before anything is
+  written or started, an `api_key` launch under `bubblewrap` whose grant
+  binds anything but exactly its key file. Everything else of the view, the
+  composed environment and `HOME` is the subscription launch's; the launch
+  golden holds both entries.
+* *Launch.* For `api_key` the adapter adds `--max-budget-usd CAP` before the
+  prompt and, to the generated settings, `apiKeyHelper` (`cat -- PATH`,
+  shell-quoted), the path in `sandbox.filesystem.denyRead` and a
+  `sandbox.credentials.files` entry with `mode: deny`. No `--bare`, no other
+  flag, tool or environment change; nothing of the access enters the composed
+  environment. After the provider exits, the retained settings in the provider
+  channel are rewritten with `api_access.REDACTED_KEY_FILE` in place of the
+  path. The launch golden holds the entry (`api_key` section).
+* *Effective authentication (D5(a)).* With `check_authentication` (set by the
+  dispatch frame for every Claude Hop) or for any `api_key` adapter,
+  `ClaudeCliAdapter.execute` runs `EXECUTABLE --restricted --settings SETTINGS
+  auth status --json` before the provider starts, 20 s timeout, through the
+  provider's own launch plan (`ClaudeCliAdapter._launch_plan`, the one
+  construction of both calls): the same grant -- under `bubblewrap` the same
+  view, with its own started-signal pipe -- working directory, composed
+  environment and generated settings; only the command differs. A staged
+  view the probe used is dropped with `execution_launcher.discard`, never
+  carried back. It judges the output by the two-field rule
+  (`api_access.evaluate_authentication`):
+  `api_key` needs `authMethod == api_key_helper` and `apiKeySource ==
+  apiKeyHelper`, `subscription` needs `authMethod == claude.ai`. A mismatch,
+  unparsable output, a non-zero exit, a timeout or a `bwrap` that failed
+  before the command ran (no `exit-code` status) raises
+  `ClaudeAuthenticationRefused`, a `ClaudeCliError` and so an
+  `ExecutionNotStartedError`: the dispatch marker is retired and no Hop is
+  charged. Under `bubblewrap` the probe adds one short process per Claude Hop
+  for `subscription` phases too; the provider's launch is unchanged.
+* *Records.* The adapter hands each check to an observer the dispatch frame
+  supplies, which appends one record per Claude invocation to the Run's
+  `provider-access.json` (phase, adapter, boundary, intended access, for
+  `api_key` the cap and `key_file: admitted`, and the expected and found enum
+  values; unknown values become `unrecognized`). `wfc archive` copies it,
+  `frontdoor.audit` projects it as the optional top-level `access` section,
+  and `wfc report` prints one `access` line per Hop. The legacy execution
+  evidence of an `api_key` Hop carries `access` and `max_budget_usd`; a
+  subscription Hop's keeps its previous keys.
+* *Key shapes.* `operator._write_invocation_diagnostics` replaces every
+  `api_access.KEY_SHAPE` match (`sk-ant-` and at least 20 key characters) in
+  the persisted stdout and stderr tails by a fixed marker and records the
+  count as `key_shapes_redacted`. `frontdoor.audit._guard_raw_credentials`
+  refuses an archive whose copied files still contain such a shape or whose
+  retained Claude settings still name a key file.
+* *Usage record (S4).* `model.UsageRecord` and its per-model `ModelUsage`
+  carry each figure as a non-negative integer or `None` (never zero-filled)
+  and, additively and each `None` when not reported: `access` (the billing
+  path of every figure), `server_tool_requests` (`ServerToolRequests`:
+  `web_search`, `web_fetch`), `cache_creation_5m_tokens` and
+  `cache_creation_1h_tokens`, `turns` (informational) and, for an `api_key`
+  record only, the provider's own `estimated_cost_usd` and `cost_basis` (a
+  short lowercase identifier, observed `list`; never computed by WFC). The
+  Claude adapter's `_usage_from_wrapper_stdout(stdout, access)` reads the
+  headline figures as the sums over `modelUsage` when it is present (a figure
+  is summed only when every entry reports it, else it comes from `usage`, and
+  stays unknown when `usage` carries no positive token count while
+  `modelUsage` has entries -- the zeros of a budget stop are not a
+  measurement), reads error results as well, stamps `access` and reads the
+  CLI's `total_cost_usd`, `costUSD` and `costBasis` for `api_key` only. A
+  result without usage fields, or none at all (a timeout), is coverage `none`
+  with the access stamped. `serialization.usage_record_to_data` writes the
+  S4 keys only when reported and the estimate only for `api_key`, so a record
+  without them keeps its bytes; `usage.json` stays schema 1.
+  `frontdoor.audit` projects them allow-listed and only when present, derives
+  each Hop's access from its record, else from `provider-access.json`, and
+  adds `usage.by_access` (token figures per access mode, `unspecified` for a
+  Hop naming none; the `api_key` entry carries the estimate total, an exact
+  decimal sum with `lower_bound`, `basis` and `access`), the estimate of its
+  `api_key` Hops in `by_role` and `by_model`, and the limit
+  `billed_usage_unmeasured` with `usage.billed_usage_unmeasured_hops` for an
+  `api_key` Hop of coverage `none`. The Run-wide `totals` never carry an
+  estimate; estimates of different modes are never added. `wfc report`
+  prints them labelled "estimate".
+* *Billing-stop diagnostics (S4).* For `api_key` only, the adapter appends
+  `api_access.billing_stop_diagnostic`'s fixed sentence to the outcome's
+  diagnostics when the CLI's structured result is an error result naming a
+  reached cap (`error_max_budget_usd`/`budget_exhausted`, with the configured
+  cap and the estimated overshoot), exhausted credit, a spend limit or tier
+  cap, a rejected key or failing helper, or a rate limit or overload. No
+  provider text is echoed, no recovery class is added, and the key file's path
+  is replaced in the returned stdout and stderr tails.
+
+* *Two corrections to reported numbers (S4).* The headline token figures of a
+  Claude invocation are the sums over `modelUsage` when it is present (they
+  count internal calls the top-level `usage` omits), for `subscription`
+  Hops as well, and usage is read from error results, where a stop at the
+  per-invocation cap has an all-zero `usage` next to a `modelUsage` with the
+  real figures. Archives written before the change are not rewritten.
+* *Credential handling.* The key is never read, held, logged or recorded by
+  WFC: only the path of the key file (from `WFC_ANTHROPIC_API_KEY_FILE`, read
+  once per Hop) and its `lstat` metadata are used; the path appears in the
+  generated settings of the invocation and, after the provider exits, is
+  replaced by `api_access.REDACTED_KEY_FILE` in the retained settings and in
+  the persisted tails; key-shaped strings are redacted by shape. Which agent
+  commands can read the file is the provider sandbox's matter, not a WFC
+  filesystem boundary (see below).
+* *New limit code.* `billed_usage_unmeasured` (with
+  `usage.billed_usage_unmeasured_hops`), for an `api_key` Hop of coverage
+  `none`: a Hop timeout ends the CLI with `SIGTERM` and no result, so the
+  invocation may have incurred cost of unknown amount and actual billing, and its
+  usage is unknown.
+
+*Observed behaviour and accepted limitations.* The operator ran the
+implemented path live on Claude Code `2.1.322` (operator-reported, one run per
+row; recorded in the L1 to L3 records linked from
+link:{tech-docs}/backlog/FTR-WFC-ANTHROPIC-API-ADAPTER.adoc[the record]).
+Observed: the helper outranks the subscription login and a failing helper does
+not fall back to it; the helper works under the generated settings under
+`direct`, and under `bubblewrap` the real CLI starts in the view without the
+subscription credential, reads the key file there and completes a Hop; the
+probe `auth status` matched through the generated settings *file* in both
+modes, and for a subscription phase under `bubblewrap` in a complete mixed
+Run; `--max-budget-usd` stops an invocation after the turn that crossed the
+cap (an overshoot: a cap of USD 0.001 ended at about USD 0.0019, with
+`subtype: error_max_budget_usd`); a Hop timeout ends the CLI with `SIGTERM`
+and no result (an experiment with another signal order was inconclusive, so
+the order is unchanged); complete `api_key` and mixed Runs ran end to end with
+the gates, review, archive and report; no `ANTHROPIC_*` variable reached the
+provider, the subscription credential directory was not in the `bubblewrap`
+view, and a command reading the key file was denied in both boundary modes, by
+the provider's own permission layer under `direct` (a host-level read path is
+not removed by WFC there); scans of about 4,000 and 4,200 files found neither
+the key nor a key-shaped string. The accepted limitations: this is one CLI
+version, and others are unqualified; the isolation is as observed for one
+command and the environment, not shown for other read paths, adversarial
+agents or `/proc/self/environ` (denied by the provider before it ran, so
+untested), and which generated setting caused the denial is not isolated; the
+view guarantees only the absence of everything undeclared; `max_budget_usd`
+is an estimate-based per-invocation stop, no Run budget, and a Console
+limit is the only server-side spend control (its enforcement not tested here, no hard cap claimed); usage of a timed-out invocation is unmeasured; the
+estimate is the CLI's list-price estimate, printed unrounded by the report (a
+known cosmetic defect), and not reconciled with the Console's bill when
+recorded; credit coverage of the key is unsettled. Layer 2
+(`tests/integration/test_api_key_bwrap.py`) shows the mechanics with a
+stand-in, never the real CLI.
 
 [[work-areas]]
 === Per-invocation work areas

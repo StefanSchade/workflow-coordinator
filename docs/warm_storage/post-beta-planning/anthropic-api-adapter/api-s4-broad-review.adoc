@@ -1,0 +1,223 @@
+= Anthropic API adapter slice S4 -- independent broad review
+
+Independent review of slice S4 (usage and cost accounting for API-billed
+Hops) as committed in `f78b2ad8` (`WI-API-S4-001` `H001`) with the operator's
+anchor rename `32361d9c`, and left unchanged by the successor Worker Hop
+`WI-API-S4-003` `H001`. The review measures the candidate against the
+successor Commission task, the slice S4 entry, the sections "Usage and cost
+accounting", "Limiting billable executions" and the failure-mode table, and D6(a) of
+link:../../../backlog/FTR-WFC-ANTHROPIC-API-ADAPTER.adoc[FTR-WFC-ANTHROPIC-API-ADAPTER],
+and the operator records link:l1-live-check-results.adoc[L1] and
+link:l2-live-qualification-results.adoc[L2]. This record changes no product
+code, no test and none of the reviewed documents.
+
+WorkItem:: `WI-API-S4-003` (successor of `WI-API-S4-001`)
+Run:: `RUN-9e7aed00e31940eb99978971ed63bda3`
+Hop recorded here:: `H002` (broad review)
+Invocation:: `INV-5f296de0c4414cd88a8f3402703c090a`
+Review base HEAD:: `2376719479eaf7bbfec89164d752d2dc7bc7e373`
+Under review:: the whole product of the slice against its pre-slice baseline
+`9494af41`: 22 files in `f78b2ad8` plus the two-line anchor rename in
+`32361d9c`. Source: `model.py`, `claude_adapter.py`, `api_access.py`,
+`serialization.py`, `frontdoor/audit.py`, `frontdoor/report.py`, the skill
+reference `stops-and-evidence.md`. Tests: the new
+`test_claude_usage_extraction_s4.py`, `test_claude_api_usage_execute_s4.py`
+and `test_audit_usage_accounting_s4.py`; deliberate updates to
+`test_claude_adapter_usage.py`, `test_usage_model.py`,
+`test_usage_persistence.py` and `tests/fixtures/bp6/archive_builder.py`.
+Documentation: the Operator Manual (`04_api_billing`, `02_failure_modes`,
+`01_quickstart`, `01_operating_pattern`), the technical model
+(`04_persistence_adapters`), the release notes, the FTR and its `_open.adoc`
+card.
+Authority:: informative. This is a review record, not a contract. Finding
+state is dispositioned by the Coordinator; the labels N1 to N5 below are
+non-blocking observations of this record, not Finding identifiers.
+
+[[h002]]
+== Verdict -- `H002`, broad review: accept
+
+*Accept.* No blocking Finding. Every acceptance criterion of the task is met
+by the code and tests as read. The headline Claude figures are the
+`modelUsage` sums, and the L2 budget-stop shape no longer produces complete
+zeros. A figure that is not reported stays `None`. The estimate is the CLI's
+own, recorded for `api_key` only and dropped again at serialization and at
+audit projection for any other access. Estimates are labelled and never added
+across modes. The billing stops are fixed sentences and carry no credential or
+path. `billed_usage_unmeasured` is named for an `api_key` Hop of coverage
+`none`. The signal order is unchanged. The existing tests were changed only
+for the two announced corrections. The documentation, release notes and FTR
+are in step. S5 is not started.
+
+*Evidence limitation, stated plainly:* this Hop ran no Python, no test and no
+lint (the Commission's bytecode rule; nothing here needed it). Everything
+below comes from reading the diff, the tests, the fixtures and the L1/L2
+records. Untrusted observation: the worktree's `.pytest_cache`, written by
+the operator's preparation run between `32361d9c` and the Commission commit
+and before this Hop, records 3,983 node IDs, including the S4 tests, and has
+no `lastfailed` file. The ignored `__pycache__`, `.pytest_cache` and
+`.ruff_cache` directories predate this Hop, which created none. The
+Coordinator's `lint`, `docs-render` and full-suite gates are the
+authoritative evidence.
+
+[[acceptance]]
+== Acceptance criteria, one by one
+
+Usage record and `usage.json` additions::
+`UsageRecord` gains `access`, `server_tool_requests` (`ServerToolRequests`:
+`web_search`, `web_fetch`), `cache_creation_5m_tokens`,
+`cache_creation_1h_tokens`, `turns`, `estimated_cost_usd` and `cost_basis`.
+`ModelUsage` gains the same per-model figures except `access` and `turns`.
+All default to `None`. `usage_record_to_data` writes an S4 key only when it
+is reported, and the estimate keys only when `access == "api_key"`, so a
+record without them keeps its earlier bytes and `usage.json` stays schema 1.
+`coerce_cost_usd` rejects bools, NaN, infinity, negatives and implausible
+values, and `coerce_cost_basis` keeps only a short lowercase identifier, so
+no provider free text reaches the record.
+
+Extraction: the two corrections::
+`_headline_figures` sums a figure over `modelUsage` when every entry reports
+it. Otherwise the figure comes from `usage`, unless `usage` carries no
+positive token count while `modelUsage` has entries. That is the budget-stop
+shape, where the figure stays `None` instead of becoming a measured zero.
+`_usage_from_wrapper_stdout` is still not gated on `subtype`/`is_error`, so
+error results are read. A result with no usage fields gives `None` and
+coverage `none`, and unknown fields are ignored. An unparseable or empty
+stdout (a timeout) gives `NO_USAGE_REPORTED` with the access stamped. The
+L1 helper-failure shape (empty `modelUsage`, zero `usage`, cost 0) keeps the
+CLI's reported zeros, which is correct because no request was made. The
+real-sample fixture gives the same figures as before because its `usage` and
+`modelUsage` agree.
+
+Estimate for `api_key` only (D6(a))::
+`total_cost_usd` and the per-model `costUSD`/`costBasis` are read only when
+`access == ACCESS_API_KEY`. The invocation's basis is the one basis all
+entries share, else `None`. Nothing is summed or priced by WFC; a missing
+`total_cost_usd` stays unknown (tested). The guard is repeated at
+serialization (`_without_unreported`) and at audit projection
+(`_usage_additions`), so a hand-edited subscription record cannot carry an
+estimate into `audit.json` (tested).
+
+Aggregation and report::
+`_build_usage_section` adds `by_access` (`subscription`, `api_key`, and
+`unspecified` for a Hop naming none) only when some Hop names its access, so
+older archives reproject byte-identically. A Hop's access is taken from its
+record, else from `provider-access.json`. `_estimate_figure` sums only the
+`api_key` records, as exact decimals, with `lower_bound`, `basis` and
+`access: api_key`. `totals` never carries an estimate. `by_role` and
+`by_model` carry the estimate of their `api_key` Hops only, so the
+implementation-to-assurance ratio is derivable from `by_role`. `wfc report`
+renders `estimate USD x (api_key Hops only, basis)` beside every cost figure
+in plain decimal notation, adds the note that the billed cost is the
+Console's, and prints a `usage mode` line per access mode. The Commission
+sum across archives is documented with a `jq` recipe and the lower-bound
+rule.
+
+Billing-stop diagnostics::
+`billing_stop_diagnostic` acts only on an error result of an `api_key`
+invocation. It checks the cap first (`error_max_budget_usd`/`budget_exhausted`,
+naming the configured cap and the overshoot as an estimate), then credit,
+spend or tier limit, helper failure, 401, and 429/529. It matches a bounded
+prefix of `result`/`errors` and returns a fixed sentence that never echoes
+provider text. The adapter appends it to the existing diagnostics. The
+outcome, the failure class and recovery are unchanged. The key file path is
+replaced by `<WFC_ANTHROPIC_API_KEY_FILE>` in both persisted tails. This is
+tested with the L1 stderr shape and a stdout that names the path.
+
+`billed_usage_unmeasured`::
+The audit names the limit, and lists the Hop in
+`usage.billed_usage_unmeasured_hops`, for an `api_key` Hop whose persisted
+record has coverage `none`. A subscription Hop keeps today's limits (tested).
+`wfc report` prints the Hop with the statement that it was billed but its
+usage is unknown, even when no Hop reported any usage. The timeout path still
+sends `SIGTERM`, then `SIGKILL` after 3 s. The execute test asserts return
+code `-15` with a stand-in that sleeps past the timeout.
+
+Tests::
+Every case of the task's list has a deterministic Layer 1 test with
+synthetic JSON or a scripted stand-in that never contacts anything: success
+with cost, the L2 budget stop written from the observed field list, error
+results with and without usage, unknown fields, no usage fields, timeout for
+both access modes, mixed models, the 5 m/1 h split, server-tool requests,
+estimate for `api_key` only, no zero-fill, aggregation per role, model and
+access, estimates never summed across modes, archive compatibility, report
+text per case, and no credential or key path. No file under
+`tests/fixtures/provider_usage/` changed. Four earlier fixture-based tests
+now strip `modelUsage` through `_read_without_model_usage`, so they still
+test the defensive parsing of `usage`. Each has a companion test that shows
+the correction with `modelUsage` kept. The monetary-name test is relaxed
+for exactly the two estimate fields. These are the announced corrections
+and nothing else. `test_no_monetary_field_is_ever_projected` and the
+fake-provider end-to-end expectations (Codex events, no access) are
+untouched and still hold by reading.
+
+Documentation in step::
+The API billing page has the three kinds of figure, the field table, how the
+figures are read (both corrections, with the L2 observation), how to read
+`audit.json` and the report, the Commission sum, the timeout decision, the
+billing stops and the spend-limiting means. The failure-modes page has a
+billing-stop table with what to do. The quickstart and the Level-1 page no
+longer say "no monetary field" without qualification. The technical model
+describes the record contract, the extraction rules and the projection. The
+release notes call out both corrections, including the subscription Hops,
+and the new fields. The FTR marks S4 implemented with the two L2-based
+decisions and records the timeout decision in the failure-mode row. The
+`_open.adoc` card reads "awaiting independent review". The skill sentence
+keeps its word count ("never a price" becomes "never the bill").
+
+Scope and withheld authority::
+No change to `.wfc/`, `pyproject.toml`, workflows, the provider port, the Hop
+journal, recovery classes or the signal order. No new dependency. No real
+CLI, API call or credential in any test. Nothing of S5 is started.
+
+[[simplicity]]
+== Simplicity and maintainability
+
+The extraction is table-driven (`_HEADLINE_FIGURES`, one row per figure with
+its `modelUsage` key and its `usage` path), so the per-model projection, the
+sum and the fallback share one list instead of three parallel code paths. The
+estimate guard appears three times (extraction, serialization, projection).
+That is deliberate defence at the persistence seam, as the usage slice did
+for its allow-list, and each guard is one condition. The additive
+"absent when not reported" rule keeps every older archive byte-identical
+without a schema bump. I see no materially simpler design with the same
+guarantees.
+
+[[observations]]
+== Non-blocking observations
+
+N1 -- Mixed sources inside one record::
+A figure that `modelUsage` does not report for every entry comes from
+`usage`. The observed CLI reports the 5 m/1 h split and `webSearchRequests`
+per model, but not web fetch requests, so `web_fetch` comes from `usage`
+(main-loop calls only) while the token figures are `modelUsage` sums. The
+same holds for any figure a future CLI version drops from one entry. The rule
+is documented ("a figure that not every model entry reports comes from
+`usage`"), and no figure is invented, so this is acceptable. An operator
+should not expect every figure of one record to cover exactly the same set
+of calls.
+
+N2 -- An engine killed mid-invocation is not named `billed_usage_unmeasured`::
+The limit requires a persisted usage record with coverage `none`. A
+crash-recovery replay persists none (`_persist_usage_record` is a no-op
+without a fresh outcome), so an `api_key` Hop whose engine was killed while
+the provider ran, and kept spending under `direct`, shows up only as
+`usage_not_reported`/`usage_partially_reported`. `provider-access.json` alone
+cannot tell such a Hop from a probe refusal that started nothing, so naming
+it would need a further dispatch fact. The task's cases (timeout, killed
+provider child, no result) all yield an outcome and are covered. A later
+slice could cross-check `dispatch.json`, or the API billing page could say
+that an engine crash is not covered by this limit.
+
+N3 -- Text heuristics in the billing classifier::
+"spend limit", "rate limit" and "overloaded" are substring matches on the
+bounded error text of an error result. A misclassification would change only
+the wording of one diagnostic sentence, never the outcome or the recovery.
+This is proportionate.
+
+N4 -- Reasoning tokens of subscription Hops::
+With `thinkingTokens` in the observed `modelUsage`, `reasoning_output_tokens`
+now comes from the per-model sum. The release notes list "reasoning" among
+the corrected headline figures, so this is announced.
+
+N5 -- Evidence limitation::
+See the verdict: this Hop ran no test or lint.

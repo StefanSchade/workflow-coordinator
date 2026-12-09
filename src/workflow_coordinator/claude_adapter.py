@@ -14,8 +14,20 @@ import subprocess
 import tempfile  # noqa: F401
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import ClassVar, Mapping
+from typing import Callable, ClassVar, Mapping
 
+from .api_access import (
+    ACCESS_API_KEY,
+    ACCESS_SUBSCRIPTION,
+    AUTHENTICATION_PROBE_TIMEOUT_SECONDS,
+    AuthenticationCheck,
+    api_key_settings,
+    billing_stop_diagnostic,
+    evaluate_authentication,
+    max_budget_usd_value,
+    redact_key_file,
+    redact_key_file_path,
+)
 from .adapter import (
     ROUTING_RESULT_ENVELOPE_CONTRACT,
     AgentExecutionOutcome,
@@ -29,9 +41,11 @@ from .execution_launcher import (
     WORK_AREA_SHORT_ROOT,
     BoundaryGrant,
     LaunchPlan,
+    StartedSignal,
     close_started_signal_write_end,
     create_work_area,
     direct_grant,
+    discard,
     finish,
     open_started_signal,
     prepare,
@@ -44,8 +58,11 @@ from .model import (
     ModelUsage,
     NO_USAGE_REPORTED,
     ResultContractKind,
+    ServerToolRequests,
     UsageRecord,
     admits_result_contract_version,
+    coerce_cost_basis,
+    coerce_cost_usd,
     coerce_token_count,
     usage_coverage_for,
 )
@@ -63,6 +80,11 @@ from .structured_result_schema import structured_result_envelope_schema
 
 class ClaudeCliError(ExecutionNotStartedError, RuntimeError):
     """A local pre-launch Claude setup or launch failure."""
+
+
+class ClaudeAuthenticationRefused(ClaudeCliError):
+    """The pre-dispatch probe found an effective authentication method that
+    does not match the phase's access; the provider never started."""
 
 
 _TOOLS = "Read,Glob,Grep,Edit,Write,Bash,WebFetch,WebSearch"
@@ -144,9 +166,43 @@ def _bounded(value: str, limit: int = 16_384) -> str:
     return value[-limit:]
 
 
-def _claude_model_usage(model_usage: object) -> tuple[ModelUsage, ...]:
+# The figures summed over ``modelUsage`` and read from ``usage``, by the name
+# a ``UsageRecord`` gives them: (name, ``modelUsage`` key, path inside ``usage``).
+_HEADLINE_FIGURES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("input_tokens", "inputTokens", ("input_tokens",)),
+    ("output_tokens", "outputTokens", ("output_tokens",)),
+    ("cache_read_tokens", "cacheReadInputTokens", ("cache_read_input_tokens",)),
+    ("cache_creation_tokens", "cacheCreationInputTokens", ("cache_creation_input_tokens",)),
+    ("reasoning_output_tokens", "thinkingTokens", ("output_tokens_details", "thinking_tokens")),
+    ("cache_creation_5m_tokens", "cacheCreationEphemeral5mInputTokens",
+     ("cache_creation", "ephemeral_5m_input_tokens")),
+    ("cache_creation_1h_tokens", "cacheCreationEphemeral1hInputTokens",
+     ("cache_creation", "ephemeral_1h_input_tokens")),
+    ("web_search", "webSearchRequests", ("server_tool_use", "web_search_requests")),
+    ("web_fetch", "webFetchRequests", ("server_tool_use", "web_fetch_requests")),
+)
+# The token figures whose presence shows that ``usage`` carries real counts.
+_USAGE_TOKEN_FIGURES = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens")
+
+
+def _server_tool_requests(figures: Mapping[str, int | None]) -> ServerToolRequests | None:
+    web_search, web_fetch = figures.get("web_search"), figures.get("web_fetch")
+    return None if web_search is None and web_fetch is None else ServerToolRequests(web_search, web_fetch)
+
+
+def _nested(mapping: object, path: tuple[str, ...]) -> object:
+    for key in path:
+        if not isinstance(mapping, dict):
+            return None
+        mapping = mapping.get(key)
+    return mapping
+
+
+def _claude_model_usage(model_usage: object, *, estimate: bool = False) -> tuple[ModelUsage, ...]:
     """Project Claude's ``modelUsage`` (keyed by model id) defensively; an
-    entry whose own shape is wrong is skipped, never raised."""
+    entry whose own shape is wrong is skipped, never raised. ``estimate``
+    (an ``api_key`` invocation) also carries the CLI's own ``costUSD`` and
+    ``costBasis``."""
 
     if not isinstance(model_usage, dict):
         return ()
@@ -154,58 +210,115 @@ def _claude_model_usage(model_usage: object) -> tuple[ModelUsage, ...]:
     for model_id, raw_entry in model_usage.items():
         if not isinstance(model_id, str) or not model_id or not isinstance(raw_entry, dict):
             continue
+        figures = {name: coerce_token_count(raw_entry.get(key)) for name, key, _ in _HEADLINE_FIGURES}
         entries.append(
             ModelUsage(
                 model=model_id,
-                input_tokens=coerce_token_count(raw_entry.get("inputTokens")),
-                output_tokens=coerce_token_count(raw_entry.get("outputTokens")),
-                cache_read_tokens=coerce_token_count(raw_entry.get("cacheReadInputTokens")),
-                cache_creation_tokens=coerce_token_count(raw_entry.get("cacheCreationInputTokens")),
-                reasoning_output_tokens=coerce_token_count(raw_entry.get("thinkingTokens")),
+                input_tokens=figures["input_tokens"],
+                output_tokens=figures["output_tokens"],
+                cache_read_tokens=figures["cache_read_tokens"],
+                cache_creation_tokens=figures["cache_creation_tokens"],
+                reasoning_output_tokens=figures["reasoning_output_tokens"],
+                cache_creation_5m_tokens=figures["cache_creation_5m_tokens"],
+                cache_creation_1h_tokens=figures["cache_creation_1h_tokens"],
+                server_tool_requests=_server_tool_requests(figures),
+                estimated_cost_usd=coerce_cost_usd(raw_entry.get("costUSD")) if estimate else None,
+                cost_basis=coerce_cost_basis(raw_entry.get("costBasis")) if estimate else None,
             )
         )
     return tuple(sorted(entries, key=lambda item: item.model))
 
 
-def _usage_from_wrapper_stdout(stdout: str) -> UsageRecord:
+def _model_figures(entry: ModelUsage) -> dict[str, int | None]:
+    figures: dict[str, int | None] = {
+        name: getattr(entry, name) for name, _, _ in _HEADLINE_FIGURES if hasattr(entry, name)
+    }
+    requests = entry.server_tool_requests
+    figures["web_search"] = None if requests is None else requests.web_search
+    figures["web_fetch"] = None if requests is None else requests.web_fetch
+    return figures
+
+
+def _headline_figures(usage: object, models: tuple[ModelUsage, ...]) -> dict[str, int | None]:
+    """The invocation's figures: the sum over ``modelUsage`` when it is
+    present (it also counts internal calls ``usage`` omits, and on a budget
+    stop it is the only one that carries the real counts), else ``usage``.
+
+    A figure is summed only when every model entry reports it. Otherwise it
+    comes from ``usage`` -- except when ``usage`` carries no positive token
+    count at all while ``modelUsage`` has entries (the budget-stop shape): its
+    zeros are then "empty", not measured, and the figure stays unknown rather
+    than becoming a complete zero."""
+
+    from_usage = {
+        name: coerce_token_count(_nested(usage, path)) for name, _, path in _HEADLINE_FIGURES
+    }
+    if not models:
+        return from_usage
+    usage_is_empty = not any(from_usage[name] for name in _USAGE_TOKEN_FIGURES)
+    from_models = [_model_figures(entry) for entry in models]
+    figures: dict[str, int | None] = {}
+    for name, _, _ in _HEADLINE_FIGURES:
+        values = [item[name] for item in from_models]
+        if all(value is not None for value in values):
+            figures[name] = sum(values)
+        else:
+            figures[name] = None if usage_is_empty else from_usage[name]
+    return figures
+
+
+def _estimate_from_wrapper(wrapper: dict, models: tuple[ModelUsage, ...]) -> tuple[float | None, str | None]:
+    """The CLI's own ``total_cost_usd`` and the one ``costBasis`` its model
+    entries share (``None`` when they differ or none is given); never a sum
+    or a price computed here."""
+
+    bases = {entry.cost_basis for entry in models if entry.cost_basis is not None}
+    return coerce_cost_usd(wrapper.get("total_cost_usd")), bases.pop() if len(bases) == 1 else None
+
+
+def _usage_from_wrapper_stdout(stdout: str, access: str | None = None) -> UsageRecord:
     """Parse Claude's token usage from the full, un-bounded wrapper stdout.
 
     Independent of ``_candidate_from_wrapper``'s success criteria: the
-    invocation's cost already occurred even when the wrapper reports failure,
-    so usage is read whenever the wrapper itself parses as a JSON object,
-    never gated on ``type``/``subtype``/``is_error``. A monetary field such
-    as ``total_cost_usd``/``costUSD`` is never read here.
+    invocation's cost already occurred even when the wrapper reports failure
+    (an error result, a budget stop), so usage is read whenever the wrapper
+    itself parses as a JSON object, never gated on ``type``/``subtype``/
+    ``is_error``. The headline figures are the sums over ``modelUsage`` when
+    it is present (`_headline_figures`). ``access`` is stamped on the record;
+    for ``api_key`` it also carries the CLI's own estimate (``total_cost_usd``,
+    per-model ``costUSD`` and ``costBasis``), never for any other access.
     """
 
+    unreported = NO_USAGE_REPORTED if access is None else replace(NO_USAGE_REPORTED, access=access)
     try:
         wrapper = json.loads(stdout)
     except (json.JSONDecodeError, ValueError, RecursionError):
-        return NO_USAGE_REPORTED
+        return unreported
     if not isinstance(wrapper, dict):
-        return NO_USAGE_REPORTED
-    usage = wrapper.get("usage")
-    input_tokens = output_tokens = cache_read_tokens = cache_creation_tokens = None
-    reasoning_output_tokens = None
-    if isinstance(usage, dict):
-        input_tokens = coerce_token_count(usage.get("input_tokens"))
-        output_tokens = coerce_token_count(usage.get("output_tokens"))
-        cache_read_tokens = coerce_token_count(usage.get("cache_read_input_tokens"))
-        cache_creation_tokens = coerce_token_count(usage.get("cache_creation_input_tokens"))
-        details = usage.get("output_tokens_details")
-        if isinstance(details, dict):
-            reasoning_output_tokens = coerce_token_count(details.get("thinking_tokens"))
+        return unreported
+    estimate = access == ACCESS_API_KEY
+    models = _claude_model_usage(wrapper.get("modelUsage"), estimate=estimate)
+    figures = _headline_figures(wrapper.get("usage"), models)
+    cost, basis = _estimate_from_wrapper(wrapper, models) if estimate else (None, None)
     return UsageRecord(
-        coverage=usage_coverage_for(input_tokens, output_tokens),
-        input_tokens=input_tokens,
-        output_tokens=output_tokens,
-        cache_read_tokens=cache_read_tokens,
-        cache_creation_tokens=cache_creation_tokens,
-        reasoning_output_tokens=reasoning_output_tokens,
+        coverage=usage_coverage_for(figures["input_tokens"], figures["output_tokens"]),
+        input_tokens=figures["input_tokens"],
+        output_tokens=figures["output_tokens"],
+        cache_read_tokens=figures["cache_read_tokens"],
+        cache_creation_tokens=figures["cache_creation_tokens"],
+        reasoning_output_tokens=figures["reasoning_output_tokens"],
         # Claude's ``input_tokens`` is reported net of both cache read and
         # cache creation (see the fixture README and the verification
         # record); never includes them the way Codex's does.
         input_includes_cache_read=False,
-        per_model=_claude_model_usage(wrapper.get("modelUsage")),
+        per_model=models,
+        access=access,
+        server_tool_requests=_server_tool_requests(figures),
+        cache_creation_5m_tokens=figures["cache_creation_5m_tokens"],
+        cache_creation_1h_tokens=figures["cache_creation_1h_tokens"],
+        turns=coerce_token_count(wrapper.get("num_turns")),
+        estimated_cost_usd=cost,
+        cost_basis=basis,
     )
 
 
@@ -233,6 +346,24 @@ class ClaudeCliAdapter:
     # modes (S7 for direct). None (the default) leaves the launch exactly as
     # before S6.
     development: DevelopmentPlan | None = None
+    # S2 and S3 of FTR-WFC-ANTHROPIC-API-ADAPTER. ``access`` is the phase's
+    # billing path; ``api_key`` adds the operator's key file (admitted by the
+    # dispatch frame from its metadata, never read here), the helper and the
+    # credential denial to the settings and ``--max-budget-usd`` to the argv.
+    # Under ``bubblewrap`` the grant must bind that key file, read-only at
+    # its own path, as its one credential (S3). The defaults leave the
+    # launch exactly as before S2.
+    access: str = ACCESS_SUBSCRIPTION
+    max_budget_usd: str | None = None
+    api_key_file: Path | None = None
+    # D5(a): run the CLI's own ``auth status --json`` for this launch, through
+    # the provider's own launch plan (under ``bubblewrap`` its view), before
+    # the provider starts and refuse a method that does not match ``access``
+    # (always on for ``api_key``; the dispatch frame turns it on for every
+    # Claude Hop). The observer receives each check, to record it per Hop.
+    check_authentication: bool = False
+    authentication_observer: Callable[[AgentExecutionRequest, AuthenticationCheck], None] | None = field(
+        default=None, compare=False)
 
     def __post_init__(self) -> None:
         validate_claude_extra_environment_names(self.extra_environment_names)
@@ -244,17 +375,95 @@ class ClaudeCliAdapter:
                 raise ValueError(f"Claude CLI {name} must be explicit and non-empty")
             if value.splitlines() != [value] or "\0" in value:
                 raise ValueError(f"Claude CLI {name} must be a single-line value")
+        if self.access == ACCESS_API_KEY:
+            max_budget_usd_value(self.max_budget_usd, context="Claude CLI max_budget_usd")
+        elif self.access != ACCESS_SUBSCRIPTION:
+            raise ValueError(f"Claude CLI access must be subscription or api_key, got: {self.access!r}")
+        elif self.max_budget_usd is not None or self.api_key_file is not None:
+            raise ValueError("Claude CLI max_budget_usd and api_key_file belong to access api_key only")
 
     def argv(
         self, request: AgentExecutionRequest, serialized_schema: str, settings: Path
     ) -> tuple[str, ...]:
+        # The cap goes to the CLI as the exact decimal text pinned in the
+        # envelope. Assumption, needs live qualification (L2): how the CLI
+        # stops on reaching it (documented as an estimate-based stop).
+        cap = ("--max-budget-usd", str(self.max_budget_usd)) if self.access == ACCESS_API_KEY else ()
         return (
             self.executable, "-p", "--output-format", "json", "--json-schema", serialized_schema,
             "--model", self.model, "--effort", self.reasoning_effort,
             "--restricted", "--safe-mode", "--strict-mcp-config", "--tools", _TOOLS,
             "--settings", str(settings), "--permission-mode", "acceptEdits",
-            "--permission-prompts", "none", "--no-session-persistence", request.prompt,
+            "--permission-prompts", "none", "--no-session-persistence", *cap, request.prompt,
         )
+
+    def authentication_argv(self, settings: Path) -> tuple[str, ...]:
+        """The pre-dispatch probe: the same executable, restricted to the same
+        generated settings, which must precede the ``auth`` subcommand (P0).
+        Makes no request (P0). Assumption, needs live qualification (L2):
+        that ``auth status`` honours a settings *file* path as it was
+        observed to honour the same settings inline."""
+        return (self.executable, "--restricted", "--settings", str(settings), "auth", "status", "--json")
+
+    @staticmethod
+    def _launch_plan(
+        grant: BoundaryGrant, argv: tuple[str, ...], cwd: Path, environment: Mapping[str, str],
+        started_signal: StartedSignal | None,
+    ) -> LaunchPlan:
+        """The one launch-plan construction of the provider call and of the
+        pre-dispatch probe: the same grant (under ``bubblewrap`` the same
+        view), working directory and composed environment; only the command
+        and the started-signal pipe differ."""
+        return LaunchPlan(grant, argv, cwd, environment,
+                          status_fd=None if started_signal is None else started_signal.write_fd)
+
+    def _authentication_check(
+        self, grant: BoundaryGrant, settings: Path, cwd: Path, environment: Mapping[str, str],
+    ) -> AuthenticationCheck:
+        """Run and judge the probe through the provider's own launch plan, so
+        it observes what the provider will see: under ``bubblewrap`` inside
+        the same view, with its own started-signal pipe (S3). Nothing it
+        writes into a staged view is carried back. The CLI's output is
+        judged here and never kept. Assumption, needs live qualification
+        (L2): that the real CLI's status command runs inside the view and
+        reports there the method its ``-p`` launch would use."""
+        started_signal = open_started_signal() if grant.mode == BUBBLEWRAP else None
+        prepared = None
+        try:
+            try:
+                prepared = prepare(self._launch_plan(
+                    grant, self.authentication_argv(settings), cwd, environment, started_signal))
+                child = subprocess.Popen(
+                    prepared.argv, cwd=prepared.cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE, text=True, start_new_session=True, env=prepared.environment,
+                    pass_fds=() if started_signal is None else (started_signal.write_fd,),
+                )
+            except OSError:
+                return AuthenticationCheck(self.access, None, None, "refused",
+                                           "the status command could not start")
+            finally:
+                if started_signal is not None:
+                    close_started_signal_write_end(started_signal)
+            timed_out = False
+            try:
+                stdout, _ = child.communicate(timeout=AUTHENTICATION_PROBE_TIMEOUT_SECONDS)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                with contextlib.suppress(OSError):
+                    os.killpg(child.pid, signal.SIGKILL)
+                stdout, _ = child.communicate()
+            if (started_signal is not None and not timed_out and child.returncode != 0
+                    and not provider_started(started_signal)):
+                # bwrap's own setup failed: the status command never ran.
+                return AuthenticationCheck(self.access, None, None, "refused",
+                                           "the status command could not start inside the bubblewrap view")
+            return evaluate_authentication(
+                self.access, stdout=stdout or "", returncode=child.returncode, timed_out=timed_out)
+        finally:
+            if started_signal is not None:
+                with contextlib.suppress(OSError):
+                    os.close(started_signal.read_fd)
+            discard(prepared)
 
     @staticmethod
     def _settings(
@@ -342,6 +551,18 @@ class ClaudeCliAdapter:
             raise ClaudeCliError(
                 "current phase has no permitted routes; refusing to dispatch an unroutable invocation"
             )
+        if self.access == ACCESS_API_KEY:
+            if self.api_key_file is None:
+                raise ClaudeCliError(
+                    "access api_key needs the key file admitted from WFC_ANTHROPIC_API_KEY_FILE")
+            if self.boundary is not None and self.boundary.mode != "direct" and tuple(
+                    Path(path) for path in self.boundary.readable_host_paths) != (Path(self.api_key_file),):
+                # S3: the key file replaces the subscription credential as the
+                # view's one read-only credential bind; anything else is refused
+                # before a file is written or a process started.
+                raise ClaudeCliError(
+                    "access api_key under bubblewrap binds the admitted key file as the invocation's only "
+                    "credential; the grant binds another credential or a second one")
         tmp_dir = self._short_subprocess_tmp_dir(request)
         # The Coordinator's dispatch frame creates and removes the work area
         # and hands it over on the grant; only an adapter used outside that
@@ -358,6 +579,7 @@ class ClaudeCliAdapter:
         started_signal = None
         prepared = None
         staging_notes: tuple[str, ...] = ()
+        written_settings: dict[str, object] | None = None
         try:
             try:
                 if provided is None:
@@ -395,13 +617,31 @@ class ClaudeCliAdapter:
                     tuple(str(path) for path in self.development.readable_paths)
                     if self.development is not None else ())
                 atomic_write_json(schema, schema_object)
-                atomic_write_json(settings, self._settings(request, scratch_for_settings, readable))
+                generated = self._settings(request, scratch_for_settings, readable)
+                if self.access == ACCESS_API_KEY:
+                    # The helper reads the key file in the CLI's own process
+                    # (L1: outside the sandbox that confines agent commands,
+                    # under direct); the path joins the read denials. Under
+                    # bubblewrap the view binds the file read-only at the same
+                    # path, so the settings are those of direct. Assumption,
+                    # needs live qualification (L2): that the helper runs and
+                    # reads the file inside the view.
+                    generated = api_key_settings(generated, self.api_key_file)
+                atomic_write_json(settings, generated)
+                written_settings = generated
                 environment = dict(compose_environment(
                     adapter=CLAUDE_CLI, mode=grant.mode, launch_environment=os.environ,
                     declared_names=ENVIRONMENT_NAMES, scratch=scratch_for_child_env,
                     extra_names=self.extra_environment_names, development=self.development,
                 ).environment)
-                plan = LaunchPlan(
+                if self.check_authentication or self.access == ACCESS_API_KEY:
+                    check = self._authentication_check(
+                        grant, settings, request.repository.resolve(), environment)
+                    if self.authentication_observer is not None:
+                        self.authentication_observer(request, check)
+                    if check.outcome == "refused":
+                        raise ClaudeAuthenticationRefused(check.refusal())
+                plan = self._launch_plan(
                     grant,
                     self.argv(
                         request,
@@ -410,7 +650,7 @@ class ClaudeCliAdapter:
                     ),
                     request.repository.resolve(),
                     environment,
-                    status_fd=None if started_signal is None else started_signal.write_fd,
+                    started_signal,
                 )
                 prepared = prepare(plan)
                 child = subprocess.Popen(
@@ -420,6 +660,8 @@ class ClaudeCliAdapter:
                     start_new_session=True, env=prepared.environment,
                     pass_fds=() if started_signal is None else (started_signal.write_fd,),
                 )
+            except ClaudeCliError:
+                raise
             except (OSError, ValueError) as error:
                 raise ClaudeCliError("local pre-acceptance executable launch failure") from error
             finally:
@@ -448,6 +690,13 @@ class ClaudeCliAdapter:
             if started_signal is not None:
                 with contextlib.suppress(OSError):
                     os.close(started_signal.read_fd)
+            if written_settings is not None and self.access == ACCESS_API_KEY:
+                # The provider has exited (or never started): the retained
+                # settings, which the archive copies, keep the helper's shape
+                # but no longer name the key file. Should this rewrite fail,
+                # the archive's privacy guard refuses the unredacted copy.
+                with contextlib.suppress(OSError):
+                    atomic_write_json(settings, redact_key_file(written_settings, self.api_key_file))
             # The process has exited (or never started): carry authorized
             # staged files back and drop the staging directory, before the
             # caller observes the repository.
@@ -466,12 +715,33 @@ class ClaudeCliAdapter:
         stdout = stdout or ""
         stderr = stderr or ""
         candidate = None if timed_out or child.returncode != 0 else self._candidate_from_wrapper(stdout)
-        usage = _usage_from_wrapper_stdout(stdout)
+        usage = _usage_from_wrapper_stdout(stdout, self.access)
         diagnostics = () if child.returncode == 0 and not timed_out else (
             "Claude CLI timed out" if timed_out else f"Claude CLI exited {child.returncode}",
         )
+        if self.access == ACCESS_API_KEY:
+            billing = self._billing_stop(stdout, timed_out)
+            diagnostics += () if billing is None else (billing,)
+            # The helper's own failure message names the key file on stderr
+            # (L1); neither tail may carry the path out of the invocation.
+            stdout = redact_key_file_path(stdout, self.api_key_file)
+            stderr = redact_key_file_path(stderr, self.api_key_file)
         diagnostics += staging_notes
         return AgentExecutionOutcome(
             candidate, child.returncode, timed_out, _bounded(stdout), _bounded(stderr), diagnostics,
             usage=usage,
         )
+
+    def _billing_stop(self, stdout: str, timed_out: bool) -> str | None:
+        """The billing-relevant stop named by the CLI's structured result
+        (`api_access.billing_stop_diagnostic`); diagnostics only, the
+        outcome and the recovery are unchanged."""
+        if timed_out:
+            return None
+        try:
+            wrapper = json.loads(stdout)
+        except (ValueError, RecursionError):
+            return None
+        if not isinstance(wrapper, dict):
+            return None
+        return billing_stop_diagnostic(wrapper, max_budget_usd=self.max_budget_usd)

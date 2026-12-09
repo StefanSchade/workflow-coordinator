@@ -1,0 +1,41 @@
+= Operator facts for the Anthropic API-based adapter exploration
+
+Maturity:: operator-prepared input for the exploration Commission; observations of the Level-1 operator on 2026-12-07
+Authority:: informative; *Operator-reported* facts: the exploration Worker's sandbox cannot run the `claude` executable or read the home directory, so these facts are given here and are not independently re-checkable from inside a Hop.
+
+== What was observed (no billable API call, no credential touched)
+
+[cols="2,5",options="header"]
+|===
+|Fact |Observation
+
+|Installed CLI
+|Claude Code CLI `2.1.322`, a native executable (not an npm package); the full `claude --help` text is in `claude-cli-help-2.1.322.txt` next to this file (home directory paths replaced by `~`).
+
+|Authentication subcommands
+|`claude auth login [--claudeai | --console] [--sso] [--email ...]`, `claude auth logout`, `claude auth status [--json | --text]`. Help texts: `--claudeai` "Use Claude subscription (default)"; `--console` "Use Anthropic Console (API usage billing) instead of Claude subscription".
+
+|Current login state of the operator's session
+|`claude auth status` reports `loggedIn: true`, `authMethod: claude.ai` (subscription), `apiProvider: firstParty`. The status JSON also carries an `apiKeySource` field when an API key is in use (observed in an earlier, abandoned Console-login experiment: `authMethod: api_key`, `apiKeySource` naming a login-managed key).
+
+|Environment
+|`ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` are *not set* in the operator's session environment. No Anthropic SDK is installed: neither Python (`anthropic`, `claude-agent-sdk` absent) nor a global npm package under `@anthropic-ai`.
+
+|`--bare` mode without an API key (probe)
+|Command shape: `env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN claude --bare -p "reply ok" --output-format json --max-budget-usd 0.01 --no-session-persistence`, run in an empty directory while the same user's subscription login existed. Result: process exit status 1, JSON result with `is_error: true`, `result: "Not logged in · Please run /login"`, `terminal_reason: "api_error"`, `duration_api_ms: 0`, `total_cost_usd: 0`, all token counts 0, `modelUsage: {}`. Conclusion (observed, one probe): `--bare` did *not* fall back to the subscription login that was present; no inference request was made. The help text states the intended rule: in `--bare` mode "Anthropic auth is strictly ANTHROPIC_API_KEY or apiKeyHelper via --settings (OAuth and keychain are never read)".
+
+|Shape of the CLI's JSON result (same probe)
+|Top-level fields observed: `type`, `subtype`, `is_error`, `result`, `stop_reason`, `terminal_reason`, `session_id`, `uuid`, `num_turns`, `duration_ms`, `duration_api_ms`, `total_cost_usd`, `usage` (`input_tokens`, `output_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens`, `cache_creation` with `ephemeral_1h_input_tokens` and `ephemeral_5m_input_tokens`, `server_tool_use` with `web_search_requests` and `web_fetch_requests`, `service_tier`, `inference_geo`, `iterations`, `speed`, `output_tokens_details.thinking_tokens`), `modelUsage` (per model), `permission_denials`, `api_error_status`, `fast_mode_state`, `subagent_stats`, `safety_stops`. The `usage` and `total_cost_usd` fields of a *successful* call were not observed in this probe (zero-valued because no call happened).
+
+|Relevant options visible in the help text
+|`--bare`, `--settings`, `--setting-sources`, `--model`, `--effort`-style options (read the help text), `--output-format` (`text`, `json`, `stream-json`), `--json-schema`, `--max-budget-usd` ("Maximum dollar amount to spend on API calls (only works with --print)"), `--permission-mode`, `--tools`/`--allowedTools`, `--no-session-persistence`, `--fallback-model`, `--betas` (API key users only), `--input-format`, `--include-partial-messages`.
+|===
+
+== Earlier, separate facts (maintainer, 2026-12-06; see `docs/backlog/FTR-WFC-ANTHROPIC-AGENT-SDK-ADAPTER.adoc`)
+
+* A switch of Claude Code to Console authentication (`claude auth login --console`) succeeded (`authMethod: api_key`) and a session could be resumed, but the first inference request failed with `Credit balance too low` although the Console showed promotional credit; the Console lists Agent SDK, API, Batch API, Playground and Managed Agents as eligible products for that credit and does not list Claude Code; the hypothesis that Claude Code is excluded from the promotional credit is unconfirmed. Subscription authentication was restored afterwards.
+* The maintainer now has an Anthropic API access with an initial credit of USD 100. *That credit is not a general spending authorization*; no billable call of the access under investigation is authorized in this phase.
+
+== How the existing adapter currently talks to Claude (pointer, read the code)
+
+`src/workflow_coordinator/claude_adapter.py` (Claude CLI adapter), `codex_adapter.py`, `adapter.py` (the port), `resource_plan.py` (composed environment, credential-name refusals), `execution_boundary.py` and `execution_launcher.py` (bubblewrap view and launch plan). The Level-1 operator's Claude launches use `claude --print` with the subscription login; the Coordinator's gates and the executables' resolution are described in the Operator Manual.

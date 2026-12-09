@@ -1,0 +1,716 @@
+= Anthropic API-based execution for WFC -- exploration dossier
+:toc:
+:toclevels: 2
+
+Maturity:: exploration record written by `WI-API-EXPLORE-001` H001 (Worker) at base HEAD `4765dd50`; not a review and not an acceptance.
+Authority:: informative. It authorizes nothing: no implementation, no SDK installation, no API key, no billable call. The architecture proposal, the implementation plan and the maintainer decisions built on it are in link:../../../backlog/FTR-WFC-ANTHROPIC-API-ADAPTER.adoc[FTR-WFC-ANTHROPIC-API-ADAPTER].
+Owns:: The investigated variants, the technical facts with their sources and retrieval dates, the empirical observations (operator-reported, repository-verified and scratch), the known limitations of this exploration and its open questions.
+
+[[method]]
+== Scope, method and labels
+
+Three ways for WFC to run Claude-based Workers and Reviewers against regularly
+billed Anthropic API access were investigated: *A*, the existing Claude Code
+CLI adapter with API authentication; *B*, the Claude Agent SDK; *C*, a direct
+integration with the Messages API. No other variant was found to be relevant
+for this goal; Bedrock, Google Cloud, Microsoft Foundry and LLM gateways are
+other *model providers or transports* for the same harness and are out of
+scope here (<<limitations>>).
+
+Every statement carries one label:
+
+[cols="1,6",options="header"]
+|===
+|Label |Meaning
+
+|`D`
+|*Documented*: stated by official Anthropic documentation, an official Help
+Center article or the source code of an official Anthropic repository. Followed
+by the source ID of <<sources>>.
+
+|`E-op`
+|*Empirically confirmed, operator-reported*: observed by the Level-1 operator
+or the maintainer and handed to this Hop as
+link:operator-facts.adoc[operator facts] or as the installed CLI's help text.
+This Hop cannot re-check them (its sandbox can run neither `claude` nor read
+the home directory).
+
+|`E-repo`
+|*Empirically confirmed in the repository*: verified by reading WFC code, a
+committed real provider sample or by running repository code read-only in the
+scratch directory.
+
+|`E-scr`
+|*Empirically confirmed by a scratch experiment* of this Hop (no credential,
+no API call, nothing written to the repository).
+
+|`A`
+|*Assumption or inference*: not established by a source or an observation.
+Each one that matters for a decision is listed in <<open-questions>> with the
+cheapest way to settle it.
+|===
+
+All documentation was retrieved on *2026-12-07* with the `WebFetch` tool.
+Several pages are longer than one retrieval returns; where a part could not be
+read, this record says so instead of filling the gap from memory.
+
+[[sources]]
+== Sources
+
+[cols="1,4,5",options="header"]
+|===
+|ID |Source |URL (retrieved 2026-12-07)
+
+|S01 |Claude Code: Authentication |https://code.claude.com/docs/en/authentication
+|S02 |Claude Code: Run Claude Code programmatically (headless, `-p`, `--bare`) |https://code.claude.com/docs/en/headless
+|S03 |Claude Code: Environment variables |https://code.claude.com/docs/en/env-vars
+|S04 |Claude Code: Settings reference |https://code.claude.com/docs/en/settings-reference
+|S05 |Claude Code: Sandboxing |https://code.claude.com/docs/en/sandboxing
+|S06 |Claude Code: CLI reference |https://code.claude.com/docs/en/cli-reference
+|S07 |Claude Code: Manage costs effectively |https://code.claude.com/docs/en/costs
+|S08 |Agent SDK overview |https://code.claude.com/docs/en/agent-sdk/overview
+|S09 |Agent SDK: Track cost and usage |https://code.claude.com/docs/en/agent-sdk/cost-tracking
+|S10 |Agent SDK: Python reference |https://code.claude.com/docs/en/agent-sdk/python
+|S11 |Securely deploying AI agents |https://code.claude.com/docs/en/agent-sdk/secure-deployment
+|S12 |`claude-agent-sdk-python` repository (README) |https://github.com/anthropics/claude-agent-sdk-python
+|S13 |`claude-agent-sdk-python` source, `subprocess_cli.py` (branch `main`) |https://raw.githubusercontent.com/anthropics/claude-agent-sdk-python/main/src/claude_agent_sdk/_internal/transport/subprocess_cli.py
+|S14 |PyPI: `claude-agent-sdk` (page and JSON metadata) |https://pypi.org/project/claude-agent-sdk/ and https://pypi.org/pypi/claude-agent-sdk/json
+|S15 |Claude API: Errors |https://platform.claude.com/docs/en/api/errors
+|S16 |Claude API: Rate limits (incl. spend limits) |https://platform.claude.com/docs/en/api/rate-limits
+|S17 |Pricing |https://platform.claude.com/docs/en/about-claude/pricing
+|S18 |Usage and Cost API |https://platform.claude.com/docs/en/manage-claude/usage-cost-api
+|S19 |API credits for Max, Ultra and Team plans |https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers
+|S20 |Help Center: Use the Claude Agent SDK with your Claude plan (page header: updated 2026-10-30) |https://support.claude.com/en/articles/15036540
+|S21 |Tool use with Claude (overview) |https://platform.claude.com/docs/en/agents-and-tools/tool-use/overview
+|S22 |Structured outputs |https://platform.claude.com/docs/en/build-with-claude/structured-outputs
+|S23 |Installed CLI help text, Claude Code `2.1.322` (operator-provided) |link:claude-cli-help-2.1.322.txt[claude-cli-help-2.1.322.txt]
+|S24 |Operator facts of 2026-12-07 (operator-provided) |link:operator-facts.adoc[operator-facts.adoc]
+|===
+
+[[doc-quality]]
+=== Where the documentation is ambiguous, contradictory or incomplete
+
+* *Credit coverage of `claude -p`.* S19 lists "Claude Code" as *not covered*
+  by the monthly subscriber API credits and the Agent SDK as covered. S20
+  says the credits cover "the Agent SDK and `claude -p` when you run them with
+  an API key from your linked Claude Console organization". The two are
+  compatible only if "Claude Code" in S19 means interactive use. Which request
+  attribute Anthropic uses to classify a request is not documented.
+* *S20 carries two dated statements* that read as contradictory: a 2026-06-15
+  note that planned changes to Agent SDK usage were "paused" and a 2026-10-07
+  update introducing the monthly credits; the page header says it was updated
+  on 2026-10-30. This record treats the 2026-10-07 statement as current (`A`).
+* *Truncated retrievals.* The Agent SDK TypeScript reference (where the
+  `system/init` message's `apiKeySource` field would be defined) and the end
+  of the sandboxing page ("Security limitations") could not be read in full.
+  Nothing below depends on their content.
+* *`--bare` and the tool list.* S02 and S03 (`CLAUDE_CODE_SIMPLE`) say bare
+  mode gives Claude "the Bash, file read, and file edit tools"; whether
+  `--tools` can add `Glob`, `Grep`, `WebFetch` and `WebSearch` back is not
+  documented.
+* *`claude auth status` and launch configuration.* S06 lists the status JSON's
+  `authMethod` values but does not say whether the command honours `--bare`,
+  `--settings` (an `apiKeyHelper`) or an `ANTHROPIC_API_KEY` in its
+  environment.
+* *Future default.* S02 states that `--bare` "will become the default for
+  `-p` in a future release"; neither the release nor an opt-out flag is named.
+
+[[concepts]]
+== Concepts used in this record
+
+[cols="2,5,4",options="header"]
+|===
+|Concept |Meaning here |Today in WFC
+
+|Model
+|The trained model a request names, for example `claude-sonnet-5-5`.
+|`ExecutionBinding.model` (`model.py:194`) (E-repo).
+
+|Model provider
+|Who serves the model and to whom the tokens are attributed: Anthropic's own
+API ("first party"), or Bedrock, Google Cloud, Microsoft Foundry.
+|Always Anthropic first party for `claude_cli` (E-op: `apiProvider:
+firstParty`).
+
+|Agent runtime / harness
+|The program that runs the agent loop, owns the tools and executes them:
+Claude Code, Codex CLI, or code WFC itself would own (variant C).
+|`ExecutionBinding.adapter` (`claude_cli`, `codex_cli`) (E-repo).
+
+|Transport
+|How WFC talks to the harness or the API: a child process with JSON on
+stdout (`-p --output-format json`), a bidirectional JSON stream
+(`stream-json`, used by the Agent SDK), or HTTPS to the Messages API.
+|Child process, single JSON document (E-repo).
+
+|Authentication
+|The credential the harness presents: a claude.ai OAuth login, a Console API
+key, a bearer token, a long-lived OAuth token, cloud credentials.
+|Whatever the installed CLI is logged in with; not selected or recorded by
+WFC (E-repo).
+
+|Billing model
+|What a request is charged against: a subscription's usage allowance, or
+per-token API billing to a Console organization (prepaid, promotional or
+invoiced credit).
+|Follows from the authentication; not selected or recorded by WFC (E-repo).
+|===
+
+For Anthropic first party, the billing model follows from the authentication:
+a claude.ai login draws from the subscription, an API key or an `apiKeyHelper`
+is billed per token to the key's organization (D S01, S07, S20).
+
+[[variant-a]]
+== Variant A -- the Claude Code CLI with API authentication
+
+[[a-precedence]]
+=== Credential sources and their precedence
+
+* When several credentials are present, Claude Code picks one in this order
+  (D S01): (1) cloud provider credentials when `CLAUDE_CODE_USE_BEDROCK`,
+  `CLAUDE_CODE_USE_VERTEX` or `CLAUDE_CODE_USE_FOUNDRY` is set; (2)
+  `ANTHROPIC_AUTH_TOKEN`; (3) `ANTHROPIC_API_KEY`; (4) `apiKeyHelper` script
+  output; (5) `CLAUDE_CODE_OAUTH_TOKEN`; (6) Anthropic profile and federation
+  credentials (`ant` CLI, Workload Identity Federation); (7) subscription OAuth
+  credentials from `/login`. A signed-in Claude apps gateway session sits
+  outside the list and outranks all of them.
+* In non-interactive mode (`-p`) `ANTHROPIC_API_KEY` "is always used when
+  present", even when a subscription login exists; only interactive sessions
+  ask once for approval (D S01, S03).
+* *Silent fallback when a login expires.* Once a stored claude.ai login has
+  expired and cannot be refreshed, requests either fail or "use another
+  credential you saved", for example an `ant auth login` profile, "billed to
+  its organization" (D S01).
+* Profiles: a named profile (`ANTHROPIC_PROFILE`) or federation variables rank
+  above a claude.ai login; the *active* profile in `~/.config/anthropic` ranks
+  above it when its mode is `oidc_federation` and below a still-working
+  claude.ai login when it is `user_oauth` (D S01).
+* If a Console login saved an API key, Claude Code uses that key "instead of
+  any of these sources" unless `CI` is set (D S01).
+* On Linux the claude.ai login lives in `~/.claude/.credentials.json` (mode
+  `0600`), or under `CLAUDE_CONFIG_DIR` when that variable is set (D S01).
+* Managed settings can force a login method or organization; with
+  `forceLoginOrgUUID` or `forceLoginMethod` Claude Code refuses sessions that
+  authenticate with `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or
+  `apiKeyHelper` (D S01).
+
+[[a-bare]]
+=== `--bare` mode
+
+* "Anthropic auth is strictly `ANTHROPIC_API_KEY` or `apiKeyHelper` via
+  `--settings` (OAuth and keychain are never read). 3P providers
+  (Bedrock/Vertex/Foundry) use their own credentials." (D S23; same in S02).
+  Bare mode reads neither profiles nor federation variables (D S01) nor
+  `CLAUDE_CODE_OAUTH_TOKEN` (D S01).
+* It skips hooks (settings and plugins; also hooks passed with `--settings`),
+  LSP, plugin sync, attribution, auto-memory, background prefetches, keychain
+  reads and CLAUDE.md auto-discovery, and sets `CLAUDE_CODE_SIMPLE=1`
+  (D S23, S02). It still reads settings files and their permission rules
+  (D S02). Only MCP servers passed with `--mcp-config` connect; Claude gets no
+  system reminders; background tasks are off (D S02).
+* `CLAUDE_CODE_SIMPLE=1` means "a minimal system prompt and the Bash, file
+  read, and file edit tools" (D S03).
+* `--bare` "is the recommended mode for scripted and SDK calls that don't need
+  hooks, and will become the default for `-p` in a future release" (D S02).
+* *Probe:* `env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN claude --bare -p
+  ... --max-budget-usd 0.01 --no-session-persistence` in an empty directory,
+  with a subscription login present, exited `1` with `is_error: true`,
+  `result: "Not logged in · Please run /login"`, `terminal_reason:
+  "api_error"`, `duration_api_ms: 0`, `total_cost_usd: 0` and empty
+  `modelUsage`: bare mode did not fall back to the subscription and made no
+  inference request (E-op S24, one probe).
+
+[[a-helper]]
+=== `apiKeyHelper`
+
+* A settings key that runs a shell command whose output is used as the API
+  credential (D S01, S04); scope "Any file" (D S04). It applies to the CLI and
+  to the surfaces that wrap it, the Agent SDK included (D S01).
+* `CLAUDE_CODE_API_KEY_HELPER_TTL_MS` sets the refresh interval (D S03). A
+  helper that exits with an error, times out or prints nothing makes requests
+  fail with "Your apiKeyHelper script is failing" within three attempts
+  (D S01); no fallback to another credential is documented (`A` that none
+  happens).
+* `--restricted` "loads only managed settings and `--settings`" (D S06), so a
+  helper passed with `--settings` survives WFC's restricted profile; managed
+  settings also still apply (D S06, S23).
+* Whether the helper command itself runs inside Claude's Bash sandbox is not
+  documented (`A`: it does not; see <<open-questions>>).
+
+[[a-auth-commands]]
+=== Authentication commands
+
+* `claude auth login --console` signs in "with Anthropic Console for API
+  usage billing instead of a Claude subscription" (D S06, S23). A Console
+  sign-in can store an OAuth *profile* (recommended) or create a Console API
+  key (legacy); a keyless sign-in "signs you out of any claude.ai login stored
+  on the machine" (D S01).
+* `claude auth status` prints JSON (`--text` for prose), exits `0` when logged
+  in and `1` otherwise; `authMethod` is one of `none`, `claude.ai`,
+  `oauth_token`, `api_key`, `api_key_helper`, `third_party`; the JSON carries
+  `configDirectory` and, from `2.1.318`, `loginExpiresAt` (D S06).
+* The operator's session reports `loggedIn: true`, `authMethod: claude.ai`,
+  `apiProvider: firstParty`; an earlier Console-login experiment showed
+  `authMethod: api_key` with an `apiKeySource` naming a login-managed key
+  (E-op S24).
+
+[[a-wfc-today]]
+=== What the existing adapter passes and relies on
+
+`ClaudeCliAdapter.argv` (`claude_adapter.py:248-257`, E-repo) launches
+
+[source,text]
+----
+claude -p --output-format json --json-schema <schema> --model <model>
+  --effort <reasoning> --restricted --safe-mode --strict-mcp-config
+  --tools Read,Glob,Grep,Edit,Write,Bash,WebFetch,WebSearch
+  --settings <generated closed settings> --permission-mode acceptEdits
+  --permission-prompts none --no-session-persistence <prompt>
+----
+
+with a generated settings file that enables Claude's own sandbox
+(`failIfUnavailable`, no unsandboxed commands, `denyRead: ["~/"]`, reads of the
+repository, the work area and declared resources, writes to the work area
+only) and a permission block (`claude_adapter.py:260-294`, E-repo). The process
+gets WFC's composed environment (`PATH`, `HOME`, `USER`, `LANG`, the scratch
+variables, `WFC_CLAUDE_EXTRA_ENV_NAMES`, the consumer's declared variables;
+`resource_plan.compose_environment`, E-repo).
+
+[cols="3,2,4",options="header"]
+|===
+|What `--bare` turns off |Does WFC rely on it? |Evidence
+
+|Hooks, plugins, skills auto-discovery, MCP auto-discovery, CLAUDE.md,
+auto-memory
+|No. `--safe-mode` already disables customizations and `--strict-mcp-config`
+loads no MCP server.
+|`claude_adapter.py:252-256` (E-repo); D S06 (`--safe-mode`).
+
+|OAuth / keychain credentials
+|Yes, today: subscription runs authenticate with the CLI's claude.ai login.
+|D S01, S23; E-op S24.
+
+|Default system prompt (replaced by a minimal one) and system reminders
+|Implicitly: every qualified Claude flow so far ran with the full system
+prompt and reminders.
+|D S02, S03; qualification records in
+link:../../../backlog/FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION.adoc[the CDX record] (E-repo).
+
+|Tools beyond Bash, file read and file edit (`Glob`, `Grep`, `WebFetch`,
+`WebSearch`)
+|Yes: they are in `_TOOLS` and the accepted network capability relies on
+`WebFetch`/`WebSearch`.
+|`claude_adapter.py:68` (E-repo); whether `--tools` restores them in bare mode
+is undocumented (<<doc-quality>>).
+
+|Background tasks
+|No; WFC wants none.
+|D S02.
+|===
+
+[[a-model]]
+=== Model, effort and fallback
+
+* `--model` overrides the `model` setting and `ANTHROPIC_MODEL` (D S06).
+  `CLAUDE_CODE_EFFORT_LEVEL` takes precedence over `--effort`; a managed
+  `maxEffortLevel` caps it (D S03). WFC's composed environment carries neither
+  unless an operator names it (E-repo; `CLAUDE_CODE_*` is refused in
+  `WFC_CLAUDE_EXTRA_ENV_NAMES`).
+* `--fallback-model` (or the `fallbackModel` setting) switches models when the
+  primary is overloaded or unavailable (D S06). With an API key on an Opus
+  model, Claude Code stops at the third `529` unless a fallback model is set
+  (D S03, `CLAUDE_CODE_MAX_RETRIES`). WFC passes no fallback model (E-repo); a
+  managed `fallbackModel` setting would still apply (`A`).
+* Failed API requests are retried, by default up to 10 times
+  (`CLAUDE_CODE_MAX_RETRIES`); `CLAUDE_CODE_RETRY_WATCHDOG` keeps retrying
+  `429`/`529` for unattended sessions, but spend limits and exhausted credits
+  can end it (D S03). In `stream-json` output each retry is a `system/api_retry`
+  event whose `error` is one of `authentication_failed`,
+  `oauth_org_not_allowed`, `account_on_hold`, `billing_error`, `rate_limit`,
+  `overloaded`, `invalid_request`, `model_not_found`, `server_error`,
+  `max_output_tokens`, `cloud_credential_error`, `unknown` (D S02).
+
+[[a-result]]
+=== The JSON result, usage and cost
+
+* Top-level fields observed in the bare probe: `type`, `subtype`, `is_error`,
+  `result`, `stop_reason`, `terminal_reason`, `session_id`, `uuid`,
+  `num_turns`, `duration_ms`, `duration_api_ms`, `total_cost_usd`, `usage`,
+  `modelUsage`, `permission_denials`, `api_error_status`, `fast_mode_state`,
+  `subagent_stats`, `safety_stops` (E-op S24). A real subscription-authenticated
+  success sample from 2026-11-25 is committed at
+  `tests/fixtures/provider_usage_samples/claude_result_wrapper_real_2026-11-25.json`
+  (E-repo): it carries `total_cost_usd: 0.00264...`, a per-model `costUSD` with
+  `costBasis: "list"`, `cacheCreationEphemeral1hInputTokens: 12736`,
+  `usage.fallback_credit: null`, `usage.service_tier: "standard"`,
+  `usage.inference_geo: "global"` and one entry in `usage.iterations`.
+* `total_cost_usd` and `costUSD` are *client-side estimates* computed from a
+  price table bundled at build time (or a managed `modelPricing` table); they
+  can drift from the bill and must not trigger financial decisions (D S02,
+  S07, S09). `costBasis` is `list`, `managed` or `unknown` (D S09). The
+  subscription sample reports a dollar figure although subscription usage is
+  not billed per token (E-repo, fixture; D S07: the session cost figure "isn't
+  relevant for billing purposes" for subscribers).
+* `usage` counts only the main agent loop; `modelUsage` also counts subagents
+  and internal calls such as compaction (D S09, S10). Per-step `output_tokens`
+  in streamed assistant messages are placeholders; the result carries the
+  real output count (D S09).
+* On `error_max_budget_usd`, `usage` leaves out the response that crossed the
+  budget while `total_cost_usd` and `modelUsage` include it; after a crash the
+  final `error_during_execution` result may carry zeroed cost fields (D S09).
+* WFC's parser reads `usage` for the headline figures, `modelUsage` for the
+  per-model breakdown, and never reads a monetary field
+  (`claude_adapter.py:170-209`; tests assert the absence of `total_cost_usd`
+  and `costUSD`, E-repo).
+* With an API key, prompt-cache entries for the main conversation default to a
+  5-minute TTL; on a subscription within plan usage they get 1 hour without
+  configuration; `ENABLE_PROMPT_CACHING_1H`, `CLAUDE_CODE_PROMPT_CACHE_TTL` or
+  the `promptCacheTtl` setting request 1 hour (D S09). 1-hour writes cost 2x
+  base input, 5-minute writes 1.25x (D S17).
+
+[[a-lifecycle]]
+=== Process lifecycle
+
+* `-p` exits `0` on success and non-zero on failure; failures inside the run,
+  such as missing authentication, are printed as the result on stdout (D S02).
+* `SIGTERM` makes Claude Code exit with `143`, terminate the process tree of a
+  running Bash command, and leave the turn unfinished with *no result recorded
+  for it*; `SIGINT` ends the turn instead (D S02). Whether a `json` result with
+  usage is printed after `SIGINT` is not documented (`A`).
+* A `-p` run can stay open up to 10 minutes for background work; `--bare`
+  disables background tasks; reaching `--max-budget-usd` stops remaining
+  background work (D S02).
+* `--max-budget-usd` stops the run once the *estimated* spend reaches the
+  amount; spend can pass the cap, so headroom is advised; subagent spend counts
+  (D S06). It is per invocation; totals restored by `--resume` do not count
+  (D S06, S09).
+
+[[a-exposure]]
+=== What an agent-executed command could read
+
+* *Environment:* sandboxed commands inherit Claude Code's environment
+  "including any secrets in its environment" (D S05). There is "no built-in
+  credential deny list" (D S05).
+* `sandbox.credentials.envVars` with `mode: deny` unsets a variable before each
+  *sandboxed* command; `sandbox.credentials.files` with `deny` blocks reads of a
+  path like `filesystem.denyRead` (D S04, S05).
+* `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` removes credentials, explicitly
+  `ANTHROPIC_API_KEY`, from the environment of every subprocess Claude starts
+  (Bash commands, hooks, stdio MCP servers); on Linux it also runs Bash
+  subprocesses in an isolated PID namespace so they cannot read host process
+  environments through `/proc`; Claude keeps the credential for its own API
+  calls (D S03).
+* *Files:* WFC's generated settings deny reads of `~/` to sandboxed commands
+  and confine Claude's file tools to the working directories
+  (`--restricted`, `blockReadsOutsideWorkingDirectories`) (E-repo; D S06). Under
+  `bubblewrap` only the declared paths exist in the view; the operator's
+  authentication path is bound read-only (E-repo, Operator Manual chapter 1).
+  The five negative live probes of the CDX qualification (among them "read
+  the home directory") were all stopped by Claude's permission layer (E-repo,
+  `03_development_execution.adoc`).
+* *Process table:* WFC's `bwrap` view uses `--unshare-pid` (E-repo,
+  `execution_boundary.py:1397`), which separates the provider from the host
+  but not agent commands from the provider process, their parent (`A`).
+* *Network:* the accepted Claude configuration permits broad networking,
+  `WebFetch(domain:*)` and `Bash(curl:*)` included (E-repo,
+  `claude_adapter.py:283-291`); a credential readable by a command can
+  therefore leave the machine (`A`, consequence).
+* *Current WFC gap:* `WFC_CLAUDE_EXTRA_ENV_NAMES` admits `ANTHROPIC_API_KEY`,
+  `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_PROFILE`, `ANTHROPIC_BASE_URL` and
+  `CLAUDE_CONFIG_DIR`; a consumer `development_environment` refuses
+  `ANTHROPIC_API_KEY` (credential-class name) but admits `ANTHROPIC_PROFILE`,
+  `ANTHROPIC_BASE_URL` and `CLAUDE_CONFIG_DIR` as `agent_only` values (E-scr,
+  running `resource_plan` read-only; <<scratch>>). Each reaches the provider
+  process's composed environment.
+
+[[a-billing]]
+=== Billing classification and the maintainer's credit
+
+* Max, Ultra and Team plans include monthly API credits (Max: USD 100),
+  arriving each billing cycle and expiring at its end without rollover; they
+  cover the Claude API, Managed Agents, the Agent SDK and the playground, and
+  *not* "Claude Code" (D S19). An organization holding only these credits that
+  sends an uncovered request, "such as a Claude Code session", sees `Credit
+  balance too low · Add funds: ...` (D S19).
+* S20 states that the credits cover "the Agent SDK and `claude -p` when you run
+  them with an API key from your linked Claude Console organization", and that
+  with a plan sign-in the Agent SDK and `claude -p` "still draw from your
+  subscription limits" (D S20). See <<doc-quality>> for the tension with S19.
+* The maintainer's 2026-12-06 experiment (Console login, a resumed interactive
+  session, `Credit balance too low` although the Console showed USD 100) is
+  consistent with S19's exclusion of interactive Claude Code (E-op S24, D S19).
+  The earlier hypothesis H1 of the SDK record is therefore *documented* for
+  interactive Claude Code; for `claude -p` with a Console API key S20 says the
+  opposite, unconfirmed by observation.
+* Credits do not change usage limits in Claude or Claude Code; usage paid with
+  credits counts toward the organization's monthly spend cap (D S19).
+
+[[variant-b]]
+== Variant B -- the Claude Agent SDK
+
+* The Agent SDK is "a library that runs the Claude Code binary", with Claude
+  Code's built-in tools, permissions, sessions and hooks (D S08). To use the
+  same agent loop from another language the documentation recommends running
+  the CLI with `-p --output-format json` (D S08).
+* The Python package `claude-agent-sdk` bundles the CLI ("no separate
+  installation required"); `cli_path` selects another executable (D S12).
+  Version `0.2.190` (2026-12-04), `Requires-Python >=3.10`, dependencies
+  `anyio`, `jsonschema`, `mcp`, `sniffio` (and `typing-extensions` below 3.11);
+  five platform wheels of 165 to 187 MB (Linux x86-64: 187.4 MB) (D S14;
+  E-scr, PyPI JSON metadata).
+* *Transport (source):* the SDK starts the CLI as a child process with
+  `--output-format stream-json --verbose --input-format stream-json`; its
+  environment is the parent's `os.environ` (minus `CLAUDECODE`) merged with
+  `CLAUDE_CODE_ENTRYPOINT=sdk-py`, `options.env` and
+  `CLAUDE_AGENT_SDK_VERSION`; closing waits 5 s after closing stdin, then
+  `terminate()`, then `kill()` after 5 s more (D S13).
+* `options.env` is "merged on top of the inherited process environment";
+  `setting_sources` unset loads user, project and local settings like the CLI;
+  `max_budget_usd` stops at the client-side estimate; `interrupt()` works only
+  in streaming mode; result subtypes are `success`, `error_during_execution`,
+  `error_max_turns`, `error_max_budget_usd`,
+  `error_max_structured_output_retries` (D S10).
+* Usage and cost: the same fields and the same estimate caveats as the CLI
+  (D S09).
+* Authentication: API key (or a cloud provider); "Unless previously approved,
+  Anthropic does not allow third party developers to offer claude.ai login or
+  rate limits for their products, including agents built on the Claude Agent
+  SDK" (D S08). The SDK is covered by the subscriber credits (D S19, S20).
+* Credential handling advice: keep credentials outside the agent's boundary,
+  for example a proxy that injects them (`ANTHROPIC_BASE_URL`) (D S11).
+
+[cols="3,4,4",options="header"]
+|===
+|Property |Agent SDK (B) |CLI `-p` as WFC uses it (A)
+
+|Engine |The Claude Code binary (bundled or `cli_path`) (D S08, S12) |The installed Claude Code binary (E-repo)
+|Transport |Child process, bidirectional `stream-json` (D S13) |Child process, one JSON document (E-repo)
+|Tools, sandbox, permissions |Same as Claude Code (D S08) |Same (E-repo)
+|Usage/cost fields |Same result fields, estimates (D S09) |Same (E-op, E-repo)
+|Auth sources |Same precedence; API key recommended (D S01, S08) |Same (D S01)
+|Credit coverage |Covered (D S19, S20) |Covered with an API key per S20; disputed by S19's wording
+|Extra capability |Python callbacks for permissions and hooks, `interrupt()`, sessions |None needed by WFC (`A`)
+|Runtime cost for WFC |asyncio, four dependencies, 187 MB wheel or `cli_path`; inherits the launch environment |None beyond today
+|===
+
+The SDK record's question "to what extent does it depend on Claude Code" is
+answered: it *is* Claude Code behind a different transport (D S08, S13).
+
+[[variant-c]]
+== Variant C -- direct integration with the Messages API
+
+* Client tools, including Anthropic-schema tools such as `bash` and
+  `text_editor`, "run in your application": Claude returns `stop_reason:
+  "tool_use"` and the application executes the call and returns a
+  `tool_result`; server tools (`web_search`, `web_fetch`, `code_execution`) run
+  at Anthropic (D S21). Client SDKs offer a beta tool runner (D S21).
+* JSON outputs (`output_config.format`, `json_schema`) and strict tool use
+  guarantee schema-compliant output by constrained decoding; recursive
+  schemas, `oneOf` and `not` are unsupported, and `additionalProperties` must
+  be `false` (D S22).
+* Errors: `400` (also when a self-set spend limit is reached), `401`, `402
+  billing_error`, `403`, `429` (rate limit, ramp limit, or the tier spend cap
+  with `error_code: enforced_spend_limit_reached` and no `retry-after`), `500`,
+  `504 timeout_error`, `529 overloaded_error`; errors can also arrive mid-stream
+  after a `200` (D S15, S16).
+* Rate limits are per organization and model class in RPM, ITPM and OTPM;
+  cache reads do not count toward ITPM; ramp limits cap sudden growth (D S16).
+* Every response reports `usage` (input, output, cache creation, cache read,
+  `server_tool_use`) for that one request (D S17, S21).
+* What WFC would have to own: the agent loop, tool definitions and their
+  execution (file reads and edits, shell), confinement of that execution
+  (Claude's own sandbox would not exist), context management and compaction
+  for long Hops, streaming and mid-stream errors, retry and rate-limit
+  handling, prompt-cache placement, and structured-output projection of the
+  result envelope (assessment, `A`, derived from D S15-S17, S21, S22).
+
+[[usage-cost]]
+== Usage, cost and limits
+
+[cols="2,5",options="header"]
+|===
+|Category |What exists, and where
+
+|Measured usage
+|Provider-reported token counts per invocation (`usage`, `modelUsage`) and
+server tool counts (`server_tool_use.web_search_requests`,
+`web_fetch_requests`; per-model `webSearchRequests`) (E-op, E-repo, D S09). Web
+search on the API costs USD 10 per 1,000 searches; web fetch only tokens
+(D S17).
+
+|Estimated cost
+|`total_cost_usd` and per-model `costUSD`, client-side at list price unless a
+managed `modelPricing` table is in effect (D S07, S09). The data-residency
+1.1x multiplier is modelled (D S09).
+
+|Billed cost
+|Only Anthropic knows it: the Console Cost page and the Usage and Cost API
+(D S07, S18). The Admin API needs an organization; "an individual Claude
+Console account can't create an Admin API key"; usage appears about 30
+minutes after a request; cost is reported per UTC day; grouping by API key,
+workspace, model, service tier (D S18).
+
+|Hard limits
+|Organization monthly spend cap by tier (Start USD 500); a self-set
+organization or workspace spend limit (HTTP 400 `invalid_request_error`, "You
+have reached your specified ... API usage limits"); the tier cap (HTTP 429,
+`enforced_spend_limit_reached`); exhausted credits ("Your credit balance is too
+low to access the Anthropic API") (D S15, S16, S19).
+
+|Soft, client-side limits
+|`--max-budget-usd` / `max_budget_usd` per invocation, an estimate that can be
+exceeded; `--max-turns` (D S06, S10).
+|===
+
+Prices relevant for sizing (USD per million tokens; D S17): Opus 5.5 input 4,
+5-minute cache write 5, cache read 0.20, output 20; Sonnet 5.5 input 2, write
+2.50, read 0.10, output 10; Haiku 5.5 (prompts up to 100k tokens) input 0.10,
+write 0.125, read 0.01, output 0.50; Fable 5.2 input 8, write 10, read 0.20,
+output 40.
+
+[[observations]]
+== Empirical observations
+
+[[op-observations]]
+=== Operator-reported (E-op)
+
+From link:operator-facts.adoc[the operator facts] and the earlier
+link:../../../backlog/FTR-WFC-ANTHROPIC-AGENT-SDK-ADAPTER.adoc[SDK record]:
+
+* Claude Code `2.1.322`, a native executable; full help text in S23.
+* Login state: `authMethod: claude.ai`, `apiProvider: firstParty`;
+  `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` unset; no Anthropic SDK
+  installed (Python or npm).
+* The `--bare` probe of <<a-bare>>: refused without a key, no fallback, no
+  inference, zero cost.
+* 2026-12-06: Console login succeeded (`authMethod: api_key`), a resumed
+  session failed its first request with `Credit balance too low` although the
+  Console showed USD 100; subscription login restored afterwards.
+
+[[repo-observations]]
+=== Repository-verified (E-repo)
+
+* The port and adapters, the composed environment, the provider-state and
+  credential placement mechanisms, the bindings and the mixed-adapter refusal
+  are as described in the SDK record's verified section; re-read for this
+  record at base HEAD `4765dd50` (`adapter.py`, `claude_adapter.py`,
+  `resource_plan.py`, `execution_boundary.py`, `operator.py`,
+  `frontdoor/config.py`, `frontdoor/lifecycle.py`, `model.py`).
+* Under `bubblewrap` the preflight refuses a launch without an operator
+  authentication path (`operator.py:550`); for Claude this path is the
+  subscription credential.
+* `_binding_evidence` records `adapter`, `executable`, `model`, `reasoning`
+  and `boundary` per dispatch (`operator.py:1232-1241`); nothing records the
+  authentication or billing path.
+* `UsageRecord` carries tokens only, by contract never a monetary figure
+  (`model.py:1073-1095`); `usage.json` per Hop carries `invocation_id`, role,
+  adapter and model (verification record of `WI-WFC-TOKEN-USAGE-S1-001`).
+* A charged uncertain Hop is never replayed; `wfc resume` continues with a
+  fresh Hop and invocation identity (Operator Manual chapter 6,
+  quiescent-interruption recovery).
+
+[[scratch]]
+=== Scratch experiments (E-scr)
+
+All run with the repository root as working directory, writing only to the
+Hop's scratch directory, with no credential and no Anthropic API call.
+
+. *PyPI metadata of `claude-agent-sdk`* (`pypi.org/pypi/claude-agent-sdk/json`):
+  version `0.2.190`, `requires_python >=3.10`, the dependencies and wheel sizes
+  quoted in <<variant-b>>.
+. *Downloading the SDK source distribution* into scratch was refused by this
+  session's permission layer (approval required, none available); no result
+  is claimed from it. The transport facts of <<variant-b>> come from reading
+  the official repository's source file S13 with `WebFetch` instead.
+. *Environment-name admission*, by importing `resource_plan` read-only
+  (`python3 -I -B`, no bytecode written) and calling its validators with
+  synthetic values: `validate_claude_extra_environment_names` admits
+  `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_PROFILE`,
+  `ANTHROPIC_BASE_URL` and `CLAUDE_CONFIG_DIR` and refuses
+  `CLAUDE_CODE_OAUTH_TOKEN`; `compose_environment` with
+  `extra_names=("ANTHROPIC_API_KEY",)` puts the (synthetic) value into the
+  provider environment; `development_environment_from_data` refuses
+  `ANTHROPIC_API_KEY` but admits `ANTHROPIC_PROFILE`, `ANTHROPIC_BASE_URL` and
+  `CLAUDE_CONFIG_DIR` as `agent_only` variables.
+
+[[limitations]]
+== Known limitations of this exploration
+
+* No inference call, no API key and no `claude` execution were possible or
+  permitted; every runtime behaviour of the CLI beyond the operator's single
+  probe is documented or assumed, not observed.
+* Third-party model providers (Bedrock, Google Cloud, Foundry), LLM gateways,
+  the Claude apps gateway and Managed Agents were not investigated: they change
+  the model provider or host the harness elsewhere, which the goal does not
+  ask for.
+* Legal and policy interpretation (for example of the third-party login note
+  in S08 or of the credit terms) is outside this record; it is quoted, not
+  interpreted.
+* Documentation changes often (the CLI cites minimum versions up to
+  `2.1.331`); every `D` statement is a statement about 2026-12-07.
+
+[[open-questions]]
+== Open questions and how each would be settled
+
+`P0-x` is a free operator probe (no inference request, no real key: dummy
+values only); `L-x` is a billable live smoke test specified in
+link:../../../backlog/FTR-WFC-ANTHROPIC-API-ADAPTER.adoc#smoke-tests[the feature record]. None was run.
+
+[cols="1,5,2",options="header"]
+|===
+|# |Question |Settled by
+
+|Q1
+|Does `claude auth status --json` report `api_key_helper` when an
+`apiKeyHelper` is given with `--settings`, `api_key` when `ANTHROPIC_API_KEY`
+is set, and does it honour `--restricted`/`--bare`? (Needed for a
+pre-dispatch check of the *effective* path.)
+|P0-1, P0-2
+
+|Q2
+|Does `claude -p` with a Console API key of the linked organization draw from
+the subscriber credits (S20) or fail like interactive Claude Code (S19)?
+|L1
+
+|Q3
+|Does an `apiKeyHelper` given with `--settings` take precedence over a present
+claude.ai login in a `-p` run, with no fallback when it fails (D S01, not
+observed)?
+|L1 (precedence), L2 (failure)
+
+|Q4
+|Does the helper command run, and read its key file, inside WFC's `bwrap`
+view and outside Claude's Bash sandbox; can an agent command read the key
+file, the key variable or `/proc` entries?
+|L2
+
+|Q5
+|Does `SIGINT` before `SIGTERM` make a timed-out `-p --output-format json` run
+print a result with `usage` and `modelUsage`?
+|L2
+
+|Q6
+|What do the result wrapper's `subtype`, `api_error_status` and `result` look
+like for `error_max_budget_usd`, an exhausted credit balance and a spend-limit
+`400`?
+|L2 (budget); credit/spend shapes only if they occur in L3
+
+|Q7
+|Does the CLI ever echo key material in stdout or stderr?
+|L2 (canary scan of all outputs)
+
+|Q8
+|Is `usage.iterations` one entry per API request of the main loop (a call
+count), and does `num_turns` equal it?
+|L2/L3 (compare with Console usage)
+
+|Q9
+|Under `--bare`, does `--tools` restore `Glob`, `Grep`, `WebFetch`,
+`WebSearch`? (Only relevant if bare mode is chosen, decision D4.)
+|L2 variant
+
+|Q10
+|Do internal helper requests (title generation, compaction) appear as another
+model in `modelUsage` under API billing?
+|L3
+|===

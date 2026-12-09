@@ -36,7 +36,9 @@ from workflow_coordinator.model import (
 )
 from workflow_coordinator.operator import OperatorPreflightError, run_serial_hops
 from workflow_coordinator.prompt import PromptComponent, load_agent_operating_contract
-from workflow_coordinator.resource_plan import DevelopmentPlan, development_environment_from_data
+from workflow_coordinator.resource_plan import (
+    DevelopmentEnvironmentError, DevelopmentPlan, development_environment_from_data,
+)
 from workflow_coordinator.slice4 import checkout_state_root, register_checkout
 from tests.support import phase, profile, route, simulated_observation
 
@@ -314,3 +316,33 @@ def test_the_evidence_environment_is_byte_identical_with_and_without_a_declarati
         assert not any("wfc-codex-" in value for value in environment.values())
         # The reference values the agent side was checked against are the gates' own.
         assert environment["FIXTURE_STORE"] == str(env.store) and environment["FIXTURE_OFFLINE"] == "true"
+
+
+# -- credential selectors (S1 of FTR-WFC-ANTHROPIC-API-ADAPTER) -------------------
+
+@pytest.mark.parametrize("name", ["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "CLAUDE_CONFIG_DIR", "WFC_ANTHROPIC_X"])
+def test_a_credential_selector_in_the_operator_list_is_refused_before_any_hop_is_charged(
+        env, monkeypatch: pytest.MonkeyPatch, name):
+    """The refusal is named, lands in the dispatch frame before the provider
+    channel, a work area or the adapter exist, and charges nothing."""
+    monkeypatch.setenv("WFC_CLAUDE_EXTRA_ENV_NAMES", f"FIXTURE_OFFLINE,{name}")
+    with pytest.raises(OperatorPreflightError,
+                       match="the Claude provider environment is refused for phase prepare") as caught:
+        _run(env, None, adapter="claude_cli")
+    assert f"WFC_CLAUDE_EXTRA_ENV_NAMES names {name}" in str(caught.value)
+    assert env.log == []
+    assert [entry for entry in os.listdir(env.root) if entry.startswith("wfc-")] == []
+    assert list((env.tmp_path / "state").rglob("provider-channel")) == []
+
+
+def test_the_operator_list_is_not_judged_for_a_run_that_binds_codex(env, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("WFC_CLAUDE_EXTRA_ENV_NAMES", "ANTHROPIC_API_KEY")
+    assert _run(env, None, adapter="codex_cli").final.status is RunStatus.COMPLETED
+    assert len(env.log) == 2
+
+
+def test_a_credential_selector_in_a_consumer_declaration_never_reaches_dispatch(env):
+    with pytest.raises(DevelopmentEnvironmentError, match="ANTHROPIC_API_KEY is reserved"):
+        _run(env, {"agent_only": {"ANTHROPIC_API_KEY": "x"}}, adapter="claude_cli")
+    assert env.log == []
+    assert list((env.tmp_path / "state").rglob("provider-channel")) == []

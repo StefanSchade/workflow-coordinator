@@ -98,7 +98,9 @@ def test_reserved_table_is_well_formed():
         else:
             assert entry.owner is None
     assert {entry.pattern: entry.owner for entry in RESERVED_ENVIRONMENT_NAMES
-            if entry.owner is not None} == {"CLAUDE_CODE_*": "claude_cli", "CODEX_*": "codex_cli"}
+            if entry.owner is not None} == {
+        "CLAUDE_CODE_*": "claude_cli", "ANTHROPIC_*": "claude_cli", "CLAUDE_CONFIG_DIR": "claude_cli",
+        "CODEX_*": "codex_cli"}
 
 
 RESERVED = {
@@ -113,6 +115,8 @@ RESERVED = {
     "WFC_WORK_AREA_MAX_FILES": ReservedClass.RUNTIME_CONTROL,
     "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": ReservedClass.PROVIDER_OWNED,
     "CLAUDE_CODE_OAUTH_TOKEN": ReservedClass.PROVIDER_OWNED,
+    "ANTHROPIC_API_KEY": ReservedClass.PROVIDER_OWNED, "ANTHROPIC_BASE_URL": ReservedClass.PROVIDER_OWNED,
+    "CLAUDE_CONFIG_DIR": ReservedClass.PROVIDER_OWNED, "WFC_ANTHROPIC_API_KEY_FILE": ReservedClass.RUNTIME_CONTROL,
     "CODEX_HOME": ReservedClass.PROVIDER_OWNED, "CODEX_API_KEY": ReservedClass.PROVIDER_OWNED,
     "CODEX_CA_CERTIFICATE": ReservedClass.PROVIDER_OWNED,
     "LD_PRELOAD": ReservedClass.INJECTION, "LD_LIBRARY_PATH": ReservedClass.INJECTION,

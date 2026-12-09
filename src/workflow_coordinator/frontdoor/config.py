@@ -27,6 +27,14 @@ from typing import Any, Iterable, Mapping
 
 import yaml
 
+from ..api_access import (
+    ACCESS_API_KEY,
+    ACCESS_MODES,
+    ACCESS_SUBSCRIPTION,
+    ApiAccessError,
+    check_access_selection,
+    max_budget_usd_value,
+)
 from ..commissioning import CommissionError, _mapping, _path, _text, _yaml_load
 from ..model import RunExecutionConfiguration, WorkflowRole
 from ..resource_plan import (
@@ -35,7 +43,12 @@ from ..resource_plan import (
     DevelopmentEnvironmentError,
     development_environment_from_data,
 )
-from ..serialization import ValidationError, execution_binding_value, run_execution_configuration_from_yaml
+from ..serialization import (
+    ACCESS_BINDING_KEYS,
+    ValidationError,
+    execution_binding_value,
+    run_execution_configuration_from_yaml,
+)
 
 _ADAPTERS = {"codex_cli", "claude_cli"}
 
@@ -176,7 +189,14 @@ def _evidence_config_value(value: Any, *, context: str) -> EvidenceConfigValue:
 
 
 _EXECUTION_FIELD_ORDER = ("adapter", "model", "reasoning")
+# The access fields (S2 of FTR-WFC-ANTHROPIC-API-ADAPTER) travel through the
+# same layers, field by field, but are optional: ``access`` defaults to
+# ``subscription`` (source ``wfc:default``), and ``max_budget_usd`` is
+# required for, and only for, an ``api_key`` phase.
+_ACCESS_FIELD_ORDER = ACCESS_BINDING_KEYS
 _EXECUTION_FIELDS = set(_EXECUTION_FIELD_ORDER)
+_ALL_EXECUTION_FIELDS = _EXECUTION_FIELDS | set(_ACCESS_FIELD_ORDER)
+_FIELD_NAMES_TEXT = "adapter/model/reasoning/access/max_budget_usd"
 
 # The four precedence layers, lowest first. Phase-specific beats Run-wide;
 # within each, the CLI beats the committed config. One rule, no interaction
@@ -203,10 +223,10 @@ def execution_overrides_from_flags(values: list[str]) -> dict[str, dict[str, str
         if not equals:
             raise CommissionError(f"--execution-override must be PHASE.FIELD=VALUE, got: {item}")
         phase, _, field_name = dotted_key.partition(".")
-        if not phase or field_name not in _EXECUTION_FIELDS:
+        if not phase or field_name not in _ALL_EXECUTION_FIELDS:
             raise CommissionError(
                 f"--execution-override must be PHASE.FIELD=VALUE with FIELD one of "
-                f"adapter/model/reasoning, got: {item}"
+                f"{_FIELD_NAMES_TEXT}, got: {item}"
             )
         overrides.setdefault(phase, {})[field_name] = value
     return overrides
@@ -223,10 +243,10 @@ def execution_defaults_from_flags(values: list[str]) -> dict[str, str]:
     defaults: dict[str, str] = {}
     for item in values:
         field_name, equals, value = item.partition("=")
-        if not equals or field_name not in _EXECUTION_FIELDS:
+        if not equals or field_name not in _ALL_EXECUTION_FIELDS:
             raise CommissionError(
                 f"--execution-default must be FIELD=VALUE with FIELD one of "
-                f"adapter/model/reasoning, got: {item}"
+                f"{_FIELD_NAMES_TEXT}, got: {item}"
             )
         defaults[field_name] = value
     return defaults
@@ -235,16 +255,23 @@ def execution_defaults_from_flags(values: list[str]) -> dict[str, str]:
 def _execution_fields(value: Any, *, context: str, partial: bool) -> dict[str, str]:
     data = _mapping(
         value, context=context,
-        required=set() if partial else _EXECUTION_FIELDS, optional=_EXECUTION_FIELDS,
+        required=set() if partial else _EXECUTION_FIELDS, optional=_ALL_EXECUTION_FIELDS,
     )
     fields = {}
     for key, value in sorted(data.items()):
         try:
-            selected = execution_binding_value(value, context=f"{context}.{key}")
-        except ValidationError as error:
+            if key == "max_budget_usd":
+                # A quoted cap keeps its exact spelling; a YAML number is
+                # admitted as its shortest decimal text (``api_access``).
+                selected = max_budget_usd_value(value, context=f"{context}.{key}")
+            else:
+                selected = execution_binding_value(value, context=f"{context}.{key}")
+        except (ValidationError, ApiAccessError) as error:
             raise CommissionError(str(error)) from error
         if key == "adapter" and selected not in _ADAPTERS:
             raise CommissionError(f"{context}.adapter must be one of: {', '.join(sorted(_ADAPTERS))}")
+        if key == "access" and selected not in ACCESS_MODES:
+            raise CommissionError(f"{context}.access must be one of: {', '.join(ACCESS_MODES)}")
         fields[key] = selected
     return fields
 
@@ -435,6 +462,13 @@ def resolve_execution(
     present, after ``boundary``, in its normalized form (S6, D2); its
     ``phases`` must name executing phases. Without it the envelope text, and
     so its digest, is exactly what it was before S6.
+
+    ``access`` and ``max_budget_usd`` (S2 of FTR-WFC-ANTHROPIC-API-ADAPTER)
+    follow the same layers; ``access`` unnamed by every layer is
+    ``subscription``, absent from ``sources`` and shown with the source
+    ``wfc:default``. Both enter the
+    envelope only for an ``api_key`` phase, and the selection rules of
+    ``api_access.check_access_selection`` are refusals here.
     """
 
     phases = tuple(dict.fromkeys(executing_phases))
@@ -484,8 +518,27 @@ def resolve_execution(
                 + " -- supply them in default_execution, phase_execution."
                 + f"{phase}, --execution-default or --execution-override {phase}.FIELD=VALUE"
             )
+        # Unnamed by every layer: subscription. ``sources`` keeps naming only
+        # the layers that decided a field; the display shows this default as
+        # ``wfc:default`` (``plan.render_effective_execution_lines``).
+        fields.setdefault("access", ACCESS_SUBSCRIPTION)
+        try:
+            check_access_selection(
+                adapter=fields["adapter"], access=fields["access"],
+                max_budget_usd=fields.get("max_budget_usd"), context=f"execution binding for phase {phase}",
+            )
+        except ApiAccessError as error:
+            raise CommissionError(str(error)) from error
         bindings[phase] = {name: fields[name] for name in _EXECUTION_FIELD_ORDER}
         sources[phase] = {name: source[name] for name in _EXECUTION_FIELD_ORDER}
+        if "access" in source:
+            sources[phase]["access"] = source["access"]
+        if fields["access"] == ACCESS_API_KEY:
+            # Pinned per phase only for an API-billed phase: an envelope
+            # whose phases are all subscription keeps today's exact bytes.
+            for name in _ACCESS_FIELD_ORDER:
+                bindings[phase][name] = fields[name]
+                sources[phase][name] = source[name]
     if len({binding["adapter"] for binding in bindings.values()}) != 1:
         raise CommissionError("mixed execution adapters are incompatible with the single scalar executable")
     envelope: dict[str, object] = {"schema_version": 2, "phase_bindings": bindings}

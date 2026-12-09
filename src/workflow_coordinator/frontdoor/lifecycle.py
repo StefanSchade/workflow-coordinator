@@ -99,9 +99,10 @@ from .config import (
     resolve_execution,
 )
 from . import postrun, preservation
+from ..api_access import ACCESS_API_KEY, ApiAccessError, admit_api_key_file
 from ..execution_boundary import BoundaryConfigurationError
-from ..execution_launcher import check_development_resources
-from ..operator import check_development_composition
+from ..execution_launcher import check_development_resources, development_resource_locations
+from ..operator import check_claude_credential_selectors, check_development_composition
 from ..resource_plan import ResourcePlanError, resolve_development_environment
 from .plan import boundary_scope_report, render_development_environment_lines, render_effective_execution_lines
 from .journal import (
@@ -462,6 +463,9 @@ def _authorize(inputs: RunInputs, checkout_dir: Path, journal: Journal) -> tuple
         inputs.announce(line)
     for line in render_development_environment_lines(envelope):
         inputs.announce(line)
+    refuse_credential_selectors_prelaunch(envelope.configuration)
+    refuse_unadmissible_api_key_file_prelaunch(envelope.configuration, repository=inputs.repository,
+                                               run_state=checkout_dir)
     for line in development_prelaunch_lines(envelope.configuration, repository=inputs.repository,
                                             run_state=checkout_dir):
         inputs.announce(line)
@@ -581,6 +585,46 @@ def _refuse_unconstructible_initial_boundary(repository: Path, checkout_dir: Pat
         raise LifecycleError(report.refusal, classification="refused_prelaunch")
 
 
+def refuse_credential_selectors_prelaunch(
+    configuration, *, environ: Mapping[str, str] | None = None,
+) -> None:
+    """Refuse by name a Claude credential selector or ``WFC_ANTHROPIC_*`` name
+    in the launch environment's ``WFC_CLAUDE_EXTRA_ENV_NAMES`` when any phase
+    binds the Claude adapter (`operator.check_claude_credential_selectors`),
+    before authorization and before the Commission commit. A
+    ``refused_prelaunch`` ``LifecycleError`` naming the entry."""
+
+    environment = os.environ if environ is None else environ
+    for adapter in sorted({binding.adapter for binding in configuration.phase_bindings.values()}):
+        try:
+            check_claude_credential_selectors(adapter=adapter, environ=environment)
+        except ResourcePlanError as error:
+            raise LifecycleError(
+                f"the Claude provider environment is refused: {error}", classification="refused_prelaunch",
+            ) from error
+
+
+def refuse_unadmissible_api_key_file_prelaunch(
+    configuration, *, repository: Path, run_state: Path, environ: Mapping[str, str] | None = None,
+) -> None:
+    """When any phase is ``access: api_key``, admit the launch environment's
+    ``WFC_ANTHROPIC_API_KEY_FILE`` by its metadata alone
+    (`api_access.admit_api_key_file`) before authorization and before the
+    Commission commit; the engine re-checks it at every dispatch with the
+    Run's own locations. A ``refused_prelaunch`` ``LifecycleError`` naming
+    the variable, never the path."""
+
+    if not any(binding.access == ACCESS_API_KEY for binding in configuration.phase_bindings.values()):
+        return
+    environment = os.environ if environ is None else environ
+    protected, _ = development_resource_locations(repository=repository, run_state=run_state,
+                                                  environ=environment)
+    try:
+        admit_api_key_file(environment, protected=protected)
+    except ApiAccessError as error:
+        raise LifecycleError(f"the API key file is refused: {error}", classification="refused_prelaunch") from error
+
+
 def development_prelaunch_lines(
     configuration, *, repository: Path, run_state: Path, environ: Mapping[str, str] | None = None,
 ) -> list[str]:
@@ -666,6 +710,9 @@ def _do_prelaunch(repository: Path, checkout_dir: Path, journal: Journal, author
     if engine_state_root.exists():
         raise LifecycleError("engine state root already exists", classification="refused_prelaunch")
     _refuse_unconstructible_initial_boundary(repository, checkout_dir, authorized)
+    refuse_credential_selectors_prelaunch(_pinned_configuration(checkout_dir, authorized))
+    refuse_unadmissible_api_key_file_prelaunch(_pinned_configuration(checkout_dir, authorized),
+                                               repository=repository, run_state=checkout_dir)
     _refuse_unprovidable_development(repository, checkout_dir, authorized)
 
     return journal.append("prelaunch_passed", {
@@ -2631,7 +2678,7 @@ def _parse_run_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--target-dir", default=None)
     parser.add_argument(
         "--execution-default", action="append", default=[], metavar="FIELD=VALUE",
-        help="one Run-wide execution field (adapter/model/reasoning) for every executing "
+        help="one Run-wide execution field (adapter/model/reasoning/access/max_budget_usd) for every executing "
              "phase, above the committed default_execution (repeatable)",
     )
     parser.add_argument(

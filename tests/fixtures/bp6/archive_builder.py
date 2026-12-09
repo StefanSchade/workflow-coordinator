@@ -99,11 +99,15 @@ def usage_record(
     reasoning_output_tokens: int | None = None,
     input_includes_cache_read: bool = False,
     per_model: Sequence[Mapping[str, Any]] = (),
+    **additions: Any,
 ) -> dict:
     """One ``usage.json`` record, shaped exactly like
-    ``serialization.usage_record_to_data``'s own output."""
+    ``serialization.usage_record_to_data``'s own output. ``additions`` are the
+    S4 keys (``access``, ``estimated_cost_usd``, ...), present only when given,
+    as ``usage_record_to_data`` writes them."""
 
     return {
+        **additions,
         "invocation_id": invocation_id,
         "role": role,
         "adapter": adapter,

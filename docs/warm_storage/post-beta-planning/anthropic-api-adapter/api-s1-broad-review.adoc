@@ -1,0 +1,186 @@
+= Anthropic API adapter slice S1 -- independent broad review
+
+Independent review of slice S1 (credential-selector hardening for Claude
+runs, and the recording of the maintainer's decisions) of `WI-API-S1-001`
+against its Commission task, the slice S1 entry of
+link:../../../backlog/FTR-WFC-ANTHROPIC-API-ADAPTER.adoc[FTR-WFC-ANTHROPIC-API-ADAPTER],
+link:exploration-dossier.adoc[the exploration dossier] and
+link:p0-probe-results.adoc[the P0 probe results]. This record changes no
+product code, no test and none of the reviewed documents.
+
+WorkItem:: `WI-API-S1-001`
+Run:: `RUN-c4980c5205c64d7c8f338d96dad9dbba`
+Hop recorded here:: `H002` (broad review)
+Invocation:: `INV-17c618378f9347298fa46be4d173fc49`
+Review base HEAD:: `9f45ed414c5e514ada2ccd4840c004e771d1cc4f`
+Under review:: `48c68e3a..9f45ed41`, the single commit `9f45ed41`, 13 files:
+`resource_plan.py`, `operator.py`, `frontdoor/lifecycle.py`; the new
+`tests/unit/test_credential_selectors.py` and additions to
+`test_development_dispatch.py` and `test_environment_composition.py`; the
+Operator Manual (`ch03_running/01_preparation`, `03_development_execution`,
+`ch07_diagnostics/02_failure_modes`), the technical model
+(`ch02_current_mechanics/04_persistence_adapters`), the release notes, the
+FTR and its card in `_open.adoc`.
+Authority:: informative. This is a review record, not a contract. Finding
+state is dispositioned by the Coordinator; the labels N1 to N4 below are
+non-blocking observations of this record, not Finding identifiers.
+
+[[h002]]
+== Verdict -- `H002`, broad review: accept
+
+*Accept.* No blocking Finding. The reserved-name table, the refusal paths,
+the owner semantics and the composition match the task. Unrelated behaviour
+is unchanged by construction: `compose_environment` and both adapters are
+untouched, and every new refusal branch is guarded by a match on
+`ANTHROPIC_*`, `CLAUDE_CONFIG_DIR` or `WFC_ANTHROPIC_*`. The tests are
+deterministic and pin the exact refusal texts. The documentation and the FTR
+are in step with the code and with the probe record. No S2 to S5 work was
+started.
+
+*Evidence limitation, stated plainly:* this Hop executed nothing. The sandbox
+has no `pytest`, and running even a plain-Python smoke script needed an
+approval that this session cannot obtain. Every statement below comes from
+reading the code and the tests. The Coordinator's `lint`, `docs-render` and
+full-suite gates are the only execution evidence, and the implementing Hop
+(`H001`) reported that it could not run them either.
+
+[[acceptance]]
+== Acceptance criteria, one by one
+
+Reserved-name table::
+`RESERVED_ENVIRONMENT_NAMES` gains `ANTHROPIC_*` and `CLAUDE_CONFIG_DIR`
+(`PROVIDER_OWNED`, owner `claude_cli`) and `WFC_ANTHROPIC_*`
+(`RUNTIME_CONTROL`). `CLAUDE_CODE_*` (which covers `CLAUDE_CODE_OAUTH_TOKEN`
+and the `CLAUDE_CODE_USE_*` provider switches) is kept. The new patterns
+overlap no existing entry, so the first-match `reserved_entry` is unaffected
+for every other name. `test_reserved_table_is_well_formed` was updated
+deliberately, and it is the only existing assertion that changed.
+
+Operator list `WFC_CLAUDE_EXTRA_ENV_NAMES`::
+`validate_claude_extra_environment_names` now calls
+`refuse_claude_extra_environment_selectors` first, so adapter construction,
+`compose_environment` and `check_development_names` all refuse by name. Early
+refusals come from `lifecycle.refuse_credential_selectors_prelaunch`, which
+runs in `_authorize` before confirmation and in `_do_prelaunch` before the
+Commission commit, and from `operator.check_claude_credential_selectors` in
+the dispatch frame, which runs before grant derivation, the provider channel,
+the work area and the adapter. Both are judged only for Claude-bound phases;
+Codex never reads the variable. `wfc plan` reads no launch environment, now
+or before this slice, so leaving it out is consistent with the existing
+refusals. The old text `invalid or reserved Claude CLI extra environment
+name` is unchanged for every other bad entry.
+
+Consumer declarations::
+`validate_name` appends the reason for a selector. The call reaches
+`shared`, `agent_only` and `path_from` through `development_environment_from_data`,
+which is used by both the Consumer Config parser and the pinned-envelope
+parser (`serialization.py`). Tests cover both parsers.
+
+Non-owner adapter declarations::
+`codex_cli` declaring a selector is refused, and the message names the owner.
+The owner exemption is unchanged, and the credential-class rule (I-5) still
+refuses `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` for the owner. The
+existing case `("claude_cli", ("ANTHROPIC_AUTH_TOKEN",), "credential-class
+...")` keeps its message, because the owner exemption passes the table check
+and the credential-class check fires next. `claude_adapter.ENVIRONMENT_NAMES`
+is still `()`, and the Codex declared list is unchanged and pinned.
+
+Composition stays clean::
+Neither adapter copies a selector from the launch environment, because the
+composition copies only named sources. The new tests show that, for both
+adapters and both modes, a launch environment containing every selector and
+control name composes byte-identically to one without them (environment,
+order, sources and plan). Through the real adapters, a fake provider that
+records its environment receives none of them.
+
+No behaviour change otherwise::
+The `_pre_s3_claude_environment` golden and the Codex composition goldens use
+no selector name, and their code paths are untouched. The proxy case
+(`ANTHROPIC_BASE_URL` via `WFC_CLAUDE_EXTRA_ENV_NAMES`) is a deliberate refusal,
+stated in the release notes, in the upgrade notes and in the failure-mode row.
+
+Case handling::
+Matching is case-sensitive, as the environment is on Linux. The consumer
+grammar is upper-case only. Adapter declarations were already matched
+case-insensitively and still are, and a test covers a lower-case non-owner
+declaration. `Anthropic_api_key` and similar near-misses are irrelevant on
+Linux and are documented as such. `ANTHROPIC` without a suffix,
+`MY_ANTHROPIC_X`, `CLAUDE_CONFIGURATION` and `WFC_ANTHROPIC` are tested
+explicitly as unaffected.
+
+Before any Hop is charged::
+The dispatch-frame tests assert an empty dispatch log and no
+`provider-channel` directory, both for the operator list and for a consumer
+declaration. For a Codex-bound Run with the same variable set, a test shows
+the Run completes.
+
+Documentation::
+The Operator Manual lists the new reserved names, the refusal texts, the
+remedy and the statement that WFC has no way to run Claude on API billing
+yet. The failure-mode row also notes that WFC does not inspect the launch
+shell's own `ANTHROPIC_*`, which is accurate and useful. The technical model
+and the release notes (under the unreleased `b4` heading, with an upgrade
+note) are in step. Link attributes (`{operator-docs}`, `{tech-docs}`) and the
+`#current-gap` anchor exist.
+
+FTR and card::
+The status records acceptance on 2026-12-07. Each of D1 to D7 ends with a
+"Decided" line that keeps its condition or fallback. A1 to A4 are recorded
+as run, authorized after the key is provided, or reserved. The new
+`p0-results` section matches `p0-probe-results.adoc` fact for fact: Q1 is
+answered, the two-field rule is stated, `ANTHROPIC_AUTH_TOKEN` gives
+`oauth_token`, `--restricted` does not change the method, and the settings
+must precede `auth`. The criteria table carries the two-field rule, the risk
+entry is updated and S1 is marked implemented. The `_open.adoc` card reads
+accepted, with S1 in progress. No other record was touched.
+
+Scope::
+All 13 paths are within the Commission's declared surfaces. Nothing changed
+in `.wfc/`, `pyproject.toml`, workflows or skills, and no dependency was
+added. No `access` field, API path, helper, usage or cost change, or
+`auth status` check was introduced. The untracked dotfiles in the worktree
+root (`.bashrc`, `.claude/` and others) are not part of the commit.
+
+[[simplicity]]
+== Simplicity and maintainability
+
+The refusal logic lives in one place (`resource_plan`), and its reason text
+comes from one helper. `credential_selector_entry` derives from the table
+instead of duplicating a name list. The two early call sites (Front Door
+pre-launch and dispatch frame) look redundant with the check inside
+`validate_claude_extra_environment_names`, but they are not: the adapter is
+constructed only after the provider channel exists, and the development
+composition check runs only when a declaration exists. The early sites are
+what put the refusal before anything is created, and they mirror the
+existing S6 pattern. I see no materially simpler design that gives the same
+guarantees.
+
+[[observations]]
+== Non-blocking observations
+
+N1 -- Pre-dispatch ordering wording::
+The dispatch-frame check runs after `prepare_artifact_directories`, which
+creates the parent directories of already-authorized artifact paths. "Before
+anything is created" in the code comment and in the failure-mode row is
+therefore slightly broader than literal, exactly as the existing S6
+development-composition refusal is. No Hop is charged and no provider state
+exists at that point. In a normal `wfc run`, the Front Door pre-launch check
+refuses first anyway.
+
+N2 -- `CREDENTIAL_SELECTOR_PATTERNS` is matched by pattern string::
+`credential_selector_entry` compares `entry.pattern` against a literal tuple,
+and the `WFC_ANTHROPIC_*` branch compares against a literal pattern. A future
+rename of a table pattern would silently drop the reason text, though not
+the refusal itself, because the table still reserves the name. The
+exact-text tests would catch that. Acceptable as is.
+
+N3 -- Execution evidence::
+Neither Hop executed the tests (see the verdict). Acceptance of this review
+rests on the Coordinator's gates. A gate failure is a correction matter, not
+a review oversight to waive.
+
+N4 -- `wfc plan` and the operator list::
+`wfc plan` does not show an operator-list refusal, because it never reads
+the launch environment. This is consistent with today's behaviour and with
+the task's "as early as the existing refusals". A later slice that teaches
+`wfc plan` to read the launch environment could add this check.

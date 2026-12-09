@@ -15,6 +15,8 @@ from workflow_coordinator.model import (
     NO_USAGE_REPORTED,
     UsageCoverage,
     UsageRecord,
+    coerce_cost_basis,
+    coerce_cost_usd,
     coerce_token_count,
     usage_coverage_for,
 )
@@ -66,16 +68,50 @@ class TestNoUsageReported:
         assert NO_USAGE_REPORTED.per_model == ()
 
 
-class TestUsageRecordIsFrozenAndCarriesNoPrice:
+class TestUsageRecordIsFrozenAndCarriesOnlyTheProvidersEstimate:
     def test_is_immutable(self):
         with pytest.raises(AttributeError):
             NO_USAGE_REPORTED.input_tokens = 5  # type: ignore[misc]
 
-    def test_dataclass_fields_never_include_a_monetary_name(self):
+    def test_the_only_monetary_fields_are_the_providers_estimate_and_its_basis(self):
+        # D6(a) (WI-API-S4-001) reversed the usage slice's "no monetary
+        # field" contract for exactly the provider's own estimate; no price
+        # or other monetary name may be added.
+        allowed = {"estimated_cost_usd", "cost_basis"}
         record_fields = set(UsageRecord.__dataclass_fields__)
         model_fields = set(ModelUsage.__dataclass_fields__)
+        assert allowed <= record_fields and allowed <= model_fields
         for name in record_fields | model_fields:
             lowered = name.lower()
+            if name in allowed:
+                continue
             assert "cost" not in lowered
             assert "price" not in lowered
             assert "usd" not in lowered
+
+    def test_every_s4_figure_defaults_to_not_reported(self):
+        for name in ("access", "server_tool_requests", "cache_creation_5m_tokens",
+                     "cache_creation_1h_tokens", "turns", "estimated_cost_usd", "cost_basis"):
+            assert getattr(NO_USAGE_REPORTED, name) is None
+
+
+class TestCoerceCostUsd:
+    @pytest.mark.parametrize("value,expected", [(0, 0.0), (0.001857, 0.001857), (3, 3.0)])
+    def test_a_finite_non_negative_number_is_returned_as_a_float(self, value, expected):
+        result = coerce_cost_usd(value)
+        assert result == expected and isinstance(result, float)
+
+    @pytest.mark.parametrize(
+        "value", [True, False, -0.01, float("inf"), float("nan"), 1e12, "0.1", None, [], {}])
+    def test_anything_else_is_unknown(self, value):
+        assert coerce_cost_usd(value) is None
+
+
+class TestCoerceCostBasis:
+    def test_a_short_lowercase_identifier_is_kept(self):
+        assert coerce_cost_basis("list") == "list"
+        assert coerce_cost_basis("managed_v2") == "managed_v2"
+
+    @pytest.mark.parametrize("value", ["", "List", "a b", "9x", "a" * 33, "/etc/passwd", 1, None])
+    def test_anything_else_is_dropped(self, value):
+        assert coerce_cost_basis(value) is None

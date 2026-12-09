@@ -452,8 +452,9 @@ class TestUsageProjection:
         audit = ab_project(tmp_path, hops)
         assert "usage" in audit
         # "development" (S6) is present only for a Run that recorded
-        # development resources; this one did not.
-        assert set(audit.keys()) == au._TOP_KEYS - {"development"}
+        # development resources, "access" (API S2) only for one that
+        # recorded a Claude dispatch; this one did neither.
+        assert set(audit.keys()) == au._TOP_KEYS - {"development", "access"}
 
     def test_coverage_counts_and_limit_transitions(self, tmp_path):
         complete = ab.usage_record(coverage="complete", input_tokens=10, output_tokens=5)
@@ -688,7 +689,7 @@ class TestDefaultDenyAllowList:
         # is what keeps a pre-this-change archive reprojecting byte-identically.
         attempt_dir = ab.build_attempt(tmp_path)
         audit = au.project_audit(attempt_dir)
-        assert set(audit.keys()) == au._TOP_KEYS - {"usage", "development"}
+        assert set(audit.keys()) == au._TOP_KEYS - {"usage", "development", "access"}
 
 
 class TestDevelopmentResourcesProjection:
@@ -728,8 +729,9 @@ class TestDevelopmentResourcesProjection:
     def test_the_record_is_projected_without_any_path(self, tmp_path):
         audit = au.project_audit(self._attempt_with_record(tmp_path),
                                  private_strings=(ab.DEFAULT_HOME,), private_tokens=(ab.DEFAULT_USER,))
-        # The default fixture records no usage, so only "usage" is omitted.
-        assert set(audit.keys()) == au._TOP_KEYS - {"usage"}
+        # The default fixture records no usage and no provider access, so
+        # only "usage" and "access" are omitted.
+        assert set(audit.keys()) == au._TOP_KEYS - {"usage", "access"}
         assert audit["development"] == [{
             "invocation_id": "INV-1", "phase": "implement", "adapter": "claude_cli", "boundary": "bubblewrap",
             "resources": [{"name": "cargo-home", "class": "dependency_store", "path_from": "CARGO_HOME",
