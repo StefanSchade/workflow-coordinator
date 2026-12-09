@@ -4,7 +4,7 @@
 
 Maturity:: *proposed* -- planning output of `WI-GIT-SIDECAR-EXPLORE-001`, verified and completed by `WI-GIT-SIDECAR-EXPLORE-002`; nothing here is accepted or implemented
 Authority:: informative until the maintainer decides link:maintainer-decisions.adoc[the decisions]; the controlling record is link:../../../backlog/FTR-WFC-GIT-READ-MCP-SIDECAR.adoc[FTR-WFC-GIT-READ-MCP-SIDECAR]. Facts and their labels are in link:exploration-dossier.adoc[the exploration dossier]; the delivery is link:epic-implementation-plan.adoc[the epic plan].
-Updated:: 2026-12-09; corrected after link:git-sidecar-broad-review.adoc[the broad review] (no worktree state, call log in a Run-state file, unambiguous identifiers). 2026-12-10: the operator's probes OP-1 to OP-5 incorporated -- the Claude launch profile (<<claude-profile>>), the provider output limits and the answer cap (<<limits>>), the per-provider start verification (<<lifecycle>>, <<failures>>), the protocol versions (<<protocol>>), threats T16 to T18 and the assumption register
+Updated:: 2026-12-09; corrected after link:git-sidecar-broad-review.adoc[the broad review] (no worktree state, call log in a Run-state file, unambiguous identifiers). 2026-12-10: the operator's probes OP-1 to OP-5 incorporated -- the Claude launch profile (<<claude-profile>>), the provider output limits and the answer cap (<<limits>>), the per-provider start verification (<<lifecycle>>, <<failures>>), the protocol versions (<<protocol>>), threats T16 to T18 and the assumption register. Corrected after link:git-sidecar-final-broad-review.adoc[the final broad review]: the start verification reads the client's `tools/list` (`tools_listed` line) instead of the sidecar's `initialize` answer (FB1), sequential reconnection, `list_tags` in one Git call, A-3's user-level residual, A-16
 
 [[summary]]
 == Summary
@@ -81,8 +81,8 @@ wfc Coordinator, per-Hop dispatch frame                provider CLI (claude -p |
     4 write relay into <channel>                         |
     5 adapter.execute (provider sees the MCP entry)      |  agent tools: Read/Edit/Bash ...
     6 close lifeline, stop sidecar, unlink socket        |  no .git, no gitdir (unchanged)
-    7 append "stop" (initialized?) to git-read.jsonl     |
-    8 no "initialize": end the Hop, named (MD-11)        |
+    7 append "stop" (confirmed?) to git-read.jsonl       |
+    8 no "tools_listed": end the Hop, named (MD-11)      |
     9 -> trusted commit, evidence (unchanged)            |
                                                          |
   git read sidecar (python -B -m ...git_read_server)     |
@@ -351,10 +351,13 @@ at the provider's start, Claude continues without the tools (fails open,
 observed OP-3), and the agent works under a prompt whose context lines say
 the tools are active -- a Hop under a different contract from the one the
 envelope pinned.
-|The sidecar records the client's `initialize` in the call log; after the
-provider exits the scope ends the Hop with a named error when no
-`initialize` line exists (Claude), and Codex's `required=true` fails the
-provider before the model runs (observed OP-4a); see MD-11.
+|The sidecar records the client's confirmation -- its `tools/list` request,
+which a client sends only after accepting the `initialize` answer -- as a
+`tools_listed` line; after the provider exits the scope ends the Hop with a
+named error when no such line exists (Claude), and Codex's `required=true`
+fails the provider before the model runs (observed OP-4a); see MD-11. The
+sidecar's own `initialize` answer is not the signal: a client that rejects
+the answered version or times out after it leaves that answer recorded.
 |For Claude the model has already run when the absence is detected: the Hop's
 cost is spent, its result is not used.
 
@@ -553,7 +556,10 @@ the mailmap (`git-blame(1)`, "Mapping authors")
 |`list_tags`
 |Tags whose target commit is in the authorized history, with the peeled
 commit ID.
-|`for-each-ref refs/tags`, then ancestry check
+|One call: `for-each-ref --merged=<Hop base ID>` over `refs/tags` with a
+fixed `--format` (tag name, object ID, peeled commit ID); a tag whose target
+is not a commit reachable from the Hop base is not listed, so no per-tag
+ancestry check and no further Git process (final broad review, FN3)
 |UC-8
 |===
 
@@ -1038,17 +1044,21 @@ is active. Its `execute(request)`:
   group; unlinks the socket name if present;
 . reads back this invocation's lines of `git-read.jsonl` (a file it owns and
   whose size the budgets bound) and appends the invocation's `stop` line with
-  how the sidecar stopped, whether an `initialize` line exists and the number
-  of `call` lines; adds a one-line summary to the outcome's diagnostics;
+  how the sidecar stopped, the number of `connect`, `initialize` and
+  `tools_listed` lines and of `call` lines; adds a one-line summary to the
+  outcome's diagnostics;
 . *start verification (MD-11).* If the adapter returned an outcome with exit
-  status 0 and the invocation has no `initialize` line, the provider ran
+  status 0 and the invocation has no `tools_listed` line, the provider ran
   without the declared capability: the scope ends the Hop before evidence
   with the named error `git_read_not_initialized`, by the same path as
-  `_WorkAreaScope`'s cleanup failure (the exception leaves `execute`,
-  `operator.py:304-306`, `:352-357`). This is the Claude case (fails open,
-  OP-3). If the provider exited non-zero -- Codex with `required=true` when
-  the server did not initialize (OP-4a) -- the scope only adds the diagnostic
-  and returns the outcome, which the existing transport-failure path refuses
+  `_WorkAreaScope`'s cleanup failure (it raises
+  `ExecutionResultValidationError` carrying the outcome, which leaves
+  `execute`, `operator.py:436-452`). This is the Claude case (fails open,
+  OP-3), including a client that received the sidecar's `initialize` answer
+  and then disconnected or timed out without listing the tools. If the
+  provider exited non-zero -- Codex with `required=true` when the server did
+  not initialize (OP-4a) -- the scope only adds the diagnostic and returns
+  the outcome, which the existing transport-failure path refuses
   (`vertical.py:481-485`). If the adapter raised, the scope re-raises that
   exception after its `stop` line.
 
@@ -1058,8 +1068,19 @@ a provider (a recovery branch, a pending-Hop completion) starts no sidecar.
 
 *Why the sidecar's record and not the provider's.* Both providers start the
 MCP server at their own start and the server sees `initialize` before any
-model turn (OP-1c, OP-5), so an absent `initialize` means the server never
-worked, not that the agent did not use it. The Claude adapter cannot see the
+model turn (OP-1c, OP-5); Claude followed it with `notifications/initialized`
+and `tools/list` at start (first series), and Codex must list the tools to
+offer them to its model (inferred, A-16). So an absent `tools_listed` line
+means the provider never took the server into service, not that the agent
+did not use it. The line records a *client* request, not the sidecar's own
+answer: under the MCP lifecycle a client sends `tools/list` only after it
+has accepted the `initialize` answer, and a client that rejects the answered
+version disconnects instead (the final broad review's FB1). `tools/list` is
+chosen over `notifications/initialized` because it is the request through
+which the provider obtains the declared tools; whether the notification
+preceded it is recorded as a field. A client that receives the list and then
+discards it stays unobservable to the server; no provider behaviour of that
+kind is documented or observed. The Claude adapter cannot see the
 provider's `init` event: it reads one `--output-format json` wrapper
 (`claude_adapter.py:524-539`); switching every Claude Hop to `stream-json` to
 see it would change the result and usage parsing of all Claude Hops for one
@@ -1170,12 +1191,24 @@ switch covers it.
   supports, leaving the decision to continue to the client (the MCP version
   negotiation rule); the offered and the answered version go into the
   `initialize` line of the call log. A new provider version offering a third
-  version is therefore visible in the record before it is supported.
+  version is therefore visible in the record before it is supported; a
+  client that then disconnects never sends `tools/list`, so the start
+  verification does not pass it (<<lifecycle>>).
 * *Methods:* `initialize`, the `notifications/initialized` notification,
-  `tools/list`, `tools/call`, `ping`. Any other request -- the probe server
+  `tools/list`, `tools/call`, `ping`. A `tools/list` or `tools/call` before
+  the sidecar has answered `initialize` on that connection is answered with
+  an error and writes no `tools_listed` line. Any other request -- the probe server
   saw a `server/discover` request from Claude in the first series and the
   session still worked -- is answered `-32601` (method not found); any other
   notification is ignored.
+* *Connections:* one client at a time. A further connection while one is
+  open is closed at once; a new connection is accepted after the previous
+  one has closed, so a provider's reconnection attempt (Claude documents
+  reconnection attempts for a dropped server, as the final broad review's
+  FN2 reads its MCP page; not probed) starts a new relay that is served.
+  Each connection writes its own `connect`, `initialize` and `tools_listed`
+  lines; the call and byte budgets and the call sequence numbers are per Hop,
+  not per connection.
 * *Capabilities:* the server declares only `tools` (without `listChanged`).
   It ignores the client capabilities offered (`roots`, `elicitation`,
   `experimental`) and never sends a request to the client, so no roots,
@@ -1227,11 +1260,19 @@ Level 1 and the operator.
 ** `start` -- written by the Coordinator before it starts the sidecar: Run,
    Hop, invocation, phase, adapter, Git version, the grant's anchors, the tool
    set, the Claude launch-profile variant where it applies;
-** `connect` -- written by the sidecar when the relay connects;
+** `connect` -- written by the sidecar when it accepts a relay connection
+   (a refused concurrent connection is counted in the `exit` line, not
+   logged per attempt);
 ** `initialize` -- written by the sidecar when it answers the client's
    `initialize`: the offered and the answered protocol version and the
    client's `clientInfo` name and version, each bounded to 200 characters;
-   the scope's start verification looks for this line (<<lifecycle>>);
+   diagnostic only, because it records the sidecar's answer, not the
+   client's acceptance;
+** `tools_listed` -- written by the sidecar, once per connection, when it
+   answers the first `tools/list` request after its `initialize` answer: the
+   number of tools listed and whether `notifications/initialized` was
+   received before it; the scope's start verification looks for this line
+   (<<lifecycle>>);
 ** `call` -- written by the sidecar for every answered or refused call:
    sequence number, tool, normalized arguments with resolved full IDs,
    outcome (`ok`, `refused` with its code, `error`, `truncated`, `timeout`),
@@ -1239,12 +1280,13 @@ Level 1 and the operator.
 ** `budget_exhausted` -- written once by the sidecar when the per-Hop budget
    is spent; later refusals are only counted;
 ** `exit` -- written by the sidecar on a graceful stop (lifeline closed), with
-   the number of calls and of refusals after the budget; `fatal` instead, with
+   the number of calls, of refusals after the budget and of refused
+   concurrent connections; `fatal` instead, with
    the exception type and a bounded message, on an unexpected exception;
 ** `stop` -- written by the Coordinator after the sidecar has exited: how it
-   stopped (`graceful`, `killed`, `exited_early` with its status), whether a
-   `connect` and an `initialize` line exist, the number of `call` lines for
-   the invocation.
+   stopped (`graceful`, `killed`, `exited_early` with its status), the number
+   of `connect`, `initialize` and `tools_listed` lines, the number of `call`
+   lines for the invocation and the start verification's result.
 * *Log before answer.* The sidecar opens the file once at start with
   `O_WRONLY|O_APPEND|O_NOFOLLOW` and without `O_CREAT` (the Coordinator has
   created it; a missing file refuses the start). It writes each `call` line
@@ -1258,7 +1300,9 @@ Level 1 and the operator.
   by the Coordinator. A sidecar killed mid-Hop leaves every call it answered.
 * *Bounded.* One `call` line is bounded by the path-byte cap (16 KiB) plus
   fixed fields and resolved IDs, about 20 KiB at most (<<inputs>>); the number
-  of `call` lines by the call budget, so one invocation's log stays near
+  of `call` lines by the call budget, and the connection lines by a cap of 8
+  accepted connections per invocation (later ones are closed at once and
+  counted like a refused concurrent connection), so one invocation's log stays near
   20 MiB in the worst case and far smaller in practice (the focused review's
   observation O3 on the earlier, 64 KiB-per-line bound).
 * *No content* (MD-12): the content is reconstructible from Git by ID and
@@ -1289,22 +1333,32 @@ written
 |Sidecar not ready within 10 s
 |Killed; dispatch refused as not started.
 
-|Relay cannot start or connect, or the server never answers `initialize`
+|Relay cannot start or connect, the server never answers `initialize`, or
+the client receives the `initialize` answer and then disconnects or times
+out without `tools/list` (for example a protocol version it does not
+support)
 |Codex: `required=true` makes `codex exec` fail before the model runs, exit 1
-(*Observed* outside the view, OP-4a; inside the view L-2); the existing
-transport-failure path refuses the outcome. Claude: the server is marked
-`failed`, the run continues without the tools and exits 0 (*Observed*
-outside the view, OP-3); the scope finds no `initialize` line and ends the
-Hop before evidence with `git_read_not_initialized` (MD-11). Either way the
+(*Observed* outside the view for a server that cannot start, OP-4a; inside
+the view L-2); the existing transport-failure path refuses the outcome.
+Claude: the server is marked `failed`, the run continues without the tools
+and exits 0 (*Observed* outside the view for a server that cannot start,
+OP-3; the other shapes follow from the MCP lifecycle and Claude's documented
+fail-open behaviour); the scope finds no `tools_listed` line and ends the Hop
+before evidence with `git_read_not_initialized` (MD-11). Either way the
 `stop` line and the outcome's diagnostics name it.
 
 |The sidecar cannot append a `call` line
 |That call and every later one answered `log_unavailable`; the Hop continues
 (MD-11); the `stop` line and the diagnostics show it.
 
-|Sidecar exits during the Hop (after `initialize`)
+|Sidecar exits during the Hop (after `tools_listed`)
 |Further calls fail for the agent; the Hop continues; recorded
 `exited_early` with its exit status; no restart within the Hop (MD-11).
+
+|Relay connection drops during the Hop, the sidecar still running
+|The sidecar serves a new connection once the old one has closed (a
+provider reconnection starts a new relay); if none follows, further calls
+fail for the agent and the Hop continues; the extra `connect` lines show it.
 
 |Per-call time or output limit
 |Git's process group killed; `timeout` or `truncated` answer.
@@ -1417,8 +1471,13 @@ showed that the rest of the flag set (`--restricted`, `--strict-mcp-config`,
 allowed tool. Open now: the MD-10 variant (`--disable-slash-commands`,
 `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`
 instead of `--safe-mode`) loads none of the workspace or user customizations
-`--safe-mode` keeps out, and still starts the server.
-|OP-6, then L-1
+`--safe-mode` keeps out, and still starts the server. OP-6 and L-1 plant
+markers in the repository only; the user-level half (`~/.claude/CLAUDE.md`,
+user skills, commands, agents, output styles, visible under `bubblewrap`
+where the operator's `HOME` is composed in) rests on the documented switches
+alone, because planting a marker in the operator's real home is not asked of
+the probe.
+|OP-6, then L-1 (project level); documentation only (user level)
 |refuted in its first form (OP-1a/b); reformulated, open
 
 |A-4
@@ -1508,6 +1567,18 @@ to the model unchanged.
 and the Hop continues.
 |OP-2a, OP-4b outside the view; L-5 inside
 |settled outside the view
+
+|A-16
+|Both providers send `tools/list` after accepting the `initialize` answer
+and before the model's first turn, so a healthy start leaves a
+`tools_listed` line (the start verification, MD-11). Claude: observed at
+start in the first probe series. Codex: inferred -- its model was offered
+the server's allowed tool and called it (the first series' `enabled_tools`
+probe; OP-4b), and MCP delivers tool names only through
+`tools/list` -- not observed as a server-log line.
+|First series (Claude); L-1, L-2 (inside the view, the call log's
+`tools_listed` line)
+|observed for Claude outside the view; inferred for Codex; fallback in MD-11
 |===
 
 [[complexity]]
@@ -1522,7 +1593,8 @@ mount kind; any provider-port, launcher, journal or recovery change; a
 generic sidecar layer; a Git library dependency; the MCP SDK and its
 dependency tree; a pipe reader thread (the call log goes to a file);
 switching the Claude adapter to `stream-json` to see the provider's `init`
-event (the sidecar's own `initialize` line answers the same question);
+event (the sidecar's `tools_listed` line, which records the client's own
+request, answers the same question);
 configurable provider output limits (the cap stays below the documented
 defaults instead).
 

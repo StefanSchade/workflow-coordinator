@@ -4,7 +4,7 @@
 
 Maturity:: *proposed* -- every decision below is open; the recommendations are the planning Commissions' (`WI-GIT-SIDECAR-EXPLORE-001`, verified and completed by `WI-GIT-SIDECAR-EXPLORE-002`), not the maintainer's
 Authority:: informative until decided. Each decision is recorded as decided in link:../../../backlog/FTR-WFC-GIT-READ-MCP-SIDECAR.adoc#decisions[the controlling record] by the maintainer; this file keeps the options, reasoning and fallbacks.
-Updated:: 2026-12-09; corrected after link:git-sidecar-broad-review.adoc[the broad review] (MD-5, MD-8 without worktree state; Commission counts). 2026-12-10: the operator's probes OP-1 to OP-5 incorporated -- MD-10 is now a required launch-profile decision, MD-11 is stated per provider, MD-13's answer cap moves below the providers' documented thresholds
+Updated:: 2026-12-09; corrected after link:git-sidecar-broad-review.adoc[the broad review] (MD-5, MD-8 without worktree state; Commission counts). 2026-12-10: the operator's probes OP-1 to OP-5 incorporated -- MD-10 is now a required launch-profile decision, MD-11 is stated per provider, MD-13's answer cap moves below the providers' documented thresholds. Corrected after link:git-sidecar-final-broad-review.adoc[the final broad review]: MD-11's start verification reads the client's `tools/list` instead of the sidecar's `initialize` answer (FB1), with a Codex-only fallback for A-16
 
 Every entry has the same shape: the question, the options, the
 recommendation, the reasoning, the consequences, and the fallback that
@@ -281,9 +281,15 @@ exit 0, the server `failed`, the tool absent, the model running on (OP-3).
 Codex with `required=true` fails *closed* before the model runs: `Failed to
 create session ...`, exit 1 (OP-4a); without `required` it fails open like
 Claude. Both start the server and send `initialize` at their own start,
-before any model turn (OP-1c, OP-5). The Claude adapter cannot see the
-provider's `init` event, because it reads one `--output-format json`
-wrapper (`claude_adapter.py:524-539`).
+before any model turn (OP-1c, OP-5). Claude then sent
+`notifications/initialized` and `tools/list` at start (first series); for
+Codex a `tools/list` at start is inferred, not observed: its model was
+offered the server's allowed tool, and MCP delivers tool names only through
+`tools/list` (assumption A-16). Under the MCP lifecycle a client sends
+`tools/list` only after it has accepted the server's `initialize` answer; a
+client that rejects the answered protocol version disconnects instead. The
+Claude adapter cannot see the provider's `init` event, because it reads one
+`--output-format json` wrapper (`claude_adapter.py:524-539`).
 Question:: What happens when the sidecar is unavailable -- before dispatch,
 at the provider's start, and during the Hop?
 Options:: (a) *Fail closed up to the provider's start, diagnostic after:*
@@ -291,14 +297,16 @@ setup and sidecar-start failures refuse the dispatch as not started; a
 server that never initializes ends the Hop -- for Codex by `required=true`
 before the model runs (the non-zero exit takes the existing
 transport-failure path, `vertical.py:481-485`), for Claude by the
-Coordinator's start verification after the provider exits (no `initialize`
-line in the call log: the Hop ends before evidence with the named error
+Coordinator's start verification after the provider exits (no
+`tools_listed` line in the call log -- the line the sidecar writes when it
+answers the client's `tools/list`, the client's confirmation that it took
+the server into service: the Hop ends before evidence with the named error
 `git_read_not_initialized`, as a failed work-area release does); a loss
-*after* `initialize` is a recorded diagnostic and the Hop continues. (b) As
-the first draft: only setup and start failures before dispatch refuse; a
-client that never connected is a diagnostic for both providers (Codex then
-without `required`). (c) Any loss, also after `initialize`, fails the Hop.
-(d) Best effort, nothing recorded.
+*after* that confirmation is a recorded diagnostic and the Hop continues.
+(b) As the first draft: only setup and start failures before dispatch
+refuse; a client that never connected is a diagnostic for both providers
+(Codex then without `required`). (c) Any loss, also after the confirmation,
+fails the Hop. (d) Best effort, nothing recorded.
 Recommendation:: (a).
 Reasoning:: A Hop whose server never started runs under a different contract
 from the one the envelope pinned: its context lines tell the agent the tools
@@ -307,23 +315,40 @@ defect -- no interpreter, an unreadable relay, an unreachable socket -- that
 would repeat in every later Hop, so continuing degraded is worse than
 stopping once. Codex can stop before any work; Claude can only be stopped
 after it ran, at the cost of that Hop, because WFC does not see its `init`
-event and the provider does not abort. The sidecar's own `initialize` line is
-provider-independent and deterministically testable; switching Claude to
-`stream-json` to read the `init` event would change every Claude Hop's
-parsing for one check. A loss *after* `initialize` is different: the agent
-saw the tools and gets named error answers it can report or escalate, and a
-Hop that may have done good work is not discarded for a lost convenience.
-(b) lets degraded Hops pass silently except for a diagnostic; (c) wastes work
-for transient losses; (d) violates I-9.
-Consequences:: (a) One more call-log line kind (`initialize`, S2) and one
-check in the dispatch scope (S3); no new recovery class -- Codex takes the
+event and the provider does not abort. The check reads a signal the *client*
+sends, not the sidecar's own answer: an `initialize` answer proves only that
+the sidecar spoke, and a client that then rejects the answered version or
+times out leaves the answer recorded while Claude continues without the
+tools (the final broad review's FB1). `tools/list` is preferred to
+`notifications/initialized` because it is the request through which the
+provider obtains the declared tools -- the nearest server-observable proxy
+for "the tools reached the provider" -- and it implies the acceptance the
+notification signals; the notification's receipt is recorded as a field for
+diagnosis. The sidecar's record is provider-independent and
+deterministically testable; switching Claude to `stream-json` to read the
+`init` event would change every Claude Hop's parsing for one check. What
+remains unobservable server-side is a client that receives the tool list and
+then discards it; no provider behaviour of that kind is documented or
+observed. A loss *after* the confirmation is different: the agent saw the
+tools and gets named error answers it can report or escalate, and a Hop that
+may have done good work is not discarded for a lost convenience. (b) lets
+degraded Hops pass silently except for a diagnostic; (c) wastes work for
+transient losses; (d) violates I-9.
+Consequences:: (a) Two call-log line kinds written by the sidecar
+(`initialize` with the negotiated versions for diagnosis, `tools_listed` for
+the verification; S2) and one check in the dispatch scope (S3); the check
+applies to both providers, for Codex as defence in depth behind
+`required=true`, and rests for Codex on A-16 until L-2 shows the line; no new
+recovery class -- Codex takes the
 transport-failure path, Claude the named-error path the work-area scope
 already uses. A Claude Hop whose server failed costs its tokens and leaves
 the Run for the operator's recovery. (b) No Hop is ended by the capability
 after dispatch; degraded Hops are visible only in diagnostics and the call
 log.
 Fallback:: (b), if the live or consumer qualification shows spurious
-start failures that end good Hops.
+start failures that end good Hops. If only A-16 fails (a healthy Codex start
+without `tools/list`), the check is confined to `claude_cli` and Codex
+relies on `required=true` alone; (a) otherwise stands.
 
 [[md-12]]
 == MD-12 -- What the call log records

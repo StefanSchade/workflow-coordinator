@@ -4,7 +4,7 @@
 
 Maturity:: *proposed* -- planning output of `WI-GIT-SIDECAR-EXPLORE-001`, verified and completed by `WI-GIT-SIDECAR-EXPLORE-002`; no Commission below is authorized
 Authority:: informative until the maintainer decides link:maintainer-decisions.adoc[MD-1 to MD-16]; the slice specifications with their acceptance criteria are owned by link:../../../backlog/FTR-WFC-GIT-READ-MCP-SIDECAR.adoc#slices[the controlling record]. This plan owns the order, the bindings, the dependencies and the test and qualification strategy.
-Updated:: 2026-12-09; corrected after link:git-sidecar-broad-review.adoc[the broad review] (no worktree tests, call-log tests, unambiguous identifiers). 2026-12-10: probes OP-1 to OP-5 recorded, so S0 shrinks to OP-6 and the decisions; the Claude launch-profile variant and the start verification enter S3; protocol versions and the answer cap enter S2; tests and live scenarios adjusted
+Updated:: 2026-12-09; corrected after link:git-sidecar-broad-review.adoc[the broad review] (no worktree tests, call-log tests, unambiguous identifiers). 2026-12-10: probes OP-1 to OP-5 recorded, so S0 shrinks to OP-6 and the decisions; the Claude launch-profile variant and the start verification enter S3; protocol versions and the answer cap enter S2; tests and live scenarios adjusted. Corrected after link:git-sidecar-final-broad-review.adoc[the final broad review]: the start verification's line is `tools_listed` (FB1), with the disconnect-after-answer cases in TP-1 and TW-3, reconnection in TP-5, A-16 in L-1 and L-2
 
 [[shape]]
 == Shape of the work
@@ -82,7 +82,7 @@ maintainer: acceptance, integration epic line -> main, Runtime promotion
 
 Real dependencies: S2 needs S1's function signatures and answer types; S3
 needs S2's process interface (start arguments, ready line, call-log line
-kinds, the `initialize` line in particular), MD-10's decision for the Claude
+kinds, the `tools_listed` line in particular), MD-10's decision for the Claude
 launch and, if MD-10 (a) is chosen, OP-6's answer; L needs S3; Q-C needs L to
 have shown that both providers start and call the tools. OP-1 and OP-5, which
 the first draft listed as S2 and S3 prerequisites, are recorded.
@@ -222,8 +222,9 @@ for earlier skill edits.
   is standard input. Call-log lines go only to the call-log file the
   Coordinator created (`start` and `stop` written by S3's scope, the other
   kinds by S2's sidecar), so no pipe needs draining while the scope is blocked
-  in the adapter call. The `initialize` line is the contract S3's start
-  verification reads; its fields are fixed in S2.
+  in the adapter call. The `tools_listed` line -- the client's `tools/list`
+  answered after the sidecar's `initialize` answer, not that answer itself --
+  is the contract S3's start verification reads; its fields are fixed in S2.
 * S3 and the existing frame: `_GitReadScope` is the outermost wrapper; the
   adapter's new optional endpoint field is set by `replace` on the adapter the
   frame already builds per invocation with the channel as its result
@@ -371,8 +372,13 @@ a missing call log each refuse the start by name.
 `2025-11-25` with `roots` and `elicitation`, Codex `2025-06-18` with
 `experimental` and `elicitation`) answered with the offered version, an
 unknown version answered with `2025-11-25`, and the `initialize` call-log line
-written in each case; `notifications/initialized`, `tools/list` (exact,
-closed schemas, no `_meta["anthropic/maxResultSizeChars"]`), `tools/call`
+written in each case; a client that receives the `initialize` answer and
+disconnects without `tools/list` leaves no `tools_listed` line; a
+`tools/list` before the `initialize` answer is refused and writes none;
+`notifications/initialized`, `tools/list` (exact,
+closed schemas, no `_meta["anthropic/maxResultSizeChars"]`; the first one per
+connection writes one `tools_listed` line recording whether the notification
+preceded it, a second one writes none), `tools/call`
 success and error shapes (`isError: true`, bounded text), `ping`, unknown
 method (`server/discover` included) answered `-32601`, unknown notification
 ignored, unknown tool, invalid parameters, batch or malformed JSON, an
@@ -406,8 +412,12 @@ against a real sidecar and repository.
 
 |TP-5
 |Isolation: two concurrent invocations have distinct sockets; the view of one
-does not contain the other's channel; a sidecar refuses a second concurrent
-connection beyond its limit.
+does not contain the other's channel; a sidecar closes a second concurrent
+connection at once and counts it; after the first connection has closed, a
+new one is served with its own `connect`, `initialize` and `tools_listed`
+lines while budgets and sequence numbers continue (a provider's
+reconnection); the ninth accepted connection of an invocation is closed and
+counted.
 |integration
 |S2
 
@@ -452,11 +462,14 @@ while the scope is blocked in the adapter call completes without a stall; a
 Coordinator process killed mid-Hop leaves the `call` lines and no `stop`
 line. Start verification: a fake provider that exits 0 without ever
 connecting ends the Hop with `git_read_not_initialized` before the trusted
-commit and the first evidence command, with a `stop` line naming it; a fake
+commit and the first evidence command, with a `stop` line naming it; so does
+a fake provider that sends `initialize`, receives the answer, disconnects
+without `tools/list` and exits 0 (the rejected-version and post-answer
+timeout shape: an `initialize` line exists, no `tools_listed` line); a fake
 provider that exits 1 without connecting (the Codex `required` shape) takes
 the existing transport-failure path, unchanged, with the diagnostic added; a
-fake provider that initializes and makes no call passes; an adapter that
-raises before the provider starts keeps its own exception.
+fake provider that initializes, lists the tools and makes no call passes; an
+adapter that raises before the provider starts keeps its own exception.
 |integration, fake provider
 |S3
 
@@ -519,15 +532,18 @@ edits, `log`, `read_file` at an old revision, `diff` between two commits and
 synthetic repository carries the planted customizations of OP-6 (a
 `CLAUDE.md` marker instruction, a project skill and command).
 |Claude starts the relay in the view under the MD-10 variant, lists and calls
-the tools; the call log's `initialize` line shows `2025-11-25`; settles A-6
+the tools; the call log's `initialize` line shows `2025-11-25` and a
+`tools_listed` line follows; settles A-6 and A-16
 for Claude inside the view and re-checks A-3 and A-11 there (the marker's
 absence from the answer only corroborates OP-6's `init`-event evidence);
 shows the UC-1 path without a worktree tool.
 
 |L-2
 |The same with Codex.
-|The same for Codex (`initialize` line `2025-06-18`); settles A-6 for Codex
-inside the view and shows `required=true` does not disturb a healthy start.
+|The same for Codex (`initialize` line `2025-06-18`, then a `tools_listed`
+line); settles A-6 and A-16 for Codex inside the view (if no `tools_listed`
+line appears in a healthy Codex start, MD-11's fallback confines the check
+to `claude_cli`) and shows `required=true` does not disturb a healthy start.
 A failed start is not provoked live: that would need a fault-injection seam
 in product code. The providers' reaction is observed outside the view (OP-3,
 OP-4a) and WFC's handling of both shapes is deterministic (TW-3); A-5 stays
@@ -626,9 +642,11 @@ thresholds
 
 |A declared capability is either delivered or the Hop does not count
 (start verification)
-|Deterministic (WFC's handling); empirical, outside the view only, for the
-providers' reaction to a failed start
-|TW-3; OP-3, OP-4a
+|Deterministic (WFC's handling, including a client that disconnects after
+the `initialize` answer); empirical, outside the view only, for the
+providers' reaction to a failed start; empirical for the providers sending
+`tools/list` at a healthy start (A-16)
+|TW-3, TP-1; OP-3, OP-4a; L-1, L-2
 
 |Every answered call recorded, no stall, crash-robust record
 |Deterministic

@@ -79,8 +79,8 @@ classes do not change. One provider launch does: the operator's probes showed
 that Claude Code's `--safe-mode`, part of WFC's qualified Claude profile,
 disables every `--mcp-config` server, so a Claude invocation *with* the
 capability replaces it by narrower documented switches (MD-10, with "Codex
-only" as the recorded alternative), and a server that never initializes ends
-the Hop instead of letting it run without the declared tools (MD-11). Detail
+only" as the recorded alternative), and a server the provider never confirmed
+(no `tools/list` from the client) ends the Hop instead of letting it run without the declared tools (MD-11). Detail
 and reasoning:
 link:../warm_storage/post-beta-planning/git-read-mcp-sidecar/architecture-and-design.adoc[the
 design].
@@ -206,9 +206,10 @@ design's tables shows how each is met.
 
 [start=19]
 . *Declared means delivered.* A Hop of a phase with the active capability
-  either had a working server -- the provider initialized it -- or does not
-  count: it ends before evidence (Claude fails open, OP-3; Codex fails closed
-  only with `required=true`, OP-4a).
+  either had a working server -- the provider accepted it and fetched its
+  tools, shown by the client's own `tools/list` request, not by the sidecar's
+  answer -- or does not count: it ends before evidence (Claude fails open,
+  OP-3; Codex fails closed only with `required=true`, OP-4a).
 . *Answers the provider delivers.* Every answer and every error text stays
   below the providers' documented delivery thresholds, so no answer is
   diverted into a provider-side file outside the view's grants (OP-2b).
@@ -245,9 +246,10 @@ design document].
   `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` (MD-10 (a); alternative (b): Codex
   only); Codex through `-c mcp_servers.wfc_git.*` with `required=true`. Both
   with a 20 s provider per-call timeout above the sidecar's 15 s.
-* *Start verification:* the sidecar records the client's `initialize`; a
-  provider that exits normally without one ends the Hop with a named error
-  before evidence (MD-11).
+* *Start verification:* the sidecar records the client's confirmation, its
+  `tools/list` request after the `initialize` answer, as a `tools_listed`
+  line; a provider that exits normally without one ends the Hop with a named
+  error before evidence (MD-11).
 * *Answer cap:* 32,000 characters per answer and 4,000 per error text, below
   Claude's documented 50,000-character and 25,000-token spill thresholds and
   its 11,000-character error cut (MD-13).
@@ -362,10 +364,11 @@ claimed from a model's refusal.
 GR-16 Log before answer, no undrained pipe:: Every call is in the
 Coordinator-owned call log before its answer leaves; a call that cannot be
 logged is refused; after `ready` the sidecar writes to no pipe.
-GR-17 Declared means delivered:: A provider that exits normally without the
-sidecar having answered its `initialize` ends the Hop before evidence with a
-named error; no Hop with the capability declared active counts without it
-(requirement 19, MD-11).
+GR-17 Declared means delivered:: A provider that exits normally without
+having confirmed the server -- no `tools/list` request recorded after the
+sidecar's `initialize` answer -- ends the Hop before evidence with a named
+error; the sidecar's own answer never counts as confirmation; no Hop with
+the capability declared active counts without it (requirement 19, MD-11).
 GR-18 Below the providers' thresholds:: No answer exceeds 32,000 characters
 and no error text 4,000; no tool raises a provider threshold through tool
 metadata (requirement 20, MD-13).
@@ -530,7 +533,7 @@ a Unix socket, with the relay that providers start inside the view.
 Scope:: A new module `git_read_server.py` with its entry point: grant
 (including the call-log path) on the first standard-input line, lifeline on
 standard input, exactly one `ready` line on standard output, which is then
-closed; the call-log writer (`connect`, `initialize`, `call`,
+closed; the call-log writer (`connect`, `initialize`, `tools_listed`, `call`,
 `budget_exhausted`, `exit`, `fatal` lines appended to the Coordinator-created
 file, each `call` line before its answer); socket bind relative to the
 channel, mode `0600`; the MCP subset of
@@ -551,7 +554,12 @@ Implementation requirements::
 * No dependency beyond the standard library; no import of provider adapters.
 * Transport and MCP framing functions free of Git imports (a later
   extraction is a move, not a rewrite), without any registry or plugin type.
-* Exit within 2 s of lifeline EOF; never more than one client at a time.
+* Exit within 2 s of lifeline EOF; never more than one client at a time; a
+  new connection is served once the previous one has closed (a provider's
+  reconnection), up to 8 accepted connections per invocation.
+* The `tools_listed` line is written once per connection, when the sidecar
+  answers the first `tools/list` after its `initialize` answer on that
+  connection; a `tools/list` before that answer is refused and writes none.
 * The call log is opened once with `O_WRONLY|O_APPEND|O_NOFOLLOW` and
   without `O_CREAT`; each `call` line is one `write` and is flushed before
   the answer is sent; a failed write answers `log_unavailable` and refuses
@@ -573,11 +581,13 @@ writable, a fake provider's relay completes `initialize`, `tools/list` and a
 AC-S2-5::: The isolation properties of test TP-5 hold.
 AC-S2-6::: The call-log lines carry exactly the kinds and fields listed in
 link:../warm_storage/post-beta-planning/git-read-mcp-sidecar/architecture-and-design.adoc#audit[the
-design's call-log section] (`connect`, `initialize`, `call`,
-`budget_exhausted`, `exit`, `fatal`; a `call` line with sequence number,
+design's call-log section] (`connect`, `initialize`, `tools_listed`, `call`,
+`budget_exhausted`, `exit`, `fatal`; a `tools_listed` line only for a
+`tools/list` answered after the connection's `initialize` answer, never for
+the `initialize` answer alone; a `call` line with sequence number,
 tool, normalized arguments with resolved full IDs, outcome, answered bytes,
 answer digest and duration), never answer content, and stay bounded by the
-call budget, the request-line cap and the path-byte cap.
+call budget, the connection cap, the request-line cap and the path-byte cap.
 AC-S2-7::: With the parent never reading the sidecar's pipes after `ready`,
 more than 1 MiB of call log is written without any call stalling; every
 `call` line is in the file before its answer; a failed log write, provoked
@@ -586,8 +596,12 @@ through the open descriptor, refuses that and every later call with
 TP-6).
 AC-S2-8::: `initialize` requests shaped as Claude's and Codex's of OP-5 are
 answered with the offered version and recorded in an `initialize` line; an
-unknown version is answered with `2025-11-25` and recorded; the server sends
-no request to the client (test TP-1).
+unknown version is answered with `2025-11-25` and recorded; a scripted
+client that receives the `initialize` answer and disconnects without
+`tools/list` leaves an `initialize` line and no `tools_listed` line, while
+a client that sends `tools/list` after the answer gets exactly one; after a
+closed connection a new one is served and logged as its own `connect`; the
+server sends no request to the client (tests TP-1, TP-5).
 AC-S2-9::: No answer exceeds 32,000 characters and no error text 4,000, and
 `tools/list` carries no `anthropic/maxResultSizeChars` (tests TP-1, TI-6).
 Tests and evidence:: TP-1 to TP-6 under the `task-check`.
@@ -612,7 +626,7 @@ Scope::
   sidecar start with `-B`, `PYTHONDONTWRITEBYTECODE=1` and standard error to
   `/dev/null`, the single `ready` line, relay file, stop, socket removal, the
   `stop` line, the outcome diagnostic line, and the start verification of
-  MD-11 (no `initialize` line after a provider exit 0: the Hop ends before
+  MD-11 (no `tools_listed` line after a provider exit 0: the Hop ends before
   evidence with `git_read_not_initialized`; after a non-zero exit only the
   diagnostic, the existing transport-failure path deciding). The scope reads
   no pipe of the sidecar after `ready`.
@@ -650,8 +664,8 @@ Implementation requirements::
   them (GR-19).
 * The sidecar is stopped and recorded before the trusted commit and evidence;
   a path that invokes no provider starts none.
-* Setup failures refuse as not started; a server that never initializes ends
-  the Hop as MD-11 states per provider; a lost sidecar after `initialize` is a
+* Setup failures refuse as not started; a server the provider never confirmed ends
+  the Hop as MD-11 states per provider; a lost sidecar after `tools_listed` is a
   diagnostic (MD-11). No new recovery class: the Claude case uses the named
   error path of the work-area scope, the Codex case the existing
   transport-failure path.
@@ -679,11 +693,13 @@ its prerequisites, its limits, that it reads no worktree state and how a
 Worker checks its own changes instead, what it does not protect (MD-6), the
 Claude launch-profile variant and what it changes, the start verification and
 its per-provider behaviour, and the updated `boundary-no-git` action.
-AC-S3-9::: Start verification as test TW-3: a provider exit 0 without an
-`initialize` line ends the Hop with `git_read_not_initialized` before the
-trusted commit and evidence; a non-zero exit without one takes the unchanged
-transport-failure path with the diagnostic added; an initialized server
-without calls passes.
+AC-S3-9::: Start verification as test TW-3: a provider exit 0 without a
+`tools_listed` line ends the Hop with `git_read_not_initialized` before the
+trusted commit and evidence -- also when an `initialize` line exists because
+the client received the answer and disconnected without listing the tools;
+a non-zero exit without one takes the unchanged transport-failure path with
+the diagnostic added; a confirmed server (`tools_listed`) without calls
+passes.
 Tests and evidence:: TW-1 to TW-7 under the `task-check`.
 Documentation:: Operator Manual: the failure-mode entry `boundary-no-git`
 (action: declare `git_read`), chapter 10 `level1-git-history` (the workaround
@@ -757,7 +773,7 @@ decisions file]. The maintainer records each decision here with its date.
 |MD-8 |First tool set |Six required history tools plus `blame` and `list_tags`; no worktree tools |open
 |MD-9 |Confined Git processes |Yes, read-only and network-less `bwrap` view |open
 |MD-10 |Claude launch profile for invocations with the capability (`--safe-mode` disables `--mcp-config` servers, OP-1) |Replace `--safe-mode` there only by `--disable-slash-commands`, `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, after OP-6; alternative and fallback: Codex only |open, required before S3
-|MD-11 |Failure policy, per provider |Refuse before dispatch; a server that never initializes ends the Hop (Codex `required=true` before the model, Claude by the start verification after it); diagnostic after `initialize` |open
+|MD-11 |Failure policy, per provider |Refuse before dispatch; a server the provider never confirmed ends the Hop (Codex `required=true` before the model, Claude by the start verification on the client's `tools/list` after it); diagnostic after that confirmation |open
 |MD-12 |Call-log content |Metadata and answer digest, no content |open
 |MD-13 |Limits |Code constants; answer cap 32,000 characters, error text 4,000, below the providers' documented thresholds |open
 |MD-14 |Reviewer diff projection |Not now; revisit after Q-C |open
@@ -885,3 +901,15 @@ into a general sidecar-framework project.
   versions `2025-06-18` and `2025-11-25`. The focused review's three
   observations were taken up (the failed-write mechanism of TP-6, the field
   list of AC-S2-6, the path-byte cap bounding a call-log line).
+  link:../warm_storage/post-beta-planning/git-read-mcp-sidecar/git-sidecar-final-broad-review.adoc[The
+  final broad review] found that the start verification checked the
+  sidecar's own `initialize` answer, which stays recorded when a client
+  rejects the answered version or times out, so Claude could continue
+  without the tools and the Hop still count (its FB1). Corrected the same
+  day: the check reads a `tools_listed` line, written when the sidecar
+  answers the client's `tools/list` after its `initialize` answer
+  (requirement 19, GR-17, MD-11, AC-S2-6, AC-S2-8, AC-S3-9; assumption A-16
+  for Codex). Taken up with it: sequential reconnection (its FN2), the
+  named-error line references (FN1), `list_tags` in one Git call (FN3) and
+  the user-level residual of A-3 (FN4); the `connect` line stays as a
+  diagnostic of reconnections (FN5).
