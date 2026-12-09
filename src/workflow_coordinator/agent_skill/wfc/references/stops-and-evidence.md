@@ -220,12 +220,12 @@ For `api_key` Hops the report adds one `access` line per Hop (expected
 list-price *estimate* for those Hops only, printed unrounded (a known cosmetic
 defect). Quote it as an estimate, never the bill and never summed across modes;
 the Console is authoritative. A Commission's cost is summed over the archives of
-all its Runs. `billed_usage_unmeasured` names a Hop with unknown usage and possible cost of unknown amount (a
+all its Runs. `billed_usage_unmeasured` names a Hop of unknown usage and cost (a
 timeout ends the CLI with `SIGTERM` and no result). A billing stop is named in
 the diagnostics; recovery is the existing one, and raising a cap or limit is the
 human's. Limits, observed on Claude Code `2.1.322` only and not guaranteed:
 `max_budget_usd` is an estimate-based stop per invocation that was overshot, no
-Run budget, and the Console workspace limit is the only server-side control (enforcement untested). Reading the key
+Run budget, and only the Console limit is server-side, untested. Reading the key
 file was denied to the agent's command in both boundary modes, once each; under
 `direct` by the provider's own permission layer, not a WFC filesystem boundary.
 Other read paths and adversarial agents were not tested.
