@@ -1,0 +1,211 @@
+= Git Read MCP Sidecar planning -- independent focused review
+
+Independent focused review of the correction of the planning package of
+`WI-GIT-SIDECAR-EXPLORE-001` after link:git-sidecar-broad-review.adoc[the
+broad review]. It checks that the three blocking points of that review are
+resolved, and that the correction introduced no new defect, in the package as a
+whole and not only in the lines the correction touched. This record changes no
+product code, no test, no backlog record and none of the reviewed deliverables.
+
+WorkItem:: `WI-GIT-SIDECAR-EXPLORE-001`
+Run:: `RUN-ffc94eb906e14a288855f415df2a53d4`
+Hop recorded here:: `H004` (focused review)
+Invocation:: `INV-b7d80bf557ec4cefa51a893f4f000905`
+Review base HEAD:: `3a6b29dafd32e9974f28c28351c0d2b7d0830612`
+Under review:: `846256d9..3a6b29da` -- one commit, six files:
+link:exploration-dossier.adoc[the dossier], link:architecture-and-design.adoc[the design],
+link:epic-implementation-plan.adoc[the epic plan], link:maintainer-decisions.adoc[the decisions],
+link:../../../backlog/FTR-WFC-GIT-READ-MCP-SIDECAR.adoc[FTR-WFC-GIT-READ-MCP-SIDECAR]
+and link:../../../backlog/_open.adoc[`_open.adoc`].
+Authority:: informative. This is a review record, not a contract. Finding
+state is owned by the Coordinator; the labels B1 to B3 refer to the blocking
+points of the broad review, and the labels O1 to O3 below are labels of this
+record, not Finding identifiers.
+
+[[h004]]
+== Verdict -- `H004`, focused review: accept
+
+*Accept.* The three blocking points are resolved, each by the simpler of the
+corrections the broad review offered, and the correction left no stale
+statement of the superseded design in the package (<<residue>>). Three
+non-blocking observations remain (<<observations>>); none changes what an
+implementation Commission has to build.
+
+The package stays *proposed*; this verdict is not the maintainer's acceptance
+of the plan and records no decision of the maintainer.
+
+[[resolved]]
+== Disposition of the blocking points
+
+[[b1]]
+=== B1 -- worktree capabilities and the staged edits: resolved
+
+The fact stands and was re-read in code: under `bubblewrap`, file and creation
+grants are staged in a `mkdtemp` root created inside the launch
+(`src/workflow_coordinator/execution_launcher.py:861-884`) and carried back
+only after the provider exits (`:887-897`); `prepare` and `finish` run inside
+the adapters' `execute` (`claude_adapter.py:655`, `:703`), so a dispatch-frame
+sidecar cannot see the staging root.
+
+The correction drops the worktree capabilities instead of adding a seam. What
+that removed is what the broad review expected it to remove, and the design now
+says so where a reader meets it:
+
+* the tool set is eight tools over committed history (six required, `blame`,
+  `list_tags`); `status`, the `WORKTREE` endpoint, the isolated index copy, the
+  `worktree_tools` grant field and the filter refusal are gone from the design,
+  the plan, the FTR and the decisions (a search of the whole package finds them
+  only in the sentences that record their supersession);
+* the design has a section that states the fact with its code references, the
+  two options (a faithful staged view, which needs a new seam through the
+  adapter and the launcher, and no worktree state), the proposal and what the
+  agent still has, and it states the reduced coverage: UC-1 and UC-2 are met
+  only partly, with no one-call enumeration
+  (link:architecture-and-design.adoc#worktree[design, worktree section];
+  link:exploration-dossier.adoc#use-cases[dossier use-case note]; FTR
+  capability scope; MD-8 with the superseded option recorded);
+* the Git view binds only the common Git directory; every Git process gets an
+  explicit `--git-dir`, an empty private `--work-tree` and a non-existent
+  `GIT_INDEX_FILE`, so no worktree file and no index is an input
+  (design, controlled Git execution). That the subcommands used answer
+  correctly this way is not asserted as fact: it is the new assumption A-12,
+  settled by AC-S1-13 (one test per tool against the host's own `git` answers,
+  including a linked worktree and a `sha256` repository). That is the right
+  labelling. This Hop could not run the confirming experiment in scratch (the
+  command was refused by the permission layer), so A-12 remains an unverified
+  assumption in this review as well; it is a proposed deterministic test, not a
+  risk of the plan's logic.
+* the provider port, the launcher and its staging stay untouched, which agrees
+  with `GR-14` and the design's "what stays unchanged";
+* the staged-scope case that the old tests would not have detected is now
+  covered where it matters: TW-7 (gate integrity with file and creation grants
+  that the launcher stages) and L-1 (a scope of file grants and one creation
+  grant, with the Worker reading the Hop-base content of a file it then
+  edits).
+
+The simplification is real, not cosmetic: the design lost a whole class of
+Git-worktree hazards (stale stat, filters, index refresh), and T2 and T5 now
+rest on "no tool reads the worktree".
+
+[[b2]]
+=== B2 -- call-log pipe: resolved
+
+The call log is the Coordinator-owned Run-state file `git-read.jsonl` in the
+Run root, which is where `work-areas.json` and `development-resources.json`
+already live (`operator.py:147-150`, `:184`, `:198` build both from
+`run_root`). The correction is complete in its parts:
+
+* the pipe carries exactly one `ready` line and is then closed; standard error
+  is `/dev/null`; the scope reads no pipe after `ready` (design lifecycle step
+  4 and its closing paragraph; FTR S3 scope; plan integration point S2 to S3),
+  so there is nothing that can fill while the scope is blocked in the adapter
+  call;
+* each `call` line is written (one `write`, `O_APPEND|O_NOFOLLOW`, no
+  `O_CREAT`) before the answer is sent; a failed write answers
+  `log_unavailable` and refuses every later call, so no answer leaves
+  unrecorded; the Coordinator and the sidecar never write at the same time
+  (`start` before, `stop` after; serial invocations), so the append needs no
+  lock;
+* a Coordinator crash keeps every answered call, and the missing `stop` line
+  marks the invocation as unfinished (design audit and failure tables);
+* the file is bounded by the request-line cap and the call budget, is on the
+  archive's checkout allow-list as a new entry, and carries no content;
+* the new invariant `GR-16`, the criteria AC-S2-7 and AC-S3-3 and the tests
+  TP-6 (more than 1 MiB of call log with a parent that never reads the pipes)
+  and TW-3 (no stall while the scope is blocked in the adapter call; the
+  `call` lines survive a killed Coordinator) would have detected the original
+  defect.
+
+This is also the simpler of the two offered corrections: no reader thread and
+no concurrency in the scope.
+
+[[b3]]
+=== B3 -- colliding identifiers: resolved
+
+Operator probe requests are `OP-1` to `OP-5`; tests are `TU-`, `TI-`, `TP-`,
+`TW-`; `I-n` names only Controlled Development Execution's invariants; the
+design's trust boundaries are `TB-1` to `TB-4`, no longer colliding with Slice
+B's `B3`. A search of the dossier, design, plan, decisions, FTR and `_open`
+card for bare `P-n` and `I-n` labels finds only invariant citations (`I-1`,
+`I-6`, `I-8`, `I-9`, `I-1` to `I-10`), each in a sentence that names it an
+invariant or Controlled Development Execution. The FTR states the label
+convention once, at its invariants, and the plan states it at the test matrix.
+Every `AC-Sn-m` the FTR cites for a test names a test that exists in the
+plan's matrix (TU-1, TU-2, TI-1 to TI-10, TP-1 to TP-6, TW-1 to TW-7), and
+every anchor the package links across documents (`#worktree`,
+`#probe-requests`, `#use-cases`, `#tests`, `#live`, `#commissions`, `#audit`,
+`#lifecycle`) exists.
+
+[[residue]]
+== Whole-package check
+
+Not only the corrected lines were re-read:
+
+* *Stale statements of the superseded design:* none found. The design, the
+  dossier's experiment mapping (the stale-stat fingerprint is kept only as a
+  regression check of an unchanged repository), the plan's test and
+  qualification tables, MD-5, MD-8 and the FTR agree that no tool reads the
+  worktree or the index, and the T1 to T15 table and the Git-semantics table
+  were adapted (optional index refresh "no longer arises"; the worktree half of
+  T5 is gone).
+* *Trust model:* complete for the narrowed design. The residual that
+  committed history before the Run baseline, including deleted content, is
+  readable under `bubblewrap` is stated, assigned to MD-6 and cross-referenced
+  to Slice B; it is not hidden.
+* *Governance and authority:* unchanged. No change to the agent view, the
+  `.git` mask, the trusted-Git write monopoly, the launcher, the provider
+  port, the Hop journal or the recovery classes is proposed; the one boundary
+  module touch remains a visibility change of a system-view helper with a
+  byte-identical golden test. Everything not accepted is marked *proposed*;
+  no release date is mentioned.
+* *Sequence and counts:* four Commissions (S1 to S3 and the close-out S4) plus a
+  conditional correction Commission, stated the same way in the plan, MD-1 and
+  MD-15; "complete" is defined as the slice Run reaching the accept route with
+  its commits on the epic line, separate from the maintainer's acceptance
+  (broad-review N2 and N3 addressed). The Git floor check now runs the
+  option, not only the version number (N5 addressed).
+* *Scope:* the six changed files are inside the declared planning scope; the
+  Hop made no change under `src/`, `tests/`, `scripts/`, `.wfc/` or the
+  workflow definitions.
+* *Environmental note:* this Hop's working tree contains ignored provider
+  bytecode below `src/` and untracked dotfiles at the root, which are not part
+  of the reviewed commit and which this review did not create or touch.
+
+[[observations]]
+== Non-blocking observations
+
+O1:: TP-6 says the log file is "made unwritable mid-run" to provoke a failed
+write. The sidecar opens the file once at start and keeps the descriptor, and
+changing the permissions of a file does not stop writes through an already
+open descriptor. The test needs another mechanism for the failed write (a
+descriptor on a full device, a file-size resource limit, or a closed
+descriptor injected by the test harness). The criterion AC-S2-7 and GR-16 are
+correct as written; only the example mechanism in TP-6 is not feasible as
+stated, and the implementer can choose a mechanism without a decision.
+O2:: AC-S2-6 requires "the fields of requirement 18". Requirement 18 states
+the purpose (recorded use) but no field list; the fields are listed in the
+design's audit section (`start`, `connect`, `call`, `budget_exhausted`,
+`exit`, `fatal`, `stop` with their contents). The S2 Commission should be
+pointed at that list, or AC-S2-6 should cite it, when the FTR is next touched.
+O3:: The per-Hop call and byte budgets (broad-review N1) are kept and not
+grown; with the call log in a file the bound on its size is now the product of
+the call budget and the request-line cap (at most about 64 MiB), which is
+bounded but larger than the "a few hundred bytes per line" expectation. The
+real lines are far smaller; if S2's measurements show otherwise, a smaller
+per-line cap for the log field is a trivial adjustment, not a design change.
+
+[[checks]]
+== What was checked
+
+* Code facts re-read at the review base: `execution_launcher.py:861-897`
+  (staging root, carry-back after exit); `claude_adapter.py:655`, `:703`
+  (`prepare`, `finish` inside `execute`); `operator.py:147-150`, `:184`, `:198`
+  (Run-state records beside each other under `run_root`).
+* The correction diff `846256d9..3a6b29da` and the six changed files in full
+  where they carry the three changes (design, FTR slices and invariants, plan
+  matrix and integration points, dossier use-case note, `_open` card).
+* A search for the removed worktree vocabulary and the pipe-based log wording
+  across the package, and for bare `P-n` and `I-n` labels.
+* Agent-side only, not Coordinator-trusted evidence: no Python was run, no
+  file was created in the repository besides this record, and no provider CLI
+  was run. Lint, `docs-render` and the full suite are the Coordinator's gates.
