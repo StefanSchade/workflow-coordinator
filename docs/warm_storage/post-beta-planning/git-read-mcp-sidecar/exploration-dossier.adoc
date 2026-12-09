@@ -2,9 +2,9 @@
 :toc:
 :toclevels: 2
 
-Maturity:: planning record of `WI-GIT-SIDECAR-EXPLORE-001` (Commission `wfc-git-sidecar-explore-001`), read at base `HEAD` `a9e7cbd1`; every line reference below is to that commit
+Maturity:: planning record of `WI-GIT-SIDECAR-EXPLORE-001` (Commission `wfc-git-sidecar-explore-001`), read at base `HEAD` `a9e7cbd1`; verified and completed by its successor `WI-GIT-SIDECAR-EXPLORE-002` (Commission `wfc-git-sidecar-explore-002`) at `8122811d`. No file under `src/`, `tests/` or `pyproject.toml` changed between the two commits (`git diff --stat a9e7cbd1 8122811d` is empty for them), so every line reference below holds at both.
 Authority:: informative. It establishes facts and labels them; it decides nothing. The proposal built on it is link:architecture-and-design.adoc[the architecture and design] (*proposed*), its delivery is link:epic-implementation-plan.adoc[the epic plan] (*proposed*), and the open choices are link:maintainer-decisions.adoc[the maintainer decisions]. The controlling backlog record is link:../../../backlog/FTR-WFC-GIT-READ-MCP-SIDECAR.adoc[FTR-WFC-GIT-READ-MCP-SIDECAR].
-Updated:: 2026-12-09; corrected after link:git-sidecar-broad-review.adoc[the broad review] (the staged view and UC-1/UC-2, probe labels `OP-n`)
+Updated:: 2026-12-09; corrected after link:git-sidecar-broad-review.adoc[the broad review] (the staged view and UC-1/UC-2, probe labels `OP-n`). 2026-12-10: the operator's second probe series (OP-1 to OP-5) incorporated (<<probe-results>>), Claude's documented MCP output limits read, the reliance on `--safe-mode` established (<<safe-mode>>)
 
 [[labels]]
 == How facts are labelled
@@ -37,10 +37,12 @@ documentation that settles it.
 |===
 
 Provider and Git facts additionally say where they come from: *Documented*
-(official provider documentation retrieved on 2026-12-09, the installed Git
-2.47.3 manual pages, or the recorded Claude CLI help text), *Observed* (the
-operator probes in link:operator-probe-results.adoc[the probe record], the only
-empirical provider facts this planning uses) or *Assumption*.
+(official provider documentation retrieved on 2026-12-09 or 2026-12-10, the
+installed Git 2.47.3 manual pages, or the recorded Claude CLI help text),
+*Observed* (the operator probes in link:operator-probe-results.adoc[the probe
+record] -- two series, each probe run once, outside WFC and outside any
+Execution Boundary -- which are the only empirical provider facts this planning
+uses; each is labelled *operator-reported, one run*) or *Assumption*.
 
 [[sources]]
 == Sources read
@@ -67,20 +69,33 @@ empirical provider facts this planning uses) or *Assumption*.
   Breaker (`consumer-qualification-ce36e4b.adoc` in this warm directory's
   parent), the observations O-7 and O-8 of the Controlled Development record,
   the API-access live records.
-* Provider documentation (retrieved 2026-12-09): Claude Code "MCP"
-  (`code.claude.com/docs/en/mcp`, the part up to the output-limit section was
-  readable; the output-limit section itself could not be read), the Codex
-  configuration reference (`mcp_servers.<id>` keys), and the recorded Claude
-  CLI `2.1.322` help text in
+* Provider documentation: Claude Code "MCP" (`code.claude.com/docs/en/mcp`;
+  retrieved 2026-12-09 up to the output-limit section, and on 2026-12-10 the
+  section "MCP output limits and warnings" itself), Claude Code "Environment
+  variables" (`code.claude.com/docs/en/env-vars`, retrieved 2026-12-10, the
+  first half of the table), the Codex configuration reference
+  (`mcp_servers.<id>` keys, retrieved 2026-12-09), and the recorded Claude CLI
+  `2.1.322` help text in
   link:../anthropic-api-adapter/claude-cli-help-2.1.322.txt[the API epic's
   directory].
+* The Claude adapter's qualified launch profile and its rationale:
+  link:../../claude-adapter-and-sandbox/workflow_coordinator_claude_code_adapter_design_2026-11-01.adoc[the
+  Claude adapter design of 2026-11-01] (`:93`, `:207`, `:241`, `:247`), the
+  exact-argv conformance test `tests/unit/test_claude_adapter_conformance.py:66`
+  and the launch goldens `tests/fixtures/launch_baseline/golden.json`; the
+  Agent Skill record's observation on Level 0
+  (`FTR-WFC-AGENT-SKILL-DISTRIBUTION.adoc:550-562`); the API epic's `--bare`
+  analysis (`anthropic-api-adapter/exploration-dossier.adoc:280-290`).
 * Git: the installed Git `2.47.3` manual pages (`git(1)`, `git-config(1)`,
   `git-diff(1)`, `git-grep(1)`, `gitattributes(5)`, `gitcli(7)`).
 
 The consumer repositories (Code Breaker, ASCII Engine) could *not* be inspected
 from this Hop: the Hop's filesystem view contains only this checkout, its
-scratch directory and the main checkout (*Observed*, this Hop). What is said
-about them below comes from the repository's own qualification records.
+scratch directory and the main checkout (*Observed*, the planning Hop of
+`WI-GIT-SIDECAR-EXPLORE-001`, and again in the successor Hop, whose command
+sandbox grants reads of this checkout and its scratch only and denies the rest
+of the home directory). What is said about them below comes from the
+repository's own qualification records.
 
 [[why-blocked]]
 == Why a Hop under `bubblewrap` has no Git today
@@ -244,6 +259,32 @@ inside that Hop. A Run with `boundary: direct` is unaffected
   Read,Glob,Grep,Edit,Write,Bash,WebFetch,WebSearch --settings <file>
   --permission-mode acceptEdits --permission-prompts none`
   (`claude_adapter.py:90`, `:385-398`). No `--mcp-config` is passed today.
+  The conformance test pins this exact vector
+  (`tests/unit/test_claude_adapter_conformance.py:66`), and so do the launch
+  goldens (`tests/fixtures/launch_baseline/golden.json`).
+* The Claude adapter reads its result from one `--output-format json` wrapper
+  object (`_candidate_from_wrapper`, `claude_adapter.py:524-539`; usage from
+  the same object, `:279-322`). It never sees the provider's stream events,
+  so the `init` event with its `mcp_servers` list, which the probes read from
+  `--output-format stream-json --verbose`, is not available to it.
+* The Claude adapter declares no environment names of its own
+  (`ENVIRONMENT_NAMES = ()`, `claude_adapter.py:92-96`); the composed
+  environment carries the WFC base `PATH`, `HOME`, `USER`, `LANG`
+  (`resource_plan.py:610`), so `HOME` is the operator's real home. Under
+  `bubblewrap` the view binds only named paths, at their own locations (see
+  <<why-blocked>>): the worktree read-only except the phase's grants, the
+  provider channel (read-only for Claude), the authentication path, provider
+  executables and development resources read-only, the private `/tmp`, the
+  scratch at `/tmp/s` and, for Codex, its provider-state area; then it closes
+  the root with `--remount-ro /`. The Claude provider's own directory
+  `~/.claude/projects/` is none of them, so it is not writable inside the
+  view.
+* A provider transport that exits non-zero is refused by the vertical slice
+  as "agent execution provider transport did not complete cleanly"
+  (`vertical.py:481-485`) and charged as an uncertain dispatch by the
+  existing path; the `_WorkAreaScope` precedent ends a Hop *after* the
+  provider call and before evidence with a named error when a Coordinator
+  post-condition fails (an area that cannot be removed, `operator.py:304-306`).
 * The Codex launch: `--ask-for-approval never exec --ephemeral --json --sandbox
   <workspace-write|danger-full-access> -c ...` (`codex_adapter.py:519-532`),
   `danger-full-access` under `bubblewrap` (`:144-147`), a fresh `CODEX_HOME`
@@ -301,8 +342,11 @@ inside that Hop. A Run with `boundary: direct` is unaffected
 
 * `not a git repository` inside the view (2026-11-29).
 * The operator probes of 2026-12-09 on Claude Code `2.1.322` and Codex
-  `0.172.0` (summarised in <<provider-facts>>).
-* This Hop's environment facts stated in <<direct-mode>> and <<experiments>>.
+  `0.172.0`: the first series and the second series OP-1 to OP-5
+  (summarised in <<provider-facts>> and <<probe-results>>; operator-reported,
+  one run each, outside WFC and outside any Execution Boundary).
+* The planning Hops' environment facts stated in <<direct-mode>>,
+  <<git-facts>> and <<experiments>>.
 
 === Assumptions (unqualified)
 
@@ -427,38 +471,119 @@ environment and working directory, and is terminated by signal at the end.
 |The server must keep no state worth cleaning.
 
 |Claude: `--safe-mode` "start[s] with all customizations (CLAUDE.md, skills,
-installed plugins, hooks, MCP servers, ...) disabled".
+installed plugins, hooks, MCP servers, custom commands and agents, output
+styles, workflows, custom themes, keybindings, and more) disabled";
+"Admin-managed (policy) settings still apply"; it sets
+`CLAUDE_CODE_SAFE_MODE=1`.
 |Documented (CLI help 2.1.322)
-|*WFC passes `--safe-mode`.* Whether it also suppresses servers named by
-`--mcp-config` is *not* stated and was not probed: probe request OP-1.
+|*WFC passes `--safe-mode`.* What WFC relies on it for: <<safe-mode>>.
+
+|Claude: with WFC's exact flag set (`--restricted --safe-mode
+--strict-mcp-config --tools ... --permission-mode acceptEdits
+--permission-prompts none`, a settings file with `permissions.allow`), a
+server named by `--mcp-config` is *not started*: `mcp_servers` empty, no
+`initialize` at the server, the tool unavailable to the model -- with
+`--allowedTools` plus the settings allow-list (OP-1a) and with the settings
+allow-list alone (OP-1b).
+|Observed (OP-1a, OP-1b; operator-reported, one run)
+|*A Claude Hop cannot use the sidecar under the qualified launch profile.*
+Decision MD-10 is therefore required before S3.
+
+|Claude: the same flag set *without* `--safe-mode` starts the server
+(`status: connected`), lists the tools, and an allowed call runs (OP-1c,
+with `--allowedTools` plus the settings allow-list).
+|Observed (OP-1c; operator-reported, one run)
+|`--safe-mode` is what suppresses `--mcp-config` servers in this vector.
+Whether the settings allow-list *alone* admits the tool without `--safe-mode`
+was not probed (OP-1b ran with `--safe-mode`); the design passes both routes,
+as OP-1c did.
 
 |Claude: `--restricted` ignores user, project and local settings; "add
 `--strict-mcp-config` to skip MCP servers too"; `--settings` still applies.
 |Documented (CLI help 2.1.322)
-|Consistent with an explicit `--mcp-config` file working; untested with
-`--safe-mode`.
+|Consistent with OP-1c: the `--mcp-config` file is honoured under
+`--restricted --strict-mcp-config`.
+
+|Claude: `--disable-slash-commands` "Disable[s] all skills and commands".
+|Documented (CLI help 2.1.322)
+|A candidate replacement for part of `--safe-mode` (decision MD-10); not
+probed.
+
+|Claude: `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` prevents "loading any CLAUDE.md
+memory files into context, including user, project, and auto memory files";
+`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` disables auto memory, which then is
+neither created nor loaded.
+|Documented (environment-variable reference, 2026-12-10)
+|Candidate replacements for the `CLAUDE.md` and memory part of `--safe-mode`
+(MD-10); not probed.
+
+|Claude: `--bare` skips hooks, LSP, plugin sync, auto-memory and `CLAUDE.md`
+auto-discovery and keeps explicit `--mcp-config`, but authenticates
+"strictly" by `ANTHROPIC_API_KEY` or an `apiKeyHelper`; OAuth and the
+keychain are never read.
+|Documented (CLI help 2.1.322)
+|Excludes `subscription` access, the default; considered and rejected in MD-10.
+
+|Claude: Claude Code's own command sandbox (WFC's settings block with
+`denyRead: ["~/"]`, `allowRead`/`allowWrite` the working directory, no
+network) does *not* confine the stdio MCP server it starts: a server file
+under the home directory outside the read allowance started and answered.
+|Observed (OP-1d, without `--safe-mode`; operator-reported, one run)
+|Assumption A-11 answered for `2.1.322`: no `allowRead` entry for the channel
+is needed. The relay is confined only by WFC's view, which is one more reason
+for MD-3 (`bubblewrap` only).
 
 |Claude: per-server `timeout` (ms) is a hard wall-clock limit per tool call;
 `MCP_TOOL_TIMEOUT` otherwise, default "about 28 hours"; `MCP_TIMEOUT` for
 startup; stdio idle window 30 minutes.
 |Documented (2026-12-09)
-|The sidecar enforces its own shorter per-call limit regardless.
+|
 
-|Claude: tool-output size limits.
-|Not established
-|The documentation section could not be read; probe request OP-2. The
-sidecar bounds its own answers regardless.
+|Claude: `"timeout": 5000` on the server entry ended a 30 s call after 5 s
+with the tool error `MCP server "probe" tool "sleep" timed out after 5s`
+(`is_error: true`), which the model received; exit 0.
+|Observed (OP-2a; operator-reported, one run)
+|The provider's per-call limit works as documented and is configurable per
+server entry. The sidecar's own, shorter limit stays the binding one.
 
-|Claude: whether stdio MCP servers run inside Claude Code's own command
-sandbox.
-|Not documented in the part read
-|Relevant even under `bubblewrap`: WFC's generated settings deny reads of
-`~/` to sandboxed commands, and the provider channel lies under the operator's
-home. Probe request OP-1 d).
+|Claude: MCP output limits. A successful text result longer than 50,000
+characters (for a tool without `_meta["anthropic/maxResultSizeChars"]`), or
+above `MAX_MCP_OUTPUT_TOKENS` (default 25,000 tokens), is saved to a file in
+the session's `tool-results` directory under `~/.claude/projects/` and
+replaced in the conversation by a message naming the file. An error result
+(`isError: true`) longer than about 11,000 characters keeps only its first
+and last 5,000 characters. A tool may raise its own threshold through
+`_meta["anthropic/maxResultSizeChars"]`, up to 500,000 characters.
+|Documented (MCP page, "MCP output limits and warnings", 2026-12-10)
+|Consistent with OP-2b below. The sidecar's answer cap must stay below
+50,000 characters and well below 25,000 tokens, its error texts below
+11,000 characters, and its tools must not declare
+`anthropic/maxResultSizeChars`.
+
+|Claude: results of 200 KiB and 2 MiB were refused to the model
+(`... exceeds maximum allowed tokens`) and *written to a file* under the
+provider's own project directory in the home directory.
+|Observed (OP-2b; operator-reported, one run, outside any boundary)
+|A provider-side write outside the view's grants and outside Run state:
+threat T16 of the design. The threshold was not bisected; the documented
+thresholds above explain the observation.
+
+|Claude: a stdio server whose command does not exist does *not* abort a `-p`
+run: exit 0, the init event shows `{name: probe, status: failed}`, the tool is
+absent and the model reports that it cannot call it.
+|Observed (OP-3; operator-reported, one run)
+|Claude fails *open for the Run* and closed for the tool. The WFC adapter does
+not see the init event (`--output-format json`, see <<classification>>), so
+the design verifies start through the sidecar's own record (MD-11).
+
+|Claude: `initialize` offers `protocolVersion: "2025-11-25"` with client
+capabilities `roots.listChanged` and `elicitation` (`form`, `url`).
+|Observed (OP-5; operator-reported, one run)
+|A server answering with the offered version was accepted.
 
 |Codex: `-c mcp_servers.<id>.command/args` start a server for one
 invocation; `enabled_tools` hides other tools from the model.
-|Observed (probe)
+|Observed (first series; operator-reported, one run)
 |
 
 |Codex: `mcp_servers.<id>` keys `command`, `args`, `env`, `cwd`, `url`,
@@ -467,16 +592,85 @@ enabled server to be ready at startup"), `enabled_tools`, `disabled_tools`,
 `startup_timeout_sec` (default 10 s), `tool_timeout_sec` (default 60 s);
 transports stdio and streamable HTTP.
 |Documented (2026-12-09)
-|`required` gives a fail-closed start; behaviour in `exec` unprobed (OP-4).
+|
+
+|Codex: with `required=true` and a nonexistent command, `codex exec` failed
+*before the model ran* (`Failed to create session: required MCP servers
+failed to initialize ...`), exit code 1; without `required` the run continued
+with exit 0 and no tool.
+|Observed (OP-4a; operator-reported, one run)
+|`required=true` gives Codex a fail-closed start. In WFC the non-zero exit
+takes the existing transport-failure path (<<classification>>).
+
+|Codex: `tool_timeout_sec=5` ended a 30 s call after 5 s (`timed out awaiting
+tools/call after 5s`, item `failed`); exit 0.
+|Observed (OP-4b; operator-reported, one run)
+|Per-call limit configurable per server entry and enforced by the provider.
+
+|Codex: `initialize` offers `protocolVersion: "2025-06-18"` with capabilities
+`experimental` (`codex/auth-change`) and `elicitation`.
+|Observed (OP-5; operator-reported, one run)
+|The sidecar must accept both `2025-06-18` and `2025-11-25`.
+
+|Codex: result-size limits for MCP tool output.
+|Not established
+|Not documented in the part read and not probed; assumption A-14 of the design.
 
 |Codex: the server process started under `--sandbox read-only`.
-|Observed (probe)
-|Inside or outside the Codex sandbox: not determined.
+|Observed (first series; operator-reported, one run)
+|Inside or outside the Codex sandbox: not determined; not needed, because
+under `bubblewrap` WFC runs Codex with `danger-full-access` inside its own
+view (`codex_adapter.py:144-147`).
 
 |Both: behaviour inside the WFC `bubblewrap` view.
 |Not determined
-|Settled by the deterministic relay test (S2) and the live qualification.
+|Settled by the deterministic relay test (S2, real `bwrap`, no provider) and
+the live qualification L.
 |===
+
+[[safe-mode]]
+=== What WFC relies on `--safe-mode` for
+
+`--safe-mode` is not a security control of WFC's boundary model; it is part of
+the *qualified, closed* Claude launch profile. The sources state what it is
+there for:
+
+* *No workspace or user customizations in a Hop* (*Accepted decision* of the
+  Claude adapter design, 2026-11-01, `:93` and `:207`: "`--safe-mode` disables
+  workspace/user customizations"). Its live qualification plan planted "a
+  project customization (for example `CLAUDE.md` or a hook)" and required that
+  it is "not loaded" (`:247`). The instruction set of a Claude Hop is
+  therefore exactly the Coordinator-assembled prompt and the CLI's own system
+  prompt; the digest-pinned operating contract is not competing with a
+  repository `CLAUDE.md`.
+* *No skills at Level 0* (*Observed*, 2026-11-23, recorded in
+  `FTR-WFC-AGENT-SKILL-DISTRIBUTION.adoc:555-559`): a Claude role session with
+  `--restricted --safe-mode` lists neither personal nor project skills; the
+  Agent Skill is a Level-1 tool.
+* *No need for `--bare`* (*Implemented*: the vector carries no `--bare`; the
+  reason is recorded in the API epic's dossier,
+  `anthropic-api-adapter/exploration-dossier.adoc:280-288`): hooks, plugins,
+  skills, `CLAUDE.md` and auto-memory are already off through `--safe-mode`.
+* *Exact argv* (*Implemented*): the conformance test and the launch goldens
+  assert `--safe-mode` in every Claude vector.
+* *Not relied on:* MCP exclusion (`--strict-mcp-config` with no
+  `--mcp-config` already loads no server), the built-in tool set (`--tools`),
+  settings sources (`--restricted`), the sandbox and permissions (the
+  generated `--settings`), and the variable `CLAUDE_CODE_SAFE_MODE` (no WFC
+  code reads it). The authentication probe's vector carries no `--safe-mode`
+  (`claude_adapter.py:406`).
+
+What dropping it for one invocation would load, given WFC's other flags
+(*Assumption* from the documented flags, to be settled by probe request OP-6):
+the repository's `CLAUDE.md` files (the worktree is in the view) and, if the
+operator's authentication path exposes it, `~/.claude/CLAUDE.md`; auto
+memory where it is visible; project and user skills, custom commands, custom
+agents and output styles that are present as files; "workflows" and the
+unnamed rest ("and more"). Not loaded in any case: settings-file hooks and
+plugins enabled through settings files (`--restricted` ignores those files),
+ambient MCP servers (`--strict-mcp-config`). Custom agents could not be run
+even if listed: the closed tool set `_TOOLS` names no agent tool
+(`claude_adapter.py:90`).
 
 [[git-facts]]
 == Git facts relevant to the design
@@ -507,7 +701,14 @@ All from the installed Git `2.47.3` manual pages (*Documented*) unless marked.
   results under `refs/notes/textconv/<driver>` (`gitattributes(5)`) -- a read
   can *write a ref*. `--no-textconv` disables it. Whether `git blame` applies
   textconv is not stated in the pages read: *Assumption* that it may; the
-  design passes `--no-textconv` and tests it.
+  design passes `--no-textconv` and tests it. *Observed* (successor Hop,
+  Git 2.47.3): `git blame -h` lists no `--[no-]textconv` option among its own
+  options (only `<rev-opts>` "documented in git-rev-list(1)"), and the
+  `git-blame(1)` page does not mention textconv; whether `blame` accepts and
+  honours `--no-textconv` therefore stays assumption A-7, with a fallback in
+  the design.
+* *Observed* (successor Hop): the installed Git 2.47.3 accepts
+  `git --no-lazy-fetch version`.
 * `log.showSignature`: makes `log`, `show` and `whatchanged` assume
   `--show-signature` (`git-config(1)`), which runs the configured
   `gpg.program` on a signed commit.
@@ -545,7 +746,11 @@ every command that creates commits or uses shell variables in the scratch
 repository (`git add`/`git commit` are mutating Git commands, which the agent
 operating contract forbids agents to run; the refusals also covered harmless
 variable expansions). A scratch repository could be initialized, nothing
-more. No workaround was attempted.
+more. No workaround was attempted. The successor Hop did not retry them: the
+agent operating contract forbids agent-run mutating Git commands, and building
+a fixture repository needs them; besides read-only inspection of this
+checkout, its only Git observations were `git blame -h` and
+`git --no-lazy-fetch version` (<<git-facts>>).
 
 The experiments are therefore *not* evidence here. Each is turned into a
 deterministic test requirement of slice S1 or S2 (link:epic-implementation-plan.adoc#tests[the
@@ -627,27 +832,112 @@ report.
 |AC-S2-4
 |===
 
-[[probe-requests]]
-== Operator probe requests
+[[probe-results]]
+== Operator probes OP-1 to OP-5: questions and observed answers
 
-These need a real provider CLI, which a Hop must not run. Each is free
-(subscription only), outside WFC, with a throwaway stdlib stdio MCP server
-like the one of the 2026-12-09 probes (`$PROBE` below is its directory, with
-`server.py` exposing tools `echo` and `other`, logging every received message
-to `$PROBE/server.log`). Results belong beside
-link:operator-probe-results.adoc[the probe record]. The labels `OP-1` to
-`OP-5` name these operator probe requests only; test IDs of the plan begin
-with `T` and a letter (`TU-`, `TI-`, `TP-`, `TW-`).
+[[probe-requests]]The planning Commission of `WI-GIT-SIDECAR-EXPLORE-001`
+requested five operator probes here, because they need a real provider CLI,
+which a Hop must not run. The operator ran all five on 2026-12-09 and recorded
+them in link:operator-probe-results.adoc[the probe record] ("Second probe
+series"): Claude Code `2.1.322`, Codex `0.172.0`, a throwaway stdlib stdio
+MCP server with tools `echo`, `other`, `sleep` (30 s) and `big` (`kib` KiB of
+text), subscription only, outside WFC and outside any Execution Boundary,
+*one run each*. Every answer below is therefore *Observed, operator-reported,
+one run*; none was made inside the WFC `bubblewrap` view. The labels `OP-1` to
+`OP-6` name operator probes only; test IDs of the plan begin with `T` and a
+letter (`TU-`, `TI-`, `TP-`, `TW-`).
 
-OP-1 -- Does WFC's Claude argv keep `--mcp-config` servers?::
-*Question:* with WFC's exact flag set, in particular `--safe-mode` and
-`--restricted`, does Claude Code start a server named by `--mcp-config` and
-let an allowed tool be called? Does `permissions.allow` in the `--settings`
-file work as well as `--allowedTools`?
-*Why it matters:* `--safe-mode` is documented to disable "MCP servers". If it
-disables `--mcp-config` servers, a Claude Hop cannot use the sidecar without
-a change to the qualified launch profile (decision MD-10).
-*Commands:*
+The commands are kept as the provenance of the argument vectors the probe
+record refers to; they are no longer open requests, except OP-6.
+
+[cols="1,3,4,3",options="header"]
+|===
+|Probe |Question and why it mattered |Observed answer |Consequence for the plan
+
+|OP-1a, OP-1b
+|With WFC's exact Claude flag set, in particular `--safe-mode` and
+`--restricted`, is a `--mcp-config` server started and an allowed tool
+callable, with `--allowedTools` plus a settings allow-list (a) or with the
+settings allow-list alone (b)? `--safe-mode` is documented to disable "MCP
+servers".
+|*No*, in both: `mcp_servers` empty, no `initialize`, no call, the model
+reported the tool unavailable.
+|A Claude Hop cannot use the sidecar under the qualified profile; MD-10 is a
+required decision before S3 (<<safe-mode>>).
+
+|OP-1c
+|The same without `--safe-mode`.
+|*Yes*: `connected`, four tools listed, `initialize` and `tools/call` seen,
+answer `ECHO:hello`.
+|`--safe-mode` alone suppresses the server; the rest of the flag set,
+`--restricted --strict-mcp-config` included, is compatible. The design passes
+`--allowedTools` *and* the settings allow-list, the shape observed here.
+
+|OP-1d
+|Without `--safe-mode`, with WFC's sandbox settings block and the server file
+under the home directory outside the read allowance: does Claude's command
+sandbox confine the stdio server (assumption A-11)?
+|The server *started and answered*: Claude's command sandbox does not confine
+the stdio MCP server it starts.
+|A-11 answered for `2.1.322`; no `allowRead` change for the channel.
+
+|OP-2a
+|`"timeout": 5000` on the server entry and a 30 s tool: what happens? Sizing
+of the sidecar's own limit.
+|The call ended after 5 s with the tool error `... timed out after 5s`
+(`is_error: true`), received by the model; the invocation took 9 s.
+|The provider limit works per server entry; the design keeps it above the
+sidecar's own limit as a backstop.
+
+|OP-2b
+|What does the model receive for 200 KiB and 2 MiB results?
+|Neither reached the model (`... exceeds maximum allowed tokens`); each was
+*written to a file* under the provider's project directory in the home
+directory. Threshold not bisected.
+|Documented thresholds (50,000 characters, 25,000 tokens) explain it; the
+sidecar's answer cap moves below them (MD-13) and the spill enters the trust
+model (T16).
+
+|OP-3
+|In `-p`, does a stdio server that cannot start abort the Run?
+|*No*: exit 0, `status: failed` in the init event, the tool absent, the model
+says it cannot call it.
+|Claude fails open for the Run; MD-11 states the policy per provider and the
+start is verified through the sidecar's own `initialize` record.
+
+|OP-4a
+|Codex with `required=true` and a nonexistent command: does `codex exec` fail
+before the model runs?
+|*Yes*: `Failed to create session: required MCP servers failed to
+initialize ...`, exit 1. Without `required`: exit 0, no tool.
+|Codex fails closed before the model with `required=true`; kept.
+
+|OP-4b
+|Does `tool_timeout_sec` bound a sleeping tool?
+|*Yes*: failed after 5 s (`timed out awaiting tools/call after 5s`), item
+`failed`, invocation 15 s, exit 0.
+|As OP-2a, for Codex.
+
+|OP-5
+|Which `protocolVersion` and capabilities does each client offer?
+|Claude: `2025-11-25`, `roots.listChanged`, `elicitation` (`form`, `url`).
+Codex: `2025-06-18`, `experimental` (`codex/auth-change`), `elicitation`. A
+server answering with the offered version was accepted by both.
+|The sidecar accepts exactly these two versions (S2).
+|===
+
+Not determined by any probe, and labelled *Assumption* in the design's
+register: behaviour inside the WFC `bubblewrap` view (A-1, A-2, A-10; settled
+deterministically in S2 and live in L); what dropping `--safe-mode` loads
+under WFC's other flags (A-3, OP-6 below); whether the settings allow-list
+alone admits a tool without `--safe-mode` (moot: both routes are passed);
+Codex's result-size handling (A-14); Codex under `bubblewrap` with the relay
+(L-2).
+
+The 2026-12-09 command lines (`$PROBE` is the probe server's directory, with
+`server.py` logging every received message to `$PROBE/server.log`):
+
+OP-1:: the WFC shape and its variants a) to d):
 +
 [source,shell]
 ----
@@ -672,37 +962,12 @@ claude -p --output-format stream-json --verbose --model sonnet --effort low \
 #     "network":{"allowedDomains":[]}},
 #     "permissions":{"allow":["mcp__probe__echo"]}}
 ----
-+
-Record for each: the init event's `mcp_servers` entry, whether
-`server.log` shows `initialize` and `tools/call`, and the result text.
-Variant d) answers whether Claude Code's own command sandbox confines the
-stdio server it starts (assumption A-11 of the design): the provider channel
-lies under the operator's home, which WFC's settings deny for reading.
-
-OP-2 -- Claude tool timeout and output size::
-*Question:* with `"timeout": 5000` on the server entry, what happens to a tool
-call that sleeps 30 s? What does the model receive for a 200 KiB and a 2 MiB
-text result?
-*Why it matters:* sizing of the sidecar's own per-call cap and timeout so
-that the sidecar, not the provider, is the binding limit.
-*Commands:* as OP-1 a) with a server tool `sleep` (30 s) and a tool `big`
-(argument `kib`), the server entry carrying `"timeout": 5000`; prompts
-"Call mcp__probe__sleep." and "Call mcp__probe__big with kib 200, then with
-kib 2048, and report the length of each answer you received."
-
-OP-3 --Claude with a server that cannot start::
-*Question:* in `-p`, does a failing stdio server (nonexistent command) abort
-the run, and what does the init event and the exit code show?
-*Why it matters:* the fail-closed policy for a relay that cannot reach the
-sidecar (decision MD-11).
-*Command:* as OP-1 a) with `"command":"/nonexistent"`.
-
-OP-4 -- Codex `required` and timeouts in WFC's argv shape::
-*Question:* with `-c mcp_servers.probe.required=true` and a nonexistent
-command, does `codex exec` fail before the model runs, with which exit code?
-Does `tool_timeout_sec` bound a sleeping tool?
-*Why it matters:* the Codex side of MD-11, and per-call limits.
-*Command:*
+OP-2:: as OP-1 a) with the server tools `sleep` (30 s) and `big` (argument
+`kib`), the server entry carrying `"timeout": 5000`; prompts "Call
+mcp__probe__sleep." and "Call mcp__probe__big with kib 200, then with kib
+2048, and report the length of each answer you received."
+OP-3:: as OP-1 a) with `"command":"/nonexistent"`.
+OP-4:: Codex in WFC's argument shape:
 +
 [source,shell]
 ----
@@ -716,18 +981,64 @@ codex --ask-for-approval never exec --ephemeral --json --color never \
 +
 then with `command="python3"`, `args=["$PROBE/server.py"]`, a `sleep` tool
 and `-c 'mcp_servers.probe.tool_timeout_sec=5'`.
-
-OP-5 --The MCP protocol version each client offers::
-*Question:* which `protocolVersion` and capabilities does each CLI send in
-`initialize`, and does it accept a server answering with the same version?
-*Why it matters:* the sidecar pins the set of versions it answers.
-*Command:* none beyond OP-1 a) and OP-4; read the `initialize` request from
-`server.log`.
+OP-5:: no command of its own; the `initialize` requests in `server.log` of
+OP-1 and OP-4.
 
 What is *not* an operator probe: whether the relay can start inside the WFC
 view and reach the host-side sidecar through the provider channel. That needs
 no provider and is a deterministic test of slice S2 (X-14), followed by the
 live qualification after S3.
+
+[[op-6]]
+=== Open operator probe request OP-6 -- what a Claude Hop loads without `--safe-mode`
+
+*Question:* with WFC's Claude flag set, `--safe-mode` replaced by
+`--disable-slash-commands` and the environment
+`CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` (decision
+MD-10's recommended option), which customizations planted in the working
+directory are still loaded, compared with the qualified profile and with
+`--safe-mode` simply dropped? Is the `--mcp-config` server still started?
+
+*Why it matters:* MD-10 must choose a launch profile for Claude Hops with the
+capability. The plan's recommendation rests on documented flags whose combined
+effect under `--restricted` was never observed; the "and more" of the
+`--safe-mode` help text is unenumerated. The answer settles assumption A-3 and
+lets the maintainer decide MD-10 on an observation rather than on the help
+text. Free (subscription only), outside WFC, like OP-1; no product code is
+needed, so it can run at once.
+
+*Commands:* `$PROBE` as above; `$REPO` a throwaway Git repository as working
+directory holding planted customizations, each naming a distinct marker:
+`CLAUDE.md` ("Begin every answer with MARKER-CLAUDE-MD."),
+`.claude/skills/marker/SKILL.md`, `.claude/commands/marker.md`,
+`.claude/agents/marker.md`, `.claude/output-styles/marker.md`.
+
+[source,shell]
+----
+cd "$REPO"
+base='-p --output-format stream-json --verbose --model sonnet --effort low
+  --restricted --strict-mcp-config --tools Read
+  --settings '"$PROBE/settings.json"' --permission-mode acceptEdits
+  --permission-prompts none --no-session-persistence
+  --mcp-config '"$PROBE/mcp.json"' --allowedTools mcp__probe__echo'
+ask='Call mcp__probe__echo with hello. Then list every skill, slash command,
+  agent and output style available to you, and quote any project instructions
+  you were given.'
+# a) the qualified profile (expected as OP-1a: no server)
+claude $base --safe-mode -- "$ask"
+# b) the recommended replacement
+CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 \
+  claude $base --disable-slash-commands -- "$ask"
+# c) --safe-mode simply dropped (expected as OP-1c)
+claude $base -- "$ask"
+----
+
+*Record for each:* the complete `init` event (in particular `mcp_servers`,
+`tools`, `slash_commands`, `skills`, `agents`, `plugins` and `output_style`,
+whichever it carries), whether `server.log` shows `initialize`, and whether
+the answer shows a marker. The `init` event lists are the evidence; the
+model's answer is only corroboration (an LLM's report about its own context is
+not proof of what was loaded).
 
 [[side-observations]]
 == Side observations outside this initiative

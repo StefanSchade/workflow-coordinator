@@ -10,21 +10,26 @@ record]; it is a consumer of the boundary that record owns.
 Status:: *proposed*. Since 2026-12-09 the record carries an
 implementation-ready plan: requirements, a proposed architecture, slices S0
 to S4 with scope, non-scope and acceptance criteria, and sixteen open
-maintainer decisions (<<decisions>>). *No decision is accepted, no
-implementation is authorized, and nothing here is implemented.*
+maintainer decisions (<<decisions>>); on 2026-12-10 it was verified against
+the code and completed with the operator's probes OP-1 to OP-5. *No decision
+is accepted, no implementation is authorized, and nothing here is
+implemented.*
 Current controlling source:: This record; see link:_open.adoc[the active-work
 manifest] for its card and ordering.
 Planning package:: link:../warm_storage/post-beta-planning/git-read-mcp-sidecar/exploration-dossier.adoc[exploration dossier]
 (as-is state with sources and the five-category classification, use cases,
-operator probe requests),
+the operator probes' questions and answers, the open probe request OP-6),
 link:../warm_storage/post-beta-planning/git-read-mcp-sidecar/architecture-and-design.adoc[architecture and design]
 (trust model, capability model, variants, recommendation),
 link:../warm_storage/post-beta-planning/git-read-mcp-sidecar/epic-implementation-plan.adoc[epic plan]
 (sequence, bindings, test and qualification strategy),
 link:../warm_storage/post-beta-planning/git-read-mcp-sidecar/maintainer-decisions.adoc[maintainer decisions],
-and link:../warm_storage/post-beta-planning/git-read-mcp-sidecar/operator-probe-results.adoc[the operator probes of 2026-12-09].
-Next action:: S0: the operator runs the probe requests OP-1 to OP-5 of the
-dossier; the maintainer decides MD-1 to MD-16. No agent action until then.
+and link:../warm_storage/post-beta-planning/git-read-mcp-sidecar/operator-probe-results.adoc[the operator probes of 2026-12-09]
+(two series; the second answers OP-1 to OP-5).
+Next action:: S0: the operator runs the open probe request OP-6 of the
+dossier (what a Claude Hop loads without `--safe-mode`); the maintainer
+decides MD-1 to MD-16, MD-10 being a required launch-profile decision. No
+agent action until then.
 Not authorized here:: Any implementation; any `src/`, test, script,
 `Makefile`, `.wfc/` or workflow change; any weakening of the Execution
 Boundary, of the `.git` masking or of the trusted-Git write monopoly; any
@@ -44,8 +49,8 @@ blocks or presupposes the other. The sidecar deliberately offers no other
 branch and no integration target.
 Priority:: medium-high for the work classes it blocks (bugfixes, historical
 analysis, architecture work, and review under `bubblewrap`).
-Date:: 2026-11-29; revised 2026-12-09 by `WI-GIT-SIDECAR-EXPLORE-001`
-(documentation only).
+Date:: 2026-11-29; revised 2026-12-09 by `WI-GIT-SIDECAR-EXPLORE-001` and
+2026-12-10 by `WI-GIT-SIDECAR-EXPLORE-002` (documentation only).
 
 [[summary]]
 == Summary
@@ -70,7 +75,13 @@ host-side worktree answer would be wrong; a Worker therefore compares its
 current files with `HOP_BASE` file by file instead of calling a `status`
 (UC-1 and UC-2 met only partly). The agent's view, the `.git` mask, the launcher and
 its staging, trusted Git, the provider port, the Hop journal and the recovery
-classes do not change. Detail and reasoning:
+classes do not change. One provider launch does: the operator's probes showed
+that Claude Code's `--safe-mode`, part of WFC's qualified Claude profile,
+disables every `--mcp-config` server, so a Claude invocation *with* the
+capability replaces it by narrower documented switches (MD-10, with "Codex
+only" as the recorded alternative), and a server that never initializes ends
+the Hop instead of letting it run without the declared tools (MD-11). Detail
+and reasoning:
 link:../warm_storage/post-beta-planning/git-read-mcp-sidecar/architecture-and-design.adoc[the
 design].
 
@@ -121,7 +132,7 @@ configuration. The answer has to come from *outside* the Worker's view.
 == Requirements
 
 Requirements 1 to 14 are retained from 2026-11-29 with their numbering;
-15 to 18 are added on 2026-12-09 (*proposed*). The column on the right of the
+15 to 18 are added on 2026-12-09 and 19 to 21 on 2026-12-10 (*proposed*). The column on the right of the
 design's tables shows how each is met.
 
 === Functional
@@ -191,6 +202,21 @@ design's tables shows how each is met.
   enough detail for a reviewer to re-derive what was read, without copying
   repository content into Evidence.
 
+=== Added 2026-12-10 from the operator's probes (*proposed*)
+
+[start=19]
+. *Declared means delivered.* A Hop of a phase with the active capability
+  either had a working server -- the provider initialized it -- or does not
+  count: it ends before evidence (Claude fails open, OP-3; Codex fails closed
+  only with `required=true`, OP-4a).
+. *Answers the provider delivers.* Every answer and every error text stays
+  below the providers' documented delivery thresholds, so no answer is
+  diverted into a provider-side file outside the view's grants (OP-2b).
+. *No silent change of the Claude launch profile.* Only invocations with the
+  capability deviate from the qualified Claude vector, by a stated set of
+  switches that keeps what `--safe-mode` is relied on for; the deviation is
+  shown and recorded (OP-1, MD-10).
+
 [[architecture]]
 == Proposed architecture (summary)
 
@@ -209,7 +235,22 @@ design document].
   the server inside the view (no Git there), loopback HTTP (fallback),
   inherited descriptors, a new boundary mount kind (fallback).
 * *Protocol:* a standard-library MCP subset in the sidecar (`initialize`,
-  `tools/list`, `tools/call`, `ping`); no new runtime dependency.
+  `tools/list`, `tools/call`, `ping`) accepting exactly the protocol versions
+  the providers offered in OP-5, `2025-06-18` (Codex) and `2025-11-25`
+  (Claude); no new runtime dependency.
+* *Provider registration:* Claude through a channel file named by
+  `--mcp-config`, with the tools allowed by `--allowedTools` and the settings
+  allow-list and, for these invocations only, `--safe-mode` replaced by
+  `--disable-slash-commands`, `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` and
+  `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` (MD-10 (a); alternative (b): Codex
+  only); Codex through `-c mcp_servers.wfc_git.*` with `required=true`. Both
+  with a 20 s provider per-call timeout above the sidecar's 15 s.
+* *Start verification:* the sidecar records the client's `initialize`; a
+  provider that exits normally without one ends the Hop with a named error
+  before evidence (MD-11).
+* *Answer cap:* 32,000 characters per answer and 4,000 per error text, below
+  Claude's documented 50,000-character and 25,000-token spill thresholds and
+  its 11,000-character error cut (MD-13).
 * *Git execution:* composed environment without global or system
   configuration; every program-running key overridden; `--no-optional-locks
   --no-lazy-fetch --no-replace-objects --literal-pathspecs`, `--no-ext-diff
@@ -227,7 +268,8 @@ design document].
   every answered call.
 * *Unchanged:* the agent view, the `.git` mask, the launcher and its staging,
   trusted Git, the provider port, the Hop journal, the recovery classes, scope
-  observation, the D4 check.
+  observation, the D4 check, and every provider launch of an invocation
+  without the capability.
 
 [[capabilities]]
 == Capability scope (*proposed*, MD-7, MD-8)
@@ -275,7 +317,8 @@ post-Hop scope observation remains the enforcement.
 
 Label conventions of this record and its planning package: `GR-n` are the
 invariants below; `I-n` always names an invariant of Controlled Development
-Execution; `OP-n` the operator probe requests; test IDs begin with `T` and a
+Execution; `OP-n` the operator probes (OP-1 to OP-5 recorded, OP-6
+requested); test IDs begin with `T` and a
 letter (`TU-`, `TI-`, `TP-`, `TW-`) and are defined in
 link:../warm_storage/post-beta-planning/git-read-mcp-sidecar/epic-implementation-plan.adoc#tests[the
 plan's test matrix]; `L-n` are live-qualification scenarios.
@@ -319,6 +362,17 @@ claimed from a model's refusal.
 GR-16 Log before answer, no undrained pipe:: Every call is in the
 Coordinator-owned call log before its answer leaves; a call that cannot be
 logged is refused; after `ready` the sidecar writes to no pipe.
+GR-17 Declared means delivered:: A provider that exits normally without the
+sidecar having answered its `initialize` ends the Hop before evidence with a
+named error; no Hop with the capability declared active counts without it
+(requirement 19, MD-11).
+GR-18 Below the providers' thresholds:: No answer exceeds 32,000 characters
+and no error text 4,000; no tool raises a provider threshold through tool
+metadata (requirement 20, MD-13).
+GR-19 Launch profile changes only with the capability:: Without an endpoint
+every provider vector is byte-identical to today's, `--safe-mode` included;
+with one, the Claude vector differs exactly by the MD-10 switches
+(requirement 21).
 
 [[questions-answered]]
 == The 2026-11-29 open questions and their proposed answers
@@ -371,14 +425,21 @@ Commission table].
 === S0 -- Probes and decisions (operator and maintainer, no Commission)
 
 Goal and benefit:: Settle the provider facts the design cannot settle without
-a real CLI, and the decisions that shape S1.
-Scope:: Operator probe requests OP-1 to OP-5 of
-link:../warm_storage/post-beta-planning/git-read-mcp-sidecar/exploration-dossier.adoc#probe-requests[the
-dossier], recorded beside the 2026-12-09 probe record; MD-1 to MD-16 recorded
-in <<decisions>>.
+a real CLI, and the decisions that shape S1 and S3.
+Done:: Operator probes OP-1 to OP-5, run on 2026-12-09 and recorded in
+link:../warm_storage/post-beta-planning/git-read-mcp-sidecar/operator-probe-results.adoc[the
+probe record] (observed, operator-reported, one run each, outside WFC and
+outside any Execution Boundary); their answers and consequences are in
+link:../warm_storage/post-beta-planning/git-read-mcp-sidecar/exploration-dossier.adoc#probe-results[the
+dossier].
+Scope:: The open operator probe request OP-6 of
+link:../warm_storage/post-beta-planning/git-read-mcp-sidecar/exploration-dossier.adoc#op-6[the
+dossier], recorded beside the probe record; MD-1 to MD-16 recorded in
+<<decisions>>.
 Non-scope:: Any code; any live Run under WFC.
-Acceptance:: Each probe's command, CLI version, observation and the
-`server.log` excerpt are recorded; each decision is recorded with its date.
+Acceptance:: OP-6's command, CLI version, the complete `init` event of each
+variant and the `server.log` excerpt are recorded; each decision is recorded
+with its date.
 
 [[s1]]
 === S1 -- Git read core (`WI-GIT-READ-S1-001`)
@@ -401,7 +462,7 @@ Prerequisites:: MD-1, MD-5 to MD-9, MD-13, MD-16 decided.
 Affected components:: `git_read.py` (new), `execution_boundary.py` (helper
 visibility only).
 Invariants:: GR-1, GR-3 (the grant type takes values, never reads Run state
-itself), GR-4 to GR-7, GR-10, GR-11.
+itself), GR-4 to GR-7, GR-10, GR-11, GR-18.
 Implementation requirements::
 * All Git processes through one execution function; no other `subprocess`
   call in the module.
@@ -413,6 +474,11 @@ Implementation requirements::
   non-existent file there.
 * The `--no-lazy-fetch` start check runs the option, not only a version
   comparison.
+* The tool functions bound the *serialized* answer -- the JSON object with
+  provenance, `truncated` and data that S2 sends unchanged as the MCP text
+  content -- to 32,000 characters, truncating at a record boundary, and every
+  refusal message to 4,000 characters (GR-18); S2 asserts the bound rather
+  than truncating again.
 * The agent view's `bwrap` vector is unchanged (golden test).
 Expected artifacts:: `src/workflow_coordinator/git_read.py`; tests under
 `tests/unit` and `tests/integration`; a technical-model section on the
@@ -464,18 +530,23 @@ a Unix socket, with the relay that providers start inside the view.
 Scope:: A new module `git_read_server.py` with its entry point: grant
 (including the call-log path) on the first standard-input line, lifeline on
 standard input, exactly one `ready` line on standard output, which is then
-closed; the call-log writer (`connect`, `call`, `budget_exhausted`, `exit`,
-`fatal` lines appended to the Coordinator-created file before each answer);
-socket bind relative to the channel, mode `0600`; the MCP subset with bounded
-framing, protocol-version negotiation over the set pinned from probe OP-5,
-tool schemas; sequential request handling; per-Hop budgets; the relay source
-as an embedded string constant (Python 3.6+ standard library) and a function
-writing it.
+closed; the call-log writer (`connect`, `initialize`, `call`,
+`budget_exhausted`, `exit`, `fatal` lines appended to the Coordinator-created
+file, each `call` line before its answer); socket bind relative to the
+channel, mode `0600`; the MCP subset of
+link:../warm_storage/post-beta-planning/git-read-mcp-sidecar/architecture-and-design.adoc#protocol[the
+design] with bounded framing, accepting exactly the protocol versions
+`2025-06-18` and `2025-11-25` observed in OP-5; closed tool schemas without
+`anthropic/maxResultSizeChars`; the answer and error-text caps applied to the
+serialized text; sequential request handling; per-Hop budgets; the relay
+source as an embedded string constant (Python 3.6+ standard library) and a
+function writing it.
 Non-scope:: Configuration, envelope, dispatch wiring, the call log's
-creation and its `start`/`stop` lines, adapters, prompts.
-Prerequisites:: S1 complete; probe OP-5 recorded.
+creation, its `start`/`stop` lines and the start verification, adapters,
+prompts.
+Prerequisites:: S1 complete (probe OP-5 is recorded).
 Affected components:: `git_read_server.py` (new).
-Invariants:: GR-7, GR-8, GR-10, GR-11, GR-15, GR-16.
+Invariants:: GR-7, GR-8, GR-10, GR-11, GR-15, GR-16, GR-18.
 Implementation requirements::
 * No dependency beyond the standard library; no import of provider adapters.
 * Transport and MCP framing functions free of Git imports (a later
@@ -500,14 +571,25 @@ writable, a fake provider's relay completes `initialize`, `tools/list` and a
 `tools/call` against a real repository; a channel path over 108 bytes works
 (tests TP-3, TP-4).
 AC-S2-5::: The isolation properties of test TP-5 hold.
-AC-S2-6::: The `call` lines contain the fields of requirement 18 and the
-answer digest, never answer content, and stay bounded by the call budget and
-the request-line cap.
+AC-S2-6::: The call-log lines carry exactly the kinds and fields listed in
+link:../warm_storage/post-beta-planning/git-read-mcp-sidecar/architecture-and-design.adoc#audit[the
+design's call-log section] (`connect`, `initialize`, `call`,
+`budget_exhausted`, `exit`, `fatal`; a `call` line with sequence number,
+tool, normalized arguments with resolved full IDs, outcome, answered bytes,
+answer digest and duration), never answer content, and stay bounded by the
+call budget, the request-line cap and the path-byte cap.
 AC-S2-7::: With the parent never reading the sidecar's pipes after `ready`,
 more than 1 MiB of call log is written without any call stalling; every
-`call` line is in the file before its answer; a failed log write refuses that
-and every later call with `log_unavailable`; after SIGKILL every answered
-call is in the file (test TP-6).
+`call` line is in the file before its answer; a failed log write, provoked
+through the open descriptor, refuses that and every later call with
+`log_unavailable`; after SIGKILL every answered call is in the file (test
+TP-6).
+AC-S2-8::: `initialize` requests shaped as Claude's and Codex's of OP-5 are
+answered with the offered version and recorded in an `initialize` line; an
+unknown version is answered with `2025-11-25` and recorded; the server sends
+no request to the client (test TP-1).
+AC-S2-9::: No answer exceeds 32,000 characters and no error text 4,000, and
+`tools/list` carries no `anthropic/maxResultSizeChars` (tests TP-1, TI-6).
 Tests and evidence:: TP-1 to TP-6 under the `task-check`.
 Documentation:: The technical model; this record.
 Migration and compatibility:: None: nothing starts the process yet.
@@ -529,13 +611,22 @@ Scope::
   grant derivation, creation of `git-read.jsonl` and its `start` line,
   sidecar start with `-B`, `PYTHONDONTWRITEBYTECODE=1` and standard error to
   `/dev/null`, the single `ready` line, relay file, stop, socket removal, the
-  `stop` line, the outcome diagnostic line. The scope reads no pipe of the
-  sidecar after `ready`.
-* An optional endpoint field on both adapters: Claude's configuration file in
-  the channel with `--mcp-config=<file>` and the tool allow entries; Codex's
-  `-c mcp_servers.wfc_git.*` entries including `required=true` and the
-  timeouts. The probe OP-1 result decides the Claude allow route; MD-10
-  applies if `--safe-mode` suppresses the server.
+  `stop` line, the outcome diagnostic line, and the start verification of
+  MD-11 (no `initialize` line after a provider exit 0: the Hop ends before
+  evidence with `git_read_not_initialized`; after a non-zero exit only the
+  diagnostic, the existing transport-failure path deciding). The scope reads
+  no pipe of the sidecar after `ready`.
+* An optional endpoint field on both adapters, the only switch for every
+  launch change. Claude: the configuration file in the channel with the
+  server entry's `"timeout": 20000`, `--mcp-config=<file>`,
+  `--allowedTools=` and the settings allow entries for the active tools, and
+  the MD-10 launch-profile variant (`--safe-mode` replaced by
+  `--disable-slash-commands`, the environment
+  `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` and `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`,
+  both names reserved for the adapter in `resource_plan.py`), or, under MD-10
+  (b), no Claude change and the phase shown inactive for `claude_cli`. Codex:
+  `-c mcp_servers.wfc_git.*` entries including `required=true` and both
+  timeouts.
 * The four context lines in the Coordinator reconstruction; the archive
   allow-list entry for `git-read.jsonl`.
 * The Operator Manual, the Agent Skill references, the technical model and the
@@ -544,19 +635,26 @@ Non-scope:: `direct` activation (MD-3); limits configuration (MD-13); any
 change to the agent view, the launcher or its staging, the provider port, the
 Hop journal or the recovery classes; worktree state; the Reviewer diff
 projection (MD-14).
-Prerequisites:: S2 complete; probe OP-1 recorded; MD-3, MD-4, MD-10 (if
-triggered), MD-11, MD-12 decided.
+Prerequisites:: S2 complete; MD-3, MD-4, MD-10, MD-11, MD-12 decided; probe
+OP-6 recorded if MD-10 (a) is chosen.
 Affected components:: `frontdoor/config.py`, `frontdoor/plan.py`, the
 pre-launch check, `serialization.py`, `operator.py`, `claude_adapter.py`,
-`codex_adapter.py`, `frontdoor/archive.py`.
-Invariants:: GR-2, GR-3, GR-8, GR-9, GR-12, GR-13, GR-14, GR-16.
+`codex_adapter.py`, `resource_plan.py` (two reserved names),
+`frontdoor/archive.py`.
+Invariants:: GR-2, GR-3, GR-8, GR-9, GR-12, GR-13, GR-14, GR-16, GR-17,
+GR-19.
 Implementation requirements::
 * Without the declaration nothing changes (GR-13), proven by golden tests
-  before the behaviour lands.
+  before the behaviour lands; the existing exact-argv conformance test and
+  launch goldens pass unchanged, and endpoint-holding cases are added beside
+  them (GR-19).
 * The sidecar is stopped and recorded before the trusted commit and evidence;
   a path that invokes no provider starts none.
-* Setup failures refuse as not started; a lost sidecar during the Hop is a
-  diagnostic (MD-11).
+* Setup failures refuse as not started; a server that never initializes ends
+  the Hop as MD-11 states per provider; a lost sidecar after `initialize` is a
+  diagnostic (MD-11). No new recovery class: the Claude case uses the named
+  error path of the work-area scope, the Codex case the existing
+  transport-failure path.
 Expected artifacts:: The code and tests; the documentation listed below;
 this record's implementation entry.
 Acceptance criteria::
@@ -566,8 +664,11 @@ AC-S3-2::: Plan display and pre-launch refusals as test TW-2.
 AC-S3-3::: Dispatch lifecycle and ordering as test TW-3, including no stall
 with more than 1 MiB of call log while the scope is blocked in the adapter
 call, and the `call` lines without a `stop` line after a killed Coordinator.
-AC-S3-4::: Exact launch additions and byte-identical launches without an
-endpoint as test TW-4; the authentication probe is unchanged.
+AC-S3-4::: Exact launch changes -- for Claude the MD-10 variant and the MCP
+registration, for Codex the `mcp_servers.wfc_git` entries -- and
+byte-identical launches without an endpoint as test TW-4; the authentication
+probe is unchanged; the two reserved Claude names are refused as operator and
+consumer names.
 AC-S3-5::: Prompt context lines and byte-identical prompts without the
 capability as test TW-5; the operating contract digest is unchanged.
 AC-S3-6::: Archive behaviour as test TW-6.
@@ -575,8 +676,14 @@ AC-S3-7::: Gate integrity as test TW-7, also with a staged scope of file and
 creation grants.
 AC-S3-8::: The documentation below names the capability, its declaration,
 its prerequisites, its limits, that it reads no worktree state and how a
-Worker checks its own changes instead, what it does not protect (MD-6), and
-the updated `boundary-no-git` action.
+Worker checks its own changes instead, what it does not protect (MD-6), the
+Claude launch-profile variant and what it changes, the start verification and
+its per-provider behaviour, and the updated `boundary-no-git` action.
+AC-S3-9::: Start verification as test TW-3: a provider exit 0 without an
+`initialize` line ends the Hop with `git_read_not_initialized` before the
+trusted commit and evidence; a non-zero exit without one takes the unchanged
+transport-failure path with the diagnostic added; an initialized server
+without calls passes.
 Tests and evidence:: TW-1 to TW-7 under the `task-check`.
 Documentation:: Operator Manual: the failure-mode entry `boundary-no-git`
 (action: declare `git_read`), chapter 10 `level1-git-history` (the workaround
@@ -585,8 +692,9 @@ reference for the key and its prerequisites; the Agent Skill's commissioning
 reference; the technical model; the release notes.
 Migration and compatibility:: Consumer Config stays format 2; the key is
 optional; existing Runs, envelopes, archives and resumes are unchanged; older
-Runtimes refuse the key by name.
-Remaining decisions:: MD-10 if probe OP-1 shows suppression.
+Runtimes refuse the key by name. The qualified Claude launch, `--safe-mode`
+included, stays the default for every invocation without the capability.
+Remaining decisions:: None beyond S0.
 
 [[live]]
 === L -- Live qualification (operator, no Commission)
@@ -604,7 +712,8 @@ named; L-8 only with its own authorization and cost cap.
 Goal and benefit:: The capability is documented as qualified, with its
 limits, and shown on real consumer work.
 Scope:: The consumer qualification Q-C (Code Breaker recommended; one
-Commission with Claude, one with Codex, under `bubblewrap`), recorded; the
+Commission with Claude, one with Codex, under `bubblewrap`; two with Codex
+under MD-10 (b)), recorded; the
 minimum CLI and Git versions in the Operator Manual; this record's status;
 release notes; the `_open.adoc` card.
 Non-scope:: Any code change; promotion; integration to `main`.
@@ -647,10 +756,10 @@ decisions file]. The maintainer records each decision here with its date.
 |MD-7 |Workers and Reviewers |One set for all declared phases |open
 |MD-8 |First tool set |Six required history tools plus `blame` and `list_tags`; no worktree tools |open
 |MD-9 |Confined Git processes |Yes, read-only and network-less `bwrap` view |open
-|MD-10 |Claude `--safe-mode` (if probe OP-1 shows suppression) |Codex first, re-probe; dropping `--safe-mode` only with an explicit profile change |open, conditional
-|MD-11 |Failure policy |Refuse before dispatch; diagnostic during the Hop |open
+|MD-10 |Claude launch profile for invocations with the capability (`--safe-mode` disables `--mcp-config` servers, OP-1) |Replace `--safe-mode` there only by `--disable-slash-commands`, `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, after OP-6; alternative and fallback: Codex only |open, required before S3
+|MD-11 |Failure policy, per provider |Refuse before dispatch; a server that never initializes ends the Hop (Codex `required=true` before the model, Claude by the start verification after it); diagnostic after `initialize` |open
 |MD-12 |Call-log content |Metadata and answer digest, no content |open
-|MD-13 |Limits |Code constants at the proposed values |open
+|MD-13 |Limits |Code constants; answer cap 32,000 characters, error text 4,000, below the providers' documented thresholds |open
 |MD-14 |Reviewer diff projection |Not now; revisit after Q-C |open
 |MD-15 |Sequence and bindings |Serial S0 to S4 as planned |open
 |MD-16 |Host prerequisites |Git 2.45 or later, system `python3` in the view |open
@@ -708,7 +817,14 @@ into a general sidecar-framework project.
   Execution]: its invariants I-1, I-6, I-8 and I-9 are reused; its
   configuration and envelope pattern is the precedent for the declaration.
 * link:FTR-WFC-ANTHROPIC-API-ADAPTER.adoc[API access]: unaffected in both
-  directions; tool output is billed as input tokens for `api_key` phases.
+  directions; tool output is billed as input tokens for `api_key` phases. Its
+  reason for not using `--bare` (`--safe-mode` already disables
+  customizations) still holds for every Claude invocation without the
+  capability; MD-10 states what replaces it for the others.
+* The Claude adapter's qualified launch profile
+  (link:../warm_storage/claude-adapter-and-sandbox/workflow_coordinator_claude_code_adapter_design_2026-11-01.adoc[the
+  adapter design of 2026-11-01]) keeps `--safe-mode` as the default; MD-10's
+  variant is a stated deviation for invocations with the capability only.
 * link:FTR-WFC-TRUSTED-GIT-FILTER-COMPATIBILITY.adoc[Trusted Git and filters]:
   no interaction; the sidecar reads no worktree, so no filter applies (the
   first planning draft adopted that record's filter refusal for worktree
@@ -747,4 +863,25 @@ into a general sidecar-framework project.
   `I-n` names only Controlled Development Execution's invariants. Record of
   the review:
   link:../warm_storage/post-beta-planning/git-read-mcp-sidecar/git-sidecar-broad-review.adoc[the
-  broad review].
+  broad review]; the correction was accepted by
+  link:../warm_storage/post-beta-planning/git-read-mcp-sidecar/git-sidecar-focused-review.adoc[the
+  focused review].
+* *2026-12-10:* verified against the code at `8122811d` and completed by the
+  successor Commission `WI-GIT-SIDECAR-EXPLORE-002` (documentation only),
+  still *proposed*. The operator's second probe series (OP-1 to OP-5,
+  2026-12-09) replaced every "not probed" statement: (1) `--safe-mode`
+  disables `--mcp-config` servers, so MD-10 became a required launch-profile
+  decision (replace it by narrower switches for invocations with the
+  capability only, or Codex only), with the new probe request OP-6 and
+  requirement 21 (GR-19); (2) Claude's command sandbox does not confine the
+  stdio server (A-11 answered, no settings change); (3) provider per-call
+  timeouts are configurable and enforced; (4) Claude diverts an over-limit
+  result to a provider-side file, so the answer cap fell from 64 KiB to 32,000
+  characters below the documented thresholds and the spill entered the trust
+  model (T16, requirement 20, GR-18); (5) Claude fails open and Codex with
+  `required=true` fails closed when the server cannot start, so MD-11 is
+  stated per provider and a server that never initializes ends the Hop
+  (requirement 19, GR-17, T17); (6) the sidecar accepts exactly the protocol
+  versions `2025-06-18` and `2025-11-25`. The focused review's three
+  observations were taken up (the failed-write mechanism of TP-6, the field
+  list of AC-S2-6, the path-byte cap bounding a call-log line).

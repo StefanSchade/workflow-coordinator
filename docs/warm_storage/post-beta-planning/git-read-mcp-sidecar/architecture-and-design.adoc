@@ -2,9 +2,9 @@
 :toc:
 :toclevels: 2
 
-Maturity:: *proposed* -- planning output of `WI-GIT-SIDECAR-EXPLORE-001`; nothing here is accepted or implemented
+Maturity:: *proposed* -- planning output of `WI-GIT-SIDECAR-EXPLORE-001`, verified and completed by `WI-GIT-SIDECAR-EXPLORE-002`; nothing here is accepted or implemented
 Authority:: informative until the maintainer decides link:maintainer-decisions.adoc[the decisions]; the controlling record is link:../../../backlog/FTR-WFC-GIT-READ-MCP-SIDECAR.adoc[FTR-WFC-GIT-READ-MCP-SIDECAR]. Facts and their labels are in link:exploration-dossier.adoc[the exploration dossier]; the delivery is link:epic-implementation-plan.adoc[the epic plan].
-Updated:: 2026-12-09; corrected after link:git-sidecar-broad-review.adoc[the broad review] (no worktree state, call log in a Run-state file, unambiguous identifiers)
+Updated:: 2026-12-09; corrected after link:git-sidecar-broad-review.adoc[the broad review] (no worktree state, call log in a Run-state file, unambiguous identifiers). 2026-12-10: the operator's probes OP-1 to OP-5 incorporated -- the Claude launch profile (<<claude-profile>>), the provider output limits and the answer cap (<<limits>>), the per-provider start verification (<<lifecycle>>, <<failures>>), the protocol versions (<<protocol>>), threats T16 to T18 and the assumption register
 
 [[summary]]
 == Summary
@@ -32,7 +32,16 @@ answering, the sidecar appends each call to a Coordinator-owned call-log file
 outside the view. It stops before the Coordinator's trusted commit and
 evidence. The agent's view, the `.git` mask, the trusted-Git write monopoly,
 the launcher and its staging, the provider port, the Hop journal and the
-recovery classes do not change.
+recovery classes do not change. One provider launch does: the operator's
+probes showed that Claude Code's `--safe-mode`, part of WFC's qualified
+Claude profile, disables every `--mcp-config` server, so a Claude invocation
+*with* the capability replaces `--safe-mode` by narrower switches
+(<<claude-profile>>, decision MD-10); every other launch stays byte-identical.
+
+Every provider fact cited as `OP-n` below is *Observed, operator-reported,
+one run*, made outside WFC and outside any Execution Boundary
+(link:exploration-dossier.adoc#probe-results[the dossier]); inside the view
+it remains an assumption until the live qualification L.
 
 [[goals]]
 == Goal and non-goals
@@ -72,8 +81,9 @@ wfc Coordinator, per-Hop dispatch frame                provider CLI (claude -p |
     4 write relay into <channel>                         |
     5 adapter.execute (provider sees the MCP entry)      |  agent tools: Read/Edit/Bash ...
     6 close lifeline, stop sidecar, unlink socket        |  no .git, no gitdir (unchanged)
-    7 append "stop" to git-read.jsonl                    |
-    8 -> trusted commit, evidence (unchanged)            |
+    7 append "stop" (initialized?) to git-read.jsonl     |
+    8 no "initialize": end the Hop, named (MD-11)        |
+    9 -> trusted commit, evidence (unchanged)            |
                                                          |
   git read sidecar (python -B -m ...git_read_server)     |
     socket <channel>/git-read.sock, 0600  <==============+  connect() through the channel,
@@ -103,13 +113,16 @@ worktree.
 |Adapter
 |Adds the provider-specific MCP registration (Claude: a config file in the
 channel and the tool allow entries; Codex: `-c mcp_servers.wfc_git.*`) when
-handed an endpoint. Nothing else changes in its launch.
+handed an endpoint; for Claude it also applies the MD-10 launch-profile
+variant (<<claude-profile>>). Nothing else changes in its launch.
 |Starts or talks to the sidecar.
 
 |Provider CLI
 |Starts the relay, lists the tools to the model, forwards calls; its tool
-allow-list is a second, provider-side gate.
-|Is relied upon for any security property.
+allow-list is a second, provider-side gate; its per-call timeout is a
+backstop above the sidecar's own.
+|Is relied upon for any security property, or for reporting whether the
+server started (Claude fails open, OP-3).
 
 |Relay (in the view)
 |Copies bytes between stdio and the socket; exits when either side closes.
@@ -149,6 +162,11 @@ network-less view (<<git-policy>>).
   Coordinator's Run state).
 . The Commission's authority limits: which history, which branch, which phase.
 . History content (see <<confidentiality>>).
+. The Hop's instruction context: the Coordinator-assembled prompt with the
+  digest-pinned operating contract, and nothing the repository or the
+  operator's provider configuration adds to it (the purpose of Claude's
+  `--safe-mode`, dossier
+  link:exploration-dossier.adoc#safe-mode[what WFC relies on it for]).
 
 === Trust levels
 
@@ -309,6 +327,51 @@ writes nothing in the repository; its log is Run state outside the view.
 release notes) refused by name below it; the version recorded per Hop.
 |Behaviour changes in later Git versions; the S1 tests are the regression
 net.
+
+|T16
+|Provider-side spill: a result above the provider's limit is not delivered
+but written by the provider to a file under `~/.claude/projects/` (observed
+OP-2b outside any boundary; documented above 50,000 characters or 25,000
+tokens). That is repository content written outside the view's grants,
+outside Run state, never archived and never cleaned by WFC. Under
+`bubblewrap` `~/.claude/projects/` is not among the view's writable paths, so
+the write would fail instead, with unknown effect on the call (A-13).
+|The sidecar's answer cap (32,000 characters) and error-text cap (4,000
+characters) lie below every documented provider threshold (<<limits>>); no
+tool declares `anthropic/maxResultSizeChars`; the cap is enforced on the
+serialized text before it is sent and tested at the boundary (TI-6, TP-1).
+|A provider that lowers its thresholds below the cap, or an operator who
+passes a smaller `MAX_MCP_OUTPUT_TOKENS` through `WFC_CLAUDE_EXTRA_ENV_NAMES`
+(the operator's own responsibility); provider versions are recorded and L-4
+re-checks. Codex's handling of large results is not established (A-14).
+
+|T17
+|The declared capability is silently absent: the relay or the sidecar fails
+at the provider's start, Claude continues without the tools (fails open,
+observed OP-3), and the agent works under a prompt whose context lines say
+the tools are active -- a Hop under a different contract from the one the
+envelope pinned.
+|The sidecar records the client's `initialize` in the call log; after the
+provider exits the scope ends the Hop with a named error when no
+`initialize` line exists (Claude), and Codex's `required=true` fails the
+provider before the model runs (observed OP-4a); see MD-11.
+|For Claude the model has already run when the absence is detected: the Hop's
+cost is spent, its result is not used.
+
+|T18
+|The launch-profile change for Claude (MD-10) loads repository- or
+operator-level customizations into a Hop -- a repository `CLAUDE.md` an
+earlier Hop could have written within its scope, skills, commands, output
+styles -- and so adds instructions the Coordinator did not assemble.
+|Only invocations with the capability change; `--safe-mode` is replaced by
+`--disable-slash-commands`, `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` and
+`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` (documented); `--restricted` still ignores
+settings files (so their hooks and plugins), `--strict-mcp-config` still
+excludes ambient servers, the closed `--tools` set still excludes agents;
+settled by probe OP-6 and re-checked in L-1.
+|The unenumerated "and more" of `--safe-mode` (A-3); a customization the
+replacement switches do not cover would be named by OP-6 and either covered
+or the fallback of MD-10 taken.
 |===
 
 [[git-semantics]]
@@ -637,7 +700,9 @@ refusal; the result must pass the ancestry check. A tag resolves only if
 |path
 |1-4096 bytes of UTF-8, relative, `/`-separated, no empty, `.` or `..`
 component, no component equal to `.git` (case-insensitively), no NUL or
-newline; at most 32 per call; always after `--`, literal.
+newline; at most 32 per call and at most 16 KiB of path bytes per call in
+total (so a valid request always fits the 64 KiB request line, and one
+call-log line stays near 20 KiB at most); always after `--`, literal.
 
 |integers
 |explicit ranges per tool (counts, line ranges, context lines).
@@ -663,10 +728,11 @@ Every tool result is one JSON object (as MCP text content):
 ----
 
 Every commit, tree entry and blob in `data` carries its full ID. A refusal is
-a tool error with a stable reason code (`unauthorized_revision`,
-`invalid_path`, `budget_exhausted`, `log_unavailable`,
-`output_truncated`, `timeout`, `submodule_refused`, ...) and a message; it
-never answers "empty" for something unauthorized.
+a tool error (`isError: true`) with a stable reason code
+(`unauthorized_revision`, `invalid_path`, `budget_exhausted`,
+`log_unavailable`, `output_truncated`, `timeout`, `submodule_refused`, ...)
+and a message of at most 4,000 characters; it never answers "empty" for
+something unauthorized.
 
 [[limits]]
 === Limits (initial values, MD-13)
@@ -676,8 +742,15 @@ never answers "empty" for something unauthorized.
 |Limit |Value |Behaviour
 
 |Answer size
-|64 KiB of JSON text
-|Truncated at a record boundary, `truncated: true`, paging hints.
+|32,000 characters of serialized JSON text (the MCP text content)
+|Truncated at a record boundary, `truncated: true`, paging hints. Below
+Claude's documented 50,000-character spill threshold, and below its
+25,000-token limit even at about 1.3 characters per token (hexadecimal IDs
+and dense diffs tokenize worse than prose; the margin is deliberate).
+
+|Error text
+|4,000 characters
+|Below Claude's documented 11,000-character cut of error results.
 
 |Raw Git output read per call
 |1 MiB
@@ -697,18 +770,41 @@ never answers "empty" for something unauthorized.
 
 |Request line
 |64 KiB
-|Connection answered with a protocol error and closed. Because a call's
+|Connection answered with a protocol error and closed. A valid request always
+fits (the path grammar caps path bytes per call at 16 KiB). Because a call's
 normalized arguments come from one request, this also bounds one call-log
 line, and the call budget bounds the log (<<audit>>).
 
 |`log` page, `list_tree` page, `blame` range, `read_file` range
-|200 commits, 5,000 entries, 500 lines, 2,000 lines
-|Paged by explicit parameters.
+|50 commits, 250 entries, 200 lines, 500 lines (maxima of the paging
+parameters)
+|Paged by explicit parameters; sized from rough per-record sizes (a `log`
+record with full IDs, names, e-mails, dates and subject about 300-600
+characters; a tree entry with a full ID about 100; a `blame` line with its
+commit ID about 120; a source line about 60) so that a typical page fits the
+answer cap, which still truncates explicitly when it does not. S1 measures and
+adjusts them within MD-13.
 |===
 
-The values are proposals; the sidecar is always the binding limit below the
-providers' own (Claude's per-server `timeout`, Codex's `tool_timeout_sec`,
-both set above 15 s).
+The values are proposals (MD-13). The sidecar is always the binding limit
+below the providers' own:
+
+* *Time.* The provider's per-call timeout is set to 20 s (Claude's
+  per-server `"timeout": 20000`, Codex's `tool_timeout_sec=20`), above the
+  sidecar's 15 s, so the sidecar's named `timeout` answer reaches the model
+  first. Both provider limits were observed to end a call and hand the model
+  an error (OP-2a, OP-4b); they are the backstop for a sidecar that stops
+  answering.
+* *Size.* Claude persists a text result above 50,000 characters or 25,000
+  tokens to a provider-side file instead of delivering it (documented; OP-2b)
+  and cuts error texts above about 11,000 characters (documented). The answer
+  and error caps above lie below both; the tools never declare
+  `anthropic/maxResultSizeChars`. Codex's limits are not established (A-14);
+  the same cap applies.
+* *Page sizes.* The first planning draft's page sizes (200 commits, 5,000
+  entries, 500 and 2,000 lines) and its 64 KiB answer cap are superseded: the
+  64 KiB cap lay *above* Claude's documented 50,000-character spill threshold,
+  so every large answer would have been diverted to a provider-side file.
 
 [[variants]]
 == Realisation variants compared
@@ -906,8 +1002,11 @@ first version (MD-13).
 * *Activation:* a declared phase gets the sidecar only under `bubblewrap`
   (decision MD-3). Under `direct` the declaration is inert, and `wfc plan`
   and `wfc run` say so per phase.
-* *Plan display:* `wfc plan` prints per phase `git_read: active` or
-  `git_read: declared, inactive under direct`; the pre-launch check refuses by
+* *Plan display:* `wfc plan` prints per phase `git_read: active` (for a
+  Claude phase with the launch-profile note of <<claude-profile>>, so the
+  operator sees that the phase runs without `--safe-mode`) or
+  `git_read: declared, inactive under direct` (and, if MD-10 (b) is chosen,
+  `declared, inactive for claude_cli`); the pre-launch check refuses by
   name a declaration it cannot honour (no system `python3` in the view, Git
   older than 2.45, alternates present).
 * *Older Runtimes* refuse a Consumer Config with the unknown key by name (the
@@ -937,12 +1036,35 @@ is active. Its `execute(request)`:
 . calls the adapter;
 . in `finally`: closes the lifeline, waits up to 3 s, then kills the process
   group; unlinks the socket name if present;
-. appends the invocation's `stop` line to `git-read.jsonl` and adds a one-line
-  summary to the outcome's diagnostics.
+. reads back this invocation's lines of `git-read.jsonl` (a file it owns and
+  whose size the budgets bound) and appends the invocation's `stop` line with
+  how the sidecar stopped, whether an `initialize` line exists and the number
+  of `call` lines; adds a one-line summary to the outcome's diagnostics;
+. *start verification (MD-11).* If the adapter returned an outcome with exit
+  status 0 and the invocation has no `initialize` line, the provider ran
+  without the declared capability: the scope ends the Hop before evidence
+  with the named error `git_read_not_initialized`, by the same path as
+  `_WorkAreaScope`'s cleanup failure (the exception leaves `execute`,
+  `operator.py:304-306`, `:352-357`). This is the Claude case (fails open,
+  OP-3). If the provider exited non-zero -- Codex with `required=true` when
+  the server did not initialize (OP-4a) -- the scope only adds the diagnostic
+  and returns the outcome, which the existing transport-failure path refuses
+  (`vertical.py:481-485`). If the adapter raised, the scope re-raises that
+  exception after its `stop` line.
 
 All of this happens before `vertical.run_one_hop` reaches the trusted commit
 or any evidence, exactly like the work-area release. A path that never calls
 a provider (a recovery branch, a pending-Hop completion) starts no sidecar.
+
+*Why the sidecar's record and not the provider's.* Both providers start the
+MCP server at their own start and the server sees `initialize` before any
+model turn (OP-1c, OP-5), so an absent `initialize` means the server never
+worked, not that the agent did not use it. The Claude adapter cannot see the
+provider's `init` event: it reads one `--output-format json` wrapper
+(`claude_adapter.py:524-539`); switching every Claude Hop to `stream-json` to
+see it would change the result and usage parsing of all Claude Hops for one
+check. The sidecar's own record is provider-independent and testable without
+a provider (TW-3).
 
 The sidecar exits on its own when the lifeline closes, so an interrupted
 Coordinator leaves no process behind; it never outlives the provider call.
@@ -960,22 +1082,107 @@ default leaving the launch byte-identical):
 * `--mcp-config=<file>` in the argument vector (the `=` form: the option is
   variadic and would otherwise swallow the positional prompt, as the probe
   observed for `--tools`);
-* the tool permissions as `mcp__wfc_git__<tool>` entries in the generated
-  settings' `permissions.allow`, or `--allowedTools=...` if probe OP-1 shows
-  the settings route does not work;
-* *conditional on OP-1:* if `--safe-mode` suppresses `--mcp-config` servers,
-  decision MD-10 applies before S3.
+* the tool permissions both as `--allowedTools=mcp__wfc_git__<tool>,...` and
+  as the same entries appended to the generated settings' `permissions.allow`
+  -- the shape that worked in OP-1c; whether either alone suffices without
+  `--safe-mode` was not probed, and passing both costs nothing;
+* the launch-profile variant of <<claude-profile>>;
+* no `allowRead` entry for the channel: Claude's command sandbox does not
+  confine the stdio server it starts (OP-1d, A-11 answered).
 
 *Codex* (`CodexCliAdapter`, same pattern): `-c
 mcp_servers.wfc_git.command="/usr/bin/python3"`, `-c
 mcp_servers.wfc_git.args=[...]`, `-c mcp_servers.wfc_git.enabled_tools=[...]`,
-`-c mcp_servers.wfc_git.required=true`,
+`-c mcp_servers.wfc_git.required=true` (fail-closed start, observed OP-4a),
 `-c mcp_servers.wfc_git.startup_timeout_sec=20`,
-`-c mcp_servers.wfc_git.tool_timeout_sec=20`, values encoded as TOML strings.
-Under `bubblewrap` the fresh `CODEX_HOME` carries no user MCP configuration.
+`-c mcp_servers.wfc_git.tool_timeout_sec=20` (observed enforced, OP-4b),
+values encoded as TOML strings. Under `bubblewrap` the fresh `CODEX_HOME`
+carries no user MCP configuration. The Codex launch profile does not change
+otherwise.
 
 The provider-side tool allow-list names exactly the active tools; it is a
 second gate, not the enforcement (T14).
+
+[[claude-profile]]
+=== The Claude launch profile for invocations with the capability (MD-10)
+
+*Fact (Observed, OP-1a to OP-1c).* With WFC's exact flag set, `--safe-mode`
+suppresses every `--mcp-config` server; without it the server starts and the
+allowed tool runs. A Claude Hop therefore cannot use the sidecar under the
+qualified profile.
+
+*What `--safe-mode` is relied on for* (dossier,
+link:exploration-dossier.adoc#safe-mode[the reliance]): keeping workspace and
+user customizations -- `CLAUDE.md` and memory files, skills, custom commands,
+output styles, workflows -- out of the Hop's instruction context (asset 7);
+not MCP exclusion, tools, settings, sandbox or permissions, which other flags
+carry.
+
+*Proposed variant* (MD-10 (a)), applied by the Claude adapter *only* when it
+holds an endpoint, i.e. only for a `bubblewrap` invocation of a phase with the
+capability active:
+
+* `--safe-mode` is omitted;
+* `--disable-slash-commands` is added ("Disable all skills and commands",
+  CLI help 2.1.322);
+* the composed environment gains `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` (no
+  user, project or auto memory `CLAUDE.md` is loaded) and
+  `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` (environment-variable reference); both
+  names become adapter-owned reserved names, so neither the operator's
+  `WFC_CLAUDE_EXTRA_ENV_NAMES` nor a consumer declaration can supply or
+  override them;
+* everything else stays: `--restricted` (settings files, and with them their
+  hooks and enabled plugins, ignored), `--strict-mcp-config` (only the
+  sidecar's server), the closed `--tools` set (no agent tool, so custom agents
+  cannot run), the generated `--settings`, `--permission-mode acceptEdits`,
+  `--permission-prompts none`, `--no-session-persistence`.
+
+Every other Claude invocation -- every phase without the capability, every
+`direct` invocation, the authentication probe -- keeps the exact qualified
+vector; the conformance test's argv (`test_claude_adapter_conformance.py:66`)
+and the launch goldens stay unchanged and gain a second, endpoint-holding
+case. The variant is shown per phase by `wfc plan` and recorded in the
+call log's `start` line (`claude_profile: git_read`).
+
+*What is not known* (A-3): whether the replacement switches suppress
+everything `--safe-mode` suppresses under `--restricted`; the help text's
+"and more" is unenumerated. Probe request OP-6
+(link:exploration-dossier.adoc#op-6[the dossier]) answers it before S3; L-1
+re-checks it inside the view.
+
+*Recorded alternative* (MD-10 (b)): keep `--safe-mode` for every Claude
+invocation and offer the capability to Codex phases only; `wfc plan` shows a
+declared Claude phase as `git_read: declared, inactive for claude_cli`, and a
+later Claude version is re-probed with OP-1. This is also the fallback if
+OP-6 shows a customization the variant does not suppress and no documented
+switch covers it.
+
+[[protocol]]
+=== The MCP subset the sidecar speaks
+
+* *Framing:* newline-delimited JSON-RPC 2.0 over the stdio the relay copies,
+  one message per line, a line cap of 64 KiB (<<limits>>), no batches.
+* *Protocol versions:* the sidecar accepts exactly `2025-06-18` (offered by
+  Codex `0.172.0`) and `2025-11-25` (offered by Claude Code `2.1.322`), both
+  observed in OP-5, where a server answering with the offered version was
+  accepted by each client. It answers `initialize` with the client's version
+  when that is in the set, and otherwise with `2025-11-25`, the newest it
+  supports, leaving the decision to continue to the client (the MCP version
+  negotiation rule); the offered and the answered version go into the
+  `initialize` line of the call log. A new provider version offering a third
+  version is therefore visible in the record before it is supported.
+* *Methods:* `initialize`, the `notifications/initialized` notification,
+  `tools/list`, `tools/call`, `ping`. Any other request -- the probe server
+  saw a `server/discover` request from Claude in the first series and the
+  session still worked -- is answered `-32601` (method not found); any other
+  notification is ignored.
+* *Capabilities:* the server declares only `tools` (without `listChanged`).
+  It ignores the client capabilities offered (`roots`, `elicitation`,
+  `experimental`) and never sends a request to the client, so no roots,
+  sampling or elicitation flow exists.
+* *Tool metadata:* each tool's input schema is closed
+  (`additionalProperties: false`); no tool carries
+  `_meta["anthropic/maxResultSizeChars"]` (<<limits>>).
 
 [[prompt]]
 === Prompt projection
@@ -995,8 +1202,11 @@ Level 1 and the operator.
 * `bubblewrap`: the target. The relay runs in the view; the sidecar and its
   Git view run on the host.
 * `direct`: inert (MD-3). If the maintainer chooses otherwise, the same
-  architecture applies unchanged -- the relay then runs unconfined -- and a
-  Codex `workspace-write` probe becomes necessary.
+  architecture applies unchanged, but the relay then runs confined by
+  nothing: Claude's command sandbox does not confine the stdio server it
+  starts (OP-1d), and whether Codex's sandbox does was not determined; a
+  Codex `workspace-write` probe becomes necessary, and an oversized result
+  would spill into the operator's real `~/.claude/projects/` (T16).
 * `subscription` and `api_key`: unaffected; tool output counts as input tokens
   and is billed for `api_key`, which the answer and Hop budgets bound. The
   pre-dispatch authentication probe's argument vector carries no MCP
@@ -1016,8 +1226,12 @@ Level 1 and the operator.
   a `kind`:
 ** `start` -- written by the Coordinator before it starts the sidecar: Run,
    Hop, invocation, phase, adapter, Git version, the grant's anchors, the tool
-   set;
+   set, the Claude launch-profile variant where it applies;
 ** `connect` -- written by the sidecar when the relay connects;
+** `initialize` -- written by the sidecar when it answers the client's
+   `initialize`: the offered and the answered protocol version and the
+   client's `clientInfo` name and version, each bounded to 200 characters;
+   the scope's start verification looks for this line (<<lifecycle>>);
 ** `call` -- written by the sidecar for every answered or refused call:
    sequence number, tool, normalized arguments with resolved full IDs,
    outcome (`ok`, `refused` with its code, `error`, `truncated`, `timeout`),
@@ -1029,7 +1243,8 @@ Level 1 and the operator.
    the exception type and a bounded message, on an unexpected exception;
 ** `stop` -- written by the Coordinator after the sidecar has exited: how it
    stopped (`graceful`, `killed`, `exited_early` with its status), whether a
-   `connect` line exists, the number of `call` lines for the invocation.
+   `connect` and an `initialize` line exist, the number of `call` lines for
+   the invocation.
 * *Log before answer.* The sidecar opens the file once at start with
   `O_WRONLY|O_APPEND|O_NOFOLLOW` and without `O_CREAT` (the Coordinator has
   created it; a missing file refuses the start). It writes each `call` line
@@ -1041,8 +1256,11 @@ Level 1 and the operator.
 * *Crash robustness.* A Coordinator killed mid-Hop leaves every answered call
   in the file; the missing `stop` line marks the invocation as not finished
   by the Coordinator. A sidecar killed mid-Hop leaves every call it answered.
-* *Bounded.* One line is bounded by the request-line cap plus fixed fields
-  (<<limits>>); the number of `call` lines by the call budget.
+* *Bounded.* One `call` line is bounded by the path-byte cap (16 KiB) plus
+  fixed fields and resolved IDs, about 20 KiB at most (<<inputs>>); the number
+  of `call` lines by the call budget, so one invocation's log stays near
+  20 MiB in the worst case and far smaller in practice (the focused review's
+  observation O3 on the earlier, 64 KiB-per-line bound).
 * *No content* (MD-12): the content is reconstructible from Git by ID and
   path, the digest proves equality, and recording the content would copy
   repository content into Evidence.
@@ -1071,22 +1289,29 @@ written
 |Sidecar not ready within 10 s
 |Killed; dispatch refused as not started.
 
-|Relay cannot connect
-|Codex: `required=true` makes the provider fail at startup (*Assumption*,
-OP-4). Claude: the server is marked failed and the Hop runs without the tools
-(*Assumption*, OP-3). Either way the call log has no `connect` line, the
-`stop` line says so, and the outcome's diagnostics say so.
+|Relay cannot start or connect, or the server never answers `initialize`
+|Codex: `required=true` makes `codex exec` fail before the model runs, exit 1
+(*Observed* outside the view, OP-4a; inside the view L-2); the existing
+transport-failure path refuses the outcome. Claude: the server is marked
+`failed`, the run continues without the tools and exits 0 (*Observed*
+outside the view, OP-3); the scope finds no `initialize` line and ends the
+Hop before evidence with `git_read_not_initialized` (MD-11). Either way the
+`stop` line and the outcome's diagnostics name it.
 
 |The sidecar cannot append a `call` line
 |That call and every later one answered `log_unavailable`; the Hop continues
 (MD-11); the `stop` line and the diagnostics show it.
 
-|Sidecar exits during the Hop
+|Sidecar exits during the Hop (after `initialize`)
 |Further calls fail for the agent; the Hop continues; recorded
 `exited_early` with its exit status; no restart within the Hop (MD-11).
 
 |Per-call time or output limit
 |Git's process group killed; `timeout` or `truncated` answer.
+
+|Sidecar stops answering a call
+|The provider's own per-call timeout (20 s) ends the call with a tool error
+for the model (*Observed*, OP-2a, OP-4b); the Hop continues.
 
 |Hop timeout, provider killed
 |The adapter's kill sequence ends the relay with the provider's process
@@ -1114,7 +1339,10 @@ helper only becomes public); the `.git` mask; the launcher, its staging and
 the Hop journal, the dispatch marker, the recovery classes and the
 never-replay rule; scope observation; the D4 ignored-state check; the
 authentication probe; every Run, prompt, envelope and launch of a repository
-that does not declare `git_read`.
+that does not declare `git_read`; the qualified Claude vector, `--safe-mode`
+included, for every Claude invocation without an active capability. What
+changes for an invocation *with* it is listed in <<providers>> and
+<<claude-profile>>.
 
 [[cold-storage]]
 == Relationship to the cold-storage sidecar
@@ -1159,72 +1387,98 @@ separate authorization decision there.
 [[assumptions]]
 == Assumption register
 
-[cols="1,4,2",options="header"]
+Every entry is *open* unless its status says otherwise. "Settled" by an
+operator probe means *Observed, operator-reported, one run, outside WFC and
+outside any Execution Boundary*; the live qualification L re-checks it inside
+the view.
+
+[cols="1,4,2,2",options="header"]
 |===
-|ID |Assumption |Settled by
+|ID |Assumption |Settled by |Status (2026-12-10)
 
 |A-1
 |A Unix socket in a directory bound *read-only* into a `bwrap` view accepts
 `connect()` from inside (Claude's channel is read-only).
 |AC-S2-4 (deterministic, real `bwrap`)
+|open
 
 |A-2
 |`/usr/bin/python3` exists and runs inside the generated system view on
 supported hosts; the relay needs only the standard library of Python 3.6 or
 later.
 |Pre-launch check; AC-S2-4
+|open
 
 |A-3
-|Claude Code keeps `--mcp-config` servers under `--safe-mode` and
-`--restricted` and admits allowed tools in `acceptEdits` with
-`--permission-prompts none`.
-|OP-1, then L-qualification
+|*Reformulated.* The first draft assumed that Claude Code keeps
+`--mcp-config` servers under `--safe-mode`; OP-1a/b refuted that, and OP-1c
+showed that the rest of the flag set (`--restricted`, `--strict-mcp-config`,
+`acceptEdits`, `--permission-prompts none`) starts the server and admits the
+allowed tool. Open now: the MD-10 variant (`--disable-slash-commands`,
+`CLAUDE_CODE_DISABLE_CLAUDE_MDS=1`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`
+instead of `--safe-mode`) loads none of the workspace or user customizations
+`--safe-mode` keeps out, and still starts the server.
+|OP-6, then L-1
+|refuted in its first form (OP-1a/b); reformulated, open
 
 |A-4
 |Claude's settings `permissions.allow` admits `mcp__wfc_git__<tool>` like
 `--allowedTools`.
-|OP-1 b)
+|not needed
+|moot: the design passes both routes, the shape observed in OP-1c
 
 |A-5
-|Codex `required=true` fails `codex exec` at startup when the relay cannot
-connect.
-|OP-4
+|Codex `required=true` fails `codex exec` at startup when the server cannot
+start.
+|OP-4a; inside the view L-2
+|settled outside the view (exit 1 before the model ran)
 
 |A-6
-|Neither provider needs more than the 2025 MCP base protocol subset
-(`initialize`, `tools/list`, `tools/call`, `ping`, the `initialized`
-notification); an unknown method answered "method not found" is tolerated
-(the probe server saw a `server/discover` request and the session worked).
-|OP-5, AC-S2-1, L-qualification
+|Neither provider needs more than the MCP subset of <<protocol>>; the offered
+protocol versions are `2025-11-25` (Claude) and `2025-06-18` (Codex), and a
+server answering with the offered version is accepted; an unknown method
+answered "method not found" is tolerated.
+|OP-5 (versions); AC-S2-1; L-1, L-2
+|versions settled (OP-5); subset sufficiency observed only for the probe
+server; open inside the view
 
 |A-7
 |The read subcommands used trigger no hook, and `git blame` honours
-`--no-textconv`.
+`--no-textconv`. `git blame -h` of Git 2.47.3 lists no textconv option of its
+own (dossier, Git facts). Fallback if TI-1 shows `blame` running a textconv
+driver: pass the global option `--attr-source=<empty tree ID>` ("Read
+gitattributes from <tree-ish> instead of the worktree", `git(1)` of the
+installed 2.47.3) to every Git process, so that no `.gitattributes` selects a
+driver; `$GIT_DIR/info/attributes` still applies but is not agent-writable
+under `bubblewrap`.
 |AC-S1-1, AC-S1-10
+|open
 
 |A-8
 |`ls-tree` and `cat-file` resolve a path at a commit inside tree objects
 only: a path through a symlink entry does not resolve, and a symlink entry's
 blob is its link text.
 |AC-S1-6
+|open
 
 |A-9
 |A linked worktree shares objects and `refs/heads/*` with every other
 worktree.
 |AC-S1-12
+|open
 
 |A-10
 |The relative-path `bind` and `connect` avoid the 108-byte `sun_path` limit
 for the long channel path.
 |AC-S2-4
+|open
 
 |A-11
 |Claude Code does not apply its own command sandbox (the generated settings'
-`denyRead: ["~/"]`) to the stdio MCP server it starts. If it does, the relay
-can neither read its script nor reach the socket in the channel, which lies
-under the operator's home; S3 then adds the channel to the settings'
-`allowRead` (its files hold no secret).
-|OP-1 d), L-1
+`denyRead: ["~/"]`) to the stdio MCP server it starts.
+|OP-1d; re-checked in L-1
+|settled for `2.1.322` (the server outside the read allowance started and
+answered): no `allowRead` change
 
 |A-12
 |The subcommands used (`rev-parse`, `symbolic-ref`, `merge-base`, `log`,
@@ -1232,6 +1486,28 @@ under the operator's home; S3 then adds the channel to the settings'
 commit, `for-each-ref`) answer correctly with `--git-dir` and an empty,
 private `--work-tree`, and read neither the worktree nor the index.
 |AC-S1-13
+|open
+
+|A-13
+|Under `bubblewrap`, where `~/.claude/projects/` is not writable in the view,
+Claude's spill of an over-limit result cannot land on the host; what the model then
+receives is unknown. The design does not depend on it, because no answer
+reaches the threshold (T16).
+|L-4 (no spill message for answers at the cap)
+|open; consequence-free while the cap holds
+
+|A-14
+|Codex delivers a text result of up to the sidecar's cap (32,000 characters)
+to the model unchanged.
+|L-2, L-4
+|open (not documented in the part read, not probed)
+
+|A-15
+|The provider timeouts behave inside the view as outside: Claude's per-server
+`timeout` and Codex's `tool_timeout_sec` end a hanging call with a tool error
+and the Hop continues.
+|OP-2a, OP-4b outside the view; L-5 inside
+|settled outside the view
 |===
 
 [[complexity]]
@@ -1244,11 +1520,19 @@ bind the caller); per-role capability sets; configurable limits; a path
 filter before Slice B exists; history search; rename detection; any boundary
 mount kind; any provider-port, launcher, journal or recovery change; a
 generic sidecar layer; a Git library dependency; the MCP SDK and its
-dependency tree; a pipe reader thread (the call log goes to a file).
+dependency tree; a pipe reader thread (the call log goes to a file);
+switching the Claude adapter to `stream-json` to see the provider's `init`
+event (the sidecar's own `initialize` line answers the same question);
+configurable provider output limits (the cap stays below the documented
+defaults instead).
 
 Kept although it costs something, with the reason: the confined Git view
 (turns the two silent failure modes into tested properties); the call log
 (the only way a reviewer can reconstruct what a Worker read); the in-view
 relay (the price of keeping Git data out of the agent's view); the per-Hop
 call and byte budgets (cost control for `api_key` phases and a bound on the
-call log; not grown further).
+call log; not grown further); the Claude launch-profile variant (the price of
+Claude support at all, confined to invocations with the capability; MD-10 (b)
+avoids it by not supporting Claude); the start verification (one read of a
+file the Coordinator already owns; without it a Claude Hop could run silently
+under a contract its prompt misstates, T17).
