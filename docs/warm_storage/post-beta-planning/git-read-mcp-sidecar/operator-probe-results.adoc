@@ -1,0 +1,44 @@
+= Git Read MCP Sidecar: operator probes of the provider MCP mechanisms (free, subscription only)
+
+Maturity:: operator-run observations of 2026-12-09 on the installed Claude Code `2.1.322` and Codex CLI `0.172.0`; a throwaway stdlib stdio MCP server with two read-only tools (`echo`, `other`) outside the repository; subscription access only, no API call, outside WFC and outside any Execution Boundary
+Authority:: informative; *Operator-reported* observations, each from one run. They settle *provider mechanics only*. Nothing was run under the WFC `bubblewrap` view; that remains an assumption for the planning Commission to label and for a later qualification.
+
+== Claude Code `2.1.322`
+
+[cols="1,3",options="header"]
+|===
+|Question |Observation
+
+|Hop-scoped, file-based MCP configuration
+|`--mcp-config FILE` with `--strict-mcp-config` started exactly the servers of that file; the init event listed `mcp_servers: [{name: probe, status: connected, source: dynamic}]`. No global or persistent provider configuration was needed or touched. The WFC adapter already passes `--strict-mcp-config` and builds its command line in `claude_adapter.py`, so a Hop-scoped `--mcp-config` is an additive argument, not a new mechanism.
+|Tool discovery and naming
+|Tools appear as `mcp__<server>__<tool>`; the server saw `initialize`, `notifications/initialized`, `tools/list` (and a `server/discover` probe) at start and `tools/call` on use.
+|Authorization by the provider
+|In `-p` with the default permission mode an MCP tool that is not allowed is refused by Claude Code (`Claude requested permissions to use mcp__probe__echo, but you haven't granted it yet`) and the server is *never called*. With `--allowedTools mcp__probe__echo` the call ran; a call of the second tool `mcp__probe__other` (listed to the model, not allowed) was refused and not delivered to the server. This is a provider-side gate, not a WFC boundary: the sidecar must enforce its own capability set as well.
+|Interaction with `--tools`
+|`--tools=Read` restricted the built-in tools only; the MCP tools stayed available and callable when allowed. (The variadic `--tools` swallows a following positional prompt: end options with `--` or use `=`.)
+|Process lifecycle
+|The server process is started by the provider per invocation (cwd = the invocation's working directory; the provider's environment variables, including `CLAUDE*`, are inherited by the server) and was gone after the invocation ended; its own log shows no clean stdin-close handler ran, so the provider terminated it by signal. A sidecar must therefore be safe against termination at any point and leave no state to clean.
+|===
+
+== Codex CLI `0.172.0`
+
+[cols="1,3",options="header"]
+|===
+|Question |Observation
+
+|Hop-scoped configuration without touching the user configuration
+|`codex exec -c 'mcp_servers.probe.command="python3"' -c 'mcp_servers.probe.args=[...]'` (the adapter already passes `-c` overrides) started the server for that invocation; `--ignore-user-config` exists as well.
+|Tool authorization
+|`-c 'mcp_servers.probe.enabled_tools=["echo"]'`: the allowed tool ran (`mcp_tool_call` item completed, `ECHO:hello`); the second tool was not exposed to the model at all (the model reported it unavailable; the server saw no call). Allow-listing therefore also hides tools in Codex, as the provider's own filter.
+|Sandbox note
+|The probe ran with `--sandbox read-only`; the MCP server process was started and answered, so the provider's sandbox mode did not stop the server process. Whether a server started by Codex runs inside or outside the provider sandbox, and how that interacts with the WFC `bubblewrap` view, was *not* determined.
+|===
+
+== Not determined here (assumptions for the planning Commission to label)
+
+* Behaviour of both providers' MCP servers inside the WFC `bubblewrap` view: whether the interpreter and the server's files must be bound, how `.git` masking and the sidecar's own Git access relate, and what the provider does when the server cannot start.
+* Whether a server inside the view can be reached at all if the sidecar must run *outside* the view (a transport crossing the boundary, such as a socket in the provider channel).
+* Timeout/cancellation order for a hung server, MCP tool timeouts, output-size behaviour of the providers.
+* Tool-result size limits and truncation; concurrency of calls.
+* The Codex adapter's sandbox arguments under `bubblewrap` and its permission model for MCP tools in an actual WFC Hop.
