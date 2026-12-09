@@ -1,0 +1,721 @@
+= Git Read MCP Sidecar: exploration dossier
+:toc:
+:toclevels: 2
+
+Maturity:: planning record of `WI-GIT-SIDECAR-EXPLORE-001` (Commission `wfc-git-sidecar-explore-001`), read at base `HEAD` `a9e7cbd1`; every line reference below is to that commit
+Authority:: informative. It establishes facts and labels them; it decides nothing. The proposal built on it is link:architecture-and-design.adoc[the architecture and design] (*proposed*), its delivery is link:epic-implementation-plan.adoc[the epic plan] (*proposed*), and the open choices are link:maintainer-decisions.adoc[the maintainer decisions]. The controlling backlog record is link:../../../backlog/FTR-WFC-GIT-READ-MCP-SIDECAR.adoc[FTR-WFC-GIT-READ-MCP-SIDECAR].
+Updated:: 2026-12-09
+
+[[labels]]
+== How facts are labelled
+
+Every statement about WFC carries one of five labels, and they are never
+mixed:
+
+[cols="1,4",options="header"]
+|===
+|Label |Meaning
+
+|*Implemented*
+|Present in the code at `a9e7cbd1`, with a file and line reference.
+
+|*Accepted decision*
+|Recorded as decided by the maintainer in a backlog record or the Operator
+Manual; it may or may not be implemented.
+
+|*Open proposal*
+|Written down as a proposal or requirement, not accepted.
+
+|*Observed*
+|An empirical observation from a recorded run (operator probe, live
+qualification, consumer Run) or from this Hop's own environment, with its
+source.
+
+|*Assumption*
+|Believed but not qualified by code reading, recorded observation or
+documentation that settles it.
+|===
+
+Provider and Git facts additionally say where they come from: *Documented*
+(official provider documentation retrieved on 2026-12-09, the installed Git
+2.47.3 manual pages, or the recorded Claude CLI help text), *Observed* (the
+operator probes in link:operator-probe-results.adoc[the probe record], the only
+empirical provider facts this planning uses) or *Assumption*.
+
+[[sources]]
+== Sources read
+
+* Backlog records: link:../../../backlog/FTR-WFC-GIT-READ-MCP-SIDECAR.adoc[the Git-read sidecar record] (2026-11-29 version),
+  link:../../../backlog/FTR-WFC-INTEGRATION-TARGET-FEATURE-BRANCHES.adoc[the integration-target record],
+  link:../../../backlog/FTR-WFC-EXECUTION-TRUST-BOUNDARIES.adoc[the Execution Boundary umbrella],
+  link:../../../backlog/FTR-WFC-EXECUTION-BOUNDARY-DISPATCH-INTEGRATION.adoc[Slice A],
+  link:../../../backlog/FTR-WFC-EXECUTION-BOUNDARY-PHASE-PROFILES.adoc[Slice B],
+  link:../../../backlog/FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION.adoc[Controlled Development Execution],
+  link:../../../backlog/FTR-WFC-ANTHROPIC-API-ADAPTER.adoc[the API-access epic],
+  link:../../../backlog/_open.adoc[the active-work manifest].
+* Policy and manual: link:../../../ai_info/git_policy.adoc[the Git policy],
+  the failure-mode entry `boundary-no-git`
+  (`docs/operator_manual/ch07_diagnostics/02_failure_modes.adoc:561-609`), the
+  Level-1 history procedure `level1-git-history`
+  (`docs/operator_manual/ch10_level1_orchestration/01_operating_pattern.adoc:330-374`).
+* Code: `execution_boundary.py`, `execution_launcher.py`, `claude_adapter.py`,
+  `codex_adapter.py`, `operator.py` (dispatch frame), `git_facts.py`,
+  `prompt.py`, `vertical.py`, `hop_journal.py`, `slice4.py` (checkout
+  association), `frontdoor/config.py` (envelope), `frontdoor/archive.py`,
+  `pyproject.toml`.
+* Records of earlier qualifications: the consumer qualification on Code
+  Breaker (`consumer-qualification-ce36e4b.adoc` in this warm directory's
+  parent), the observations O-7 and O-8 of the Controlled Development record,
+  the API-access live records.
+* Provider documentation (retrieved 2026-12-09): Claude Code "MCP"
+  (`code.claude.com/docs/en/mcp`, the part up to the output-limit section was
+  readable; the output-limit section itself could not be read), the Codex
+  configuration reference (`mcp_servers.<id>` keys), and the recorded Claude
+  CLI `2.1.322` help text in
+  link:../anthropic-api-adapter/claude-cli-help-2.1.322.txt[the API epic's
+  directory].
+* Git: the installed Git `2.47.3` manual pages (`git(1)`, `git-config(1)`,
+  `git-diff(1)`, `git-grep(1)`, `gitattributes(5)`, `gitcli(7)`).
+
+The consumer repositories (Code Breaker, ASCII Engine) could *not* be inspected
+from this Hop: the Hop's filesystem view contains only this checkout, its
+scratch directory and the main checkout (*Observed*, this Hop). What is said
+about them below comes from the repository's own qualification records.
+
+[[why-blocked]]
+== Why a Hop under `bubblewrap` has no Git today
+
+=== What the view contains
+
+The agent view is built by `execution_boundary.build_argv`
+(`execution_boundary.py:1426-1532`, *Implemented*):
+
+* a generated read-only system view: `/usr`, the `/bin` family, five `/etc`
+  entries, a fresh `/dev` and `/proc`, its own PID namespace and session
+  (`_system_view_args`, `:1393-1407`); *no network or IPC namespace is
+  unshared* -- `--unshare-pid` and `--new-session` are the only unshare-type
+  arguments;
+* the repository worktree read-only at its own path (`:1444-1445`), with the
+  phase's writable grants, staged views for file and creation grants
+  (`:1457-1476`);
+* the Git administration *masked*: a directory-form `.git` gets a read-only
+  tmpfs, a file-form `.git` (a linked worktree) a read-only bind of
+  `/dev/null` (`:1477-1482`; `GIT_FILE_MASK_SOURCE`, `:134-140`); neither the
+  per-worktree gitdir nor the common Git directory is mounted;
+* a private size-capped `/tmp`, the external scratch at `/tmp/s`, the
+  per-invocation provider channel at its own path (read-only for Claude,
+  writable for Codex, `operator.py:1867`), the single authentication path,
+  provider executables, development resources and the provider-state area
+  (`:1483-1525`);
+* `--remount-ro /` closing the root (`:1530`).
+
+`validate()` refuses any bind source or creation grant containing a `.git`
+component (`:300-301`, `:580-583`). The decided view is Slice A section (b)
+(*Accepted decision*, `FTR-WFC-EXECUTION-BOUNDARY-DISPATCH-INTEGRATION.adoc:411-459`).
+That section prescribed `--ro-bind-data` for the file-form mask; the code
+uses a `/dev/null` bind instead so that Claude Code's nested sandbox can bind
+the masked path again (`execution_boundary.py:134-139`) -- the implemented
+mask differs from the decision text in mechanism, not in effect.
+
+=== Why the mask exists
+
+The umbrella's rules of 2026-11-25 (*Accepted decision*,
+`FTR-WFC-EXECUTION-TRUST-BOUNDARIES.adoc:146-166`): "Ordinary agents need no
+direct `.git` access", "Every Git write is Coordinator-owned", "Trusted Git
+stays outside the agent boundary", and "MCP sidecars are out of scope" *for
+the boundary slices*. The trusted-Git write monopoly is *Implemented* in
+`git_facts.py`: inherited `GIT_*` variables stripped
+(`_trusted_git_environment`, `:369-372`), `core.hooksPath=/dev/null`,
+`commit.gpgSign=false` and `core.fsmonitor=false` forced on trusted
+invocations (`_run_git`, `:295-302`), commits with `--no-verify`
+(`:1331`, `:1750`), and every effective `filter.*.clean`/`.process` refused
+for trusted writes (`_configured_external_filters`, `:1222-1240`, refusal at
+`:1292-1295`).
+
+Slice B adds a confidentiality reason to keep Git out of the view: hidden
+content stays reachable through the object database, so "No Git capability
+for ordinary phases. Every later hiding option depends on that route staying
+closed" (*Open proposal*, `FTR-WFC-EXECUTION-BOUNDARY-PHASE-PROFILES.adoc:87-110`,
+`:221-222`); its mitigation option (b) is exactly "a Coordinator-mediated Git
+read service that filters by the phase's visible set".
+
+The 2026-11-29 line references of the sidecar record are stale at
+`a9e7cbd1`: the masks moved from `execution_boundary.py:77`/`:633-645` to
+`:134-140`/`:1477-1482`, the forced hooks path from `git_facts.py:295`/`:328`
+to `:297`/`:330`, the `--no-verify` commits from `:816`/`:1235` to
+`:1331`/`:1750`. The revised record cites the current lines.
+
+[[consequences]]
+=== What this costs Workers and Reviewers
+
+* *Observed:* `git status` fails with `not a git repository` inside the view
+  (the operator's live qualification of 2026-11-29, recorded in
+  `BUG-WFC-BOUNDARY-REVIEW-ARTIFACT-AND-NESTED-CLAUDE.adoc` and the
+  failure-mode entry).
+* *Implemented, and the sharpest consequence for review:* the Coordinator
+  projects to every Hop a reconstruction context with the *last* Hop's range,
+  commits and changed paths (`prior_range`, `prior_commits`,
+  `prior_changed_paths`, `operator.py:1301-1318`) -- names only. The prompt
+  assembler can carry a bounded `[diff]` block
+  (`prompt.py:309-320`, limits 64 KiB and 12 files at `:26-27`), but the only
+  production caller passes no diff (`vertical.py:454-461`). A Reviewer under
+  `bubblewrap` therefore sees the post-Hop files and a list of changed paths
+  and has *no way* to see what a file looked like before the Hop. When the
+  prompt's diff reference would apply, its retrieval hint is
+  `git diff BASE..HEAD` (`prompt.py:315`), which a confined agent cannot run.
+* *Implemented:* the prompt header's `base_head` is the Hop's starting
+  `HEAD` (`run.current_head`, `prompt.py:155`); the Run's own starting point
+  (`Run.baseline_head`, `model.py:774`) is not projected. A Broad Reviewer
+  asked to review "the whole product against its baseline" has neither the
+  baseline commit nor the means to diff against it.
+* *Implemented:* a Worker must name every changed leaf in its CommitIntent;
+  under `bubblewrap` it cannot run `git status` to enumerate what it changed.
+  The recorded CommitIntent enumeration incidents
+  (`FTR-WFC-COMMIT-INTENT-ENUMERATION.adoc`) are the kind of error a status
+  capability makes cheaper to avoid.
+* *Accepted decision:* the failure-mode entry states the loss plainly:
+  bugfixes, historical analyses and architecture work lose `log`, `show`,
+  `blame`, `diff HEAD`, `status` and every revision, branch or tag query
+  (`02_failure_modes.adoc:581-593`).
+* *Observed (consumer records):* Code Breaker runs under `bubblewrap` were
+  steered by pasting facts into task text (O-7 of the Controlled Development
+  record: the complete `Cargo.lock` pasted into the task); no recorded Run
+  shows a Worker failing *specifically* because history was missing -- the
+  evidence for the need is the documented limitation and the review gap
+  above, not a recorded incident count.
+
+[[workarounds]]
+=== What Level 1 does now
+
+*Accepted decision* (`01_operating_pattern.adoc:330-374`): Level 1 reads the
+history on the host before commissioning and puts it into the task text with
+provenance, or stages historical content as committed files with
+`git show <commit>:<path>`. The documented limit: it requires anticipating
+which history will matter; a question that arises mid-Hop cannot be answered
+inside that Hop. A Run with `boundary: direct` is unaffected
+(`02_failure_modes.adoc:592-593`).
+
+[[direct-mode]]
+=== Git under `direct` today
+
+* *Implemented:* `prepare_direct` launches the provider unconfined by WFC
+  (`execution_launcher.py:716-719`); the provider's own sandbox is the only
+  layer. The Claude settings allow reads of the repository and the scratch
+  and deny `~/` (`claude_adapter.py:483-503`).
+* *Observed (this Hop, `boundary: direct`, Claude Code):* `git log -1` and
+  `git status` succeed from the agent's shell in a linked worktree, and the
+  sandbox description handed to the agent lists the *main checkout's common
+  Git directory* as writable for agent commands. No write was attempted. If
+  that holds generally, an agent under `direct` can reach Git administration
+  for writing as well as reading; WFC detects foreign commits and moved heads
+  after the Hop, but this is outside this initiative and is recorded here
+  only as context for decision MD-3.
+* *Implemented, context only:* the Coordinator's own post-Hop observation
+  deliberately keeps the repository's ordinary Git policy
+  (`observe_repository`, `git_facts.py:612-629`; the policy statement at
+  `:381-383`): it runs `git status` with an isolated index copy and
+  `GIT_OPTIONAL_LOCKS=0` but without `-c core.fsmonitor=false`. Under
+  `bubblewrap` the repository configuration is not agent-writable, so this is
+  no sidecar concern; whether it matters under `direct` given the observation
+  above is a question for the maintainer outside this initiative.
+
+[[classification]]
+== The five categories, kept apart
+
+=== Implemented
+
+* The `.git` mask, the view contents and the trusted-Git policy above.
+* The checkout association records `canonical_path`, `git_dir` and
+  `common_dir` and is revalidated every Hop (`slice4.py:129-208`).
+* The per-invocation provider channel, created fresh per invocation and
+  never reused (`operator.py:1828`, `:1883-1889`), validated to be outside the
+  repository and not the Run state (`execution_boundary.py:632-651`), archived
+  through a file-name allow-list with `is_file()` filtering
+  (`frontdoor/archive.py:143-148`, `:417-478`).
+* The dispatch-frame lifecycle pattern for per-invocation resources:
+  `_WorkAreaScope` creates, hands over on the grant, removes, measures and
+  records in Run state before trusted evidence, failing closed
+  (`operator.py:291-452`).
+* The execution envelope pins optional keys only when present, so absent keys
+  keep envelope bytes and digests (`frontdoor/config.py:544-548`;
+  `development_environment` and the API `access` fields as precedents).
+* The Claude launch: `--restricted --safe-mode --strict-mcp-config --tools
+  Read,Glob,Grep,Edit,Write,Bash,WebFetch,WebSearch --settings <file>
+  --permission-mode acceptEdits --permission-prompts none`
+  (`claude_adapter.py:90`, `:385-398`). No `--mcp-config` is passed today.
+* The Codex launch: `--ask-for-approval never exec --ephemeral --json --sandbox
+  <workspace-write|danger-full-access> -c ...` (`codex_adapter.py:519-532`),
+  `danger-full-access` under `bubblewrap` (`:144-147`), a fresh `CODEX_HOME`
+  per invocation under `bubblewrap` (`:129-133`).
+* The isolated-index pattern for side-effect-free observation
+  (`_isolated_index_copy`, `git_facts.py:1396-1426`).
+* Runtime dependencies: `PyYAML` only (`pyproject.toml:25`); Python `>=3.10`.
+
+=== Accepted decisions
+
+* Ordinary agents get no direct `.git`; Git writes are Coordinator-owned;
+  trusted Git runs outside the boundary; provider sandboxes are not the
+  authoritative boundary once WFC's is qualified; network isolation is out of
+  scope; MCP sidecars are out of scope *for the boundary slices*
+  (umbrella, 2026-11-25).
+* The read-side loss is an accepted, documented `0.1.0b2` limitation with the
+  Level-1 workaround (failure-mode entry, chapter 10).
+* The Git policy: never change a referenced commit identity
+  (`git_policy.adoc`).
+* Controlled Development Execution's invariants I-1 to I-10, in particular
+  I-1 (no self-widening: grants come from the authorized Consumer Config, the
+  launch environment or adapter code), I-6 (gate integrity), I-7 (Git, scope
+  and commit authority unchanged), I-8 (envelope pinning, recovery
+  preserved), I-9 (fail closed)
+  (`FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION.adoc:1377-1447`).
+* The API-access epic's pattern: one optional configuration field through the
+  existing precedence, pinned only when used, shown by `wfc plan`, recorded
+  per Hop, archived (`FTR-WFC-ANTHROPIC-API-ADAPTER.adoc:245-262`).
+* The ordering: Controlled Development Execution ahead of this sidecar
+  (maintainer mandate 2026-12-05, `_open.adoc:802-814`).
+
+=== Open proposals
+
+* The sidecar record's requirements 1-14, its "sidecar outside the view"
+  shape and its five open questions (2026-11-29).
+* Slice B's phase profiles, hiding of `cold_storage`, and its mitigation
+  options for the object-database route.
+* A "retrieval service for `cold_storage`" exists *only* as a named example in
+  Slice B section 6 and the umbrella's context-management goal; no record
+  describes it further (see link:architecture-and-design.adoc#cold-storage[the
+  design's section on it]).
+* The integration-target record (independent).
+
+=== Observed
+
+* `not a git repository` inside the view (2026-11-29).
+* The operator probes of 2026-12-09 on Claude Code `2.1.322` and Codex
+  `0.172.0` (summarised in <<provider-facts>>).
+* This Hop's environment facts stated in <<direct-mode>> and <<experiments>>.
+
+=== Assumptions (unqualified)
+
+Listed where they arise; the ones the design depends on are collected in
+link:architecture-and-design.adoc#assumptions[the design's assumption
+register] with the test or probe that settles each.
+
+[[use-cases]]
+== Use cases and the Git information they need
+
+The use cases come from the work classes the limitation names and from the
+Worker and Reviewer obligations the prompt already states. The capability set
+derived from them is in
+link:architecture-and-design.adoc#capabilities[the design].
+
+[cols="1,3,3,1",options="header"]
+|===
+|ID |Use case |Git information needed |Who
+
+|UC-1
+|Enumerate my own changes before the CommitIntent; check I touched nothing
+outside scope.
+|Changed, added, deleted and untracked paths of the worktree relative to the
+Hop's starting commit.
+|Worker
+
+|UC-2
+|See what I changed in a file, or what a file looked like at the Hop start.
+|Diff of a worktree path against the Hop base; content at the Hop base.
+|Worker
+
+|UC-3
+|Review the last Hop (implementation or correction): what exactly changed.
+|Diff of `prior_range` (already projected as names); per-commit diffs.
+|Reviewer
+
+|UC-4
+|Review the whole Run against its baseline.
+|The Run baseline commit and the diff baseline..current; the Run's commit
+list.
+|Broad Reviewer
+
+|UC-5
+|Bugfix: find the commit that introduced a behaviour.
+|History of a path, commit metadata and patches, line provenance.
+|Worker
+
+|UC-6
+|Historical analysis: compare a file with an earlier revision; read an old
+version.
+|File content at a revision; diff between two revisions.
+|Worker, Reviewer
+
+|UC-7
+|Architecture work: why does a seam look like this.
+|Path history with messages; commit bodies; line provenance.
+|Worker, Reviewer
+
+|UC-8
+|Verify a citation: "introduced by `abc1234`", "since tag `v0.1.0b3`".
+|Resolve an abbreviated commit; tags pointing into the history; commit
+existence and ancestry.
+|Worker, Reviewer
+
+|UC-9
+|Orientation: which branch is this, which commit am I on.
+|Run branch name, Hop base, Run baseline.
+|Both
+|===
+
+Not derived from any use case, and therefore not needed: writing, other
+Runs' branches, remote-tracking branches, the reflog, stashes, notes,
+arbitrary objects by ID, untracked or ignored file *contents* (the worktree is
+already readable in the view), bundle or archive export, signature
+verification, history of other repositories. The integration target
+("compare with `main` now") is the integration-target record's subject and is
+not derived here.
+
+*Worker versus Reviewer.* The table shows no information a Reviewer needs that
+a Worker must not have, or the reverse: both read the same worktree in their
+views today, both are bounded by the same Commission, and reading history
+grants no authority. The difference is emphasis (UC-1/UC-2 versus
+UC-3/UC-4), not authorization. See decision MD-7.
+
+[[provider-facts]]
+== Provider facts relevant to the design
+
+[cols="3,1,4",options="header"]
+|===
+|Fact |Source |Note
+
+|Claude: `--mcp-config FILE` with `--strict-mcp-config` starts exactly that
+file's servers; Hop-scoped, no persistent configuration touched.
+|Observed (probe)
+|WFC already passes `--strict-mcp-config`.
+
+|Claude: an MCP tool not allowed is refused by Claude Code in `-p` and the
+server is never called; `--allowedTools mcp__<server>__<tool>` allows it.
+|Observed (probe)
+|A provider-side gate, not a WFC boundary.
+
+|Claude: `--tools` restricts built-ins only; allowed MCP tools stay callable.
+|Observed (probe)
+|
+
+|Claude: the stdio server is started per invocation, inherits the provider's
+environment and working directory, and is terminated by signal at the end.
+|Observed (probe)
+|The server must keep no state worth cleaning.
+
+|Claude: `--safe-mode` "start[s] with all customizations (CLAUDE.md, skills,
+installed plugins, hooks, MCP servers, ...) disabled".
+|Documented (CLI help 2.1.322)
+|*WFC passes `--safe-mode`.* Whether it also suppresses servers named by
+`--mcp-config` is *not* stated and was not probed: probe request P-1.
+
+|Claude: `--restricted` ignores user, project and local settings; "add
+`--strict-mcp-config` to skip MCP servers too"; `--settings` still applies.
+|Documented (CLI help 2.1.322)
+|Consistent with an explicit `--mcp-config` file working; untested with
+`--safe-mode`.
+
+|Claude: per-server `timeout` (ms) is a hard wall-clock limit per tool call;
+`MCP_TOOL_TIMEOUT` otherwise, default "about 28 hours"; `MCP_TIMEOUT` for
+startup; stdio idle window 30 minutes.
+|Documented (2026-12-09)
+|The sidecar enforces its own shorter per-call limit regardless.
+
+|Claude: tool-output size limits.
+|Not established
+|The documentation section could not be read; probe request P-2. The
+sidecar bounds its own answers regardless.
+
+|Claude: whether stdio MCP servers run inside Claude Code's own command
+sandbox.
+|Not documented in the part read
+|Relevant even under `bubblewrap`: WFC's generated settings deny reads of
+`~/` to sandboxed commands, and the provider channel lies under the operator's
+home. Probe request P-1 d).
+
+|Codex: `-c mcp_servers.<id>.command/args` start a server for one
+invocation; `enabled_tools` hides other tools from the model.
+|Observed (probe)
+|
+
+|Codex: `mcp_servers.<id>` keys `command`, `args`, `env`, `cwd`, `url`,
+`bearer_token_env_var`, `http_headers`, `enabled`, `required` ("Require this
+enabled server to be ready at startup"), `enabled_tools`, `disabled_tools`,
+`startup_timeout_sec` (default 10 s), `tool_timeout_sec` (default 60 s);
+transports stdio and streamable HTTP.
+|Documented (2026-12-09)
+|`required` gives a fail-closed start; behaviour in `exec` unprobed (P-4).
+
+|Codex: the server process started under `--sandbox read-only`.
+|Observed (probe)
+|Inside or outside the Codex sandbox: not determined.
+
+|Both: behaviour inside the WFC `bubblewrap` view.
+|Not determined
+|Settled by the deterministic relay test (S2) and the live qualification.
+|===
+
+[[git-facts]]
+== Git facts relevant to the design
+
+All from the installed Git `2.47.3` manual pages (*Documented*) unless marked.
+
+* `--no-optional-locks` / `GIT_OPTIONAL_LOCKS=0`: no optional sub-operations
+  that take a lock, "for example ... `git status`" refreshing the index
+  (`git(1)`).
+* `--no-lazy-fetch` / `GIT_NO_LAZY_FETCH`: "tells Git not to lazily fetch
+  missing objects from the promisor remote on demand" (`git(1)`). A read in a
+  partial clone otherwise starts a fetch.
+* `--no-replace-objects` / `GIT_NO_REPLACE_OBJECTS`: ignore replacement refs
+  (`git(1)`); otherwise an object ID can show replaced content.
+* `--literal-pathspecs` / `GIT_LITERAL_PATHSPECS`: no globbing, no pathspec
+  magic (`git(1)`).
+* `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_NOSYSTEM`: take global and system
+  configuration from elsewhere, or skip it (`git(1)`). Repository-local
+  configuration and its `include.path`/`includeIf` are still read.
+* `core.fsmonitor`: "Otherwise, this variable contains the pathname of the
+  'fsmonitor' hook command" used by commands that refresh the index such as
+  `git status` (`git-config(1)`) -- a read-shaped command can execute a
+  configured program.
+* `diff.external`: diff generation runs "the given command" (`git-config(1)`);
+  `--no-ext-diff` disables it per command.
+* textconv: "only `git diff` and the `git log` family of commands (i.e., log,
+  whatchanged, show) will perform text conversion"; `cachetextconv` caches
+  results under `refs/notes/textconv/<driver>` (`gitattributes(5)`) -- a read
+  can *write a ref*. `--no-textconv` disables it. Whether `git blame` applies
+  textconv is not stated in the pages read: *Assumption* that it may; the
+  design passes `--no-textconv` and tests it.
+* `log.showSignature`: makes `log`, `show` and `whatchanged` assume
+  `--show-signature` (`git-config(1)`), which runs the configured
+  `gpg.program` on a signed commit.
+* `log.mailmap`: makes `log`/`show` apply the mailmap; `mailmap.file` may lie
+  "somewhere outside of the repository"; the default mailmap is the
+  repository root's `.mailmap` (`git-config(1)`) -- a worktree file, so
+  agent-writable inside a writable grant.
+* `--output=<file>`: "Output to a specific file instead of stdout"
+  (`git-diff(1)`, shared by the `log` family) -- a revision argument that
+  starts with `-` can make a read write a file.
+* `git grep -O<pager>`: "Open the matching files in the pager" -- an argument
+  that runs a program (`git-grep(1)`).
+* `--end-of-options`: separates options from revisions for commands where
+  `--` separates revisions from paths (`gitcli(7)`).
+* `safe.directory`: Git refuses to parse the configuration of a repository
+  owned by another user unless listed (`git-config(1)`); only honoured from
+  global or system configuration.
+* Revision syntax (`gitrevisions(7)`, *Assumption* from general knowledge, the
+  page was not read in this Hop): `:/<text>` names the youngest matching
+  commit "reachable from any ref", `@{-1}` and `<ref>@{n}` read the reflog --
+  so a free revision string can reach beyond any authorized ref.
+* A linked worktree shares the object database and `refs/heads/*` with every
+  other worktree of the same main checkout (*Assumption*, standard Git
+  worktree semantics; the checkout association recording a separate
+  `common_dir` is consistent with it). Every other Run's branch and commits
+  are therefore in the same object store as the Run's own.
+
+[[experiments]]
+== Experiments
+
+The Commission permits small deterministic experiments with plain `git` in
+temporary repositories under the scratch directory. *None could be run.* The
+session's command permission layer refused, without an approval surface,
+every command that creates commits or uses shell variables in the scratch
+repository (`git add`/`git commit` are mutating Git commands, which the agent
+operating contract forbids agents to run; the refusals also covered harmless
+variable expansions). A scratch repository could be initialized, nothing
+more. No workaround was attempted.
+
+The experiments are therefore *not* evidence here. Each is turned into a
+deterministic test requirement of slice S1 or S2 (link:epic-implementation-plan.adoc#tests[the
+test plan]), where the Coordinator's own task-check runs them with real
+temporary repositories:
+
+[cols="1,4,3",options="header"]
+|===
+|ID |Experiment |Becomes
+
+|X-1
+|`git status` with a repository `core.fsmonitor` program; with
+`-c core.fsmonitor=false`.
+|AC-S1-1
+
+|X-2
+|`diff`, `log -p`, `show` with `diff.external` and a textconv driver selected
+by `.gitattributes`; with `--no-ext-diff --no-textconv`; `blame` with and
+without `--no-textconv`; `cat-file`.
+|AC-S1-1
+
+|X-3
+|Hooks under `core.hooksPath` named for every hook; run every read subcommand
+the design uses.
+|AC-S1-1
+
+|X-4
+|`include.path` pulling `core.fsmonitor` from a file outside the repository.
+|AC-S1-1
+
+|X-5
+|Index identity before and after `status` with and without
+`--no-optional-locks`.
+|AC-S1-3
+
+|X-6
+|`log.showSignature=true` and `gpg.program` on a commit carrying a `gpgsig`
+header.
+|AC-S1-1
+
+|X-7
+|`log --output=<file>` as a "revision"; `--end-of-options` before it; `grep
+-O<program>`.
+|AC-S1-5
+
+|X-8
+|`:/text` resolving to a commit on another branch; `merge-base --is-ancestor`
+of that commit.
+|AC-S1-5
+
+|X-9
+|Pathspec magic with and without `GIT_LITERAL_PATHSPECS`; a path outside the
+repository.
+|AC-S1-6
+
+|X-10
+|A worktree path through a symlinked directory; an untracked symlink to a
+host file.
+|AC-S1-6
+
+|X-11
+|A linked worktree reading another worktree's branch and commits.
+|AC-S1-12
+
+|X-12
+|A `blob:none` partial clone from a `file://` remote: read a missing blob with
+and without `--no-lazy-fetch`.
+|AC-S1-7
+
+|X-13
+|A `.mailmap` in the worktree and a replace ref altering what `log`/`show`
+report.
+|AC-S1-10
+
+|X-14
+|A Unix socket in a directory bound read-only into a real `bwrap` view:
+`connect()` from inside.
+|AC-S2-4
+|===
+
+[[probe-requests]]
+== Operator probe requests
+
+These need a real provider CLI, which a Hop must not run. Each is free
+(subscription only), outside WFC, with a throwaway stdlib stdio MCP server
+like the one of the 2026-12-09 probes (`$PROBE` below is its directory, with
+`server.py` exposing tools `echo` and `other`, logging every received message
+to `$PROBE/server.log`). Results belong beside
+link:operator-probe-results.adoc[the probe record].
+
+P-1 -- Does WFC's Claude argv keep `--mcp-config` servers?::
+*Question:* with WFC's exact flag set, in particular `--safe-mode` and
+`--restricted`, does Claude Code start a server named by `--mcp-config` and
+let an allowed tool be called? Does `permissions.allow` in the `--settings`
+file work as well as `--allowedTools`?
+*Why it matters:* `--safe-mode` is documented to disable "MCP servers". If it
+disables `--mcp-config` servers, a Claude Hop cannot use the sidecar without
+a change to the qualified launch profile (decision MD-10).
+*Commands:*
++
+[source,shell]
+----
+cat > "$PROBE/mcp.json" <<EOF
+{"mcpServers":{"probe":{"type":"stdio","command":"python3","args":["$PROBE/server.py"]}}}
+EOF
+echo '{"permissions":{"allow":["mcp__probe__echo"]}}' > "$PROBE/settings.json"
+# a) WFC shape, flag allow
+claude -p --output-format stream-json --verbose --model sonnet --effort low \
+  --restricted --safe-mode --strict-mcp-config --tools Read \
+  --settings "$PROBE/settings.json" --permission-mode acceptEdits \
+  --permission-prompts none --no-session-persistence \
+  --mcp-config "$PROBE/mcp.json" --allowedTools mcp__probe__echo \
+  -- "Call the tool mcp__probe__echo with text hello and report its answer."
+# b) as a) without --allowedTools (allow only through the settings file)
+# c) as a) without --safe-mode
+# d) as a), but with server.py in a directory under $HOME that is not the
+#    working directory, and with WFC's sandbox block in settings.json:
+#    {"sandbox":{"enabled":true,"failIfUnavailable":true,
+#     "allowUnsandboxedCommands":false,
+#     "filesystem":{"denyRead":["~/"],"allowRead":["<cwd>"],"allowWrite":["<cwd>"]},
+#     "network":{"allowedDomains":[]}},
+#     "permissions":{"allow":["mcp__probe__echo"]}}
+----
++
+Record for each: the init event's `mcp_servers` entry, whether
+`server.log` shows `initialize` and `tools/call`, and the result text.
+Variant d) answers whether Claude Code's own command sandbox confines the
+stdio server it starts (assumption A-11 of the design): the provider channel
+lies under the operator's home, which WFC's settings deny for reading.
+
+P-2 -- Claude tool timeout and output size::
+*Question:* with `"timeout": 5000` on the server entry, what happens to a tool
+call that sleeps 30 s? What does the model receive for a 200 KiB and a 2 MiB
+text result?
+*Why it matters:* sizing of the sidecar's own per-call cap and timeout so
+that the sidecar, not the provider, is the binding limit.
+*Commands:* as P-1 a) with a server tool `sleep` (30 s) and a tool `big`
+(argument `kib`), the server entry carrying `"timeout": 5000`; prompts
+"Call mcp__probe__sleep." and "Call mcp__probe__big with kib 200, then with
+kib 2048, and report the length of each answer you received."
+
+P-3 -- Claude with a server that cannot start::
+*Question:* in `-p`, does a failing stdio server (nonexistent command) abort
+the run, and what does the init event and the exit code show?
+*Why it matters:* the fail-closed policy for a relay that cannot reach the
+sidecar (decision MD-11).
+*Command:* as P-1 a) with `"command":"/nonexistent"`.
+
+P-4 -- Codex `required` and timeouts in WFC's argv shape::
+*Question:* with `-c mcp_servers.probe.required=true` and a nonexistent
+command, does `codex exec` fail before the model runs, with which exit code?
+Does `tool_timeout_sec` bound a sleeping tool?
+*Why it matters:* the Codex side of MD-11, and per-call limits.
+*Command:*
++
+[source,shell]
+----
+codex --ask-for-approval never exec --ephemeral --json --color never \
+  --sandbox workspace-write --model "$MODEL" \
+  -c 'mcp_servers.probe.command="/nonexistent"' \
+  -c 'mcp_servers.probe.required=true' \
+  -c 'mcp_servers.probe.enabled_tools=["echo"]' \
+  --cd "$PROBE" - <<< "Call the echo tool with hello."
+----
++
+then with `command="python3"`, `args=["$PROBE/server.py"]`, a `sleep` tool
+and `-c 'mcp_servers.probe.tool_timeout_sec=5'`.
+
+P-5 -- The MCP protocol version each client offers::
+*Question:* which `protocolVersion` and capabilities does each CLI send in
+`initialize`, and does it accept a server answering with the same version?
+*Why it matters:* the sidecar pins the set of versions it answers.
+*Command:* none beyond P-1 a) and P-4; read the `initialize` request from
+`server.log`.
+
+What is *not* an operator probe: whether the relay can start inside the WFC
+view and reach the host-side sidecar through the provider channel. That needs
+no provider and is a deterministic test of slice S2 (X-14), followed by the
+live qualification after S3.
+
+[[side-observations]]
+== Side observations outside this initiative
+
+Recorded for the maintainer, not acted on:
+
+* The Coordinator's post-Hop observation runs the repository's own Git policy
+  (no `core.fsmonitor=false`), see <<direct-mode>>.
+* The production prompt never carries the bounded `[diff]` block the
+  assembler supports, and the omitted-diff retrieval hint names a command a
+  confined agent cannot run (<<consequences>>). A Coordinator-side projection
+  of the reviewed range's diff is a cheap, independent improvement for
+  Reviewers (decision MD-14).
+* Under `direct`, a Codex Hop reads the operator's `~/.codex/config.toml`
+  (no `--ignore-user-config` in `codex_adapter.py:526-532`), so MCP servers the
+  operator configured there would start in WFC Hops (*Assumption* from the
+  documented existence of `--ignore-user-config` and user configuration; not
+  probed).
