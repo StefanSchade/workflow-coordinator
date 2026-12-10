@@ -10,8 +10,116 @@ review in link:git-sidecar-s1-broad-review.adoc[git-sidecar-s1-broad-review].
 Later passes are added above earlier ones. Earlier passes stay unedited, except
 that the `(current)` marker moves to the newest pass.
 
+[[pass-h007]]
+== Pass H007 -- `RUN-04eb1caeb7…` (current)
+
+Status:: *ACCEPT.* The one open blocking Finding of the renewed broad review
+(`F002`, the broad review's `H005` `B1`) is corrected by `89833d1f`. No new
+Finding. `F002` is proposed `resolved`.
+WorkItem:: `WI-GIT-READ-S1-001`
+Run / Hop:: `RUN-04eb1caeb7a948319c334eca0b2e4f5b` / `H007` (`focused_review`,
+independent reviewer, gate, blocking-only, `finding_authority: resolve`).
+Invocation:: `INV-3b77b79c057342cfb1351512222d28b0`.
+Reviewed product:: the correction `89833d1f` (`H006`) on top of the broad-review
+record `b7932733`: `GitReader._answer` in `git_read.py` (8 lines), the two new
+unit tests, the two new integration tests, the technical-model paragraph
+`#git-read-core` and the FTR's S1 entry.
+Evidence:: The Coordinator-trusted `lint`, `docs-render` and `task-check` gates
+run separately and are not claimed here. This pass is static. In the
+reviewer's sandbox no test was run and no test result is claimed.
+
+[[h007-finding-f002]]
+=== `F002`: a cut raw output yields an empty page that does not advance
+
+Disposition:: *Resolved.*
+The change:: `_answer` refuses `output_truncated` when `truncated` is set and
+`total == 0`, before any serialization. The refusal message names the raw
+limit, is a fixed short text, and stays far below the 4,000-character
+refusal cap. The answer-cap rule of `F001` is unchanged and follows it.
+Traced against every caller of `_answer`::
++
+* `context`, `list_tags`, and the binary and symlink answers of `read_file`
+  pass no `truncated`; they are unchanged.
+* `read_file`: `truncated` is `stdout_truncated and start - 1 + len(selected)
+  >= len(lines)`. `total == 0` with `truncated` happens only when the first
+  line is cut (`lines` is empty after the cut line is popped, `start == 1`
+  passes the range guard through `max(1, ...)`). That is the case of
+  the Finding, and it is refused now. `start` beyond the complete lines of a
+  cut blob keeps its own `output_truncated` refusal. An empty complete blob is
+  not truncated and still answers.
+* `list_tree`: `truncated` requires `offset + len(page) >= len(entries)`, and
+  the page is empty only when `offset >= len(entries)`. A page that holds
+  entries is never affected; an offset at or past the complete entries of a
+  cut listing is refused, so following `next_offset` ends in a named refusal
+  instead of a repeating hint. A complete listing past its end still answers
+  an empty page that has `next_offset: null`.
+* `log`: the cut last record is popped, so `commits == []` with `truncated`
+  is exactly the raw cut before the first record; refused. A page with a
+  record keeps `next_skip` advancing by at least one.
+* `diff` (patch, `name_status`, `numstat`), `blame`, `show_commit`: `total ==
+  0` with `truncated` means the raw output was cut before the first complete
+  line, file, blame line or change; refused. A complete empty result passes
+  `truncated=false`. A `show_commit` header cut at 1 MiB leaves a body above
+  32,000 units, which the answer cap refuses already; the Worker's remark
+  that folding it into `truncated` was unobservable holds.
+* A page that holds at least one record is never refused by the new rule, so
+  the largest-fitting-count search and every paging hint of `F001` stand.
+Tests that fail without the change::
++
+* Unit: `test_a_raw_cut_before_the_first_record_is_refused_not_an_empty_page`
+  calls `_answer` with `truncated=True` and no record and expects
+  `output_truncated` with a message within `LIMITS.error_chars`. Without the
+  change the call returns an empty page. Control:
+  `test_a_complete_answer_without_records_is_still_answered`.
+* Integration (real Git and `bwrap`):
+  `test_a_record_beyond_the_raw_limit_is_refused_and_never_an_empty_page`
+  covers `read_file` of a blob whose first line is above 1 MiB (`F002` case 1),
+  and `log` with `include_body` over a commit body above 1 MiB: the first page
+  answers the small commit with `next_skip == 1`, `skip=1` is refused, and
+  `skip=2` continues (`F002` case 3). The commit bodies are the only raw
+  oversized records in the log output, since `skip` drops earlier records
+  before output.
+  `test_a_list_tree_page_past_the_raw_window_is_refused` patches the raw limit
+  to 4 KiB (`LIMITS` is read when a call runs, as in the wall-clock test),
+  follows `next_offset` of a 200-entry listing to the end of the cut window and
+  expects the refusal at that offset (`F002` case 2). The page size 250 exceeds
+  the entries, so the first page's `truncated` is set as the test asserts.
+Documentation:: The technical model's `#git-read-core` paragraph and the FTR's
+S1 entry now state the rule for both limits, with the three cases. The S1
+status records `H003`, `H004`, `H005` and `H006`, and that the next review is
+pending; this pass is that review.
+
+[[h007-scope]]
+=== Scope of the correction
+
+`git show --stat 89833d1f` lists five files: the FTR entry, the technical-model
+section, `git_read.py` (8 lines changed in one method), and the two test
+modules. Nothing in `execution_boundary.py`, the grant, the grammars, the
+execution function, the environment, the limits or the view changed, and no
+new `subprocess` use, refusal code or limit value exists. The broad review's
+security trace (one process start, fail closed, no configured program, no
+write, no network, no worktree or index read, central typed limits, the
+agent view's `bwrap` vector unchanged) is unaffected and stands. The change
+removes no safeguard and adds one three-line guard in the single answer path;
+no simpler alternative exists, because one guard in `_answer` replaces tool-local
+guards in `read_file`, `list_tree` and `log`.
+
+[[h007-observations]]
+=== Non-blocking observations (for the maintainer; no Finding)
+
+* The observations of the earlier passes stay as recorded: the `blame`
+  deviations, the `Recorder` installed after `start`, the missing plain-`git`
+  controls for two hostile kinds, the absent skip guard of the integration
+  module and the grammar constants outside `LIMITS`. None blocks.
+* The `read_file` refusal for a start line beyond the raw window and the new
+  refusal carry two distinct messages for the same `output_truncated` code.
+  Both are bounded and name the raw limit; no change is requested.
+* The Worker of `H006` reported that it ran no tests, as did earlier Workers.
+  The acceptance of the integration tests rests on the Coordinator's
+  `task-check`, which needs a host that runs real `bwrap` with `--unshare-net`.
+
 [[pass-h004]]
-== Pass H004 -- `RUN-04eb1caeb7…` (current)
+== Pass H004 -- `RUN-04eb1caeb7…`
 
 Status:: *ACCEPT.* The one blocking Finding of the broad review (`F001`, the
 broad review's `B1`) is corrected by `59571e7a`. No new Finding. `F001` is
