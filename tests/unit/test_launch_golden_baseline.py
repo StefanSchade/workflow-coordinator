@@ -267,6 +267,27 @@ def test_generated_system_view_matches_the_golden_for_fixed_host_layouts():
             assert execution_boundary._system_view_args() == golden[name], name
 
 
+def test_the_public_system_view_variant_is_byte_identical_to_the_golden():
+    """S1 of FTR-WFC-GIT-READ-MCP-SIDECAR makes the system-view helper public
+    for the Git read core's own view. The public variant returns exactly the
+    golden for both fixed host layouts, and the agent view keeps using the
+    private helper (`build_argv` is pinned by the launcher goldens above)."""
+    golden = _golden()["system_view"]
+    layouts = {
+        "merged_usr": ({"/bin": "usr/bin", "/sbin": "usr/sbin", "/lib": "usr/lib", "/lib64": "usr/lib64"},
+                       {"/usr", *execution_boundary.GENERATED_ETC_READONLY}),
+        "split_usr_without_lib64_and_certs": (
+            {}, {"/usr", "/bin", "/sbin", "/lib", "/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf",
+                 "/etc/passwd"}),
+    }
+    for name, (links, present) in layouts.items():
+        with patch.object(execution_boundary.os.path, "islink", lambda path: path in links), \
+                patch.object(execution_boundary.os.path, "exists", lambda path: path in links or path in present), \
+                patch.object(execution_boundary.os, "readlink", lambda path: links[path]):
+            assert execution_boundary.system_view_args() == golden[name], name
+    assert execution_boundary.system_view_args() == execution_boundary._system_view_args()
+
+
 def test_pinned_constants_match_the_golden():
     constants = _golden()["constants"]
     assert {

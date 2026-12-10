@@ -181,6 +181,127 @@ writable grant is not examined -- under `bubblewrap` the agent cannot write
 it, under `direct` the provider is not confined and that remains the
 operator's responsibility, as every other effect outside scope does.
 
+[[git-read-core]]
+== The Git read core (`git_read.py`)
+
+`git_read.py` holds every security-relevant Git behaviour of the planned Git
+read capability: read-only, typed Git tools over a Hop's committed history
+for Workers and Reviewers under `bubblewrap`, whose own view masks the Git
+administration (design and decisions:
+link:{tech-docs}/backlog/FTR-WFC-GIT-READ-MCP-SIDECAR.adoc[FTR-WFC-GIT-READ-MCP-SIDECAR],
+slice S1). *Nothing calls it yet:* the sidecar process that serves the tools
+over MCP, its call log and the WFC wiring are later slices. It reads no Run
+state; everything it may read comes in as a value.
+
+*Grant.* `GitReadGrant` carries the repository name, the invocation
+identity (Run, Hop, invocation, phase), `git_dir` and `common_dir` as
+normalized absolute paths, `hop_base` and `run_baseline` as full commit IDs
+and the call-log path. The tool set (`TOOLS`, exactly eight) and the limits
+are fixed module values, not grant fields. A malformed value refuses as
+`invalid_grant`.
+
+*One execution function.* `_run_git` is the module's only process start.
+Every Git process runs inside its own `bwrap` view: `--die-with-parent
+--unshare-net --unshare-ipc`, the generated system view
+(`execution_boundary.system_view_args()`, the public variant of the helper
+the agent view uses, which itself is unchanged), the common Git directory
+bound read-only at its own path and nothing else of the checkout, a private
+tmpfs `/tmp`, `--remount-ro /`, working directory `/tmp`. Git gets
+`--git-dir=<git_dir>`, `--work-tree=/tmp` (the empty tmpfs), `--no-pager
+--no-optional-locks --no-lazy-fetch --no-replace-objects
+--literal-pathspecs` and command-line overrides of every configuration key
+known to run a program or to change an answer behind the caller's back
+(`core.fsmonitor`, `core.hooksPath`, `log.showSignature`, `log.mailmap`,
+`core.pager`, `color.ui`, `core.quotePath`, `log.follow`, `diff.submodule`,
+`i18n.logOutputEncoding`, `core.untrackedCache`). Its environment is
+composed, never inherited: a fixed `PATH`, `HOME=/tmp`, `LC_ALL=C.UTF-8`,
+global and system configuration and system attributes off, optional locks,
+lazy fetch and replace objects off, literal pathspecs, no terminal prompt,
+and `GIT_INDEX_FILE` naming a file that never exists in `/tmp`. Diff
+producers add `--no-ext-diff --no-textconv --no-renames --no-color
+--submodule=short`. Standard output is read up to 1 MiB and standard error
+up to its own bound; on overflow or after 15 s the process group is killed,
+and with it the view's PID namespace.
+
+*Fail closed.* `bwrap` reports its started child on a status descriptor.
+Without that report, or when `bwrap` names itself in a failure (a bind source
+that vanished, an executable missing in the view), no Git process ran and the
+call is refused `confinement_unavailable`. There is no unconfined path: the
+module never starts `git` directly, and a missing `bwrap` refuses the start.
+
+*Grammars, validated before any Git call.* A revision is `HOP_BASE`,
+`RUN_BASELINE`, 7 to 64 lowercase hexadecimal characters, or `tag:<name>` with
+a name Git's reference rules admit (checked without a process). Each resolves
+to a full commit ID that must equal the Hop base or be its ancestor (`merge-base
+--is-ancestor`, cached): a hexadecimal value through `rev-parse --verify
+--quiet --end-of-options <hex>^{commit}`, whose result must begin with the
+given digits, so a reference named like an abbreviation or a tag object ID is
+refused; a tag only if `for-each-ref --merged=<Hop base>` lists it. A path is
+1 to 4,096 bytes of UTF-8, relative, without empty, `.`, `..` or `.git`
+components, NUL or newline; at most 32 per call and 16 KiB together; always
+after `--` and literal. Every other argument has a closed type and range;
+unknown arguments are refused.
+
+*The eight tools.* `context` (no Git: the grant's facts, the Run branch and
+object format read at start, the tools and the limits); `diff` between two
+authorized revisions as `patch`, `name_status` or `stat`; `log` with optional
+exclusion, paths, body and changed paths (`-z`, first-parent changes, paged by
+`skip`); `show_commit` (metadata, first-parent changed paths, optional
+patch); `read_file` (`ls-tree` for the entry, `cat-file -s`, `cat-file blob`;
+a symlink entry answers its link text, a gitlink `submodule_refused`, a NUL in
+the first 8,000 characters or invalid UTF-8 `binary`); `list_tree` (paged
+`ls-tree -l`, optionally recursive); `blame` (porcelain, `--no-textconv
+--no-ignore-revs-file`, with author and subject from `log --no-mailmap`);
+`list_tags` (one `for-each-ref --merged`). A path names a tree entry of an
+authorized commit and is resolved inside the object database, never on a
+file system: a path through a symlink or a gitlink has no entry. Two Git
+facts shape `blame`: it reads `--end-of-options <id> -- <path>` as a
+revision named `--`, so there the full commit ID precedes `--` directly; and
+the empty `--ignore-revs-file=` opens every configured `blame.ignoreRevsFile`
+before discarding its revisions, so `--no-ignore-revs-file` empties the list
+instead.
+
+*Answers and refusals.* `GitReader.call(tool, arguments)` never raises for
+request content. An answer is one serialized JSON object -- `provenance`
+(repository, invocation, object format, the resolved full IDs, the requested
+paths), `truncated`, `data` -- that the sidecar will send unchanged, cut at a
+record boundary (a commit, entry, tag or text line) to at most 32,000 UTF-16
+code units; a record that alone exceeds it refuses `output_truncated`. A
+refusal carries a stable code (`invalid_arguments`, `unknown_tool`,
+`invalid_revision`, `unresolved_revision`, `unauthorized_revision`,
+`invalid_path`, `path_not_found`, `not_a_file`, `not_a_directory`,
+`submodule_refused`, `line_out_of_range`, `missing_object`,
+`output_truncated`, `timeout`, `budget_exhausted`, `git_failed`,
+`confinement_unavailable`) and a message of at most 4,000 code units. Both
+carry the normalized arguments with resolved IDs for the later call log. A
+partial clone's missing object is `missing_object`; lazy fetch is off and the
+view has no network. Each reader counts calls and answered bytes against the
+per-Hop budget (1,000 calls, 16 MiB).
+
+*Limits.* `GitReadLimits`/`LIMITS` is the one typed definition of every
+limit (answer and error caps, raw output, standard error, wall clock, per-Hop
+calls and bytes, request line, path sizes and counts, page maxima, context
+lines, offsets); there is no configuration interface (MD-13).
+
+*Start checks.* `start(grant)` refuses by name when `bwrap` or a `git` inside
+the generated system view is not found, the Git directories are not real
+directories, `git_dir` lies outside `common_dir` or `common_dir` overlaps the
+Git view's own paths (such as `/tmp`), the call log is not an existing,
+appendable regular file (opened without `O_CREAT` and closed, nothing
+written), `objects/info/alternates` is not empty, `git version` -- the first
+confined process, so it runs `--no-lazy-fetch` itself -- fails on that option
+or reports a version below 2.45, `rev-parse` reports other Git or common
+directories, the object format does not match the grant's IDs, or `HEAD` is
+not the Hop base. It reads the Run branch (`symbolic-ref`, none when
+detached).
+
+Tests: `tests/unit/test_git_read_core.py` (grammars, validation, limits,
+bounds, the execution function with fake executables, start checks) and
+`tests/integration/test_git_read_bwrap.py` (real repositories, real Git and
+real `bwrap`, including hostile configuration, the unchanged repository, a
+partial clone, a linked worktree, `sha256` and per-tool equality with the
+host's `git`).
+
 == Evidence processing
 
 Evidence authority is admitted once, at preparation, and never re-derived from a
