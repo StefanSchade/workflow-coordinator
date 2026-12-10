@@ -1,0 +1,101 @@
+= Git Read MCP Sidecar S1 (the Git read core): independent focused review
+:toc:
+:toclevels: 2
+
+This record holds every independent focused-review pass over the S1 candidate
+of
+link:../../backlog/FTR-WFC-GIT-READ-MCP-SIDECAR.adoc[FTR-WFC-GIT-READ-MCP-SIDECAR]
+(`WI-GIT-READ-S1-001`, the Git read core `git_read.py`). It follows the broad
+review in link:git-sidecar-s1-broad-review.adoc[git-sidecar-s1-broad-review].
+Later passes are added above earlier ones. Earlier passes stay unedited, except
+that the `(current)` marker moves to the newest pass.
+
+[[pass-h004]]
+== Pass H004 -- `RUN-04eb1caeb7…` (current)
+
+Status:: *ACCEPT.* The one blocking Finding of the broad review (`F001`, the
+broad review's `B1`) is corrected by `59571e7a`. No new Finding. `F001` is
+proposed `resolved`.
+WorkItem:: `WI-GIT-READ-S1-001`
+Run / Hop:: `RUN-04eb1caeb7a948319c334eca0b2e4f5b` / `H004` (`focused_review`,
+independent reviewer, gate, blocking-only, `finding_authority: resolve`).
+Invocation:: `INV-dd562e6f927a4f6c9f44153268cf3ba4`.
+Reviewed product:: the correction `59571e7a` (`H003`) on top of the broad-review
+record `2e4dec77`: `GitReader._answer` in `git_read.py`, the two new unit tests,
+the new integration test, the technical-model paragraph `#git-read-core` and
+the FTR's S1 entry. Candidate and base: `59571e7a` against `0c788b3f`; the
+rest of the S1 product is as the broad review left it.
+Evidence:: The Coordinator-trusted `lint`, `docs-render` and `task-check` gates
+run separately and are not claimed here. This pass is static. In the
+reviewer's sandbox, running Python needs an approval that this session cannot
+give, so no test was run and no test result is claimed.
+
+[[h004-finding-f001]]
+=== `F001`: an oversized first record yields an empty page that does not advance
+
+Disposition:: *Resolved.*
+The change:: `_answer` now refuses `output_truncated` when the frame with the
+first record, `text(min(total, 1))`, exceeds the 32,000-unit cap. Otherwise it
+searches the largest fitting count in `[1, total - 1]`. A page that is returned
+always holds at least one record.
+Traced against the code::
++
+* `total == 0`: `text(0)` is both the candidate and the frame check. It either
+  fits and is returned, or it refuses as before (the frame alone is too large).
+* `total == 1`: a candidate that does not fit means `text(1)` does not fit, so
+  the call refuses. The search range is never entered with `high < low`.
+* `total >= 2`: `text(1)` fits, so the search starts at `low = 1`, and
+  `high = total - 1` is at least `1`. The returned count is in `[1, total - 1]`
+  and marked `truncated`.
+* Paging hints: `read_file` `next_start_line = start + count`, `log`
+  `next_skip = skip + count` and `list_tags` `next_offset = offset + count`
+  all advance by at least one record. `blame` has no paging hint, and its
+  oversized line is refused by name.
+* There is still one serialization path, no new limit value and no new
+  refusal code; `OUTPUT_TRUNCATED` already existed and is already in the
+  technical model's list of stable codes.
+Tests that fail without the change::
++
+* Unit: `test_a_first_record_beyond_the_limit_is_refused_not_an_empty_page`
+  (one record, and an oversized first record followed by short ones) expects
+  `output_truncated`. Before the correction both cases returned an empty page
+  (traced, not run).
+* Unit control: `test_a_later_record_beyond_the_limit_ends_a_page_that_advances`
+  shows that an oversized later record still ends a one-record page.
+* Integration (real Git and `bwrap`):
+  `test_a_record_beyond_the_answer_limit_is_refused_and_never_an_empty_page`
+  covers `read_file` of a one-line blob above the cap (refused, while
+  `start_line=2` reads), `blame` of that line (refused, while line 2
+  answers) and `log` with `include_body` (one small commit with
+  `next_skip == 1`, then a refusal at `skip=1`; the same commit is readable
+  without `include_body`). Each case exists on a line that the broad review
+  traced as answering an empty page.
+Documentation:: The technical model's `#git-read-core` paragraph now states
+the refusal and its reason, and the FTR's S1 entry records `H002`'s required
+change, the correction and the new fact. The paragraph now reads correctly;
+it no longer claims a refusal the code did not give.
+
+[[h004-scope]]
+=== Scope of the correction
+
+`git show --stat 59571e7a` lists five files: the FTR entry, the technical-model
+section, `git_read.py` (8 lines changed), and the two test modules. Nothing in
+`execution_boundary.py`, the grant, the grammars, the execution function, the
+environment, the limits or the view changed, so the broad review's security
+trace (one process start, fail closed, no configured program, no write, no
+network, no worktree or index read, central typed limits, the agent view's
+`bwrap` vector unchanged) is unaffected and stands.
+
+[[h004-observations]]
+=== Non-blocking observations (for the maintainer; no Finding)
+
+* The broad review's observations stay as recorded there: the `blame`
+  deviations, the `Recorder` installed after `start`, the missing plain-`git`
+  controls for two hostile kinds, the absent skip guard of the integration
+  module and the grammar constants outside `LIMITS`. None blocks.
+* The `git_read.py` docstring and the technical model both explain the
+  refusal. One of the two would suffice, but the cost is small and the
+  technical model is the owner. No change is requested.
+* The Worker of `H003` reported that it ran no tests. As with the broad review,
+  the acceptance of the integration tests rests on the Coordinator's
+  `task-check`, which needs a host that runs real `bwrap` with `--unshare-net`.
