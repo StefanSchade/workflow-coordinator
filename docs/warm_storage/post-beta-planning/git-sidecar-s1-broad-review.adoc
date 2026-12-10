@@ -8,8 +8,165 @@ link:../../backlog/FTR-WFC-GIT-READ-MCP-SIDECAR.adoc[FTR-WFC-GIT-READ-MCP-SIDECA
 added above earlier ones. Earlier passes stay unedited, except that the
 `(current)` marker moves to the newest pass.
 
+[[pass-h011]]
+== Pass H011 -- `RUN-04eb1caeb7…` (current)
+
+Status:: *CHANGES REQUIRED.* One new blocking Finding (<<h011-b1>>). The
+revision grammar admits a `tag:` name that holds a lone UTF-16 surrogate.
+Such a name cannot be passed to a process, so `GitReader.call` raises instead
+of refusing. `H009`'s correction of `F003` holds, and `F001`, `F002` and
+`F003` stay resolved. The security claims of <<pass-h002>>, <<pass-h005>> and
+<<pass-h008>> were re-traced against `1f0b504c` and still hold. The defect
+fails closed: no Git process starts.
+WorkItem:: `WI-GIT-READ-S1-001`
+Run / Hop:: `RUN-04eb1caeb7a948319c334eca0b2e4f5b` / `H011` (renewed
+`broad_review`, independent reviewer, gate, blocking-only,
+`finding_authority: resolve`). The projected Finding state is `F001`
+(resolved by `H004`), `F002` (resolved by `H007`) and `F003` (resolved by
+`H010`).
+Invocation:: `INV-7dcb45d5f6c741e3afe6d55352ea8b2e`.
+Reviewed product:: the whole S1 candidate at `1f0b504c` against the
+commission base `806c744e`. This covers the implementation `0c788b3f` and the
+corrections `59571e7a`, `89833d1f` and `e7c858b4`. `git_read.py` was read in
+full, and every request field was traced from `_validated` to the argument
+vector. The review also covered the `e7c858b4` diff with its tests, the
+technical-model section `#git-read-core` and the FTR's S1 entry.
+Evidence:: The Coordinator-trusted `lint`, `docs-render` and `task-check`
+gates passed for `1f0b504c` (Coordinator projection). This pass claims no
+test result of its own. Running Python needs an approval that this session
+cannot give, so the probe of <<h011-b1>> could not run, and the Finding rests
+on a line-by-line trace. Two read-only `git show -s -z` probes on this
+repository confirmed the record framing used in <<h011-f003>>: each record
+ends with a NUL after the body.
+
+[[h011-f003]]
+=== The correction of `F003` (`e7c858b4`)
+
+`_tags` now returns the cut flag. `list_tags` marks the last complete page
+`truncated`, keeps `total_tags` null and an advancing `next_offset` while
+the listing is cut. The existing `_answer` guard refuses an offset past the
+complete tags. `_resolve_tag` refuses `output_truncated` for a tag missing
+from a cut listing.
+
+`_COMMIT_HEAD_FORMAT` is `_COMMIT_FORMAT` without `%b`, so it still yields
+ten NUL-separated tokens per record, as `_parse_commits` expects. A metadata
+listing cut inside a subject leaves that record unparsed, which maps it to
+null. The answer then says `truncated`. The new unit and integration tests
+fail without the change. The correction adds no process start, argument
+source, limit or view.
+
+`show_commit` was checked for the same defect class, and it does not have
+it. Its header passes no cut flag to `_answer`, and a header cut inside the
+body parses as one record with a shortened body (ten tokens). However, such a
+body is close to 1 MiB, so the record alone always exceeds the 32,000-unit
+answer cap, and `_answer` refuses `output_truncated`. A header cut before
+the body is refused `git_failed` ("no commit record"). The H008 observation
+that this commit is "refused `output_truncated`" in `show_commit` holds, but
+only through the answer cap.
+
+[[h011-findings]]
+=== Findings
+
+[[h011-b1]]
+==== B1 (blocking): a tag name with a lone surrogate passes the grammar and makes `call` raise
+
+What the slice binds::
++
+* GR-11, an S1 invariant (FTR `Invariants:: GR-1, GR-3, GR-4 to GR-7, GR-10,
+  GR-11, GR-18`): "Every request is validated completely".
+* The technical model `#git-read-core`: "`GitReader.call(tool, arguments)`
+  never raises for request content".
+* `GitReader.call`'s docstring: "Never raises for any request content
+  (GR-11)".
+* The design's revision grammar: nothing outside it reaches Git.
+
+What the code does::
+`tag_name_error` (`git_read.py:410-425`) measures the name with
+`encode('utf-8', 'surrogatepass')` (line 416) and refuses no surrogate.
+By contrast, `path_error` (lines 450-453) encodes strictly and refuses
+invalid UTF-8. A JSON request can carry `"\ud800"`, and Python's `json`
+decodes it to a lone surrogate, so `{"revision": "tag:\ud800"}` (or
+`exclude`, `from`, `to`) passes `_validated`. `_resolve_tag` then passes
+`refs/tags/\ud800` to `_run_git`. `subprocess.Popen` converts each argument
+with `os.fsencode` (UTF-8 with `surrogateescape`). That conversion cannot
+encode U+D800 to U+DC7F or U+DD00 to U+DFFF, and raises
+`UnicodeEncodeError`, a `ValueError`, before any fork.
++
+`_run_git` catches only `OSError` (lines 290-298), and `call` catches only
+`_Refused` (lines 702-704). The exception therefore leaves `GitReader.call`.
+The call has already been counted, no refusal is returned, and the status
+pipe's read end is never closed: one descriptor leaks per such call. Over
+the 1,000-call budget, that is close to a common 1,024 soft limit for open
+descriptors. The parametrized test
+`test_tag_grammar_never_admits_what_git_refuses` cannot show the defect,
+because its own `subprocess.run` with such a name would raise in the same
+way.
+
+Cost::
+Agent-controlled request content breaks the documented contract that S2
+builds on. It is neither validated nor refused by name: no stable reason
+code and no bounded message. Instead, an exception surfaces at the process
+boundary, and a descriptor leaks.
++
+This is not a confinement breach. The error occurs before `fork`, so no Git
+process runs, confined or not. It is blocking because it contradicts an
+explicit S1 invariant on the untrusted-input boundary, together with the
+slice's own technical model.
+
+Simpler correction::
+No new code path, limit or reason code. In `tag_name_error`, encode the name
+strictly, as `path_error` does: `try: size = len(name.encode('utf-8'))
+except UnicodeEncodeError: return 'a tag name must be valid UTF-8'`. The
+name is then refused `invalid_revision` before any Git call.
++
+Add a test that fails without the change: `revision_error('tag:\ud800')` is
+not None, and `reader.call('log', {'revision': 'tag:\ud800'})` over the fake
+reader is a `GitReadRefusal` with `invalid_revision` and no recorded Git
+call. This can be a new case of `test_refused_revision_forms` and
+`test_refused_revision_forms_reach_no_git_and_create_no_file`.
+
+[[h011-trace]]
+=== Security trace (re-verified at `1f0b504c`)
+
+`e7c858b4` changes `git_read.py` only in the tag and blame logic above. The
+`execution_boundary.py` diff against `806c744e` is still only the additive
+public `system_view_args()` wrapper. Every point of <<h002-trace>> holds, as
+re-traced in <<h005-trace>> and <<h008-trace>>:
+
+* `subprocess.Popen` occurs only in `_run_git`, always behind `bwrap`.
+* Fail closed: no retry and no fallback. The defect of <<h011-b1>> also
+  ends before `fork`.
+* The view binds only the common directory, read-only, with no network.
+* The `-c` overrides and flags close every route by which configuration
+  could run a program.
+* No write, no fetch and no worktree or index read.
+* The ancestry authorization, provenance and the central typed `LIMITS` are
+  unchanged.
+* The grammars are unchanged, apart from <<h011-b1>>.
+* The agent view's vector is unchanged.
+
+Every other request field reaching the vector was traced and has a closed
+type or a strictly encoded grammar:
+
+* the `paths` and `path` fields;
+* `format`, which is a choice;
+* the integers, which are bounded;
+* hexadecimal revisions, which are ASCII.
+
+[[h011-observations]]
+=== Non-blocking observations (for the maintainer; no Finding)
+
+* The observations of <<h002-observations>>, <<h005-observations>> and
+  <<h008-observations>> stand.
+* `show_commit` refuses a header cut inside the subject as `git_failed` ("no
+  commit record"), not `output_truncated`. A subject above 1 MiB is
+  implausible, and the call is refused either way.
+* A `list_tags` or `list_tree` page in the middle of a cut listing answers
+  `truncated: false` with a null total. This is the recorded design, under
+  which `truncated` refers to the page.
+
 [[pass-h008]]
-== Pass H008 -- `RUN-04eb1caeb7…` (current)
+== Pass H008 -- `RUN-04eb1caeb7…`
 
 Status:: *CHANGES REQUIRED.* One new blocking Finding (<<h008-b1>>): when
 the 1 MiB raw-output limit cuts its Git output, `list_tags` answers as if
