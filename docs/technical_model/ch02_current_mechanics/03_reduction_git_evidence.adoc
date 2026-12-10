@@ -189,8 +189,8 @@ read capability: read-only, typed Git tools over a Hop's committed history
 for Workers and Reviewers under `bubblewrap`, whose own view masks the Git
 administration (design and decisions:
 link:{tech-docs}/backlog/FTR-WFC-GIT-READ-MCP-SIDECAR.adoc[FTR-WFC-GIT-READ-MCP-SIDECAR],
-slice S1). *Nothing calls it yet:* the sidecar process that serves the tools
-over MCP, its call log and the WFC wiring are later slices. It reads no Run
+slice S1). Its one caller is the sidecar process of <<git-read-sidecar>>
+(S2), which nothing starts yet: the WFC wiring is slice S3. It reads no Run
 state; everything it may read comes in as a value.
 
 *Grant.* `GitReadGrant` carries the repository name, the invocation
@@ -312,6 +312,174 @@ bounds, the execution function with fake executables, start checks) and
 real `bwrap`, including hostile configuration, the unchanged repository, a
 partial clone, a linked worktree, `sha256` and per-tool equality with the
 host's `git`).
+
+[[git-read-sidecar]]
+== The Git read sidecar (`git_read_server.py`)
+
+`git_read_server.py` is the process that serves the Git read core's eight
+tools to one provider invocation over a minimal MCP subset, on a Unix socket
+in that invocation's provider channel, together with the relay the provider
+starts inside its view (slice S2 of
+link:{tech-docs}/backlog/FTR-WFC-GIT-READ-MCP-SIDECAR.adoc[FTR-WFC-GIT-READ-MCP-SIDECAR]).
+*Nothing starts it yet:* the dispatch-frame scope that creates the call log,
+writes its `start` and `stop` lines, starts and stops the sidecar and checks
+for a `tools_listed` line is slice S3. The module has two parts: the transport
+and MCP framing (the call-log writer, the channel socket, line framing,
+JSON-RPC decoding and encoding, the start line, the relay), which never touch
+the Git read core, and the Git read service (`GitReadServer`, the tool schemas,
+`main`). There is no registry, plugin type or generic service layer.
+
+*Process interface.* The command line is `python -B -m
+workflow_coordinator.git_read_server`, without arguments. The first
+standard-input line, at most 64 KiB and read without a buffer, is the start
+record of `encode_start`: a JSON object holding exactly `grant` -- exactly the
+`GitReadGrant` fields, the call-log path among them -- and `channel`, the
+provider channel as a normalized absolute path; `parse_start` validates it
+completely. Standard input then stays open as the lifeline. Standard error
+is pointed at `/dev/null` first thing, and `SIGXFSZ` is ignored, so a
+file-size limit makes a log write fail instead of killing the process. The
+start opens the call log, runs the core's `start` checks and binds the
+socket, in that order; then exactly one `ready` line goes to standard output,
+which is pointed at `/dev/null` at once, so the parent's pipe ends. After
+`ready` the sidecar writes to no pipe. A start that fails before the call log
+is open ends with status 1 and writes nothing; after that it writes one
+`fatal` line (a refused start check as `<code>: <message>`) and ends with
+status 1. A graceful stop ends with status 0.
+
+*Socket.* The socket is `git-read.sock` in the channel, bound by that relative
+name from inside the channel (`fchdir`, the working directory restored
+afterwards), so the 108-byte `sun_path` limit never applies, under umask
+`0177`; the bind is verified to have made a socket of mode `0600`. An existing
+name refuses the start: a channel is per invocation and never reused. On stop
+the name is removed only if it still is this socket (device and inode), so a
+file an agent put in its place in a writable channel stays.
+
+*Relay.* `RELAY_SOURCE` is the relay's Python 3.6 standard-library source,
+embedded as a string; `write_relay` writes it as a new file
+`git-read-relay.py` (mode `0600`, `O_EXCL`, `O_NOFOLLOW`) into the channel, and
+`relay_argv` is the command a provider runs as its stdio MCP server:
+`/usr/bin/python3 -I -S -B <channel>/git-read-relay.py <channel>`. The relay
+changes into the channel, connects by the relative name, copies bytes in both
+directions, half-closes the socket when its input ends and exits when the
+socket closes. It parses nothing and holds no authority.
+
+*Framing.* One JSON-RPC 2.0 message per line, at most 64 KiB
+(`request_line_bytes` of the core's limits); a longer line is answered with
+`-32600` (ID null) and the connection is closed. A line must be one JSON
+object in UTF-8 (`-32700` otherwise, deep nesting included), with `jsonrpc`
+"2.0", a string method and an ID that is a string or an integer (`-32600`
+otherwise); there are no batches. Blank lines and a client's responses are
+dropped. None of this changes any state.
+
+*MCP subset.* `initialize` is answered once per connection: with the offered
+protocol version if it is `2025-06-18` or `2025-11-25` (probe OP-5), otherwise
+with `2025-11-25`; the server declares only `tools` and names itself `wfc_git`
+with the package version. `notifications/initialized` is noted only after the
+`initialize` answer; `ping` is answered at any time; `tools/list` and
+`tools/call` before the `initialize` answer on that connection are refused
+with `-32002` and record nothing; any other request is `-32601`, any other
+notification is ignored. The server never sends a request. The tool schemas
+are built from the core's own parameter table, so they cannot disagree with
+its validation: closed (`additionalProperties: false`), with types, ranges,
+enumerations, defaults and required parameters, and without any `_meta` --
+in particular without `anthropic/maxResultSizeChars`.
+
+*Calls.* `tools/call` needs a string `name` (`-32602` otherwise); everything
+else goes to `GitReader.call`, which validates and counts it against the
+per-Hop budget. An answer's text is sent unchanged as the one text content
+when it is within 32,000 UTF-16 code units, and refused `output_truncated`
+otherwise; a refusal is a tool error (`isError: true`) whose text is
+`<code>: <message>` within 4,000 code units. A lone surrogate is replaced, so
+every text is valid UTF-8 for any client. The calls of one invocation are
+handled strictly one after another.
+
+*Connections.* One client at a time: a connection arriving while one is open
+is accepted and closed at once, and counted; after the open one has closed, a
+new one is served with fresh `initialize` state -- a provider's reconnection.
+At most 8 connections are served per invocation; later ones are closed and
+counted the same way. Within one wake-up the open connection's events are
+handled before new connections, so a client that closed and reconnected is
+not taken for a concurrent one. Budgets and call sequence numbers are per
+Hop, not per connection.
+
+*Call log.* The sidecar opens the Coordinator-created file once with
+`O_WRONLY|O_APPEND|O_NOFOLLOW` and without `O_CREAT` (a regular file is
+required) and appends one JSON line per record with one unbuffered `write`.
+Every line carries `kind`, `run`, `hop` and `invocation`, and exactly these
+fields:
+
+[cols="1,3",options="header"]
+|===
+|Kind |Fields
+
+|`connect`
+|none -- a served connection
+
+|`initialize`
+|`offered_version`, `answered_version`, `client_name`, `client_version`
+(client texts at most 200 characters, null when absent)
+
+|`tools_listed`
+|`tools` (8), `initialized_notification` -- written once per connection, for
+the first `tools/list` after the `initialize` answer
+
+|`call`
+|`sequence`, `tool` (null for an unknown name), `arguments` (only validated
+arguments, revisions resolved to full IDs; empty for a refused validation),
+`outcome` (`ok`, `truncated`, `refused`, `error` for `git_failed` and
+`confinement_unavailable`, `timeout`), `code` (null for an answer),
+`answered_bytes` and `answer_sha256` of the sent text's UTF-8, `duration_ms`
+-- written before the answer is sent
+
+|`budget_exhausted`
+|none -- once, for the first call refused because the per-Hop budget is spent;
+later such refusals are only counted
+
+|`exit`
+|`calls` (the `call` lines), `refused_after_budget`, `refused_connections`
+
+|`fatal`
+|`exception` (the type), `message` (at most 1,000 characters)
+|===
+
+No line holds answer content. A `call` line is bounded by the path-byte cap
+(32 paths, 16 KiB together, written as UTF-8) plus fixed fields, below 20 KiB;
+the call budget, the connection cap and the request-line cap bound the rest.
+A write that fails or is short makes the log unavailable for good: that call
+is answered `log_unavailable` although it ran, every later call is refused
+`log_unavailable` without running, and nothing more is written -- neither
+further lines nor `exit` (a short write can leave an incomplete last line
+without a newline). There is no per-line `fsync`: a line survives the death of
+the sidecar or the Coordinator, not of the host.
+
+*Lifeline and stop.* A thread reads the lifeline. At its end of file it takes
+the call-log lock (waiting at most 0.5 s), writes `exit` with the counts --
+exact, because `call` lines are written and counted under the same lock --,
+closes the log, removes the socket name and wakes the serving loop, which
+returns. Should the loop be inside a call, the process exits after 1 s
+regardless, so the sidecar always ends within 2 s; a Git process in its view
+ends with it (`bwrap --die-with-parent` and the view's own PID namespace). An
+unexpected exception in the serving loop becomes one `fatal` line, the name
+is removed and the process ends with status 1. Only the first of `exit` and
+`fatal` is written.
+
+Tests: `tests/unit/test_git_read_server.py` (TP-1 with a scripted client over
+the real socket against an in-process server around a real reader with
+simulated Git: version negotiation with OP-5-shaped requests, order rules,
+schemas, call shapes, malformed and oversized frames, a disconnect mid-call;
+the caps, the budget line, the call-log fields and bounds, a failed write
+through the open descriptor, the lifeline, a fatal exception, the connection
+rules, the socket, the start line, the relay source) and
+`tests/integration/test_git_read_server_process.py` (TP-2 to TP-6 with the
+real process, real repositories, the real Git and the real `bwrap`: `ready`
+after listen and the open log, the lifeline's end with and without a call in
+progress, SIGKILL mid-call, refused starts, mode `0600` and a channel path
+over 108 bytes through the relay, a fake provider in agent views built by
+`execution_boundary.build_argv` with the channel read-only and writable,
+concurrent invocations, reconnection and the connection cap, more than 1 MiB
+of call log without a reader, a failed write under `RLIMIT_FSIZE`, and the
+record after SIGKILL). `test_package_boundaries.py` bounds the module's
+imports and keeps its transport and framing free of the core.
 
 == Evidence processing
 

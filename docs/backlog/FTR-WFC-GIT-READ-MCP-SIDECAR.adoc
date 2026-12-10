@@ -16,7 +16,9 @@ decisions are recorded by `WI-GIT-READ-S0-002` (documentation only), which
 verified and completed the candidate of `WI-GIT-READ-S0-001`. *S1, the Git
 read core, is implemented by `WI-GIT-READ-S1-001`, verified by its successor
 `WI-GIT-READ-S1-002`, and awaits that successor's independent reviews
-(<<s1-implementation>>); S2 to S4 are not implemented, and nothing is
+(<<s1-implementation>>); S2, the sidecar process and MCP transport, is
+implemented by `WI-GIT-READ-S2-001` and awaits its independent reviews
+(<<s2-implementation>>); S3 and S4 are not implemented, and nothing is
 integrated into `main`.*
 Current controlling source:: This record; see link:_open.adoc[the active-work
 manifest] for its card and ordering.
@@ -32,10 +34,10 @@ link:../warm_storage/post-beta-planning/git-read-mcp-sidecar/maintainer-decision
 and link:../warm_storage/post-beta-planning/git-read-mcp-sidecar/operator-probe-results.adoc[the operator probes]
 (two series of 2026-12-09, the second answering OP-1 to OP-5, and OP-6 of
 2026-12-10).
-Next action:: The independent reviews of S1 (`WI-GIT-READ-S1-002`, the
-successor of `WI-GIT-READ-S1-001` for the Git read core) in its Run on the
-epic line; then S2, S3, the live qualification L
-and S4, strictly serially (<<sequence>>).
+Next action:: The independent reviews of S2 (`WI-GIT-READ-S2-001`, commissioned
+after the broad review `H002` of `WI-GIT-READ-S1-002` accepted the Git read
+core, `git-sidecar-s1b-broad-review.adoc`) in its Run on the epic line; then
+S3, the live qualification L and S4, strictly serially (<<sequence>>).
 Not authorized here:: Any implementation outside the slice Commissions S1 to
 S4 (and the correction Commission `WI-GIT-READ-S3-002` should L require it),
 each within its own scope; any weakening of the Execution Boundary, of the
@@ -759,6 +761,67 @@ Tests and evidence:: TP-1 to TP-6 under the `task-check`.
 Documentation:: The technical model; this record.
 Migration and compatibility:: None: nothing starts the process yet.
 Remaining decisions:: None (S0 closed).
+
+[[s2-implementation]]
+==== S2 implementation entry
+
+Status:: Implemented by the implement Hop `H001` of `WI-GIT-READ-S2-001`
+(Run `RUN-11942da323a14364a184611cadf11661`, base `9c224dbd`) on the epic
+line; its broad and focused reviews are pending and record their passes in
+`git-sidecar-s2-broad-review.adoc` and `git-sidecar-s2-focused-review.adoc`
+under `docs/warm_storage/post-beta-planning/`. Not accepted; nothing starts
+the process; S3 and S4 untouched. `git_read.py` is unchanged.
+Delivered:: `src/workflow_coordinator/git_read_server.py`: the entry point
+(`main`, run as `python -B -m workflow_coordinator.git_read_server`), the
+start line (`encode_start`, `parse_start`), the call-log writer (`CallLog`),
+the channel socket (`bind_channel_socket`), the line framing and JSON-RPC
+decoding, the MCP subset with the tool schemas (`GitReadServer`,
+`tool_definitions`), the lifeline, and the relay (`RELAY_SOURCE`,
+`write_relay`, `relay_argv`); the section
+link:../technical_model/ch02_current_mechanics/03_reduction_git_evidence.adoc#git-read-sidecar[the
+Git read sidecar] of the technical model, which states the process interface
+S3 builds on and the call-log fields.
+Tests:: `tests/unit/test_git_read_server.py` -- TP-1 with a scripted client
+over the real channel socket against an in-process server around a real
+reader with simulated Git, and in-process the call-log fields and bounds, a
+failed write through the open descriptor, the budget line, the caps, the
+lifeline with and without a call in progress, a fatal exception, the
+connection rules (TP-5's), the socket, the start line and the relay source.
+`tests/integration/test_git_read_server_process.py` -- TP-2 to TP-6 with the
+real process, real repositories, the real Git and the real `bwrap`,
+including the fake provider in agent views built by
+`execution_boundary.build_argv` with the channel read-only and writable and a
+channel path over 108 bytes (TP-4), and a failed write under `RLIMIT_FSIZE`
+(TP-6). `test_package_boundaries.py` bounds the module's imports and keeps
+its transport and framing free of the Git read core.
+Facts found while implementing (no decision changed)::
+* The provider channel is not a grant field, so the start line carries it
+  beside the grant: `{"grant": {...}, "channel": "<path>"}`.
+* A Git call can take up to 15 s while the lifeline ends. A thread reads the
+  lifeline; it writes `exit`, removes the socket name and wakes the serving
+  loop, and ends the process after 1 s should the loop still be inside a
+  call, so the 2 s bound holds; the Git process in its view ends with the
+  sidecar.
+* A failed or short write can leave an incomplete last line without a
+  newline; the sidecar writes nothing after it, not even `exit`. S3 reads
+  complete lines only.
+* A refusal's text is `<code>: <message>`, bounded as a whole to 4,000
+  code units. The tool schemas are built from the core's own parameter
+  table (a private name of `git_read.py`, read, not changed), so they cannot
+  disagree with its validation.
+* Within one wake-up the open connection's events go before a new connection,
+  so a provider that closes and reconnects at once is served, not refused as
+  concurrent.
+* Bounds not named by the design, fixed as module constants: client texts in
+  the `initialize` line 200 characters (the design's figure), the `fatal`
+  message 1,000 characters, the start line 64 KiB. Exit status: 0 graceful, 1
+  for a refused start or a fatal exception, the signal for a kill.
+* In the implementing Hop neither the integration tests nor pytest could run:
+  its sandbox forbids creating `AF_UNIX` path sockets and nested user
+  namespaces, and has no pytest. The unit tests and the process tests that
+  need no agent view were exercised there with a socket emulation and a
+  stand-in `bwrap`, as exploration only; the tests run under the
+  Coordinator's `task-check`.
 
 [[s3]]
 === S3 -- WFC integration (`WI-GIT-READ-S3-001`)
