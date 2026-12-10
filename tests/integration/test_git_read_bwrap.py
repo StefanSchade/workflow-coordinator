@@ -633,6 +633,43 @@ def test_a_list_tree_page_past_the_raw_window_is_refused(tmp_path, monkeypatch):
                    offset=offset).code == git_read.OUTPUT_TRUNCATED
 
 
+def test_a_cut_tag_listing_says_it_is_truncated(tmp_path, monkeypatch):
+    # GR-7: a tag listing cut by the raw-output limit has no total, keeps a
+    # paging hint, and paging past its complete tags is refused.
+    fixture = build_reference(tmp_path)
+    repo = fixture['repo']
+    for index in range(200):
+        git(repo, 'tag', f'release/{"t" * 40}-{index:04d}', fixture['head'])
+    reader = git_read.start(grant_for(fixture))
+    monkeypatch.setattr(git_read, 'LIMITS', replace(LIMITS, raw_output_bytes=4 * 1024))
+    first = answer(reader, 'list_tags')
+    listed = len(first['data']['tags'])
+    assert first['truncated'] and first['data']['total_tags'] is None and 0 < listed < 200
+    assert first['data']['next_offset'] == listed
+    assert refusal(reader, 'list_tags', offset=listed).code == git_read.OUTPUT_TRUNCATED
+
+
+def test_blame_metadata_reads_no_commit_body(tmp_path, monkeypatch):
+    # A commit body is not part of blame's answer, so a long one cannot cut
+    # off the author and subject of the commits blamed after it.
+    fixture = build_reference(tmp_path)
+    repo = fixture['repo']
+    fast_import(repo, ''.join([
+        'commit refs/heads/main\ncommitter A <a@example.org> 1700000000 +0000\n',
+        data('chore: a long body\n\n' + 'b' * (16 * 1024)), f'from {fixture["head"]}\n',
+        'M 100644 inline blamed.txt\n', data('one\n'), '\n',
+        'commit refs/heads/main\ncommitter A <a@example.org> 1700000001 +0000\n',
+        data('chore: a short body'), 'M 100644 inline blamed.txt\n', data('one\ntwo\n'), '\n']))
+    git(repo, 'reset', '-q', '--hard', 'main')
+    head = git(repo, 'rev-parse', 'HEAD')
+    reader = git_read.start(grant_for({**fixture, 'head': head}))
+    monkeypatch.setattr(git_read, 'LIMITS', replace(LIMITS, raw_output_bytes=4 * 1024))
+    blamed = answer(reader, 'blame', path='blamed.txt')
+    assert not blamed['truncated'] and [line['commit'] for line in blamed['data']['lines']][1] == head
+    assert {commit['subject'] for commit in blamed['data']['commits'].values()} == {
+        'chore: a long body', 'chore: a short body'}
+
+
 def test_a_slow_git_hits_the_wall_clock_limit_and_leaves_no_process(tmp_path, monkeypatch):
     reader = git_read.start(grant_for(build_reference(tmp_path)))
     slow = Path(reader.grant.common_dir) / 'wfc-slow-git'

@@ -649,6 +649,8 @@ def _validated(tool: str, arguments: object) -> dict[str, object]:
 
 _COMMIT_FORMAT = '%H%x00%P%x00%an%x00%ae%x00%aI%x00%cn%x00%ce%x00%cI%x00%s%x00%b'
 _COMMIT_FIELDS = 10
+# The same record with an empty body, for metadata that does not show it.
+_COMMIT_HEAD_FORMAT = _COMMIT_FORMAT.removesuffix('%b')
 _TREE_FORMAT = '%(objectmode) %(objecttype) %(objectname)%x09%(path)'
 _TREE_SIZE_FORMAT = '%(objectmode) %(objecttype) %(objectname) %(objectsize)%x09%(path)'
 _TAG_FORMAT = '%(refname)%00%(objectname)%00%(objecttype)%00%(*objectname)%00%(*objecttype)'
@@ -744,10 +746,11 @@ class GitReader:
                            f'{token} resolves to {commit}, which is neither the Hop base nor its ancestor')
         return commit
 
-    def _tags(self, pattern: str) -> list[tuple[str, str, str]]:
+    def _tags(self, pattern: str) -> tuple[list[tuple[str, str, str]], bool]:
         """(tag name, object ID, peeled commit ID) of the tags under
-        ``pattern`` whose target is a commit reachable from the Hop base; one
-        Git process (`for-each-ref --merged`)."""
+        ``pattern`` whose target is a commit reachable from the Hop base, and
+        whether the raw-output limit cut the listing; one Git process
+        (`for-each-ref --merged`)."""
         result = self._checked('for-each-ref', f'--merged={self.grant.hop_base}', '--sort=refname',
                                f'--format={_TAG_FORMAT}', '--end-of-options', pattern)
         tags = []
@@ -759,12 +762,16 @@ class GitReader:
             commit = target if kind == 'commit' else peeled if peeled_kind == 'commit' else ''
             if _FULL_ID.fullmatch(commit):
                 tags.append((name[len('refs/tags/'):], target, commit))
-        return tags
+        return tags, result.stdout_truncated
 
     def _resolve_tag(self, name: str) -> str:
-        for tag, _target, commit in self._tags('refs/tags/' + name):
+        tags, cut = self._tags('refs/tags/' + name)
+        for tag, _target, commit in tags:
             if tag == name:
                 return commit
+        if cut:
+            raise _Refused(OUTPUT_TRUNCATED, f'the tags under refs/tags/{name} exceed the first '
+                                             f'{LIMITS.raw_output_bytes} bytes Git produced for them')
         raise _Refused(UNRESOLVED_REVISION,
                        f'no tag {name} points at a commit in the authorized history')
 
@@ -1066,11 +1073,15 @@ class GitReader:
             lines.pop()
         ids = list(dict.fromkeys(line['commit'] for line in lines))
         commits: dict[str, dict] = {}
+        truncated = result.stdout_truncated
         if ids:
             info = self._checked('log', '--no-walk=unsorted', '-z', '--no-mailmap', '--no-show-signature',
-                                 f'--format={_COMMIT_FORMAT}', '--end-of-options', *ids)
+                                 f'--format={_COMMIT_HEAD_FORMAT}', '--end-of-options', *ids)
             for record in _parse_commits(info.stdout, with_paths=False, include_body=False):
                 commits[record['id']] = {'author': record['author'], 'subject': record['subject']}
+            # A cut metadata listing leaves later commits without author and
+            # subject (null); the answer then says it is truncated.
+            truncated = truncated or info.stdout_truncated
 
         def build(n: int) -> dict:
             shown = lines[:n]
@@ -1078,19 +1089,21 @@ class GitReader:
                     'commits': {key: commits.get(key) for key in dict.fromkeys(line['commit'] for line in shown)}}
 
         return self._answer('blame', normalized, {'revision': commit}, [path], build, len(lines),
-                            truncated=result.stdout_truncated)
+                            truncated=truncated)
 
     def _tool_list_tags(self, values: dict, normalized: dict) -> GitReadAnswer:
-        tags = [{'name': name, 'object': target, 'commit': commit}
-                for name, target, commit in self._tags('refs/tags')]
+        listed, cut = self._tags('refs/tags')
+        tags = [{'name': name, 'object': target, 'commit': commit} for name, target, commit in listed]
         offset, limit = values['offset'], values['limit']
         page = tags[offset:offset + limit]
 
         def build(count: int) -> dict:
-            return {'offset': offset, 'tags': page[:count], 'total_tags': len(tags),
-                    'next_offset': offset + count if offset + count < len(tags) else None}
+            more = offset + count < len(tags) or cut
+            return {'offset': offset, 'tags': page[:count], 'total_tags': None if cut else len(tags),
+                    'next_offset': offset + count if more else None}
 
-        return self._answer('list_tags', normalized, {'hop_base': self.grant.hop_base}, [], build, len(page))
+        return self._answer('list_tags', normalized, {'hop_base': self.grant.hop_base}, [], build, len(page),
+                            truncated=cut and offset + len(page) >= len(tags))
 
 
 # -- parsing ------------------------------------------------------------------

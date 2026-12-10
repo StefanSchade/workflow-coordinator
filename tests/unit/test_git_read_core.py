@@ -473,6 +473,65 @@ def test_a_raw_cut_before_the_first_record_is_refused_not_an_empty_page(tmp_path
     assert text_size(refused.value.message) <= LIMITS.error_chars
 
 
+def cut(stdout: bytes) -> GitResult:
+    """A Git process stopped at the raw-output limit: non-zero, output kept."""
+    return GitResult(-9, stdout, b'', True)
+
+
+def tag_record(name: str) -> bytes:
+    return f'refs/tags/{name}\0{"c" * 40}\0commit\0\0\n'.encode()
+
+
+def test_a_cut_tag_listing_is_marked_truncated_with_no_total(tmp_path, monkeypatch):
+    # GR-7: the tags beyond the raw-output limit are missing, so the listing
+    # must not present itself as complete; paging past it is refused.
+    listing = tag_record('v1') + tag_record('v2') + tag_record('v3') + b'refs/tags/v4\0' + b'c' * 10
+    reader, _ = fake_reader(tmp_path, monkeypatch, lambda args: cut(listing))
+    whole = json.loads(reader.call('list_tags').text)
+    assert whole['truncated'] is True
+    assert [tag['name'] for tag in whole['data']['tags']] == ['v1', 'v2', 'v3']
+    assert whole['data']['total_tags'] is None and whole['data']['next_offset'] == 3
+    first = json.loads(reader.call('list_tags', {'limit': 2}).text)
+    assert first['data']['total_tags'] is None and first['data']['next_offset'] == 2
+    refused = reader.call('list_tags', {'offset': 3})
+    assert isinstance(refused, GitReadRefusal) and refused.code == git_read.OUTPUT_TRUNCATED
+
+
+def test_a_complete_tag_listing_has_its_total_and_ends(tmp_path, monkeypatch):
+    reader, _ = fake_reader(tmp_path, monkeypatch, lambda args: ok(tag_record('v1') + tag_record('v2')))
+    data = json.loads(reader.call('list_tags').text)
+    assert data['truncated'] is False and data['data']['total_tags'] == 2 and data['data']['next_offset'] is None
+
+
+def test_a_tag_missing_from_a_cut_listing_is_not_called_unresolved(tmp_path, monkeypatch):
+    reader, _ = fake_reader(tmp_path, monkeypatch, lambda args: cut(tag_record('v1/a') + b'refs/tags/v1/b'))
+    refused = reader.call('read_file', {'revision': 'tag:v1', 'path': 'a.txt'})
+    assert isinstance(refused, GitReadRefusal) and refused.code == git_read.OUTPUT_TRUNCATED
+
+
+def test_blame_whose_commit_metadata_was_cut_is_marked_truncated(tmp_path, monkeypatch):
+    first, second = 'd' * 40, 'e' * 40
+    porcelain = (f'{first} 1 1 1\nauthor A\nfilename a.txt\n\tone\n'
+                 f'{second} 2 2 1\nauthor B\nfilename a.txt\n\ttwo\n').encode()
+    metadata = (f'{first}\0\0A\0a@example.org\0d\0A\0a@example.org\0d\0first\0\0'
+                f'{second}\0\0B').encode()
+    seen = []
+
+    def respond(args):
+        seen.append(args)
+        if args[0] == 'ls-tree':
+            return ok(f'100644 blob {"f" * 40}\ta.txt\0'.encode())
+        return ok(porcelain) if args[0] == 'blame' else cut(metadata)
+
+    reader, _ = fake_reader(tmp_path, monkeypatch, respond)
+    data = json.loads(reader.call('blame', {'path': 'a.txt'}).text)
+    assert data['truncated'] is True and [line['content'] for line in data['data']['lines']] == ['one', 'two']
+    assert data['data']['commits'][first]['subject'] == 'first' and data['data']['commits'][second] is None
+    # The metadata reads no body: only author and subject are shown.
+    log = next(args for args in seen if args[0] == 'log')
+    assert not any('%b' in arg for arg in log)
+
+
 def test_a_complete_answer_without_records_is_still_answered(tmp_path, monkeypatch):
     reader, _ = fake_reader(tmp_path, monkeypatch)
     answer = reader._answer('read_file', {}, {'revision': HOP}, ['a.txt'],
