@@ -150,7 +150,12 @@ A non-null intent requires all of the following before trusted commit:
   directory-shaped intent entries into files.
 
 `CommitIntent` has only `paths` and `subject`, with no commit-body field.
-The subject must be trimmed, one nonempty line with no CR or LF. Its
+The subject is the semantic part of the commit message only. It must be
+trimmed, one nonempty line with no CR, LF, other control character or Unicode
+line or paragraph separator. Refusing a tab or another control character in a
+subject is an *intended* change of the structured-commit-message work: the
+former check accepted such characters, and a subject that contains one is now
+refused before anything is staged. Its
 Conventional Commit prefix matches this expression (`[ ]` denotes one space):
 
 [source,text]
@@ -159,11 +164,37 @@ Conventional Commit prefix matches this expression (`[ ]` denotes one space):
 ----
 
 The prefix has a lowercase type, optional nonempty parenthesized scope,
-optional `!`, then colon and space. The subject must contain
-the exact projected WorkItem ID and actual Hop ID as separately bounded
-tokens: an adjacent letter, digit, underscore or hyphen fails that token's
-boundary. Thus `H001-extra` cannot supply `H001`, and a longer WorkItem ID
-cannot supply its shorter prefix. Use the current invocation's identities.
+optional `!`, then colon and space.
+
+The Coordinator composes the commit message from that subject
+(link:{operator-docs}/backlog/FTR-WFC-STRUCTURED-COMMIT-MESSAGES.adoc[FTR-WFC-STRUCTURED-COMMIT-MESSAGES]).
+A subject that already contains the exact projected WorkItem ID and actual
+Hop ID as separately bounded tokens is kept unchanged (the legacy shape, which
+agent operating contracts up to version 6 asked for; version 7 asks the agent
+for the semantic subject only and states that the Coordinator adds the suffix
+and writes the trailers): an adjacent letter, digit,
+underscore or hyphen fails that token's boundary, so `H001-extra` cannot
+supply `H001`, and a longer WorkItem ID cannot supply its shorter prefix. Any
+other subject gets the fixed suffix `[WORK_ITEM/HOP]`, appended after one
+space, so `git log --oneline`
+always shows both identities. After one blank line the Coordinator writes one
+trailer block from its own data:
+
+[source,text]
+----
+WFC-Work-Item: <projected WorkItem ID>
+WFC-Hop: <actual Hop ID>
+WFC-Phase: <current phase>
+WFC-Requested-Route: <the route the result requests>
+----
+
+`WFC-Requested-Route` is the agent's own request at commit time. The applied
+route is decided only after the trusted commit, the evidence and routing, so
+no commit names it; read it from the Run. Every trailer value must be one line
+as well, so a requested route containing a line break refuses the commit
+before anything is staged. Git reads trailers only from the last paragraph and
+never from the subject line, so text in the subject that looks like a trailer
+stays subject text.
 
 `paths` is nonempty and names every actually changed normalized
 repository-relative leaf exactly once: modified tracked files, new
@@ -192,17 +223,38 @@ not an authorization or a complete result envelope:
     "docs/operator_manual/ch04_evidence/01_acceptance.adoc",
     "docs/operator_manual/ch07_diagnostics/02_failure_modes.adoc"
   ],
-  "subject": "docs(manual): WI-MANUAL-DIAGNOSIS-001 H001 explain failure diagnosis"
+  "subject": "docs(manual): explain failure diagnosis"
 }
 ----
+
+If the result requests route `review` from phase `implement`, the commit
+message becomes:
+
+[source,text]
+----
+docs(manual): explain failure diagnosis [WI-MANUAL-DIAGNOSIS-001/H001]
+
+WFC-Work-Item: WI-MANUAL-DIAGNOSIS-001
+WFC-Hop: H001
+WFC-Phase: implement
+WFC-Requested-Route: review
+----
+
+The legacy subject
+`docs(manual): WI-MANUAL-DIAGNOSIS-001 H001 explain failure diagnosis` is
+still admitted and committed unchanged, with the same trailer block.
 
 Trusted commit also verifies repository identity, unchanged base HEAD,
 resolved submodules and absence of configured external clean/process
 filters. It rejects pre-existing staged state. The intent set must equal
 the complete nonignored dirty set (HEAD diff plus untracked leaves), then
-the staged set, then the observed one-commit path set and exact subject.
-It stages only the explicit paths and creates one local subject-only
-commit; it neither publishes remotely nor grants acceptance.
+the staged set, then the observed one-commit path set and the exact composed
+message. It stages only the explicit paths and creates one local commit with
+the composed subject and trailer block (no body; the Hop Journal's commit plan
+records the same composed message before staging); it neither publishes
+remotely nor grants acceptance. Commits that are not Hop commits have their own
+conventions; see
+link:{operator-docs}/operator_manual/ch04_evidence/01_acceptance.adoc#commit-message-conventions[commit message conventions].
 
 Deletion is not universally rejected by this implementation. Staged-path
 observation disables rename detection, so a same-content added/deleted pair
@@ -219,6 +271,51 @@ new behavior in a Run. Neither this example nor that implementation capability
 authorizes a deletion, rename, Git configuration change or agent Git write.
 Diagnosis and retained-work boundaries are in
 link:{operator-docs}/operator_manual/ch07_diagnostics/02_failure_modes.adoc#failure-matrix[the failure matrix].
+
+[[commit-message-conventions]]
+==== Commit message conventions
+
+In a repository that WFC works in, a commit's message tells which of four
+kinds it is. Only the first two are written by WFC code; the last two are
+conventions that an operator follows by hand, and no WFC code creates or
+checks them.
+
+[cols="1,2,2",options="header"]
+|===
+|Kind |Written by |Message
+|Hop commit
+|The Coordinator's trusted commit, from an agent's `CommitIntent`
+|Conventional subject with both identities (agent-written legacy shape, or the
+Coordinator's `[WORK_ITEM/HOP]` suffix), then the four trailers
+`WFC-Work-Item`, `WFC-Hop`, `WFC-Phase`, `WFC-Requested-Route`.
+|Coordinator commit
+|The Front Door: the Commission commit and the evidence archive commit
+|Fixed subject, unchanged: `feat(commission): commission ID for WORK_ITEM`
+(a lifecycle retry adopts it by this exact subject, its paths and contents)
+and `evidence: archive ATTEMPT`. One trailer, `WFC-Commit-Kind: commission`
+or `WFC-Commit-Kind: evidence-archive`. The non-authoritative preservation
+commit (`wfc preserve: ...`, made with `git commit-tree` onto a
+`refs/wfc/preserved/` ref, never onto a branch) and the first commit of a
+new Evidence repository made by `wfc init`
+(`chore: initialize WFC Evidence repository`, written before any HEAD exists
+for a trusted path to anchor on) are unchanged and have no trailer.
+|Operator commit
+|The operator or maintainer, by hand: preparation, precision fixes, salvage
+|Conventional subject without the `[WORK_ITEM/HOP]` suffix and without any
+`WFC-` trailer, ending in a parenthesized marker naming the operator and the
+activity, for example `(operator preparation)` or `(operator fix of ...)`.
+|Integration commit
+|The maintainer, by hand: a merge into an integration branch
+|Git's merge subject with a short summary, for example
+`Merge branch 'epic/NAME': SUMMARY`; no `WFC-` trailer.
+|===
+
+The `WFC-` trailer keys are reserved for the Coordinator. Existing history is
+never rewritten to match these conventions; commits made before them keep
+their messages. For the `workflow-coordinator` repository itself the operator
+and integration conventions are binding through
+link:{operator-docs}/ai_info/git_policy.adoc[the Git policy]; a consumer
+repository may adopt them.
 
 [[evidence-sequence]]
 === 2b. The ordered evidence sequence

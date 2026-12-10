@@ -8,7 +8,7 @@ from pathlib import Path
 
 VERSION = "0.1.0b3"
 RESOURCE_DIGESTS = {
-    "agent_operating_contract_v6.txt": "7abf57ab315965c4266674efdb71c6cd1415989cdb771b9232501563862ca8f7",
+    "agent_operating_contract_v7.txt": "c0de977e8d761c2071ad683fe756d314b05bae9f8909ae1e59d81a8d09a1003b",
     "roles/reviewer.txt": "e53062e41522a4fa7fc12ee8139e7ba842cc2f9e32e7f7c5a5f8013df99f7d4e",
     "roles/simple-self-check.txt": "7b5436e7998c955b0ed06812fdfb575d27eed4879334d154f84c2b9b3c7e97cb",
     "roles/worker.txt": "179656ee9824c91c151c7edb7284ab848067a28fc575b1e0fe5549df8a99daab",

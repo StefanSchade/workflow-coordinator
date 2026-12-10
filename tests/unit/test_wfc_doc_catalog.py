@@ -281,6 +281,19 @@ def test_subject_forms_pinned_and_extra_forms_named():
         "WI-B-2",
     ]
     assert tokens("fix: xWI-A-1 H001") == []
+    # the Coordinator's identity suffix keeps the existing `split` form, and its
+    # Hop is not lost to a second Hop-shaped word in the semantic text
+    assert tokens("docs(review): record review [WI-A-1/H002]") == [
+        {"work_item": "WI-A-1", "hop": "H002", "form": "split"}
+    ]
+    assert tokens("fix: handle the H123 case [WI-A-1/H002]") == [
+        {"work_item": "WI-A-1", "hop": "H002", "form": "split"}
+    ]
+    # the suffix is recognised only as the last token, with a whole Hop
+    assert tokens("fix: [WI-A-1/H002] handle the H123 case") == [
+        {"work_item": "WI-A-1", "hop": None, "form": "workitem_only"}
+    ]
+    assert tokens("fix: x [WI-A-1/H0021]") == [{"work_item": "WI-A-1", "hop": None, "form": "workitem_only"}]
     assert tokens("fix: WI-A-1 H0011") == [{"work_item": "WI-A-1", "hop": None, "form": "workitem_only"}]
 
 

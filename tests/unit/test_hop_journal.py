@@ -62,7 +62,11 @@ import pytest
 from workflow_coordinator.adapter import AgentExecutionOutcome
 from workflow_coordinator.evidence import PRODUCTION_EVIDENCE_RUNNER, prepare_evidence_commands
 from workflow_coordinator.frontdoor import archive
-from workflow_coordinator.git_facts import commit_plan_for_intent, trusted_commit
+from workflow_coordinator.git_facts import (
+    commit_plan_for_intent,
+    compose_hop_commit_message,
+    trusted_commit,
+)
 from workflow_coordinator import hop_journal
 from workflow_coordinator.hop_journal import (
     COMMIT_OBSERVED,
@@ -899,15 +903,22 @@ def test_a_clean_engine_hop_records_the_five_facts_with_the_real_commit_and_obse
     }
 
     plan = accepted["commit_plan"]
+    composed_message = (
+        "docs(workflow): WI-1 H001 fixture\n\n"
+        "WFC-Work-Item: WI-1\nWFC-Hop: H001\nWFC-Phase: work\nWFC-Requested-Route: done"
+    )
     assert plan == {
         "subject": "docs(workflow): WI-1 H001 fixture",
         "base_head": head,
         "paths": ["PROOF.md"],
+        "message": composed_message,
     }
 
     observed = records_by_kind(run_root, COMMIT_OBSERVED)[0]
     new_head = git(repository, "rev-parse", "HEAD")
     assert new_head != head
+    # The plan names exactly the message that then landed.
+    assert git(repository, "show", "-s", "--format=%B", new_head) == composed_message
     assert observed["end_head"] == new_head
     assert observed["actual_commits"] == [new_head]
     assert observed["changed_paths"] == ["PROOF.md"]
@@ -951,7 +962,7 @@ def test_the_recorded_commit_plan_names_the_prepared_commit_and_nothing_more(
     _, run_root, head = _run_engine_hop(repository, tmp_path)
 
     plan = records_by_kind(run_root, HOP_ACCEPTED)[0]["commit_plan"]
-    assert sorted(plan) == ["base_head", "paths", "subject"]
+    assert sorted(plan) == ["base_head", "message", "paths", "subject"]
     assert plan["base_head"] == head
     assert plan["paths"] == ["PROOF.md"]
 
@@ -982,15 +993,22 @@ def test_the_pre_mutation_hook_runs_before_the_first_git_write_and_can_still_sto
             expected_repository=repository,
             base_head=head,
             allowed_paths=("PROOF.md",),
-            intent=CommitIntent(("PROOF.md",), "docs(workflow): WI-1 H001 fixture"),
+            intent=CommitIntent(("PROOF.md",), "docs(workflow): fixture"),
             work_item_id="WI-1",
             hop_id="H001",
+            phase="work",
+            requested_route="done",
             before_mutation=refuse,
         )
 
     assert len(seen) == 1
     assert seen[0].paths == ("PROOF.md",)
-    assert seen[0].subject == "docs(workflow): WI-1 H001 fixture"
+    # The plan names the composed commit, not the agent's semantic subject.
+    assert seen[0].subject == "docs(workflow): fixture [WI-1/H001]"
+    assert seen[0].message == (
+        "docs(workflow): fixture [WI-1/H001]\n\n"
+        "WFC-Work-Item: WI-1\nWFC-Hop: H001\nWFC-Phase: work\nWFC-Requested-Route: done"
+    )
     assert git(repository, "rev-parse", "HEAD") == head
     assert git(repository, "diff", "--cached", "--name-only") == ""
     # Still exactly the unstaged worktree modification it was, nothing more.
@@ -1010,14 +1028,19 @@ def test_the_plan_names_every_prepared_path_without_reading_the_worktree(
     (repository / "a-directory").mkdir()
     (repository / "link").symlink_to("a-directory")
     paths = ("PROOF.md", "a-directory", "link")
+    message = compose_hop_commit_message(
+        "docs(workflow): WI-1 H001 fixture",
+        work_item_id="WI-1", hop_id="H001", phase="work", requested_route="done",
+    )
     plan = commit_plan_for_intent(
-        intent=CommitIntent(paths, "docs(workflow): WI-1 H001 fixture"),
+        message=message,
         paths=paths,
         base_head=git(repository, "rev-parse", "HEAD"),
     )
 
     assert plan.paths == paths
     assert plan.subject == "docs(workflow): WI-1 H001 fixture"
+    assert plan.message == message.text
 
 
 def test_a_journal_in_the_earlier_commit_plan_format_still_reads_and_decides_the_same(
@@ -1048,6 +1071,7 @@ def test_a_journal_in_the_earlier_commit_plan_format_still_reads_and_decides_the
             subject="docs(workflow): WI-1 H001 fixture",
             base_head=BASE_HEAD,
             paths=("PROOF.md",),
+            message="docs(workflow): WI-1 H001 fixture",
         ),
     )
     monkeypatch.undo()

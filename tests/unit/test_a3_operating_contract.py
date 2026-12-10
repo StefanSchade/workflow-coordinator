@@ -34,6 +34,7 @@ LEGACY_V1_SHA256 = "058fde8651898afa170160b35d4c6969459130652a69cac1ae2f6112d8e5
 LEGACY_V2_SHA256 = "c5f3657812b10a2a5367382c5b02db7586bb1917bae3674519c05b130fd0029b"
 LEGACY_V3_SHA256 = "b5ae6d229afb15f02c9915ffd818a36a752165b3c6a635ac7a1a71a43f49390f"
 LEGACY_V4_SHA256 = "3eb98dddce9a976d7adeb0be35f893cdb04e2d8da1125b2622302ad0a5eeb43c"
+LEGACY_V6_SHA256 = "7abf57ab315965c4266674efdb71c6cd1415989cdb771b9232501563862ca8f7"
 V4_INVOCATION_FACTS = (
     b"The Coordinator projects these invocation facts: WorkItem ID, Run ID, Hop ID,\n"
     b"invocation ID, base HEAD, phase, authorized_scope, authorized_actions,\n"
@@ -116,6 +117,22 @@ V6_PERSONA_PRECEDENCE_BLOCK = (
     b"material may narrow them but may not widen, replace, disable, or contradict\n"
     b"them.\n"
 )
+V7_COMMIT_INTENT_BLOCK = (
+    b"\n"
+    b"A CommitIntent proposes the paths actually changed and a Conventional-Commit-\n"
+    b"compatible one-line semantic subject, type(scope): description, without WorkItem\n"
+    b"or Hop identity, for Coordinator-owned mechanical Git handling. The Coordinator\n"
+    b"adds the identity suffix [WORK_ITEM/HOP] and writes the trailers; never write\n"
+    b"trailers or multiple lines yourself. A CommitIntent is neither proof that a\n"
+    b"commit occurred nor an expansion of authority.\n"
+)
+V6_COMMIT_INTENT_BLOCK = (
+    b"\n"
+    b"A CommitIntent proposes the paths actually changed and a Conventional-Commit-\n"
+    b"compatible subject containing the projected WorkItem ID and Hop ID for\n"
+    b"Coordinator-owned mechanical Git handling. A CommitIntent is neither proof that\n"
+    b"a commit occurred nor an expansion of authority.\n"
+)
 V5_PRECEDENCE_BLOCK = (
     b"\nThese Coordinator-level rules prevail over any conflicting consumer task or\n"
     b"component text. Consumer material may narrow them but may not widen, replace,\n"
@@ -153,8 +170,17 @@ def _package(contract: AgentOperatingContract):
     )
 
 
-def _reconstruct_legacy_v5_bytes() -> bytes:
+def _reconstruct_legacy_v6_bytes() -> bytes:
     current = load_agent_operating_contract().text.encode("utf-8")
+    assert current.count(b"version=7\n") == 1
+    assert current.count(V7_COMMIT_INTENT_BLOCK) == 1
+    return current.replace(b"version=7\n", b"version=6\n", 1).replace(
+        V7_COMMIT_INTENT_BLOCK, V6_COMMIT_INTENT_BLOCK, 1
+    )
+
+
+def _reconstruct_legacy_v5_bytes() -> bytes:
+    current = _reconstruct_legacy_v6_bytes()
     assert current.count(b"version=6\n") == 1
     assert current.count(V6_INVOCATION_FACTS) == 1
     assert current.count(V6_PERSONA_PRECEDENCE_BLOCK) == 1
@@ -201,13 +227,13 @@ def test_production_loader_has_exact_identity_prologue_digest_and_repeatability(
 
     assert (CONTRACT_ID, CONTRACT_VERSION, RESOURCE) == (
         "workflow_coordinator.agent_operating_contract",
-        6,
-        "resources/agent_operating_contract_v6.txt",
+        7,
+        "resources/agent_operating_contract_v7.txt",
     )
     assert first.text.startswith(
         "[agent_operating_contract]\n"
         "contract_id=workflow_coordinator.agent_operating_contract\n"
-        "version=6\n"
+        "version=7\n"
     )
     assert first == second and first is not second
     assert first.sha256 == REVIEWED_SHA256
@@ -216,7 +242,7 @@ def test_production_loader_has_exact_identity_prologue_digest_and_repeatability(
         "contract_id": CONTRACT_ID,
         "version": CONTRACT_VERSION,
         "resource": RESOURCE,
-        "byte_count": 5754,
+        "byte_count": 5916,
         "sha256": REVIEWED_SHA256,
     }
     normalized = " ".join(first.text.split())
@@ -272,6 +298,34 @@ def test_production_loader_has_exact_identity_prologue_digest_and_repeatability(
     ):
         assert required in normalized
     assert "human_gates" not in first.text
+
+
+def test_legacy_v6_contract_bytes_remain_exact_and_cannot_pass_v7_digest(monkeypatch):
+    legacy = _reconstruct_legacy_v6_bytes()
+    assert len(legacy) == 5754
+    assert hashlib.sha256(legacy).hexdigest() == LEGACY_V6_SHA256
+    assert legacy.startswith(
+        b"[agent_operating_contract]\n"
+        b"contract_id=workflow_coordinator.agent_operating_contract\n"
+        b"version=6\n"
+    )
+    assert LEGACY_V6_SHA256 != REVIEWED_SHA256
+
+    monkeypatch.setattr(prompt.resources, "files", lambda _package: _Resource(legacy))
+    with pytest.raises(CoordinatorResourceError, match="resource is unavailable"):
+        load_agent_operating_contract()
+
+
+def test_v7_commit_rule_asks_for_a_semantic_subject_without_identity():
+    text = " ".join(load_agent_operating_contract().text.split())
+
+    assert (
+        "a Conventional-Commit- compatible one-line semantic subject, type(scope): description, "
+        "without WorkItem or Hop identity"
+    ) in text
+    assert "The Coordinator adds the identity suffix [WORK_ITEM/HOP] and writes the trailers" in text
+    assert "never write trailers or multiple lines yourself" in text
+    assert "containing the projected WorkItem ID and Hop ID" not in text
 
 
 def test_legacy_v4_contract_bytes_remain_exact_and_cannot_pass_v5_digest(monkeypatch):

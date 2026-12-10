@@ -17,7 +17,7 @@ from pathlib import Path
 
 WHEEL_RESOURCE_FILES = frozenset(
     {
-        "workflow_coordinator/resources/agent_operating_contract_v6.txt",
+        "workflow_coordinator/resources/agent_operating_contract_v7.txt",
         "workflow_coordinator/resources/roles/reviewer.txt",
         "workflow_coordinator/resources/roles/simple-self-check.txt",
         "workflow_coordinator/resources/roles/worker.txt",

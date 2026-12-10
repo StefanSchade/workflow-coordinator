@@ -254,7 +254,13 @@ def convergence_prompt_context(
 def _subject_anomalies(
     repository: Path, commits: tuple[str, ...], run: Run, hop_id: str
 ) -> tuple[str, ...]:
-    """Return post-acceptance diagnostics; a committed Hop must still be recorded."""
+    """Return post-acceptance diagnostics; a committed Hop must still be recorded.
+
+    It reads each observed commit's subject line. For the trusted commit that
+    is the Coordinator-composed subject (``compose_hop_commit_message``),
+    which carries both identity tokens by construction; the check still keys
+    on those tokens, so any other commit in the range is diagnosed as before.
+    """
 
     anomalies: list[str] = []
     for commit in commits:
@@ -598,6 +604,11 @@ def run_one_hop(
                     intent=result.commit_intent,
                     work_item_id=run.work_item_id,
                     hop_id=hop_id,
+                    # Commit-message trailers: the current phase and the
+                    # agent's *requested* route. The applied route does not
+                    # exist yet -- it follows the commit, Evidence and routing.
+                    phase=run.phase,
+                    requested_route=result.requested_route,
                     # Only when there is something to record: otherwise the
                     # plan would be computed (reading every planned path)
                     # for a caller that journals nothing.

@@ -487,9 +487,14 @@ class CommitPlan:
     review N4). It used to carry a per-path state, Git mode, SHA-256 and
     byte count, computed by re-reading every committed file before every
     commit of every program and compared with nothing -- content identity
-    for a commit adoption that K4 forbids and no code implements. The three
-    fields left are already in the caller's hand when the plan is made, so
-    describing the plan now costs no file read at all.
+    for a commit adoption that K4 forbids and no code implements. Every field
+    is already in the caller's hand when the plan is made, so describing the
+    plan costs no file read at all.
+
+    ``subject`` and ``message`` are the Coordinator-composed subject line and
+    complete message (FTR-WFC-STRUCTURED-COMMIT-MESSAGES, which added
+    ``message``), i.e. exactly what is then committed, not the agent's
+    semantic subject alone.
     """
 
     subject: str
@@ -497,6 +502,7 @@ class CommitPlan:
     #: The already validated, scope-checked paths of the prepared commit, as
     #: names only: unread provenance, not content identity.
     paths: tuple[str, ...]
+    message: str
 
 
 @dataclass(frozen=True)

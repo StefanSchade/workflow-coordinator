@@ -15,6 +15,7 @@ import hashlib
 import stat
 import tempfile
 import shutil
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from pathlib import PurePosixPath
@@ -442,6 +443,143 @@ def commit_subject_error(subject: str, *, work_item_id: str, hop_id: str) -> str
     if not _contains_identity_token(subject, work_item_id) or not _contains_identity_token(subject, hop_id):
         return "commit subject lacks WorkItem/Hop identity"
     return None
+
+
+# --------------------------------------------------------------------------
+# Coordinator-composed commit messages (FTR-WFC-STRUCTURED-COMMIT-MESSAGES).
+#
+# The agent supplies only semantic text (``CommitIntent.subject``); identity
+# and process metadata come from the Coordinator's own data. The message is
+# one subject line and, separated by one blank line, one trailer block. Git
+# never reads the first paragraph as trailers, and every checked value is a
+# single line, so no agent text can add, end or continue a trailer line.
+# --------------------------------------------------------------------------
+
+#: The trailer keys of a Hop's trusted commit, in the order they are written.
+#: ``WFC-Requested-Route`` is the agent's own request at commit time; the
+#: applied route exists only after the commit, the Evidence and routing, so no
+#: commit can carry it.
+HOP_COMMIT_TRAILER_KEYS = ("WFC-Work-Item", "WFC-Hop", "WFC-Phase", "WFC-Requested-Route")
+
+#: The one trailer key of a Coordinator-originated (non-Hop) commit.
+COMMIT_KIND_TRAILER_KEY = "WFC-Commit-Kind"
+
+
+@dataclass(frozen=True)
+class CommitMessage:
+    """A composed commit message: one subject line and one trailer block.
+
+    ``text`` is exactly what the trusted commit writes and what the
+    post-commit observation must read back. An optional body
+    (FTR-WFC-COMMIT-INTENT-BODY, not implemented) would be one more,
+    separately validated paragraph between the subject and the trailer
+    block; the trailer block stays the last paragraph.
+    """
+
+    subject: str
+    trailers: tuple[tuple[str, str], ...] = ()
+
+    @property
+    def text(self) -> str:
+        paragraphs = [self.subject]
+        if self.trailers:
+            paragraphs.append("\n".join(f"{key}: {value}" for key, value in self.trailers))
+        return "\n\n".join(paragraphs)
+
+
+def identity_suffix(*, work_item_id: str, hop_id: str) -> str:
+    """The fixed identity suffix the Coordinator appends to a Hop subject."""
+
+    return f"[{work_item_id}/{hop_id}]"
+
+
+def _single_line_error(text: str, *, what: str) -> str | None:
+    """Refuse anything that is not one trimmed, printable, encodable line.
+
+    Beyond CR and LF this also refuses every other control character and the
+    Unicode line and paragraph separators, so no value can look like more than
+    one line to any reader, and lone surrogates that cannot reach Git intact.
+    """
+
+    if not text or text != text.strip() or "\n" in text or "\r" in text:
+        return f"{what} must be one non-empty line"
+    if any(unicodedata.category(character) in {"Cc", "Zl", "Zp"} for character in text):
+        return f"{what} contains a control or line-separator character"
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return f"{what} is not encodable text"
+    return None
+
+
+def _checked_trailers(trailers: tuple[tuple[str, str], ...]) -> tuple[tuple[str, str], ...]:
+    for key, value in trailers:
+        if error := _single_line_error(value, what=f"{key} trailer value"):
+            raise TrustedCommitError(error)
+    return trailers
+
+
+def compose_hop_commit_message(
+    subject: str, *, work_item_id: str, hop_id: str, phase: str, requested_route: str,
+) -> CommitMessage:
+    """Compose a Hop's trusted commit message from the agent's semantic subject.
+
+    The subject stays one Conventional-Commit-compatible line. A subject that
+    already names both the WorkItem and the Hop as tokens (the legacy shape)
+    is kept unchanged; any other gets the fixed suffix ``[WORK_ITEM/HOP]``.
+    The four trailers carry only Coordinator-held values. ``requested_route``
+    is the one agent-chosen value among them; like every value it must be one
+    line, otherwise the commit is refused before anything is staged.
+    """
+
+    if error := _single_line_error(subject, what="commit subject"):
+        raise TrustedCommitError(error)
+    if not _CONVENTIONAL_SUBJECT.match(subject):
+        raise TrustedCommitError("commit subject is not Conventional-Commit-compatible")
+    legacy = _contains_identity_token(subject, work_item_id) and _contains_identity_token(subject, hop_id)
+    composed = subject if legacy else f"{subject} {identity_suffix(work_item_id=work_item_id, hop_id=hop_id)}"
+    if error := commit_subject_error(composed, work_item_id=work_item_id, hop_id=hop_id):
+        raise TrustedCommitError(error)
+    trailers = _checked_trailers(
+        tuple(zip(HOP_COMMIT_TRAILER_KEYS, (work_item_id, hop_id, phase, requested_route)))
+    )
+    return CommitMessage(subject=composed, trailers=trailers)
+
+
+def compose_coordinator_commit_message(
+    subject: str, *, work_item_id: str, hop_id: str, commit_kind: str | None,
+) -> CommitMessage:
+    """Compose a Coordinator-originated commit message; the subject is never changed.
+
+    The subject is validated exactly as before (``commit_subject_error``) and
+    kept byte for byte, because a Commission retry adopts its commit by exact
+    subject. ``commit_kind``, when given, adds the one ``WFC-Commit-Kind``
+    trailer; without it the message is the bare subject, as before.
+    """
+
+    if error := commit_subject_error(subject, work_item_id=work_item_id, hop_id=hop_id):
+        raise TrustedCommitError(error)
+    trailers = () if commit_kind is None else ((COMMIT_KIND_TRAILER_KEY, commit_kind),)
+    return CommitMessage(subject=subject, trailers=_checked_trailers(trailers))
+
+
+def _commit_message(identity: Path, message: CommitMessage) -> None:
+    """Write the one commit with exactly the composed message.
+
+    ``--cleanup=verbatim`` keeps a repository's ``commit.cleanup`` or
+    ``core.commentChar`` from rewriting a Coordinator-composed line.
+    """
+
+    try:
+        _trusted_git(identity, "commit", "--no-verify", "--cleanup=verbatim", "-m", message.text, "--")
+    except GitPreflightError as error:
+        raise TrustedCommitError(f"commit failed: {error}") from error
+
+
+def _observed_message(identity: Path, commit: str) -> str:
+    """The complete committed message, read back for the post-commit check."""
+
+    return _trusted_git(identity, "show", "-s", "--format=%B", commit)
 
 
 def _normalized_path(path: str, *, context: str, allow_root: bool = False) -> str:
@@ -1241,21 +1379,24 @@ def _configured_external_filters(repository: Path) -> tuple[str, ...]:
 
 
 def commit_plan_for_intent(
-    *, intent: CommitIntent, paths: tuple[str, ...], base_head: str,
+    *, message: CommitMessage, paths: tuple[str, ...], base_head: str,
 ) -> CommitPlan:
     """Name the prepared commit, before anything is staged.
 
     ``paths`` is the already validated, scope-checked path tuple, so this
-    function neither re-derives authority nor widens it.  The result is an
-    observation of what the Coordinator is about to commit; it authorizes
-    nothing.
+    function neither re-derives authority nor widens it.  ``message`` is the
+    already composed message, so the plan names the commit exactly as it is
+    then written.  The result is an observation of what the Coordinator is
+    about to commit; it authorizes nothing.
 
     It reads no file (N4): the per-path content identity this used to
     compute was never compared with anything, because K4 refuses a commit
     that no ``commit_observed`` record names rather than adopting it.
     """
 
-    return CommitPlan(subject=intent.subject, base_head=base_head, paths=tuple(paths))
+    return CommitPlan(
+        subject=message.subject, base_head=base_head, paths=tuple(paths), message=message.text,
+    )
 
 
 def trusted_commit(
@@ -1267,6 +1408,8 @@ def trusted_commit(
     intent: CommitIntent,
     work_item_id: str,
     hop_id: str,
+    phase: str,
+    requested_route: str,
     before_mutation: Callable[[CommitPlan], None] | None = None,
 ) -> TrustedCommit:
     """Create exactly one ordinary commit over an already-mutated explicit path set.
@@ -1274,6 +1417,11 @@ def trusted_commit(
     This is intentionally the sole Coordinator Git write surface.  It validates
     all semantic and worktree facts before staging and exposes no agent-selected
     argv or broad-tree operation.
+
+    The message is composed by ``compose_hop_commit_message`` from the
+    agent's semantic subject and ``work_item_id``, ``hop_id``, ``phase`` and
+    the agent's ``requested_route``; the commit plan and the post-commit
+    observation both use that composed message.
 
     ``before_mutation``, when given, is called exactly once with the
     read-only commit plan after every pre-staging check has passed and
@@ -1299,9 +1447,10 @@ def trusted_commit(
         raise TrustedCommitError("unexpected HEAD movement")
     if facts.unresolved_submodules:
         raise TrustedCommitError("unresolved submodule identity")
-    subject_error = commit_subject_error(intent.subject, work_item_id=work_item_id, hop_id=hop_id)
-    if subject_error:
-        raise TrustedCommitError(subject_error)
+    message = compose_hop_commit_message(
+        intent.subject, work_item_id=work_item_id, hop_id=hop_id,
+        phase=phase, requested_route=requested_route,
+    )
     paths = _validated_intent_paths(intent, allowed_paths)
     if _staged_paths(identity, git_command=_trusted_git):
         raise TrustedCommitError("pre-existing staged state")
@@ -1315,7 +1464,7 @@ def trusted_commit(
 
     if before_mutation is not None:
         before_mutation(
-            commit_plan_for_intent(intent=intent, paths=paths, base_head=base_head)
+            commit_plan_for_intent(message=message, paths=paths, base_head=base_head)
         )
 
     try:
@@ -1327,10 +1476,7 @@ def trusted_commit(
         raise TrustedCommitError("staged paths differ from commit intent")
     if _trusted_git(identity, "rev-parse", "HEAD") != base_head:
         raise TrustedCommitError("unexpected HEAD movement before commit")
-    try:
-        _trusted_git(identity, "commit", "--no-verify", "-m", intent.subject, "--")
-    except GitPreflightError as error:
-        raise TrustedCommitError(f"commit failed: {error}") from error
+    _commit_message(identity, message)
 
     delta = _observe_hop(
         identity,
@@ -1341,12 +1487,11 @@ def trusted_commit(
         git_command=_trusted_git,
         git_succeeds=_trusted_git_succeeds,
     )
-    subject = _trusted_git(identity, "show", "-s", "--format=%s", delta.end_head)
     invalid = (
         len(delta.actual_commits) != 1
         or delta.actual_commits[0] != delta.end_head
         or set(delta.changed_paths) != set(paths)
-        or subject != intent.subject
+        or _observed_message(identity, delta.end_head) != message.text
         or bool(delta.anomalies)
     )
     if invalid:
@@ -1677,12 +1822,16 @@ def bounded_path_commit(
     intent: NewPathCommitIntent,
     work_item_id: str,
     hop_id: str,
+    commit_kind: str | None = None,
 ) -> TrustedCommit:
     """Commit only exactly named, newly created leaf files; refuse everything else.
 
     A narrower sibling of ``trusted_commit`` for Coordinator-owned callers
     acting outside an agent Hop.  It reuses the same trusted Git execution
-    policy, hook/filter refusal and post-commit observation, but additionally
+    policy, hook/filter refusal, message writing and post-commit observation;
+    its message comes from ``compose_coordinator_commit_message``, which
+    keeps the Coordinator's subject unchanged and adds only the optional
+    ``WFC-Commit-Kind`` trailer named by ``commit_kind``.  It additionally
     refuses any intent path that already names a blob at ``base_head`` --
     there is no "existing file" case here; modification and deletion of an
     already-tracked path are both refused the same way, by that one check,
@@ -1707,9 +1856,9 @@ def bounded_path_commit(
         raise TrustedCommitError("unexpected HEAD movement")
     if facts.unresolved_submodules:
         raise TrustedCommitError("unresolved submodule identity")
-    subject_error = commit_subject_error(intent.subject, work_item_id=work_item_id, hop_id=hop_id)
-    if subject_error:
-        raise TrustedCommitError(subject_error)
+    message = compose_coordinator_commit_message(
+        intent.subject, work_item_id=work_item_id, hop_id=hop_id, commit_kind=commit_kind,
+    )
     paths = _validated_intent_paths(intent, allowed_paths)
     for path in paths:
         if _trusted_git_succeeds(identity, "cat-file", "-e", f"{base_head}:{path}"):
@@ -1746,10 +1895,7 @@ def bounded_path_commit(
         )
     if _trusted_git(identity, "rev-parse", "HEAD") != base_head:
         raise TrustedCommitError("unexpected HEAD movement before commit")
-    try:
-        _trusted_git(identity, "commit", "--no-verify", "-m", intent.subject, "--")
-    except GitPreflightError as error:
-        raise TrustedCommitError(f"commit failed: {error}") from error
+    _commit_message(identity, message)
 
     delta = _observe_hop(
         identity,
@@ -1760,12 +1906,11 @@ def bounded_path_commit(
         git_command=_trusted_git,
         git_succeeds=_trusted_git_succeeds,
     )
-    subject = _trusted_git(identity, "show", "-s", "--format=%s", delta.end_head)
     invalid = (
         len(delta.actual_commits) != 1
         or delta.actual_commits[0] != delta.end_head
         or set(delta.changed_paths) != set(paths)
-        or subject != intent.subject
+        or _observed_message(identity, delta.end_head) != message.text
         or bool(delta.anomalies)
     )
     if invalid:
