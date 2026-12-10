@@ -36,7 +36,7 @@ from ..api_access import (
     max_budget_usd_value,
 )
 from ..commissioning import CommissionError, _mapping, _path, _text, _yaml_load
-from ..model import RunExecutionConfiguration, WorkflowRole
+from ..model import GIT_READ_KEY, GitReadDeclaration, RunExecutionConfiguration, WorkflowRole
 from ..resource_plan import (
     DEVELOPMENT_ENVIRONMENT_KEY,
     DevelopmentEnvironment,
@@ -47,6 +47,7 @@ from ..serialization import (
     ACCESS_BINDING_KEYS,
     ValidationError,
     execution_binding_value,
+    git_read_declaration_from_data,
     run_execution_configuration_from_yaml,
 )
 
@@ -143,6 +144,10 @@ class ConsumerConfig:
     # ``resource_plan.development_environment_from_data`` and pinned in the
     # execution envelope only when present (D2).
     development_environment: DevelopmentEnvironment | None = None
+    # Optional Git read declaration (FTR-WFC-GIT-READ-MCP-SIDECAR S3, MD-4):
+    # maintainer authority through the committed config, no per-Commission
+    # switch; pinned in the execution envelope only when present.
+    git_read: GitReadDeclaration | None = None
 
 
 @dataclass(frozen=True)
@@ -343,7 +348,7 @@ def consumer_config_from_yaml(text: str) -> ConsumerConfig:
         },
         optional={
             "evidence", "phase_execution", "boundary", "hop_timeout_seconds",
-            "checkout_preparation_hook", DEVELOPMENT_ENVIRONMENT_KEY,
+            "checkout_preparation_hook", DEVELOPMENT_ENVIRONMENT_KEY, GIT_READ_KEY,
         },
     )
     _check_schema_version(data["schema_version"])
@@ -400,6 +405,12 @@ def consumer_config_from_yaml(text: str) -> ConsumerConfig:
             )
         except DevelopmentEnvironmentError as error:
             raise CommissionError(str(error)) from error
+    git_read = None
+    if GIT_READ_KEY in data:
+        try:
+            git_read = git_read_declaration_from_data(data[GIT_READ_KEY], context=f"Consumer Config.{GIT_READ_KEY}")
+        except ValidationError as error:
+            raise CommissionError(str(error)) from error
     return ConsumerConfig(
         schema_version=CONSUMER_CONFIG_SCHEMA_VERSION,
         repository_name=_text(data["repository_name"], context="Consumer Config.repository_name"),
@@ -414,6 +425,7 @@ def consumer_config_from_yaml(text: str) -> ConsumerConfig:
         hop_timeout_seconds=hop_timeout_seconds,
         checkout_preparation_hook=checkout_preparation_hook,
         development_environment=development_environment,
+        git_read=git_read,
     )
 
 
@@ -463,6 +475,12 @@ def resolve_execution(
     ``phases`` must name executing phases. Without it the envelope text, and
     so its digest, is exactly what it was before S6.
 
+    A ``git_read`` declaration (FTR-WFC-GIT-READ-MCP-SIDECAR S3) follows the
+    same rule after ``development_environment``: pinned in its normalized
+    form only when present, its ``phases`` naming executing phases. Whether
+    it is active for a phase is the envelope's own rule
+    (``RunExecutionConfiguration.git_read_active``).
+
     ``access`` and ``max_budget_usd`` (S2 of FTR-WFC-ANTHROPIC-API-ADAPTER)
     follow the same layers; ``access`` unnamed by every layer is
     ``subscription``, absent from ``sources`` and shown with the source
@@ -489,6 +507,11 @@ def resolve_execution(
         if unknown_development:
             raise _unknown_phase_refusal(
                 f"{DEVELOPMENT_ENVIRONMENT_KEY}.phases names", unknown_development, phases)
+    git_read = config.git_read
+    if git_read is not None and git_read.phases is not None:
+        unknown_git_read = sorted(set(git_read.phases) - set(phases))
+        if unknown_git_read:
+            raise _unknown_phase_refusal(f"{GIT_READ_KEY}.phases names", unknown_git_read, phases)
 
     bindings: dict[str, dict[str, str]] = {}
     sources: dict[str, dict[str, str]] = {}
@@ -546,6 +569,8 @@ def resolve_execution(
         envelope["boundary"] = config.boundary
     if development is not None:
         envelope[DEVELOPMENT_ENVIRONMENT_KEY] = development.to_data()
+    if git_read is not None:
+        envelope[GIT_READ_KEY] = git_read.to_data()
     text = yaml.safe_dump(envelope, sort_keys=False, allow_unicode=True)
     configuration = run_execution_configuration_from_yaml(text)
     return ExecutionEnvelope(

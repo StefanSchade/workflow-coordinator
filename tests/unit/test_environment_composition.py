@@ -97,8 +97,11 @@ def test_reserved_table_is_well_formed():
             assert entry.owner in ADAPTER_KINDS
         else:
             assert entry.owner is None
+    # The two names of the Claude Git read launch profile (FTR-WFC-GIT-READ-
+    # MCP-SIDECAR S3, MD-10) are listed by name inside their family.
     assert {entry.pattern: entry.owner for entry in RESERVED_ENVIRONMENT_NAMES
             if entry.owner is not None} == {
+        "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "claude_cli", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "claude_cli",
         "CLAUDE_CODE_*": "claude_cli", "ANTHROPIC_*": "claude_cli", "CLAUDE_CONFIG_DIR": "claude_cli",
         "CODEX_*": "codex_cli"}
 

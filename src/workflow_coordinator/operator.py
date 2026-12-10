@@ -5,14 +5,19 @@ from __future__ import annotations
 
 import sys
 import argparse
+import contextlib
 import ctypes
 import errno
 import hashlib
 import json
 import os
 import re
+import select
+import signal
+import stat
 import subprocess
 import tempfile
+import time
 import uuid
 import shutil
 from datetime import datetime, timezone
@@ -113,6 +118,8 @@ from .claude_adapter import (
 from .vertical import convergence_prompt_context
 from . import execution_boundary
 from . import execution_launcher
+from . import git_read
+from . import git_read_server
 from .execution_launcher import BoundaryGrant
 from .resource_plan import (
     DevelopmentPlan,
@@ -449,6 +456,430 @@ class _WorkAreaScope:
                 raise ExecutionResultValidationError(
                     outcome, f"{label} failure, stopped before trusted evidence: {error}",
                 ) from error
+        return outcome
+
+
+# -- the Git read capability (FTR-WFC-GIT-READ-MCP-SIDECAR, S3) ---------------
+
+# The Run's Git read call log: Coordinator-owned Run state beside
+# ``work-areas.json``, outside every view; created and framed (``start``,
+# ``stop``) here, appended by the sidecar in between (MD-12, GR-16).
+GIT_READ_LOG = "git-read.jsonl"
+# The named error of a Hop whose provider exited 0 without ever listing the
+# declared tools (MD-11, GR-17).
+GIT_READ_NOT_INITIALIZED = "git_read_not_initialized"
+# The host prerequisites of the *activated* capability, never of WFC in
+# general (MD-16): checked only for a phase where it is active.
+GIT_READ_PREREQUISITES = (
+    f"a system python3 at {git_read_server.RELAY_INTERPRETER} in the view",
+    f"Git {'.'.join(map(str, git_read.MINIMUM_GIT_VERSION))} or later",
+    "a repository without alternates",
+)
+_GIT_READ_READY_SECONDS = 10.0
+_GIT_READ_STOP_SECONDS = 3.0
+_GIT_READ_PROBE_SECONDS = 10.0
+# The sidecar's complete environment: composed, never inherited. It runs
+# this Runtime's own interpreter, which imports the installed package; no
+# source path is bootstrapped, and the working directory is Run state, so no
+# module of the checkout or the channel can be imported in its place.
+_GIT_READ_SIDECAR_ENVIRONMENT: Mapping[str, str] = {
+    "PATH": "/usr/bin:/bin", "LC_ALL": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1",
+}
+
+
+class GitReadSetupError(ExecutionNotStartedError, RuntimeError):
+    """The Git read capability of an active phase could not be provided;
+    no provider process was started (GR-12, I-9)."""
+
+
+class GitReadPrerequisiteError(ValueError):
+    """An unmet host prerequisite of the activated Git read capability
+    (MD-16); the message names each refusal by its code."""
+
+
+def _relay_interpreter_refusal() -> str | None:
+    """The relay's interpreter must be a system ``python3`` that the
+    generated system view of the agent's view contains."""
+    interpreter = git_read_server.RELAY_INTERPRETER
+    real = PurePosixPath(os.path.realpath(interpreter))
+    in_view = any(git_read._inside(real, root) for root in git_read._system_view_roots())
+    if not (in_view and os.path.isfile(real) and os.access(real, os.X_OK)):
+        return (f"python3_unavailable: no system python3 at {interpreter} in the generated system view "
+                "of the agent's view (the relay runs under it)")
+    return None
+
+
+def _host_git_version() -> str | None:
+    """``git version`` of the Git the confined Git view runs (the core's own
+    lookup), with no repository, configuration file or inherited variable
+    involved; ``None`` when it does not run."""
+    executable = git_read._find_executable("git")
+    if executable is None:
+        return None
+    try:
+        completed = subprocess.run(
+            (executable, "version"), stdin=subprocess.DEVNULL, capture_output=True, cwd="/",
+            env={"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "LC_ALL": "C",
+                 "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"},
+            timeout=_GIT_READ_PROBE_SECONDS, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    text = completed.stdout.decode("utf-8", errors="replace").strip()
+    return text if completed.returncode == 0 and text else None
+
+
+def _alternates_refusal(common_dir: Path) -> str | None:
+    alternates = common_dir / "objects" / "info" / "alternates"
+    try:
+        content = alternates.read_bytes()
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        return f"alternates_present: {alternates} cannot be read: {error}"
+    if content.strip():
+        return (f"alternates_present: the repository borrows objects through {alternates}, which the "
+                "confined Git view does not contain")
+    return None
+
+
+def git_read_common_dir(repository: Path) -> Path:
+    """The checkout's common Git directory, as the checkout association
+    records it (`slice4.register_checkout`)."""
+    value = _git(repository, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
+    return Path(os.path.realpath(value))
+
+
+def check_git_read_prerequisites(common_dir: Path) -> str:
+    """The host Git's version text when every host prerequisite of the
+    activated Git read capability holds (MD-16); otherwise
+    `GitReadPrerequisiteError` naming each unmet one by its code
+    (``python3_unavailable``, ``git_unavailable``, ``git_too_old``,
+    ``alternates_present``). The sidecar's own start re-checks Git and the
+    alternates inside its confined view (``git_read.start``); this check
+    lets `wfc plan`, `wfc run` and the dispatch frame refuse by name first."""
+    refusals = []
+    interpreter = _relay_interpreter_refusal()
+    if interpreter is not None:
+        refusals.append(interpreter)
+    version = _host_git_version()
+    minimum = ".".join(map(str, git_read.MINIMUM_GIT_VERSION))
+    match = None if version is None else re.match(r"git version (\d+)\.(\d+)", version)
+    if version is None:
+        refusals.append("git_unavailable: git does not run from the system view's directories")
+    elif match is None or (int(match.group(1)), int(match.group(2))) < git_read.MINIMUM_GIT_VERSION:
+        refusals.append(f"git_too_old: {version[:100]!r} is older than {minimum}")
+    alternates = _alternates_refusal(common_dir)
+    if alternates is not None:
+        refusals.append(alternates)
+    if refusals:
+        raise GitReadPrerequisiteError(
+            "the Git read capability is declared active but its host prerequisites (of the capability, "
+            "not of WFC) are not met: " + "; ".join(refusals))
+    return version.removeprefix("git version ")
+
+
+def _read_ready_line(fd: int, timeout: float) -> bool:
+    """Whether the first line on ``fd`` within ``timeout`` is the sidecar's
+    ``ready`` line; nothing after it is ever read."""
+    deadline = time.monotonic() + timeout
+    data = b""
+    while b"\n" not in data and len(data) <= len(git_read_server.READY_LINE):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not select.select([fd], [], [], remaining)[0]:
+            return False
+        chunk = os.read(fd, 64)
+        if not chunk:
+            return False
+        data += chunk
+    return data == git_read_server.READY_LINE
+
+
+class _GitReadScope:
+    """The Coordinator-owned lifecycle of one invocation's Git read sidecar
+    around the provider adapter (FTR-WFC-GIT-READ-MCP-SIDECAR S3; design,
+    "Lifecycle in the dispatch frame"). The outermost wrapper of the
+    execution port, built only for a phase where the capability is active,
+    so the sidecar exists exactly for the provider call; a path that never
+    calls the provider (a recovery branch, a pending-Hop completion) starts
+    none (GR-8).
+
+    ``execute``: derives the grant from Coordinator state alone -- the Run
+    (identity, Hop base, baseline, repository name), the revalidated
+    checkout association and the phase -- never from task text, agent
+    output, the channel or the worktree (GR-3); creates ``git-read.jsonl``
+    if absent and appends this invocation's ``start`` line; starts the
+    sidecar (this interpreter, ``-B``, ``PYTHONDONTWRITEBYTECODE=1``, a new
+    session, a composed environment, standard error to ``/dev/null``),
+    hands it the grant as the first standard-input line, keeps standard
+    input open as the lifeline and waits up to 10 s for its single ``ready``
+    line; then never reads a pipe of it again (GR-16); writes the relay into
+    the channel and calls the adapter. Every failure up to here refuses as
+    not started (`GitReadSetupError`, GR-12).
+
+    Afterwards, also when the adapter raised: closes the lifeline, waits up
+    to 3 s, then kills the process group; removes the socket name; reads
+    this invocation's lines back and appends the ``stop`` line (how the
+    sidecar stopped, the counts, the start verification); adds a summary to
+    the outcome's diagnostics. All of it happens before
+    ``vertical.run_one_hop`` reaches the trusted commit or any evidence
+    (GR-9).
+
+    Start verification (MD-11): a provider that exited 0 without any
+    ``tools_listed`` line ends the Hop with `GIT_READ_NOT_INITIALIZED`, by
+    the named-error path of `_WorkAreaScope`; after a non-zero exit or a
+    timeout the outcome only gains the diagnostic and the existing
+    transport-failure path decides. No new recovery class. A
+    ``tools_listed`` line shows that the client requested the tool list
+    after the sidecar's ``initialize`` answer -- nothing stronger about the
+    provider's initialization is derived from it.
+    """
+
+    def __init__(
+        self, adapter, *, adapter_kind: str, phase: str, run, association, state_root: Path,
+        repository: Path, run_root: Path, channel: Path,
+    ):
+        self.adapter = adapter
+        self.adapter_kind = adapter_kind
+        self.phase = phase
+        self.run = run
+        self.association = association
+        self.state_root = state_root
+        self.repository = repository
+        self.run_root = run_root
+        self.channel = channel
+        self.log_path = run_root / GIT_READ_LOG
+
+    # ---- setup ----
+
+    def _grant(self, request: AgentExecutionRequest) -> tuple[git_read.GitReadGrant, str]:
+        invocation = request.invocation
+        if invocation.run_id != self.run.run_id:
+            raise GitReadSetupError("git_read: the request does not belong to this Run")
+        try:
+            association = validate_checkout(self.state_root, self.repository)
+        except Slice4Error as error:
+            raise GitReadSetupError(f"git_read: the checkout association is not valid: {error}") from error
+        if association != self.association:
+            raise GitReadSetupError("git_read: association_mismatch: the checkout association changed")
+        try:
+            git_version = check_git_read_prerequisites(Path(os.path.realpath(association.common_dir)))
+        except GitReadPrerequisiteError as error:
+            raise GitReadSetupError(f"git_read: {error}") from error
+        try:
+            grant = git_read.GitReadGrant(
+                repository=self.run.repository, run_id=invocation.run_id, hop_id=invocation.hop_id,
+                invocation_id=invocation.invocation_id, phase=self.phase,
+                git_dir=os.path.realpath(association.git_dir), common_dir=os.path.realpath(association.common_dir),
+                hop_base=self.run.current_head, run_baseline=self.run.baseline_head, call_log=str(self.log_path),
+            )
+        except git_read.GitReadStartRefused as error:
+            raise GitReadSetupError(f"git_read: the grant cannot be derived: {error}") from error
+        return grant, git_version
+
+    def _append(self, record: Mapping[str, object], *, create: bool = False) -> int:
+        """Append one record as one line with one ``write``; returns the
+        file's size before it. Never through a symlink; ``OSError`` on any
+        failure, a short write included."""
+        flags = os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW | os.O_CLOEXEC | (os.O_CREAT if create else 0)
+        fd = os.open(self.log_path, flags, 0o600)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                raise OSError(f"{self.log_path} is not a regular file")
+            line = git_read_server.encode_line(record)
+            if os.write(fd, line) != len(line):
+                raise OSError(f"short write to {self.log_path}")
+            return info.st_size
+        finally:
+            os.close(fd)
+
+    def _start_record(self, grant: git_read.GitReadGrant, git_version: str) -> dict[str, object]:
+        record: dict[str, object] = {
+            "kind": "start", **git_read_server.log_identity(grant), "phase": grant.phase,
+            "adapter": self.adapter_kind, "git_version": git_version, "hop_base": grant.hop_base,
+            "run_baseline": grant.run_baseline, "tools": list(git_read.TOOLS),
+        }
+        if self.adapter_kind == "claude_cli":
+            # The MD-10 (a) launch-profile variant this invocation runs under.
+            record["claude_profile"] = "git_read"
+        return record
+
+    def _start_sidecar(self, grant: git_read.GitReadGrant, offset: int) -> subprocess.Popen:
+        try:
+            process = subprocess.Popen(
+                (sys.executable, "-B", "-m", "workflow_coordinator.git_read_server"),
+                cwd=self.run_root, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                env=dict(_GIT_READ_SIDECAR_ENVIRONMENT), start_new_session=True,
+            )
+        except OSError as error:
+            with contextlib.suppress(OSError):
+                self._append({"kind": "stop", **git_read_server.log_identity(grant), "stopped": "not_started",
+                              "exit_status": None, "verification": "not_started"})
+            raise GitReadSetupError(f"git_read: the sidecar could not be started: {error}") from error
+        try:
+            process.stdin.write(git_read_server.encode_start(grant, str(self.channel)))
+            process.stdin.flush()
+            ready = _read_ready_line(process.stdout.fileno(), _GIT_READ_READY_SECONDS)
+        except OSError:
+            ready = False
+        finally:
+            # After `ready` the sidecar writes to no pipe, and nothing reads
+            # one: no pipe can fill while the scope is blocked in the call.
+            process.stdout.close()
+        return process if ready else self._refuse_unready(process, grant, offset)
+
+    def _refuse_unready(self, process: subprocess.Popen, grant: git_read.GitReadGrant, offset: int):
+        stopped, status = self._stop(process)
+        _, _, fatal = self._read_back(grant, offset)
+        with contextlib.suppress(OSError):
+            self._append({"kind": "stop", **git_read_server.log_identity(grant), "stopped": stopped,
+                          "exit_status": status, "verification": "not_started"})
+        reason = f": {fatal}" if fatal else ""
+        raise GitReadSetupError(
+            f"git_read: the sidecar did not become ready within {_GIT_READ_READY_SECONDS:g} s "
+            f"({stopped}){reason}")
+
+    # ---- teardown ----
+
+    def _stop(self, process: subprocess.Popen) -> tuple[str, int | None]:
+        """Close the lifeline, wait, then kill the process group; remove the
+        socket name. Returns how the sidecar stopped and its exit status."""
+        exited = process.poll() is not None
+        with contextlib.suppress(OSError):
+            process.stdin.close()
+        if exited:
+            stopped = "exited_early"
+        else:
+            try:
+                process.wait(timeout=_GIT_READ_STOP_SECONDS)
+                stopped = "graceful"
+            except subprocess.TimeoutExpired:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
+                stopped = "killed"
+        self._remove_socket()
+        return stopped, process.returncode
+
+    def _remove_socket(self) -> None:
+        """Unlink the socket name if a socket is still there; the channel is
+        per invocation and never reused, so anything else is left alone."""
+        try:
+            channel_fd = os.open(self.channel, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        except OSError:
+            return
+        try:
+            info = os.stat(git_read_server.SOCKET_NAME, dir_fd=channel_fd, follow_symlinks=False)
+            if stat.S_ISSOCK(info.st_mode):
+                os.unlink(git_read_server.SOCKET_NAME, dir_fd=channel_fd)
+        except OSError:
+            pass
+        finally:
+            os.close(channel_fd)
+
+    def _read_back(self, grant: git_read.GitReadGrant, offset: int) -> tuple[dict[str, int], tuple[str, ...], str]:
+        """This invocation's complete lines from ``offset`` on: the counts of
+        ``connect``, ``initialize``, ``tools_listed`` and ``call`` lines, the
+        sidecar's terminal kinds (``exit``, ``fatal``, ``budget_exhausted``)
+        and a ``fatal`` line's text. A file the Coordinator owns, bounded by
+        the budgets; an incomplete last line is not read (S2)."""
+        counts = {"connect": 0, "initialize": 0, "tools_listed": 0, "call": 0}
+        ended: list[str] = []
+        fatal = ""
+        try:
+            fd = os.open(self.log_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+            with os.fdopen(fd, "rb") as handle:
+                handle.seek(offset)
+                data = handle.read()
+        except OSError:
+            return counts, ("unreadable",), fatal
+        for raw in data.split(b"\n")[:-1]:
+            try:
+                record = json.loads(raw)
+            except ValueError:
+                continue
+            if not isinstance(record, dict) or record.get("invocation") != grant.invocation_id:
+                continue
+            kind = record.get("kind")
+            if kind in counts:
+                counts[kind] += 1
+            elif kind in ("exit", "fatal", "budget_exhausted"):
+                ended.append(kind)
+                if kind == "fatal":
+                    fatal = f"{record.get('exception')}: {record.get('message')}"
+        return counts, tuple(ended), fatal
+
+    def _finish(
+        self, grant: git_read.GitReadGrant, offset: int, process: subprocess.Popen, verify,
+    ) -> tuple[dict[str, object], str]:
+        """Stop the sidecar, read back and build the ``stop`` record and the
+        diagnostic line; ``verify(counts)`` names the verification result."""
+        stopped, status = self._stop(process)
+        counts, ended, _ = self._read_back(grant, offset)
+        verification = verify(counts)
+        record = {
+            "kind": "stop", **git_read_server.log_identity(grant), "stopped": stopped, "exit_status": status,
+            "connect": counts["connect"], "initialize": counts["initialize"],
+            "tools_listed": counts["tools_listed"], "calls": counts["call"], "verification": verification,
+        }
+        line = (
+            f"git_read sidecar {stopped} (exit status {status}): {counts['connect']} connect, "
+            f"{counts['initialize']} initialize, {counts['tools_listed']} tools_listed, {counts['call']} call "
+            f"line(s); start verification: {verification}"
+            + (f"; sidecar record: {', '.join(ended)}" if ended else "")
+        )
+        return record, line
+
+    # ---- the port ----
+
+    def execute(self, request: AgentExecutionRequest) -> AgentExecutionOutcome:
+        grant, git_version = self._grant(request)
+        try:
+            offset = self._append(self._start_record(grant, git_version), create=True)
+        except OSError as error:
+            raise GitReadSetupError(
+                f"git_read: the call log {GIT_READ_LOG} cannot be created or its start line written: {error}"
+            ) from error
+        process = self._start_sidecar(grant, offset)
+        try:
+            git_read_server.write_relay(str(self.channel))
+        except OSError as error:
+            record, _ = self._finish(grant, offset, process, lambda counts: "not_started")
+            with contextlib.suppress(OSError):
+                self._append(record)
+            raise GitReadSetupError(f"git_read: the relay could not be written into the channel: {error}") from error
+        try:
+            outcome = self.adapter.execute(request)
+        except BaseException:
+            # The adapter's own exception decides, a not-started one
+            # included; the sidecar is stopped and recorded first.
+            record, _ = self._finish(grant, offset, process, lambda counts: "adapter_raised")
+            with contextlib.suppress(OSError):
+                self._append(record)
+            raise
+        clean = not (outcome.returncode not in (None, 0) or outcome.timed_out)
+
+        def verify(counts: Mapping[str, int]) -> str:
+            if counts["tools_listed"]:
+                return "confirmed"
+            return GIT_READ_NOT_INITIALIZED if clean else "not_confirmed"
+
+        record, line = self._finish(grant, offset, process, verify)
+        outcome = replace(outcome, diagnostics=(*outcome.diagnostics, line))
+        try:
+            self._append(record)
+        except OSError as error:
+            raise ExecutionResultValidationError(
+                outcome, f"git_read failure, stopped before trusted evidence: its stop line could not be "
+                         f"written to {GIT_READ_LOG}: {error}",
+            ) from error
+        if record["verification"] == GIT_READ_NOT_INITIALIZED:
+            raise ExecutionResultValidationError(
+                outcome, f"{GIT_READ_NOT_INITIALIZED}: the provider exited 0 without having listed the Git read "
+                         "tools (no tools_listed line in the call log), so the Hop ran without the declared "
+                         "capability; stopped before trusted evidence",
+            )
         return outcome
 
 
@@ -1230,8 +1661,16 @@ def _reconstructed_context(
     repository: Path,
     durable_artifacts: tuple[str, ...],
     prior_observations: tuple[object, ...],
+    *,
+    git_read_tools: tuple[str, ...] = (),
 ) -> tuple[ContextItem, ...]:
-    """Project bounded fresh context while preserving origin labels."""
+    """Project bounded fresh context while preserving origin labels.
+
+    ``git_read_tools`` names the tools of an active Git read capability
+    (FTR-WFC-GIT-READ-MCP-SIDECAR S3): then four lines tell the Hop that the
+    capability is active, the server, the tools and the Run's baseline
+    commit; empty -- every Hop without the capability -- the context is
+    byte-identical to before."""
 
     def agent_literal(value: object) -> str:
         """Keep agent-originated values on one unambiguous context line."""
@@ -1245,6 +1684,13 @@ def _reconstructed_context(
         f"current_head={run.current_head}",
         f"durable_artifacts={','.join(durable_artifacts)}",
     ]
+    if git_read_tools:
+        lines.extend((
+            "git_read=active",
+            f"git_read_server={git_read_server.SERVER_NAME}",
+            f"git_read_tools={','.join(git_read_tools)}",
+            f"run_baseline={run.baseline_head}",
+        ))
     if phase.durable_artifact.value == "required":
         paths = ", ".join(durable_artifacts)
         if phase.review is not None and phase.review.authority.value == "advisory":
@@ -1793,6 +2239,12 @@ def run_serial_hops(
                 "the declared durable artifact directories of the executing phase could not be "
                 f"prepared: {error}"
             ) from error
+        # FTR-WFC-GIT-READ-MCP-SIDECAR S3: the pinned envelope alone decides
+        # (a declared phase under bubblewrap, MD-3, MD-4); without it every
+        # launch, prompt and record of this Hop is as before (GR-13).
+        git_read_active = (
+            adapter is None and execution_configuration is not None
+            and execution_configuration.git_read_active(phase_key))
         if adapter is None:
             if execution_configuration is None:
                 raise OperatorPreflightError(
@@ -1922,6 +2374,12 @@ def run_serial_hops(
                         key_file_admitted=api_key_file is not None,
                     ),
                 )
+            if git_read_active:
+                # The adapter's one switch for every launch change of the
+                # capability (GR-19); the sidecar behind it is started by
+                # `_GitReadScope` below, only if the provider is called.
+                execution_adapter = replace(
+                    execution_adapter, git_read=git_read_server.GitReadEndpoint(str(channel_dir)))
             # S4: the adapter's own code-declared provider state, read from
             # its class, never from a consumer input (I-1).
             declared_state = getattr(type(execution_adapter), "PROVIDER_STATE", None)
@@ -1962,6 +2420,15 @@ def run_serial_hops(
                     work_area=needs_area,
                     provider_state=declared_state if needs_state else None,
                 )
+            if git_read_active:
+                # The outermost wrapper: the sidecar runs exactly around the
+                # provider call, work areas included, and is stopped and
+                # recorded before the trusted commit and evidence (GR-9).
+                execution_adapter = _GitReadScope(
+                    execution_adapter, adapter_kind=resolved_binding.adapter, phase=phase_key, run=run,
+                    association=association, state_root=state_root, repository=repository,
+                    run_root=run_root, channel=channel_dir,
+                )
             binding = _binding_evidence(resolved_binding, executable=executable, boundary=grant.mode)
         else:
             execution_adapter = adapter
@@ -1976,6 +2443,7 @@ def run_serial_hops(
         reconstructed = _reconstructed_context(
             run, profile, repository, phase_artifacts,
             _restart_stable_failed_gate_context(run, run_root),
+            git_read_tools=git_read.TOOLS if git_read_active else (),
         )
         convergence_context = convergence_prompt_context(
             run, profile, current_qualification_index

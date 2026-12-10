@@ -206,6 +206,28 @@ class ExecutionBinding:
     max_budget_usd: str | None = None
 
 
+GIT_READ_KEY = "git_read"
+
+
+@dataclass(frozen=True)
+class GitReadDeclaration:
+    """The normalized ``git_read`` declaration of a Consumer Config
+    (FTR-WFC-GIT-READ-MCP-SIDECAR S3, MD-4): ``phases`` is ``None`` when every
+    executing phase declares the capability, else the restricting names in
+    sorted order. It holds nothing else -- the tools and limits are fixed in
+    code (MD-8, MD-13). Parsed by ``serialization.git_read_declaration_from_data``."""
+
+    phases: tuple[str, ...] | None = None
+
+    def applies_to(self, phase: str) -> bool:
+        return self.phases is None or phase in self.phases
+
+    def to_data(self) -> dict[str, object]:
+        """The normalized mapping the execution envelope pins: ``{}`` for
+        every phase, else ``{"phases": [...]}``."""
+        return {} if self.phases is None else {"phases": list(self.phases)}
+
+
 @dataclass(frozen=True)
 class RunExecutionConfiguration:
     """Pinned execution choices, keyed by executing phase (format 2).
@@ -229,6 +251,10 @@ class RunExecutionConfiguration:
     FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION S6), pinned with the envelope
     (D2); ``None`` when the envelope carries none, which keeps every
     envelope without the key byte-identical.
+
+    ``git_read`` is the Consumer Config's normalized Git read declaration
+    (`GitReadDeclaration`, FTR-WFC-GIT-READ-MCP-SIDECAR S3, MD-4), pinned the
+    same way and ``None`` when absent.
     """
 
     schema_version: int
@@ -237,6 +263,7 @@ class RunExecutionConfiguration:
     sha256: str = ""
     boundary: str = "direct"
     development_environment: DevelopmentEnvironment | None = None
+    git_read: GitReadDeclaration | None = None
 
     def binding_for(self, phase: str, role: WorkflowRole) -> ExecutionBinding:
         """The binding of ``phase``; ``role`` is read only for a format-1 envelope."""
@@ -244,6 +271,15 @@ class RunExecutionConfiguration:
         if self.schema_version == 2:
             return self.phase_bindings[phase]
         return self.bindings[role]
+
+    def git_read_active(self, phase: str) -> bool:
+        """Whether ``phase`` gets the Git read capability: declared for the
+        phase and the Run under ``bubblewrap`` (MD-3: under ``direct`` the
+        declaration is inert). The one activation rule the plan display, the
+        pre-launch check and the dispatch frame share."""
+
+        return (self.git_read is not None and self.boundary == "bubblewrap"
+                and self.git_read.applies_to(phase))
 
 
 @dataclass(frozen=True)

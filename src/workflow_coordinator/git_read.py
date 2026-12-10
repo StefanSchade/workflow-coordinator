@@ -4,8 +4,9 @@ S1 of FTR-WFC-GIT-READ-MCP-SIDECAR. This module holds every security-relevant
 Git behaviour of the Git read capability and nothing else: the
 `GitReadGrant` value, the revision and path grammars, the one controlled Git
 execution function, the start checks, the eight tools and the central limits.
-It has no MCP, socket, call-log writer, configuration or WFC wiring (S2, S3);
-nothing calls it yet.
+It has no MCP, socket, call-log writer, configuration or WFC wiring: the
+sidecar (S2, ``git_read_server``) serves its tools, and the dispatch frame
+(S3) starts the sidecar.
 
 Trust model in brief (design: ``docs/warm_storage/post-beta-planning/
 git-read-mcp-sidecar/architecture-and-design.adoc``, sections "Controlled Git

@@ -5,8 +5,10 @@ invocation's provider channel.
 S2 of FTR-WFC-GIT-READ-MCP-SIDECAR (design: ``docs/warm_storage/
 post-beta-planning/git-read-mcp-sidecar/architecture-and-design.adoc``,
 sections "Lifecycle in the dispatch frame", "The MCP subset the sidecar
-speaks" and "Provenance, Evidence and the call log"). Nothing starts it yet;
-the dispatch-frame scope that does is S3.
+speaks" and "Provenance, Evidence and the call log"). The dispatch frame's
+``operator._GitReadScope`` (S3) starts it for each provider invocation of a
+phase where the capability is active, and the provider adapters register it
+through `GitReadEndpoint`.
 
 Process interface (the seam to S3):
 
@@ -395,6 +397,42 @@ def write_relay(channel: str) -> str:
 def relay_argv(channel: str) -> list[str]:
     """The command a provider runs inside the view as its stdio MCP server."""
     return [RELAY_INTERPRETER, '-I', '-S', '-B', os.path.join(channel, RELAY_NAME), channel]
+
+
+# -- the provider registration (S3) -------------------------------------------
+
+PROVIDER_CALL_TIMEOUT_SECONDS = 20
+"""The providers' own per-call timeout for the server (Claude's server entry
+``timeout``, Codex's ``tool_timeout_sec`` and ``startup_timeout_sec``): the
+backstop above the core's 15 s wall clock (MD-13; observed enforced, OP-2a,
+OP-4b)."""
+
+
+@dataclass(frozen=True)
+class GitReadEndpoint:
+    """What a provider adapter needs to register this invocation's sidecar:
+    the server name, the relay command and the tools the provider allows.
+    An adapter holding one applies every launch change of the capability; an
+    adapter without one launches exactly as before (S3, GR-13, GR-19). Set
+    by the dispatch frame for a phase where the capability is active only."""
+
+    channel: str
+    server: str = SERVER_NAME
+    tools: tuple[str, ...] = git_read.TOOLS
+    timeout_seconds: int = PROVIDER_CALL_TIMEOUT_SECONDS
+
+    @property
+    def command(self) -> str:
+        return RELAY_INTERPRETER
+
+    @property
+    def args(self) -> tuple[str, ...]:
+        return tuple(relay_argv(self.channel)[1:])
+
+    def tool_names(self) -> tuple[str, ...]:
+        """The provider-side tool names (``mcp__<server>__<tool>``), the
+        allow-list of Claude; a second gate, never the enforcement (T14)."""
+        return tuple(f'mcp__{self.server}__{tool}' for tool in self.tools)
 
 
 # == The Git read service =====================================================

@@ -40,6 +40,8 @@ from .model import (
     EDIT_ACTION,
     EvidenceCommand,
     EvidenceInconclusive,
+    GIT_READ_KEY,
+    GitReadDeclaration,
     ExecutionEvidenceDocument,
     ExecutionEvidenceRunIdentity,
     ExecutionBinding,
@@ -1094,6 +1096,32 @@ def workflow_profile_from_yaml(text: str) -> WorkflowProfile:
     )
 
 
+def git_read_declaration_from_data(value: Any, *, context: str = GIT_READ_KEY) -> GitReadDeclaration:
+    """Parse one ``git_read`` declaration strictly (FTR-WFC-GIT-READ-MCP-SIDECAR
+    S3, MD-4): a mapping whose only admitted key is ``phases``, a non-empty
+    list of distinct single-line phase names; absent, every executing phase
+    declares the capability. Whether the names are executing phases is
+    checked where the program is known (``frontdoor.config.resolve_execution``).
+    There is no limits, tool or activation-mode key (MD-13, MD-8, MD-3);
+    every other shape is a `ValidationError` naming the key."""
+
+    if not isinstance(value, dict):
+        raise ValidationError(
+            f"{context} must be a mapping (write '{GIT_READ_KEY}: {{}}' to declare it for every executing phase)")
+    data = _fields(value, context=context, required=set(), optional={"phases"})
+    if "phases" not in data:
+        return GitReadDeclaration()
+    phases = data["phases"]
+    if not isinstance(phases, list) or not phases:
+        raise ValidationError(f"{context}.phases must be a non-empty list of executing phase names")
+    for index, phase in enumerate(phases):
+        if not isinstance(phase, str) or not phase or phase.splitlines() != [phase] or phase != phase.strip():
+            raise ValidationError(f"{context}.phases[{index}] must be a single-line phase name")
+    if len(set(phases)) != len(phases):
+        raise ValidationError(f"{context}.phases names a phase more than once")
+    return GitReadDeclaration(phases=tuple(sorted(phases)))
+
+
 def run_execution_configuration_from_yaml(text: str) -> RunExecutionConfiguration:
     """Parse a complete phase-keyed (format 2) execution envelope.
 
@@ -1108,7 +1136,10 @@ def run_execution_configuration_from_yaml(text: str) -> RunExecutionConfiguratio
     key (FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION, S6), present only when the
     Consumer Config declares one; its strict validation is
     ``resource_plan.development_environment_from_data``, and the digest stays
-    the digest of the exact text, as for every envelope.
+    the digest of the exact text, as for every envelope. The optional
+    ``git_read`` key (FTR-WFC-GIT-READ-MCP-SIDECAR S3) is pinned the same
+    way, present only when the Consumer Config declares it, and parsed by
+    `git_read_declaration_from_data`.
 
     A format-2 phase binding may carry ``access`` and ``max_budget_usd``
     (FTR-WFC-ANTHROPIC-API-ADAPTER, S2); absent, the phase is
@@ -1123,7 +1154,7 @@ def run_execution_configuration_from_yaml(text: str) -> RunExecutionConfiguratio
     if version not in {1, 2}:
         raise ValidationError(f"{context}.schema_version has unsupported version: {version}")
     key = "phase_bindings" if version == 2 else "bindings"
-    optional = {"boundary", DEVELOPMENT_ENVIRONMENT_KEY} if version == 2 else {"boundary"}
+    optional = {"boundary", DEVELOPMENT_ENVIRONMENT_KEY, GIT_READ_KEY} if version == 2 else {"boundary"}
     _fields(data, context=context, required={"schema_version", key}, optional=optional)
     boundary = data.get("boundary", "direct")
     if boundary not in {"direct", "bubblewrap"}:
@@ -1135,6 +1166,9 @@ def run_execution_configuration_from_yaml(text: str) -> RunExecutionConfiguratio
                 data[DEVELOPMENT_ENVIRONMENT_KEY], context=f"{context}.{DEVELOPMENT_ENVIRONMENT_KEY}")
         except DevelopmentEnvironmentError as error:
             raise ValidationError(str(error)) from error
+    git_read = None
+    if GIT_READ_KEY in data:
+        git_read = git_read_declaration_from_data(data[GIT_READ_KEY], context=f"{context}.{GIT_READ_KEY}")
     raw_bindings = _mapping(data[key], context=f"{context}.{key}")
     bindings: dict[WorkflowRole, ExecutionBinding] = {}
     phase_bindings: dict[str, ExecutionBinding] = {}
@@ -1179,6 +1213,7 @@ def run_execution_configuration_from_yaml(text: str) -> RunExecutionConfiguratio
         sha256=hashlib.sha256(text.encode("utf-8")).hexdigest(),
         boundary=boundary,
         development_environment=development_environment,
+        git_read=git_read,
     )
 
 

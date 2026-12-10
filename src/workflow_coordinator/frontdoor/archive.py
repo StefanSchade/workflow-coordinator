@@ -121,6 +121,13 @@ RUN_ROOT_ALLOW = [
 # leaf: the Coordinator's per-invocation record of a Claude Hop's intended
 # access and its checked authentication method (enum values and the cap,
 # never a path or a key), present only for a Run that dispatched Claude.
+#
+# ``git-read.jsonl`` (FTR-WFC-GIT-READ-MCP-SIDECAR S3, MD-12) is the Run's
+# Git read call log: framed by the Coordinator (``start``, ``stop``) and
+# appended by the sidecar, metadata and answer digests only, never content;
+# present only for a Run with an active Git read capability. The sidecar's
+# socket, relay and MCP configuration in the provider channel are not on
+# ``CHANNEL_ALLOW`` and are never archived.
 CHECKOUT_ALLOW = [
     "checkpoint.json",
     "result-message.json",
@@ -132,6 +139,7 @@ CHECKOUT_ALLOW = [
     "hop-journal.jsonl",
     "development-resources.json",
     "provider-access.json",
+    "git-read.jsonl",
 ]
 
 # The per-invocation provider channel directory (<<channel>>): the three

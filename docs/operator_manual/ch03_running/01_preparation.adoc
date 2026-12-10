@@ -910,6 +910,188 @@ under `direct` gets no such translation. Whether the provider's tool policy
 lets the agent *execute* the declared commands is established only by real
 development flows, not by visibility.
 
+[[git-read]]
+=== Git history inside a bubblewrap Hop: `git_read`
+
+Under `boundary: bubblewrap` a Hop cannot run Git: the Git administration
+of the Run checkout is masked
+(link:{operator-docs}/operator_manual/ch07_diagnostics/02_failure_modes.adoc#boundary-no-git[the
+failure-mode entry]). `git_read` gives the Workers and Reviewers of the
+phases that declare it eight read-only tools over the committed history,
+served from outside their view by a Coordinator-started *Git read sidecar*
+(FTR-WFC-GIT-READ-MCP-SIDECAR, slice S3; not yet live-qualified, see
+<<git-read-status>>). It is one optional key in `schema_version: 2` (no
+version bump; a Runtime that predates it refuses the config by name):
+
+[source,yaml]
+----
+schema_version: 2
+# ... existing keys unchanged ...
+boundary: bubblewrap
+git_read: {}                          # every executing phase
+# or, restricted to the reviews:
+# git_read:
+#   phases: [broad_review, focused_review]
+----
+
+[cols="2,5",options="header"]
+|===
+|Key |Meaning
+
+|`git_read`
+|A mapping. `{}` declares the capability for every executing phase of the
+Commission's program.
+
+|`phases`
+|Optional non-empty list of executing phases that declare it; a name that
+is not an executing phase of the selected program is refused by name, as is
+a repeated one.
+|===
+
+Nothing else is configurable: no tool selection, no limits and no activation
+mode -- every other key is refused by name. The declaration is maintainer
+authority through the committed config; there is no per-Commission switch,
+CLI option or environment variable. It is pinned in the execution envelope
+only when present, so a config without it produces exactly the envelope and
+digest it did before, and a changed declaration makes `wfc resume` refuse
+like any envelope drift.
+
+*Where it is active.* Only under `boundary: bubblewrap`. Under
+`boundary: direct` the declaration is inert -- agents run `git` themselves
+there -- and nothing of the capability happens; you may keep the key when
+switching modes. Under `bubblewrap`, a phase not named in `phases` gets
+nothing either. `wfc plan` and `wfc run` show this per phase:
+
+[source,text]
+----
+git_read by phase (Consumer Config; pinned in the execution envelope):
+  broad_review: git_read: active (tools: context, diff, log, show_commit, read_file, list_tree, blame, list_tags); Claude launch-profile variant: without --safe-mode, with --disable-slash-commands, CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 and CLAUDE_CODE_DISABLE_AUTO_MEMORY=1
+  implement: git_read: none (not named in git_read.phases)
+  ...
+git_read prerequisites (of the activated capability, not of WFC; checked for its active phases): a system python3 at /usr/bin/python3 in the view, Git 2.45 or later, a repository without alternates
+----
+
+Under `direct` the lines read `git_read: declared, inactive under direct`.
+
+*Host prerequisites -- of the activated capability, not of WFC.* A system
+`python3` at `/usr/bin/python3` (it runs the in-view relay), Git 2.45 or
+later (the first release with `--no-lazy-fetch`), and a repository that
+borrows no objects through alternates. They are checked only when some phase
+has the capability active -- not for an undeclared phase and not under
+`direct` -- by `wfc plan` (exit 2), by `wfc run` before authorization and at
+pre-launch (`refused_prelaunch`), and by the engine before each dispatch of
+an active phase (not started). Each refusal is named: `python3_unavailable`,
+`git_unavailable`, `git_too_old`, `alternates_present`.
+
+*What the agent gets.* The tools `context`, `diff` (between two
+revisions), `log`, `show_commit`, `read_file`, `list_tree`, `blame` and
+`list_tags`. A revision is `HOP_BASE`, `RUN_BASELINE`, 7 to 64 hexadecimal
+characters of a commit ID or `tag:<name>`; only the Hop's base commit and its
+ancestors are readable -- no other branch, no remote-tracking ref, no stash,
+reflog or object by ID. Every answer names the repository, the full commit
+IDs and the paths it read. The Hop's context gains four lines --
+`git_read=active`, `git_read_server=wfc_git`, `git_read_tools=...` and
+`run_baseline=<full commit ID>` -- and nothing else of the prompt changes.
+
+*It reads no worktree state.* There is no `status` and no diff against the
+worktree: under `bubblewrap` a Worker's edits to file and creation grants
+exist only in the launcher's staging until the provider exits, so a
+host-side answer would be wrong. A Worker checks its own changes file by
+file instead -- it reads its current file in its view and the Hop-base
+content with `read_file` (revision `HOP_BASE`), and compares them. The
+Coordinator's post-Hop scope observation stays the enforcement, and the
+Worker's CommitIntent enumeration stays its duty.
+
+*Limits, fixed in code (no configuration).* An answer is at most 32,000
+characters and an error text 4,000, below the providers' documented result
+thresholds, and a cut answer says `truncated` with a paging hint; one Git
+process runs at most 15 s (the providers' own per-call timeout for the
+server is 20 s); a Hop gets at most 1,000 calls and 16 MiB of answers; a call
+names at most 32 paths and 16 KiB of path bytes.
+
+*What it does not protect.* It is *not a confidentiality boundary*: every
+commit and file content reachable from the Hop base is readable, as it is
+under `direct`. Content that must not reach an agent does not belong in the
+repository's history. It is not an enforcement of anything the agent does
+with what it reads; the provider's tool allow-list is a second gate, never
+the enforcement. What it does enforce is in the sidecar: no Git write (a
+read-only, network-less view of the Git directories for every Git process),
+no program from repository configuration or attributes, no network, no
+history outside the Hop base's ancestry.
+
+*The Claude launch profile with the capability.* Claude Code's
+`--safe-mode`, part of WFC's qualified Claude launch, disables every
+`--mcp-config` server (observed). An invocation with the active capability
+therefore runs a stated variant: `--safe-mode` omitted;
+`--disable-slash-commands` added; the environment gains
+`CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` and `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`
+(both names are reserved: neither your `WFC_CLAUDE_EXTRA_ENV_NAMES` nor a
+consumer declaration may supply them); every other flag stays,
+`--restricted`, `--strict-mcp-config`, the closed `--tools` set and the
+generated settings included. The variant is shown per phase by `wfc plan`
+and recorded in the call log's `start` line (`claude_profile: git_read`).
+Every other Claude invocation -- every phase without the capability, every
+`direct` Run, the authentication probe -- keeps the qualified launch,
+`--safe-mode` included, byte for byte. *Observed* (operator probes, one run
+per profile, outside WFC and outside any boundary, Claude Code `2.1.322`):
+under `--restricted` the planted project customizations (`CLAUDE.md`,
+skills, commands, agents, output styles) were not loaded in the qualified
+profile, in this variant, nor with `--safe-mode` simply dropped;
+`--safe-mode`'s only observed effects were suppressing the `--mcp-config`
+servers and one built-in agent; the variant started the server;
+`--disable-slash-commands` also removed the user-level skills and slash
+commands. So `--restricted`, not `--safe-mode`, kept them out, and the three
+replacement switches are *defence in depth*, not the observed reason.
+*Assumed, not observed:* that no other customization type is handled
+differently by `--restricted` and `--safe-mode`; that user-level
+`CLAUDE.md` and auto memory stay out (the documented effect of the two
+variables; nothing was planted); that settings-file hooks stay out because
+`--restricted` ignores settings files; and that all of this holds inside the
+WFC view. The live qualification re-checks it inside the view, a
+settings-hooks check included.
+
+*Start verification -- declared means delivered.* A Hop of an active phase
+counts only if the provider took the server into service, shown by the
+client's own `tools/list` request after the sidecar's `initialize` answer
+(a `tools_listed` line in the call log). Per provider: Codex is registered
+with `required=true` and fails before its model runs when the server cannot
+start (observed outside WFC); the non-zero exit then takes the existing
+transport-failure path, with a `git_read` diagnostic added. Claude continues
+without a server that failed (observed outside WFC); when it exits 0 and the
+call log has no `tools_listed` line, the Hop ends before the trusted commit
+and evidence with the named error `git_read_not_initialized`
+(link:{operator-docs}/operator_manual/ch07_diagnostics/02_failure_modes.adoc#git-read-not-initialized[the
+failure-mode entry]). The line shows that the client requested the tool
+list; it does not show that the tools reached the model or that the model
+could use them, and WFC claims nothing beyond it. A sidecar lost *after*
+that confirmation is a diagnostic: the agent gets tool errors and the Hop
+continues.
+
+*What the Run records.* Each invocation of an active phase starts its own
+sidecar just before the provider and stops it -- also after a failure, a
+timeout or an interruption -- before the trusted commit and the first
+evidence command; a path that calls no provider (a recovery branch, a
+pending-Hop completion) starts none. The Run's `git-read.jsonl`, beside
+`work-areas.json`, holds per invocation a `start` and a `stop` line written
+by the Coordinator and, between them, the sidecar's lines: each `call` with
+its tool, normalized arguments with resolved full commit IDs, outcome,
+answered bytes, answer digest and duration -- never repository content --
+and the `connect`, `initialize`, `tools_listed`, `budget_exhausted` and
+`exit` or `fatal` lines. The `stop` line says how the sidecar stopped, the
+counts, and the start verification's result (`confirmed`,
+`git_read_not_initialized`, `not_confirmed` after a non-zero exit,
+`adapter_raised`, `not_started`); the invocation's diagnostics repeat it in
+one line. A killed engine leaves every answered call and no `stop` line.
+`wfc archive` keeps `git-read.jsonl`; the socket, the relay and the MCP
+configuration in the provider channel are never archived.
+
+[[git-read-status]]
+*Status.* Implemented and tested deterministically (S3), with no live
+provider run yet: the operator's live qualification and the consumer
+qualification follow, and the minimum provider versions are recorded then.
+Until then, treat the provider-side behaviour above as observed outside WFC
+only.
+
 [[config-format-migration]]
 === Migrating a committed Consumer Config to format 2
 
