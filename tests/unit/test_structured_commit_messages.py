@@ -51,7 +51,7 @@ TRAILERS = (
 #: paragraph separators, NUL, and a lone surrogate that cannot be encoded.
 LINE_BREAKING = (
     "\n", "\r", "\r\n", "\n\n", "\x0b", "\x0c", "\x1c", "\x1e", "\x85",
-    " ", " ", "\x00", "\x1b", "\x7f", "\ud800",
+    "\u2028", "\u2029", "\x00", "\x1b", "\x7f", "\ud800",
 )
 
 
@@ -498,8 +498,10 @@ def test_the_proof_harness_history_reader_still_reads_subjects_with_trailers(rep
 
 def test_the_documentation_catalog_reads_the_suffix_and_ignores_the_trailers():
     """``scripts/wfc_doc_catalog.py`` parses ``git log`` subjects and bodies.
-    The suffix yields the WorkItem with its Hop, and a Hop commit whose
-    trailers name the WorkItem is not mistaken for a body-only mention."""
+    The suffix yields the WorkItem with its Hop (classified as the catalog's
+    existing ``split`` form; the catalog has no pinned form for the suffix),
+    and a Hop commit whose trailers name the WorkItem is not mistaken for a
+    body-only mention."""
 
     import importlib.util
 
@@ -512,8 +514,19 @@ def test_the_documentation_catalog_reads_the_suffix_and_ignores_the_trailers():
         "docs(review): record broad review", work_item_id="WI-STRUCTURED-COMMIT-002", hop_id="H002",
     )
 
-    assert [(t["work_item"], t["hop"]) for t in catalog.subject_tokens(message.subject)] == [
-        ("WI-STRUCTURED-COMMIT-002", "H002"),
+    assert [
+        (t["work_item"], t["hop"], t["form"]) for t in catalog.subject_tokens(message.subject)
+    ] == [
+        ("WI-STRUCTURED-COMMIT-002", "H002", "split"),
     ]
-    commit = {"sha": "a" * 40, "subject": message.subject, "body": message.text.split("\n\n", 1)[1]}
+    # Known limit of that form, recorded in the FTR: a second Hop-shaped
+    # token in the semantic text leaves the catalog the WorkItem only.
+    second_hop = compose(
+        "fix: handle the H123 case", work_item_id="WI-STRUCTURED-COMMIT-002", hop_id="H002",
+    )
+    assert second_hop.subject == "fix: handle the H123 case [WI-STRUCTURED-COMMIT-002/H002]"
+    assert catalog.subject_tokens(second_hop.subject) == [
+        {"work_item": "WI-STRUCTURED-COMMIT-002", "hop": None, "form": "workitem_only"},
+    ]
+    commit ={"sha": "a" * 40, "subject": message.subject, "body": message.text.split("\n\n", 1)[1]}
     assert catalog.body_mentions([commit], "WI-STRUCTURED-COMMIT-002") == []
