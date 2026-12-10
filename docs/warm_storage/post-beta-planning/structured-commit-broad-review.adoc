@@ -1,0 +1,174 @@
+= Structured commit messages: independent broad review
+:toc:
+:toclevels: 2
+
+This record holds every independent broad-review pass over the candidate of
+link:../../backlog/FTR-WFC-STRUCTURED-COMMIT-MESSAGES.adoc[FTR-WFC-STRUCTURED-COMMIT-MESSAGES].
+Later passes are added above earlier ones; earlier passes are kept unedited
+apart from the `(current)` marker, which moves to the newest pass. The broad
+review of the predecessor Run (`wfc-structured-commit-002`) returned
+`changes_required` without a CommitIntent, so its text and Findings were never
+recorded; nothing of it is reproduced or relied on here.
+
+[[pass-h002]]
+== Pass H002 -- `RUN-e0506f4d…` (current)
+
+Status:: *ACCEPT.* No blocking Finding. The Coordinator composes every Hop
+commit message from the agent's unchanged `CommitIntent.subject` and its own
+data. Both trusted commit paths share the message writing and the complete
+message observation. Recovery, the Hop Journal, Commission adoption and the
+history readers keep working, and trailer forgery is ruled out by
+construction and covered by tests. The order trusted commit / Evidence /
+routing, commit authority and the Hop lifecycle are unchanged. I checked these
+claims in the code at base HEAD, not from the Workers' accounts. One deviation
+from the task text remains open for the maintainer and is recorded without
+being decided (observation O1). It does not block, because the candidate
+states it with its options and closing it needs out-of-scope files and a
+versioned public-surface change.
+WorkItem:: `WI-STRUCTURED-COMMIT-003`
+Run / Hop:: `RUN-e0506f4d6e404c6aa4ea2c02a0b060ec` / `H002` (`broad_review`,
+independent reviewer, gate, blocking-only, `finding_authority: resolve`). No
+Finding is projected into this Run. This pass opens none and disposes none.
+Invocation:: `INV-da87d2c4af0947aebe544906932ca8b3`.
+Reviewed product:: the whole candidate at base HEAD `77992c60` against the
+pre-candidate baseline `e2ba4b64`: the `wfc-structured-commit-002`
+implementation `24fe7aed` (source, tests, documentation) plus the
+`wfc-structured-commit-003` H001 completion `77992c60` (FTR, `_open.adoc`,
+Operator Manual chapters 4 and 6, the structured-commit test file).
+Evidence:: Coordinator-trusted `lint`, `docs-render` and `task-check` run on
+this Hop's commit and are not claimed here. No Python was run agent-side; the
+review is by reading code, tests and documentation, and by tracing every Git
+message reader under `src/` and `scripts/`.
+
+=== 1. As-is inventory (FTR `verified-inventory`)
+
+Each claim was re-checked against the code:
+
+* `CommitIntent` is still `paths` + `subject`: `serialization.COMMIT_INTENT_REQUIRED_KEYS`,
+  `structured_result_schema` and `codex_adapter` are unchanged. There is no
+  `trusted_new_path_commit`. The second path is `bounded_path_commit`, and its
+  only callers are `lifecycle._do_commit` and the two `archive` call sites.
+  `trusted_commit` is called only from `vertical.run_one_hop`.
+* The commit-message readers listed are complete: `lifecycle._try_adopt_commit`
+  (`%s`), `operator._summary` and `proof_harness._git_facts` (`%s`), the
+  archive's three lookups (`%H` by path), `vertical._subject_anomalies` (`%s`),
+  and `scripts/wfc_doc_catalog.py` (`%s`/`%b`). The only `%B` reader is the new
+  `git_facts._observed_message`, and no source module reads a trailer.
+* The remaining Coordinator commit sites match the FTR: the `wfc init`
+  bootstrap commit (`frontdoor/init.py:89`) and the preservation commit
+  (`commit-tree`, `wfc preserve: ...`). Both stay unchanged, and the FTR
+  states why.
+* `requested_route` is unconstrained text at parse time (only the provider
+  output schema restricts it) and is checked against the profile's routes
+  only after the commit (`reducer` `mechanical_preemption:unknown_route`). The
+  FTR's conclusion that it needs the single-line check holds.
+* The contract-v7 dependency is accurate: the v6 file name is pinned in
+  `implementation_identity.RESOURCE_DIGESTS`, `prompt.RESOURCE`,
+  `scripts/wfc_dist_audit.py` and `docs/developer_guide/ch04_release_management.adoc`.
+  The last two are outside `authorized_scope`.
+
+=== 2. Composition and forgery
+
+* `compose_hop_commit_message` runs exactly where the former
+  `commit_subject_error` check ran: after the repository, HEAD and submodule
+  checks and before path validation, staging and `before_mutation`. A refusal
+  therefore leaves the repository untouched, which is tested.
+* A subject with both bounded identity tokens is kept unchanged. Any other
+  subject gets ` [WORK_ITEM/HOP]`, and the composed subject must still pass
+  the unchanged `commit_subject_error`. The bracket and slash do not break the
+  token boundaries, so the suffix always satisfies the check.
+* Trailers cannot be forged. The subject and every trailer value pass
+  `_single_line_error`, which refuses CR/LF, every `Cc` character (including
+  NUL, VT, FF, the separators U+001C to U+001F, and NEL), U+2028/U+2029 and
+  lone surrogates. The message is always subject, blank line, trailer block,
+  so the subject is never the last paragraph and Git cannot read it as
+  trailers. The tests use Git's own `%(trailers)` parser on real commits,
+  including the trailer-shaped one-line subjects `wfc-hop: H999` and
+  `fix: x WFC-Hop: H999`.
+* Only the requested route is written. It comes from `result.requested_route`
+  (vertical.py), and an unknown route is still committed as *requested*
+  before the reducer's preemption, which is tested. No applied route exists
+  in any message or code path.
+* `--cleanup=verbatim` keeps repository `commit.cleanup`/`core.commentChar`
+  from rewriting `WFC-` lines, which is tested with `commentChar=W`. The
+  trusted environment already disables hooks, so no `prepare-commit-msg` can
+  alter the message.
+
+=== 3. Plan, observation, journal and recovery
+
+* `CommitPlan` gains `message`. `subject` is now the composed subject line,
+  and the only constructor outside tests is `commit_plan_for_intent`. The plan
+  handed to `before_mutation` equals the `%B` that then lands, which is tested
+  in both the vertical engine Hop and the direct call.
+* Observation compares the stripped `%B` with `message.text`. The composed
+  text has no leading or trailing whitespace by construction, so the
+  comparison is exact on both paths, and a mismatch is refused (tested for
+  both paths).
+* `commit_plan_to_data` adds a `message` key. `hop_journal_facts` keeps the
+  plan as an opaque mapping and `plan_hop_recovery` decides only from its
+  presence and `commit_observed` (K4). A journal written without `message`
+  produces identical decisions both with and without `commit_observed`,
+  through the real writer. A source-level test pins that neither recovery
+  function names a subject or message or asks Git for a format. No record
+  schema version changed, and the existing Runs and journals need no
+  migration.
+* `_subject_anomalies` still keys on the identity tokens of `%s` for every
+  commit in the Hop's range, so a composed commit never triggers `WFC-GIT-08`
+  (tested) and any other commit is diagnosed as before.
+
+=== 4. Coordinator commits and adoption
+
+`bounded_path_commit` uses `compose_coordinator_commit_message`. The subject
+is validated exactly as before, never suffixed, and kept byte for byte. The
+`WFC-Commit-Kind` trailer (`commission`, `evidence-archive`) is safe:
+`_try_adopt_commit` compares `%s`, paths and blob texts, and the archive
+re-run finds commits by path. Adoption of a pre-change bare-subject commit
+and of a trailered commit are both tested, and so is the refusal on a
+different subject. The existing lifecycle adoption test now also asserts
+the trailer on the adopted commit. The task's condition for adding the
+trailer ("provably cannot break adoption or any existing test") is met.
+
+=== 5. Documentation
+
+The Git policy section `commit-messages`, the Operator Manual's admission
+text, the conventions table (`commit-message-conventions`), commissioning,
+archive, failure matrix, the recovery examples and the worked example, the
+Technical Model section and the FTR-WFC-COMMIT-INTENT-BODY note all describe
+the implemented behaviour. In particular they cover the legacy subject kept
+unchanged, the suffix, the four trailers, requested-only routing,
+`--cleanup=verbatim`, the `%B` observation and the plan's `message`. The
+operator and integration conventions are documentation only; no code creates
+or checks them. The Agent Skill edit only rewords the commit-mechanics bullet
+in `references/commission.md`; its budget and digest tests passed at
+`24fe7aed`. The FTR status stays *proposed*. The new cross-references (anchors
+`successor-verification`, `commit-message-conventions`, and the
+`{operator-docs}` and `{tech-docs}` attributes) resolve in their files.
+
+=== 6. Non-blocking observations
+
+O1 -- agents are not told to omit the identity suffix (maintainer decision)::
+The task asks that agents be told to omit the suffix. The only Worker-facing
+text that states the convention is the operating contract v6. It is a
+Coordinator-level rule that prevails over task and skill text, and it still
+asks for a subject that contains both IDs. A v7 contract needs
+`scripts/wfc_dist_audit.py` and the Developer Guide release chapter, both
+outside this Commission's scope, and it is a versioned public-surface change.
+The candidate did not decide this silently. The FTR `open-decision` states
+options A (keep v6) and B (issue v7), and the behaviour is correct under
+both: legacy subjects are kept and the suffix covers every other subject. The
+maintainer should choose A or B when accepting the design. Under A, the task's
+"omit the suffix" wording is not met by agent prompts, only by the skill text
+for task authors.
+O2 -- subject validation is slightly stricter than before::
+Tabs and other control characters in a subject were accepted by
+`commit_subject_error` and are now refused before staging. This is intended
+and documented in the admission text and the failure matrix. Its only effect
+is a refused commit for a subject that was never meant to contain them.
+O3 -- catalog form for the suffix::
+`scripts/wfc_doc_catalog.py` classifies `[WI/HOP]` as its `split` form, or as
+`workitem_only` when the semantic text has a second Hop-shaped token. This is
+recorded in the FTR and pinned by a test. A dedicated form would be a
+`scripts/` change outside scope and is not needed for correctness.
+O4 -- cosmetic::
+`tests/unit/test_structured_commit_messages.py` has `commit ={...}` (missing
+space). The `lint` gate selects only `F` rules, so this does not affect it.
