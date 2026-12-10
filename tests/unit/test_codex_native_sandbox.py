@@ -134,9 +134,12 @@ def test_no_configuration_surface_carries_a_sandbox_choice():
     S6 added the resolved development declaration, which carries none
     either, and whose parser refuses any key it does not know. S2 of
     FTR-WFC-ANTHROPIC-API-ADAPTER added the billing path, ``access`` and its
-    cap, which carry no sandbox choice either."""
+    cap, which carry no sandbox choice either. S3 of FTR-WFC-GIT-READ-MCP-SIDECAR
+    added the optional ``git_read`` endpoint, which names a read-only Git sidecar
+    socket and carries no sandbox choice either."""
     assert {field.name for field in dataclasses.fields(CodexCliAdapter)} == {
-        "result_directory", "model", "reasoning_effort", "executable", "boundary", "development"}
+        "result_directory", "model", "reasoning_effort", "executable", "boundary", "development",
+        "git_read"}
     assert {field.name for field in dataclasses.fields(ExecutionBinding)} == {
         "adapter", "model", "reasoning", "access", "max_budget_usd"}
     assert not any("sandbox" in field.name for field in dataclasses.fields(BoundaryGrant))
