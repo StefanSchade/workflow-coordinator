@@ -886,6 +886,11 @@ def test_fresh_commission_commit_contains_exactly_the_expected_leaves(repository
     assert result.classification == "awaiting_human"
     subject = git(repository, "show", "-s", "--format=%s", "HEAD")
     assert "bp4-smoke" in subject and "WI-BP4-SMOKE" in subject
+    # FTR-WFC-STRUCTURED-COMMIT-MESSAGES: the subject is unchanged and the
+    # one Coordinator trailer names the commit's kind.
+    assert git(repository, "show", "-s", "--format=%B", "HEAD") == (
+        f"{subject}\n\nWFC-Commit-Kind: {L.COMMISSION_COMMIT_KIND}"
+    )
     changed = git(repository, "diff", "--name-only", "HEAD~1..HEAD").splitlines()
     assert "request.yaml" in "\n".join(changed) or any(p.endswith("request.yaml") for p in changed)
     assert any(p.endswith("work-item.yaml") for p in changed)
@@ -954,6 +959,11 @@ def test_resume_adopts_a_matching_commit_left_by_a_crash_after_commit(repository
     log = git(repository, "log", "--oneline").splitlines()
     subjects = [line for line in log if "commission" in line]
     assert len(subjects) == 1, "adoption must never create a second commit"
+    # The adopted commit carries the WFC-Commit-Kind trailer: adoption keys
+    # on the subject line only, so the trailer cannot defeat it.
+    assert git(
+        repository, "show", "-s", "--format=%(trailers:key=WFC-Commit-Kind,valueonly)", committed_head,
+    ) == L.COMMISSION_COMMIT_KIND
 
     argv = rebuilt.latest(("launch_intent",)).data["argv"]
     envelope = Path(argv[argv.index("--execution-bindings") + 1]).read_bytes()

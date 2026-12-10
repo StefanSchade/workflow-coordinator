@@ -2721,6 +2721,14 @@ output.write_text(json.dumps({"schema_version":1,"run_id":fact("run_id"),"hop_id
     assert summary["run_status"] == "completed" and summary["hop_used"] == 2
     assert [hop["hop_id"] for hop in summary["hops"]] == ["H001", "H002"]
     assert len(summary["commits"]) == 1 and summary["changed_paths"] == ["PROOF.md"]
+    # FTR-WFC-STRUCTURED-COMMIT-MESSAGES: the operator's history reader still
+    # reports the subject line alone although the commit now carries the
+    # Coordinator trailers -- here H001's *requested* route ``verify``.
+    assert summary["commits"][0]["subject"] == "docs(workflow): WI-OP H001 fixture"
+    assert git(
+        repository, "show", "-s", "--format=%(trailers:key=WFC-Requested-Route,valueonly)",
+        summary["commits"][0]["hash"],
+    ) == "verify"
     assert summary["hops"][1]["actual_commits"] == [] and summary["hops"][1]["changed_paths"] == []
     assert summary["baseline_head"] != summary["final_head"] == summary["current_head"]
     assert len(summary["execution_evidence"]) == 2

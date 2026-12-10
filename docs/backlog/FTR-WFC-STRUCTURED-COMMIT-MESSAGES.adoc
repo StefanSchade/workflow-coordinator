@@ -1,9 +1,9 @@
 = FTR-WFC-STRUCTURED-COMMIT-MESSAGES -- Deterministically Generated Commit Messages From Authoritative Coordinator Data
 
 Type:: future technical record -- backlog candidate
-Status:: *taken up, proposed design; not accepted.* Recorded 2026-12-09 as an independent candidate; taken up on the maintainer's instruction of 2026-12-10 (own line `epic/structured-commit-messages`, one `robust@v1` Commission for design and implementation, stop at maintainer acceptance before any main integration). It is *not* part of, and does not extend, the Git Read MCP Sidecar epic, which is paused.
+Status:: *taken up, implemented, design proposed; not accepted.* Recorded 2026-12-09 as an independent candidate; taken up on the maintainer's instruction of 2026-12-10 (own line `epic/structured-commit-messages`, one `robust@v1` Commission for design and implementation, stop at maintainer acceptance before any main integration). Implemented by Commission `wfc-structured-commit-002` (`WI-STRUCTURED-COMMIT-002`, H001); see <<verified-inventory>> and <<design>>. It is *not* part of, and does not extend, the Git Read MCP Sidecar epic, which is paused.
 Current controlling source:: This record; see link:_open.adoc[the active-work manifest] for its current card.
-Next action:: Commission `wfc-structured-commit-002` (design and implementation together, as the as-is inventory below confirmed a compact scope).
+Next action:: Independent broad and focused review of the `wfc-structured-commit-002` candidate, then the maintainer's acceptance of the design (including the open option in <<open-decision>>); no main integration before that.
 Not authorized here:: Any rewrite, amendment or relabelling of existing commit history (see link:../ai_info/git_policy.adoc[the Git policy]); any change of commit authority, the Hop lifecycle or the order of trusted commit, Evidence and routing; any new orchestration mechanism; any domain-model field added only to carry an epic identity; any main integration, Runtime promotion, push, tag or release without separate approval.
 Date:: 2026-12-09
 Related:: link:FTR-WFC-COMMIT-INTENT-BODY.adoc[FTR-WFC-COMMIT-INTENT-BODY] (an optional multiline body for `CommitIntent`: the schema question this candidate would meet), link:FTR-WFC-COMMIT-INTENT-ENUMERATION.adoc[FTR-WFC-COMMIT-INTENT-ENUMERATION], link:TECH-DEBT-WFC-LEGACY-COMMIT-MECHANICS.adoc[legacy commit mechanics].
@@ -64,3 +64,150 @@ No rewriting or relabelling of existing history; no change to what an agent may 
 == Acceptance (proposed)
 
 Every Hop commit carries the identity in the subject and the four trailers, composed by the Coordinator; legacy-shaped agent subjects still pass and gain trailers; forged trailers are refused; Commission and archive commits stay adoptable and unchanged in subject; recovery, the Hop Journal and existing Runs are unaffected; requested and applied routes are never conflated; history is untouched; all gates pass.
+
+[[verified-inventory]]
+== Verified inventory (Commission `wfc-structured-commit-002`, H001, base `e2ba4b64`)
+
+The operator inventory above was re-read against the code. It holds, with
+these corrections and additions:
+
+* *There is no `trusted_new_path_commit`.* The second trusted commit path is
+  `git_facts.bounded_path_commit` (new leaf files only). It never serves a Hop:
+  its only callers are the Commission commit (`frontdoor.lifecycle._do_commit`)
+  and the evidence archive (`frontdoor.archive`, twice). `trusted_commit`,
+  called only by `vertical.run_one_hop`, is the one Hop commit path.
+* Both paths committed with `git commit --no-verify -m SUBJECT --` and
+  compared only `git show -s --format=%s` with the intended subject. Nothing
+  read the complete message.
+* *The requested route is agent text at commit time.* `requested_route` is
+  parsed as an arbitrary string (`serialization`); only a real provider's
+  output schema restricts it to the permitted routes, and the reducer's
+  `mechanical_preemption:unknown_route` stop comes after the commit. A trailer
+  carrying it therefore needs the same single-line check as the subject.
+* `vertical._subject_anomalies` (`WFC-GIT-08`) reads `%s` of *every* commit
+  in the Hop's range, so it also covers agent-authored commits, which are
+  refused anyway.
+* Readers of commit messages: `lifecycle._try_adopt_commit` (Commission retry
+  adoption, `%s`, plus paths and blob contents), `operator._summary` and
+  `proof_harness._git_facts` (`%s`), the archive's no-op lookup (`%H` by path)
+  and `_subject_anomalies` (`%s`). None reads `%B` or a trailer, so a trailer
+  block below the subject changes none of them.
+* The Hop Journal stores `commit_plan` as an opaque mapping
+  (`hop_journal_facts`); `plan_hop_recovery` decides only from its presence
+  and the `commit_observed` record (K4) and never reads a subject.
+* The preservation commit (`preserve_candidate`) is made with
+  `git commit-tree` onto a `refs/wfc/preserved/` ref with the fixed message
+  `wfc preserve: non-authoritative candidate capture for RUN ...`; it is no
+  branch commit and goes through neither trusted path.
+* A repository's own `commit.cleanup` and `core.commentChar` settings apply to
+  `git commit -m`; with a comment character of `W` the `strip` cleanup would
+  delete every `WFC-` line. The trusted environment removes only inherited
+  `GIT_*` variables, not repository configuration.
+* *Where agents are told the subject convention.* The agent operating
+  contract v6 (`resources/agent_operating_contract_v6.txt`) states that a
+  `CommitIntent` proposes "a Conventional-Commit-compatible subject containing
+  the projected WorkItem ID and Hop ID". The contract is versioned and
+  digest-pinned (`prompt.py`, `implementation_identity.RESOURCE_DIGESTS`, the
+  wheel allow-list in the Developer Guide's release chapter, and the legacy
+  byte tests of every earlier version). No other prompt text names the
+  convention; the Agent Skill's `references/commission.md` did, for task
+  authors.
+* No epic identity is modelled; none is introduced.
+
+[[design]]
+== Design as implemented (proposed until the maintainer accepts it)
+
+. *No schema change.* `CommitIntent` stays `paths` + `subject`; the strict
+  result schema, its parser and both adapters' output schemas are unchanged.
+. *Composition* (`git_facts.compose_hop_commit_message`). The agent's subject
+  is validated as one trimmed line -- besides CR and LF, every control
+  character (Unicode category `Cc`, which includes NUL, VT, FF, the file
+  separators and NEL), the Unicode line and paragraph separators and
+  unencodable text (a lone surrogate) are refused -- and as
+  Conventional-Commit-compatible. A subject that already contains both
+  identity tokens (the existing bounded-token rule) is kept unchanged;
+  otherwise `[WORK_ITEM/HOP]` is appended after one space. The composed
+  subject must pass the
+  unchanged `commit_subject_error`. The result is a `CommitMessage`: the
+  subject, then one blank line, then the trailer block; its docstring marks
+  where a separately validated body paragraph of FTR-WFC-COMMIT-INTENT-BODY
+  would go (between the two, the trailer block staying last). No body is
+  implemented.
+. *Trailers*, in this order, all from Coordinator data: `WFC-Work-Item` (the
+  Run's WorkItem), `WFC-Hop` (the Hop ID), `WFC-Phase` (the Run's current
+  phase), `WFC-Requested-Route` (the result's requested route). Every value
+  passes the same single-line check; a value that fails it refuses the commit
+  before anything is staged, like a malformed subject. No applied route is
+  written: it does not exist before the commit, the Evidence and routing,
+  whose order is unchanged.
+. *Forgery.* Git reads trailers only from the last paragraph and never from
+  the first (the subject), and every agent-influenced value is one line, so
+  agent text can neither add a trailer nor end or continue one. Trailer-shaped
+  text inside a subject (`fix: x WFC-Hop: H999`, or `wfc-hop: H999`, which
+  passes the Conventional shape) stays subject text; tests confirm that Git's
+  own trailer parser reports only the Coordinator's values. The visible
+  subject remains agent-written text, as before; the trailers are the
+  machine-readable identity.
+. *Writing and observation*, shared by both paths:
+  `git commit --no-verify --cleanup=verbatim -m MESSAGE --`, then the
+  post-commit observation requires
+  the complete message (`%B`) to equal the composed one. `--cleanup=verbatim`
+  keeps a repository's cleanup settings from rewriting a composed line.
+. *Plan.* `CommitPlan` gains `message`; `subject` is now the composed subject
+  line. The journal record (`commit_plan_to_data`) gains the `message` key.
+  The plan is still opaque to every reader, so journals written before this
+  change are read and decided exactly as before (tested); the record schema
+  version is unchanged.
+. *`_subject_anomalies`* still keys on the identity tokens of each observed
+  subject; for the trusted commit that is the composed subject, which always
+  passes, and agent-authored commits are diagnosed as before.
+. *Coordinator commits* (`compose_coordinator_commit_message`, used by
+  `bounded_path_commit`): the subject is validated exactly as before
+  (`commit_subject_error`, no suffix) and never changed, so the Commission
+  retry keeps adopting by exact subject. The callers add one trailer,
+  `WFC-Commit-Kind: commission` or `WFC-Commit-Kind: evidence-archive`. This
+  is safe by the inventory above: adoption and every other reader use `%s`,
+  `%H` or paths, never the message body; a Commission commit made before this
+  change (no trailer) is still adopted (tested). The preservation commit is
+  left unchanged: it is not a trusted-path commit, it lives on a non-branch
+  ref, and changing it would touch the deliberately additive BP4b seam for no
+  reader's benefit.
+. *Operator, Commission-preparation and integration commits*: documented only,
+  in link:../ai_info/git_policy.adoc#commit-messages[the Git policy] and the
+  Operator Manual's commit message conventions (a parenthesized
+  `(operator ...)` marker, no identity suffix and no `WFC-` trailer for hand
+  commits; Git's merge subject with a summary for integration). No code
+  creates or checks them.
+. *Agent guidance.* The operating contract v6 is unchanged (see
+  <<open-decision>>); the Agent Skill's commission reference now tells task
+  authors that the Coordinator appends the identity and writes the trailers,
+  and that a subject already naming both stays unchanged, within the skill
+  word budget. The Operator Manual (CommitIntent admission, conventions,
+  commissioning, archive, failure matrix, worked example) and the Technical
+  Model describe the composed message.
+. *Unchanged*: commit authority, the Hop lifecycle, the order trusted commit /
+  Evidence / routing, the Execution Boundary, recovery decisions, existing
+  Runs and journals, and all history.
+
+[[open-decision]]
+== Open decision for the maintainer: telling agents to omit the identity
+
+The task asked that agents be told to omit the identity suffix. The only text
+that tells Workers the subject convention is the agent operating contract v6,
+which asks for a subject *containing* both IDs and, as a Coordinator-level
+rule, prevails over any task or skill text. Its wording stays true under this
+design (such a subject is the kept legacy shape), so this Commission left it
+unchanged rather than add a contradicting instruction elsewhere. The options:
+
+A. *Keep v6* (current state). Agents keep writing the identity themselves;
+   the visible subject grammar may still vary between Runs, but every commit
+   carries the identity and the four trailers, and the suffix covers any
+   subject without it.
+B. *Issue contract v7* whose `CommitIntent` sentence asks for a semantic
+   subject only and states that the Coordinator adds identity and trailers.
+   This is a versioned public-surface change: a new resource and reviewed
+   digest, `implementation_identity.RESOURCE_DIGESTS`, the legacy-v6 byte
+   test, the wheel allow-list and the Developer Guide's release chapter
+   (outside this Commission's scope). It gives one uniform subject grammar.
+
+No other schema, compatibility or recovery decision was needed.

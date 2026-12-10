@@ -48,19 +48,37 @@ Finding identity versus authorized disposition.
 only write path. Its own docstring states the intent; the code enforces it:
 repository identity must match, configured external clean/process filters are
 refused, HEAD must equal the expected base, submodules must be resolved, and the
-commit subject must pass `commit_subject_error` -- one non-empty line,
-Conventional-Commit-compatible, containing the WorkItem ID and Hop ID as
-separately bounded tokens. `CommitIntent.paths` are normalized, deduplicated and
+commit message is composed by `compose_hop_commit_message`. The agent's
+`CommitIntent.subject` is only the semantic part: one trimmed line without any
+control or line-separator character, Conventional-Commit-compatible. A subject
+that already contains the WorkItem ID and Hop ID as separately bounded tokens
+(the legacy shape) is kept unchanged; any other gets the fixed suffix
+`[WORK_ITEM/HOP]`, so the composed subject always passes `commit_subject_error`.
+One trailer block follows after a blank line, with Coordinator-held values only:
+`WFC-Work-Item`, `WFC-Hop`, `WFC-Phase` (the Run's current phase) and
+`WFC-Requested-Route` (the agent's *requested* route; the applied route exists
+only after the commit, the Evidence and routing, so no commit carries it). Every
+trailer value must also be one line, so the agent-chosen route cannot add a
+trailer; Git never reads the subject paragraph as trailers.
+`CommitIntent.paths` are normalized, deduplicated and
 required to lie inside the phase's authorized scope; the actual changed-worktree
 set must equal them exactly, with both unexpected dirty paths and
 intent-without-mutation rejected. Staging is an explicit pathspec, the commit
-uses `--no-verify`, and the post-commit observation must show exactly one commit
-whose changed paths and subject match the intent, or the whole thing is an error.
+uses `--no-verify` and `--cleanup=verbatim` (so no repository message-cleanup
+setting rewrites a composed line), and the post-commit observation must show
+exactly one commit whose changed paths match the intent and whose complete
+message (`%B`) equals the composed one, or the whole thing is an error.
+`bounded_path_commit`, the Coordinator's own commit path outside a Hop (the
+Commission commit and the evidence archive), shares the message writing and
+observation but composes with `compose_coordinator_commit_message`: its subject
+is validated exactly as before and never changed, and it carries only one
+`WFC-Commit-Kind` trailer (`commission`, `evidence-archive`). Design and
+verification: link:{tech-docs}/backlog/FTR-WFC-STRUCTURED-COMMIT-MESSAGES.adoc[FTR-WFC-STRUCTURED-COMMIT-MESSAGES].
 
 Between the last pre-staging check and the first mutating command,
 `trusted_commit` calls its optional `before_mutation` hook with a read-only
-`CommitPlan`: the subject, the base HEAD and the already validated intent
-paths. The hook receives no authority and gates nothing -- the checks before it
+`CommitPlan`: the composed subject and complete message, the base HEAD and the
+already validated intent paths. The hook receives no authority and gates nothing -- the checks before it
 and the staging after it are unchanged -- but anything it raises leaves the
 repository untouched, which is what makes it the one place a write-ahead record
 of a commit can become durable while it is still true that no commit exists.
@@ -71,7 +89,9 @@ decision K4). The per-path mode, SHA-256 and byte count it used to compute --
 content identity for an adoption K4 forbids and no code implements -- were
 removed with `WI-WFC-EVIDENCE-RECOVERY-FIXES-002` (feature review N4); a
 journal written in that earlier format still reads, because `commit_plan` is
-projected as an opaque mapping and never parsed.
+projected as an opaque mapping and never parsed. For the same reason a plan
+recorded before the composed `message` field existed needs no migration: no
+recovery path reads, parses or compares a plan's subject or message.
 
 `vertical.py` additionally refuses a `CommitIntent` whose phase lacks *both*
 `edit` and `commit`, and refuses one paired with a disposition that may not

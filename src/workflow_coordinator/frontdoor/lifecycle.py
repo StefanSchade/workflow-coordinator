@@ -126,6 +126,9 @@ DEFAULT_CONFIG_PATH = ".wfc/config.yaml"
 DEFAULT_EXECUTABLE = "codex"
 DEFAULT_HOP_TIMEOUT_SECONDS = 14400.0
 MAX_LAUNCH_ATTEMPTS = 3
+#: The ``WFC-Commit-Kind`` trailer value of the Commission commit; its
+#: subject is unchanged (``feat(commission): commission ID for WORK_ITEM``).
+COMMISSION_COMMIT_KIND = "commission"
 
 
 def _default_engine_command() -> tuple[str, ...]:
@@ -934,9 +937,14 @@ def _do_commit(repository: Path, checkout_dir: Path, journal: Journal, authorize
         _reconcile_stray_staged_state(repository, base_head, expected_texts)
         intent = NewPathCommitIntent(paths=all_paths, subject=subject)
         try:
+            # The subject stays exactly ``subject``: ``_try_adopt_commit``
+            # adopts a crashed attempt's commit by that subject, its paths
+            # and contents. The ``WFC-Commit-Kind`` trailer is below the
+            # subject line and takes no part in adoption.
             committed = bounded_path_commit(
                 repository, expected_repository=repository, base_head=base_head, allowed_paths=all_paths,
                 intent=intent, work_item_id=request.work_item_id, hop_id=request.commission_id,
+                commit_kind=COMMISSION_COMMIT_KIND,
             )
         except TrustedCommitError as error:
             raise LifecycleError(f"Commission commit refused: {error}", classification="refused_prelaunch") from error

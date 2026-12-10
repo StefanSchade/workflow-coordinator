@@ -943,12 +943,12 @@ if git -C {checkout} rev-parse HEAD >/dev/null 2>&1; then exit 24; fi
             allowed_paths=('docs/reviews/broad.adoc',),
             intent=CommitIntent(('docs/reviews/broad.adoc', 'docs/reviews/unauthorized-new.adoc'),
                                 'docs(review): WI-1 H004 broad re-review'),
-            work_item_id='WI-1', hop_id='H004',
+            work_item_id='WI-1', hop_id='H004', phase='broad_review', requested_route='accept',
         )
     committed = trusted_commit(
         checkout, expected_repository=checkout, base_head=base, allowed_paths=('docs/reviews/broad.adoc',),
         intent=CommitIntent(('docs/reviews/broad.adoc',), 'docs(review): WI-1 H004 broad re-review'),
-        work_item_id='WI-1', hop_id='H004',
+        work_item_id='WI-1', hop_id='H004', phase='broad_review', requested_route='accept',
     )
     assert committed.delta.changed_paths == ('docs/reviews/broad.adoc',)
     assert _git(checkout, 'show', '--name-only', '--format=', 'HEAD') == 'docs/reviews/broad.adoc'
@@ -1210,11 +1210,12 @@ printf stray > new-top.txt
         trusted_commit(
             checkout, expected_repository=checkout, base_head=base, allowed_paths=allowed,
             intent=CommitIntent((*allowed, 'docs/reviews/stray.adoc'), 'feat(game): WI-1 H001 create files'),
-            work_item_id='WI-1', hop_id='H001',
+            work_item_id='WI-1', hop_id='H001', phase='implement', requested_route='done',
         )
     committed = trusted_commit(
         checkout, expected_repository=checkout, base_head=base, allowed_paths=allowed,
         intent=CommitIntent(allowed, 'feat(game): WI-1 H001 create files'), work_item_id='WI-1', hop_id='H001',
+        phase='implement', requested_route='done',
     )
     assert set(committed.delta.changed_paths) == set(allowed)
     assert sorted(_git(checkout, 'show', '--name-only', '--format=', 'HEAD').splitlines()) == sorted(allowed)

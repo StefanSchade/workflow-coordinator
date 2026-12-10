@@ -140,7 +140,7 @@ def test_escape_or_ambiguous_intent_path_fails_before_staging(repository: Path, 
     intent = CommitIntent((path,), "fix(workflow): WI-1 H001 bounded change")
     (repository / "src" / "a.py").write_text("after\n", encoding="utf-8")
     with pytest.raises(TrustedCommitError):
-        trusted_commit(repository, expected_repository=repository, base_head=base, allowed_paths=("src",), intent=intent, work_item_id="WI-1", hop_id="H001")
+        trusted_commit(repository, expected_repository=repository, base_head=base, allowed_paths=("src",), intent=intent, work_item_id="WI-1", hop_id="H001", phase="work", requested_route="done")
     assert git(repository, "rev-parse", "HEAD") == base
     assert git(repository, "diff", "--cached", "--name-only") == ""
 
@@ -149,21 +149,29 @@ def test_duplicate_intent_paths_fail_before_staging(repository: Path):
     base = git(repository, "rev-parse", "HEAD")
     (repository / "src" / "a.py").write_text("after\n", encoding="utf-8")
     with pytest.raises(TrustedCommitError, match="duplicate"):
-        trusted_commit(repository, expected_repository=repository, base_head=base, allowed_paths=("src",), intent=CommitIntent(("src/a.py", "src/a.py"), "fix(workflow): WI-1 H001 bounded change"), work_item_id="WI-1", hop_id="H001")
+        trusted_commit(repository, expected_repository=repository, base_head=base, allowed_paths=("src",), intent=CommitIntent(("src/a.py", "src/a.py"), "fix(workflow): WI-1 H001 bounded change"), work_item_id="WI-1", hop_id="H001", phase="work", requested_route="done")
     assert git(repository, "diff", "--cached", "--name-only") == ""
 
 
 @pytest.mark.parametrize(
     "subject",
-    ["", "fix(workflow): missing identity", "not conventional: WI-1 H001 change"],
+    [
+        "",
+        "not conventional: WI-1 H001 change",
+        # A subject without the identity is no longer refused: the
+        # Coordinator appends ``[WI-1/H001]`` (test_structured_commit_messages).
+        # Multi-line or otherwise line-breaking text still is.
+        "fix(workflow): WI-1 H001 change\n\nWFC-Hop: H999",
+        "fix(workflow): WI-1 H001 change\x0bWFC-Hop: H999",
+    ],
 )
 def test_out_of_scope_and_invalid_subject_fail_before_git_mutation(repository: Path, subject: str):
     base = git(repository, "rev-parse", "HEAD")
     (repository / "src" / "a.py").write_text("after\n", encoding="utf-8")
     with pytest.raises(TrustedCommitError, match="outside authorized scope"):
-        trusted_commit(repository, expected_repository=repository, base_head=base, allowed_paths=("docs",), intent=CommitIntent(("src/a.py",), "fix(workflow): WI-1 H001 bounded change"), work_item_id="WI-1", hop_id="H001")
+        trusted_commit(repository, expected_repository=repository, base_head=base, allowed_paths=("docs",), intent=CommitIntent(("src/a.py",), "fix(workflow): WI-1 H001 bounded change"), work_item_id="WI-1", hop_id="H001", phase="work", requested_route="done")
     with pytest.raises(TrustedCommitError):
-        trusted_commit(repository, expected_repository=repository, base_head=base, allowed_paths=("src",), intent=CommitIntent(("src/a.py",), subject), work_item_id="WI-1", hop_id="H001")
+        trusted_commit(repository, expected_repository=repository, base_head=base, allowed_paths=("src",), intent=CommitIntent(("src/a.py",), subject), work_item_id="WI-1", hop_id="H001", phase="work", requested_route="done")
     assert git(repository, "rev-parse", "HEAD") == base
     assert git(repository, "diff", "--cached", "--name-only") == ""
 
@@ -174,7 +182,7 @@ def test_explicit_new_authorized_file_is_committed_and_clean(repository: Path):
     committed = trusted_commit(
         repository, expected_repository=repository, base_head=base, allowed_paths=("src",),
         intent=CommitIntent(("src/new.py",), "feat(workflow): WI-1 H001 add file"),
-        work_item_id="WI-1", hop_id="H001",
+        work_item_id="WI-1", hop_id="H001", phase="work", requested_route="done",
     )
     assert committed.commit == git(repository, "rev-parse", "HEAD")
     assert committed.delta.changed_paths == ("src/new.py",)
@@ -185,11 +193,11 @@ def test_head_and_registered_repository_preconditions_refuse_before_commit(repos
     base = git(repository, "rev-parse", "HEAD")
     (repository / "src" / "a.py").write_text("after\n", encoding="utf-8")
     with pytest.raises(TrustedCommitError, match="repository identity mismatch"):
-        trusted_commit(repository, expected_repository=tmp_path / "other", base_head=base, allowed_paths=("src",), intent=CommitIntent(("src/a.py",), "fix(workflow): WI-1 H001 change"), work_item_id="WI-1", hop_id="H001")
+        trusted_commit(repository, expected_repository=tmp_path / "other", base_head=base, allowed_paths=("src",), intent=CommitIntent(("src/a.py",), "fix(workflow): WI-1 H001 change"), work_item_id="WI-1", hop_id="H001", phase="work", requested_route="done")
     git(repository, "add", "src/a.py")
     git(repository, "commit", "-m", "test: external movement")
     with pytest.raises(TrustedCommitError, match="unexpected HEAD movement"):
-        trusted_commit(repository, expected_repository=repository, base_head=base, allowed_paths=("src",), intent=CommitIntent(("src/a.py",), "fix(workflow): WI-1 H001 change"), work_item_id="WI-1", hop_id="H001")
+        trusted_commit(repository, expected_repository=repository, base_head=base, allowed_paths=("src",), intent=CommitIntent(("src/a.py",), "fix(workflow): WI-1 H001 change"), work_item_id="WI-1", hop_id="H001", phase="work", requested_route="done")
 
 
 def test_deterministic_staging_failure_reports_truthfully_without_reset(repository: Path, monkeypatch):
@@ -238,7 +246,7 @@ def test_trusted_commit_neutralizes_agent_authored_worktree_hook(repository: Pat
             "fix(workflow): WI-1 H001 neutralize worktree hook",
         ),
         work_item_id="WI-1",
-        hop_id="H001",
+        hop_id="H001", phase="work", requested_route="done",
     )
 
     assert committed.commit == git(repository, "rev-parse", "HEAD")
@@ -263,7 +271,7 @@ def test_trusted_commit_strips_inherited_git_config_hook_injection(repository: P
             "fix(workflow): WI-1 H001 ignore Git config injection",
         ),
         work_item_id="WI-1",
-        hop_id="H001",
+        hop_id="H001", phase="work", requested_route="done",
     )
 
     assert committed.commit == git(repository, "rev-parse", "HEAD")
@@ -287,7 +295,7 @@ def test_trusted_commit_refuses_configured_clean_filter_before_staging(repositor
                 "fix(workflow): WI-1 H001 reject selected filter",
             ),
             work_item_id="WI-1",
-            hop_id="H001",
+            hop_id="H001", phase="work", requested_route="done",
         )
 
     assert git(repository, "rev-parse", "HEAD") == base
@@ -408,7 +416,7 @@ def test_rename_naming_both_authorized_leaves_is_committed_under_rename_detectio
     (repository / "src/a.py").rename(repository / "src/new.py")
     committed = trusted_commit(repository, expected_repository=repository, base_head=base, allowed_paths=("src",),
                                intent=CommitIntent(("src/a.py", "src/new.py"), "fix: WI-1 H001 rename"),
-                               work_item_id="WI-1", hop_id="H001")
+                               work_item_id="WI-1", hop_id="H001", phase="work", requested_route="done")
     assert committed.commit == git(repository, "rev-parse", "HEAD") != base
     assert set(committed.delta.changed_paths) == {"src/a.py", "src/new.py"}
     assert git(repository, "status", "--porcelain") == ""
@@ -421,7 +429,7 @@ def test_rename_intent_naming_only_the_destination_is_still_refused(repository: 
     (repository / "src/a.py").rename(repository / "src/new.py")
     with pytest.raises(TrustedCommitError, match="unexpected dirty path"):
         trusted_commit(repository, expected_repository=repository, base_head=base, allowed_paths=("src",),
-                       intent=CommitIntent(("src/new.py",), "fix: WI-1 H001 rename"), work_item_id="WI-1", hop_id="H001")
+                       intent=CommitIntent(("src/new.py",), "fix: WI-1 H001 rename"), work_item_id="WI-1", hop_id="H001", phase="work", requested_route="done")
     assert git(repository, "rev-parse", "HEAD") == base
 
 
@@ -432,7 +440,7 @@ def test_rename_out_of_an_unauthorized_scope_is_still_refused(repository: Path):
     with pytest.raises(TrustedCommitError, match="outside authorized scope: docs/unrelated.adoc"):
         trusted_commit(repository, expected_repository=repository, base_head=base, allowed_paths=("src",),
                        intent=CommitIntent(("docs/unrelated.adoc", "src/moved.adoc"), "fix: WI-1 H001 rename"),
-                       work_item_id="WI-1", hop_id="H001")
+                       work_item_id="WI-1", hop_id="H001", phase="work", requested_route="done")
     assert git(repository, "rev-parse", "HEAD") == base
     assert git(repository, "diff", "--cached", "--name-only") == ""
 
