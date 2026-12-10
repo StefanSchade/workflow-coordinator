@@ -807,8 +807,14 @@ class GitReader:
         """Serialize the answer with as many of its ``total`` records as fit the
         answer limit; ``build(n)`` returns the data with the first ``n``. An
         answer that cannot hold even its first record is refused: an empty
-        page would repeat the request in its paging hint."""
+        page would repeat the request in its paging hint. That holds for both
+        limits: ``truncated`` with no ``total`` record means the raw-output
+        limit cut the Git output before the first requested record."""
         provenance = self._provenance(revisions, paths)
+        if truncated and total == 0:
+            raise _Refused(OUTPUT_TRUNCATED, 'the first requested record lies beyond the first '
+                                             f'{LIMITS.raw_output_bytes} bytes Git produced for this '
+                                             'request; narrow the request')
 
         def text(count: int) -> str:
             return _serialize({'provenance': provenance, 'truncated': truncated or count < total,

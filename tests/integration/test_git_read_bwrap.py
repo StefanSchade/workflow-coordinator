@@ -587,6 +587,52 @@ def test_a_record_beyond_the_answer_limit_is_refused_and_never_an_empty_page(tmp
     assert without_body['data']['commits'][0]['subject'] == 'chore: an oversized line and body'
 
 
+def test_a_record_beyond_the_raw_limit_is_refused_and_never_an_empty_page(tmp_path):
+    # The raw-output limit cuts the Git output before the first requested
+    # record; the paging around such a record still advances.
+    fixture = build_reference(tmp_path)
+    repo = fixture['repo']
+    oversized = 'r' * (LIMITS.raw_output_bytes + 64 * 1024)
+    fast_import(repo, ''.join([
+        'commit refs/heads/main\ncommitter A <a@example.org> 1700000000 +0000\n',
+        data('chore: a raw-oversized line and body\n\n' + oversized), f'from {fixture["head"]}\n',
+        'M 100644 inline bundle.min.js\n', data(oversized + '\nshort\n'), '\n',
+        'commit refs/heads/main\ncommitter A <a@example.org> 1700000001 +0000\n',
+        data('chore: a small commit'), 'M 100644 inline counter.txt\n', data('1'), '\n']))
+    git(repo, 'reset', '-q', '--hard', 'main')
+    reader = git_read.start(grant_for({**fixture, 'head': git(repo, 'rev-parse', 'HEAD')}))
+
+    assert refusal(reader, 'read_file', path='bundle.min.js').code == git_read.OUTPUT_TRUNCATED
+
+    page = answer(reader, 'log', include_body=True)
+    subjects = [commit['subject'] for commit in page['data']['commits']]
+    assert page['truncated'] and subjects == ['chore: a small commit'] and page['data']['next_skip'] == 1
+    assert refusal(reader, 'log', include_body=True, skip=1).code == git_read.OUTPUT_TRUNCATED
+    after = answer(reader, 'log', skip=2, max_count=1)
+    assert after['data']['commits'][0]['id'] == fixture['head']
+
+
+def test_a_list_tree_page_past_the_raw_window_is_refused(tmp_path, monkeypatch):
+    # Following the paging hints reaches the end of the complete entries of
+    # the cut listing; that page is refused, not an empty page that repeats.
+    fixture = build_reference(tmp_path)
+    repo = fixture['repo']
+    stream = ['commit refs/heads/main\ncommitter A <a@example.org> 1700000000 +0000\n',
+              data('chore: many entries'), f'from {fixture["head"]}\n']
+    for index in range(200):
+        stream += [f'M 100644 inline many/{"n" * 40}-{index:04d}.txt\n', data(str(index))]
+    stream.append('\n')
+    fast_import(repo, ''.join(stream))
+    git(repo, 'reset', '-q', '--hard', 'main')
+    reader = git_read.start(grant_for({**fixture, 'head': git(repo, 'rev-parse', 'HEAD')}))
+    monkeypatch.setattr(git_read, 'LIMITS', replace(LIMITS, raw_output_bytes=4 * 1024))
+    first = answer(reader, 'list_tree', path='many', recursive=True)
+    offset = first['data']['next_offset']
+    assert first['truncated'] and first['data']['total_entries'] is None and 0 < offset < 200
+    assert refusal(reader, 'list_tree', path='many', recursive=True,
+                   offset=offset).code == git_read.OUTPUT_TRUNCATED
+
+
 def test_a_slow_git_hits_the_wall_clock_limit_and_leaves_no_process(tmp_path, monkeypatch):
     reader = git_read.start(grant_for(build_reference(tmp_path)))
     slow = Path(reader.grant.common_dir) / 'wfc-slow-git'

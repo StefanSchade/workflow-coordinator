@@ -462,6 +462,24 @@ def test_a_later_record_beyond_the_limit_ends_a_page_that_advances(tmp_path, mon
     assert answer.truncated and data['data'] == {'records': ['short'], 'next': 1}
 
 
+def test_a_raw_cut_before_the_first_record_is_refused_not_an_empty_page(tmp_path, monkeypatch):
+    # The raw-output limit cut the Git output before the first requested
+    # record: an empty page would repeat the request in its paging hint.
+    reader, _ = fake_reader(tmp_path, monkeypatch)
+    with pytest.raises(git_read._Refused) as refused:
+        reader._answer('read_file', {}, {'revision': HOP}, ['a.txt'],
+                       lambda n: {'records': [], 'next': 1}, 0, truncated=True)
+    assert refused.value.code == git_read.OUTPUT_TRUNCATED
+    assert text_size(refused.value.message) <= LIMITS.error_chars
+
+
+def test_a_complete_answer_without_records_is_still_answered(tmp_path, monkeypatch):
+    reader, _ = fake_reader(tmp_path, monkeypatch)
+    answer = reader._answer('read_file', {}, {'revision': HOP}, ['a.txt'],
+                            lambda n: {'records': [], 'next': None}, 0)
+    assert not answer.truncated and json.loads(answer.text)['data'] == {'records': [], 'next': None}
+
+
 def test_the_per_hop_call_budget_refuses_by_name(tmp_path, monkeypatch):
     reader, _ = fake_reader(tmp_path, monkeypatch)
     for _ in range(LIMITS.calls_per_hop):
