@@ -1,10 +1,10 @@
 = FTR-WFC-STRUCTURED-COMMIT-MESSAGES -- Deterministically Generated Commit Messages From Authoritative Coordinator Data
 
 Type:: future technical record -- backlog candidate
-Status:: *candidate, proposed / backlog; not accepted.* Recorded on the maintainer's instruction of 2026-12-09 as an independent candidate; no exploration, design or implementation is authorized, and it is *not* part of, and does not extend, the Git Read MCP Sidecar epic.
+Status:: *taken up, proposed design; not accepted.* Recorded 2026-12-09 as an independent candidate; taken up on the maintainer's instruction of 2026-12-10 (own line `epic/structured-commit-messages`, one `robust@v1` Commission for design and implementation, stop at maintainer acceptance before any main integration). It is *not* part of, and does not extend, the Git Read MCP Sidecar epic, which is paused.
 Current controlling source:: This record; see link:_open.adoc[the active-work manifest] for its current card.
-Next action:: None scheduled. When the maintainer takes it up, a later exploration Commission starts with the as-is reconstruction listed below.
-Not authorized here:: Any implementation; any change to `src/`, tests, scripts or `.wfc/`; any change to the `CommitIntent` schema; any rewrite, amendment or relabelling of existing commit history (see link:../ai_info/git_policy.adoc[the Git policy]).
+Next action:: Commission `wfc-structured-commit-001` (design and implementation together, as the as-is inventory below confirmed a compact scope).
+Not authorized here:: Any rewrite, amendment or relabelling of existing commit history (see link:../ai_info/git_policy.adoc[the Git policy]); any change of commit authority, the Hop lifecycle or the order of trusted commit, Evidence and routing; any new orchestration mechanism; any domain-model field added only to carry an epic identity; any main integration, Runtime promotion, push, tag or release without separate approval.
 Date:: 2026-12-09
 Related:: link:FTR-WFC-COMMIT-INTENT-BODY.adoc[FTR-WFC-COMMIT-INTENT-BODY] (an optional multiline body for `CommitIntent`: the schema question this candidate would meet), link:FTR-WFC-COMMIT-INTENT-ENUMERATION.adoc[FTR-WFC-COMMIT-INTENT-ENUMERATION], link:TECH-DEBT-WFC-LEGACY-COMMIT-MECHANICS.adoc[legacy commit mechanics].
 
@@ -42,3 +42,25 @@ A later exploration should also examine structured Git trailers for machine-read
 == Non-scope
 
 No rewriting or relabelling of existing history; no change to what an agent may do (commit authority stays with the Coordinator); no change to the Execution Boundary; no coupling to the Git Read MCP Sidecar initiative.
+
+== Operator inventory of 2026-12-10 (as-is, verified against `main` eeeb6572)
+
+* `CommitIntent` (`model.py`) is `paths` + `subject`; the strict result schema (`structured_result_schema.py`) and its parser (`serialization.py`) require exactly these two keys. The Coordinator writes the commit with `git commit --no-verify -m intent.subject` in `trusted_commit` and `trusted_new_path_commit` (`git_facts.py`) and afterwards requires the observed subject to equal `intent.subject`.
+* `commit_subject_error` validates the shape (`^type(scope)?!?: `) and the presence of the WorkItem and Hop tokens; `vertical._subject_anomalies` re-applies it to every committed Hop commit as a post-acceptance anomaly (`WFC-GIT-08`).
+* `CommitPlan.subject` is the write-ahead plan held in the Hop Journal; recovery refuses a plan without `commit_observed` and compares no subject (K4: no adoption). Existing journals and Runs therefore need no migration.
+* At commit time `vertical.py` knows the Run's WorkItem, the Hop id, the phase and the agent's *requested* route; the *applied* route exists only after the trusted commit and Evidence, and must not enter the commit.
+* Coordinator-originated commits already have fixed subjects: Commission (`feat(commission): commission ID for WI`, adopted on retry by exact subject), `evidence: archive ATTEMPT`, and the non-authoritative preservation commit (`commit-tree`). Operator and integration commits have habit only.
+* No epic identity is modelled in the domain; none is introduced.
+
+== Proposed design (to be refined and verified by the Commission; not accepted)
+
+. *No schema change.* `CommitIntent` stays `paths` + `subject`; the agent's `subject` is the semantic part (`type(scope): description`). The multiline body stays the separate FTR-WFC-COMMIT-INTENT-BODY; the composition function must leave room for it.
+. *Coordinator composes the final message* from the agent's semantic subject and authoritative data: a subject that already carries both identity tokens (the legacy shape) is kept unchanged; otherwise the Coordinator appends a fixed identity suffix `[WORK_ITEM/HOP]` so `git log --oneline` shows it. The agent is instructed to omit it. Subject validation (Conventional shape, one line) remains; the identity part moves from a prompt convention to a Coordinator guarantee.
+. *Trailers* (one block after a blank line, written through the trusted commit, not by the agent): `WFC-Work-Item`, `WFC-Hop`, `WFC-Phase`, `WFC-Requested-Route`. The *requested* route is the agent's own request at commit time and is labelled as such; no `applied_route`. Agent-supplied text containing a trailer-like line is rejected or neutralized, so an agent cannot forge a trailer.
+. `CommitPlan`, the post-commit observation and `_subject_anomalies` work on the composed message; the anomaly still keys on the subject tokens.
+. *Coordinator, operator and integration conventions* are documented, not orchestrated: Coordinator commits (`commission`, `evidence`) may carry a `WFC-Commit-Kind` trailer; operator preparation and integration commits are distinguished by a documented marker and subject convention in the Git policy, with no code that creates them.
+. Prompt projection, operator manual (commissioning and evidence chapters), skill wording and the existing commit-message tests are updated; legacy subjects remain valid.
+
+== Acceptance (proposed)
+
+Every Hop commit carries the identity in the subject and the four trailers, composed by the Coordinator; legacy-shaped agent subjects still pass and gain trailers; forged trailers are refused; Commission and archive commits stay adoptable and unchanged in subject; recovery, the Hop Journal and existing Runs are unaffected; requested and applied routes are never conflated; history is untouched; all gates pass.
