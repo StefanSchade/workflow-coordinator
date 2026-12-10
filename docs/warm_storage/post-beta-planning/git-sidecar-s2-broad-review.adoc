@@ -1,0 +1,253 @@
+= Git Read MCP Sidecar S2 (the sidecar process and MCP transport): independent broad review
+:toc:
+:toclevels: 2
+
+This record holds the independent broad-review passes of `WI-GIT-READ-S2-001`
+over the S2 candidate of
+link:../../backlog/FTR-WFC-GIT-READ-MCP-SIDECAR.adoc[FTR-WFC-GIT-READ-MCP-SIDECAR]
+(the sidecar process and MCP transport, `git_read_server.py`). Later passes
+are added above earlier ones, and the `(current)` marker moves to the newest
+pass.
+
+[[pass-h002]]
+== Pass H002 -- `RUN-11942da323…` (current)
+
+Status:: *ACCEPT.* No blocking Finding. AC-S2-1 to AC-S2-9 are each traced to
+tests that exist under `task-check` and show what they claim. The hard rules
+of the task hold against the code: fail closed on a log write, no request to
+the client, one client at a time, standard library only, no adapter import,
+and transport and framing free of Git without a registry or plugin type. The
+security claims hold. The module adds no process start, and the only Git
+execution remains the S1 core's confined `_run_git`. Under the commissioned
+blocking threshold nothing is blocking. Eight non-blocking observations
+follow.
+WorkItem:: `WI-GIT-READ-S2-001`
+Run / Hop:: `RUN-11942da323a14364a184611cadf11661` / `H002` (`broad_review`,
+independent reviewer, gate, blocking-only, `finding_authority: resolve`). No
+Finding was projected into this Run, and this pass proposes none.
+Invocation:: `INV-8092f39c16b74376a727c96427111272`.
+Reviewed product:: The whole S2 candidate at `aaa435dc` against the
+commission base `9c224dbd`. The review covered the following:
++
+* `src/workflow_coordinator/git_read_server.py`, read in full;
+* `tests/unit/test_git_read_server.py` and
+  `tests/integration/test_git_read_server_process.py`, read in full;
+* the `tests/architecture/test_package_boundaries.py` addition;
+* the technical-model section `#git-read-sidecar`, the FTR's `[[s2]]` slice
+  and `[[s2-implementation]]` entry, and the `_open.adoc` card;
+* against the design's `#protocol`, `#audit`, `#lifecycle` and `#failures`
+  sections, the plan's TP-1 to TP-6 rows, and the S1 core's `call`, `start`,
+  `_run_git` and `_confined_argv` (`git_read.py` is unchanged by this
+  candidate, as the diff confirms).
+Evidence:: The Coordinator-trusted `lint`, `docs-render` and `task-check`
+gates run separately and are not claimed here. In the reviewer's session,
+`pytest` is not installed and creating an `AF_UNIX` socket fails with
+`EPERM`. So no socket or process test could run, and no test result is
+claimed. The following exploratory probes ran without a socket:
++
+* the framing and decoding functions;
+* `tool_definitions`;
+* `parse_start`;
+* `CallLog.open` against a symlink and a missing file (refused with `ELOOP`
+  and `ENOENT`, and nothing was created);
+* `GitReadServer._handle` driven directly with a stub reader and a real call
+  log: `call` lines are in the file before the handler returns, an over-cap
+  answer is refused `output_truncated`, and a failed write through the open
+  descriptor gives `log_unavailable` for that call and every later one
+  without running the reader again.
+
+[[h002-acceptance]]
+=== Acceptance criteria
+
+AC-S2-1 (valid traffic, TP-1):: These unit tests cover OP-5-shaped
+`initialize` requests, the first `tools/list` per connection, schemas, call
+shapes, `ping` and unknown methods:
++
+* `test_initialize_answers_the_offered_version_and_records_it`;
+* `test_the_first_tools_list_per_connection_writes_one_tools_listed_line`;
+* `test_a_successful_call_is_answered_with_its_text_and_recorded_before`;
+* `test_ping_unknown_methods_and_notifications`.
++
+The scripted `Client.receive` asserts that every message it receives is a
+response, which shows that the server sends no request.
+AC-S2-2 (malformed, oversized, out of order):: These tests cover the cases:
++
+* `test_malformed_frames_are_answered_or_dropped_without_changing_state`
+  covers parse errors, deep nesting, batches, bad `jsonrpc` and ID types,
+  dropped responses and blank lines. The call log holds only `connect`
+  afterwards, and the reader is never called.
+* `test_an_over_long_line_is_answered_and_closes_the_connection` shows that
+  a line of exactly 64 KiB is served and a longer one is refused before its
+  newline.
+* `test_requests_before_the_initialize_answer_are_refused_and_record_nothing`
+  covers requests before the `initialize` answer.
+* A disconnect mid-call is covered as well.
+AC-S2-3 (TP-2):: Covered by the following:
++
+* `ready` comes after the call log is opened (the rename trick shows the
+  descriptor predates `ready`) and while the socket listens;
+* standard output reaches end of file after `ready`;
+* the lifeline's end gives status 0 within 2 s with an `exit` line, with and
+  without a slow Git process in its view;
+* SIGKILL mid-call leaves no process (`bwrap --die-with-parent`);
+* the socket name is removed;
+* connecting after the stop fails;
+* standard error stays empty.
+AC-S2-4 (TP-3, TP-4):: Both TP-3 and TP-4 use a channel path whose socket
+path exceeds 108 bytes. TP-4 builds the argument vector with
+`execution_boundary.build_argv`, asserts `--ro-bind` or `--bind` of the
+channel, runs the fake provider and the relay under `/usr/bin/python3 -I -S
+-B` inside the view, and completes `initialize`, `tools/list` and a real
+`read_file`. It also checks from inside the view that the channel is
+writable or not.
+AC-S2-5 (TP-5):: Covered by the following:
++
+* two concurrent sidecars have distinct socket inodes;
+* `VIEW_PROBE` inside the first view finds neither the other channel nor its
+  socket and reaches only its own;
+* a concurrent connection is closed and counted;
+* a reconnection is served with its own `connect`, `initialize` and
+  `tools_listed` lines, while sequence numbers continue;
+* the ninth connection is closed and counted.
+AC-S2-6 (fields and bounds):: `check_fields` asserts the exact field set of
+every kind on every line in every test. The following bounds are covered:
++
+* the `call` line is bounded at the path-byte cap with non-ASCII paths, below
+  20 KiB and the longest line;
+* client texts are cut to 200;
+* the call log holds no answer content;
+* a refused validation records `arguments: {}` and an unknown tool records
+  `tool: null`.
++
+In the code, `arguments` is only `result.arguments`, the core's normalized
+values (`git_read_server.py:769`).
+AC-S2-7 (TP-6):: Covered by the following:
++
+* more than 1 MiB of log is written with path arguments at the cap while the
+  pipes are never read, and every `call` line is in the file by the time its
+  answer has arrived;
+* `RLIMIT_FSIZE` is set with `prlimit` on the running sidecar, so it acts on
+  the open descriptor (with `SIGXFSZ` ignored, `main` line 849). The failing
+  call and every later one get `log_unavailable`, nothing is written
+  afterwards, and there is no `exit` line;
+* after SIGKILL, every answered call's digest is in the file.
+AC-S2-8:: The OP-5 shapes and an unknown version are covered, as are a
+disconnect after `initialize` with no `tools_listed` line, exactly one
+`tools_listed` line after `tools/list`, and reconnection with its own
+`connect`.
+AC-S2-9:: Covered by `test_answers_and_error_texts_stay_within_their_caps`
+(exactly 32,000 UTF-16 units passes, 32,001 is refused `output_truncated`,
+error texts are at most 4,000 code units, and lone surrogates are replaced) and
+`test_the_tool_schemas_are_closed_and_match_the_core_validation` (no `_meta`
+and no `maxResultSizeChars`).
+
+[[h002-trace]]
+=== Security and protocol trace
+
+. *Process starts.* `git_read_server.py` imports neither `subprocess` nor
+  `os.exec*`, `spawn`, `system`, `popen` or `fork` (searched). The only
+  process start reachable from the sidecar is the core's `_run_git`
+  (`git_read.py:276-351`). Its vector begins with the `bwrap` found at start
+  and carries `--die-with-parent --unshare-net --unshare-ipc`, the generated
+  system view, `--ro-bind <common_dir>` as the only repository bind,
+  `--tmpfs /tmp --remount-ro /`, a fixed environment, `stdin=DEVNULL`, a new
+  session and only the status descriptor passed. This trace was reviewed in
+  S1 and is unchanged. The relay is written by `write_relay` and never
+  executed by the sidecar. The test modules start processes only as fixtures.
+. *No program from repository configuration, no write, no network, no
+  worktree read.* These are unchanged S1 properties of `_run_git`. The
+  sidecar itself reads no repository file. It writes only three things: the
+  call log (append, existing regular file, `O_NOFOLLOW`, no `O_CREAT`,
+  `CLOEXEC`), the socket in the channel, and standard output once. It uses
+  only `AF_UNIX`.
+. *Descriptor hygiene.* The call log, the channel and the socket are
+  close-on-exec, and Python sockets are not inheritable. `Popen` in
+  `_run_git` uses `close_fds` and replaces 0, 1 and 2, so no sidecar
+  descriptor reaches a Git view.
+. *Log before answer (GR-16).* Every route that returns Git-derived text goes
+  through `_call_tool`. The `call` line is written and counted under the log
+  lock, and an answer is returned only if that write returned the full
+  length (lines 767-776). The following routes all answer with no repository
+  content, as the design decides:
++
+* `log_unavailable` is checked before the reader runs (lines 752-753);
+* the first budget refusal writes `budget_exhausted` or answers
+  `log_unavailable` (lines 757-764), and later budget refusals are counted;
+* refusals before `initialize` never reach the reader.
+. *Fail closed.* `write_locked` treats an exception or a short write as
+  permanently unavailable (lines 168-174). After `_stop`, `closed` refuses
+  every later write, so a call that finishes after the lifeline's end is
+  answered `log_unavailable` and never unrecorded.
+. *Lifeline.* The thread writes `exit` under the lock, waiting at most
+  0.5 s, closes the log, removes the name and wakes the loop. If the loop has
+  not returned within 1 s, it calls `os._exit` (lines 576-613). The bound is
+  1.5 s plus scheduling, and the Git view dies with the process through
+  `PR_SET_PDEATHSIG`, because calls run on the main thread.
+. *One client and the connection cap.* `_accept` closes a connection while
+  one is open, and every one after the eighth, and counts it (lines
+  634-648). Each line kind is bounded by 8 connections or the call budget.
+. *Socket.* Process-wide `umask` and `fchdir` happen before any thread
+  starts. The mode is verified as `0600` after `bind` (lines 199-225).
+  Removal compares the device and inode.
+. *Framing.* `take_line` bounds the buffer at the 64 KiB cap plus one
+  receive. `decode_message` catches `RecursionError` and the integer-digit
+  `ValueError` (probe: a 5,000-digit ID gets `-32700`). IDs are strings or
+  integers, not booleans.
+. *Imports.* `test_git_read_server_imports_are_bounded` pins the standard
+  library plus `git_read` and `implementation_identity`, and keeps 17
+  transport and framing definitions free of `git_read` and `VERSION`.
+
+[[h002-simplicity]]
+=== Simplicity
+
+The module is one file with plain functions and one server class: no
+registry, plugin type, configuration surface or S3 material. The mechanisms
+it adds each answer a stated requirement:
+
+* the lifeline thread, wake pipe and forced exit answer the 2 s bound while
+  a Git call can take 15 s;
+* the event ordering answers reconnection;
+* ignoring `SIGXFSZ` answers TP-6's descriptor-level failure;
+* the identity-checked removal answers the writable channel.
+
+Building the schemas from the core's parameter table removes a second copy of
+the validation. No materially simpler structure would keep the same
+guarantees.
+
+[[h002-observations]]
+=== Non-blocking observations (for the maintainer; no Finding)
+
+* *`bounded_text` over-truncates text with characters outside the Basic
+  Multilingual Plane.* The loop at line 112 compares the prefix's UTF-16
+  size with `keep` instead of the fixed budget `limit - len(suffix)`. With an
+  astral character before the budget, it cuts back to just before that
+  character. Probe: an `invalid_path` refusal of 3,000 emoji became
+  `invalid_path:  [truncated]`. The result stays within the cap, is marked
+  truncated and keeps the code, the logged digest matches the sent text, and
+  it occurs only for texts already over their cap. So no answer is wrong or
+  unbounded. The core's `_bounded_message` (`git_read.py:531`, S1) has the
+  same pattern. The fix is `while size(text[:keep]) > limit - len(suffix)`
+  (and the same in the core), with a test using non-BMP text. Suitable for a
+  later slice.
+* *A forced exit has status 0.* After the lifeline's end, a sidecar still
+  inside a call ends through `os._exit(0)`. S3's `stop` line therefore cannot
+  tell it from a return, although `exit` is written in both cases. A
+  distinct status (for example 2) would let S3 record it, if S3 wants to.
+* *`parse_start` accepts `//x`.* `os.path.normpath` keeps a leading double
+  slash. The channel comes from the Coordinator, so there is no Worker
+  route.
+* *The `read_start_line` docstring* says bytes after the start line are left
+  to the lifeline reader. Bytes in the same read are discarded. Only the
+  lifeline's end of file matters, so the behaviour is right and only the
+  wording is off.
+* *`ChannelSocket.remove`* has a stat-then-unlink window in a writable
+  channel. At worst, it removes a file the agent put in its own
+  per-invocation channel at that instant. There is no trust consequence.
+* *`tool_definitions` reads the core's private `_parameters` and
+  `_REQUIRED`.* This is disclosed in the FTR entry. A public accessor would
+  be cleaner if the core is touched again.
+* *A client that never reads* blocks the serving loop in `sendall`. Only its
+  own session suffers, and the forced exit keeps the 2 s bound.
+* *The H001 commit also updated the `_open.adoc` card.* The change is
+  limited to S2's status and next action, which is ordinary upkeep at a
+  milestone.
