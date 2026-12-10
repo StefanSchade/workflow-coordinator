@@ -18,9 +18,9 @@ PROBE = '''
 import hashlib, importlib.resources, pathlib, workflow_coordinator
 p = pathlib.Path(workflow_coordinator.__file__).resolve()
 assert p.is_relative_to(pathlib.Path(__import__('sys').prefix).resolve()), p
-r = importlib.resources.files('workflow_coordinator').joinpath('resources/agent_operating_contract_v6.txt')
-assert hashlib.sha256(r.read_bytes()).hexdigest() == '7abf57ab315965c4266674efdb71c6cd1415989cdb771b9232501563862ca8f7'
-assert sorted(x.name for x in r.parent.iterdir() if x.name.startswith('agent_operating_contract_v')) == ['agent_operating_contract_v6.txt']
+r = importlib.resources.files('workflow_coordinator').joinpath('resources/agent_operating_contract_v7.txt')
+assert hashlib.sha256(r.read_bytes()).hexdigest() == 'c0de977e8d761c2071ad683fe756d314b05bae9f8909ae1e59d81a8d09a1003b'
+assert sorted(x.name for x in r.parent.iterdir() if x.name.startswith('agent_operating_contract_v')) == ['agent_operating_contract_v7.txt']
 '''
 
 
@@ -90,7 +90,7 @@ def test_clean_isolated_distribution_and_wheel_install(tmp_path):
     # A source override must not defeat isolated mode, and a missing resource must fail.
     env['PYTHONPATH'] = str(ROOT / 'src')
     run(str(python), '-I', '-c', PROBE, cwd=tmp_path, env=env)
-    resource = next(venv.glob('lib/python*/site-packages/workflow_coordinator/resources/agent_operating_contract_v6.txt'))
+    resource = next(venv.glob('lib/python*/site-packages/workflow_coordinator/resources/agent_operating_contract_v7.txt'))
     resource.unlink()
     damaged = subprocess.run([str(python), '-I', '-c', PROBE], cwd=tmp_path, env=env, capture_output=True)
     assert damaged.returncode != 0

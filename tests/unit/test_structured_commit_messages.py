@@ -499,9 +499,10 @@ def test_the_proof_harness_history_reader_still_reads_subjects_with_trailers(rep
 def test_the_documentation_catalog_reads_the_suffix_and_ignores_the_trailers():
     """``scripts/wfc_doc_catalog.py`` parses ``git log`` subjects and bodies.
     The suffix yields the WorkItem with its Hop (classified as the catalog's
-    existing ``split`` form; the catalog has no pinned form for the suffix),
-    and a Hop commit whose trailers name the WorkItem is not mistaken for a
-    body-only mention."""
+    existing ``split`` form; the catalog recognises the suffix as the last
+    token of the subject but gives it no form name of its own), and a Hop
+    commit whose trailers name the WorkItem is not mistaken for a body-only
+    mention."""
 
     import importlib.util
 
@@ -519,14 +520,14 @@ def test_the_documentation_catalog_reads_the_suffix_and_ignores_the_trailers():
     ] == [
         ("WI-STRUCTURED-COMMIT-002", "H002", "split"),
     ]
-    # Known limit of that form, recorded in the FTR: a second Hop-shaped
-    # token in the semantic text leaves the catalog the WorkItem only.
+    # A second Hop-shaped token in the semantic text does not take the Hop
+    # away from the suffix.
     second_hop = compose(
         "fix: handle the H123 case", work_item_id="WI-STRUCTURED-COMMIT-002", hop_id="H002",
     )
     assert second_hop.subject == "fix: handle the H123 case [WI-STRUCTURED-COMMIT-002/H002]"
     assert catalog.subject_tokens(second_hop.subject) == [
-        {"work_item": "WI-STRUCTURED-COMMIT-002", "hop": None, "form": "workitem_only"},
+        {"work_item": "WI-STRUCTURED-COMMIT-002", "hop": "H002", "form": "split"},
     ]
-    commit ={"sha": "a" * 40, "subject": message.subject, "body": message.text.split("\n\n", 1)[1]}
+    commit = {"sha": "a" * 40, "subject": message.subject, "body": message.text.split("\n\n", 1)[1]}
     assert catalog.body_mentions([commit], "WI-STRUCTURED-COMMIT-002") == []
