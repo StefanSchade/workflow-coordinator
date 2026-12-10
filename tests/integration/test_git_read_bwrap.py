@@ -555,6 +555,38 @@ def test_large_answers_are_truncated_explicitly_and_stay_below_the_caps(tmp_path
         answer(reader, tool, **arguments)
 
 
+def test_a_record_beyond_the_answer_limit_is_refused_and_never_an_empty_page(tmp_path):
+    # A page without its first record would repeat the request in its paging
+    # hint; the paging around such a record still advances.
+    fixture = build_reference(tmp_path)
+    repo = fixture['repo']
+    oversized = 'z' * (LIMITS.answer_chars + 8_000)
+    fast_import(repo, ''.join([
+        'commit refs/heads/main\ncommitter A <a@example.org> 1700000000 +0000\n',
+        data('chore: an oversized line and body\n\n' + oversized), f'from {fixture["head"]}\n',
+        'M 100644 inline one-long-line.txt\n', data(oversized + '\nshort\n'), '\n',
+        'commit refs/heads/main\ncommitter A <a@example.org> 1700000001 +0000\n',
+        data('chore: a small commit'), 'M 100644 inline counter.txt\n', data('1'), '\n']))
+    git(repo, 'reset', '-q', '--hard', 'main')
+    reader = git_read.start(grant_for({**fixture, 'head': git(repo, 'rev-parse', 'HEAD')}))
+
+    assert refusal(reader, 'read_file', path='one-long-line.txt').code == git_read.OUTPUT_TRUNCATED
+    after = answer(reader, 'read_file', path='one-long-line.txt', start_line=2)
+    assert after['data']['content'] == 'short\n' and after['data']['next_start_line'] is None
+
+    assert refusal(reader, 'blame', path='one-long-line.txt').code == git_read.OUTPUT_TRUNCATED
+    blamed = answer(reader, 'blame', path='one-long-line.txt', start_line=2)
+    assert [line['content'] for line in blamed['data']['lines']] == ['short']
+
+    page = answer(reader, 'log', include_body=True)
+    subjects = [commit['subject'] for commit in page['data']['commits']]
+    assert page['truncated'] and subjects == ['chore: a small commit']
+    assert page['data']['next_skip'] == 1
+    assert refusal(reader, 'log', include_body=True, skip=1).code == git_read.OUTPUT_TRUNCATED
+    without_body = answer(reader, 'log', skip=1, max_count=1)
+    assert without_body['data']['commits'][0]['subject'] == 'chore: an oversized line and body'
+
+
 def test_a_slow_git_hits_the_wall_clock_limit_and_leaves_no_process(tmp_path, monkeypatch):
     reader = git_read.start(grant_for(build_reference(tmp_path)))
     slow = Path(reader.grant.common_dir) / 'wfc-slow-git'

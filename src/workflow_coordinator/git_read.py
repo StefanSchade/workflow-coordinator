@@ -805,7 +805,9 @@ class GitReader:
                 paths: Sequence[str], build: Callable[[int], dict], total: int, *,
                 truncated: bool = False) -> GitReadAnswer:
         """Serialize the answer with as many of its ``total`` records as fit the
-        answer limit; ``build(n)`` returns the data with the first ``n``."""
+        answer limit; ``build(n)`` returns the data with the first ``n``. An
+        answer that cannot hold even its first record is refused: an empty
+        page would repeat the request in its paging hint."""
         provenance = self._provenance(revisions, paths)
 
         def text(count: int) -> str:
@@ -815,10 +817,10 @@ class GitReader:
         candidate = text(total)
         if text_size(candidate) <= LIMITS.answer_chars:
             return GitReadAnswer(tool, candidate, truncated, dict(normalized))
-        low, high = 0, total - 1  # the largest count that fits lies in [low, high], if any
-        if text_size(text(0)) > LIMITS.answer_chars:
+        if text_size(text(min(total, 1))) > LIMITS.answer_chars:
             raise _Refused(OUTPUT_TRUNCATED,
                            'a single record of this answer exceeds the answer limit; narrow the request')
+        low, high = 1, total - 1  # total >= 2 here; the largest count that fits is in [low, high]
         while low < high:
             middle = (low + high + 1) // 2
             if text_size(text(middle)) <= LIMITS.answer_chars:

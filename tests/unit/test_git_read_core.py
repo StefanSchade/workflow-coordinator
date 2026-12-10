@@ -442,6 +442,26 @@ def test_a_single_record_beyond_the_limit_is_a_named_refusal(tmp_path, monkeypat
     assert refused.value.code == git_read.OUTPUT_TRUNCATED
 
 
+@pytest.mark.parametrize('count', [1, 3])
+def test_a_first_record_beyond_the_limit_is_refused_not_an_empty_page(tmp_path, monkeypatch, count):
+    # An empty page would carry a paging hint that repeats the request.
+    reader, _ = fake_reader(tmp_path, monkeypatch)
+    records = ['y' * 40_000] + ['short'] * (count - 1)
+    with pytest.raises(git_read._Refused) as refused:
+        reader._answer('read_file', {}, {'revision': HOP}, ['a.txt'],
+                       lambda n: {'records': records[:n], 'next': n}, len(records))
+    assert refused.value.code == git_read.OUTPUT_TRUNCATED
+
+
+def test_a_later_record_beyond_the_limit_ends_a_page_that_advances(tmp_path, monkeypatch):
+    reader, _ = fake_reader(tmp_path, monkeypatch)
+    records = ['short', 'y' * 40_000, 'short']
+    answer = reader._answer('read_file', {}, {'revision': HOP}, ['a.txt'],
+                            lambda n: {'records': records[:n], 'next': n}, len(records))
+    data = json.loads(answer.text)
+    assert answer.truncated and data['data'] == {'records': ['short'], 'next': 1}
+
+
 def test_the_per_hop_call_budget_refuses_by_name(tmp_path, monkeypatch):
     reader, _ = fake_reader(tmp_path, monkeypatch)
     for _ in range(LIMITS.calls_per_hop):
