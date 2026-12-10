@@ -309,7 +309,7 @@ def test_an_active_phase_refuses_at_plan_and_at_wfc_run_prelaunch(monkeypatch, t
     monkeypatch.setattr(operator, "_relay_interpreter_refusal", lambda: None)
     monkeypatch.setattr(operator, "_host_git_version", lambda: "git version 2.44.0")
     common = _common_dir(tmp_path)
-    monkeypatch.setattr(plan_module, "git_read_common_dir", lambda repository: common)
+    monkeypatch.setattr(plan_module, "git_read_common_dir", lambda repository: common)  # noqa: F811 -- pytest fixture parameter
     configuration = _envelope({"phases": ["broad_review"]}).configuration
     refusal = plan_module.git_read_prerequisite_refusal(tmp_path, configuration)
     assert refusal is not None and "git_too_old: 'git version 2.44.0' is older than 2.45" in refusal
@@ -318,7 +318,7 @@ def test_an_active_phase_refuses_at_plan_and_at_wfc_run_prelaunch(monkeypatch, t
     assert caught.value.classification == "refused_prelaunch"
 
 
-def _bubblewrap_git_read_plan(repository: Path, declaration: str, *, adapter: str = "codex_cli") -> list[str]:
+def _bubblewrap_git_read_plan(repository: Path, declaration: str, *, adapter: str = "codex_cli") -> list[str]:  # noqa: F811 -- pytest fixture parameter
     _run(["init", "--repository", str(repository), "--scope-ceiling", "src", "--scope-ceiling", "tests"])
     config = repository / ".wfc" / "config.yaml"
     config.write_text(config.read_text(encoding="utf-8") + "boundary: bubblewrap\n" + declaration, encoding="utf-8")
@@ -330,7 +330,7 @@ def _bubblewrap_git_read_plan(repository: Path, declaration: str, *, adapter: st
     return [f"implement.adapter={adapter}" if item == "implement.adapter=codex_cli" else item for item in args]
 
 
-def test_wfc_plan_shows_the_active_capability_and_its_prerequisites(repository: Path, host_prerequisites_met):
+def test_wfc_plan_shows_the_active_capability_and_its_prerequisites(repository: Path, host_prerequisites_met):  # noqa: F811 -- pytest fixture parameter
     code, out, err = _run(_bubblewrap_git_read_plan(repository, "git_read: {}\n", adapter="claude_cli"))
     assert code == 0, err
     assert "git_read by phase (Consumer Config; pinned in the execution envelope):" in out
@@ -338,7 +338,7 @@ def test_wfc_plan_shows_the_active_capability_and_its_prerequisites(repository: 
     assert "git_read prerequisites (of the activated capability, not of WFC" in out
 
 
-def test_wfc_plan_refuses_an_active_capability_whose_prerequisites_fail(repository: Path, monkeypatch):
+def test_wfc_plan_refuses_an_active_capability_whose_prerequisites_fail(repository: Path, monkeypatch):  # noqa: F811 -- pytest fixture parameter
     monkeypatch.setattr(operator, "_relay_interpreter_refusal",
                         lambda: "python3_unavailable: no system python3 at /usr/bin/python3")
     monkeypatch.setattr(operator, "_host_git_version", lambda: "git version 2.47.3")
@@ -348,7 +348,7 @@ def test_wfc_plan_refuses_an_active_capability_whose_prerequisites_fail(reposito
     assert "python3_unavailable" in err
 
 
-def test_wfc_plan_without_the_declaration_prints_no_git_read_line(repository: Path, monkeypatch):
+def test_wfc_plan_without_the_declaration_prints_no_git_read_line(repository: Path, monkeypatch):  # noqa: F811 -- pytest fixture parameter
     def never(*_args, **_kwargs):
         raise AssertionError("checked without a declaration")
 
