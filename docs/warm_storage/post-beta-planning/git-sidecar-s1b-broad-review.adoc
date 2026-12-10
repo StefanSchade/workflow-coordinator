@@ -1,0 +1,204 @@
+= Git Read MCP Sidecar S1 (the Git read core), successor run: independent broad review
+:toc:
+:toclevels: 2
+
+This record holds the independent broad-review passes of the successor Work
+Item `WI-GIT-READ-S1-002` over the S1 candidate of
+link:../../backlog/FTR-WFC-GIT-READ-MCP-SIDECAR.adoc[FTR-WFC-GIT-READ-MCP-SIDECAR]
+(the Git read core `git_read.py`). The first attempt's passes are in
+link:git-sidecar-s1-broad-review.adoc[git-sidecar-s1-broad-review.adoc] and
+link:git-sidecar-s1-focused-review.adoc[git-sidecar-s1-focused-review.adoc];
+they are history and stay unedited. Later passes are added above earlier
+ones, and the `(current)` marker moves to the newest pass.
+
+[[pass-h002]]
+== Pass H002 -- `RUN-e60c58a6b0…` (current)
+
+Status:: *ACCEPT.* No blocking Finding. The `H012` correction of the first
+attempt (a `tag:` name with a lone surrogate) is right, complete for every
+revision field and covered by a test that fails without it. The whole
+candidate was checked once more against AC-S1-1 to AC-S1-13 and the hard
+rules. The security claims hold against the code. Under the commissioned
+blocking threshold, nothing is blocking. The earlier non-blocking
+observations stand, and one is sharpened below.
+WorkItem:: `WI-GIT-READ-S1-002`
+Run / Hop:: `RUN-e60c58a6b07746e08f67d6598e1fe7f8` / `H002` (`broad_review`,
+independent reviewer, gate, blocking-only, `finding_authority: resolve`). No
+Finding was projected into this Run, and this pass proposes none. The first
+attempt's `F001` to `F003` and its `H011` B1 are history of another Run and
+are not dispositioned here.
+Invocation:: `INV-4569f0c0618944098a088e6c80dc5644`.
+Reviewed product:: the whole S1 candidate at `e49ffa50` against the first
+attempt's commission base `806c744e`. This covers the implementation
+`0c788b3f`, the corrections `59571e7a`, `89833d1f`, `e7c858b4` and `5c5b556f`
+(`H012`), and the successor's documentation commit `e49ffa50`. The review
+covered the following:
++
+* `git_read.py`, read in full;
+* the `execution_boundary.py` diff;
+* `tests/unit/test_git_read_core.py` and
+  `tests/integration/test_git_read_bwrap.py`;
+* the golden and package-boundary test additions;
+* the technical-model section `#git-read-core`, the FTR's `[[s1]]` slice and
+  `[[s1-implementation]]` entry, and the `_open.adoc` card.
+Evidence:: The Coordinator-trusted `lint`, `docs-render` and `task-check`
+gates run separately and are not claimed here. This pass is static. In the
+reviewer's session, running Python needs an approval that cannot be given
+(a scripted probe of the `H012` refusal was denied), and `pytest` is not
+installed. No test result is claimed. The conclusions rest on a line-by-line
+trace.
+
+[[h002-h012]]
+=== The `H012` correction (`5c5b556f`)
+
+The code:: `tag_name_error` (`git_read.py:410-430`) now encodes the name as
+strict UTF-8 and returns "a tag name must be valid UTF-8" on
+`UnicodeEncodeError`, exactly as `path_error` does (lines 455-458). The
+255-byte bound is now measured on that strict encoding.
+The route it closes:: `revision_error` hands every `tag:` token to
+`tag_name_error` (line 443). `_validated` checks every parameter of kind
+`revision` (`revision`, `exclude`, `from`, `to`) before any tool body runs
+(lines 616-626), and `call` maps the `_Refused` to an `invalid_revision`
+refusal (lines 704-709). No Git process starts and no status pipe is opened,
+so the earlier descriptor leak cannot occur either.
+The test:: `test_a_tag_name_with_a_lone_surrogate_is_refused_before_any_git_call`
+(unit, four names covering high, low and `surrogateescape`-range surrogates,
+alone and inside a component). It asserts the grammar refusal and, over
+`fake_reader`, whose `_run_git` replacement raises on any call, the
+`invalid_revision` refusal for `log.revision`, `log.exclude`, `diff.from`,
+`diff.to` and `read_file.revision`, with an empty call list. Without the
+change, the old `surrogatepass` measure admits all four names: none holds a
+forbidden character, `..`, `@{` or a bad component. The first assertion
+would therefore fail. The test shows what it claims.
+Remaining request fields:: Every other request field that reaches an
+argument vector was re-traced:
++
+* `path` and `paths` are strict UTF-8 without NUL;
+* hexadecimal revisions and fixed tokens are ASCII;
+* `format` is a closed choice;
+* integers are bounded and exclude `bool`;
+* unknown names and tools are refused before any Git call.
++
+A surrogate in an unknown argument name or tool name reaches only the
+refusal message. That message is measured with `surrogatepass` and counted
+with `replace`, so it never raises. NUL is refused in paths and tag names,
+so `Popen` cannot raise `ValueError` from request content. *Correct and
+complete.*
+
+[[h002-trace]]
+=== Security trace (re-verified at `e49ffa50`)
+
+. *One process start.* `subprocess.Popen` occurs only in `_run_git`
+  (line 291). Its vector always begins with the `bwrap` resolved at start
+  over the fixed search path. The AST test
+  `test_the_module_starts_processes_in_exactly_one_place` pins this,
+  including `os.exec*`, `os.spawn*`, `os.system`, `os.popen` and `os.fork`.
+  Start checks use `_start_git`, which calls `_run_git`.
+. *Fail closed (MD-9).* A `Popen` `OSError` is refused
+  `confinement_unavailable` (lines 295-298). If bwrap reports no
+  `child-pid`, or a child is reported but bwrap's own diagnostic follows a
+  non-zero exit, the call is refused the same way (line 344). No branch
+  retries without `bwrap`. A missing `bwrap` refuses the start. A setup
+  failure inside the namespaces ends before bwrap executes Git, so the
+  `bwrap: ` text classification only chooses the reason code, never whether
+  Git runs confined. Tested with fake `bwrap` in the unit tests and with a
+  moved `.git` under real `bwrap` in the integration tests; the latter
+  asserts that only `bwrap` was started.
+. *View.* `--die-with-parent --unshare-net --unshare-ipc`, then the
+  generated system view (`/usr`, the `/bin` family, five `/etc` entries,
+  `--dev`, `--proc`, `--unshare-pid --new-session`). Then `--ro-bind
+  <common_dir>` as the only repository bind, `--tmpfs /tmp --remount-ro /
+  --chdir /tmp`. No home directory, worktree, socket or channel is in the
+  view. The start refuses non-canonical Git directories, a Git directory
+  outside the common one, an overlap with the view's own paths and
+  non-empty alternates.
+. *No configured program.* Each route is closed by an argument, not only by
+  the view:
++
+* `core.fsmonitor`, `core.hooksPath` and `core.pager` are overridden with
+  `-c`, and `--no-pager` is passed;
+* `--no-ext-diff` and `--no-textconv` are on every diff producer, and
+  `--no-textconv` is on `blame`;
+* `log.showSignature=false` and `--no-show-signature`;
+* `--no-lazy-fetch` and `GIT_NO_LAZY_FETCH`;
+* no subcommand applies filters (`cat-file blob` without `--filters`);
+* only built-in subcommands are named, so no alias can run.
++
+The composed environment excludes global and system configuration and
+system attributes. TI-1 covers seven hostile kinds, five with a plain-`git`
+control.
+. *No write, no network.* No subcommand the tools use writes, and the bind is
+  read-only. TI-4 shows `update-ref`, `config`, `hash-object -w` and `tag`
+  fail through the execution function. It also shows an `http://127.0.0.1`
+  listener is never contacted. TI-5 shows no fetch in a `blob:none` clone.
+. *No worktree or index read (MD-5).* Every vector carries `--git-dir`,
+  `--work-tree=/tmp` (the empty private tmpfs) and `GIT_INDEX_FILE` naming an
+  absent file there. No tool runs `status`, and there is no `WORKTREE`
+  token. TI-2 asserts the single bind and both options on every recorded
+  vector. TI-3 fingerprints repository and worktree around the full matrix,
+  with a stale-stat control.
+. *Authorization.* Every resolved revision passes `merge-base --is-ancestor`
+  against the Hop base. Hexadecimal input is accepted only if the result
+  starts with the given digits; tags resolve only through `for-each-ref
+  --merged=<Hop base>`. Blob and tree reads go only through `ls-tree`
+  entries of an authorized commit; a symlinked or gitlinked path has no
+  entry. TI-9 refuses another worktree's line and reads the own Run branch.
+. *Limits (MD-13).* One frozen `GitReadLimits` value, `LIMITS`, with the
+  decided values. An AST test finds no stray design value, and the module
+  has no `os.environ`, `getenv` or argument parsing. Answers are capped at
+  32,000 UTF-16 units at a record boundary, and refusal messages at 4,000.
+  The raw output (1 MiB) and the wall clock (15 s) kill the process group.
+  The per-Hop budgets refuse by name.
+. *Exactly eight tools (MD-8).* `TOOLS` holds the six required and two
+  optional tools, a unit test pins them, and `call` dispatches only those.
+. *Provenance.* Every answer carries the repository, the invocation, the
+  object format, full resolved IDs and the paths (TI-7, `sha1` and `sha256`).
+. *Agent view.* The `execution_boundary.py` diff adds only
+  `system_view_args()`, which returns the private helper. `build_argv` and
+  the probe still call the private helper. The golden test pins the public
+  variant to both host layouts and to the private one.
+. *AC-S1-13.* There is one equality test per tool against the host's `git`,
+  each over a reference repository, a linked worktree and a `sha256`
+  repository.
+
+AC-S1-1 to AC-S1-13 are each traced to the tests the FTR names. The
+documentation matches the code: the technical model names the strict UTF-8
+rule, and the FTR entry names the successor and the pending reviews.
+
+[[h002-simplicity]]
+=== Simplicity
+
+The correction adds no code path, reason code or limit; it aligns the tag
+grammar with the path grammar. The module keeps one execution function,
+one limits value and no framework, configuration surface or S2/S3 material.
+No materially simpler structure would keep the same guarantees.
+
+[[h002-observations]]
+=== Non-blocking observations (for the maintainer; no Finding)
+
+* The observations of the first attempt's passes stand. In particular, the
+  following are unchanged:
++
+** `blame`'s argument order and `--no-ignore-revs-file`, documented in the
+   FTR; the design's `blame` row is stale;
+** the hostile control covers five of the seven kinds;
+** the integration module has no skip guard;
+** grammar constants lie outside `LIMITS`;
+** `info/grafts` is untraced. It has no Worker route, because the agent view
+   masks `.git`.
+* *TI-1's host marker files cannot appear from inside the view.* This
+  sharpens the first attempt's `h002` observation. The markers lie under the
+  test's temporary root, which the Git view does not bind. A hostile program
+  that ran there could not create them, so the "marker files absent"
+  assertion is structurally vacuous. The real detector is the scan of every
+  recorded tool call's stdout and stderr for the marker. Each hostile kind
+  would surface there: the pager and external diff through stdout, textconv
+  through the diff text, and hooks, fsmonitor and gpg through inherited or
+  relayed stderr. The test therefore still shows AC-S1-1 for the tool calls.
+  It is not blocking. Recording `start` as well (installing `Recorder` before
+  `git_read.start`) would also cover the start checks. Those use the same
+  vector and run only `version`, `rev-parse` and `symbolic-ref`.
+* *`Popen` raising anything other than `OSError` would leak the status read
+  descriptor.* No request content reaches such a case after `H012`: there is
+  no NUL and no unencodable string. The risk is limited to a future change.
+  It is not blocking, and nothing is to be done now.
