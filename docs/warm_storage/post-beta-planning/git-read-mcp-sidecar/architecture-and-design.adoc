@@ -1,10 +1,10 @@
-= Git Read MCP Sidecar: architecture and technical design (*proposed*)
+= Git Read MCP Sidecar: architecture and technical design (*accepted 2026-12-10*)
 :toc:
 :toclevels: 2
 
-Maturity:: *proposed* -- planning output of `WI-GIT-SIDECAR-EXPLORE-001`, verified and completed by `WI-GIT-SIDECAR-EXPLORE-002`; nothing here is accepted or implemented
-Authority:: informative until the maintainer decides link:maintainer-decisions.adoc[the decisions]; the controlling record is link:../../../backlog/FTR-WFC-GIT-READ-MCP-SIDECAR.adoc[FTR-WFC-GIT-READ-MCP-SIDECAR]. Facts and their labels are in link:exploration-dossier.adoc[the exploration dossier]; the delivery is link:epic-implementation-plan.adoc[the epic plan].
-Updated:: 2026-12-09; corrected after link:git-sidecar-broad-review.adoc[the broad review] (no worktree state, call log in a Run-state file, unambiguous identifiers). 2026-12-10: the operator's probes OP-1 to OP-5 incorporated -- the Claude launch profile (<<claude-profile>>), the provider output limits and the answer cap (<<limits>>), the per-provider start verification (<<lifecycle>>, <<failures>>), the protocol versions (<<protocol>>), threats T16 to T18 and the assumption register. Corrected after link:git-sidecar-final-broad-review.adoc[the final broad review]: the start verification reads the client's `tools/list` (`tools_listed` line) instead of the sidecar's `initialize` answer (FB1), sequential reconnection, `list_tags` in one Git call, A-3's user-level residual, A-16
+Maturity:: *accepted by the maintainer on 2026-12-10* -- planning output of `WI-GIT-SIDECAR-EXPLORE-001`, verified and completed by `WI-GIT-SIDECAR-EXPLORE-002`; nothing here is implemented
+Authority:: the design as accepted with link:maintainer-decisions.adoc[the maintainer's decisions of 2026-12-10]; the controlling record is link:../../../backlog/FTR-WFC-GIT-READ-MCP-SIDECAR.adoc[FTR-WFC-GIT-READ-MCP-SIDECAR]. Facts and their labels are in link:exploration-dossier.adoc[the exploration dossier]; the delivery is link:epic-implementation-plan.adoc[the epic plan].
+Updated:: 2026-12-09; corrected after link:git-sidecar-broad-review.adoc[the broad review] (no worktree state, call log in a Run-state file, unambiguous identifiers). 2026-12-10: the operator's probes OP-1 to OP-5 incorporated -- the Claude launch profile (<<claude-profile>>), the provider output limits and the answer cap (<<limits>>), the per-provider start verification (<<lifecycle>>, <<failures>>), the protocol versions (<<protocol>>), threats T16 to T18 and the assumption register. Corrected after link:git-sidecar-final-broad-review.adoc[the final broad review]: the start verification reads the client's `tools/list` (`tools_listed` line) instead of the sidecar's `initialize` answer (FB1), sequential reconnection, `list_tags` in one Git call, A-3's user-level residual, A-16. 2026-12-10, `WI-GIT-READ-S0-001`: the maintainer's decisions and precisions recorded (MD-5 in <<authorization>>, MD-9 in <<git-policy>>, MD-10 and OP-6's observed result in <<claude-profile>> and T18, MD-11 in <<lifecycle>>, MD-13 in <<limits>>, MD-16 in <<configuration>>); A-3 settled as far as OP-6 reaches
 
 [[summary]]
 == Summary
@@ -13,7 +13,7 @@ Give Workers and Reviewers under the `bubblewrap` Execution Boundary *read*
 access to their Run's Git history, without giving them any Git
 administration, any write path or any authority they do not have today.
 
-The proposal, in one paragraph: for each provider invocation of a phase that
+The design, in one paragraph: for each provider invocation of a phase that
 declares it, the Coordinator's dispatch frame starts a small *host-side*
 process, the *Git read sidecar*, bound to exactly that Run, Hop, worktree and
 starting commit. It listens on a Unix socket placed in the invocation's
@@ -36,7 +36,10 @@ recovery classes do not change. One provider launch does: the operator's
 probes showed that Claude Code's `--safe-mode`, part of WFC's qualified
 Claude profile, disables every `--mcp-config` server, so a Claude invocation
 *with* the capability replaces `--safe-mode` by narrower switches
-(<<claude-profile>>, decision MD-10); every other launch stays byte-identical.
+(<<claude-profile>>, decision MD-10 (a)); every other launch stays
+byte-identical. Probe OP-6 observed that in this argument vector
+`--restricted` already kept the planted project customizations out, so those
+switches are defence in depth.
 
 Every provider fact cited as `OP-n` below is *Observed, operator-reported,
 one run*, made outside WFC and outside any Execution Boundary
@@ -368,13 +371,18 @@ earlier Hop could have written within its scope, skills, commands, output
 styles -- and so adds instructions the Coordinator did not assemble.
 |Only invocations with the capability change; `--safe-mode` is replaced by
 `--disable-slash-commands`, `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` and
-`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` (documented); `--restricted` still ignores
-settings files (so their hooks and plugins), `--strict-mcp-config` still
-excludes ambient servers, the closed `--tools` set still excludes agents;
-settled by probe OP-6 and re-checked in L-1.
-|The unenumerated "and more" of `--safe-mode` (A-3); a customization the
-replacement switches do not cover would be named by OP-6 and either covered
-or the fallback of MD-10 taken.
+`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` (documented; kept as defence in depth);
+`--restricted` still ignores settings files (so their hooks and plugins),
+`--strict-mcp-config` still excludes ambient servers, the closed `--tools`
+set still excludes agents. *Observed* (OP-6, operator-reported, one run per
+profile, outside WFC and any Execution Boundary): under `--restricted` the
+planted project `CLAUDE.md`, skills, commands, agents and output styles were
+loaded in none of the three profiles, the variant included. L-1 re-checks
+inside the view, with the settings-hooks check.
+|The unenumerated "and more" of `--safe-mode` (the rest of A-3); user-level
+`CLAUDE.md` and memory and settings-file hooks rest on documented behaviour,
+the project hooks observed once in L-1; nothing is claimed beyond the
+observations (<<claude-profile>>).
 |===
 
 [[git-semantics]]
@@ -479,7 +487,13 @@ into which a later Slice B profile can add a path filter, applied in the
 sidecar to every capability. Nothing filters paths in this version
 (decision MD-6). Derived output (Findings, summaries, commit subjects) remains
 a separate leak path, as the umbrella's information-flow section already
-states.
+states. Differentiated confidentiality and trust profiles -- for example
+external versus self-hosted models -- are a *future use case* of the
+maintainer's decision (MD-6, MD-7, 2026-12-10), to be considered consistently
+across worktree visibility, Git history, cold storage, prompts and artifact
+forwarding; nothing of it is implemented in this epic
+(link:../../../backlog/FTR-WFC-GIT-READ-MCP-SIDECAR.adoc#future-and-non-scope[the
+controlling record]).
 
 [[capabilities]]
 == Capability model
@@ -537,7 +551,7 @@ type, size), optionally recursive, paged.
 |===
 
 [[optional]]
-=== Useful optional (recommended into the first delivery, MD-8)
+=== Useful optional (in the first delivery, MD-8 (a), decided 2026-12-10)
 
 [cols="1,3,3,1",options="header"]
 |===
@@ -569,7 +583,9 @@ bounded operation; add it once real usage shows the need. Renames and copy
 detection -- off in every answer for determinism (`--no-renames`); a later
 option if reviewers ask. Worktree state (`status`, a diff against the
 worktree) -- a faithful answer needs the launcher's staging, see
-<<worktree>>.
+<<worktree>>. The eight tools suffice for the first scope; controlled
+historical debugging (for example `git bisect` with regression tests) is a
+different problem class and out of scope (MD-8 precision).
 
 [[worktree]]
 === Why the first delivery reads no worktree state
@@ -600,7 +616,7 @@ the adapter's `execute` after the sidecar has started; handing them over
 needs a new seam through the adapter and the launcher (a callback or a field
 on the provider port's request or outcome) and a second consumer of the
 staging layout, the most delicate code of the boundary. (b) No worktree state
-in the first delivery. *Proposed: (b)* (decision MD-8). It also removes the
+in the first delivery. *Chosen: (b)* (decision MD-8, option (a), 2026-12-10). It also removes the
 isolated index copy, the filter refusal and the whole worktree half of T5
 from the design.
 
@@ -685,8 +701,13 @@ Coordinator state only (invariant I-1):
 * the path of the Run's call log `<run root>/git-read.jsonl` (<<audit>>);
 * the limits; the invocation identity (Run, Hop, invocation, phase).
 
-The *authorized history* is: the Hop base and every ancestor of it. No
-worktree or index state is authorized or read. Nothing else is.
+The *authorized history* is: the Hop base and every ancestor of it -- the
+whole history reachable from the Hop's base commit. No worktree or index
+state is authorized or read. Nothing else is: no parallel development line
+and no further reference (MD-5, decided 2026-12-10). A merge of `main` into
+a long-lived feature branch between Runs remains an ordinary operator
+action; the history it brings in is then reachable from a later Hop base and
+readable under MD-5 accordingly. No function is built for it.
 
 [[inputs]]
 === Input grammars
@@ -741,7 +762,7 @@ and a message of at most 4,000 characters; it never answers "empty" for
 something unauthorized.
 
 [[limits]]
-=== Limits (initial values, MD-13)
+=== Limits (fixed values, MD-13)
 
 [cols="2,1,3",options="header"]
 |===
@@ -792,8 +813,13 @@ answer cap, which still truncates explicitly when it does not. S1 measures and
 adjusts them within MD-13.
 |===
 
-The values are proposals (MD-13). The sidecar is always the binding limit
-below the providers' own:
+The limits are fixed (MD-13 (a), decided 2026-12-10): defined centrally, in
+one typed definition where possible rather than as scattered literals, easy
+to change internally as a code change with its tests, and with *no consumer
+configuration interface* for now. The consumer qualification Q-C records the
+actual usage and any limit reached
+(link:epic-implementation-plan.adoc#consumer[the plan]). The sidecar is
+always the binding limit below the providers' own:
 
 * *Time.* The provider's per-call timeout is set to 20 s (Claude's
   per-server `"timeout": 20000`, Codex's `tool_timeout_sec=20`), above the
@@ -981,6 +1007,14 @@ and a public variant of the existing system-view helper
 (`execution_boundary._system_view_args`), which leaves the agent view's
 construction byte-identical.
 
+*Fail closed (MD-9 precision, 2026-12-10).* Isolation is per Git call as
+described. The execution function has no fallback of its own to an
+unisolated Git call: when the confined view cannot be provided, the call is
+refused by name and no Git process runs outside it. Isolating the whole
+sidecar process instead (the final broad review's observation
+link:git-sidecar-final-broad-review.adoc#rn1[RN1]) stays a possible later
+alternative, not part of this epic.
+
 [[integration]]
 == Integration into WFC
 
@@ -998,8 +1032,9 @@ git_read:
 +
 No per-Commission switch, no CLI option, no environment variable: the
 capability follows the repository's committed configuration, like
-`development_environment` (decision MD-4). Limits are code constants in the
-first version (MD-13).
+`development_environment` (decision MD-4). Limits are fixed code values in
+one central, typed definition, with no consumer configuration interface
+(MD-13).
 * *Envelope:* the normalized declaration is pinned after
   `development_environment` only when present, so every envelope without it
   keeps its bytes and digest (`frontdoor/config.py:544-548` pattern);
@@ -1011,10 +1046,15 @@ first version (MD-13).
 * *Plan display:* `wfc plan` prints per phase `git_read: active` (for a
   Claude phase with the launch-profile note of <<claude-profile>>, so the
   operator sees that the phase runs without `--safe-mode`) or
-  `git_read: declared, inactive under direct` (and, if MD-10 (b) is chosen,
-  `declared, inactive for claude_cli`); the pre-launch check refuses by
+  `git_read: declared, inactive under direct`; the pre-launch check refuses by
   name a declaration it cannot honour (no system `python3` in the view, Git
   older than 2.45, alternates present).
+* *Host prerequisites (MD-16 precision, 2026-12-10):* Git 2.45 or later and a
+  system `python3` in the view are prerequisites of the *activated* Git-read
+  capability only, not of WFC in general. The pre-launch check tests them
+  only for a phase where the capability is active (not for an undeclared
+  phase and not under `direct`, where the declaration is inert), and `wfc
+  plan` and the Operator Manual name them as the capability's prerequisites.
 * *Older Runtimes* refuse a Consumer Config with the unknown key by name (the
   existing strict parser).
 
@@ -1080,7 +1120,11 @@ chosen over `notifications/initialized` because it is the request through
 which the provider obtains the declared tools; whether the notification
 preceded it is recorded as a field. A client that receives the list and then
 discards it stays unobservable to the server; no provider behaviour of that
-kind is documented or observed. The Claude adapter cannot see the
+kind is documented or observed. *No stronger guarantee is derived* from this
+limited observability of the provider's initialization (MD-11 precision,
+2026-12-10): a `tools_listed` line shows that the client requested the tool
+list after the sidecar's `initialize` answer, not that the tools reached the
+model or that the model could use them. The Claude adapter cannot see the
 provider's `init` event: it reads one `--output-format json` wrapper
 (`claude_adapter.py:524-539`); switching every Claude Hop to `stream-json` to
 see it would change the result and usage parsing of all Claude Hops for one
@@ -1139,9 +1183,21 @@ output styles, workflows -- out of the Hop's instruction context (asset 7);
 not MCP exclusion, tools, settings, sandbox or permissions, which other flags
 carry.
 
-*Proposed variant* (MD-10 (a)), applied by the Claude adapter *only* when it
-holds an endpoint, i.e. only for a `bubblewrap` invocation of a phase with the
-capability active:
+*Fact (Observed, OP-6, operator-reported, one run per profile, outside WFC
+and outside any Execution Boundary).* Under `--restricted` the planted
+project customizations (`CLAUDE.md`, skills, commands, agents, output styles)
+were not loaded in any of the three profiles -- the qualified one, the
+variant below and `--safe-mode` simply dropped. `--safe-mode` only
+suppressed the `--mcp-config` servers (and dropped the `statusline-setup`
+agent); the variant started the server; `--disable-slash-commands` also
+removed the user-level skills and slash commands. So in this argument vector
+`--restricted`, not `--safe-mode`, is what kept the planted project
+customizations out.
+
+*Decided variant* (MD-10 (a), maintainer, 2026-12-10, taking OP-6 into
+account), applied by the Claude adapter *only* when it holds an endpoint,
+i.e. only when the capability is active -- a `bubblewrap` invocation of a
+phase that declares it:
 
 * `--safe-mode` is omitted;
 * `--disable-slash-commands` is added ("Disable all skills and commands",
@@ -1165,18 +1221,21 @@ and the launch goldens stay unchanged and gain a second, endpoint-holding
 case. The variant is shown per phase by `wfc plan` and recorded in the
 call log's `start` line (`claude_profile: git_read`).
 
-*What is not known* (A-3): whether the replacement switches suppress
-everything `--safe-mode` suppresses under `--restricted`; the help text's
-"and more" is unenumerated. Probe request OP-6
-(link:exploration-dossier.adoc#op-6[the dossier]) answers it before S3; L-1
-re-checks it inside the view.
+The replacement switches (`--disable-slash-commands` and the two environment
+variables) are kept as *defence in depth*, not as the observed reason the
+planted customizations stayed out.
 
-*Recorded alternative* (MD-10 (b)): keep `--safe-mode` for every Claude
-invocation and offer the capability to Codex phases only; `wfc plan` shows a
-declared Claude phase as `git_read: declared, inactive for claude_cli`, and a
-later Claude version is re-probed with OP-1. This is also the fallback if
-OP-6 shows a customization the variant does not suppress and no documented
-switch covers it.
+*Observed properties and assumptions, kept apart.* What OP-6 and OP-1
+observed, what L-1 and its settings-hooks check will observe inside the view,
+and what stays an assumption -- the rest of A-3, the user-level `CLAUDE.md`
+and memory, settings-file hooks beyond the observed project case -- are
+listed in link:epic-implementation-plan.adoc#claude-profile-facts[the plan];
+no guarantee is claimed beyond those observations.
+
+*Not chosen* (MD-10 (b), the recorded alternative and fallback): keep
+`--safe-mode` for every Claude invocation and offer the capability to Codex
+phases only. OP-6 showed no planted customization that the variant loads, so
+the condition the plan had named for this fallback did not occur.
 
 [[protocol]]
 === The MCP subset the sidecar speaks
@@ -1234,7 +1293,8 @@ Level 1 and the operator.
 
 * `bubblewrap`: the target. The relay runs in the view; the sidecar and its
   Git view run on the host.
-* `direct`: inert (MD-3). If the maintainer chooses otherwise, the same
+* `direct`: inert (MD-3 (a), decided). Should a later, separate decision
+  activate it (MD-3's fallback), the same
   architecture applies unchanged, but the relay then runs confined by
   nothing: Claude's command sandbox does not confine the stdio server it
   starts (OP-1d), and whether Codex's sandbox does was not determined; a
@@ -1468,17 +1528,26 @@ later.
 `--mcp-config` servers under `--safe-mode`; OP-1a/b refuted that, and OP-1c
 showed that the rest of the flag set (`--restricted`, `--strict-mcp-config`,
 `acceptEdits`, `--permission-prompts none`) starts the server and admits the
-allowed tool. Open now: the MD-10 variant (`--disable-slash-commands`,
+allowed tool. Reformulated: the MD-10 variant (`--disable-slash-commands`,
 `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`
 instead of `--safe-mode`) loads none of the workspace or user customizations
-`--safe-mode` keeps out, and still starts the server. OP-6 and L-1 plant
-markers in the repository only; the user-level half (`~/.claude/CLAUDE.md`,
-user skills, commands, agents, output styles, visible under `bubblewrap`
-where the operator's `HOME` is composed in) rests on the documented switches
-alone, because planting a marker in the operator's real home is not asked of
-the probe.
-|OP-6, then L-1 (project level); documentation only (user level)
-|refuted in its first form (OP-1a/b); reformulated, open
+`--safe-mode` keeps out, and still starts the server. *Observed* (OP-6,
+2026-12-10, outside the view, one run per profile): the variant started the
+server, and under `--restricted` none of the planted project items
+(`CLAUDE.md`, skills, commands, agents, output styles) was loaded in any
+profile, `--safe-mode` or not; the variant also dropped the user-level skills
+and slash commands. *Still an assumption:* that no other customization type
+is handled differently by `--restricted` and `--safe-mode` ("and more");
+the user-level `CLAUDE.md` and memory (`~/.claude/CLAUDE.md`, visible under
+`bubblewrap` where the operator's `HOME` is composed in), which rest on the
+documented switches alone, because planting a marker in the operator's real
+home is not asked of the probe; settings-file hooks, kept out by
+`--restricted` as documented and observed for the project case only by L-1's
+settings-hooks check; and everything inside the view until L-1.
+|OP-6 (project level, outside the view, done); L-1 with its settings-hooks
+check (inside the view); documentation only (user level)
+|refuted in its first form (OP-1a/b); reformulated, settled for the planted
+project items outside the view (OP-6); the rest stays an assumption
 
 |A-4
 |Claude's settings `permissions.allow` admits `mcp__wfc_git__<tool>` like
@@ -1604,7 +1673,8 @@ Kept although it costs something, with the reason: the confined Git view
 relay (the price of keeping Git data out of the agent's view); the per-Hop
 call and byte budgets (cost control for `api_key` phases and a bound on the
 call log; not grown further); the Claude launch-profile variant (the price of
-Claude support at all, confined to invocations with the capability; MD-10 (b)
-avoids it by not supporting Claude); the start verification (one read of a
+Claude support at all, confined to invocations with the capability; the
+alternative MD-10 (b), not chosen, would have avoided it by not supporting
+Claude); the start verification (one read of a
 file the Coordinator already owns; without it a Claude Hop could run silently
 under a contract its prompt misstates, T17).
