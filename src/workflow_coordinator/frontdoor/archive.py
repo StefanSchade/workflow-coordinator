@@ -38,10 +38,11 @@ Two things are deliberately new, not present in the ported scripts:
 The commit itself is the one Coordinator-owned write surface
 (``git_facts.bounded_path_commit``), not a raw ``git add``/``git commit``
 pair -- the same primitive the Commission commit uses. Because that
-primitive commits a bare subject with no body, the rich identity/file-count
+primitive commits a subject and at most the one ``WFC-Commit-Kind`` trailer
+(here ``evidence-archive``) but no body, the rich identity/file-count
 narrative the old wrapper wrote into the commit *body* is reported on
-stdout instead; the commit subject alone (``evidence: archive <attempt>``)
-is unchanged.
+stdout instead; the commit subject (``evidence: archive <attempt>``) is
+unchanged.
 
 Destination-boundary parameterization is limited to accepting the evidence
 repository as a caller-supplied root (rather than deriving it from
@@ -77,6 +78,11 @@ from ..git_facts import (
 )
 from .audit import AuditError, ProjectionError, project_audit, render_audit_json
 from .config import EVIDENCE_RAW_CHOICES
+
+#: The ``WFC-Commit-Kind`` trailer value of an evidence archive commit. The
+#: subject (``evidence: archive <attempt>``) stays unchanged; a re-run finds
+#: an archived destination by its path and content, never by its message.
+ARCHIVE_COMMIT_KIND = "evidence-archive"
 
 # --------------------------------------------------------------------------
 # Ported allow-lists (from the Evidence repository's archive_run.py; verbatim
@@ -1215,6 +1221,7 @@ def archive_run(
         committed = bounded_path_commit(
             identity, expected_repository=identity, base_head=base_head, allowed_paths=(dest_rel,),
             intent=intent, work_item_id=attempt_id, hop_id=attempt_id,
+            commit_kind=ARCHIVE_COMMIT_KIND,
         )
     except TrustedCommitError as error:
         raise ArchiveError(f"commit failed: {error}") from error
@@ -1244,6 +1251,7 @@ def _commit_retention_archive(
         return bounded_path_commit(
             identity, expected_repository=identity, base_head=base_head, allowed_paths=(dest_rel,),
             intent=intent, work_item_id=attempt_id, hop_id=attempt_id,
+            commit_kind=ARCHIVE_COMMIT_KIND,
         )
     except TrustedCommitError as error:
         raise ArchiveError(f"commit failed: {error}") from error

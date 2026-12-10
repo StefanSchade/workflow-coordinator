@@ -638,8 +638,13 @@ class GitBehaviourTests(WrapperTestCase):
         proc = self.archive_normally(fx)
         subject = git(fx.repo, "log", "-1", "--format=%s").strip()
         self.assertEqual(subject, f"evidence: archive {fx.attempt}")
-        # Adapted: bounded_path_commit commits a bare subject with no body;
-        # the identity narrative is on stdout instead (see module docstring).
+        # Adapted: bounded_path_commit commits the unchanged subject and only
+        # the WFC-Commit-Kind trailer, no body; the identity narrative is on
+        # stdout instead (see module docstring).
+        self.assertEqual(
+            git(fx.repo, "log", "-1", "--format=%B").strip(),
+            f"evidence: archive {fx.attempt}\n\nWFC-Commit-Kind: {ar.ARCHIVE_COMMIT_KIND}",
+        )
         self.assertIn(RUN_ID, proc.stdout)
 
     def test_no_push_is_attempted(self):

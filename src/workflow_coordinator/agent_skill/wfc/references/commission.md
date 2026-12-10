@@ -109,10 +109,9 @@ of its own.
   the next Run's baseline probe fails before any provider runs.
 * **State the commit mechanics explicitly.** Remind the Worker in the task
   text: no `git add`/`git commit`/other Git mutation -- report a
-  `CommitIntent` instead -- and the `CommitIntent.subject` must carry the
-  WorkItem id and the current Hop id (for example
-  `feat(x): SUMMARY (WI-..., H00N)`); a subject missing either stops the
-  Run mechanically (`WFC-GIT-08`), not through review.
+  `CommitIntent` instead, its `subject` one Conventional-Commit line
+  (`feat(x): SUMMARY`). The Coordinator appends `[WI-.../H00N]` and writes
+  the `WFC-` trailers; a subject already naming both ids stays unchanged.
 * **A note is not an escalation.** A `CommitIntent` is permitted only with a
   clean disposition -- no escalation, no `scope_changed`, no `requires_human`;
   combined with any of them it stops the Run mechanically before task-check

@@ -37,6 +37,7 @@ from pathlib import Path
 
 import pytest
 
+from workflow_coordinator import hop_journal
 from workflow_coordinator.evidence import EvidenceOutcome, evidence_outcome
 from workflow_coordinator.hop_journal import (
     PLAN_CHARGE_UNCERTAIN,
@@ -85,6 +86,14 @@ _COMMIT_PLAN_DATA = {
     "subject": "feat: WI-1 H001 do the thing",
     "base_head": BASE_HEAD,
     "paths": ["repo/file.txt"],
+    "message": (
+        "feat: WI-1 H001 do the thing\n\n"
+        "WFC-Work-Item: WI-1\nWFC-Hop: H001\nWFC-Phase: work\nWFC-Requested-Route: done"
+    ),
+}
+# A plan recorded before FTR-WFC-STRUCTURED-COMMIT-MESSAGES: no ``message``.
+_LEGACY_COMMIT_PLAN_DATA = {
+    key: value for key, value in _COMMIT_PLAN_DATA.items() if key != "message"
 }
 
 
@@ -163,6 +172,7 @@ def records_for(
             subject=commit_plan["subject"],
             base_head=commit_plan["base_head"],
             paths=tuple(commit_plan["paths"]),
+            message=commit_plan["message"],
         )
     hop_writer.record_hop_accepted(
         base_head=BASE_HEAD, phase="work", workflow_role="worker",
@@ -570,6 +580,56 @@ def test_a_prepared_commit_with_no_commit_observed_record_is_refused(tmp_path: P
         assert result.plan == PLAN_REFUSE
         assert "no commit_observed record names its outcome" in result.reason
         assert "(K4)" in result.reason
+
+
+@pytest.mark.parametrize("commit", (True, False), ids=("commit-observed", "before-commit-observed"))
+def test_a_plan_recorded_before_the_composed_message_decides_exactly_the_same(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, commit: bool,
+):
+    """FTR-WFC-STRUCTURED-COMMIT-MESSAGES: existing journals need no
+    migration. A plan written before ``message`` existed is read as recorded
+    and the planner decides from it exactly what it decides from a current
+    plan -- completion after ``commit_observed``, the K4 refusal before it --
+    because no recovery path reads, parses or compares a plan's subject or
+    message."""
+
+    records_kwargs = {"attempts": (("error", True),) if commit else (), "commit": commit}
+    current_root = tmp_path / "current"
+    current_root.mkdir()
+    current = plan_for(current_root, records_kwargs=records_kwargs)
+
+    legacy_root = tmp_path / "legacy"
+    legacy_root.mkdir()
+    # Real writer, real framing; only the projection of this one payload
+    # field is replaced, which is what produces genuinely old bytes on disk.
+    monkeypatch.setattr(hop_journal, "commit_plan_to_data", lambda plan: dict(_LEGACY_COMMIT_PLAN_DATA))
+    legacy_records = records_for(legacy_root, **records_kwargs)
+    monkeypatch.undo()
+    facts = hop_journal_facts(legacy_records, identity=IDENTITY)
+    assert facts is not None and facts.commit_plan == _LEGACY_COMMIT_PLAN_DATA
+    legacy = plan_for(legacy_root, records=legacy_records)
+
+    assert current.plan == (PLAN_COMPLETE_ACCEPTED if commit else PLAN_REFUSE)
+    if not commit:
+        assert "(K4)" in current.reason
+    assert (legacy.plan, legacy.reason, legacy.completing_head, legacy.next_attempt) == (
+        current.plan, current.reason, current.completing_head, current.next_attempt,
+    )
+
+
+def test_no_hop_recovery_path_reads_a_commit_subject_or_message():
+    """FTR-WFC-STRUCTURED-COMMIT-MESSAGES: Hop recovery compares no commit
+    subject it did not compose -- it compares none at all. The planner and
+    the facts projection never name a plan's ``subject`` or ``message`` and
+    never ask Git for one (``--format``), so a composed message cannot change
+    a recovery decision."""
+
+    import inspect
+
+    for function in (plan_hop_recovery, hop_journal_facts):
+        source = inspect.getsource(function)
+        for needle in ('"subject"', "'subject'", ".subject", '"message"', ".message", "--format"):
+            assert needle not in source, (function.__name__, needle)
 
 
 def test_a_marker_of_another_run_is_refused(tmp_path: Path):

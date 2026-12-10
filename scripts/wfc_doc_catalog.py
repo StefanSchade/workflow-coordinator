@@ -228,6 +228,12 @@ HOP_RE = re.compile(rf"(?<![A-Za-z0-9-])({HOP})(?![A-Za-z0-9])")
 BRACKETED = re.compile(rf"\[({WI})\s+({HOP})\]")
 SCOPED = re.compile(rf"\(({WI})[/,]({HOP})\)")
 ADJACENT = re.compile(rf"(?<![A-Za-z0-9-])({WI})\s+({HOP})(?![A-Za-z0-9])")
+# The identity suffix `[WORK_ITEM/HOP]` the Coordinator appends to a Hop commit
+# subject (structured commit messages). It is recognised only as the last
+# token of the subject, so a second Hop-shaped word in the semantic text cannot
+# take the Hop away from it. It has no form name of its own: it is reported as
+# `split`, as before, so FORMS and every report built on them are unchanged.
+SUFFIXED = re.compile(rf"\[({WI})/({HOP})\]\s*$")
 # The three pinned forms; the others are separately named so nothing is dropped.
 FORMS = ("bracketed", "trailing", "mid_subject", "scoped", "split", "workitem_only")
 RUN_RE = re.compile(r"\bRUN-[0-9a-f]{32}\b")
@@ -311,7 +317,7 @@ def subject_tokens(subject):
     def free(span):
         return not any(span[0] < u[1] and u[0] < span[1] for u in used)
 
-    for pattern, form in ((BRACKETED, None), (SCOPED, "scoped"), (ADJACENT, None)):
+    for pattern, form in ((SUFFIXED, "split"), (BRACKETED, None), (SCOPED, "scoped"), (ADJACENT, None)):
         for m in pattern.finditer(subject):
             if not free(m.span()):
                 continue

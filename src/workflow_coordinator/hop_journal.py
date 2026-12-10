@@ -1831,10 +1831,14 @@ def plan_hop_recovery(
 def commit_plan_to_data(plan: CommitPlan) -> dict[str, Any]:
     """Project one commit plan as closed JSON data.
 
-    Three fields, and the only one any code decides from is the record's
+    Four fields, and the only thing any code decides from is the record's
     *presence*: a Hop with a plan but no ``commit_observed`` record is
-    refused, never adopted (K4). ``subject`` and ``paths`` name what was
-    about to be committed, for the human who then salvages it.
+    refused, never adopted (K4). ``subject``, ``message`` and ``paths`` name
+    what was about to be committed, for the human who then salvages it;
+    ``subject`` and ``message`` are the Coordinator-composed subject line and
+    complete message (FTR-WFC-STRUCTURED-COMMIT-MESSAGES). A plan written
+    before ``message`` existed has only the other three fields and is read
+    and decided the same way, because nothing parses the plan.
 
     Schema rule for the reader (N4,
     WI-WFC-EVIDENCE-RECOVERY-FIXES-002): ``commit_plan`` is projected as an
@@ -1851,6 +1855,7 @@ def commit_plan_to_data(plan: CommitPlan) -> dict[str, Any]:
         "subject": plan.subject,
         "base_head": plan.base_head,
         "paths": list(plan.paths),
+        "message": plan.message,
     }
 
 

@@ -26,9 +26,9 @@ CONTEXT_LIMIT_BYTES = 196_608
 DIFF_LIMIT_BYTES = 65_536
 DIFF_FILE_LIMIT = 12
 CONTRACT_ID = "workflow_coordinator.agent_operating_contract"
-CONTRACT_VERSION = 6
-RESOURCE = "resources/agent_operating_contract_v6.txt"
-REVIEWED_SHA256 = "7abf57ab315965c4266674efdb71c6cd1415989cdb771b9232501563862ca8f7"
+CONTRACT_VERSION = 7
+RESOURCE = "resources/agent_operating_contract_v7.txt"
+REVIEWED_SHA256 = "c0de977e8d761c2071ad683fe756d314b05bae9f8909ae1e59d81a8d09a1003b"
 
 
 class CoordinatorResourceError(RuntimeError):
@@ -62,7 +62,7 @@ def load_agent_operating_contract() -> AgentOperatingContract:
 
     try:
         content = (
-            resources.files(__package__) / "resources" / "agent_operating_contract_v6.txt"
+            resources.files(__package__) / "resources" / "agent_operating_contract_v7.txt"
         ).read_bytes()
     except (OSError, TypeError) as error:
         raise CoordinatorResourceError("Coordinator operating contract resource is unavailable") from error
