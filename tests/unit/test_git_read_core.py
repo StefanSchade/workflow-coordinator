@@ -312,6 +312,23 @@ def test_refused_revision_forms_reach_no_git_and_create_no_file(tmp_path, monkey
     assert sorted(os.listdir(tmp_path)) + sorted(os.listdir(Path.cwd())) == before
 
 
+@pytest.mark.parametrize('name', ['\ud800', 'v1\udfff', '\udc80', 'a/\udcff'])
+def test_a_tag_name_with_a_lone_surrogate_is_refused_before_any_git_call(tmp_path, monkeypatch, name):
+    # JSON decodes "\ud800" to a lone surrogate; the argument vector cannot
+    # carry most of them (and would turn U+DC80-U+DCFF into non-UTF-8 bytes),
+    # so the grammar refuses every one and `call` answers a refusal (GR-11).
+    token = git_read.TAG_PREFIX + name
+    assert tag_name_error(name) is not None and revision_error(token) is not None
+    reader, calls = fake_reader(tmp_path, monkeypatch)
+    for tool, arguments in (('log', {'revision': token}), ('log', {'exclude': token}),
+                            ('diff', {'from': token, 'to': 'HOP_BASE'}), ('diff', {'from': 'HOP_BASE', 'to': token}),
+                            ('read_file', {'revision': token, 'path': 'a'})):
+        result = reader.call(tool, arguments)
+        assert isinstance(result, GitReadRefusal) and result.code == git_read.INVALID_REVISION, (tool, arguments)
+        assert 'valid UTF-8' in result.message
+    assert calls == []
+
+
 def test_an_ambiguous_or_unknown_abbreviation_is_refused(tmp_path, monkeypatch):
     def respond(args):
         assert args[:4] == ('rev-parse', '--verify', '--quiet', '--end-of-options')

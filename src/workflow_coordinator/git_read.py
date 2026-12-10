@@ -410,10 +410,15 @@ _TAG_FORBIDDEN = re.compile(r'[\x00-\x20\x7f~^:?*\[\\]')
 def tag_name_error(name: object) -> str | None:
     """Why ``name`` is not an admitted tag name, or None. The rules are those
     of `git check-ref-format refs/tags/<name>`, applied without a process,
-    and a length bound."""
+    and a length bound. Like a path, the name must encode as strict UTF-8,
+    so no lone surrogate reaches the argument vector."""
     if not isinstance(name, str) or not name:
         return 'a tag name must be a nonempty string'
-    if len(name.encode('utf-8', 'surrogatepass')) > 255:
+    try:
+        size = len(name.encode('utf-8'))
+    except UnicodeEncodeError:
+        return 'a tag name must be valid UTF-8'
+    if size > 255:
         return 'a tag name is longer than 255 bytes'
     if _TAG_FORBIDDEN.search(name) or '..' in name or '@{' in name or name == '@':
         return 'a tag name contains a character or sequence Git refuses in a reference'
