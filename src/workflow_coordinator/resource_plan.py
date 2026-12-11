@@ -673,7 +673,9 @@ _INJECTION = ReservedClass.INJECTION
 # listed by name before their family: the Claude adapter assigns them itself
 # for an invocation with the Git read capability (FTR-WFC-GIT-READ-MCP-SIDECAR
 # S3, MD-10), so neither a consumer nor the operator's extra names may supply
-# or override them.
+# or override them. `CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR` is listed for the
+# same reason: the Claude adapter assigns it for every invocation
+# (`CLAUDE_LAUNCH_PROFILE`, WI-CCW-001).
 RESERVED_ENVIRONMENT_NAMES: tuple[ReservedName, ...] = (
     ReservedName("PATH", _WFC),
     ReservedName("HOME", _WFC),
@@ -688,6 +690,7 @@ RESERVED_ENVIRONMENT_NAMES: tuple[ReservedName, ...] = (
     ReservedName("CLAUDE_CODE_DISABLE_CLAUDE_MDS", ReservedClass.PROVIDER_OWNED, CLAUDE_CLI),
     ReservedName("CLAUDE_CODE_DISABLE_AUTO_MEMORY", ReservedClass.PROVIDER_OWNED, CLAUDE_CLI),
     ReservedName("CLAUDE_CODE_*", ReservedClass.PROVIDER_OWNED, CLAUDE_CLI),
+    ReservedName("CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR", ReservedClass.PROVIDER_OWNED, CLAUDE_CLI),
     ReservedName("ANTHROPIC_*", ReservedClass.PROVIDER_OWNED, CLAUDE_CLI),
     ReservedName("CLAUDE_CONFIG_DIR", ReservedClass.PROVIDER_OWNED, CLAUDE_CLI),
     ReservedName("CODEX_*", ReservedClass.PROVIDER_OWNED, CODEX_CLI),
@@ -715,6 +718,22 @@ CLAUDE_GIT_READ_PROFILE: tuple[tuple[str, str], ...] = (
     ("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "1"),
     ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
 )
+
+# The Claude adapter's fixed launch-profile assignment for every invocation,
+# in both boundary modes, with or without the Git read capability (WI-CCW-001,
+# BUG-WFC-AGENT-WRITTEN-IGNORED-STATE): the documented CLI switch that returns
+# Bash to the project working directory after each command, so a `cd` does not
+# persist between Bash calls. Observed with Claude Code 2.1.322: without it the
+# CLI creates `.claude/.cc-writes` in the persisted Bash working directory,
+# which can lie inside a writable grant and stop the Run on the ignored-state
+# check (D4), which is unchanged.
+CLAUDE_LAUNCH_PROFILE: tuple[tuple[str, str], ...] = (
+    ("CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR", "1"),
+)
+
+# The names the Claude adapter assigns itself; none may be passed through
+# `WFC_CLAUDE_EXTRA_ENV_NAMES`.
+_CLAUDE_PROFILE_NAMES = frozenset(name for name, _ in CLAUDE_GIT_READ_PROFILE + CLAUDE_LAUNCH_PROFILE)
 
 # A name is credential-class when one of its ``_``-separated words is one of
 # these. Deliberately broad: it is applied to adapter declarations, where a
@@ -836,15 +855,17 @@ def refuse_claude_extra_environment_selectors(names: tuple[str, ...]) -> None:
 def validate_claude_extra_environment_names(names: object) -> tuple[str, ...]:
     """``names`` if valid as ``WFC_CLAUDE_EXTRA_ENV_NAMES`` entries, under the
     rule that predates S3 and is kept for compatibility: the portable
-    grammar, no ``CLAUDE_CODE_*``, no scratch variable; and, by name, no
-    credential selector and no ``WFC_ANTHROPIC_*``
-    (`refuse_claude_extra_environment_selectors`)."""
+    grammar, no ``CLAUDE_CODE_*``, no scratch variable, no name the Claude
+    adapter assigns itself (`CLAUDE_LAUNCH_PROFILE`,
+    `CLAUDE_GIT_READ_PROFILE`); and, by name, no credential selector and no
+    ``WFC_ANTHROPIC_*`` (`refuse_claude_extra_environment_selectors`)."""
     if not isinstance(names, tuple):
         raise EnvironmentNameError("Claude CLI extra environment names must be a tuple")
     refuse_claude_extra_environment_selectors(names)
     for name in names:
         if (not isinstance(name, str) or not _ENVIRONMENT_NAME.fullmatch(name)
-                or name.startswith("CLAUDE_CODE_") or name in SCRATCH_ENVIRONMENT_NAMES):
+                or name.startswith("CLAUDE_CODE_") or name in SCRATCH_ENVIRONMENT_NAMES
+                or name in _CLAUDE_PROFILE_NAMES):
             raise EnvironmentNameError(f"invalid or reserved Claude CLI extra environment name: {name!r}")
     return names
 
@@ -917,12 +938,13 @@ def compose_environment(
     environment's own: the plan's store-selection check proved it begins
     with the declared ``path_prepend`` entries.
 
-    ``profile`` is the adapter's own fixed launch-profile assignments, today
-    only `CLAUDE_GIT_READ_PROFILE` for a Claude invocation with the Git read
-    capability (FTR-WFC-GIT-READ-MCP-SIDECAR S3, MD-10). Each name must be a
+    ``profile`` is the adapter's own fixed launch-profile assignments: for
+    every Claude invocation `CLAUDE_LAUNCH_PROFILE`, preceded by
+    `CLAUDE_GIT_READ_PROFILE` for one with the Git read capability
+    (FTR-WFC-GIT-READ-MCP-SIDECAR S3, MD-10; WI-CCW-001). Each name must be a
     provider-owned reserved name of ``adapter``, so no consumer or extra name
     can collide with it; the values are assigned after the adapter's
-    declared names. Empty -- every other launch -- changes nothing.
+    declared names. Empty -- every Codex launch -- assigns nothing.
 
     ``launch_environment`` is only read; the result shares no mutable object
     with it. Every inadmissible input is a `ResourcePlanError`."""

@@ -139,8 +139,10 @@ def test_child_environment_is_explicit_and_extra_names_are_additive(tmp_path: Pa
     instance.execute(request(tmp_path))
     baseline = json.loads(observed.read_text())
     expected_tmp = str(instance._short_subprocess_tmp_dir(request(tmp_path)))
+    # The adapter's own always-on assignment (WI-CCW-001) after the base names.
     assert baseline == {"PATH": "/usr/bin:/bin", "HOME": "/example/home", "USER": "example",
-                        "LANG": "C.UTF-8", "TMPDIR": expected_tmp, "TMP": expected_tmp, "TEMP": expected_tmp}
+                        "LANG": "C.UTF-8", "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR": "1",
+                        "TMPDIR": expected_tmp, "TMP": expected_tmp, "TEMP": expected_tmp}
 
     monkeypatch.setenv("WFC_CLAUDE_EXTRA_ENV_NAMES", "EXTRA_ONE, EXTRA_TWO,MISSING")
     monkeypatch.setenv("EXTRA_ONE", "old")
@@ -152,7 +154,8 @@ def test_child_environment_is_explicit_and_extra_names_are_additive(tmp_path: Pa
     assert json.loads(observed.read_text()) == {**baseline, "EXTRA_ONE": "at-launch", "EXTRA_TWO": "second"}
 
 
-@pytest.mark.parametrize("names", ["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB", "CLAUDE_CODE_SESSION_ID", "X=value", "TMPDIR", "OK,,OTHER"])
+@pytest.mark.parametrize("names", ["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB", "CLAUDE_CODE_SESSION_ID", "X=value", "TMPDIR", "OK,,OTHER",
+                                   "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR"])
 def test_extra_environment_names_reject_reserved_or_non_names(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, names: str):
     monkeypatch.setenv("WFC_CLAUDE_EXTRA_ENV_NAMES", names)
     with pytest.raises(ValueError, match="invalid or reserved"):

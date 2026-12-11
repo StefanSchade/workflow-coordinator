@@ -71,6 +71,7 @@ from .persistence import atomic_write_json
 from .resource_plan import (
     CLAUDE_CLI,
     CLAUDE_GIT_READ_PROFILE,
+    CLAUDE_LAUNCH_PROFILE,
     DevelopmentPlan,
     ProviderStateDeclaration,
     compose_environment,
@@ -99,7 +100,9 @@ GIT_READ_MCP_CONFIG = "git-read-mcp.json"
 # The names this adapter declares beyond the WFC base (`PATH`, `HOME`, `USER`,
 # `LANG`) and its scratch variables, which `resource_plan.compose_environment`
 # composes for both adapters: none. The operator adds names through
-# WFC_CLAUDE_EXTRA_ENV_NAMES.
+# WFC_CLAUDE_EXTRA_ENV_NAMES. Copied names only: the adapter's fixed
+# assignments are `resource_plan.CLAUDE_LAUNCH_PROFILE` (every invocation) and
+# `resource_plan.CLAUDE_GIT_READ_PROFILE` (with the Git read capability).
 ENVIRONMENT_NAMES: tuple[str, ...] = ()
 
 
@@ -684,11 +687,13 @@ class ClaudeCliAdapter:
                     generated = api_key_settings(generated, self.api_key_file)
                 atomic_write_json(settings, generated)
                 written_settings = generated
+                # The always-on assignment follows the Git read variant's
+                # two, so that variant's names keep their place.
                 environment = dict(compose_environment(
                     adapter=CLAUDE_CLI, mode=grant.mode, launch_environment=os.environ,
                     declared_names=ENVIRONMENT_NAMES, scratch=scratch_for_child_env,
                     extra_names=self.extra_environment_names, development=self.development,
-                    profile=CLAUDE_GIT_READ_PROFILE if self.git_read is not None else (),
+                    profile=(CLAUDE_GIT_READ_PROFILE if self.git_read is not None else ()) + CLAUDE_LAUNCH_PROFILE,
                 ).environment)
                 if self.check_authentication or self.access == ACCESS_API_KEY:
                     check = self._authentication_check(

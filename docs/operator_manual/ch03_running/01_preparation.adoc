@@ -656,6 +656,29 @@ prefers it over every other credential, so the session's own calls would be
 billed to it. WFC refuses it only where it could enter the provider; it does
 not inspect your shell.
 
+[[claude-bash-working-directory]]
+*The Claude Bash working directory.* The Claude adapter sets
+`CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1` in the provider environment of
+every Claude invocation, under `direct` and under `bubblewrap`, with and
+without the Git read capability; the authentication probe before a Claude Hop
+gets the same environment. The variable is a documented Claude Code setting:
+Bash returns to the project working directory after each command, so *a `cd`
+does not persist between Bash calls*. A Worker uses paths from the repository
+root, or `cd` and the command in one call. Its purpose: under WFC's sandbox
+settings Claude Code (observed with `2.1.322`) creates an empty
+`.claude/.cc-writes` directory in the working directory of a Bash call, and
+without the variable also in the directory a `cd` left for later calls, which
+can lie inside a writable grant
+(link:{operator-docs}/operator_manual/ch06_recovery/01_outcomes.adoc#ignored-state-stop[the
+ignored-state stop], which is unchanged). The name is reserved and
+provider-owned: a consumer declaration cannot supply it, and in your
+`WFC_CLAUDE_EXTRA_ENV_NAMES` it is refused like a `CLAUDE_CODE_*` name
+(`invalid or reserved Claude CLI extra environment name`), at the latest when
+the engine constructs the Claude adapter for a Hop, before the provider
+starts; remove it there if you passed it yourself. Codex is not affected.
+Status and evidence:
+link:{operator-docs}/backlog/BUG-WFC-AGENT-WRITTEN-IGNORED-STATE.adoc[`BUG-WFC-AGENT-WRITTEN-IGNORED-STATE`].
+
 [[development-resources]]
 === Development resources: `development_environment`
 
@@ -719,7 +742,8 @@ Names follow `[A-Z][A-Z0-9_]*`. Refused by name: `PATH`, `HOME`, `TMPDIR`,
 `TMP`, `TEMP`; the Runtime's control families (`WFC_BOUNDARY_*`,
 `WFC_CLAUDE_*`, `WFC_PREPARE_*`, `WFC_WORK_AREA_*`, `WFC_ANTHROPIC_*`); the
 provider-owned families `CLAUDE_CODE_*`, `ANTHROPIC_*` and `CODEX_*` and the
-provider-owned name `CLAUDE_CONFIG_DIR`; loader and shell injection names
+provider-owned names `CLAUDE_CONFIG_DIR` and
+`CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR`; loader and shell injection names
 (`LD_*`, `NODE_OPTIONS`, `BASH_ENV` and similar); and every credential-class
 name (any `_`-separated word such as `TOKEN`, `SECRET`, `KEY`, `PASSWORD`,
 `AUTH`). `USER` and `LANG` are refused as `shared` or `agent_only` names:
@@ -1049,7 +1073,9 @@ generated settings included. The variant is shown per phase by `wfc plan`
 and recorded in the call log's `start` line (`claude_profile: git_read`).
 Every other Claude invocation -- every phase without the capability, every
 `direct` Run -- keeps the qualified launch, `--safe-mode` included, byte for
-byte. The authentication probe before a Claude Hop keeps its argument
+byte, apart from the one variable every Claude invocation carries
+(<<claude-bash-working-directory>>), which the variant keeps as well. The
+authentication probe before a Claude Hop keeps its argument
 vector. That vector carries no `--safe-mode` and no MCP configuration. With
 the capability, the probe gets the same two environment variables as the
 launch. *Observed* (operator probe OP-6, one run

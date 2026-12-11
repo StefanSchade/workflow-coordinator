@@ -61,6 +61,13 @@ Claude launch of an API-billed phase with its pre-dispatch probe, under
 the subscription credential as the view's one read-only credential bind.
 Every subscription entry is unchanged, and the probe the dispatch frame now
 also runs for a subscription launch under ``bubblewrap`` moves none of it.
+
+WI-CCW-001 (BUG-WFC-AGENT-WRITTEN-IGNORED-STATE) added one name to the
+environment of every Claude entry, in every section and both modes, by hand:
+``CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1`` (`CLAUDE_LAUNCH_PROFILE`), after
+the WFC base names and before the extra names. Nothing else of any entry
+moved, and no Codex or launcher entry moved;
+`test_every_claude_entry_and_only_those_carry_the_always_on_variable` pins it.
 """
 from __future__ import annotations
 
@@ -88,8 +95,9 @@ from workflow_coordinator.execution_launcher import (
 )
 from workflow_coordinator.frontdoor.config import consumer_config_from_yaml
 from workflow_coordinator.resource_plan import (
-    Access, EnvironmentPlan, ResourceClass, compose_environment, development_environment_from_data,
-    resolve_development_environment, resolve_resource_plan,
+    BASE_ENVIRONMENT_NAMES, CLAUDE_LAUNCH_PROFILE, Access, EnvironmentPlan, ResourceClass,
+    compose_environment, development_environment_from_data, resolve_development_environment,
+    resolve_resource_plan,
 )
 from workflow_coordinator.structured_result_schema import structured_result_envelope_schema
 
@@ -410,7 +418,8 @@ def test_every_golden_adapter_case_is_exercised():
 
 def test_only_the_codex_entries_carry_a_deliberate_s3_note():
     """D5 changed the Codex environment and nothing else; the Claude entries
-    carry no note and stay as S1 recorded them (AC-1)."""
+    carry no note and stay as S1 recorded them (AC-1), except for the one
+    WI-CCW-001 variable the module docstring names."""
     adapters = _golden()["adapters"]
     assert {case for case, entry in adapters.items() if "_note" in entry} == {
         "codex_cli/direct", "codex_cli/bubblewrap"}
@@ -468,12 +477,44 @@ def test_codex_launches_with_the_composed_environment_never_the_inherited_one(
         assert not {"UNRELATED_SECRET", "OPENAI_API_KEY", "WFC_CLAUDE_EXTRA_ENV_NAMES", "EXTRA_ONE"} & set(environment)
 
 
+def _golden_entries(node: dict, path: tuple[str, ...] = ()):
+    """Every golden entry that records an environment, with its path."""
+    for key, value in node.items():
+        if isinstance(value, dict) and "environment" in value:
+            yield (*path, key), value
+        elif isinstance(value, dict):
+            yield from _golden_entries(value, (*path, key))
+
+
+def test_every_claude_entry_and_only_those_carry_the_always_on_variable():
+    """WI-CCW-001: every Claude entry, in every section and both modes, holds
+    ``CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1`` right after the WFC base
+    names; no Codex or launcher entry holds it."""
+    [(name, value)] = CLAUDE_LAUNCH_PROFILE
+    claude = []
+    for path, entry in _golden_entries(_golden()):
+        environment = entry["environment"] or {}
+        if any(part.startswith("claude_cli/") for part in path):
+            claude.append("/".join(path))
+            assert environment[name] == value, path
+            assert list(environment).index(name) == len(BASE_ENVIRONMENT_NAMES), path
+        else:
+            assert name not in environment, path
+    assert sorted(claude) == sorted([
+        "adapters/claude_cli/direct", "adapters/claude_cli/bubblewrap",
+        "declared/adapters/claude_cli/direct", "declared/adapters/claude_cli/bubblewrap",
+        "wfc_self_development/claude_cli/direct",
+        "api_key/claude_cli/direct", "api_key/claude_cli/bubblewrap",
+    ])
+
+
 # -- the resource plan describes the captured launch and changes nothing ----
 
 def _claude_environment(scratch_for_child: str) -> EnvironmentPlan:
     return EnvironmentPlan(
         passed_names=("PATH", "HOME", "USER", "LANG", "EXTRA_ONE", "MISSING_NAME"),
-        assigned=(("TMPDIR", scratch_for_child), ("TMP", scratch_for_child), ("TEMP", scratch_for_child)),
+        assigned=(*CLAUDE_LAUNCH_PROFILE,
+                  ("TMPDIR", scratch_for_child), ("TMP", scratch_for_child), ("TEMP", scratch_for_child)),
     )
 
 
