@@ -1,0 +1,204 @@
+= `.claude/.cc-writes` bug fix (`WI-CCW-001`): independent broad review
+:toc:
+:toclevels: 2
+
+This record holds the independent broad-review passes of `WI-CCW-001` over
+the fix for
+link:../../backlog/BUG-WFC-AGENT-WRITTEN-IGNORED-STATE.adoc[BUG-WFC-AGENT-WRITTEN-IGNORED-STATE].
+The operator's evidence is the
+link:cc-writes-provider-staging/inventory.adoc[inventory]. Later passes are
+added above earlier ones, and the `(current)` marker moves to the newest pass.
+
+[[pass-h002]]
+== Pass H002 -- `RUN-ea486d6f5735…` (current)
+
+Status:: *ACCEPT.* No blocking Finding was found against the task's blocking
+threshold. The criteria reviewed:
++
+* D4 is not weakened.
+* No stop-and-report pin changed.
+* Neither a consumer nor an operator can supply or override the variable.
+* The composition does not differ between the boundary modes or the
+  capability states beyond the two Git Read variables.
+* The tests assert the stated behaviour.
+* No documentation statement is false against the code or the inventory.
++
+Non-blocking observations follow.
+WorkItem:: `WI-CCW-001`
+Run / Hop:: `RUN-ea486d6f57354fd8a8a1e11a8206f49f` / `H002` (`broad_review`,
+independent reviewer, gate, blocking-only, `finding_authority: resolve`). No
+Finding was projected into this Run, and this pass proposes none.
+Invocation:: `INV-06f1c66c71a54d5db7993c881f56078a`.
+Reviewed product:: The whole candidate commit `712036f5` against the
+Commission base `df61afb7`: 16 files, two of them source
+(`resource_plan.py`, `claude_adapter.py`), seven tests or fixtures, and seven
+documents.
+Method:: The diff and the surrounding code were read against the task, the
+inventory and the BUG record. No test was executed by this reviewer: `pytest`
+and `ruff` are not installed in the agent environment, and the task's working
+rules allow Python only through `pytest`. Each new or changed assertion was
+therefore checked by reading it against the code it exercises (below). The
+Coordinator's `lint`, `docs-render` and `task-check` are the trusted evidence
+and are not anticipated here.
+
+=== Deliverable 1: the remedy
+
+* `resource_plan.CLAUDE_LAUNCH_PROFILE` is exactly
+  `(("CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR", "1"),)`.
+* `ClaudeCliAdapter.execute` composes the profile on every Claude launch as
+  `(CLAUDE_GIT_READ_PROFILE if git_read else ()) + CLAUDE_LAUNCH_PROFILE`.
+  There is one composition for both boundary modes, and the mode never
+  selects the profile. The Git Read pair stays conditional, and the
+  always-on assignment composes after it.
+* The authentication probe (`_authentication_check`) receives the same
+  `environment` object as the launch.
+* Codex passes no profile. `_profile_assignment` refuses a Claude-owned name
+  for `codex_cli`, which is asserted by
+  `test_codex_may_not_assign_the_claude_profile`.
+* The name is reserved through two mechanisms:
+** A new `RESERVED_ENVIRONMENT_NAMES` entry, `PROVIDER_OWNED`, owner
+   `claude_cli`. `validate_name` and therefore a consumer declaration refuse
+   it, and `_profile_assignment` admits it.
+** `validate_claude_extra_environment_names` now also refuses
+   `_CLAUDE_PROFILE_NAMES`, with the existing message.
++
+The second check is required, not redundant. The extra-name rule predates
+the table and does not consult it, and the extra names are copied after the
+profile. Without the check, `copy()` would overwrite the assigned value,
+because profile names never enter `passed`.
+* No launch flag, setting, scope or boundary changed. The only other source
+  edits are comments and docstrings.
+
+=== Deliverable 2: D4 untouched
+
+`git_facts.py`, `vertical.py` and the trusted-evidence path are not in the
+diff. The candidate has no exception for `.claude` or `.cc-writes`, no
+cleanup and no symlink following. `test_s5_ignored_state.py` only gains
+tests. None was weakened or deleted.
+
+=== Deliverable 3: the tests
+
+(a) `test_claude_working_directory_variable.py` captures the real adapter
+through the golden harness, with and without a `GitReadEndpoint`, in both
+modes. It asserts the following:
+
+* the value `1`;
+* the variable's place (after the base names and the Git Read pair, before
+  `EXTRA_ONE`);
+* that the variant differs from the plain launch only by the two Git Read
+  variables, in name and order;
+* that direct and bubblewrap environments are equal apart from
+  `TMPDIR`/`TMP`/`TEMP`;
+* that a launch-environment value cannot override the assignment;
+* that the probe's `env` equals the launch's `env` and holds the variable,
+  in both modes.
+
+The existing
+`test_a_claude_launch_with_an_endpoint_differs_exactly_by_the_md10_variant_and_the_registration`
+still pins the Git Read argv, settings and environment order unchanged. Its
+expected order (base names, the pair, the rest) holds because the pair
+precedes the new variable.
+
+(b) Refusal is asserted for every route that could supply the name:
+
+* `validate_name` and a `development_environment` `shared`/`agent_only`
+  entry, with the existing reserved-name message;
+* the extra names through `validate_claude_extra_environment_names`, through
+  adapter construction from the argument and from `WFC_CLAUDE_EXTRA_ENV_NAMES`,
+  and through `compose_environment`, each with the existing
+  `invalid or reserved Claude CLI extra environment name` message;
+* the conformance parametrization, extended by the name.
+
+(c) Codex: the variable is absent with and without an endpoint, and the
+plain Codex capture equals its golden even when the variable is set in the
+launch environment.
+
+(d) D4: `test_provider_written_claude_state_inside_a_grant_is_still_refused`
+covers each case the task names:
+
+* a created `.claude/.cc-writes`;
+* a non-empty directory and a file under `.claude`;
+* a modified pre-existing ignored `docs/.claude/prepared.json`;
+* a symlink under `.claude` and one outside it.
+
+The expected tuples were checked against `snapshot_ignored_state`. Git
+reports the ignored `src/.claude` root under `--ignored=matching`; the
+existing `created-directory` case shows that an empty matching directory is
+reported. The walk then admits each child, and the changes are ordered by
+path.
+
+`test_a_provider_written_cc_writes_directory_still_stops_before_evidence`
+reproduces the inventory's control stop text through `run_one_hop`. Evidence
+is not reached, and the directory is left in place.
+
+(e) Pins: `RESOURCE_DIGESTS`, the Operating Contract, envelope fixtures and
+implementation identity are not touched. No test pins a digest of the two
+changed source files. See observation O-1 for the launch golden.
+
+=== Deliverable 4: the documentation
+
+The following statements were checked against the code and the inventory,
+and each holds:
+
+* The BUG record's status wording, evidence and remainder. The record states
+  that `RUN-99224…` passed the variable through `WFC_CLAUDE_EXTRA_ENV_NAMES`,
+  not through the adapter change. The remainder covers the root instance,
+  the changed `cd` semantics, one run per scenario, `2.1.322` only, and the
+  provider-variable dependence.
+* `_open.adoc` and `README.adoc`.
+* The ch03 paragraph. Its "at the latest when the engine constructs the
+  Claude adapter" is accurate: the dispatch-frame selector check does not
+  refuse this name, and adapter construction does.
+* The ch03 reserved-name list and its Git Read "byte for byte"
+  qualification.
+* The ch06 NOTE.
+* The release-notes entry. It is marked as not integrated, not promoted, and
+  part of no release or version, as the `git_read` entry is.
+* The technical model's environment order and reserved-name list. They match
+  `compose_environment`: base names, declared names, profile, provider state,
+  extra names, consumer values, scratch.
+
+The anchors `fix`, `claude-bash-working-directory` and `ignored-state-stop`
+exist, and the `{operator-docs}` and `{tech-docs}` attributes are used as
+elsewhere in those files. The inventory is not edited.
+
+=== Non-blocking observations
+
+O-1 (launch golden, for the maintainer to confirm)::
+`tests/fixtures/launch_baseline/golden.json` gained one line, the variable
+after `LANG`, in each of its seven Claude entries. The hand-written
+`EnvironmentPlan` in `test_launch_golden_baseline._claude_environment` gained
+the profile. This reviewer does not count either as a stop-and-report pin:
++
+* The task's list of pins (envelope, plan, contract, implementation identity)
+  does not name the launch baseline.
+* The golden's own convention is to edit it by hand together with a
+  deliberate behaviour change.
+* Deliverable 1 cannot hold while that baseline stays unchanged.
++
+The Worker reported the change openly rather than silently. The new
+`test_every_claude_entry_and_only_those_carry_the_always_on_variable`
+confines it to the Claude entries. A smaller point: the change is recorded
+in the test module's docstring, not in the golden's top-level `_note`, where
+earlier deliberate changes (S2 to S7) were logged.
+
+O-2 (release notes, at integration)::
+`b4-upgrade` still says that Claude launches are "byte-identical to before".
+That stays true for what `0.1.0b4` contains as long as this line is not
+integrated, the same treatment the `git_read` epic entry received. It would
+need one clause at integration. The task's one-entry rule was kept, and the
+Worker flagged this.
+
+O-3 (operator consequence)::
+An operator who followed the inventory's `RUN-99224…` set-up and listed the
+variable in `WFC_CLAUDE_EXTRA_ENV_NAMES` is now refused. ch03 states this and
+the remedy.
+
+O-4 (Agent Skill)::
+The Agent Skill references do not mention that a `cd` no longer persists.
+That is out of this scope. The Worker flagged it.
+
+O-5 (agent environment)::
+The `.claude/.cc-writes` directory in this checkout's root, dated before the
+candidate commit, is the root instance the inventory predicts and the BUG
+record lists as remainder. It lies in no writable grant of this Run.

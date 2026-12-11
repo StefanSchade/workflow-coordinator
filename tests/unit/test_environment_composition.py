@@ -28,6 +28,7 @@ from workflow_coordinator.evidence import snapshot_environment
 from workflow_coordinator.resource_plan import (
     ADAPTER_KINDS,
     BASE_ENVIRONMENT_NAMES,
+    CLAUDE_LAUNCH_PROFILE,
     CONSUMER_NAME_GRAMMAR,
     RESERVED_ENVIRONMENT_NAMES,
     SCRATCH_ENVIRONMENT_NAMES,
@@ -98,11 +99,13 @@ def test_reserved_table_is_well_formed():
         else:
             assert entry.owner is None
     # The two names of the Claude Git read launch profile (FTR-WFC-GIT-READ-
-    # MCP-SIDECAR S3, MD-10) are listed by name inside their family.
+    # MCP-SIDECAR S3, MD-10) are listed by name inside their family; the
+    # always-on Claude launch-profile name (WI-CCW-001) is listed by name.
     assert {entry.pattern: entry.owner for entry in RESERVED_ENVIRONMENT_NAMES
             if entry.owner is not None} == {
         "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "claude_cli", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "claude_cli",
-        "CLAUDE_CODE_*": "claude_cli", "ANTHROPIC_*": "claude_cli", "CLAUDE_CONFIG_DIR": "claude_cli",
+        "CLAUDE_CODE_*": "claude_cli", "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR": "claude_cli",
+        "ANTHROPIC_*": "claude_cli", "CLAUDE_CONFIG_DIR": "claude_cli",
         "CODEX_*": "codex_cli"}
 
 
@@ -118,6 +121,7 @@ RESERVED = {
     "WFC_WORK_AREA_MAX_FILES": ReservedClass.RUNTIME_CONTROL,
     "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": ReservedClass.PROVIDER_OWNED,
     "CLAUDE_CODE_OAUTH_TOKEN": ReservedClass.PROVIDER_OWNED,
+    "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR": ReservedClass.PROVIDER_OWNED,
     "ANTHROPIC_API_KEY": ReservedClass.PROVIDER_OWNED, "ANTHROPIC_BASE_URL": ReservedClass.PROVIDER_OWNED,
     "CLAUDE_CONFIG_DIR": ReservedClass.PROVIDER_OWNED, "WFC_ANTHROPIC_API_KEY_FILE": ReservedClass.RUNTIME_CONTROL,
     "CODEX_HOME": ReservedClass.PROVIDER_OWNED, "CODEX_API_KEY": ReservedClass.PROVIDER_OWNED,
@@ -462,6 +466,13 @@ def test_no_credential_reaches_either_provider_and_the_launch_environment_is_unt
     assert not set(child) & set(UNRELATED)
     allowed = {*BASE_ENVIRONMENT_NAMES, *SCRATCH_ENVIRONMENT_NAMES,
                *(CODEX_NAMES if adapter_kind == "codex_cli" else CLAUDE_NAMES)}
+    if adapter_kind == "claude_cli":
+        # The adapter's own always-on assignment (WI-CCW-001), never a
+        # launch-environment value.
+        allowed |= {name for name, _ in CLAUDE_LAUNCH_PROFILE}
+        assert child["CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR"] == "1"
+    else:
+        assert "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR" not in child
     # A Python child may add a coerced LC_CTYPE itself (PEP 538).
     assert set(child) - {"LC_CTYPE"} <= allowed
     assert dict(os.environ) == launch_before

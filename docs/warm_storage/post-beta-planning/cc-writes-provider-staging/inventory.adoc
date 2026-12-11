@@ -1,0 +1,76 @@
+= `.claude/.cc-writes`: inventory of the provider artifact and the chosen remedy (operator record)
+:toc:
+:toclevels: 2
+
+Maturity:: *observed, operator-reported, 2026-12-11.* Each experiment below is one run with Claude Code `2.1.322` on Linux; no result is a guarantee, and no other Claude Code version is qualified. The external statements are quoted from the three issues named below as read on 2026-12-11 and were not independently verified.
+Order:: the maintainer's order of 2026-12-11, step 3 (an independent bug fix on a line derived from the updated `main`).
+Related:: link:../../../backlog/BUG-WFC-AGENT-WRITTEN-IGNORED-STATE.adoc[BUG-WFC-AGENT-WRITTEN-IGNORED-STATE] (the recurring stop, until now a candidate).
+
+== What the artifact is (observed)
+
+`.claude/.cc-writes/` is a *directory* that Claude Code creates as `DIR/.claude/.cc-writes` with mode `0700`. In every instance inspected it was *empty*: the 60 directories under this host's checkouts and scratch trees that were listed (`find -name .cc-writes`) all contained no entry, and so did the stopped Runs' directories in the experiments below. The strings of the `2.1.322` binary contain the name next to an atomic-write helper (temporary-name writes, `EXDEV`/`EPERM` fallbacks, "another writer's file left at the target"); the name is therefore, with that evidence, a staging directory of the CLI's file-write layer. That reading is an inference from the binary's strings, not documentation.
+
+== External statements (issues read on 2026-12-11, not verified)
+
+* anthropics/claude-code #76995 (closed "not planned" by the stale bot): empty `.claude/.cc-writes/` directories appear in every directory the session visited, inferred by the reporter from the persisted Bash working directory (a `cd` in one call creates it for the next); Git ignores them; a reporter's Cargo workspace broke on a `.claude` directory beside crates.
+* #79945: with `sandbox.enabled` the sandbox write-denies `.claude/.cc-writes`; a maintainer comment confirms the staging directory should be released and not left behind and says a fix is tracked; no fixed version is named.
+* #106770 (open): from about `2.1.316` Claude Code appends `**/.claude/.cc-writes/` to the user's global gitignore (`core.excludesFile`) the first time; no opt-out is named. On this host `~/.config/git/ignore` contains exactly that line.
+
+None of the three names a supported setting that prevents or relocates the directory.
+
+== Conditions of creation (experiments, one run each)
+
+Set-up: a disposable Git repository, the CLI with the settings WFC generates (`sandbox.enabled`, `denyRead ~/`, `allowWrite` the scratch only, `--restricted`, `--permission-mode acceptEdits`), a short `TMPDIR`.
+
+[cols="3,2,3"]
+|===
+|Experiment |Result |Reading
+
+|Plain CLI, no sandbox settings: `Write`, `Edit`, Bash `cd src/sub` and `pwd`, `touch`
+|no `.cc-writes` anywhere
+|the artifact needs the sandbox settings
+
+|Sandbox settings, only `Write` and `Edit`
+|none
+|file tools alone do not create it
+
+|Sandbox settings, one Bash call (`ls`), no `cd`
+|`./.claude/.cc-writes` (the Bash working directory)
+|a sandboxed Bash call creates it in its working directory
+
+|Sandbox settings, Bash `cd src/sub`, then calls, then `Write src/sub/w.txt`
+|`./.claude/.cc-writes` and `src/sub/.claude/.cc-writes`
+|the *persisted Bash working directory* receives one too
+
+|The same with `CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1`
+|only `./.claude/.cc-writes`
+|the variable stops the sub-directory instance
+
+|The same with `CLAUDE_CODE_SANDBOX_LEAVE_PARENT_FOLDERS_ALONE=1`
+|both, unchanged
+|no effect on this artifact
+|===
+
+== Reproduction with WFC under `bubblewrap` (installed Runtime `c3109bda`)
+
+Disposable consumer, `boundary: bubblewrap`, `simple@v1`, scope `src` and `tests`, subscription. The task makes the Worker call Bash `cd tests` and then `ls` and run the tests from `tests`.
+
+* Control (`RUN-70dc81048c3d453f9e1c38a48c64a1ab`): stopped `mechanical_preemption`: `agent-written Git-ignored state inside writable repository grants (2 paths), refused before trusted evidence: created tests/.claude (grant tests); created tests/.claude/.cc-writes (grant tests)`. The directory was empty, mode `0700`; the consumer's own `.gitignore` ignores `.claude/`.
+* With `CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1` passed through the existing extra-environment-names mechanism (`RUN-99224adcbafa4353966d6230a5df46b6`): `completed`, no ignored state, one Hop. The variable therefore reaches the CLI inside the `bubblewrap` view and has the same effect there.
+
+== The stopped Runs of this host
+
+The recorded refusals name `created .../.claude` and `.claude/.cc-writes` inside a granted directory (for example `docs/warm_storage/post-beta-planning/git-read-mcp-sidecar/.claude/.cc-writes` in three Runs of the Git Read epic, `tests/.claude/.cc-writes` in the control above). A Worker note of one stopped Run says the directory existed from session start; the experiments above show creation in the Bash working directory. Whether in each historical Run the working directory had been moved into the granted directory by the Worker was not checked for every Run and is not claimed.
+
+== Answers to the four questions of the order
+
+* *When does the installed Claude Code create it?* Under WFC's sandbox settings, in the working directory of a sandboxed Bash call, including the persisted working directory after a `cd`; not from file tools alone and not without the sandbox settings (experiments above).
+* *What did the objected directories contain?* Nothing: empty directories of mode `0700`.
+* *Why did file-exact scopes not prevent it reliably?* Not established. With a directory grant the working directory moved into the grant is enough (reproduced). For a directory that holds only file-creation grants, the recorded refusals still name that directory as a grant location; why the fingerprint covers it was not examined here and no claim is made.
+* *Role of the persisted Bash working directory, directory grants, creation grants and the `bubblewrap` staging:* the persisted working directory is the observed trigger (reproduced); the grant kinds decide only whether the new directory lies inside a grant the Coordinator fingerprints; the staging of creation grants was not examined.
+
+== Remedy chosen (priority a)
+
+A supported provider setting exists: the documented environment variable `CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1` (Bash returns to the project working directory after each command). It is applied by the Claude adapter as a fixed provider-owned launch variable for every Claude invocation, in both boundary modes. Options (b) redirection and (c) cleanup are not needed for the observed cases and are not implemented.
+
+Observed remainder, not addressed: with the variable, the instance in the checkout *root* (`./.claude/.cc-writes`) still appears. The root is not a directory grant of any Commission shape in use (a grant of the repository root itself was not exercised), so the D4 check does not meet it; a Commission whose writable grant is the repository root was not tested. Behaviour change for Workers: a `cd` no longer persists between Bash calls, so commands must use paths from the project root or one chained call; the control Worker adapted (`RUN-99224adc...`).

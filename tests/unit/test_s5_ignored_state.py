@@ -193,6 +193,84 @@ def test_agent_written_ignored_state_inside_a_grant_is_named_with_its_kind(
     assert observed(repository, ("src",), mutate) == expected
 
 
+# WI-CCW-001 (BUG-WFC-AGENT-WRITTEN-IGNORED-STATE): the Claude adapter now sets
+# CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1, so the CLI's `.claude/.cc-writes`
+# no longer follows a `cd` into a grant. The check itself is unchanged: it
+# knows no provider path, and a `.claude` tree written inside a grant is still
+# refused like any other ignored state.
+
+@pytest.fixture
+def claude_ignoring_repository(repository: Path) -> Path:
+    """``repository`` whose own ``.gitignore`` also ignores ``.claude/`` (as
+    the consumer of the inventory's control Run did), with an ignored
+    ``docs/.claude/prepared.json`` left by preparation."""
+    with (repository / ".gitignore").open("a", encoding="utf-8") as handle:
+        handle.write(".claude/\n")
+    git(repository, "add", ".gitignore")
+    git(repository, "commit", "-q", "-m", "test: ignore .claude")
+    (repository / "docs" / ".claude").mkdir()
+    (repository / "docs" / ".claude" / "prepared.json").write_text("{}\n", encoding="utf-8")
+    assert git(repository, "status", "--porcelain") == ""
+    return repository
+
+
+def _claude_file(repo: Path) -> None:
+    (repo / "src" / ".claude").mkdir()
+    (repo / "src" / ".claude" / "settings.local.json").write_text("{}", encoding="utf-8")
+
+
+def _claude_staging(repo: Path) -> None:
+    (repo / "src" / ".claude" / "staging").mkdir(parents=True)
+    (repo / "src" / ".claude" / "staging" / "w.tmp").write_text("x", encoding="utf-8")
+
+
+def _claude_symlink(repo: Path) -> None:
+    (repo / "src" / ".claude").mkdir()
+    os.symlink("../app.py", repo / "src" / ".claude" / "link")
+
+
+@pytest.mark.parametrize(
+    ("mutate", "expected"),
+    (
+        pytest.param(
+            lambda repo: (repo / "src" / ".claude" / ".cc-writes").mkdir(mode=0o700, parents=True),
+            (("created", "src/.claude", "src"), ("created", "src/.claude/.cc-writes", "src")),
+            id="created-cc-writes",
+        ),
+        pytest.param(
+            _claude_staging,
+            (("created", "src/.claude", "src"), ("created", "src/.claude/staging", "src"),
+             ("created", "src/.claude/staging/w.tmp", "src")),
+            id="created-non-empty-claude-directory",
+        ),
+        pytest.param(
+            _claude_file,
+            (("created", "src/.claude", "src"), ("created", "src/.claude/settings.local.json", "src")),
+            id="created-claude-file",
+        ),
+        pytest.param(
+            lambda repo: (repo / "docs" / ".claude" / "prepared.json").write_text('{"x": 1}\n', encoding="utf-8"),
+            (("modified", "docs/.claude/prepared.json", "docs"),),
+            id="modified-prepared-claude-file",
+        ),
+        pytest.param(
+            _claude_symlink,
+            (("created", "src/.claude", "src"), ("created", "src/.claude/link", "src")),
+            id="created-claude-symlink",
+        ),
+        pytest.param(
+            lambda repo: os.symlink("app.py", repo / "src" / "new.log"),
+            (("created", "src/new.log", "src"),),
+            id="created-symlink",
+        ),
+    ),
+)
+def test_provider_written_claude_state_inside_a_grant_is_still_refused(
+    claude_ignoring_repository: Path, mutate, expected,
+):
+    assert observed(claude_ignoring_repository, ("src", "docs"), mutate) == expected
+
+
 def test_a_large_file_is_compared_by_metadata_beyond_the_content_bound(
     repository: Path, monkeypatch: pytest.MonkeyPatch,
 ):
@@ -480,6 +558,31 @@ def test_planted_ignored_state_stops_before_evidence_through_the_existing_mechan
     assert diagnosis.refusal == (
         f"the stop reason is not the recoverable durable-artifact anomaly class: {PLANTED}"
     )
+
+
+CC_WRITES = (
+    "agent-written Git-ignored state inside writable repository grants (2 paths), "
+    "refused before trusted evidence: created src/.claude (grant src); "
+    "created src/.claude/.cc-writes (grant src)"
+)
+
+
+def test_a_provider_written_cc_writes_directory_still_stops_before_evidence(
+    claude_ignoring_repository: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    """WI-CCW-001: the inventory's control stop, unchanged, whatever the
+    Coordinator's own environment holds; nothing is cleaned up."""
+    monkeypatch.setenv("CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR", "1")
+    agent = Agent(lambda repo: (repo / "src" / ".claude" / ".cc-writes").mkdir(mode=0o700, parents=True))
+    result, runner = _hop(claude_ignoring_repository, agent)
+
+    assert agent.calls == 1
+    assert runner.calls == []
+    stopped = result.reduction.run
+    assert stopped.status.value == "awaiting_human"
+    assert stopped.stop_reason == f"mechanical_preemption:{CC_WRITES}"
+    assert stopped.anomalies == (CC_WRITES,)
+    assert (claude_ignoring_repository / "src" / ".claude" / ".cc-writes").is_dir()
 
 
 def test_a_hop_that_writes_no_ignored_state_runs_evidence_and_completes(repository: Path):
