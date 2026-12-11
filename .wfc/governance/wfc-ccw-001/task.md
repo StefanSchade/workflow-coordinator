@@ -1,0 +1,32 @@
+# Bug fix: the Claude adapter keeps the persisted Bash working directory out of granted directories (`.claude/.cc-writes`)
+
+Fix the recurring D4 stop on `.claude/.cc-writes` with the smallest sufficient change. **Read first, completely: `docs/warm_storage/post-beta-planning/cc-writes-provider-staging/inventory.adoc`** (the operator's empirical inventory: what the artifact is, the experiments, the reproduction under `bubblewrap`, the chosen remedy and the observed remainder) and `docs/backlog/BUG-WFC-AGENT-WRITTEN-IGNORED-STATE.adoc`.
+
+## Deliverable
+
+1. **The remedy (code).** The Claude adapter assigns the documented provider variable `CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1` for *every* Claude invocation, in both boundary modes, through the existing fixed launch-profile mechanism (the adapter's own provider-owned assignments next to `CLAUDE_GIT_READ_PROFILE` in `src/workflow_coordinator/resource_plan.py`, composed by `compose_environment` in `src/workflow_coordinator/claude_adapter.py`; the Git Read variant's two variables must remain assigned only when the capability is active and the always-on assignment must compose with them). The name becomes a reserved provider-owned name (a consumer or operator extra name cannot supply or override it). The authentication-status launch must receive the same composed environment as it does today. Codex is untouched. No other adapter, launch flag, setting, scope or boundary behaviour changes.
+2. **D4 is not touched.** Do not change the ignored-state fingerprint, its comparison, its refusal text or any allowance; no exception for `.claude`, `.cc-writes` or any other path; no cleanup of any directory; no symlink following; no change of the trusted-evidence preconditions.
+3. **Tests (regression, deterministic, no provider).** (a) the composed Claude environment contains the variable with value `1` with and without the Git read capability and under both boundary modes, and the Git Read variant is otherwise byte for byte unchanged; (b) the variable is reserved: supplying it through the consumer or operator extra names is refused with the existing reserved-name error; (c) the Codex environment is unchanged; (d) *D4 regression:* an agent-created `.claude/.cc-writes` directory, an agent-created non-empty directory or file under `.claude`, a modified pre-existing ignored file and a created symbolic link, each inside a writable grant, are still refused exactly as before (extend the existing D4 tests where they are; do not weaken or delete any); (e) existing pin or digest tests (envelope, plan, contract, implementation identity) still pass unchanged: if an existing pin changes because of the new variable, stop and report it, do not edit a pin silently.
+4. **Documentation (facts only, within the stated evidence).** In `BUG-WFC-AGENT-WRITTEN-IGNORED-STATE.adoc` set the status to *fixed on the bug-fix line `bugfix/cc-writes-provider-staging` (variable assigned by the adapter), qualified on a disposable consumer, not integrated, not promoted*, with the evidence (the inventory's experiments and the two Run IDs there) and the stated remainder (the checkout-root instance, the changed meaning of `cd` for Workers, one run per scenario, Claude Code 2.1.322 only, dependence on a documented provider variable); update `docs/backlog/_open.adoc` and `docs/backlog/README.adoc` to match; in the Operator Manual's ignored-state stop section (`docs/operator_manual/ch06_recovery/01_outcomes.adoc`) and the preparation chapter's Claude environment text (`docs/operator_manual/ch03_running/01_preparation.adoc`) state that the Claude adapter sets the variable, that a `cd` does not persist between Bash calls, and that D4 is unchanged; one entry in `docs/release_notes/release_notes.adoc` in its existing style (unreleased, bug-fix line; no version or release claim); the technical-model text only where it enumerates the Claude launch environment. Do not edit the inventory except for a proven factual error (report it instead).
+
+## Non-scope (hard)
+
+No change to D4 or its refusal; no cleanup code; no redirection of provider state; no generic provider-artifact architecture; no new configuration key; no change to Codex, the Git Read sidecar's behaviour, launch flags, boundaries, scopes, the Operating Contract, or any pinned Run envelope; no push, tag, release, Runtime promotion or integration to `main`.
+
+## Working rules (mechanical)
+
+* **Subject rule: every commit subject you or the reviewers report must carry the Work Item and the Hop as tokens, for example `fix(claude-adapter): WI-CCW-001 H001 keep the Bash working directory in the project root` or `docs(review): WI-CCW-001 H003 record the broad review`** (this Run executes under a Runtime that requires it).
+* **Never change directory in a Bash call** (no `cd`, no `pushd`): use paths from the repository root, and run any command from the repository root. Run Python only as `env PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider PATH_OR_NODEID` from the root; leave no `__pycache__`, `.pytest_cache`, untracked or ignored file anywhere. Commit only through the CommitIntent mechanism; no Git write commands.
+* **Review rule:** every review Hop writes its durable review artifact and reports it in `commit_intent` whatever the verdict, with a subject in the legacy shape above. **Blocking threshold:** a Finding is blocking only if D4 or a pin is weakened or changed, a consumer or operator can override the variable, the composition differs between boundary modes or between the capability states beyond the two Git Read variables, the tests do not prove the stated behaviour, or a statement is false against the code or the inventory. Observations beyond that are recorded, not blocking.
+
+## Acceptance
+
+- The variable is assigned for every Claude invocation in both boundary modes and is reserved; the Git Read variant is unchanged otherwise; Codex unchanged; D4 and its tests unchanged in strength (the new regression tests pass); no pin changed; the documentation states the facts and the remainder; `lint`, `docs-render` and `task-check` pass; both independent reviews accept without open findings.
+
+## Withheld authority
+
+No change to D4, no integration to `main`, Runtime promotion, push, tag or release, no widening of this scope.
+
+## Default escalation
+
+Stop on a conflict between this task and the code (state the options), a pin that changes, or out-of-scope work (file, reason, intended change).
