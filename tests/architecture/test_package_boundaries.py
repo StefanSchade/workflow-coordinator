@@ -178,18 +178,38 @@ def test_git_read_core_imports_are_bounded() -> None:
         if isinstance(node, ast.ImportFrom) and node.level:
             internal |= _import_targets(path, node)
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
-            names = [alias.name for alias in node.names] if isinstance(node, ast.Import) else [node.module or ""]
+            names = (
+                [alias.name for alias in node.names]
+                if isinstance(node, ast.Import)
+                else [node.module or ""]
+            )
             for name in names:
                 top = name.split(".")[0]
-                assert top in sys.stdlib_module_names, f"git_read.py imports non-stdlib module: {name}"
+                assert top in sys.stdlib_module_names, (
+                    f"git_read.py imports non-stdlib module: {name}"
+                )
                 assert top not in {"socket", "asyncio", "http", "multiprocessing"}, name
     assert internal == {"workflow_coordinator.execution_boundary"}
 
 
 GIT_READ_SERVER_TRANSPORT = (
-    "bounded_text", "valid_text", "encode_line", "CallLog", "ChannelSocket", "bind_channel_socket",
-    "FrameTooLong", "take_line", "Incoming", "decode_message", "response", "error_response",
-    "StartLineError", "read_start_line", "RELAY_SOURCE", "write_relay", "relay_argv",
+    "bounded_text",
+    "valid_text",
+    "encode_line",
+    "CallLog",
+    "ChannelSocket",
+    "bind_channel_socket",
+    "FrameTooLong",
+    "take_line",
+    "Incoming",
+    "decode_message",
+    "response",
+    "error_response",
+    "StartLineError",
+    "read_start_line",
+    "RELAY_SOURCE",
+    "write_relay",
+    "relay_argv",
 )
 
 
@@ -207,10 +227,19 @@ def test_git_read_server_imports_are_bounded() -> None:
         if isinstance(node, ast.ImportFrom) and node.level:
             internal |= _import_targets(path, node)
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
-            names = [alias.name for alias in node.names] if isinstance(node, ast.Import) else [node.module or ""]
+            names = (
+                [alias.name for alias in node.names]
+                if isinstance(node, ast.Import)
+                else [node.module or ""]
+            )
             for name in names:
-                assert name.split(".")[0] in sys.stdlib_module_names, f"git_read_server.py imports {name}"
-    assert internal == {"workflow_coordinator.git_read", "workflow_coordinator.implementation_identity"}
+                assert name.split(".")[0] in sys.stdlib_module_names, (
+                    f"git_read_server.py imports {name}"
+                )
+    assert internal == {
+        "workflow_coordinator.git_read",
+        "workflow_coordinator.implementation_identity",
+    }
     defined: dict[str, ast.AST] = {}
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
