@@ -181,6 +181,471 @@ writable grant is not examined -- under `bubblewrap` the agent cannot write
 it, under `direct` the provider is not confined and that remains the
 operator's responsibility, as every other effect outside scope does.
 
+[[git-read-core]]
+== The Git read core (`git_read.py`)
+
+`git_read.py` holds every security-relevant Git behaviour of the Git read
+capability (implemented on its epic line, not integrated into `main`; its
+qualification is stated at the end of <<git-read-integration>>): read-only,
+typed Git tools over a Hop's committed history
+for Workers and Reviewers under `bubblewrap`, whose own view masks the Git
+administration (design and decisions:
+link:{tech-docs}/backlog/FTR-WFC-GIT-READ-MCP-SIDECAR.adoc[FTR-WFC-GIT-READ-MCP-SIDECAR],
+slice S1). Its one caller is the sidecar process of <<git-read-sidecar>>
+(S2), which the dispatch frame starts (<<git-read-integration>>, S3). It
+reads no Run state; everything it may read comes in as a value.
+
+*Grant.* `GitReadGrant` carries the repository name, the invocation
+identity (Run, Hop, invocation, phase), `git_dir` and `common_dir` as
+normalized absolute paths, `hop_base` and `run_baseline` as full commit IDs
+and the call-log path. The tool set (`TOOLS`, exactly eight) and the limits
+are fixed module values, not grant fields. A malformed value refuses as
+`invalid_grant`.
+
+*One execution function.* `_run_git` is the module's only process start.
+Every Git process runs inside its own `bwrap` view: `--die-with-parent
+--unshare-net --unshare-ipc`, the generated system view
+(`execution_boundary.system_view_args()`, the public variant of the helper
+the agent view uses, which itself is unchanged), the common Git directory
+bound read-only at its own path and nothing else of the checkout, a private
+tmpfs `/tmp`, `--remount-ro /`, working directory `/tmp`. Git gets
+`--git-dir=<git_dir>`, `--work-tree=/tmp` (the empty tmpfs), `--no-pager
+--no-optional-locks --no-lazy-fetch --no-replace-objects
+--literal-pathspecs` and command-line overrides of every configuration key
+known to run a program or to change an answer behind the caller's back
+(`core.fsmonitor`, `core.hooksPath`, `log.showSignature`, `log.mailmap`,
+`core.pager`, `color.ui`, `core.quotePath`, `log.follow`, `diff.submodule`,
+`i18n.logOutputEncoding`, `core.untrackedCache`). Its environment is
+composed, never inherited: a fixed `PATH`, `HOME=/tmp`, `LC_ALL=C.UTF-8`,
+global and system configuration and system attributes off, optional locks,
+lazy fetch and replace objects off, literal pathspecs, no terminal prompt,
+and `GIT_INDEX_FILE` naming a file that never exists in `/tmp`. Diff
+producers add `--no-ext-diff --no-textconv --no-renames --no-color
+--submodule=short`. Standard output is read up to 1 MiB and standard error
+up to its own bound; on overflow or after 15 s the process group is killed,
+and with it the view's PID namespace.
+
+*Fail closed.* `bwrap` reports its started child on a status descriptor.
+Without that report, or when `bwrap` names itself in a failure (a bind source
+that vanished, an executable missing in the view), no Git process ran and the
+call is refused `confinement_unavailable`. There is no unconfined path: the
+module never starts `git` directly, and a missing `bwrap` refuses the start.
+
+*Grammars, validated before any Git call.* A revision is `HOP_BASE`,
+`RUN_BASELINE`, 7 to 64 lowercase hexadecimal characters, or `tag:<name>` with
+a name of at most 255 bytes of valid UTF-8 that Git's reference rules admit
+(checked without a process). Each resolves
+to a full commit ID that must equal the Hop base or be its ancestor (`merge-base
+--is-ancestor`, cached): a hexadecimal value through `rev-parse --verify
+--quiet --end-of-options <hex>^{commit}`, whose result must begin with the
+given digits, so a reference named like an abbreviation or a tag object ID is
+refused; a tag only if `for-each-ref --merged=<Hop base>` lists it. A path is
+1 to 4,096 bytes of UTF-8, relative, without empty, `.`, `..` or `.git`
+components, NUL or newline; at most 32 per call and 16 KiB together; always
+after `--` and literal. Every other argument has a closed type and range;
+unknown arguments are refused.
+
+*The eight tools.* `context` (no Git: the grant's facts, the Run branch and
+object format read at start, the tools and the limits); `diff` between two
+authorized revisions as `patch`, `name_status` or `stat`; `log` with optional
+exclusion, paths, body and changed paths (`-z`, first-parent changes, paged by
+`skip`); `show_commit` (metadata, first-parent changed paths, optional
+patch); `read_file` (`ls-tree` for the entry, `cat-file -s`, `cat-file blob`;
+a symlink entry answers its link text, a gitlink `submodule_refused`, a NUL in
+the first 8,000 characters or invalid UTF-8 `binary`); `list_tree` (paged
+`ls-tree -l`, optionally recursive); `blame` (porcelain, `--no-textconv
+--no-ignore-revs-file`, with author and subject from `log --no-mailmap`);
+`list_tags` (one `for-each-ref --merged`). A path names a tree entry of an
+authorized commit and is resolved inside the object database, never on a
+file system: a path through a symlink or a gitlink has no entry. Two Git
+facts shape `blame`: it reads `--end-of-options <id> -- <path>` as a
+revision named `--`, so there the full commit ID precedes `--` directly; and
+the empty `--ignore-revs-file=` opens every configured `blame.ignoreRevsFile`
+before discarding its revisions, so `--no-ignore-revs-file` empties the list
+instead.
+
+*Answers and refusals.* `GitReader.call(tool, arguments)` never raises for
+request content. An answer is one serialized JSON object -- `provenance`
+(repository, invocation, object format, the resolved full IDs, the requested
+paths), `truncated`, `data` -- that the sidecar will send unchanged, cut at a
+record boundary (a commit, entry, tag or text line) to at most 32,000 UTF-16
+code units. An answer that cannot hold even its first record refuses
+`output_truncated` instead of answering an empty page whose paging hint
+would repeat the request; that holds for the answer cap and for the 1 MiB
+raw-output limit, which can cut the Git output before the first requested
+record (a first line or commit record above 1 MiB, a `list_tree` or
+`list_tags` offset past the complete entries of a cut listing). A listing
+cut by that limit says so: it is marked `truncated`, its total
+(`total_entries`, `total_tags`) is null and its paging hint still advances.
+`blame` reads its commits' author and subject without the body; if that
+metadata is cut nonetheless, the commits beyond the cut map to null and the
+answer is marked `truncated`. A
+refusal carries a stable code (`invalid_arguments`, `unknown_tool`,
+`invalid_revision`, `unresolved_revision`, `unauthorized_revision`,
+`invalid_path`, `path_not_found`, `not_a_file`, `not_a_directory`,
+`submodule_refused`, `line_out_of_range`, `missing_object`,
+`output_truncated`, `timeout`, `budget_exhausted`, `git_failed`,
+`confinement_unavailable`) and a message of at most 4,000 code units. Both
+carry the normalized arguments with resolved IDs for the later call log. A
+partial clone's missing object is `missing_object`; lazy fetch is off and the
+view has no network. Each reader counts calls and answered bytes against the
+per-Hop budget (1,000 calls, 16 MiB).
+
+*Limits.* `GitReadLimits`/`LIMITS` is the one typed definition of every
+limit (answer and error caps, raw output, standard error, wall clock, per-Hop
+calls and bytes, request line, path sizes and counts, page maxima, context
+lines, offsets); there is no configuration interface (MD-13).
+
+*Start checks.* `start(grant)` refuses by name when `bwrap` or a `git` inside
+the generated system view is not found, the Git directories are not real
+directories, `git_dir` lies outside `common_dir` or `common_dir` overlaps the
+Git view's own paths (such as `/tmp`), the call log is not an existing,
+appendable regular file (opened without `O_CREAT` and closed, nothing
+written), `objects/info/alternates` is not empty, `git version` -- the first
+confined process, so it runs `--no-lazy-fetch` itself -- fails on that option
+or reports a version below 2.45, `rev-parse` reports other Git or common
+directories, the object format does not match the grant's IDs, or `HEAD` is
+not the Hop base. It reads the Run branch (`symbolic-ref`, none when
+detached).
+
+Tests: `tests/unit/test_git_read_core.py` (grammars, validation, limits,
+bounds, the execution function with fake executables, start checks) and
+`tests/integration/test_git_read_bwrap.py` (real repositories, real Git and
+real `bwrap`, including hostile configuration, the unchanged repository, a
+partial clone, a linked worktree, `sha256` and per-tool equality with the
+host's `git`).
+
+[[git-read-sidecar]]
+== The Git read sidecar (`git_read_server.py`)
+
+`git_read_server.py` is the process that serves the Git read core's eight
+tools to one provider invocation over a minimal MCP subset, on a Unix socket
+in that invocation's provider channel, together with the relay the provider
+starts inside its view (slice S2 of
+link:{tech-docs}/backlog/FTR-WFC-GIT-READ-MCP-SIDECAR.adoc[FTR-WFC-GIT-READ-MCP-SIDECAR]).
+The dispatch-frame scope that creates the call log, writes its `start` and
+`stop` lines, starts and stops the sidecar and checks for a `tools_listed`
+line is slice S3, <<git-read-integration>>. The module has two parts: the transport
+and MCP framing (the call-log writer, the channel socket, line framing,
+JSON-RPC decoding and encoding, the start line, the relay), which never touch
+the Git read core, and the Git read service (`GitReadServer`, the tool schemas,
+`main`). There is no registry, plugin type or generic service layer.
+
+*Process interface.* The command line is `python -B -m
+workflow_coordinator.git_read_server`, without arguments. The first
+standard-input line, at most 64 KiB and read without a buffer, is the start
+record of `encode_start`: a JSON object holding exactly `grant` -- exactly the
+`GitReadGrant` fields, the call-log path among them -- and `channel`, the
+provider channel as a normalized absolute path; `parse_start` validates it
+completely. Standard input then stays open as the lifeline. Standard error
+is pointed at `/dev/null` first thing, and `SIGXFSZ` is ignored, so a
+file-size limit makes a log write fail instead of killing the process. The
+start opens the call log, runs the core's `start` checks and binds the
+socket, in that order; then exactly one `ready` line goes to standard output,
+which is pointed at `/dev/null` at once, so the parent's pipe ends. After
+`ready` the sidecar writes to no pipe. A start that fails before the call log
+is open ends with status 1 and writes nothing; after that it writes one
+`fatal` line (a refused start check as `<code>: <message>`) and ends with
+status 1. A graceful stop ends with status 0.
+
+*Socket.* The socket is `git-read.sock` in the channel, bound by that relative
+name from inside the channel (`fchdir`, the working directory restored
+afterwards), so the 108-byte `sun_path` limit never applies, under umask
+`0177`; the bind is verified to have made a socket of mode `0600`. An existing
+name refuses the start: a channel is per invocation and never reused. On stop
+the name is removed only if it still is this socket (device and inode), so a
+file an agent put in its place in a writable channel stays.
+
+*Relay.* `RELAY_SOURCE` is the relay's Python 3.6 standard-library source,
+embedded as a string; `write_relay` writes it as a new file
+`git-read-relay.py` (mode `0600`, `O_EXCL`, `O_NOFOLLOW`) into the channel, and
+`relay_argv` is the command a provider runs as its stdio MCP server:
+`/usr/bin/python3 -I -S -B <channel>/git-read-relay.py <channel>`. The relay
+changes into the channel, connects by the relative name, copies bytes in both
+directions, half-closes the socket when its input ends and exits when the
+socket closes. It parses nothing and holds no authority.
+
+*Framing.* One JSON-RPC 2.0 message per line, at most 64 KiB
+(`request_line_bytes` of the core's limits); a longer line is answered with
+`-32600` (ID null) and the connection is closed. A line must be one JSON
+object in UTF-8 (`-32700` otherwise, deep nesting included), with `jsonrpc`
+"2.0", a string method and an ID that is a string or an integer (`-32600`
+otherwise); there are no batches. Blank lines and a client's responses are
+dropped. None of this changes any state.
+
+*MCP subset.* `initialize` is answered once per connection: with the offered
+protocol version if it is `2025-06-18` or `2025-11-25` (probe OP-5), otherwise
+with `2025-11-25`; the server declares only `tools` and names itself `wfc_git`
+with the package version. `notifications/initialized` is noted only after the
+`initialize` answer; `ping` is answered at any time; `tools/list` and
+`tools/call` before the `initialize` answer on that connection are refused
+with `-32002` and record nothing; any other request is `-32601`, any other
+notification is ignored. The server never sends a request. The tool schemas
+are built from the core's own parameter table, so they cannot disagree with
+its validation: closed (`additionalProperties: false`), with types, ranges,
+enumerations, defaults and required parameters, and without any `_meta` --
+in particular without `anthropic/maxResultSizeChars`.
+
+*Calls.* `tools/call` needs a string `name` (`-32602` otherwise); everything
+else goes to `GitReader.call`, which validates and counts it against the
+per-Hop budget. An answer's text is sent unchanged as the one text content
+when it is within 32,000 UTF-16 code units, and refused `output_truncated`
+otherwise; a refusal is a tool error (`isError: true`) whose text is
+`<code>: <message>` within 4,000 code units. A lone surrogate is replaced, so
+every text is valid UTF-8 for any client. The calls of one invocation are
+handled strictly one after another.
+
+*Connections.* One client at a time: a connection arriving while one is open
+is accepted and closed at once, and counted; after the open one has closed, a
+new one is served with fresh `initialize` state -- a provider's reconnection.
+At most 8 connections are served per invocation; later ones are closed and
+counted the same way. Within one wake-up the open connection's events are
+handled before new connections, so a client that closed and reconnected is
+not taken for a concurrent one. Budgets and call sequence numbers are per
+Hop, not per connection.
+
+*Call log.* The sidecar opens the Coordinator-created file once with
+`O_WRONLY|O_APPEND|O_NOFOLLOW` and without `O_CREAT` (a regular file is
+required) and appends one JSON line per record with one unbuffered `write`.
+Every line carries `kind`, `run`, `hop` and `invocation`, and exactly these
+fields:
+
+[cols="1,3",options="header"]
+|===
+|Kind |Fields
+
+|`connect`
+|none -- a served connection
+
+|`initialize`
+|`offered_version`, `answered_version`, `client_name`, `client_version`
+(client texts at most 200 characters, null when absent)
+
+|`tools_listed`
+|`tools` (8), `initialized_notification` -- written once per connection, for
+the first `tools/list` after the `initialize` answer
+
+|`call`
+|`sequence`, `tool` (null for an unknown name), `arguments` (only validated
+arguments, revisions resolved to full IDs; empty for a refused validation),
+`outcome` (`ok`, `truncated`, `refused`, `error` for `git_failed` and
+`confinement_unavailable`, `timeout`), `code` (null for an answer),
+`answered_bytes` and `answer_sha256` of the sent text's UTF-8, `duration_ms`
+-- written before the answer is sent
+
+|`budget_exhausted`
+|none -- once, for the first call refused because the per-Hop budget is spent;
+later such refusals are only counted
+
+|`exit`
+|`calls` (the `call` lines), `refused_after_budget`, `refused_connections`
+
+|`fatal`
+|`exception` (the type), `message` (at most 1,000 characters)
+|===
+
+No line holds answer content. A `call` line is bounded by the path-byte cap
+(32 paths, 16 KiB together, written as UTF-8) plus fixed fields, below 20 KiB;
+the call budget, the connection cap and the request-line cap bound the rest.
+A write that fails or is short makes the log unavailable for good: that call
+is answered `log_unavailable` although it ran, every later call is refused
+`log_unavailable` without running, and nothing more is written -- neither
+further lines nor `exit` (a short write can leave an incomplete last line
+without a newline). There is no per-line `fsync`: a line survives the death of
+the sidecar or the Coordinator, not of the host.
+
+*Lifeline and stop.* A thread reads the lifeline. At its end of file it takes
+the call-log lock (waiting at most 0.5 s), writes `exit` with the counts --
+exact, because `call` lines are written and counted under the same lock --,
+closes the log, removes the socket name and wakes the serving loop, which
+returns. Should the loop be inside a call, the process exits after 1 s
+regardless, so the sidecar always ends within 2 s; a Git process in its view
+ends with it (`bwrap --die-with-parent` and the view's own PID namespace). An
+unexpected exception in the serving loop becomes one `fatal` line, the name
+is removed and the process ends with status 1. Only the first of `exit` and
+`fatal` is written.
+
+Tests: `tests/unit/test_git_read_server.py` (TP-1 with a scripted client over
+the real socket against an in-process server around a real reader with
+simulated Git: version negotiation with OP-5-shaped requests, order rules,
+schemas, call shapes, malformed and oversized frames, a disconnect mid-call;
+the caps, the budget line, the call-log fields and bounds, a failed write
+through the open descriptor, the lifeline, a fatal exception, the connection
+rules, the socket, the start line, the relay source) and
+`tests/integration/test_git_read_server_process.py` (TP-2 to TP-6 with the
+real process, real repositories, the real Git and the real `bwrap`: `ready`
+after listen and the open log, the lifeline's end with and without a call in
+progress, SIGKILL mid-call, refused starts, mode `0600` and a channel path
+over 108 bytes through the relay, a fake provider in agent views built by
+`execution_boundary.build_argv` with the channel read-only and writable,
+concurrent invocations, reconnection and the connection cap, more than 1 MiB
+of call log without a reader, a failed write under `RLIMIT_FSIZE`, and the
+record after SIGKILL). `test_package_boundaries.py` bounds the module's
+imports and keeps its transport and framing free of the core.
+
+[[git-read-integration]]
+== The Git read capability in WFC (S3)
+
+Slice S3 of
+link:{tech-docs}/backlog/FTR-WFC-GIT-READ-MCP-SIDECAR.adoc[FTR-WFC-GIT-READ-MCP-SIDECAR]
+wires the core and the sidecar into the Coordinator. Without a declaration
+nothing of it runs and every envelope, launch, setting and prompt is
+byte-identical to before (GR-13).
+
+*Declaration and envelope.* `model.GitReadDeclaration` (`phases`: `None` for
+every executing phase, else the sorted names) is parsed strictly by
+`serialization.git_read_declaration_from_data` -- a mapping whose only key is
+`phases`, a non-empty list of distinct single-line names; everything else is
+a `ValidationError` naming the key. `frontdoor.config` reads the optional
+Consumer Config key `git_read` with it; `resolve_execution` refuses a
+`phases` name that is not an executing phase and pins `git_read.to_data()`
+(`{}` or `{phases: [...]}`) after `development_environment`, only when
+present; `run_execution_configuration_from_yaml` admits the key in format 2
+only. `RunExecutionConfiguration.git_read_active(phase)` -- declared for the
+phase and `boundary: bubblewrap` -- is the one activation rule the plan
+display, the pre-launch check and the dispatch frame share (MD-3, MD-4).
+
+*Plan and pre-launch.* `frontdoor.plan.render_git_read_lines` shows per
+phase `active` (for a Claude phase with the launch-profile variant), `declared,
+inactive under direct` or `none`, and the host prerequisites when some phase
+is active; `git_read_prerequisite_refusal` runs
+`operator.check_git_read_prerequisites` only then (MD-16): the relay's
+`/usr/bin/python3` must resolve to an executable inside the generated system
+view, `git version` of the core's own Git (looked up as the core does, run
+with no repository, configuration file or inherited variable) must be 2.45 or
+later, and the checkout's common Git directory must have no non-empty
+`objects/info/alternates`; each refusal carries its code
+(`python3_unavailable`, `git_unavailable`, `git_too_old`,
+`alternates_present`). `wfc plan` exits 2 on it; `wfc run` refuses
+`refused_prelaunch` before authorization and at pre-launch.
+
+*The endpoint.* `git_read_server.GitReadEndpoint` (channel, server `wfc_git`,
+the eight tools, the 20 s provider timeout; the relay command derived from
+the channel) is an optional field `git_read` of both adapters and the only
+switch of every launch change. `ClaudeCliAdapter` with one writes
+`git-read-mcp.json` into its result directory (one stdio server, the relay,
+`"timeout": 20000`), replaces `--safe-mode` by `--disable-slash-commands`,
+adds `--mcp-config=<file>` and `--allowedTools=mcp__wfc_git__<tool>,...` after
+`--strict-mcp-config`, appends the same tool names to the generated settings'
+`permissions.allow`, and composes the environment with
+`resource_plan.CLAUDE_GIT_READ_PROFILE` (`CLAUDE_CODE_DISABLE_CLAUDE_MDS=1`,
+`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`), assigned after the adapter's declared
+names (MD-10 (a)). Both names are listed by name in the reserved-name table
+as provider-owned by `claude_cli`, so a consumer declaration and
+`WFC_CLAUDE_EXTRA_ENV_NAMES` refuse them; `compose_environment`'s `profile`
+admits only provider-owned names of the composing adapter that are not
+credential selectors. The authentication probe's vector does not change.
+`CodexCliAdapter` with one adds after `sandbox_workspace_write.network_access`
+the six `-c mcp_servers.wfc_git.*` settings: `command`, `args`,
+`enabled_tools`, `required=true`, `startup_timeout_sec=20` and
+`tool_timeout_sec=20`, values as TOML basic strings (quote and backslash
+escaped, control characters and DEL as `\uXXXX`). Without an endpoint both
+vectors, the settings and the environments are the launch goldens'.
+
+*The dispatch frame.* `operator.run_serial_hops` computes
+`git_read_active` for the Hop's phase from the pinned envelope. Only then it
+sets the endpoint on the provider adapter by `replace` (channel =
+`<run root>/provider-channel/<invocation>`) before the work-area scope wraps
+it, and wraps the result in `_GitReadScope` -- the outermost wrapper -- and
+the reconstruction context gains `git_read=active`,
+`git_read_server=wfc_git`, `git_read_tools=<the eight>` and
+`run_baseline=<full ID>` after `durable_artifacts=`; the operating contract
+is unchanged. A pending-Hop completion and every other path that calls no
+provider never reach the scope's `execute`.
+
+`_GitReadScope.execute`:
+
+. derives the grant from Coordinator state only (GR-3): the Run's repository
+  name, Run ID, `current_head` as Hop base and `baseline_head`, the request's
+  Hop and invocation IDs, the phase, and the Git and common directories of the
+  checkout association, revalidated (`slice4.validate_checkout`) and equal to
+  the frame's; it re-runs the host prerequisite check. A failure is
+  `GitReadSetupError`, an `ExecutionNotStartedError`;
+. creates `<run root>/git-read.jsonl` if absent (`O_APPEND|O_NOFOLLOW`, mode
+  `0600`, a regular file required) and appends the invocation's `start` line
+  with one `write`: `phase`, `adapter`, `git_version`, `hop_base`,
+  `run_baseline`, `tools` and, for Claude, `claude_profile: git_read`;
+. starts `sys.executable -B -m workflow_coordinator.git_read_server` in a new
+  session, working directory the Run root, standard error `/dev/null`, with a
+  composed environment of `PATH`, `LC_ALL` and `PYTHONDONTWRITEBYTECODE=1`
+  only -- the Runtime's interpreter imports its installed package; it writes
+  the start record and keeps standard input as the lifeline, waits up to
+  10 s for exactly the `ready` line, then closes its end of standard output
+  and reads no pipe of the sidecar again (GR-16). Not ready: the process
+  group is stopped, the `fatal` line's text is named in the refusal, a
+  `stop` line with `verification: not_started` is appended, and the dispatch
+  is refused as not started;
+. writes the relay into the channel (a failure: stopped, recorded, not
+  started) and calls the wrapped adapter;
+. afterwards, also when the adapter raised: closes the lifeline, waits up to
+  3 s, then kills the process group (`graceful`, `killed`, or `exited_early`
+  when the sidecar had already ended); unlinks the socket name if a socket is
+  still there; reads this invocation's complete lines back from the offset of
+  its `start` line; appends the `stop` line (`stopped`, `exit_status`,
+  `connect`, `initialize`, `tools_listed`, `calls`, `verification`) and adds
+  one summary line to the outcome's diagnostics.
+
+*Start verification (MD-11).* With a `tools_listed` line the result is
+`confirmed`. Without one, an outcome that would pass the transport check of
+`vertical.run_one_hop` -- exit status 0 or none, no timeout -- is
+`git_read_not_initialized`: the scope raises
+`ExecutionResultValidationError` with that named error, the path
+`_WorkAreaScope`'s cleanup failure takes, so the Hop is charged as an
+uncertain dispatch before the trusted commit and evidence. Any other outcome
+is `not_confirmed` and returned with only the diagnostic added, for the
+existing transport-failure path to refuse. An adapter exception is re-raised
+unchanged after the `stop` line (`adapter_raised`); a `stop` line that cannot
+be written ends the Hop before evidence with a named error. No recovery class
+is added. The line shows the client's `tools/list` request after the
+sidecar's `initialize` answer; nothing stronger about the provider's
+initialization is derived from it.
+
+*Archive.* `frontdoor/archive.py`'s `CHECKOUT_ALLOW` holds `git-read.jsonl`;
+the socket, the relay and `git-read-mcp.json` are not on `CHANNEL_ALLOW`.
+
+Tests: `tests/unit/test_git_read_integration.py` (TW-1 configuration and
+envelope with drift refusal; TW-2 plan lines and the prerequisite refusals,
+with `wfc plan` end to end; TW-4 the endpoint-holding launches derived from the
+unchanged launch goldens, TOML of unusual channel paths, the reserved names
+and the profile composition; TW-5 the context lines; TW-6 the allow-list),
+`tests/unit/test_git_read_dispatch_frame.py` (the frame's wiring through
+`run_serial_hops` with a recording scope: one scope for the declared phase
+under `bubblewrap`, none under `direct`, for an undeclared phase or Run, or
+for a pending-Hop completion), and
+`tests/integration/test_git_read_dispatch.py` (TW-3, TW-6 and TW-7 with the
+real scope, sidecar, relay, Git and `bwrap`: the framed record and the stop,
+both start-verification shapes, the transport path, an adapter's own
+exception, start and relay failures, more than 1 MiB of call log while the
+scope is blocked in the adapter call, a killed Coordinator, both real
+adapters with the relay inside the agent view, and a whole Hop with file,
+creation and directory grants whose trusted commit and evidence behave as
+without the capability and find the `stop` line already written).
+
+*Qualification (observed, not guaranteed).* Beyond those tests, the operator
+ran the capability live under a candidate Runtime (the epic line at
+`a1a5f2e6`, not the installed Runtime): the live qualification L-1 to L-7 and
+the consumer qualification Q-C, each *observed, operator-reported, one run
+per scenario*, subscription access only. They are recorded in
+link:{tech-docs}/warm_storage/post-beta-planning/git-read-mcp-sidecar/live-qualification.adoc[the
+live qualification] and
+link:{tech-docs}/warm_storage/post-beta-planning/git-read-mcp-sidecar/consumer-qualification.adoc[the
+consumer qualification], and this chapter claims nothing beyond them. What
+they observed of the mechanics above: in every declared Run for both
+providers the call log framed by `_GitReadScope` carries `start`, `connect`,
+`initialize`, `tools_listed` (eight tools), the `call` lines, `exit` and a
+`stop` line of `graceful` with `verification: confirmed`; the answers stayed
+within the 32,000-character cap (largest recorded 31,969 bytes); a Hop
+timeout while the sidecar was stopped with `SIGSTOP` ended with a `stop` line
+of `killed` and no process left; a `SIGKILL`ed
+sidecar left `exited_early` with `exit_status -9`; without the declaration no
+call log and no sidecar existed. One `api_key` Claude Hop with the capability (L-8) completed with the same call log; the Console's billed amount was not read. Not shown: a failed provider start (not provoked live, so the start
+verification is shown by TW-3 only); other provider versions; the settings
+hooks beyond one observation without a guarantee; whether Codex's own display
+truncates a tool result (L-4 reports a display observation). The record of
+the assumptions and of the friction observed is in
+link:{tech-docs}/backlog/FTR-WFC-GIT-READ-MCP-SIDECAR.adoc#assumption-status[the
+feature record].
+
 == Evidence processing
 
 Evidence authority is admitted once, at preparation, and never re-derived from a

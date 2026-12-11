@@ -48,7 +48,12 @@ from ..api_access import ACCESS_API_KEY, API_KEY_FILE_VARIABLE, DEFAULT_ACCESS_S
 from ..commissioning import CommissionError, CompiledCommission, _path, compile_commission
 from ..execution_boundary import BoundaryConfigurationError
 from ..execution_launcher import BUBBLEWRAP, classify_writable_scope
+from .. import git_read
 from ..git_facts import GitPreflightError, repository_head, repository_identity
+from ..operator import (
+    GIT_READ_PREREQUISITES, GitReadPrerequisiteError, OperatorPreflightError, check_git_read_prerequisites,
+    git_read_common_dir,
+)
 from ..resource_plan import DevelopmentEnvironment
 from .config import (
     ConsumerConfig, ExecutionEnvelope, consumer_config_from_yaml, execution_defaults_from_flags,
@@ -379,6 +384,7 @@ def render_commission_preview_lines(
     lines.append("")
     lines.extend(render_effective_execution_lines(envelope))
     lines.extend(render_development_environment_lines(envelope))
+    lines.extend(render_git_read_lines(envelope))
     lines.append(f"execution envelope digest: sha256:{envelope.digest}")
     lines.append("")
     lines.append(
@@ -470,6 +476,55 @@ def render_development_environment_lines(envelope: ExecutionEnvelope) -> list[st
     return lines
 
 
+def render_git_read_lines(envelope: ExecutionEnvelope) -> list[str]:
+    """Per executing phase, whether the Git read capability
+    (FTR-WFC-GIT-READ-MCP-SIDECAR S3) is active, declared but inert under
+    ``direct`` (MD-3), or not declared for the phase; for an active Claude
+    phase the launch-profile variant it runs under (MD-10), and, when any
+    phase is active, the host prerequisites -- named as the capability's,
+    not WFC's (MD-16). Empty when the envelope carries no declaration, so an
+    undeclared preview is unchanged. Shared by ``wfc plan``/``wfc request``
+    and the ``wfc run`` authorization ritual."""
+
+    configuration = envelope.configuration
+    declaration = configuration.git_read
+    if declaration is None:
+        return []
+    lines = ["git_read by phase (Consumer Config; pinned in the execution envelope):"]
+    for phase in sorted(configuration.phase_bindings):
+        if not declaration.applies_to(phase):
+            lines.append(f"  {phase}: git_read: none (not named in git_read.phases)")
+        elif not configuration.git_read_active(phase):
+            lines.append(f"  {phase}: git_read: declared, inactive under {configuration.boundary}")
+        elif configuration.phase_bindings[phase].adapter == "claude_cli":
+            lines.append(
+                f"  {phase}: git_read: active (tools: {', '.join(git_read.TOOLS)}); Claude launch-profile "
+                "variant: without --safe-mode, with --disable-slash-commands, "
+                "CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 and CLAUDE_CODE_DISABLE_AUTO_MEMORY=1")
+        else:
+            lines.append(f"  {phase}: git_read: active (tools: {', '.join(git_read.TOOLS)})")
+    if any(configuration.git_read_active(phase) for phase in configuration.phase_bindings):
+        lines.append(
+            "git_read prerequisites (of the activated capability, not of WFC; checked for its active "
+            "phases): " + ", ".join(GIT_READ_PREREQUISITES))
+    return lines
+
+
+def git_read_prerequisite_refusal(repository: Path, configuration) -> str | None:
+    """The named refusal of the activated Git read capability's host
+    prerequisites (`operator.check_git_read_prerequisites`), or ``None`` when
+    they hold. Checked only when some phase has the capability active: no
+    declaration, an undeclared phase and ``direct`` check nothing (MD-16)."""
+
+    if not any(configuration.git_read_active(phase) for phase in configuration.phase_bindings):
+        return None
+    try:
+        check_git_read_prerequisites(git_read_common_dir(repository))
+    except (GitReadPrerequisiteError, OperatorPreflightError) as error:
+        return str(error)
+    return None
+
+
 def render_plan_summary(
     *, task: TaskDocument, request: ConsumerRequest, config: ConsumerConfig,
     compiled: CompiledCommission, envelope: ExecutionEnvelope,
@@ -556,6 +611,9 @@ class ResolvedPlanInputs:
     compiled: CompiledCommission
     envelope: ExecutionEnvelope
     boundary_scope: BoundaryScopeReport | None = None
+    # The named refusal of an active Git read capability's host
+    # prerequisites; ``None`` when none is active or they hold.
+    git_read_refusal: str | None = None
 
 
 def resolve_plan_inputs(args: argparse.Namespace) -> ResolvedPlanInputs:
@@ -612,6 +670,7 @@ def resolve_plan_inputs(args: argparse.Namespace) -> ResolvedPlanInputs:
     return ResolvedPlanInputs(
         repository=repository, task=task, request=request, config=config, compiled=compiled, envelope=envelope,
         boundary_scope=boundary_scope_report(repository, compiled, envelope.configuration.boundary),
+        git_read_refusal=git_read_prerequisite_refusal(repository, envelope.configuration),
     )
 
 
@@ -638,6 +697,9 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if inputs.boundary_scope is not None and inputs.boundary_scope.refusal is not None:
         print(f"wfc plan: {inputs.boundary_scope.refusal}", file=sys.stderr)
+        return 2
+    if inputs.git_read_refusal is not None:
+        print(f"wfc plan: {inputs.git_read_refusal}", file=sys.stderr)
         return 2
 
     print(

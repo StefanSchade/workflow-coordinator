@@ -1,0 +1,1680 @@
+= Git Read MCP Sidecar: architecture and technical design (*accepted 2026-12-10*)
+:toc:
+:toclevels: 2
+
+Maturity:: *accepted by the maintainer on 2026-12-10* -- planning output of `WI-GIT-SIDECAR-EXPLORE-001`, verified and completed by `WI-GIT-SIDECAR-EXPLORE-002`; nothing here is implemented
+Authority:: the design as accepted with link:maintainer-decisions.adoc[the maintainer's decisions of 2026-12-10]; the controlling record is link:../../../backlog/FTR-WFC-GIT-READ-MCP-SIDECAR.adoc[FTR-WFC-GIT-READ-MCP-SIDECAR]. Facts and their labels are in link:exploration-dossier.adoc[the exploration dossier]; the delivery is link:epic-implementation-plan.adoc[the epic plan].
+Updated:: 2026-12-09; corrected after link:git-sidecar-broad-review.adoc[the broad review] (no worktree state, call log in a Run-state file, unambiguous identifiers). 2026-12-10: the operator's probes OP-1 to OP-5 incorporated -- the Claude launch profile (<<claude-profile>>), the provider output limits and the answer cap (<<limits>>), the per-provider start verification (<<lifecycle>>, <<failures>>), the protocol versions (<<protocol>>), threats T16 to T18 and the assumption register. Corrected after link:git-sidecar-final-broad-review.adoc[the final broad review]: the start verification reads the client's `tools/list` (`tools_listed` line) instead of the sidecar's `initialize` answer (FB1), sequential reconnection, `list_tags` in one Git call, A-3's user-level residual, A-16. 2026-12-10, `WI-GIT-READ-S0-001`, verified and completed by `WI-GIT-READ-S0-002`: the maintainer's decisions and precisions recorded (MD-5 in <<authorization>>, MD-9 in <<git-policy>>, MD-10 and OP-6's observed result in <<claude-profile>> and T18, MD-11 in <<lifecycle>>, MD-13 in <<limits>>, MD-16 in <<configuration>>); A-3 settled as far as OP-6 reaches
+
+[[summary]]
+== Summary
+
+Give Workers and Reviewers under the `bubblewrap` Execution Boundary *read*
+access to their Run's Git history, without giving them any Git
+administration, any write path or any authority they do not have today.
+
+The design, in one paragraph: for each provider invocation of a phase that
+declares it, the Coordinator's dispatch frame starts a small *host-side*
+process, the *Git read sidecar*, bound to exactly that Run, Hop, worktree and
+starting commit. It listens on a Unix socket placed in the invocation's
+existing provider channel directory, which the view already contains. The
+provider CLI starts, as its stdio MCP server, a tiny *relay* inside the view
+that only copies bytes between its stdio and that socket. The sidecar speaks a
+minimal MCP subset itself and offers eight narrowly typed read capabilities
+over committed history;
+each is answered by fixed, read-only `git` invocations that the sidecar runs
+inside a second, read-only, network-less `bwrap` view of the checkout's Git
+directories. Every answer carries full commit IDs and paths. The sidecar reads
+no worktree state: under `bubblewrap` a Worker's in-Hop edits to file and
+creation grants exist only in a staging directory until the provider exits,
+so a host-side view of the worktree would answer wrongly (<<worktree>>). Before
+answering, the sidecar appends each call to a Coordinator-owned call-log file
+outside the view. It stops before the Coordinator's trusted commit and
+evidence. The agent's view, the `.git` mask, the trusted-Git write monopoly,
+the launcher and its staging, the provider port, the Hop journal and the
+recovery classes do not change. One provider launch does: the operator's
+probes showed that Claude Code's `--safe-mode`, part of WFC's qualified
+Claude profile, disables every `--mcp-config` server, so a Claude invocation
+*with* the capability replaces `--safe-mode` by narrower switches
+(<<claude-profile>>, decision MD-10 (a)); every other launch stays
+byte-identical. Probe OP-6 observed that in this argument vector
+`--restricted` already kept the planted project customizations out, so those
+switches are defence in depth.
+
+Every provider fact cited as `OP-n` below is *Observed, operator-reported,
+one run*, made outside WFC and outside any Execution Boundary
+(link:exploration-dossier.adoc#probe-results[the dossier]); inside the view
+it remains an assumption until the live qualification L.
+
+[[goals]]
+== Goal and non-goals
+
+Goal:: *More information for agents without additional authority over the
+repository, the index, the references, the history or integration decisions.*
+
+Non-goals (each a deliberate exclusion, not an omission):
+
+* any Git write, index mutation, reference movement, fetch or push;
+* a generic Git executor, an arbitrary-argument channel or a revision
+  expression language;
+* access to other Runs' branches, remote-tracking branches, the reflog,
+  stashes, notes, submodules or other repositories;
+* worktree state -- `status`, a diff against the worktree -- in the first
+  delivery (see <<worktree>>);
+* a confidentiality boundary (see <<confidentiality>>);
+* a sidecar platform, plugin framework or capability registry (see
+  <<cold-storage>>);
+* the integration target, comparison with `main` or any integration decision
+  (the integration-target record's subject);
+* any change to the `direct` mode (decision MD-3).
+
+[[overview]]
+== Architecture overview
+
+[source,text]
+----
+host, operator uid                                     agent view (bubblewrap), unchanged
+------------------                                     ----------------------------------
+wfc Coordinator, per-Hop dispatch frame                provider CLI (claude -p | codex exec)
+  _GitReadScope (outermost wrapper of the adapter)       |  starts its stdio MCP server:
+    1 derive GitReadGrant from Run state                 |  /usr/bin/python3 -I -S -B
+    2 append "start" to <run root>/git-read.jsonl        |     <channel>/git-read-relay.py <channel>
+    3 start sidecar  --stdin: grant, then lifeline-->    |  = byte pipe stdio <-> socket,
+                     <--stdout: one "ready" line only--  |    no parsing, no authority
+    4 write relay into <channel>                         |
+    5 adapter.execute (provider sees the MCP entry)      |  agent tools: Read/Edit/Bash ...
+    6 close lifeline, stop sidecar, unlink socket        |  no .git, no gitdir (unchanged)
+    7 append "stop" (confirmed?) to git-read.jsonl       |
+    8 no "tools_listed": end the Hop, named (MD-11)      |
+    9 -> trusted commit, evidence (unchanged)            |
+                                                         |
+  git read sidecar (python -B -m ...git_read_server)     |
+    socket <channel>/git-read.sock, 0600  <==============+  connect() through the channel,
+    MCP subset: initialize, tools/list, tools/call, ping    which the view binds already
+    validates every request against the grant
+    appends each call to git-read.jsonl, then answers
+    each Git read: bwrap --ro-bind common dir (no worktree),
+                   --unshare-net, private /tmp, read-only root
+                   -> git --git-dir=<gitdir> <fixed argv for that capability>
+----
+
+[[responsibilities]]
+=== Responsibilities
+
+[cols="1,4,3",options="header"]
+|===
+|Party |Does |Never does
+
+|Coordinator (dispatch frame)
+|Decides whether the phase has the capability (pinned envelope, boundary
+mode); derives the grant from Run state and the checkout association; creates
+the call log and writes its `start` and `stop` lines; starts, supervises and
+stops the sidecar; refuses by name on any setup failure.
+|Takes a grant fact from task text, agent output, the provider channel or the
+worktree.
+
+|Adapter
+|Adds the provider-specific MCP registration (Claude: a config file in the
+channel and the tool allow entries; Codex: `-c mcp_servers.wfc_git.*`) when
+handed an endpoint; for Claude it also applies the MD-10 launch-profile
+variant (<<claude-profile>>). Nothing else changes in its launch.
+|Starts or talks to the sidecar.
+
+|Provider CLI
+|Starts the relay, lists the tools to the model, forwards calls; its tool
+allow-list is a second, provider-side gate; its per-call timeout is a
+backstop above the sidecar's own.
+|Is relied upon for any security property, or for reporting whether the
+server started (Claude fails open, OP-3).
+
+|Relay (in the view)
+|Copies bytes between stdio and the socket; exits when either side closes.
+|Parses, filters or holds authority. It is untrusted code on the agent's
+side.
+
+|Sidecar (host)
+|Parses MCP, validates arguments against the grant, runs the fixed Git
+invocations in the confined Git view, bounds output and time, adds
+provenance, appends each call to the Coordinator-named call log *before* it
+answers.
+|Writes to the repository, reads worktree or index state, takes a revision or
+path it did not validate, answers a call it could not log, answers after the
+Hop.
+
+|Git (in the confined Git view)
+|Reads objects and refs; never the worktree or the index.
+|Executes a configured program, takes a lock, writes, or reaches the network
+-- prevented by arguments and environment, and enforced by the read-only,
+network-less view (<<git-policy>>).
+|===
+
+[[trust]]
+== Trust model
+
+=== Assets
+
+. Integrity of the Git administration: objects, refs, `HEAD`, index, config,
+  hooks, worktree administration. Today only the trusted commit writes it.
+. Integrity of the worktree outside the phase's grants.
+. Integrity of the gates: nothing the agent influences may reach a gate except
+  through scope and the trusted commit (invariant I-6 of Controlled
+  Development Execution; in this package `I-` labels always name those
+  invariants, and test IDs begin with `T` and a letter, see
+  link:epic-implementation-plan.adoc#tests[the test matrix]).
+. Host files outside the repository (credentials, other repositories, the
+  Coordinator's Run state).
+. The Commission's authority limits: which history, which branch, which phase.
+. History content (see <<confidentiality>>).
+. The Hop's instruction context: the Coordinator-assembled prompt with the
+  digest-pinned operating contract, and nothing the repository or the
+  operator's provider configuration adds to it (the purpose of Claude's
+  `--safe-mode`, dossier
+  link:exploration-dossier.adoc#safe-mode[what WFC relies on it for]).
+
+=== Trust levels
+
+* *Untrusted:* the agent, its tool calls, the provider CLI's behaviour as a
+  security property, the relay, every byte arriving on the socket, the
+  worktree's content (including `.gitattributes`, `.mailmap`, symlinks), and
+  the repository's configuration *as a source of programs to run*.
+* *Trusted:* WFC code (Coordinator, sidecar), the Git and `bwrap` binaries,
+  the Coordinator's Run state, the checkout association.
+
+=== Trust boundaries
+
+The labels `TB-1` to `TB-4` name trust boundaries of this design; they are
+unrelated to Slice B's decision labels (`B3` and so on).
+
+[horizontal]
+TB-1 view to sidecar:: the socket. Everything crossing it is an untrusted
+request; the sidecar validates it completely against the grant.
+TB-2 sidecar to Git:: fixed argument vectors built from validated, typed
+values; a composed environment; a read-only, network-less view of the Git
+directories only.
+TB-3 Coordinator to sidecar:: the grant on the sidecar's standard input; the
+sidecar never reads authority from anywhere else.
+TB-4 sidecar to Coordinator:: the call-log file `git-read.jsonl` in the Run
+root, outside every view, created by the Coordinator and appended by the
+sidecar (<<audit>>), plus exactly one `ready` line on the sidecar's standard
+output; data only, bounded, never interpreted as an instruction.
+
+[[threats]]
+=== Threats, mitigations and residuals
+
+[cols="1,3,4,2",options="header"]
+|===
+|ID |Threat |Mitigation |Residual
+
+|T1
+|A request makes Git write: index refresh, lock files, textconv cache refs,
+`--output`, maintenance.
+|Only fixed read subcommands over committed objects; no tool reads the
+worktree or the index; `--no-optional-locks`, `--no-textconv`,
+`--end-of-options`, no free options; *and* every Git process runs in a view
+where the Git directories are read-only and no worktree is bound (`bwrap
+--ro-bind`, `--remount-ro /`), so a write fails with a read-only file-system
+error.
+|None known; enforced by the OS, tested (AC-S1-3, AC-S1-4).
+
+|T2
+|A read executes a configured program: `core.fsmonitor`, `diff.external`,
+textconv drivers selected by an agent-written `.gitattributes`, clean, smudge
+or process filters, `gpg.program` via `log.showSignature`, a pager, hooks.
+|`-c core.fsmonitor=false -c core.hooksPath=/dev/null -c
+log.showSignature=false -c core.pager=cat`, `--no-ext-diff --no-textconv`,
+`--no-pager`, no signature placeholders in formats, global and system
+configuration excluded; no tool converts between the worktree and the
+repository, so filters have no occasion to run, and the worktree -- with any
+agent-written `.gitattributes` or `.mailmap` -- is not in the Git view at all;
+the confined view has no network and no host home.
+|A configured program Git runs despite this (an unknown key) would run
+read-only and offline; tested per known key (AC-S1-1).
+
+|T3
+|Option or expression injection through an argument: `--output=f`, `-O<cmd>`,
+`:/text`, `@{-1}`, `A..B`, pathspec magic.
+|Typed parameters with closed grammars (<<inputs>>); revisions resolved by
+the sidecar to full commit IDs before use; `--end-of-options` and `--` in
+every vector; `GIT_LITERAL_PATHSPECS=1`.
+|None known (AC-S1-5, AC-S1-6).
+
+|T4
+|Reading beyond the authorization: another Run's branch in the shared object
+store, a dangling or salvage commit, a blob or tree by ID, another worktree,
+another repository.
+|Inputs name commits only (never blob or tree IDs); a commit is admitted only
+if it is the Hop base or its ancestor (`merge-base --is-ancestor`); the
+repository is fixed by the grant and is the only one in the Git view.
+|History *before* the Run baseline is readable by design (UC-5 to UC-7).
+
+|T5
+|Host path escape through a path argument: symlinks, `..`, a path through a
+symlinked directory.
+|Path grammar; a path only ever names an entry in a tree object of an
+authorized commit and is resolved by Git inside the object database, never on
+a file system; a symlink entry is returned as its link text and never
+followed (*Assumption* A-8, AC-S1-6); the sidecar opens no worktree file and
+the Git view binds no worktree and no host file outside the checkout's Git
+directories.
+|None known.
+
+|T6
+|Resource exhaustion: huge blobs or diffs, slow commands, call floods,
+oversized requests.
+|Per-call output cap with explicit truncation, per-call wall-clock limit with
+process-group kill, per-Hop call and byte budgets, a request-line cap,
+sequential processing (<<limits>>).
+|The Hop's own timeout bounds the total.
+
+|T7
+|Implicit network: lazy fetch in a partial clone, submodule fetch.
+|`--no-lazy-fetch`; no fetch-capable subcommand; `--unshare-net` in the Git
+view; submodule content refused.
+|None.
+
+|T8
+|Falsified provenance: `.mailmap` in the worktree, replace refs,
+`blame.ignoreRevsFile`, abbreviated IDs.
+|`--no-replace-objects`, `-c log.mailmap=false`, raw author fields, blame
+ignore-revs reset, full IDs in every answer.
+|Commit metadata is what was committed; it proves nothing about real
+authorship.
+
+|T9
+|The sidecar is reached from outside its Hop: another Hop, another Run,
+another user, or after the Hop.
+|One sidecar per invocation; its socket exists only in that invocation's
+provider channel (per-invocation, never reused, only in that invocation's
+view) and only while the provider call runs; mode `0600` of the operator's
+uid; removed at stop.
+|A same-uid host process can connect during the Hop. It gains nothing: it
+can already run `git` on the checkout itself.
+
+|T10
+|Confused deputy: the sidecar has the Coordinator's write authority and
+answers the agent.
+|Authority of the sidecar is narrowed by construction (T1-T4) and *enforced*
+for writes and network by the Git view; the grant comes from the Coordinator
+only (TB-3).
+|See <<confidentiality>>.
+
+|T11
+|A malformed or hostile MCP message attacks the sidecar's parser.
+|Strict JSON per line with a size cap, schema validation of every parameter,
+closed method set, no dynamic evaluation; a protocol error answers or drops
+the connection, never crashes into a different state.
+|Ordinary software defects; tested with adversarial frames (AC-S2-2).
+
+|T12
+|The agent kills the relay or unlinks the socket name (Codex's channel is
+writable).
+|Nothing to protect: it only loses its own access; the sidecar's listening
+socket stays open until stop.
+|Self-inflicted denial of service.
+
+|T13
+|Interference with trusted Git or evidence: a lock held during the trusted
+commit, state changed for the gates.
+|No locks (T1); the sidecar stops before the trusted commit and evidence; it
+writes nothing in the repository; its log is Run state outside the view.
+|None.
+
+|T14
+|Reliance on the provider's tool allow-list.
+|Treated as defence in depth only; the sidecar enforces its own tool set.
+|None.
+
+|T15
+|Divergent Git versions behave differently.
+|A minimum Git version (2.45, the first with `--no-lazy-fetch`, from Git's
+release notes) refused by name below it; the version recorded per Hop.
+|Behaviour changes in later Git versions; the S1 tests are the regression
+net.
+
+|T16
+|Provider-side spill: a result above the provider's limit is not delivered
+but written by the provider to a file under `~/.claude/projects/` (observed
+OP-2b outside any boundary; documented above 50,000 characters or 25,000
+tokens). That is repository content written outside the view's grants,
+outside Run state, never archived and never cleaned by WFC. Under
+`bubblewrap` `~/.claude/projects/` is not among the view's writable paths, so
+the write would fail instead, with unknown effect on the call (A-13).
+|The sidecar's answer cap (32,000 characters) and error-text cap (4,000
+characters) lie below every documented provider threshold (<<limits>>); no
+tool declares `anthropic/maxResultSizeChars`; the cap is enforced on the
+serialized text before it is sent and tested at the boundary (TI-6, TP-1).
+|A provider that lowers its thresholds below the cap, or an operator who
+passes a smaller `MAX_MCP_OUTPUT_TOKENS` through `WFC_CLAUDE_EXTRA_ENV_NAMES`
+(the operator's own responsibility); provider versions are recorded and L-4
+re-checks. Codex's handling of large results is not established (A-14).
+
+|T17
+|The declared capability is silently absent: the relay or the sidecar fails
+at the provider's start, Claude continues without the tools (fails open,
+observed OP-3), and the agent works under a prompt whose context lines say
+the tools are active -- a Hop under a different contract from the one the
+envelope pinned.
+|The sidecar records the client's confirmation -- its `tools/list` request,
+which a client sends only after accepting the `initialize` answer -- as a
+`tools_listed` line; after the provider exits the scope ends the Hop with a
+named error when no such line exists (Claude), and Codex's `required=true`
+fails the provider before the model runs (observed OP-4a); see MD-11. The
+sidecar's own `initialize` answer is not the signal: a client that rejects
+the answered version or times out after it leaves that answer recorded.
+|For Claude the model has already run when the absence is detected: the Hop's
+cost is spent, its result is not used.
+
+|T18
+|The launch-profile change for Claude (MD-10) loads repository- or
+operator-level customizations into a Hop -- a repository `CLAUDE.md` an
+earlier Hop could have written within its scope, skills, commands, output
+styles -- and so adds instructions the Coordinator did not assemble.
+|Only invocations with the capability change; `--safe-mode` is replaced by
+`--disable-slash-commands`, `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` and
+`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` (documented; kept as defence in depth);
+`--restricted` still ignores settings files (so their hooks and plugins),
+`--strict-mcp-config` still excludes ambient servers, the closed `--tools`
+set still excludes agents. *Observed* (OP-6, operator-reported, one run per
+profile, outside WFC and any Execution Boundary): under `--restricted` the
+planted project `CLAUDE.md`, skills, commands, agents and output styles were
+loaded in none of the three profiles, the variant included. L-1 re-checks
+inside the view, with the settings-hooks check.
+|The unenumerated "and more" of `--safe-mode` (the rest of A-3); user-level
+`CLAUDE.md` and memory and settings-file hooks rest on documented behaviour,
+the project hooks observed once in L-1; nothing is claimed beyond the
+observations (<<claude-profile>>).
+|===
+
+[[git-semantics]]
+=== Git semantics: each concern dispositioned against this architecture
+
+The Commission asked for a decision per concern, tied to the trust model and
+without hypothetical protections.
+
+[cols="2,1,4",options="header"]
+|===
+|Concern |Relevant? |Disposition
+
+|Revision and pathspec resolution
+|Yes (T3, T4)
+|No free revision strings reach Git. Tokens `HOP_BASE`, `RUN_BASELINE`,
+hexadecimal commit IDs and `tag:<name>` are resolved by the
+sidecar to full IDs, checked for ancestry, then passed after
+`--end-of-options`. Paths are literal.
+
+|Argument validation
+|Yes (T3)
+|Closed JSON schemas per tool; values never become options; no tool accepts a
+Git option.
+
+|Repository configuration
+|Yes (T2)
+|Global and system configuration excluded (`GIT_CONFIG_GLOBAL=/dev/null`,
+`GIT_CONFIG_NOSYSTEM=1`). Repository-local configuration is still read --
+under `bubblewrap` the agent cannot write it -- and every key known to run a
+program is overridden on the command line. `include.path` only feeds those
+same overridden keys.
+
+|External diff programs and textconv
+|Yes (T2)
+|`--no-ext-diff --no-textconv` on every diff-producing command, blame
+included.
+
+|Hooks and indirect program execution
+|Yes (T2)
+|The read subcommands used trigger no hook (*Assumption*, AC-S1-1 tests all
+hook names); `core.hooksPath=/dev/null` regardless; fsmonitor disabled;
+pager disabled; no signature verification.
+
+|Optional index refresh
+|No longer arises (T1)
+|No tool reads the worktree or the index, so no command has an index to
+refresh; `GIT_INDEX_FILE` names a non-existent file in the Git view's private
+`/tmp`, `--no-optional-locks` stays as a guard, and the view is read-only
+anyway.
+
+|Partial clones and implicit network
+|Only for partial-clone consumers (T7)
+|`--no-lazy-fetch`; a missing object is an error answer, not a fetch;
+network unshared in the Git view.
+
+|Symlinks and path resolution
+|Yes (T5)
+|Paths name tree entries of authorized commits only; a symlink entry is its
+link text, never followed; no sidecar file access; no worktree in the Git
+view.
+
+|Objects outside the authorized view
+|Yes (T4)
+|The object store is shared with every worktree of the main checkout, so
+authorization is by ancestry from the Hop base, never by store.
+
+|Confidential historical content
+|Yes (<<confidentiality>>)
+|Disclosed within the authorized history; a maintainer decision (MD-6).
+
+|Output size and execution time
+|Yes (T6)
+|<<limits>>.
+
+|Submodules
+|Yes
+|A gitlink entry is reported as such; its content is refused by name.
+
+|Alternates, worktree administration files, `include.path`, LFS pointers and
+smudge filters
+|Partly
+|Alternates: the sidecar refuses to start when
+`objects/info/alternates` is non-empty (the Git view would not contain them;
+a clear refusal beats a partial answer). Other worktrees' administration
+files are inside the bound common directory but never named by any argument.
+LFS: blobs are returned as stored (pointer files); no smudge runs, because
+history reads never convert and no tool reads the worktree.
+|===
+
+[[confidentiality]]
+=== Confidentiality: what this does and does not protect
+
+The sidecar is *not* a confidentiality boundary. Within the authorized history
+-- the Hop base and all its ancestors -- every file content is readable,
+including content deleted from the current tree. Under `direct` that is
+already true for every agent; under `bubblewrap` it is new. Slice A guarantees
+integrity only and claims no confidentiality; Slice B's hiding is not
+implemented, and Slice B itself names "a Coordinator-mediated Git read service
+that filters by the phase's visible set" as its option (b). The design
+therefore keeps the authorization a Coordinator-computed value (the grant)
+into which a later Slice B profile can add a path filter, applied in the
+sidecar to every capability. Nothing filters paths in this version
+(decision MD-6). Derived output (Findings, summaries, commit subjects) remains
+a separate leak path, as the umbrella's information-flow section already
+states. Differentiated confidentiality and trust profiles -- for example
+external versus self-hosted models -- are a *future use case* of the
+maintainer's decision (MD-6, MD-7, 2026-12-10), to be considered consistently
+across worktree visibility, Git history, cold storage, prompts and artifact
+forwarding; nothing of it is implemented in this epic
+(link:../../../backlog/FTR-WFC-GIT-READ-MCP-SIDECAR.adoc#future-and-non-scope[the
+controlling record]).
+
+[[capabilities]]
+== Capability model
+
+Derived from link:exploration-dossier.adoc#use-cases[the use cases]. Server
+name `wfc_git`; Claude names the tools `mcp__wfc_git__<tool>`.
+
+[[required]]
+=== Required (the first delivery)
+
+Six tools, all over committed history; none reads the worktree
+(<<worktree>>).
+
+[cols="1,3,3,1",options="header"]
+|===
+|Tool |Answers |Git used (inside the Git view) |Use cases
+
+|`context`
+|The grant's facts: repository name, Hop base, Run baseline, Run branch,
+object format, which tools and limits apply.
+|`rev-parse`, `symbolic-ref` at start only
+|UC-9, every other
+
+|`diff`
+|Unified diff (or name-status / stat) between two authorized revisions,
+optionally for literal paths, with a bounded context size.
+|`diff --no-ext-diff --no-textconv ...`
+|UC-3, UC-4, UC-6
+
+|`log`
+|Commits reachable from an authorized revision, optionally excluding an
+authorized lower bound and limited to literal paths: ID, parents, author and
+committer name, e-mail and date, subject, optional body and changed paths.
+Paged.
+|`log -z --format=<fixed> --no-mailmap ...`
+|UC-4, UC-5, UC-7
+
+|`show_commit`
+|One authorized commit: metadata, changed paths, optional bounded patch.
+|`show --no-ext-diff --no-textconv --format=<fixed> ...`
+|UC-3, UC-5
+
+|`read_file`
+|Content of a path at an authorized revision, by line range, with the blob
+ID, mode and size; binary content reported as such; symlink content as its
+link text; a gitlink refused.
+|`ls-tree -z`, `cat-file -s`, `cat-file blob`
+|UC-1 and UC-2 (partly), UC-6
+
+|`list_tree`
+|Entries under a literal directory at an authorized revision (path, mode,
+type, size), optionally recursive, paged.
+|`ls-tree -z -l`
+|UC-1 (partly), UC-6, UC-7
+|===
+
+[[optional]]
+=== Useful optional (in the first delivery, MD-8 (a), decided 2026-12-10)
+
+[cols="1,3,3,1",options="header"]
+|===
+|Tool |Answers |Git used |Use cases
+
+|`blame`
+|Line provenance for a bounded line range of a path at an authorized
+revision: commit ID, original line number, author, date, summary per line.
+|`blame --porcelain --no-textconv --ignore-revs-file= -L a,b ...` for commit
+IDs and line numbers only (the empty file name clears the configured list,
+documented in `git-blame(1)`); author, date and summary from `log
+--no-mailmap` for the reported commits, because `blame` maps authors through
+the mailmap (`git-blame(1)`, "Mapping authors")
+|UC-5, UC-7
+
+|`list_tags`
+|Tags whose target commit is in the authorized history, with the peeled
+commit ID.
+|One call: `for-each-ref --merged=<Hop base ID>` over `refs/tags` with a
+fixed `--format` (tag name, object ID, peeled commit ID); a tag whose target
+is not a commit reachable from the Hop base is not listed, so no per-tag
+ancestry check and no further Git process (final broad review, FN3)
+|UC-8
+|===
+
+Deferred, each with a reason: history search by content (`log -S`/`-G`,
+`grep` at a revision) -- useful for UC-5 but the most expensive and least
+bounded operation; add it once real usage shows the need. Renames and copy
+detection -- off in every answer for determinism (`--no-renames`); a later
+option if reviewers ask. Worktree state (`status`, a diff against the
+worktree) -- a faithful answer needs the launcher's staging, see
+<<worktree>>. The eight tools suffice for the first scope; controlled
+historical debugging (for example `git bisect` with regression tests) is a
+different problem class and out of scope (MD-8 precision).
+
+[[worktree]]
+=== Why the first delivery reads no worktree state
+
+*Fact (Implemented).* Under `bubblewrap` only *directory* grants are bound
+writable in place. A phase's writable *file* grants and *creation* grants
+live, for the whole provider call, in a staging root that
+`execution_launcher.prepare_bubblewrap` creates with `mkdtemp` inside the
+launch (`execution_launcher.py:861-884`); `execution_boundary.stage` copies
+the granted files there (`execution_boundary.py:1082-1118`), `build_argv`
+binds each staged directory over the real one (`:1457-1476`), and only
+`carry_back`, called through `execution_launcher.finish` after the confined
+process has exited, copies the results into the repository
+(`execution_launcher.py:887-897`, `execution_boundary.py:1325-1334`). Both
+`prepare` and `finish` are called inside the adapters' `execute`
+(`claude_adapter.py:655`, `:703`; `codex_adapter.py:609`, `:646`), so the
+dispatch frame never sees the staging root. File grants are the common form
+of a Commission scope, so staging is the normal case.
+
+*Consequence.* A host-side reader of the worktree sees the *pre-Hop* content
+of every file and creation grant while the agent edits it. A `status` or a
+diff against the worktree would report the Worker's own edits as absent --
+wrong exactly when it matters, before a CommitIntent.
+
+*Options considered.* (a) A faithful worktree view: the sidecar would need
+the staging root and the staged-view layout, which come into existence inside
+the adapter's `execute` after the sidecar has started; handing them over
+needs a new seam through the adapter and the launcher (a callback or a field
+on the provider port's request or outcome) and a second consumer of the
+staging layout, the most delicate code of the boundary. (b) No worktree state
+in the first delivery. *Chosen: (b)* (decision MD-8, option (a), 2026-12-10). It also removes the
+isolated index copy, the filter refusal and the whole worktree half of T5
+from the design.
+
+*What the agent still has for UC-1 and UC-2.* Inside its view the agent reads
+the *current* content of every file at its real path (the staged views are
+bound there), and `read_file` and `list_tree` at `HOP_BASE` give the content
+and the entries before the Hop; a granted file, a created file or a file in a
+directory grant can therefore be compared against the Hop base, file by file.
+What is lost is the *one-call enumeration* of everything changed: the Worker
+enumerates its changes from its own edits and its granted scope, as it does
+today, and the Coordinator's post-Hop scope observation remains the
+enforcement. UC-1 is therefore met only partly, and UC-2 for the Hop-base
+content, with the comparison left to the agent (see
+link:exploration-dossier.adoc#use-cases[the use-case table]).
+
+*Re-opening it later* needs design option (a) as its own decision with its
+own record, after the first delivery's qualification shows that the missing
+enumeration costs real work.
+
+[[not-offered]]
+=== Deliberately not offered
+
+[cols="2,3",options="header"]
+|===
+|Capability |Reason
+
+|Any write: commit, branch, tag, checkout, reset, stash, notes, config, gc,
+fetch, push
+|The core goal; the trusted-Git monopoly.
+
+|Arbitrary subcommand, option or revision expression
+|T3; a generic executor cannot be made safe by an allow-list of subcommands
+(`--output`, `-O`, `:/`, reflog syntax are inside "read" subcommands).
+
+|Other branches, remote-tracking refs, reflog, stash
+|Other Runs' unreviewed work and the integration target are outside the
+Commission's authority; the reflog is local machine history.
+
+|Objects by blob or tree ID; dangling objects
+|T4: reachability cannot be checked cheaply for them, and no use case needs
+them.
+
+|Untracked or ignored file contents
+|Untracked files are readable in the view already; ignored state is not
+part of the Commission's reviewable state.
+
+|Submodule content, other repositories
+|A separate authorization question (the cross-repository record).
+
+|Archive, bundle, format-patch export
+|Bulk extraction with no use case.
+
+|Signature verification
+|Executes `gpg.program`; no use case.
+|===
+
+[[roles]]
+=== Workers and Reviewers
+
+One capability set and one authorization for every phase that declares the
+capability (decision MD-7). Reasons: the use cases show no datum one role
+needs that the other must not see; both roles already see the same worktree;
+reading grants no authority; a second set would double the qualification
+for no protective gain. The Reviewer's specific needs (UC-3, UC-4) are met by
+`diff` and `log` with the anchors `RUN_BASELINE` and the projected
+`prior_range`.
+
+[[authorization]]
+=== Authorization: what a grant contains
+
+The `GitReadGrant` is computed by the Coordinator per invocation from
+Coordinator state only (invariant I-1):
+
+* repository name (Consumer Config), `git_dir` and `common_dir` from the
+  revalidated checkout association (`slice4.py:129-208`);
+* `hop_base` = `run.current_head`, verified equal to the worktree's `HEAD`
+  (read through `git_dir`) at sidecar start; `run_baseline` =
+  `run.baseline_head`;
+* the Run branch name read once at start (or none when detached);
+* object format (`sha1` or `sha256`);
+* the tool set (the required set plus accepted optional tools);
+* the path of the Run's call log `<run root>/git-read.jsonl` (<<audit>>);
+* the limits; the invocation identity (Run, Hop, invocation, phase).
+
+The *authorized history* is: the Hop base and every ancestor of it -- the
+whole history reachable from the Hop's base commit. No worktree or index
+state is authorized or read. Nothing else is: no parallel development line
+and no further reference (MD-5, decided 2026-12-10). A merge of `main` into
+a long-lived feature branch between Runs remains an ordinary operator
+action; the history it brings in is then reachable from a later Hop base and
+readable under MD-5 accordingly. No function is built for it.
+
+[[inputs]]
+=== Input grammars
+
+[cols="1,4",options="header"]
+|===
+|Parameter |Grammar and resolution
+
+|revision
+|`HOP_BASE` \| `RUN_BASELINE` \| 7-64 lowercase hexadecimal characters \|
+`tag:` followed by a name that `git check-ref-format refs/tags/<name>`
+accepts. Hexadecimal input resolves with `rev-parse --verify --quiet
+--end-of-options <hex>^{commit}`; ambiguity or a non-commit is a named
+refusal; the result must pass the ancestry check. A tag resolves only if
+`list_tags` would list it.
+
+|path
+|1-4096 bytes of UTF-8, relative, `/`-separated, no empty, `.` or `..`
+component, no component equal to `.git` (case-insensitively), no NUL or
+newline; at most 32 per call and at most 16 KiB of path bytes per call in
+total (so a valid request always fits the 64 KiB request line, and one
+call-log line stays near 20 KiB at most); always after `--`, literal.
+
+|integers
+|explicit ranges per tool (counts, line ranges, context lines).
+|===
+
+[[outputs]]
+=== Answer shape and provenance
+
+Every tool result is one JSON object (as MCP text content):
+
+[source,json]
+----
+{
+  "provenance": {
+    "repository": "workflow-coordinator",
+    "invocation": "RUN-.../H003/INV-...",
+    "revisions": {"from": "<full id>", "to": "<full id>"},
+    "paths": ["src/x.py"]
+  },
+  "truncated": false,
+  "data": {"...": "tool-specific"}
+}
+----
+
+Every commit, tree entry and blob in `data` carries its full ID. A refusal is
+a tool error (`isError: true`) with a stable reason code
+(`unauthorized_revision`, `invalid_path`, `budget_exhausted`,
+`log_unavailable`, `output_truncated`, `timeout`, `submodule_refused`, ...)
+and a message of at most 4,000 characters; it never answers "empty" for
+something unauthorized.
+
+[[limits]]
+=== Limits (fixed values, MD-13)
+
+[cols="2,1,3",options="header"]
+|===
+|Limit |Value |Behaviour
+
+|Answer size
+|32,000 characters of serialized JSON text (the MCP text content)
+|Truncated at a record boundary, `truncated: true`, paging hints. Below
+Claude's documented 50,000-character spill threshold, and below its
+25,000-token limit even at about 1.3 characters per token (hexadecimal IDs
+and dense diffs tokenize worse than prose; the margin is deliberate).
+
+|Error text
+|4,000 characters
+|Below Claude's documented 11,000-character cut of error results.
+
+|Raw Git output read per call
+|1 MiB
+|Git's process group is killed on overflow; the answer is truncated.
+
+|Wall clock per call
+|15 s
+|Process group killed; `timeout` error.
+
+|Calls per Hop
+|1,000
+|Further calls refused `budget_exhausted`.
+
+|Answered bytes per Hop
+|16 MiB
+|Same.
+
+|Request line
+|64 KiB
+|Connection answered with a protocol error and closed. A valid request always
+fits (the path grammar caps path bytes per call at 16 KiB). Because a call's
+normalized arguments come from one request, this also bounds one call-log
+line, and the call budget bounds the log (<<audit>>).
+
+|`log` page, `list_tree` page, `blame` range, `read_file` range
+|50 commits, 250 entries, 200 lines, 500 lines (maxima of the paging
+parameters)
+|Paged by explicit parameters; sized from rough per-record sizes (a `log`
+record with full IDs, names, e-mails, dates and subject about 300-600
+characters; a tree entry with a full ID about 100; a `blame` line with its
+commit ID about 120; a source line about 60) so that a typical page fits the
+answer cap, which still truncates explicitly when it does not. S1 measures and
+adjusts them within MD-13.
+|===
+
+The limits are fixed (MD-13 (a), decided 2026-12-10): defined centrally, in
+one typed definition where possible rather than as scattered literals, easy
+to change internally as a code change with its tests, and with *no consumer
+configuration interface* for now. The consumer qualification Q-C records the
+actual usage and any limit reached
+(link:epic-implementation-plan.adoc#consumer[the plan]). The sidecar is
+always the binding limit below the providers' own:
+
+* *Time.* The provider's per-call timeout is set to 20 s (Claude's
+  per-server `"timeout": 20000`, Codex's `tool_timeout_sec=20`), above the
+  sidecar's 15 s, so the sidecar's named `timeout` answer reaches the model
+  first. Both provider limits were observed to end a call and hand the model
+  an error (OP-2a, OP-4b); they are the backstop for a sidecar that stops
+  answering.
+* *Size.* Claude persists a text result above 50,000 characters or 25,000
+  tokens to a provider-side file instead of delivering it (documented; OP-2b)
+  and cuts error texts above about 11,000 characters (documented). The answer
+  and error caps above lie below both; the tools never declare
+  `anthropic/maxResultSizeChars`. Codex's limits are not established (A-14);
+  the same cap applies.
+* *Page sizes.* The first planning draft's page sizes (200 commits, 5,000
+  entries, 500 and 2,000 lines) and its 64 KiB answer cap are superseded: the
+  64 KiB cap lay *above* Claude's documented 50,000-character spill threshold,
+  so every large answer would have been diverted to a provider-side file.
+
+[[variants]]
+== Realisation variants compared
+
+=== How the capabilities are implemented
+
+[cols="2,3,3,1",options="header"]
+|===
+|Variant |For |Against |Verdict
+
+|V1 Narrowly typed MCP capabilities, each answered by fixed, controlled Git
+CLI invocations
+|Uses the Git binary WFC already depends on and already drives the same way
+(`git_facts.py`); identical semantics to the trusted commit and the gates
+(worktrees, `sha256`, index, attributes); no new dependency; each tool is a
+small, testable function; all risky surfaces are known Git options.
+|Needs a disciplined execution policy per call; process start cost per call
+(milliseconds).
+|*Recommended*
+
+|V2 Generic Git command executor with an allow-list of subcommands
+|Least code; agents know Git.
+|Read subcommands carry write and execute options (`--output`, `-O`,
+`--ext-diff`), revision syntax reaches all refs (`:/`) and the reflog;
+validating arbitrary argument vectors means re-implementing Git's option
+parser; the Commission states it is not to be assumed sufficient.
+|Rejected
+
+|V3a Git library, libgit2 (`pygit2`)
+|No program execution through configuration; in-process.
+|A compiled dependency in a package that has one pure dependency today;
+libgit2's own configuration, attribute and worktree semantics differ from the
+CLI the trusted commit uses; blame and status behave differently.
+|Rejected
+
+|V3b Git library, pure Python (`dulwich`)
+|No compiled code; no program execution by default.
+|A new dependency with partial feature coverage (blame, worktree status
+against a racy index, partial clones, `sha256`); a second implementation of
+Git semantics to qualify.
+|Rejected
+
+|V4 No live service: the Coordinator projects precomputed Git data (the
+reviewed range's diff, selected history) into the prompt or the channel
+|No process, no protocol, no new trust boundary; the prompt already has a
+bounded `[diff]` slot.
+|Answers only what was anticipated -- the documented limit of the Level-1
+workaround; no mid-Hop question can be answered.
+|Not a replacement; a cheap, separate improvement for Reviewers (MD-14)
+|===
+
+=== How the provider reaches the sidecar
+
+[cols="2,3,3,1",options="header"]
+|===
+|Transport |For |Against |Verdict
+
+|T-A The provider starts the sidecar itself as a stdio server
+|What the providers do natively; nothing to supervise.
+|Under `bubblewrap` the server runs *inside the view*, which has no Git
+administration; making it work requires mounting Git data into the agent's
+view, which requirement 8 forbids.
+|Rejected
+
+|T-B A host-side sidecar listening on a Unix socket in the invocation's
+provider channel; the provider starts an in-view stdio relay
+|No change to the agent view or the boundary module (the channel is already
+bound, per invocation, at its own path); file permissions restrict the socket
+to the operator's uid; lifetime equals the Hop; the relay holds no authority.
+|Needs a Python interpreter inside the view for the relay (the generated
+system view's `/usr/bin/python3`); `AF_UNIX` path-length limit (108 bytes)
+needs relative-path bind and connect; one more process.
+|*Recommended*
+
+|T-C A host-side sidecar on loopback streamable HTTP with a per-invocation
+bearer token
+|No relay; both providers document streamable HTTP.
+|A listening TCP port reachable by every local user's processes, so the token
+is the only protection and the agent can read it in the provider
+configuration; an HTTP and session implementation in the sidecar; depends on
+the view sharing the host network namespace (it does today, an accident of
+scope, not a guarantee).
+|Fallback if T-B fails qualification
+
+|T-D Pass an inherited socket descriptor into the view
+|No path, no file.
+|Providers start MCP servers with their own descriptor handling; the agent's
+shell could inherit the descriptor; untestable without each provider's
+internals.
+|Rejected
+
+|T-B' As T-B, but a dedicated, short socket directory bound by the boundary at
+a fixed destination
+|Short path, no reuse of the channel.
+|A new mount kind in `execution_boundary.py`, i.e. a boundary change, for a
+path-length problem that a relative bind solves.
+|Fallback only if the channel proves unsuitable
+|===
+
+[[recommendation]]
+=== Recommendation and its justification
+
+*V1 over T-B.* Against the existing architecture: it reuses the Git
+invocation discipline of `git_facts.py`, the per-invocation provider channel,
+the Run-state record pattern, the dispatch-frame lifecycle of
+`_WorkAreaScope`, the envelope pinning of optional keys, and the `bwrap`
+binary the `bubblewrap` mode already requires; it changes neither the agent
+view nor the provider port. Against the security limits: every Git concern
+of <<git-semantics>> is dispositioned by a fixed argument, a fixed
+environment value or the confined Git view, and the two properties whose
+violation would be silent -- no write and no network -- are enforced by the
+operating system rather than by argument discipline alone. Against cost: no
+new runtime dependency (the MCP subset is a few hundred lines of standard
+library code; the operator's probe server shows both providers accept such a
+server), and the tests run with real temporary repositories under the
+existing task-check.
+
+[[git-policy]]
+== Controlled Git execution
+
+One function runs every Git process of the sidecar. Its contract:
+
+* *Argument vector:* built by the capability code from validated values only:
++
+[source,text]
+----
+bwrap --die-with-parent --unshare-net --unshare-ipc --unshare-pid --new-session
+      <generated system view, as for the agent view>
+      --ro-bind <common_dir> <common_dir>          (contains the worktree's gitdir;
+                                                     no worktree is bound)
+      --tmpfs /tmp --remount-ro / --chdir /tmp --
+  <git> --git-dir=<git_dir> --work-tree=/tmp       (an empty, private work tree)
+        --no-pager --no-optional-locks --no-lazy-fetch --no-replace-objects
+        --literal-pathspecs
+        -c core.fsmonitor=false -c core.untrackedCache=false
+        -c core.hooksPath=/dev/null -c log.showSignature=false
+        -c log.mailmap=false -c core.pager=cat -c color.ui=false
+        -c core.quotePath=false
+        <subcommand> <fixed options> --end-of-options <resolved ids> -- <paths>
+----
++
+`<git>` is resolved once at sidecar start and must lie in the generated
+system view; `--no-ext-diff --no-textconv` are part of every diff-producing
+subcommand's fixed options. The explicit `--git-dir` and empty `--work-tree`
+make every command read the Git directories only; that the subcommands used
+need nothing else is *Assumption* A-12, settled by AC-S1-13.
+* *Environment:* composed, never inherited: `PATH` (fixed system path),
+  `HOME` (an empty directory), `LC_ALL=C.UTF-8` where available,
+  `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`,
+  `GIT_ATTR_NOSYSTEM=1`, `GIT_OPTIONAL_LOCKS=0`, `GIT_NO_LAZY_FETCH=1`,
+  `GIT_NO_REPLACE_OBJECTS=1`, `GIT_LITERAL_PATHSPECS=1`,
+  `GIT_TERMINAL_PROMPT=0`, `GIT_INDEX_FILE` naming a non-existent file in the
+  view's private `/tmp`. No other `GIT_*`.
+* *Bounds:* standard output read up to the raw cap, then the process group is
+  killed; wall-clock limit per call; standard error kept bounded for the
+  error answer.
+* *Start checks:* Git version at least 2.45, and the `--no-lazy-fetch` option
+  itself accepted (`git --no-lazy-fetch version`, so the check does not rest
+  on the version number alone); `rev-parse --absolute-git-dir` and
+  `--git-common-dir` equal the association's values; `HEAD` equals the Hop
+  base; no alternates; object format read; the call log exists and is
+  appendable. Any failure refuses the start by name.
+
+The confined Git view is defence in depth for T1, T2 and T7, *and* the
+mechanism that turns "no Git write" and "no network" from an intention into a
+tested property (decision MD-9). Its cost is one `bwrap` start per Git call
+and a public variant of the existing system-view helper
+(`execution_boundary._system_view_args`), which leaves the agent view's
+construction byte-identical.
+
+*Fail closed (MD-9 precision, 2026-12-10).* Isolation is per Git call as
+described. The execution function has no fallback of its own to an
+unisolated Git call: when the confined view cannot be provided, the call is
+refused by name and no Git process runs outside it. Isolating the whole
+sidecar process instead (the final broad review's observation
+link:git-sidecar-final-broad-review.adoc#rn1[RN1]) stays a possible later
+alternative, not part of this epic.
+
+[[integration]]
+== Integration into WFC
+
+[[configuration]]
+=== Configuration, activation and the envelope
+
+* *Declaration (maintainer authority, invariant I-1):* an optional Consumer Config key,
+  format 2 unchanged:
++
+[source,yaml]
+----
+git_read:
+  phases: [implement, correct, broad_review, focused_review]   # optional; default: every executing phase
+----
++
+No per-Commission switch, no CLI option, no environment variable: the
+capability follows the repository's committed configuration, like
+`development_environment` (decision MD-4). Limits are fixed code values in
+one central, typed definition, with no consumer configuration interface
+(MD-13).
+* *Envelope:* the normalized declaration is pinned after
+  `development_environment` only when present, so every envelope without it
+  keeps its bytes and digest (`frontdoor/config.py:544-548` pattern);
+  `wfc resume` refuses a changed declaration through the existing envelope
+  identity check.
+* *Activation:* a declared phase gets the sidecar only under `bubblewrap`
+  (decision MD-3). Under `direct` the declaration is inert, and `wfc plan`
+  and `wfc run` say so per phase.
+* *Plan display:* `wfc plan` prints per phase `git_read: active` (for a
+  Claude phase with the launch-profile note of <<claude-profile>>, so the
+  operator sees that the phase runs without `--safe-mode`) or
+  `git_read: declared, inactive under direct`; the pre-launch check refuses by
+  name a declaration it cannot honour (no system `python3` in the view, Git
+  older than 2.45, alternates present).
+* *Host prerequisites (MD-16 precision, 2026-12-10):* Git 2.45 or later and a
+  system `python3` in the view are prerequisites of the *activated* Git-read
+  capability only, not of WFC in general. The pre-launch check tests them
+  only for a phase where the capability is active (not for an undeclared
+  phase and not under `direct`, where the declaration is inert), and `wfc
+  plan` and the Operator Manual name them as the capability's prerequisites.
+* *Older Runtimes* refuse a Consumer Config with the unknown key by name (the
+  existing strict parser).
+
+[[lifecycle]]
+=== Lifecycle in the dispatch frame
+
+`_GitReadScope` is the outermost wrapper of the execution adapter, built
+after the boundary grant and the adapter, for a phase where the capability
+is active. Its `execute(request)`:
+
+. derives the grant (refusing as *not started* on any failure);
+. creates the Run's call log `git-read.jsonl` if absent and appends the
+  invocation's `start` line (<<audit>>), refusing as not started if it
+  cannot;
+. starts the sidecar: the WFC interpreter with `-B` and
+  `PYTHONDONTWRITEBYTECODE=1` (a bytecode file written into `src/` during a
+  Hop would trip the D4 ignored-state refusal), new session, composed
+  environment, standard error to `/dev/null`; writes the grant as the first
+  line of its standard input and keeps that pipe open as the *lifeline*;
+. waits up to 10 s for the single `ready` line on the sidecar's standard
+  output (the socket is listening and the call log is open); the sidecar
+  then closes its standard output and writes nothing more to any pipe, so
+  nothing can fill while the scope is blocked in the adapter call;
+. writes the relay script into the channel;
+. calls the adapter;
+. in `finally`: closes the lifeline, waits up to 3 s, then kills the process
+  group; unlinks the socket name if present;
+. reads back this invocation's lines of `git-read.jsonl` (a file it owns and
+  whose size the budgets bound) and appends the invocation's `stop` line with
+  how the sidecar stopped, the number of `connect`, `initialize` and
+  `tools_listed` lines and of `call` lines; adds a one-line summary to the
+  outcome's diagnostics;
+. *start verification (MD-11).* If the adapter returned an outcome with exit
+  status 0 and the invocation has no `tools_listed` line, the provider ran
+  without the declared capability: the scope ends the Hop before evidence
+  with the named error `git_read_not_initialized`, by the same path as
+  `_WorkAreaScope`'s cleanup failure (it raises
+  `ExecutionResultValidationError` carrying the outcome, which leaves
+  `execute`, `operator.py:436-452`). This is the Claude case (fails open,
+  OP-3), including a client that received the sidecar's `initialize` answer
+  and then disconnected or timed out without listing the tools. If the
+  provider exited non-zero -- Codex with `required=true` when the server did
+  not initialize (OP-4a) -- the scope only adds the diagnostic and returns
+  the outcome, which the existing transport-failure path refuses
+  (`vertical.py:487-491`). If the adapter raised, the scope re-raises that
+  exception after its `stop` line.
+
+All of this happens before `vertical.run_one_hop` reaches the trusted commit
+or any evidence, exactly like the work-area release. A path that never calls
+a provider (a recovery branch, a pending-Hop completion) starts no sidecar.
+
+*Why the sidecar's record and not the provider's.* Both providers start the
+MCP server at their own start and the server sees `initialize` before any
+model turn (OP-1c, OP-5); Claude followed it with `notifications/initialized`
+and `tools/list` at start (first series), and Codex must list the tools to
+offer them to its model (inferred, A-16). So an absent `tools_listed` line
+means the provider never took the server into service, not that the agent
+did not use it. The line records a *client* request, not the sidecar's own
+answer: under the MCP lifecycle a client sends `tools/list` only after it
+has accepted the `initialize` answer, and a client that rejects the answered
+version disconnects instead (the final broad review's FB1). `tools/list` is
+chosen over `notifications/initialized` because it is the request through
+which the provider obtains the declared tools; whether the notification
+preceded it is recorded as a field. A client that receives the list and then
+discards it stays unobservable to the server; no provider behaviour of that
+kind is documented or observed. *No stronger guarantee is derived* from this
+limited observability of the provider's initialization (MD-11 precision,
+2026-12-10): a `tools_listed` line shows that the client requested the tool
+list after the sidecar's `initialize` answer, not that the tools reached the
+model or that the model could use them. The Claude adapter cannot see the
+provider's `init` event: it reads one `--output-format json` wrapper
+(`claude_adapter.py:524-539`); switching every Claude Hop to `stream-json` to
+see it would change the result and usage parsing of all Claude Hops for one
+check. The sidecar's own record is provider-independent and testable without
+a provider (TW-3).
+
+The sidecar exits on its own when the lifeline closes, so an interrupted
+Coordinator leaves no process behind; it never outlives the provider call.
+The only data that leaves the sidecar during the Hop goes into the call-log
+file (<<audit>>), never into a pipe the Coordinator would have to drain.
+
+[[providers]]
+=== Provider registration
+
+*Claude* (`ClaudeCliAdapter`, a new optional field carrying the endpoint, the
+default leaving the launch byte-identical):
+
+* `<channel>/git-read-mcp.json`:
+  `{"mcpServers":{"wfc_git":{"type":"stdio","command":"/usr/bin/python3","args":["-I","-S","-B","<channel>/git-read-relay.py","<channel>"],"timeout":20000}}}`;
+* `--mcp-config=<file>` in the argument vector (the `=` form: the option is
+  variadic and would otherwise swallow the positional prompt, as the probe
+  observed for `--tools`);
+* the tool permissions both as `--allowedTools=mcp__wfc_git__<tool>,...` and
+  as the same entries appended to the generated settings' `permissions.allow`
+  -- the shape that worked in OP-1c; whether either alone suffices without
+  `--safe-mode` was not probed, and passing both costs nothing;
+* the launch-profile variant of <<claude-profile>>;
+* no `allowRead` entry for the channel: Claude's command sandbox does not
+  confine the stdio server it starts (OP-1d, A-11 answered).
+
+*Codex* (`CodexCliAdapter`, same pattern): `-c
+mcp_servers.wfc_git.command="/usr/bin/python3"`, `-c
+mcp_servers.wfc_git.args=[...]`, `-c mcp_servers.wfc_git.enabled_tools=[...]`,
+`-c mcp_servers.wfc_git.required=true` (fail-closed start, observed OP-4a),
+`-c mcp_servers.wfc_git.startup_timeout_sec=20`,
+`-c mcp_servers.wfc_git.tool_timeout_sec=20` (observed enforced, OP-4b),
+values encoded as TOML strings. Under `bubblewrap` the fresh `CODEX_HOME`
+carries no user MCP configuration. The Codex launch profile does not change
+otherwise.
+
+The provider-side tool allow-list names exactly the active tools; it is a
+second gate, not the enforcement (T14).
+
+[[claude-profile]]
+=== The Claude launch profile for invocations with the capability (MD-10)
+
+*Fact (Observed, OP-1a to OP-1c).* With WFC's exact flag set, `--safe-mode`
+suppresses every `--mcp-config` server; without it the server starts and the
+allowed tool runs. A Claude Hop therefore cannot use the sidecar under the
+qualified profile.
+
+*What `--safe-mode` is relied on for* (dossier,
+link:exploration-dossier.adoc#safe-mode[the reliance]): keeping workspace and
+user customizations -- `CLAUDE.md` and memory files, skills, custom commands,
+output styles, workflows -- out of the Hop's instruction context (asset 7);
+not MCP exclusion, tools, settings, sandbox or permissions, which other flags
+carry.
+
+*Fact (Observed, OP-6, operator-reported, one run per profile, outside WFC
+and outside any Execution Boundary).* Under `--restricted` the planted
+project customizations (`CLAUDE.md`, skills, commands, agents, output styles)
+were not loaded in any of the three profiles -- the qualified one, the
+variant below and `--safe-mode` simply dropped. `--safe-mode` only
+suppressed the `--mcp-config` servers (and dropped the `statusline-setup`
+agent); the variant started the server; `--disable-slash-commands` also
+removed the user-level skills and slash commands. So in this argument vector
+`--restricted`, not `--safe-mode`, is what kept the planted project
+customizations out.
+
+*Decided variant* (MD-10 (a), maintainer, 2026-12-10, taking OP-6 into
+account), applied by the Claude adapter *only* when it holds an endpoint,
+i.e. only when the capability is active -- a `bubblewrap` invocation of a
+phase that declares it:
+
+* `--safe-mode` is omitted;
+* `--disable-slash-commands` is added ("Disable all skills and commands",
+  CLI help 2.1.322);
+* the composed environment gains `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` (no
+  user, project or auto memory `CLAUDE.md` is loaded) and
+  `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` (environment-variable reference); both
+  names become adapter-owned reserved names, so neither the operator's
+  `WFC_CLAUDE_EXTRA_ENV_NAMES` nor a consumer declaration can supply or
+  override them;
+* everything else stays: `--restricted` (settings files, and with them their
+  hooks and enabled plugins, ignored), `--strict-mcp-config` (only the
+  sidecar's server), the closed `--tools` set (no agent tool, so custom agents
+  cannot run), the generated `--settings`, `--permission-mode acceptEdits`,
+  `--permission-prompts none`, `--no-session-persistence`.
+
+Every other Claude invocation -- every phase without the capability, every
+`direct` invocation, the authentication probe -- keeps the exact qualified
+vector; the conformance test's argv (`test_claude_adapter_conformance.py:66`)
+and the launch goldens stay unchanged and gain a second, endpoint-holding
+case. The variant is shown per phase by `wfc plan` and recorded in the
+call log's `start` line (`claude_profile: git_read`).
+
+The replacement switches (`--disable-slash-commands` and the two environment
+variables) are kept as *defence in depth*, not as the observed reason the
+planted customizations stayed out.
+
+*Observed properties and assumptions, kept apart.* What OP-6 and OP-1
+observed, what L-1 and its settings-hooks check will observe inside the view,
+and what stays an assumption -- the rest of A-3, the user-level `CLAUDE.md`
+and memory, settings-file hooks beyond the observed project case -- are
+listed in link:epic-implementation-plan.adoc#claude-profile-facts[the plan];
+no guarantee is claimed beyond those observations.
+
+*Not chosen* (MD-10 (b), the recorded alternative and fallback): keep
+`--safe-mode` for every Claude invocation and offer the capability to Codex
+phases only. OP-6 showed no planted customization that the variant loads, so
+the condition the plan had named for this fallback did not occur.
+
+[[protocol]]
+=== The MCP subset the sidecar speaks
+
+* *Framing:* newline-delimited JSON-RPC 2.0 over the stdio the relay copies,
+  one message per line, a line cap of 64 KiB (<<limits>>), no batches.
+* *Protocol versions:* the sidecar accepts exactly `2025-06-18` (offered by
+  Codex `0.172.0`) and `2025-11-25` (offered by Claude Code `2.1.322`), both
+  observed in OP-5, where a server answering with the offered version was
+  accepted by each client. It answers `initialize` with the client's version
+  when that is in the set, and otherwise with `2025-11-25`, the newest it
+  supports, leaving the decision to continue to the client (the MCP version
+  negotiation rule); the offered and the answered version go into the
+  `initialize` line of the call log. A new provider version offering a third
+  version is therefore visible in the record before it is supported; a
+  client that then disconnects never sends `tools/list`, so the start
+  verification does not pass it (<<lifecycle>>).
+* *Methods:* `initialize`, the `notifications/initialized` notification,
+  `tools/list`, `tools/call`, `ping`. A `tools/list` or `tools/call` before
+  the sidecar has answered `initialize` on that connection is answered with
+  an error and writes no `tools_listed` line. Any other request -- the probe server
+  saw a `server/discover` request from Claude in the first series and the
+  session still worked -- is answered `-32601` (method not found); any other
+  notification is ignored.
+* *Connections:* one client at a time. A further connection while one is
+  open is closed at once; a new connection is accepted after the previous
+  one has closed, so a provider's reconnection attempt (Claude documents
+  reconnection attempts for a dropped server, as the final broad review's
+  FN2 reads its MCP page; not probed) starts a new relay that is served.
+  Each connection writes its own `connect`, `initialize` and `tools_listed`
+  lines; the call and byte budgets and the call sequence numbers are per Hop,
+  not per connection.
+* *Capabilities:* the server declares only `tools` (without `listChanged`).
+  It ignores the client capabilities offered (`roots`, `elicitation`,
+  `experimental`) and never sends a request to the client, so no roots,
+  sampling or elicitation flow exists.
+* *Tool metadata:* each tool's input schema is closed
+  (`additionalProperties: false`); no tool carries
+  `_meta["anthropic/maxResultSizeChars"]` (<<limits>>).
+
+[[prompt]]
+=== Prompt projection
+
+The agent operating contract (digest-pinned) does not change. When the
+capability is active, the Coordinator reconstruction context
+(`operator.py:1242-1329`) gains four lines -- `git_read=active`,
+`git_read_server=wfc_git`, `git_read_tools=<list>`,
+`run_baseline=<full id>` -- and nothing else changes; without the capability
+the prompt is byte-identical. The tools' own descriptions (`tools/list`)
+state the revision tokens, the paging parameters and that answers carry
+provenance; the Agent Skill and the Operator Manual explain the capability to
+Level 1 and the operator.
+
+=== Modes and access
+
+* `bubblewrap`: the target. The relay runs in the view; the sidecar and its
+  Git view run on the host.
+* `direct`: inert (MD-3 (a), decided). Should a later, separate decision
+  activate it (MD-3's fallback), the same
+  architecture applies unchanged, but the relay then runs confined by
+  nothing: Claude's command sandbox does not confine the stdio server it
+  starts (OP-1d), and whether Codex's sandbox does was not determined; a
+  Codex `workspace-write` probe becomes necessary, and an oversized result
+  would spill into the operator's real `~/.claude/projects/` (T16).
+* `subscription` and `api_key`: unaffected; tool output counts as input tokens
+  and is billed for `api_key`, which the answer and Hop budgets bound. The
+  pre-dispatch authentication probe's argument vector carries no MCP
+  configuration and is unchanged.
+
+[[audit]]
+=== Provenance, Evidence and the call log
+
+* Every answer carries provenance (<<outputs>>), so an agent can cite it and a
+  reviewer can re-check it against Git afterwards.
+* *The call log* is one Coordinator-owned Run-state file per Run,
+  `git-read.jsonl` in the Run root, beside `work-areas.json` and
+  `development-resources.json`. The Run root is outside every view: only its
+  `provider-channel/<invocation>` subdirectory is bound into the agent's view,
+  and the sidecar's Git view binds no Run state. It is JSON Lines,
+  append-only, one object per line, each carrying the invocation identity and
+  a `kind`:
+** `start` -- written by the Coordinator before it starts the sidecar: Run,
+   Hop, invocation, phase, adapter, Git version, the grant's anchors, the tool
+   set, the Claude launch-profile variant where it applies;
+** `connect` -- written by the sidecar when it accepts a relay connection
+   (a refused concurrent connection is counted in the `exit` line, not
+   logged per attempt);
+** `initialize` -- written by the sidecar when it answers the client's
+   `initialize`: the offered and the answered protocol version and the
+   client's `clientInfo` name and version, each bounded to 200 characters;
+   diagnostic only, because it records the sidecar's answer, not the
+   client's acceptance;
+** `tools_listed` -- written by the sidecar, once per connection, when it
+   answers the first `tools/list` request after its `initialize` answer: the
+   number of tools listed and whether `notifications/initialized` was
+   received before it; the scope's start verification looks for this line
+   (<<lifecycle>>);
+** `call` -- written by the sidecar for every answered or refused call:
+   sequence number, tool, normalized arguments with resolved full IDs,
+   outcome (`ok`, `refused` with its code, `error`, `truncated`, `timeout`),
+   answered bytes, the SHA-256 digest of the answer and duration;
+** `budget_exhausted` -- written once by the sidecar when the per-Hop budget
+   is spent; later refusals are only counted;
+** `exit` -- written by the sidecar on a graceful stop (lifeline closed), with
+   the number of calls, of refusals after the budget and of refused
+   concurrent connections; `fatal` instead, with
+   the exception type and a bounded message, on an unexpected exception;
+** `stop` -- written by the Coordinator after the sidecar has exited: how it
+   stopped (`graceful`, `killed`, `exited_early` with its status), the number
+   of `connect`, `initialize` and `tools_listed` lines, the number of `call`
+   lines for the invocation and the start verification's result.
+* *Log before answer.* The sidecar opens the file once at start with
+  `O_WRONLY|O_APPEND|O_NOFOLLOW` and without `O_CREAT` (the Coordinator has
+  created it; a missing file refuses the start). It writes each `call` line
+  with one `write` call and flushes it *before* the answer is sent. If that
+  write fails, the call is answered `log_unavailable` and every later call is
+  refused the same way, so no answer ever leaves unrecorded. No per-line
+  `fsync`: the record survives a crash of the Coordinator or the sidecar, not
+  a crash of the host.
+* *Crash robustness.* A Coordinator killed mid-Hop leaves every answered call
+  in the file; the missing `stop` line marks the invocation as not finished
+  by the Coordinator. A sidecar killed mid-Hop leaves every call it answered.
+* *Bounded.* One `call` line is bounded by the path-byte cap (16 KiB) plus
+  fixed fields and resolved IDs, about 20 KiB at most (<<inputs>>); the number
+  of `call` lines by the call budget, and the connection lines by a cap of 8
+  accepted connections per invocation (later ones are closed at once and
+  counted like a refused concurrent connection), so one invocation's log stays near
+  20 MiB in the worst case and far smaller in practice (the focused review's
+  observation O3 on the earlier, 64 KiB-per-line bound).
+* *No content* (MD-12): the content is reconstructible from Git by ID and
+  path, the digest proves equality, and recording the content would copy
+  repository content into Evidence.
+* *Writers.* The Coordinator writes only while no sidecar of the Run runs
+  (`start` before, `stop` after; invocations of a Run are serial); the sidecar
+  writes only between them. There is never a concurrent writer.
+* The archive's checkout allow-list gains `git-read.jsonl`
+  (`CHECKOUT_ALLOW`, `frontdoor/archive.py:124-135`); the socket and relay in the channel are
+  not on the channel allow-list and are never archived.
+* A Reviewer of a later Hop can be shown what the Worker read; whether to
+  project that into the prompt is left open (not needed for the first
+  delivery).
+
+[[failures]]
+=== Failure behaviour
+
+[cols="2,3",options="header"]
+|===
+|Event |Behaviour
+
+|Grant cannot be derived (Git too old, alternates, `HEAD` not the Hop base,
+association mismatch), or the call log cannot be created or its `start` line
+written
+|Dispatch refused as not started, named; no provider runs (invariant I-9).
+
+|Sidecar not ready within 10 s
+|Killed; dispatch refused as not started.
+
+|Relay cannot start or connect, the server never answers `initialize`, or
+the client receives the `initialize` answer and then disconnects or times
+out without `tools/list` (for example a protocol version it does not
+support)
+|Codex: `required=true` makes `codex exec` fail before the model runs, exit 1
+(*Observed* outside the view for a server that cannot start, OP-4a; inside
+the view L-2); the existing transport-failure path refuses the outcome.
+Claude: the server is marked `failed`, the run continues without the tools
+and exits 0 (*Observed* outside the view for a server that cannot start,
+OP-3; the other shapes follow from the MCP lifecycle and Claude's documented
+fail-open behaviour); the scope finds no `tools_listed` line and ends the Hop
+before evidence with `git_read_not_initialized` (MD-11). Either way the
+`stop` line and the outcome's diagnostics name it.
+
+|The sidecar cannot append a `call` line
+|That call and every later one answered `log_unavailable`; the Hop continues
+(MD-11); the `stop` line and the diagnostics show it.
+
+|Sidecar exits during the Hop (after `tools_listed`)
+|Further calls fail for the agent; the Hop continues; recorded
+`exited_early` with its exit status; no restart within the Hop (MD-11).
+
+|Relay connection drops during the Hop, the sidecar still running
+|The sidecar serves a new connection once the old one has closed (a
+provider reconnection starts a new relay); if none follows, further calls
+fail for the agent and the Hop continues; the extra `connect` lines show it.
+
+|Per-call time or output limit
+|Git's process group killed; `timeout` or `truncated` answer.
+
+|Sidecar stops answering a call
+|The provider's own per-call timeout (20 s) ends the call with a tool error
+for the model (*Observed*, OP-2a, OP-4b); the Hop continues.
+
+|Hop timeout, provider killed
+|The adapter's kill sequence ends the relay with the provider's process
+group; the scope stops the sidecar in `finally`.
+
+|Coordinator killed
+|Lifeline closes; the sidecar exits; every answered call is already in the
+call log, which lacks the `stop` line; the socket name stays in a channel
+that is never reused and never archived.
+
+|Sidecar ignores the lifeline
+|Process group killed after 3 s; recorded `killed` in the `stop` line.
+
+|The Coordinator cannot append the `stop` line
+|The Hop stops before trusted evidence with a named error, as for the
+work-area record.
+|===
+
+[[unchanged]]
+=== What stays unchanged
+
+The agent view and `execution_boundary.build_argv` output (the system-view
+helper only becomes public); the `.git` mask; the launcher, its staging and
+`carry_back`; trusted Git and the commit boundary; the provider port (`AgentExecutionRequest`, `AgentExecutionOutcome`);
+the Hop journal, the dispatch marker, the recovery classes and the
+never-replay rule; scope observation; the D4 ignored-state check; the
+authentication probe; every Run, prompt, envelope and launch of a repository
+that does not declare `git_read`; the qualified Claude vector, `--safe-mode`
+included, for every Claude invocation without an active capability. What
+changes for an invocation *with* it is listed in <<providers>> and
+<<claude-profile>>.
+
+[[cold-storage]]
+== Relationship to the cold-storage sidecar
+
+*What exists.* No record describes a cold-storage sidecar. A "retrieval
+service for `cold_storage`" is named only as an example in Slice B section 6
+and in the umbrella's context-management goal; it depends on Slice B hiding
+`docs/cold_storage/`, which is not implemented. The local document catalog
+(`make doc-catalog`) is a Level-1 tool, not an agent service.
+
+*What the Git sidecar needs today.* Everything in this document, nothing
+more.
+
+*Shared mechanisms that are immediately visible,* should a second service be
+designed:
+
+. the dispatch-frame scope that starts, supervises, stops and records one
+  host process per invocation;
+. the channel socket plus in-view relay transport;
+. the standard-library MCP subset (`initialize`, `tools/list`, `tools/call`,
+  `ping`) with bounded framing;
+. the provider registration of one more stdio server (one more entry in the
+  Claude configuration file, one more `-c mcp_servers.<id>` block).
+
+*What is not shared:* capability semantics, the authorization (Git:
+ancestry from the Hop base; cold storage: a path set from a phase profile),
+the confinement of the backend (Git's view versus a file-read view), and the
+call-log content.
+
+*Recommendation.* Build the four mechanisms as plain functions inside the Git
+sidecar's modules, with no registry, plugin interface or generic "service"
+type, and with the transport and MCP framing kept free of Git imports so a
+later extraction is a move, not a rewrite. Extract a shared module only when a
+second service's design is accepted. No dependency in either direction
+exists today, so the cold-storage functionality stays out of scope.
+
+*The integration-target record* stays independent: the sidecar exposes no
+other branch and no integration target; if that record later models a
+target, a "compare with the integration target" capability would be a
+separate authorization decision there.
+
+[[assumptions]]
+== Assumption register
+
+Every entry is *open* unless its status says otherwise. "Settled" by an
+operator probe means *Observed, operator-reported, one run, outside WFC and
+outside any Execution Boundary*; the live qualification L re-checks it inside
+the view.
+
+[cols="1,4,2,2",options="header"]
+|===
+|ID |Assumption |Settled by |Status (2026-12-10)
+
+|A-1
+|A Unix socket in a directory bound *read-only* into a `bwrap` view accepts
+`connect()` from inside (Claude's channel is read-only).
+|AC-S2-4 (deterministic, real `bwrap`)
+|open
+
+|A-2
+|`/usr/bin/python3` exists and runs inside the generated system view on
+supported hosts; the relay needs only the standard library of Python 3.6 or
+later.
+|Pre-launch check; AC-S2-4
+|open
+
+|A-3
+|*Reformulated.* The first draft assumed that Claude Code keeps
+`--mcp-config` servers under `--safe-mode`; OP-1a/b refuted that, and OP-1c
+showed that the rest of the flag set (`--restricted`, `--strict-mcp-config`,
+`acceptEdits`, `--permission-prompts none`) starts the server and admits the
+allowed tool. Reformulated: the MD-10 variant (`--disable-slash-commands`,
+`CLAUDE_CODE_DISABLE_CLAUDE_MDS=1`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`
+instead of `--safe-mode`) loads none of the workspace or user customizations
+`--safe-mode` keeps out, and still starts the server. *Observed* (OP-6,
+2026-12-10, outside the view, one run per profile): the variant started the
+server, and under `--restricted` none of the planted project items
+(`CLAUDE.md`, skills, commands, agents, output styles) was loaded in any
+profile, `--safe-mode` or not; the variant also dropped the user-level skills
+and slash commands. *Still an assumption:* that no other customization type
+is handled differently by `--restricted` and `--safe-mode` ("and more");
+the user-level `CLAUDE.md` and memory (`~/.claude/CLAUDE.md`, visible under
+`bubblewrap` where the operator's `HOME` is composed in), which rest on the
+documented switches alone, because planting a marker in the operator's real
+home is not asked of the probe; settings-file hooks, kept out by
+`--restricted` as documented and observed for the project case only by L-1's
+settings-hooks check; and everything inside the view until L-1.
+|OP-6 (project level, outside the view, done); L-1 with its settings-hooks
+check (inside the view); documentation only (user level)
+|refuted in its first form (OP-1a/b); reformulated, settled for the planted
+project items outside the view (OP-6); the rest stays an assumption
+
+|A-4
+|Claude's settings `permissions.allow` admits `mcp__wfc_git__<tool>` like
+`--allowedTools`.
+|not needed
+|moot: the design passes both routes, the shape observed in OP-1c
+
+|A-5
+|Codex `required=true` fails `codex exec` at startup when the server cannot
+start.
+|OP-4a; inside the view L-2
+|settled outside the view (exit 1 before the model ran)
+
+|A-6
+|Neither provider needs more than the MCP subset of <<protocol>>; the offered
+protocol versions are `2025-11-25` (Claude) and `2025-06-18` (Codex), and a
+server answering with the offered version is accepted; an unknown method
+answered "method not found" is tolerated.
+|OP-5 (versions); AC-S2-1; L-1, L-2
+|versions settled (OP-5); subset sufficiency observed only for the probe
+server; open inside the view
+
+|A-7
+|The read subcommands used trigger no hook, and `git blame` honours
+`--no-textconv`. `git blame -h` of Git 2.47.3 lists no textconv option of its
+own (dossier, Git facts). Fallback if TI-1 shows `blame` running a textconv
+driver: pass the global option `--attr-source=<empty tree ID>` ("Read
+gitattributes from <tree-ish> instead of the worktree", `git(1)` of the
+installed 2.47.3) to every Git process, so that no `.gitattributes` selects a
+driver; `$GIT_DIR/info/attributes` still applies but is not agent-writable
+under `bubblewrap`.
+|AC-S1-1, AC-S1-10
+|open
+
+|A-8
+|`ls-tree` and `cat-file` resolve a path at a commit inside tree objects
+only: a path through a symlink entry does not resolve, and a symlink entry's
+blob is its link text.
+|AC-S1-6
+|open
+
+|A-9
+|A linked worktree shares objects and `refs/heads/*` with every other
+worktree.
+|AC-S1-12
+|open
+
+|A-10
+|The relative-path `bind` and `connect` avoid the 108-byte `sun_path` limit
+for the long channel path.
+|AC-S2-4
+|open
+
+|A-11
+|Claude Code does not apply its own command sandbox (the generated settings'
+`denyRead: ["~/"]`) to the stdio MCP server it starts.
+|OP-1d; re-checked in L-1
+|settled for `2.1.322` (the server outside the read allowance started and
+answered): no `allowRead` change
+
+|A-12
+|The subcommands used (`rev-parse`, `symbolic-ref`, `merge-base`, `log`,
+`show`, `diff` between two commits, `ls-tree`, `cat-file`, `blame` at a
+commit, `for-each-ref`) answer correctly with `--git-dir` and an empty,
+private `--work-tree`, and read neither the worktree nor the index.
+|AC-S1-13
+|open
+
+|A-13
+|Under `bubblewrap`, where `~/.claude/projects/` is not writable in the view,
+Claude's spill of an over-limit result cannot land on the host; what the model then
+receives is unknown. The design does not depend on it, because no answer
+reaches the threshold (T16).
+|L-4 (no spill message for answers at the cap)
+|open; consequence-free while the cap holds
+
+|A-14
+|Codex delivers a text result of up to the sidecar's cap (32,000 characters)
+to the model unchanged.
+|L-2, L-4
+|open (not documented in the part read, not probed)
+
+|A-15
+|The provider timeouts behave inside the view as outside: Claude's per-server
+`timeout` and Codex's `tool_timeout_sec` end a hanging call with a tool error
+and the Hop continues.
+|OP-2a, OP-4b outside the view; L-5 inside
+|settled outside the view
+
+|A-16
+|Both providers send `tools/list` after accepting the `initialize` answer
+and before the model's first turn, so a healthy start leaves a
+`tools_listed` line (the start verification, MD-11). Claude: observed at
+start in the first probe series. Codex: inferred -- its model was offered
+the server's allowed tool and called it (the first series' `enabled_tools`
+probe; OP-4b), and MCP delivers tool names only through
+`tools/list` -- not observed as a server-log line.
+|First series (Claude); L-1, L-2 (inside the view, the call log's
+`tools_listed` line)
+|observed for Claude outside the view; inferred for Codex; fallback in MD-11
+|===
+
+[[complexity]]
+== Complexity deliberately avoided, and what was kept
+
+Avoided: worktree state and the staging seam a faithful answer would need
+(<<worktree>>), and with it the isolated index copy and the filter refusal; a
+request-level identity token (the per-invocation socket and lifetime already
+bind the caller); per-role capability sets; configurable limits; a path
+filter before Slice B exists; history search; rename detection; any boundary
+mount kind; any provider-port, launcher, journal or recovery change; a
+generic sidecar layer; a Git library dependency; the MCP SDK and its
+dependency tree; a pipe reader thread (the call log goes to a file);
+switching the Claude adapter to `stream-json` to see the provider's `init`
+event (the sidecar's `tools_listed` line, which records the client's own
+request, answers the same question);
+configurable provider output limits (the cap stays below the documented
+defaults instead).
+
+Kept although it costs something, with the reason: the confined Git view
+(turns the two silent failure modes into tested properties); the call log
+(the only way a reviewer can reconstruct what a Worker read); the in-view
+relay (the price of keeping Git data out of the agent's view); the per-Hop
+call and byte budgets (cost control for `api_key` phases and a bound on the
+call log; not grown further); the Claude launch-profile variant (the price of
+Claude support at all, confined to invocations with the capability; the
+alternative MD-10 (b), not chosen, would have avoided it by not supporting
+Claude); the start verification (one read of a
+file the Coordinator already owns; without it a Claude Hop could run silently
+under a contract its prompt misstates, T17).

@@ -35,6 +35,7 @@ from .adapter import (
     ExecutionNotStartedError,
 )
 from .execution_boundary import EXTERNAL_SCRATCH_DESTINATION
+from .git_read_server import GitReadEndpoint
 from .execution_launcher import (
     BUBBLEWRAP,
     WORK_AREA_FALLBACK_ROOT,
@@ -69,6 +70,7 @@ from .model import (
 from .persistence import atomic_write_json
 from .resource_plan import (
     CLAUDE_CLI,
+    CLAUDE_GIT_READ_PROFILE,
     DevelopmentPlan,
     ProviderStateDeclaration,
     compose_environment,
@@ -88,6 +90,11 @@ class ClaudeAuthenticationRefused(ClaudeCliError):
 
 
 _TOOLS = "Read,Glob,Grep,Edit,Write,Bash,WebFetch,WebSearch"
+
+# The Git read capability's MCP configuration file in the provider channel
+# (FTR-WFC-GIT-READ-MCP-SIDECAR S3), written only for an invocation that
+# holds a Git read endpoint.
+GIT_READ_MCP_CONFIG = "git-read-mcp.json"
 
 # The names this adapter declares beyond the WFC base (`PATH`, `HOME`, `USER`,
 # `LANG`) and its scratch variables, which `resource_plan.compose_environment`
@@ -364,12 +371,27 @@ class ClaudeCliAdapter:
     check_authentication: bool = False
     authentication_observer: Callable[[AgentExecutionRequest, AuthenticationCheck], None] | None = field(
         default=None, compare=False)
+    # FTR-WFC-GIT-READ-MCP-SIDECAR S3: the invocation's Git read endpoint,
+    # set by the dispatch frame only for a phase where the capability is
+    # active (a declared phase under bubblewrap). It is the one switch for
+    # every launch change of the capability, so no invocation gets the MCP
+    # registration without the launch-profile variant or the other way
+    # round: the MCP configuration file and `--mcp-config`, the tools in
+    # `--allowedTools` and in the settings' allow list, and the MD-10 (a)
+    # variant -- `--safe-mode` omitted (it disables every `--mcp-config`
+    # server, observed in OP-1), `--disable-slash-commands` and the
+    # environment `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` and
+    # `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` added. None (the default) launches
+    # the qualified profile, `--safe-mode` included, byte for byte as before.
+    git_read: GitReadEndpoint | None = None
 
     def __post_init__(self) -> None:
         validate_claude_extra_environment_names(self.extra_environment_names)
         validate_adapter_environment_names(CLAUDE_CLI, ENVIRONMENT_NAMES)
         if self.development is not None and not isinstance(self.development, DevelopmentPlan):
             raise ValueError("Claude CLI development must be a resolved DevelopmentPlan")
+        if self.git_read is not None and not isinstance(self.git_read, GitReadEndpoint):
+            raise ValueError("Claude CLI git_read must be a GitReadEndpoint")
         for name, value in (("model", self.model), ("reasoning_effort", self.reasoning_effort)):
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"Claude CLI {name} must be explicit and non-empty")
@@ -389,13 +411,38 @@ class ClaudeCliAdapter:
         # envelope. Assumption, needs live qualification (L2): how the CLI
         # stops on reaching it (documented as an estimate-based stop).
         cap = ("--max-budget-usd", str(self.max_budget_usd)) if self.access == ACCESS_API_KEY else ()
+        # Without a Git read endpoint: the qualified profile. With one: the
+        # MD-10 (a) variant and the MCP registration, both options in the
+        # `=` form, because they are variadic and would otherwise take the
+        # positional prompt (observed for `--tools`, OP-1).
+        if self.git_read is None:
+            profile: tuple[str, ...] = ("--safe-mode",)
+            registration: tuple[str, ...] = ()
+        else:
+            profile = ("--disable-slash-commands",)
+            registration = (
+                f"--mcp-config={self.result_directory / GIT_READ_MCP_CONFIG}",
+                "--allowedTools=" + ",".join(self.git_read.tool_names()),
+            )
         return (
             self.executable, "-p", "--output-format", "json", "--json-schema", serialized_schema,
             "--model", self.model, "--effort", self.reasoning_effort,
-            "--restricted", "--safe-mode", "--strict-mcp-config", "--tools", _TOOLS,
+            "--restricted", *profile, "--strict-mcp-config", *registration, "--tools", _TOOLS,
             "--settings", str(settings), "--permission-mode", "acceptEdits",
             "--permission-prompts", "none", "--no-session-persistence", *cap, request.prompt,
         )
+
+    def git_read_mcp_configuration(self) -> dict[str, object]:
+        """The MCP configuration file of an invocation with a Git read
+        endpoint: one stdio server -- the relay -- with the provider's
+        per-call timeout in milliseconds above the sidecar's own 15 s."""
+        if self.git_read is None:
+            raise ValueError("Claude CLI holds no Git read endpoint")
+        server = {
+            "type": "stdio", "command": self.git_read.command, "args": list(self.git_read.args),
+            "timeout": self.git_read.timeout_seconds * 1000,
+        }
+        return {"mcpServers": {self.git_read.server: server}}
 
     def authentication_argv(self, settings: Path) -> tuple[str, ...]:
         """The pre-dispatch probe: the same executable, restricted to the same
@@ -618,6 +665,14 @@ class ClaudeCliAdapter:
                     if self.development is not None else ())
                 atomic_write_json(schema, schema_object)
                 generated = self._settings(request, scratch_for_settings, readable)
+                if self.git_read is not None:
+                    # The shape that worked in OP-1c: the tools both on the
+                    # command line and in the settings' allow list. No
+                    # allowRead entry for the channel: Claude's command
+                    # sandbox does not confine the stdio server (OP-1d).
+                    generated["permissions"]["allow"].extend(self.git_read.tool_names())
+                    atomic_write_json(self.result_directory / GIT_READ_MCP_CONFIG,
+                                      self.git_read_mcp_configuration())
                 if self.access == ACCESS_API_KEY:
                     # The helper reads the key file in the CLI's own process
                     # (L1: outside the sandbox that confines agent commands,
@@ -633,6 +688,7 @@ class ClaudeCliAdapter:
                     adapter=CLAUDE_CLI, mode=grant.mode, launch_environment=os.environ,
                     declared_names=ENVIRONMENT_NAMES, scratch=scratch_for_child_env,
                     extra_names=self.extra_environment_names, development=self.development,
+                    profile=CLAUDE_GIT_READ_PROFILE if self.git_read is not None else (),
                 ).environment)
                 if self.check_authentication or self.access == ACCESS_API_KEY:
                     check = self._authentication_check(

@@ -1407,6 +1407,16 @@ def _system_view_args() -> list[str]:
     return args
 
 
+def system_view_args() -> list[str]:
+    """The public variant of `_system_view_args`: the same generated system
+    view, for a caller outside this module that builds its own confined view
+    -- the Git read core's per-call Git view (`git_read.py`, S1 of
+    FTR-WFC-GIT-READ-MCP-SIDECAR). It returns exactly the private helper's
+    list, so `build_argv` and the probe, which keep calling the private
+    helper, are unchanged."""
+    return _system_view_args()
+
+
 # Started inside the generated system view by the boundary preflight probe.
 PROBE_COMMAND = '/bin/true'
 

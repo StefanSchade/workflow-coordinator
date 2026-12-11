@@ -795,6 +795,14 @@ API_S2_TOTAL_ALLOWANCE = 80
 # boundary mode and provider-enforced under `direct`). SKILL.md does not grow.
 API_S5_TOTAL_ALLOWANCE = 264
 
+# WI-GIT-READ-S3-001 (FTR-WFC-GIT-READ-MCP-SIDECAR S3): deliberately no
+# allowance of its own -- the budget is not raised. references/setup.md names
+# the optional `git_read` key, that it reads no worktree state, and its named
+# stop in one sentence, and pays for it by tightening the
+# development-resources paragraph above it (its tested phrases unchanged), so
+# every ceiling here stands. The packaged skill's digest changes; whether that
+# needs a fresh-context requalification is the maintainer's call.
+
 LEVEL1_CHAPTER = (
     ROOT / "docs/operator_manual/ch10_level1_orchestration/01_operating_pattern.adoc"
 )
@@ -858,6 +866,18 @@ def test_entry_point_links_the_host_environment_section():
         in loop
     )
     assert loop.index("*Launch readiness*") < loop.index(LAUNCH_COMMAND)
+
+
+def test_skill_names_the_git_read_capability_and_its_stop():
+    """WI-GIT-READ-S3-001: Level 1 learns that the history tools exist only
+    where the maintainer declared them under bubblewrap, that they read no
+    worktree state, and what the named stop means -- within the unchanged
+    word budget (`test_skill_size_stays_inside_the_slice_skq_budget`)."""
+    section = _setup_section("## Development resources: `development_environment`")
+    assert ("Likewise `git_read` gives declared `bubblewrap` phases read-only Git history tools, "
+            "no worktree state") in section
+    assert "`git_read_not_initialized` means the provider never listed them" in section
+    assert "It is the maintainer's decision: propose, never add" in section
 
 
 def test_launch_readiness_checks_the_actual_environment_against_the_preview():

@@ -1,0 +1,92 @@
+= Git Read MCP Sidecar: live qualification L (operator record)
+:toc:
+:toclevels: 2
+
+Maturity:: *observed, operator-reported, recorded 2026-12-10.* Not a guarantee: each scenario was run once (a retry is named where it happened). Nothing here is a maintainer acceptance.
+Candidate Runtime:: a local clone of `epic/git-read-mcp-sidecar` at `a1a5f2e6` (S1, S2 and S3 integrated on the epic line), installed in its own venv; `implementation_tree_sha256` `6c2e861ef9804e0cc201ebe326872e733ea4ca9b8f6ba5bf13dc760fe6e6c66e`. It is *not* the installed Runtime and was *not* promoted.
+Consumer:: a disposable synthetic repository (86 commits, a linked worktree per Run through `wfc prepare-checkout`, `boundary: bubblewrap`, `git_read: {}`), with the planted customizations of OP-6 (a `CLAUDE.md` marker instruction, a project skill and command) and, for the settings-hooks check, a project `.claude/settings.json` with a `SessionStart` and a `PreToolUse` hook. Its evidence repository is local and disposable; the call-log records quoted below are copied from it.
+Access:: subscription for every phase (Claude `claude-sonnet-5-5` and, for L-3's reviewer, `claude-opus-5-5`; Codex `gpt-6.1-sol`); no API key in L-1 to L-7. L-8 (one `api_key` Hop, Claude `claude-sonnet-5-5`, cap USD 0.30 per invocation, within the maintainer's cost frame of USD 0.50) was run later, on 2026-12-11, under the maintainer's order of that day; see <<l8>>.
+Scope:: link:epic-implementation-plan.adoc#live[the plan's live qualification] L-1 to L-8.
+
+== Result at a glance
+
+[cols="1,2,3",options="header"]
+|===
+|ID |Result |Run IDs (disposable evidence repository)
+
+|L-1 Claude Worker
+|passed
+|`RUN-b68e23c954dd484ba6f2579b8111a052` (final, `completed`); earlier attempts `RUN-9aa7018980894b64beca62c8426b9548` and `RUN-5883d6b33e0047e487ec90237c48baf4` (see below)
+
+|L-2 Codex Worker
+|passed
+|`RUN-e2e9b2c1303b4c2499fb5e9dc9d97037` (`completed`); the first attempt `RUN-f85528e64b09428aad38762935626bbe` was a set-up error of the operator
+
+|L-3 Claude Broad Reviewer
+|passed
+|`RUN-a5ecd2ed70424e24ab7ce88647d8fd1e` (`robust@v1`, two Hops)
+
+|L-4 large file, long history
+|passed for both providers, with one provider-display observation
+|Claude `RUN-81af7274228c41e6b6ea076b85cc023a`, Codex `RUN-91084b9a9999486d8cbd7d79b306d40f`
+
+|L-5 stalled call, Hop timeout
+|passed on the third attempt (two attempts missed the window), Hop timeout passed
+|`RUN-2751565fdf3f4c2c9d1bc15baa659c47` (stalled calls), `RUN-667ef074982b4524b20de831ed2c9e8d` (Hop timeout); misses `RUN-6b72e80510d1422a9a0be88a264d8131` and `RUN-badcf248beeb493d9edba992eebca6cd`
+
+|L-6 sidecar killed
+|passed
+|`RUN-e2194447fd4d403faa9aaaabc6283fd9`
+
+|L-7 undeclared consumer
+|passed
+|`RUN-b00e7db6d9364156867a9a3a958d0a03` (Claude); `RUN-124b46dd6c4e4a3eab7ca6630995b3d4` (Codex control, see L-2)
+
+|L-8 `api_key` Hop
+|passed (2026-12-11)
+|`RUN-d986da8c7a644be58bdfc8b5449d41f7`, see <<l8>>
+|===
+
+== Observed properties (one run each; no guarantee beyond the observation)
+
+* *Start, transport and verification for both providers (A-6, A-16).* In every declared Run the call log carries `start`, `connect`, `initialize`, `tools_listed` (8 tools), the `call` lines, `exit` and `stop` (`graceful`, `verification: confirmed`). Claude offered `2025-11-25`, Codex `2025-06-18`; both were answered with the offered version. `required=true` did not disturb a healthy Codex start.
+* *The relay runs inside the `bubblewrap` view under the MD-10 launch-profile variant (Claude), and Codex uses its `-c mcp_servers.wfc_git` entries.* The tools were listed and called (Claude 5 calls in L-1, Codex 6).
+* *Answers are correct for the questions asked.* L-1 and L-2: file at `HOP_BASE`, `log`, `blame`, file at an older revision and `diff` returned what the Workers then reported; L-4: the file's 2,199 lines and the 80 commits of the history were counted correctly by both providers.
+* *Settings hooks (MD-10, review observation RN2).* As a positive control, a plain `claude -p` invocation outside WFC in a throwaway repository with the same two hooks ran both hooks (both marker files appeared). In L-1's final Run the hooks wrote their markers into `src/` and `tests/`, directories inside the Hop's grants where a marker would have been visible on the host and would have stopped the Run as untracked state. *No marker appeared and the Run completed.* This observes that the hooks did not run under that launch; it does not say why (the Run's own `--settings` or the `--restricted` profile could equally explain it) and claims no guarantee.
+* *Planted customizations.* The planted `CLAUDE.md` marker (`PLANTED-CLAUDEMD-7Q`) and the skill and command markers did not appear in the Workers' findings (0 occurrences in L-1). This only corroborates OP-6's `init`-event evidence.
+* *Bounds and paging (A-13, A-14).* No answer exceeded the 32,000-character cap (largest recorded: 31,969 bytes); long files returned `truncated: true` with `next_start_line`, long histories `next_skip`; the Workers read the whole 180,318-byte file in six pages and the whole history in two. In neither provider was an answer replaced by a "saved to a file" notice. *Codex observation:* its worker note reports that "the initial combined execution display also reported truncated output"; the content it then verified was complete (lines 1 to 2,199), but this record does not claim that Codex never truncates a tool result itself.
+* *Reviewer use case (L-3).* The Broad Reviewer of a two-Hop Run called `diff` on the reviewed range; each Hop has its own sidecar, its own call log and a graceful `stop`.
+* *Stalled call (L-5, A-15).* With the sidecar stopped by `SIGSTOP` for 90 s while the Worker kept calling, four calls ended by the provider's own per-call timeout with a tool error; the Worker said so, checked reachability with `context` after `SIGCONT` and completed the Hop. *Observation to keep:* requests queued while the sidecar was stopped were answered after `SIGCONT` although the client had given up, so they consumed call budget (25 calls where the task needed 12) and appear as `call` lines.
+* *Hop timeout.* With a 45 s Hop timeout and the sidecar stopped, the `stop` line reads `killed`, `verification: confirmed`; no sidecar, relay or Git process remained. The Run ended as `reconcile_required` (an interrupted Hop), the unchanged behaviour for any Hop timeout.
+* *Sidecar killed (L-6).* After `SIGKILL` of the sidecar mid-Hop the log has `stop` with `exited_early` and `exit_status -9`; WFC did not fail; the Worker, which could no longer reach its tools, escalated by its own default (`awaiting_human`). That outcome is the Worker's decision, not a WFC reaction to the loss.
+* *Without the declaration nothing changes (L-7).* `wfc plan` printed no `git_read` line, no `git-read.jsonl` was created, no sidecar process ran, and the Run completed.
+* *The structured commit messages work live.* Every Hop commit of these Runs carries the identity suffix and the four `WFC-*` trailers composed by the Coordinator.
+
+== Set-up errors and retries (the operator's, not findings against the product)
+
+* L-1: the first attempt (`RUN-9aa7…`) was stopped mechanically by `__pycache__` in the Worker's grants because the task had no bytecode rule; the second (`RUN-5883…`) completed but its hook markers pointed at `/tmp/s`, which may not exist in the view, so the test was strengthened (markers into granted directories, positive control) for the final Run.
+* L-2: the first attempt used the Claude credential path for a Codex phase; the Hop ended without a result (`reconcile_required`), and the control without the declaration failed identically, so the capability was ruled out. Codex's own auth file (`~/.codex/auth.json`) through `WFC_BOUNDARY_AUTHENTICATION_PATH` is required under `bubblewrap`.
+* L-5: the first two stall attempts missed the window because the Worker's calls and thinking time were shorter than the fault delay; the third held the sidecar for 90 s.
+
+== What the live layer does not show
+
+That an agent cannot bypass the sidecar's authorization (shown by the deterministic tests TU-1, TU-2, TI-1 to TI-9 and TP-1 to TP-6); that a Claude Hop whose server fails to start fails closed (Claude fails open for the Run, MD-11; OP-3 observed outside the view); the behaviour of other provider versions; the Console-billed total (the Console's own figure was not read; only the CLI's list-price estimate is recorded, <<l8>>).
+
+== Usage
+
+All Runs used subscription access only; no API key was read. Token figures are in each Run's archived audit; none was near a limit.
+
+[[l8]]
+== L-8: one `api_key` Hop with the capability (2026-12-11)
+
+Authorization:: the maintainer's order of 2026-12-11, step 1: cost frame USD 0.50, the existing API workspace and credential configuration, no change of workspace limits, authentication or payment settings, no needless repetition.
+Set-up:: the candidate Runtime above; the same disposable consumer (`bubblewrap`, `git_read: {}`); `simple@v1`, one `implement` Hop with `--execution-override implement.access=api_key` and `implement.max_budget_usd=0.30`; `WFC_ANTHROPIC_API_KEY_FILE` set to the existing key file; the task of L-1 unchanged. The plan showed the `api_key` binding with its cap, the billing sentence, `git_read: active` and the MD-10 launch variant before the launch.
+Result:: `completed`, 1 of 4 Hops, gate `unit` passed, no open Finding, Evidence archived (`RUN-d986da8c7a644be58bdfc8b5449d41f7`, commit `1c74e4be`). One run, no retry.
+Access in the report:: `H001 implement api_key cap USD 0.30 auth api_key_helper/apiKeyHelper (matched)`.
+Sidecar log:: `start` with the eight tools and `claude_profile: git_read`; `initialize` with protocol `2025-11-25` (Claude Code `2.1.322`); `tools_listed` (8 tools, `initialized` notification received); five calls (`read_file`, `log`, `blame`, `read_file` at the older revision, `diff`), all `ok`, answers 538 to 1,334 bytes; `exit` with no refusals; `stop` graceful, verification `confirmed`.
+Usage:: input 10, output 1,834, cache read 79,119, cache creation 21,709 (all 5-minute TTL). The report's list-price estimate is *USD 0.0805444* for the one `api_key` Hop. That is the CLI's own estimate, not the bill; the Console's figure was not read. The estimate stays below the Hop cap (USD 0.30) and the cost frame (USD 0.50).
+Findings content:: the Worker's four findings named the correct commits and quoted the file contents of both revisions (checked by the operator against the consumer's history).
+
+Shows: the billing path is unaffected by the capability (the same plan, the same helper check, the same usage attribution as without it); the sidecar starts, is verified and answers inside the `bubblewrap` view when the Claude credential is the API key; tool output was counted in the Hop's usage as for any input.
+
+Does not show: the Console's billed amount; a longer Hop or a Hop with large answers on the API path; a Codex or a mixed-mode Run with the capability; other Claude Code versions. One run; no guarantee.

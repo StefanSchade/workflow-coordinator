@@ -165,6 +165,65 @@ def test_skill_module_imports_are_bounded() -> None:
                 assert top in allowed_stdlib, f"skill.py imports non-stdlib module: {node.module}"
 
 
+def test_git_read_core_imports_are_bounded() -> None:
+    """S1 of FTR-WFC-GIT-READ-MCP-SIDECAR: the Git read core imports only the
+    standard library and ``execution_boundary`` (for the public system-view
+    helper) -- no adapter, operator, persistence or provider module, and
+    nothing for MCP or sockets, which belong to later slices."""
+
+    path = PACKAGE_DIRECTORY / "git_read.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    internal: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.level:
+            internal |= _import_targets(path, node)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            names = [alias.name for alias in node.names] if isinstance(node, ast.Import) else [node.module or ""]
+            for name in names:
+                top = name.split(".")[0]
+                assert top in sys.stdlib_module_names, f"git_read.py imports non-stdlib module: {name}"
+                assert top not in {"socket", "asyncio", "http", "multiprocessing"}, name
+    assert internal == {"workflow_coordinator.execution_boundary"}
+
+
+GIT_READ_SERVER_TRANSPORT = (
+    "bounded_text", "valid_text", "encode_line", "CallLog", "ChannelSocket", "bind_channel_socket",
+    "FrameTooLong", "take_line", "Incoming", "decode_message", "response", "error_response",
+    "StartLineError", "read_start_line", "RELAY_SOURCE", "write_relay", "relay_argv",
+)
+
+
+def test_git_read_server_imports_are_bounded() -> None:
+    """S2 of FTR-WFC-GIT-READ-MCP-SIDECAR: the sidecar imports only the
+    standard library, the Git read core and the package version -- no
+    adapter, operator or provider module -- and its transport and MCP
+    framing definitions do not touch the Git read core, so a later
+    extraction is a move (MD-15: no registry or plugin type either)."""
+
+    path = PACKAGE_DIRECTORY / "git_read_server.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    internal: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.level:
+            internal |= _import_targets(path, node)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            names = [alias.name for alias in node.names] if isinstance(node, ast.Import) else [node.module or ""]
+            for name in names:
+                assert name.split(".")[0] in sys.stdlib_module_names, f"git_read_server.py imports {name}"
+    assert internal == {"workflow_coordinator.git_read", "workflow_coordinator.implementation_identity"}
+    defined: dict[str, ast.AST] = {}
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+            defined[node.name] = node
+        elif isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    defined[target.id] = node
+    for name in GIT_READ_SERVER_TRANSPORT:
+        names = {item.id for item in ast.walk(defined[name]) if isinstance(item, ast.Name)}
+        assert not names & {"git_read", "VERSION"}, f"{name} uses the Git read core"
+
+
 def test_only_cli_imports_skill_module() -> None:
     """SI-10: no module but ``frontdoor/cli.py`` imports ``frontdoor/skill.py``."""
 

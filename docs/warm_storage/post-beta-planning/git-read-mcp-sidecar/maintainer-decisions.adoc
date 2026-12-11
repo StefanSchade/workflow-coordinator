@@ -1,0 +1,567 @@
+= Git Read MCP Sidecar: maintainer decisions (*decided on 2026-12-10*)
+:toc:
+:toclevels: 1
+
+Maturity:: *decided* -- the maintainer decided all sixteen decisions on 2026-12-10: MD-1 to MD-13, MD-15 and MD-16 option (a), the plan's recommendation; MD-14 option (c). The recommendations, reasoning, consequences and fallbacks below are the planning Commissions' (`WI-GIT-SIDECAR-EXPLORE-001`, verified and completed by `WI-GIT-SIDECAR-EXPLORE-002`) and are kept as the history of the proposal; each entry's *Decision* and *Precision* fields are the maintainer's.
+Authority:: the maintainer's decisions of 2026-12-10, recorded per entry below and summarised in link:../../../backlog/FTR-WFC-GIT-READ-MCP-SIDECAR.adoc#decisions[the controlling record's decisions table]; the options, reasoning and fallbacks stay informative history.
+Updated:: 2026-12-09; corrected after link:git-sidecar-broad-review.adoc[the broad review] (MD-5, MD-8 without worktree state; Commission counts). 2026-12-10: the operator's probes OP-1 to OP-5 incorporated -- MD-10 is now a required launch-profile decision, MD-11 is stated per provider, MD-13's answer cap moves below the providers' documented thresholds. Corrected after link:git-sidecar-final-broad-review.adoc[the final broad review]: MD-11's start verification reads the client's `tools/list` instead of the sidecar's `initialize` answer (FB1), with a Codex-only fallback for A-16. 2026-12-10, `WI-GIT-READ-S0-001`, verified and completed by `WI-GIT-READ-S0-002`: the maintainer's decisions and precisions of 2026-12-10 recorded; OP-6's observed result recorded in MD-10 (<<decision-record>>)
+
+Every entry has the same shape: the question, the options, the
+recommendation, the reasoning, the consequences, the fallback that
+applies if the recommendation is rejected or a named condition fails, and
+the maintainer's *Decision* with its date and, where the maintainer gave one,
+its *Precision*; MD-10 and MD-11 begin with the probe facts they rest on, and
+MD-10 also records the result of probe OP-6.
+References: link:exploration-dossier.adoc[dossier], link:architecture-and-design.adoc[design],
+link:epic-implementation-plan.adoc[plan]. Probe results are *Observed,
+operator-reported, one run, outside WFC and outside any Execution Boundary*
+(link:exploration-dossier.adoc#probe-results[the dossier]). The planning
+grouping -- MD-1 to MD-9, MD-13 and MD-16 shaping the design and S1, MD-10
+required before S3 and to be decided on the operator probe OP-6, MD-11,
+MD-12 and MD-14 with MD-1 or before S3, MD-15 scheduling -- is settled: all
+sixteen were decided together on 2026-12-10, after OP-6 was recorded
+(link:operator-probe-results.adoc[the probe record]).
+
+[[decision-record]]
+== The decisions of 2026-12-10 at a glance
+
+Decided by the maintainer on 2026-12-10. MD-1 to MD-13, MD-15 and MD-16:
+option (a), the plan's recommendation. MD-14: option (c) -- the Reviewer
+prompt's diff projection is not done now and is revisited after the consumer
+qualification. The precisions the maintainer gave are recorded in the entries
+of MD-5, MD-6, MD-7, MD-8, MD-9, MD-10, MD-11, MD-13, MD-15 and MD-16. No
+decision beyond these is recorded here.
+
+[[md-1]]
+== MD-1 -- Proceed, and with which realisation
+
+Question:: Is the epic pursued, and with the recommended realisation?
+Options:: (a) Narrowly typed capabilities answered by controlled Git CLI
+invocations (V1), reached through the channel socket and relay (T-B), in the
+slices of the plan. (b) No live service: only a Coordinator-side projection of
+precomputed Git data into the prompt (V4). (c) Defer; the Level-1 workaround
+stays.
+Recommendation:: (a).
+Reasoning:: (a) is the only option that answers questions arising mid-Hop,
+which is the documented limit of the workaround; it reuses existing
+mechanisms (Git invocation discipline, channel, dispatch-frame scope, envelope
+pinning, `bwrap`) and adds no dependency. (b) is cheap but repeats the
+workaround's limit. A generic executor (V2) and Git libraries (V3) are
+rejected in the design's comparison.
+Consequences:: (a) Three implementation Commissions (S1 to S3) and a
+close-out Commission (S4), one more operator probe (OP-6) before S3 (run and
+recorded on 2026-12-10), a live qualification after; the sidecar becomes a new trusted component with its
+own review burden; for Claude it needs the launch-profile decision MD-10. (b)
+One small Commission; Workers gain nothing mid-Hop. (c) No cost; the
+limitation stays as documented.
+Fallback:: (b) if the maintainer wants the smallest step now. The probes
+showed that Codex can use a Hop-scoped server in WFC's argument shape (OP-4)
+and that Claude can only without `--safe-mode` (OP-1); so S0 does not trigger
+this fallback, it moves the Claude question into MD-10.
+Decision:: *(a)*, maintainer, 2026-12-10.
+
+[[md-2]]
+== MD-2 -- Transport between the view and the sidecar
+
+Question:: How does the provider inside the view reach the host-side sidecar?
+Options:: (a) Unix socket in the invocation's provider channel, in-view stdio
+relay started by the provider (T-B). (b) Loopback streamable HTTP with a
+per-invocation bearer token (T-C). (c) As (a) with a dedicated socket
+directory bound by the boundary at a fixed short path (T-B').
+Recommendation:: (a).
+Reasoning:: (a) changes neither the agent view nor the boundary module, uses
+file permissions of the operator's uid instead of a token, and ties the
+endpoint's lifetime and visibility to one invocation. (b) opens a TCP
+listener reachable by every local user and relies on a token the agent can
+read; it also depends on the view sharing the host network namespace. (c)
+changes the boundary for a path-length problem a relative bind solves.
+Consequences:: (a) A system `python3` must be visible in the view (pre-launch
+check); the relay is one more process; assumptions A-1, A-2, A-10 are settled
+by deterministic tests in S2. Claude's command sandbox does not confine the
+relay (OP-1d), so no settings change is needed and WFC's view is the relay's
+only confinement. (b) No relay; an HTTP implementation and a token
+lifecycle instead. (c) A boundary change with its own review.
+Fallback:: (b) if A-1 or A-2 fail in S2; (c) if the channel turns out
+unsuitable for another reason.
+Decision:: *(a)*, maintainer, 2026-12-10.
+
+[[md-3]]
+== MD-3 -- Boundary modes
+
+Question:: Is the capability active under `direct` as well as under
+`bubblewrap`?
+Options:: (a) `bubblewrap` only; under `direct` the declaration is inert and
+shown as such by `wfc plan` and `wfc run`. (b) Both modes. (c) `bubblewrap`
+only, and a declaration in a `direct` Run is refused.
+Recommendation:: (a).
+Reasoning:: The need exists only under `bubblewrap`; under `direct` agents run
+`git` themselves (observed in this Hop), so the sidecar would be a second,
+divergent route, and supporting it needs a further Codex `workspace-write`
+probe. (c) would force consumers to edit their configuration when switching
+modes for no protective gain.
+Consequences:: (a) One mode to qualify; a consumer can keep the declaration
+when switching modes. (b) Uniform agent instructions in both modes, one more
+qualification matrix row per provider.
+Fallback:: (b) as a later, separate decision once the `bubblewrap` delivery is
+qualified.
+Decision:: *(a)*, maintainer, 2026-12-10.
+
+[[md-4]]
+== MD-4 -- Activation and configuration
+
+Question:: Where is the capability declared, and is it on by default?
+Options:: (a) An optional Consumer Config key `git_read` with an optional
+`phases` list, pinned in the envelope only when present. (b) On by default for
+every `bubblewrap` Run. (c) A per-Commission field in the Consumer Request.
+Recommendation:: (a).
+Reasoning:: (a) follows the accepted `development_environment` precedent:
+maintainer authority (I-1), envelope bytes unchanged for everyone else,
+`wfc resume` drift refusal for free. (b) changes every existing
+`bubblewrap` Run's launch and envelope before qualification. (c) moves a
+capability decision into per-task text, where an operator can widen it
+without a committed change.
+Consequences:: (a) A consumer opts in with one committed change; the
+repository's own self-development adopts it the same way (a maintainer
+commit, as for `development_environment`).
+Fallback:: (b) after the live and consumer qualification, as its own
+decision.
+Decision:: *(a)*, maintainer, 2026-12-10.
+
+[[md-5]]
+== MD-5 -- Authorized history
+
+Question:: Which commits may an agent read?
+Options:: (a) The Hop base and all its ancestors; no worktree state. (b)
+Only the Run's own range (baseline to Hop base). (c) (a) plus further
+declared references (for example `main`).
+Recommendation:: (a).
+Reasoning:: The motivating work classes -- bugfixes, historical analysis,
+architecture work -- need history before the Run started; (b) would serve
+review only. Other references (c) are other Runs' work or the integration
+target, which belong to other authority decisions.
+Consequences:: (a) Every commit and file content reachable from the Hop base
+is readable (see MD-6). Other branches, other worktrees and dangling objects
+are refused by an ancestry check. Why the worktree is not part of the
+authorization is MD-8's subject.
+Fallback:: (b) as a code constant if the maintainer judges pre-baseline
+history too broad; UC-5 to UC-7 are then lost.
+Decision:: *(a)*, maintainer, 2026-12-10.
+Precision:: The whole history reachable from the Hop's base commit is
+authorized. There is no access to parallel development lines or further
+references. A merge of `main` into a long-lived feature branch between Runs
+remains an ordinary operator action, and the history it brings in becomes
+readable under MD-5 accordingly; no function is to be developed for it.
+
+[[md-6]]
+== MD-6 -- Confidentiality stance
+
+Question:: Does the first version filter what history it discloses?
+Options:: (a) No path filter; the sidecar is documented as not a
+confidentiality boundary; the grant is shaped so that a later Slice B profile
+can add a filter. (b) A consumer-declared path deny-list now. (c) Refuse
+activation in a repository that declares confidential areas (none can be
+declared today).
+Recommendation:: (a).
+Reasoning:: Slice A claims integrity only; Slice B's hiding does not exist, so
+a filter now would protect paths that are visible in the worktree anyway, and
+a half-built hide invites a confidentiality claim the object database would
+refute (Slice B's own warning). Genuinely confidential content belongs outside
+the repository (Slice B option (c)).
+Consequences:: (a) Under `bubblewrap`, history content becomes as readable as
+it already is under `direct`. The Operator Manual must say so plainly. Once
+Slice B hiding exists, Slice B's open decision B3 ("is any agent-reachable Git
+capability acceptable once hiding exists?") governs whether the sidecar stays
+and requires it to filter by the same profile if it does.
+Fallback:: (b) if the maintainer has a concrete repository with history that
+must not reach agents; it is then designed together with Slice B's profile
+vocabulary rather than ad hoc.
+Decision:: *(a)*, maintainer, 2026-12-10.
+Precision (with MD-7):: Differentiated confidentiality and trust profiles
+(for example external versus self-hosted models) may become relevant. Such a
+distinction must later be considered consistently across worktree
+visibility, Git history, cold storage, prompts and artifact forwarding. It is
+recorded as a *future use case*
+(link:../../../backlog/FTR-WFC-GIT-READ-MCP-SIDECAR.adoc#future-and-non-scope[the
+controlling record]); no implementation in this epic.
+
+[[md-7]]
+== MD-7 -- Workers and Reviewers
+
+Question:: Do Workers and Reviewers get different capabilities or views?
+Options:: (a) One capability set and one authorization for every declared
+phase. (b) Reviewers only. (c) Workers narrower (for example no history before
+the baseline).
+Recommendation:: (a).
+Reasoning:: No use case needs a datum for one role that the other must not
+see; both already see the same worktree; reading grants no authority. A
+consumer who wants (b) declares `phases: [broad_review, focused_review]` --
+the per-phase list already provides it without a second mechanism.
+Consequences:: (a) One qualification; role differences live in the prompts,
+not in the grant.
+Fallback:: (b) through the `phases` list; (c) only with MD-5 (b).
+Decision:: *(a)*, maintainer, 2026-12-10.
+Precision (with MD-6):: As recorded under <<md-6,MD-6>>: differentiated
+confidentiality and trust profiles are a future use case, to be considered
+consistently across worktree visibility, Git history, cold storage, prompts
+and artifact forwarding; no implementation in this epic.
+
+[[md-8]]
+== MD-8 -- The first delivery's tool set
+
+Question:: Which tools ship first, and do they include worktree state?
+Options:: (a) The six required history tools (`context`, `diff` between two
+revisions, `log`, `show_commit`, `read_file`, `list_tree`) plus `blame` and
+`list_tags`; no worktree tools. (b) The six required tools only. (c) (a) plus
+history search (`log -S`/`-G`, `grep` at a revision). (d) (a) plus worktree
+tools (`status`, a diff against the worktree) with a faithful view of the
+launcher's staged grants. (The first planning draft proposed worktree tools
+reading the host worktree; superseded, see the reasoning.)
+Recommendation:: (a).
+Reasoning:: `blame` serves the bugfix and architecture use cases directly and
+needs only the same hardening (`--no-textconv`, mailmap off, ignore-revs
+reset); `list_tags` makes release citations checkable. History search is the
+least bounded operation and no recorded incident needs it yet. Worktree
+tools are left out because under `bubblewrap` a Worker's edits to file and
+creation grants exist only in the launcher's staging root until the provider
+exits; a host-side reader would report them as absent
+(link:architecture-and-design.adoc#worktree[the design]). (d) would need a
+new seam carrying the staging layout from inside the adapter's `execute` to
+the sidecar -- the most delicate boundary code -- for a convenience the agent
+can approximate itself by comparing its current files with `read_file` at
+`HOP_BASE`.
+Consequences:: (a) Eight tools to specify and test in S1; no index copy, no
+filter refusal, no worktree in the Git view. UC-1 and UC-2 are met only
+partly: no one-call enumeration of the Worker's changes; the Worker's
+CommitIntent enumeration stays its own duty and the post-Hop scope
+observation stays the enforcement.
+Fallback:: (b) if S1's size has to shrink; `blame` then follows as a small
+successor Commission. (d) only as its own later record and decision, if the
+consumer qualification shows the missing enumeration costs real work.
+Decision:: *(a)*, maintainer, 2026-12-10.
+Precision:: The eight proposed tools are sufficient for the first scope.
+Controlled historical debugging (for example `git bisect` with regression
+tests) may become interesting later; it is a different problem class from the
+reading sidecar and stays out of scope.
+
+[[md-9]]
+== MD-9 -- Operating-system confinement of the sidecar's Git processes
+
+Question:: Does every Git process of the sidecar run in a read-only,
+network-less `bwrap` view of the checkout's Git data?
+Options:: (a) Yes. (b) No; argument and environment discipline only.
+Recommendation:: (a).
+Reasoning:: The sidecar runs with the operator's uid, which can write the
+repository; "no Git write" and "no network" would otherwise rest on argument
+discipline alone, and a violation would be silent. `bwrap` is already a
+prerequisite of the `bubblewrap` mode, which is the only mode the capability
+is active in (MD-3 (a)). The view makes both properties testable.
+Consequences:: (a) One `bwrap` start per Git call (milliseconds, measured in
+S1); the existing system-view helper becomes public without changing the
+agent view. (b) Less code; T1, T2 and T7 rest on Git options only.
+Fallback:: (b) if S1 measures an unacceptable per-call cost; T1 then needs an
+additional fingerprint check of the Git directory after each Hop.
+Decision:: *(a)*, maintainer, 2026-12-10.
+Precision:: Isolation per Git call as proposed. The isolation of the whole
+sidecar process (the final broad review's observation
+link:git-sidecar-final-broad-review.adoc#rn1[RN1]) stays a possible later
+alternative. *No fallback of its own to unisolated Git calls* (fail closed):
+the fallback (b) above is not available; a Git call whose confined view
+cannot be provided is refused, never run unconfined.
+
+[[md-10]]
+== MD-10 -- The Claude launch profile for invocations with the capability (required before S3)
+
+Fact:: With WFC's exact Claude flag set, `--safe-mode` suppresses every
+`--mcp-config` server (OP-1a, OP-1b); the same vector without `--safe-mode`
+starts the server and runs the allowed tool (OP-1c). *A Claude Hop cannot use
+the sidecar under the qualified launch profile.* This is no longer a
+conditional risk but a decision the plan needs before S3.
+What `--safe-mode` is relied on for:: keeping workspace and user
+customizations -- `CLAUDE.md` and memory files, skills, custom commands,
+output styles, workflows -- out of a Claude Hop, so that its instructions are
+the Coordinator-assembled prompt (the Claude adapter design of 2026-11-01 and
+its live check of a planted `CLAUDE.md`; the Agent Skill record's Level-0
+observation; the API epic's reason for not using `--bare`). Not relied on for
+MCP exclusion, tools, settings, sandbox or permissions, which `--strict-mcp-config`,
+`--tools`, `--restricted` and the generated `--settings` carry
+(link:exploration-dossier.adoc#safe-mode[the dossier]).
+Question:: Which launch profile do Claude invocations with the capability use?
+Options:: (a) *Narrow replacement, only where the capability is active:* omit
+`--safe-mode`, add `--disable-slash-commands` and the environment
+`CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` and `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`
+(all documented), keep every other flag; reserve the two variable names;
+show the variant in `wfc plan` and the call log; every other Claude launch
+unchanged. (b) *Recorded alternative -- Codex only:* keep `--safe-mode`
+everywhere; a Claude phase with the declaration is shown as declared but
+inactive; re-probe a later Claude Code version with OP-1. (c) Drop
+`--safe-mode` without replacement for those invocations. (d) `--bare`
+instead of `--safe-mode`: documented to keep explicit `--mcp-config` and to
+skip `CLAUDE.md`, hooks and auto-memory, but it authenticates only through
+`ANTHROPIC_API_KEY` or an `apiKeyHelper`, so it excludes `subscription`
+access, the default and the access every planned Commission uses.
+Recommendation:: (a), to be decided once probe OP-6 has shown, from the
+provider's own `init` event, that the replacement keeps the planted
+customizations out and still starts the server; (b) if OP-6 shows a gap no
+documented switch closes. (OP-6 was run on 2026-12-10; its result is below.)
+Reasoning:: The capability's value for Claude Workers and Reviewers is the
+same as for Codex, and the recommended qualification consumer's recorded
+series ran on Claude (Code Breaker CB-04 to CB-10, epic plan, Q-C); (b) would
+leave Claude phases without it indefinitely. (a) keeps the purpose of `--safe-mode`
+by narrower, documented switches and confines the change to invocations that
+need it, so the qualified profile stays the default and stays pinned by the
+existing goldens. (c) would load a repository `CLAUDE.md` -- a file an
+earlier Hop could have written within its scope -- into the instruction
+context of later Hops (threat T18), which the qualified profile exists to
+prevent. (d) fails for subscription access.
+Consequences:: (a) S3 changes the Claude adapter's vector for endpoint-holding
+invocations only, with golden tests for both vectors (TW-4); the Operator
+Manual states the variant; residual: whatever `--safe-mode`'s unenumerated
+"and more" covers that the switches do not (A-3), answered by OP-6 and
+re-checked in L-1. (b) No Claude launch change; a provider asymmetry the plan
+display and the Operator Manual must state; Q-C runs Codex only.
+Fallback:: (b).
+Probe OP-6 (2026-12-10):: *Observed, operator-reported, one run per profile,
+outside WFC and outside any Execution Boundary*
+(link:operator-probe-results.adoc[the probe record]): under `--restricted`
+the planted project customizations (`CLAUDE.md`, skills, commands, agents,
+output styles) were *not loaded in any of the three profiles* -- the
+qualified profile, the replacement variant (a) and `--safe-mode` simply
+dropped. `--safe-mode` only suppressed the `--mcp-config` servers (and
+dropped the `statusline-setup` agent). The replacement variant started the
+server. `--disable-slash-commands` also removed the user-level skills and
+slash commands. *What it means for this decision:* in this argument vector
+`--restricted`, not `--safe-mode`, is what kept the planted project
+customizations out, so omitting `--safe-mode` for invocations with the
+capability loaded none of them in the probe; the replacement switches
+(`--disable-slash-commands`, `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1`,
+`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`) are kept as *defence in depth*, not as
+the observed reason. *Not shown:* that no other customization type is
+handled differently by `--restricted` and `--safe-mode`; anything inside the
+WFC `bubblewrap` view; user-level `CLAUDE.md`, memory and settings-file hooks
+(no marker was planted for them); more than one run per profile. Assumption
+A-3 is settled as far as this reaches (link:architecture-and-design.adoc#assumptions[the
+design's register]).
+Decision:: *(a)*, maintainer, 2026-12-10, taking the OP-6 result into
+account.
+Precision:: The narrow replacement variant (a) is accepted and the plan
+documents are updated accordingly. The differing launch profile applies
+*only when the capability is active*; every other Claude invocation keeps the
+qualified profile, `--safe-mode` included. The live qualification is extended
+by the check the final broad review raised
+(link:git-sidecar-final-broad-review.adoc#rn2[RN2]): planted project
+settings-file hooks whose marker files are observed outside the prompt
+(link:epic-implementation-plan.adoc#live[the plan's L-1]). *Observed
+properties* are kept apart from *further assumptions*
+(link:epic-implementation-plan.adoc#claude-profile-facts[the plan's list]).
+
+[[md-11]]
+== MD-11 -- Failure policy
+
+Facts:: Claude fails *open* for the Run when a stdio server cannot start:
+exit 0, the server `failed`, the tool absent, the model running on (OP-3).
+Codex with `required=true` fails *closed* before the model runs: `Failed to
+create session ...`, exit 1 (OP-4a); without `required` it fails open like
+Claude. Both start the server and send `initialize` at their own start,
+before any model turn (OP-1c, OP-5). Claude then sent
+`notifications/initialized` and `tools/list` at start (first series); for
+Codex a `tools/list` at start is inferred, not observed: its model was
+offered the server's allowed tool, and MCP delivers tool names only through
+`tools/list` (assumption A-16). Under the MCP lifecycle a client sends
+`tools/list` only after it has accepted the server's `initialize` answer; a
+client that rejects the answered protocol version disconnects instead. The
+Claude adapter cannot see the provider's `init` event, because it reads one
+`--output-format json` wrapper (`claude_adapter.py:524-539`).
+Question:: What happens when the sidecar is unavailable -- before dispatch,
+at the provider's start, and during the Hop?
+Options:: (a) *Fail closed up to the provider's start, diagnostic after:*
+setup and sidecar-start failures refuse the dispatch as not started; a
+server that never initializes ends the Hop -- for Codex by `required=true`
+before the model runs (the non-zero exit takes the existing
+transport-failure path, `vertical.py:487-491`), for Claude by the
+Coordinator's start verification after the provider exits (no
+`tools_listed` line in the call log -- the line the sidecar writes when it
+answers the client's `tools/list`, the client's confirmation that it took
+the server into service: the Hop ends before evidence with the named error
+`git_read_not_initialized`, as a failed work-area release does); a loss
+*after* that confirmation is a recorded diagnostic and the Hop continues.
+(b) As the first draft: only setup and start failures before dispatch
+refuse; a client that never connected is a diagnostic for both providers
+(Codex then without `required`). (c) Any loss, also after the confirmation,
+fails the Hop. (d) Best effort, nothing recorded.
+Recommendation:: (a).
+Reasoning:: A Hop whose server never started runs under a different contract
+from the one the envelope pinned: its context lines tell the agent the tools
+are active (threat T17). The cause is almost always a deterministic setup
+defect -- no interpreter, an unreadable relay, an unreachable socket -- that
+would repeat in every later Hop, so continuing degraded is worse than
+stopping once. Codex can stop before any work; Claude can only be stopped
+after it ran, at the cost of that Hop, because WFC does not see its `init`
+event and the provider does not abort. The check reads a signal the *client*
+sends, not the sidecar's own answer: an `initialize` answer proves only that
+the sidecar spoke, and a client that then rejects the answered version or
+times out leaves the answer recorded while Claude continues without the
+tools (the final broad review's FB1). `tools/list` is preferred to
+`notifications/initialized` because it is the request through which the
+provider obtains the declared tools -- the nearest server-observable proxy
+for "the tools reached the provider" -- and it implies the acceptance the
+notification signals; the notification's receipt is recorded as a field for
+diagnosis. The sidecar's record is provider-independent and
+deterministically testable; switching Claude to `stream-json` to read the
+`init` event would change every Claude Hop's parsing for one check. What
+remains unobservable server-side is a client that receives the tool list and
+then discards it; no provider behaviour of that kind is documented or
+observed. A loss *after* the confirmation is different: the agent saw the
+tools and gets named error answers it can report or escalate, and a Hop that
+may have done good work is not discarded for a lost convenience. (b) lets
+degraded Hops pass silently except for a diagnostic; (c) wastes work for
+transient losses; (d) violates I-9.
+Consequences:: (a) Two call-log line kinds written by the sidecar
+(`initialize` with the negotiated versions for diagnosis, `tools_listed` for
+the verification; S2) and one check in the dispatch scope (S3); the check
+applies to both providers, for Codex as defence in depth behind
+`required=true`, and rests for Codex on A-16 until L-2 shows the line; no new
+recovery class -- Codex takes the
+transport-failure path, Claude the named-error path the work-area scope
+already uses. A Claude Hop whose server failed costs its tokens and leaves
+the Run for the operator's recovery. (b) No Hop is ended by the capability
+after dispatch; degraded Hops are visible only in diagnostics and the call
+log.
+Fallback:: (b), if the live or consumer qualification shows spurious
+start failures that end good Hops. If only A-16 fails (a healthy Codex start
+without `tools/list`), the check is confined to `claude_cli` and Codex
+relies on `required=true` alone; (a) otherwise stands.
+Decision:: *(a)*, maintainer, 2026-12-10, as proposed: a server the provider
+never confirmed (no `tools_listed` line) ends the Hop.
+Precision:: No stronger guarantees may be derived from the limited
+observability of the provider's initialization. The `tools_listed` line shows
+that the client requested the tool list after the sidecar's `initialize`
+answer; it does not show that the tools reached the model or that the model
+could use them, and nothing beyond that is claimed.
+
+[[md-12]]
+== MD-12 -- What the call log records
+
+Question:: How much of each call is recorded in Run state and the archive?
+Options:: (a) Metadata -- tool, normalized arguments with resolved full IDs,
+outcome, sizes, duration -- plus a SHA-256 digest of each answer. (b) Full
+answer content. (c) Nothing per call, only totals.
+Recommendation:: (a).
+Reasoning:: (a) lets a reviewer reconstruct and re-derive what a Worker read
+(the content follows from Git by ID and path; the digest proves equality)
+without copying repository content into Evidence. (b) bloats Evidence and
+duplicates content the umbrella's information-flow section treats as a leak
+path. (c) leaves the capability's use invisible to review.
+Consequences:: (a) A bounded record per invocation, archived with the Run.
+Fallback:: (c) with totals if (a) proves too large in the consumer
+qualification.
+Decision:: *(a)*, maintainer, 2026-12-10.
+
+[[md-13]]
+== MD-13 -- Limits
+
+Question:: Are the limits fixed or configurable, and at which values?
+Options:: (a) Code constants at the design's values: 32,000 characters per
+answer and 4,000 per error text, 15 s per call (provider timeouts set to
+20 s), 1,000 calls and 16 MiB per Hop, at most 32 paths and 16 KiB of path
+bytes per call, the page maxima of the design. (b) Configurable in the
+Consumer Config.
+Recommendation:: (a).
+Reasoning:: No consumer has a recorded need for other values; a
+configuration surface would need validation, envelope pinning and display for
+values nobody has asked to change. The answer cap is fixed by the providers,
+not by taste: Claude persists a text result above 50,000 characters or
+25,000 tokens to a provider-side file instead of delivering it (documented;
+observed for 200 KiB and 2 MiB in OP-2b) and cuts error texts above about
+11,000 characters. The first draft's 64 KiB cap lay above that threshold and
+is superseded; 32,000 characters keeps a margin for token-dense content (full
+hexadecimal IDs, diffs). The provider timeouts were observed to end a call
+with a tool error (OP-2a, OP-4b) and serve as the backstop above the
+sidecar's own 15 s.
+Consequences:: (a) A value change is a code change with its tests; a provider
+version with lower thresholds needs a code change (L-4 is repeated on a
+provider upgrade).
+Fallback:: (b) when a consumer qualification shows a value is wrong for real
+work.
+Decision:: *(a)*, maintainer, 2026-12-10.
+Precision:: Fixed limits, defined centrally and typed where possible, easy to
+change internally; *no consumer configuration interface for now.* The
+consumer qualification Q-C also records the actual usage and any limits
+reached (link:epic-implementation-plan.adoc#consumer[the plan's Q-C]).
+
+[[md-14]]
+== MD-14 -- Projecting the reviewed range's diff into the Reviewer's prompt
+
+Question:: Should the Coordinator additionally put the bounded diff of the
+reviewed range into Reviewer prompts (the unused `[diff]` slot of
+`prompt.py`), independent of the sidecar?
+Options:: (a) A separate small record and Commission. (b) Part of S3. (c) Not
+now; revisit after the consumer qualification.
+Recommendation:: (c).
+Reasoning:: With the sidecar active, a Reviewer can obtain the diff itself;
+the projection would mainly help Runs without the capability and save tool
+calls. Folding it into S3 widens a security-relevant slice with an
+independent prompt change.
+Consequences:: (c) Reviewers without the capability keep today's names-only
+context.
+Fallback:: (a), triggered by the consumer qualification showing Reviewers
+spend most calls on the projected range.
+Decision:: *(c)*, maintainer, 2026-12-10: the Reviewer-prompt diff projection
+is *not* done now; it is revisited after the consumer qualification Q-C.
+
+[[md-15]]
+== MD-15 -- Sequence, bindings and authorizations (scheduling, not design)
+
+Question:: How is the epic scheduled and executed?
+Options:: (a) S0 -- the operator probes (OP-1 to OP-5 recorded on
+2026-12-09; OP-6 recorded on 2026-12-10) and these decisions -- first; then
+strictly serial Commissions S1, S2, S3 on the epic line
+`epic/git-read-mcp-sidecar`, each `robust@v1` with Opus at high reasoning for
+implement, correct and broad review and Sonnet at high reasoning for the
+focused review, subscription access; the live qualification after S3 run by
+the operator; S4 documentation close-out with the consumer qualification;
+integration to `main` and Runtime promotion only on the maintainer's own
+instruction. (b) As (a) with S1 and S2 in parallel. (c) One large Commission.
+Recommendation:: (a).
+Reasoning:: The slices are security-relevant and build on each other's
+interfaces; serial execution with an independent review per slice is the
+practice that worked for the API-access and Controlled Development epics.
+(b) saves calendar time at the cost of an integration step; (c) would exceed a
+Hop budget and blur review.
+Consequences:: (a) Four Commissions (S1 to S4), plus a correction Commission
+only if the live qualification requires one, plus operator time for OP-6
+(spent on 2026-12-10) and the live qualification; no release date is implied.
+Fallback:: (b) if calendar time matters more than integration cost.
+Decision:: *(a)*, maintainer, 2026-12-10.
+Precision (procedure):: S1 -> S2 -> S3 -> live qualification -> S4, strictly
+serial, each its own Commission with independent acceptance; `robust@v1`;
+Opus at high reasoning for implement, correct and broad review, Sonnet at
+high reasoning for the focused review; a purely documentary closing slice may
+use Sonnet at high reasoning in all phases; subscription access. No
+speculative generalization, in particular *no generic sidecar framework*; no
+scope extension for purely hypothetical problems. S0 is closed by
+`WI-GIT-READ-S0-002`, which records these decisions (verifying and completing
+the candidate of `WI-GIT-READ-S0-001`).
+
+[[md-16]]
+== MD-16 -- Host prerequisites
+
+Question:: Are Git 2.45 or later and a system `python3` in the view
+acceptable prerequisites of the capability?
+Options:: (a) Yes; refused by name before launch when absent. (b) Accept older
+Git for repositories that are not partial clones (no promisor remote), since
+only lazy fetch needs `--no-lazy-fetch`.
+Recommendation:: (a).
+Reasoning:: The development host has Git 2.47.3; 2.45 is the first release
+with `--no-lazy-fetch` (Git's release notes); one version floor is simpler to
+state, test and support than a conditional one. A system `python3` is present
+on mainstream Linux distributions; its absence is a clear, named refusal.
+Consequences:: (a) Two documented prerequisites in the Operator Manual and
+the pre-launch check, beside the minimum provider versions the probes and L
+record (Claude Code `2.1.322`, Codex `0.172.0` so far).
+Fallback:: (b) if a consumer host with older Git needs the capability.
+Decision:: *(a)*, maintainer, 2026-12-10.
+Precision:: The additional host prerequisites apply *only to the activated
+Git-read capability*, not to WFC in general. They are checked only for a
+phase where the capability is active, and where `wfc plan` or the Operator
+Manual name them, they are named as prerequisites of the capability, not of
+WFC.

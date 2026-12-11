@@ -1,0 +1,183 @@
+= Git Read MCP Sidecar planning -- final independent focused review
+
+Independent focused review of the correction `d26b6783` that answers the
+blocking point of link:git-sidecar-final-broad-review.adoc[the final broad
+review]. It checks that the blocking point is resolved and that the correction
+introduced no new defect in the package as a whole, not only in the lines it
+touched. This record changes no product code, no test, no backlog record and
+none of the reviewed deliverables. The earlier review artifacts
+(link:git-sidecar-broad-review.adoc[first broad],
+link:git-sidecar-focused-review.adoc[first focused],
+link:git-sidecar-final-broad-review.adoc[final broad]) are history and were
+not edited.
+
+WorkItem:: `WI-GIT-SIDECAR-EXPLORE-002`
+Run:: `RUN-c2119d1b831a43f7bb332e96c1b131a3`
+Hop recorded here:: `H004` (focused review)
+Invocation:: `INV-e4cf7c86c7b1499a9f2725179581316b`
+Review base HEAD:: `d26b678351dfd5869b22c9635904295aa5949bc4`
+Under review:: `ab2e53f2..d26b6783` -- one commit, six files:
+link:exploration-dossier.adoc[the dossier], link:architecture-and-design.adoc[the design],
+link:epic-implementation-plan.adoc[the epic plan], link:maintainer-decisions.adoc[the decisions],
+link:../../../backlog/FTR-WFC-GIT-READ-MCP-SIDECAR.adoc[FTR-WFC-GIT-READ-MCP-SIDECAR]
+and link:../../../backlog/_open.adoc[`_open.adoc`].
+Authority:: informative. This is a review record, not a contract. Finding
+state is owned by the Coordinator; `F001` is the current-Run Finding that
+the final broad review proposed as its `FB1`. The labels `O1` and `O2` below
+are labels of this record, not Finding identifiers.
+
+[[h004]]
+== Verdict -- `H004`, final focused review: accept
+
+*Accept.* `F001` is resolved. The start verification now reads a line that
+records a request of the *client* (`tools_listed`, written when the sidecar
+answers the client's first `tools/list` after its own `initialize` answer),
+not the sidecar's own answer. A client that rejects the answered protocol
+version, or times out after the answer, produces an `initialize` line and no
+`tools_listed` line, and the scope ends the Hop. The correction took the
+smallest change the broad review offered: one line kind added, one check
+re-pointed, no new mechanism on the WFC side. Two non-blocking observations
+remain (<<observations>>); neither changes what an implementation Commission
+has to build.
+
+The package stays *proposed*. This verdict is not the maintainer's
+acceptance of the plan and records no decision of the maintainer.
+
+[[resolved]]
+== Disposition of `F001` -- resolved
+
+The finding's invariant was requirement 19 / GR-17 / MD-11, "declared means
+delivered": the Claude start verification must establish that the provider
+took the server into service. Reading the corrected text against that
+invariant:
+
+* *The signal is the client's.* The design's lifecycle step 9, the audit
+  section and the protocol section state that the check reads the
+  `tools_listed` line, that the `initialize` line "records the sidecar's
+  answer, not the client's acceptance" and is diagnostic only, and why
+  `tools/list` rather than `notifications/initialized` was chosen (the
+  request through which the provider obtains the declared tools; whether the
+  notification came first is a field). The reasoning is repeated in MD-11
+  with the case of FB1 named, and the single remaining unobservable shape
+  (a client that receives the list and discards it) is stated with the fact
+  that no such provider behaviour is documented or observed.
+* *The false-pass case is closed in the sidecar.* A `tools/list` or
+  `tools/call` before the sidecar has answered `initialize` on that
+  connection is answered with an error and writes no `tools_listed` line
+  (protocol section; FTR S2 requirements; TP-1), so the line cannot be
+  produced without the handshake. It is written once per connection.
+* *The scope check is re-pointed everywhere it appears.* A search of the six
+  files for the old condition finds no remaining statement that an
+  `initialize` line suffices. Requirement 19, GR-17, the design's lifecycle,
+  failure table and threat T17 row, MD-11 (facts, option (a), reasoning,
+  consequences, fallback), the S3 scope and requirement, AC-S3-9, the FTR
+  summary, `_open.adoc`, and the dossier's OP-3 row all name `tools_listed`.
+  The remaining occurrences of "initialize" are protocol steps, the
+  diagnostic line, or the phrase "never initializes" in the provider's sense
+  (the `required=true` text of OP-4a, and MD-11 option (a)'s provider
+  summary, which immediately names the `tools_listed` check for Claude).
+* *The acceptance criteria are verifiable by named tests, and the cases the
+  broad review asked for exist.* AC-S2-6 lists the new line kind and says a
+  `tools_listed` line exists "only for a `tools/list` answered after the
+  connection's `initialize` answer, never for the `initialize` answer alone".
+  AC-S2-8 and TP-1: a scripted client that receives the answer and
+  disconnects leaves an `initialize` line and no `tools_listed` line; a
+  client that lists gets exactly one; a `tools/list` before the answer is
+  refused. AC-S3-9 and TW-3: a fake provider that sends `initialize`,
+  receives the answer, disconnects and exits 0 ends the Hop with
+  `git_read_not_initialized` before the trusted commit and evidence, "also
+  when an `initialize` line exists"; a fake provider that lists and makes no
+  call passes; exit 1 without connecting takes the unchanged
+  transport-failure path.
+* *The per-provider statement is honest about what is not known.* For Codex
+  the `tools/list` at start is inferred, not observed, and is registered as
+  assumption A-16 (design register, with the evidence for the inference and
+  its test: L-1 and L-2 read the line inside the view). MD-11's fallback
+  confines the check to `claude_cli` if only A-16 fails, so Codex then rests
+  on `required=true` alone, which OP-4a observed to fail closed. The
+  deterministic and empirical split lists the check as deterministic for
+  WFC's handling and empirical for the provider's behaviour. No security
+  property is claimed from a model's behaviour.
+
+[[checks]]
+== What was checked beyond the finding
+
+Carried from the final broad review's observations, each read in the diff and
+in the resulting text:
+
+* *FN1 (line references).* The lifecycle step now cites the raise of
+  `ExecutionResultValidationError` carrying the outcome at
+  `operator.py:436-452`, the location the broad review gave.
+* *FN2 (sequential reconnection).* One sentence in the protocol section, the
+  failure table row, the FTR S2 requirement and TP-5 now say the same: one
+  client at a time, a concurrent connection closed at once and counted in
+  `exit`, a new connection served after the previous one closed, each with
+  its own `connect`, `initialize` and `tools_listed` lines, budgets and
+  sequence numbers per Hop, and a cap of eight accepted connections per
+  invocation. The cap is stated consistently (design, FTR, TP-5: the ninth is
+  closed), and the call-log bound sentence includes it. The claim about
+  Claude's reconnection is labelled the broad review's reading of the
+  documentation and not probed.
+* *FN3 (`list_tags`).* The tool table specifies one
+  `for-each-ref --merged=<Hop base ID>` call with a fixed `--format`; no
+  per-tag process remains.
+* *FN4 (user-level residual of A-3).* Stated in the design as a residual that
+  rests on the documented switches alone, as the broad review allowed.
+* *FN5 (`connect` line).* Kept, now described as the reconnection diagnostic;
+  harmless and consistent with AC-S2-6.
+
+Package-level re-checks:
+
+* *Scope.* The commit changes six documentation files. No change under
+  `src/`, `tests/`, `scripts/`, `Makefile`, `.wfc/`, workflows or
+  `pyproject.toml`; the operator probe record and the three earlier review
+  artifacts are untouched. The history entry in the FTR and the `Updated`
+  notes of the four planning documents record the correction.
+* *Cross-document consistency.* The call-log line kinds, the cap of eight, the
+  per-connection rule for `tools_listed`, the name
+  `git_read_not_initialized` and the Codex fallback read the same in the FTR,
+  the design, the epic plan and the decisions. Anchors the new text refers to
+  (`lifecycle`, `protocol`, `audit`, `failures`, `claude-profile`, `limits`)
+  exist in the design. The one new link, from the FTR history to the final
+  broad review, points at an existing file.
+* *Simplicity.* The correction adds one line kind, one refusal rule for
+  out-of-order requests and a connection cap; the cap and the reconnection
+  rule come from FN2 and bound the log. Nothing new is added to the provider
+  port, the Hop journal or the recovery classes, and the Claude `stream-json`
+  alternative stays rejected with its reason. No simpler way to reach the same
+  guarantee exists that does not weaken it: a signal from the client is the
+  minimum needed to tell "answered" from "accepted".
+
+[[observations]]
+== Non-blocking observations
+
+[[o1]]
+O1 -- the cap and the refusal rule rest on one reading::
+The cap of eight connections and the refusal of `tools/list` before the
+`initialize` answer are cheap and bounded, but both exist because of
+provider behaviour that is documented or inferred, not observed (Claude's
+reconnection; a client that skips the handshake). The S2 Commission can keep
+both as specified; if L-1 or L-2 show that no provider reconnects, the cap
+may be tightened later without touching the contract that S3 reads.
+
+[[o2]]
+O2 -- "never initializes" in MD-11's option text::
+Option (a) of MD-11 still says a "server that never initializes ends the
+Hop" before naming the `tools_listed` check. Read in context it is the
+provider's sense of initialization (the `required=true` message), and the
+sentence's next clause is exact, so this is wording only. The final
+close-out of the decisions may say "never confirmed" for symmetry with the
+FTR summary.
+
+[[evidence-note]]
+== Evidence and limits of this review
+
+All checks above are this Hop's own reading of the committed diff, the
+resulting text of the six files and the recorded sources of the first
+verification. None of them is Coordinator-trusted evidence; the Coordinator's
+`lint`, `docs-render` and `task-check` gates are. A local `asciidoctor` render
+of the changed files into the scratch directory was attempted and was not
+permitted in this session, so no render result is claimed. No Python, no
+provider CLI and no mutating Git command was run, and no consumer repository
+was inspected. The untracked dotfiles at the checkout root are outside the
+reviewed scope and were not touched.

@@ -104,7 +104,10 @@ from ..execution_boundary import BoundaryConfigurationError
 from ..execution_launcher import check_development_resources, development_resource_locations
 from ..operator import check_claude_credential_selectors, check_development_composition
 from ..resource_plan import ResourcePlanError, resolve_development_environment
-from .plan import boundary_scope_report, render_development_environment_lines, render_effective_execution_lines
+from .plan import (
+    boundary_scope_report, git_read_prerequisite_refusal, render_development_environment_lines,
+    render_effective_execution_lines, render_git_read_lines,
+)
 from .journal import (
     CanonicalCheckout,
     Journal,
@@ -466,6 +469,9 @@ def _authorize(inputs: RunInputs, checkout_dir: Path, journal: Journal) -> tuple
         inputs.announce(line)
     for line in render_development_environment_lines(envelope):
         inputs.announce(line)
+    for line in render_git_read_lines(envelope):
+        inputs.announce(line)
+    refuse_git_read_prerequisites_prelaunch(envelope.configuration, repository=inputs.repository)
     refuse_credential_selectors_prelaunch(envelope.configuration)
     refuse_unadmissible_api_key_file_prelaunch(envelope.configuration, repository=inputs.repository,
                                                run_state=checkout_dir)
@@ -586,6 +592,20 @@ def _refuse_unconstructible_initial_boundary(repository: Path, checkout_dir: Pat
     report = boundary_scope_report(repository, compiled, configuration.boundary)
     if report is not None and report.refusal is not None:
         raise LifecycleError(report.refusal, classification="refused_prelaunch")
+
+
+def refuse_git_read_prerequisites_prelaunch(configuration, *, repository: Path) -> None:
+    """When some phase has the Git read capability active
+    (FTR-WFC-GIT-READ-MCP-SIDECAR S3), refuse by name before authorization
+    and before the Commission commit a host that does not meet the
+    capability's prerequisites (no system ``python3`` in the view, Git older
+    than 2.45, alternates); the dispatch frame re-checks at every dispatch.
+    Nothing is checked when no phase has it active (MD-16). A
+    ``refused_prelaunch`` ``LifecycleError``."""
+
+    refusal = git_read_prerequisite_refusal(repository, configuration)
+    if refusal is not None:
+        raise LifecycleError(refusal, classification="refused_prelaunch")
 
 
 def refuse_credential_selectors_prelaunch(
@@ -713,6 +733,7 @@ def _do_prelaunch(repository: Path, checkout_dir: Path, journal: Journal, author
     if engine_state_root.exists():
         raise LifecycleError("engine state root already exists", classification="refused_prelaunch")
     _refuse_unconstructible_initial_boundary(repository, checkout_dir, authorized)
+    refuse_git_read_prerequisites_prelaunch(_pinned_configuration(checkout_dir, authorized), repository=repository)
     refuse_credential_selectors_prelaunch(_pinned_configuration(checkout_dir, authorized))
     refuse_unadmissible_api_key_file_prelaunch(_pinned_configuration(checkout_dir, authorized),
                                                repository=repository, run_state=checkout_dir)

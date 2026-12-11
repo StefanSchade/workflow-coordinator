@@ -27,6 +27,7 @@ from .adapter import (
     Invocation,
 )
 from .execution_boundary import EXTERNAL_SCRATCH_DESTINATION
+from .git_read_server import GitReadEndpoint
 from .execution_launcher import (
     BUBBLEWRAP,
     DIRECT,
@@ -483,6 +484,26 @@ def structured_result_envelope_openai_schema(
         raise OpenAIStrictSchemaError(str(error)) from error
 
 
+def _toml_string(value: str) -> str:
+    """``value`` as a TOML basic string: quote and backslash escaped, every
+    control character and DEL as ``\\uXXXX`` (TOML forbids them raw), every
+    other character -- non-ASCII included -- as itself, so a path survives
+    exactly."""
+    escaped = []
+    for character in value:
+        if character in '"\\':
+            escaped.append("\\" + character)
+        elif ord(character) < 0x20 or ord(character) == 0x7F:
+            escaped.append(f"\\u{ord(character):04x}")
+        else:
+            escaped.append(character)
+    return '"' + "".join(escaped) + '"'
+
+
+def _toml_array(values: tuple[str, ...]) -> str:
+    return "[" + ",".join(_toml_string(value) for value in values) + "]"
+
+
 @dataclass(frozen=True)
 class CodexCliAdapter:
     """Concrete single-provider implementation of the execution port."""
@@ -502,10 +523,18 @@ class CodexCliAdapter:
     # field on ClaudeCliAdapter. With one, Codex gets a work area under
     # direct as well, and its temporary variables name it.
     development: DevelopmentPlan | None = None
+    # FTR-WFC-GIT-READ-MCP-SIDECAR S3: the invocation's Git read endpoint,
+    # set by the dispatch frame only where the capability is active; its one
+    # launch change is the `-c mcp_servers.wfc_git.*` registration
+    # (`git_read_arguments`). Under bubblewrap the fresh CODEX_HOME carries
+    # no user MCP configuration. None (the default) launches as before.
+    git_read: GitReadEndpoint | None = None
 
     def __post_init__(self) -> None:
         if self.development is not None and not isinstance(self.development, DevelopmentPlan):
             raise ValueError("Codex CLI development must be a resolved DevelopmentPlan")
+        if self.git_read is not None and not isinstance(self.git_read, GitReadEndpoint):
+            raise ValueError("Codex CLI git_read must be a GitReadEndpoint")
         for name, value in (
             ("model", self.model),
             ("reasoning_effort", self.reasoning_effort),
@@ -527,9 +556,33 @@ class CodexCliAdapter:
             self.executable, "--ask-for-approval", "never", "exec", "--ephemeral", "--json",
             "--color", "never", "--sandbox", native_sandbox(mode), "--model", self.model,
             "-c", f'model_reasoning_effort="{self.reasoning_effort}"',
-            "-c", "sandbox_workspace_write.network_access=true", "--cd", str(request.repository.resolve()),
+            "-c", "sandbox_workspace_write.network_access=true", *self.git_read_arguments(),
+            "--cd", str(request.repository.resolve()),
             "--output-schema", str(schema), "--output-last-message", str(result), "-",
         )
+
+    def git_read_arguments(self) -> tuple[str, ...]:
+        """The ``-c mcp_servers.<server>.*`` registration of the Git read
+        endpoint, empty without one: the relay as the stdio server, exactly
+        the active tools, ``required=true`` so a server that cannot start
+        fails ``codex exec`` before the model runs (observed in OP-4a), and
+        both provider timeouts. Values are TOML (`_toml_string`)."""
+        endpoint = self.git_read
+        if endpoint is None:
+            return ()
+        prefix = f"mcp_servers.{endpoint.server}"
+        settings = (
+            ("command", _toml_string(endpoint.command)),
+            ("args", _toml_array(endpoint.args)),
+            ("enabled_tools", _toml_array(endpoint.tools)),
+            ("required", "true"),
+            ("startup_timeout_sec", str(endpoint.timeout_seconds)),
+            ("tool_timeout_sec", str(endpoint.timeout_seconds)),
+        )
+        arguments: list[str] = []
+        for key, value in settings:
+            arguments += ["-c", f"{prefix}.{key}={value}"]
+        return tuple(arguments)
 
     def execute(self, request: AgentExecutionRequest) -> AgentExecutionOutcome:
         if request.result_contract != ROUTING_RESULT_ENVELOPE_CONTRACT:

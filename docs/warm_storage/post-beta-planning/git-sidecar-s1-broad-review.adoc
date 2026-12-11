@@ -1,0 +1,666 @@
+= Git Read MCP Sidecar S1 (the Git read core): independent broad review
+:toc:
+:toclevels: 2
+
+This record holds every independent broad-review pass over the S1 candidate of
+link:../../backlog/FTR-WFC-GIT-READ-MCP-SIDECAR.adoc[FTR-WFC-GIT-READ-MCP-SIDECAR]
+(`WI-GIT-READ-S1-001`, the Git read core `git_read.py`). Later passes are
+added above earlier ones. Earlier passes stay unedited, except that the
+`(current)` marker moves to the newest pass.
+
+[[pass-h011]]
+== Pass H011 -- `RUN-04eb1caeb7…` (current)
+
+Status:: *CHANGES REQUIRED.* One new blocking Finding (<<h011-b1>>). The
+revision grammar admits a `tag:` name that holds a lone UTF-16 surrogate.
+Such a name cannot be passed to a process, so `GitReader.call` raises instead
+of refusing. `H009`'s correction of `F003` holds, and `F001`, `F002` and
+`F003` stay resolved. The security claims of <<pass-h002>>, <<pass-h005>> and
+<<pass-h008>> were re-traced against `1f0b504c` and still hold. The defect
+fails closed: no Git process starts.
+WorkItem:: `WI-GIT-READ-S1-001`
+Run / Hop:: `RUN-04eb1caeb7a948319c334eca0b2e4f5b` / `H011` (renewed
+`broad_review`, independent reviewer, gate, blocking-only,
+`finding_authority: resolve`). The projected Finding state is `F001`
+(resolved by `H004`), `F002` (resolved by `H007`) and `F003` (resolved by
+`H010`).
+Invocation:: `INV-7dcb45d5f6c741e3afe6d55352ea8b2e`.
+Reviewed product:: the whole S1 candidate at `1f0b504c` against the
+commission base `806c744e`. This covers the implementation `0c788b3f` and the
+corrections `59571e7a`, `89833d1f` and `e7c858b4`. `git_read.py` was read in
+full, and every request field was traced from `_validated` to the argument
+vector. The review also covered the `e7c858b4` diff with its tests, the
+technical-model section `#git-read-core` and the FTR's S1 entry.
+Evidence:: The Coordinator-trusted `lint`, `docs-render` and `task-check`
+gates passed for `1f0b504c` (Coordinator projection). This pass claims no
+test result of its own. Running Python needs an approval that this session
+cannot give, so the probe of <<h011-b1>> could not run, and the Finding rests
+on a line-by-line trace. Two read-only `git show -s -z` probes on this
+repository confirmed the record framing used in <<h011-f003>>: each record
+ends with a NUL after the body.
+
+[[h011-f003]]
+=== The correction of `F003` (`e7c858b4`)
+
+`_tags` now returns the cut flag. `list_tags` marks the last complete page
+`truncated`, keeps `total_tags` null and an advancing `next_offset` while
+the listing is cut. The existing `_answer` guard refuses an offset past the
+complete tags. `_resolve_tag` refuses `output_truncated` for a tag missing
+from a cut listing.
+
+`_COMMIT_HEAD_FORMAT` is `_COMMIT_FORMAT` without `%b`, so it still yields
+ten NUL-separated tokens per record, as `_parse_commits` expects. A metadata
+listing cut inside a subject leaves that record unparsed, which maps it to
+null. The answer then says `truncated`. The new unit and integration tests
+fail without the change. The correction adds no process start, argument
+source, limit or view.
+
+`show_commit` was checked for the same defect class, and it does not have
+it. Its header passes no cut flag to `_answer`, and a header cut inside the
+body parses as one record with a shortened body (ten tokens). However, such a
+body is close to 1 MiB, so the record alone always exceeds the 32,000-unit
+answer cap, and `_answer` refuses `output_truncated`. A header cut before
+the body is refused `git_failed` ("no commit record"). The H008 observation
+that this commit is "refused `output_truncated`" in `show_commit` holds, but
+only through the answer cap.
+
+[[h011-findings]]
+=== Findings
+
+[[h011-b1]]
+==== B1 (blocking): a tag name with a lone surrogate passes the grammar and makes `call` raise
+
+What the slice binds::
++
+* GR-11, an S1 invariant (FTR `Invariants:: GR-1, GR-3, GR-4 to GR-7, GR-10,
+  GR-11, GR-18`): "Every request is validated completely".
+* The technical model `#git-read-core`: "`GitReader.call(tool, arguments)`
+  never raises for request content".
+* `GitReader.call`'s docstring: "Never raises for any request content
+  (GR-11)".
+* The design's revision grammar: nothing outside it reaches Git.
+
+What the code does::
+`tag_name_error` (`git_read.py:410-425`) measures the name with
+`encode('utf-8', 'surrogatepass')` (line 416) and refuses no surrogate.
+By contrast, `path_error` (lines 450-453) encodes strictly and refuses
+invalid UTF-8. A JSON request can carry `"\ud800"`, and Python's `json`
+decodes it to a lone surrogate, so `{"revision": "tag:\ud800"}` (or
+`exclude`, `from`, `to`) passes `_validated`. `_resolve_tag` then passes
+`refs/tags/\ud800` to `_run_git`. `subprocess.Popen` converts each argument
+with `os.fsencode` (UTF-8 with `surrogateescape`). That conversion cannot
+encode U+D800 to U+DC7F or U+DD00 to U+DFFF, and raises
+`UnicodeEncodeError`, a `ValueError`, before any fork.
++
+`_run_git` catches only `OSError` (lines 290-298), and `call` catches only
+`_Refused` (lines 702-704). The exception therefore leaves `GitReader.call`.
+The call has already been counted, no refusal is returned, and the status
+pipe's read end is never closed: one descriptor leaks per such call. Over
+the 1,000-call budget, that is close to a common 1,024 soft limit for open
+descriptors. The parametrized test
+`test_tag_grammar_never_admits_what_git_refuses` cannot show the defect,
+because its own `subprocess.run` with such a name would raise in the same
+way.
+
+Cost::
+Agent-controlled request content breaks the documented contract that S2
+builds on. It is neither validated nor refused by name: no stable reason
+code and no bounded message. Instead, an exception surfaces at the process
+boundary, and a descriptor leaks.
++
+This is not a confinement breach. The error occurs before `fork`, so no Git
+process runs, confined or not. It is blocking because it contradicts an
+explicit S1 invariant on the untrusted-input boundary, together with the
+slice's own technical model.
+
+Simpler correction::
+No new code path, limit or reason code. In `tag_name_error`, encode the name
+strictly, as `path_error` does: `try: size = len(name.encode('utf-8'))
+except UnicodeEncodeError: return 'a tag name must be valid UTF-8'`. The
+name is then refused `invalid_revision` before any Git call.
++
+Add a test that fails without the change: `revision_error('tag:\ud800')` is
+not None, and `reader.call('log', {'revision': 'tag:\ud800'})` over the fake
+reader is a `GitReadRefusal` with `invalid_revision` and no recorded Git
+call. This can be a new case of `test_refused_revision_forms` and
+`test_refused_revision_forms_reach_no_git_and_create_no_file`.
+
+[[h011-trace]]
+=== Security trace (re-verified at `1f0b504c`)
+
+`e7c858b4` changes `git_read.py` only in the tag and blame logic above. The
+`execution_boundary.py` diff against `806c744e` is still only the additive
+public `system_view_args()` wrapper. Every point of <<h002-trace>> holds, as
+re-traced in <<h005-trace>> and <<h008-trace>>:
+
+* `subprocess.Popen` occurs only in `_run_git`, always behind `bwrap`.
+* Fail closed: no retry and no fallback. The defect of <<h011-b1>> also
+  ends before `fork`.
+* The view binds only the common directory, read-only, with no network.
+* The `-c` overrides and flags close every route by which configuration
+  could run a program.
+* No write, no fetch and no worktree or index read.
+* The ancestry authorization, provenance and the central typed `LIMITS` are
+  unchanged.
+* The grammars are unchanged, apart from <<h011-b1>>.
+* The agent view's vector is unchanged.
+
+Every other request field reaching the vector was traced and has a closed
+type or a strictly encoded grammar:
+
+* the `paths` and `path` fields;
+* `format`, which is a choice;
+* the integers, which are bounded;
+* hexadecimal revisions, which are ASCII.
+
+[[h011-observations]]
+=== Non-blocking observations (for the maintainer; no Finding)
+
+* The observations of <<h002-observations>>, <<h005-observations>> and
+  <<h008-observations>> stand.
+* `show_commit` refuses a header cut inside the subject as `git_failed` ("no
+  commit record"), not `output_truncated`. A subject above 1 MiB is
+  implausible, and the call is refused either way.
+* A `list_tags` or `list_tree` page in the middle of a cut listing answers
+  `truncated: false` with a null total. This is the recorded design, under
+  which `truncated` refers to the page.
+
+[[pass-h008]]
+== Pass H008 -- `RUN-04eb1caeb7…`
+
+Status:: *CHANGES REQUIRED.* One new blocking Finding (<<h008-b1>>): when
+the 1 MiB raw-output limit cuts its Git output, `list_tags` answers as if
+the list were complete (`truncated: false`, a wrong `total_tags`, no
+`next_offset`). `blame` loses commit metadata in the same way. `H006`'s
+correction of `F002` holds. `F001` and `F002` stay resolved. The security
+claims of <<pass-h002>> and <<pass-h005>> were re-traced against `b4e85a40`
+and still hold.
+WorkItem:: `WI-GIT-READ-S1-001`
+Run / Hop:: `RUN-04eb1caeb7a948319c334eca0b2e4f5b` / `H008` (renewed
+`broad_review`, independent reviewer, gate, blocking-only,
+`finding_authority: resolve`). The projected Finding state is `F001`
+(resolved by `H004`) and `F002` (resolved by `H007`).
+Invocation:: `INV-29e2c696065f483d9c7ca0796604123c`.
+Reviewed product:: the whole S1 candidate at `b4e85a40` against the
+commission base `806c744e`. This covers the implementation `0c788b3f` and the
+corrections `59571e7a` and `89833d1f`. `git_read.py` was read in full, and
+each tool was traced for how it handles the raw-output limit. The review
+also covered the `execution_boundary.py` diff, the unit and integration
+tests that `89833d1f` added, the technical-model section `#git-read-core`
+and the FTR's S1 entry.
+Evidence:: The Coordinator-trusted `lint`, `docs-render` and `task-check`
+gates passed for `b4e85a40` (Coordinator projection). This pass claims no
+test result of its own. Its exploratory probe could not run, because running
+Python needs an approval that this session cannot give. The probe would have
+called `list_tags` over a faked `_run_git` with raw-truncated `for-each-ref`
+output. The Finding therefore rests on a line-by-line trace of the code.
+
+[[h008-f002]]
+=== The correction of `F002` (`89833d1f`)
+
+The one added guard in `_answer` (`truncated and total == 0` refuses
+`output_truncated`) was traced against every caller. It fires only when the
+raw output was cut before the first requested record. A complete empty
+result and the binary and symlink answers pass `truncated=False` and still
+answer. A page with at least one record is untouched, so its hint advances.
+The three cases of <<h005-b1>> are refused, and tests cover them that fail
+without the guard. The correction adds no process start, argument, limit or
+view.
+
+[[h008-findings]]
+=== Findings
+
+[[h008-b1]]
+==== B1 (blocking): a raw-output cut is not reported by `list_tags` and `blame`
+
+What the slice binds::
++
+* The FTR's invariant 6 (GR-7), which the task makes binding: "A truncated
+  answer says it was truncated."
+* The design's limits row "Raw Git output read per call, 1 MiB": "Git's
+  process group is killed on overflow; the answer is truncated."
+* The FTR's S1 fact: a process stopped at that limit "contributes its
+  complete records, marked `truncated`".
++
+`diff`, `log`, `show_commit`, `read_file`, `list_tree` and `blame`'s own
+lines pass `stdout_truncated` on to `_answer`. Two Git calls do not.
+list_tags (`git_read.py:747-762`, `1083-1093`):: `_tags` runs `for-each-ref
+--merged` through `_checked`. A process killed at the raw limit is not
+`_failed` (`_failed` excludes `stdout_truncated`), and `_complete_lines`
+drops the cut record. `_tags` then returns only the tag list, without the
+truncation flag. `_tool_list_tags` calls `_answer` without `truncated`.
+Traced result: the answer is `truncated: false`, `total_tags` equals the
+number of tags in the cut listing, and on the last page `next_offset` is
+`null`. The answer states a complete, smaller tag list. The agent has no
+signal that tags are missing, and paging cannot reach them. One record is
+about 70 bytes for a lightweight tag and about 115 bytes for an annotated tag
+(sha1). The cut is therefore reached at roughly 9,000 to 15,000 reachable
+tags, as in repositories that tag every build or nightly release.
+`tag:<name>` resolution is not affected, because its pattern names the one
+tag.
+blame metadata (`git_read.py:1067-1081`):: The author and subject come from
+one `log --no-walk` over up to 200 commit IDs. `_COMMIT_FORMAT` includes the
+body (`%b`) even though `blame` uses none of it. When that output reaches
+1 MiB, the commits after the cut map to `null` in `commits`. That needs
+bodies averaging above about 5 KiB, or one body above 1 MiB. The answer still
+passes only `blame`'s own `stdout_truncated`, so it says `truncated: false`.
+Cost:: A false completeness statement in an answer that an agent uses as
+evidence ("the history has exactly these tags"). This contradicts an
+explicit FTR invariant and the design's limit behaviour. TI-6 covers no tag
+listing above the raw limit, and the integration test at
+`test_git_read_bwrap.py:554` only calls `list_tags` without asserting its
+bound.
+Simpler correction:: No new limit, code or execution path.
++
+* `list_tags`: let `_tags` also return `stdout_truncated` (or let
+  `_tool_list_tags` call `for-each-ref` itself). Then pass it as `list_tree`
+  does: `truncated=cut and offset + len(page) >= len(tags)`, `total_tags`
+  `null` when cut, and `next_offset` advancing while the listing is cut.
+  At an offset past the complete tags, the existing `_answer` guard refuses
+  `output_truncated`.
+* `blame`: either pass `truncated=result.stdout_truncated or
+  info.stdout_truncated`, or drop the unused body from the metadata
+  format so that the call stays far below the limit.
++
+Add tests that fail without the change: a unit test over a faked `_run_git`
+whose `for-each-ref` output is cut (`truncated: true`, `total_tags` `null`),
+or a real-Git test under a lowered `raw_output_bytes` as in the `list_tree`
+case of `89833d1f`.
+
+[[h008-trace]]
+=== Security trace (re-verified at `b4e85a40`)
+
+`89833d1f` changes `git_read.py` only by the guard in `_answer` (8 lines).
+The `execution_boundary.py` diff against `806c744e` is still only the additive
+public `system_view_args()` wrapper. Every point of <<h002-trace>>, as
+re-traced in <<h005-trace>>, holds:
+
+* `subprocess.Popen` is used only in `_run_git`, always behind `bwrap`.
+* Fail closed: no retry and no fallback.
+* The view binds only the common directory, read-only, with no network.
+* The `-c` overrides and flags close every route by which configuration
+  could run a program.
+* No write, no fetch and no worktree or index read.
+* The grammars, the ancestry authorization, provenance and the central
+  typed `LIMITS` are unchanged.
+* The agent view's vector is unchanged.
+
+[[h008-observations]]
+=== Non-blocking observations (for the maintainer; no Finding)
+
+* The observations of <<h002-observations>> and <<h005-observations>> stand.
+* `log` without `include_body` still reads the body, because it is part of
+  `_COMMIT_FORMAT`. A commit body above 1 MiB therefore makes that commit
+  unreadable through `log` and `show_commit` (refused `output_truncated`),
+  even when no body was asked for. The refusal is named and the paging
+  around it advances, so this is documented behaviour, not a defect. Leaving
+  `%b` out unless `include_body` is set would remove it.
+* `log` pops the last parsed record whenever the output was cut. With
+  `include_paths`, a complete first record followed by a header cut inside
+  the 1 MiB is therefore refused rather than answered. This is conservative
+  and named.
+
+[[pass-h005]]
+== Pass H005 -- `RUN-04eb1caeb7…`
+
+Status:: *CHANGES REQUIRED.* One new blocking Finding (<<h005-b1>>). It is a
+residual of the defect class of `F001`: the paging hint repeats the request.
+`F001`'s correction closed the answer-cap path, but the 1 MiB raw-output path
+still answers an empty page whose paging hint repeats the request. `F001`
+itself stays resolved for the path it named. This pass has no authority to
+reopen it, so the residual is proposed as a new Finding. The security claims
+of <<pass-h002>> were re-traced against `1561a5c6` and still hold.
+WorkItem:: `WI-GIT-READ-S1-001`
+Run / Hop:: `RUN-04eb1caeb7a948319c334eca0b2e4f5b` / `H005` (renewed
+`broad_review`, independent reviewer, gate, blocking-only,
+`finding_authority: resolve`). The projected Finding state is `F001`
+(resolved by `H004`).
+Invocation:: `INV-d9544010d7f44e7ca27726cfcdf9df76`.
+Reviewed product:: the whole S1 candidate at `1561a5c6` against the
+commission base `806c744e`:
++
+* the original implementation `0c788b3f`;
+* the correction `59571e7a`;
+* `git_read.py` (read in full), the public `system_view_args()` and its golden
+  test, the package-boundary test, the unit and integration test modules, the
+  technical-model section `#git-read-core` and the FTR's S1 entry.
++
+Reviewed against AC-S1-1 to AC-S1-13, the design and the plan's test matrix.
+Evidence:: The Coordinator-trusted `lint`, `docs-render` and `task-check`
+gates passed for `1561a5c6` (Coordinator projection). This pass claims no
+test result of its own. Its exploratory probe, which fakes the Git output
+over `_run_git` to show the three empty pages below, could not run: running
+Python needs an approval that this session cannot give. The Finding therefore
+rests on a line-by-line trace of the code.
+
+[[h005-findings]]
+=== Findings
+
+[[h005-b1]]
+==== B1 (blocking): output beyond the raw-output limit still yields an empty page whose hint repeats the request
+
+What the slice documents::
++
+* The technical model `#git-read-core` (as corrected in `59571e7a`): "An
+  answer that cannot hold even its first record refuses `output_truncated`
+  instead of answering an empty page whose paging hint would repeat the
+  request."
+* The FTR's S1 facts: a process stopped at the 1 MiB raw-output limit
+  "contributes its complete records", and a line of a blob beyond that limit
+  "is refused `output_truncated`".
++
+`F001`'s correction added the refusal only inside `_answer`, which handles a
+first record that exceeds the 32,000-unit *answer* cap. When the first
+requested record is not among the complete records of the 1 MiB *raw* output,
+the tool passes `total == 0`. `text(0)` fits, so `_answer` returns the empty
+frame, and its paging hint equals the request. Traced at `1561a5c6`:
+read_file, first line above 1 MiB (`git_read.py:976-996`):: Examples are a
+minified bundle or a single-line source map above 1 MiB. `cat-file` is cut at
+1 MiB and the only, incomplete line is popped (`lines == []`). The
+out-of-range guard `start > max(1, len(lines))` is `1 > 1`, which is false, so
+nothing is refused. `selected == []` and `complete` is false. The answer has
+`line_count: 0`, `content: ''`, `truncated: true` and `next_start_line: 1`,
+which equals the requested `start_line`. This is `F001`'s own traced example
+(the minified JavaScript line), still reproduced for lines above 1 MiB rather
+than 32,000 characters. The guard refuses such a line only when `start_line`
+is above 1.
+list_tree past the raw window (`git_read.py:1016-1035`):: An example is
+`recursive: true` on a repository whose listing exceeds 1 MiB. At roughly 100
+to 250 bytes per record, that is some thousands of entries. Let `N` be the
+number of complete entries in the raw output. Following the hints leads to
+`offset == N`. There `page == []` and `more` is true because the listing is
+incomplete, so the answer is `entries: []`, `truncated: true` and
+`next_offset == offset`.
+log, one commit record above 1 MiB (`git_read.py:901-912`):: An example is
+`include_paths: true` on a mass change (a vendoring or reformatting commit
+that touches tens of thousands of paths), or a body above 1 MiB. The cut
+record is popped (`commits == []`) and `more` is true because of
+`stdout_truncated`. The answer is `commits: []` with `next_skip == skip`.
+Following `next_skip` from an earlier page leads straight to it.
+Cost:: The cost is the same as `F001`'s. An agent that follows the hint repeats
+the identical call until the per-Hop budget of 1,000 calls is spent, and no
+reason is named. The code contradicts the slice's own technical model and FTR
+text. `F001`'s correction states that such an answer is "never answered as an
+empty page", and the focused review relied on that statement. TI-6 and the
+`F001` tests miss the case. `big.txt` has short lines, and the oversized line
+of the new test is about 40,000 characters, far below 1 MiB. No list_tree or
+log fixture exceeds the raw limit before its requested window.
+Simpler correction:: Add one central rule in `_answer`: when `total == 0` and
+`truncated` is true, raise the existing `_Refused(OUTPUT_TRUNCATED, …)`. In
+that case the raw output was cut before the first record that was asked for.
+Traced against every caller, the rule fires only in the three cases above,
+plus a `diff`, `show_commit` or `blame` whose first record alone exceeds 1 MiB,
+where a refusal is also correct:
++
+* A complete empty result is not affected: `skip`/`offset` beyond the end,
+  an empty blob or an empty diff all have `truncated` false.
+* Binary and symlink answers are not affected, because they pass `truncated`
+  false.
++
+Alternatively, use tool-local guards in `read_file` (`start > len(lines)` when
+the output is truncated, dropping the `max(1, …)` exemption), `list_tree` and
+`log`. Either way the change adds no new limit, refusal code or execution
+path. Add tests that fail without it:
++
+* a unit test of `_answer`, or of the tools over a faked `_run_git`, with
+  `total == 0` and `truncated`;
+* at least a `read_file` of a single-line blob above 1 MiB with the real Git,
+  refused `output_truncated`.
++
+A tool-specific message may name how to narrow the request: a `path` for
+`list_tree`, `include_paths: false` or `paths` for `log`.
+
+[[h005-trace]]
+=== Security trace (re-verified at `1561a5c6`)
+
+The trace of <<h002-trace>> was repeated against the current code, not taken
+over. Every point holds:
+
+* *One process start.* `subprocess.Popen` occurs only in `_run_git`, and its
+  vector starts with `bwrap`. The start checks reach Git only through
+  `_start_git` → `_run_git`. `_check_call_log` and `_check_alternates` are
+  host-side `lstat`/`open`/`read` checks without a write.
+* *Fail closed.* There is no retry and no fallback. A `Popen` error, a missing
+  `"child-pid"` report or a `bwrap:` diagnostic refuses
+  `confinement_unavailable`. A `bwrap` setup failure ends before `git` is
+  executed, so the classification decides only the reason code, never whether
+  Git ran unconfined.
+* *View and arguments.* The view adds `--unshare-net --unshare-ipc` to the
+  generated system view (with `--unshare-pid --new-session`). The only
+  repository bind is the read-only `--ro-bind` of the common directory. The
+  vector also has `--tmpfs /tmp --remount-ro /`, explicit `--git-dir`,
+  `--work-tree=/tmp` (which outranks a configured `core.worktree`),
+  `GIT_INDEX_FILE` naming an absent file, and the composed environment.
+* *No configured program and no worktree or index read.* The `-c` overrides,
+  `--no-pager`, `--no-ext-diff`, `--no-textconv`, `--no-show-signature`,
+  `--no-mailmap`, `--no-ignore-revs-file`, `--no-lazy-fetch` and
+  `--no-replace-objects` are unchanged. No subcommand checks out, filters,
+  fetches or reads the index.
+* *Grammars, authorization, provenance and limits* are unchanged from
+  <<h002-trace>>.
+* *Agent view.* The `execution_boundary.py` diff is the additive public
+  wrapper only, and the golden test pins it.
+
+[[h005-observations]]
+=== Non-blocking observations (for the maintainer; no Finding)
+
+* The observations of <<h002-observations>> and of the focused review's
+  `#h004-observations` stand.
+* The FTR's S1 status still says "the focused review is pending", although
+  `H004` has run. The correction Hop can bring it up to date with B1.
+* `info/grafts` was not traced. Its interaction with `--no-replace-objects`
+  in the `merge-base --is-ancestor` authorization was not verified here, and
+  no test covers it. The repository's Git directory is not writable from the
+  agent view, so this is noted for completeness, not as a Finding.
+
+[[pass-h002]]
+== Pass H002 -- `RUN-04eb1caeb7…`
+
+Status:: *CHANGES REQUIRED.* One blocking Finding (<<h002-b1>>). The
+security claims hold against the code as traced:
+
+* no program from repository configuration can run;
+* no write and no network;
+* no worktree or index read;
+* no unconfined path, and exactly one process start;
+* the limits are central and typed, with no configuration surface;
+* the grammars refuse what they must;
+* every answer carries provenance;
+* the agent view's `bwrap` vector is unchanged.
+
+The blocking defect is functional: a paged answer whose first record alone
+exceeds the answer cap is not refused as the technical model states. It comes
+back as an empty `truncated: true` page whose paging hint does not advance.
+WorkItem:: `WI-GIT-READ-S1-001`
+Run / Hop:: `RUN-04eb1caeb7a948319c334eca0b2e4f5b` / `H002` (`broad_review`,
+independent reviewer, gate, blocking-only, `finding_authority: resolve`). No
+Finding was projected into this Run. This pass proposes one new Finding.
+Invocation:: `INV-53adbbd2b9d943e3ad1c652f07ed2598`.
+Reviewed product:: the whole S1 candidate `0c788b3f` against the commission
+base `806c744e`: `git_read.py`, the public `system_view_args()` in
+`execution_boundary.py`, `tests/unit/test_git_read_core.py`,
+`tests/integration/test_git_read_bwrap.py`, the golden and package-boundary
+tests, the technical-model section `#git-read-core`, the FTR's S1 entry and
+the `_open.adoc` card. Reviewed against:
+
+* the FTR's S1 slice (AC-S1-1 to AC-S1-13);
+* the design's "Controlled Git execution", "Input grammars", "Answer shape"
+  and "Limits" sections;
+* the plan's test matrix (TU-1, TU-2, TI-1 to TI-10).
+Evidence:: The Coordinator-trusted `lint`, `docs-render` and `task-check`
+gates run separately and are not claimed here. This review is static, with
+one exception. In the reviewer's sandbox:
++
+* `bwrap` cannot create a namespace ("No permissions to create new
+  namespace").
+* `pytest` is not installed.
+* Running Python and creating scratch repositories need an approval that this
+  session cannot give.
++
+The exception is one read-only probe, which confirms the Worker's `blame` fact
+on Git 2.47.3: `git blame --porcelain -L 1,+1 --end-of-options <full id> --
+Makefile` fails with `fatal: bad revision 'Makefile'`. No test result is
+claimed by this pass.
+
+[[h002-findings]]
+=== Findings
+
+[[h002-b1]]
+==== B1 (blocking): an oversized first record yields an empty page that does not advance
+
+Where:: `git_read.py`, `GitReader._answer`, with the paged `build` functions
+of `_tool_read_file` (`next_start_line`), `_tool_log` (`next_skip`) and
+`_tool_blame` (its `start_line` window).
+What the slice documents:: The technical model's new section says: "cut at a
+record boundary ... to at most 32,000 UTF-16 code units; a record that alone
+exceeds it refuses `output_truncated`". The design's limits table promises
+"`truncated: true`, paging hints".
+What the code does:: `_answer` refuses only when `text(0)` exceeds the cap,
+which is the frame with *zero* records. When `text(total)` does not fit but
+`text(1)` does not fit either, the search ends at `low = 0` and returns
+`text(0)` with `truncated: true`.
+Traced example:: `read_file` of a blob whose first requested line is longer
+than 32,000 characters, such as a minified JavaScript or JSON file, a lock
+file or an SVG. The answer is `line_count: 0`, `content: ''`,
+`truncated: true`, `next_start_line` equal to the requested `start_line`
+(`end = start - 1 < len(lines)`).
++
+`log` with `include_body` on a commit whose body exceeds the cap answers
+`commits: []` with `next_skip` equal to the requested `skip`. `blame` of such a
+line answers `lines: []`.
+Cost:: The paging hint returns the request unchanged. An agent that follows
+it repeats the same call until the per-Hop budget of 1,000 calls is spent. The
+line or commit cannot be read through the tool at all, and nothing names the
+reason. This contradicts the slice's own technical model, and repository
+practice requires names, errors and nearby text to state current behaviour.
+TI-6 does not catch it: its long lines (600 characters) and long subjects
+stay far below the cap per record.
+Simpler correction:: In `_answer`, when `total > 0` and not even one record
+fits (`text(1)` exceeds the cap), raise the existing
+`_Refused(OUTPUT_TRUNCATED, …)`, exactly as the technical model states.
++
+`show_commit` and `diff` are unaffected in practice, because their first
+records (changed paths bounded by the path grammar, and the `diff --git`
+header) are short.
++
+Add a test that fails without the change: for example, a `read_file` of a
+single-line blob above the cap and a `log` with `include_body` over a commit
+whose body exceeds it, each refused `output_truncated`. Alternatively, keep the
+code and correct the technical model, but then the paging hint must advance
+or be absent. A non-advancing hint is a defect either way. The refusal is the
+documented and smaller change.
+
+[[h002-trace]]
+=== Security trace (what was verified, against the code)
+
+. *One process start.* `subprocess.Popen` occurs only in `_run_git`. Its
+  argument vector always starts with the `bwrap` resolved at start; `git` is
+  never started directly. `shutil.which` resolves the executables over the
+  fixed `/usr/local/bin:/usr/bin:/bin` with `realpath`, and Git must lie under
+  a root of the generated system view. The AST test
+  `test_the_module_starts_processes_in_exactly_one_place` pins this and also
+  covers `os.exec*`, `os.spawn*`, `os.system`, `os.popen` and `os.fork`.
+. *Fail closed (MD-9).* `bwrap` reports the started child on
+  `--json-status-fd`. Without that report, or when `bwrap`'s own diagnostic
+  follows a non-zero exit, the call is refused `confinement_unavailable`. If
+  `Popen` itself fails, the same code applies. There is no `except` branch
+  that retries without `bwrap`. A missing `bwrap` refuses the start. Tested
+  with a fake `bwrap` (unit) and with a moved `.git` under the real `bwrap`
+  (integration), asserting that only `bwrap` was ever started.
+. *View.* The vector is `--die-with-parent --unshare-net --unshare-ipc`, then
+  the generated system view (which carries `--unshare-pid --new-session`),
+  then `--ro-bind <common_dir>` as the only repository bind, `--tmpfs /tmp
+  --remount-ro / --chdir /tmp`. Without the user's home directory, worktree,
+  sockets or channel bound, a program named by configuration, an
+  `include.path`, an `objects` symlink or a `blame.ignoreRevsFile` outside the
+  common directory does not exist in the view. The start refuses a common
+  directory that overlaps the view's own paths, a Git directory outside it,
+  non-canonical directories and non-empty alternates. The suite's
+  `conftest.py` keeps the pytest temporary base outside `/tmp`, so the
+  integration fixtures are not hit by the `/tmp` overlap refusal.
+. *No configured program.* Each program-running route is closed by an
+  argument, not by the view alone:
++
+* `core.fsmonitor`, `core.hooksPath` and `core.pager`: `-c` overrides;
+* the pager: `--no-pager`;
+* `diff.external` and `diff.<driver>.command`: `--no-ext-diff` on every diff
+  producer, `log --name-status` included;
+* textconv: `--no-textconv` on diff producers and `blame`;
+* `gpg.program`: `log.showSignature=false` and `--no-show-signature`;
+* lazy-fetch `upload-pack`: `--no-lazy-fetch` and `GIT_NO_LAZY_FETCH`;
+* clean, smudge and process filters: never reached, because no subcommand
+  checks out, adds or uses `cat-file --filters`;
+* aliases: unreachable, because only built-in subcommands are named.
++
+Global and system configuration, system attributes and `GIT_*` inheritance
+are excluded by the composed environment.
+. *No write, no network.* No subcommand the tools use writes. The view is
+  read-only, and TI-4 attempts `update-ref`, `config`, `hash-object -w` and
+  `tag` through the execution function. The view has its own network
+  namespace, and TI-4 shows that an `http://127.0.0.1` attempt is never
+  accepted. TI-5 shows no fetch in a `blob:none` clone.
+. *No worktree or index read (MD-5).* Every process gets
+  `--git-dir=<git_dir> --work-tree=/tmp`, the empty private tmpfs, and
+  `GIT_INDEX_FILE` names an absent file there. No tool runs `status` or any
+  worktree comparison. TI-2 asserts the bind list and `--git-dir`/
+  `--work-tree` on every recorded vector. TI-3 fingerprints the repository and
+  the worktree, including a stale stat, with a control showing that `status`
+  would have refreshed the index.
+. *Grammars.* Revisions are `HOP_BASE`, `RUN_BASELINE`, 7 to 64 lowercase hex
+  characters, or `tag:<name>` (rules checked against `git check-ref-format` in
+  a test). Hex resolves via `rev-parse --verify --quiet --end-of-options
+  <hex>^{commit}`, and the result must start with the given digits, which
+  refuses a reference named like an abbreviation and a tag object ID. Every
+  result passes `merge-base --is-ancestor` against the Hop base. A tag
+  resolves only through `for-each-ref --merged=<Hop base>`. Paths follow the
+  design's grammar, with `.git` matched case-insensitively. They always come
+  after `--`, with literal pathspecs set in both the flag and the environment.
+  All other arguments have closed types and ranges, and unknown names are
+  refused before any Git call.
+. *Authorized objects only.* Blob and tree reads go through entries listed by
+  `ls-tree` of an authorized commit. A path through a symlink or gitlink has
+  no entry, so a symlink's host target is never read. `blame` commit
+  metadata comes only for IDs that `blame` reported at an authorized commit.
+. *Limits (MD-13).* One frozen `GitReadLimits` holds the design's values. An
+  AST test rejects the design values elsewhere in the module, and there is no
+  `os.environ`, `getenv` or argument parsing. The serialized answer is capped
+  at 32,000 UTF-16 units and messages at 4,000. Raw output is capped at 1 MiB
+  and each call at 15 s; at either limit the process group is killed, and with
+  it the view's PID namespace. Per-Hop budgets apply.
+. *Agent view.* `build_argv` and the probe still call the private helper. The
+  public `system_view_args()` only returns it, and the golden test pins both
+  host layouts.
+. *Tests exercise the claims.* Hostile programs sit inside the bound common
+  directory, so they would exist in the view. They write the marker to stdout
+  and stderr, which are recorded for every Git result. A control under plain
+  `git` shows the fixtures are hostile. AC-S1-13 has one equality test per
+  tool on a reference repository, a linked worktree and a `sha256` repository.
+
+[[h002-observations]]
+=== Non-blocking observations (for the maintainer; no Finding)
+
+* *`blame` deviates from two literal requirements, with the intent kept.* The
+  resolved ID precedes `--` without `--end-of-options`, and
+  `--no-ignore-revs-file` replaces the design's `--ignore-revs-file=`. The
+  first was reproduced here on Git 2.47.3. The ID is a validated 40/64-hex
+  full ID, so it cannot be read as an option. The FTR records both facts. The
+  design's `blame` row is stale and lies outside S1's documentation scope.
+  The maintainer should take note when accepting the slice.
+* *TI-1 does not record the start's Git processes.* The `Recorder` is
+  installed after `git_read.start`, so a configured program running during
+  the start checks would not be seen by the marker scan. The host marker
+  files can never appear from inside the view, so the output scan is the only
+  real detector. Installing the recorder before `start` would close this.
+* *The hostile control covers five of seven kinds.* `pager` and
+  `fsmonitor_include` have no plain-`git` control.
+* *The integration module has no skip guard.* On a host without unprivileged
+  user and network namespaces it fails rather than skips. That fits trusted
+  evidence, but it requires the `task-check` host to run real `bwrap` with
+  `--unshare-net`.
+* *Constants outside `LIMITS`.* The 255-byte tag-name bound, the
+  8,000-character binary probe and the 200-character identity bound are
+  grammar constants rather than design limits. Leaving them outside `LIMITS`
+  is acceptable.
+* *The confinement diagnosis rests on a text prefix.* After a reported child,
+  the classification uses the `bwrap: ` prefix on stderr. It changes only the
+  reason code, never whether Git runs confined.

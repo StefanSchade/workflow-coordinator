@@ -669,7 +669,11 @@ _INJECTION = ReservedClass.INJECTION
 # (`credential_selector_entry`); `WFC_ANTHROPIC_*` is Runtime control for the
 # API-access slices of FTR-WFC-ANTHROPIC-API-ADAPTER. Matching is
 # case-sensitive, as is the environment on Linux: `anthropic_api_key` is not a
-# selector the CLI reads.
+# selector the CLI reads. The two names of `CLAUDE_GIT_READ_PROFILE` are
+# listed by name before their family: the Claude adapter assigns them itself
+# for an invocation with the Git read capability (FTR-WFC-GIT-READ-MCP-SIDECAR
+# S3, MD-10), so neither a consumer nor the operator's extra names may supply
+# or override them.
 RESERVED_ENVIRONMENT_NAMES: tuple[ReservedName, ...] = (
     ReservedName("PATH", _WFC),
     ReservedName("HOME", _WFC),
@@ -681,6 +685,8 @@ RESERVED_ENVIRONMENT_NAMES: tuple[ReservedName, ...] = (
     ReservedName("WFC_PREPARE_*", _CONTROL),
     ReservedName("WFC_WORK_AREA_*", _CONTROL),
     ReservedName("WFC_ANTHROPIC_*", _CONTROL),
+    ReservedName("CLAUDE_CODE_DISABLE_CLAUDE_MDS", ReservedClass.PROVIDER_OWNED, CLAUDE_CLI),
+    ReservedName("CLAUDE_CODE_DISABLE_AUTO_MEMORY", ReservedClass.PROVIDER_OWNED, CLAUDE_CLI),
     ReservedName("CLAUDE_CODE_*", ReservedClass.PROVIDER_OWNED, CLAUDE_CLI),
     ReservedName("ANTHROPIC_*", ReservedClass.PROVIDER_OWNED, CLAUDE_CLI),
     ReservedName("CLAUDE_CONFIG_DIR", ReservedClass.PROVIDER_OWNED, CLAUDE_CLI),
@@ -697,6 +703,17 @@ RESERVED_ENVIRONMENT_NAMES: tuple[ReservedName, ...] = (
     ReservedName("PERL5OPT", _INJECTION),
     ReservedName("RUBYOPT", _INJECTION),
     ReservedName("JAVA_TOOL_OPTIONS", _INJECTION),
+)
+
+# The environment of the Claude launch-profile variant for an invocation with
+# the Git read capability (FTR-WFC-GIT-READ-MCP-SIDECAR S3, MD-10 (a)): with
+# `--safe-mode` omitted, these documented switches keep `CLAUDE.md` files and
+# auto memory out of the Hop. Assigned by the Claude adapter only when it holds
+# a Git read endpoint; defence in depth, not the observed reason the planted
+# customizations stayed out in probe OP-6 (`--restricted` was).
+CLAUDE_GIT_READ_PROFILE: tuple[tuple[str, str], ...] = (
+    ("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "1"),
+    ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
 )
 
 # A name is credential-class when one of its ``_``-separated words is one of
@@ -870,6 +887,7 @@ def compose_environment(
     extra_names: tuple[str, ...] = (),
     development: DevelopmentPlan | None = None,
     provider_state: ProviderStateDeclaration | None = None,
+    profile: tuple[tuple[str, str], ...] = (),
 ) -> ComposedEnvironment:
     """Compose the provider process's environment; pure, and nothing from
     ``launch_environment`` passes unless named here.
@@ -899,6 +917,13 @@ def compose_environment(
     environment's own: the plan's store-selection check proved it begins
     with the declared ``path_prepend`` entries.
 
+    ``profile`` is the adapter's own fixed launch-profile assignments, today
+    only `CLAUDE_GIT_READ_PROFILE` for a Claude invocation with the Git read
+    capability (FTR-WFC-GIT-READ-MCP-SIDECAR S3, MD-10). Each name must be a
+    provider-owned reserved name of ``adapter``, so no consumer or extra name
+    can collide with it; the values are assigned after the adapter's
+    declared names. Empty -- every other launch -- changes nothing.
+
     ``launch_environment`` is only read; the result shares no mutable object
     with it. Every inadmissible input is a `ResourcePlanError`."""
     if adapter not in ADAPTER_KINDS:
@@ -908,6 +933,7 @@ def compose_environment(
     if not isinstance(launch_environment, Mapping):
         raise ResourcePlanError("the launch environment must be a mapping")
     declared = validate_adapter_environment_names(adapter, declared_names)
+    profile_assignment = _profile_assignment(adapter, profile, declared)
     state_assignment: tuple[tuple[str, str], ...] = ()
     if provider_state_required(adapter, mode, provider_state) and provider_state is not None:
         if provider_state.environment_name in declared:
@@ -954,6 +980,9 @@ def compose_environment(
         copy(name, EnvironmentSource.BASE)
     for name in declared:
         copy(name, EnvironmentSource.ADAPTER)
+    for name, value in profile_assignment:
+        environment[name] = value
+        sources.append((name, EnvironmentSource.ADAPTER))
     for name, value in state_assignment:
         environment[name] = value
         sources.append((name, EnvironmentSource.PROVIDER_STATE))
@@ -962,7 +991,7 @@ def compose_environment(
     for name, value in consumer:
         environment[name] = value
         sources.append((name, EnvironmentSource.CONSUMER))
-    assigned: tuple[tuple[str, str], ...] = state_assignment + consumer
+    assigned: tuple[tuple[str, str], ...] = profile_assignment + state_assignment + consumer
     if scratch is None:
         for name in SCRATCH_ENVIRONMENT_NAMES:
             copy(name, EnvironmentSource.SCRATCH)
@@ -975,6 +1004,31 @@ def compose_environment(
     return ComposedEnvironment(
         MappingProxyType(environment), tuple(sources),
         EnvironmentPlan(passed_names=tuple(passed), assigned=assigned))
+
+
+def _profile_assignment(
+    adapter: str, profile: object, declared: tuple[str, ...],
+) -> tuple[tuple[str, str], ...]:
+    """``profile`` if every entry is a distinct provider-owned reserved name
+    of ``adapter`` with a single-line value, not also a copied name; else a
+    `ResourcePlanError`."""
+    if not isinstance(profile, tuple):
+        raise ResourcePlanError(f"{adapter} launch-profile assignments must be a tuple")
+    seen: set[str] = set()
+    for item in profile:
+        if not (isinstance(item, tuple) and len(item) == 2 and all(isinstance(part, str) for part in item)):
+            raise ResourcePlanError(f"{adapter} launch-profile assignment is not a (name, value) pair: {item!r}")
+        name, value = item
+        entry = reserved_entry(name)
+        if (entry is None or entry.reserved_class is not ReservedClass.PROVIDER_OWNED or entry.owner != adapter
+                or credential_selector_entry(name) is not None):
+            raise ResourcePlanError(f"{adapter} may not assign {name!r} as a launch-profile variable")
+        if name in seen or name in declared:
+            raise ResourcePlanError(f"{adapter} assigns the launch-profile variable {name} twice")
+        if "\0" in value or value.splitlines() not in ([value], []):
+            raise ResourcePlanError(f"{adapter} launch-profile variable {name} must have a single-line value")
+        seen.add(name)
+    return profile
 
 
 def check_development_names(

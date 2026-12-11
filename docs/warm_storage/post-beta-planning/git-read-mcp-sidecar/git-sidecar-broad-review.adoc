@@ -1,0 +1,230 @@
+= Git Read MCP Sidecar planning -- independent broad review
+
+Independent broad review of the planning deliverables of
+`WI-GIT-SIDECAR-EXPLORE-001`, read as one product proposal, against the
+Commission's task (sections 1 to 10, the hard constraints and its Acceptance
+list), the code at the review base and the recorded decisions. This record
+changes no product code, no test, no backlog record and none of the reviewed
+deliverables.
+
+WorkItem:: `WI-GIT-SIDECAR-EXPLORE-001`
+Run:: `RUN-ffc94eb906e14a288855f415df2a53d4`
+Hop recorded here:: `H002` (broad review)
+Invocation:: `INV-a9fd7f088dc3402b9ff49cdda9d4212d`
+Review base HEAD:: `5b2aa48e39678fa36036bd09ce366f6c4512dab3`
+Under review:: `a9e7cbd1..5b2aa48e` -- one commit, eight files:
+link:exploration-dossier.adoc[the dossier], link:architecture-and-design.adoc[the design],
+link:epic-implementation-plan.adoc[the epic plan], link:maintainer-decisions.adoc[the decisions]
+(all new); link:../../../backlog/FTR-WFC-GIT-READ-MCP-SIDECAR.adoc[FTR-WFC-GIT-READ-MCP-SIDECAR]
+(revised); a cross-reference note in
+link:../../../backlog/FTR-WFC-EXECUTION-BOUNDARY-PHASE-PROFILES.adoc[Slice B];
+link:../../../backlog/_open.adoc[`_open.adoc`] and link:../../../backlog/README.adoc[`README.adoc`].
+Authority:: informative. This is a review record, not a contract. Finding
+state is owned by the Coordinator; the labels B1 to B3 (blocking) and N1 to
+N6 (non-blocking) below are labels of this record, not Finding identifiers.
+
+[[h002]]
+== Verdict -- `H002`, broad review: changes required
+
+*Changes required.* The package is thorough, its five-category labelling is
+disciplined, the code facts it cites hold (<<checks>>), and the overall shape
+-- host-side sidecar per invocation, typed tools over fixed Git CLI calls, no
+change to the agent view, the `.git` mask or trusted Git -- is well reasoned
+and proportionate. Three defects stop acceptance as an *implementation-ready*
+plan:
+
+* *B1* -- the worktree capabilities (`status`, `diff` against `WORKTREE`)
+  read the host worktree, but under `bubblewrap` a Worker's edits to file and
+  creation grants live in a staging directory until after the provider exits.
+  The headline Worker use cases UC-1 and UC-2 would be answered wrongly.
+* *B2* -- the call log is streamed on the sidecar's standard output while the
+  Coordinator is blocked in the provider call and reads it only afterwards; a
+  pipe that is not drained stalls the sidecar.
+* *B3* -- the identifiers `P-1` to `P-5` and `I-1` to `I-10` each name two
+  different things, and the FTR's acceptance criteria use both meanings in the
+  same slices.
+
+Each has a feasible correction inside the planning scope (<<blocking>>).
+
+[[blocking]]
+== Blocking findings
+
+[[b1]]
+=== B1 -- Worktree capabilities miss the Worker's own staged edits
+
+*Fact (implemented, `5b2aa48e`).* Under `bubblewrap`, a phase's writable
+*file* grants and *creation* grants are not written in the repository during
+the Hop. `execution_launcher.prepare_bubblewrap`
+(`src/workflow_coordinator/execution_launcher.py:861-884`) creates a fresh
+`mkdtemp` staging root *inside the launch*, `execution_boundary.stage` copies
+the granted files there (`execution_boundary.py:1082-1118`), `build_argv` binds
+each staged directory over the real one (`:1457-1476`), and only
+`carry_back`, called by `execution_launcher.finish` *after the confined
+process has exited* (`execution_launcher.py:887-897`,
+`execution_boundary.py:1325-1334`), copies the results into the repository.
+Only directory grants are bound writable in place. Most Commission scopes name
+files (this Hop's own scope is one file), so staging is the normal case, not
+an edge case.
+
+*The plan.* The design's `status` and `diff ... WORKTREE` run Git against the
+real worktree, bound read-only into the sidecar's Git view
+(link:architecture-and-design.adoc#git-policy[controlled Git execution]:
+`--ro-bind <worktree> <worktree>`), and `_GitReadScope` starts the sidecar
+*before* the adapter call, so it neither sees nor can know the staging root,
+which does not exist yet. The dossier names the staged views
+(`exploration-dossier.adoc:98-100`), but no document of the package draws the
+consequence; the word "staging" does not occur in the design, the plan or the
+FTR.
+
+*Consequence.* For a file or creation grant, `status` reports the file as
+unchanged (or absent) while the Worker has edited (or created) it, and `diff
+HOP_BASE WORKTREE` shows nothing -- exactly UC-1 ("enumerate my own changes
+before the CommitIntent") and UC-2 (the motivating Worker use cases), and a
+wrong answer is worse than none for a CommitIntent. None of the planned tests
+would catch it: I-8 runs in S1 without a boundary, W-3 uses a fake provider,
+and L-1 does not prescribe a file grant. The claims "no change to the provider
+port" and "the launcher is unchanged" are also untested against this, because
+a faithful worktree view needs the staging root, which today only the
+launcher knows.
+
+*Correction (one of, with the choice stated in the design, FTR and decisions):*
+
+. *Simpler, recommended for consideration:* drop the worktree capabilities
+  from the first delivery (`status`, the `WORKTREE` endpoint, the isolated
+  index copy, the `worktree_tools` flag and filter refusal, T5's worktree
+  half). The agent already reads its own current files in its view, and
+  `read_file`/`diff` at `HOP_BASE` give it the "before"; scope enforcement
+  stays with the Coordinator's post-Hop observation. This removes a whole class
+  of Git-worktree hazards from the trust model. UC-1 is then met only partly
+  and the dossier, MD-8 and the FTR must say so.
+. Or keep them and make the view faithful: specify how the sidecar obtains the
+  staging root and the staged-view layout (the seam it crosses -- launcher,
+  adapter or dispatch frame -- and whether that is a provider-port change),
+  how the Git view reproduces the agent's overlay read-only, and add a
+  deterministic test with a file grant and a creation grant, plus an L
+  scenario with a file-granted scope.
+
+[[b2]]
+=== B2 -- Call-log pipe is not drained during the provider call
+
+*The plan.* The sidecar writes `ready` *and the call-log lines* to its standard
+output (design overview, steps 2 and 6; FTR S2 scope; plan "S2 to S3"
+integration point). `_GitReadScope.execute` waits for `ready`, then *calls the
+adapter* (a blocking call for the whole Hop) and "in `finally` ... collects the
+call-log lines that arrived" (design,
+link:architecture-and-design.adoc#lifecycle[the lifecycle], steps 3 to 6). No reader of that
+pipe during the Hop is specified.
+
+*Consequence.* A Linux pipe holds 64 KiB by default. One call may carry up to
+32 paths of up to 4,096 bytes in its normalized arguments, so a single log line
+can exceed the buffer; at a few hundred bytes per line the 1,000-call budget
+exceeds it in any case. Once the buffer is full the sidecar blocks in its write,
+every further tool call hangs until the provider's tool timeout, and the record
+the design relies on is incomplete. The planned tests would not show it: P-2
+tests the process with a reading test harness, W-3 uses a fake provider with
+few calls. It also leaves a Coordinator crash without any call record, although
+the design calls `git-read.json` non-best-effort.
+
+*Correction.* Specify the drain: either the scope reads the pipe concurrently
+(a reader thread), or -- simpler, and robust against a Coordinator crash -- the
+sidecar appends the call log to a Coordinator-owned file outside the view
+(as the Coordinator itself does for `development-resources.json` and
+`work-areas.json`) and the pipe carries only `ready`. Add a test with enough
+calls to exceed a pipe buffer.
+
+[[b3]]
+=== B3 -- Colliding identifiers make acceptance criteria ambiguous
+
+* `P-1` to `P-5` are the *operator probe requests* in
+  link:exploration-dossier.adoc#probe-requests[the dossier] (P-1 `--safe-mode`,
+  P-2 Claude timeout and output size, P-3 failing server, P-4 Codex
+  `required`, P-5 protocol version) *and* the *S2 tests* in
+  link:epic-implementation-plan.adoc#tests[the plan's matrix] (P-1 MCP subset,
+  P-2 lifecycle, P-3 socket, P-4 relay, P-5 isolation). The FTR's S2 slice uses
+  both: "Prerequisites:: S1 accepted; P-5 recorded" (the probe) beside
+  "AC-S2-3 ... lifecycle properties of P-2" and "AC-S2-4 ... (P-3, P-4)" (the
+  tests); S3 needs "P-1 recorded" (the probe). The plan's property table mixes
+  "S0 P-1 to P-4" (probes) with "P-5, I-9, W-3" (tests).
+* `I-1` to `I-10` are Controlled Development Execution's *invariants* (cited as
+  "I-1 (no self-widening)", "GR-9 ... (I-6)", "GR-12 ... (I-9)") *and* the
+  *S1 integration tests*; AC-S1-8 cites "the bounds of I-6" and AC-S1-12
+  "(I-9)", the same labels GR-9 and GR-12 use for the invariants.
+
+An implementation Commission handed the S1 or S2 slice cannot tell from the
+acceptance criterion alone what has to hold. *Correction:* give the tests (or
+the probes) a distinct prefix throughout the dossier, design, plan and FTR,
+and re-check every cross-reference.
+
+[[checks]]
+== What was checked and holds
+
+Re-read at `5b2aa48e` (the base `a9e7cbd1` lines are unchanged in these files):
+
+* `.git` mask: `GIT_FILE_MASK_SOURCE = '/dev/null'` and its rationale
+  (`execution_boundary.py:134-140`), the mask after staged views
+  (`:1477-1482`), the system view with `--unshare-pid`/`--new-session` only
+  (`:1393-1407`), the provider channel bound read-only or writable
+  (`:1490-1492`), `--remount-ro /` (`:1530`).
+* Channel writability by adapter (`operator.py:1867`), per-invocation channel
+  path and refusal of a pre-existing one (`:1828`, `:1883-1889`).
+* `prior_range`/`prior_commits`/`prior_changed_paths` names only
+  (`operator.py:1301-1318`); `[diff]` slot and limits (`prompt.py:24-27`,
+  `:309-320`), its `git diff` retrieval hint (`:315`), the production caller
+  passing no diff (`vertical.py:454-461`); `base_head` is `run.current_head`
+  (`prompt.py:155`); `Run.baseline_head` (`model.py:774`).
+* Claude launch with `--restricted --safe-mode --strict-mcp-config`
+  (`claude_adapter.py:395-397`), `denyRead: ["~/"]` (`:488`); the recorded
+  CLI help text for `--safe-mode` ("MCP servers ... disabled") and
+  `--restricted` (`claude-cli-help-2.1.322.txt:195-223`). The `--safe-mode`
+  risk (P-1, MD-10) is real and correctly raised.
+* Codex `danger-full-access` under `bubblewrap` (`codex_adapter.py:146`),
+  `exec --ephemeral` (`:527`).
+* Trusted Git: `core.hooksPath` and `core.fsmonitor=false` (`git_facts.py:297`,
+  `:301`, `:330`, `:334`), `_trusted_git_environment` (`:369`), `--no-verify`
+  (`:1331`, `:1750`), `_configured_external_filters` (`:1222`),
+  `_isolated_index_copy` (`:1396`), `observe_repository` without
+  `core.fsmonitor=false` (`:612-616`).
+* Envelope pinning only when present (`frontdoor/config.py:544-548`);
+  `_WorkAreaScope` as the lifecycle precedent, raising not-started setup
+  errors inside `execute` (`operator.py:291-452`, `:1947`); the archive's
+  `CHECKOUT_ALLOW` (checkout directory, where `development-resources.json`
+  already lives) and `CHANNEL_ALLOW` with `is_file()` filtering
+  (`frontdoor/archive.py:118-148`, `:414-428`).
+* This repository has no `boundary` key (`.wfc/config.yaml`), so it runs
+  `direct`; the consumer repositories are not visible from this Hop either.
+* The side observation that the `direct` shell sandbox lists the main
+  checkout's common `.git` as writable matches this Hop's own sandbox
+  description; it is correctly recorded as outside the initiative.
+
+Assessed and sound: the V1/V2/V3/V4 comparison and the T-A to T-D transport
+comparison; the per-concern Git disposition (fsmonitor, external diff,
+textconv including its notes-ref cache write, `log.showSignature`, mailmap,
+replace refs, `--output`, `-O`, `:/` and reflog syntax, lazy fetch,
+alternates, submodules); authorization by ancestry from the Hop base rather
+than by object store; the confidentiality stance and the Slice B
+cross-reference; the single capability set for Workers and Reviewers; the
+"LLM refusal is not evidence" rule and the deterministic/empirical table;
+probe requests with exact commands; no provider CLI run, no product change,
+no file outside the declared scope; every new statement marked *proposed*.
+
+[[observations]]
+== Non-blocking observations
+
+N1:: Per-Hop call and byte budgets add state and a refusal code on top of the
+per-answer cap, the per-call timeout and the Hop timeout (T6's own residual).
+Their protective value beyond cost control for `api_key` is small; a
+correction may keep them, but should not grow them.
+N2:: MD-1 says "three implementation Commissions", MD-15 "five Commissions
+including S4"; the plan lists S1, S2, S3, S4 and a conditional S3-002.
+N3:: The FTR's slice prerequisites say "S1 accepted", "S2 accepted", while the
+plan records maintainer acceptance of S1 to S4 only after S4; state whether
+"accepted" means the slice Run's accept route or the maintainer's act.
+N4:: The `_open.adoc` card no longer mentions that the limitation is documented
+in the `0.1.0b2` release notes; the link to the failure-mode entry stays, so
+nothing is lost that the manual does not hold.
+N5:: The Git floor 2.45 for `--no-lazy-fetch` agrees with the 2.45.0 release
+notes as far as a web search shows; S1's start check should test the flag's
+presence rather than rely on the version alone if it can do so cheaply.
+N6:: Should B1 be resolved by dropping the worktree capabilities, the
+isolated-index pattern, the `worktree_tools` grant field, AC-S1-2 and part of
+I-8 fall away too; the remaining design is materially smaller.
