@@ -1,0 +1,666 @@
+= Cold Storage Retrieval: architecture options
+:toc:
+:toclevels: 2
+
+Maturity:: planning record of `WI-COLD-STORAGE-002`, base `0f74dc6f`; *proposal*, nothing decided.
+Authority:: informative. Facts and their labels come from link:exploration-dossier.adoc[the exploration dossier] (cited as "dossier" with a section); the recommended variant is designed in link:architecture-and-design.adoc[the architecture and design] and delivered by link:epic-implementation-plan.adoc[the epic plan]; the choices left to the maintainer are in link:maintainer-decisions.adoc[the maintainer decisions]. The controlling record is link:../../../backlog/FTR-WFC-COLD-STORAGE-RETRIEVAL.adoc[FTR-WFC-COLD-STORAGE-RETRIEVAL].
+
+The four labels of link:exploration-dossier.adoc#labels[the dossier] apply:
+*Proven*, *Observed*, *Assumption*, *Proposal*. Every variant and every
+rating below is a *Proposal* unless a statement carries another label.
+
+[[inputs]]
+== What the comparison starts from
+
+[[inputs-need]]
+=== The need, in one paragraph
+
+The maintainer's goal (Commission text, 2026-12-12) is to take large, rarely
+needed information stocks out of an agent's immediate context and provide them
+on demand, first for repository-internal cold storage. The dossier found
+(link:exploration-dossier.adoc#need[need]): cold material is in every view
+today and readable with the agents' own tools (*Proven*); in WFC's own
+repository a quarter to two fifths of typical documentation search hits are
+cold (*Observed (this Hop)*); the repository's own steering rule in
+`CLAUDE.md` does not reach Claude Level-0 Hops (*Observed*, OP-6 and L-1);
+WFC runs `direct`, the two other consumers run `bubblewrap` and their cold
+stocks are unknown (*Proven*, *Observed*, *Assumption*); confidentiality is
+demanded by no use case. The use cases are CS-UC-1 (steering), CS-UC-2
+(mid-Hop archaeology), CS-UC-3 (citation check), CS-UC-4 (reference
+navigation) and CS-UC-5 (curation, which must keep write access)
+(link:exploration-dossier.adoc#use-cases[use cases]).
+
+[[constraints]]
+=== Constraints every variant must meet
+
+[cols="1,5",options="header"]
+|===
+|ID |Constraint and source
+
+|X-1
+|*No silent change to the Git read sidecar or its authorization model*
+(Commission method rule). Any change to its code, launch or grant is stated
+with its regression and re-qualification cost.
+
+|X-2
+|*Provider independence:* Claude and Codex both, through the existing adapters
+(*Proven*: both are qualified for the Git sidecar, live record L-1, L-2).
+
+|X-3
+|*No confidentiality architecture* (Commission). Steering mechanisms must not
+be described as protection.
+
+|X-4
+|*Absent declaration, absent change:* a repository that declares nothing sees
+byte-identical envelopes, launches, settings and prompts (*Proven* precedent:
+GR-13 of the Git sidecar, `frontdoor/config.py:567-573`).
+
+|X-5
+|*Deterministic authorization:* what an agent may read is computed by the
+Coordinator from the pinned envelope and Run state, never from task text,
+agent output or the worktree (*Proven* precedent: I-1, GR-3).
+
+|X-6
+|*Provider result limits:* every answer below Claude's documented
+50,000-character and 25,000-token thresholds and every error text below its
+11,000-character cut (*Proven*, documented; *Observed*, OP-2b); Codex's limit
+unknown (A-14).
+
+|X-7
+|*No speculative generalisation* (Commission method rule; *Proven* precedent:
+MD-15 "no generic sidecar framework"). A generalisation needs two concrete
+present needs or is deferred with a trigger.
+
+|X-8
+|*Fits the existing process:* implementable by WFC Commissions; qualified as
+the Git sidecar was (deterministic tests, operator live qualification,
+consumer qualification).
+|===
+
+[[variants]]
+== The variants
+
+Nine variants: the three the Commission names (A, B, C), and six
+intermediates. Each is described by what it adds; all of them assume
+CS-UC-5's rule that a phase that writes cold paths keeps them in view.
+
+[[v-0]]
+=== V-0 -- Steering only
+
+A Consumer Config declaration names *cold collections* (repository paths and a
+name each). The Coordinator projects them into every declared phase's prompt
+as two or three context lines (which paths are cold, that they are provenance
+and not current authority, that they are read only when the task needs it),
+and `wfc plan` shows them. Works the same under `direct` and `bubblewrap`, for
+both providers. Retrieval stays what it is today: the agent's own file and
+search tools. Nothing is hidden, nothing new runs.
+
+[[v-m]]
+=== V-M -- View restriction only (no retrieval service)
+
+V-0, plus: under `bubblewrap`, collections declared hidden are masked in the
+agent's view (an empty read-only `tmpfs` at each collection path, the
+mechanism `execution_boundary.py:1487-1492` already uses for a directory-form
+`.git`). No new retrieval route: a Hop that needs hidden material has none,
+unless `git_read` is declared, whose `read_file` and `list_tree` reach any
+committed path at the Hop base (link:exploration-dossier.adoc#route-back[route
+back]) -- by path only, without search. Under `direct` the mask is inert.
+
+[[v-i]]
+=== V-I -- Committed index plus plain file reads
+
+V-0, plus a deterministic index of the declared collections (path, blob ID,
+title, headings with line numbers, identifiers, local links), generated by a
+new WFC command in the manner of K1 and *committed* to the repository, so that
+every view, in both modes, contains it. Agents grep the index, then read the
+documents with their own tools. Nothing is hidden; nothing runs during the
+Hop. Freshness depends on regenerating and committing the index whenever cold
+material changes, checked by a drift command.
+
+[[v-mi]]
+=== V-MI -- Mask, index and the Git sidecar as the route back
+
+V-M plus V-I's index kept *outside* the mask: the agent finds a document in
+the visible index and reads it through the Git sidecar's `read_file` at
+`HOP_BASE`. No new service; full-text search over hidden material is not
+available.
+
+[[v-g]]
+=== V-G -- Extend the Git read sidecar with collection tools
+
+V-M, plus new tools in the existing `wfc_git` server -- full-text search at
+the Hop base (`git grep` at a revision, the item MD-8 deferred), a heading
+outline and a section read -- restricted to declared collections. One server,
+one relay, one call log; no second sidecar.
+
+[[v-a]]
+=== V-A -- A second concrete sidecar, no shared code
+
+A cold-read sidecar `wfc_cold` beside the Git sidecar, with its own core,
+server, relay, dispatch-frame scope, endpoint, call log and declaration, and
+the V-M mask. "No shared code beyond what exists" is taken literally: what the
+Git sidecar's modules hard-code (socket and relay names, the confined Git
+runner's fixed input and output bounds) is *copied* and adapted, so the Git
+sidecar's files do not change at all.
+
+[[v-a2]]
+=== V-A2 -- A second concrete sidecar with selective reuse
+
+As V-A, but the cold sidecar *imports* what the Git sidecar already built to
+be service-neutral, instead of copying it: the Git-free framing functions
+(`git_read_server.py:101-321`, stated "free of Git: a later extraction is a
+move, not a rewrite"), the start checks (`git_read.start`), and the confined
+Git execution. Where reuse needs a name or a bound that is a constant today
+(the socket and relay names, the runner's standard input and output bound),
+the Git modules gain an *additive keyword parameter whose default is today's
+value*, so every Git sidecar call, argument vector, relay byte and launch stays
+identical, proven by the Git sidecar's unchanged tests. No registry, no plugin
+type, no generic endpoint or scope: two concrete scopes and two concrete
+endpoint fields side by side.
+
+[[v-b]]
+=== V-B -- Shared infrastructure for WFC-owned sidecars
+
+Extract the reusable lifecycle (one generic dispatch-frame scope), relay,
+socket, MCP server loop, provider registration (an adapter field holding a
+list of endpoints), envelope pinning and call-log writer into a shared module;
+the Git read sidecar and the cold-read sidecar become its first two users,
+each contributing a grant, tools and limits.
+
+[[v-c]]
+=== V-C -- A controlled architecture that admits external MCP services
+
+V-B, extended so that a *consumer* can declare MCP services WFC did not write:
+a server command or URL, credentials by reference, a trust class, a
+provenance contract, an availability policy, phases. WFC would start or
+connect them per invocation, pass credentials, record their use and decide
+what happens when one is down.
+
+[[criteria]]
+== The criteria, rated
+
+Scale: `++` strongly favourable, `+` favourable, `o` neutral, `-`
+unfavourable, `--` strongly unfavourable. Each rating has its reason in the
+same row.
+
+[[c-need]]
+=== 1. Actual need now
+
+[cols="1,1,6",options="header"]
+|===
+|Variant |Rating |Reason
+
+|V-0 |`++` |Answers CS-UC-1 for WFC (`direct`) and every consumer; the one
+need evidenced everywhere (steering rule not reaching Level 0; noise share).
+|V-M |`+` |Answers CS-UC-1 strongly, but only under `bubblewrap`, where no cold
+stock is known; leaves CS-UC-2 unmet without `git_read`.
+|V-I |`o` |Discovery aid (CS-UC-2, -3, -4) while material is visible, where the
+agents' own search already works; K1 already does this for WFC.
+|V-MI |`+` |CS-UC-1 and -3 under `bubblewrap`; CS-UC-2 only by title, not by
+body text.
+|V-G |`+` |Covers CS-UC-1 to -4 under `bubblewrap`.
+|V-A |`+` |Same coverage as V-G.
+|V-A2 |`+` |Same coverage as V-G.
+|V-B |`-` |Its extra over V-A2 serves no present need: there are two
+services, not a family.
+|V-C |`--` |No external service exists or is accepted; the literature
+retrieval is an outlook (<<outlook>>).
+|===
+
+[[c-effort]]
+=== 2. Implementation effort
+
+[cols="1,1,6",options="header"]
+|===
+|Variant |Rating |Reason
+
+|V-0 |`++` |One key, plan lines, context lines: the size of `git_read`'s
+declaration part of S3 (dossier, link:exploration-dossier.adoc#effort[effort]).
+|V-M |`+` |V-0 plus one grant field and one `build_argv` step with tests.
+|V-I |`+` |A generator in the manner of K1 (994 lines, partly reusable
+logic), a drift check, documentation of the consumer's duty to regenerate.
+|V-MI |`+` |V-M plus V-I.
+|V-G |`o` |New tools in a qualified core; the server, relay and adapters stay;
+but configuration of a conditional tool set into `git_read`.
+|V-A |`-` |A whole second core, server, scope and registration, partly copied
+from the Git sidecar (an estimate of 800 to 1,000 lines of transport, relay,
+scope and runner, from `git_read_server.py:101-399`, `operator.py:598-883`
+and `git_read.py:159-352`).
+|V-A2 |`o` |As V-A minus the copied transport and runner; the cold core,
+server class, scope and registrations remain.
+|V-B |`--` |V-A2's work plus an extraction across the Git sidecar's server,
+scope and both adapters, with the Git tests to be re-targeted.
+|V-C |`--` |V-B plus trust, credential, availability and provenance handling
+for code WFC did not write, with no use case to size it against.
+|===
+
+[[c-maintain]]
+=== 3. Maintainability
+
+[cols="1,1,6",options="header"]
+|===
+|Variant |Rating |Reason
+
+|V-0 |`++` |A sibling of an existing key pattern.
+|V-M |`+` |One more view rule beside the `.git` mask, guarded by goldens.
+|V-I |`-` |A committed derived file that drifts with every cold edit; a
+second derived-index tool beside K1.
+|V-MI |`-` |V-I's drift plus a cross-capability dependency (retrieval works only
+if `git_read` is declared).
+|V-G |`-` |Two authorization models in one core (ancestry for history, path
+sets for collections); the Git tool set becomes conditional.
+|V-A |`--` |Two copies of the security-relevant confined Git runner and its
+override list; a fix to one may miss the other.
+|V-A2 |`+` |One runner and one framing implementation; two concrete scopes
+whose common shape stays visible for a later extraction.
+|V-B |`o` |One shared layer, but an abstraction designed from two users; its
+generic seams must carry both until a third user validates them.
+|V-C |`-` |Long-lived compatibility with consumers' external servers.
+|===
+
+[[c-surface]]
+=== 4. Size of the public configuration surface
+
+[cols="1,1,6",options="header"]
+|===
+|Variant |Rating |Reason
+
+|V-0 |`+` |One key with collections (name, paths, excludes) and `phases`.
+|V-M |`+` |V-0 plus a per-collection `view` value.
+|V-I |`o` |V-0 plus a committed file format and a CLI command consumers run.
+|V-MI |`o` |V-M plus V-I.
+|V-G |`o` |V-M's key, and the `git_read` declaration gains a dependency on it.
+|V-A |`+` |V-M's key; nothing else (tools and limits fixed in code).
+|V-A2 |`+` |Same as V-A.
+|V-B |`o` |Tempts a generic `sidecars:` list; if resisted, same as V-A2.
+|V-C |`--` |Commands or URLs, credentials references, trust classes,
+availability policies: a new public contract.
+|===
+
+[[c-authz]]
+=== 5. Deterministic authorization
+
+[cols="1,1,6",options="header"]
+|===
+|Variant |Rating |Reason
+
+|V-0 |`++` |Nothing to authorize beyond the pinned declaration.
+|V-M |`++` |The mask is computed from the pinned declaration and the phase's
+grants (*Proven* pattern: the grant is a Coordinator value,
+`execution_boundary` validates it).
+|V-I |`o` |Nothing authorized at run time, but the index is agent-writable
+repository content when cold paths are in scope.
+|V-MI |`+` |V-M; reads go through the Git sidecar's ancestry rule.
+|V-G |`o` |Deterministic, but one grant now mixes ancestry and collection
+paths.
+|V-A |`++` |A collection grant computed from the envelope and Run state; closed
+grammars.
+|V-A2 |`++` |Same as V-A.
+|V-B |`+` |Same per service, provided the shared layer never computes grants.
+|V-C |`-` |External services decide their own answers; WFC can only authorize
+whether the service is reachable.
+|===
+
+[[c-trust]]
+=== 6. Trust boundaries
+
+[cols="1,1,6",options="header"]
+|===
+|Variant |Rating |Reason
+
+|V-0 |`++` |None added.
+|V-M |`++` |None added; the view only shrinks.
+|V-I |`+` |None added at run time.
+|V-MI |`+` |Only the Git sidecar's existing boundaries.
+|V-G |`o` |The qualified Git component gains new input grammars (search text).
+|V-A |`o` |One new trusted host process per invocation, built like the Git one.
+|V-A2 |`+` |As V-A, but its Git execution is the already-confined, already-tested
+runner, not a second implementation.
+|V-B |`o` |As V-A2, plus a shared layer whose mistakes affect both services.
+|V-C |`--` |External code and remote services outside every WFC boundary;
+queries leave the host.
+|===
+
+[[c-providers]]
+=== 7. Provider independence (Claude and Codex)
+
+[cols="1,1,6",options="header"]
+|===
+|Variant |Rating |Reason
+
+|V-0 |`++` |Prompt lines only; no launch change.
+|V-M |`++` |The view is the same for both providers.
+|V-I |`++` |Plain files.
+|V-MI |`+` |Inherits the Git sidecar's per-provider registration.
+|V-G |`+` |Same registration; more tools.
+|V-A |`+` |A second registration per provider; two MCP servers in one
+invocation not yet observed (*Assumption* CA-2 of the design).
+|V-A2 |`+` |Same as V-A.
+|V-B |`+` |Same as V-A.
+|V-C |`o` |Remote transports, provider-specific authentication fields
+(*Proven*: Codex has `bearer_token_env_var`, `http_headers`; dossier of the
+Git package).
+|===
+
+[[c-qualification]]
+=== 8. Qualification effort
+
+[cols="1,1,6",options="header"]
+|===
+|Variant |Rating |Reason
+
+|V-0 |`++` |Unit tests and one live observation that the lines appear.
+|V-M |`+` |Real-`bwrap` tests; a short live check per provider.
+|V-I |`+` |Deterministic tests of the generator and drift check.
+|V-MI |`+` |V-M plus V-I; the Git sidecar is already qualified.
+|V-G |`-` |Re-qualification of the Git sidecar (its live scenarios were run
+with eight tools).
+|V-A |`o` |A live and consumer qualification like the Git one, smaller where
+the transport is known to work.
+|V-A2 |`o` |Same as V-A.
+|V-B |`--` |Both sidecars re-qualified live after the extraction.
+|V-C |`--` |Per external service, and with its availability.
+|===
+
+[[c-speculation]]
+=== 9. Risk of speculative generalisation
+
+[cols="1,1,6",options="header"]
+|===
+|Variant |Rating |Reason
+
+|V-0 |`++` |None.
+|V-M |`+` |A narrow, declared mask; must not pre-empt Slice B's profile model
+(handled in the design).
+|V-I |`o` |A general document index format for consumers whose needs are
+unknown.
+|V-MI |`o` |As V-I.
+|V-G |`o` |Turns a Git tool set into a document service.
+|V-A |`+` |Concrete.
+|V-A2 |`+` |Concrete; reuse is by import of existing functions, not a new
+abstraction.
+|V-B |`--` |A framework from two users, against MD-15's precedent.
+|V-C |`--` |An external-service contract designed from a hypothetical service.
+|===
+
+[[c-git]]
+=== 10. Impact on the qualified Git sidecar
+
+[cols="1,1,6",options="header"]
+|===
+|Variant |Rating |Reason
+
+|V-0 |`++` |None.
+|V-M |`++` |None to the sidecar; under `bubblewrap` its `read_file` simply
+becomes the path route to hidden material.
+|V-I |`++` |None.
+|V-MI |`++` |None; it is used, not changed.
+|V-G |`--` |New tools, grammars and configuration in the qualified core and
+server; live re-qualification.
+|V-A |`++` |None by construction (copies).
+|V-A2 |`+` |Additive, default-preserving keyword parameters in two modules,
+a second adapter field beside `git_read`; every Git-only argument vector,
+relay byte and launch unchanged and pinned by the existing goldens and tests;
+no live re-qualification of the Git sidecar alone, one combined scenario.
+|V-B |`--` |The Git sidecar's scope, server and adapter fields move into a
+shared layer; full regression and live re-qualification.
+|V-C |`--` |As V-B, plus a changed provider registration model.
+|===
+
+[[summary-matrix]]
+=== Summary matrix
+
+[cols="3,1,1,1,1,1,1,1,1,1",options="header"]
+|===
+|Criterion |V-0 |V-M |V-I |V-MI |V-G |V-A |V-A2 |V-B |V-C
+
+|1 Need now |`++` |`+` |`o` |`+` |`+` |`+` |`+` |`-` |`--`
+|2 Effort |`++` |`+` |`+` |`+` |`o` |`-` |`o` |`--` |`--`
+|3 Maintainability |`++` |`+` |`-` |`-` |`-` |`--` |`+` |`o` |`-`
+|4 Config surface |`+` |`+` |`o` |`o` |`o` |`+` |`+` |`o` |`--`
+|5 Deterministic authorization |`++` |`++` |`o` |`+` |`o` |`++` |`++` |`+` |`-`
+|6 Trust boundaries |`++` |`++` |`+` |`+` |`o` |`o` |`+` |`o` |`--`
+|7 Provider independence |`++` |`++` |`++` |`+` |`+` |`+` |`+` |`+` |`o`
+|8 Qualification effort |`++` |`+` |`+` |`+` |`-` |`o` |`o` |`--` |`--`
+|9 Speculation risk |`++` |`+` |`o` |`o` |`o` |`+` |`+` |`--` |`--`
+|10 Git sidecar impact |`++` |`++` |`++` |`++` |`--` |`++` |`+` |`--` |`--`
+|===
+
+The matrix is not summed: criteria 1, 5 and 10 are gates for this epic
+(X-1, X-5, X-7), the others weigh within what passes them.
+
+[[coverage]]
+=== Use-case coverage
+
+[cols="1,1,1,1,1,1",options="header"]
+|===
+|Variant |CS-UC-1 steering |CS-UC-2 archaeology |CS-UC-3 citation |CS-UC-4 references |CS-UC-5 curation
+
+|V-0 |guidance |own tools |own tools |own tools |kept
+|V-M |guidance and removal (`bubblewrap`) |lost unless `git_read`, then by path only |by path with `git_read` |no |kept (overlap rule)
+|V-I |guidance |index plus own tools |index plus own tools |index |kept; index must be regenerated
+|V-MI |guidance and removal |by title via index; no body search |yes |index |kept; index must be regenerated
+|V-G, V-A, V-A2 |guidance and removal |yes (find and search) |yes (with object IDs) |outbound links and path search |kept
+|V-B, V-C |as V-A2 |as V-A2 |as V-A2 |as V-A2 |kept
+|===
+
+[[recommendation]]
+== Recommendation
+
+*Recommended: V-0 now, then V-A2 together with V-M's mask, as one epic with
+a decision gate after the first slice.* In the epic plan's terms: CS1
+delivers V-0; CS2 and CS3 deliver the cold-read sidecar of V-A2; CS4 adds the
+mask; live and consumer qualification follow
+(link:epic-implementation-plan.adoc[the plan]). V-B and V-C are not
+recommended now; their triggers are below.
+
+[[why]]
+=== Why this and not the others
+
+. *V-0 first, because it is the need evidenced everywhere.* Steering is
+  wanted in WFC's own `direct` repository and in every `bubblewrap` consumer;
+  the repository's own steering rule does not reach Claude Level-0 Hops; the
+  noise share is measured. V-0 is small, provider-neutral and changes no
+  launch. It is also the declaration every later slice reads, so nothing of
+  it is thrown away.
+. *Retrieval is only worth a service once material leaves the view.* While
+  cold material is visible, the agents' own search and read tools retrieve it
+  deterministically (*Proven*), so V-I's index or a sidecar alone would add
+  little. The stated goal -- "out of immediate context" -- needs removal under
+  `bubblewrap` (V-M), and removal needs a route back that can *search*
+  (CS-UC-2), which only V-G, V-A, V-A2 provide. V-MI's route back finds by
+  title only; archaeology questions ("where was X rejected") are body-text
+  questions (dossier, K1: identity "excludes body mentions; use full-text
+  search").
+. *V-A2 over V-G,* because V-G changes the qualified Git sidecar's tool set,
+  grammar and grant (X-1, criterion 10), mixes ancestry with path-set
+  authorization in one grant, and makes cold retrieval depend on declaring the
+  whole Git history capability. MD-8 deferred `grep` at a revision for the
+  Git sidecar on purpose; adding it for collections does not change that
+  reason for history.
+. *V-A2 over V-A,* because V-A's literal reading copies the confined Git
+  runner -- the code whose hostile-configuration overrides the Git epic spent
+  its S1 analysis and thirteen acceptance criteria on -- and two copies can
+  drift (criterion 3). The Git sidecar was built for this reuse: its
+  transport is "free of Git: a later extraction is a move, not a rewrite"
+  (`git_read_server.py:30-35`), and its design recommended exactly these four
+  shared mechanisms "should a second service be designed"
+  (link:../git-read-mcp-sidecar/architecture-and-design.adoc#cold-storage[Git
+  design, cold-storage section]). V-A2 uses that reuse without the extraction:
+  the parameters it adds have today's values as defaults, so the Git sidecar's
+  behaviour is unchanged and its existing goldens and tests are the proof.
+. *The mask (V-M) after the service, not before.* Slice B's decision B2
+  names "service first, hide after" as the safer order
+  (`FTR-WFC-EXECUTION-BOUNDARY-PHASE-PROFILES.adoc:285-289`); it also keeps the
+  mask's value measurable (the service is qualified first, then the mask is
+  switched on per collection).
+. *A decision gate after CS1,* because the service and the mask help only
+  `bubblewrap` consumers and none with a cold stock is known (dossier,
+  link:exploration-dossier.adoc#consumers-cold[consumers]). The gate is
+  decision link:maintainer-decisions.adoc#cs-md-13[CS-MD-13]: proceed with CS2
+  only once a qualification consumer with real cold material under
+  `bubblewrap` is named. If none is, the epic stops after CS1 with its value
+  delivered and nothing half-built.
+
+[[not-b]]
+=== Why not B now, and what would justify it
+
+Not now: there is one second service, so a shared layer would be designed
+from two concrete users, which is the "framework from two users" the Git
+epic's MD-15 excluded; and the extraction would move the Git sidecar's
+qualified scope, server and adapter fields (criterion 10).
+
+*Trigger for B* -- any one of:
+
+* a *third* WFC-owned sidecar is accepted (for example a cross-repository read
+  service, `FTR-WFC-CROSS-REPOSITORY-READ-ACCESS.adoc`), so a shared layer
+  would serve three concrete users;
+* a defect or change has to be made *twice* -- once in `_GitReadScope` and
+  once in the cold scope, or once per adapter field -- and the second copy is
+  found missing in review or qualification (the drift V-A2 accepts becomes an
+  observed cost);
+* the adapters need a third optional endpoint field.
+
+*How V-A2 keeps B cheap without paying for it now:* the cold scope mirrors
+`_GitReadScope` method by method; both endpoint types offer the same
+attributes (`server`, `command`, `args`, `tools`, `timeout_seconds`,
+`tool_names()`); the transport is shared already; both call logs use the same
+line kinds. An extraction is then a move of two parallel classes into one,
+with both test suites as the regression net. No registry, plugin interface,
+generic endpoint list or "service" type is introduced before that.
+
+[[not-c]]
+=== Why not C now, and what would justify it
+
+Not now: no external service exists, is recorded or is accepted; a trust,
+credential, provenance and availability contract designed today would be
+designed from a hypothetical service, which the Commission forbids.
+
+*Trigger for C:* an accepted backlog record for a concrete external service
+(the literature retrieval of the outlook is a candidate), together with the
+maintainer's decision on the trust profiles the Git epic recorded as a future
+use case (MD-6, MD-7: "external versus self-hosted models ... considered
+consistently across worktree visibility, Git history, cold storage, prompts
+and artifact forwarding").
+
+*How V-A2 keeps C possible without designing it:* each capability has its own
+top-level declaration key with its own fixed semantics (no generic
+`mcp_servers:` list a consumer could fill with arbitrary commands); every
+answer carries a provenance object; every service has its own call log with
+answer digests; the MD-10 launch-profile variant is a property of "an MCP
+server is present", not of Git. A later external service would get its own key
+with its own trust fields and could reuse the relay only if it is local --
+which is that later record's decision, not prepared here.
+
+[[outlook]]
+== Future outlook: literature retrieval and external RAG (no design)
+
+*This section is an outlook only. Nothing in it is designed, decided or
+scheduled, and no interface, key, tool or field of this package is derived
+from it.* It describes how a later literature retrieval over about 1,000
+private EPUBs through an external, embedding-based RAG service would differ
+from repository-internal cold storage, so that the recommended variant can be
+checked for not closing it off.
+
+[[outlook-differences]]
+=== How it differs
+
+[cols="1,3,3",options="header"]
+|===
+|Aspect |Repository-internal cold storage |External literature retrieval
+
+|Data location
+|In the repository, in Git objects at the Hop base.
+|Outside every repository; private books, possibly licensed; on a host or
+service WFC does not own.
+
+|Mutability and version
+|Immutable per commit; a commit and object IDs identify exactly what was read.
+|Changes independently of Git (corpus additions, re-ingestion, re-chunking,
+a new embedding model); no commit pins it. Version identity has to be
+supplied by the service (corpus snapshot, index and model version).
+
+|Ranking
+|Deterministic: path order, line order, literal matching.
+|Similarity ranking is not deterministic across index or model versions and
+may vary within one; the same query can return different passages.
+Reproducibility is only "what was returned", recorded, not "what would be
+returned".
+
+|Provenance
+|Repository, commit, path, blob ID, line range.
+|Work, edition, chapter or location within the EPUB, chunk identity, a digest
+of the returned text, the service's index and model version.
+
+|Credentials
+|None; the Coordinator reads its own checkout.
+|Likely a service credential, which must not enter the agent's environment
+(*Proven* precedent: WFC refuses credential-class names in declarations and
+never passes credential selectors, Operator Manual ch03
+`#development-resources`).
+
+|Availability
+|Present whenever the checkout is.
+|A network service can be down, slow or rate-limited.
+
+|Information flow
+|Inbound only: repository content to the agent.
+|*Outbound* too: the query text, which may contain repository content, leaves
+the host for the service.
+|===
+
+[[outlook-declaration]]
+=== What a consumer declaration would have to state (kinds of fact, not syntax)
+
+* Which service and who operates it; whether it runs locally under WFC's
+  supervision or is a separate, independently operated service.
+* Which corpus and which corpus version or snapshot the Run may use, and how
+  that version is identified in each answer.
+* Which phases may use it.
+* Where the credential comes from, by reference only, and that it never
+  reaches the agent's view or environment.
+* Whether query text may contain repository content, and whether returned
+  passages may be quoted into repository artifacts (licensing).
+* The availability policy: required (the Hop does not count without it) or
+  optional (the Hop is told it ran without it and the record says so).
+* The bounds: answer size, number of calls, time.
+* The provenance fields the service promises with every answer.
+
+[[outlook-trust]]
+=== Local versus separate-service trust boundaries
+
+A *local* service started per invocation by WFC (as the Git and cold-read
+sidecars are) sits behind WFC's own boundaries: WFC can confine it, bound it,
+log before answering, and stop it before evidence. A *separate* service is
+outside every WFC boundary: WFC can authorize only whether a Hop may reach it,
+bound and record what crosses, and treat every answer as untrusted data; it
+cannot see or limit what the service does with the queries. Where a remote
+service is involved, a local WFC-owned relay or proxy is the only place where
+WFC-side bounds, provenance checks and the call log can live.
+
+[[outlook-properties]]
+=== Read-only, provenance, auditability, unavailability
+
+* *Read-only:* the agent can only query; nothing it sends may change the
+  corpus or the index.
+* *Provenance:* every passage with its source identity and the service's
+  version facts; an answer without provenance is not deliverable (the rule
+  both WFC sidecars already follow).
+* *Auditability:* per call the query (bounded), the returned item identities
+  and digests, the service version, sizes and duration, in a Coordinator-
+  owned log; whether the query text itself may be logged is a data-handling
+  question of its own.
+* *Unavailability:* the Coordinator must know before or at start whether the
+  service is reachable and behave by the declared policy; a Hop must never
+  silently run under a contract its prompt misstates (the Git sidecar's
+  "declared means delivered", GR-17, is the precedent).
+
+[[outlook-kept-open]]
+=== What the recommended variant keeps possible
+
+The recommended variant keeps the cold-storage declaration specific to
+repository collections, its answers self-describing (a provenance object
+whose fields name repository, commit and blob), its call log per service, and
+the launch-profile variant independent of Git. It adds no generic service
+list, no credential field, no availability policy and no ranking. A later
+external service is therefore neither prepared for nor blocked.
