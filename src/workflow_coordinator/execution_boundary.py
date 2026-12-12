@@ -32,6 +32,18 @@ granted authentication path read-only inside it. This module knows no
 provider: which provider declares such an area, and the variable that names
 it, are the adapter's declaration (``resource_plan.ProviderStateDeclaration``).
 
+A *restricted view* (``validate(non_visible=..., visible_exceptions=...)``,
+slice CX1 of FTR-WFC-CONTEXT-SCULPTING) removes repository paths from the
+view without changing any write grant. A non-visible file's name is absent;
+a non-visible directory stays as a read-only directory that lists only the
+paths leading to its exceptions -- the declared visible exceptions and the
+write and creation grants inside it, each at exactly its own extent. Every
+directory that must show only some of its entries is a *filtered
+directory*: a staged view whose non-visible entries are not bound, or, for
+a directory that is not staged, a ``--tmpfs`` holding read-only binds of
+its shown entries, closed by ``--remount-ro``. With both tuples empty the
+argument vector is byte for byte the one without them.
+
 A *development resource* (``validate(readable_resource_paths=...)``, slice S6
 of FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION) is a consumer-declared toolchain
 or dependency store, bound read-only at its own canonical path
@@ -192,6 +204,12 @@ class ValidatedBoundary:
     # Consumer-declared development resources (S6), each bound read-only at
     # its own canonical path.
     readable_resource_paths: tuple[Path, ...] = ()
+    # The restricted view (CX1): absolute repository paths removed from the
+    # view, and the visible exceptions declared inside them, each a sorted
+    # tuple. Write exceptions are not carried here: they are the writable
+    # mounts and creation grants above. See `_view_plan`.
+    non_visible: tuple[Path, ...] = ()
+    visible_exceptions: tuple[Path, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -226,6 +244,10 @@ class Staging:
     views: tuple[tuple[Path, Path], ...]
     files: tuple[StagedFile, ...]
     created: tuple[StagedCreation, ...] = ()
+    # (real repository directory, names of its entries the staged view does
+    # not show) per staged view of a restricted view (CX1); carry_back()
+    # treats these names as absent from the real directory.
+    omitted: tuple[tuple[Path, tuple[str, ...]], ...] = ()
 
 
 def _real_path(path: Path) -> Path:
@@ -315,6 +337,50 @@ def _creatable_anchor(repository: Path, target: Path) -> Path:
                 f"creation grant lies below a symlink or non-directory: {candidate}")
         anchor = candidate
     raise BoundaryConfigurationError(f"creation grant target already exists: {target}")  # pragma: no cover
+
+
+def _view_path(repository: Path, candidate: object, *, what: str) -> Path:
+    """One path of the restricted view (``what`` names its field), checked
+    lexically: refuses by name a path that is not absolute or contains
+    ``..``, lies outside the repository or is the repository itself, or
+    passes through `.git`. See `_check_view_path_exists` for the rest."""
+    if not isinstance(candidate, (str, PurePosixPath)):
+        raise BoundaryConfigurationError(f"{what} must be an absolute repository path: {candidate!r}")
+    path = Path(candidate)
+    if not path.is_absolute() or '..' in path.parts:
+        raise BoundaryConfigurationError(f"{what} must be an absolute repository path: {path}")
+    try:
+        relative = path.relative_to(repository)
+    except ValueError as exc:
+        raise BoundaryConfigurationError(f"{what} lies outside the repository: {path}") from exc
+    if not relative.parts:
+        raise BoundaryConfigurationError(f"{what} must lie inside the repository, not be its root: {path}")
+    if '.git' in relative.parts:
+        raise BoundaryConfigurationError(f"{what} passes through .git: {path}")
+    return path
+
+
+def _check_view_path_exists(repository: Path, path: Path, *, what: str) -> None:
+    """Walk one lexically checked restricted-view path down from the
+    repository with ``lstat``, never following a symlink: refuses by name a
+    path that is or passes through a symlink, does not exist, or is not an
+    existing regular file or real directory."""
+    relative = path.relative_to(repository)
+    current = repository
+    for index, name in enumerate(relative.parts):
+        current = current / name
+        try:
+            info = os.lstat(current)
+        except FileNotFoundError as exc:
+            raise BoundaryConfigurationError(f"{what} does not exist: {path}") from exc
+        except OSError as exc:
+            raise BoundaryConfigurationError(f"{what} cannot be inspected: {path}") from exc
+        if stat.S_ISLNK(info.st_mode):
+            raise BoundaryConfigurationError(f"{what} is or passes through a symlink ({current}): {path}")
+        last = index == len(relative.parts) - 1
+        if not stat.S_ISDIR(info.st_mode) and not (last and stat.S_ISREG(info.st_mode)):
+            raise BoundaryConfigurationError(
+                f"{what} is not an existing regular file or real directory ({current}): {path}")
 
 
 def _resolve_host_symlink_chain(
@@ -530,6 +596,8 @@ def validate(
     provider_state: Path | None = None,
     credential_placement: str | None = None,
     readable_resource_paths: Sequence[Path] = (),
+    non_visible: Sequence[Path] = (),
+    visible_exceptions: Sequence[Path] = (),
 ) -> ValidatedBoundary:
     executable = shutil.which(binary)
     if not executable or not os.path.isfile(executable) or not os.access(executable, os.X_OK):
@@ -842,6 +910,51 @@ def validate(
             if other is not None:
                 _check_no_overlap(resolved_staging_root, other, f"staging root overlaps the {kind}")
 
+    # The restricted view (CX1). It narrows the view only and never touches a
+    # write grant: a non-visible path may contain writable mounts and creation
+    # grants (they stay visible at exactly their extent) but may not equal or
+    # lie inside one (V-3 of the Context Sculpting design), and a visible
+    # exception may not name a writable path either -- the boundary derives
+    # write exceptions from the grants themselves. Every other destination
+    # (a read-only or scratch mount, the channel, every host path) must be
+    # disjoint from both, so nothing bound later re-exposes a removed path.
+    resolved_non_visible: list[Path] = []
+    resolved_visible_exceptions: list[Path] = []
+    named: set[Path] = set()
+    writable_sources = [mount.source for mount in checked
+                        if mount.mode is MountMode.WRITABLE and mount.source is not None]
+    writable_destinations = {PurePosixPath(str(source)) for source in writable_sources}
+    other_destinations = [dest for dest in destinations if dest not in writable_destinations]
+    if resolved_external_scratch is not None:
+        other_destinations.append(EXTERNAL_SCRATCH_DESTINATION)
+    for field, candidates, resolved in (
+            ("non-visible path", non_visible, resolved_non_visible),
+            ("visible exception", visible_exceptions, resolved_visible_exceptions)):
+        for candidate in candidates:
+            path = _view_path(repository, candidate, what=field)
+            if path in named:
+                raise BoundaryConfigurationError(f"restricted view names the same path twice: {path}")
+            named.add(path)
+            for source in writable_sources:
+                if path == source or source in path.parents:
+                    raise BoundaryConfigurationError(f"{field} is or lies inside a writable grant ({source}): {path}")
+            for item in resolved_creatable:
+                if path == item.target or item.target in path.parents:
+                    raise BoundaryConfigurationError(
+                        f"{field} is or lies inside a creation grant ({item.target}): {path}")
+            if resolved_provider_channel is not None:
+                _check_no_overlap(path, resolved_provider_channel,
+                                   f"{field} overlaps the provider channel directory: {path}")
+            dest = PurePosixPath(str(path))
+            for other in other_destinations:
+                if dest == other or dest in other.parents or other in dest.parents:
+                    raise BoundaryConfigurationError(f"{field} overlaps another mount ({other}): {path}")
+            _check_view_path_exists(repository, path, what=field)
+            resolved.append(path)
+    for path in resolved_visible_exceptions:
+        if not any(root in path.parents for root in resolved_non_visible):
+            raise BoundaryConfigurationError(f"visible exception does not lie inside a non-visible path: {path}")
+
     return ValidatedBoundary(
         repository, tuple(checked), executable, resolved_external_scratch,
         resolved_provider_channel, bool(provider_channel_writable),
@@ -850,6 +963,8 @@ def validate(
         tuple(sorted(resolved_provider_executable_paths, key=str)),
         resolved_provider_state, credential_placement,
         tuple(sorted(resolved_resource_paths, key=str)),
+        tuple(sorted(resolved_non_visible, key=str)),
+        tuple(sorted(resolved_visible_exceptions, key=str)),
     )
 
 
@@ -871,6 +986,8 @@ def _revalidated(boundary: ValidatedBoundary) -> ValidatedBoundary:
         provider_state=boundary.provider_state,
         credential_placement=boundary.credential_placement,
         readable_resource_paths=boundary.readable_resource_paths,
+        non_visible=boundary.non_visible,
+        visible_exceptions=boundary.visible_exceptions,
     )
     if revalidated.creatable != tuple(sorted(boundary.creatable, key=lambda item: str(item.target))):
         raise BoundaryConfigurationError(
@@ -901,6 +1018,110 @@ def _staged_views(
 
 def _staged_view_path(staging_root: Path, index: int) -> Path:
     return staging_root / f"view-{index}"
+
+
+@dataclass(frozen=True)
+class _ViewPlan:
+    """The restricted view (CX1) as the view construction needs it.
+
+    ``marks`` maps every path whose state is set explicitly to whether it is
+    visible: each non-visible path to False; each visible exception, writable
+    mount source and creation target to True (write grants are exact visible
+    exceptions). Every other path takes the state of its nearest marked
+    ancestor and is visible without one. ``shown_hidden`` are the
+    non-visible directories the view still shows -- a non-visible path
+    whose parent is visible (its name stays), and every non-visible
+    directory on the way to something visible inside it. Each of them, and
+    the parent of every non-visible file whose parent is visible, is a
+    filtered directory; ``readonly`` are those that are not staged views,
+    shallowest first (each becomes a ``--tmpfs``)."""
+
+    repository: Path
+    marks: Mapping[Path, bool]
+    shown_hidden: frozenset[Path]
+    readonly: tuple[Path, ...]
+
+    def visible(self, path: Path) -> bool:
+        for candidate in (path, *path.parents):
+            state = self.marks.get(candidate)
+            if state is not None:
+                return state
+            if candidate == self.repository:
+                break
+        return True
+
+    def shown_entries(
+        self, directory: Path, entries: Sequence[tuple[str, bool]], skip: frozenset[str],
+    ) -> tuple[list[tuple[str, bool]], list[str]]:
+        """(entries to bind from the real directory, names not shown) of a
+        filtered directory or staged view. A visible entry is bound, unless
+        it is a read-only filtered directory itself; a shown non-visible
+        directory is not bound either. Either is provided by its own
+        filtered directory or staged view, mounted later, whose mount point
+        keeps its name. Every other non-visible entry is not shown at all.
+        Without a restricted view every entry not in ``skip`` is bound, in
+        the given order."""
+        bound: list[tuple[str, bool]] = []
+        omitted: list[str] = []
+        for name, is_symlink in entries:
+            if name in skip:
+                continue
+            path = directory / name
+            if self.visible(path):
+                if path not in self.readonly:
+                    bound.append((name, is_symlink))
+            elif not is_symlink and path in self.shown_hidden:
+                continue
+            else:
+                omitted.append(name)
+        return bound, omitted
+
+
+def _view_plan(boundary: ValidatedBoundary) -> _ViewPlan:
+    repository = boundary.repository
+    if not boundary.non_visible:
+        return _ViewPlan(repository, {}, frozenset(), ())
+    marks: dict[Path, bool] = {path: False for path in boundary.non_visible}
+    writable = [mount.source for mount in boundary.mounts
+                if mount.mode is MountMode.WRITABLE and mount.source is not None]
+    for path in (*boundary.visible_exceptions, *writable, *(item.target for item in boundary.creatable)):
+        marks[path] = True
+    plan = _ViewPlan(repository, marks, frozenset(), ())
+    shown_hidden: set[Path] = set()
+    filtered: set[Path] = set()
+    for path in boundary.non_visible:
+        if not plan.visible(path.parent):
+            continue  # inside another non-visible path: no effect of its own
+        if stat.S_ISDIR(os.lstat(path).st_mode):
+            shown_hidden.add(path)
+        else:
+            filtered.add(path.parent)
+    # Every non-visible directory on the way to something visible.
+    ways = [*(path.parents for path in (*boundary.visible_exceptions, *writable)),
+            *((item.anchor, *item.anchor.parents) for item in boundary.creatable)]
+    for ancestors in ways:
+        for ancestor in ancestors:
+            if ancestor == repository:
+                break
+            if not plan.visible(ancestor):
+                shown_hidden.add(ancestor)
+    staged = {directory for directory, _, _ in _staged_views(boundary)}
+    readonly = sorted((shown_hidden | filtered) - staged,
+                      key=lambda directory: (len(directory.parts), str(directory)))
+    return _ViewPlan(repository, marks, frozenset(shown_hidden), tuple(readonly))
+
+
+def _directory_entries(directory: Path, what: str) -> list[tuple[str, bool]]:
+    try:
+        with os.scandir(directory) as entries:
+            return sorted((entry.name, entry.is_symlink()) for entry in entries)
+    except OSError as exc:
+        raise BoundaryConfigurationError(f"cannot list the {what}: {directory}") from exc
+
+
+def _root_skip(boundary: ValidatedBoundary, directory: Path) -> frozenset[str]:
+    # .git is masked by build_argv(), never bound from the repository.
+    return frozenset({'.git'}) if directory == boundary.repository else frozenset()
 
 
 def provider_executable_targets(entries: Sequence[Path]) -> frozenset[Path]:
@@ -1096,6 +1317,8 @@ def stage(boundary: ValidatedBoundary) -> Staging:
     views: list[tuple[Path, Path]] = []
     files: list[StagedFile] = []
     created: list[StagedCreation] = []
+    omitted: list[tuple[Path, tuple[str, ...]]] = []
+    view = _view_plan(boundary)
     for index, (directory, sources, creations) in enumerate(_staged_views(boundary)):
         target = _staged_view_path(root, index)
         target.mkdir(mode=0o700)
@@ -1115,7 +1338,13 @@ def stage(boundary: ValidatedBoundary) -> Staging:
                 (directory_info.st_dev, directory_info.st_ino), target,
             ))
         views.append((directory, target))
-    return Staging(root, tuple(views), tuple(files), tuple(created))
+        if boundary.non_visible:
+            _, names = view.shown_entries(
+                directory, _directory_entries(directory, "directory of a writable file grant"),
+                frozenset(source.name for source in sources) | _root_skip(boundary, directory))
+            if names:
+                omitted.append((directory, tuple(names)))
+    return Staging(root, tuple(views), tuple(files), tuple(created), tuple(omitted))
 
 
 def _staged_result_digest(staged: Path) -> tuple[str | None, str | None]:
@@ -1300,13 +1529,15 @@ def _carry_back_creation(item: StagedCreation) -> str | None:
 
 
 def _discarded(directory: Path, staged: Path, authorized: Sequence[tuple[str, ...]], *, top: bool,
-               notes: list[str]) -> None:
+               notes: list[str], absent: frozenset[str] = frozenset()) -> None:
     """Name every entry of a staged directory that is neither present in the
     real directory (``top`` only: bwrap's mount points for the real entries),
     nor an authorized created file, nor a staged parent of one. Looks into
-    such staged parents without following symlinks."""
+    such staged parents without following symlinks. ``absent`` are real
+    names the staged view did not show (a restricted view's non-visible
+    entries): an entry created under one of them is named too."""
     try:
-        real_names = set(os.listdir(directory)) if top else set()
+        real_names = set(os.listdir(directory)) - absent if top else set()
         staged_names = set(os.listdir(staged))
     except OSError as error:
         notes.append(f"execution boundary: cannot inspect staged view of {directory} ({error.strerror})")
@@ -1336,9 +1567,11 @@ def carry_back(staging: Staging) -> tuple[str, ...]:
     discarded: list[str] = []
     # Before any creation, so a directory created below for an authorized
     # file is still recognised as created inside the view.
+    omitted = dict(staging.omitted)
     for directory, staged in staging.views:
         authorized = [item.target.relative_to(directory).parts for item in staging.created if item.anchor == directory]
-        _discarded(directory, staged, authorized, top=True, notes=discarded)
+        _discarded(directory, staged, authorized, top=True, notes=discarded,
+                   absent=frozenset(omitted.get(directory, ())))
     for item in staging.files:
         try:
             digest, refusal = _staged_result_digest(item.staged)
@@ -1464,21 +1697,36 @@ def build_argv(boundary: ValidatedBoundary, command: Sequence[str], *, status_fd
     # exist in the real directory, so the confined process can create them
     # only in the staged view, and only carry_back() puts the authorized file
     # into the repository.
-    for index, (directory, sources, _creations) in enumerate(staged_views):
-        staged = _staged_view_path(boundary.staging_root, index)
-        authorized = {source.name for source in sources}
-        if not staged.is_dir() or staged.is_symlink() or not all(
-                (staged / name).is_file() and not (staged / name).is_symlink() for name in authorized):
-            raise BoundaryConfigurationError(f"writable file or creation grants of {directory} are not staged")
-        args += ['--bind', str(staged), str(directory)]
-        try:
-            with os.scandir(directory) as entries:
-                siblings = sorted((entry.name, entry.is_symlink()) for entry in entries)
-        except OSError as exc:
-            raise BoundaryConfigurationError(f"cannot list the directory of a writable file grant: {directory}") from exc
-        for name, is_symlink in siblings:
-            if name in authorized or (directory == boundary.repository and name == '.git'):
-                continue  # .git is masked below, never bound from the repository
+    #
+    # A restricted view (CX1) adds read-only filtered directories: each a
+    # --tmpfs over the directory with its shown entries bound read-only on
+    # top, closed by --remount-ro after the mounts loop. Staged views and
+    # read-only filtered directories form one sequence, shallowest first, so
+    # a deeper one is mounted on top of a shallower one; a staged view binds
+    # only its shown entries (`_ViewPlan.shown_entries`). Without a restricted
+    # view there is no filtered directory and every entry is shown.
+    view = _view_plan(boundary)
+    readonly_filtered = view.readonly
+    layers: list[tuple[Path, int | None]] = sorted(
+        [*((directory, index) for index, (directory, _, _) in enumerate(staged_views)),
+         *((directory, None) for directory in readonly_filtered)],
+        key=lambda layer: (len(layer[0].parts), str(layer[0])))
+    for directory, index in layers:
+        if index is None:
+            args += ['--tmpfs', str(directory)]
+            entries = _directory_entries(directory, "filtered directory")
+            skip = _root_skip(boundary, directory)
+        else:
+            sources = staged_views[index][1]
+            staged = _staged_view_path(boundary.staging_root, index)
+            authorized = {source.name for source in sources}
+            if not staged.is_dir() or staged.is_symlink() or not all(
+                    (staged / name).is_file() and not (staged / name).is_symlink() for name in authorized):
+                raise BoundaryConfigurationError(f"writable file or creation grants of {directory} are not staged")
+            args += ['--bind', str(staged), str(directory)]
+            entries = _directory_entries(directory, "directory of a writable file grant")
+            skip = frozenset(authorized) | _root_skip(boundary, directory)
+        for name, is_symlink in view.shown_entries(directory, entries, skip)[0]:
             path = str(directory / name)
             if is_symlink:
                 args += ['--symlink', os.readlink(path), path]
@@ -1497,6 +1745,10 @@ def build_argv(boundary: ValidatedBoundary, command: Sequence[str], *, status_fd
             continue  # shown through its staged view above
         else:
             args += ['--bind' if mount.mode is MountMode.WRITABLE else '--ro-bind', str(mount.source), str(mount.destination)]
+    # After everything bound inside them (a writable directory grant inside
+    # a non-visible directory included); --remount-ro is non-recursive.
+    for directory in readonly_filtered:
+        args += ['--remount-ro', str(directory)]
     if boundary.provider_channel is not None:
         channel = str(boundary.provider_channel)
         args += ['--bind' if boundary.provider_channel_writable else '--ro-bind', channel, channel]
