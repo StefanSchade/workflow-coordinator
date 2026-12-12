@@ -1,0 +1,190 @@
+= Context Sculpting slice CX1 -- independent broad review
+
+Independent broad review of slice CX1 (filtered view construction, the
+boundary primitive) as implemented by `WI-CX1-001`. It is read against the
+Commission's task, the plan's
+link:epic-implementation-plan.adoc#cx1[CX1 section] (scope, non-scope,
+AC-CX1-1 to AC-CX1-6, test strategy), the design's
+link:architecture-and-design.adoc#a2[A2 analysis] (case table, mechanism,
+refusals), the settled decisions in link:maintainer-decisions.adoc[the
+decisions file], and the code at the review base. This record changes no
+product code, no test and no other document.
+
+WorkItem:: `WI-CX1-001`
+Run:: `RUN-63354b8489754bb0928e0a7072506f35`
+Hop recorded here:: `H002` (broad review)
+Invocation:: `INV-90704e058a4d4f38917fd6811ba7bf61`
+Review base HEAD:: `e22a0a97744e6105c745ec5aa9dbf9c47567c755`
+Under review:: `acdd118f..e22a0a97`, one commit and eight files:
+`execution_boundary.py`, `execution_launcher.py`, `resource_plan.py`, two
+new test files (`tests/unit/test_context_view_boundary.py`,
+`tests/integration/test_context_view_bwrap.py`), the technical model's new
+section `boundary-view-construction`, the FTR record and its `_open.adoc`
+card.
+Authority:: informative. This is a review record, not a contract. The
+Coordinator owns Finding state. The labels N1 to N5 below belong to this
+record and are not Finding identifiers.
+
+[[h002]]
+== Verdict -- `H002`, broad review: accept
+
+*Accept.* The slice implements exactly what the plan's CX1 section asks for,
+and it stays inert. Nothing in the product sets the new fields, and with
+both fields empty every code path reduces to the previous one, operation by
+operation. No golden, pin or existing test was touched. The mechanism
+follows the design's single primitive in both its forms: the staged view's
+sibling filter and the read-only `--tmpfs` form. The construction order is
+the design's order. Every refusal in the scope list is raised by
+`validate()` by name. The view only narrows: no visibility field can widen
+or add a write grant. I found no blocking defect. Five non-blocking
+observations are in <<observations>>.
+
+This verdict rests on reading the code and tests and on tracing the
+argument vector by hand for the edge cases below. It does not rest on
+running anything locally (see <<limits>>). The real-`bwrap` tests are the
+only proof of the mount behaviour (XA-1 and the stacked root, N3). The
+Coordinator's `task-check` gate must actually execute them.
+
+[[scope-check]]
+== Scope and authority
+
+* All eight changed paths are inside the WorkItem scope. Nothing changed
+  under `.wfc/`, in the adapters, the Git read sidecar, the declaration,
+  plans, prompts or Consumer Config
+  (`git diff --stat acdd118f..e22a0a97`).
+* No golden, envelope pin or existing test file changed. The only test
+  changes are two new files.
+* `derive_boundary_grant` is unchanged, and a unit test pins that it leaves
+  both fields empty in both modes. The durable-artifact grant shape (CX2,
+  CS-ESC-1) is untouched.
+* The FTR status says "in implementation, slice CX1 under review" and
+  "inert". It claims no acceptance of CX1. The replan review's recorded
+  *accept* is cited correctly.
+
+[[criteria]]
+== Acceptance criteria
+
+[cols="1,4",options="header"]
+|===
+|Criterion |Assessment
+
+|AC-CX1-1 byte identity
+|Holds by construction. With `non_visible` empty, `_view_plan` returns an empty plan and no filesystem calls. `shown_entries` then skips exactly the old set (authorized names, plus `.git` at the root) in the same sorted order. `layers` uses the same sort key `(len(parts), str)` as `_staged_views`, and the keys are unique, so the staged views keep their old order. The listing error text is unchanged. No `--remount-ro` is added, and `stage()` records no `omitted`. `test_empty_fields_change_no_vector_no_staging_and_no_field` adds the field-level half across twelve grant shapes. The unchanged goldens pin the bytes.
+
+|AC-CX1-2 cases 1, 2, 4, 5, 6, 8, 9
+|Covered by real-`bwrap` tests: cases 1/2/8 together, 4/5 together, 5 at the root, 6, and 9. Each test checks `ls`, `find`, `grep -r`, the failure to open, listings showing only the exceptions, that exceptions are readable, that write exceptions are writable and carried back, that authorized files are created, that nothing else is created (`git status --porcelain`), and that the Git administration is unchanged (fingerprint). The unit tests pin the matching argument vectors.
+
+|AC-CX1-3 staged root, worktree, clone
+|Every integration test is parametrized over `clone` (directory-form `.git`) and `worktree` (file-form `.git`). Case 9 runs below a staged repository root.
+
+|AC-CX1-4 refusals by name
+|`_refusal_cases` names one case per refusal: `..`, outside, root, relative, non-path, `.git` at three positions, symlink and through-symlink, absent, FIFO, below a file, equal to or inside a file, directory or creation grant, three overlaps with read-only mounts, the exception refusals, and duplicates. Each runs with `subprocess.run` patched and asserted unused. The channel-overlap refusal cannot be reached because of the earlier "channel overlaps the repository" refusal. A test documents this (N1).
+
+|AC-CX1-5 discard under a hidden name
+|`Staging.omitted` feeds `_discarded(absent=...)`. Unit test: a file and a directory created under hidden names are named, and a mount point of a shown entry is not. Real `bwrap`: `review_001.adoc` (case 1/2/8) and `top.txt` (case 9) are named as discarded and the originals are unchanged.
+
+|AC-CX1-6 carry-back, scope, trusted commit unchanged
+|A unit test and a real-`bwrap` test run the same effects with and without a view around file and creation grants. The notes, the files, `git status` and the `trusted_commit` delta are the same. The trusted commit refuses a path outside scope.
+|===
+
+[[design]]
+== Faithfulness to the design
+
+* *Refusals.* Each item of the plan's scope list is in `validate()`. The
+  write-grant refusal is one-directional, as V-2 and V-3 require: a
+  non-visible path may contain write and creation grants but may not equal
+  or lie inside one. The implementation also refuses a *visible exception*
+  inside a write grant. This follows the design's "no visibility field can
+  name a writable path" (N2).
+* *Order.* (1) repository bind; (2) staged views and read-only filtered
+  directories in one depth-ordered sequence; (3) `.git` mask; (4) mounts
+  loop; (5) `--remount-ro` of each read-only filtered directory; (6) the
+  rest unchanged, with `--remount-ro /` last. This matches the design's
+  construction order. The test
+  `test_staged_views_and_filtered_directories_form_one_depth_ordered_sequence`
+  pins the interleaving with a staged root, a filtered `docs`, a staged
+  `docs/reviews` and a filtered `docs/reviews/old`.
+* *No second write authorization.* The fields reach only `_view_plan` and
+  the carry-back's discard naming. Write grants, staging copies,
+  `carry_back` copies and the creation path are unchanged. `resource_plan`
+  refuses either field under `direct`, using the existing view-only
+  category pattern.
+* *Git sidecar.* `system_view_args()` is unchanged. The `.git` mask still
+  follows every filtered directory, including a filtered or staged root.
+
+Edge cases traced by hand against `_view_plan` and `build_argv`. None
+re-exposes a non-visible entry, and none leaves a filtered directory
+writable before its `--remount-ro`:
+
+* A non-visible file inside a visible exception inside a non-visible
+  directory: both directories become read-only filtered directories.
+* A writable directory grant inside a non-visible directory whose parent is
+  a staged view: the parent's staged view does not bind the directory, its
+  own `--tmpfs` creates the mount point, and the writable grant lands on top
+  in the mounts loop.
+* A creation grant two levels below a non-visible directory, with a staged
+  parent above it. The result is three interleaved layers.
+* A visible exception that contains a writable file grant: the exception is
+  bound read-only, then its staged view is bound on top.
+* A non-visible root file together with a writable directory grant: the
+  root becomes a `--tmpfs`, then `--remount-ro` (N3).
+* A non-visible directory that is a creation grant's nearest existing
+  directory: it is accepted, and its staged view omits every entry.
+
+[[observations]]
+== Non-blocking observations
+
+N1 Unreachable channel check:: In the CX1 block of `validate()`, the
+`_check_no_overlap(path, resolved_provider_channel, ...)` call and the
+host-path entries of `other_destinations` can never fire. Those paths are
+outside the repository by earlier refusals, and the channel destination is
+already in `other_destinations`. It is a small redundant safeguard. The
+test that documents this is honest. Removing the explicit channel call
+would lose nothing, but this does not block.
+
+N2 Exceptions inside write grants are refused:: This is stricter than the
+design's refusal list, but it follows from "no visibility field can name a
+writable path". CX2's `effective_view` must therefore never emit a declared
+`visible` path inside a write grant as an exception (drop it as covered, or
+refuse it by name). Otherwise `validate()` refuses the whole view at
+dispatch. CX2 should note this.
+
+N3 Stacked `--tmpfs` at the repository root:: A non-visible file at an
+unstaged repository root makes the root a `--tmpfs` over the repository's
+read-only bind. The closing `--remount-ro` must then act on the top mount.
+This is the only point where the slice relies on `bwrap` choosing the
+topmost of two mounts at one mount point. Interpretive point (1) of the
+implementation avoids such stacking everywhere else. The case is covered
+by `test_case_5_at_the_repository_root` (writes at the root must fail), so
+the gate's real `bwrap` run decides it.
+
+N4 Placement in the technical model:: The new `===` section is inserted
+before the closing paragraph on `RunExecutionConfiguration` and the
+containment statement. That paragraph now reads as part of the
+view-construction section. It already sat at the tail of the
+development-resources subsection, so this is an existing structural
+looseness, made slightly more visible. The fix would be to move the new
+section below that paragraph or give the paragraph its own home.
+
+N5 Two listings of each staged directory:: `stage()` (for `omitted`) and
+`build_argv()` (for the binds) each list a staged directory and apply
+`shown_entries`. Both run under the same revalidated boundary with nothing
+in between, and `carry_back` only has the `Staging` value. Recording the
+names at stage time is therefore the simplest correct shape. This is noted
+only as the one piece of duplicated derivation.
+
+[[limits]]
+== Limits of this review's own validation
+
+`pytest` and `ruff` are not installed in the reviewer's environment, and
+`bwrap` cannot create a user namespace there ("No permissions to create new
+namespace"). An exploratory plain-Python probe comparing `build_argv` at
+`acdd118f` and `e22a0a97` was blocked by the session's permission policy.
+None of the new tests was therefore executed by the reviewer. The
+statements above come from reading the code and tracing it by hand. The
+Coordinator's `lint`, `docs-render` and `task-check` gates are the
+authoritative execution. The new integration tests skip only where `bwrap`
+is absent, as the existing boundary suites do, so `task-check` must run on
+a host where `bwrap` works for AC-CX1-2, AC-CX1-3, AC-CX1-5, AC-CX1-6 and
+N3 to count as shown. A quick check found no lines that the `F`-only lint
+selection would flag (unused imports or names) in the changed files.
