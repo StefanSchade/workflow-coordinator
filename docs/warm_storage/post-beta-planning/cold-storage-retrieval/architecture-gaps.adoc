@@ -1,0 +1,386 @@
+= Context Sculpting: architecture gaps and future capabilities
+:toc:
+:toclevels: 2
+
+Maturity:: planning record of `WI-CS-REPLAN-001`, base `86d908c3`. Investigation only; *none of these gaps is part of the Context Sculpting epic*, and nothing here is decided or authorized.
+Authority:: informative. Each gap has a controlling backlog record (<<owners>>); the epic's design is link:architecture-and-design.adoc[the architecture and design], its controlling record link:../../../backlog/FTR-WFC-CONTEXT-SCULPTING.adoc[FTR-WFC-CONTEXT-SCULPTING].
+
+Labels as in link:exploration-dossier.adoc#labels[the dossier]: *Proven*,
+*Observed*, *Assumption*, *Proposal*. Code references are to `86d908c3`.
+
+[[owners]]
+== Gaps and their owning records
+
+[cols="1,3,3",options="header"]
+|===
+|Gap |Subject |Owning record
+
+|4.1
+|A consistent information view across every access channel (full HIDDEN)
+|link:../../../backlog/FTR-WFC-EXECUTION-BOUNDARY-PHASE-PROFILES.adoc#information-view-2026-12-12[Slice B], extended by a dated section; the information-flow rule stays the umbrella's (link:../../../backlog/FTR-WFC-EXECUTION-TRUST-BOUNDARIES.adoc[Execution Trust Boundaries])
+
+|4.2
+|A differentiated failure and availability policy for Coordinator-provided capabilities
+|link:../../../backlog/FTR-WFC-CAPABILITY-AVAILABILITY-POLICY.adoc[FTR-WFC-CAPABILITY-AVAILABILITY-POLICY] (new)
+
+|4.3
+|Knowledge outside committed repository content
+|link:../../../backlog/FTR-WFC-EXTERNAL-KNOWLEDGE-ACCESS.adoc[FTR-WFC-EXTERNAL-KNOWLEDGE-ACCESS] (new), cross-linked with link:../../../backlog/FTR-WFC-CROSS-REPOSITORY-READ-ACCESS.adoc[cross-repository read access], link:../../../backlog/FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION.adoc[controlled development execution] and link:../../../backlog/FTR-WFC-AGENT-PUBLIC-INTERNET-CAPABILITY.adoc[the public internet capability]
+
+|4.4
+|`CLAUDE.md` and project-specific instructions at Level 0
+|link:../../../backlog/FTR-WFC-LEVEL0-PROJECT-INSTRUCTIONS.adoc[FTR-WFC-LEVEL0-PROJECT-INSTRUCTIONS] (new)
+|===
+
+[[gap-41]]
+== 4.1 A consistent information view across access channels
+
+*Problem.* A path is HIDDEN only if no channel delivers its content to the
+agent. Context Sculpting's MVP enforces HIDDEN for the channels WFC provides
+inside one Hop and refuses it where the Git read sidecar is active
+(link:architecture-and-design.adoc#guarantees[design, guarantees]). A
+masked path must not be called inaccessible while the Git sidecar, or any
+other channel, can read it.
+
+[[gap-41-channels]]
+=== The channels, one by one
+
+[cols="2,3,2,3",options="header"]
+|===
+|Channel |Today under `bubblewrap` |Context Sculpting MVP |What a full guarantee would need
+
+|Filesystem view and ordinary search
+|Whole repository read-only (*Proven*: `execution_boundary.py:1455`)
+|Non-visible paths removed; non-visible directory names remain
+|Hiding names (filter parents of hidden directories too)
+
+|Git inside the view
+|`.git` masked; object database unreachable (*Proven*: `:1487-1492`; Slice A's guarantee)
+|Unchanged
+|Keep it closed (Slice B, "No Git capability for ordinary phases")
+
+|Retrieval sidecar
+|--
+|Serves RESEARCHABLE only, never HIDDEN
+|Nothing further
+
+|Git read sidecar
+|Path-blind: any committed file at `HOP_BASE` and ancestors, with history, diffs and commit metadata (*Proven*: MD-5, MD-6)
+|HIDDEN refused where active
+|A filter derived from the same effective view: `read_file`, `list_tree`, `blame` by path; `log`, `show_commit`, `diff` must also drop hunks *and* decide what to do with commit subjects and messages that quote hidden content -- the hardest part (Slice B's B3 (b): "a new trusted component")
+
+|Further sidecars (future)
+|--
+|--
+|The confused-deputy rule: each service filters by the same Coordinator-computed view (Slice B, section 6)
+
+|Coordinator-supplied text: task, persona, guidance, components, Findings, named review artifacts, evidence diagnostics in a correction prompt
+|Projected as written
+|Not covered
+|The umbrella's information-flow rule made operational: which inputs may carry protected content to which phase; a Commission author's discipline is the only control today
+
+|Derived output of other phases (Worker files, review artifacts, commit subjects)
+|Visible according to each phase's own view
+|Not covered; HIDDEN is per phase
+|Per-Run hiding, or labels on derived output (the umbrella: derived output keeps the sources' protection until declassified)
+
+|Copies of hidden content in visible files
+|--
+|Not covered
+|An operating rule (keep copies out) or content scanning, which the umbrella declines to define
+
+|Network: Claude `WebFetch`, `WebSearch`, `curl`; Codex workspace network
+|Open (*Proven*: `claude_adapter.py:93`, `:549`; `codex_adapter.py:559`); public internet is a regular capability (link:../../../backlog/FTR-WFC-AGENT-PUBLIC-INTERNET-CAPABILITY.adoc[decision of 2026-11-09])
+|Not covered: a public copy of the repository is reachable
+|An egress decision for phases with HIDDEN paths, weighed against that decision; or keeping protected content out of public remotes
+
+|Provider state and memory
+|A fresh provider-state area per invocation (*Proven*: "never reused", `execution_boundary.py:794-798`)
+|Unchanged
+|--
+
+|Trusted Evidence commands
+|Run host-side, outside every view
+|Unchanged; their output can reach a later prompt as a diagnostic
+|Part of the Coordinator-text row
+|===
+
+[[gap-41-relation]]
+=== Relation to Slice B and the information-flow decisions
+
+* Slice B separates confidentiality from context management and names the
+  Git object database as "the hard part" (section 2), with mitigation
+  options (a) no Git capability, (b) a filtered Git read service, (c) keeping
+  confidential content out of the repository; decisions B1 (allowlist or
+  denylist) and B3 (any Git capability once hiding exists) are open.
+* Context Sculpting's MVP takes, for HIDDEN, option (a) per phase: it refuses
+  HIDDEN where the Git capability is active. It is a denylist (B1 (b)), which
+  "cannot support a real confidentiality claim" -- consistent with its
+  guarantee statement.
+* The umbrella's information-flow rule
+  (`FTR-WFC-EXECUTION-TRUST-BOUNDARIES.adoc`, "Information flow and derived
+  output") already lists the sinks -- prompts, summaries, Findings, generated
+  files, review artifacts, logs, commit subjects -- and states that the
+  producing agent cannot declassify. Full HIDDEN is that rule's ingress half
+  made mechanical for all channels.
+* The Git read epic recorded "differentiated confidentiality and trust
+  profiles" as a future use case to be considered consistently across
+  worktree visibility, Git history, cold storage, prompts and artifact
+  forwarding (MD-6, MD-7). This gap is that use case's channel inventory.
+
+[[gap-41-recommendation]]
+=== Recommendation
+
+Owned by Slice B (extended by a dated section, not a new record), because
+Slice B owns hiding, B1 and B3. Not necessarily Beta-4 scope. Before any
+design: real use of the MVP's HIDDEN (does XU-3 need more than the Hop's own
+channels?), and the maintainer's B1 and B3. The cheapest next step, if
+demand appears, is a Git read path filter for *file* tools only
+(`read_file`, `list_tree`, `blame`) with history tools refused for phases
+with HIDDEN paths -- an option to weigh then, not a proposal now.
+
+[[gap-42]]
+== 4.2 A differentiated failure policy
+
+*Today* (*Proven*: Git read MD-11, taken over by CS-MD-11): a sidecar that
+cannot start refuses the dispatch; a Claude Hop that ends with exit 0
+without the client's `tools/list` ends before evidence; Codex is registered
+`required=true`; a sidecar lost after confirmation is a diagnostic and the
+Hop continues. "Declared means delivered" (GR-17): a Hop never runs under a
+prompt that names tools it does not have. Observed provider asymmetry:
+Claude fails open for the Run when a server cannot start, Codex fails closed
+(*Observed*: OP-3, OP-4a).
+
+*The problem.* With *n* required services, a Hop's availability is the
+product of theirs. Two WFC-owned local sidecars are acceptable; external
+services (a literature retrieval service, SonarQube, generic MCP services)
+would make every Hop fail whenever one is down. *Authorization* (may this
+phase use the service?) and *availability* (is it up now?) are different
+properties; today one declaration couples them.
+
+[[gap-42-questions]]
+=== Questions a later design must answer
+
+[cols="1,3",options="header"]
+|===
+|Dimension |Question
+
+|Required versus optional
+|Who declares a capability optional -- the Consumer Config, the Commission, or the capability's own fixed semantics -- and may a Commission downgrade a capability the maintainer declared required?
+
+|Controlled continuation
+|When an optional service is unavailable, the Hop must be told truthfully, in Coordinator-owned context, that it runs without it, and the Run must record that; how is that projected without becoming steering (CS-MD-4)?
+
+|Optional aid versus binding gate
+|A service that only helps the agent (retrieval, literature) can be optional; a service whose result is acceptance evidence (a SonarQube quality gate) belongs to the trusted Evidence commands, not to an agent-facing sidecar, and must never silently degrade.
+
+|Initialisation versus run time
+|Separate policies for "never came up" and "died after confirmation"; today only the first is fatal.
+
+|Provider asymmetry
+|Claude fails open, Codex fails closed; a policy must be enforced by WFC's own start verification, not by provider defaults.
+
+|Recording
+|What an unavailable optional service means for Evidence, reproducibility and review (a review knows the Worker had no literature access).
+|===
+
+Not here: any implementation. CS-MD-11 stays the rule for the two WFC-owned
+sidecars until a decision under the new record replaces it.
+
+[[gap-43]]
+== 4.3 Knowledge outside committed repository content
+
+*Scope limit.* CS-MD-6 limits retrieval to committed Git objects at
+`HOP_BASE`; that is accepted. This section inventories, against the
+*implemented* mechanisms, which controlled access paths exist for knowledge
+outside it. It is *not* an order to extend the retrieval sidecar: no EPUB
+parser, no external filesystem sidecar, no cross-repository implementation,
+no generic RAG in this epic.
+
+Access modes: *L1* -- the Level-1 operator agent on the host, before or
+between Commissions; *H* -- explicit hand-over of selected content through
+the Commission (task text, or content committed or staged into the
+checkout before launch); *L0* -- direct access by a Level-0 Worker or
+Reviewer during the Hop.
+
+[[gap-43-inventory]]
+=== Inventory
+
+Classification: *implemented and qualified*; *partial* (possible only in
+part, or only for some boundary modes); *covered* (owned by an existing
+backlog record, not implemented); *missing*.
+
+[cols="2,2,2,2,2",options="header"]
+|===
+|Scenario |L1 |H |L0 |Owner
+
+|(a) Ignored or uncommitted files inside the repository
+|*Implemented:* host access.
+|*Implemented:* paste into the task; or commit; or stage into an ignored directory before launch (the documented interim pattern of the cross-repository record).
+|*Partial:* an ignored file present at launch is readable in the view in both modes (the repository is bound whole, *Proven*: `execution_boundary.py:1455`); it is not retrievable (CS-MD-6), and below a masked path it is unreachable. No version identity, no provenance record. Untracked files are refused at `wfc run` (clean tree).
+|New record (4.3)
+
+|(b) Repository-external documentation (an interface specification)
+|*Implemented:* host access.
+|*Implemented* as a manual pattern: paste, or commit a snapshot with provenance.
+|*Partial:* a public online copy through the providers' network tools (*Proven*: `claude_adapter.py:549`; `codex_adapter.py:559`), unpinned and unrecorded. A local copy: *missing* as a controlled source -- `development_environment` binds read-only host paths but only of the classes `toolchain` and `dependency_store` (*Proven*: Operator Manual ch03 `#development-resources`), not documentation.
+|New record (4.3)
+
+|(c) Other local repositories (a reference project)
+|*Implemented:* host access.
+|*Implemented* as the documented interim pattern: a commit-pinned snapshot staged into an ignored `build/wfc/<topic>/` directory with a digest manifest.
+|*Covered:* link:../../../backlog/FTR-WFC-CROSS-REPOSITORY-READ-ACCESS.adoc[FTR-WFC-CROSS-REPOSITORY-READ-ACCESS] (proposed; entry conditions: read-only, commit-pinned, declared, recorded).
+|Cross-repository record
+
+|(d) Local stocks deliberately not committed (EPUB books)
+|*Partial:* host access; no WFC support; licensing is the operator's.
+|*Partial:* excerpts pasted into the task, with the licensing question unanswered.
+|*Missing:* no mechanism, and none should reuse `development_environment` for it; the earlier outlook (link:architecture-options.adoc#outlook[options, outlook]) describes the differences without a design.
+|New record (4.3), with 4.2
+
+|(e) External knowledge or information services, possibly via MCP
+|*Partial:* whatever the Level-1 host offers, outside WFC.
+|*Implemented* as a manual pattern: Level 1 queries and pastes results with provenance.
+|*Partial:* the public web through the providers' tools (*Proven*; the public internet record's decision). *Missing:* a consumer-declared MCP service -- WFC launches Claude with `--strict-mcp-config` and only its own servers (*Proven*: `claude_adapter.py:433`); no credential path, provenance or availability contract exists.
+|New record (4.3), with 4.2; public web: the public internet record
+|===
+
+[[gap-43-comparison]]
+=== Comparison of the access paths
+
+[cols="2,2,2,2,2,2,2,2",options="header"]
+|===
+|Path |Authorization and information flow |Version identity and provenance |Reproducibility |Source mutability |Availability |Effect on Evidence |Protection of confidential content
+
+|L1 on the host
+|Operator's own authority; outside every Run
+|Whatever the operator records
+|Low
+|Any
+|Operator's host
+|None unless handed over
+|The operator's responsibility
+
+|H: pasted into the task
+|Commission authority; content becomes part of the pinned Commission
+|The Commission's digest; the source's identity only as written
+|High for the text, none for the source
+|Frozen at authorization
+|Always
+|Part of the Run's governance record
+|Enters every phase's prompt; information-flow rule applies
+
+|H: committed snapshot
+|Commission or Level 1 commit; reviewable
+|Blob IDs at `HOP_BASE`; retrievable and Git-readable
+|High
+|Frozen per commit
+|Always
+|In the repository's history
+|Enters the repository and its history permanently
+
+|H: staged into an ignored directory
+|Operator act before launch
+|Digest manifest by convention only
+|Medium
+|Frozen per staging
+|Present for the Run
+|Not in Git; manifest only if kept
+|Readable by every phase in the view
+
+|L0: ignored file in the view
+|Implicit: whatever is present
+|None
+|Low
+|Mutable between Runs
+|If present
+|None
+|None
+
+|L0: public web
+|A regular capability by maintainer decision
+|None; not recorded by WFC
+|Low
+|Mutable
+|Network-dependent
+|None
+|Queries leave the host
+
+|L0: retrieval sidecar (this epic)
+|Commission declaration, Coordinator-computed grant
+|Commit, tree and blob IDs; call log
+|High
+|Immutable per commit
+|Local, required (CS-MD-11)
+|Call log in the Run
+|Content is already in the repository
+
+|L0: cross-repository read (covered, not built)
+|Declared in the Commission (entry conditions)
+|Commit-pinned
+|High
+|Immutable per pin
+|Local
+|Pin in the archived evidence
+|Per the record's design
+
+|L0: external service (missing)
+|Undefined: a trust class and credentials by reference would be needed
+|Must be supplied by the service (corpus, index and model versions)
+|Low for ranked answers
+|Mutable
+|Network; optional at best (4.2)
+|Call log of what was returned
+|Queries leave the host; licensing
+|===
+
+[[gap-43-recommendation]]
+=== Recommendation
+
+One new record owns the inventory and the unowned scenarios (a), (b), (d),
+(e) and decides first *which* scenario has a recorded need; scenario (c)
+stays with the cross-repository record; the public web stays with the public
+internet record. Each later mechanism must state its row in the comparison
+above before design. A local read-only documentation resource is the
+smallest candidate for (b); an external service waits for gap 4.2.
+
+[[gap-44]]
+== 4.4 `CLAUDE.md` and project-specific agent instructions at Level 0
+
+*Finding.* A repository `CLAUDE.md` is not effective in a controlled Claude
+Level-0 Hop (*Observed*: OP-6, one run per profile outside WFC, corroborated
+inside the view by L-1). Recorded here independently of the dropped
+steering mechanism.
+
+[[gap-44-questions]]
+=== The four questions
+
+[cols="1,4",options="header"]
+|===
+|Question |Answer from the sources
+
+|Deliberate?
+|*Yes, as a design intent.* The Claude adapter design of 2026-11-01 relied on `--safe-mode` to keep workspace customizations -- `CLAUDE.md`, memory files, skills, commands -- out of a Hop, so that its instructions are the Coordinator-assembled prompt (*Proven*: Git read MD-10, "What `--safe-mode` is relied on for"). The reason is threat T18: a `CLAUDE.md` an earlier Hop wrote within its scope would otherwise instruct later Hops (MD-10's reasoning for rejecting option (c)). The MCP launch variant sets `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` and `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` deliberately (*Proven*: `resource_plan.CLAUDE_GIT_READ_PROFILE`, technical model ch02). *But* the observed mechanism differs from the intended one: OP-6 showed `--restricted`, not `--safe-mode`, kept the planted project customizations out (*Observed*). It is therefore not a provider bug; it is an intended exclusion that currently rests in part on an observed rather than documented provider property.
+
+|Documented correctly?
+|*Partly.* The Operator Manual states the observation inside the `git_read` launch-variant paragraph (`ch03_running/01_preparation.adoc`, launch profile with the capability); the technical model names the two variables; chapter 10 describes `CLAUDE.md` as a *Level-1* instruction file. No consumer-facing statement in one place says which project instruction files reach a Level-0 Hop and which do not (*Observed (this Hop)*: a search of `docs/operator_manual` for `CLAUDE.md`, `AGENTS.md` and `safe-mode`).
+
+|Do consumers know which instructions take effect?
+|*Not ensured.* The Codex side differs and is not established: a Codex role session receives the name, description and path of every repository-level skill in its prompt (*Observed*, 2026-11-23, Agent Skill record, D5); whether Codex loads `AGENTS.md` in WFC's argument shape is unknown (*Assumption*, earlier CA-8). A consumer with both providers can therefore get different project instructions per provider without knowing it.
+
+|Through which controlled mechanisms should instructions be supplied?
+|Those that exist: the Commission's `guidance.path`, read from Git at a pinned commit and projected into every phase as the repository-policy component (*Proven*: Consumer Request `guidance`; Operator Manual ch09 quickstart); the task text and personas; the agent operating contract (WFC-owned). These are pinned, reviewable and identical for both providers.
+|===
+
+[[gap-44-recommendation]]
+=== Recommendation
+
+A new record decides and documents the policy, without changing the launch
+profile in this epic: (1) Level-0 instructions come only from
+Coordinator-assembled, pinned sources; repository instruction files are
+deliberately not loaded; (2) establish Codex's behaviour with `AGENTS.md`
+and repository skills in WFC's argument shape and decide parity; (3) one
+consumer-facing Operator Manual section "Which project instructions reach a
+Hop", pointing to `guidance.path`; (4) decide whether the exclusion should
+rest on a documented switch rather than on `--restricted`'s observed effect.
+No re-activation of `CLAUDE.md`.
