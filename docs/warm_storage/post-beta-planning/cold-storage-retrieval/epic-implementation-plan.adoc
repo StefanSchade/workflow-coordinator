@@ -1,0 +1,560 @@
+= Cold Storage Retrieval: epic implementation plan
+:toc:
+:toclevels: 2
+
+Maturity:: planning record of `WI-COLD-STORAGE-002`, base `0f74dc6f`; *proposal*, no slice authorized.
+Authority:: informative until the maintainer decides link:maintainer-decisions.adoc[the decisions], in particular CS-MD-1, CS-MD-13 and CS-MD-14. Design: link:architecture-and-design.adoc[architecture and design]; comparison: link:architecture-options.adoc[options]; facts: link:exploration-dossier.adoc[dossier]; controlling record: link:../../../backlog/FTR-WFC-COLD-STORAGE-RETRIEVAL.adoc[FTR-WFC-COLD-STORAGE-RETRIEVAL].
+
+Labels as in link:exploration-dossier.adoc#labels[the dossier]. Sizes and
+Hop budgets below are *estimates* derived from the Git read epic's recorded
+figures (dossier, link:exploration-dossier.adoc#effort[effort]).
+
+[[shape]]
+== Shape of the work
+
+[source,text]
+----
+CS0  decisions (maintainer) [+ optional operator probe OPC-1]
+ |
+CS1  declaration and steering projection        both modes       small
+ |
+ +-- gate: CS-MD-13 names a bubblewrap qualification consumer with real
+ |         cold material; otherwise the epic stops here, complete
+ |
+CS2  cold read core (no MCP) + G-1              bubblewrap only  medium
+ |
+CS3  sidecar, MCP, WFC integration + G-2, G-3   bubblewrap only  large
+ |
+CS4  view mask (view: hidden)                   bubblewrap only  medium
+ |
+L    live qualification LC-1 .. LC-9            operator
+ |
+CS5  close-out and consumer qualification Q-C   documentation    small
+----
+
+Strictly serial, each slice its own Commission with independent review, as
+the Git read epic ran (MD-15). A slice is *complete* when its Run reached
+`accept` and its commits are on the epic line `epic/cold-storage-retrieval`;
+acceptance of the epic, integration into `main` and Runtime promotion are the
+maintainer's acts after CS5.
+
+[[first-scope]]
+=== Recommended first feature scope, and what is deferred
+
+*First feature scope (CS1 to CS5):* the `cold_storage` declaration with
+collections, excludes, `view` and `phases`; the steering projection in both
+modes; under `bubblewrap` the `wfc_cold` sidecar with `context`, `list`,
+`find`, `search`, `outline` and `read`, an in-memory snapshot at the Hop base,
+fixed limits, a call log and start verification; the opt-in view mask with
+the overlap rule.
+
+*Explicitly deferred, each with its trigger or owner:*
+
+[cols="2,4",options="header"]
+|===
+|Deferred |Trigger or owner
+
+|A `references` tool with a resolved link graph
+|The consumer qualification shows reviewers reconstructing references by
+hand (design, link:architecture-and-design.adoc#tools[tools]).
+
+|Regular-expression search
+|A recorded need that literal search cannot meet.
+
+|The sidecar or the mask under `direct`
+|Decision CS-MD-3; a maintainer decision to serve WFC's `direct`
+self-development with more than steering.
+
+|Shared sidecar infrastructure (variant B)
+|The triggers in link:architecture-options.adoc#not-b[the options].
+
+|External services (variant C), ranking, embeddings, RAG
+|An accepted record for a concrete service and the trust-profile decision
+(link:architecture-options.adoc#not-c[the options];
+link:architecture-options.adoc#outlook[outlook]).
+
+|Confidentiality of cold material
+|Slice B and the trust-profile future use case (MD-6, MD-7), not this epic.
+
+|Configurable limits; per-role tool sets; a persisted index
+|None foreseen (MD-13's rule; design, complexity avoided).
+|===
+
+[[dependencies]]
+== Dependencies
+
+* *Proven* prerequisites already met: the Git read sidecar is integrated in
+  `main` (`3f0b3caf`) and promoted; its transport and confined runner exist
+  (dossier, link:exploration-dossier.adoc#git-sidecar[inventory]).
+* CS1 depends only on CS0's decisions CS-MD-1, CS-MD-2, CS-MD-4.
+* CS2 depends on CS1 (the declaration it reads), on the gate (CS-MD-13) and on
+  CS-MD-6, CS-MD-7, CS-MD-8, CS-MD-9.
+* CS3 depends on CS2 and on CS-MD-3, CS-MD-10, CS-MD-11, CS-MD-12; OPC-1, if
+  run, before it.
+* CS4 depends on CS3 (service first, hide after: Slice B's B2 option (b)) and
+  on CS-MD-5.
+* L depends on CS4; CS5 on L.
+* *Independent of:* Slice B (no profile schema is introduced or presupposed);
+  the integration-target record; the API access epic (unaffected, as L-8
+  showed for an MCP capability).
+* *Process prerequisites from the Git epic's friction* (dossier,
+  link:exploration-dossier.adoc#effort[effort]): every Commission task carries
+  the bytecode rule (`PYTHONDONTWRITEBYTECODE=1`, no Python run in the
+  checkout outside the Coordinator), because agent-written ignored state
+  stopped five Runs of that epic.
+
+[[commissions]]
+== Slices
+
+[[cs0]]
+=== CS0 -- Decisions (maintainer), optional probe (operator)
+
+Goal:: Decide link:maintainer-decisions.adoc[CS-MD-1 to CS-MD-14].
+Optional probe OPC-1 (operator, outside WFC, one run per provider, as OP-1 to
+OP-6 were run):: Claude Code with WFC's flag set in the MD-10 (a) variant and
+*one* `--mcp-config` file holding *two* stdio servers, both tools allowed:
+are both servers started (`mcp_servers` in the `init` event, `initialize` and
+`tools/list` at each)? Codex with two `-c mcp_servers.<id>.*` blocks, both
+`required=true`: the same question, and does a failing second server fail
+`codex exec` before the model? Settles CA-2 outside WFC before CS3 builds on
+it; LC-5 settles it inside the view either way.
+Non-scope:: Any code.
+Acceptance:: Each decision recorded with its date in the decisions file and
+the controlling record (documentation Commission, as `WI-GIT-READ-S0-002`
+did); OPC-1, if run, recorded as an observation.
+
+[[cs1]]
+=== CS1 -- Declaration and steering projection (both modes)
+
+Goal and benefit:: Every declared phase, in both modes and for both
+providers, is told which paths are cold and what that means; `wfc plan` shows
+it. Useful at once for WFC's own `direct` self-development.
+Scope::
+* `model.py`: `ColdStorageDeclaration`, `ColdCollection`,
+  `RunExecutionConfiguration.cold_storage`, `cold_storage_declared(phase)`.
+* `serialization.py`: strict parser (`collections`, `paths`, `exclude`,
+  `view`, `phases`; every other key refused by name).
+* `frontdoor/config.py`: the optional key; `phases` checked against the
+  executing phases; pinned after `git_read` only when present.
+* `frontdoor/plan.py`: declaration lines per phase (under `direct`:
+  "steering only"); refusal `collection_path_absent` when a path is not a
+  directory of the working tree (the committed-tree check is the sidecar's,
+  CS3).
+* `operator.py`: the three steering context lines for a declared phase
+  (design, link:architecture-and-design.adoc#steering[steering]).
+* Documentation: the Operator Manual's configuration reference (a new
+  subsection beside `git-read`), the Agent Skill's `references/setup.md` (one
+  sentence), the technical model, the release notes.
+Non-scope:: Any sidecar, mask, MCP, adapter or launch change.
+Effect on the Git sidecar:: None.
+Acceptance criteria::
+AC-CS1-1::: Without the key, envelope text and digest, plan output and every
+prompt are byte-identical (TC-1, TC-3).
+AC-CS1-2::: Every malformed declaration of TC-1 is refused by name; `phases`
+naming a non-executing phase is refused as `git_read`'s is.
+AC-CS1-3::: A changed declaration makes `wfc resume` refuse as envelope drift
+(TC-1).
+AC-CS1-4::: The context lines appear exactly for declared phases, in both
+modes, with both adapters (TC-3).
+AC-CS1-5::: `wfc plan` shows the lines of the design's display for both modes
+(TC-2).
+Tests and evidence:: TC-1 to TC-3, unit, under the Coordinator's
+`task-check`.
+Complexity:: *Small*: the `git_read` declaration pattern exists; the Git
+epic's equivalent part was about 170 changed lines in configuration, model,
+serialization and plan (dossier, effort) plus prompt lines. Estimate 150 to
+250 lines of code, 250 to 400 of tests; Hop budget 8.
+
+[[cs2]]
+=== CS2 -- Cold read core (`cold_read.py`), no MCP
+
+Goal and benefit:: Every collection-reading behaviour in one module testable
+without MCP, a provider or WFC wiring -- as S1 was for Git.
+Scope::
+* `cold_read.py`: `ColdReadGrant`; collection and path grammars; the snapshot
+  builder (`git_read.start` for the checks, one `ls-tree` and one batched
+  blob read through `git_read.run_confined_git`); entry classification;
+  the AsciiDoc and Markdown parsing subset; the six tool functions with the
+  answer shape and reason codes; `ColdReadLimits` with the provider caps
+  imported from `git_read.LIMITS`.
+* `git_read.py`: change G-1 only (design,
+  link:architecture-and-design.adoc#reuse[reuse]).
+* The technical model's mechanism section; this epic's record entry.
+Non-scope:: MCP, sockets, processes other than Git, call log, configuration,
+adapters, operator wiring, the mask.
+Effect on the Git sidecar:: G-1, additive. Every existing Git read test passes
+unchanged; a new test pins `_run_git`'s argument vector, environment and
+standard input to today's. If any existing Git test must change, the slice
+stops and escalates instead (CS-MD-7's fallback applies).
+Acceptance criteria::
+AC-CS2-1::: The snapshot of a reference repository equals, entry for entry,
+the host's `git ls-tree -r -l` of the collection paths at the Hop base minus
+the excludes; classes as the design states (TC-4).
+AC-CS2-2::: Each tool's data on a fixture collection equals the expected
+output; ordering, paging hints and counted totals are deterministic across
+two runs and two processes (TC-5).
+AC-CS2-3::: Every refused argument and path form of TC-6 is refused by name;
+no path outside a collection or inside an exclude is ever answered.
+AC-CS2-4::: Symlinks are listed with their link text and never followed;
+submodules listed, never opened; binary, oversize and undecodable entries
+listed, never searched or read (TC-7).
+AC-CS2-5::: No answer exceeds 32,000 UTF-16 code units and no message 4,000;
+an answer whose first record does not fit is refused, never empty (TC-8).
+AC-CS2-6::: Snapshot limits refuse by name (`snapshot_too_large`,
+`snapshot_timeout`); the start refusals of `git_read.start` propagate by
+their codes (TC-9).
+AC-CS2-7::: A hostile repository configuration (the Git epic's TI-1 set)
+changes no answer and runs no program during the snapshot (TC-10).
+AC-CS2-8::: `sha256` repositories and linked worktrees work (TC-10).
+AC-CS2-9::: G-1's defaults reproduce today's runner exactly; every existing
+`git_read` test passes unchanged (TC-11).
+Tests and evidence:: TC-4 to TC-11, unit and integration with real temporary
+repositories, real Git and real `bwrap`, under the `task-check`.
+Complexity:: *Medium.* Less than S1 (whose 1,332 lines carried the whole
+security analysis of Git execution, now reused), more parsing. Estimate 800
+to 1,200 lines of code, 1,200 to 1,800 of tests; Hop budget 12 (S1 spent
+twelve and needed a successor; the parser fixtures are the likeliest
+correction topic).
+
+[[cs3]]
+=== CS3 -- Sidecar, MCP and WFC integration (`bubblewrap`)
+
+Goal and benefit:: A declared phase under `bubblewrap` gets `wfc_cold`, with
+the operator seeing it in the plan and the Run recording its use.
+Scope::
+* `cold_read_server.py`: `ColdReadServer` (the MCP subset as the Git server:
+  versions `2025-06-18` and `2025-11-25`, `tools_listed` once per connection,
+  one client at a time, up to 8 connections, log before answer), closed tool
+  schemas without `_meta`, `ColdReadEndpoint`, `main` (start line, lifeline,
+  `snapshot` line, one `ready` line); importing the Git-free framing of
+  `git_read_server`.
+* `git_read_server.py`: change G-2.
+* Adapters: change G-3 (Claude: the `cold_read` field, one combined MCP file
+  when both endpoints are present, the MD-10 variant when either is; Codex:
+  the `wfc_cold` block after the Git block).
+* `operator.py`: `_ColdReadScope` (30 s ready window, start verification
+  `cold_read_not_initialized`), its position directly inside `_GitReadScope`,
+  the `cold_read` context lines.
+* `frontdoor/plan.py`, `frontdoor/lifecycle.py`: `cold_read: active` per
+  phase, prerequisites (the existing check), the plan-time snapshot size
+  check through the confined runner.
+* `frontdoor/archive.py`: G-5.
+* Documentation: Operator Manual (the key reference's retrieval part, a
+  failure-mode entry `cold-read-not-initialized`, chapter 9's limitation
+  list), the Agent Skill's setup reference, the technical model, the release
+  notes.
+Non-scope:: The mask; `direct` activation; any change to `_GitReadScope`, the
+Git grant, the Git tools or a Git-only launch.
+Effect on the Git sidecar:: G-2 and G-3, additive. Git-only argument vectors,
+settings, MCP file, relay bytes and call log unchanged: the existing launch
+goldens and the exact-argv conformance test pass unchanged, and
+combined-endpoint cases are added beside them, derived from them as TW-4 did.
+Acceptance criteria::
+AC-CS3-1::: The MCP subset and lifecycle properties of the Git sidecar's TP-1
+to TP-6 hold for `wfc_cold`, including log before answer, no stall with more
+than 1 MiB of call log, and every answered call surviving `SIGKILL` (TC-12).
+AC-CS3-2::: Through a real `bwrap` view, a fake provider's relay completes
+`initialize`, `tools/list` and a `tools/call`, also with both sidecars active
+in one view (TC-13).
+AC-CS3-3::: Launches: without `cold_read` every vector is byte-identical;
+with it alone, with `git_read` alone, and with both, the vectors are exactly
+the design's (TC-14).
+AC-CS3-4::: Dispatch ordering: both scopes stop and record before the trusted
+commit and evidence; `cold_read_not_initialized` after exit 0 without
+`tools_listed`; a non-zero exit takes the transport-failure path (TC-15).
+AC-CS3-5::: Plan, pre-launch refusals and context lines as the design shows,
+byte-identical without the key (TC-16).
+AC-CS3-6::: `cold-read.jsonl` carries exactly the kinds and fields of the
+design, including the bounded query text and never content; it is archived;
+socket, relay and MCP files are not (TC-17).
+AC-CS3-7::: The documentation names the capability, its prerequisites as
+the capability's, its limits, that it reads committed content at the Hop base
+only, that it is steering and not confidentiality, the launch-profile
+variant, and the start verification without a guarantee beyond the client's
+`tools/list`.
+Tests and evidence:: TC-12 to TC-17 under the `task-check`.
+Complexity:: *Large:* it is the Git epic's S2 and S3 in one slice, minus the
+transport and the Claude profile analysis. Estimate 900 to 1,200 lines of
+code across about ten modules, 1,500 to 2,000 of tests; Hop budget 16. If the
+maintainer prefers smaller Commissions, split into CS3a (server, G-2) and
+CS3b (integration, G-3 to G-5) as the Git epic's S2 and S3 were (CS-MD-14).
+
+[[cs4]]
+=== CS4 -- View mask (`view: hidden`)
+
+Goal and benefit:: Declared-hidden collections leave the agent's view under
+`bubblewrap`: the stated goal "out of immediate context" is met.
+Scope:: `execution_boundary.py`: `context_masks` on the grant and its
+validated form, `validate()` refusals, `build_argv` masks after the `.git`
+mask (G-6). `operator.py`: the dispatch frame computes the masks (hidden
+collections of the phase minus overlaps with any writable or artifact grant);
+the `cold_view_hidden` line. `frontdoor/plan.py`: `view:` per phase with the
+overlap reason. Documentation: the key reference's `view` part; the technical
+model; the Slice B cross-reference.
+Non-scope:: Any other view change; masks under `direct`; any path filter in
+either sidecar; any Slice B profile field.
+Effect on the Git sidecar:: None: its own Git view uses
+`system_view_args()`, which does not change; the agent view changes only when
+a mask is declared.
+Acceptance criteria::
+AC-CS4-1::: With no hidden collection the `bwrap` vector is byte-identical
+(launch and system-view goldens) (TC-18).
+AC-CS4-2::: Inside a real view a hidden collection is an empty read-only
+directory -- listing, reading, writing and creating fail -- also below a
+staged view of a parent directory and in a linked worktree (TC-19).
+AC-CS4-3::: A hidden collection overlapping a directory, file, creation or
+artifact grant of the phase is not masked and the plan says why (TC-20).
+AC-CS4-4::: `validate()` refuses a mask outside the repository, through
+`.git`, through a symlink or overlapping a mount, the channel or another
+grant (TC-20).
+AC-CS4-5::: Carry-back, scope observation and the trusted commit behave as
+without the mask for a Hop with file and creation grants (TC-21).
+Tests and evidence:: TC-18 to TC-21 with real `bwrap` under the
+`task-check`.
+Complexity:: *Medium:* a small diff in the most delicate code of the
+boundary. Estimate 100 to 200 lines of code, 400 to 600 of tests; Hop budget
+12.
+
+[[live]]
+=== L -- Live qualification (operator, after CS4)
+
+Run like the Git epic's L (*Proven* model, its live record): a candidate
+Runtime from the epic line in its own venv, not the installed Runtime and not
+promoted; a disposable synthetic consumer whose history contains a snapshot
+of WFC's `docs/cold_storage/` tree as committed files (the largest real stock
+known, dossier 4.2), a linked worktree per Run via `wfc prepare-checkout`,
+`boundary: bubblewrap`, subscription access; each scenario run once and
+recorded with Run IDs and call-log excerpts.
+
+[cols="1,4,4",options="header"]
+|===
+|ID |Scenario |Observed if passed
+
+|LC-1
+|Claude Worker, `history` hidden: a task whose answer exists only in one
+cold section ("which alternative did decision X reject, and why?").
+|`start`, `snapshot`, `connect`, `initialize`, `tools_listed`, `call` lines
+(`find` or `search`, `outline`, `read`), `exit`, `stop: graceful`,
+`verification: confirmed`; the answer correct with the cited blob; the
+Worker's listing of the hidden directory empty.
+
+|LC-2
+|The same with a Codex Worker.
+|As LC-1; Codex's display behaviour for long answers noted (A-14).
+
+|LC-3
+|Claude Broad Reviewer checks a citation of a cold document by path and
+section.
+|`read` by section with the blob ID; the Reviewer's verdict names it.
+
+|LC-4
+|Large reading: a document of several thousand lines read in pages; a search
+with more than 100 hits paged; the snapshot time and size recorded.
+|No answer above the cap, no "saved to a file" notice; paging hints advance;
+snapshot within 30 s (CA-4).
+
+|LC-5
+|Both capabilities in one invocation (`git_read: {}` and `cold_storage`), for
+Claude and for Codex; plus a Git-only control Run.
+|Both call logs with `tools_listed` and a graceful `stop`; the control's
+launch, call log and outcome as in the Git epic's L-1 (CA-2).
+
+|LC-6
+|Faults: the cold sidecar stopped by `SIGSTOP` for 90 s; killed by `SIGKILL`;
+a Hop timeout with it stopped.
+|Provider timeout errors and continuation; `exited_early`; `killed` and no
+process left -- as L-5 and L-6.
+
+|LC-7
+|Undeclared consumer.
+|No line in plan or prompt, no `cold-read.jsonl`, no sidecar, no mask.
+
+|LC-8
+|Overlap and second route: a phase whose scope includes a file inside the
+hidden collection sees the collection; with `git_read` declared, a Worker
+reads a hidden document through `read_file` at `HOP_BASE`.
+|Plan line "visible (overlaps ...)"; the Git read call log shows the read --
+the documented steering property, not a defect.
+
+|LC-9
+|`direct`: the same consumer with `boundary: direct`.
+|Steering lines present; plan "steering only"; no sidecar, no mask.
+|===
+
+Not repeated: the settings-hooks check of L-1 and the `api_key` path of L-8;
+the Claude launch-profile variant is the same and the billing path does not
+depend on which MCP server is present. An `api_key` scenario only on the
+maintainer's own order with a cost cap.
+
+*What L cannot show* (stated in its record as the Git record does): that an
+agent cannot bypass the sidecar's authorization (deterministic tests); a
+Claude Hop whose cold server fails to start ending closed in the view unless
+provoked; other provider versions; behaviour on stocks larger than the
+fixture.
+
+[[cs5]]
+=== CS5 -- Close-out and consumer qualification Q-C
+
+Goal and benefit:: The capability documented as qualified with its limits and
+shown on real work.
+Scope:: Q-C per CS-MD-13: two Commissions (Claude, Codex), each a Worker with
+a real archaeology question on the qualification consumer and an independent
+Broad Reviewer, recorded per Hop from `cold-read.jsonl`: calls by tool,
+answer sizes, limits reached, refusals, and whether the agent tried to read
+the hidden directory directly. The record's status, the assumption register's
+status after L and Q-C, friction, the Operator Manual's observed versions,
+release notes, the `_open.adoc` card.
+Non-scope:: Code; promotion; integration to `main`.
+Acceptance:: AC-CS5-1 Q-C recorded with Run IDs and the usage record;
+AC-CS5-2 every statement of qualification names its evidence; AC-CS5-3 each
+CA marked as L or Q-C settled it.
+Complexity:: *Small*, documentation only; Hop budget 8.
+
+[[effects]]
+== Effect on the Git read sidecar, per slice
+
+[cols="1,4,2",options="header"]
+|===
+|Slice |Change to Git sidecar code or behaviour |Re-qualification
+
+|CS1
+|None.
+|None.
+
+|CS2
+|G-1: one additive public runner entry point; `_run_git` delegates with
+today's defaults.
+|Existing deterministic tests unchanged plus an argv pin.
+
+|CS3
+|G-2: name parameters with today's defaults; G-3: a sibling adapter field.
+Git-only launches, relay bytes, MCP file and call log unchanged.
+|Existing goldens and conformance test unchanged; live: LC-5's Git-only
+control.
+
+|CS4
+|None (the agent view changes only with a declared hidden collection).
+|None.
+
+|L, CS5
+|None.
+|None.
+|===
+
+[[tests]]
+== Test matrix
+
+[cols="1,4,1",options="header"]
+|===
+|ID |What it shows |Slice
+
+|TC-1 |Declaration parsing and refusals; envelope pinned only when present; drift on resume; byte-identical without the key |CS1
+|TC-2 |Plan lines in both modes and without the key |CS1
+|TC-3 |Steering context lines per declared phase and adapter; byte-identical prompts otherwise |CS1
+|TC-4 |Snapshot equals the host's tree listing; classification |CS2
+|TC-5 |Each tool's output, ordering, paging, totals; determinism across runs and processes |CS2
+|TC-6 |Refused arguments and paths (outside collections, excludes, `..`, `.git`, magic, overlong) |CS2
+|TC-7 |Symlinks, submodules, binary, oversize, undecodable entries |CS2
+|TC-8 |Answer and message caps; first-record refusal |CS2
+|TC-9 |Snapshot limits and propagated start refusals |CS2
+|TC-10 |Hostile configuration during the snapshot; `sha256`; linked worktree |CS2
+|TC-11 |G-1 defaults identical; Git tests unchanged |CS2
+|TC-12 |MCP subset, lifecycle, log before answer, crash survival |CS3
+|TC-13 |Relay through a real view, alone and beside the Git relay |CS3
+|TC-14 |Launch vectors for none, Git only, cold only, both; per provider |CS3
+|TC-15 |Dispatch ordering, start verification, failure paths with both scopes |CS3
+|TC-16 |Plan, pre-launch refusals, context lines |CS3
+|TC-17 |Call-log kinds and fields; archive behaviour |CS3
+|TC-18 |Byte-identical `bwrap` vectors without hidden collections |CS4
+|TC-19 |Mask effect in a real view, with staged parents and linked worktrees |CS4
+|TC-20 |Overlap rule and `validate()` refusals |CS4
+|TC-21 |Carry-back, scope observation and trusted commit with a mask |CS4
+|===
+
+*Which properties are shown how.* Authorization, bounds, determinism, launch
+vectors, ordering and the mask's effect are shown *deterministically* by the
+tests above under the Coordinator's `task-check`. That two servers start per
+invocation inside the view, that agents use the tools when material is
+hidden, provider timeouts and display behaviour are shown only *empirically*
+by L and Q-C, one run each, and are recorded as observations.
+
+[[estimates]]
+== Effort estimate
+
+*Estimates, not measurements*, scaled from the Git epic's recorded figures
+(dossier, link:exploration-dossier.adoc#effort[effort]: about 3,090 lines of
+product code and 4,690 of tests over ten WorkItems).
+
+[cols="1,1,1,1,1",options="header"]
+|===
+|Slice |Code lines |Test lines |Hop budget |Commissions
+
+|CS1 |150-250 |250-400 |8 |1
+|CS2 |800-1,200 |1,200-1,800 |12 |1
+|CS3 |900-1,200 |1,500-2,000 |16 |1 (or 2, split)
+|CS4 |100-200 |400-600 |12 |1
+|CS5 |documentation |-- |8 |1
+|Total |about 2,000-2,850 |about 3,350-4,800 |-- |5 (or 6), plus L and Q-C
+|===
+
+That is roughly two thirds to nine tenths of the Git epic's size: the
+transport and the Git security analysis are reused, while integration and
+qualification are not. If the gate after CS1 does not open, the epic costs
+one small slice.
+
+[[bindings]]
+== Bindings
+
+Proposed as the Git epic's MD-15: `robust@v1`; Opus at high reasoning for
+implement, correct and broad review; Sonnet at high reasoning for the focused
+review; subscription access; CS1 and CS5 may use Sonnet at high reasoning in
+all phases (decision CS-MD-14).
+
+[[risks]]
+== Risks
+
+[cols="2,3,3",options="header"]
+|===
+|Risk |Effect |Handling
+
+|R-1 No `bubblewrap` consumer with real cold material (CA-1)
+|CS2 to CS5 serve nobody.
+|The gate after CS1 (CS-MD-13).
+
+|R-2 CS3's size exhausts its Hop budget (S1 precedent)
+|A successor Commission.
+|Hop budget 16; the CS3a/CS3b split (CS-MD-14).
+
+|R-3 Agent-written ignored state stops Runs (five in the Git epic)
+|Lost Runs, missing gate evidence.
+|The bytecode rule in every task.
+
+|R-4 Two MCP servers in one invocation behave unexpectedly (CA-2)
+|CS3 correction cycles.
+|OPC-1 before CS3; TC-13; LC-5.
+
+|R-5 The mask hides something a phase needs to write or the plan misreports
+|A failed or confused Hop.
+|Overlap rule over every grant kind; TC-20; LC-8.
+
+|R-6 The mask is taken for protection
+|A wrong security assumption by a reader.
+|CI-12; documentation, plan and context lines say "steering".
+
+|R-7 Snapshot cost on large stocks
+|Slow or refused starts.
+|Snapshot limits; plan-time size check; LC-4.
+
+|R-8 A regression in the Git sidecar through G-1 to G-3
+|Loss of a qualified capability.
+|Unchanged Git tests and goldens as acceptance; a slice that needs to change
+a Git test stops and escalates.
+
+|R-9 Two parallel scopes drift
+|A fix applied once.
+|Accepted cost; the trigger for B (options).
+
+|R-10 WFC's own `direct` self-development expects more than steering
+|Disappointment, not a defect.
+|Stated in the record and the decisions (CS-MD-3).
+|===
