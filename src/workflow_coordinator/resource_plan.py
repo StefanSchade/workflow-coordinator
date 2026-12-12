@@ -458,7 +458,9 @@ def resolve_resource_plan(
     Under ``direct`` a launch reads nothing from the grant but the
     repository, so a direct grant carrying a view-only category (scope or
     creation grants, provider channel, provider executables) is refused
-    rather than silently dropped; the authentication path is kept as the
+    rather than silently dropped -- so is a restricted view (non-visible
+    paths or visible exceptions, CX1 of FTR-WFC-CONTEXT-SCULPTING), which a
+    direct launch cannot build; the authentication path is kept as the
     operator's credential. Every other unknown or inadmissible input --
     unknown adapter kind or mode, a non-canonical path, a populated
     ``writable_host_paths`` (I-3), a non-positive ``/tmp`` size, an
@@ -479,6 +481,9 @@ def resolve_resource_plan(
 
     scope = _relative_scope_paths(repository, grant.writable_repository_paths, what="writable scope")
     creations = _relative_scope_paths(repository, grant.creatable_repository_paths, what="creation grant")
+    non_visible = _relative_scope_paths(repository, grant.non_visible_repository_paths, what="non-visible path")
+    visible_exceptions = _relative_scope_paths(
+        repository, grant.visible_exception_repository_paths, what="visible exception")
     credentials = _host_paths(grant.readable_host_paths, what="authentication path")
     explicit = _host_paths(grant.provider_executable_paths, what="provider executable path")
     automatic = _host_paths(grant.provider_executable_automatic_paths, what="provider executable path")
@@ -537,7 +542,8 @@ def resolve_resource_plan(
         carried = [name for name, present in (
             ("writable scope", scope), ("creation grants", creations), ("provider channel", channel),
             ("provider executables", explicit or automatic), ("provider state", state_area),
-            ("development resources", granted_resources)) if present]
+            ("development resources", granted_resources), ("non-visible paths", non_visible),
+            ("visible exceptions", visible_exceptions)) if present]
         if carried:
             raise ResourcePlanError(
                 f"a direct launch reads nothing from the grant, which carries {', '.join(carried)}")

@@ -113,6 +113,14 @@ class BoundaryGrant:
     development resources (S6), set only under ``bubblewrap`` by
     `derive_boundary_grant`: bound read-only at their own canonical paths,
     never writable.
+
+    ``non_visible_repository_paths`` and
+    ``visible_exception_repository_paths`` are the restricted view (CX1 of
+    FTR-WFC-CONTEXT-SCULPTING), repository-relative: the paths removed from
+    the view and the visible exceptions inside them
+    (`execution_boundary.validate`, ``non_visible`` and
+    ``visible_exceptions``). Empty by default; nothing sets them yet, and
+    `derive_boundary_grant` leaves them empty.
     """
 
     mode: str
@@ -151,6 +159,8 @@ class BoundaryGrant:
     provider_state: Path | None = None
     credential_placement: str | None = None
     readable_resource_paths: tuple[Path, ...] = ()
+    non_visible_repository_paths: tuple[str, ...] = ()
+    visible_exception_repository_paths: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -855,6 +865,8 @@ def validate_grant(
         provider_state=grant.provider_state,
         credential_placement=grant.credential_placement,
         readable_resource_paths=grant.readable_resource_paths,
+        non_visible=tuple(repository / relative for relative in grant.non_visible_repository_paths),
+        visible_exceptions=tuple(repository / relative for relative in grant.visible_exception_repository_paths),
     )
 
 

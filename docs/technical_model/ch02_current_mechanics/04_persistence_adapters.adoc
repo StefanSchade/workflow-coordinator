@@ -673,6 +673,81 @@ the plan's. Whether the provider's tool policy lets the agent execute the
 declared commands (FR-11) is not decided by the view; the record's S6 status
 line states what is and is not established.
 
+[[boundary-view-construction]]
+=== Execution boundary view construction
+
+Under `boundary: bubblewrap`, `execution_boundary.build_argv` builds the
+repository part of the view in this order:
+
+. The repository is bound read-only at its own path.
+. *Staged views:* every directory that holds a writable file grant or is the
+  nearest existing directory of a creation grant is shown as a
+  Coordinator-owned staging directory, bound writable, with every other real
+  entry of the directory bound read-only on top (symlinks recreated). Only
+  the authorized files are carried back after exit (`carry_back`); anything
+  else created there is named as discarded and never copied.
+. The `.git` mask: `--tmpfs` and `--remount-ro` over a directory-form `.git`,
+  or a read-only bind of `/dev/null` over a file-form one.
+. The mounts loop: the writable directory grants and the private `/tmp`.
+. The provider channel, the host paths and work areas, and
+  `--remount-ro /` last.
+
+*Restricted view (inert).* Slice CX1 of
+link:{tech-docs}/backlog/FTR-WFC-CONTEXT-SCULPTING.adoc[Context Sculpting]
+adds the view mechanism its design calls A2
+(link:{tech-docs}/warm_storage/post-beta-planning/cold-storage-retrieval/architecture-and-design.adoc#a2-mechanism[the
+design's mechanism]). Nothing in the product sets it yet:
+`derive_boundary_grant` leaves it empty, and with it empty every argument
+vector is byte for byte the one above (the launch, system-view and staging
+goldens).
+
+* *Fields.* `BoundaryGrant.non_visible_repository_paths` and
+  `BoundaryGrant.visible_exception_repository_paths` (repository-relative),
+  passed by `validate_grant` to `execution_boundary.validate(non_visible=...,
+  visible_exceptions=...)`, and kept on `ValidatedBoundary.non_visible` and
+  `ValidatedBoundary.visible_exceptions` as sorted absolute paths. Write
+  exceptions are not carried here; they are the write and creation grants.
+  `resource_plan.resolve_resource_plan` refuses a `direct` grant carrying
+  either field, like every other view-only category.
+* *Refusals* (`validate`, by name, revalidated at every execution step): a
+  path that is not an absolute repository path, lies outside the repository
+  or is its root, passes through `.git`, is or passes through a symlink, or
+  is not an existing regular file or real directory; a non-visible path or
+  an exception that equals or lies inside a writable file or directory grant
+  or a creation grant (a non-visible path may contain them); a path that
+  overlaps any other destination (a read-only or scratch mount, the provider
+  channel, a host path); an exception that does not lie inside a non-visible
+  path; the same path named twice.
+* *Visibility.* A path takes the state of its nearest marked ancestor: a
+  non-visible path marks it non-visible; an exception, a writable grant and a
+  creation grant mark it visible at exactly their extent; unmarked, it is
+  visible. A non-visible file's name is absent from its directory. A
+  non-visible directory whose parent is visible keeps its name and lists
+  only the paths leading to the visible paths inside it. A non-visible path
+  inside another one with no visible path between them has no effect of its
+  own.
+* *Filtered directories.* Every non-visible directory the view still shows,
+  and the parent of every non-visible file whose parent is visible, shows
+  only its shown entries. A staged view does so by binding only those
+  entries. Any other filtered directory is a `--tmpfs` with read-only binds
+  of its shown entries and a later `--remount-ro`. A shown entry that is a
+  filtered directory or staged view itself is not bound; its own mount
+  creates its mount point and keeps its name.
+* *Order.* Staged views and read-only filtered directories form one
+  sequence after the repository bind, shallowest first, so a deeper one is
+  mounted on top of a shallower one. Then come the `.git` mask and the mounts
+  loop, so a writable directory grant lies on top of its filtered directory.
+  Then each read-only filtered directory's `--remount-ro` follows, after
+  everything bound inside it, and everything else as above.
+* *Carry-back.* `stage` records, per staged view, the names of real entries
+  it does not show (`Staging.omitted`); `carry_back` treats them as absent,
+  so an entry created in the view under such a name is named as discarded.
+  It is never copied either way. The file, creation and directory grants
+  carry back exactly as without the fields.
+
+The Git read core builds its own per-call view from
+`execution_boundary.system_view_args()`, which this does not change.
+
 `RunExecutionConfiguration` selects the adapter, model and reasoning effort
 for each Hop using its phase in a v2 envelope and its role in a v1 envelope.
 Admission requires one adapter for the Run. Both provider sandboxes are provider-owned and not
