@@ -1,0 +1,235 @@
+= Context Sculpting slice CX2 -- independent broad review
+
+Independent broad review of slice CX2 (declaration, effective view and
+enforcement) as implemented by `WI-CX2-001`. It is read against the
+Commission's task, the plan's
+link:epic-implementation-plan.adoc#cx2[CX2 section] (scope, non-scope,
+effect on the Git sidecar, AC-CX2-1 to AC-CX2-7, test strategy), the
+design's link:architecture-and-design.adoc#write-authority[V-1 to V-6],
+link:architecture-and-design.adoc#declaration[declaration],
+link:architecture-and-design.adoc#computation[computation],
+link:architecture-and-design.adoc#guarantees[guarantees] and
+link:architecture-and-design.adoc#operator-view[plan display], the settled
+decisions and the CS-ESC-1 (a) decision of 2026-12-13 in
+link:maintainer-decisions.adoc[the decisions file], the CX1 code on this
+line, and the code at the review base. This record changes no product
+code, no test and no other document.
+
+WorkItem:: `WI-CX2-001`
+Run:: `RUN-f3d026b5f88148498d12d58b0efe477b`
+Hop recorded here:: `H002` (broad review)
+Invocation:: `INV-288396509f1b4342a7cb023b1639e85e`
+Review base HEAD:: `3083ba8ef3f8f7fb74a24805ef8f8c82945d77a8`
+Under review:: `76664e3b..3083ba8e`, one commit and 21 files: `model.py`,
+`serialization.py`, `commissioning.py`, `frontdoor/request.py`,
+`frontdoor/plan.py`, `frontdoor/lifecycle.py`, `frontdoor/archive.py`,
+`execution_launcher.py`, `operator.py`, the Agent Skill's
+`references/commission.md`, four new test files
+(`tests/unit/test_context_view.py`,
+`tests/unit/test_context_view_dispatch_frame.py`,
+`tests/unit/test_context_view_lifecycle.py`,
+`tests/integration/test_context_view_dispatch.py`), three Operator Manual
+chapters, the technical model, the release notes, the FTR record and its
+`_open.adoc` card.
+Authority:: informative. This is a review record, not a contract. The
+Coordinator owns Finding state. The labels O1 to O6 below belong to this
+record and are not Finding identifiers.
+
+[[h002]]
+== Verdict -- `H002`, broad review: accept
+
+*Accept.* The slice implements the plan's CX2 section with CS-ESC-1 (a) as
+decided and CS-ESC-2 deferred (`view_declaration_inside_write_grant`). The
+seven refusal names of the plan are raised by name with path and phase.
+`view_conflicts_with_artifact_directory` is not implemented, as the task
+requires. Without the key every code path reduces to the previous one: no
+profile key, no plan or authorization line, no record, no change to the
+grant or the argument vector. No golden, pin or existing test was touched.
+No declaration adds or widens a write grant. The one grant-shape change is
+CS-ESC-1 (a): an absent durable artifact whose granted directory is
+non-visible or holds a non-visible path becomes a creation grant for that
+file alone, which narrows the grant. The Git read sidecar is unchanged; its
+activation is only read. I found no blocking defect. Six non-blocking
+observations are in <<observations>>. O1 is a planning gap the maintainer
+may want to decide.
+
+This verdict rests on reading the code and the tests and on tracing edge
+cases by hand. It does not rest on running anything locally (see
+<<limits>>). The real-`bwrap` end-to-end test is the only proof of AC-CX2-5
+in a real view. The Coordinator's `task-check` gate must actually execute
+it.
+
+[[scope-check]]
+== Scope and authority
+
+* All 21 changed paths are inside the Commission's `scope`. Nothing changed
+  under `.wfc/`, in an adapter, in `git_read.py` or the Git read sidecar's
+  launch, in a prompt builder, or in the Consumer Config parser
+  (`git show --stat 3083ba8e`).
+* No golden, envelope pin or existing test file changed. The only test
+  changes are four new files. `frontdoor/archive.py` adds
+  `context-view.json` to `CHECKOUT_ALLOW`. The legacy archive equivalence
+  fixture never contains that file, so the equivalence test is unaffected.
+* The FTR status and the `_open.adoc` card say "implemented, awaiting its
+  independent reviews". They claim no acceptance.
+* The Agent Skill edit adds three lines on `context_view` and tightens two
+  authoring bullets and one Hop-budget sentence to stay within the pinned
+  budgets. I compared the word diff: the meaning is unchanged.
+
+[[criteria]]
+== Acceptance criteria
+
+[cols="1,4",options="header"]
+|===
+|Criterion |Assessment
+
+|AC-CX2-1 byte identity without the key
+|Holds by construction. `ConsumerRequest.context_view` defaults to `()`. `wfc request` writes `raw_text` verbatim, so the new dataclass field never reaches an emitted file. `_context_view_by_phase(())` gives empty tuples, and the compiler writes the key only for a non-empty phase. `Phase.context_view` defaults to `()`. In `run_serial_hops`, `records_context_view` is false, so `context_view` stays `None`. `apply_context_view(entries, None)` returns the entries unchanged. `derive_boundary_grant` then fills both CX1 fields with `()`. `context_view_report` returns `None`, so no plan or authorization line appears. Tests: `test_without_the_key_every_compiled_byte_is_unchanged_and_the_key_touches_only_the_profile`, `test_without_the_key_the_plan_shows_nothing_and_its_output_is_unchanged`, `test_without_the_key_nothing_is_announced` (both modes), `test_without_the_key_nothing_is_recorded_and_every_grant_is_as_before` (both modes), `test_without_a_view_or_with_an_empty_one_the_grant_is_unchanged`. The unchanged goldens pin the bytes.
+
+|AC-CX2-2 malformed declarations and refusals by name, with path and phase
+|The parser refuses every other key, a pattern, `.git`, a non-normalized path, a bad state, a multi-line or over-long reason, an empty or repeated `phases` list, and more than 64 entries. Each message names its key. The compiler refuses an unknown phase name and `duplicate_view_path`, naming the path and the phase. `ContextViewRefusal` carries `name`, `phase` and `path`, and its message starts `NAME: context_view path PATH for phase PHASE:`. The parametrized core test covers all seven names. The plan, lifecycle and dispatch-frame tests show the same at each site.
+
+|AC-CX2-3 deterministic, order-independent resolution; property test
+|`effective_view` sorts before it resolves and uses the longest declared ancestor-or-self. The property test checks 3,000 random cases, each in three orders: identical outcomes; every write path visible under the boundary's own reading; every declared `hidden` path invisible; conversion exactly when CS-ESC-1 (a)'s condition holds; and the only write-set change is an absent artifact's directory grant becoming that artifact's creation grant. A second property test on the real grant shows that `derive_boundary_grant` never widens.
+
+|AC-CX2-4 under `bubblewrap` the grant carries exactly the computed view; the dispatch record holds it
+|`test_under_bubblewrap_the_grant_holds_exactly_the_computed_view_and_every_dispatch_is_recorded` runs the production `run_serial_hops` path. It asserts both CX1 fields on the built grant and asserts the full `context-view.json` record of each dispatch: declarations with reasons, `non_visible`, `visible_exceptions`, `absent`, and the creation-granted artifacts. It also asserts that no prompt carries the key or the reason. The record is written after `validate_grant`, so only a view that was actually built is recorded.
+
+|AC-CX2-5 the A2 example end to end, CS-ESC-1 (a)
+|`tests/integration/test_context_view_dispatch.py` follows the dispatch frame's order: preparation, view, grant. It asserts that `review_004.md` is a file grant, that `review_005.md` is a creation grant, and that there is no directory grant. Through the real adapter and `bwrap` it checks `ls`, `find`, `grep -r` and `cat` on the earlier reviews, that the README and the siblings are readable, and that a sibling write fails with `EROFS`. It then checks the carry-back of the edit and of the new review, and that the trusted commit holds exactly these two paths with a clean tree. It skips only where `bwrap` is absent.
+
+|AC-CX2-6 `direct` with a declaration and `hidden` with active `git_read` refused before authorization
+|`_authorize` calls `context_view_report` before `confirm` and raises `refused_prelaunch`. The lifecycle test shows this for `direct`, for a write-grant overlap and for an absent path, with nothing confirmed or journaled. `hidden` with `git_read` goes through the same `context_view_report`, tested in the plan tests. Both are refused again at dispatch (dispatch-frame tests). An injected adapter with a declaration is refused too.
+
+|AC-CX2-7 the guarantee in the design's wording, no confidentiality claim
+|The HIDDEN guarantee sentence appears verbatim in the boundary chapter, the release notes and `plan.HIDDEN_GUARANTEE`. The per-state table follows the design's table, with "Not confidentiality" stated. A plan test asserts that the words "confidential", "secret" and "inaccessible" are absent. The release notes say "`hidden` is not confidentiality".
+|===
+
+[[design]]
+== Faithfulness to the design and the decisions
+
+* *V-1 and V-2.* `effective_view` reads the write set only to apply V-3,
+  to keep write grants out of `visible_exceptions`, and to choose the
+  CS-ESC-1 (a) conversion. CX1 derives the write exceptions from the grant
+  itself. CX1 review note N2 asked that CX2 never emit a declared `visible`
+  path inside a write grant as an exception. `covered_by_write_grant` does
+  exactly that, so `validate()` cannot refuse such a view.
+* *V-3 (CS-ESC-2 deferred).* A `hidden` or `retrievable` declaration equal
+  to a file grant, or at or inside a directory or creation grant, is
+  refused. An artifact directory that CS-ESC-1 (a) converts is no longer a
+  directory grant, so a hidden path inside it is not refused. That is the
+  point of the decision.
+* *CS-ESC-1 (a).* The condition is "the granted directory is non-visible,
+  or a present non-visible declaration lies strictly inside it". This
+  covers V-4's "equals or contains a non-visible path" and the case of a
+  directory inside a hidden ancestor, where every entry would otherwise be
+  exposed. The parent directories are still prepared first (the dispatch
+  order is unchanged). The obligation, the post-Hop scope check and the
+  trusted commit are untouched. `apply_context_view` keeps every other
+  entry identical and refuses a view computed for another constellation.
+  The task's "every other case unchanged" holds: the property and
+  dispatch-frame tests compare against the grant without a view.
+* *V-5.* Paths are A1-shaped, repository-relative and never `.git`. CX1's
+  `validate()` still refuses an overlap with the channel or another mount
+  at dispatch.
+* *Refusal sites.* `wfc run` refuses before authorization and every
+  dispatch refuses again. `view_path_absent` is raised only at admission;
+  at dispatch an absent path is recorded and has no effect, as the design's
+  N2 settlement says. A symlink or special file is refused at both sites,
+  never ignored.
+* *Git sidecar.* No sidecar code changed. `git_read_active(phase)` is only
+  read to refuse `hidden`.
+* *No prompt line, no Consumer Config key, no adapter field.* Confirmed in
+  the diff and by the dispatch-frame test's prompt assertion.
+
+Edge cases traced by hand against `effective_view` and CX1's `_view_plan`.
+None exposes a masked entry and none widens a grant:
+
+* `hidden docs/reviews`, `visible docs/reviews/sub`, `hidden
+  docs/reviews/sub/s.md`: the non-visible roots are `docs/reviews` and
+  `docs/reviews/sub/s.md`, and the exception is `docs/reviews/sub`. This is
+  CX1's "file inside an exception inside a directory" case.
+* An absent artifact in `docs/reviews/sub` (a visible exception), with
+  nothing hidden inside it: it keeps its directory grant, bound on top of
+  the filtered `docs/reviews` (case 6). With `s.md` hidden inside it, it
+  becomes a creation grant.
+* `hidden docs`, `visible docs/reviews`, absent artifact in `docs/reviews`:
+  the directory grant is kept, and `docs/reviews` is not carried as an
+  exception a second time.
+* An artifact whose parents do not exist yet: at dispatch the preparation
+  has created them, so the conversion counts zero missing parents. At
+  admission it counts the missing ones from the nearest existing ancestor
+  (O2).
+* A scope with `docs/reviews` as a directory grant and the artifact inside
+  it: normalization drops the artifact entry, so a hidden path inside the
+  directory is refused by V-3, as specified.
+
+[[observations]]
+== Non-blocking observations
+
+O1 `wfc plan` cannot carry the key (for the maintainer):: The plan's CX2
+scope and the design (`operator-view`, `modes`) have `wfc plan` show the
+per-phase lines and refuse a `direct` declaration. `wfc plan` and `wfc
+request` build the Consumer Request from flags, and neither the plan nor
+the design names a flag. The Worker added none, because a flag would be a
+new public CLI surface. The Worker said so openly in their summary, the
+FTR history and the request reference. `plan.py`'s code path is
+implemented and tested through `context_view_report`, and `wfc run`'s
+authorization ritual prints the same lines and refuses before the human
+authorizes. So the operator sees the view before authorizing, and every
+AC holds. In practice, though, `wfc plan` never shows a view, and a hand
+edit of the emitted request changes the digest `wfc plan` printed (this
+is documented). Whether a flag, or a `wfc plan --request` input, is wanted
+is the maintainer's decision. This is the one design-versus-code gap
+found. It does not change enforced behaviour.
+
+O2 Admission and dispatch may classify an artifact differently:: At
+admission the parent directories of an absent artifact may not exist yet.
+`classify_writable_scope` then names the nearest existing ancestor, and the
+CS-ESC-1 (a) test runs on that wider directory. At dispatch the prepared
+parent is the granted directory. A higher hidden sibling can therefore
+show "(writable, created)" at `wfc run` while the dispatch keeps a
+directory grant on the new, empty parent. That grant exposes nothing,
+and `context-view.json` records what was actually applied. The two can
+legitimately differ, like the boundary scope report, which already says
+"re-derived at every dispatch".
+
+O3 Three duplicate checks:: `duplicate_view_path` is checked by the
+compiler (per phase, with the phase named), by the profile parser (for a
+hand-edited pinned profile) and by `effective_view` (for direct callers).
+Each guards a different entry point. This is a small redundancy and not a
+cost worth removing.
+
+O4 Refusal order in the technical model:: The technical model lists
+`view_path_not_supported` before `view_path_absent` as if they were two
+passes. The code checks both per declaration, in path order. The first
+refused path wins either way.
+
+O5 "Before anything is created" at dispatch:: The dispatch-frame comment
+says a view refusal is named before anything is created. The durable
+artifact's parent directories are prepared earlier in the frame, as they
+already are before the existing credential and development refusals. The
+comment means the per-invocation channel. That is accurate in context,
+but it could say so.
+
+O6 `retrievable` is shown only in its refusal:: The plan says
+`retrievable` is "validated and shown but refused by name for dispatch".
+Because the same refusal applies at admission, `wfc run` shows a
+`retrievable` entry only as its `REFUSED: retrievable_not_available` line,
+with path and phase. This matches the task's "refused by name" and the
+plan's refusal list. It is noted only because "shown" could be read as a
+full plan line.
+
+[[limits]]
+== Limits of this review's own validation
+
+`pytest` and `ruff` are not installed in the reviewer's environment.
+Running Python at all, including a plain-Python probe of `effective_view`
+edge cases from a scratch directory outside the repository, was refused by
+the session's permission policy. So the reviewer executed none of the new
+tests. The statements above come from reading the code and tests and
+tracing them by hand. The Coordinator's `lint`, `docs-render` and
+`task-check` gates are the authoritative execution. AC-CX2-5 counts as
+shown only when `task-check` runs
+`tests/integration/test_context_view_dispatch.py` on a host where `bwrap`
+can create a user namespace. Elsewhere the test skips.
