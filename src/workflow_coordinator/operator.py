@@ -68,6 +68,7 @@ from .evidence import (
 from .model import (
     CONTEXT_VIEW_REQUIRES_BUBBLEWRAP,
     COORDINATOR_HARD_MAX_AUTONOMOUS_HOPS,
+    ContextView,
     ContextViewRefusal,
     DurableArtifact,
     ExecutionBinding,
@@ -122,6 +123,8 @@ from . import execution_boundary
 from . import execution_launcher
 from . import git_read
 from . import git_read_server
+from . import retrieval
+from . import retrieval_server
 from .execution_launcher import BoundaryGrant
 from .resource_plan import (
     DevelopmentPlan,
@@ -572,14 +575,18 @@ def git_read_common_dir(repository: Path) -> Path:
     return Path(os.path.realpath(value))
 
 
-def check_git_read_prerequisites(common_dir: Path) -> str:
+def check_git_read_prerequisites(common_dir: Path, *, capability: str = "the Git read capability") -> str:
     """The host Git's version text when every host prerequisite of the
     activated Git read capability holds (MD-16); otherwise
     `GitReadPrerequisiteError` naming each unmet one by its code
     (``python3_unavailable``, ``git_unavailable``, ``git_too_old``,
     ``alternates_present``). The sidecar's own start re-checks Git and the
     alternates inside its confined view (``git_read.start``); this check
-    lets `wfc plan`, `wfc run` and the dispatch frame refuse by name first."""
+    lets `wfc plan`, `wfc run` and the dispatch frame refuse by name first.
+
+    The retrieval capability (slice CX4 of FTR-WFC-CONTEXT-SCULPTING) has the
+    same three prerequisites and reuses this check; ``capability`` names the
+    capability in the refusal, the Git read capability by default."""
     refusals = []
     interpreter = _relay_interpreter_refusal()
     if interpreter is not None:
@@ -596,7 +603,7 @@ def check_git_read_prerequisites(common_dir: Path) -> str:
         refusals.append(alternates)
     if refusals:
         raise GitReadPrerequisiteError(
-            "the Git read capability is declared active but its host prerequisites (of the capability, "
+            f"{capability} is declared active but its host prerequisites (of the capability, "
             "not of WFC) are not met: " + "; ".join(refusals))
     return version.removeprefix("git version ")
 
@@ -901,6 +908,363 @@ class _GitReadScope:
                 outcome, f"{GIT_READ_NOT_INITIALIZED}: the provider exited 0 without having listed the Git read "
                          "tools (no tools_listed line in the call log), so the Hop ran without the declared "
                          "capability; stopped before trusted evidence",
+            )
+        return outcome
+
+
+# -- the retrieval capability (FTR-WFC-CONTEXT-SCULPTING, CX4) -----------------
+
+# The Run's retrieval call log, beside ``git-read.jsonl``: Coordinator-owned
+# Run state outside every view, created and framed (``start``, ``stop``) here
+# and appended by the sidecar in between, never with answer content
+# (CS-MD-12).
+RETRIEVAL_LOG = "retrieval.jsonl"
+# The named error of a Hop whose provider exited 0 without ever listing the
+# retrieval tools (CS-MD-11, the path of `GIT_READ_NOT_INITIALIZED`).
+RETRIEVAL_NOT_INITIALIZED = "retrieval_not_initialized"
+# Its host prerequisites are the Git read capability's (the same relay, the
+# same confined Git, the same object store), checked by the same function.
+RETRIEVAL_PREREQUISITES = GIT_READ_PREREQUISITES
+# The sidecar builds its snapshot before ``ready``: the snapshot-build limit
+# plus 15 s.
+_RETRIEVAL_READY_SECONDS = retrieval.LIMITS.snapshot_seconds + 15.0
+_RETRIEVAL_STOP_SECONDS = 3.0
+# The sidecar's complete environment: composed, never inherited, as the Git
+# read sidecar's (`_GIT_READ_SIDECAR_ENVIRONMENT`).
+_RETRIEVAL_SIDECAR_ENVIRONMENT: Mapping[str, str] = {
+    "PATH": "/usr/bin:/bin", "LC_ALL": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1",
+}
+
+
+class RetrievalSetupError(ExecutionNotStartedError, RuntimeError):
+    """The retrieval capability of an active phase could not be provided; no
+    provider process was started (CS-MD-11)."""
+
+
+def served_roots(view: ContextView) -> tuple[retrieval.ServedRoot, ...]:
+    """The retrieval grant's served roots: the effective view's retrievable
+    roots, so the boundary's ``non_visible`` and the served set come from one
+    value (design, ``computation``)."""
+    return tuple(retrieval.ServedRoot(root.path, root.excluded_in_view, root.excluded_hidden)
+                 for root in view.retrievable)
+
+
+def retrieval_snapshot_refusal(repository: Path, view: ContextView) -> str | None:
+    """The plan-time snapshot check of `wfc plan` and `wfc run`'s
+    authorization (design, ``snapshot``): builds the snapshot of the phase's
+    served roots at the checkout's ``HEAD`` through the same retrieval core
+    and confined Git runner the sidecar uses, in memory, and returns its named
+    refusal (``snapshot_too_large``, ``snapshot_timeout``, a served root absent
+    at ``HEAD`` as ``invalid_grant``, the runner's own) or ``None``. Nothing is
+    written; no call log is opened (the grant's call-log field is a
+    placeholder the build never reads)."""
+    if not view.retrieval_active:
+        return None
+    try:
+        common_dir = git_read_common_dir(repository)
+        git_dir = os.path.realpath(_git(repository, "rev-parse", "--absolute-git-dir").strip())
+        head = _git(repository, "rev-parse", "--verify", "--end-of-options", "HEAD^{commit}").strip()
+        grant = retrieval.RetrievalGrant(
+            repository="wfc-plan", run_id="plan", hop_id="plan", invocation_id="plan", phase=view.phase,
+            git_dir=git_dir, common_dir=str(common_dir), hop_base=head, run_baseline=head, call_log=os.devnull,
+            roots=served_roots(view),
+        )
+        retrieval.build_snapshot(git_read._start_view(grant.git_read_grant()), grant)
+    except OperatorPreflightError as error:
+        return f"the repository's Git facts cannot be read: {error}"
+    except (retrieval.RetrievalStartRefused, git_read.GitReadStartRefused) as error:
+        return str(error)
+    return None
+
+
+class _RetrievalScope:
+    """The Coordinator-owned lifecycle of one invocation's retrieval sidecar
+    around the provider adapter (slice CX4 of FTR-WFC-CONTEXT-SCULPTING;
+    design, "Lifecycle in the dispatch frame"). A concrete class parallel to
+    `_GitReadScope`, built only for a phase whose effective view has a
+    retrievable root under ``bubblewrap``. When the Git read capability is
+    active as well, this scope sits directly inside `_GitReadScope`, which
+    stays the outermost wrapper; otherwise directly around the work-area
+    scope. A path that never calls the provider starts none.
+
+    ``execute``: derives the `retrieval.RetrievalGrant` from Coordinator state
+    alone -- the Run (identity, Hop base, baseline, repository name), the
+    revalidated checkout association, the phase and its effective view's
+    served roots -- never from task text, agent output, the channel or the
+    worktree; checks the capability's host prerequisites; creates
+    ``retrieval.jsonl`` if absent and appends this invocation's ``start``
+    line (with the phase's resolved declarations and their reasons, the
+    served roots and the tools); starts the sidecar (this interpreter,
+    ``-B``, a composed environment, a new session, standard error to
+    ``/dev/null``), hands it the grant as the first standard-input line, keeps
+    standard input open as the lifeline and waits up to the snapshot-build
+    limit plus 15 s for its single ``ready`` line, never reading a pipe of it
+    again; writes the relay into the channel and calls the adapter. Every
+    failure up to here refuses as not started (`RetrievalSetupError`).
+
+    Afterwards, also when the adapter raised: closes the lifeline, waits up
+    to 3 s, then kills the process group; removes the socket name; reads this
+    invocation's lines back and appends the ``stop`` line; adds a summary to
+    the outcome's diagnostics -- all before the trusted commit or any
+    evidence. A provider that exited 0 without any ``tools_listed`` line ends
+    the Hop with `RETRIEVAL_NOT_INITIALIZED`; after a non-zero exit or a
+    timeout the existing transport-failure path decides. A ``tools_listed``
+    line shows only that the client requested the tool list after the
+    sidecar's ``initialize`` answer."""
+
+    def __init__(
+        self, adapter, *, adapter_kind: str, phase: str, run, association, state_root: Path,
+        repository: Path, run_root: Path, channel: Path, view: ContextView,
+    ):
+        self.adapter = adapter
+        self.adapter_kind = adapter_kind
+        self.phase = phase
+        self.run = run
+        self.association = association
+        self.state_root = state_root
+        self.repository = repository
+        self.run_root = run_root
+        self.channel = channel
+        self.view = view
+        self.log_path = run_root / RETRIEVAL_LOG
+
+    # ---- setup ----
+
+    def _grant(self, request: AgentExecutionRequest) -> tuple[retrieval.RetrievalGrant, str]:
+        invocation = request.invocation
+        if invocation.run_id != self.run.run_id:
+            raise RetrievalSetupError("retrieval: the request does not belong to this Run")
+        if self.view.phase != self.phase or not self.view.retrieval_active:
+            raise RetrievalSetupError("retrieval: the effective view serves no retrievable root for this phase")
+        try:
+            association = validate_checkout(self.state_root, self.repository)
+        except Slice4Error as error:
+            raise RetrievalSetupError(f"retrieval: the checkout association is not valid: {error}") from error
+        if association != self.association:
+            raise RetrievalSetupError("retrieval: association_mismatch: the checkout association changed")
+        try:
+            git_version = check_git_read_prerequisites(
+                Path(os.path.realpath(association.common_dir)), capability="the retrieval capability")
+        except GitReadPrerequisiteError as error:
+            raise RetrievalSetupError(f"retrieval: {error}") from error
+        try:
+            grant = retrieval.RetrievalGrant(
+                repository=self.run.repository, run_id=invocation.run_id, hop_id=invocation.hop_id,
+                invocation_id=invocation.invocation_id, phase=self.phase,
+                git_dir=os.path.realpath(association.git_dir), common_dir=os.path.realpath(association.common_dir),
+                hop_base=self.run.current_head, run_baseline=self.run.baseline_head, call_log=str(self.log_path),
+                roots=served_roots(self.view),
+            )
+        except retrieval.RetrievalStartRefused as error:
+            raise RetrievalSetupError(f"retrieval: the grant cannot be derived: {error}") from error
+        return grant, git_version
+
+    def _append(self, record: Mapping[str, object], *, create: bool = False) -> int:
+        """Append one record as one line with one ``write``; returns the
+        file's size before it. Never through a symlink; ``OSError`` on any
+        failure, a short write included."""
+        flags = os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW | os.O_CLOEXEC | (os.O_CREAT if create else 0)
+        fd = os.open(self.log_path, flags, 0o600)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                raise OSError(f"{self.log_path} is not a regular file")
+            line = git_read_server.encode_line(record)
+            if os.write(fd, line) != len(line):
+                raise OSError(f"short write to {self.log_path}")
+            return info.st_size
+        finally:
+            os.close(fd)
+
+    def _start_record(self, grant: retrieval.RetrievalGrant, git_version: str) -> dict[str, object]:
+        record: dict[str, object] = {
+            "kind": "start", **retrieval_server.log_identity(grant), "phase": grant.phase,
+            "adapter": self.adapter_kind, "git_version": git_version, "hop_base": grant.hop_base,
+            "declarations": [declaration.to_data() for declaration in self.view.declarations],
+            "roots": [root.to_data() for root in self.view.retrievable], "tools": list(retrieval.TOOLS),
+        }
+        if self.adapter_kind == "claude_cli":
+            # The one MD-10 (a) launch-profile variant, named as in the Git
+            # read call log: any WFC endpoint selects it (CS-MD-10).
+            record["claude_profile"] = "git_read"
+        return record
+
+    def _start_sidecar(self, grant: retrieval.RetrievalGrant, offset: int) -> subprocess.Popen:
+        try:
+            process = subprocess.Popen(
+                (sys.executable, "-B", "-m", "workflow_coordinator.retrieval_server"),
+                cwd=self.run_root, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                env=dict(_RETRIEVAL_SIDECAR_ENVIRONMENT), start_new_session=True,
+            )
+        except OSError as error:
+            with contextlib.suppress(OSError):
+                self._append({"kind": "stop", **retrieval_server.log_identity(grant), "stopped": "not_started",
+                              "exit_status": None, "verification": "not_started"})
+            raise RetrievalSetupError(f"retrieval: the sidecar could not be started: {error}") from error
+        try:
+            process.stdin.write(retrieval_server.encode_start(grant, str(self.channel)))
+            process.stdin.flush()
+            ready = _read_ready_line(process.stdout.fileno(), _RETRIEVAL_READY_SECONDS)
+        except OSError:
+            ready = False
+        finally:
+            # After `ready` the sidecar writes to no pipe, and nothing reads
+            # one: no pipe can fill while the scope is blocked in the call.
+            process.stdout.close()
+        return process if ready else self._refuse_unready(process, grant, offset)
+
+    def _refuse_unready(self, process: subprocess.Popen, grant: retrieval.RetrievalGrant, offset: int):
+        stopped, status = self._stop(process)
+        _, _, fatal = self._read_back(grant, offset)
+        with contextlib.suppress(OSError):
+            self._append({"kind": "stop", **retrieval_server.log_identity(grant), "stopped": stopped,
+                          "exit_status": status, "verification": "not_started"})
+        reason = f": {fatal}" if fatal else ""
+        raise RetrievalSetupError(
+            f"retrieval: the sidecar did not become ready within {_RETRIEVAL_READY_SECONDS:g} s "
+            f"({stopped}){reason}")
+
+    # ---- teardown ----
+
+    def _stop(self, process: subprocess.Popen) -> tuple[str, int | None]:
+        """Close the lifeline, wait, then kill the process group; remove the
+        socket name. Returns how the sidecar stopped and its exit status."""
+        exited = process.poll() is not None
+        with contextlib.suppress(OSError):
+            process.stdin.close()
+        if exited:
+            stopped = "exited_early"
+        else:
+            try:
+                process.wait(timeout=_RETRIEVAL_STOP_SECONDS)
+                stopped = "graceful"
+            except subprocess.TimeoutExpired:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
+                stopped = "killed"
+        self._remove_socket()
+        return stopped, process.returncode
+
+    def _remove_socket(self) -> None:
+        """Unlink the socket name if a socket is still there; the channel is
+        per invocation and never reused, so anything else is left alone."""
+        try:
+            channel_fd = os.open(self.channel, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        except OSError:
+            return
+        try:
+            info = os.stat(retrieval_server.SOCKET_NAME, dir_fd=channel_fd, follow_symlinks=False)
+            if stat.S_ISSOCK(info.st_mode):
+                os.unlink(retrieval_server.SOCKET_NAME, dir_fd=channel_fd)
+        except OSError:
+            pass
+        finally:
+            os.close(channel_fd)
+
+    def _read_back(
+        self, grant: retrieval.RetrievalGrant, offset: int,
+    ) -> tuple[dict[str, int], tuple[str, ...], str]:
+        """This invocation's complete lines from ``offset`` on: the counts of
+        ``connect``, ``initialize``, ``tools_listed`` and ``call`` lines, the
+        sidecar's terminal kinds (``exit``, ``fatal``, ``budget_exhausted``)
+        and a ``fatal`` line's text. An incomplete last line is not read."""
+        counts = {"connect": 0, "initialize": 0, "tools_listed": 0, "call": 0}
+        ended: list[str] = []
+        fatal = ""
+        try:
+            fd = os.open(self.log_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+            with os.fdopen(fd, "rb") as handle:
+                handle.seek(offset)
+                data = handle.read()
+        except OSError:
+            return counts, ("unreadable",), fatal
+        for raw in data.split(b"\n")[:-1]:
+            try:
+                record = json.loads(raw)
+            except ValueError:
+                continue
+            if not isinstance(record, dict) or record.get("invocation") != grant.invocation_id:
+                continue
+            kind = record.get("kind")
+            if kind in counts:
+                counts[kind] += 1
+            elif kind in ("exit", "fatal", "budget_exhausted"):
+                ended.append(kind)
+                if kind == "fatal":
+                    fatal = f"{record.get('exception')}: {record.get('message')}"
+        return counts, tuple(ended), fatal
+
+    def _finish(
+        self, grant: retrieval.RetrievalGrant, offset: int, process: subprocess.Popen, verify,
+    ) -> tuple[dict[str, object], str]:
+        """Stop the sidecar, read back and build the ``stop`` record and the
+        diagnostic line; ``verify(counts)`` names the verification result."""
+        stopped, status = self._stop(process)
+        counts, ended, _ = self._read_back(grant, offset)
+        verification = verify(counts)
+        record = {
+            "kind": "stop", **retrieval_server.log_identity(grant), "stopped": stopped, "exit_status": status,
+            "connect": counts["connect"], "initialize": counts["initialize"],
+            "tools_listed": counts["tools_listed"], "calls": counts["call"], "verification": verification,
+        }
+        line = (
+            f"retrieval sidecar {stopped} (exit status {status}): {counts['connect']} connect, "
+            f"{counts['initialize']} initialize, {counts['tools_listed']} tools_listed, {counts['call']} call "
+            f"line(s); start verification: {verification}"
+            + (f"; sidecar record: {', '.join(ended)}" if ended else "")
+        )
+        return record, line
+
+    # ---- the port ----
+
+    def execute(self, request: AgentExecutionRequest) -> AgentExecutionOutcome:
+        grant, git_version = self._grant(request)
+        try:
+            offset = self._append(self._start_record(grant, git_version), create=True)
+        except OSError as error:
+            raise RetrievalSetupError(
+                f"retrieval: the call log {RETRIEVAL_LOG} cannot be created or its start line written: {error}"
+            ) from error
+        process = self._start_sidecar(grant, offset)
+        try:
+            retrieval_server.write_relay(str(self.channel))
+        except OSError as error:
+            record, _ = self._finish(grant, offset, process, lambda counts: "not_started")
+            with contextlib.suppress(OSError):
+                self._append(record)
+            raise RetrievalSetupError(
+                f"retrieval: the relay could not be written into the channel: {error}") from error
+        try:
+            outcome = self.adapter.execute(request)
+        except BaseException:
+            # The adapter's own exception decides, a not-started one
+            # included; the sidecar is stopped and recorded first.
+            record, _ = self._finish(grant, offset, process, lambda counts: "adapter_raised")
+            with contextlib.suppress(OSError):
+                self._append(record)
+            raise
+        clean = not (outcome.returncode not in (None, 0) or outcome.timed_out)
+
+        def verify(counts: Mapping[str, int]) -> str:
+            if counts["tools_listed"]:
+                return "confirmed"
+            return RETRIEVAL_NOT_INITIALIZED if clean else "not_confirmed"
+
+        record, line = self._finish(grant, offset, process, verify)
+        outcome = replace(outcome, diagnostics=(*outcome.diagnostics, line))
+        try:
+            self._append(record)
+        except OSError as error:
+            raise ExecutionResultValidationError(
+                outcome, f"retrieval failure, stopped before trusted evidence: its stop line could not be "
+                         f"written to {RETRIEVAL_LOG}: {error}",
+            ) from error
+        if record["verification"] == RETRIEVAL_NOT_INITIALIZED:
+            raise ExecutionResultValidationError(
+                outcome, f"{RETRIEVAL_NOT_INITIALIZED}: the provider exited 0 without having listed the "
+                         "retrieval tools (no tools_listed line in the call log), so the Hop ran without the "
+                         "declared capability; stopped before trusted evidence",
             )
         return outcome
 
@@ -1685,6 +2049,7 @@ def _reconstructed_context(
     prior_observations: tuple[object, ...],
     *,
     git_read_tools: tuple[str, ...] = (),
+    retrieval_tools: tuple[str, ...] = (),
 ) -> tuple[ContextItem, ...]:
     """Project bounded fresh context while preserving origin labels.
 
@@ -1692,7 +2057,12 @@ def _reconstructed_context(
     (FTR-WFC-GIT-READ-MCP-SIDECAR S3): then four lines tell the Hop that the
     capability is active, the server, the tools and the Run's baseline
     commit; empty -- every Hop without the capability -- the context is
-    byte-identical to before."""
+    byte-identical to before.
+
+    ``retrieval_tools`` names the tools of an active retrieval capability
+    (CX4 of FTR-WFC-CONTEXT-SCULPTING): then three factual lines follow --
+    active, the server, the tools; no path, reason or request about reading
+    (CS-MD-4). Empty, the context is byte-identical to before."""
 
     def agent_literal(value: object) -> str:
         """Keep agent-originated values on one unambiguous context line."""
@@ -1712,6 +2082,12 @@ def _reconstructed_context(
             f"git_read_server={git_read_server.SERVER_NAME}",
             f"git_read_tools={','.join(git_read_tools)}",
             f"run_baseline={run.baseline_head}",
+        ))
+    if retrieval_tools:
+        lines.extend((
+            "retrieval=active",
+            f"retrieval_server={retrieval_server.SERVER_NAME}",
+            f"retrieval_tools={','.join(retrieval_tools)}",
         ))
     if phase.durable_artifact.value == "required":
         paths = ", ".join(durable_artifacts)
@@ -2272,6 +2648,9 @@ def run_serial_hops(
         # every dispatch (some phase declares one).
         phase_declarations = profile.phases[phase_key].context_view
         records_context_view = any(item.context_view for item in profile.phases.values())
+        # CX4: whether this dispatch's effective view has a retrievable root
+        # (the view exists only under bubblewrap); decided below with the view.
+        retrieval_active = False
         if adapter is None:
             if execution_configuration is None:
                 raise OperatorPreflightError(
@@ -2440,6 +2819,14 @@ def run_serial_hops(
                 # `_GitReadScope` below, only if the provider is called.
                 execution_adapter = replace(
                     execution_adapter, git_read=git_read_server.GitReadEndpoint(str(channel_dir)))
+            # CX4 of FTR-WFC-CONTEXT-SCULPTING: the effective view decides;
+            # its endpoint is the adapter's one switch for the retrieval
+            # registration, and `_RetrievalScope` below starts the sidecar
+            # behind it only if the provider is called.
+            retrieval_active = context_view is not None and context_view.retrieval_active
+            if retrieval_active:
+                execution_adapter = replace(
+                    execution_adapter, retrieval=retrieval_server.RetrievalEndpoint(str(channel_dir)))
             # S4: the adapter's own code-declared provider state, read from
             # its class, never from a consumer input (I-1).
             declared_state = getattr(type(execution_adapter), "PROVIDER_STATE", None)
@@ -2480,6 +2867,15 @@ def run_serial_hops(
                     work_area=needs_area,
                     provider_state=declared_state if needs_state else None,
                 )
+            if retrieval_active:
+                # Directly around the work-area scope, and directly inside
+                # `_GitReadScope` when that is active too: stopped and recorded
+                # before the trusted commit and evidence (design, lifecycle).
+                execution_adapter = _RetrievalScope(
+                    execution_adapter, adapter_kind=resolved_binding.adapter, phase=phase_key, run=run,
+                    association=association, state_root=state_root, repository=repository,
+                    run_root=run_root, channel=channel_dir, view=context_view,
+                )
             if git_read_active:
                 # The outermost wrapper: the sidecar runs exactly around the
                 # provider call, work areas included, and is stopped and
@@ -2511,6 +2907,7 @@ def run_serial_hops(
             run, profile, repository, phase_artifacts,
             _restart_stable_failed_gate_context(run, run_root),
             git_read_tools=git_read.TOOLS if git_read_active else (),
+            retrieval_tools=retrieval.TOOLS if retrieval_active else (),
         )
         convergence_context = convergence_prompt_context(
             run, profile, current_qualification_index

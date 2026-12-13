@@ -473,9 +473,11 @@ def _authorize(inputs: RunInputs, checkout_dir: Path, journal: Journal) -> tuple
         inputs.announce(line)
     # CX2 of FTR-WFC-CONTEXT-SCULPTING: the Commission's context_view per
     # phase at this checkout, as `wfc plan` shows it; a refusal (a `direct`
-    # Run, `hidden` with active `git_read`, `retrievable`, an absent or
-    # unsupported path, a declaration inside a write grant) lands here,
-    # before authorization. Nothing is printed or checked without the key.
+    # Run, `hidden` with active `git_read`, an absent or unsupported path, a
+    # declaration inside a write grant; with a `retrievable` path (CX4) an
+    # unmet prerequisite of the retrieval capability or a refused snapshot
+    # of its served roots) lands here, before authorization. Nothing is
+    # printed or checked without the key.
     context_view = context_view_report(inputs.repository, compiled, envelope.configuration)
     for line in render_context_view_lines(context_view):
         inputs.announce(line)

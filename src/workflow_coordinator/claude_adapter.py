@@ -36,6 +36,7 @@ from .adapter import (
 )
 from .execution_boundary import EXTERNAL_SCRATCH_DESTINATION
 from .git_read_server import GitReadEndpoint
+from .retrieval_server import RetrievalEndpoint
 from .execution_launcher import (
     BUBBLEWRAP,
     WORK_AREA_FALLBACK_ROOT,
@@ -96,13 +97,18 @@ _TOOLS = "Read,Glob,Grep,Edit,Write,Bash,WebFetch,WebSearch"
 # (FTR-WFC-GIT-READ-MCP-SIDECAR S3), written only for an invocation that
 # holds a Git read endpoint.
 GIT_READ_MCP_CONFIG = "git-read-mcp.json"
+# The shared MCP configuration file of an invocation with the retrieval
+# capability (CX4 of FTR-WFC-CONTEXT-SCULPTING, CS-MD-10): one entry per
+# active WFC server. A Git-only invocation keeps `GIT_READ_MCP_CONFIG`.
+WFC_MCP_CONFIG = "wfc-mcp.json"
 
 # The names this adapter declares beyond the WFC base (`PATH`, `HOME`, `USER`,
 # `LANG`) and its scratch variables, which `resource_plan.compose_environment`
 # composes for both adapters: none. The operator adds names through
 # WFC_CLAUDE_EXTRA_ENV_NAMES. Copied names only: the adapter's fixed
 # assignments are `resource_plan.CLAUDE_LAUNCH_PROFILE` (every invocation) and
-# `resource_plan.CLAUDE_GIT_READ_PROFILE` (with the Git read capability).
+# `resource_plan.CLAUDE_GIT_READ_PROFILE` (with any WFC MCP endpoint: Git read,
+# retrieval or both).
 ENVIRONMENT_NAMES: tuple[str, ...] = ()
 
 
@@ -387,6 +393,14 @@ class ClaudeCliAdapter:
     # `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` added. None (the default) launches
     # the qualified profile, `--safe-mode` included, byte for byte as before.
     git_read: GitReadEndpoint | None = None
+    # CX4 of FTR-WFC-CONTEXT-SCULPTING: the invocation's retrieval endpoint,
+    # set by the dispatch frame only for a phase whose effective view has a
+    # retrievable root (CS-MD-10). Any WFC endpoint selects the one MD-10 (a)
+    # variant; with this one the MCP file is the shared `WFC_MCP_CONFIG` with
+    # one entry per active server, and `--allowedTools` and the settings'
+    # allow list carry the union of their tools. None (the default) leaves
+    # every launch -- the Git-only one included -- byte for byte as before.
+    retrieval: RetrievalEndpoint | None = None
 
     def __post_init__(self) -> None:
         validate_claude_extra_environment_names(self.extra_environment_names)
@@ -395,6 +409,8 @@ class ClaudeCliAdapter:
             raise ValueError("Claude CLI development must be a resolved DevelopmentPlan")
         if self.git_read is not None and not isinstance(self.git_read, GitReadEndpoint):
             raise ValueError("Claude CLI git_read must be a GitReadEndpoint")
+        if self.retrieval is not None and not isinstance(self.retrieval, RetrievalEndpoint):
+            raise ValueError("Claude CLI retrieval must be a RetrievalEndpoint")
         for name, value in (("model", self.model), ("reasoning_effort", self.reasoning_effort)):
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"Claude CLI {name} must be explicit and non-empty")
@@ -414,18 +430,20 @@ class ClaudeCliAdapter:
         # envelope. Assumption, needs live qualification (L2): how the CLI
         # stops on reaching it (documented as an estimate-based stop).
         cap = ("--max-budget-usd", str(self.max_budget_usd)) if self.access == ACCESS_API_KEY else ()
-        # Without a Git read endpoint: the qualified profile. With one: the
+        # Without a WFC endpoint: the qualified profile. With one: the
         # MD-10 (a) variant and the MCP registration, both options in the
         # `=` form, because they are variadic and would otherwise take the
-        # positional prompt (observed for `--tools`, OP-1).
-        if self.git_read is None:
+        # positional prompt (observed for `--tools`, OP-1). A Git-only
+        # invocation registers today's file; any invocation with the
+        # retrieval endpoint the shared one (CS-MD-10).
+        if self.git_read is None and self.retrieval is None:
             profile: tuple[str, ...] = ("--safe-mode",)
             registration: tuple[str, ...] = ()
         else:
             profile = ("--disable-slash-commands",)
             registration = (
-                f"--mcp-config={self.result_directory / GIT_READ_MCP_CONFIG}",
-                "--allowedTools=" + ",".join(self.git_read.tool_names()),
+                f"--mcp-config={self.result_directory / self.mcp_configuration_name()}",
+                "--allowedTools=" + ",".join(self.mcp_tool_names()),
             )
         return (
             self.executable, "-p", "--output-format", "json", "--json-schema", serialized_schema,
@@ -446,6 +464,35 @@ class ClaudeCliAdapter:
             "timeout": self.git_read.timeout_seconds * 1000,
         }
         return {"mcpServers": {self.git_read.server: server}}
+
+    def mcp_configuration_name(self) -> str:
+        """The MCP configuration file of an invocation with a WFC endpoint:
+        today's `GIT_READ_MCP_CONFIG` for Git read alone, the shared
+        `WFC_MCP_CONFIG` whenever the retrieval endpoint is held."""
+        return GIT_READ_MCP_CONFIG if self.retrieval is None else WFC_MCP_CONFIG
+
+    def mcp_tool_names(self) -> tuple[str, ...]:
+        """The union of the active WFC servers' provider-side tool names,
+        Git read first: `--allowedTools` and the settings' allow list."""
+        return tuple(name for endpoint in (self.git_read, self.retrieval) if endpoint is not None
+                     for name in endpoint.tool_names())
+
+    def mcp_configuration(self) -> dict[str, object]:
+        """The MCP configuration file's content: `git_read_mcp_configuration`
+        for Git read alone, byte for byte; with the retrieval endpoint one
+        stdio server -- the relay -- per active server, Git read first, each
+        with its provider per-call timeout in milliseconds (the retrieval
+        server's 40 s lies above its 30 s compute bound per request)."""
+        if self.retrieval is None:
+            return self.git_read_mcp_configuration()
+        servers: dict[str, object] = {}
+        for endpoint in (self.git_read, self.retrieval):
+            if endpoint is not None:
+                servers[endpoint.server] = {
+                    "type": "stdio", "command": endpoint.command, "args": list(endpoint.args),
+                    "timeout": endpoint.timeout_seconds * 1000,
+                }
+        return {"mcpServers": servers}
 
     def authentication_argv(self, settings: Path) -> tuple[str, ...]:
         """The pre-dispatch probe: the same executable, restricted to the same
@@ -668,14 +715,14 @@ class ClaudeCliAdapter:
                     if self.development is not None else ())
                 atomic_write_json(schema, schema_object)
                 generated = self._settings(request, scratch_for_settings, readable)
-                if self.git_read is not None:
+                if self.git_read is not None or self.retrieval is not None:
                     # The shape that worked in OP-1c: the tools both on the
                     # command line and in the settings' allow list. No
                     # allowRead entry for the channel: Claude's command
                     # sandbox does not confine the stdio server (OP-1d).
-                    generated["permissions"]["allow"].extend(self.git_read.tool_names())
-                    atomic_write_json(self.result_directory / GIT_READ_MCP_CONFIG,
-                                      self.git_read_mcp_configuration())
+                    generated["permissions"]["allow"].extend(self.mcp_tool_names())
+                    atomic_write_json(self.result_directory / self.mcp_configuration_name(),
+                                      self.mcp_configuration())
                 if self.access == ACCESS_API_KEY:
                     # The helper reads the key file in the CLI's own process
                     # (L1: outside the sandbox that confines agent commands,
@@ -687,13 +734,15 @@ class ClaudeCliAdapter:
                     generated = api_key_settings(generated, self.api_key_file)
                 atomic_write_json(settings, generated)
                 written_settings = generated
-                # The always-on assignment follows the Git read variant's
-                # two, so that variant's names keep their place.
+                # The always-on assignment follows the MD-10 (a) variant's
+                # two, so that variant's names keep their place; any WFC
+                # endpoint selects the variant (CS-MD-10).
                 environment = dict(compose_environment(
                     adapter=CLAUDE_CLI, mode=grant.mode, launch_environment=os.environ,
                     declared_names=ENVIRONMENT_NAMES, scratch=scratch_for_child_env,
                     extra_names=self.extra_environment_names, development=self.development,
-                    profile=(CLAUDE_GIT_READ_PROFILE if self.git_read is not None else ()) + CLAUDE_LAUNCH_PROFILE,
+                    profile=(CLAUDE_GIT_READ_PROFILE if self.git_read is not None or self.retrieval is not None
+                             else ()) + CLAUDE_LAUNCH_PROFILE,
                 ).environment)
                 if self.check_authentication or self.access == ACCESS_API_KEY:
                     check = self._authentication_check(

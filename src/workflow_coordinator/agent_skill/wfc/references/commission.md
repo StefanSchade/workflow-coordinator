@@ -79,9 +79,10 @@ the file from a plain filesystem path -- so it need not live inside the reposito
 under the closed schema and re-digests it exactly as it would a hand-authored one; the emitted file
 grants no authority of its own.
 
-The request YAML may add `context_view` (no flag): per-phase `hidden`/`visible` paths narrowing the
-view under `bubblewrap` only, never write rights; `wfc run` shows it and refuses named cases before
-authorization. It is no confidentiality (Operator Manual).
+The request YAML may add `context_view` (no flag): per-phase `hidden`/`visible`/`retrievable` paths
+narrowing the view under `bubblewrap` only, never write rights; `wfc_retrieval` tools serve
+`retrievable` ones. `wfc run` shows it, refusing named cases before authorization; no
+confidentiality (Operator Manual).
 
 ## Commission-authoring rules
 

@@ -134,6 +134,14 @@ RUN_ROOT_ALLOW = [
 # declarations with their reasons and the paths removed from or kept in the
 # view, never content; present only for a Run whose Commission declares a
 # ``context_view``.
+#
+# ``retrieval.jsonl`` (FTR-WFC-CONTEXT-SCULPTING CX4, G-5, CS-MD-12) is the
+# Run's retrieval call log, as ``git-read.jsonl``: framed by the Coordinator
+# and appended by the retrieval sidecar, metadata, bounded search terms and
+# answer digests only, never answer content; present only for a Run in which
+# some phase had a retrievable path. The sidecar's socket and relay and the
+# shared MCP configuration in the provider channel are not on
+# ``CHANNEL_ALLOW`` and are never archived.
 CHECKOUT_ALLOW = [
     "checkpoint.json",
     "result-message.json",
@@ -147,6 +155,7 @@ CHECKOUT_ALLOW = [
     "provider-access.json",
     "git-read.jsonl",
     "context-view.json",
+    "retrieval.jsonl",
 ]
 
 # The per-invocation provider channel directory (<<channel>>): the three

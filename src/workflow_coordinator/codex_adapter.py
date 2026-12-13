@@ -28,6 +28,7 @@ from .adapter import (
 )
 from .execution_boundary import EXTERNAL_SCRATCH_DESTINATION
 from .git_read_server import GitReadEndpoint
+from .retrieval_server import RetrievalEndpoint
 from .execution_launcher import (
     BUBBLEWRAP,
     DIRECT,
@@ -529,12 +530,21 @@ class CodexCliAdapter:
     # (`git_read_arguments`). Under bubblewrap the fresh CODEX_HOME carries
     # no user MCP configuration. None (the default) launches as before.
     git_read: GitReadEndpoint | None = None
+    # CX4 of FTR-WFC-CONTEXT-SCULPTING: the invocation's retrieval endpoint,
+    # set by the dispatch frame only for a phase whose effective view has a
+    # retrievable root; its one launch change is the
+    # `-c mcp_servers.wfc_retrieval.*` block (`retrieval_arguments`),
+    # appended after the unchanged `git_read_arguments` (CS-MD-10). None (the
+    # default) launches as before.
+    retrieval: RetrievalEndpoint | None = None
 
     def __post_init__(self) -> None:
         if self.development is not None and not isinstance(self.development, DevelopmentPlan):
             raise ValueError("Codex CLI development must be a resolved DevelopmentPlan")
         if self.git_read is not None and not isinstance(self.git_read, GitReadEndpoint):
             raise ValueError("Codex CLI git_read must be a GitReadEndpoint")
+        if self.retrieval is not None and not isinstance(self.retrieval, RetrievalEndpoint):
+            raise ValueError("Codex CLI retrieval must be a RetrievalEndpoint")
         for name, value in (
             ("model", self.model),
             ("reasoning_effort", self.reasoning_effort),
@@ -557,6 +567,7 @@ class CodexCliAdapter:
             "--color", "never", "--sandbox", native_sandbox(mode), "--model", self.model,
             "-c", f'model_reasoning_effort="{self.reasoning_effort}"',
             "-c", "sandbox_workspace_write.network_access=true", *self.git_read_arguments(),
+            *self.retrieval_arguments(),
             "--cd", str(request.repository.resolve()),
             "--output-schema", str(schema), "--output-last-message", str(result), "-",
         )
@@ -577,6 +588,31 @@ class CodexCliAdapter:
             ("enabled_tools", _toml_array(endpoint.tools)),
             ("required", "true"),
             ("startup_timeout_sec", str(endpoint.timeout_seconds)),
+            ("tool_timeout_sec", str(endpoint.timeout_seconds)),
+        )
+        arguments: list[str] = []
+        for key, value in settings:
+            arguments += ["-c", f"{prefix}.{key}={value}"]
+        return tuple(arguments)
+
+    def retrieval_arguments(self) -> tuple[str, ...]:
+        """The ``-c mcp_servers.<server>.*`` registration of the retrieval
+        endpoint, empty without one, in the Git read block's shape: the relay
+        as the stdio server, exactly the six tools, ``required=true`` (a
+        server that cannot start fails ``codex exec`` before the model), the
+        startup timeout (the snapshot is built before the provider starts, so
+        it does not count against it) and the per-call timeout above the
+        sidecar's 30 s compute bound. Values are TOML (`_toml_string`)."""
+        endpoint = self.retrieval
+        if endpoint is None:
+            return ()
+        prefix = f"mcp_servers.{endpoint.server}"
+        settings = (
+            ("command", _toml_string(endpoint.command)),
+            ("args", _toml_array(endpoint.args)),
+            ("enabled_tools", _toml_array(endpoint.tools)),
+            ("required", "true"),
+            ("startup_timeout_sec", str(endpoint.startup_timeout_seconds)),
             ("tool_timeout_sec", str(endpoint.timeout_seconds)),
         )
         arguments: list[str] = []
