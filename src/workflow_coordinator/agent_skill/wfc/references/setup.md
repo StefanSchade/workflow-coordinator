@@ -81,12 +81,13 @@ Check any required explicitly configured authentication path using metadata only
 Verify export via `printenv WFC_BOUNDARY_AUTHENTICATION_PATH >/dev/null` and verify
 the path names a readable file or directory meeting the Runtime's mount
 requirements. It must be the effective adapter's own credential (Codex reads it
-as `auth.json` in a fresh `CODEX_HOME`). Beyond the bare-name refusal
-(*Execution bindings and adapters*), WFC checks neither that nor an explicit
-`--executable` path or wrapper: a pairing with the other provider passes every
-launch check and fails only in a charged Hop, as a bare provider error (HTTP
-401, `unknown option`). Ask for missing configuration. Never guess a path or
-read or print credentials. Boundary preparation can still fail at dispatch.
+as `auth.json` in a fresh `CODEX_HOME`). Claude's pre-dispatch authentication
+check refuses a mismatch by name, uncharged. For Codex, beyond the bare-name
+refusal (*Execution bindings and adapters*), WFC checks neither that nor an
+explicit `--executable` path or wrapper: a pairing with the other provider passes
+every launch check and fails only in a charged Hop, as a bare provider error
+(HTTP 401, `unknown option`). Ask for missing configuration. Never guess a path
+or read or print credentials. Boundary preparation can still fail at dispatch.
 
 ## Host toolchain, WFC boundary, provider tool policy
 

@@ -12,6 +12,7 @@ import io
 import re
 import shlex
 import stat
+from dataclasses import fields
 from pathlib import Path
 
 import pytest
@@ -117,13 +118,17 @@ DEFAULT_REFERENCE_LINE_LIMIT = 225
 # * setup.md 290 -> 307: a section of its own for the Consumer Config key
 #   `git_read` (replacing the one sentence in *Development resources*), and the
 #   Codex `--executable`/authentication-path pairing that a wrong value turns
-#   into a bare provider error in a charged Hop.
+#   into a bare provider error in a charged Hop. The broad review's correction
+#   then adds one line (307 -> 308): the pairing sentence is limited to Codex,
+#   and one clause states that Claude's pre-dispatch authentication check
+#   refuses such a mismatch by name, uncharged -- left unsaid, the sentence
+#   was false for Claude. The surrounding paragraph is rewrapped, not padded.
 # * stops-and-evidence.md 240 -> 249: the two sidecar start-verification stops,
 #   the archived call logs as the record of tool use, and the
 #   `refused_prelaunch` refusals that come before authorization and record no
 #   lifecycle.
 # Each remains a bound, not a target.
-REFERENCE_LINE_LIMITS = {"setup.md": 307, "commission.md": 293, "stops-and-evidence.md": 249}
+REFERENCE_LINE_LIMITS = {"setup.md": 308, "commission.md": 293, "stops-and-evidence.md": 249}
 
 # One subcommand invoker per real CLI dispatch branch (``frontdoor/cli.py``),
 # so the drift guard runs each subcommand's own real argparse parser.
@@ -832,10 +837,12 @@ API_S5_TOTAL_ALLOWANCE = 264
 # setup.md +218 (the `git_read` section, the Codex executable/credential
 # pairing, stale version phrases removed) and stops-and-evidence.md +105 (the
 # sidecar stops, the call logs, the pre-authorization `refused_prelaunch`).
-# Total 8,987 -> 9,744 words (+8.4 %). No authority rule is added or weakened
-# by any of it.
+# Total 8,987 -> 9,744 words (+8.4 %). The broad review's correction adds 12
+# words to setup.md: the pairing sentence is limited to Codex, and Claude's
+# pre-dispatch authentication refusal is named (9,756 words, +8.6 %). No
+# authority rule is added or weakened by any of it.
 SKL001_SKILL_ALLOWANCE = 15
-SKL001_TOTAL_ALLOWANCE = 757
+SKL001_TOTAL_ALLOWANCE = 769
 
 LEVEL1_CHAPTER = (
     ROOT / "docs/operator_manual/ch10_level1_orchestration/01_operating_pattern.adoc"
@@ -1875,12 +1882,20 @@ def test_codex_executable_and_credential_pairing_is_named_with_its_failure():
     """CX-L operator finding: a wrong `--executable`/authentication-path
     pairing for Codex surfaced as a bare provider error in a charged Hop.
     `frontdoor/lifecycle._refuse_cross_adapter_executable_mismatch` refuses
-    only a bare name of the other adapter's binary."""
+    only a bare name of the other adapter's binary. The charged-Hop failure is
+    Codex's alone: every Claude dispatch runs the pre-dispatch `auth status`
+    check (`operator` sets `check_authentication`), which refuses a wrong
+    binary or credential before the provider starts."""
+    from workflow_coordinator.claude_adapter import ClaudeCliAdapter
+
+    assert "check_authentication" in {field.name for field in fields(ClaudeCliAdapter)}
     section = _setup_section("## Bubblewrap readiness")
     assert "It must be the effective adapter's own credential" in section
     assert "`auth.json` in a fresh `CODEX_HOME`" in section
-    assert "Beyond the bare-name refusal" in section
+    assert "Claude's pre-dispatch authentication check refuses a mismatch by name, uncharged" in section
+    assert "For Codex, beyond the bare-name refusal" in section
     assert "fails only in a charged Hop, as a bare provider error" in section
+    assert "Beyond the bare-name refusal" not in section, "the charged-Hop sentence must stay limited to Codex"
     bindings = _setup_section("## Execution bindings and adapters")
     assert "WFC rejects a bare `--executable` resolving to the other adapter's known binary" in bindings
 
