@@ -158,7 +158,9 @@ decision.
    fresh checkout. Both: `references/setup.md`.
 2. Draft the Commission: task document, scope, program, personas, the ordered evidence
    sequence, this repository's own deterministic gates, cheapest first
-   (`references/commission.md`).
+   (`references/commission.md`). Under `bubblewrap`, also what each phase can read: a
+   `context_view` (same reference) and, for history, the committed `git_read`
+   (`references/setup.md`).
 3. Preview with `wfc plan` (read-only: writes nothing, launches nothing).
 4. Pre-launch self-check: name the human's words -- this session's instruction, a
    standing instruction, an approved decomposition -- that state scope, program and Hop
@@ -216,5 +218,5 @@ tag this skill shipped with, and supplementary: where the installed CLI has a fu
 they do not describe, the CLI and this skill are right and the page is merely older.
 Never read a pinned page as documenting a newer function, or claim it does.
 
-The wider pattern, as released with v0.1.0b1:
+The wider pattern:
 [the Level-1 operating pattern](https://github.com/StefanSchade/workflow-coordinator/blob/v0.1.0b3/docs/operator_manual/ch10_level1_orchestration/01_operating_pattern.adoc).

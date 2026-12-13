@@ -1,8 +1,8 @@
 # Commission authoring
 
 Distils Operator Manual chapter 2,
-[Commission authoring](https://github.com/StefanSchade/workflow-coordinator/blob/v0.1.0b3/docs/operator_manual/ch02_commissioning/02_authoring.adoc),
-as released with v0.1.0b1.
+[Commission authoring](https://github.com/StefanSchade/workflow-coordinator/blob/v0.1.0b3/docs/operator_manual/ch02_commissioning/02_authoring.adoc)
+at this skill's release tag.
 
 ## Task document
 
@@ -79,10 +79,54 @@ the file from a plain filesystem path -- so it need not live inside the reposito
 under the closed schema and re-digests it exactly as it would a hand-authored one; the emitted file
 grants no authority of its own.
 
-The request YAML may add `context_view` (no flag): per-phase `hidden`/`visible`/`retrievable` paths
-narrowing the view under `bubblewrap` only, never write rights; `wfc_retrieval` tools serve
-`retrievable` ones. `wfc run` shows it, refusing named cases before authorization; no
-confidentiality (Operator Manual).
+## What each phase sees: `context_view`
+
+Context Sculpting (Operator Manual ch02, *Commission authoring*; ch03, *Controlled development
+execution*): under `boundary: bubblewrap` only, a Commission may narrow per phase what an agent can
+*read* through its filesystem view; never what it may write. No `wfc plan` or `wfc request` flag
+exists: write the key into the Consumer Request YAML `wfc run --request` reads -- by hand, or
+appended to the file `wfc request` emitted. `wfc plan` cannot preview it, and the Commission digest
+`wfc run` prints then differs from the one `wfc plan` printed (the envelope digest does not).
+
+```yaml
+context_view:
+  - path: docs/archive
+    state: retrievable
+    reason: inactive provenance, read on demand
+  - path: docs/reviews
+    state: hidden
+    phases: [broad_review, focused_review]
+  - path: docs/reviews/README.md
+    state: visible
+    phases: [broad_review, focused_review]
+```
+
+* **States.** `visible` (the default); `hidden`: out of the view, served by nothing; `retrievable`:
+  out of the view, and the phase's read-only `wfc_retrieval` tools (`context`, `list`, `find`,
+  `search`, `outline`, `read`) serve its *committed* content at the Hop base -- never uncommitted
+  or ignored files, and an earlier Hop's commit only from the next Hop on. No `editable`: writing
+  comes only from `scope` and `durable_artifacts`. Literal repository-relative paths, at most 64
+  entries; `phases` names executing phases (default: all); `reason` is shown, never prompted.
+* **Resolution.** The longest declared path containing a path decides. A phase's write grants stay
+  visible and writable at exactly their extent; its new durable artifact in a masked directory
+  becomes a creation grant for that one file.
+* **Refusals.** `wfc run` prints `context_view by phase` and refuses by name before authorization,
+  lifecycle unconsumed: a `direct` Run (`context_view_requires_bubblewrap`); `hidden` in a phase
+  whose `git_read` is active (`hidden_path_readable_through_git_read`; `git_read.phases` is the
+  maintainer's configuration); a `hidden` or `retrievable` path at or inside that phase's write
+  grant (`view_declaration_inside_write_grant`); an absent or symlinked path; for `retrievable`, an
+  unmet host prerequisite (those of `git_read`, `setup.md`) or served paths over the snapshot
+  limits (40,000 entries, 128 MiB).
+* **Not confidentiality.** `hidden` closes only WFC's own channels inside that Hop (view,
+  retrieval, Git). The task text is an information channel: task, personas, guidance and Findings
+  reach the agent regardless, and the compiled task sits in every checkout -- never name there what
+  a phase must not see. Copies in visible files, the network and other phases are not covered;
+  `git_read` also reads `retrievable` content. Gates run on the host and see everything; keep
+  visible what the agent's own build, test and documentation tools read.
+* **Not offered** (capability gaps CG-1 to CG-5, `FTR-WFC-CONTEXT-SCULPTING`): a restriction inside
+  a write grant -- split the grant or list files (CG-1); a write allowlist inside a writable
+  directory (CG-3); patterns (CG-4); a restricted view without `bubblewrap` (CG-5). CG-2 is solved
+  only for a phase's own new durable artifact.
 
 ## Commission-authoring rules
 

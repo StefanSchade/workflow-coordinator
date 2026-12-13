@@ -1,6 +1,6 @@
 # Setup
 
-Distils Operator Manual chapter 9, [consumer quickstart](https://github.com/StefanSchade/workflow-coordinator/blob/v0.1.0b3/docs/operator_manual/ch09_consumer_quickstart/01_quickstart.adoc), as released with v0.1.0b1.
+Distils Operator Manual chapter 9, [consumer quickstart](https://github.com/StefanSchade/workflow-coordinator/blob/v0.1.0b3/docs/operator_manual/ch09_consumer_quickstart/01_quickstart.adoc), at this skill's release tag.
 
 ## Prerequisites
 
@@ -66,22 +66,28 @@ codex -c "shell_environment_policy.set.PATH=\"$PATH\""
 
 ## Bubblewrap readiness
 
-For `bubblewrap`, consult the installed Runtime's requirements. See *Bubblewrap
-and qualified platform* in the quickstart for 0.1.0b2. An ordinary provider
-installation is covered automatically from the configured `--executable`;
+For `bubblewrap`, consult the installed Runtime's requirements (the quickstart's
+*Bubblewrap and qualified platform*). An ordinary provider installation is
+covered automatically from the configured `--executable`;
 `WFC_BOUNDARY_PROVIDER_EXECUTABLE_PATHS` names a nonstandard one the Runtime
-cannot derive on its own. To check `bwrap` and unprivileged user namespaces
-for 0.1.0b2, run its no-provider probe with the selected Runtime's Python:
+cannot derive on its own. To check `bwrap` and unprivileged user namespaces,
+run its no-provider probe with the selected Runtime's Python:
 
 ```shell
 "RUNTIME_PYTHON" -c 'from shutil import which; from workflow_coordinator.execution_boundary import probe_system_view; raise SystemExit(probe_system_view(which("bwrap") or "bwrap").returncode)'
 ```
 
 Check any required explicitly configured authentication path using metadata only.
-For 0.1.0b2, verify export via `printenv WFC_BOUNDARY_AUTHENTICATION_PATH >/dev/null`
-and verify the path names a readable file or directory meeting the Runtime's mount
-requirements. Ask for missing configuration. Never guess a path or read or print credentials.
-Boundary preparation can still fail at dispatch.
+Verify export via `printenv WFC_BOUNDARY_AUTHENTICATION_PATH >/dev/null` and verify
+the path names a readable file or directory meeting the Runtime's mount
+requirements. It must be the effective adapter's own credential (Codex reads it
+as `auth.json` in a fresh `CODEX_HOME`). Claude's pre-dispatch authentication
+check refuses a mismatch by name, uncharged. For Codex, beyond the bare-name
+refusal (*Execution bindings and adapters*), WFC checks neither that nor an
+explicit `--executable` path or wrapper: a pairing with the other provider passes
+every launch check and fails only in a charged Hop, as a bare provider error
+(HTTP 401, `unknown option`). Ask for missing configuration. Never guess a path
+or read or print credentials. Boundary preparation can still fail at dispatch.
 
 ## Host toolchain, WFC boundary, provider tool policy
 
@@ -258,10 +264,23 @@ pure locations, no tool reads store-selecting configuration from outside the dec
 tracked files, and gates check a lockfile instead of updating it. `wfc plan` lists it per
 phase; `wfc run` checks each resolved path, `shared` value and `PATH` prefix against the launch
 shell, refusing a mismatch before authorization -- source `launch-env.sh` and retry, never
-change the config to pass. Gates run on the host; agent runs are never evidence. Likewise
-`git_read` gives declared `bubblewrap` phases read-only Git history tools, no worktree state;
-`git_read_not_initialized` means the provider never listed them; likewise
-`retrieval_not_initialized` for `retrievable` paths.
+change the config to pass. Gates run on the host; agent runs are never evidence.
+
+## Git history in a Hop: `git_read`
+
+Under `bubblewrap` a Hop has no Git at all (`git status`: `not a git repository`): the boundary
+masks the Git administration by design, never to be worked around (Operator Manual ch03, *Run
+preparation*). The optional `.wfc/config.yaml` key `git_read` (`{}` for every executing phase, or
+`phases: [...]`) gives the declared phases eight read-only tools over the committed history of the
+Hop base and its ancestors, served from outside the view; inert under `direct`, where agents run
+`git` themselves. Like `development_environment`, it is the maintainer's decision: propose, never
+add. `wfc plan` and `wfc run` show it per phase with its host prerequisites -- a system `python3` at
+`/usr/bin/python3`, Git 2.45 or later, no alternates -- and refuse an unmet one by name. It reads no
+worktree state (a Worker compares its edits with `HOP_BASE` file by file), is no confidentiality
+boundary, and runs a Claude invocation in a stated launch variant without `--safe-mode`.
+`git_read_not_initialized` means the provider never listed its tools (`stops-and-evidence.md`).
+Without the key, read the history on the host and put what matters, with full commit IDs, into the
+task text.
 
 ## Consumer operator notes: `docs/operator-notes.md`
 
