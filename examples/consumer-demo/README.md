@@ -89,7 +89,9 @@ provider starts.
 
 See the chapter overview,
 `docs/operator_manual/ch09_consumer_quickstart/00_overview.adoc`, for a map
-of the workspace this kit builds, and the three tutorials built on it --
-`02_first_run_example.adoc`, `03_tutorial_program_change.adoc` and
-`04_tutorial_stops.adoc` in the same directory -- for the full walkthroughs
-this kit shortens.
+of the workspace this kit builds, and the four tutorials built on it --
+`02_first_run_example.adoc`, `03_tutorial_program_change.adoc`,
+`04_tutorial_stops.adoc` and `05_tutorial_context_view.adoc` in the same
+directory -- for the full walkthroughs this kit shortens. The fourth has no
+rehearsal scenario: it runs live only, under the `bubblewrap` boundary, and
+creates what it needs with shown commands on branches of your own.

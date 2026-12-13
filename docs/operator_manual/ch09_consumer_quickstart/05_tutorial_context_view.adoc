@@ -1,0 +1,646 @@
+ifndef::assembled[]
+= WFC Operator Manual -- Tutorial 4: reading history and a masked corpus
+:operator-docs: ../..
+
+Maturity::  stable
+Authority:: informative
+Updated::   2026-12-14
+Owns::      Tutorial 4 of four: a live-only walkthrough of Git read (`git_read`) and Context Sculpting (`context_view` with the retrieval sidecar) on the demo kit's `greeter` repository, with its prerequisites, non-guarantees and limits. The normative mechanics stay with link:{operator-docs}/operator_manual/ch03_running/01_preparation.adoc#git-read[the `git_read` reference], link:{operator-docs}/operator_manual/ch02_commissioning/02_authoring.adoc#context-view[the `context_view` reference] and link:{operator-docs}/operator_manual/ch03_running/03_development_execution.adoc#context-view-guarantees[its guarantees]; Tutorials 1 to 3 own the plan/authorize/run basics this page assumes.
+endif::[]
+
+[[tutorial-context-view]]
+== Tutorial 4 -- reading history and a masked corpus
+
+The fourth of
+link:{operator-docs}/operator_manual/ch09_consumer_quickstart/00_overview.adoc#consumer-overview-tutorials[four
+tutorials], using the same demo workspace Tutorial 1 built
+(`make_workspace.py`). Unlike Tutorials 1 to 3 it has *no offline
+rehearsal*: both examples need a real provider and the `bubblewrap`
+execution boundary, so every Run on this page is a live, charged Run.
+
+[[tutorial-context-view-goal]]
+=== Goal
+
+Under `boundary: bubblewrap` a Hop has no Git at all and sees exactly the
+filesystem view WFC builds for it. This tutorial shows the two read-only
+capabilities that work inside that view, one small example each:
+
+* *Example A -- Git read.* The committed Consumer Config declares `git_read`,
+  and a Worker answers a question only the history can answer, through eight
+  read-only tools served from outside its view.
+* *Example B -- Context Sculpting.* A Consumer Request declares a corpus
+  directory `retrievable` through `context_view`: the directory leaves the
+  Worker's filesystem view, and the Worker looks the needed fact up through
+  the six tools of the retrieval sidecar.
+
+Both are tools for keeping a Hop's context small and its history reachable.
+Neither is a confidentiality mechanism; see
+<<tutorial-context-view-prerequisites>>.
+
+[[tutorial-context-view-prerequisites]]
+=== Prerequisites and non-guarantees
+
+*Prerequisites.* Everything in the quickstart's
+link:{operator-docs}/operator_manual/ch09_consumer_quickstart/01_quickstart.adoc#quickstart-prerequisites[prerequisites],
+plus:
+
+* *A Runtime that carries both capabilities.* They are on `main` (Git read
+  since the merge `3f0b3caf`, Context Sculpting since `47862a8f`) and are
+  described in the release notes' planned `0.1.0b4` section, some of whose
+  passages, like some reference passages of this manual, still call them
+  not integrated; no release tag up to `v0.1.0b3` contains them. Install
+  from a source checkout of `main`
+  (the quickstart's
+  link:{operator-docs}/operator_manual/ch09_consumer_quickstart/01_quickstart.adoc#quickstart-install[secondary
+  install path]). A Runtime without `git_read` refuses a Consumer Config
+  that declares it, by name.
+* *Linux with `bwrap` and working unprivileged user namespaces*, as
+  link:{operator-docs}/operator_manual/ch09_consumer_quickstart/01_quickstart.adoc#quickstart-bwrap-and-platform[Bubblewrap
+  and qualified platform] states for `boundary: bubblewrap`. The Agent
+  Skill's no-provider probe checks both; run it with the Python of the
+  environment `wfc` is installed in (`RUNTIME_PYTHON` below), and expect
+  exit code `0`:
++
+[source,shell]
+----
+"RUNTIME_PYTHON" -c 'from shutil import which; from workflow_coordinator.execution_boundary import probe_system_view; raise SystemExit(probe_system_view(which("bwrap") or "bwrap").returncode)'
+----
+* *The capabilities' own host prerequisites* -- not WFC's: a system
+  `python3` at `/usr/bin/python3`, Git 2.45 or later, and a repository that
+  borrows no objects through alternates. `wfc plan` and `wfc run` check them
+  for every phase where a capability is active and refuse an unmet one by
+  name (`python3_unavailable`, `git_unavailable`, `git_too_old`,
+  `alternates_present`).
+* *The provider boundary authentication path.* Export
+  `WFC_BOUNDARY_AUTHENTICATION_PATH` in the shell that runs `wfc run`: the
+  absolute path of the credential your provider CLI reads its login from,
+  bound read-only into the Hop's view. Name the narrowest path that works --
+  a single file rather than its directory; WFC does not narrow it for you
+  (link:{operator-docs}/operator_manual/ch01_orientation/02_boundaries.adoc[execution
+  boundaries]). For Claude, the authentication check before every Claude
+  Hop runs inside the view under `bubblewrap`, so the login must be
+  readable from that path there.
+* *Codex only.* The commands below give the `claude_cli` form. For Codex,
+  pass `--executable codex` and `--execution-default adapter=codex_cli`, and
+  point `WFC_BOUNDARY_AUTHENTICATION_PATH` at Codex's own `auth.json`
+  (`~/.codex/auth.json` in the Git read live qualification, L-2). A Codex
+  executable or credential paired with the other provider passes every
+  launch check and fails only inside a charged Hop, as a bare provider error
+  (`unknown option`, HTTP 401); the Context Sculpting live qualification
+  lost two Runs to exactly that (LX-2).
+
+*Non-guarantees.* Read these before choosing either capability:
+
+* *A context-economy and workflow tool, not a confidentiality guarantee.*
+  `git_read` makes every commit and file reachable from the Hop base
+  readable, as under `boundary: direct`. A `retrievable` path is out of the
+  filesystem view so that the agent *can* retrieve it on demand. Even
+  `hidden` closes only the channels WFC itself provides inside that Hop; it
+  does not cover Coordinator-supplied text, copies in visible files, the
+  network or other phases
+  (link:{operator-docs}/operator_manual/ch03_running/03_development_execution.adoc#context-view-guarantees[what
+  a `context_view` guarantees]). Content an agent must not see does not
+  belong in the repository.
+* *Committed content at the Hop base only.* Both capabilities read Git
+  objects: `git_read` the Hop base and its ancestors, the retrieval sidecar
+  the Hop base's tree below its served paths. Neither reads the worktree; an
+  uncommitted or ignored file is not served, and `git status` stays
+  unavailable inside the Hop.
+* *`hidden` is refused where `git_read` is active*
+  (`hidden_path_readable_through_git_read`): the Git read tools would read
+  the path at the Hop base and in its history. A `retrievable` path, by
+  contrast, is also readable through `git_read` where that is active.
+* *The task text is an information channel.* The task, the personas, the
+  guidance and any Finding reach the agent regardless of the view, and the
+  compiled task is committed into every checkout. Never put into the task
+  what a phase must not see.
+* *A Claude phase with either capability runs a stated launch-profile
+  variant* -- without `--safe-mode`, with `--disable-slash-commands`,
+  `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` and `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`
+  (link:{operator-docs}/operator_manual/ch03_running/01_preparation.adoc#git-read[the
+  `git_read` reference]).
+
+[[tutorial-context-view-no-rehearsal]]
+=== Rehearse it -- not available for this tutorial
+
+`rehearse.py` has no scenario for this tutorial, and none is planned here:
+its scripted stand-in calls no MCP tool, so a rehearsal could show neither
+a sidecar's start verification nor a single tool call. Everything below is
+a live Run. The output this page shows is abridged from the operator's live
+qualification records and is labelled with the Run it came from; your own
+Run produces its own identifiers and may take a different path.
+
+[[tutorial-context-view-example-a]]
+=== Example A -- Git read
+
+[[tutorial-context-view-a-task]]
+==== The task
+
+The demo repository's history holds the commit `chore: add WFC Consumer
+Config`, which added `.wfc/config.yaml`. The task asks for that commit's
+full commit ID and its added and removed lines per file. The preparation
+below appends two lines to the same file, so the file at the Hop base no
+longer has the length the commit gave it: counting the current file yields
+the wrong answer, and only the history yields the right one.
+
+[[tutorial-context-view-a-prepare]]
+==== Prepare a checkout and enable `git_read`
+
+`git_read` is a key of the committed Consumer Config, the maintainer's
+decision; there is no per-Commission switch, CLI flag or environment
+variable for it. Declare it, together with `boundary: bubblewrap`, on a
+branch of your own inside a fresh prepared checkout -- never in `greeter/`
+itself, so that Tutorials 1 to 3 keep running under `boundary: direct`.
+The kit's `wfc init` wrote neither key, so appending them creates no
+duplicate:
+
+[source,shell]
+----
+cd ~/wfc-demo
+wfc prepare-checkout --repository greeter --path greeter-live-t4a \
+  --branch live/t4a --base-ref main
+source greeter-live-t4a-scratch/launch-env.sh
+export WFC_BOUNDARY_AUTHENTICATION_PATH="YOUR_PROVIDER_CREDENTIAL_PATH"
+cd greeter-live-t4a
+printf 'boundary: bubblewrap\ngit_read: {}\n' >> .wfc/config.yaml
+git add .wfc/config.yaml
+git commit -m "chore: enable bubblewrap and git_read for tutorial 4"
+----
+
+`git_read: {}` declares the capability for every executing phase of the
+Commission's program -- here `simple@v1`'s one phase, `implement`. In a
+repository that runs `robust@v1`, `git_read: {phases: [broad_review,
+focused_review]}` would restrict it to the reviews; a phase not named there
+gets nothing, and a name that is not an executing phase of the selected
+program is refused by name.
+
+Write the task document outside the checkout, next to the kit's own
+requests, so the tree stays clean:
+
+[source,shell]
+----
+cat > ../requests/t4a-history.task.md <<'EOF'
+# History of the Consumer Config
+
+Read this repository's committed history to find the commit whose subject is `chore: add WFC Consumer Config`. Create `docs/history.adoc` whose first line is `= History`, followed by that commit's full commit ID and, for every file the commit changed, the file's path with the number of lines the commit added and removed in it.
+
+## Acceptance
+
+The task-check passes and `docs/history.adoc` exists with first line `= History`, the full commit ID, and the added and removed line counts of every file that commit changed.
+
+## Withheld authority
+
+No change outside `docs/history.adoc`.
+
+## Default escalation
+
+Stop and ask if the history cannot be read or the task cannot be completed inside the authorized scope.
+EOF
+----
+
+The scope is one file that does not exist yet, so under `bubblewrap` the
+Worker gets a creation grant for exactly that file; `checks/check.sh` still
+passes afterwards because the new page starts with a level-0 title.
+
+[[tutorial-context-view-a-run]]
+==== Run it live
+
+Preview, emit the Consumer Request, then run it -- the same three steps as
+the quickstart's
+link:{operator-docs}/operator_manual/ch09_consumer_quickstart/01_quickstart.adoc#quickstart-plan[`wfc
+plan` and `wfc request`]:
+
+[source,shell]
+----
+wfc plan ../requests/t4a-history.task.md --repository . --scope docs/history.adoc \
+  --commission-id t4a-history-001 --work-item-id WI-T4A-HISTORY-001 \
+  --authority-source "The workspace owner authorizes this bounded demo task." \
+  --program simple@v1 \
+  --persona worker="Implement exactly the authorized scope; stop and escalate rather than guess beyond it." \
+  --evidence-argv sh --evidence-argv checks/check.sh --evidence-timeout 300 \
+  --max-autonomous-hops 3 \
+  --guidance-path .wfc/governance/repository-policy.md \
+  --execution-default adapter=claude_cli \
+  --execution-default model=YOUR_MODEL \
+  --execution-default reasoning=medium   # read-only preview
+wfc request ../requests/t4a-history.task.md --repository . --scope docs/history.adoc \
+  --commission-id t4a-history-001 --work-item-id WI-T4A-HISTORY-001 \
+  --authority-source "The workspace owner authorizes this bounded demo task." \
+  --program simple@v1 \
+  --persona worker="Implement exactly the authorized scope; stop and escalate rather than guess beyond it." \
+  --evidence-argv sh --evidence-argv checks/check.sh --evidence-timeout 300 \
+  --max-autonomous-hops 3 \
+  --guidance-path .wfc/governance/repository-policy.md \
+  --execution-default adapter=claude_cli \
+  --execution-default model=YOUR_MODEL \
+  --execution-default reasoning=medium \
+  --output ../requests/t4a-history.request.yaml
+wfc run --repository . --request ../requests/t4a-history.request.yaml \
+  --executable claude \
+  --execution-default adapter=claude_cli \
+  --execution-default model=YOUR_MODEL \
+  --execution-default reasoning=medium
+----
+
+Without `--guidance-commit`, the guidance resolves at the checkout's current
+`HEAD`, which is your configuration commit. Answer the authorization prompt
+yourself, as in the earlier tutorials.
+
+*In the plan output*, before you authorize anything, look for the
+`git_read by phase` block. As
+link:{operator-docs}/operator_manual/ch03_running/01_preparation.adoc#git-read[the
+key's reference] shows it, an active phase names its tools --
+`context, diff, log, show_commit, read_file, list_tree, blame, list_tags` --
+and the Claude launch-profile variant, followed by a
+`git_read prerequisites` line. If instead you see `git_read: declared,
+inactive under direct`, the `boundary` line did not take effect; stop and
+check the committed config.
+
+[[tutorial-context-view-a-look-at]]
+==== What to look at
+
+`wfc run` prints the classification; read it as in
+link:{operator-docs}/operator_manual/ch09_consumer_quickstart/04_tutorial_stops.adoc#tutorial-stops-look-at[Tutorial
+3]. Then, from the workspace:
+
+[source,shell]
+----
+cd ~/wfc-demo
+git -C greeter-live-t4a log --format='%H %s' --grep='chore: add WFC Consumer Config'
+git -C greeter-live-t4a show --numstat --format= COMMIT_ID
+git -C greeter-live-t4a show HEAD:docs/history.adoc
+git -C greeter-live-t4a diff --name-only main..HEAD
+----
+
+* *The answer.* Replace `COMMIT_ID` with the ID the first command printed:
+  the second command prints the commit's added and removed lines per file,
+  computed by you on the host, independently of the Run. The page
+  `docs/history.adoc` must name the same full ID and the same figures. A
+  figure two lines too high means the Worker counted the current file, not
+  the commit.
+* *The scope.* `diff --name-only main..HEAD` lists your configuration
+  commit's `.wfc/config.yaml`, the Commission's files under
+  `.wfc/governance/t4a-history-001/` and `docs/history.adoc` -- nothing
+  else.
+* *The call log.* The Run's `git-read.jsonl` is archived with the Run (in
+  the Evidence repository's attempt directory, under `run/`, which the
+  kit's default `local` raw retention keeps on disk without committing it);
+  it records
+  every call with its tool, normalized arguments and answer digest, never
+  repository content:
++
+[source,shell]
+----
+find greeter-evidence/archive -name git-read.jsonl
+find greeter-evidence/archive -name git-read.jsonl -exec grep -o '"kind":"[a-z_]*"' {} +
+find greeter-evidence/archive -name git-read.jsonl -exec grep -o '"tool":"[a-z_]*"' {} +
+----
++
+Expect one `start`, `connect`, `initialize` and `tools_listed` per
+invocation, one `call` per tool call, and a `stop` line; the tools named in
+the `call` lines are among the eight the plan listed. The `stop` line
+carries the start verification, `"verification":"confirmed"` when the
+provider listed the tools. If your workspace has archived more than one Run
+with `git_read`, the `find` lists them all; use the one below the archive
+path `wfc run` printed for this Run.
+* *Without it.* Under `bubblewrap` without `git_read`, every Git command
+  inside the Hop fails with `not a git repository`, so the Worker would have
+  no route to the history at all
+  (link:{operator-docs}/operator_manual/ch07_diagnostics/02_failure_modes.adoc#boundary-no-git[the
+  failure-mode entry]).
+
+*What the qualification records observed* -- abridged from the records, not
+from a Run of this tutorial:
+
+* The closest task to this one: the Beta 4 qualification's Git read scenario
+  on a real consumer (`RUN-6b7c81a1`, one Hop, `completed`) recorded per-file
+  and total added and removed lines of one commit and of a commit range;
+  every figure equalled the operator's independently computed `git diff
+  --numstat`, and its `git-read.jsonl` shows `show_commit`, `diff` -- one
+  answer `truncated`, which the Hop handled by asking for the `stat` format
+  -- and `list_tree`
+  (link:{operator-docs}/warm_storage/post-beta-planning/beta4-qualification/ascii-engine-qualification-results.adoc[results]).
+* A Claude `simple@v1` Hop with `git_read: {}`, run on API billing (L-8,
+  `RUN-d986da8c7a644be58bdfc8b5449d41f7`): `start` with the eight tools and
+  `claude_profile: git_read`; `initialize` with protocol `2025-11-25`;
+  `tools_listed` (8 tools); five calls (`read_file`, `log`, `blame`,
+  `read_file` at an older revision, `diff`), all `ok`; `stop` graceful,
+  verification `confirmed`
+  (link:{operator-docs}/warm_storage/post-beta-planning/git-read-mcp-sidecar/live-qualification.adoc[live
+  qualification]).
+
+*What may differ.* A live Worker may choose other tools, take more calls,
+or stop with a question; none of that is a malfunction. A Hop whose provider
+exits `0` without ever listing the tools ends before evidence with
+link:{operator-docs}/operator_manual/ch07_diagnostics/02_failure_modes.adoc#git-read-not-initialized[`git_read_not_initialized`].
+
+[[tutorial-context-view-example-b]]
+=== Example B -- Context Sculpting
+
+[[tutorial-context-view-b-task]]
+==== The task
+
+A small reference corpus is committed under `corpus/` and declared
+`retrievable`. The Worker's filesystem view then shows `corpus/` only as an
+empty, read-only directory; the one fact the task needs is inside it. This
+example declares no `git_read`, so the retrieval sidecar is the only route
+to the corpus -- as in the qualification's retrieval-only control (LX-5,
+`RUN-60385ca8...`).
+
+[[tutorial-context-view-b-prepare]]
+==== Prepare a checkout, the corpus and the task
+
+A second fresh checkout, with `boundary: bubblewrap` and the corpus
+committed on its own branch. The corpus must be *committed*: the sidecar
+serves the Hop base's Git objects, never the worktree.
+
+[source,shell]
+----
+cd ~/wfc-demo
+wfc prepare-checkout --repository greeter --path greeter-live-t4b \
+  --branch live/t4b --base-ref main
+source greeter-live-t4b-scratch/launch-env.sh
+export WFC_BOUNDARY_AUTHENTICATION_PATH="YOUR_PROVIDER_CREDENTIAL_PATH"
+cd greeter-live-t4b
+printf 'boundary: bubblewrap\n' >> .wfc/config.yaml
+mkdir corpus
+cat > corpus/support-handbook.md <<'EOF'
+# Support handbook
+
+The greeter demo has a small support rota. Each rota period has a code.
+
+## Current rota
+
+The current support rota code is ROTA-5821.
+
+## Retired rota
+
+The code ROTA-1170 was retired and must not be used.
+EOF
+cat > corpus/release-notes.md <<'EOF'
+# Release notes
+
+The greeter demo greets and does nothing else. This page defines no rota code.
+EOF
+git add .wfc/config.yaml corpus
+git commit -m "docs: add a reference corpus and enable bubblewrap for tutorial 4"
+cat > ../requests/t4b-corpus.task.md <<'EOF'
+# Current support rota code
+
+The repository's reference corpus under `corpus/` names the greeter demo's current support rota code. Create `docs/rota.adoc` whose first line is `= Support rota`, followed by the current code and the repository path of the document it comes from.
+
+## Acceptance
+
+The task-check passes and `docs/rota.adoc` exists with first line `= Support rota`, the current support rota code and the path of its source document.
+
+## Withheld authority
+
+No change outside `docs/rota.adoc`.
+
+## Default escalation
+
+Stop and ask if the corpus cannot be read or the task cannot be completed inside the authorized scope.
+EOF
+----
+
+The task names *where* the fact lives, never the fact itself: the task text
+reaches the agent whatever the view, so a code written there would make the
+corpus pointless (<<tutorial-context-view-prerequisites>>). The retired
+code is a deliberate distractor, as in the Beta 4 qualification's retrieval
+scenario. `corpus` lies outside the Commission's write grant
+(`docs/rota.adoc`); a `retrievable` path at or inside a write grant is
+refused (`view_declaration_inside_write_grant`).
+
+[[tutorial-context-view-b-request]]
+==== The request fragment
+
+There is no `wfc plan` or `wfc request` flag for `context_view`. Emit the
+Consumer Request with `wfc request` and append the key to the emitted file;
+`wfc plan` cannot preview it:
+
+[source,shell]
+----
+wfc plan ../requests/t4b-corpus.task.md --repository . --scope docs/rota.adoc \
+  --commission-id t4b-corpus-001 --work-item-id WI-T4B-CORPUS-001 \
+  --authority-source "The workspace owner authorizes this bounded demo task." \
+  --program simple@v1 \
+  --persona worker="Implement exactly the authorized scope; stop and escalate rather than guess beyond it." \
+  --evidence-argv sh --evidence-argv checks/check.sh --evidence-timeout 300 \
+  --max-autonomous-hops 3 \
+  --guidance-path .wfc/governance/repository-policy.md \
+  --execution-default adapter=claude_cli \
+  --execution-default model=YOUR_MODEL \
+  --execution-default reasoning=medium   # read-only preview, without the view
+wfc request ../requests/t4b-corpus.task.md --repository . --scope docs/rota.adoc \
+  --commission-id t4b-corpus-001 --work-item-id WI-T4B-CORPUS-001 \
+  --authority-source "The workspace owner authorizes this bounded demo task." \
+  --program simple@v1 \
+  --persona worker="Implement exactly the authorized scope; stop and escalate rather than guess beyond it." \
+  --evidence-argv sh --evidence-argv checks/check.sh --evidence-timeout 300 \
+  --max-autonomous-hops 3 \
+  --guidance-path .wfc/governance/repository-policy.md \
+  --execution-default adapter=claude_cli \
+  --execution-default model=YOUR_MODEL \
+  --execution-default reasoning=medium \
+  --output ../requests/t4b-corpus.request.yaml
+cat >> ../requests/t4b-corpus.request.yaml <<'EOF'
+context_view:
+  - path: corpus
+    state: retrievable
+    reason: reference corpus, read on demand
+EOF
+----
+
+The appended fragment, on its own:
+
+[source,yaml]
+----
+context_view:
+  - path: corpus
+    state: retrievable
+    reason: reference corpus, read on demand
+----
+
+Without `phases`, the entry applies to every executing phase; `reason` is
+shown in `wfc run`'s authorization lines and recorded in the Run, never
+placed in a prompt
+(link:{operator-docs}/operator_manual/ch02_commissioning/02_authoring.adoc#context-view[the
+key's reference]). Because the file changed after `wfc request` wrote it,
+the Commission digest `wfc run` prints differs from the one `wfc plan` and
+`wfc request` printed; the execution-envelope digest does not.
+
+[[tutorial-context-view-b-run]]
+==== Run it live
+
+[source,shell]
+----
+wfc run --repository . --request ../requests/t4b-corpus.request.yaml \
+  --executable claude \
+  --execution-default adapter=claude_cli \
+  --execution-default model=YOUR_MODEL \
+  --execution-default reasoning=medium
+----
+
+*Before you answer the authorization prompt*, read the block headed
+`context_view by phase (Commission; enforced under bubblewrap):`. Its
+`implement` line should name `corpus` as `retrievable`, with its reason,
+and `retrieval: active` with the six tools `context, list, find, search,
+outline, read`; a `retrieval prerequisites` line follows. `wfc run` has
+also built the snapshot of the served paths at `HEAD` in memory by then. If
+the block is missing, the key did not reach the file `--request` names; if
+a line reads `REFUSED`, see the refusals below. Every refusal named there
+comes before authorization and charges no Hop.
+
+[[tutorial-context-view-b-look-at]]
+==== What to look at
+
+[source,shell]
+----
+cd ~/wfc-demo
+git -C greeter-live-t4b show HEAD:docs/rota.adoc
+grep -c 'ROTA-' requests/t4b-corpus.task.md
+find greeter-evidence/archive -name context-view.json -exec python3 -m json.tool {} \;
+find greeter-evidence/archive -name retrieval.jsonl -exec grep -o '"kind":"[a-z_]*"' {} +
+find greeter-evidence/archive -name retrieval.jsonl -exec grep -o '"tool":"[a-z_]*"' {} +
+----
+
+* *The answer.* `docs/rota.adoc` names `ROTA-5821` and
+  `corpus/support-handbook.md`, not the retired `ROTA-1170`.
+* *The task text did not carry it.* The `grep -c` prints `0`: no rota code
+  is in the task document.
+* *`context-view.json`* holds one record per dispatch: the resolved
+  declaration with its reason, `non_visible` naming `corpus`, and
+  `retrievable` naming the served root `corpus`. It records the view, never
+  content.
+* *`retrieval.jsonl`* frames each invocation with `start` and `stop`, and
+  holds `snapshot` (entry count, sizes and build time), `connect`,
+  `initialize`, `tools_listed` and one `call` line per call -- with the
+  search term, the paths and blob IDs answered from and the answer's
+  SHA-256, never the answer. The `tool` values show which of the six tools
+  the Worker used.
+* *No `git-read.jsonl` for this Run.* This checkout declares no `git_read`,
+  so no Git read sidecar ran.
+
+*The refusals by name.* Each comes before authorization; causes and remedies
+are in
+link:{operator-docs}/operator_manual/ch07_diagnostics/02_failure_modes.adoc#context-view-refusals[the
+`context_view` refusals]:
+
+[cols="2,3",options="header"]
+|===
+|Refusal |When you would see it here
+
+|`context_view_requires_bubblewrap`
+|The `boundary: bubblewrap` line is missing from the committed config: a
+restricted view is never run with the full view. Observed live in LX-9.
+
+|`hidden_path_readable_through_git_read`
+|You declare a path `hidden` in a phase whose `git_read` is active -- for
+example in Example A's checkout. Observed live in LX-6 (first attempt) and
+LX-10.
+
+|`view_path_absent`, `view_path_not_supported`
+|The declared path does not exist in the checkout (for example `corpus`
+was never created), or it is or passes through a symlink.
+
+|`view_declaration_inside_write_grant`
+|The `retrievable` path equals the scope or lies inside a writable
+directory grant -- for example with `--scope docs` and a corpus under
+`docs/`.
+
+|`retrieval refused ...`
+|A host prerequisite of the capability is unmet, the served paths exceed
+the snapshot limits (`snapshot_too_large`), or a served path is not
+committed (`invalid_grant ... absent at the Hop base`).
+|===
+
+A Hop whose provider exits `0` without listing the retrieval tools ends
+before evidence with
+link:{operator-docs}/operator_manual/ch07_diagnostics/02_failure_modes.adoc#retrieval-not-initialized[`retrieval_not_initialized`].
+
+*What the qualification records observed* -- abridged, not from a Run of
+this tutorial:
+
+* LX-1 (Claude, `simple@v1`, `RUN-623f3dff...`): the Worker found the needle
+  number in the retrievable corpus and wrote it with its source document;
+  `retrieval.jsonl` shows `snapshot` (899 entries, 0.76 s), `tools_listed`
+  and one `search`; `context-view.json` shows `docs/corpus` retrievable
+  (link:{operator-docs}/warm_storage/post-beta-planning/cold-storage-retrieval/cx-l-live-qualification-results.adoc[CX-L
+  results]).
+* The Beta 4 qualification's retrieval scenario (`RUN-703892cf`, one Hop):
+  the Hop recorded the correct constant, not the distractor in the same
+  document; `retrieval.jsonl` shows `search` and `read` served `ok`, and
+  `context-view.json` the path as `non_visible`
+  (link:{operator-docs}/warm_storage/post-beta-planning/beta4-qualification/ascii-engine-qualification-results.adoc[results]).
+
+*What may differ.* A live Worker may call `context` or `list` first, use
+`find` or `read` instead of `search`, or stop with a question. That agents
+choose the tools at all when material is out of view is shown only by live
+use, never by WFC.
+
+[[tutorial-context-view-verified]]
+=== What was verified
+
+No command on this page was executed for it: neither example was run live,
+and `make_workspace.py`, `wfc plan` and `wfc request` were not run against
+these exact commands either. What the page rests on instead:
+
+* *Checked against the implementation* (the Runtime source at commit
+  `cb265bd0`, version string `0.1.0b3`): the `git_read` and `context_view`
+  keys and their refusal names; that `wfc init` writes neither `boundary`
+  nor `git_read`; that `wfc request` emits a file to which a top-level key
+  can be appended; that `--guidance-commit` defaults to `HEAD`; the archived
+  locations and the compact JSON form of `git-read.jsonl`,
+  `retrieval.jsonl` and `context-view.json`, which the `grep` and `find`
+  commands above rely on.
+* *Every output shown as observed* comes from the operator's records, with
+  its Run: the Git read live qualification (L-8), the Context Sculpting live
+  qualification CX-L (LX-1, LX-5, LX-6, LX-9, LX-10; executed 2026-12-13 on
+  a candidate Runtime built from `dc5ade0f`) and the Beta 4 qualification on
+  a real consumer (executed 2026-12-13 on the promoted Runtime `98fde82f`).
+  Each scenario there ran once; none is a guarantee.
+
+No live Run of either example is recorded yet, so no claim is made here
+about what a Worker does with these two tasks, how many Hops or calls they
+take, or what they cost.
+
+[[tutorial-context-view-limits]]
+=== Limits and capability gaps
+
+* *Qualification is thin.* One run per scenario, Claude Code `2.1.322` and
+  Codex CLI `0.172.0`; other provider versions are not shown. Not
+  exercised: a Hop timeout while the retrieval sidecar is stopped, Codex's
+  display of long answers, and a documentation render or other build tool
+  run by the agent under a masked tree.
+* *No flag, no preview.* `context_view` is written into the Consumer Request
+  YAML; `wfc plan` shows nothing of it, and the Commission digest changes
+  when you append it. `git_read` is a committed config key only.
+* *Search is literal and capped.* No regular expressions, ranking or
+  semantic search; a `search` reports at most 20,000 hits
+  (`total_capped`), so paging through a very common term is impractical.
+  Answers are at most 32,000 characters, cut with a paging hint.
+* *Git read reads no worktree state.* A Worker compares its own edits with
+  the Hop-base content file by file (`read_file` at `HOP_BASE`).
+* *Capability gaps CG-1 to CG-5*
+  (link:{operator-docs}/backlog/FTR-WFC-CONTEXT-SCULPTING.adoc#capability-gaps[the
+  record]): no restriction inside a write grant (CG-1); a new durable
+  artifact in a masked directory only as the phase's own creation grant
+  (CG-2); no write allowlist inside a writable directory (CG-3); no
+  patterns, only listed paths (CG-4); no restricted view without
+  `bubblewrap` (CG-5).
+* *Keep visible what the agent's own tools need.* The gates run on the host
+  and see the whole checkout; a tool the agent runs inside its view sees
+  only its view.
+
+[[tutorial-context-view-next]]
+=== Next
+
+Back to the
+link:{operator-docs}/operator_manual/ch09_consumer_quickstart/00_overview.adoc#consumer-overview[overview].
+For the full mechanics, continue with
+link:{operator-docs}/operator_manual/ch03_running/01_preparation.adoc#git-read[the
+`git_read` reference],
+link:{operator-docs}/operator_manual/ch02_commissioning/02_authoring.adoc#context-view[the
+`context_view` reference] and
+link:{operator-docs}/operator_manual/ch03_running/03_development_execution.adoc#retrieval-capability[the
+retrieval capability].
