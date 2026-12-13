@@ -44,6 +44,7 @@ import shutil
 import signal
 import stat
 import subprocess
+import threading
 import time
 from typing import Callable, Mapping, Sequence
 
@@ -274,7 +275,39 @@ def _read_available(fd: int) -> bytes:
     return bytes(data)
 
 
-def _run_git(view: GitView, args: Sequence[str]) -> GitResult:
+def _feed(stream, data: bytes) -> None:
+    """Write ``data`` to a process's standard input and close it (the helper
+    thread of `_run_git`'s ``input_bytes``). A process that exits or is
+    killed before reading everything closes the pipe; that ends the write."""
+    try:
+        stream.write(data)
+    except OSError:
+        pass
+    finally:
+        try:
+            stream.close()
+        except OSError:
+            pass
+
+
+def run_confined_git(view: GitView, args: Sequence[str], *, input_bytes: bytes | None = None,
+                     raw_output_bytes: int | None = None,
+                     wall_clock_seconds: float | None = None) -> GitResult:
+    """The public entry point of the one confined Git runner (G-1 of
+    FTR-WFC-CONTEXT-SCULPTING), for the retrieval core's snapshot.
+
+    With every keyword at its default the call is exactly `_run_git(view,
+    args)`: the same argument vector, environment, standard input
+    (``/dev/null``) and bounds (`LIMITS`, read at call time). ``input_bytes``
+    gives Git a pipe on standard input that a helper thread writes and
+    closes; ``raw_output_bytes`` and ``wall_clock_seconds`` replace the two
+    bounds for this one process. A refusal is raised as by `_run_git`."""
+    return _run_git(view, args, input_bytes=input_bytes, raw_output_bytes=raw_output_bytes,
+                    wall_clock_seconds=wall_clock_seconds)
+
+
+def _run_git(view: GitView, args: Sequence[str], *, input_bytes: bytes | None = None,
+             raw_output_bytes: int | None = None, wall_clock_seconds: float | None = None) -> GitResult:
     """Run one Git process inside its confined view; the only process start
     of this module.
 
@@ -283,14 +316,18 @@ def _run_git(view: GitView, args: Sequence[str]) -> GitResult:
     is killed (with it the view's PID namespace and every process in it).
     bwrap's status descriptor tells whether the view was set up and its
     command started; if not, nothing ran and the call is refused as
-    ``confinement_unavailable``."""
+    ``confinement_unavailable``. The keywords are those of
+    `run_confined_git`; their defaults are today's behaviour."""
     limits = LIMITS
+    raw_limit = limits.raw_output_bytes if raw_output_bytes is None else raw_output_bytes
+    wall_clock = limits.wall_clock_seconds if wall_clock_seconds is None else wall_clock_seconds
     status_read, status_write = os.pipe()
     try:
         argv = _confined_argv(view, status_write, args)
         try:
             process = subprocess.Popen(
-                argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                argv, stdin=subprocess.DEVNULL if input_bytes is None else subprocess.PIPE,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 env=dict(_GIT_ENVIRONMENT), pass_fds=(status_write,), start_new_session=True,
             )
         except OSError as error:
@@ -299,10 +336,14 @@ def _run_git(view: GitView, args: Sequence[str]) -> GitResult:
                            f"the confined Git view could not be started: {error.strerror or error}") from None
     finally:
         os.close(status_write)
+    feeder = None
+    if input_bytes is not None:
+        feeder = threading.Thread(target=_feed, args=(process.stdin, bytes(input_bytes)), daemon=True)
+        feeder.start()
     stdout = bytearray()
     stderr = bytearray()
     overflow = timed_out = False
-    deadline = time.monotonic() + limits.wall_clock_seconds
+    deadline = time.monotonic() + wall_clock
     try:
         with selectors.DefaultSelector() as selector:
             selector.register(process.stdout, selectors.EVENT_READ, 'stdout')
@@ -317,7 +358,7 @@ def _run_git(view: GitView, args: Sequence[str]) -> GitResult:
                     if not chunk:
                         selector.unregister(key.fileobj)
                     elif key.data == 'stdout':
-                        room = limits.raw_output_bytes - len(stdout)
+                        room = raw_limit - len(stdout)
                         stdout += chunk[:room]
                         overflow = overflow or len(chunk) > room
                     else:
@@ -334,6 +375,8 @@ def _run_git(view: GitView, args: Sequence[str]) -> GitResult:
         if process.returncode is None:
             _kill_group(process)
         process.wait()
+        if feeder is not None:
+            feeder.join(max(0.0, deadline - time.monotonic()))
         process.stdout.close()
         process.stderr.close()
         status = _read_available(status_read)
@@ -348,7 +391,7 @@ def _run_git(view: GitView, args: Sequence[str]) -> GitResult:
                        + _excerpt(bytes(stderr)))
     if timed_out:
         raise _Refused(TIMEOUT, f"git {args[0] if args else ''} exceeded "
-                                f"{limits.wall_clock_seconds:g} s and was stopped")
+                                f"{wall_clock:g} s and was stopped")
     return GitResult(process.returncode, bytes(stdout), bytes(stderr), overflow)
 
 

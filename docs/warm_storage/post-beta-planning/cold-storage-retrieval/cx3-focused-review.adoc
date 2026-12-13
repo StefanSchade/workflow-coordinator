@@ -1,0 +1,185 @@
+= Context Sculpting slice CX3 -- independent focused review
+
+This is the independent focused review of the correction `71da5189` for slice
+CX3, the retrieval core (`retrieval.py`, no MCP), as implemented by
+`WI-CX3-001`. The correction answers the one blocking defect (B1) of
+link:cx3-broad-review.adoc#b1[the broad review]. I read it against the
+Commission's task, the plan's
+link:epic-implementation-plan.adoc#cx3[CX3 section] (AC-CX3-6 in
+particular), the design's
+link:architecture-and-design.adoc#snapshot[snapshot] and
+link:architecture-and-design.adoc#limits[limits] sections, and the code at
+the review base. This record changes no product code, no test and no other
+document.
+
+WorkItem:: `WI-CX3-001`
+Run:: `RUN-40b40972149349df9597a15400c571be`
+Hop recorded here:: `H004` (focused review)
+Invocation:: `INV-ee7c3fa0561f4e178a1896efeeca2b15`
+Review base HEAD:: `71da518967914b750ac4b08878f5919c83a74e33`
+Under review:: `8f31d7fa..71da5189`: one commit, three files:
+`src/workflow_coordinator/retrieval.py`, `tests/unit/test_retrieval_core.py`
+and the technical model's retrieval-core section
+(`docs/technical_model/ch02_current_mechanics/03_reduction_git_evidence.adoc`).
+Authority:: informative. This is a review record, not a contract. The
+Coordinator owns Finding state. The labels B1 and O1 to O3 belong to this
+record and the broad review, not to the Finding ledger.
+
+[[h004]]
+== Verdict -- `H004`, focused review: accept
+
+*Accept.* B1 (current Finding `F001`) is corrected. No new blocking defect
+was found. I propose `F001` as resolved.
+
+How I checked. The review shell denied every Python invocation that ran
+more than a one-line smoke test ("requires approval", no approval surface),
+so I did not run the parser, the new tests or the suites. The assessment
+rests on code reading, on an argument for equivalence and linearity given
+below, and on the Coordinator's gates (`lint`, `docs-render`, `task-check`),
+which run the new differential and crafted-document tests.
+
+[[b1-disposition]]
+== B1 -- disposition: resolved
+
+The defect had two parts: super-linear regular expressions in the parsing
+subset, and a snapshot clock checked only every 256th entry and never inside
+a document. Both are corrected.
+
+*Headings.* `_heading` replaces `_HEADING`
+(`^(={1,6}|#{1,6})\s+(.+?)\s*#*$`). It takes the first character as marker
+(`=` or `#`), strips that run of characters, requires a level of at most six
+and a whitespace character next, and returns the rest without leading
+whitespace and without trailing `#` and the whitespace before them. All of
+that is `str` methods, linear in the line. The result equals the pattern's:
+
+* whitespace is the same set, because `re`'s `\s` on `str` and
+  `str.isspace` both use the Unicode whitespace predicate;
+* the lazy `.+?` takes the shortest text of at least one character whose
+  remainder is `\s*#*`, which is the text without the longest trailing
+  `\s*#*` suffix; `rstrip('#').rstrip()` removes exactly that suffix, since
+  a suffix is whitespace followed by `#` and a `#` run is stripped before the
+  whitespace;
+* the one case where that leaves nothing is a text of `#` only, where the
+  pattern keeps the first `#`; `or '#'` does the same;
+* a marker run of seven or more, a marker not followed by whitespace and a
+  bare marker give None in both.
+
+The other per-line patterns (`_ANCHOR`, `_ATTRIBUTE_ENTRY`, `_CONDITIONAL`)
+are anchored and their adjacent classes are disjoint (`[^\[\],\s]+` then `,`
+or `]`; `[^\]]*` then `]]`; `[\w-]+` then `:`; `\s*(.*)$` on a line with no
+`\n` matches at the first try), so they do not backtrack.
+
+*Links.* `_links` replaces `_LINK.finditer`. It finds each candidate start
+(`link:`, `xref:` or `[`) with a literal-start search that moves forward,
+then tests the rest of the pattern with one-character-class lookups:
+
+* a macro needs a non-empty target up to the next whitespace or `[`, a `[`
+  there, and a later `]`; the match ends after that `]`;
+* a Markdown link needs a start not after `!`, a label ending at the first
+  `]` or newline (which must be `]`), `(`, a non-empty target up to the
+  first whitespace or `)`, then either `)`, or a whitespace run, `"`, text
+  up to the next `"` or newline, `"` and `)`;
+* after a match the scan continues at its end, after a failure one character
+  later, as `finditer` does; the `!` lookbehind reads the text, not the
+  scan position.
+
+The alternatives and every branch of the pattern appear in the code, and the
+returned start and target equal `match.start()` and
+`match.group(1) or match.group(2)`.
+
+*Linearity.* `_NextIn` answers "first position at or after `p` whose
+character is in the class" and reuses its last answer while `p` lies between
+the position it was asked about and the answer. Every use is queried at
+positions that do not decrease: each position derives from the candidate
+start, which grows, or from an earlier lookup of the same chain, which is
+monotone in it. Each recomputation therefore scans a stretch that begins
+after the previous answer, so the stretches are disjoint and the total is
+linear. A Markdown label that already failed (`failed_label`) is not read a
+second time, which removes the `[` flood. The slices copied for a match are
+disjoint too, since the scan resumes after each. The line counter in
+`parse_outline` counts newlines incrementally. I traced the crafted shapes
+of B1 by hand (`[` repeated, `[](` repeated, `link:` repeated, the
+`[](a "` shape, a heading with a long whitespace run) and each is one pass.
+
+*Clock.* `_SnapshotBuild.build` now calls `check_time` before every entry
+instead of every 256th. The overrun beyond the 60 s bound is therefore at
+most one entry's decode and parse, which is linear in at most 2 MiB. The
+`git` step already refuses on its own wall clock and on the time remaining
+(`min(snapshot_git_seconds, remaining)`). This matches the design's
+"exceeding a snapshot limit refuses the start by name" and AC-CX3-6. The
+constant `_TIME_CHECK_INTERVAL` is still used by the search scan, so it is
+not dead.
+
+*Tests.* All three are new; no existing test, golden or pin changed.
+
+* `test_the_linear_heading_and_link_scan_agrees_with_the_reference_patterns`
+  keeps the replaced patterns as an oracle and compares 20,000 seeded random
+  texts, with the alphabets that matter (brackets, parentheses, `!`, quotes,
+  `link:`/`xref:`, `=`, `#`, tabs, newlines, Unicode spaces). It fails for any
+  difference in start, target or heading. The oracle runs only on texts of at
+  most 18 characters, so the old backtracking is not a risk there.
+* `test_crafted_documents_parse_in_linear_time` parses, in a child process
+  killed at half the snapshot bound, a 2 MiB heading line and 256 KiB floods
+  of the shapes that were slow. The old patterns take minutes to hours on
+  these, so the test fails without the correction.
+* `test_the_snapshot_build_looks_at_the_clock_before_every_document` moves
+  the clock past the bound inside the first parse and requires
+  `snapshot_timeout` before a second document is parsed. With the old
+  every-256 check, a fixture of fewer than 256 entries would parse all of its
+  documents, so this fails without the correction too.
+
+*Docs.* The technical model states the per-entry clock check, the bounded
+overrun and the linear scan, and names the new test coverage. It is true to
+the code.
+
+[[scope-check]]
+== Scope and authority
+
+* Three paths changed, all inside the Commission's scope. `git_read.py`,
+  `git_read_server.py`, every adapter, `operator.py`, the prompts, the
+  declarations, the Consumer Config and `.wfc/` are untouched
+  (`git diff --name-only 8ecdef1f 71da5189` also lists the broad review
+  record, which is the previous Hop's artifact).
+* No existing test, golden or pin changed; the G-1 pin and the Git read
+  tests are unaffected.
+* `retrieval.py` still imports only the standard library and `git_read`
+  (`Iterator` joins the existing `typing` import). No process, socket, file
+  or configuration surface was added.
+* `git status` shows untracked dotfile entries at the repository root
+  (`.bashrc`, `.claude/`, `.idea` and others). They are not part of the
+  commit and I did not create them.
+
+[[criteria]]
+== Acceptance criteria touched
+
+AC-CX3-6, "The snapshot limits refuse by name; fixtures build within the
+limits; build time reported": now met by code and test design. The
+parsing subset is linear, the clock is read before each entry, and the
+refusal is named `snapshot_timeout`. The Coordinator's `task-check` is the
+authoritative execution of the fixtures at 40,000 entries and 128 MiB.
+
+AC-CX3-1 to -5, -7 and -8: unchanged by this correction. The parse results
+equal the replaced patterns', so the classes, outlines, links and every tool
+answer are as the broad review assessed them.
+
+[[observations]]
+== Non-blocking observations
+
+O1 Deadline test strength:: The clock test requires `len(parsed) == 1`.
+It would also pass on a fixture with one document, because the check after
+the loop would refuse. The reference fixture holds several, so the test
+detects the old interval. Not worth a change.
+O2 Per-line deadline:: The design needs no check inside a document, and none
+was added. With the scan linear, one entry costs a fraction of a second at
+2 MiB. A further guard would add a mechanism without a defect to answer.
+O3 The broad review's other observations (O1 to O6 there) stand unchanged.
+
+[[limits]]
+== Limits of this review
+
+I did not execute the parser, the new tests or the suites; the agent shell
+refused the commands that would have. The equivalence and linearity
+argument above is by reading. A divergence from the replaced patterns would
+fail the differential test in the Coordinator's `task-check`, and a timing
+regression would fail the crafted-document test, so the gates cover what I
+could not run.
