@@ -105,8 +105,8 @@ from ..execution_launcher import check_development_resources, development_resour
 from ..operator import check_claude_credential_selectors, check_development_composition
 from ..resource_plan import ResourcePlanError, resolve_development_environment
 from .plan import (
-    boundary_scope_report, git_read_prerequisite_refusal, render_development_environment_lines,
-    render_effective_execution_lines, render_git_read_lines,
+    boundary_scope_report, context_view_report, git_read_prerequisite_refusal, render_context_view_lines,
+    render_development_environment_lines, render_effective_execution_lines, render_git_read_lines,
 )
 from .journal import (
     CanonicalCheckout,
@@ -471,6 +471,18 @@ def _authorize(inputs: RunInputs, checkout_dir: Path, journal: Journal) -> tuple
         inputs.announce(line)
     for line in render_git_read_lines(envelope):
         inputs.announce(line)
+    # CX2 of FTR-WFC-CONTEXT-SCULPTING: the Commission's context_view per
+    # phase at this checkout, as `wfc plan` shows it; a refusal (a `direct`
+    # Run, `hidden` with active `git_read`, an absent or unsupported path, a
+    # declaration inside a write grant; with a `retrievable` path (CX4) an
+    # unmet prerequisite of the retrieval capability or a refused snapshot
+    # of its served roots) lands here, before authorization. Nothing is
+    # printed or checked without the key.
+    context_view = context_view_report(inputs.repository, compiled, envelope.configuration)
+    for line in render_context_view_lines(context_view):
+        inputs.announce(line)
+    if context_view is not None and context_view.refusal is not None:
+        raise LifecycleError(context_view.refusal, classification="refused_prelaunch")
     refuse_git_read_prerequisites_prelaunch(envelope.configuration, repository=inputs.repository)
     refuse_credential_selectors_prelaunch(envelope.configuration)
     refuse_unadmissible_api_key_file_prelaunch(envelope.configuration, repository=inputs.repository,

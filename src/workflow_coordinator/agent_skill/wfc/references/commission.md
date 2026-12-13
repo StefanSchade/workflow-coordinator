@@ -6,26 +6,21 @@ as released with v0.1.0b1.
 
 ## Task document
 
-A task document is `# title` / body / `Acceptance` / `Withheld authority` /
-`Default escalation`, written outside the repository (a sibling scratch
-directory keeps the working tree clean). Prepare a long draft in a persistent
-scratch directory, not under `/tmp`: a Commission's durable form is the
-committed bundle under `.wfc/governance/`. `wfc plan` and `wfc run` read the
-Consumer Request's `guidance.path` from Git history at a pinned commit, never
-from the working tree, so the guidance file must already exist and be
-committed before planning.
+A task document is `# title` / body / `Acceptance` / `Withheld authority` / `Default escalation`,
+written outside the repository (a sibling scratch directory keeps the working tree clean). Prepare a
+long draft in a persistent scratch directory, not under `/tmp`: a Commission's durable form is the
+committed bundle under `.wfc/governance/`. `wfc plan` and `wfc run` read the Consumer Request's
+`guidance.path` from Git history at a pinned commit, never from the working tree, so the guidance
+file must already exist and be committed before planning.
 
-Every versioned input is read from Git, not the working tree: `wfc run`
-commits the compiled bundle, then re-reads the Consumer Request, the Consumer
-Config, every compiled file (work item, profile, policy, components, task)
-and the guidance at that Commission commit -- the guidance also at its own
-pinned `source_commit` -- and refuses unless all of them match.
-The Consumer Config must therefore be committed there: an untracked or
-ignored working-tree copy (under `tmp/`, say) passes authorization, then
-fails post-commit verification as `inconsistent`, lifecycle already spent.
-Neither the task document nor the emitted request is yours to commit: both
-are authored outside the repository (`wfc run --request`), and the bundle
-`wfc run` commits carries their compiled form.
+Every versioned input is read from Git, not the working tree: `wfc run` commits the compiled bundle,
+then re-reads the Consumer Request, the Consumer Config, every compiled file (work item, profile,
+policy, components, task) and the guidance at that Commission commit -- the guidance also at its
+own pinned `source_commit` -- and refuses unless all of them match. The Consumer Config must
+therefore be committed there: an untracked or ignored working-tree copy (under `tmp/`, say) passes
+authorization, then fails post-commit verification as `inconsistent`, lifecycle already spent.
+Neither the task document nor the emitted request is yours to commit: both are authored outside the
+repository (`wfc run --request`), and the bundle `wfc run` commits carries their compiled form.
 
 ## `wfc plan` preview
 
@@ -63,44 +58,42 @@ always did. `wfc plan` prints the gates in order with the worst-case total.
 
 ## `wfc request`: emitting the Consumer Request
 
-`wfc request` takes exactly the same task document and flags as `wfc plan`,
-plus an explicit `--output PATH`, and writes the Consumer Request YAML
-`wfc plan` would preview -- byte for byte the same request-construction path,
-so the two commands' projected digests are always identical for identical
-inputs. The following is a fragment, not a complete command line: repeat
-every flag of the `wfc plan` call above, with `request` in place of `plan`,
-and add the output path.
+`wfc request` takes exactly the same task document and flags as `wfc plan`, plus an explicit
+`--output PATH`, and writes the Consumer Request YAML `wfc plan` would preview -- byte for byte the
+same request-construction path, so the two commands' projected digests are always identical for
+identical inputs. The following is a fragment, not a complete command line: repeat every flag of
+the `wfc plan` call above, with `request` in place of `plan`, and add the output path.
 
 ```text
 wfc request task.md --repository . ... --output ../wfc-scratch/request.yaml
 ```
 
-Refuses, before any write: an already-existing `--output` file (pass
-`--force` to overwrite), and an `--output` path inside this repository's own
-worktree (pass `--allow-inside-repository` to allow it) -- an emitted,
-uncommitted file inside the tree would dirty exactly the clean tree `wfc
-run` requires, so keeping it in a sibling scratch directory (as above) needs
-no flag at all. It authorizes nothing: no Git mutation, no provider call, and
-its closing line restates that scope, program, personas, Hop budget, the
-ordered evidence commands and `authority_source` are this operator's own
-judgement, merely carried, never validated by it. `wfc run --request PATH`
-re-reads the file from a plain filesystem path -- so it need not live inside
-the repository -- re-parses it under the closed schema and re-digests it
-exactly as it would a hand-authored one; the emitted file grants no authority
-of its own.
+Refuses, before any write: an already-existing `--output` file (pass `--force` to overwrite), and
+an `--output` path inside this repository's own worktree (pass `--allow-inside-repository` to allow
+it) -- an emitted, uncommitted file inside the tree would dirty exactly the clean tree `wfc
+run` requires, so keeping it in a sibling scratch directory (as above) needs no flag at all. It
+authorizes nothing: no Git mutation, no provider call, and its closing line restates that scope,
+program, personas, Hop budget, the ordered evidence commands and `authority_source` are this
+operator's own judgement, merely carried, never validated by it. `wfc run --request PATH` re-reads
+the file from a plain filesystem path -- so it need not live inside the repository -- re-parses it
+under the closed schema and re-digests it exactly as it would a hand-authored one; the emitted file
+grants no authority of its own.
+
+The request YAML may add `context_view` (no flag): per-phase `hidden`/`visible`/`retrievable` paths
+narrowing the view under `bubblewrap` only, never write rights; `wfc_retrieval` tools serve
+`retrievable` ones. `wfc run` shows it, refusing named cases before authorization; no
+confidentiality (Operator Manual).
 
 ## Commission-authoring rules
 
-* **Verify, do not inherit.** Before writing a claim about a shipped file
-  (what a text says, what a test asserts, what a default is) into a task
-  document, check it against the actual file -- a premise inherited from an
-  earlier task or a planning document can be stale or simply wrong, and
-  writing it into a Commission adopts the error.
-* **Check the basis document's baseline.** When a task is commissioned from
-  a document that itself names a base commit or a comparison point, check
-  that baseline against the current integration branch before commissioning,
-  and state any drift in the task text; a basis document that is many commits
-  stale can carry claims the repository has already outgrown.
+* **Verify, do not inherit.** Check each claim about a shipped file (what a
+  text says, a test asserts, a default is) against the actual file before
+  writing it into a task document: an inherited premise can be stale or
+  wrong, and the Commission adopts the error.
+* **Check the basis document's baseline.** When the basis document names a
+  base commit or comparison point, compare it with the current integration
+  branch before commissioning and state any drift in the task text: a stale
+  basis can carry claims the repository has outgrown.
 * **A temporary scope-ceiling entry and its pinning test move together.**
   If a task needs a maintainer-granted temporary entry in
   `.wfc/config.yaml`'s `work_item_scope_ceiling`, and the repository has a
@@ -187,8 +180,8 @@ Budget from convergence actually observed in this repository -- its own
 operator notes are where such figures belong -- not from the expected count,
 and widen the ceiling for a shape that has historically needed it (a
 retire-heavy change that removes a mechanism, its tests and the statements
-about it across documents). A figure measured once in one repository is an
-observation, not a rule for the next.
+about it across documents). A figure measured once is an observation, not a
+rule.
 
 ## Qualifying a new environment
 

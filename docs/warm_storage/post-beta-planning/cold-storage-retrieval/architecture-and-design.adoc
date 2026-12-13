@@ -1,0 +1,1121 @@
+= Context Sculpting: architecture and design
+:toc:
+:toclevels: 2
+
+Maturity:: planning record, revised by `WI-CS-REPLAN-001` at base `86d908c3` (the earlier text, by `WI-COLD-STORAGE-002` at `0f74dc6f`, stays in Git history); *proposal* on the basis of the maintainer's settled decisions CS-MD-1 to CS-MD-14 of 2026-12-12. Nothing is implemented; the open escalation items are in link:maintainer-decisions.adoc#escalations[the decisions file].
+Authority:: informative. The decisions are link:maintainer-decisions.adoc[the maintainer decisions]; facts and labels: link:exploration-dossier.adoc[the dossier]; the variant comparison: link:architecture-options.adoc[the options]; delivery: link:epic-implementation-plan.adoc[the epic plan]; gaps outside the epic: link:architecture-gaps.adoc[the architecture gaps]; controlling record: link:../../../backlog/FTR-WFC-CONTEXT-SCULPTING.adoc[FTR-WFC-CONTEXT-SCULPTING].
+
+Labels as in link:exploration-dossier.adoc#labels[the dossier]: *Proven*,
+*Observed*, *Assumption*, *Proposal*. The design itself is a *Proposal*
+throughout; labels mark the existing facts it rests on. Code references are
+to `86d908c3`; `src/` is unchanged since `0f74dc6f`, so the earlier package's
+line references still hold (*Observed (this Hop)*: `git diff --stat 0f74dc6f
+86d908c3 -- src tests` is empty).
+
+[[revision]]
+== Revision of 2026-12-12 (`WI-CS-REPLAN-001`)
+
+The maintainer's order of 2026-12-12 renamed the epic to *Context Sculpting*
+and settled CS-MD-1 to CS-MD-14 (link:maintainer-decisions.adoc[decisions]).
+This design replaces the earlier one in place. Kept: the sidecar
+architecture (a second concrete sidecar with selective reuse), Git-object
+retrieval at the Hop base, the six tools, the answer shape, the call-log
+model, the provider integration and the qualification pattern. Each
+superseded statement and its replacement:
+
+[cols="3,4,1",options="header"]
+|===
+|Superseded statement (earlier design) |Replacement (this design) |Decision
+
+|Steering projection: context lines naming cold paths and a guidance sentence, in both boundary modes
+|Dropped. No prompt-based request not to read. The agent discovers retrieval through the MCP tool surface; only factual lines about an active sidecar remain (<<discovery>>)
+|CS-MD-1, CS-MD-4
+
+|Consumer Config key `cold_storage` with named collections, `exclude`, `view` and `phases`
+|A Commission-level list `context_view` of direct repository-relative path declarations with a state, optional `phases` and an optional `reason`; no collections, no separate exclude (a more specific declaration is the exclusion) (<<declaration>>)
+|CS-MD-2
+
+|Steering in both modes; sidecar and mask inert under `direct`
+|The whole capability only under `bubblewrap`; a declaration under `direct` is refused, never run with the full view (<<modes>>)
+|CS-MD-3
+
+|Mask per collection as an empty directory, never applied when it overlaps a writable grant (the whole collection then stays visible)
+|One effective view with four states; write grants are exact visible exceptions inside masked directories (A2); no automatic unmasking of a tree (<<model>>, <<a2>>)
+|CS-MD-5
+
+|"The mask is steering, not confidentiality" as the only statement about guarantees
+|A guarantee statement per state, including a channel-bounded HIDDEN for the MVP that claims no confidentiality (<<guarantees>>)
+|order, section 2
+
+|Limits 20,000 entries, 64 MiB, 1 MiB per document, 30 s snapshot, 15 s per call
+|40,000 entries, 128 MiB, 2 MiB, 60 s, 30 s, in one typed definition (<<limits>>)
+|CS-MD-9
+
+|One MCP configuration file per combination of endpoints
+|One shared configuration file for the active servers; a Git-only invocation keeps today's file byte for byte (<<registration>>)
+|CS-MD-10
+
+|Sidecar `wfc_cold`, `cold-read.jsonl`, `_ColdReadScope`, `ColdReadEndpoint`
+|`wfc_retrieval`, `retrieval.jsonl`, `_RetrievalScope`, `RetrievalEndpoint`
+|naming
+
+|Gate after the steering slice (CS-MD-13 (a)/(c))
+|No gate; a new slice structure (link:epic-implementation-plan.adoc[plan])
+|CS-MD-13, CS-MD-14
+
+|Requirements `CR-n`, invariants `CI-n`, assumptions `CA-n`
+|`XR-n`, `XI-n`, `XA-n` (new numbering; the old IDs are history)
+|--
+
+|Review observations N1 to N4 of the earlier broad review
+|N1: <<reuse>> (G-0); N2: <<declaration-validation>>; N3 and N4: <<slice-b>>
+|--
+|===
+
+[[summary]]
+== Summary
+
+*Context Sculpting* is the Commission-declared, technically enforced shaping
+of a Hop's *effective information view*: what a Worker or Reviewer can
+reach through its filesystem view and ordinary search, what it can retrieve
+on demand, and what it cannot reach at all -- with no change to what it may
+write. It is a general capability: a consumer needs no cold-storage
+directory and no documentation convention to use it.
+
+. *One model, four states* (<<model>>): EDITABLE, READABLE IN CONTEXT,
+  RESEARCHABLE OUT OF CONTEXT, HIDDEN. EDITABLE comes only from the existing
+  write grants; the other three are declared per path.
+. *Declaration* (<<declaration>>): a Commission lists repository-relative
+  paths with a state (`visible`, `retrievable`, `hidden`), optionally per
+  phase and with a recorded reason. The most specific declaration wins;
+  every write grant is an exact visible exception.
+. *View construction* (<<a2>>): under `bubblewrap` the Coordinator removes
+  non-visible paths from the agent's view, keeping targeted visible and
+  writable exceptions inside masked directories (A2), by extending the
+  existing staged view with a sibling filter and one read-only variant of it.
+. *Retrieval* (<<retrieval>>): a second WFC-owned read-only sidecar,
+  `wfc_retrieval`, serves the RESEARCHABLE paths from the committed Git
+  objects at `HOP_BASE` through six deterministic tools, reusing the Git read
+  sidecar's confined runner and transport. It can run beside the Git read
+  sidecar in one invocation.
+. *Honest guarantees* (<<guarantees>>): what the MVP enforces per state, and
+  what it does not -- in particular, HIDDEN in the MVP is bounded to the
+  channels WFC provides inside the Hop, and is refused where the Git read
+  sidecar could read the path.
+
+[[terms]]
+== What Context Sculpting is, and what it is not
+
+[[properties]]
+=== Four properties kept apart
+
+[cols="1,3,2",options="header"]
+|===
+|Property |Meaning |Owner
+
+|*Visibility*
+|Through which channels an agent of a phase can reach a path's content. The only property this epic changes.
+|This epic (context management); Slice B for its confidentiality use
+
+|*Subject relevance*
+|Whether material matters for the task at hand. A judgement of the Commission author; Context Sculpting records it as an optional `reason`, never infers it.
+|The Commission author
+
+|*Document authority*
+|Whether a document states current truth (the knowledge-home rules, link:../../../ai_info/doc_conventions.adoc#_knowledge_homes[doc conventions]). Visibility never changes it: a current Technical Model made RESEARCHABLE stays authoritative; a cold document made READABLE stays provenance.
+|Documentation conventions, unchanged
+
+|*Confidentiality*
+|That content cannot reach an agent by *any* route, including derived output. Not claimed by this epic (<<guarantees>>).
+|link:../../../backlog/FTR-WFC-EXECUTION-BOUNDARY-PHASE-PROFILES.adoc[Slice B] and gap 4.1 (link:architecture-gaps.adoc#gap-41[gaps])
+|===
+
+*Steering versus view.* A steering mechanism asks the agent not to read
+something; the agent may comply or not. Context Sculpting removes the path
+from the view instead (CS-MD-1), and the prompt carries no request about
+what to read (CS-MD-4). Factual information about the effective view -- that
+a retrieval server is active, which paths it serves -- is technical
+information, not steering (<<discovery>>).
+
+[[use-cases]]
+=== Use cases
+
+The dossier's use cases, generalised beyond cold storage
+(link:exploration-dossier.adoc#use-cases[dossier, use cases]):
+
+[cols="1,4,2",options="header"]
+|===
+|ID |Use case |States used
+
+|XU-1
+|Keep historical documentation (for example `docs/cold_storage/`) out of ordinary filesystem search, retrievable on demand.
+|RESEARCHABLE
+
+|XU-2
+|Make extensive current architecture documentation reachable only on demand, without lowering its authority.
+|RESEARCHABLE
+
+|XU-3
+|Hide earlier review results from an independent review, while the Reviewer writes its own new review artifact in the same directory.
+|HIDDEN, EDITABLE (A2)
+
+|XU-4
+|Remove repository parts that are not immediately relevant (other subsystems, fixtures, vendored trees) from a Hop's direct view.
+|RESEARCHABLE or HIDDEN
+
+|XU-5
+|Mid-Hop archaeology and citation checks on out-of-view material: find by path, title, heading or body text; read one section; with version identity.
+|RESEARCHABLE (the tools)
+
+|XU-6
+|Write inside a masked directory: edit a visible file and create authorized new files there without the masked siblings becoming visible.
+|EDITABLE inside RESEARCHABLE or HIDDEN (A2)
+|===
+
+[[model]]
+== The unified visibility model
+
+[[states]]
+=== The four states
+
+One model of the *effective information view* of one phase of one Hop. The
+states are a property of each repository path for that phase; they are not
+necessarily four enum values in the code (<<computation>>).
+
+[cols="2,1,1,1,1,1,2",options="header"]
+|===
+|State |File view |Ordinary search |`wfc_retrieval` |Writable |Declared as |Arises from
+
+|*EDITABLE*
+|yes
+|yes
+|no
+|yes
+|never declared
+|The existing write grants only: `authorized_scope` entries and the phase's durable artifacts, as `derive_boundary_grant` reads them today (*Proven*: `execution_launcher.py:607-676`)
+
+|*READABLE IN CONTEXT*
+|yes
+|yes
+|no
+|no
+|`visible`
+|The default for every path; `visible` declares an exception inside a non-visible directory
+
+|*RESEARCHABLE OUT OF CONTEXT*
+|no
+|no
+|yes
+|no
+|`retrievable`
+|A declaration
+
+|*HIDDEN*
+|no
+|no
+|no
+|no
+|`hidden`
+|A declaration; in the MVP only where the guarantee of <<guarantees>> can be enforced
+|===
+
+"Ordinary search" is every filesystem operation an agent can run in its view
+-- the providers' file and search tools, shell commands such as `grep`,
+`find`, `ls`, and the project's own tools. "Readable" means reachable, not
+loaded into the prompt. The Git read sidecar is a separate channel; its
+interplay is in <<git-sidecar>>.
+
+[[write-authority]]
+=== Composition with the read/write distinction: no second write authorization
+
+Rules (*Proposal*), each enforced deterministically by the Coordinator:
+
+V-1 One write authority:: The write set of a phase is exactly what the
+Coordinator derives today from `authorized_scope` and the phase's own
+durable artifacts: existing-file grants (staged), directory grants, creation
+grants, and an absent durable artifact's directory grant (*Proven*:
+`execution_launcher.py:311-342`, `:387-394`, `:607-676`). A `context_view`
+declaration never adds to it, never widens it and never narrows it. There is
+no `editable` state to declare.
+V-2 Write grants are exact visible exceptions:: Every path in the write set
+is EDITABLE at exactly its granted extent -- the file, the file to create
+with its missing parents, or the granted directory -- whatever any
+declaration says about an enclosing directory. Its siblings keep their
+declared state. Nothing is unmasked because a write grant lies inside it
+(CS-MD-5).
+V-3 No declaration inside a write grant:: A `retrievable` or `hidden`
+declaration that equals a write-set path or lies inside a granted directory
+is refused by name (`view_declaration_inside_write_grant`). A declaration
+may *contain* write grants (V-2); it may not cut into one. Alternatives are
+recorded as link:maintainer-decisions.adoc#cs-esc-2[CS-ESC-2].
+V-4 Absent durable artifacts:: An absent durable artifact is granted today
+as its existing directory, writable (*Proven*: `execution_launcher.py:291-297`).
+When that directory equals or contains a non-visible path -- the reviewer
+case of CS-MD-5 -- the directory grant would expose and open every masked
+sibling; under V-3 alone the constellation is refused. Its treatment is
+escalation item
+link:maintainer-decisions.adoc#cs-esc-1[CS-ESC-1]; without that decision the
+constellation is refused by name (`view_conflicts_with_artifact_directory`,
+<<a2-outcome>>).
+V-5 Narrowing only:: Declarations only narrow the default view (the whole
+repository readable, Slice A's view). Nothing widens visibility beyond it;
+paths outside the repository -- development resources, the provider
+channel, the scratch areas, the provider-state area -- are not addressable
+by a declaration and are unaffected.
+V-6 Unchanged around the view:: The post-Hop scope check, the trusted commit,
+the trusted Evidence commands (host-side, outside every view) and the Hop's
+durable-artifact obligation are unchanged. A declaration changes what the
+agent can reach, not what is accepted.
+
+Consequently EDITABLE ⊆ visible holds by construction, which is also Slice
+B's target shape "the writable set is contained in the visible set"
+(`FTR-WFC-EXECUTION-BOUNDARY-PHASE-PROFILES.adoc:54-56`).
+
+[[declaration]]
+=== Declaration (CS-MD-2)
+
+[[declaration-syntax]]
+==== Syntax
+
+One optional key of the Consumer Request (its `schema_version: 1`; a
+Runtime that predates the key refuses it by name, as the strict parser does
+for every unknown key, *Proven*: `frontdoor/request.py:176-183`):
+
+[source,yaml]
+----
+context_view:
+  - path: docs/cold_storage
+    state: retrievable
+    reason: inactive provenance, retrieved when a question needs it
+  - path: docs/architecture
+    state: retrievable
+    phases: [implement, correct]
+    reason: extensive current architecture; on demand for the Worker
+  - path: docs/reviews
+    state: hidden
+    phases: [broad_review, focused_review]
+    reason: earlier verdicts must not anchor this independent review
+  - path: docs/reviews/README.adoc
+    state: visible
+    phases: [broad_review, focused_review]
+----
+
+[cols="1,5",options="header"]
+|===
+|Key |Meaning and validation
+
+|`path`
+|Required. One repository-relative path, file or directory, literal: no pattern, no empty, `.` or `..` component, no `.git` component, not the repository root, normalised form only.
+
+|`state`
+|Required. `visible`, `retrievable` or `hidden`. There is no `editable` (V-1).
+
+|`phases`
+|Optional non-empty list of executing phases the entry applies to; without it, every executing phase. A name that is not an executing phase is refused by name, as `git_read.phases` is (*Proven*: `frontdoor/config.py:510-514`).
+
+|`reason`
+|Optional, one line of at most 200 characters. The traceable intent of the restriction, replacing what a collection name would have carried. Shown by `wfc plan`, recorded in the Run (<<audit>>), *never* projected into a prompt or a tool answer (CS-MD-4).
+|===
+
+No named collections, no fixed typology of document stocks and no prior
+classification of the repository (CS-MD-2). Named collections may be added
+later if real use shows a need (link:epic-implementation-plan.adoc#deferred[deferred]).
+
+[[declaration-validation]]
+==== Validation and deterministic overlap handling
+
+For each executing phase, take the entries that apply to it, then:
+
+. *Duplicates:* the same `path` twice for one phase is refused
+  (`duplicate_view_path`), whatever the states.
+. *Existence:* every path must exist in the checkout, as a regular file or a
+  real directory reached without a symlink, when `wfc plan` and `wfc run`
+  check it (`view_path_absent`, `view_path_not_supported`). Because a Run
+  starts from a clean worktree at its base commit (*Proven*: `wfc run`
+  refuses a dirty tree, Operator Manual, consumer quickstart), the checkout
+  and the committed tree agree at admission except for ignored files. At
+  each dispatch the check is repeated against the Hop's checkout; a path an
+  earlier Hop removed is recorded as absent and has no effect -- there is
+  nothing left to hide or serve. This settles the earlier review's N2.
+. *Most specific wins:* the state of a path is the state of the *longest*
+  declared path that equals it or is an ancestor of it; with no such
+  declaration it is READABLE. The result is independent of the order of the
+  entries.
+. *Write grants win, exactly* (V-2), and V-3 and V-4 are checked.
+. *Bounds:* at most 64 entries per Commission (<<limits>>).
+
+The result is refused or accepted as a whole; there is no partial view.
+
+[[declaration-home]]
+==== Where it lives, and its interplay with configuration and authority
+
+[cols="2,4",options="header"]
+|===
+|Element |Interplay
+
+|*Commission (Consumer Request)*
+|The declaration's only home in the MVP: the view is a property of the Commission and its phases (CS-MD-2), written by the Level-1 author under the maintainer's authority, like `scope` and `durable_artifacts`.
+
+|*Compiled profile*
+|The compiler copies, per phase, the entries that apply to it into that phase's profile entry as `context_view`, beside `authorized_scope` (*Proven* pattern: `commissioning.py:427-429`). Absent declaration: no key, profile bytes unchanged. The profile is one of the files the Commission manifest pins by digest (*Observed (this Hop)*: `commission-manifest.json` of this Commission lists `profile.yaml` under `digests`), so the declaration is pinned with the Commission. The closed program templates (`robust@v1`, `robust@v2`, `simple@v1`) do not change; the entries are Commission data, not a program slot.
+
+|*Execution envelope*
+|Unchanged and not extended. The effective view reads two envelope facts: the Run's `boundary` (CS-MD-3) and whether `git_read` is active for the phase (<<git-sidecar>>). Neither is changed by the declaration.
+
+|*Consumer Config*
+|No new key in the MVP. A consumer-wide default view (for example "`docs/cold_storage` retrievable in every Commission") is deferred with its trigger (link:epic-implementation-plan.adoc#deferred[deferred]); until then a consumer repeats the entry per Commission, which the Agent Skill can template.
+
+|*Existing defaults*
+|The default state is READABLE, which is today's Slice A view; a Commission without the key runs exactly as today.
+
+|*Authorization limits*
+|Narrowing needs no maintainer opt-in beyond the Commission's own authorization: it grants no access. `work_item_scope_ceiling` limits write scope and is unaffected. The retrieval sidecar serves only committed content the phase could read today in its default view, so it adds no read authority either.
+|===
+
+[[computation]]
+=== The effective view: one deterministic computation
+
+`effective_view(phase)` is a pure function in the Coordinator core
+(*Proposal*), computed from the phase's profile entries, the classified write
+set (`classify_writable_scope`, *Proven*: `execution_launcher.py:404-424`),
+the checkout's file types for the declared paths, the Run's boundary and the
+phase's `git_read` activation. It returns one value, `ContextView`:
+
+* the resolved declarations (path, state, reason), sorted by path bytes;
+* `non_visible`: the paths the boundary removes from the view (RESEARCHABLE
+  and HIDDEN roots, minus V-2 exceptions);
+* `visible_exceptions`: the declared `visible` paths inside them (the write
+  exceptions follow from the write set itself, V-2);
+* `retrievable`: the roots the retrieval sidecar serves, with their visible
+  and hidden sub-paths excluded.
+
+The same value feeds `wfc plan`, the pre-launch check, the boundary grant,
+the retrieval grant and the Run record, so the four cannot disagree -- the
+pattern of `git_read_active` (*Proven*: `model.py:275-282`). Effects
+(mounts, the sidecar) stay at the existing boundaries.
+
+[[modes]]
+=== Boundary modes (CS-MD-3)
+
+Context Sculpting exists only under `bubblewrap`. Under `direct` WFC builds
+no view (*Proven*: `execution_launcher.py:716-719`), so nothing can be
+removed. A Commission with a `context_view` entry for a phase is refused for
+a `direct` Run by `wfc plan` and `wfc run` (`context_view_requires_bubblewrap`),
+before authorization -- never executed with the full view.
+
+[[guarantees]]
+=== What the MVP guarantees, and what it does not
+
+[cols="1,3,3",options="header"]
+|===
+|State |Enforced in the MVP (under `bubblewrap`) |Not guaranteed
+
+|EDITABLE
+|Exactly the existing write grants, through the existing staging, creation and carry-back mechanics; post-Hop scope check and trusted commit unchanged.
+|Nothing beyond today's Slice A guarantees.
+
+|READABLE IN CONTEXT
+|Today's read-only view of the path.
+|--
+
+|RESEARCHABLE OUT OF CONTEXT
+|Absent from the filesystem view: no provider tool, shell command or project tool in the view reaches the content of a non-visible file; a non-visible file's name is absent from its directory listing. Served, bounded and logged, by `wfc_retrieval` from the Git objects at `HOP_BASE`.
+|That the agent never sees the content: it can retrieve it, which is the purpose. Readable also through the Git read sidecar where that is active. The *name* of a non-visible directory remains as a read-only directory (empty, or holding only its exceptions). Uncommitted (ignored) files below a retrievable path are out of view and *not* retrievable (CS-MD-6).
+
+|HIDDEN
+|As RESEARCHABLE for the view, and: not served by `wfc_retrieval`; refused for a phase whose `git_read` is active (`hidden_path_readable_through_git_read`), so no WFC-provided Git route exists; the Git administration stays masked in the view (*Proven*: `execution_boundary.py:1487-1492`).
+|*Not confidentiality* (CN-5). Not covered: text the Coordinator supplies -- task, persona, guidance, Findings, review artifacts of earlier Hops it names; copies or derivatives of the content in visible files; the network -- Claude Workers have `WebFetch`, `WebSearch` and `curl` and Codex has workspace network access (*Proven*: `claude_adapter.py:93`, `:549`; `codex_adapter.py:559`), so a publicly hosted copy of the repository is reachable; other phases of the same Run, which may see the path and write derived output; the directory name (as above). Gap 4.1 (link:architecture-gaps.adoc#gap-41[gaps]) owns the rest.
+|===
+
+*The MVP's HIDDEN guarantee, stated once:* _for one phase of a
+`bubblewrap` Run, a path whose effective state is HIDDEN is unreachable
+through every channel WFC itself provides inside that Hop -- the filesystem
+view, the retrieval sidecar and Git -- and the Commission is refused where
+the Git read sidecar would reopen it; it is not protected against content
+that reaches the Hop through Coordinator-supplied text, through copies in
+visible files, through the network or through other phases._ Documentation,
+`wfc plan` and the tool descriptions use this wording and never "confidential",
+"secret" or "inaccessible" without it.
+
+[[mvp]]
+=== MVP and deferred, per state
+
+[cols="1,3,3",options="header"]
+|===
+|State |In the MVP |Deferred (owner or trigger in link:epic-implementation-plan.adoc#deferred[the plan])
+
+|EDITABLE
+|Unchanged write grants as exact exceptions (A2); an absent durable artifact in a masked directory per CS-ESC-1
+|Any write-related declaration: none foreseen
+
+|READABLE IN CONTEXT
+|The default; `visible` exceptions
+|--
+
+|RESEARCHABLE OUT OF CONTEXT
+|`retrievable` with `wfc_retrieval` over committed content at `HOP_BASE`
+|Uncommitted and external sources (gap 4.3); regex, reference graph
+
+|HIDDEN
+|Bounded to the Hop's WFC channels; refused with active `git_read`
+|Git-sidecar filtering, prompt and artifact hand-over, network, directory names (gap 4.1)
+|===
+
+Declaration-level deferrals: named collections and a Consumer Config
+default view.
+
+[[a2]]
+== View construction and the A2 feasibility analysis (CS-MD-5)
+
+[[a2-existing]]
+=== What the code does today (*Proven*, `86d908c3`)
+
+* The repository is bound read-only at its own path
+  (`execution_boundary.py:1455`).
+* *Staged views.* For every directory that holds a writable *file* grant or
+  anchors a creation grant, a Coordinator-owned staging directory is bound
+  writable in its place, and every other real entry of that directory is
+  bound read-only on top of it -- symlinks recreated -- so neighbours can be
+  neither written, removed nor renamed over (`:1456-1486`). Staged views are
+  ordered shallowest first (`:881-899`).
+* *Creation grants.* An absent scope entry that is not a durable artifact
+  becomes a creation grant for exactly that file; the process creates it
+  (and missing parents) in the staged view of the nearest existing ancestor;
+  after exit `carry_back` creates only the authorized file in the repository,
+  `O_EXCL`, below real directories (`:17-25`, `:1216-1290`,
+  `execution_launcher.py:648-656`). A creation grant inside a writable
+  directory grant is dropped as covered (`:652-656`).
+* *Absent durable artifacts.* The phase's own absent durable artifact gets
+  its parent directories prepared by the Coordinator and is then granted as
+  that existing directory, *bound writable* (`execution_launcher.py:291-297`,
+  `:342`, `:387-394`, `:574-604`).
+* *The `.git` mask:* `--tmpfs` plus `--remount-ro` at a directory-form `.git`
+  (or `/dev/null` over a file-form one), *after* the staged views so a staged
+  repository root is masked too (`:1487-1492`).
+* *Writable directory grants* are bound after the `.git` mask, in the mounts
+  loop (`:1493-1499`); `--remount-ro /` closes the view last (`:1540`).
+* *Discard diagnostics:* `carry_back` names entries created in a staged view
+  that are neither real entries of the directory nor authorized
+  (`:1302-1322`).
+
+[[a2-cases]]
+=== The A2 example, case by case
+
+The example (CS-MD-5): in `docs/reviews/`, `review_001` to `review_003`
+hidden, `review_004.adoc` visible and writable, and a new review created
+there.
+
+[cols="3,3,2",options="header"]
+|===
+|Case |With today's mechanism |A2 outcome
+
+|1 `review_004.adoc` exists and is in the phase's scope
+|Existing-file grant: staged view of `docs/reviews/`, every sibling bound read-only on top -- all earlier reviews visible.
+|*Feasible* with a sibling filter: the staged view binds only visible siblings.
+
+|2 A new `review_005.adoc` named in the scope, not a durable artifact
+|Creation grant through the staged view of `docs/reviews/` -- siblings visible as in case 1.
+|*Feasible* with the same filter.
+
+|3 A new review that is the phase's own *durable artifact* (the reviewer shape of `robust@v1`/`v2`)
+|Its existing directory `docs/reviews/` is bound *writable*: every earlier review visible and writable.
+|*Not feasible* without changing the grant shape: CS-ESC-1.
+
+|4 `docs/reviews/` hidden, `README.adoc` there declared `visible`, no write grant there
+|No staged view exists; only a whole-directory mask (the `.git` mechanism) is available.
+|*Feasible* with a read-only *filtered directory*: `--tmpfs`, then a read-only bind of each visible child, then `--remount-ro`.
+
+|5 A single hidden file in a visible directory without a write grant
+|No per-file hiding exists; binding `/dev/null` over it would leave the name.
+|*Feasible* by filtering the parent directory (case 4's primitive).
+
+|6 A writable directory grant inside a hidden directory
+|Bound in the mounts loop.
+|*Feasible:* bound after the filtered directory, on top of it.
+
+|7 A hidden or retrievable declaration inside a writable directory grant
+|--
+|*Refused* (V-3; CS-ESC-2).
+
+|8 A new file in a new sub-directory below a hidden directory
+|Creation grant anchored at the nearest existing ancestor.
+|*Feasible:* that ancestor's staged view carries the filter.
+
+|9 A staged view above a hidden directory (anchor above the mask)
+|Siblings bound read-only from the host, the hidden directory among them.
+|*Feasible:* the hidden directory's filtered directory is mounted on top, by depth order.
+|===
+
+[[a2-mechanism]]
+=== The mechanism (*Proposal*): one primitive, the filtered directory
+
+A *filtered directory* is a directory of the view that shows only its
+visible children. It has two forms, both existing techniques:
+
+* *writable* -- a staged view (cases 1, 2, 8, 9): the existing staging
+  directory, with every *visible* real sibling bound read-only on top, and
+  every non-visible sibling *file* omitted. A non-visible sibling
+  *directory* is bound and then covered by its own filtered directory;
+* *read-only* -- for a non-visible directory, or the parent of a
+  non-visible file, that is not a staged view (cases 4, 5, 6): `--tmpfs`, a
+  read-only bind of each visible child at its own path, then `--remount-ro`
+  of that directory.
+
+Construction order in `build_argv`: (1) the repository bind; (2) staged
+views and read-only filtered directories *together*, shallowest first, so a
+deeper one is mounted on top of a shallower one; (3) the `.git` mask; (4)
+the mounts loop (writable directories on top of filtered ones, case 6); (5)
+the `--remount-ro` of each read-only filtered directory, after everything
+bound inside it; (6) everything else unchanged, `--remount-ro /` last.
+
+*Boundary value.* `BoundaryGrant` and `ValidatedBoundary` gain two fields,
+both sorted tuples of repository paths, empty by default: `non_visible`
+(the roots removed from the view) and `visible_exceptions` (the declared
+`visible` paths inside them). Write exceptions are not carried twice: the
+boundary derives them from the write and creation grants already on the
+grant, so no visibility field can name a writable path. `validate()` refuses a
+non-visible path outside the repository, through `.git`, through a symlink,
+inside a writable directory grant (V-3), or overlapping the channel or a
+mount. With both tuples empty, the argument vector is byte for byte
+today's (the launch and system-view goldens pin it).
+
+*Carry-back.* `_discarded` treats non-visible names as absent from the
+real directory, so an entry the agent created in a staged view under the
+name of a hidden sibling is named as discarded instead of passing
+silently; it is never copied either way (`carry_back` copies only
+authorized files).
+
+*Agent's view of a non-visible directory:* a read-only directory that
+lists only its exceptions (often empty). Its name stays (<<guarantees>>).
+
+[[a2-outcome]]
+=== Outcome
+
+*A2 is feasible with the existing staging, creation-grant and `bubblewrap`
+mechanisms plus one bounded extension -- the sibling filter and its
+read-only form -- for every write shape except an absent durable artifact*,
+which today receives a directory write grant (case 3). Realising A2 for
+that shape needs escalation item
+link:maintainer-decisions.adoc#cs-esc-1[CS-ESC-1] (recommended: grant such
+an artifact as a creation grant when its directory holds non-visible
+entries). *Largest MVP without CS-ESC-1:* everything above; a phase whose
+absent durable artifact's granted directory contains a non-visible path is
+refused by name at plan time (`view_conflicts_with_artifact_directory`).
+Then XU-3 works when the reviewer's artifact already exists (an update,
+case 1) or when the Commission names the new review in a Worker phase's
+scope (case 2), not for a first-time reviewer artifact.
+
+Assumption XA-1 (<<assumptions>>): `bwrap` creates the mount points of
+read-only binds inside its own `--tmpfs` and a later `--remount-ro` of that
+tmpfs leaves the nested binds as they are. The staged view already relies on
+mount-point creation in a host directory (*Proven*: `discard_staging`
+mentions "bwrap's empty mount points", `execution_boundary.py:1366-1371`);
+the tmpfs variant is to be shown with real `bwrap` in slice CX1.
+
+[[retrieval]]
+== The retrieval sidecar
+
+[[retrieval-role]]
+=== Role and activation
+
+`wfc_retrieval` is a second concrete WFC-owned read-only MCP sidecar beside
+the Git read sidecar (CS-MD-1, CS-MD-7). It serves exactly the committed
+content whose effective state for the phase is RESEARCHABLE: every blob in
+the Hop base's tree below a `retrievable` root, minus the paths below it
+whose state is READABLE, EDITABLE or HIDDEN (those are in the view, or must
+not be served). It never reads the worktree (CS-MD-6): the worktree remains
+the source of the current working state of visible and editable files.
+
+`retrieval_active(phase)` = the Run is under `bubblewrap` and the phase's
+effective view has at least one `retrievable` root -- one rule shared by the
+plan display, the pre-launch check and the dispatch frame.
+
+[[tools]]
+=== Tools, adapted to direct paths (CS-MD-8)
+
+Server name `wfc_retrieval`; Claude names the tools
+`mcp__wfc_retrieval__<tool>`. Where the earlier design took a `collection`,
+every tool now takes an optional literal `path` prefix that must lie at or
+below a `retrievable` root.
+
+[cols="1,5,2",options="header"]
+|===
+|Tool |Answers |Use cases
+
+|`context`
+|The technical facts of the grant: repository, invocation, Hop base, each served root with its tree ID, the sub-paths inside it that are not served because they are in the filesystem view (READABLE or EDITABLE), counts by class and bytes, the Unicode version used for case folding, the limits. HIDDEN sub-paths are never named. No reasons, no guidance (CS-MD-4).
+|all
+
+|`list`
+|Entries under a served path (default: every root), sorted by path bytes: path, blob ID, size, class, title of text documents. Paged.
+|XU-1, XU-2, XU-5
+
+|`find`
+|Metadata search: a literal query (1 to 200 characters), case-folded, as a substring of path, title or section headings, optionally under one served path. Paged; total counted.
+|XU-5
+
+|`search`
+|Deterministic literal full-text search (1 to 200 characters), case-sensitive or case-folded, optionally under one served path, over `text` entries; hits by path then line, each line bounded to 300 characters with up to 2 context lines. Paged; total counted.
+|XU-5 (also inbound references: search for a path string)
+
+|`outline`
+|One document's title, headings (level, text, anchor, line) and local links as written (target, line).
+|XU-5
+
+|`read`
+|One `text` entry by line range (at most 500 lines per page) or by section (an anchor or an exact heading text, to the next heading of the same or a higher level), paged.
+|XU-1, XU-2, XU-5
+|===
+
+Not in the first scope (CS-MD-8): regular expressions; an explicit
+reference graph (a resolved `references` tool). Not at all: ranking,
+similarity, semantic search, summaries, other revisions (the Git read
+sidecar's `log` and `read_file` serve those).
+
+*Eligibility and classes* (fixed in code): a `text` entry is a regular blob
+(mode `100644` or `100755`) of at most 2 MiB, without a NUL byte in its first
+8,000 bytes and valid UTF-8; AsciiDoc and Markdown documents also get a
+title, an outline and links. `binary`, `oversize` and `undecodable` entries
+are listed, never searched or read; `symlink` entries are listed with their
+link text, never followed; `submodule` entries are listed, never opened.
+
+*Determinism.* Order by path bytes, then line; literal matching; case
+folding by `str.casefold` of the Runtime's interpreter, whose Unicode version
+`context` reports; no score, time or environment input. Titles, headings,
+anchors and links follow a fixed subset of the K1 catalog rules
+(`scripts/wfc_doc_catalog.py`, re-implemented, not imported, because the
+script is not part of the Runtime package); no include is expanded and no
+attribute resolved.
+
+*Answer shape* (as the Git sidecar's, *Proven*: `git_read.py:817-849`): one
+JSON object `{"provenance": ..., "truncated": ..., "data": ...}`, where
+`provenance` names the repository, the invocation, the commit (Hop base),
+the served roots with their tree IDs, and the paths and blob IDs the answer
+was read from. Truncation at a record boundary with a paging hint; an answer
+whose first record does not fit is refused (`output_truncated`), never an
+empty page. Refusals are tool errors with stable reason codes
+(`invalid_arguments`, `invalid_path`, `not_served` -- for a path outside
+every root or inside an excluded sub-path, without saying which --,
+`not_found`, `not_a_text_document`, `section_not_found`,
+`ambiguous_section`, `output_truncated`, `budget_exhausted`,
+`log_unavailable`) and messages of at most 4,000 characters.
+
+[[discovery]]
+=== Discovery without steering (CS-MD-4)
+
+The agent learns what it can retrieve from the MCP tool surface: the tool
+descriptions say that the server serves committed repository content that
+is outside this Hop's filesystem view, and `context` lists the served roots.
+When `wfc_retrieval` is active, the Coordinator's reconstruction context
+gains three factual lines, the counterpart of the Git sidecar's
+(*Proven*: `operator.py:1658-1693`):
+
+[source,text]
+----
+retrieval=active
+retrieval_server=wfc_retrieval
+retrieval_tools=context,list,find,search,outline,read
+----
+
+No line names a path, a reason, a standing of the material or a request
+about reading. A phase with only `hidden` declarations gets no line. The
+digest-pinned agent operating contract does not change.
+
+[[snapshot]]
+=== Snapshot
+
+In memory, per invocation, built by the sidecar before its `ready` line
+(CS-MD-9): one `ls-tree -r -l -z` of the served roots at `HOP_BASE` for
+entries, sizes and blob IDs, and batched `cat-file --batch` reads of the
+`text` candidates, both through the reused confined runner (G-1, <<reuse>>);
+then parsing. Nothing is written to the repository, the channel or Run
+state; nothing can go stale. Exceeding a snapshot limit refuses the start by
+name (`snapshot_too_large`, `snapshot_timeout`); `wfc plan` computes the
+entry count and text bytes of the served roots at `HEAD` through the same
+runner and refuses an over-large view before authorization.
+
+[[audit]]
+=== Call log `retrieval.jsonl` (CS-MD-12)
+
+As `git-read.jsonl` (*Proven* model: `git_read_server.py:135-177`,
+`operator.py:680-883`): one Coordinator-owned JSON Lines file in the Run
+root, outside every view, created and framed by the Coordinator, appended
+by the sidecar, on the archive's allow list.
+
+* `start` (Coordinator): Run, Hop, invocation, phase, adapter, Git version,
+  Hop base, the phase's resolved declarations *with their reasons*, the
+  served roots, the tool set, the Claude launch-profile variant;
+* `snapshot` (sidecar, once): per root the tree ID, counts by class, text
+  bytes, Unicode version, build duration and peak snapshot size -- the
+  qualification's measurement source (CS-MD-9);
+* `connect`, `initialize`, `tools_listed`, `budget_exhausted`, `exit`,
+  `fatal`, as in the Git sidecar;
+* `call` (sidecar, before each answer): sequence number, tool, normalised
+  arguments *including the search term*, bounded to 200 characters; the
+  resolved paths and blob IDs (provenance); result metadata -- matches or
+  lines returned, outcome and reason code, answered bytes, the SHA-256 of
+  the answer, duration. *No answer content*: it is reconstructible from Git
+  by blob ID;
+* `stop` (Coordinator): how the sidecar stopped, line counts, the start
+  verification result.
+
+The effective view of every Hop -- also of a Hop without retrieval -- is
+recorded in the Hop's dispatch record as the resolved declarations and the
+`non_visible` and `visible_exceptions` tuples, so a reviewer can re-derive
+what each Hop could see.
+
+[[lifecycle]]
+=== Lifecycle in the dispatch frame
+
+`_RetrievalScope`, a concrete class parallel to `_GitReadScope`
+(*Proven* model: `operator.py:598-883`), wraps the adapter for a phase where
+retrieval is active. When both are active it sits directly inside
+`_GitReadScope`, which stays the outermost wrapper (`operator.py:2427`);
+otherwise directly around the work-area scope. It derives the
+`RetrievalGrant` from Coordinator state only; creates `retrieval.jsonl` and
+appends `start`; starts the sidecar (`python -B -m
+workflow_coordinator.retrieval_server`, composed environment, new session,
+standard error to `/dev/null`); waits for its single `ready` line up to the
+snapshot-build limit plus 15 s (75 s); writes its relay into the channel;
+calls the adapter; and in `finally` closes the lifeline, waits 3 s, kills the
+process group, removes the socket, appends `stop`. After a provider exit 0
+without a `tools_listed` line the Hop ends before evidence with
+`retrieval_not_initialized`, by the path of `git_read_not_initialized`
+(CS-MD-11). No new recovery class.
+
+[[registration]]
+=== Provider registration (CS-MD-10)
+
+*Simultaneous use of both sidecars is a goal.* One rule per provider:
+
+* *Claude:* the existing MD-10 (a) launch-profile variant applies when
+  *any* WFC endpoint is present (it exists because `--safe-mode` disables
+  every `--mcp-config` server, *Observed*: OP-1a/b; *Proven*:
+  `claude_adapter.py:417-436`). *One shared MCP configuration file* lists
+  every active server: a Git-only invocation keeps today's
+  `git-read-mcp.json`, its argument and its bytes (CI of the Git sidecar);
+  any invocation with `wfc_retrieval` uses `wfc-mcp.json` with one entry per
+  active server and one `--mcp-config=` argument. `--allowedTools=` and the
+  settings allow list carry the union of the active servers' tool names. The
+  retrieval entry's per-server timeout is 40 s, above its 30 s per-request
+  compute bound.
+* *Codex:* the retrieval block `-c mcp_servers.wfc_retrieval.*`
+  (`required=true`, `startup_timeout_sec=20`, `tool_timeout_sec=40`) is
+  appended after the unchanged `git_read_arguments()`
+  (`codex_adapter.py:564-585`). The server is ready before the provider
+  starts, so the 60 s snapshot does not count against the startup timeout.
+
+No new launch-profile variant and no new reserved environment name: the
+reserved names cover both (*Proven*: `resource_plan.py:714-720`).
+
+[[failures]]
+=== Failure policy (CS-MD-11, provisional)
+
+Taken over from the Git sidecar for consistency, not as a rule for future
+external services (gap 4.2, link:architecture-gaps.adoc#gap-42[gaps]):
+
+[cols="2,3",options="header"]
+|===
+|Event |Behaviour
+
+|Grant not derivable; a served root absent at the Hop base; the call log not creatable
+|Dispatch refused as not started, named.
+
+|Start checks fail (Git too old, alternates, `HEAD` not the Hop base); snapshot limit or time exceeded
+|The sidecar writes `fatal` with the reason and exits; dispatch refused as not started.
+
+|The provider never lists the tools
+|Claude, exit 0: `retrieval_not_initialized`, the Hop ends before evidence. Codex: `required=true` fails before the model; the transport-failure path refuses the outcome.
+
+|The sidecar dies after `tools_listed`; a log write fails; a call times out
+|Diagnostic; `log_unavailable` for later calls; the provider's per-call timeout; the Hop continues (run-time failure, diagnosed, not fatal).
+
+|One of two sidecars fails to start
+|Each scope decides for its own server; one failed start ends the Hop with its own named error.
+|===
+
+[[limits]]
+== Limits, in one place (CS-MD-9)
+
+All retrieval limits are one frozen, typed `RetrievalLimits` value in
+`retrieval.py`, defined once and read by the core, the server and the
+integration; no consumer configuration, no scattered constants (the
+`GitReadLimits` pattern, *Proven*: `git_read.py:55-112`). Changing a value is
+a code change with its tests and may need a new Runtime version and
+promotion. The view bounds live as one typed value beside the declaration
+parser.
+
+[cols="2,1,3",options="header"]
+|===
+|Limit |Value |Source and reason
+
+|Answer size
+|32,000 UTF-16 code units
+|Imported from `git_read.LIMITS.answer_chars`; provider-imposed (Claude's documented 50,000-character and 25,000-token thresholds, *Proven*; *Observed* OP-2b, L-4). Unchanged without new evidence; Codex's limit not established (A-14).
+
+|Error text
+|4,000
+|Imported from `git_read.LIMITS.error_chars`; below Claude's ~11,000-character cut.
+
+|Calls / answered bytes per Hop
+|1,000 / 16 MiB
+|As the Git sidecar; cost bound and call-log bound.
+
+|Request line
+|64 KiB
+|As the Git sidecar.
+
+|Query and search text
+|1 to 200 characters
+|Bounds a call-log line.
+
+|Line excerpt in `search`; context lines
+|300 characters; 2
+|One long line cannot fill an answer.
+
+|Pages
+|`list` 250, `find` 100, `search` 100, `read` 500 lines
+|Sized so a typical page fits the answer cap, which still truncates explicitly.
+
+|Counted totals
+|20,000
+|Doubled with the snapshot; exact below, reported as capped above.
+
+|Snapshot entries
+|40,000
+|CS-MD-9 guide value.
+
+|Snapshot `text` content
+|128 MiB
+|CS-MD-9 guide value; memory bound of one sidecar.
+
+|Per `text` document
+|2 MiB
+|CS-MD-9 guide value; larger blobs are `oversize`.
+
+|Snapshot build
+|60 s
+|CS-MD-9 guide value; the scope's ready window is this plus 15 s.
+
+|Compute per request
+|30 s
+|CS-MD-9 guide value; provider per-call timeout 40 s above it.
+
+|Confined Git process during the snapshot
+|wall clock 60 s, output 128 MiB plus framing, through G-1's parameters
+|The Git sidecar's own `LIMITS` (15 s, 1 MiB) stay unchanged for its own calls (CS-MD-9: respect its bounds).
+
+|View declarations
+|64 entries per Commission; `reason` 200 characters
+|Bounds the plan, the dispatch record and the call-log `start` line.
+|===
+
+[[git-sidecar]]
+== The Git read sidecar: interplay and protection
+
+* *Its authorization and behaviour are unchanged* (CS-MD-7): grant, tools,
+  Git-only launch, MCP file, relay bytes, call log, failure policy. No path
+  filter is added; no declaration is passed into its grant.
+* *RESEARCHABLE paths are also readable through it* by path at `HOP_BASE`
+  and through history (`read_file`, `list_tree`, `log`, `diff`), when
+  `git_read` is active. That fits the state: out of view, reachable on
+  demand.
+* *HIDDEN is refused where it is active* (<<guarantees>>), because the Git
+  sidecar would reopen the path (Slice B's object-database question,
+  `FTR-WFC-EXECUTION-BOUNDARY-PHASE-PROFILES.adoc:87-106`). A consumer that
+  wants HIDDEN in a phase excludes that phase from `git_read.phases`. Lifting
+  this needs a separately authorized semantic extension of the Git sidecar
+  (a path filter derived from the effective view, Slice B's B3 (b)), which is
+  gap 4.1, not this epic.
+* *The two sidecars are independent processes* with their own sockets,
+  relays, call logs and start verifications; neither calls the other.
+* *Regression protection:* every existing Git read test, launch golden and
+  the exact-argv conformance test pass unchanged in every slice; each G-n
+  change below adds a test that pins its default to today's behaviour; a
+  slice that would have to change an existing Git test stops and escalates.
+
+[[reuse]]
+== Reuse of the Git sidecar's code, exactly (CS-MD-7)
+
+[cols="1,4,3",options="header"]
+|===
+|ID |Change or reuse |Why the Git sidecar stays unchanged
+
+|G-0
+|*No change.* The retrieval core runs the start checks by constructing a `GitReadGrant` from its own grant (Run baseline from Coordinator state; `call_log` = the retrieval call log, which the Coordinator has already created) and calling `git_read.start`, then uses the returned reader's `GitView`. Settles the earlier review's N1 (*Proven*: `start` accepts only a `GitReadGrant` and checks the call log, `git_read.py:1285-1291`).
+|No Git module is touched for the start.
+
+|G-1
+|`git_read.py`: a public `run_confined_git(view, args, *, input_bytes=None, raw_output_bytes=None, wall_clock_seconds=None)`; `_run_git` calls it with the defaults, which are `LIMITS`' values. With `input_bytes` the process gets a pipe on standard input, written by a helper thread and closed.
+|With the defaults the argument vector (`_confined_argv`), environment, `stdin=/dev/null` and every bound are today's; existing tests plus a new argv/stdin pin.
+
+|G-2
+|`git_read_server.py`: name parameters with today's constants as defaults -- `bind_channel_socket(channel, name=SOCKET_NAME)`, `relay_source(socket_name)` with `RELAY_SOURCE = relay_source(SOCKET_NAME)`, `write_relay(channel, name=RELAY_NAME, source=RELAY_SOURCE)`, `relay_argv(channel, name=RELAY_NAME)`. The Git-free framing (`git_read_server.py:101-321`) is imported as is.
+|A test asserts `RELAY_SOURCE` byte for byte against today's text; existing transport tests unchanged.
+
+|G-3
+|`claude_adapter.py`, `codex_adapter.py`: the optional `retrieval` endpoint field and the shared registration (<<registration>>).
+|Without it the code path is today's; launch goldens and the conformance test unchanged.
+
+|G-4
+|`operator.py`: `_RetrievalScope`, its wiring, and the retrieval context lines.
+|`_GitReadScope` is not edited; the Git context lines are unchanged.
+
+|G-5
+|`frontdoor/archive.py`: `retrieval.jsonl` on the checkout allow list.
+|One additive entry.
+
+|G-6
+|`execution_boundary.py`, `execution_launcher.py`: the filtered directory and the grant fields (<<a2-mechanism>>).
+|Not Git sidecar code; its own per-call Git view uses `system_view_args()`, which does not change.
+|===
+
+Shared without an abstraction: the confined runner, the transport, the
+provider caps, the prerequisite check (`operator.check_git_read_prerequisites`,
+reused as is for the same three prerequisites) and the Claude launch-profile
+variant. Parallel concrete code: grant, tools, server class, scope, endpoint
+type. A shared sidecar layer is not built (CS-MD-7); its triggers stay those
+of link:architecture-options.adoc#not-b[the options].
+
+[[slice-b]]
+== Delimitation against Slice B
+
+[cols="1,1",options="header"]
+|===
+|This epic's MVP |Stays with Slice B (or gap 4.1)
+
+|Per-phase *visibility* for context management, declared per Commission, denylist form (default visible)
+|Decision B1 (allowlist or denylist) for protection; allowlists; classification of protected areas
+
+|HIDDEN bounded to the Hop's WFC channels, refused with `git_read`
+|Confidentiality; B3 (any Git capability once hiding exists) and a filtered Git service
+
+|No write-set change (V-1)
+|Narrower write sets (B6, `robust@v2`), widening (B4), execution surfaces (B5), elevation
+|===
+
+*N3, the vocabulary question.* Slice B asked Slice A not to introduce "a
+partial visibility vocabulary that a later design would have to carry"
+(`FTR-WFC-EXECUTION-BOUNDARY-PHASE-PROFILES.adoc:213-215`). The maintainer's
+CS-MD-5 now decides one for context management. It is kept small (three
+declarable states), it is Commission data resolved by the compiler -- the
+form Slice B itself foresees ("another slot resolved the same way",
+`:253-260`) -- and the effective view is one Coordinator-computed value a
+later profile design can extend or subsume.
+
+*N4, the confused-deputy rule.* Slice B: a service "that answers from
+content a phase may not see is a confused deputy. Its filter must be derived
+from the same phase profile the boundary enforces" (`:197-199`).
+`wfc_retrieval` answers only from RESEARCHABLE content, which the phase *may*
+see by declaration -- out of view is not "may not see" -- and never from
+HIDDEN content; its served set and the boundary's `non_visible` set come
+from the same `ContextView` value (<<computation>>). The rule is met.
+
+[[operations]]
+== Operations
+
+[[operator-view]]
+=== What `wfc plan` shows
+
+[source,text]
+----
+context_view by phase (Commission; enforced under bubblewrap):
+  implement: retrievable docs/cold_storage ("inactive provenance, ..."), docs/architecture ("extensive current ..."); retrieval: active (tools: context, list, find, search, outline, read); exceptions: docs/architecture/README.adoc (writable)
+  broad_review: hidden docs/reviews ("earlier verdicts must not ..."); exceptions: docs/reviews/README.adoc (visible), docs/reviews/broad.adoc (writable, created); git_read: inactive for this phase
+retrieval prerequisites (of the activated capability, not of WFC): a system python3 at /usr/bin/python3 in the view, Git 2.45 or later, a repository without alternates
+----
+
+Refusals are shown by name with the offending path and phase. Without the
+key: no line.
+
+[[compatibility]]
+=== Compatibility
+
+* *Nothing declared:* no profile key, no plan line, no prompt line, no
+  adapter field, no mount change, no file in Run state -- every byte as
+  today. This is every existing Commission.
+* *Older Runtimes* refuse a Consumer Request with the key by name.
+* *Git-only invocations:* argument vectors, settings, MCP file, relay and
+  call log unchanged (<<git-sidecar>>).
+
+[[threats]]
+=== Threats and residuals (the Git sidecar's T1 to T18 apply to the shared parts)
+
+[cols="2,3,3",options="header"]
+|===
+|Threat |Mitigation |Residual
+
+|A view taken for confidentiality
+|<<guarantees>>; documentation, plan and tool descriptions use the stated wording.
+|Readers may still assume it.
+
+|Hostile search text or paths
+|Closed grammars, literal matching, length bounds.
+|None known.
+
+|Instructions planted in retrieved documents
+|Answers are data with provenance.
+|As for any file an agent reads.
+
+|A mask hides material a phase must write
+|V-2 exceptions; V-3 and V-4 refusals.
+|A phase that must *read* hidden material cannot; that is the declaration's purpose.
+
+|A mistake in the filtered directory exposes a hidden sibling
+|Real-`bwrap` tests per case of <<a2-cases>>; byte-identical vector without declarations.
+|Correctness of one new view construction (XA-1).
+
+|Repository configuration running programs during the snapshot
+|The reused confined runner.
+|As the Git sidecar's (A-7).
+|===
+
+[[assumptions]]
+=== Assumption register
+
+[cols="1,4,2",options="header"]
+|===
+|ID |Assumption |Settled by
+
+|XA-1
+|`bwrap` creates read-only bind mount points inside its own `--tmpfs` and a later `--remount-ro` of that tmpfs leaves nested binds unaffected; staged and filtered directories compose by depth order.
+|Real-`bwrap` tests of CX1.
+
+|XA-2
+|Two WFC MCP servers in one invocation work for both providers (Claude: one file, two entries; Codex: two `mcp_servers` blocks, each `required`).
+|Adapter tests; optional probe OPX-1; live scenario LX-5.
+
+|XA-3
+|The snapshot of a large real view (WFC's `docs/`, about 19 MB) builds within 60 s and a literal scan of 128 MiB within 30 s on the qualification host.
+|CX3 tests; LX-4 measurements.
+
+|XA-4
+|Agents use the retrieval tools when material is out of view and do not keep searching empty directories.
+|LX-1, LX-2, the consumer qualification (behavioural, observed only).
+
+|XA-5
+|Ordinary development and documentation tools behave acceptably in a filtered view (no tool requires a hidden file to build, test or render).
+|LX-8 and the consumer qualification; a Commission whose gates need a hidden file is the author's mistake, refused nowhere.
+
+|XA-6
+|Codex delivers answers up to the cap unchanged (inherited A-14).
+|LX-2, LX-4.
+|===
+
+[[complexity]]
+=== Complexity avoided, and what was kept
+
+Avoided: prompt steering; named collections, excludes, a kind vocabulary;
+a Consumer Config key; an `editable` state or any write-related
+declaration; a persisted index; regular expressions and a reference graph;
+configurable limits; `direct` activation; any change to the Git sidecar's
+grant, tools or Git-only launch; a generic sidecar layer or registry; a path
+filter in the Git sidecar.
+
+Kept although it costs something: the filtered directory (A2 needs it); a
+second sidecar (the only route to out-of-view body text); the in-memory
+snapshot (version identity without a build step); the HIDDEN state (XU-3
+needs it; its cost is one refusal rule and one filter in the sidecar); the
+call log with search terms (re-derivability); the start verification;
+three additive parameters in the Git modules (one confined runner instead
+of two).

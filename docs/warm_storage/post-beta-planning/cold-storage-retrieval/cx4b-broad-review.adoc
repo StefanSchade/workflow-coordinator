@@ -1,0 +1,393 @@
+= Context Sculpting slice CX4b -- independent broad review
+
+This is the independent broad review of slice CX4b, implemented by
+`WI-CX4b-001`. CX4b is the WFC integration of the retrieval sidecar: G-3 (the
+adapters' registration), G-4 (`_RetrievalScope`, its position, the context
+lines, `retrieval_not_initialized`), the plan display and its refusals, G-5
+(the archive entry) and the documentation. I read it against the
+Commission's task and the plan's
+link:epic-implementation-plan.adoc#cx4[CX4 section] (Scope items for G-3 to
+G-5, Non-scope, Effect on the Git sidecar, AC-CX4-2 to AC-CX4-7, Test
+strategy). I also read it against the design's
+link:architecture-and-design.adoc#retrieval-role[activation],
+link:architecture-and-design.adoc#discovery[discovery],
+link:architecture-and-design.adoc#snapshot[snapshot],
+link:architecture-and-design.adoc#audit[call log],
+link:architecture-and-design.adoc#lifecycle[lifecycle],
+link:architecture-and-design.adoc#registration[registration],
+link:architecture-and-design.adoc#failures[failure policy],
+link:architecture-and-design.adoc#git-sidecar[Git sidecar protection],
+link:architecture-and-design.adoc#reuse[reuse] and
+link:architecture-and-design.adoc#operator-view[the plan display]. Other
+inputs were the settled decisions (CS-MD-1 to CS-MD-14, CS-ESC-1 (a),
+CS-ESC-2 deferred), the CX1 to CX4a code on this line and the Git read
+sidecar's scope, adapters and tests. This record changes no product code,
+no test and no other document.
+
+WorkItem:: `WI-CX4b-001`
+Run:: `RUN-dedc0ba5378d4896aa877dc9bf362c71`
+Hops recorded here:: `H002` (broad review, invocation
+`INV-d8cea2206827435bb8d25c37e8c3b7d6`, base
+`bb3348212f1099a7577715d27ec42732990890da`) and `H005` (renewed broad
+review, invocation `INV-42ebf4aa900346f1a15ef96068ca692c`, base
+`d536ddbbd4d17a57d4c3657fab58c530a3da0c65`, see <<h005>>)
+Under review:: `f701498f..bb334821`, one commit (`H001`) with 22 paths: the
+two adapters, `operator.py`, `model.py`, `frontdoor/plan.py`,
+`frontdoor/lifecycle.py`, `frontdoor/archive.py`, three new test files
+(`tests/unit/test_retrieval_integration.py`,
+`tests/unit/test_retrieval_dispatch_frame.py`,
+`tests/integration/test_retrieval_dispatch.py`), one changed test file
+(`tests/unit/test_context_view.py`), the Operator Manual (four files), the
+Agent Skill's `setup.md` and `commission.md`, the technical model (two
+files), the release notes, the FTR record and its `_open.adoc` card.
+Authority:: informative. This is a review record, not a contract. The
+Coordinator owns Finding state. The labels O1 to O10 below belong to this
+record and are not Finding identifiers.
+
+[[h005]]
+== Verdict -- `H005`, renewed broad review: accept
+
+*Accept. I found no blocking defect.* This verdict covers the whole product
+`f701498f..d536ddbb` against the Commission's baseline, not only the last
+correction.
+
+What changed since `H002`::
+* `7db1dd88` (`H003`, correction) adds `"retrieval"` to the exact
+  `CodexCliAdapter` field-set pin in
+  `tests/unit/test_codex_native_sandbox.py`. It also extends that test's
+  docstring history. That pin had failed the Coordinator's `task-check` on
+  `bb334821`, because the design's adapter endpoint field was missing from it.
+  The `H002` reading missed this failure (see O9 below).
+* `d536ddbb` (`H004`) adds the focused-review record. It changes no product
+  file and no test.
+* Since `bb334821`, no source file under `src/` has changed.
+
+Rechecks in this Hop::
+* *Changed paths.* All 25 paths in `f701498f..d536ddbb` are inside the
+  Commission's `scope`. No `.wfc/` path, golden or Git read test changed.
+* *The changed pin.* The pin's invariant is that no configuration surface
+  carries a sandbox choice. The added field is an endpoint, not a sandbox
+  choice, so the invariant is kept and the check is not weakened. The pin
+  belongs to the adapter's structure, not to the Git-only or
+  no-`retrievable` launch path. The plan expects this second endpoint field:
+  it names "a third adapter endpoint field" as the trigger for revisiting the
+  parallel design. So any implementation that follows the design must
+  update this pin. This is not a change to a withheld Git-only or
+  no-`retrievable` expectation. No other test pins an adapter's field set.
+* *Adapters.* I reread the Claude and Codex diffs. The Git-only and
+  no-endpoint branches are unchanged:
+** Claude keeps `git_read_mcp_configuration()`, `git-read-mcp.json`, the
+   Git tool list and the unchanged profile condition.
+** Codex appends `retrieval_arguments()` after the unchanged
+   `git_read_arguments()`, and that method returns nothing without an
+   endpoint.
+* *Scope order.* In `run_serial_hops`, `_RetrievalScope` wraps
+  `_WorkAreaScope` and `_GitReadScope` wraps both. Each is built only when
+  its capability is active, and the prompt's `retrieval_tools` use the same
+  `retrieval_active` switch. This matches the design's position.
+* *Archive.* `retrieval.jsonl` is on `CHECKOUT_ALLOW`. The channel's socket,
+  relay and `wfc-mcp.json` are not on `CHANNEL_ALLOW`. The `lifecycle.py`
+  comment matches the refusals as they are now.
+* *Trusted evidence.* On `d536ddbb` the Coordinator reports `lint`,
+  `docs-render` and `task-check` as passing. So the new suites, including
+  the real-`bwrap` ones (or their clean skips), the unchanged launch goldens
+  and the exact-argv conformance test, pass under the gates. That settles O9
+  for this candidate.
+
+Conclusion::
+The `H002` findings on byte identity, provider registration, scope order and
+stop behaviour, the call log without answer content, the archive rules and
+documentation truth still hold. The product code they cover has not changed
+since. O1 to O8 still apply as non-blocking observations. O10 is added
+below. Agent-local limitation: the sandbox denied running Python here, so
+nothing was executed in this Hop. The Coordinator's gates are the
+authoritative execution.
+
+[[h002]]
+== Verdict -- `H002`, broad review: accept
+
+*Accept. I found no blocking defect.*
+
+The candidate makes `retrievable` take effect as the plan and the design
+specify. The Git-only path and the path without `retrievable` are unchanged
+by construction, and the tests pin both against the unchanged goldens. The
+retrieval scope sits where the design puts it. It stops and records before
+the trusted commit and the evidence. The call log and the archive follow
+CS-MD-12 and G-5. The documentation is accurate and makes no
+confidentiality claim. Every changed path is inside the WorkItem scope.
+
+[[method]]
+== How this review was done
+
+* I read the whole diff and every new test module completely. I compared
+  `_RetrievalScope` line for line with `_GitReadScope`.
+* I read the dispatch frame (`run_serial_hops`) around the new wiring, the
+  whole `effective_view`, and the existing helpers that the new tests import
+  from other test modules (`test_launch_golden_baseline`,
+  `test_git_read_integration`, `test_git_read_dispatch_frame`,
+  `test_context_view`, `test_git_read_bwrap`, `test_git_read_dispatch`,
+  `test_git_read_server`, `test_git_read_server_process`). All of them exist
+  with the signatures used.
+* I compared the changed paths with the Commission's `scope` in
+  `.wfc/governance/wfc-cx4b-001/request.yaml`.
+* I searched the product, tests and current documentation for the removed
+  refusal name, for every use of `GIT_READ_LOG`, `GitReadEndpoint` and
+  `_GitReadScope`, and for the anchors the new cross-references use.
+* I measured the Agent Skill against `test_agent_skill_content.py`'s word
+  and line ceilings.
+* *Agent-local limitation:* this environment has no `pytest` and no `ruff`.
+  The sandbox also denied running Python from a scratch file, so nothing was
+  executed here. The statements below are reading results. The
+  Coordinator's gates (`lint`, `docs-render`, `task-check`) are the
+  authoritative execution. The Worker reported a similar limitation for
+  `H001` (no real `bwrap` or `AF_UNIX` there).
+
+[[checks]]
+== What was checked
+
+Scope and withheld authority::
+All 22 changed paths are inside the Commission's scope. No `.wfc/` path,
+golden, pin or Git read test changed. The one changed existing test,
+`tests/unit/test_context_view.py`, replaces two parametrized cases of the
+removed `retrievable_not_available` refusal with `view_path_absent` and
+`view_declaration_inside_write_grant` cases for a `retrievable` path. That
+is the removal the task orders, and it keeps every other refusal covered.
+`_GitReadScope`, the Git grant, the Git tools, `git_read_server.py` and
+`git_read.py` are untouched.
+
+Git-only path byte-identical (AC-CX4-3)::
+* *Claude.* The one switch is `self.git_read is None and self.retrieval is
+  None`.
+** `mcp_configuration_name()` returns `git-read-mcp.json` without the
+   retrieval endpoint.
+** `mcp_configuration()` returns `git_read_mcp_configuration()` unchanged.
+** `mcp_tool_names()` yields only the Git tool names.
+** The profile environment condition is unchanged for Git-only.
++
+So the argument vector, settings, MCP file and environment of a Git-only
+launch are the same as before.
+* *Codex.* `retrieval_arguments()` is empty without the endpoint.
+* *Tests.* `test_without_an_endpoint_every_launch_is_the_golden_and_no_mcp_file_is_written`
+  compares all four adapter cases with the unchanged `_adapter_golden`.
+  `test_a_git_only_launch_writes_no_shared_mcp_file` checks that no shared
+  file or `wfc_retrieval` argument appears. The Git-only vectors stay pinned
+  by the unchanged `test_git_read_integration.py` and conformance test.
+
+Registration per provider (CS-MD-10)::
+* *Claude with retrieval, with or without Git read.*
+** The same MD-10 (a) variant: `--disable-slash-commands` for
+   `--safe-mode` and `CLAUDE_GIT_READ_PROFILE`.
+** One `--mcp-config=<channel>/wfc-mcp.json`, with one stdio entry per
+   active server, Git read first. Git keeps its 20 s timeout; retrieval has
+   40 s.
+** The union of the tool names in `--allowedTools=` and in the settings'
+   allow list.
+* *Codex.* `-c mcp_servers.wfc_retrieval.{command,args,enabled_tools,required,startup_timeout_sec,tool_timeout_sec}`
+  (`true`, 20, 40), appended directly after the unchanged
+  `git_read_arguments()`.
+* *No new variant and no new reserved name.* The authentication probe's
+  vector is unchanged, and a test pins that.
+* *Tests.* The tests derive the expected vectors from the unchanged goldens
+  by the design's exact edits. They also check that the Codex block is valid
+  TOML for hostile channel paths.
+
+No-`retrievable` path byte-identical (AC-CX4-5)::
+* `ContextView.retrievable` defaults to empty. `to_record()` adds
+  `retrievable` only when there is a root.
+* `_render_view` adds `retrieval: active` only for an active view, and the
+  plan adds the prerequisites line only when some phase retrieves.
+* `_reconstructed_context` adds lines only for non-empty `retrieval_tools`.
+* The dispatch sets the endpoint and builds the scope only when
+  `context_view.retrieval_active` is true. A view exists only under
+  `bubblewrap`, because `effective_view` refuses any declaration elsewhere.
+* Tests cover each of these:
+** a hidden-only view checks and shows nothing of retrieval;
+** a phase or Run without the declaration, and a `direct` Run, get no scope,
+   no endpoint, no line and no `retrieval.jsonl`;
+** the context is byte-identical with `retrieval_tools=()`.
+
+Served roots (model)::
+`_retrievable_root` takes each `retrievable` declaration whose parent is not
+retrievable as a root. Its exclusions are the outermost declared `visible`
+paths and write paths (file, directory and creation grants, CS-ESC-1
+creation grants included) as `excluded_in_view`, and the declared `hidden`
+paths as `excluded_hidden`.
++
+* A retrievable path under a hidden or visible sub-path is its own root,
+  and the grant validator rejects overlapping roots.
+* V-3 still refuses a non-visible declaration at or inside a write grant,
+  so a grant never overrides a hidden candidate.
+* The property test checks, over 3,000 random declarations and write sets,
+  that a path is served exactly when its declared state is RETRIEVABLE and
+  no write grant covers it, and that every served path is out of the
+  boundary's view.
++
+This is the design's RESEARCHABLE set. The boundary's `non_visible` and the
+served roots come from one `ContextView` value (N4).
+
+Scope position and stop behaviour (AC-CX4-4)::
+In `run_serial_hops` the retrieval scope wraps the work-area scope, and
+`_GitReadScope` is applied after it, so Git read stays the outermost
+wrapper. This is the only construction site, as for Git read.
++
+`_RetrievalScope.execute` follows `_GitReadScope.execute` step for step:
++
+. grant from Coordinator state;
+. prerequisites;
+. `start` line;
+. sidecar start with a composed environment and a 75 s ready window;
+. relay;
+. adapter call;
+. in every exit path: lifeline closed, 3 s wait, process-group kill, socket
+  removed, `stop` line and one diagnostic line;
+. after an exit 0 without `tools_listed`: `ExecutionResultValidationError`
+  with `retrieval_not_initialized`.
++
+Every earlier failure is a `RetrievalSetupError` (`ExecutionNotStartedError`).
++
+*Tests.*
++
+* The frame test, through the real `run_serial_hops` with recording scopes,
+  shows the nesting `_GitReadScope(_RetrievalScope(_WorkAreaScope(...)))`,
+  the endpoints and the prompt lines.
+* The real-`bwrap` gate-integrity test runs a whole Hop through
+  `run_real_one_hop`. It observes that every active call log holds its
+  `stop` line when the trusted commit and the first evidence command start,
+  with retrieval alone and with both scopes. It also checks a new file
+  created inside the retrievable directory.
+* Separate tests cover the start-verification and failure paths with one
+  scope and with both: silent, `initialize_only`, exit 1, adapter raised,
+  `head_mismatch`, an absent root, an unmet prerequisite, an unwritable
+  relay, and one of two sidecars failing.
+
+AC-CX4-2 through the real wiring::
+`test_the_real_adapters_register_the_relays_in_the_agent_view` covers
+Claude and Codex, each with and without Git read.
++
+* The real adapters run with real endpoints, a real `derive_boundary_grant`
+  with `docs` non-visible, and the real scopes and sidecars.
+* The fake provider executable runs inside `bwrap` and finds each server
+  only through the adapter's registration: the MCP file for Claude, the
+  `-c` block for Codex.
+* For each server it completes `initialize`, `tools/list` and `tools/call`.
+* Its own listing of `docs` is empty.
++
+Together with the frame test this is the composition the task asks for. It
+is the same pattern the Git epic's S3 used (O5).
+
+Call log and archive (AC-CX4-6, G-5)::
+* *`start`.* Run, Hop, invocation, phase, adapter, Git version, Hop base,
+  the resolved declarations with reasons, the roots, the tools and, for
+  Claude, `claude_profile`. These are the design's fields.
+* *`stop`.* How the sidecar stopped, its exit status, the counts and the
+  verification.
+* *Sidecar lines.* Unchanged from CX4a.
+* *Tests.* The integration test asserts the exact `start` and `stop` lines
+  and the kind sequence. Each `call` line's `answer_sha256` equals the SHA-256
+  of the answer received. A non-ASCII string from a document that was read is
+  absent from the whole log. The diagnostic line has counts only.
+* *Archive.* `retrieval.jsonl` is on `CHECKOUT_ALLOW`. The unit and
+  integration archive tests show that the socket, the relay and
+  `wfc-mcp.json` are not copied, and that the raw-credential guard passes.
+
+Plan, refusals and context lines (AC-CX4-5)::
+* *Plan line.* A phase line gets `retrieval: active (tools: ...)` between
+  the declarations and the exceptions, and the plan adds one
+  prerequisites line. This is the design's example.
+* *Refusals.* `retrieval_refusal` checks the shared three prerequisites
+  first, naming "the retrieval capability". It then checks, per distinct
+  set of roots, `retrieval_snapshot_refusal`, which builds the snapshot at
+  `HEAD` in memory through the CX3 core and the confined runner. Refusals
+  name their phase. `wfc run`'s authorization uses the same report, as the
+  updated `lifecycle.py` comment says.
+* *Context lines.* The three lines follow the Git read lines and name no
+  path or reason. The frame test asserts that neither the path nor the
+  reason reaches the prompt.
+
+Documentation (AC-CX4-7)::
+* *Operator Manual.* The new `retrieval-capability` section states:
+** the capability and its six tools;
+** committed content at the Hop base only, never the worktree, index or
+   ignored files;
+** the prerequisites as the capability's, not WFC's;
+** the limits, which match `retrieval.LIMITS`;
+** the registration, the call log without answer content and the
+   archive rule;
+** the start verification, explicitly not a guarantee beyond the client's
+   `tools/list`;
+** a limitation list.
+* *HIDDEN guarantee.* It keeps the AC-CX2-7 wording and adds that the
+  sidecar never serves or names a hidden path. There is no
+  confidentiality claim, and the release notes and the skill say "no
+  confidentiality".
+* *Failure modes.* The chapter gains the two plan refusals and the
+  `retrieval-not-initialized` entry with its not-started causes.
+* *Other documents.* The technical model, release notes, FTR record and
+  `_open.adoc` describe the code as it is. Every cross-reference anchor
+  exists.
+
+Simplicity and maintainability::
+`_RetrievalScope` repeats about 250 lines of `_GitReadScope`. This is the
+design's explicit choice: parallel concrete code, no shared sidecar layer
+(CS-MD-7), and `_GitReadScope` must not be edited in this slice. The
+adapters' change is the smallest form of the registration rule: one switch
+per endpoint and three small helpers on the Claude side. I found no extra
+state, no redundant safeguard and no second write authorization. V-1 is
+untouched, and the write grants stay at their extent.
+
+[[observations]]
+== Non-blocking observations
+
+O1:: `check_git_read_prerequisites` gained a keyword `capability` whose
+default keeps the Git message byte-identical. The design says "reused as is".
+This is the smallest change that lets the shared check name the retrieval
+capability, and Git-only behaviour does not change.
+O2:: `retrieval_snapshot_refusal` calls the private `git_read._start_view`
+to build the plan-time view. That is because `git_read.start` requires an
+existing call log, which `wfc plan` must not create. This works, but it
+couples `operator.py` to a private helper of `git_read`. If `_start_view`
+changes, this caller must change with it.
+O3:: With both scopes active, a failure of the inner retrieval scope
+(`retrieval_not_initialized` or a not-started refusal) records the Git read
+`stop` line as `adapter_raised`, even when the Git tools were listed. This
+follows from the unchanged `_GitReadScope` and from the design's "each
+scope decides for its own server". A reader of `git-read.jsonl` should read
+it that way.
+O4:: The Agent Skill's total is now 8,987 words, exactly the ceiling in
+`test_skill_size_stays_inside_the_slice_skq_budget`. Its line counts are
+within their limits (`setup.md` 289 of 290, `commission.md` 249 of 257).
+There is no headroom left for the separate skill curation the task
+announces.
+O5:: No test drives `run_serial_hops` with a real `_RetrievalScope` and a
+real sidecar. The wiring is shown by the frame test with recording scopes.
+The real scopes, adapters and `bwrap` are shown by direct composition. This
+is the Git epic's S3 pattern.
+O6:: The FTR status line and the `_open.adoc` card still describe CX3 and
+CX4a as awaiting their independent reviews. This predates CX4b (CX4a review
+O1). The new CX4b sentences are accurate.
+O7:: The plan-time snapshot is built for every distinct set of served roots
+at `HEAD` on every `wfc plan` and `wfc run` authorization. For a very large
+retrievable tree this costs up to the 60 s snapshot limit before
+authorization. That is the design's choice (snapshot section), and CX-L
+(LX-4) will measure it.
+O8:: The worktree shows untracked environment stubs (`.bash_profile`,
+`.bashrc`, `.claude/`, `.gitconfig`, `.idea`, `.mcp.json`, `.profile`,
+`.ripgreprc`, `.vscode`, `.zprofile`, `.zshrc`) that are not part of the
+candidate. This Hop created none of them and edited no file except this
+record.
+O9:: Neither the Worker nor this review could execute the tests or lint
+locally. The new suites, including the real-`bwrap` ones, run for the first
+time under the Coordinator's gates. A gate failure there routes to
+correction as a failed-evidence outcome, independently of this verdict.
++
+_Update (`H005`):_ that is what happened. `task-check` failed on
+`bb334821` because of the Codex field-set pin, and `H003` corrected it. All
+three gates pass on `d536ddbb`. A reading-only review missed a test-level
+consequence of an adapter field. Reviews here should look for exact pins on
+every structure a change extends.
+O10:: (`H005`) The `CodexCliAdapter` field-set pin now lists
+`retrieval` (see <<h005>>). The withheld authority protects pins of the
+Git-only and no-`retrievable` path. Whether a structural pin like this one
+counts as such a pin is for the maintainer to read. I count it as outside
+that protection, because the design requires the field and the pin's
+invariant (no sandbox choice) is kept.

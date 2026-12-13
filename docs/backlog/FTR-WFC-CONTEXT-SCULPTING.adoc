@@ -1,0 +1,276 @@
+= FTR-WFC-CONTEXT-SCULPTING -- Context Sculpting: A Commission-Declared, Enforced Information View With On-Demand Retrieval
+:toc:
+:toclevels: 2
+
+Type:: future technical record -- umbrella record of the epic on the line `epic/cold-storage-retrieval`: the Commission-declared, technically enforced shaping of a Hop's effective information view (what a Worker or Reviewer can reach through its filesystem view and ordinary search, what it can retrieve on demand, and what it cannot reach at all), with no change to what it may write. Successor of link:FTR-WFC-COLD-STORAGE-RETRIEVAL.adoc[FTR-WFC-COLD-STORAGE-RETRIEVAL].
+Status:: *implemented on the epic line (CX1 to CX4b); CX-L technical live qualification executed 2026-12-13, see link:../warm_storage/post-beta-planning/cold-storage-retrieval/cx-l-live-qualification-results.adoc[results]; the consumer qualification (CX5) is now part of the Beta 4 programme.* The maintainer's order of 2026-12-12 ("Context Sculpting -- Replanning and Implementation") settled decisions CS-MD-1 to CS-MD-14; `WI-CS-REPLAN-001` (Commission `wfc-cs-replan-001`, documentation only, base `86d908c3`) revised the planning package accordingly, and its independent broad review recorded *accept* (`cs-replan-broad-review.adoc` in the planning directory). Slice CX1, the filtered view construction, was implemented by `WI-CX1-001` (Commission `wfc-cx1-001`; independent broad review: accept); it is inert on its own. CS-ESC-1 was decided (a) on 2026-12-13; CS-ESC-2 stays deferred. Slice CX2, the declaration, effective view and enforcement with CS-ESC-1 (a), was implemented by `WI-CX2-001` (Commission `wfc-cx2-001`; independent broad review: accept, `cx2-broad-review.adoc`) and merged on the epic line (`4604e739`). Slice CX3, the retrieval core (`retrieval.py`, no MCP) with G-1, is implemented by `WI-CX3-001` (Commission `wfc-cx3-001`) and awaits its independent reviews; it is inert, and `retrievable` stays refused until CX4. CX4 is split into CX4a (the retrieval sidecar server with G-2) and CX4b (G-3 to G-5, the operator wiring and the documentation), as the plan allows; slice CX4a is implemented by `WI-CX4a-001` (Commission `wfc-cx4a-001`) and awaits its independent reviews; it is inert, and `retrievable` stays refused until CX4b. Slice CX4b (G-3 to G-5, `_RetrievalScope` and the documentation) is implemented by `WI-CX4b-001` (Commission `wfc-cx4b-001`) and awaits its independent reviews; with it `retrievable` takes effect under `bubblewrap`.
+Authorization:: Implementation is authorized by the maintainer's order of 2026-12-12 *only* through the decisions settled in link:../warm_storage/post-beta-planning/cold-storage-retrieval/maintainer-decisions.adoc[the decisions file] and *only after* the independent review of the revised package has accepted it; each slice is then its own Commission.
+Current controlling source:: This record; see link:_open.adoc[the active-work manifest] for its card.
+Planning package:: In `docs/warm_storage/post-beta-planning/cold-storage-retrieval/` (the directory keeps its earlier name):
+link:../warm_storage/post-beta-planning/cold-storage-retrieval/architecture-and-design.adoc[architecture and design]
+(the unified visibility model, the A2 analysis, the guarantees, the retrieval sidecar, the limits),
+link:../warm_storage/post-beta-planning/cold-storage-retrieval/epic-implementation-plan.adoc[epic implementation plan]
+(slices CX1 to CX5 and CX-L),
+link:../warm_storage/post-beta-planning/cold-storage-retrieval/maintainer-decisions.adoc[maintainer decisions]
+(CS-MD-1 to CS-MD-14 settled; CS-ESC-1 decided (a) on 2026-12-13; CS-ESC-2 deferred),
+link:../warm_storage/post-beta-planning/cold-storage-retrieval/architecture-gaps.adoc[architecture gaps]
+(4.1 to 4.4, outside the epic),
+link:../warm_storage/post-beta-planning/cold-storage-retrieval/architecture-options.adoc[architecture options]
+(the comparison that informed CS-MD-1) and
+link:../warm_storage/post-beta-planning/cold-storage-retrieval/exploration-dossier.adoc[exploration dossier]
+(facts and labels).
+Next action:: The independent reviews of CX4b (`WI-CX4b-001`); then the controlled technical live qualification CX-L.
+Not authorized here:: Any product code, test or configuration change before the accepted review; any change to the Claude launch profile or re-activation of `CLAUDE.md`; any change to the Git read sidecar's authorization, tools or Git-only launch; any path filter in the Git read sidecar; anything under `direct`; any confidentiality claim; any external service, embedding, ranking, RAG, EPUB parser, external filesystem sidecar or cross-repository implementation; integration into `main`, Runtime promotion, push, tag or release.
+Priority:: medium: a general capability for every `bubblewrap` consumer; benefit to be shown on real work (CS-MD-13).
+Date:: 2026-12-12.
+
+[[summary]]
+== Summary
+
+A Commission declares, per phase, repository-relative paths as `visible`,
+`retrievable` or `hidden`. Under `bubblewrap` the Coordinator computes one
+*effective view* with four states and enforces it by view construction:
+
+[cols="1,3",options="header"]
+|===
+|State |Meaning
+
+|EDITABLE
+|Visible, readable and writable -- only through the existing write grants (`authorized_scope`, durable artifacts, creation grants); never declared.
+
+|READABLE IN CONTEXT
+|In the filesystem view and ordinary search, read-only; the default.
+
+|RESEARCHABLE OUT OF CONTEXT
+|Out of the view; served on demand by the read-only `wfc_retrieval` sidecar from the committed Git objects at `HOP_BASE`, through `context`, `list`, `find`, `search`, `outline` and `read`.
+
+|HIDDEN
+|Out of the view and not served; in the MVP refused where the Git read sidecar is active. Bounded to the channels WFC provides inside the Hop; *not confidentiality*.
+|===
+
+Write grants are exact visible exceptions inside masked directories (A2):
+a Reviewer can edit or create its review in `docs/reviews/` while earlier
+reviews stay out of its view. Visibility, subject relevance, document
+authority and confidentiality stay distinct properties. Retrieval is
+discovered through the MCP tool surface; there is no prompt-based steering.
+The retrieval sidecar reuses the Git read sidecar's confined runner and
+transport and can run beside it in one invocation, for Claude and Codex.
+
+[[scope]]
+== Scope (the MVP)
+
+* The `context_view` key of the Consumer Request, compiled per phase into
+  the profile; deterministic resolution (most specific path wins, write
+  grants win exactly); refusals by name.
+* The filtered directory in the boundary's view construction (A2).
+* The effective view per Hop, recorded in the dispatch record; `wfc plan`
+  display.
+* The `wfc_retrieval` sidecar with six tools, an in-memory snapshot at
+  `HOP_BASE`, limits in one typed definition (128 MiB, 40,000 entries,
+  2 MiB, 60 s, 30 s), a call log without answer content, start verification,
+  registration for Claude and Codex beside the Git read sidecar.
+* Additive, default-preserving changes G-1 to G-3 in the Git read sidecar's
+  modules, every existing Git behaviour unchanged and pinned.
+* A controlled technical live qualification (CX-L) and a real consumer
+  qualification (CX5).
+
+[[non-scope]]
+== Non-scope
+
+* Prompt-based steering (CS-MD-4); anything under `direct` (CS-MD-3).
+* Named collections, a Consumer Config default view, regular expressions, a
+  reference graph (deferred with triggers in
+  link:../warm_storage/post-beta-planning/cold-storage-retrieval/epic-implementation-plan.adoc#deferred[the plan]).
+* Any write-authority change: no `editable` declaration, no second write
+  authorization.
+* Confidentiality; HIDDEN with an active Git read sidecar; hiding across
+  prompts, artifacts and the network (gap 4.1).
+* Knowledge outside committed repository content (gap 4.3); a differentiated
+  failure policy (gap 4.2); project instruction files at Level 0 (gap 4.4).
+
+[[acceptance]]
+== Acceptance criteria of the epic
+
+. *Planning (this milestone):* the revised package satisfies the order of
+  2026-12-12; the independent broad review accepts it as coherent and
+  proportionate; the maintainer decides CS-ESC-1.
+. *CX1 to CX4:* the acceptance criteria AC-CX1-1 to AC-CX4-7 of
+  link:../warm_storage/post-beta-planning/cold-storage-retrieval/epic-implementation-plan.adoc#slices[the
+  plan] hold under the Coordinator's `task-check`, with every existing Git
+  read test, launch golden and conformance test unchanged.
+. *Qualification:* CX-L's scenarios LX-1 to LX-10 recorded by the operator;
+  CX5's consumer qualification recorded with per-Hop usage and an honest
+  benefit statement that names its evidence and method.
+. *Documentation:* the Operator Manual, the Agent Skill references, the
+  technical model and the release notes state the capability, its
+  prerequisites as the capability's, its limits, that retrieval reads
+  committed content at the Hop base only, and the HIDDEN guarantee in the
+  design's wording.
+
+[[slices]]
+== Slices
+
+CX0 decisions CS-ESC-1/2 with the acceptance; CX1 filtered view
+construction (inert, medium); CX2 declaration, effective view and
+enforcement (`hidden`/`visible` live, `retrievable` refused; medium-large);
+CX3 retrieval core (inert, medium); CX4 retrieval sidecar and integration
+(`retrievable` live; large, optionally split); CX-L live qualification
+(operator); CX5 consumer qualification and close-out (documentation).
+Strictly serial, each its own Commission with independent review. Opus at
+high reasoning for implement, correct and broad review of CX1 to CX4, Sonnet
+for focused reviews and for CX5's implement. Hop budgets 12, 14, 12, 16, 8.
+
+[[decisions]]
+== Decisions
+
+[cols="1,4,1",options="header"]
+|===
+|ID |Subject |Status
+
+|CS-MD-1 |Base architecture: own retrieval sidecar with selective reuse; enforced view change; no steering, no steering-only slice |settled 2026-12-12
+|CS-MD-2 |Declaration: direct repository-relative paths, Commission or phase property, no collections |settled 2026-12-12
+|CS-MD-3 |Only under `bubblewrap`; never silently the full view |settled 2026-12-12
+|CS-MD-4 |Steering dropped; discovery through the MCP tool surface |settled 2026-12-12
+|CS-MD-5 |View mask with targeted visible exceptions (A2) |settled 2026-12-12
+|CS-MD-6 |Committed Git objects at `HOP_BASE` |settled 2026-12-12
+|CS-MD-7 |Selective reuse; Git read behaviour protected |settled 2026-12-12
+|CS-MD-8 |Six tools on direct paths; no regex, no reference graph |settled 2026-12-12
+|CS-MD-9 |In-memory snapshot; doubled internal limits in one place |settled 2026-12-12
+|CS-MD-10 |Several sidecars at once; shared MCP configuration |settled 2026-12-12
+|CS-MD-11 |Git sidecar's failure policy, provisional |settled 2026-12-12
+|CS-MD-12 |Call log without answer content |settled 2026-12-12
+|CS-MD-13 |No gate; technical live and real consumer qualification |settled 2026-12-12
+|CS-MD-14 |New slice structure; model choice and budgets per slice |settled 2026-12-12
+|CS-ESC-1 |Grant shape of an absent durable artifact inside a masked directory |decided 2026-12-13: (a) targeted creation grant
+|CS-ESC-2 |A non-visible declaration inside a writable directory grant |deferred; MVP refuses (a)
+|===
+
+[[guideline]]
+== Maintainer guideline of 2026-12-13
+
+Aim: an intuitive, fine-grained, consistently composable design of the
+information view and of the authorized write areas. Where implementation
+complexity is weighed against flexibility, the effects on consumers count
+explicitly: required repository restructuring, workarounds, the cognitive load
+on human operators, extra planning and context effort for Level 1, and
+agreement with the obvious user expectation. WFC should not pass its internal
+implementation limits on to a consumer's repository structure. That may
+justify internal complexity, never speculative abstractions or frameworks.
+The MVP boundary is unchanged; the guideline adds no scope by itself.
+
+[[capability-gaps]]
+== Capability gaps (combinations the MVP does not support)
+
+Obvious combinations of visibility and write authority that the MVP refuses or
+does not offer. Each is a named gap, not planned work; none grows the MVP
+without a maintainer decision. The MVP refuses by name and never runs with a
+view other than the one requested (CS-MD-3).
+
+[cols="1,3,3,2",options="header"]
+|===
+|ID |Combination |MVP behaviour |Consumer effect
+
+|CG-1 (CS-ESC-2) |A `retrievable` or `hidden` path equals a write grant or lies inside a writable directory grant of the same phase |Refused at plan time (`view_declaration_inside_write_grant`). Alternatives (b) write wins and (c) visibility wins stay undecided |The author narrows the scope or the declaration; a consumer that keeps code and non-visible material in one writable directory must restructure or split the grant
+|CG-2 (CS-ESC-1) |A phase's absent durable artifact in a directory that holds non-visible paths |*Decided 2026-12-13, option (a), implemented from CX2:* a targeted creation grant for the new artifact, neither disclosing masked siblings nor widening write rights; all other cases keep the existing mechanism. Remaining gap: option (b), a creation grant for every absent artifact, stays undecided |No restructuring needed for a first-time reviewer artifact in a masked directory
+|CG-3 |A directory grant that should expose only some of its children for writing (write allowlist inside a writable directory) |Not offered; a write grant is exact path or whole directory |Consumers split the directory or list paths
+|CG-4 |Different visibility for different files of one directory by pattern (glob) rather than by listed path |Not offered; direct repository-relative paths only (CS-MD-2, CS-MD-8) |Many paths to list for a large masked set
+|CG-5 |A restricted view without `bubblewrap` |Refused (CS-MD-3) |No effect on `bubblewrap` hosts; operator must fix the host
+|===
+
+CG-1 names the deferred escalation item; settling it can reduce the
+consumer-side workarounds listed above without a new abstraction.
+
+[[relations]]
+== Relation to other records
+
+* link:FTR-WFC-COLD-STORAGE-RETRIEVAL.adoc[FTR-WFC-COLD-STORAGE-RETRIEVAL] is
+  the predecessor, reduced to a pointer.
+* link:FTR-WFC-GIT-READ-MCP-SIDECAR.adoc[The Git read sidecar] is the pattern
+  and the code reused; its authorization, tools, Git-only launch and
+  qualification stay unchanged; it follows that record's rule against a
+  generic sidecar framework.
+* link:FTR-WFC-EXECUTION-BOUNDARY-PHASE-PROFILES.adoc[Slice B] owns
+  confidentiality, decisions B1 to B7 and, since 2026-12-12, gap 4.1 (a
+  consistent information view across channels). This epic delivers
+  per-phase visibility for context management only, in denylist form,
+  resolved by the Commission compiler as Slice B foresees.
+* link:FTR-WFC-EXECUTION-TRUST-BOUNDARIES.adoc[The Execution Boundary
+  umbrella]: its trust model and information-flow rule apply.
+* link:FTR-WFC-EXECUTION-BOUNDARY-FILE-SCOPE-CREATION.adoc[File-scope
+  creation]: the creation grant is reused for A2; CS-ESC-1 concerns the
+  durable-artifact semantics recorded there.
+* link:FTR-WFC-CAPABILITY-AVAILABILITY-POLICY.adoc[Capability availability
+  policy] (gap 4.2), link:FTR-WFC-EXTERNAL-KNOWLEDGE-ACCESS.adoc[external
+  knowledge access] (gap 4.3), link:FTR-WFC-LEVEL0-PROJECT-INSTRUCTIONS.adoc[Level-0
+  project instructions] (gap 4.4): new records for the gaps.
+* link:FTR-WFC-KNOWLEDGE-CATALOG-PILOT.adoc[The knowledge catalog pilot (K1)]
+  stays WFC's Level-1 navigation tool; its parsing rules are re-implemented
+  for `outline`, not imported.
+
+[[history]]
+== History of this record
+
+* *2026-12-12:* created by `WI-CS-REPLAN-001` (documentation only) from the
+  maintainer's order of the same day, as the successor of
+  FTR-WFC-COLD-STORAGE-RETRIEVAL. Status replanned, awaiting independent
+  review.
+* *2026-12-13:* `WI-CX1-001` implemented slice CX1, the filtered view
+  construction (`execution_boundary.py`, `execution_launcher.py`,
+  `resource_plan.py`, the technical model's
+  link:../technical_model/ch02_current_mechanics/04_persistence_adapters.adoc#boundary-view-construction[execution
+  boundary view construction]); inert, awaiting its independent reviews.
+* *2026-12-13:* `WI-CX2-001` (Commission `wfc-cx2-001`) implemented slice
+  CX2, the declaration, the effective view and its enforcement, with
+  CS-ESC-1 (a): the optional Consumer Request key `context_view`, its
+  compilation into the profile, `model.effective_view` with the seven
+  refusals of the plan, the grant from the view (an absent durable artifact
+  in a masked directory as a creation grant), the Run's
+  `context-view.json`, `wfc run`'s lines and refusals before authorization,
+  and the Operator Manual, Agent Skill, technical model and release notes.
+  `retrievable` is refused by name until CX4. `wfc plan` and `wfc request`
+  take no flag for the key; it is written in the Consumer Request YAML.
+  Awaiting its independent reviews.
+* *2026-12-13:* `WI-CX3-001` (Commission `wfc-cx3-001`) implemented slice
+  CX3, the retrieval core: `retrieval.py` with `RetrievalGrant`, the start
+  through `git_read.start` (G-0), the in-memory snapshot of the served roots
+  at the Hop base through the confined runner, the classes, the
+  AsciiDoc/Markdown parsing subset, the six tools with their answer shape
+  and reason codes, and `RetrievalLimits`; in `git_read.py` only G-1, the
+  public `run_confined_git` whose defaults are today's runner, pinned by a
+  new test while every existing Git read test is unchanged; and the
+  technical model's
+  link:../technical_model/ch02_current_mechanics/03_reduction_git_evidence.adoc#retrieval-core[retrieval
+  core] section. Inert: no MCP, sidecar, call log or wiring (CX4). Awaiting
+  its independent reviews.
+* *2026-12-13:* `WI-CX4a-001` (Commission `wfc-cx4a-001`) implemented slice
+  CX4a, the first half of CX4 as the plan allows (server and G-2; CX4b:
+  G-3 to G-5, the operator wiring, plan, lifecycle, archive and the
+  documentation): `retrieval_server.py` with `RetrievalServer` (the Git read
+  sidecar's MCP subset), the closed schemas of the six tools with the
+  design's discovery wording, the call log `retrieval.jsonl` (`snapshot`,
+  `connect`, `initialize`, `tools_listed`, `call` with the normalized
+  arguments, sources and result metadata and never answer content,
+  `budget_exhausted`, `exit`, `fatal`), `RetrievalEndpoint` and `main`; in
+  `git_read_server.py` only G-2, the name parameters of the channel socket
+  and the relay with today's constants as defaults, pinned by a new test
+  while every existing Git read test is unchanged; and the technical
+  model's
+  link:../technical_model/ch02_current_mechanics/03_reduction_git_evidence.adoc#retrieval-sidecar[retrieval
+  sidecar] section. Inert: nothing starts the sidecar yet, and `retrievable`
+  stays refused by name until CX4b. Awaiting its independent reviews.
+* *2026-12-13:* `WI-CX4b-001` (Commission `wfc-cx4b-001`) implemented slice
+  CX4b, the second half of CX4: the effective view's served roots
+  (`ContextView.retrievable`) and the removal of `retrievable_not_available`
+  (every other CX2 refusal stays); G-3, the `retrieval` endpoint of both
+  adapters (Claude: the one MD-10 (a) variant for any WFC endpoint and the
+  shared `wfc-mcp.json` with the union of the tools, a Git-only launch byte
+  for byte as before; Codex: the `wfc_retrieval` block after the unchanged
+  Git block); G-4, `operator._RetrievalScope` directly inside `_GitReadScope`
+  or around the work-area scope, its `start` and `stop` lines,
+  `retrieval_not_initialized` and the three context lines; the plan display,
+  the prerequisites check and the plan-time snapshot check; G-5, the archive
+  entry for `retrieval.jsonl`; and the Operator Manual, Agent Skill,
+  technical model's
+  link:../technical_model/ch02_current_mechanics/03_reduction_git_evidence.adoc#retrieval-capability-wfc[retrieval
+  capability in WFC] section and release notes. The Git read sidecar's code
+  is untouched. Awaiting its independent reviews; then CX-L.

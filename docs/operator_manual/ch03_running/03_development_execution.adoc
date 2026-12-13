@@ -4,8 +4,8 @@ ifndef::assembled[]
 
 Maturity::  stable
 Authority:: informative
-Updated::   2026-12-08
-Owns::      The operating overview of controlled development execution: how the parts fit, adoption on a Python and a Cargo consumer, what a task says, the boundary-mode guarantees, the qualification status and the known limits. The `development_environment` reference stays in Run preparation; the decisions stay in the feature record.
+Updated::   2026-12-13
+Owns::      The operating overview of controlled development execution: how the parts fit, adoption on a Python and a Cargo consumer, what a task says, the boundary-mode guarantees (including a Commission's `context_view` and its retrieval capability), the qualification status and the known limits. The `development_environment` reference stays in Run preparation; the decisions stay in the feature record.
 endif::[]
 
 [[development-execution]]
@@ -196,11 +196,154 @@ guarantee
 |CPU, memory, process count
 |Not limited
 |Not limited
+
+|A Commission's `context_view` narrows the repository view
+|WFC-enforced (view), as stated below
+|Refused by name (`context_view_requires_bubblewrap`); never run with the
+full view
 |===
 
 Under `direct`, Claude's generated settings allow reading each declared
 resource (also under the home directory) and add nothing writable; Codex
 under `direct` gets no such translation.
+
+[[context-view-guarantees]]
+=== What a `context_view` guarantees, and what it does not
+
+A Commission's optional `context_view`
+(link:{operator-docs}/operator_manual/ch02_commissioning/02_authoring.adoc#context-view[the
+key's reference]) shapes what a phase's agent can reach, never what it may
+write, and only under `boundary: bubblewrap`. Per state:
+
+[cols="1,3,3",options="header"]
+|===
+|State |Enforced (under `bubblewrap`) |Not guaranteed
+
+|Writable (the phase's write grants)
+|Exactly the existing write grants, through the existing staging, creation
+and carry-back mechanics; post-Hop scope check and trusted commit unchanged.
+A new durable artifact in a hidden or retrievable directory is a creation
+grant for that file alone.
+|Nothing beyond the boundary's guarantees above.
+
+|`visible`, and every undeclared path
+|Today's read-only view of the path.
+|--
+
+|`hidden`
+|Absent from the filesystem view: no provider tool, shell command or
+project tool in the view reaches the content of a hidden file; a hidden
+file's name is absent from its directory listing. Refused for a phase whose
+`git_read` is active (`hidden_path_readable_through_git_read`), so no
+WFC-provided Git route exists; the Git administration stays masked in the
+view.
+|*Not confidentiality.* Not covered: text the Coordinator supplies -- task,
+persona, guidance, Findings, review artifacts of earlier Hops it names;
+copies or derivatives of the content in visible files; the network -- Claude
+Workers have `WebFetch`, `WebSearch` and `curl` and Codex has workspace
+network access, so a publicly hosted copy of the repository is reachable;
+other phases of the same Run, which may see the path and write derived
+output; the name of a hidden directory, which remains as a read-only
+directory (empty, or holding only its exceptions).
+
+|`retrievable`
+|Absent from the filesystem view, as `hidden`. Served, bounded and logged by
+the phase's retrieval sidecar `wfc_retrieval` from the committed Git objects
+at the Hop base (<<retrieval-capability>>); a `hidden` or `visible` path or a write
+grant inside it is not served.
+|That the agent never sees the content: it can retrieve it, which is the
+purpose. Readable also through the Git read sidecar where that is active.
+The name of a retrievable directory remains, as for `hidden`. Uncommitted
+(ignored) files below a retrievable path are out of view and *not*
+retrievable.
+|===
+
+The MVP's HIDDEN guarantee, stated once: _for one phase of a `bubblewrap`
+Run, a path whose effective state is HIDDEN is unreachable through every
+channel WFC itself provides inside that Hop -- the filesystem view, the
+retrieval sidecar and Git -- and the Commission is refused where the Git
+read sidecar would reopen it; it is not protected against content that
+reaches the Hop through Coordinator-supplied text, through copies in visible
+files, through the network or through other phases._ The retrieval sidecar
+never serves a `hidden` path and never names one. The trusted evidence
+commands run on the host, outside every view, and see the whole checkout.
+
+[[retrieval-capability]]
+=== The retrieval capability (`retrievable`)
+
+A phase whose `context_view` has a `retrievable` path under `boundary:
+bubblewrap` gets the retrieval capability for every invocation: a
+WFC-owned, read-only MCP server `wfc_retrieval` that serves the committed
+content of its retrievable paths -- the blobs of the Hop base's tree below
+them, minus the `visible`, `hidden` and writable paths inside them -- through
+six tools: `context`, `list`, `find`, `search`, `outline` and `read`
+(literal matching, deterministic order, paged answers with provenance). It
+reads Git objects only, never the worktree or the index: what an earlier
+Hop of the Run committed is served from the next Hop on, uncommitted
+changes never. There is nothing to configure beyond the declaration; no
+Consumer Config key exists for it. It runs beside the Git read capability
+when both are active, each with its own process, socket, relay and call
+log.
+
+What the agent learns about it is factual: the tool descriptions say that
+the server serves committed repository content outside the Hop's filesystem
+view, `context` lists the served roots, and the prompt's Coordinator context
+gains exactly `retrieval=active`, `retrieval_server=wfc_retrieval` and
+`retrieval_tools=context,list,find,search,outline,read`. No path, reason or
+request about reading reaches a prompt.
+
+*Prerequisites of the capability, not of WFC* -- checked only where it is
+active, by `wfc plan`, before `wfc run`'s authorization and at every
+dispatch: a system `python3` at `/usr/bin/python3` in the view, Git 2.45 or
+later, a repository without alternates (the Git read capability's three).
+`wfc plan` and `wfc run` also build the snapshot of each phase's served paths
+at `HEAD` in memory and refuse one that exceeds the limits below.
+
+*Limits* (fixed in the Runtime, not configurable): at most 40,000 served
+entries and 128 MiB of text per invocation; a text document at most 2 MiB
+(larger blobs are listed as `oversize`); the snapshot is built within 60 s
+before the provider starts; 30 s of computation per call, with the
+provider's own timeout at 40 s; 1,000 calls and 16 MiB of answers per Hop;
+an answer at most 32,000 characters, truncated at a record boundary with a
+paging hint; queries of 1 to 200 characters. Binary, undecodable and
+oversize entries are listed, never searched or read; symlinks are listed
+with their target text, never followed; submodules are listed, never
+opened.
+
+*Registration.* Claude runs under the same launch-profile variant as with
+Git read (without `--safe-mode`, with `--disable-slash-commands`) and with
+one MCP configuration file, `wfc-mcp.json`, listing every active WFC server;
+a Git-read-only invocation keeps `git-read-mcp.json` exactly as before.
+Codex gets one `-c mcp_servers.wfc_retrieval.*` block, `required=true`,
+after the Git read block.
+
+*Call log.* Every invocation's sidecar is framed in the Run's
+`retrieval.jsonl` (archived with the Run): a `start` line with the phase's
+resolved declarations and their reasons and the served roots, a `snapshot`
+line with counts, sizes and the build time, `connect`, `initialize`,
+`tools_listed`, one `call` line per call -- the tool, its arguments
+including the search term (at most 200 characters), the paths and blob IDs
+answered from, the outcome and the SHA-256 of the answer, never the answer
+itself -- and a `stop` line. Its socket, relay and MCP file in the provider
+channel are not archived.
+
+*Start verification.* A provider that exits 0 without ever requesting the
+tool list ends the Hop before trusted evidence with
+`retrieval_not_initialized`
+(link:{operator-docs}/operator_manual/ch07_diagnostics/02_failure_modes.adoc#retrieval-not-initialized[failure
+mode]). A `tools_listed` line shows only that the client asked for the tool
+list after the server's `initialize` answer; it is no guarantee that the
+agent used or could use the tools. A sidecar that cannot start -- a served
+path absent at the Hop base, a snapshot over its limits, an unmet start
+check -- refuses the dispatch as not started, by name.
+
+*Limitations.* Committed content at the Hop base only: no worktree,
+uncommitted or ignored file, other revision, other repository or external
+source (the Git read capability serves other revisions). No regular
+expressions, ranking, semantic search or reference graph. Only under
+`bubblewrap`. One retrieval sidecar per invocation, never shared between
+invocations. Whether agents choose the tools when material is out of view
+is shown only by live use, not by WFC.
 
 [[development-execution-python]]
 === Adopting it on a Python consumer

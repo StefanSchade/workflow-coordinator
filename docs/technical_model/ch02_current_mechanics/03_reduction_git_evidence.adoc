@@ -223,7 +223,18 @@ and `GIT_INDEX_FILE` naming a file that never exists in `/tmp`. Diff
 producers add `--no-ext-diff --no-textconv --no-renames --no-color
 --submodule=short`. Standard output is read up to 1 MiB and standard error
 up to its own bound; on overflow or after 15 s the process group is killed,
-and with it the view's PID namespace.
+and with it the view's PID namespace. `run_confined_git(view, args, *,
+input_bytes, raw_output_bytes, wall_clock_seconds)` is the runner's public
+entry point (G-1 of
+link:{tech-docs}/backlog/FTR-WFC-CONTEXT-SCULPTING.adoc[Context Sculpting]),
+used by the retrieval core (<<retrieval-core>>); it calls `_run_git`, which
+stays the module's only process start. With every keyword at its default the
+call is exactly today's: the same argument vector and environment, standard
+input `/dev/null`, and the bounds of `LIMITS` read at call time
+(`tests/unit/test_git_read_runner_pin.py` pins all four). `input_bytes` gives
+Git a pipe on standard input that a helper thread writes and closes; the two
+bound keywords replace the raw-output and wall-clock bounds for that one
+process.
 
 *Fail closed.* `bwrap` reports its started child on a status descriptor.
 Without that report, or when `bwrap` names itself in a failure (a bind source
@@ -355,6 +366,11 @@ afterwards), so the 108-byte `sun_path` limit never applies, under umask
 name refuses the start: a channel is per invocation and never reused. On stop
 the name is removed only if it still is this socket (device and inode), so a
 file an agent put in its place in a writable channel stays.
+`bind_channel_socket(channel, name)`, `write_relay(channel, name, source)`,
+`relay_argv(channel, name)` and `relay_source(socket_name)` take the names as
+parameters whose defaults are these constants (G-2 of Context Sculpting, for
+the retrieval sidecar, <<retrieval-sidecar>>); with the defaults every name,
+byte and argument is the one described here.
 
 *Relay.* `RELAY_SOURCE` is the relay's Python 3.6 standard-library source,
 embedded as a string; `write_relay` writes it as a new file
@@ -482,6 +498,8 @@ concurrent invocations, reconnection and the connection cap, more than 1 MiB
 of call log without a reader, a failed write under `RLIMIT_FSIZE`, and the
 record after SIGKILL). `test_package_boundaries.py` bounds the module's
 imports and keeps its transport and framing free of the core.
+`tests/unit/test_git_read_server_g2.py` pins G-2: the relay text written out
+as it was before the name parameters, and their defaults.
 
 [[git-read-integration]]
 == The Git read capability in WFC (S3)
@@ -648,6 +666,449 @@ truncates a tool result (L-4 reports a display observation). The record of
 the assumptions and of the friction observed is in
 link:{tech-docs}/backlog/FTR-WFC-GIT-READ-MCP-SIDECAR.adoc#assumption-status[the
 feature record].
+
+[[retrieval-core]]
+== The retrieval core (`retrieval.py`)
+
+`retrieval.py` holds every behaviour of the retrieval capability of
+link:{tech-docs}/backlog/FTR-WFC-CONTEXT-SCULPTING.adoc[Context Sculpting]
+that answers a question (slice CX3; design:
+link:{tech-docs}/warm_storage/post-beta-planning/cold-storage-retrieval/architecture-and-design.adoc#retrieval[the
+retrieval sidecar] and
+link:{tech-docs}/warm_storage/post-beta-planning/cold-storage-retrieval/architecture-and-design.adoc#limits[the
+limits]). The sidecar that serves it over MCP and writes its call log is
+<<retrieval-sidecar>> (slice CX4a); the dispatch frame starts that sidecar
+for a phase whose effective view has a `retrievable` root
+(<<retrieval-capability-wfc>>, slice CX4b; the declaration is
+<<context-view-declaration>> in the persistence chapter), and `wfc plan`
+builds a snapshot through it at `HEAD`. It imports only the
+standard library and `git_read`, starts no process itself, reads no file and
+no Run state; everything it may read comes in as a value.
+
+*Grant.* `RetrievalGrant` carries the fields of a `GitReadGrant` --
+repository name, Run, Hop, invocation, phase, `git_dir`, `common_dir`,
+`hop_base`, `run_baseline` and the call-log path, validated by constructing
+that grant -- and `roots`, a nonempty list of `ServedRoot` values: a
+repository-relative path in the Git read core's path grammar with its
+`excluded_in_view` sub-paths (in the phase's filesystem view, READABLE or
+EDITABLE) and its `excluded_hidden` sub-paths (HIDDEN). Every exclusion lies
+inside its root, no path is named twice, and a root that lies inside another
+root must lie inside one of that root's exclusions, so at most one root
+serves any path. Roots and exclusions are normalized to path-byte order. A
+malformed grant refuses as `invalid_grant`. `RetrievalGrant.serves(path)` is
+the one rule for what is served: the path lies at or below a root and at or
+below none of that root's exclusions. It depends only on the grant, never on
+what the repository holds.
+
+*Start (G-0).* `start(grant)` constructs the `GitReadGrant` and calls
+`git_read.start`, whose start checks run unchanged (bwrap and Git found,
+Git directories, the call log as an appendable regular file, no alternates,
+Git 2.45 or later with `--no-lazy-fetch`, the association, the object
+format, `HEAD` equal to the Hop base); a refusal keeps its code. It then
+builds the snapshot with the returned reader's `GitView`.
+
+*Snapshot.* `build_snapshot` reads the served roots at the Hop base into
+memory, through `git_read.run_confined_git` with the snapshot's own bounds
+(136 MiB of output and at most 60 s per process): a non-recursive `ls-tree`
+for the roots' own entries (one process per nesting level of the roots,
+because a listing descends into a tree that leads to a deeper pathspec
+instead of naming it), one `ls-tree -r` for the roots' content, and one
+`cat-file --batch` for the blobs to read, their IDs on standard input. Each
+listing passes the Hop base after `--end-of-options` and the roots after
+`--`, literally. An entry is kept when the grant serves it. A root absent at
+the Hop base or neither a directory nor a regular file there refuses as
+`invalid_grant`. Refused by name before anything is held: more than 40,000
+served entries, more than 128 MiB summed over the sizes of the entries whose
+blobs would be read (regular files within 2 MiB and symlinks within 2 MiB,
+as the tree listing states them), or a Git output above its bound
+(`snapshot_too_large`); the build beyond 60 s or a Git process beyond its
+wall clock (`snapshot_timeout`). The build looks at its clock before each
+Git process and before classifying each entry, so its overrun is at most
+one entry's decoding and parse. A blob a partial clone does not hold is
+`missing_object`. Nothing is written anywhere, and the worktree is never
+read.
+
+*Classes.* A gitlink is `submodule`, listed and never opened. A mode-120000
+entry is `symlink`, listed with its link text and never followed. A regular
+blob (mode 100644 or 100755) above 2 MiB is `oversize`; one with a NUL byte
+in its first 8,000 bytes is `binary`; one that is not strict UTF-8 is
+`undecodable`; any other is `text`. Any other mode is `binary`. Only `text`
+entries are searched and read.
+
+*Parsing subset.* `parse_outline` applies, to `text` entries ending in
+`.adoc` or `.md`, a fixed subset of the K1 catalog rules
+(`scripts/wfc_doc_catalog.py`), re-implemented: each line is read stripped;
+attribute entries, `ifdef`/`ifndef`/`endif` lines, comment lines (`//`) and
+anchor lines are not headings; a heading is one to six `=` or `#` and a
+space, its level the marker's length, its text without trailing `#`; the
+title is the first level-1 heading; a block anchor `\[[id]]` or
+`\[[id,text]]` on the line directly before a heading is its anchor. Links are
+the `link:` and `xref:` macros and Markdown links whose target has no scheme
+or host and a path part, as written, with their line. No include is expanded,
+no attribute resolved and, as in the K1 rules, no delimited block is
+recognised. Lines are split at `\n` only. Headings and links are scanned
+without a backtracking pattern, in time linear in the text, because the
+parse runs inside the bounded snapshot build.
+
+*The six tools.* `Retriever.call(tool, arguments)` validates closed
+arguments before anything is looked up and never raises for request
+content. A `path` argument is in the Git read core's path grammar and must
+be served; queries and section names are 1 to 200 characters of valid UTF-8
+without a newline, matched literally; integers have closed ranges.
+
+[cols="1,5",options="header"]
+|===
+|Tool |Answer
+
+|`context`
+|The grant's identity and Hop base, the object format and Git version, per root its object ID and type, its `excluded_in_view` sub-paths (never a hidden one) and entries and bytes per class, the Unicode version of `str.casefold`, the tools and the limits.
+
+|`list`
+|The entries at or below `path` (default: every root) in path-byte order: path, blob ID (`commit` for a gitlink), size, class, title, and a symlink's link text. Paged by `offset` and `limit` (at most 250).
+
+|`find`
+|The entries at or below `path` whose path, title or headings other than the title contain the case-folded query, in path-byte order, with what matched and the matching headings. Paged (at most 100).
+
+|`search`
+|The lines of `text` entries at or below `path` that contain the query, case-folded or case-sensitive, one hit per line, by path then line. A hit carries its line number, at most 300 characters of the line around its first match (`text_start`, `line_length`) and, on request, up to two bounded context lines on either side. Paged (at most 100).
+
+|`outline`
+|One `text` entry's title, headings (level, text, anchor, line) and links (target, line); headings then links, continued by `offset`.
+
+|`read`
+|One `text` entry by line range (`start_line`, `line_count` at most 500) or by `section` -- the one heading whose anchor or exact text it names, to the line before the next heading of the same or a higher level -- paged by `next_start_line`. The content reproduces the blob's bytes, line endings included.
+|===
+
+*Answers and refusals.* An answer is one serialized JSON object --
+`provenance` (repository, invocation, object format, the Hop base as
+`commit`, the roots with their object IDs, and for `search`, `outline` and
+`read` the paths and blob IDs whose text the answer quotes), `truncated`,
+`data` -- cut at a record boundary (an entry, match, hit, heading, link or
+line) to at most 32,000 UTF-16 code units, with a paging hint. An answer
+whose first record does not fit refuses `output_truncated`, never an empty
+page. Totals (`total`) are exact up to 20,000 and reported as 20,000 with
+`total_capped` above. A request has 30 s of compute: a `find` or `search`
+scan the bound ends answers the records found so far, marked `truncated`,
+with a null total and a paging hint, and refuses `output_truncated` if the
+requested page holds none. A refusal carries a stable code
+(`invalid_arguments`, `invalid_path`, `not_served`, `not_found`,
+`not_a_text_document`, `section_not_found`, `ambiguous_section`,
+`output_truncated`, `budget_exhausted`; `log_unavailable` is reserved for
+the sidecar) and a message of at most 4,000 code units. A path the grant
+does not serve -- outside every root or inside an exclusion, in view or
+hidden -- refuses `not_served` with one message whatever the repository
+holds there, so it is neither answered nor confirmed to exist; `not_found`
+is answered only for a served path. The answer, the normalized arguments,
+the (path, blob ID) pairs of the records and their number are returned for
+the later call log. Each retriever counts calls and answered bytes against
+the per-Hop budget (1,000 calls, 16 MiB). `snapshot_record()` returns the
+snapshot's measurements per root and in total (classes, text bytes, bytes
+read, peak Git output, build time, Unicode version).
+
+*Limits.* `RetrievalLimits`/`LIMITS` is the one typed definition of every
+retrieval limit; the answer and error caps are imported from
+`git_read.LIMITS`, whose own values are unchanged. There is no configuration
+interface (CS-MD-9).
+
+Tests: `tests/unit/test_git_read_runner_pin.py` (G-1: the argument vector,
+environment, standard input and bounds of both entry points, with fake
+executables), `tests/unit/test_retrieval_core.py` (the limits, the grant,
+the parsing subset and its linear scan on crafted documents, the snapshot
+and its refusals, the classes, every tool on real repositories with the
+real Git and a fake `bwrap`, the caps, budgets
+and determinism across two runs and two processes) and
+`tests/integration/test_retrieval_bwrap.py` (the real `bwrap`: the snapshot
+equal to the host's `git ls-tree -r -l` of the served roots minus their
+exclusions in a plain repository, a linked worktree and a `sha256`
+repository; symlinks; the hostile configurations of the Git read suite;
+snapshots at 40,000 entries and at 128 MiB of text, whose build time the
+test reports, and one entry or byte more refused).
+
+[[retrieval-sidecar]]
+== The retrieval sidecar (`retrieval_server.py`)
+
+`retrieval_server.py` is the process that serves the retrieval core's six
+tools (<<retrieval-core>>) to one provider invocation as the MCP server
+`wfc_retrieval`, on a Unix socket in that invocation's provider channel
+(slice CX4a of
+link:{tech-docs}/backlog/FTR-WFC-CONTEXT-SCULPTING.adoc[Context Sculpting];
+design:
+link:{tech-docs}/warm_storage/post-beta-planning/cold-storage-retrieval/architecture-and-design.adoc#retrieval[the
+retrieval sidecar] and
+link:{tech-docs}/warm_storage/post-beta-planning/cold-storage-retrieval/architecture-and-design.adoc#reuse[reuse]).
+The dispatch-frame scope that creates `retrieval.jsonl`, writes its `start`
+and `stop` lines, starts and stops the sidecar and verifies `tools_listed`,
+the provider registration through `RetrievalEndpoint`, the context lines,
+the plan display and the archive entry are <<retrieval-capability-wfc>>
+(slice CX4b). The module imports the Git read sidecar's transport and MCP framing as
+it is (<<git-read-sidecar>>: the call-log writer, the channel socket, line
+framing, JSON-RPC decoding and encoding, the start-line reader, the relay)
+and its protocol constants; the server class, the tool schemas, the start
+record and the endpoint are parallel concrete code, not a shared sidecar
+layer (CS-MD-7). Its imports are the standard library, `git_read` (for the
+answer-size measure), `git_read_server`, `retrieval` and the package version.
+
+*Process interface.* The command line is `python -B -m
+workflow_coordinator.retrieval_server`, without arguments. The first
+standard-input line, at most 64 KiB and read without a buffer, is the start
+record of `encode_start`: a JSON object holding exactly `grant` -- exactly
+the `RetrievalGrant` fields, `roots` as a list of objects holding exactly
+`path`, `excluded_in_view` and `excluded_hidden` (lists) -- and `channel`, a
+normalized absolute path; `parse_start` validates it completely, and the
+grant's own validation refuses a malformed grant as `invalid_grant`.
+Standard input then stays open as the lifeline. Standard error is pointed at
+`/dev/null` first thing and `SIGXFSZ` is ignored. The start opens the call
+log (`O_WRONLY|O_APPEND|O_NOFOLLOW`, no `O_CREAT`, a regular file), runs
+`retrieval.start` -- the Git read core's start checks (G-0) and the snapshot
+-- writes the `snapshot` line, binds the socket and writes exactly one
+`ready` line to standard output, which is pointed at `/dev/null` at once.
+After `ready` the sidecar writes to no pipe. A start that fails before the
+call log is open ends with status 1 and writes nothing; after that it writes
+one `fatal` line (a refused start as `<code>: <message>`, for example
+`invalid_grant`, `head_mismatch`, `snapshot_too_large` or
+`snapshot_timeout`) and ends with status 1, with nothing in the channel. A
+`snapshot` line that cannot be written ends the start the same way, because
+a sidecar whose call log is unavailable would refuse every call. The
+snapshot is built before `ready`, so `ready` can come up to the snapshot's
+60 s limit after the start; the lifeline is watched from `ready` on (a
+snapshot's Git process ends with the sidecar, `bwrap --die-with-parent`).
+
+*Socket and relay.* The socket is `retrieval.sock`, bound by the Git read
+sidecar's `bind_channel_socket` with that name: relative to the channel,
+mode `0600`, an existing name refused, removed on stop only while it is still
+this socket. It lives beside `git-read.sock` when both sidecars serve one
+invocation. `RELAY_SOURCE` is the Git read sidecar's relay with this socket
+name (`relay_source`, G-2); `write_relay` writes it as `retrieval-relay.py`
+into the channel, and `relay_argv` is `/usr/bin/python3 -I -S -B
+<channel>/retrieval-relay.py <channel>`. The relay's own docstring, being
+the Git read relay's text, names the Git read sidecar.
+
+*Framing and MCP subset.* Exactly the Git read sidecar's
+(<<git-read-sidecar>>): one JSON-RPC 2.0 message per line of at most 64 KiB
+(`request_line_bytes` of the retrieval limits, the same value); `initialize`
+once per connection with `2025-06-18` or `2025-11-25` (otherwise answered
+`2025-11-25`), declaring only `tools`, named `wfc_retrieval` with the package
+version; `notifications/initialized` noted only after the `initialize`
+answer; `ping` at any time; `tools/list` and `tools/call` before the
+`initialize` answer refused `-32002` without a record; any other request
+`-32601`, any other notification ignored; the server never sends a request.
+One client at a time, a connection arriving meanwhile closed at once and
+counted; at most 8 connections per invocation; budgets and call sequence
+numbers are per Hop.
+
+*Tool schemas.* `tool_definitions()` builds the six closed schemas
+(`additionalProperties: false`, no `_meta`) from the core's own parameter
+table, so schema and validation cannot disagree: `path` a string of at least
+one character; `query` and `section` strings of 1 to 200 characters; the
+integers with their ranges and defaults (`offset` 0 to 10,000,000; `limit`
+1 to 250 for `list`, 1 to 100 for `find` and `search`; `context_lines` 0 to
+2; `start_line` from 1; `line_count` 1 to 500); `case_sensitive` a boolean;
+required `query` for `find` and `search`, `path` for `outline` and `read`.
+Every description ends with the discovery wording of the design (CS-MD-4):
+_this server serves committed repository content that is outside this Hop's
+filesystem view: the entries at the Hop base below the served roots that
+context lists, never the worktree or the index_, followed by the answer
+shape. No description names a path, a reason, a standing of the material or
+a request about reading, and none claims confidentiality.
+
+*Calls.* `tools/call` needs a string `name` (`-32602` otherwise); everything
+else goes to `Retriever.call`, which validates it and counts it against the
+per-Hop budget. An answer's text is sent as the one text content when it is
+within 32,000 UTF-16 code units, and refused `output_truncated` otherwise; a
+refusal is a tool error whose text is `<code>: <message>` within 4,000 code
+units. The calls of one invocation are handled one after another.
+
+*Call log.* Every line carries `kind`, `run`, `hop` and `invocation`, and
+exactly these fields (the Coordinator's `start` and `stop` lines are in
+<<retrieval-capability-wfc>>):
+
+[cols="1,3",options="header"]
+|===
+|Kind |Fields
+
+|`snapshot`
+|`roots` (per root its path, its object ID and entries and bytes per class),
+`entries`, `text_bytes`, `read_bytes`, `peak_output_bytes`, `build_seconds`,
+`unicode_version` -- `Retriever.snapshot_record()`, once, before `ready`
+
+|`connect`, `initialize`, `tools_listed`, `budget_exhausted`, `exit`, `fatal`
+|As in the Git read sidecar's table; `tools_listed` records `tools` (6)
+
+|`call`
+|`sequence`, `tool` (null for an unknown name), `arguments` (only validated
+arguments, normalized, with the search term or section; empty for a refused
+validation), `sources` (the paths and blob IDs of the records the sent
+answer holds: `[{path, blob}]`, empty for a refusal), `records` (their
+number: entries, matches, hits, outline records or lines; 0 for a refusal),
+`outcome` (`ok`, `truncated` when the answer cap cut it, `refused`), `code`
+(null for an answer), `answered_bytes` and `answer_sha256` of the sent
+text's UTF-8, `duration_ms` -- written before the answer is sent
+|===
+
+No line holds answer content (CS-MD-12): an answer is reconstructible from
+Git by its blob IDs. A `call` line's `sources` are a part of what its answer
+names, so the line is bounded by the answer cap, the arguments (a path of at
+most 4,096 bytes, a query or section of at most 200 characters) and fixed
+fields. A failed or short write makes the log unavailable for good, exactly
+as in the Git read sidecar: that call is answered `log_unavailable`, every
+later one is refused `log_unavailable` without running, and nothing more is
+written. The lifeline and stop behave as the Git read sidecar's: `exit` with
+the counts under the log lock, the socket name removed, the process ended
+within 2 s also during a call; an unexpected exception becomes one `fatal`
+line.
+
+*Endpoint.* `RetrievalEndpoint` holds the channel, the server name
+`wfc_retrieval`, the six tools, the per-call provider timeout of 40 s (above
+the 30 s compute bound per request) and Codex's startup timeout of 20 s; its
+relay command derives from the channel and `tool_names()` gives
+`mcp__wfc_retrieval__<tool>`. The adapters read it (<<retrieval-capability-wfc>>).
+
+*What CX4a exercises, and what CX4b covers.* Exercised here, with the real
+sidecar process, real repositories, the real Git and the real `bwrap`: the
+Git read sidecar's TP-2 to TP-6 for `wfc_retrieval` (AC-CX4-1), and a fake
+provider in an agent view built by `execution_boundary.build_argv` with the
+served root removed from the view (`non_visible`) that runs the relay with
+the system `python3` and completes `initialize`, `tools/list` and
+`tools/call`, alone and beside the Git read sidecar's relay in one view,
+with the channel read-only (as for Claude) and writable (as for Codex)
+(AC-CX4-2 as far as it needs no wiring). Slice CX4b's part -- the
+dispatch-frame scope, the start verification, the registration, the context
+lines, the plan display and the archive entry -- is exercised as
+<<retrieval-capability-wfc>> states.
+
+Tests: `tests/unit/test_retrieval_server.py` (TP-1 with a scripted client
+over the real socket against an in-process server around a real retriever
+on a real repository with the real Git and a fake `bwrap`: version
+negotiation with OP-5-shaped requests, order rules, the exact closed
+schemas and the discovery wording, call shapes, the `call` line's fields
+with no answer content, refusals, malformed and oversized frames, a
+disconnect mid-call; the caps, the budget line, the line bounds, a failed
+write through the open descriptor, the lifeline, a fatal exception, the
+connection rules, the socket beside the Git read socket, the relay, the
+endpoint, the start line, the module's imports; and `main` as a process with
+the fake `bwrap`: the `snapshot` line before `ready`, the lifeline, refused
+starts), `tests/unit/test_git_read_server_g2.py` (G-2) and
+`tests/integration/test_retrieval_server_process.py` (TP-2 to TP-6 and the
+relay through a real view, with the real `bwrap`: `ready` after the
+snapshot line, listen and the open log; the lifeline's end with and without
+a call in progress; SIGKILL mid-call and mid-snapshot; refused starts; mode
+`0600` and a channel path over 108 bytes through the relay; a fake provider
+in agent views, alone and beside the Git read relay; concurrent invocations;
+reconnection and the connection cap; more than 1 MiB of call log without a
+reader; a failed write under `RLIMIT_FSIZE`; the record after SIGKILL).
+
+[[retrieval-capability-wfc]]
+== The retrieval capability in WFC (CX4b)
+
+Slice CX4b of
+link:{tech-docs}/backlog/FTR-WFC-CONTEXT-SCULPTING.adoc[Context Sculpting]
+makes a `retrievable` declaration take effect (design:
+link:{tech-docs}/warm_storage/post-beta-planning/cold-storage-retrieval/architecture-and-design.adoc#lifecycle[lifecycle],
+link:{tech-docs}/warm_storage/post-beta-planning/cold-storage-retrieval/architecture-and-design.adoc#registration[registration],
+link:{tech-docs}/warm_storage/post-beta-planning/cold-storage-retrieval/architecture-and-design.adoc#failures[failure
+policy]). The Git read capability (<<git-read-integration>>) is not edited: its
+scope, grant, tools, context lines and every Git-only launch are as before.
+
+*Activation and served roots.* `model.effective_view` no longer refuses a
+`retrievable` path; every other refusal stays. Its `ContextView` gains
+`retrievable`, a tuple of `RetrievableRoot` values: each `retrievable`
+declaration whose parent is not itself retrievable is a root, and its
+exclusions are the outermost paths inside it that are not served -- the
+declared `visible` paths and the phase's write paths (file, directory and
+creation grants, CS-ESC-1 creation grants included) as `excluded_in_view`,
+the declared `hidden` paths as `excluded_hidden`. The boundary's
+`non_visible` and the served roots therefore come from one value.
+`ContextView.retrieval_active` (at least one root; a view exists only under
+`bubblewrap`) is the one rule of the plan display, the pre-launch check and
+the dispatch frame. The dispatch record in `context-view.json` gains a
+`retrievable` list only when there is a root, so every other record is
+unchanged. `operator.served_roots` turns the roots into the grant's
+`retrieval.ServedRoot` values.
+
+*The scope.* `operator._RetrievalScope`, a concrete class parallel to
+`_GitReadScope`, wraps the adapter for a dispatch whose view is
+retrieval-active: directly around the work-area scope, and directly inside
+`_GitReadScope` when that is active too, which stays the outermost wrapper.
+Its `execute` derives the `RetrievalGrant` from Coordinator state alone (the
+Run's identity, Hop base, baseline and repository name, the revalidated
+checkout association, the phase, the view's roots); checks the capability's
+host prerequisites with `check_git_read_prerequisites(...,
+capability="the retrieval capability")`, the Git read capability's three;
+creates `retrieval.jsonl` in the Run root if absent and appends the `start`
+line; starts `python -B -m workflow_coordinator.retrieval_server` (this
+interpreter, `_RETRIEVAL_SIDECAR_ENVIRONMENT`, a new session, standard error
+to `/dev/null`) with the start record on standard input, which stays open as
+the lifeline; waits up to 75 s (the 60 s snapshot limit plus 15 s) for the
+`ready` line and reads no pipe of it again; writes `retrieval-relay.py` into
+the channel and calls the adapter. Afterwards, also when the adapter raised,
+it closes the lifeline, waits 3 s, kills the process group, removes
+`retrieval.sock`, reads this invocation's lines back and appends `stop`, and
+adds one diagnostic line (`retrieval sidecar ...`) -- all before the trusted
+commit and any evidence. Every failure before the adapter call raises
+`RetrievalSetupError` (an `ExecutionNotStartedError`), naming the cause and,
+for a sidecar that did not become ready, its `fatal` reason (for example
+`invalid_grant` for a served root absent at the Hop base,
+`snapshot_too_large`, `head_mismatch`).
+
+*Coordinator lines of `retrieval.jsonl`.* `start`: `run`, `hop`,
+`invocation`, `phase`, `adapter`, `git_version`, `hop_base`,
+`declarations` (the phase's resolved declarations with their reasons),
+`roots` (path, `excluded_in_view`, `excluded_hidden`), `tools`, and for Claude
+`claude_profile: git_read` (the one MD-10 (a) variant, named as in the Git
+read log). `stop`: `stopped` (`graceful`, `killed`, `exited_early`,
+`not_started`), `exit_status`, the counts of `connect`, `initialize`,
+`tools_listed` and `call` lines, and `verification`: `confirmed`,
+`retrieval_not_initialized` (exit 0 without `tools_listed`; the Hop ends
+before evidence by the path of `git_read_not_initialized`), `not_confirmed`
+(a non-zero exit or a timeout; the transport-failure path decides),
+`adapter_raised` or `not_started`. With both scopes active each verifies its
+own server and either failure ends the Hop with its own named error.
+
+*Registration (G-3).* `RetrievalEndpoint` is the adapters' one switch.
+Claude: any WFC endpoint selects the one MD-10 (a) variant
+(`--disable-slash-commands` for `--safe-mode`, `CLAUDE_GIT_READ_PROFILE` in
+the environment); with the retrieval endpoint the MCP file is `wfc-mcp.json`
+with one stdio entry per active server, Git read first, the retrieval entry
+with `timeout: 40000`, under one `--mcp-config=` argument, and
+`--allowedTools=` and the settings' allow list carry the union of the
+servers' tool names; a Git-only invocation writes `git-read-mcp.json` with
+today's bytes and arguments (`mcp_configuration_name`,
+`mcp_configuration`, `mcp_tool_names`). Codex: `retrieval_arguments()`
+appends `-c mcp_servers.wfc_retrieval.{command,args,enabled_tools,required,
+startup_timeout_sec,tool_timeout_sec}` (`required=true`, 20 s, 40 s) after
+the unchanged `git_read_arguments()`. No new launch-profile variant, no new
+reserved environment name. The authentication probe's vector is unchanged.
+
+*Context lines (G-4).* `_reconstructed_context(..., retrieval_tools=...)`
+adds `retrieval=active`, `retrieval_server=wfc_retrieval` and
+`retrieval_tools=context,list,find,search,outline,read` after the Git read
+lines; no path, reason or request about reading. The operating contract does
+not change.
+
+*Plan and authorization.* `frontdoor/plan.context_view_report` shows
+`retrieval: active (tools: ...)` in a phase's line and, once, the
+prerequisites line; `retrieval_refusal` then checks the prerequisites and,
+per distinct set of roots, `operator.retrieval_snapshot_refusal`, which
+builds the snapshot at `HEAD` in memory through `retrieval.build_snapshot`
+and the confined runner (a placeholder call-log path that the build never
+opens). A refusal is named with its phase; `wfc run`'s authorization uses
+the same report. Without a root nothing is checked or shown.
+
+*Archive (G-5).* `retrieval.jsonl` is on `CHECKOUT_ALLOW`; the socket, the
+relay and `wfc-mcp.json` are not archived.
+
+Tests: `tests/unit/test_retrieval_integration.py` (served roots and a
+property test that the served set is exactly the RESEARCHABLE part; the
+launch vectors for none, Git only, retrieval only and both per provider
+beside the unchanged goldens; TOML of the Codex block; context lines; plan
+display and refusals; archive), `tests/unit/test_retrieval_dispatch_frame.py`
+(scope position and nesting, endpoints, prompt lines, the dispatch record)
+and `tests/integration/test_retrieval_dispatch.py` (real sidecars and
+`bwrap`: framing, the start verification, not-started paths, both sidecars
+in one invocation and one of them failing, the real adapters in an agent
+view with the root removed, gate integrity with a creation inside the
+retrievable directory, no answer content in the log, the archive, the
+plan-time snapshot through the real runner).
 
 == Evidence processing
 

@@ -180,29 +180,31 @@ class CallLog:
 @dataclass
 class ChannelSocket:
     """The listening socket in the provider channel and what removing its
-    name safely needs: the channel's directory descriptor and the socket
-    file's identity."""
+    name safely needs: the channel's directory descriptor, the socket file's
+    identity and its name in the channel."""
 
     listener: socket.socket
     channel_fd: int
     identity: tuple[int, int]
+    name: str = SOCKET_NAME
 
     def remove(self) -> None:
         """Unlink the socket name if it is still this socket's; anything an
         agent put in its place in a writable channel stays."""
         try:
-            info = os.stat(SOCKET_NAME, dir_fd=self.channel_fd, follow_symlinks=False)
+            info = os.stat(self.name, dir_fd=self.channel_fd, follow_symlinks=False)
             if (info.st_dev, info.st_ino) == self.identity:
-                os.unlink(SOCKET_NAME, dir_fd=self.channel_fd)
+                os.unlink(self.name, dir_fd=self.channel_fd)
         except OSError:
             pass
 
 
-def bind_channel_socket(channel: str) -> ChannelSocket:
-    """Bind and listen on `SOCKET_NAME` in ``channel``, mode ``0600``, by the
-    relative name from inside the channel, whatever the channel path's
-    length. The working directory is restored afterwards. An existing name
-    refuses (the channel is per invocation and never reused)."""
+def bind_channel_socket(channel: str, name: str = SOCKET_NAME) -> ChannelSocket:
+    """Bind and listen on ``name`` (default `SOCKET_NAME`) in ``channel``,
+    mode ``0600``, by the relative name from inside the channel, whatever
+    the channel path's length. The working directory is restored afterwards.
+    An existing name refuses (the channel is per invocation and never
+    reused)."""
     channel_fd = os.open(channel, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
@@ -210,21 +212,21 @@ def bind_channel_socket(channel: str) -> ChannelSocket:
         mask = os.umask(0o177)
         try:
             os.fchdir(channel_fd)
-            listener.bind(SOCKET_NAME)
+            listener.bind(name)
         finally:
             os.umask(mask)
             os.fchdir(previous)
             os.close(previous)
-        info = os.stat(SOCKET_NAME, dir_fd=channel_fd, follow_symlinks=False)
+        info = os.stat(name, dir_fd=channel_fd, follow_symlinks=False)
         if not stat.S_ISSOCK(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600:
-            raise OSError(f'the socket {SOCKET_NAME} in the channel is not a mode 0600 socket')
+            raise OSError(f'the socket {name} in the channel is not a mode 0600 socket')
         listener.listen(MAX_CONNECTIONS)
         listener.setblocking(False)
     except BaseException:
         listener.close()
         os.close(channel_fd)
         raise
-    return ChannelSocket(listener, channel_fd, (info.st_dev, info.st_ino))
+    return ChannelSocket(listener, channel_fd, (info.st_dev, info.st_ino), name)
 
 
 class FrameTooLong(Exception):
@@ -325,8 +327,8 @@ def read_start_line(fd: int) -> bytes:
 # (`relay_argv`): Python 3.6 or later, standard library only, isolated mode
 # (no script directory, environment or site packages on its path). It copies
 # bytes and holds no authority; an agent that kills it only loses its own
-# access.
-RELAY_SOURCE = '''\
+# access. `relay_source` substitutes the socket name it connects to.
+_RELAY_TEMPLATE = '''\
 """WFC Git read relay: copies bytes between standard input and output and
 the Git read sidecar's socket in the provider channel given as the only
 argument. It parses nothing. Written by workflow_coordinator.git_read_server."""
@@ -377,26 +379,36 @@ def main():
 
 if __name__ == '__main__':
     sys.exit(main())
-'''.replace('@SOCKET_NAME@', repr(SOCKET_NAME))
+'''
 
 
-def write_relay(channel: str) -> str:
-    """Write the relay into ``channel`` as `RELAY_NAME` (mode ``0600``, a new
-    file, never through a symlink) and return its path."""
+def relay_source(socket_name: str) -> str:
+    """The relay's source, connecting to ``socket_name`` in the channel."""
+    return _RELAY_TEMPLATE.replace('@SOCKET_NAME@', repr(socket_name))
+
+
+RELAY_SOURCE = relay_source(SOCKET_NAME)
+
+
+def write_relay(channel: str, name: str = RELAY_NAME, source: str = RELAY_SOURCE) -> str:
+    """Write ``source`` (default `RELAY_SOURCE`) into ``channel`` as ``name``
+    (default `RELAY_NAME`; mode ``0600``, a new file, never through a
+    symlink) and return its path."""
     channel_fd = os.open(channel, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     try:
-        fd = os.open(RELAY_NAME, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600,
+        fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600,
                      dir_fd=channel_fd)
         with os.fdopen(fd, 'wb') as handle:
-            handle.write(RELAY_SOURCE.encode('utf-8'))
+            handle.write(source.encode('utf-8'))
     finally:
         os.close(channel_fd)
-    return os.path.join(channel, RELAY_NAME)
+    return os.path.join(channel, name)
 
 
-def relay_argv(channel: str) -> list[str]:
-    """The command a provider runs inside the view as its stdio MCP server."""
-    return [RELAY_INTERPRETER, '-I', '-S', '-B', os.path.join(channel, RELAY_NAME), channel]
+def relay_argv(channel: str, name: str = RELAY_NAME) -> list[str]:
+    """The command a provider runs inside the view as its stdio MCP server:
+    the relay ``name`` (default `RELAY_NAME`) in ``channel``."""
+    return [RELAY_INTERPRETER, '-I', '-S', '-B', os.path.join(channel, name), channel]
 
 
 # -- the provider registration (S3) -------------------------------------------

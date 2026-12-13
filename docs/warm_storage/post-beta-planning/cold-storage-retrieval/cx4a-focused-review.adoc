@@ -1,0 +1,98 @@
+= Context Sculpting slice CX4a -- independent focused review
+
+This is the independent focused review of the correction `0354b0bc` for slice
+CX4a, the retrieval sidecar server with G-2 (no WFC wiring), as implemented
+by `WI-CX4a-001`. The correction answers a failed trusted lint gate after
+link:cx4a-broad-review.adoc[the broad review] had accepted the candidate by
+reading. I read it against the Commission's task, the plan's
+link:epic-implementation-plan.adoc#cx4[CX4 section] (restricted to the server
+and G-2) and the code at the review base. This record changes no product
+code, no test and no other document.
+
+WorkItem:: `WI-CX4a-001`
+Run:: `RUN-3e847b15c6a440d2ae5b61514ba81af6`
+Hop recorded here:: `H004` (focused review, invocation
+`INV-47496ee128ff4e54bee693b34f72a6ff`)
+Review base HEAD:: `0354b0bcea1b2b6dbd7caf97842d9e0977f8e771`
+Under review:: `f2ee669c..0354b0bc`: one commit, one file,
+`tests/unit/test_retrieval_server.py` (one statement, two lines).
+Authority:: informative. This is a review record, not a contract. The
+Coordinator owns Finding state. The current Run holds no authoritative
+Finding, so none is dispositioned here.
+
+[[h004]]
+== Verdict -- `H004`, focused review: accept
+
+*Accept.* The correction removes the defect that made the unit test module
+unimportable, and it changes nothing else. I found no blocking defect.
+
+[[defect]]
+== The defect and its correction
+
+The test `test_main_writes_the_snapshot_line_before_ready_and_serves_until_the_lifeline_ends`
+(`tests/unit/test_retrieval_server.py`) listed the byte strings that must be
+absent from the call log. One of them was written as the bytes literal
+`b'The Straße'`. Python forbids non-ASCII characters in a bytes literal, so
+the file was a `SyntaxError`. Ruff reported it (the failed trusted lint
+gate), and `pytest` could not have collected that file or
+`tests/integration/test_retrieval_server_process.py`, which imports from it.
+
+The correction replaces the literal with `'The Straße'.encode('utf-8')` and
+wraps the tuple over two lines. It is correct on its merits:
+
+* the call log is written as UTF-8 (`git_read_server.encode_line` uses
+  `ensure_ascii=False`), so the encoded text is the byte sequence that would
+  appear in the log if the answer text leaked;
+* the assertion is unchanged in strength (`absent not in log` for the same
+  four probes); only the spelling of one probe changed;
+* no production code, other test, golden or pin changed. The diff of
+  `f2ee669c..0354b0bc` is the single hunk shown by `git diff`.
+
+[[method]]
+== How this review was done
+
+* I read the one-hunk diff and the surrounding test.
+* Because the defect was a syntax error, I checked the whole candidate for
+  the same class. I parsed the five Python files of the slice
+  (`retrieval_server.py`, `git_read_server.py`,
+  `tests/unit/test_retrieval_server.py`,
+  `tests/unit/test_git_read_server_g2.py`,
+  `tests/integration/test_retrieval_server_process.py`) with the Python
+  `ast` module under Python 3.13 and `PYTHONDONTWRITEBYTECODE=1`. All five
+  parse, and none has a non-ASCII character on a line with a bytes literal.
+* The repository's ruff configuration selects only the `F` rules
+  (`pyproject.toml`). With an `ast` walk I found no unused import in the four
+  new or changed files (apart from `from __future__ import annotations`).
+  I also checked that each helper the new tests import from other test
+  modules exists (`test_git_read_server`, `test_retrieval_core`,
+  `test_git_read_bwrap`, `test_git_read_server_process`,
+  `test_retrieval_bwrap`, `test_retrieval_server`). The new files use the same
+  `tests.unit.` and `tests.integration.` import convention as the existing
+  ones.
+* *Agent-local limitation:* this review environment has no `pytest` and no
+  `ruff`, and the session's permission policy refused an import smoke test of
+  the modules. Nothing of the slice's suites was executed here. The checks
+  above are reading and `ast` results, not trusted evidence. The
+  Coordinator's gates (`lint`, `docs-render`, `task-check`) are the
+  authoritative execution, and the new suites have not run before them.
+
+[[scope]]
+== Scope and the earlier acceptance
+
+The correction touches one test file, inside the Commission's scope. The
+earlier review's verdict on the product (protocol subset, log before
+answer, no answer content in the log, bounds, closed schemas, unchanged Git
+behaviour, nothing outside the scope) rests on code that this correction does
+not alter, so it stands. I did not re-derive it.
+
+[[observations]]
+== Non-blocking observations
+
+O1:: The earlier broad review (O6 there) and the first correction both noted
+that the new suites had not run in any environment before the gates. The
+syntax error was exactly the kind of defect that notes covers. Other
+failures in the new suites would still appear only under the Coordinator's
+gates, and would route to correction as failed evidence, independently of
+this verdict.
+O2:: The earlier observations O1 to O5 of the broad review are unchanged and
+remain non-blocking.

@@ -282,6 +282,160 @@ class RunExecutionConfiguration:
                 and self.git_read.applies_to(phase))
 
 
+# Context Sculpting (slice CX2 of FTR-WFC-CONTEXT-SCULPTING): the
+# Commission-declared effective view of one phase. The design is
+# docs/warm_storage/post-beta-planning/cold-storage-retrieval/architecture-and-design.adoc
+# (``declaration``, ``computation``, ``write-authority``, ``guarantees``).
+CONTEXT_VIEW_KEY = "context_view"
+
+
+class ViewState(CoordinatorValue):
+    """The three declarable states of a ``context_view`` entry. There is no
+    ``editable``: write authority comes only from the existing grants (V-1)."""
+
+    VISIBLE = "visible"
+    RETRIEVABLE = "retrievable"
+    HIDDEN = "hidden"
+
+
+NON_VISIBLE_VIEW_STATES = frozenset({ViewState.RETRIEVABLE, ViewState.HIDDEN})
+
+# The refusal names of the effective view, each raised as a
+# `ContextViewRefusal` naming the path and the phase.
+DUPLICATE_VIEW_PATH = "duplicate_view_path"
+VIEW_PATH_ABSENT = "view_path_absent"
+VIEW_PATH_NOT_SUPPORTED = "view_path_not_supported"
+VIEW_DECLARATION_INSIDE_WRITE_GRANT = "view_declaration_inside_write_grant"
+CONTEXT_VIEW_REQUIRES_BUBBLEWRAP = "context_view_requires_bubblewrap"
+HIDDEN_PATH_READABLE_THROUGH_GIT_READ = "hidden_path_readable_through_git_read"
+
+
+@dataclass(frozen=True)
+class ViewDeclaration:
+    """One ``context_view`` entry as it applies to one phase: a literal
+    repository-relative path, its declared state and the optional one-line
+    ``reason`` (shown by ``wfc plan`` and recorded in the Run, never projected
+    into a prompt)."""
+
+    path: str
+    state: ViewState
+    reason: str | None = None
+
+    def to_data(self) -> dict[str, str]:
+        data = {"path": self.path, "state": self.state.value}
+        if self.reason is not None:
+            data["reason"] = self.reason
+        return data
+
+
+class ContextViewRefusal(ValueError):
+    """A named refusal of a phase's effective view; the view is refused as a
+    whole, never applied in part."""
+
+    def __init__(self, name: str, *, phase: str, path: str, detail: str) -> None:
+        self.name = name
+        self.phase = phase
+        self.path = path
+        super().__init__(f"{name}: context_view path {path} for phase {phase}: {detail}")
+
+
+class ViewPathKind(CoordinatorValue):
+    """What a declared path is in the checkout, read with ``lstat`` and never
+    through a symlink (`execution_launcher.view_path_facts`)."""
+
+    FILE = "file"
+    DIRECTORY = "directory"
+    ABSENT = "absent"
+    UNSUPPORTED = "unsupported"
+
+
+@dataclass(frozen=True)
+class ViewPathFact:
+    kind: ViewPathKind
+    detail: str = ""
+
+
+@dataclass(frozen=True)
+class ViewWriteSet:
+    """A phase's classified write set (`execution_launcher.classify_writable_scope`),
+    repository-relative: existing-file grants, existing-directory grants,
+    creation grants, and each absent declared durable artifact with the
+    existing directory today's mechanism grants for it."""
+
+    files: tuple[str, ...] = ()
+    directories: tuple[str, ...] = ()
+    creations: tuple[str, ...] = ()
+    artifact_directories: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True)
+class RetrievableRoot:
+    """One root the retrieval sidecar serves for a phase (slice CX4 of
+    FTR-WFC-CONTEXT-SCULPTING): a ``retrievable`` declaration whose parent is
+    not itself retrievable, with the sub-paths inside it that are not served.
+    ``excluded_in_view`` are in the phase's filesystem view (declared
+    ``visible`` or a write grant, READABLE or EDITABLE); ``excluded_hidden``
+    are declared ``hidden``. Each list holds only its outermost paths, sorted
+    by path bytes; a path inside an exclusion is not served either way."""
+
+    path: str
+    excluded_in_view: tuple[str, ...] = ()
+    excluded_hidden: tuple[str, ...] = ()
+
+    def to_data(self) -> dict[str, object]:
+        return {"path": self.path, "excluded_in_view": list(self.excluded_in_view),
+                "excluded_hidden": list(self.excluded_hidden)}
+
+
+@dataclass(frozen=True)
+class ContextView:
+    """The effective view of one phase of one Hop, the one value the plan
+    display, the pre-launch check, the boundary grant, the retrieval grant and
+    the Run record share.
+
+    ``declarations`` are the resolved declarations present in the checkout,
+    sorted by path bytes; ``non_visible`` the roots the boundary removes from
+    the view; ``visible_exceptions`` the declared ``visible`` paths inside
+    them that no write grant already covers (write exceptions follow from the
+    write set itself, V-2); ``absent`` the declared paths an earlier Hop
+    removed (recorded, without effect); ``artifact_creations`` the absent
+    durable artifacts granted as a creation grant instead of a directory grant
+    because their directory holds a non-visible path (CS-ESC-1 (a));
+    ``retrievable`` the roots the retrieval sidecar serves, sorted by path
+    bytes. Empty in every field when the phase declares nothing."""
+
+    phase: str
+    declarations: tuple[ViewDeclaration, ...] = ()
+    non_visible: tuple[str, ...] = ()
+    visible_exceptions: tuple[str, ...] = ()
+    absent: tuple[str, ...] = ()
+    artifact_creations: tuple[str, ...] = ()
+    retrievable: tuple[RetrievableRoot, ...] = ()
+
+    @property
+    def retrieval_active(self) -> bool:
+        """Whether the phase gets the retrieval sidecar: its view has at least
+        one retrievable root (a view exists only under ``bubblewrap``). The one
+        rule the plan display, the pre-launch check and the dispatch frame
+        share."""
+        return bool(self.retrievable)
+
+    def to_record(self) -> dict[str, object]:
+        record: dict[str, object] = {
+            "phase": self.phase,
+            "declarations": [declaration.to_data() for declaration in self.declarations],
+            "non_visible": list(self.non_visible),
+            "visible_exceptions": list(self.visible_exceptions),
+            "absent": list(self.absent),
+            "durable_artifact_creation_grants": list(self.artifact_creations),
+        }
+        if self.retrievable:
+            # Only with served roots, so a view without retrieval records
+            # exactly as before.
+            record["retrievable"] = [root.to_data() for root in self.retrievable]
+        return record
+
+
 @dataclass(frozen=True)
 class WorkItem:
     schema_version: int
@@ -358,6 +512,10 @@ class Phase:
     # from every profile compiled today, so every existing Phase construction
     # and every compiled profile keeps ``STOP``, which is today's behaviour.
     evidence_inconclusive: EvidenceInconclusive = EvidenceInconclusive.STOP
+    # CX2 of FTR-WFC-CONTEXT-SCULPTING: the Commission's ``context_view``
+    # entries that apply to this phase, compiled into the profile; empty for
+    # every profile compiled without the key.
+    context_view: tuple[ViewDeclaration, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1350,4 +1508,190 @@ def record_hop(run: Run, hop: Hop) -> Run:
         hops=(*run.hops, summary),
         stop_reason=None,
         human_question=None,
+    )
+
+
+def _view_path_key(path: str) -> bytes:
+    return path.encode("utf-8")
+
+
+def _view_inside(path: str, ancestor: str) -> bool:
+    return path.startswith(f"{ancestor}/")
+
+
+def _view_at_or_inside(path: str, other: str) -> bool:
+    return path == other or _view_inside(path, other)
+
+
+def _view_parent(path: str) -> str:
+    return path.rpartition("/")[0]
+
+
+def effective_view(
+    phase: str,
+    declarations: tuple[ViewDeclaration, ...] | list[ViewDeclaration],
+    *,
+    path_facts: Mapping[str, ViewPathFact],
+    write_set: ViewWriteSet | None,
+    boundary: str,
+    git_read_active: bool,
+    admission: bool,
+) -> ContextView:
+    """The effective view of ``phase`` (design, ``computation``): pure and
+    order-independent, from the phase's declarations, the checkout facts of
+    the declared paths (``path_facts``), the classified write set, the Run's
+    boundary and the phase's ``git_read`` activation.
+
+    Refusals, in this order, each a `ContextViewRefusal` naming the path and
+    the phase: any declaration outside ``bubblewrap``; the same path twice;
+    a ``hidden`` path where ``git_read`` is active; a path that is not a regular
+    file or a real directory reached without a symlink; a path that does not
+    exist -- at admission (``admission=True``, ``wfc plan`` and ``wfc run``)
+    only: at a dispatch it is recorded as absent and has no effect; a
+    ``retrievable`` or ``hidden`` path that equals a write grant or lies
+    inside a writable directory grant (V-3, CS-ESC-2's decision-free MVP).
+
+    Resolution: a path takes the state of the longest declared path that
+    equals it or is its ancestor, else it is visible. Every write grant is an
+    exact visible exception (V-2); no declaration adds, widens or narrows the
+    write set (V-1), with the one exception decided as CS-ESC-1 (a): an
+    absent durable artifact whose granted directory is itself non-visible or
+    holds a declared non-visible path is granted as a creation grant for the
+    artifact alone (``artifact_creations``), so the directory's masked entries
+    are neither shown nor writable. Without ``write_set`` (a phase whose scope
+    is not classifiable at the current checkout) V-3 and CS-ESC-1 are left to
+    the dispatch, which always classifies.
+
+    Retrieval (slice CX4): every ``retrievable`` declaration whose parent is
+    not retrievable is a served root; its exclusions are the outermost
+    declarations inside it that are not ``retrievable`` -- ``visible`` ones
+    and the write grants inside it in view, ``hidden`` ones hidden -- so the
+    sidecar serves exactly the RESEARCHABLE part, and the boundary's
+    ``non_visible`` and the served roots come from this one value."""
+
+    if not declarations:
+        return ContextView(phase)
+    ordered = sorted(declarations, key=lambda item: (_view_path_key(item.path), item.state.value))
+
+    def refuse(name: str, path: str, detail: str) -> None:
+        raise ContextViewRefusal(name, phase=phase, path=path, detail=detail)
+
+    if boundary != "bubblewrap":
+        refuse(CONTEXT_VIEW_REQUIRES_BUBBLEWRAP, ordered[0].path,
+               f"a restricted view exists only under boundary: bubblewrap, and this Run is {boundary}; "
+               "it is never run with the full view instead")
+    seen: set[str] = set()
+    for declaration in ordered:
+        if declaration.path in seen:
+            refuse(DUPLICATE_VIEW_PATH, declaration.path, "the path is declared more than once for this phase")
+        seen.add(declaration.path)
+    if git_read_active:
+        for declaration in ordered:
+            if declaration.state is ViewState.HIDDEN:
+                refuse(HIDDEN_PATH_READABLE_THROUGH_GIT_READ, declaration.path,
+                       "git_read is active for this phase and would read the path at the Hop base and in "
+                       "its history; exclude the phase from git_read.phases or do not declare the path hidden")
+    present: list[ViewDeclaration] = []
+    absent: list[str] = []
+    for declaration in ordered:
+        fact = path_facts.get(declaration.path)
+        if fact is None:
+            raise ValueError(f"internal: no checkout fact for the context_view path {declaration.path!r}")
+        if fact.kind is ViewPathKind.UNSUPPORTED:
+            refuse(VIEW_PATH_NOT_SUPPORTED, declaration.path,
+                   fact.detail or "the path is not a regular file or a real directory reached without a symlink")
+        if fact.kind is ViewPathKind.ABSENT:
+            if admission:
+                refuse(VIEW_PATH_ABSENT, declaration.path, "the path does not exist in the checkout")
+            absent.append(declaration.path)
+            continue
+        present.append(declaration)
+
+    states = {declaration.path: declaration.state for declaration in present}
+
+    def state_of(path: str) -> ViewState:
+        candidate = path
+        while candidate:
+            state = states.get(candidate)
+            if state is not None:
+                return state
+            candidate = _view_parent(candidate)
+        return ViewState.VISIBLE
+
+    hidden_or_retrievable = [item for item in present if item.state in NON_VISIBLE_VIEW_STATES]
+    artifact_creations: list[str] = []
+    file_grants: tuple[str, ...] = ()
+    directory_grants: list[str] = []
+    creations: tuple[str, ...] = ()
+    if write_set is not None:
+        file_grants = write_set.files
+        directory_grants = list(write_set.directories)
+        for artifact, directory in sorted(write_set.artifact_directories):
+            if state_of(directory) in NON_VISIBLE_VIEW_STATES or any(
+                    _view_inside(item.path, directory) for item in hidden_or_retrievable):
+                artifact_creations.append(artifact)
+            else:
+                directory_grants.append(directory)
+        creations = (*write_set.creations, *artifact_creations)
+        for declaration in hidden_or_retrievable:
+            for granted in file_grants:
+                if declaration.path == granted:
+                    refuse(VIEW_DECLARATION_INSIDE_WRITE_GRANT, declaration.path,
+                           f"the path equals the phase's writable file grant {granted}; narrow the scope or "
+                           "the declaration")
+            for granted in (*directory_grants, *creations):
+                if _view_at_or_inside(declaration.path, granted):
+                    refuse(VIEW_DECLARATION_INSIDE_WRITE_GRANT, declaration.path,
+                           f"the path is or lies inside the phase's write grant {granted}; narrow the scope or "
+                           "the declaration")
+
+    def covered_by_write_grant(path: str) -> bool:
+        return path in file_grants or any(_view_at_or_inside(path, granted) for granted in directory_grants)
+
+    non_visible = [item.path for item in hidden_or_retrievable
+                   if state_of(_view_parent(item.path)) is ViewState.VISIBLE]
+    visible_exceptions = [
+        item.path for item in present
+        if item.state is ViewState.VISIBLE and state_of(_view_parent(item.path)) in NON_VISIBLE_VIEW_STATES
+        and not covered_by_write_grant(item.path)
+    ]
+    write_paths = (*file_grants, *directory_grants, *creations)
+    retrievable = [
+        _retrievable_root(item.path, present, write_paths) for item in present
+        if item.state is ViewState.RETRIEVABLE and state_of(_view_parent(item.path)) is not ViewState.RETRIEVABLE
+    ]
+    return ContextView(
+        phase=phase,
+        declarations=tuple(present),
+        non_visible=tuple(sorted(non_visible, key=_view_path_key)),
+        visible_exceptions=tuple(sorted(visible_exceptions, key=_view_path_key)),
+        absent=tuple(sorted(absent, key=_view_path_key)),
+        artifact_creations=tuple(sorted(artifact_creations, key=_view_path_key)),
+        retrievable=tuple(sorted(retrievable, key=lambda root: _view_path_key(root.path))),
+    )
+
+
+def _retrievable_root(
+    root: str, present: list[ViewDeclaration], write_paths: tuple[str, ...],
+) -> RetrievableRoot:
+    """The served root ``root`` with its outermost exclusions: the declared
+    ``visible`` paths and the write grants inside it (in the view) and the
+    declared ``hidden`` paths inside it, each kept only when no other
+    exclusion contains it."""
+    candidates: dict[str, bool] = {}  # path -> in the view
+    for item in present:
+        if item.state is not ViewState.RETRIEVABLE and _view_inside(item.path, root):
+            candidates[item.path] = item.state is ViewState.VISIBLE
+    for granted in write_paths:
+        if _view_inside(granted, root):
+            # V-3 refuses a hidden declaration at a write grant, so a grant
+            # never overrides a hidden candidate here.
+            candidates.setdefault(granted, True)
+    outermost = [path for path in candidates
+                 if not any(other != path and _view_inside(path, other) for other in candidates)]
+    ordered = sorted(outermost, key=_view_path_key)
+    return RetrievableRoot(
+        root,
+        excluded_in_view=tuple(path for path in ordered if candidates[path]),
+        excluded_hidden=tuple(path for path in ordered if not candidates[path]),
     )

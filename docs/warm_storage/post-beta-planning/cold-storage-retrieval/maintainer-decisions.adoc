@@ -1,0 +1,332 @@
+= Context Sculpting: maintainer decisions
+:toc:
+:toclevels: 1
+
+Maturity:: *CS-MD-1 to CS-MD-14 settled* by the maintainer's order of 2026-12-12 ("Context Sculpting -- Replanning and Implementation"); recorded here by `WI-CS-REPLAN-001` at base `86d908c3`. *Two escalation items open* (<<escalations>>). The earlier text of this file -- the fourteen open questions of `WI-COLD-STORAGE-002` with options and recommendations -- stays in Git history (merge `8cccc8e5`).
+Authority:: The settled decisions are the maintainer's and are the authorization basis of the epic, together with the accepted independent review of this package. The wording of each *Decision* field restates the order; the *Supersedes* and *Applied in* fields are this Commission's. The escalation items are open questions with this Commission's recommendations, not decisions. Controlling record: link:../../../backlog/FTR-WFC-CONTEXT-SCULPTING.adoc[FTR-WFC-CONTEXT-SCULPTING].
+
+References: link:exploration-dossier.adoc[dossier],
+link:architecture-options.adoc[options],
+link:architecture-and-design.adoc[design],
+link:epic-implementation-plan.adoc[plan],
+link:architecture-gaps.adoc[gaps]. Labels as in
+link:exploration-dossier.adoc#labels[the dossier].
+
+[[revision]]
+== Revision of 2026-12-12
+
+All fourteen questions were open with the earlier Commission's
+recommendations. The maintainer settled them, in several places differently
+from those recommendations; each entry names what it supersedes. The most
+consequential changes: no steering mechanism and no steering-only slice
+(CS-MD-1, CS-MD-4); direct path declarations owned by the Commission instead
+of named collections in the Consumer Config (CS-MD-2); nothing under
+`direct` (CS-MD-3); targeted visible exceptions inside masked directories
+(CS-MD-5); no gate (CS-MD-13); a new slice structure (CS-MD-14).
+
+[[settled-evidence]]
+== Facts settled by evidence (not decisions)
+
+[cols="4,3",options="header"]
+|===
+|Fact |Label and source
+
+|Every repository path is in every agent view today and readable with the agents' own tools; under `direct` WFC builds no view.
+|*Proven*: `execution_boundary.py:1455`; `execution_launcher.py:716-719`.
+
+|An absent durable artifact is granted as its existing directory, bound writable; existing-file and creation grants use a staged view that binds every real sibling read-only.
+|*Proven*: `execution_launcher.py:291-297`, `:387-394`; `execution_boundary.py:1456-1486`.
+
+|Under WFC's Claude launch a planted project `CLAUDE.md` is not loaded.
+|*Observed*: OP-6 (one run per profile, outside WFC), corroborated by L-1; see gap 4.4.
+
+|Claude's `--safe-mode` disables every `--mcp-config` server; the MD-10 (a) variant starts it.
+|*Observed*: OP-1a to OP-1c, OP-6; *Proven*: MD-10, `claude_adapter.py:417-436`.
+
+|Answers must stay below 50,000 characters and 25,000 tokens, error texts below about 11,000 characters, for Claude; Codex's limit is not established.
+|*Proven* (documented, recorded in the Git design); *Observed*: OP-2b, L-4.
+
+|Claude fails open for the Run when a server cannot start; Codex fails closed with `required=true`.
+|*Observed*: OP-3, OP-4a.
+
+|The Git read sidecar reads every committed path at the Hop base and is not a confidentiality boundary.
+|*Proven*: MD-5, MD-6; `git_read.py` tools `read_file`, `list_tree`.
+
+|Claude Workers have `WebFetch`, `WebSearch` and `curl`; Codex has workspace network access.
+|*Proven*: `claude_adapter.py:93`, `:549`; `codex_adapter.py:559`.
+
+|Two WFC MCP servers in one invocation have not been observed.
+|*Assumption* XA-2 of the design.
+|===
+
+[[settled]]
+== Settled decisions
+
+[[cs-md-1]]
+=== CS-MD-1 -- Base architecture
+
+Decision:: Modified option A: an own retrieval sidecar with selective reuse
+of the Git sidecar infrastructure; a *technically enforced* change of the
+filesystem view; *no* standalone prompt-based steering mechanism; *no*
+steering-only slice; no premature generic MCP framework; Context Sculpting
+as a general capability.
+Supersedes:: The earlier recommendation (a) "V-0 now (CS1), then V-A2 with
+V-M's mask, with a gate after CS1": V-0 (steering) and the gate are gone;
+V-A2 with the mask is the base architecture. The epic is renamed from Cold
+Storage Retrieval to Context Sculpting.
+Applied in:: design, link:architecture-and-design.adoc#summary[summary];
+options, link:architecture-options.adoc#recommendation[decided variant].
+
+[[cs-md-2]]
+=== CS-MD-2 -- Declaration
+
+Decision:: Option C, modified: direct repository-relative path declarations;
+no named collections in the first scope; no fixed typology of document
+stocks; no prior classification of the repository. The concrete view is
+primarily a property of the Commission or its phases, not of the repository
+alone. Examine the interplay with Consumer Config, existing defaults,
+authorization limits and the Execution Envelope; make intent and rationale
+of a restriction traceable without a collection abstraction; handle
+overlapping path declarations deterministically. Named collections may be
+added later if real use shows a need.
+Supersedes:: The earlier recommendation (a): a Consumer Config key
+`cold_storage` with named `collections`, `exclude`, `view` and `phases`.
+Applied in:: design, link:architecture-and-design.adoc#declaration[declaration]
+-- a Commission-level `context_view` list (path, state, phases, reason),
+compiled per phase into the profile; most specific path wins; no Consumer
+Config key in the MVP; the `reason` field carries intent.
+
+[[cs-md-3]]
+=== CS-MD-3 -- Boundary modes
+
+Decision:: Option C: Context Sculpting only under `bubblewrap`; no such
+capability under `direct`; no silent execution with the full view when a
+restricted view is explicitly requested.
+Supersedes:: The earlier recommendation (a): steering in both modes, sidecar
+and mask inert under `direct`.
+Applied in:: design, link:architecture-and-design.adoc#modes[boundary modes]
+-- a declaration in a `direct` Run is refused by `wfc plan` and `wfc run`.
+
+[[cs-md-4]]
+=== CS-MD-4 -- Steering
+
+Decision:: Dropped. No additional prompt-based request not to read certain
+documents. The available retrieval possibilities must be discoverable by the
+agent, preferably through the MCP tool surface itself. Technical information
+about the effective execution view is distinguished from a semantic steering
+mechanism.
+Supersedes:: The earlier recommendation (a): three context lines including a
+guidance sentence about the standing of cold material.
+Applied in:: design, link:architecture-and-design.adoc#discovery[discovery]
+-- tool descriptions and `context`; three factual lines when the sidecar is
+active, naming no path, reason or standing; reasons never reach a prompt.
+
+[[cs-md-5]]
+=== CS-MD-5 -- View mask
+
+Decision:: Modified option A with targeted visible exceptions inside masked
+directories (A2). In `docs/reviews/`, `review_001..003.adoc` hidden,
+`review_004.adoc` visible and writable; the agent can place a new review
+there, including creating new files, without the earlier reviews becoming
+visible; no automatic unmasking of a whole tree because an authorized write
+path lies inside it. Feasibility to be examined against the existing
+staging, creation-grant and `bubblewrap` mechanisms; substantial new
+architecture decisions are to be recorded as targeted escalation items with
+the largest MVP that needs none.
+Supersedes:: The earlier recommendation (a): an opt-in mask per collection,
+never applied over a phase's writable or artifact grants (which kept the
+whole collection visible).
+Applied in:: design, link:architecture-and-design.adoc#a2[A2 analysis] --
+feasible with one bounded extension of the staged view for every write shape
+except an absent durable artifact (<<cs-esc-1>>); a declaration inside a
+writable directory grant (<<cs-esc-2>>).
+
+[[cs-md-6]]
+=== CS-MD-6 -- Data source
+
+Decision:: Option A: retrieval from the committed Git objects at `HOP_BASE`,
+reusing the qualified confined Git runner; never from the mutable host
+worktree. The worktree stays the source of the current working state of
+visible and editable files.
+Supersedes:: Nothing (as recommended).
+Applied in:: design, link:architecture-and-design.adoc#snapshot[snapshot].
+Consequence recorded in gap 4.3: uncommitted and ignored files are out of
+the retrieval scope.
+
+[[cs-md-7]]
+=== CS-MD-7 -- Reuse
+
+Decision:: Option A: selective reuse of existing Git sidecar mechanisms;
+small, concretely justified refactorings and extraction of shared
+infrastructure are allowed; no precautionary generic sidecar framework;
+existing Git read behaviour stays protected by regression tests unless a
+separately authorized semantic extension is needed.
+Supersedes:: The earlier recommendation (a) in substance; it adds explicit
+permission for small extractions.
+Applied in:: design, link:architecture-and-design.adoc#reuse[reuse] (G-0 to
+G-6) and link:architecture-and-design.adoc#git-sidecar[protection]; no
+semantic extension of the Git sidecar is part of the epic.
+
+[[cs-md-8]]
+=== CS-MD-8 -- Tools
+
+Decision:: Option A: `context`, `list`, `find`, `search`, `outline`, `read`;
+the tool surface adapted to direct path declarations instead of named
+collections; no regular expressions and no explicit reference graph in the
+first scope.
+Supersedes:: The earlier recommendation (a)'s `collection` arguments, now a
+literal `path` prefix.
+Applied in:: design, link:architecture-and-design.adoc#tools[tools].
+
+[[cs-md-9]]
+=== CS-MD-9 -- Snapshot and limits
+
+Decision:: Option A with more generous internal limits: in-memory snapshot
+per invocation; no persistent index; no consumer-specific limit
+configuration; internal limits roughly double the earlier plan. Guide
+values: 128 MiB snapshot content, 40,000 entries, 2 MiB per text document,
+60 s snapshot build, 30 s compute per request. Provider-imposed response
+limits unchanged without new evidence; the Git sidecar's bounds respected.
+All limits central, typed and easily changeable in one place; a limit change
+may require a new Runtime version and promotion. Actual snapshot size, start
+latency and response sizes measured in the qualification.
+Supersedes:: The earlier values 64 MiB, 20,000 entries, 1 MiB, 30 s, 15 s.
+Applied in:: design, link:architecture-and-design.adoc#limits[limits];
+plan, live scenario LX-4.
+
+[[cs-md-10]]
+=== CS-MD-10 -- Provider integration
+
+Decision:: Option A: simultaneous use of several sidecars is an explicit
+goal; reuse the existing MCP-capable Claude launch profile; a shared MCP
+configuration for the active servers; qualify Git-only, retrieval-only and
+both together for Claude and Codex.
+Supersedes:: The earlier recommendation (a)'s one file per combination of
+endpoints; the MD-10 (a) variant reuse is kept.
+Applied in:: design, link:architecture-and-design.adoc#registration[registration]
+(a Git-only invocation keeps today's file byte for byte); plan, LX-5.
+
+[[cs-md-11]]
+=== CS-MD-11 -- Failure policy
+
+Decision:: Option A, provisional and for consistency: the Git sidecar's
+start-failure and initialisation behaviour is taken over; run-time failures
+are diagnosed appropriately. Not a general rule for future external MCP
+services (gap 4.2).
+Supersedes:: Nothing in substance; "provisional" and the limitation are new.
+Applied in:: design, link:architecture-and-design.adoc#failures[failure
+policy]; gaps, link:architecture-gaps.adoc#gap-42[4.2].
+
+[[cs-md-12]]
+=== CS-MD-12 -- Call log
+
+Decision:: Option A: log calls, search terms, provenance and result
+metadata; no redundant storage of full answer contents.
+Supersedes:: Nothing (as recommended).
+Applied in:: design, link:architecture-and-design.adoc#audit[call log].
+
+[[cs-md-13]]
+=== CS-MD-13 -- Qualification
+
+Decision:: No gate after a steering slice; the benefit does not require a
+consumer with an explicit cold-storage directory. Two stages: (1) a
+controlled technical live qualification; (2) a real consumer qualification,
+consumers chosen from the actual prerequisites (Spreadsheet Handling is an
+obvious candidate, not the only one). Qualify in particular: simultaneous use
+of both sidecars; exclusion of masked paths from ordinary searches; targeted
+retrieval of masked content; visible write paths inside masked directories;
+creation of the authorized new files; unchanged behaviour without the
+capability; behaviour of ordinary development and documentation tools under
+a restricted view. Where practical, examine the actual context-efficiency
+benefit on real tasks; do not derive a token saving from the number of
+filtered search hits alone.
+Supersedes:: The earlier recommendation (a)/(c): a gate after CS1, a
+synthetic consumer seeded with WFC's cold storage, and WFC itself under
+`bubblewrap` for Q-C.
+Applied in:: plan, link:epic-implementation-plan.adoc#live[live
+qualification] and link:epic-implementation-plan.adoc#consumer[consumer
+qualification].
+
+[[cs-md-14]]
+=== CS-MD-14 -- Implementation plan
+
+Decision:: A new slice structure based on the revised architecture, no
+mechanical carry-over of CS1 to CS5; separately reviewable and integrable
+Commissions; task-appropriate model choice and Hop budgets (strong models for
+security-relevant boundary work, architecture decisions and independent
+reviews).
+Supersedes:: The earlier CS0 to CS5 with the gate and its bindings.
+Applied in:: plan, link:epic-implementation-plan.adoc#slices[slices] (CX1 to
+CX5 with the live qualification CX-L).
+
+[[escalations]]
+== Open escalation items
+
+Only questions the settled decisions do not cover and that materially change
+architecture or authorization. Each states who decides, the options, the
+recommendation, the largest MVP without it, and when it is needed. The plan
+is executable without either decision.
+
+[[cs-esc-1]]
+=== CS-ESC-1 -- Grant shape of an absent durable artifact inside a masked directory
+
+Question:: When a phase's own durable artifact does not exist yet and its
+directory contains non-visible paths, how is the write granted?
+Why it is open:: Today such an artifact is granted as its existing directory,
+bound writable (*Proven*: `execution_launcher.py:291-297`, `:387-394`), a
+"phase-bound semantics" kept by the file-scope-creation Commission and
+recorded in
+link:../../../backlog/FTR-WFC-EXECUTION-BOUNDARY-FILE-SCOPE-CREATION.adoc[FTR-WFC-EXECUTION-BOUNDARY-FILE-SCOPE-CREATION].
+Under A2 that would make every masked sibling visible and writable --
+exactly the reviewer case of CS-MD-5 (design,
+link:architecture-and-design.adoc#a2-cases[case 3]). Changing it changes the
+grant shape of a reviewed, qualified path; CS-MD-5 asks the feasibility
+question but does not decide that change.
+Decided by:: The maintainer.
+Decision:: *(a), decided by the maintainer on 2026-12-13.* A new review artifact in a directory that holds non-visible paths is granted by a targeted creation grant for that artifact. The new file must neither disclose the masked siblings nor widen the authorized write rights. In every other case the existing mechanism stays unchanged.
+Options:: (a) *Creation grant when masked:* such an artifact is granted as a
+creation grant (the existing, live-qualified mechanism, *Observed*:
+link:../../../backlog/FTR-WFC-EXECUTION-BOUNDARY-FILE-SCOPE-CREATION.adoc[the
+creation grant's live qualification]) exactly when its directory contains a
+non-visible path for that phase; every other absent artifact keeps today's
+directory grant. The Coordinator still prepares the parent directories; the
+durable-artifact obligation and the trusted commit check are unchanged.
+(b) *Creation grant always:* every absent durable artifact becomes a creation
+grant -- uniform, narrower everywhere, but a behaviour change for every
+consumer's first reviewer artifact, needing its own re-qualification. (c)
+*Refuse:* the constellation is refused by name; no grant changes.
+Recommendation:: (a). It narrows a grant only where Context Sculpting is
+declared, reuses a qualified mechanism, keeps every existing Commission's
+behaviour, and makes XU-3 ("hide earlier reviews from an independent
+review") work for a first-time review artifact. (b) is a broader change
+without a present need beyond (a).
+Largest MVP without it:: (c): everything else of the MVP; XU-3 works for an
+existing review artifact or a Worker-created one, not for a new reviewer
+artifact in a masked directory.
+Needed before:: CX2 (decided 2026-12-13; CX2 implements (a)).
+
+[[cs-esc-2]]
+=== CS-ESC-2 -- A non-visible declaration inside a writable directory grant
+
+Question:: What happens when a `retrievable` or `hidden` path equals a write
+grant or lies inside a writable directory grant of the same phase?
+Why it is open:: The settled decisions cover the opposite nesting (a write
+path inside a masked directory: an exact exception, CS-MD-5) but not this
+one, and every answer either lets visibility restrict a write grant -- a
+second write authority, which the order excludes -- or lets a write grant
+silently cancel a requested restriction.
+Decided by:: The maintainer.
+Options:: (a) *Refuse* by name at plan time
+(`view_declaration_inside_write_grant`); the author narrows the scope or the
+declaration. (b) *Write wins:* the declaration is inert inside the grant and
+the plan says so. (c) *Visibility wins:* the path is masked and therefore not
+writable inside the granted directory.
+Recommendation:: (a). It is deterministic, keeps one write authority, and
+never runs with a view other than the one requested -- the principle of
+CS-MD-3. (b) runs with a wider view than requested; (c) is a second write
+authority.
+Largest MVP without it:: (a) is itself the decision-free MVP behaviour: it
+neither grants nor narrows anything. The item asks whether the maintainer
+wants (b) or (c) instead.
+Needed before:: Nothing; the MVP implements (a) unless the maintainer
+decides otherwise before CX2.

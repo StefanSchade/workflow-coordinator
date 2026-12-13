@@ -1,0 +1,288 @@
+= Context Sculpting slice CX3 -- independent broad review
+
+This is the independent broad review of slice CX3, the retrieval core
+(`retrieval.py`, no MCP), as implemented by `WI-CX3-001`. I read it against
+the Commission's task and the plan's
+link:epic-implementation-plan.adoc#cx3[CX3 section]: scope, non-scope,
+effect on the Git sidecar, AC-CX3-1 to AC-CX3-8 and the test strategy. I
+also read it against the design's
+link:architecture-and-design.adoc#retrieval[retrieval sidecar],
+link:architecture-and-design.adoc#snapshot[snapshot],
+link:architecture-and-design.adoc#limits[limits] and
+link:architecture-and-design.adoc#reuse[G-0 and G-1] sections, the settled
+decisions in link:maintainer-decisions.adoc[the decisions file], and the
+code at the review base. This record changes no product code, no test and
+no other document.
+
+WorkItem:: `WI-CX3-001`
+Run:: `RUN-40b40972149349df9597a15400c571be`
+Hops recorded here:: `H002` (broad review, invocation
+`INV-13abb8862c344102bf31fdce7e278307`, base `8ecdef1f`) and `H005`
+(renewed broad review, invocation `INV-e675feb6770e43ebba7a782684b55e59`,
+base `b2aca6d23af6c297edc5e56e3bb3cbfa8da2ec9a`)
+Under review in `H002`:: `b35da375..8ecdef1f`: one commit, eight files.
+These are `retrieval.py` (new), `git_read.py` (G-1), three test files
+(`tests/unit/test_retrieval_core.py`,
+`tests/unit/test_git_read_runner_pin.py`,
+`tests/integration/test_retrieval_bwrap.py`), the technical model's
+retrieval-core section, the FTR record and its `_open.adoc` card.
+Under review in `H005`:: the whole product `b35da375..b2aca6d2`: the
+eight files above with the correction `71da5189` (`retrieval.py`, its unit
+test, the technical model) and the focused review record `b2aca6d2`.
+Authority:: informative. This is a review record, not a contract. The
+Coordinator owns Finding state. The labels B1, O1 to O6 and N1 to N3 below
+belong to this record and are not Finding identifiers.
+
+[[h005]]
+== Verdict -- `H005`, renewed broad review: accept
+
+*Accept. No blocking defect remains.*
+
+B1 is corrected. The Coordinator recorded it resolved as Finding `F001`
+after the focused review (`H004`). I re-checked the correction and the
+whole product against the plan's CX3 section, the design and CS-MD-6 to
+CS-MD-9.
+
+B1 correction, by reading::
++
+* `_heading` replaces `_HEADING` with string methods. `str.isspace` and
+  `str.strip` use the same Unicode whitespace set as `\s`. The result is the
+  same as the pattern's lazy text with `\s*#*$` stripped, including a text
+  of `#` only and a marker of more than six characters.
+* `_links` replaces `_LINK`. The scan starts at `link:`, `xref:` or `[`
+  and calls six `_NextIn` single-character lookups. Each lookup is queried
+  only at positions that never decrease, so each part of the text is
+  scanned once per lookup. A Markdown label whose remainder failed is not
+  examined again, which removes the quadratic case of a run of `[`. Each
+  piece has the same semantics as its alternative: the macro's `]` may lie
+  on a later line, the label stops at `]` or a newline, the `!`
+  look-behind is kept, the optional `\s+"title"` is honoured and matches do
+  not overlap. Mixed-alternative positions cannot both match, so the
+  alternation order does not matter.
+* The remaining patterns (`_ANCHOR`, `_ATTRIBUTE_ENTRY`, `_CONDITIONAL`) are
+  anchored, and each has at most one backtracking run, so their cost is
+  linear in the line.
+* The build checks its clock before classifying each entry. Its overrun is
+  therefore at most one decode and one linear parse of at most 2 MiB, and
+  the start is refused as `snapshot_timeout` (AC-CX3-6). Each Git process
+  keeps `min(60 s, remaining)` as its wall clock.
+* Tests: a seeded differential test compares the new scan with the
+  original two patterns, which the test keeps as an oracle (I compared them
+  with `8ecdef1f`). A child process parses crafted documents (a heading
+  line at 2 MiB, link floods of 256 KiB) and is killed at 30 s. A third
+  test checks that no document is parsed after the bound has passed. The
+  Coordinator's `task-check` passed on this head, and it runs all three.
+
+Whole product::
++
+* AC-CX3-1 to AC-CX3-5, -7 and -8: my `H002` assessment
+  (<<criteria>>) still holds. The correction touches only the parsing
+  subset and the build loop.
+* AC-CX3-6 now holds. The entry, text-byte and Git-output limits refuse as
+  `snapshot_too_large`. The build bound and the per-process wall clock
+  refuse as `snapshot_timeout`. Fixtures at 40,000 entries and at 64 × 2 MiB
+  build within the bounds, report their build time, and one entry or one
+  byte more is refused.
+* AC-CX3-3 re-traced:
+** `_scope` refuses `not_served` from the grant alone, before any lookup.
+** `_document` scopes the path before it looks the path up.
+** Excluded entries never enter the snapshot. `context` names only
+   `excluded_in_view`.
+** Decoding raw paths with `replace` keeps every raw path below an
+   exclusion below that exclusion, because the exclusion's bytes are valid
+   UTF-8 and end at a `/` or at the end of the name.
+* G-1: `git_read.py` is unchanged since `8ecdef1f`. No existing test,
+  golden or pin changed. The only files changed outside the three new test
+  files are `git_read.py`, the technical model, the FTR record and
+  `_open.adoc`, and all are in the Commission's scope. Nothing under
+  `.wfc/`, no adapter, `operator.py` or `git_read_server.py` changed.
+* The technical model's statements on the per-entry clock check and the
+  linear scan match the code.
+
+[[h005-observations]]
+=== Non-blocking observations (`H005`)
+
+N1 Shape of the link scan:: Six `_NextIn` instances and the failed-label
+memo are more intricate than one pattern. Matching with patterns, though,
+is what made B1 possible, and the differential test pins the semantics. I
+see no materially simpler linear form with the same results, so this does
+not block.
+N2 Crafted sizes:: The link-flood documents in the crafted-document test
+are 256 KiB, not 2 MiB. The test shows linearity only because the
+backtracking patterns already exceed the child's bound at those sizes.
+Linearity at 2 MiB rests on the argument above.
+N3 O1 to O6 of `H002`:: They still stand, unchanged.
+
+Limits of `H005`:: I could not run the parser, the tests or the suites.
+The review shell refused every Python invocation, and no approval surface
+exists. This verdict rests on code reading and on the Coordinator's
+`lint`, `docs-render` and `task-check`, all of which passed at
+`b2aca6d2`.
+
+[[h002]]
+== Verdict -- `H002`, broad review: changes required
+
+*Changes required, one blocking defect (B1).*
+
+Most of the slice is sound and matches the design:
+
+* the grant has one `serves` rule that depends only on the grant;
+* the start goes through `git_read.start` unchanged (G-0);
+* the snapshot is built from committed objects only, through the confined
+  runner;
+* the six tools, the answer shape, record-boundary truncation, the
+  first-record refusal and the reason codes are as designed;
+* there is one typed `RetrievalLimits`, with the provider caps imported
+  from `git_read.LIMITS`;
+* G-1 is additive: no existing Git read test changed, and a new test pins
+  the argument vector, environment, standard input and bounds literally.
+
+The defect: the parsing subset's regular expressions take super-linear time
+on certain lines. Parsing also runs with no deadline check inside it. One
+`.adoc` or `.md` text entry, far below the 2 MiB per-document limit, can
+therefore hold the snapshot build for minutes to hours. So the 60 s
+snapshot-build limit of CS-MD-9 is not enforced as AC-CX3-6 and the design
+require ("Exceeding a snapshot limit refuses the start by name").
+
+Six non-blocking observations are in <<observations>>.
+
+[[b1]]
+== B1 (blocking) -- the parsing subset can exceed the 60 s snapshot bound without refusal
+
+What is violated:: AC-CX3-6 ("The snapshot limits refuse by name"). Also
+the design's snapshot section: snapshot build 60 s; exceeding a snapshot
+limit refuses the start by name, `snapshot_timeout`. Also the technical
+model's own statement: "the build beyond 60 s ... (`snapshot_timeout`)".
+Where:: `retrieval.py`. `_HEADING`
+(`^(={1,6}|#{1,6})\s+(.+?)\s*#*$`) and `_LINK` (the
+`(?:link|xref):([^\s\[]+)\[` alternative and the Markdown
+`(?<!!)\[[^\]\n]*\]\(` alternative) backtrack, so their cost grows faster
+than the line length. `parse_outline` runs inside `_classified` in
+`_SnapshotBuild.build`. That loop checks the clock only before every 256th
+entry and once after the loop, and never inside a document.
+Reproduction (agent shell, `parse_outline` alone, Python 3.13)::
++
+[cols="3,1,1,1",options="header"]
+|===
+|One line of |5,000 chars |20,000 |40,000
+|`[` repeated |0.07 s |1.06 s |9.53 s
+|`= a`, spaces, `b` |0.23 s |4.18 s |17.8 s
+|`link:` repeated |0.03 s |0.49 s |2.40 s
+|plain `x` |0.00 s |0.00 s |0.00 s
+|===
++
+A single line of 80,000 `[` (78 KiB) took 48.5 s. Two such documents in a
+served root put the build past 60 s. The refusal comes only after both have
+been parsed. A 2 MiB document of this shape would run for hours by
+extrapolation. Repository content at the Hop base may be authored by
+earlier agent Hops, so the input is not trusted. The CX4 ready window
+(75 s) would eventually kill the sidecar. But CX3's own contract is a
+named refusal within the bound, and the core's `start` does not give one.
+Simpler feasible correction:: Make the parsing linear in the document, and
+add a regression test with a crafted document of this shape that builds or
+refuses `snapshot_timeout` within the bound. For example:
++
+* match headings by `^(={1,6}|#{1,6})[ \t]+(.*)$` and strip the trailing
+  `#` and blanks in code;
+* find link candidates with `str.find` for `link:`, `xref:` and `](`, and
+  check the bounded span around each, instead of one backtracking pattern.
++
+A deadline check inside `parse_outline`, for example per line, is a
+possible second guard. It does not replace linear matching, because one
+line can be 2 MiB. No new limit or mechanism is needed.
+
+[[scope-check]]
+== Scope and authority
+
+* All eight changed paths lie inside the Commission's scope. `git_read.py`
+  changes only by G-1. `git_read_server.py`, every adapter, `operator.py`,
+  the prompts, the declarations, the Consumer Config and `.wfc/` are
+  untouched (`git show --stat 8ecdef1f`).
+* No existing test, golden or pin changed. The only test changes are three
+  new files.
+* `retrieval.py` imports only the standard library and `git_read`. It
+  starts no process of its own; every Git call goes through
+  `git_read.run_confined_git`. It opens no socket, writes no call log, reads
+  no file and has no configuration surface. There is also a unit test for
+  this (`test_the_module_starts_no_process_reads_no_file_and_has_no_configuration_surface`).
+* The FTR status and the `_open.adoc` card say "implemented, awaiting its
+  independent reviews". They claim no acceptance. Both also record CX2's
+  accepted review and its merge (`4604e739`), which is true on this line.
+
+[[criteria]]
+== Acceptance criteria
+
+[cols="1,4",options="header"]
+|===
+|Criterion |Assessment
+
+|AC-CX3-1 snapshot equals the host's `ls-tree -r -l` minus exclusions; classes
+|Holds by construction and by test. Entries come from `ls-tree -r -z --full-tree` with `%(objectsize)` at `HOP_BASE`, `--end-of-options` and literal pathspecs (`GIT_LITERAL_PATHSPECS=1` in the runner). They are filtered by `RetrievalGrant.root_serving` and sorted by raw path bytes. The integration test compares the snapshot entry for entry with the host's `git ls-tree -r -l` minus exclusions. It does so in a plain repository, a linked worktree and a `sha256` repository, with magic-looking (`:(glob)*.md`) and option-looking (`-n.txt`) root names. The classes follow the design: `text` within 2 MiB, no NUL in the first 8,000 bytes, strict UTF-8; `oversize`, `binary`, `undecodable`; `symlink` with its link text; `submodule`. They are tested at the size and NUL boundaries.
+
+|AC-CX3-2 tool data on fixtures; deterministic ordering, paging and totals across runs and processes
+|Holds. The ordering uses path bytes, then line. Matching is literal, with `str.casefold`. There is no time or environment input. The unit tests cover each tool's data, complete paging and exact versus capped totals. Determinism is tested in two runs and in a second interpreter process with a different `PYTHONHASHSEED`, with a fake and with the real `bwrap`.
+
+|AC-CX3-3 nothing outside a root or inside an exclusion answered or confirmed; no HIDDEN sub-path named
+|Holds. Excluded entries never enter the snapshot. `_scope` refuses `not_served` from the grant alone, before any lookup, with one message whatever the repository holds. `not_found` is answered only for a served path. `context` names only `excluded_in_view`. Provenance names only roots and the sources quoted. The tests cover `read` and `list` on in-view, hidden, out-of-root and symlink-escape paths, and a search for the hidden file's content. See O3 on what the code split implies.
+
+|AC-CX3-4 symlinks, submodules, binary, oversize, undecodable
+|Holds. Symlinks are listed with their link text and never followed: a path through a symlinked directory is `not_found`, and a symlink root is `invalid_grant`. Gitlinks are listed with `commit` and never opened. Non-text entries are listed but never searched or read (`not_a_text_document`).
+
+|AC-CX3-5 answer ≤ 32,000 UTF-16 code units, message ≤ 4,000; first-record refusal
+|Holds. `_answer` checks the full answer, refuses when even one record does not fit, and otherwise binary-searches the largest record count that fits. Messages pass through `_bounded_message` in the UTF-16 measure. Both are tested, including multi-unit characters.
+
+|AC-CX3-6 snapshot limits refuse by name; fixtures at 40,000 entries and 128 MiB build within the limits; build time reported
+|*Not met (B1).* Entry count, text bytes and Git output are refused as `snapshot_too_large` before content is held. A slow Git process is refused as `snapshot_timeout`. The fixtures at 40,000 entries and at 64 × 2 MiB AsciiDoc build, and their time is printed. One entry or byte more is refused by name. But the 60 s build bound is not enforced against a text document within the per-document limit (B1).
+
+|AC-CX3-7 hostile configuration changes no answer and runs no program; `sha256`; linked worktrees
+|Holds, as far as code reading and the test design can show. The tests reuse the Git read suite's hostile kinds and check for its markers. Attributes, filters, textconv and mailmap give identical answers. `cat-file --batch` is raw: no `--textconv` and no `--filters`.
+
+|AC-CX3-8 G-1 defaults reproduce today's runner exactly
+|Holds. With every keyword at its default, the `Popen` call is unchanged: `stdin=DEVNULL`, and the bounds come from `LIMITS` at call time. `tests/unit/test_git_read_runner_pin.py` pins the argument vector and environment literally, for both entry points. It also tests real processes for `/dev/null` input, the 1 MiB and 2,000-byte bounds, the wall clock read at call time, one-process overrides, and a 3.4 MiB standard-input feed without deadlock.
+|===
+
+[[observations]]
+== Non-blocking observations
+
+O1 G-1's delegation direction:: The plan says "`_run_git` delegates with
+today's defaults". Instead, `run_confined_git` delegates to `_run_git`. The
+existing test `test_the_module_starts_processes_in_exactly_one_place`
+requires `Popen` inside `_run_git`, and the Worker named this deviation.
+The behaviour is identical and the pin covers both entry points. This is
+the simpler way to keep that test unchanged.
+O2 Root-fact listing:: The design names one `ls-tree -r`. The build adds a
+non-recursive `ls-tree` per nesting level of the roots. That listing
+provides the root tree IDs that `context` and provenance must report, and
+it detects an absent or wrong-type root. It is justified and documented.
+O3 `not_served` versus `not_found`:: The design splits the codes this way.
+As a result, probing tells an agent that a name is an excluded sub-path,
+but not whether anything exists there. If the agent compares this with its
+filesystem view, it can tell that the excluded name is hidden. That
+follows from the design's code split, not from this implementation.
+O4 Non-UTF-8 path names:: Paths are decoded with `replace`. An exclusion
+therefore stays conservative: a replaced name cannot match a served name
+it should not. However, two raw names that decode alike would share one
+`_entries` key, so `read` would serve only one of them. This edge does not
+affect AC-CX3-3.
+O5 Test coupling:: `test_retrieval_bwrap.py` imports fixtures from
+`tests.integration.test_git_read_bwrap` and `tests.unit.test_retrieval_core`.
+Reusing the Git suite's hostile fixtures is the right reuse. A shared
+fixture module would decouple the files later.
+O6 Design choices left open:: Several choices are documented in the
+technical model and consistent with the design:
++
+* the per-request compute bound gives a truncated scan with a `null` total,
+  or `output_truncated` when the page is empty, since the design lists no
+  timeout code;
+* an unknown tool is `invalid_arguments`;
+* a missing blob is `missing_object`;
+* only explicit `[[id]]` anchors count;
+* delimited blocks are not recognised.
+
+[[limits]]
+== Limits of this review
+
+I traced the code by hand and ran `parse_outline` timings in the agent
+shell (above). I did not run the test suites. The real-`bwrap` tests cannot
+run in the agent sandbox. The Coordinator's `task-check` is their
+authoritative execution, and AC-CX3-1, -6 and -7 rest on it.
