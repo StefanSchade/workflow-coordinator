@@ -16,18 +16,108 @@ no other document.
 
 WorkItem:: `WI-CX3-001`
 Run:: `RUN-40b40972149349df9597a15400c571be`
-Hop recorded here:: `H002` (broad review)
-Invocation:: `INV-13abb8862c344102bf31fdce7e278307`
-Review base HEAD:: `8ecdef1f7bddcb3888a886eac0bde223015d3d11`
-Under review:: `b35da375..8ecdef1f`: one commit, eight files. These are
-`retrieval.py` (new), `git_read.py` (G-1), three test files
+Hops recorded here:: `H002` (broad review, invocation
+`INV-13abb8862c344102bf31fdce7e278307`, base `8ecdef1f`) and `H005`
+(renewed broad review, invocation `INV-e675feb6770e43ebba7a782684b55e59`,
+base `b2aca6d23af6c297edc5e56e3bb3cbfa8da2ec9a`)
+Under review in `H002`:: `b35da375..8ecdef1f`: one commit, eight files.
+These are `retrieval.py` (new), `git_read.py` (G-1), three test files
 (`tests/unit/test_retrieval_core.py`,
 `tests/unit/test_git_read_runner_pin.py`,
 `tests/integration/test_retrieval_bwrap.py`), the technical model's
 retrieval-core section, the FTR record and its `_open.adoc` card.
+Under review in `H005`:: the whole product `b35da375..b2aca6d2`: the
+eight files above with the correction `71da5189` (`retrieval.py`, its unit
+test, the technical model) and the focused review record `b2aca6d2`.
 Authority:: informative. This is a review record, not a contract. The
-Coordinator owns Finding state. The labels B1 and O1 to O6 below belong to
-this record and are not Finding identifiers.
+Coordinator owns Finding state. The labels B1, O1 to O6 and N1 to N3 below
+belong to this record and are not Finding identifiers.
+
+[[h005]]
+== Verdict -- `H005`, renewed broad review: accept
+
+*Accept. No blocking defect remains.*
+
+B1 is corrected. The Coordinator recorded it resolved as Finding `F001`
+after the focused review (`H004`). I re-checked the correction and the
+whole product against the plan's CX3 section, the design and CS-MD-6 to
+CS-MD-9.
+
+B1 correction, by reading::
++
+* `_heading` replaces `_HEADING` with string methods. `str.isspace` and
+  `str.strip` use the same Unicode whitespace set as `\s`. The result is the
+  same as the pattern's lazy text with `\s*#*$` stripped, including a text
+  of `#` only and a marker of more than six characters.
+* `_links` replaces `_LINK`. The scan starts at `link:`, `xref:` or `[`
+  and calls six `_NextIn` single-character lookups. Each lookup is queried
+  only at positions that never decrease, so each part of the text is
+  scanned once per lookup. A Markdown label whose remainder failed is not
+  examined again, which removes the quadratic case of a run of `[`. Each
+  piece has the same semantics as its alternative: the macro's `]` may lie
+  on a later line, the label stops at `]` or a newline, the `!`
+  look-behind is kept, the optional `\s+"title"` is honoured and matches do
+  not overlap. Mixed-alternative positions cannot both match, so the
+  alternation order does not matter.
+* The remaining patterns (`_ANCHOR`, `_ATTRIBUTE_ENTRY`, `_CONDITIONAL`) are
+  anchored, and each has at most one backtracking run, so their cost is
+  linear in the line.
+* The build checks its clock before classifying each entry. Its overrun is
+  therefore at most one decode and one linear parse of at most 2 MiB, and
+  the start is refused as `snapshot_timeout` (AC-CX3-6). Each Git process
+  keeps `min(60 s, remaining)` as its wall clock.
+* Tests: a seeded differential test compares the new scan with the
+  original two patterns, which the test keeps as an oracle (I compared them
+  with `8ecdef1f`). A child process parses crafted documents (a heading
+  line at 2 MiB, link floods of 256 KiB) and is killed at 30 s. A third
+  test checks that no document is parsed after the bound has passed. The
+  Coordinator's `task-check` passed on this head, and it runs all three.
+
+Whole product::
++
+* AC-CX3-1 to AC-CX3-5, -7 and -8: my `H002` assessment
+  (<<criteria>>) still holds. The correction touches only the parsing
+  subset and the build loop.
+* AC-CX3-6 now holds. The entry, text-byte and Git-output limits refuse as
+  `snapshot_too_large`. The build bound and the per-process wall clock
+  refuse as `snapshot_timeout`. Fixtures at 40,000 entries and at 64 × 2 MiB
+  build within the bounds, report their build time, and one entry or one
+  byte more is refused.
+* AC-CX3-3 re-traced:
+** `_scope` refuses `not_served` from the grant alone, before any lookup.
+** `_document` scopes the path before it looks the path up.
+** Excluded entries never enter the snapshot. `context` names only
+   `excluded_in_view`.
+** Decoding raw paths with `replace` keeps every raw path below an
+   exclusion below that exclusion, because the exclusion's bytes are valid
+   UTF-8 and end at a `/` or at the end of the name.
+* G-1: `git_read.py` is unchanged since `8ecdef1f`. No existing test,
+  golden or pin changed. The only files changed outside the three new test
+  files are `git_read.py`, the technical model, the FTR record and
+  `_open.adoc`, and all are in the Commission's scope. Nothing under
+  `.wfc/`, no adapter, `operator.py` or `git_read_server.py` changed.
+* The technical model's statements on the per-entry clock check and the
+  linear scan match the code.
+
+[[h005-observations]]
+=== Non-blocking observations (`H005`)
+
+N1 Shape of the link scan:: Six `_NextIn` instances and the failed-label
+memo are more intricate than one pattern. Matching with patterns, though,
+is what made B1 possible, and the differential test pins the semantics. I
+see no materially simpler linear form with the same results, so this does
+not block.
+N2 Crafted sizes:: The link-flood documents in the crafted-document test
+are 256 KiB, not 2 MiB. The test shows linearity only because the
+backtracking patterns already exceed the child's bound at those sizes.
+Linearity at 2 MiB rests on the argument above.
+N3 O1 to O6 of `H002`:: They still stand, unchanged.
+
+Limits of `H005`:: I could not run the parser, the tests or the suites.
+The review shell refused every Python invocation, and no approval surface
+exists. This verdict rests on code reading and on the Coordinator's
+`lint`, `docs-render` and `task-check`, all of which passed at
+`b2aca6d2`.
 
 [[h002]]
 == Verdict -- `H002`, broad review: changes required
