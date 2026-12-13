@@ -318,14 +318,24 @@ def _validated_roots(roots: object) -> tuple[ServedRoot, ...]:
 # A fixed subset of the K1 catalog rules (`scripts/wfc_doc_catalog.py`),
 # re-implemented: headings, the title as the first level-1 heading, and
 # local links as written. No include is expanded and no attribute resolved.
-_HEADING = re.compile(r'^(={1,6}|#{1,6})\s+(.+?)\s*#*$')
+# The parse runs inside the snapshot build, whose time is bounded, so
+# headings and links are scanned in time linear in the text, never with a
+# backtracking pattern over a line or the document.
 _ATTRIBUTE_ENTRY = re.compile(r'^:([\w-]+):\s*(.*)$')
 _CONDITIONAL = re.compile(r'^(?:ifn?def|endif)::')
-_LINK = re.compile(
-    r'(?:link|xref):([^\s\[]+)\[[^\]]*\]|(?<!!)\[[^\]\n]*\]\(([^\s)]+)(?:\s+"[^"\n]*")?\)')
 # An AsciiDoc block anchor, ``[[id]]`` or ``[[id,reference text]]``; it names
 # the heading that directly follows it.
 _ANCHOR = re.compile(r'^\[\[([^\[\],\s]+)(?:,[^\]]*)?\]\]$')
+# Where a link may start: a ``link:`` or ``xref:`` macro, or a Markdown ``[``.
+_LINK_START = re.compile(r'(?:link|xref):|\[')
+# The single-character classes the link scan looks for.
+_SPACE_OR_BRACKET = re.compile(r'[\s\[]')
+_CLOSING_BRACKET = re.compile(r'\]')
+_BRACKET_OR_NEWLINE = re.compile(r'[\]\n]')
+_SPACE_OR_PARENTHESIS = re.compile(r'[\s)]')
+_NOT_SPACE = re.compile(r'\S')
+_QUOTE_OR_NEWLINE = re.compile(r'["\n]')
+_MACRO_PREFIX = len('link:')
 
 
 @dataclass(frozen=True)
@@ -387,22 +397,121 @@ def parse_outline(text: str) -> Outline:
                 or stripped.startswith(('[[', 'anchor:', '//'))):
             anchor = None
             continue
-        heading = _HEADING.match(stripped)
+        heading = _heading(stripped)
         if heading:
-            marker, value = heading.groups()
-            if len(marker) == 1 and title is None:
+            level, value = heading
+            if level == 1 and title is None:
                 title = value
-            headings.append(Heading(len(marker), value, anchor, number))
+            headings.append(Heading(level, value, anchor, number))
         anchor = None
     links = []
     line, scanned = 1, 0
-    for match in _LINK.finditer(text):
-        target = match.group(1) or match.group(2)
-        line += text.count('\n', scanned, match.start())
-        scanned = match.start()
+    for start, target in _links(text):
+        line += text.count('\n', scanned, start)
+        scanned = start
         if _local_link(target):
             links.append(Link(target, line))
     return Outline(title, tuple(headings), tuple(links))
+
+
+def _heading(stripped: str) -> tuple[int, str] | None:
+    """The level and text of a heading line, read stripped: a marker of one
+    to six ``=`` or ``#``, whitespace, and the text without its trailing
+    ``#`` and the whitespace before them (a text of ``#`` only is ``#``).
+    Otherwise None."""
+    marker = stripped[:1]
+    if marker not in ('=', '#'):
+        return None
+    rest = stripped.lstrip(marker)
+    level = len(stripped) - len(rest)
+    if level > 6 or not rest[:1].isspace():
+        return None
+    return level, rest.lstrip().rstrip('#').rstrip() or '#'
+
+
+class _NextIn:
+    """The first position at or after ``position`` whose character matches a
+    one-character pattern, or the text's length. The last answer is reused
+    while it still holds, so queries at positions that never decrease scan
+    each part of the text once."""
+
+    def __init__(self, text: str, pattern: re.Pattern[str]) -> None:
+        self.text = text
+        self.pattern = pattern
+        self.asked = 0
+        self.found = -1
+
+    def __call__(self, position: int) -> int:
+        if not self.asked <= position <= self.found:
+            match = self.pattern.search(self.text, position)
+            self.asked = position
+            self.found = match.start() if match else len(self.text)
+        return self.found
+
+
+def _links(text: str) -> Iterator[tuple[int, str]]:
+    """The start and target of each link, left to right, without overlap: a
+    macro ``link:`` or ``xref:``, a target of characters other than
+    whitespace and ``[``, then ``[`` and text up to the next ``]``; or a
+    Markdown ``[`` not after ``!``, text without ``]`` or a newline, ``](``,
+    a target of characters other than whitespace and ``)``, an optional
+    whitespace and ``"title"`` without a newline, and ``)``.
+
+    Every position the scan asks about grows with the start, and a Markdown
+    label whose remainder failed is not read again, so the scan is linear in
+    the text."""
+    size = len(text)
+    macro_target_end = _NextIn(text, _SPACE_OR_BRACKET)
+    macro_end = _NextIn(text, _CLOSING_BRACKET)
+    label_end = _NextIn(text, _BRACKET_OR_NEWLINE)
+    target_end = _NextIn(text, _SPACE_OR_PARENTHESIS)
+    title_start = _NextIn(text, _NOT_SPACE)
+    title_end = _NextIn(text, _QUOTE_OR_NEWLINE)
+    failed_label = -1
+    position = 0
+    while (candidate := _LINK_START.search(text, position)) is not None:
+        start = candidate.start()
+        found: tuple[str, int] | None = None
+        if text[start] != '[':
+            begin = start + _MACRO_PREFIX
+            stop = macro_target_end(begin)
+            if begin < stop < size and text[stop] == '[':
+                close = macro_end(stop + 1)
+                if close < size:
+                    found = text[begin:stop], close + 1
+        elif not (start and text[start - 1] == '!'):
+            close = label_end(start + 1)
+            if close != failed_label:
+                found = _markdown_rest(text, close, target_end, title_start, title_end)
+                if found is None:
+                    failed_label = close
+        if found is None:
+            position = start + 1
+        else:
+            yield start, found[0]
+            position = found[1]
+
+
+def _markdown_rest(text: str, close: int, target_end: _NextIn, title_start: _NextIn,
+                   title_end: _NextIn) -> tuple[str, int] | None:
+    """The target and end of a Markdown link whose label ends at ``close``,
+    or None."""
+    size = len(text)
+    if not (close + 1 < size and text[close] == ']' and text[close + 1] == '('):
+        return None
+    begin = close + 2
+    stop = target_end(begin)
+    if not begin < stop < size:
+        return None
+    if text[stop] == ')':
+        return text[begin:stop], stop + 1
+    quote = title_start(stop)
+    if not (quote < size and text[quote] == '"'):
+        return None
+    end = title_end(quote + 1)
+    if end + 1 < size and text[end] == '"' and text[end + 1] == ')':
+        return text[begin:stop], end + 2
+    return None
 
 
 def _lines(text: str) -> list[str]:
@@ -547,9 +656,10 @@ class _SnapshotBuild:
                                                             f'candidates, more than {LIMITS.snapshot_text_bytes}')
         contents = self.contents(sorted({entry.object_id for entry in wanted}))
         classified = []
-        for index, entry in enumerate(entries):
-            if index % _TIME_CHECK_INTERVAL == 0:
-                self.check_time()
+        for entry in entries:
+            # Before every entry: classifying one may decode and parse a
+            # document of up to the per-document limit.
+            self.check_time()
             classified.append(_classified(entry, contents.get(entry.object_id)))
         self.check_time()
         return Snapshot(tuple(roots), tuple(classified), read_bytes, self.peak, self.clock() - self.began)

@@ -20,6 +20,8 @@ from dataclasses import FrozenInstanceError, replace
 import json
 import os
 from pathlib import Path
+import random
+import re
 import subprocess
 import sys
 import unicodedata
@@ -362,6 +364,53 @@ def test_the_outline_skips_attribute_comment_and_conditional_lines_and_needs_a_s
     assert retrieval.parse_outline('[[a]]\ntext\n== H\n').headings[0].anchor is None
 
 
+# The patterns the linear scan replaces, kept here as the oracle of what a
+# heading and a link are: they backtrack super-linearly on crafted lines.
+REFERENCE_HEADING = re.compile(r'^(={1,6}|#{1,6})\s+(.+?)\s*#*$')
+REFERENCE_LINK = re.compile(
+    r'(?:link|xref):([^\s\[]+)\[[^\]]*\]|(?<!!)\[[^\]\n]*\]\(([^\s)]+)(?:\s+"[^"\n]*")?\)')
+
+
+def test_the_linear_heading_and_link_scan_agrees_with_the_reference_patterns():
+    pieces = ['[', ']', '(', ')', '!', '"', ' ', '\n', '\t', '\u00a0', 'a', 'link:', 'xref:', 'l', ':', '=', '#']
+    heading_pieces = ['=', '#', ' ', '\t', '\u2003', 'a', '#', '=']
+    generator = random.Random(20261213)
+    for _ in range(20_000):
+        text = ''.join(generator.choice(pieces) for _ in range(generator.randint(0, 18)))
+        expected = [(match.start(), match.group(1) or match.group(2)) for match in REFERENCE_LINK.finditer(text)]
+        assert list(retrieval._links(text)) == expected, repr(text)
+        line = ''.join(generator.choice(heading_pieces) for _ in range(generator.randint(0, 12))).strip()
+        match = REFERENCE_HEADING.match(line)
+        assert retrieval._heading(line) == (match and (len(match.group(1)), match.group(2))), repr(line)
+
+
+CRAFTED_PARSE = r'''
+from workflow_coordinator import retrieval
+limit = retrieval.LIMITS.document_bytes
+size = limit // 8
+documents = [
+    '= a' + ' ' * (limit - 4) + 'b', '## x' + '\t' * (limit - 6) + 'y#', '[' * size, '!' + '[' * (size - 1),
+    'link:' * (size // 5), 'xref:a[' * (size // 7), '[' * (size // 2) + '](' + 'a' * (size // 2 - 2),
+    '[](' * (size // 3), '[](a "' * (size // 6), '[x](a  "b\n' * (size // 10),
+]
+for document in documents:
+    assert len(document.encode()) <= limit
+    retrieval.parse_outline(document)
+'''
+
+
+def test_crafted_documents_parse_in_linear_time():
+    # A heading line at the per-document limit and link floods of 256 KiB:
+    # the backtracking patterns the scan replaces take minutes to hours on
+    # each (one line of 80,000 '[' took 48 s), the scan well under a second.
+    # The child is killed at half the snapshot bound.
+    source = Path(retrieval.__file__).resolve().parents[1]
+    environment = {**os.environ, 'PYTHONPATH': str(source), 'PYTHONDONTWRITEBYTECODE': '1'}
+    child = subprocess.run([sys.executable, '-B', '-c', CRAFTED_PARSE], env=environment, capture_output=True,
+                           text=True, check=False, timeout=LIMITS.snapshot_seconds / 2)
+    assert child.returncode == 0, child.stderr
+
+
 # -- G-0 and the snapshot ------------------------------------------------------
 
 def test_the_start_runs_the_git_read_start_checks(tmp_path, monkeypatch):
@@ -498,6 +547,26 @@ def test_the_snapshot_time_limit_refuses_by_name(tmp_path, monkeypatch):
     with pytest.raises(RetrievalStartRefused) as refused:
         retrieval.start(grant, clock=SteppingClock(LIMITS.snapshot_seconds / 2))
     assert refused.value.code == retrieval.SNAPSHOT_TIMEOUT
+
+
+def test_the_snapshot_build_looks_at_the_clock_before_every_document(tmp_path, monkeypatch):
+    install_fake_bwrap(tmp_path, monkeypatch)
+    grant = grant_for(reference(tmp_path))
+    now = [1_000.0]
+    parsed = []
+    original = retrieval.parse_outline
+
+    def slow_parse(text):
+        parsed.append(text)
+        now[0] += LIMITS.snapshot_seconds + 1
+        return original(text)
+
+    monkeypatch.setattr(retrieval, 'parse_outline', slow_parse)
+    with pytest.raises(RetrievalStartRefused) as refused:
+        retrieval.start(grant, clock=lambda: now[0])
+    assert refused.value.code == retrieval.SNAPSHOT_TIMEOUT
+    # the first document past the bound refuses the start; no further one is parsed
+    assert len(parsed) == 1
 
 
 def test_a_slow_snapshot_git_is_a_snapshot_timeout(tmp_path, monkeypatch):
