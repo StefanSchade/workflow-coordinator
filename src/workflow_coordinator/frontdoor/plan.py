@@ -26,7 +26,11 @@ dispatch re-derives its grant.
 A Commission's optional ``context_view`` (CX2 of FTR-WFC-CONTEXT-SCULPTING)
 is shown per phase and judged at the current checkout by
 ``context_view_report``, and any refusal is named (exit 2); ``wfc run``'s
-authorization ritual prints and refuses the same before authorization. The
+authorization ritual prints and refuses the same before authorization. A
+phase with a ``retrievable`` path shows its active retrieval capability
+(CX4); its host prerequisites are checked and the snapshot of its served
+roots at ``HEAD`` is built in memory through the confined Git runner, so an
+unmet prerequisite or an over-large view is refused before authorization. The
 plan flags declare no ``context_view``: the key is written in the Consumer
 Request YAML that ``wfc run --request`` reads, so a preview built from flags
 carries none and prints no such line.
@@ -59,12 +63,13 @@ from ..execution_launcher import (
     BUBBLEWRAP, CREATE_FILE, ScopeEntry, apply_context_view, classify_writable_scope, effective_context_view,
 )
 from .. import git_read
+from .. import retrieval
 from ..model import ContextView, ContextViewRefusal, ViewDeclaration, ViewState
 from ..serialization import workflow_profile_from_yaml
 from ..git_facts import GitPreflightError, repository_head, repository_identity
 from ..operator import (
-    GIT_READ_PREREQUISITES, GitReadPrerequisiteError, OperatorPreflightError, check_git_read_prerequisites,
-    git_read_common_dir,
+    GIT_READ_PREREQUISITES, RETRIEVAL_PREREQUISITES, GitReadPrerequisiteError, OperatorPreflightError,
+    check_git_read_prerequisites, git_read_common_dir, retrieval_snapshot_refusal,
 )
 from ..resource_plan import DevelopmentEnvironment
 from .config import (
@@ -389,6 +394,8 @@ def _render_view(view: ContextView, entries: tuple[ScopeEntry, ...] | None) -> s
         if declared:
             parts.append(f"{state.value} " + ", ".join(_shown_declaration(item) for item in declared))
     exceptions = _view_exceptions(view, entries)
+    if view.retrieval_active:
+        parts.append(f"retrieval: active (tools: {', '.join(retrieval.TOOLS)})")
     if exceptions:
         parts.append("exceptions: " + ", ".join(f"{path} ({label})" for path, label in exceptions))
     if entries is None:
@@ -399,12 +406,44 @@ def _render_view(view: ContextView, entries: tuple[ScopeEntry, ...] | None) -> s
     return "; ".join(parts)
 
 
+# The line shown whenever some phase has the retrieval capability active
+# (CX4): its prerequisites, named as the capability's, not WFC's.
+RETRIEVAL_PREREQUISITES_LINE = (
+    "retrieval prerequisites (of the activated capability, not of WFC): " + ", ".join(RETRIEVAL_PREREQUISITES))
+
+
+def retrieval_refusal(repository: Path, views: list[ContextView]) -> str | None:
+    """The named refusal of the retrieval capability of ``views`` (the
+    phases whose effective view has a retrievable root), or ``None``: first
+    its host prerequisites (`operator.check_git_read_prerequisites`, the
+    same three), then, per distinct set of served roots, the snapshot at
+    ``HEAD`` (`operator.retrieval_snapshot_refusal`). Nothing is checked
+    without such a phase."""
+    if not views:
+        return None
+    try:
+        check_git_read_prerequisites(git_read_common_dir(repository), capability="the retrieval capability")
+    except (GitReadPrerequisiteError, OperatorPreflightError) as error:
+        return f"retrieval refused: {error}"
+    checked: dict[tuple, str | None] = {}
+    for view in views:
+        if view.retrievable not in checked:
+            checked[view.retrievable] = retrieval_snapshot_refusal(repository, view)
+        refused = checked[view.retrievable]
+        if refused is not None:
+            return f"retrieval refused for phase {view.phase}: the snapshot of its served roots at HEAD: {refused}"
+    return None
+
+
 def context_view_report(repository: Path, compiled: CompiledCommission, configuration) -> ContextViewReport | None:
-    """Read-only (``lstat`` only); ``None`` when no phase of the compiled
-    profile declares a ``context_view``, so a Commission without the key is
-    previewed exactly as before. Uses the launcher's own classification and
-    `model.effective_view` at admission, so ``wfc plan``, ``wfc run``'s
-    authorization and every dispatch apply the same rules."""
+    """``None`` when no phase of the compiled profile declares a
+    ``context_view``, so a Commission without the key is previewed exactly as
+    before. Uses the launcher's own classification and `model.effective_view`
+    at admission, so ``wfc plan``, ``wfc run``'s authorization and every
+    dispatch apply the same rules. Reads the checkout with ``lstat`` only;
+    where some phase has a retrievable root, `retrieval_refusal` also checks
+    the capability's prerequisites and builds the snapshot in memory through
+    the confined Git runner -- nothing is written."""
     profile = workflow_profile_from_yaml(compiled.texts[compiled.paths["profile"]])
     if not any(phase.context_view for phase in profile.phases.values()):
         return None
@@ -412,6 +451,7 @@ def context_view_report(repository: Path, compiled: CompiledCommission, configur
     artifacts = compiled.request.durable_artifacts
     lines: list[str] = []
     refusal: str | None = None
+    retrieving: list[ContextView] = []
     for phase_key in sorted(profile.phases, key=lambda key: (key != initial, key)):
         phase = profile.phases[phase_key]
         if not phase.context_view:
@@ -436,6 +476,12 @@ def context_view_report(repository: Path, compiled: CompiledCommission, configur
                 refusal = f"context_view refused: {error}"
             continue
         lines.append(f"  {phase_key}: {_render_view(view, entries)}")
+        if view.retrieval_active:
+            retrieving.append(view)
+    if retrieving:
+        lines.append(RETRIEVAL_PREREQUISITES_LINE)
+        if refusal is None:
+            refusal = retrieval_refusal(repository, retrieving)
     if refusal is None and any(item.state is ViewState.HIDDEN
                                for phase in profile.phases.values() for item in phase.context_view):
         lines.append(HIDDEN_GUARANTEE)

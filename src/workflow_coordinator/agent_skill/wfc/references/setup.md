@@ -249,9 +249,9 @@ never in the checkout or shared: one pointing at another breaks its task-check.
 
 ## Development resources: `development_environment`
 
-This optional key of `.wfc/config.yaml` lets Hops run the repository's own build, test and
+This optional `.wfc/config.yaml` key lets Hops run the repository's own build, test and
 analysis tools: read-only toolchains and stores whose paths come from launch-environment
-variables (normally the hook's), `shared` selectors that must equal the launch environment,
+variables, `shared` selectors that must equal the launch environment,
 and `agent_only` cache locations in each invocation's fresh work area (`{work}`). It is the
 maintainer's decision: propose, never add, and name its obligations: `agent_only` values are
 pure locations, no tool reads store-selecting configuration from outside the declared store or
@@ -260,7 +260,8 @@ phase; `wfc run` checks each resolved path, `shared` value and `PATH` prefix aga
 shell, refusing a mismatch before authorization -- source `launch-env.sh` and retry, never
 change the config to pass. Gates run on the host; agent runs are never evidence. Likewise
 `git_read` gives declared `bubblewrap` phases read-only Git history tools, no worktree state;
-`git_read_not_initialized` means the provider never listed them.
+`git_read_not_initialized` means the provider never listed them; likewise
+`retrieval_not_initialized` for `retrievable` paths.
 
 ## Consumer operator notes: `docs/operator-notes.md`
 

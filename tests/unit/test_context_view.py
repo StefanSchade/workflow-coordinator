@@ -34,7 +34,7 @@ from workflow_coordinator.frontdoor.request import consumer_request_from_yaml
 from workflow_coordinator.frontdoor.verify import verify_commission
 from workflow_coordinator.model import (
     CONTEXT_VIEW_REQUIRES_BUBBLEWRAP, DUPLICATE_VIEW_PATH, HIDDEN_PATH_READABLE_THROUGH_GIT_READ,
-    RETRIEVABLE_NOT_AVAILABLE, VIEW_DECLARATION_INSIDE_WRITE_GRANT, VIEW_PATH_ABSENT, VIEW_PATH_NOT_SUPPORTED,
+    VIEW_DECLARATION_INSIDE_WRITE_GRANT, VIEW_PATH_ABSENT, VIEW_PATH_NOT_SUPPORTED,
     ContextView, ContextViewRefusal, ViewDeclaration, ViewPathFact, ViewPathKind, ViewState, ViewWriteSet,
     effective_view,
 )
@@ -287,7 +287,11 @@ phases:
     ([ViewDeclaration("docs", HIDDEN), ViewDeclaration("docs", VISIBLE)], {}, DUPLICATE_VIEW_PATH, "docs"),
     ([ViewDeclaration("docs", RETRIEVABLE), ViewDeclaration("docs/x", HIDDEN)], {"git_read": True},
      HIDDEN_PATH_READABLE_THROUGH_GIT_READ, "docs/x"),
-    ([ViewDeclaration("docs", RETRIEVABLE)], {}, RETRIEVABLE_NOT_AVAILABLE, "docs"),
+    # CX4 removed `retrievable_not_available`: a retrievable path is served
+    # (`test_retrieval_integration.py`); its other refusals stay.
+    ([ViewDeclaration("docs", RETRIEVABLE)], {"facts": {"docs": ABSENT}}, VIEW_PATH_ABSENT, "docs"),
+    ([ViewDeclaration("docs", RETRIEVABLE)], {"write_set": ViewWriteSet(directories=("docs",))},
+     VIEW_DECLARATION_INSIDE_WRITE_GRANT, "docs"),
     ([ViewDeclaration("docs", HIDDEN)], {"facts": {"docs": ABSENT}}, VIEW_PATH_ABSENT, "docs"),
     ([ViewDeclaration("docs", HIDDEN)],
      {"facts": {"docs": ViewPathFact(ViewPathKind.UNSUPPORTED, "the path is or passes through a symlink (docs)")}},
@@ -685,8 +689,8 @@ def test_the_plan_shows_each_phases_view_its_exceptions_and_the_guarantee(reposi
     (A2_VIEW, config_text(), CONTEXT_VIEW_REQUIRES_BUBBLEWRAP, "docs/reviews", "broad_review"),
     (A2_VIEW, _BUBBLEWRAP + "git_read: {phases: [focused_review]}\n", HIDDEN_PATH_READABLE_THROUGH_GIT_READ,
      "docs/reviews", "focused_review"),
-    ("context_view:\n  - {path: docs, state: retrievable, phases: [correct]}\n", _BUBBLEWRAP,
-     RETRIEVABLE_NOT_AVAILABLE, "docs", "correct"),
+    ("context_view:\n  - {path: docs/absent, state: retrievable, phases: [correct]}\n", _BUBBLEWRAP,
+     VIEW_PATH_ABSENT, "docs/absent", "correct"),
     ("context_view:\n  - {path: docs/absent, state: hidden}\n", _BUBBLEWRAP, VIEW_PATH_ABSENT, "docs/absent",
      "implement"),
     ("context_view:\n  - {path: src, state: hidden, phases: [implement]}\n", _BUBBLEWRAP,

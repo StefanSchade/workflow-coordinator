@@ -179,11 +179,14 @@ by hand, or into the file `wfc request` emitted (which then no longer
 matches the digest `wfc plan` printed). It takes effect only under
 `boundary: bubblewrap` and never changes what a phase may write
 (link:{operator-docs}/backlog/FTR-WFC-CONTEXT-SCULPTING.adoc[FTR-WFC-CONTEXT-SCULPTING],
-slice CX2).
+slices CX2 and CX4).
 
 [source,yaml]
 ----
 context_view:
+  - path: docs/cold_storage
+    state: retrievable
+    reason: inactive provenance, retrieved when a question needs it
   - path: docs/reviews
     state: hidden
     phases: [broad_review, focused_review]
@@ -206,8 +209,10 @@ regular file or a real directory reached without a symlink.
 |`state`
 |Required. `hidden`, `visible` or `retrievable`. There is no `editable`:
 write access comes only from `scope` and `durable_artifacts`. `retrievable`
-is validated and shown, but refused (`retrievable_not_available`) until a
-Runtime serves it through its retrieval sidecar.
+removes the path from the view like `hidden`, and the phase's retrieval
+sidecar serves its committed content on demand
+(link:{operator-docs}/operator_manual/ch03_running/03_development_execution.adoc#retrieval-capability[the
+retrieval capability]).
 
 |`phases`
 |Optional non-empty list of executing phases of the program; without it,
@@ -224,10 +229,10 @@ refused (`duplicate_view_path`), whatever the states.
 
 *Resolution, per phase.* A path takes the state of the longest declared
 path that equals it or contains it; with none it is visible. The order of
-the entries does not matter. `hidden` removes the path from the view: a
-hidden file's name is absent from its directory, and a hidden directory
-remains as a read-only directory that lists only what is visible inside it.
-A `visible` entry inside a hidden directory is an exception. Every write
+the entries does not matter. `hidden` and `retrievable` remove the path from
+the view: such a file's name is absent from its directory, and such a
+directory remains as a read-only directory that lists only what is visible
+inside it. A `visible` entry inside one is an exception. Every write
 grant of the phase stays visible and writable at exactly its extent -- a
 file, a file to create, a granted directory -- and its siblings keep their
 declared state; a hidden directory is never unmasked as a whole because a
@@ -238,7 +243,8 @@ declaration.
 
 *A new durable artifact in a hidden directory.* A phase's own durable
 artifact that does not exist yet is normally granted as its directory,
-writable. When that directory is hidden or holds a hidden path, the artifact
+writable. When that directory is hidden or retrievable, or holds such a
+path, the artifact
 is granted instead as a creation grant for exactly that file: a reviewer
 writes its new review without the earlier reviews becoming visible or
 writable (decided by the maintainer on 2026-12-13,
@@ -249,13 +255,17 @@ trusted commit are unchanged.
 
 *Where it is checked.* `wfc run` prints the view per phase in its
 authorization lines, under `context_view by phase (Commission; enforced
-under bubblewrap):`, with the exceptions each phase's write grants make, and
-refuses before authorization, by name with the path and the phase: a
-`direct` Run (`context_view_requires_bubblewrap`), a `hidden` path in a phase
-whose `git_read` is active (`hidden_path_readable_through_git_read`), a
-`retrievable` path, a path that does not exist (`view_path_absent`) or is a
-symlink or special file (`view_path_not_supported`), and the write-grant
-overlap above. Every dispatch computes its phase's view again against the
+under bubblewrap):`, with the exceptions each phase's write grants make and,
+for a phase with a `retrievable` path, `retrieval: active` with its tools and
+the capability's prerequisites, and refuses before authorization, by name
+with the path and the phase: a `direct` Run
+(`context_view_requires_bubblewrap`), a `hidden` path in a phase whose
+`git_read` is active (`hidden_path_readable_through_git_read`), a path that
+does not exist (`view_path_absent`) or is a symlink or special file
+(`view_path_not_supported`), the write-grant overlap above, and, with a
+`retrievable` path, an unmet prerequisite of the retrieval capability or an
+over-large set of served paths (`retrieval refused ...`). Every dispatch
+computes its phase's view again against the
 Hop's checkout and records it in the Run's `context-view.json`; a path an
 earlier Hop removed is recorded as absent and has no effect. The refusals
 and their remedies are in
