@@ -21,7 +21,10 @@ silent direct launch.
 against the checkout (existing file, existing directory, file to create,
 absent declared durable artifact); `derive_boundary_grant` builds the grant
 from it, and the Front Door uses it read-only to report and refuse an
-unconstructible boundary before a Run is admitted.
+unconstructible boundary before a Run is admitted. `effective_context_view`
+reads a phase's declared ``context_view`` paths against the same checkout and
+computes its effective view (`model.effective_view`, CX2 of
+FTR-WFC-CONTEXT-SCULPTING), which `derive_boundary_grant` then applies.
 
 `plan_artifact_directories`/`prepare_artifact_directories` are the trusted
 pre-dispatch preparation of the *parent directories* of the executing
@@ -70,6 +73,7 @@ from typing import TYPE_CHECKING, Mapping, Sequence
 
 from . import execution_boundary
 from .execution_boundary import BoundaryConfigurationError, Mount, MountMode
+from .model import ContextView, ViewDeclaration, ViewPathFact, ViewPathKind, ViewWriteSet, effective_view
 
 if TYPE_CHECKING:
     # `resource_plan` imports this module at run time; the annotation alone
@@ -119,8 +123,8 @@ class BoundaryGrant:
     FTR-WFC-CONTEXT-SCULPTING), repository-relative: the paths removed from
     the view and the visible exceptions inside them
     (`execution_boundary.validate`, ``non_visible`` and
-    ``visible_exceptions``). Empty by default; nothing sets them yet, and
-    `derive_boundary_grant` leaves them empty.
+    ``visible_exceptions``). Empty by default; `derive_boundary_grant` fills
+    them from the phase's effective view (CX2), under ``bubblewrap`` only.
     """
 
     mode: str
@@ -434,6 +438,112 @@ def classify_writable_scope(
     return tuple(_classify_scope_entry(repository, entry, known_artifacts, every_entry) for entry in normalized)
 
 
+def view_path_facts(repository: Path, paths: Sequence[str]) -> dict[str, ViewPathFact]:
+    """What each declared ``context_view`` path is in the checkout (CX2 of
+    FTR-WFC-CONTEXT-SCULPTING), read-only: walked down from the repository
+    with ``lstat``, never following a symlink -- a regular file, a real
+    directory, absent, or unsupported (a symlink on the way, or neither a
+    regular file nor a directory). The same reading `execution_boundary`
+    applies to a restricted view's paths."""
+    facts: dict[str, ViewPathFact] = {}
+    for path in paths:
+        cursor = repository
+        parts = PurePosixPath(path).parts
+        fact = ViewPathFact(ViewPathKind.ABSENT)
+        for index, name in enumerate(parts):
+            cursor = cursor / name
+            try:
+                info = os.lstat(cursor)
+            except FileNotFoundError:
+                fact = ViewPathFact(ViewPathKind.ABSENT)
+                break
+            except OSError as error:
+                fact = ViewPathFact(ViewPathKind.UNSUPPORTED, f"the path cannot be inspected: {error}")
+                break
+            shown = cursor.relative_to(repository).as_posix()
+            if stat.S_ISLNK(info.st_mode):
+                fact = ViewPathFact(ViewPathKind.UNSUPPORTED, f"the path is or passes through a symlink ({shown})")
+                break
+            if index == len(parts) - 1:
+                if stat.S_ISDIR(info.st_mode):
+                    fact = ViewPathFact(ViewPathKind.DIRECTORY)
+                elif stat.S_ISREG(info.st_mode):
+                    fact = ViewPathFact(ViewPathKind.FILE)
+                else:
+                    fact = ViewPathFact(
+                        ViewPathKind.UNSUPPORTED, "the path is neither a regular file nor a directory")
+            elif not stat.S_ISDIR(info.st_mode):
+                fact = ViewPathFact(ViewPathKind.UNSUPPORTED, f"the path lies below {shown!r}, which is not a directory")
+                break
+        facts[path] = fact
+    return facts
+
+
+def view_write_set(entries: Sequence[ScopeEntry]) -> ViewWriteSet:
+    """The classified write set as the effective view reads it."""
+    return ViewWriteSet(
+        files=tuple(entry.granted for entry in entries if entry.kind == EXISTING_FILE),
+        directories=tuple(entry.granted for entry in entries if entry.kind == EXISTING_DIRECTORY),
+        creations=tuple(entry.granted for entry in entries if entry.kind == CREATE_FILE),
+        artifact_directories=tuple(
+            (entry.entry, entry.granted) for entry in entries if entry.kind == DURABLE_ARTIFACT_DIRECTORY),
+    )
+
+
+def effective_context_view(
+    *,
+    phase: str,
+    declarations: Sequence[ViewDeclaration],
+    repository: Path,
+    scope_entries: Sequence[ScopeEntry] | None,
+    boundary: str,
+    git_read_active: bool,
+    admission: bool,
+) -> ContextView:
+    """`model.effective_view` for one phase against the checkout as it is
+    now: reads the declared paths' facts (``lstat`` only) and takes the
+    phase's classified writable scope (``scope_entries``, ``None`` where it is
+    not classifiable at the current checkout; see `effective_view`). Without
+    declarations nothing is read. Raises `model.ContextViewRefusal`."""
+    if not declarations:
+        return ContextView(phase)
+    facts = (
+        view_path_facts(repository, sorted({declaration.path for declaration in declarations}))
+        if boundary == BUBBLEWRAP else {}
+    )
+    return effective_view(
+        phase, tuple(declarations), path_facts=facts,
+        write_set=None if scope_entries is None else view_write_set(scope_entries),
+        boundary=boundary, git_read_active=git_read_active, admission=admission,
+    )
+
+
+def apply_context_view(entries: Sequence[ScopeEntry], view: ContextView | None) -> tuple[ScopeEntry, ...]:
+    """The classified entries with the view's one grant-shape effect applied
+    (CS-ESC-1 (a), decided 2026-12-13): each absent durable artifact named in
+    ``view.artifact_creations`` becomes a creation grant for exactly that
+    file instead of its directory grant. Every other entry is returned
+    unchanged; a named artifact that is not classified as an absent durable
+    artifact here is refused, since the view was computed for another
+    constellation."""
+    if view is None or not view.artifact_creations:
+        return tuple(entries)
+    pending = set(view.artifact_creations)
+    applied: list[ScopeEntry] = []
+    for entry in entries:
+        if entry.kind == DURABLE_ARTIFACT_DIRECTORY and entry.entry in pending:
+            pending.discard(entry.entry)
+            missing = len(PurePosixPath(entry.entry).parts) - 1 - len(PurePosixPath(entry.granted).parts)
+            applied.append(ScopeEntry(entry.entry, CREATE_FILE, entry.entry, missing_directories=missing))
+        else:
+            applied.append(entry)
+    if pending:
+        raise BoundaryConfigurationError(
+            "the context view names durable artifacts that are not absent declared artifacts of this phase "
+            f"at the current checkout: {', '.join(sorted(pending))}")
+    return tuple(applied)
+
+
 class ArtifactDirectoryPreparationError(BoundaryConfigurationError):
     """Named, fail-closed refusal from the trusted pre-dispatch preparation of
     a declared durable artifact's parent directories: the artifact path is not
@@ -628,6 +738,7 @@ def derive_boundary_grant(
     external_scratch: Path | None = None,
     tmp_size_bytes: int = execution_boundary.DEFAULT_TMP_SIZE_BYTES,
     readable_resource_paths: Sequence[Path] = (),
+    context_view: ContextView | None = None,
 ) -> BoundaryGrant:
     """The one function both construction sites (`operator.py`'s per-Hop
     dispatch frame and `slice4.run_real_one_hop`'s default construction)
@@ -652,12 +763,26 @@ def derive_boundary_grant(
     ``readable_resource_paths`` are the executing phase's resolved
     development resources (S6); carried under ``bubblewrap`` only, since a
     direct launch builds no view.
+
+    ``context_view`` is the phase's effective view (CX2 of
+    FTR-WFC-CONTEXT-SCULPTING, `effective_context_view` computed for this
+    checkout and these ``artifact_paths``): it fills
+    ``non_visible_repository_paths`` and
+    ``visible_exception_repository_paths`` and, as decided for CS-ESC-1 (a),
+    grants each absent durable artifact it names as a creation grant instead
+    of its directory grant (`apply_context_view`). Nothing else of the grant
+    changes; ``None`` or an empty view leaves the grant exactly as without
+    it. A restricted view is refused for a ``direct`` grant.
     """
     if mode not in BOUNDARY_MODES:
         raise BoundaryConfigurationError(f"unrecognised boundary mode: {mode!r}")
+    if context_view is not None and mode != BUBBLEWRAP and (
+            context_view.non_visible or context_view.visible_exceptions or context_view.artifact_creations):
+        raise BoundaryConfigurationError("a restricted view (context_view) requires boundary: bubblewrap")
     creatable: tuple[str, ...] = ()
     if mode == BUBBLEWRAP:
-        entries = classify_writable_scope(repository, authorized_scope, artifact_paths)
+        entries = apply_context_view(
+            classify_writable_scope(repository, authorized_scope, artifact_paths), context_view)
         normalized = normalized_writable_scope({entry.granted for entry in entries if entry.kind != CREATE_FILE})
         creatable = tuple(sorted(
             entry.entry for entry in entries
@@ -683,6 +808,10 @@ def derive_boundary_grant(
         tmp_size_bytes=tmp_size_bytes,
         readable_resource_paths=(
             tuple(Path(str(path)) for path in readable_resource_paths) if mode == BUBBLEWRAP else ()),
+        non_visible_repository_paths=(
+            context_view.non_visible if context_view is not None and mode == BUBBLEWRAP else ()),
+        visible_exception_repository_paths=(
+            context_view.visible_exceptions if context_view is not None and mode == BUBBLEWRAP else ()),
     )
 
 

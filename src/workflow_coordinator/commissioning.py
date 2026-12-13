@@ -24,7 +24,7 @@ import yaml
 from yaml.constructor import ConstructorError
 
 from .implementation_identity import RESOURCE_DIGESTS as _PACKAGE_RESOURCE_DIGESTS, VERSION as _PACKAGE_VERSION
-from .model import WorkflowRole
+from .model import CONTEXT_VIEW_KEY, DUPLICATE_VIEW_PATH, ViewDeclaration, WorkflowRole
 from .serialization import (
     ValidationError,
     a1_path_shape,
@@ -314,6 +314,38 @@ def _consumer_program_template(program_id: str, program_revision: str) -> dict[s
     return template
 
 
+def _context_view_by_phase(
+    entries: Any, phases: tuple[str, ...], *, program: str,
+) -> dict[str, tuple[ViewDeclaration, ...]]:
+    """The Consumer Request's ``context_view`` entries per executing phase
+    (CX2 of FTR-WFC-CONTEXT-SCULPTING), each phase's sorted by path bytes.
+    A ``phases`` name that is not an executing phase of the program is
+    refused by name, as ``git_read.phases`` is; the same path twice for one
+    phase is refused as ``duplicate_view_path``, whatever the states. No
+    entry for a phase means no profile key for it."""
+
+    by_phase: dict[str, list[ViewDeclaration]] = {phase: [] for phase in phases}
+    for index, entry in enumerate(entries):
+        unknown = sorted(set(entry.phases or ()) - set(phases))
+        if unknown:
+            raise CommissionError(
+                f"Consumer Request.{CONTEXT_VIEW_KEY}[{index}].phases names a phase that is not an executing "
+                f"phase of {program}: {', '.join(unknown)} (executing phases: {', '.join(sorted(phases))})")
+        for phase in phases:
+            if entry.applies_to(phase):
+                by_phase[phase].append(entry.declaration)
+    result: dict[str, tuple[ViewDeclaration, ...]] = {}
+    for phase in phases:
+        declarations = sorted(by_phase[phase], key=lambda item: (item.path.encode("utf-8"), item.state.value))
+        for previous, current in zip(declarations, declarations[1:]):
+            if previous.path == current.path:
+                raise CommissionError(
+                    f"Consumer Request.{CONTEXT_VIEW_KEY} refused ({DUPLICATE_VIEW_PATH}): the path "
+                    f"{current.path} is declared more than once for phase {phase}")
+        result[phase] = tuple(declarations)
+    return result
+
+
 @dataclass(frozen=True)
 class CompiledCommission:
     """The deterministic, still-untrusted consumer-neutral projection."""
@@ -420,7 +452,10 @@ def compile_commission(
     component_paths[_REPOSITORY_POLICY_COMPONENT_ID] = request.guidance.path
 
     profile_phases = template["phases"]
-    for phase in profile_phases.values():
+    context_view = _context_view_by_phase(
+        getattr(request, "context_view", ()), tuple(profile_phases), program=f"{program_id}@{program_revision}",
+    )
+    for phase_key, phase in profile_phases.items():
         scope_slot = phase.pop("scope")
         artifact_key = phase.pop("artifact_key", None)
         if scope_slot == "S":
@@ -429,6 +464,8 @@ def compile_commission(
             phase["authorized_scope"] = list(request.durable_artifacts[artifact_key])
         if phase["evidence"] == "E":
             phase["evidence"] = list(evidence_names)
+        if context_view.get(phase_key):
+            phase[CONTEXT_VIEW_KEY] = [declaration.to_data() for declaration in context_view[phase_key]]
     profile_data = {
         "schema_version": 2, "profile_id": f"{request.commission_id}-{program_id}-{program_revision}",
         "revision": "1", "phases": profile_phases,

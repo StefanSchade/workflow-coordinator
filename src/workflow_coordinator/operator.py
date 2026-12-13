@@ -66,7 +66,9 @@ from .evidence import (
     snapshot_environment,
 )
 from .model import (
+    CONTEXT_VIEW_REQUIRES_BUBBLEWRAP,
     COORDINATOR_HARD_MAX_AUTONOMOUS_HOPS,
+    ContextViewRefusal,
     DurableArtifact,
     ExecutionBinding,
     RunExecutionConfiguration,
@@ -158,6 +160,10 @@ DEVELOPMENT_RECORD = "development-resources.json"
 # The per-invocation record of a Claude Hop's intended access and its checked
 # effective authentication (S2 of FTR-WFC-ANTHROPIC-API-ADAPTER), beside it.
 PROVIDER_ACCESS_RECORD = "provider-access.json"
+# The per-invocation record of the effective view (CX2 of
+# FTR-WFC-CONTEXT-SCULPTING), beside it: present only for a Run whose profile
+# declares a ``context_view`` for some phase, then one record per dispatch.
+CONTEXT_VIEW_RECORD = "context-view.json"
 
 
 def _work_area_budget(development: DevelopmentPlan | None = None) -> execution_launcher.WorkAreaBudget:
@@ -217,6 +223,22 @@ def _record_provider_access(run_root: Path, record: Mapping[str, object]) -> Non
     FTR-WFC-ANTHROPIC-API-ADAPTER): enum values and the cap only. Not
     best-effort, like every Run-state write."""
     path = run_root / PROVIDER_ACCESS_RECORD
+    document = (
+        json.loads(path.read_text(encoding="utf-8")) if path.exists()
+        else {"schema_version": 1, "records": []}
+    )
+    document["records"].append(dict(record))
+    atomic_write_json(path, document)
+
+
+def _record_context_view(run_root: Path, record: Mapping[str, object]) -> None:
+    """Append one dispatch's effective view to the Run's Coordinator-owned
+    ``context-view.json`` (CX2 of FTR-WFC-CONTEXT-SCULPTING): the resolved
+    declarations with their reasons, the ``non_visible`` and
+    ``visible_exceptions`` paths, the declared paths found absent and the
+    durable artifacts granted as creation grants, so a reviewer can re-derive
+    what each Hop could see. Outside every view; not best-effort."""
+    path = run_root / CONTEXT_VIEW_RECORD
     document = (
         json.loads(path.read_text(encoding="utf-8")) if path.exists()
         else {"schema_version": 1, "records": []}
@@ -2245,6 +2267,11 @@ def run_serial_hops(
         git_read_active = (
             adapter is None and execution_configuration is not None
             and execution_configuration.git_read_active(phase_key))
+        # CX2 of FTR-WFC-CONTEXT-SCULPTING: the pinned profile's declarations
+        # for this phase, and whether the Run records an effective view for
+        # every dispatch (some phase declares one).
+        phase_declarations = profile.phases[phase_key].context_view
+        records_context_view = any(item.context_view for item in profile.phases.values())
         if adapter is None:
             if execution_configuration is None:
                 raise OperatorPreflightError(
@@ -2309,6 +2336,33 @@ def run_serial_hops(
                 repository=repository, state_root=state_root, provider_channel=channel_dir,
                 development=development,
             )
+            # CX2 of FTR-WFC-CONTEXT-SCULPTING: the phase's effective view,
+            # computed at every dispatch from the pinned profile, this
+            # checkout and the envelope; a refusal is named before anything
+            # is created. A declared path an earlier Hop removed is recorded
+            # as absent and has no effect. Without any declaration in the
+            # profile nothing is read, derived or recorded.
+            context_view = None
+            if records_context_view:
+                try:
+                    context_view = execution_launcher.effective_context_view(
+                        phase=phase_key, declarations=phase_declarations, repository=repository,
+                        scope_entries=(
+                            execution_launcher.classify_writable_scope(
+                                repository, profile.phases[phase_key].authorized_scope, phase_artifacts)
+                            if phase_declarations and execution_configuration.boundary == execution_launcher.BUBBLEWRAP
+                            else None),
+                        boundary=execution_configuration.boundary,
+                        git_read_active=execution_configuration.git_read_active(phase_key),
+                        admission=False,
+                    )
+                except ContextViewRefusal as error:
+                    raise OperatorPreflightError(f"the context view is refused for phase {phase_key}: {error}") from error
+                except execution_boundary.BoundaryConfigurationError as error:
+                    raise OperatorPreflightError(
+                        f"execution boundary selected but the writable scope could not be "
+                        f"established: {error}"
+                    ) from error
             try:
                 grant = execution_launcher.derive_boundary_grant(
                     mode=execution_configuration.boundary,
@@ -2326,6 +2380,7 @@ def run_serial_hops(
                     readable_resource_paths=(
                         () if development is None
                         else tuple(Path(str(path)) for path in development.readable_paths)),
+                    context_view=context_view,
                 )
             except execution_boundary.BoundaryConfigurationError as error:
                 raise OperatorPreflightError(
@@ -2359,6 +2414,11 @@ def run_serial_hops(
                     raise OperatorPreflightError(
                         f"execution boundary selected but the generated view failed validation: {message}"
                     ) from cause
+            if context_view is not None:
+                _record_context_view(run_root, {
+                    "run_id": run.run_id, "invocation_id": invocation_id, "boundary": grant.mode,
+                    **context_view.to_record(),
+                })
             execution_adapter = _execution_adapter(
                 resolved_binding, result_directory=channel_dir, executable=executable, boundary=grant,
                 **({} if development is None else {"development": development}),
@@ -2431,6 +2491,13 @@ def run_serial_hops(
                 )
             binding = _binding_evidence(resolved_binding, executable=executable, boundary=grant.mode)
         else:
+            if phase_declarations:
+                # An injected adapter builds no Coordinator view: a declared
+                # restricted view is refused, never run with the full view.
+                raise OperatorPreflightError(
+                    f"the context view is refused for phase {phase_key}: {CONTEXT_VIEW_REQUIRES_BUBBLEWRAP}: "
+                    "a restricted view exists only in the Coordinator's bubblewrap dispatch, and this "
+                    "invocation uses an injected adapter")
             execution_adapter = adapter
             binding = {
                 "adapter": "local",

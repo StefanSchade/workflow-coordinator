@@ -11,7 +11,10 @@ Coordinator runs, in that order and fail-fast, as the pre-launch baseline
 probe and after every gated Hop (FTR-WFC-EVIDENCE-COMMAND-SEQUENCE).
 The closed-schema parsing helpers reused from ``commissioning`` reject any
 unexpected field, which is what actually refuses a forged binding key -- this
-module does not additionally deny-list field names.
+module does not additionally deny-list field names. The one optional key,
+``context_view`` (CX2 of FTR-WFC-CONTEXT-SCULPTING), declares per-phase path
+visibility; it is parsed by ``serialization.context_view_entry_from_data``
+and compiled per phase by ``commissioning.compile_commission``.
 """
 
 from __future__ import annotations
@@ -21,7 +24,8 @@ from dataclasses import dataclass
 from typing import Any, Mapping
 
 from ..commissioning import CommissionError, TaskBinding, _SHA, _mapping, _path, _text, _within, _yaml_load
-from ..model import COORDINATOR_HARD_MAX_EVIDENCE_TIMEOUT_SECONDS
+from ..model import CONTEXT_VIEW_KEY, COORDINATOR_HARD_MAX_EVIDENCE_TIMEOUT_SECONDS, ViewDeclaration
+from ..serialization import CONTEXT_VIEW_LIMITS, ValidationError, context_view_entry_from_data
 
 _SUPPORTED_PROGRAMS = {("simple", "v1"), ("robust", "v1"), ("robust", "v2")}
 _REQUIRED_PERSONAS = {
@@ -67,6 +71,19 @@ class GuidanceRef:
 
 
 @dataclass(frozen=True)
+class ContextViewEntry:
+    """One entry of the optional ``context_view`` list (CX2 of
+    FTR-WFC-CONTEXT-SCULPTING): the declaration and the executing phases it
+    applies to (``None``: every executing phase)."""
+
+    declaration: ViewDeclaration
+    phases: tuple[str, ...] | None = None
+
+    def applies_to(self, phase: str) -> bool:
+        return self.phases is None or phase in self.phases
+
+
+@dataclass(frozen=True)
 class ConsumerRequest:
     schema_version: int
     commission_id: str
@@ -81,6 +98,8 @@ class ConsumerRequest:
     durable_artifacts: Mapping[str, tuple[str, ...]]
     guidance: GuidanceRef
     raw_text: str
+    # Empty without the optional key, which leaves every compiled byte as it was.
+    context_view: tuple[ContextViewEntry, ...] = ()
 
 
 def _evidence_command_request(value: Any, *, context: str, name: str | None) -> EvidenceCommandRequest:
@@ -169,6 +188,27 @@ def _program_ref(value: Any, *, context: str) -> ProgramRef:
     return program
 
 
+def _context_view(value: Any, *, context: str) -> tuple[ContextViewEntry, ...]:
+    """The optional ``context_view`` list, strictly (design, ``declaration``):
+    a non-empty list of at most ``CONTEXT_VIEW_LIMITS.entries`` entries with
+    the keys ``path``, ``state``, ``phases`` and ``reason``; every other key is
+    refused by name. Duplicate paths and phase names are judged per executing
+    phase by the compiler, which knows the program."""
+
+    if not isinstance(value, list) or not value:
+        raise CommissionError(f"{context} must be a non-empty list of path declarations")
+    if len(value) > CONTEXT_VIEW_LIMITS.entries:
+        raise CommissionError(f"{context} holds more than {CONTEXT_VIEW_LIMITS.entries} declarations")
+    entries: list[ContextViewEntry] = []
+    for index, item in enumerate(value):
+        try:
+            declaration, phases = context_view_entry_from_data(item, context=f"{context}[{index}]", allow_phases=True)
+        except ValidationError as error:
+            raise CommissionError(str(error)) from error
+        entries.append(ContextViewEntry(declaration, phases))
+    return tuple(entries)
+
+
 def consumer_request_from_yaml(text: str) -> ConsumerRequest:
     """Parse exactly the deliberately small consumer-request vocabulary."""
 
@@ -180,6 +220,7 @@ def consumer_request_from_yaml(text: str) -> ConsumerRequest:
             "schema_version", "commission_id", "work_item_id", "authority_source", "program", "task",
             "scope", "personas", "evidence", "max_autonomous_hops", "durable_artifacts", "guidance",
         },
+        optional={CONTEXT_VIEW_KEY},
     )
     if data["schema_version"] != 1:
         raise CommissionError("Consumer Request.schema_version must be 1")
@@ -235,4 +276,8 @@ def consumer_request_from_yaml(text: str) -> ConsumerRequest:
         durable_artifacts=artifacts,
         guidance=_guidance_ref(data["guidance"], context="Consumer Request.guidance"),
         raw_text=text,
+        context_view=(
+            _context_view(data[CONTEXT_VIEW_KEY], context=f"Consumer Request.{CONTEXT_VIEW_KEY}")
+            if CONTEXT_VIEW_KEY in data else ()
+        ),
     )

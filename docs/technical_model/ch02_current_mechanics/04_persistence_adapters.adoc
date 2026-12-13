@@ -692,11 +692,12 @@ repository part of the view in this order:
 . The provider channel, the host paths and work areas, and
   `--remount-ro /` last.
 
-*Restricted view (inert).* Slice CX1 of
+*Restricted view.* Slice CX1 of
 link:{tech-docs}/backlog/FTR-WFC-CONTEXT-SCULPTING.adoc[Context Sculpting]
 adds the view mechanism its design calls A2
 (link:{tech-docs}/warm_storage/post-beta-planning/cold-storage-retrieval/architecture-and-design.adoc#a2-mechanism[the
-design's mechanism]). Nothing in the product sets it yet:
+design's mechanism]); slice CX2 sets it from a Commission's `context_view`
+(<<context-view-declaration>> below). Without a declaration
 `derive_boundary_grant` leaves it empty, and with it empty every argument
 vector is byte for byte the one above (the launch, system-view and staging
 goldens).
@@ -744,6 +745,60 @@ goldens).
   so an entry created in the view under such a name is named as discarded.
   It is never copied either way. The file, creation and directory grants
   carry back exactly as without the fields.
+
+[[context-view-declaration]]
+*The declaration and the effective view (CX2).* A Consumer Request may
+carry an optional `context_view` list (`frontdoor/request.py`; entries
+`path`, `state` -- `visible`, `retrievable` or `hidden` -- `phases` and
+`reason`, parsed strictly by `serialization.context_view_entry_from_data`,
+bounded by `serialization.CONTEXT_VIEW_LIMITS`: 64 entries, a 200-character
+reason). The compiler (`commissioning._context_view_by_phase`) writes each
+executing phase's applicable entries, sorted by path bytes, into that
+phase's profile entry as `context_view`, refusing an unknown phase name and
+the same path twice for one phase (`duplicate_view_path`); without the key
+no profile byte changes. The pinned profile parses it into
+`Phase.context_view`.
+
+* *One computation.* `model.effective_view` is a pure function of the
+  phase's declarations, the checkout facts of the declared paths
+  (`execution_launcher.view_path_facts`, `lstat` only, never through a
+  symlink), the classified write set (`classify_writable_scope`), the Run's
+  boundary and the phase's `git_read` activation. It returns one
+  `ContextView`: the present declarations, the `non_visible` roots (a
+  `hidden` or `retrievable` path whose parent is visible), the
+  `visible_exceptions` (a `visible` path whose parent is not, unless a write
+  grant already covers it), the declared paths found absent, and the absent
+  durable artifacts to grant as creation grants. A path takes the state of
+  its longest declared ancestor-or-self; the result does not depend on the
+  order of the entries. `execution_launcher.effective_context_view` reads
+  the checkout and calls it.
+* *Refusals* (`model.ContextViewRefusal`, by name, with path and phase, in
+  this order): `context_view_requires_bubblewrap`, `duplicate_view_path`,
+  `hidden_path_readable_through_git_read`, `retrievable_not_available`
+  (until the retrieval sidecar is integrated), `view_path_not_supported`,
+  `view_path_absent` (at admission only; at a dispatch an absent path is
+  recorded and has no effect), `view_declaration_inside_write_grant` (a
+  non-visible path equal to a write grant or inside a writable directory
+  grant).
+* *The write set (V-1, V-2).* No declaration adds, widens or narrows a
+  write grant, with one exception decided as CS-ESC-1 (a): an absent
+  durable artifact whose granted directory is non-visible or holds a
+  non-visible path becomes a creation grant for that file alone
+  (`execution_launcher.apply_context_view`, used by `derive_boundary_grant`'s
+  `context_view` argument). Every write grant stays an exact visible
+  exception, which the boundary derives from the grant itself.
+* *Where it runs.* `frontdoor.plan.context_view_report` judges every phase
+  at the current checkout for `wfc plan` and `wfc run`'s authorization
+  ritual, which prints the lines and refuses before authorization. The
+  dispatch frame (`operator.run_serial_hops`) computes the executing phase's
+  view at every dispatch from the pinned profile, the checkout and the
+  envelope, passes it into `derive_boundary_grant`, and appends it to the
+  Run's `context-view.json` (resolved declarations with reasons,
+  `non_visible`, `visible_exceptions`, absent paths, creation-granted
+  artifacts) for every dispatch of a Run whose profile declares a view;
+  `wfc archive` copies the file. A phase with a declaration and an injected
+  adapter is refused. No prompt line, adapter field or Git read change
+  follows from it.
 
 The Git read core builds its own per-call view from
 `execution_boundary.system_view_args()`, which this does not change.

@@ -23,6 +23,14 @@ executable; ``wfc run`` refuses the same constellation before launch. Later
 phases are reported only: earlier Hops change the checkout, and every
 dispatch re-derives its grant.
 
+A Commission's optional ``context_view`` (CX2 of FTR-WFC-CONTEXT-SCULPTING)
+is shown per phase and judged at the current checkout by
+``context_view_report``, and any refusal is named (exit 2); ``wfc run``'s
+authorization ritual prints and refuses the same before authorization. The
+plan flags declare no ``context_view``: the key is written in the Consumer
+Request YAML that ``wfc run --request`` reads, so a preview built from flags
+carries none and prints no such line.
+
 ``wfc request`` (``frontdoor/emit_request.py``, D1 Option B) shares every
 argument definition and the request-construction/compile path with ``wfc
 plan`` through ``add_plan_input_arguments`` and ``resolve_plan_inputs``
@@ -47,8 +55,12 @@ import yaml
 from ..api_access import ACCESS_API_KEY, API_KEY_FILE_VARIABLE, DEFAULT_ACCESS_SOURCE
 from ..commissioning import CommissionError, CompiledCommission, _path, compile_commission
 from ..execution_boundary import BoundaryConfigurationError
-from ..execution_launcher import BUBBLEWRAP, classify_writable_scope
+from ..execution_launcher import (
+    BUBBLEWRAP, CREATE_FILE, ScopeEntry, apply_context_view, classify_writable_scope, effective_context_view,
+)
 from .. import git_read
+from ..model import ContextView, ContextViewRefusal, ViewDeclaration, ViewState
+from ..serialization import workflow_profile_from_yaml
 from ..git_facts import GitPreflightError, repository_head, repository_identity
 from ..operator import (
     GIT_READ_PREREQUISITES, GitReadPrerequisiteError, OperatorPreflightError, check_git_read_prerequisites,
@@ -331,6 +343,113 @@ def render_boundary_scope_lines(report: BoundaryScopeReport | None) -> list[str]
     ]
 
 
+@dataclass(frozen=True)
+class ContextViewReport:
+    """The Commission's ``context_view`` per executing phase at the current
+    checkout (CX2 of FTR-WFC-CONTEXT-SCULPTING). ``refusal`` names the first
+    refused phase: every phase is judged, since a declaration, the boundary
+    and ``git_read`` are fixed for the Run and every declared path must exist
+    at admission; each dispatch judges its phase again."""
+
+    lines: tuple[str, ...]
+    refusal: str | None = None
+
+
+# The design's wording of the MVP's HIDDEN guarantee (``guarantees``), shown
+# whenever a phase declares a hidden path.
+HIDDEN_GUARANTEE = (
+    "hidden, the MVP guarantee: for one phase of a bubblewrap Run, a path whose effective state is HIDDEN is "
+    "unreachable through every channel WFC itself provides inside that Hop -- the filesystem view, the "
+    "retrieval sidecar and Git -- and the Commission is refused where the Git read sidecar would reopen it; "
+    "it is not protected against content that reaches the Hop through Coordinator-supplied text, through "
+    "copies in visible files, through the network or through other phases"
+)
+
+
+def _shown_declaration(declaration: ViewDeclaration) -> str:
+    return declaration.path if declaration.reason is None else f'{declaration.path} ("{declaration.reason}")'
+
+
+def _view_exceptions(view: ContextView, entries: tuple[ScopeEntry, ...] | None) -> list[tuple[str, str]]:
+    """(path, label) of every exception inside a non-visible path: the
+    declared visible exceptions and the write grants, as the boundary shows
+    them (a creation grant at exactly its file)."""
+    shown = [(path, "visible") for path in view.visible_exceptions]
+    for entry in apply_context_view(entries or (), view):
+        path = entry.entry if entry.kind == CREATE_FILE else entry.granted
+        if any(path.startswith(f"{root}/") for root in view.non_visible):
+            shown.append((path, "writable, created" if entry.kind == CREATE_FILE else "writable"))
+    return sorted(shown, key=lambda item: item[0].encode("utf-8"))
+
+
+def _render_view(view: ContextView, entries: tuple[ScopeEntry, ...] | None) -> str:
+    parts: list[str] = []
+    for state in (ViewState.RETRIEVABLE, ViewState.HIDDEN, ViewState.VISIBLE):
+        declared = [item for item in view.declarations if item.state is state]
+        if declared:
+            parts.append(f"{state.value} " + ", ".join(_shown_declaration(item) for item in declared))
+    exceptions = _view_exceptions(view, entries)
+    if exceptions:
+        parts.append("exceptions: " + ", ".join(f"{path} ({label})" for path, label in exceptions))
+    if entries is None:
+        parts.append("write exceptions re-derived when this phase is dispatched (its scope is not "
+                     "constructible at the current checkout)")
+    if any(item.state is ViewState.HIDDEN for item in view.declarations):
+        parts.append("git_read: inactive for this phase")
+    return "; ".join(parts)
+
+
+def context_view_report(repository: Path, compiled: CompiledCommission, configuration) -> ContextViewReport | None:
+    """Read-only (``lstat`` only); ``None`` when no phase of the compiled
+    profile declares a ``context_view``, so a Commission without the key is
+    previewed exactly as before. Uses the launcher's own classification and
+    `model.effective_view` at admission, so ``wfc plan``, ``wfc run``'s
+    authorization and every dispatch apply the same rules."""
+    profile = workflow_profile_from_yaml(compiled.texts[compiled.paths["profile"]])
+    if not any(phase.context_view for phase in profile.phases.values()):
+        return None
+    initial = yaml.safe_load(compiled.texts[compiled.paths["work_item"]])["initial_phase"]
+    artifacts = compiled.request.durable_artifacts
+    lines: list[str] = []
+    refusal: str | None = None
+    for phase_key in sorted(profile.phases, key=lambda key: (key != initial, key)):
+        phase = profile.phases[phase_key]
+        if not phase.context_view:
+            lines.append(f"  {phase_key}: none")
+            continue
+        entries: tuple[ScopeEntry, ...] | None = None
+        if configuration.boundary == BUBBLEWRAP:
+            try:
+                entries = classify_writable_scope(
+                    repository, phase.authorized_scope, tuple(artifacts.get(phase_key, ())))
+            except BoundaryConfigurationError:
+                entries = None  # the boundary scope report names it
+        try:
+            view = effective_context_view(
+                phase=phase_key, declarations=phase.context_view, repository=repository, scope_entries=entries,
+                boundary=configuration.boundary, git_read_active=configuration.git_read_active(phase_key),
+                admission=True,
+            )
+        except ContextViewRefusal as error:
+            lines.append(f"  {phase_key}: REFUSED: {error}")
+            if refusal is None:
+                refusal = f"context_view refused: {error}"
+            continue
+        lines.append(f"  {phase_key}: {_render_view(view, entries)}")
+    if refusal is None and any(item.state is ViewState.HIDDEN
+                               for phase in profile.phases.values() for item in phase.context_view):
+        lines.append(HIDDEN_GUARANTEE)
+    return ContextViewReport(tuple(lines), refusal)
+
+
+def render_context_view_lines(report: ContextViewReport | None) -> list[str]:
+    """The ``context_view`` lines of ``wfc plan`` and of ``wfc run``'s
+    authorization ritual; none without a declaration."""
+    if report is None:
+        return []
+    return ["context_view by phase (Commission; enforced under bubblewrap):", *report.lines]
+
+
 def render_commission_preview_lines(
     *, header: str, task: TaskDocument, request: ConsumerRequest, config: ConsumerConfig,
     compiled: CompiledCommission, envelope: ExecutionEnvelope,
@@ -529,6 +648,7 @@ def render_plan_summary(
     *, task: TaskDocument, request: ConsumerRequest, config: ConsumerConfig,
     compiled: CompiledCommission, envelope: ExecutionEnvelope,
     boundary_scope: BoundaryScopeReport | None = None,
+    context_view: ContextViewReport | None = None,
 ) -> str:
     """Render a deterministic, human-readable preview; nothing here is written."""
 
@@ -537,6 +657,7 @@ def render_plan_summary(
         header=header, task=task, request=request, config=config, compiled=compiled, envelope=envelope,
     )
     lines.extend(render_boundary_scope_lines(boundary_scope))
+    lines.extend(render_context_view_lines(context_view))
     lines.append("")
     lines.append(
         "NEXT EXPLICIT ACTION: nothing was run or written by this preview -- no project "
@@ -614,6 +735,8 @@ class ResolvedPlanInputs:
     # The named refusal of an active Git read capability's host
     # prerequisites; ``None`` when none is active or they hold.
     git_read_refusal: str | None = None
+    # The Commission's context_view per phase (CX2); ``None`` without one.
+    context_view: ContextViewReport | None = None
 
 
 def resolve_plan_inputs(args: argparse.Namespace) -> ResolvedPlanInputs:
@@ -671,6 +794,7 @@ def resolve_plan_inputs(args: argparse.Namespace) -> ResolvedPlanInputs:
         repository=repository, task=task, request=request, config=config, compiled=compiled, envelope=envelope,
         boundary_scope=boundary_scope_report(repository, compiled, envelope.configuration.boundary),
         git_read_refusal=git_read_prerequisite_refusal(repository, envelope.configuration),
+        context_view=context_view_report(repository, compiled, envelope.configuration),
     )
 
 
@@ -701,11 +825,15 @@ def main(argv: list[str] | None = None) -> int:
     if inputs.git_read_refusal is not None:
         print(f"wfc plan: {inputs.git_read_refusal}", file=sys.stderr)
         return 2
+    if inputs.context_view is not None and inputs.context_view.refusal is not None:
+        print(f"wfc plan: {inputs.context_view.refusal}", file=sys.stderr)
+        return 2
 
     print(
         render_plan_summary(
             task=inputs.task, request=inputs.request, config=inputs.config,
             compiled=inputs.compiled, envelope=inputs.envelope, boundary_scope=inputs.boundary_scope,
+            context_view=inputs.context_view,
         ),
         end="",
     )
