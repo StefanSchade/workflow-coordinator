@@ -22,6 +22,8 @@ from .model import (
     COMMIT_ACTION,
     COORDINATOR_HARD_MAX_AUTONOMOUS_HOPS,
     COORDINATOR_HARD_MAX_EVIDENCE_TIMEOUT_SECONDS,
+    CONTEXT_VIEW_KEY,
+    DUPLICATE_VIEW_PATH,
     BudgetExtension,
     CommitIntent,
     ConvergenceConfiguration,
@@ -86,6 +88,8 @@ from .model import (
     StatFingerprint,
     UntrustedDiagnosticCapture,
     UsageRecord,
+    ViewDeclaration,
+    ViewState,
     WorkItem,
     WorkflowProfile,
     WorkflowRole,
@@ -426,6 +430,91 @@ def _policy_paths(value: Any, *, context: str) -> tuple[str, ...]:
         rendered = ", ".join(f"{left} <-> {right}" for left, right in overlaps)
         raise ValidationError(f"{context} paths must not overlap: {rendered}")
     return paths
+
+
+@dataclass(frozen=True)
+class ContextViewLimits:
+    """The bounds of a Commission's ``context_view`` declaration (CX2 of
+    FTR-WFC-CONTEXT-SCULPTING; the design's limits table): one typed value
+    beside the declaration parser. They bound the plan, the dispatch record
+    and the Run's records; changing one is a code change."""
+
+    entries: int = 64
+    reason_chars: int = 200
+
+
+CONTEXT_VIEW_LIMITS = ContextViewLimits()
+
+
+def context_view_path_shape(value: object) -> bool:
+    """One literal ``context_view`` path: an A1 path (no pattern, no empty,
+    ``.`` or ``..`` component, normalized, not the repository root) without a
+    ``.git`` component."""
+
+    return a1_path_shape(value) and ".git" not in PurePosixPath(str(value)).parts
+
+
+def context_view_entry_from_data(
+    value: Any, *, context: str, allow_phases: bool,
+) -> tuple[ViewDeclaration, tuple[str, ...] | None]:
+    """Parse one ``context_view`` entry strictly: ``path`` and ``state``
+    required, ``reason`` optional and, where ``allow_phases`` (the Consumer
+    Request), ``phases`` optional; every other key is refused by name.
+    Returns the declaration and the sorted ``phases`` (``None``: every
+    executing phase). Whether the phases are executing phases is checked
+    where the program is known (`commissioning.compile_commission`)."""
+
+    data = _fields(
+        value, context=context, required={"path", "state"},
+        optional={"phases", "reason"} if allow_phases else {"reason"},
+    )
+    path = data["path"]
+    if not context_view_path_shape(path):
+        raise ValidationError(
+            f"{context}.path must be one literal, normalized repository-relative path (no pattern, no empty, "
+            f"'.' or '..' component, no .git component, not the repository root): {path!r}")
+    state = _enum(ViewState, data["state"], context=f"{context}.state")
+    reason = None
+    if "reason" in data:
+        reason = data["reason"]
+        limit = CONTEXT_VIEW_LIMITS.reason_chars
+        if (not isinstance(reason, str) or not reason.strip() or reason.splitlines() != [reason]
+                or len(reason) > limit):
+            raise ValidationError(f"{context}.reason must be one non-empty line of at most {limit} characters")
+    phases = None
+    if "phases" in data:
+        raw = data["phases"]
+        if not isinstance(raw, list) or not raw:
+            raise ValidationError(f"{context}.phases must be a non-empty list of executing phase names")
+        for index, phase in enumerate(raw):
+            if not isinstance(phase, str) or not phase or phase.splitlines() != [phase] or phase != phase.strip():
+                raise ValidationError(f"{context}.phases[{index}] must be a single-line phase name")
+        if len(set(raw)) != len(raw):
+            raise ValidationError(f"{context}.phases names a phase more than once")
+        phases = tuple(sorted(raw))
+    return ViewDeclaration(path, state, reason), phases
+
+
+def _context_view(value: Any, *, context: str) -> tuple[ViewDeclaration, ...]:
+    """A compiled phase's ``context_view``: a non-empty list of at most
+    ``CONTEXT_VIEW_LIMITS.entries`` entries without ``phases``, each path
+    once."""
+
+    if not isinstance(value, list) or not value:
+        raise ValidationError(f"{context} must be a non-empty list of declarations")
+    if len(value) > CONTEXT_VIEW_LIMITS.entries:
+        raise ValidationError(f"{context} holds more than {CONTEXT_VIEW_LIMITS.entries} declarations")
+    declarations = tuple(
+        context_view_entry_from_data(item, context=f"{context}[{index}]", allow_phases=False)[0]
+        for index, item in enumerate(value)
+    )
+    seen: set[str] = set()
+    for declaration in declarations:
+        if declaration.path in seen:
+            raise ValidationError(
+                f"{context} refused ({DUPLICATE_VIEW_PATH}): the path {declaration.path} is declared more than once")
+        seen.add(declaration.path)
+    return declarations
 
 
 def _durable_artifacts(value: Any, *, context: str) -> dict[str, tuple[str, ...]]:
@@ -784,10 +873,10 @@ def workflow_profile_from_yaml(text: str) -> WorkflowProfile:
             optional=(
                 {
                     "normal_correction_route", "escape_route", "evidence_failure_route",
-                    "evidence_inconclusive",
+                    "evidence_inconclusive", CONTEXT_VIEW_KEY,
                 }
                 if profile_version == 3
-                else {"evidence_failure_route", "evidence_inconclusive"}
+                else {"evidence_failure_route", "evidence_inconclusive", CONTEXT_VIEW_KEY}
             ),
         )
         components = _fields(
@@ -899,6 +988,12 @@ def workflow_profile_from_yaml(text: str) -> WorkflowProfile:
             escape_route=escape_route,
             evidence_failure_route=evidence_failure_route,
             evidence_inconclusive=evidence_inconclusive,
+            # CX2 of FTR-WFC-CONTEXT-SCULPTING: absent from every profile
+            # compiled without the Commission key.
+            context_view=(
+                _context_view(phase_data[CONTEXT_VIEW_KEY], context=f"{phase_context}.{CONTEXT_VIEW_KEY}")
+                if CONTEXT_VIEW_KEY in phase_data else ()
+            ),
         )
     for phase_key, phase in phases.items():
         for route_key, route in phase.routes.items():
