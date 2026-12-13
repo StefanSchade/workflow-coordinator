@@ -223,7 +223,18 @@ and `GIT_INDEX_FILE` naming a file that never exists in `/tmp`. Diff
 producers add `--no-ext-diff --no-textconv --no-renames --no-color
 --submodule=short`. Standard output is read up to 1 MiB and standard error
 up to its own bound; on overflow or after 15 s the process group is killed,
-and with it the view's PID namespace.
+and with it the view's PID namespace. `run_confined_git(view, args, *,
+input_bytes, raw_output_bytes, wall_clock_seconds)` is the runner's public
+entry point (G-1 of
+link:{tech-docs}/backlog/FTR-WFC-CONTEXT-SCULPTING.adoc[Context Sculpting]),
+used by the retrieval core (<<retrieval-core>>); it calls `_run_git`, which
+stays the module's only process start. With every keyword at its default the
+call is exactly today's: the same argument vector and environment, standard
+input `/dev/null`, and the bounds of `LIMITS` read at call time
+(`tests/unit/test_git_read_runner_pin.py` pins all four). `input_bytes` gives
+Git a pipe on standard input that a helper thread writes and closes; the two
+bound keywords replace the raw-output and wall-clock bounds for that one
+process.
 
 *Fail closed.* `bwrap` reports its started child on a status descriptor.
 Without that report, or when `bwrap` names itself in a failure (a bind source
@@ -648,6 +659,156 @@ truncates a tool result (L-4 reports a display observation). The record of
 the assumptions and of the friction observed is in
 link:{tech-docs}/backlog/FTR-WFC-GIT-READ-MCP-SIDECAR.adoc#assumption-status[the
 feature record].
+
+[[retrieval-core]]
+== The retrieval core (`retrieval.py`)
+
+`retrieval.py` holds every behaviour of the retrieval capability of
+link:{tech-docs}/backlog/FTR-WFC-CONTEXT-SCULPTING.adoc[Context Sculpting]
+that answers a question (slice CX3; design:
+link:{tech-docs}/warm_storage/post-beta-planning/cold-storage-retrieval/architecture-and-design.adoc#retrieval[the
+retrieval sidecar] and
+link:{tech-docs}/warm_storage/post-beta-planning/cold-storage-retrieval/architecture-and-design.adoc#limits[the
+limits]). It is inert: nothing in the product calls it yet. The sidecar
+that will serve it over MCP, its call log and the dispatch-frame wiring are
+slice CX4, and the `retrievable` declaration stays refused until then
+(<<context-view-declaration>> in the persistence chapter). It imports only the
+standard library and `git_read`, starts no process itself, reads no file and
+no Run state; everything it may read comes in as a value.
+
+*Grant.* `RetrievalGrant` carries the fields of a `GitReadGrant` --
+repository name, Run, Hop, invocation, phase, `git_dir`, `common_dir`,
+`hop_base`, `run_baseline` and the call-log path, validated by constructing
+that grant -- and `roots`, a nonempty list of `ServedRoot` values: a
+repository-relative path in the Git read core's path grammar with its
+`excluded_in_view` sub-paths (in the phase's filesystem view, READABLE or
+EDITABLE) and its `excluded_hidden` sub-paths (HIDDEN). Every exclusion lies
+inside its root, no path is named twice, and a root that lies inside another
+root must lie inside one of that root's exclusions, so at most one root
+serves any path. Roots and exclusions are normalized to path-byte order. A
+malformed grant refuses as `invalid_grant`. `RetrievalGrant.serves(path)` is
+the one rule for what is served: the path lies at or below a root and at or
+below none of that root's exclusions. It depends only on the grant, never on
+what the repository holds.
+
+*Start (G-0).* `start(grant)` constructs the `GitReadGrant` and calls
+`git_read.start`, whose start checks run unchanged (bwrap and Git found,
+Git directories, the call log as an appendable regular file, no alternates,
+Git 2.45 or later with `--no-lazy-fetch`, the association, the object
+format, `HEAD` equal to the Hop base); a refusal keeps its code. It then
+builds the snapshot with the returned reader's `GitView`.
+
+*Snapshot.* `build_snapshot` reads the served roots at the Hop base into
+memory, through `git_read.run_confined_git` with the snapshot's own bounds
+(136 MiB of output and at most 60 s per process): a non-recursive `ls-tree`
+for the roots' own entries (one process per nesting level of the roots,
+because a listing descends into a tree that leads to a deeper pathspec
+instead of naming it), one `ls-tree -r` for the roots' content, and one
+`cat-file --batch` for the blobs to read, their IDs on standard input. Each
+listing passes the Hop base after `--end-of-options` and the roots after
+`--`, literally. An entry is kept when the grant serves it. A root absent at
+the Hop base or neither a directory nor a regular file there refuses as
+`invalid_grant`. Refused by name before anything is held: more than 40,000
+served entries, more than 128 MiB summed over the sizes of the entries whose
+blobs would be read (regular files within 2 MiB and symlinks within 2 MiB,
+as the tree listing states them), or a Git output above its bound
+(`snapshot_too_large`); the build beyond 60 s or a Git process beyond its
+wall clock (`snapshot_timeout`). A blob a partial clone does not hold is
+`missing_object`. Nothing is written anywhere, and the worktree is never
+read.
+
+*Classes.* A gitlink is `submodule`, listed and never opened. A mode-120000
+entry is `symlink`, listed with its link text and never followed. A regular
+blob (mode 100644 or 100755) above 2 MiB is `oversize`; one with a NUL byte
+in its first 8,000 bytes is `binary`; one that is not strict UTF-8 is
+`undecodable`; any other is `text`. Any other mode is `binary`. Only `text`
+entries are searched and read.
+
+*Parsing subset.* `parse_outline` applies, to `text` entries ending in
+`.adoc` or `.md`, a fixed subset of the K1 catalog rules
+(`scripts/wfc_doc_catalog.py`), re-implemented: each line is read stripped;
+attribute entries, `ifdef`/`ifndef`/`endif` lines, comment lines (`//`) and
+anchor lines are not headings; a heading is one to six `=` or `#` and a
+space, its level the marker's length, its text without trailing `#`; the
+title is the first level-1 heading; a block anchor `\[[id]]` or
+`\[[id,text]]` on the line directly before a heading is its anchor. Links are
+the `link:` and `xref:` macros and Markdown links whose target has no scheme
+or host and a path part, as written, with their line. No include is expanded,
+no attribute resolved and, as in the K1 rules, no delimited block is
+recognised. Lines are split at `\n` only.
+
+*The six tools.* `Retriever.call(tool, arguments)` validates closed
+arguments before anything is looked up and never raises for request
+content. A `path` argument is in the Git read core's path grammar and must
+be served; queries and section names are 1 to 200 characters of valid UTF-8
+without a newline, matched literally; integers have closed ranges.
+
+[cols="1,5",options="header"]
+|===
+|Tool |Answer
+
+|`context`
+|The grant's identity and Hop base, the object format and Git version, per root its object ID and type, its `excluded_in_view` sub-paths (never a hidden one) and entries and bytes per class, the Unicode version of `str.casefold`, the tools and the limits.
+
+|`list`
+|The entries at or below `path` (default: every root) in path-byte order: path, blob ID (`commit` for a gitlink), size, class, title, and a symlink's link text. Paged by `offset` and `limit` (at most 250).
+
+|`find`
+|The entries at or below `path` whose path, title or headings other than the title contain the case-folded query, in path-byte order, with what matched and the matching headings. Paged (at most 100).
+
+|`search`
+|The lines of `text` entries at or below `path` that contain the query, case-folded or case-sensitive, one hit per line, by path then line. A hit carries its line number, at most 300 characters of the line around its first match (`text_start`, `line_length`) and, on request, up to two bounded context lines on either side. Paged (at most 100).
+
+|`outline`
+|One `text` entry's title, headings (level, text, anchor, line) and links (target, line); headings then links, continued by `offset`.
+
+|`read`
+|One `text` entry by line range (`start_line`, `line_count` at most 500) or by `section` -- the one heading whose anchor or exact text it names, to the line before the next heading of the same or a higher level -- paged by `next_start_line`. The content reproduces the blob's bytes, line endings included.
+|===
+
+*Answers and refusals.* An answer is one serialized JSON object --
+`provenance` (repository, invocation, object format, the Hop base as
+`commit`, the roots with their object IDs, and for `search`, `outline` and
+`read` the paths and blob IDs whose text the answer quotes), `truncated`,
+`data` -- cut at a record boundary (an entry, match, hit, heading, link or
+line) to at most 32,000 UTF-16 code units, with a paging hint. An answer
+whose first record does not fit refuses `output_truncated`, never an empty
+page. Totals (`total`) are exact up to 20,000 and reported as 20,000 with
+`total_capped` above. A request has 30 s of compute: a `find` or `search`
+scan the bound ends answers the records found so far, marked `truncated`,
+with a null total and a paging hint, and refuses `output_truncated` if the
+requested page holds none. A refusal carries a stable code
+(`invalid_arguments`, `invalid_path`, `not_served`, `not_found`,
+`not_a_text_document`, `section_not_found`, `ambiguous_section`,
+`output_truncated`, `budget_exhausted`; `log_unavailable` is reserved for
+the sidecar) and a message of at most 4,000 code units. A path the grant
+does not serve -- outside every root or inside an exclusion, in view or
+hidden -- refuses `not_served` with one message whatever the repository
+holds there, so it is neither answered nor confirmed to exist; `not_found`
+is answered only for a served path. The answer, the normalized arguments,
+the (path, blob ID) pairs of the records and their number are returned for
+the later call log. Each retriever counts calls and answered bytes against
+the per-Hop budget (1,000 calls, 16 MiB). `snapshot_record()` returns the
+snapshot's measurements per root and in total (classes, text bytes, bytes
+read, peak Git output, build time, Unicode version).
+
+*Limits.* `RetrievalLimits`/`LIMITS` is the one typed definition of every
+retrieval limit; the answer and error caps are imported from
+`git_read.LIMITS`, whose own values are unchanged. There is no configuration
+interface (CS-MD-9).
+
+Tests: `tests/unit/test_git_read_runner_pin.py` (G-1: the argument vector,
+environment, standard input and bounds of both entry points, with fake
+executables), `tests/unit/test_retrieval_core.py` (the limits, the grant,
+the parsing subset, the snapshot and its refusals, the classes, every tool
+on real repositories with the real Git and a fake `bwrap`, the caps, budgets
+and determinism across two runs and two processes) and
+`tests/integration/test_retrieval_bwrap.py` (the real `bwrap`: the snapshot
+equal to the host's `git ls-tree -r -l` of the served roots minus their
+exclusions in a plain repository, a linked worktree and a `sha256`
+repository; symlinks; the hostile configurations of the Git read suite;
+snapshots at 40,000 entries and at 128 MiB of text, whose build time the
+test reports, and one entry or byte more refused).
 
 == Evidence processing
 
