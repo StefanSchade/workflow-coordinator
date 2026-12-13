@@ -3,7 +3,7 @@
 Distils Operator Manual chapter 3, [launch, status and terminal states](https://github.com/StefanSchade/workflow-coordinator/blob/v0.1.0b3/docs/operator_manual/ch03_running/02_launch_status.adoc),
 chapter 6, [recovery outcomes](https://github.com/StefanSchade/workflow-coordinator/blob/v0.1.0b3/docs/operator_manual/ch06_recovery/01_outcomes.adoc),
 and chapter 4, [the archive](https://github.com/StefanSchade/workflow-coordinator/blob/v0.1.0b3/docs/operator_manual/ch04_evidence/02_archive.adoc),
-as released with v0.1.0b1.
+at this skill's release tag.
 
 ## Reading `wfc status`
 
@@ -48,8 +48,9 @@ What each *is*; what you may do about it is the table below.
 * `refused_no_lifecycle` / `refused_active_lifecycle` -- nothing was ever
   recorded here, or a lifecycle already is (at most one ever is).
 * `refused_prelaunch` / `refused_probe` / `refused_identity_changed` /
-  `refused_launch_exhausted` -- raised once a lifecycle already is
-  authorized; the printed message names the fact to correct.
+  `refused_launch_exhausted` -- the printed message names the fact to correct;
+  mostly raised once a lifecycle is authorized, but a context-view, Git-read or
+  provider-environment refusal can come before it, recording none (`no_lifecycle`).
 
 ## The lifecycle is Level 1's, end to end
 
@@ -72,7 +73,7 @@ table says the mandate covers the next step, take it and report what you did.
 | --- | --- | --- |
 | `completed` | Verify against the declared scope, the review verdict and every gate, and check the Evidence was archived; then integrate locally if the delegation covers it. | Integration the delegation does not cover; any push. |
 | `refused_unauthorized` / `refused_drift` / `refused_journal_root` | Correct the input and `wfc run` again in the same checkout -- the lifecycle was never consumed. | -- |
-| `refused_prelaunch` / `refused_probe` / `refused_identity_changed` / `refused_launch_exhausted` | Diagnose the reported fact -- including preparing or correcting the declared evidence command's own environment -- and either `wfc resume` the same checkout or prepare a fresh one and retry, per the printed message; repeating a probe that just failed, once corrected, is ordinary preparation. | Widening scope, authority, program or Hop budget to make the probe pass. |
+| `refused_prelaunch` / `refused_probe` / `refused_identity_changed` / `refused_launch_exhausted` | Diagnose the reported fact -- including preparing or correcting the declared evidence command's own environment -- and either `wfc resume` the same checkout, `wfc run` it again while `wfc status` shows `no_lifecycle`, or prepare a fresh one and retry, per the printed message; repeating a probe that just failed, once corrected, is ordinary preparation. | Widening scope, authority, program or Hop budget to make the probe pass. |
 | `refused_no_lifecycle` / `refused_active_lifecycle` | Prepare a fresh checkout and launch there. | -- |
 | `awaiting_human_budget` | Prepare a successor Commission at the same scope, program and an unwidened Hop budget, and report the stop. | Raising the Hop budget -- including the in-place `wfc extend-budget`, which you run only on the maintainer's explicit instruction in the current session and then report. |
 | `reconcile_required` (any recoverable class, below) / `awaiting_human` with a `mechanical_preemption:` stop reason, except agent-written ignored state (below) / `interrupted` with a durably journaled accepted Hop (`robust@v2`) | `wfc resume --preview` to see the decision, then `wfc resume` the same checkout; read the new `CLASSIFICATION`. | -- |
@@ -118,6 +119,12 @@ resume: no evidence ran, nothing was deleted. Report the named paths. If they
 are plainly tool caches and the delegation covers a successor at unchanged
 scope, program and Hop budget, prepare it on a fresh checkout once the caches
 leave the grants; planted-looking paths and salvage are the human's call.
+
+**A sidecar the provider never listed.** `git_read_not_initialized` or `retrieval_not_initialized`
+(the provider exited 0 without listing that sidecar's tools) ends the Hop before commit and
+evidence, a charged uncertain dispatch: read its call log (below) and the diagnostics, then
+recover it as any `reconcile_required` Run, after correcting the setup defect, which otherwise
+repeats in every Hop of the phase.
 
 **`wfc extend-budget`** is the only channel for an exhausted Hop budget. It
 raises *that Run's* Hop ceiling by a recorded amount and continues the same
@@ -186,9 +193,11 @@ archive at the same time: let the first archive first.
 Treat the archived Evidence -- the Evidence-repository commit holding
 `manifest.json` and the sanitized `audit.json` projection -- and the
 independent review record as the source of truth, never the Worker's own
-self-reported summary. For `robust@v1`, read the independent reviewer's
-durable artifact (the `durable_artifacts` path the Commission named) yourself
-before integrating: an accepted verdict with no open Finding is what makes a
+self-reported summary. A sidecar's call log (`git-read.jsonl`,
+`retrieval.jsonl`: calls and their metadata, never answer content) is
+archived with the Run and shows actual tool use. For `robust@v1`, read the
+independent reviewer's durable artifact (the `durable_artifacts` path the
+Commission named) yourself before integrating: an accepted verdict with no open Finding is what makes a
 change acceptable, not a passing self-check alone. Read the classification,
 the review verdict and the evidence results together. The named commands run
 fail-fast in declared order, so read every gate's own line: `pass`, a clean

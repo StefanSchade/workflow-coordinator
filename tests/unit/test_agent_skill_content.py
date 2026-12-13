@@ -103,7 +103,27 @@ DEFAULT_REFERENCE_LINE_LIMIT = 225
 # (authority facts, the mixed-Run authentication rule, the Evidence repository
 # prerequisite, reading the report's access lines and estimates, and the
 # stated limits). Measured, not estimated.
-REFERENCE_LINE_LIMITS = {"setup.md": 290, "commission.md": 257, "stops-and-evidence.md": 240}
+#
+# WI-SKL-001 (skill curation before the next Runtime promotion) raises all
+# three, each to its measured size, because Git read and Context Sculpting had
+# no room left (CX4b broad review, observation O4) and were compressed into
+# one sentence each:
+# * commission.md 257 -> 293: a section of its own for the Commission-side
+#   `context_view` key -- that it has no `wfc plan`/`wfc request` flag, a
+#   minimal YAML example (13 of the 36 lines), the three states with the
+#   retrieval tools and committed-at-the-Hop-base reading, the named refusals,
+#   the non-guarantees (task text as an information channel) and the
+#   capability gaps CG-1 to CG-5. The details stay in the Operator Manual.
+# * setup.md 290 -> 307: a section of its own for the Consumer Config key
+#   `git_read` (replacing the one sentence in *Development resources*), and the
+#   Codex `--executable`/authentication-path pairing that a wrong value turns
+#   into a bare provider error in a charged Hop.
+# * stops-and-evidence.md 240 -> 249: the two sidecar start-verification stops,
+#   the archived call logs as the record of tool use, and the
+#   `refused_prelaunch` refusals that come before authorization and record no
+#   lifecycle.
+# Each remains a bound, not a target.
+REFERENCE_LINE_LIMITS = {"setup.md": 307, "commission.md": 293, "stops-and-evidence.md": 249}
 
 # One subcommand invoker per real CLI dispatch branch (``frontdoor/cli.py``),
 # so the drift guard runs each subcommand's own real argparse parser.
@@ -803,10 +823,26 @@ API_S5_TOTAL_ALLOWANCE = 264
 # every ceiling here stands. The packaged skill's digest changes; whether that
 # needs a fresh-context requalification is the maintainer's call.
 
+# WI-SKL-001: its own named allowances, the exact measured cost of the skill
+# curation before the next Runtime promotion (the total stood exactly at its
+# ceiling after CX4b). SKILL.md (+15 words): the loop's drafting step names
+# `context_view` and `git_read` and where each is described, and one stale
+# "as released with" phrase is dropped. The references (+742 words, the
+# remaining total): commission.md +419 (the `context_view` section),
+# setup.md +218 (the `git_read` section, the Codex executable/credential
+# pairing, stale version phrases removed) and stops-and-evidence.md +105 (the
+# sidecar stops, the call logs, the pre-authorization `refused_prelaunch`).
+# Total 8,987 -> 9,744 words (+8.4 %). No authority rule is added or weakened
+# by any of it.
+SKL001_SKILL_ALLOWANCE = 15
+SKL001_TOTAL_ALLOWANCE = 757
+
 LEVEL1_CHAPTER = (
     ROOT / "docs/operator_manual/ch10_level1_orchestration/01_operating_pattern.adoc"
 )
 HOST_ENVIRONMENT_HEADING = "## Host environment: tool `PATH` and tool network"
+GIT_READ_HEADING = "## Git history in a Hop: `git_read`"
+CONTEXT_VIEW_HEADING = "## What each phase sees: `context_view`"
 LAUNCH_READINESS_HEADING = "## Launch readiness"
 LAUNCH_COMMAND = "`wfc run --request REQUEST --executable PROVIDER --yes`"
 
@@ -869,15 +905,30 @@ def test_entry_point_links_the_host_environment_section():
 
 
 def test_skill_names_the_git_read_capability_and_its_stop():
-    """WI-GIT-READ-S3-001: Level 1 learns that the history tools exist only
-    where the maintainer declared them under bubblewrap, that they read no
-    worktree state, and what the named stop means -- within the unchanged
-    word budget (`test_skill_size_stays_inside_the_slice_skq_budget`)."""
-    section = _setup_section("## Development resources: `development_environment`")
-    assert ("Likewise `git_read` gives declared `bubblewrap` phases read-only Git history tools, "
-            "no worktree state") in section
-    assert "`git_read_not_initialized` means the provider never listed them" in section
-    assert "It is the maintainer's decision: propose, never add" in section
+    """WI-GIT-READ-S3-001, given a section of its own by WI-SKL-001: Level 1
+    learns that the history tools exist only where the maintainer declared
+    them under bubblewrap, that they read no worktree state, what the named
+    stop means, and the way without the key. The tool count and the stop name
+    are checked against the real modules, not a copy."""
+    from workflow_coordinator import git_read
+    from workflow_coordinator.operator import GIT_READ_NOT_INITIALIZED
+
+    section = _setup_section(GIT_READ_HEADING)
+    assert "Under `bubblewrap` a Hop has no Git at all" in section
+    assert "never to be worked around" in section
+    assert "inert under `direct`" in section
+    assert "it is the maintainer's decision: propose, never add" in section
+    assert len(git_read.TOOLS) == 8 and "gives the declared phases eight read-only tools" in section
+    assert "committed history of the Hop base and its ancestors" in section
+    for prerequisite in ("`/usr/bin/python3`", "Git 2.45 or later", "no alternates"):
+        assert prerequisite in section, f"the git_read section drops the prerequisite {prerequisite!r}"
+    assert "It reads no worktree state" in section
+    assert "is no confidentiality boundary" in section
+    assert "launch variant without `--safe-mode`" in section
+    assert f"`{GIT_READ_NOT_INITIALIZED}` means the provider never listed its tools" in section
+    assert "Without the key, read the history on the host" in section
+    # The development-resources section no longer carries the capability.
+    assert "git_read" not in _setup_section("## Development resources: `development_environment`")
 
 
 def test_launch_readiness_checks_the_actual_environment_against_the_preview():
@@ -1063,6 +1114,7 @@ def test_skill_size_stays_inside_the_slice_skq_budget():
         + SKQ_SKILL_GROWTH_BUDGET
         + FRICTION004_SKILL_ALLOWANCE
         + CDX_S8_SKILL_ALLOWANCE
+        + SKL001_SKILL_ALLOWANCE
     ), skill_words
     assert total_words <= (
         SKQ_BASELINE_TOTAL_WORDS
@@ -1075,6 +1127,7 @@ def test_skill_size_stays_inside_the_slice_skq_budget():
         + CDX_S8_TOTAL_ALLOWANCE
         + API_S2_TOTAL_ALLOWANCE
         + API_S5_TOTAL_ALLOWANCE
+        + SKL001_TOTAL_ALLOWANCE
     ), total_words
 
 
@@ -1724,3 +1777,140 @@ def test_authorization_item_numbering_stays_internally_consistent_after_the_new_
     assert "(Authorization item 8)" not in skill
     # Item 5 keeps its number and its own self-reference in item 9.
     assert "Not withheld by item 5" in authorization
+
+
+# ==========================================================================
+# WI-SKL-001: skill curation before the next Runtime promotion. Git read and
+# Context Sculpting each get a findable section of their own; their
+# configuration, prerequisites, limits and non-guarantees are stated; the
+# Codex executable/credential pairing is named; stale release phrases are
+# gone. Where the skill names an implementation fact (a refusal name, a tool
+# name, a stop), the guard checks it against the real module.
+# ==========================================================================
+
+
+def _context_view_section() -> str:
+    return _commission_section(CONTEXT_VIEW_HEADING)
+
+
+def test_git_read_and_context_view_are_findable_from_the_loop():
+    """Progressive disclosure: the drafting step says that both exist and in
+    which reference each is described."""
+    loop = _normalized(_skill_section("## The loop"))
+    drafting = loop[loop.index("2. Draft the Commission") : loop.index("3. Preview with `wfc plan`")]
+    assert "Under `bubblewrap`, also what each phase can read" in drafting
+    assert "`context_view` (same reference)" in drafting
+    assert "the committed `git_read` (`references/setup.md`)" in drafting
+    assert CONTEXT_VIEW_HEADING in (SKILL_ROOT / "references/commission.md").read_text(encoding="utf-8")
+    assert GIT_READ_HEADING in (SKILL_ROOT / "references/setup.md").read_text(encoding="utf-8")
+
+
+def test_context_view_is_written_into_the_request_yaml_and_bubblewrap_only():
+    """`frontdoor/plan.py`: the plan flags declare no `context_view`; the key
+    is written in the Consumer Request YAML `wfc run --request` reads, so a
+    preview built from flags carries none."""
+    section = _context_view_section()
+    assert "under `boundary: bubblewrap` only" in section
+    assert "never what it may write" in section
+    assert "No `wfc plan` or `wfc request` flag exists" in section
+    assert "write the key into the Consumer Request YAML `wfc run --request` reads" in section
+    assert "`wfc plan` cannot preview it" in section
+    assert "No `editable`: writing comes only from `scope` and `durable_artifacts`" in section
+    raw = _skill_section(CONTEXT_VIEW_HEADING, SKILL_ROOT / "references/commission.md")
+    example = raw[raw.index("```yaml") + len("```yaml") : raw.index("```", raw.index("```yaml") + 7)]
+    states = {entry["state"] for entry in yaml.safe_load(example)["context_view"]}
+    assert states == {"visible", "hidden", "retrievable"}, "the example must parse and show every state"
+
+
+def test_context_view_names_every_refusal_the_implementation_raises():
+    from workflow_coordinator import model
+
+    section = _context_view_section()
+    for name in (
+        model.CONTEXT_VIEW_REQUIRES_BUBBLEWRAP,
+        model.HIDDEN_PATH_READABLE_THROUGH_GIT_READ,
+        model.VIEW_DECLARATION_INSIDE_WRITE_GRANT,
+    ):
+        assert f"`{name}`" in section, f"the context_view section drops the refusal {name!r}"
+    assert "refuses by name before authorization, lifecycle unconsumed" in section
+    assert "`git_read.phases` is the maintainer's configuration" in section
+    assert "an absent or symlinked path" in section
+    assert "over the snapshot limits" in section
+
+
+def test_retrievable_serves_committed_content_through_the_real_tools():
+    from workflow_coordinator import retrieval
+
+    section = _context_view_section()
+    assert "`wfc_retrieval`" in section
+    for tool in retrieval.TOOLS:
+        assert f"`{tool}`" in section, f"the context_view section drops the retrieval tool {tool!r}"
+    assert "serve its *committed* content at the Hop base" in section
+    assert "never uncommitted or ignored files" in section
+    assert "an earlier Hop's commit only from the next Hop on" in section
+
+
+def test_context_view_states_its_non_guarantees_and_the_task_text_channel():
+    section = _context_view_section()
+    assert "**Not confidentiality.**" in section
+    assert "closes only WFC's own channels inside that Hop" in section
+    assert "The task text is an information channel" in section
+    assert "never name there what a phase must not see" in section
+    assert "the network and other phases are not covered" in section
+    assert "`git_read` also reads `retrievable` content" in section
+    assert "Gates run on the host and see everything" in section
+    for overclaim in ("confidential content is protected", "guarantees confidentiality"):
+        assert overclaim not in _all_skill_text().lower()
+
+
+def test_context_view_states_the_capability_gaps_plainly():
+    section = _context_view_section()
+    assert "capability gaps CG-1 to CG-5" in section
+    for gap in ("(CG-1)", "(CG-3)", "(CG-4)", "(CG-5)"):
+        assert gap in section, f"the context_view section drops the capability gap {gap}"
+    assert "CG-2 is solved only for a phase's own new durable artifact" in section
+
+
+def test_codex_executable_and_credential_pairing_is_named_with_its_failure():
+    """CX-L operator finding: a wrong `--executable`/authentication-path
+    pairing for Codex surfaced as a bare provider error in a charged Hop.
+    `frontdoor/lifecycle._refuse_cross_adapter_executable_mismatch` refuses
+    only a bare name of the other adapter's binary."""
+    section = _setup_section("## Bubblewrap readiness")
+    assert "It must be the effective adapter's own credential" in section
+    assert "`auth.json` in a fresh `CODEX_HOME`" in section
+    assert "Beyond the bare-name refusal" in section
+    assert "fails only in a charged Hop, as a bare provider error" in section
+    bindings = _setup_section("## Execution bindings and adapters")
+    assert "WFC rejects a bare `--executable` resolving to the other adapter's known binary" in bindings
+
+
+def test_stops_reference_names_both_sidecar_stops_and_the_archived_call_logs():
+    from workflow_coordinator.operator import GIT_READ_NOT_INITIALIZED, RETRIEVAL_NOT_INITIALIZED
+
+    stops = _normalized((SKILL_ROOT / "references/stops-and-evidence.md").read_text(encoding="utf-8"))
+    for name in (GIT_READ_NOT_INITIALIZED, RETRIEVAL_NOT_INITIALIZED):
+        assert f"`{name}`" in stops
+    assert "recover it as any `reconcile_required` Run, after correcting the setup defect" in stops
+    assert "`git-read.jsonl`, `retrieval.jsonl`: calls and their metadata, never answer content" in stops
+
+
+def test_refused_prelaunch_before_authorization_is_stated_as_recording_no_lifecycle():
+    """`frontdoor/lifecycle._authorize` raises a context-view, Git-read or
+    provider-environment `refused_prelaunch` before the `authorized` journal
+    record, so the same checkout can run again."""
+    stops = _normalized((SKILL_ROOT / "references/stops-and-evidence.md").read_text(encoding="utf-8"))
+    assert "can come before it, recording none (`no_lifecycle`)" in stops
+    assert "`wfc run` it again while `wfc status` shows `no_lifecycle`" in stops
+
+
+def test_no_stale_release_phrase_survives_outside_the_bumped_pins():
+    """`scripts/wfc_release_prepare.py` bumps the tag-pinned URLs and the
+    install pin only; a free-standing version phrase beside them goes stale
+    at the next release, as "as released with v0.1.0b1" and "for 0.1.0b2"
+    had."""
+    for path in ALL_SKILL_FILES:
+        text = path.read_text(encoding="utf-8")
+        assert "as released with" not in text, path.name
+        unpinned = re.sub(r"/blob/v[^/]+/|workflow-coordinator==[^'\s]+", "", text)
+        assert not re.search(r"\b0\.1\.0b\d", unpinned), f"{path.name} names a release outside its pins"
