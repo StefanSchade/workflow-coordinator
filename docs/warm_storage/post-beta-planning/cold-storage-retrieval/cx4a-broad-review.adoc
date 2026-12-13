@@ -1,0 +1,257 @@
+= Context Sculpting slice CX4a -- independent broad review
+
+This is the independent broad review of slice CX4a, implemented by
+`WI-CX4a-001`. CX4a is the retrieval sidecar server (`retrieval_server.py`)
+with G-2, without WFC wiring. I read it against the Commission's task and the
+plan's link:epic-implementation-plan.adoc#cx4[CX4 section], restricted to the
+server and G-2. I also read it against the design's
+link:architecture-and-design.adoc#retrieval[retrieval sidecar] sections
+(tools, discovery, snapshot, call log, registration, failures),
+link:architecture-and-design.adoc#limits[limits],
+link:architecture-and-design.adoc#git-sidecar[Git sidecar protection] and
+link:architecture-and-design.adoc#reuse[reuse (G-2)]. Other inputs were the
+settled decisions in link:maintainer-decisions.adoc[the decisions file],
+`retrieval.py` (CX3), and the Git read sidecar (`git_read_server.py`, its
+tests and the Git epic's TP-1 to TP-6). This record changes no product code,
+no test and no other document.
+
+WorkItem:: `WI-CX4a-001`
+Run:: `RUN-3e847b15c6a440d2ae5b61514ba81af6`
+Hop recorded here:: `H002` (broad review, invocation
+`INV-c1f6d33352f149378fc00383bd69e701`, base
+`89e154cfd19b487b061e0884f706dad6c4e4a7d3`)
+Under review:: `0828c5ed..89e154cf`, one commit with eight paths:
+`retrieval_server.py` (new), `git_read_server.py` (G-2), three new test files
+(`tests/unit/test_retrieval_server.py`,
+`tests/unit/test_git_read_server_g2.py`,
+`tests/integration/test_retrieval_server_process.py`), the technical model's
+retrieval-sidecar section, the FTR record and its `_open.adoc` card.
+Authority:: informative. This is a review record, not a contract. The
+Coordinator owns Finding state. The labels O1 to O6 below belong to this
+record and are not Finding identifiers.
+
+[[h002]]
+== Verdict -- `H002`, broad review: accept
+
+*Accept. I found no blocking defect.*
+
+The candidate implements the server and G-2 as the plan and the design
+specify. It stays inside the Commission's scope, and the Git read sidecar's
+behaviour is unchanged. The tests cover each property the slice is asked to
+show, and nothing outside the scope changed.
+
+[[method]]
+== How this review was done
+
+* I read the whole diff and the new module completely, and compared the
+  server line for line with `GitReadServer`.
+* I compared the G-2 diff with the design's G-2 row.
+* I checked the closed schemas and the call-log fields against the design
+  and against the core's parameter table (`retrieval._parameters`).
+* I checked every helper the new tests import from existing test modules
+  against those modules. I also checked the package-boundary guard
+  (`tests/architecture/test_package_boundaries.py`) against the changed
+  `git_read_server.py`.
+* *Agent-local limitation:* this review environment has no `pytest` and no
+  `ruff`. Nothing was executed here. The test and lint statements below are
+  reading results. The Coordinator's gates (`lint`, `docs-render`,
+  `task-check`) are the authoritative execution. The Worker reported the same
+  limitation for `H001`.
+
+[[checks]]
+== What was checked
+
+Protocol subset against the Git server::
+`RetrievalServer` is the `GitReadServer` loop and method handling with the
+retrieval core in place of the Git reader. It is the same in each of these
+points:
++
+* protocol versions `2025-06-18` and `2025-11-25`, with an unknown version
+  answered `2025-11-25`;
+* `initialize` once per connection;
+* `notifications/initialized` noted only after the `initialize` answer;
+* `ping`; `-32601` for any other method; `-32002` before `initialize`;
+* one `tools_listed` line per connection;
+* one client at a time, and at most 8 accepted connections (both constants
+  are imported from `git_read_server`);
+* the per-Hop budget with a single `budget_exhausted` line;
+* the lifeline thread, `EXIT_GRACE_SECONDS`, `_stop` under the log lock, and
+  `fatal` for an unexpected exception;
+* `main`'s order, with `SIGXFSZ` ignored and standard error to `/dev/null`.
++
+The only differences belong to the slice:
++
+* a `snapshot` line is written before the socket is bound;
+* the call line has `sources` and `records`;
+* the outcome vocabulary is `ok`, `truncated` and `refused`. The core has no
+  Git and no timeout at call time. Its compute bound refuses with
+  `output_truncated`.
+
+Log before answer::
+In `_call_tool` the `call` line is written under the log lock before
+`_tool_result` returns. A failed write answers `log_unavailable`, and later
+calls are refused without running. This is the Git sidecar's sequence.
+These tests show it:
++
+* unit: `test_a_successful_call_is_answered_and_recorded_before_with_metadata_only`
+  and `test_a_failed_log_write_refuses_that_and_every_later_call`;
+* integration: `test_more_than_a_mebibyte_of_call_log_without_a_reader`,
+  which also checks that the last line is in the file when each answer
+  arrives, and `test_every_answered_call_survives_sigkill`.
+
+No answer content in the log (CS-MD-12)::
+The `call` line holds these fields only:
++
+* `sequence`, `tool`, `arguments` (validated and normalized, empty when
+  validation refused);
+* `sources` (the `(path, blob)` pairs of the records the sent answer holds);
+* `records`, `outcome`, `code`, `answered_bytes`, `answer_sha256`,
+  `duration_ms`.
++
+Refusal messages are not logged, only their codes. The fields match the
+design's list: the normalized arguments with the search term, the resolved
+paths and blob IDs, the matches or lines returned, outcome and reason code,
+answered bytes, SHA-256 and duration. Unit and integration tests assert
+that the answer text, document text and HIDDEN names are absent from the
+log bytes.
+
+Bounds::
+* Query and section: 1 to 200 characters, enforced by the core and stated
+  as `maxLength` in the schema.
+* Path argument: at most 4,096 bytes (`git_read.path_error`, as for the Git
+  sidecar).
+* `sources`: at most what the answer names, so bounded by the answer cap.
+* Client texts: 200 characters. `fatal` message: 1,000 characters.
+* Request line: 64 KiB, from `retrieval.LIMITS`, the same value as the Git
+  sidecar's.
++
+`test_a_call_line_is_bounded_by_its_answer_and_its_arguments` and the
+integration test for more than 1 MiB of call log assert these bounds on
+real lines.
+
+Closed tool schemas and discovery wording::
+`tool_definitions()` builds six schemas from `retrieval._parameters`, each
+with `additionalProperties: false`, no `_meta`, and `required` exactly for
+the parameters without a default. `SCHEMAS` in the unit test pins every
+property's type, range, length and default. A second test ties them to the
+core's parameter table.
++
+Every description ends with the design's discovery statement (CS-MD-4):
+the server serves committed repository content that is outside this Hop's
+filesystem view, and `context` lists the served roots. A test asserts that
+no description contains confidentiality or steering words.
+
+Start, lifeline, `snapshot`, `ready`::
+`main` runs these steps in order:
++
+. parse the start line (exact `RetrievalGrant` and `ServedRoot` fields; a
+  normalized absolute channel);
+. open the existing call log without `O_CREAT`;
+. `retrieval.start` (G-0 and the snapshot);
+. write one `snapshot` line (`Retriever.snapshot_record()`);
+. bind `retrieval.sock`;
+. write one `ready` line, then point standard output at `/dev/null`;
+. serve until the lifeline ends.
++
+A refused start writes one `fatal` line and no `ready`, and leaves nothing
+in the channel. An unwritable `snapshot` line fails closed. That is the
+Worker's interpretation, and it is consistent with the `log_unavailable`
+policy.
+
+Endpoint::
+`RetrievalEndpoint` has the server name `wfc_retrieval`, the six tools, a
+40 s per-call timeout and a 20 s Codex startup timeout, exactly the
+design's registration values. Its relay command is `/usr/bin/python3 -I -S
+-B <channel>/retrieval-relay.py <channel>`. No adapter reads it yet.
+
+G-2 and the unchanged Git behaviour::
+The diff adds exactly the design's name parameters, each with today's
+constant as its default:
++
+* `bind_channel_socket(channel, name=SOCKET_NAME)`;
+* `ChannelSocket.name`;
+* `relay_source(socket_name)`, with `RELAY_SOURCE = relay_source(SOCKET_NAME)`;
+* `write_relay(channel, name=RELAY_NAME, source=RELAY_SOURCE)`;
+* `relay_argv(channel, name=RELAY_NAME)`.
++
+The relay template body is unchanged; only its assignment became a function.
+`test_git_read_server_g2.py` pins the relay text byte for byte; I compared it
+with the template by reading. The test also pins the defaults and the
+default write, bind and remove. Every existing test file is unmodified (the
+diff adds three files and modifies no test). The package-boundary guard
+still holds: `RELAY_SOURCE`, `write_relay`, `relay_argv` and
+`bind_channel_socket` reference neither `git_read` nor `VERSION`. No
+golden, pin, adapter, operator, Front Door, archive, prompt, declaration or
+`.wfc/` path changed. `retrievable` therefore stays refused by name.
+
+TP-1 to TP-6 for `wfc_retrieval` (AC-CX4-1)::
+* TP-1, in the unit suite: version negotiation with the OP-5 requests,
+  ordering rules, exact schemas, call shapes, refusals, malformed, batch and
+  over-long frames, a disconnect mid-call.
+* TP-2: `ready` after the `snapshot` line, the listen and the open log;
+  standard output closed; lifeline end within 2 s with and without a call in
+  progress; SIGKILL mid-call and mid-snapshot; the socket removed; refused
+  starts.
+* TP-3: mode `0600` and a channel path longer than 108 bytes through the
+  relay.
+* TP-4: the relay through a real view, with the channel read-only and
+  writable.
+* TP-5: concurrent invocations, view isolation, reconnection, the
+  connection cap.
+* TP-6: more than 1 MiB of call log without a reader, a failed write under
+  `RLIMIT_FSIZE` on the open descriptor, the record after SIGKILL.
++
+TP-2 to TP-6 run in the integration suite with the real `bwrap`, and they
+skip as the existing suites do when `bwrap` is absent.
+
+AC-CX4-2, as far as CX4a can exercise it::
+A fake provider runs in an agent view built by
+`execution_boundary.build_argv`, with the served root `non_visible`. It
+completes `initialize`, `tools/list` and `tools/call` through the
+retrieval relay alone, and through both relays in one view beside a real
+Git read sidecar. Each case runs with a read-only and with a writable
+channel. Its own view of the served root is empty. The technical model
+says precisely what is exercised here and what CX4b covers.
+
+Simplicity and maintainability::
+`RetrievalServer`, the start record and the endpoint repeat about 250 lines
+of the Git sidecar's structure. This is the design's explicit choice:
+parallel concrete code, no shared sidecar layer, extraction triggers as in
+the options document (CS-MD-7). It is not a defect of this slice. The
+framing is imported, not copied, and a unit test asserts that by identity.
+The G-2 change is the smallest that lets the retrieval server reuse the
+socket and relay code.
+
+[[observations]]
+== Non-blocking observations
+
+O1:: The FTR status line and the `_open.adoc` card still say that CX3
+"awaits its independent reviews". The history shows CX3 accepted and merged
+(`d7d233d8`). This predates CX4a, and the Worker left it to the maintainer,
+as the repository policy on recording acceptance allows. The new CX4a
+sentences are accurate.
+O2:: The retrieval relay's docstring is the Git read relay's text and names
+the Git read sidecar. This follows from the design's `relay_source`, which
+substitutes only the socket name. The technical model states it. It has no
+behavioural effect.
+O3:: The design's phrase "normalised arguments including the search term,
+bounded to 200 characters" is implemented as the 200-character bound on the
+query and section text. The path argument keeps the Git sidecar's
+4,096-byte bound. The technical model states both, and the line is bounded
+either way.
+O4:: The `call` outcome vocabulary (`ok`, `truncated`, `refused`) is
+narrower than the Git sidecar's (no `timeout` or `error`), because no Git
+process runs at call time. CX4b's `stop` line and the CX5 usage record
+should read it with that in mind.
+O5:: The Worker's interpretations where the design is silent are
+consistent with the Git pattern and the failure policy, and none changes a
+specified behaviour:
++
+* the names `retrieval.sock` and `retrieval-relay.py`;
+* a fail-closed start when the `snapshot` line cannot be written;
+* the endpoint carrying the design's Codex startup timeout.
+O6:: Neither the Worker nor this review could execute the tests or lint
+locally, an environmental limitation. The new suites are the first real
+execution under the Coordinator's gates. A gate failure there would
+route to correction as a failed-evidence outcome, independently of this
+verdict.
