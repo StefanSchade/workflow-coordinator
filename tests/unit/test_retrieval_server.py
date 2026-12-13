@@ -967,7 +967,8 @@ def test_main_writes_the_snapshot_line_before_ready_and_serves_until_the_lifelin
     assert process.process.stderr.read() == b''
     assert not os.path.lexists(channel / SOCKET_NAME)
     log = Path(grant.call_log).read_bytes()
-    for absent in (b'reviews', b'HIDDEN-CONTENT-MARK', b'docs/cold/visible', b'The Straße'):
+    for absent in (b'reviews', b'HIDDEN-CONTENT-MARK', b'docs/cold/visible',
+                   'The Straße'.encode('utf-8')):
         assert absent not in log, absent
 
 
