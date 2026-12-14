@@ -1,0 +1,239 @@
+= Tutorial 4 (Git read and Context Sculpting) -- independent broad review
+
+This is the independent broad review of `WI-TUT4-001`: the new consumer
+tutorial
+link:../../../operator_manual/ch09_consumer_quickstart/05_tutorial_context_view.adoc[`05_tutorial_context_view.adoc`]
+and the chapter, overview, kit README and release-notes changes that point
+to it. I read the whole product against the Commission's task. I checked
+every command, plan/run line, file name, refusal name and record citation
+on the page against four sources: the Runtime source at the reviewed head,
+the Operator Manual, the kit (`examples/consumer-demo/`), and the
+qualification records it cites (CX-L, the Beta 4 ASCII Engine
+qualification, the Git read live qualification). This record changes no
+product file.
+
+WorkItem:: `WI-TUT4-001`
+Run:: `RUN-201893ae71bc4caaad810b71421afa20`
+Hop recorded here:: `H002` (broad review, invocation
+`INV-52b5394fa49749d199f384c7c24b2172`, base
+`b6571de28f95c1cf72ab2c45b7bc8c1efa9675ad`)
+Under review:: `cb265bd0..b6571de2`, one commit (`H001`): the new page,
+`_chapter.adoc`, `00_overview.adoc`, the link text in `02`/`03`/`04` and
+Tutorial 3's onward link, `examples/consumer-demo/README.md` and the
+release-notes entry `[[b4-tutorial-context-view]]`.
+
+[[verdict]]
+== Verdict (H002): changes required
+
+The page has the chapter's shape. It states the non-guarantees plainly
+(no confidentiality claim anywhere) and keeps every "observed" output
+traceable to a named Run. It says honestly that no command on it was
+executed for it. One sentence makes a claim about the printed digests that
+the implementation contradicts (<<b1>>). It teaches the reader to expect a
+match that never exists, so it blocks under the task's rule that every
+claim be checked against the implementation. Everything else checked out;
+the non-blocking observations are in <<observations>>.
+
+[[b1]]
+== Blocking: the Commission-digest comparison in Example B is false
+
+*Where.* `05_tutorial_context_view.adoc`, section "The request fragment"
+(lines 468-470): "Because the file changed after `wfc request` wrote it, the
+Commission digest `wfc run` prints differs from the one `wfc plan` and `wfc
+request` printed; the execution-envelope digest does not."
+
+*What the implementation does.*
+
+* `wfc plan` and `wfc request` print `projected Commission manifest digest`:
+  the SHA-256 of the JSON-serialized compiled manifest
+  (`src/workflow_coordinator/frontdoor/plan.py:547`).
+* `wfc run` prints `Commission digest:` from `_materials_digest`: the
+  SHA-256 of a JSON map of per-path SHA-256s over the compiled texts plus
+  `request.yaml` (`src/workflow_coordinator/frontdoor/lifecycle.py:362-379`,
+  `:2702`).
+
+These are two different computations, so the two values differ for *every*
+Run, Example A included, where nothing is appended. The appended
+`context_view` is therefore not the reason they differ. The sentence leads a
+new consumer to believe that the plan's and the run's Commission digests
+normally match and can be compared. The execution-envelope half of the
+sentence is correct: both commands print the same `envelope.digest` for the
+same flags.
+
+*Required correction (any one of these).* Drop the comparison. Or say what
+holds: `wfc plan` could not preview the appended key, so the Commission
+`wfc run` compiles and prints is not the one the preview showed, and the
+execution-envelope digest is the value that matches between the preview and
+`wfc run`. Also re-check the matching bullet under "Limits and capability
+gaps" ("the Commission digest changes when you append it"). Taken as "the
+Commission differs from the previewed one" it is true; it must not suggest
+a digest comparison either.
+
+[[checked]]
+== What was checked and holds
+
+* *Commands and flags.* `wfc prepare-checkout`, `wfc plan`, `wfc request`
+  (`--output`, refusals of an existing or in-tree file) and `wfc run` use
+  the flags Tutorial 1 uses and the parser defines
+  (`frontdoor/plan.py:720-765`, `frontdoor/emit_request.py`). Without
+  `--guidance-commit`, the guidance resolves at `HEAD` (`plan.py:820`).
+  The emitted request is `yaml.safe_dump(..., sort_keys=True)`, so
+  appending a top-level `context_view:` block yields a valid Consumer
+  Request (`frontdoor/request.py`, `optional={CONTEXT_VIEW_KEY}`). The
+  fragment's keys `path`, `state`, `reason` are the admitted ones.
+* *Kit facts.* `make_workspace.py` commits only `.wfc/config.yaml` in
+  `chore: add WFC Consumer Config` (`:183-184`). `wfc init` writes neither
+  `boundary` nor `git_read` (`frontdoor/init.py:184-201`), and the file
+  ends in a block mapping, so the appended lines are new top-level keys
+  and the history question's "two lines too high" is right.
+  `checks/doc_titles.py` accepts a new `docs/*.adoc` starting with `= `.
+  `requests/` exists in the workspace. An absent scope file becomes a
+  `CREATE_FILE` grant (`execution_launcher.py:418-438`).
+* *Plan/run display.* `git_read by phase`, the `active (tools: ...)` line
+  with the Claude launch-profile variant, `declared, inactive under direct`
+  and the `git_read prerequisites` line (`plan.py:644-675`).
+  `context_view by phase (Commission; enforced under bubblewrap):`,
+  `retrieval: active` with the six tools, the `retrieval prerequisites`
+  line and the in-memory snapshot at `HEAD` before authorization
+  (`plan.py:390-496`, `lifecycle.py:470-485`). The tool lists equal
+  `git_read.TOOLS` and `retrieval.TOOLS`. The same launch variant applies
+  with either endpoint (`claude_adapter.py:386-447`).
+* *Refusal names.* All refusal names the page uses exist with those exact
+  spellings in `model.py:306-310`, `git_read.py`, `operator.py` and
+  `retrieval.py`: the five view refusals (`view_path_absent`,
+  `view_path_not_supported`, `view_declaration_inside_write_grant`,
+  `context_view_requires_bubblewrap`,
+  `hidden_path_readable_through_git_read`), the four host prerequisites
+  (`python3_unavailable`, `git_unavailable`, `git_too_old`,
+  `alternates_present`), `snapshot_too_large`, `invalid_grant`,
+  `git_read_not_initialized` and `retrieval_not_initialized`.
+* *Evidence files.* `git-read.jsonl`, `retrieval.jsonl` and
+  `context-view.json` are on the archive allow-list (`archive.py:144-158`)
+  and land under `run/`. The kit's evidence `.gitignore` ignores
+  `archive/**/run/**`, and the default raw retention is `local`. The call
+  logs are compact JSON (`separators=(',', ':')`), so the `grep -o
+  '"kind":"..."'` and `'"tool":"..."'` commands match; `"tools_listed"` is
+  not caught by the `tool` pattern. `"verification":"confirmed"` is what
+  `operator.py:894`/`:1251` write. `context-view.json` carries
+  `non_visible` and, with served roots, `retrievable` (`model.py:423-436`).
+* *Records.* The following were each compared with their record: LX-1
+  (899 entries, 0.76 s), LX-2 (the wrong-pairing losses), LX-5
+  (`RUN-60385ca8...` retrieval-only, no `git-read.jsonl`), LX-6 (first
+  attempt refused), LX-9, LX-10, the Beta 4 scenarios A (`RUN-703892cf`)
+  and B (`RUN-6b7c81a1`), L-2 (`~/.codex/auth.json`), L-8
+  (`RUN-d986da8c...`, the five calls, protocol `2025-11-25`), the
+  provider versions, the limits (32,000 characters, 20,000
+  `total_capped`), CG-1 to CG-5, and the dates and heads `dc5ade0f` and
+  `98fde82f`. All are faithful and labelled as abridged.
+* *Prerequisites.* The probe command equals the skill's (`setup.md:77`)
+  and `probe_system_view(...).returncode`. Git 2.45 and `/usr/bin/python3`
+  are confirmed. The merges `3f0b3caf` and `47862a8f` are on `main`, and
+  no tag up to `v0.1.0b3` contains either.
+* *Non-guarantees.* The no-confidentiality, Hop-base-only, `hidden` vs
+  `git_read`, task-text-channel and launch-variant statements match ch02
+  `#context-view`, ch03 `#git-read`, `#context-view-guarantees` and
+  `#retrieval-capability`.
+* *Chapter wiring.* The include and the overview row are present, along
+  with the "no offline rehearsal" statement, the three link-text changes
+  and Tutorial 3's onward link. Every `link:` anchor the page uses exists.
+  The one `<<...>>` reference is a same-file anchor. Agent-side strict
+  `asciidoctor` renders of the new page, `_chapter.adoc`, `00_overview.adoc`,
+  `operator_manual.adoc` and `release_notes.adoc` passed. The tutorial-page
+  tests apply to Tutorials 1 to 3 only, and the kit-quote guard is
+  untouched. `make lint`/`make test` could not be run agent-side (no
+  `pytest`/`ruff` here); the Coordinator's trusted evidence decides.
+
+[[observations]]
+== Non-blocking observations
+
+. *Call-log kinds.* Both sidecars also write an `exit` line before the
+  Coordinator's `stop` (`git_read_server.py:636`,
+  `retrieval_server.py:319`; L-8 lists it). The page's lists of what to
+  expect omit it, so the reader's `grep` shows a kind the page does not
+  name. `connect` can repeat on a provider reconnection. Worth adding
+  `exit`, and "at least one `connect`".
+. *History lookup.* `git log --grep='chore: add WFC Consumer Config'` also
+  matches the Hop's own commit if its subject quotes that text. Limiting
+  the command to `main` (`git -C greeter-live-t4a log main ...`) avoids
+  picking the wrong ID.
+. *Stale "three tutorials" pointers.* `01_quickstart.adoc:20` ("the three
+  tutorials"), the `Owns` metadata of `02`/`03`/`04` ("Tutorial N of
+  three") and `docs/README.adoc:82-91` (outside this Commission's scope)
+  still say three. The first two are inside the chapter and could be
+  aligned with the link-text change already made.
+. *Stale status text elsewhere* (the Worker's own note, confirmed): ch03
+  `#git-read-status`, ch07 `#boundary-no-git` and the release notes
+  `b4-git-read`/`b4-context-view` still say "not integrated into `main`".
+  The page names the discrepancy. A follow-up outside this scope.
+. *Claude credential path.* No Claude credential path is named on the
+  page or in the manual, so the placeholder `YOUR_PROVIDER_CREDENTIAL_PATH`
+  is the truthful choice. A new consumer must find it themselves.
+. *"impractical".* "paging through a very common term is impractical" is
+  an inference. LX-4 records that paging to the end was not exercised.
+  Acceptable as stated, but "not exercised" would be tighter.
+
+[[next]]
+== Route
+
+`correction`: <<b1>> needs one sentence corrected on the page. The
+observations may be taken up in the same correction where they fall
+inside the Commission's scope; none of them is required.
+
+[[h005]]
+== Renewed broad review (H005): accept
+
+Hop recorded here:: `H005` (renewed broad review, invocation
+`INV-04abcbefccf34205b1d03d5e5bf88a99`, base
+`9ea81bdccd6cd72459c1fb144c7a4e9a44129dd4`)
+Under review:: the whole product `cb265bd0..9ea81bdc`: `H001` as reviewed
+above, the `H003` correction of the page, and the `H004` focused-review
+record.
+
+*Verdict: accept.* No blocking issue remains.
+
+* *<<b1>> is resolved.* `H003` changed only the page. The sentence in "The
+  request fragment" now says that the preview predates the appended key and
+  shows no view. It names the `context_view` block `wfc run` prints before
+  authorization (`lifecycle.py:470-485`) as the check that the key reached
+  the file. It tells the reader not to compare digests, because the
+  `projected Commission manifest digest` (`plan.py:547`) and the `Commission
+  digest` of `wfc run` (`_materials_digest`, `lifecycle.py:362-379`) are
+  different computations. The "Limits" bullet "No flag, no preview" no
+  longer implies a digest comparison. No other sentence on the page asks
+  for one.
+* *Whole product re-checked.* The chapter wiring, the overview row, the
+  "no offline rehearsal" statement, the three link-text changes, Tutorial
+  3's onward link, the kit README and the release-notes entry are unchanged
+  since `H002` and still hold. Nothing else in the chapter changed.
+* *Additional spot checks in this Hop.*
+** `context-view.json` is one JSON document, `{"schema_version": 1,
+   "records": [...]}`, with one record appended per dispatch
+   (`operator.py:236-250`, `:2796-2800`). So the page's `python3 -m
+   json.tool` command parses it.
+** A record carries `declarations`, `non_visible` and, only with served
+   roots, `retrievable` (`model.py:423-436`), as the page states.
+** The Commission target directory `.wfc/governance/<commission-id>` that
+   the scope check names matches Tutorial 1's real plan output
+   (`02_first_run_example.adoc:286`).
+** The `cd ~/wfc-demo` / `prepare-checkout --branch live/... --base-ref main`
+   / `source ...-scratch/launch-env.sh` / `../requests/` sequence matches
+   Tutorials 1 to 3.
+** `wfc run` does not pin the checkout's `HEAD` to the prepared base. So
+   the reader's configuration commit after `wfc prepare-checkout` is
+   admissible, and the clean-tree requirement holds after that commit.
+* *Non-guarantees.* The page makes no confidentiality claim. It labels
+  every observed output as abridged from a named record and Run. It states
+  that no command on the page was executed for it.
+
+The non-blocking observations in <<observations>> remain open as
+observations. None is required for acceptance: they are the `exit` call-log
+kind, `git log main` in the history lookup, the stale "three tutorials"
+pointers in `01_quickstart.adoc` and in the `Owns` metadata of `02`/`03`/`04`,
+the stale "not integrated" status text outside scope, and "impractical".
+The stale status text outside scope is a follow-up for the maintainer.
+
+I ran no `make` target in this Hop. The Coordinator's trusted evidence
+(`lint`, `docs-render`, `task-check`, all reported as passing for the
+current head) decides.
+
+*Route:* `accept`.
