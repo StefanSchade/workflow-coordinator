@@ -18,6 +18,13 @@ tutorials], using the same demo workspace Tutorial 1 built
 rehearsal*: both examples need a real provider and the `bubblewrap`
 execution boundary, so every Run on this page is a live, charged Run.
 
+Build the workspace, or reuse the one you have, as in the
+link:{operator-docs}/operator_manual/ch09_consumer_quickstart/00_overview.adoc#consumer-overview[overview].
+`wfc` must already be on your `PATH`: `make_workspace.py` runs
+`wfc --version --json` first. The page writes the workspace as
+`~/wfc-demo`; keep it in your home area and *not under `/tmp`*
+(<<tutorial-context-view-prerequisites>>).
+
 [[tutorial-context-view-goal]]
 === Goal
 
@@ -71,6 +78,12 @@ plus:
   for every phase where a capability is active and refuse an unmet one by
   name (`python3_unavailable`, `git_unavailable`, `git_too_old`,
   `alternates_present`).
+* *A workspace outside `/tmp`.* Under `boundary: bubblewrap`, do not place
+  the workspace, or any repository used with `git_read` or `context_view`,
+  under `/tmp`: the Hop's generated view owns its own `/tmp`, and both
+  examples were refused before any Hop with the workspace there (see the
+  refusals in <<tutorial-context-view-tmp-refusals>>). A workspace under the
+  home directory completed both.
 * *The provider boundary authentication path.* Export
   `WFC_BOUNDARY_AUTHENTICATION_PATH` in the shell that runs `wfc run`: the
   absolute path of the credential your provider CLI reads its login from,
@@ -166,6 +179,9 @@ printf 'boundary: bubblewrap\ngit_read: {}\n' >> .wfc/config.yaml
 git add .wfc/config.yaml
 git commit -m "chore: enable bubblewrap and git_read for tutorial 4"
 ----
+
+`launch-env.sh` replaces `TMPDIR` in that shell with the checkout's scratch
+`tmp` directory.
 
 `git_read: {}` declares the capability for every executing phase of the
 Commission's program -- here `simple@v1`'s one phase, `implement`. In a
@@ -297,7 +313,8 @@ find greeter-evidence/archive -name git-read.jsonl -exec grep -o '"tool":"[a-z_]
 ----
 +
 Expect one `start`, `connect`, `initialize` and `tools_listed` per
-invocation, one `call` per tool call, and a `stop` line; the tools named in
+invocation, one `call` per tool call, a `stop` line and an `exit` line after
+it; the tools named in
 the `call` lines are among the eight the plan listed. The `stop` line
 carries the start verification, `"verification":"confirmed"` when the
 provider listed the tools. If your workspace has archived more than one Run
@@ -308,6 +325,13 @@ path `wfc run` printed for this Run.
   no route to the history at all
   (link:{operator-docs}/operator_manual/ch07_diagnostics/02_failure_modes.adoc#boundary-no-git[the
   failure-mode entry]).
+
+*What the live execution of this example observed* (<<tutorial-context-view-verified>>):
+Run `RUN-468c0af8567f4dcaaa1031604a373226`, one Hop, `completed`; the answer
+gave `11` added and `0` removed lines for `.wfc/config.yaml`. Its
+`git-read.jsonl` shows `start`, `connect`, `initialize`, `tools_listed`, two
+`call` lines (`log` and `diff`), `stop` with verification `confirmed`, and
+`exit`.
 
 *What the qualification records observed* -- abridged from the records, not
 from a Run of this tutorial:
@@ -516,7 +540,8 @@ find greeter-evidence/archive -name retrieval.jsonl -exec grep -o '"tool":"[a-z_
   declaration with its reason, `non_visible` naming `corpus`, and
   `retrievable` naming the served root `corpus`. It records the view, never
   content.
-* *`retrieval.jsonl`* frames each invocation with `start` and `stop`, and
+* *`retrieval.jsonl`* frames each invocation with `start` and `stop` (an
+  `exit` line follows `stop`), and
   holds `snapshot` (entry count, sizes and build time), `connect`,
   `initialize`, `tools_listed` and one `call` line per call -- with the
   search term, the paths and blob IDs answered from and the answer's
@@ -558,9 +583,33 @@ the snapshot limits (`snapshot_too_large`), or a served path is not
 committed (`invalid_grant ... absent at the Hop base`).
 |===
 
+[[tutorial-context-view-tmp-refusals]]
+*A workspace under `/tmp`.* With the demo workspace under `/tmp`, both
+examples were refused before any Hop, each with a distinct text:
+
+* *Example A:* `wfc run` exits `18` with `execution boundary selected but the
+  generated view failed validation: creation grant overlaps another mount:
+  CHECKOUT/docs/history.adoc`, followed by the misleading line `wfc run:
+  engine/journal facts are contradictory`. The Commission commit stays on the
+  branch; a fresh checkout discards it.
+* *Example B:* `wfc run` exits `22` with `retrieval refused for phase
+  implement: the snapshot of its served roots at HEAD: invalid_grant: the
+  common Git directory overlaps the Git view's own /tmp`.
+
+Move the workspace out of `/tmp` -- for example under the home directory --
+and prepare a fresh checkout there; the same Runs completed in such a
+workspace.
+
 A Hop whose provider exits `0` without listing the retrieval tools ends
 before evidence with
 link:{operator-docs}/operator_manual/ch07_diagnostics/02_failure_modes.adoc#retrieval-not-initialized[`retrieval_not_initialized`].
+
+*What the live execution of this example observed* (<<tutorial-context-view-verified>>):
+Run `RUN-28b34ab260604951a47b5e3b8bbeb451`, one Hop, `completed`;
+`docs/rota.adoc` names `ROTA-5821` and `corpus/support-handbook.md`. Its
+`retrieval.jsonl` shows `snapshot` and four `call` lines (`context`, `list`,
+`read`, `read`); `context-view.json` shows `corpus` as retrievable and
+non-visible; there was no `git-read.jsonl`.
 
 *What the qualification records observed* -- abridged, not from a Run of
 this tutorial:
@@ -585,9 +634,17 @@ use, never by WFC.
 [[tutorial-context-view-verified]]
 === What was verified
 
-No command on this page was executed for it: neither example was run live,
-and `make_workspace.py`, `wfc plan` and `wfc request` were not run against
-these exact commands either. What the page rests on instead:
+Both examples were executed live on 2026-12-14 on the promoted Runtime, with
+`claude_cli`, model `claude-sonnet-5-5` and reasoning `medium`. `--yes` was
+added to `wfc run` only because the executing session could not answer the
+authorization prompt; you answer it yourself. The executed Runs are
+Example A `RUN-468c0af8567f4dcaaa1031604a373226` and Example B
+`RUN-28b34ab260604951a47b5e3b8bbeb451`, both in a workspace under the home
+directory; two earlier attempts in a workspace under `/tmp` were refused
+before any Hop, with the texts shown in
+<<tutorial-context-view-tmp-refusals>>. The passages labelled as abridged
+from the qualification records are not from those Runs. What the rest of the
+page rests on:
 
 * *Checked against the implementation* (the Runtime source at commit
   `cb265bd0`, version string `0.1.0b3`): the `git_read` and `context_view`
@@ -604,9 +661,9 @@ these exact commands either. What the page rests on instead:
   a real consumer (executed 2026-12-13 on the promoted Runtime `98fde82f`).
   Each scenario there ran once; none is a guarantee.
 
-No live Run of either example is recorded yet, so no claim is made here
-about what a Worker does with these two tasks, how many Hops or calls they
-take, or what they cost.
+Each example was executed once, so what it shows is what that Run did, not
+what a Worker will do: no claim is made here about how many Hops or calls
+these two tasks take, or what they cost.
 
 [[tutorial-context-view-limits]]
 === Limits and capability gaps
