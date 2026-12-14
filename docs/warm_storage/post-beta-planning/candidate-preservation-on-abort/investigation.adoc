@@ -1,0 +1,419 @@
+= Candidate preservation on process abort: S19 investigation
+:toc:
+:toclevels: 2
+
+Maturity:: investigation report of documentation curation step S19 (`WI-DCP-S19`); subject to the step's independent review
+Authority:: informative. It answers the question of the maintainer's decision MD-14 of 2026-12-14 (link:../doc-curation/maintainer-decisions-2026-12-14.adoc[the decision record]) for link:../../../backlog/FTR-WFC-CANDIDATE-PRESERVATION-ON-ABORT.adoc[FTR-WFC-CANDIDATE-PRESERVATION-ON-ABORT], which owns the requirement and its status. It authorizes no design, implementation, Run or change to source, tests, lifecycle, preservation or recovery, and it states no acceptance.
+Updated:: 2026-12-14, source tree at base `cb2739f1` (`main` `ed776dfe` plus the Commission commit)
+Owns:: The case-by-case finding on whether the requirement is fulfilled, replaced, moot or uncovered, with its code paths and tests.
+
+[[question]]
+== Question and method
+
+MD-14 asks whether the technical requirement "preserve unadopted agent work
+when the process is aborted, without adopting it, working tree untouched" is
+fulfilled, replaced or made moot by the evidence recovery of `0.1.0b3` or
+other later work, and which case, if any, is still uncovered. The requirement
+as carried over is stated in
+link:../../../backlog/FTR-WFC-CANDIDATE-PRESERVATION-ON-ABORT.adoc#_requirement[the
+FTR record]; BP4b's historical acceptance was "an engine killed mid-Hop
+yields `interrupted`, a preserved candidate ref and an untouched working
+tree; an awaiting-human stop preserves unadopted work, while normally adopted
+work needs no extra candidate"
+(link:../../../cold_storage/backlog/pre-0.1.0b1/beta1-productization/beta1_execution_plan.adoc[the
+execution plan], BP4b).
+
+Method: each case below names the code path and the tests that exercise it,
+file and line as read in the source tree at the base; what is preserved,
+where, and what is not; and ends as *fulfilled by X*, *replaced by X*, *moot
+because Y* or *uncovered*. *[P]* marks a statement verified in the source
+tree at the base; *[A]* marks the investigator's judgement. The tests were
+read, not run: this Hop cannot run them, and no live experiment was made.
+BP4b's acceptance (2026-11-20) and the historical release decision DG-6 are
+taken as history only, not as evidence of fulfilment.
+
+[[terms]]
+== The mechanism as delivered
+
+* *Lifecycle controller and engine.* `wfc run` (the lifecycle controller)
+  launches the engine as a child that inherits the checkout's ownership lock
+  and nothing else (`src/workflow_coordinator/frontdoor/lifecycle.py:1091`),
+  waits for it (`lifecycle.py:2548`) and classifies the persisted Run: a Run
+  still `ready`, `running`, `awaiting_supervisor` or `suspended`, or one with a
+  dispatch marker, is `interrupted` (`lifecycle.py:1099-1121`). *[P]*
+* *Capture.* After the `classified` journal record, `wfc run` and `wfc
+  resume` -- never `wfc status` -- call
+  `frontdoor.preservation.run_pending_preservation`
+  (`lifecycle.py:2650`, `2682`, `2686`; `src/workflow_coordinator/frontdoor/preservation.py:65-132`)
+  for the classifications `interrupted`, `awaiting_human`,
+  `awaiting_human_budget`, `reconcile_required` and `stopped`
+  (`preservation.py:30-32`). It takes the ownership lock or records a refusal
+  (`preservation.py:103-107`) and calls `git_facts.preserve_candidate`
+  (`src/workflow_coordinator/git_facts.py:1633-1811`). *[P]*
+* *What it preserves.* Every tracked change and untracked file that
+  `git status --porcelain=v1 -z --untracked-files=all --no-renames` reports,
+  read through an isolated index copy (`git_facts.py:1697`), overlaid on the
+  classified `end_head` in a private temporary index, written twice and
+  compared (`git_facts.py:1764-1767`), committed with a "non-authoritative
+  ... not adoption" subject and parented on `end_head`, and referenced by a
+  create-only `refs/wfc/preserved/<run_id>/<n>` (`git_facts.py:1803`). Branch,
+  HEAD, the live index and the worktree are not changed; on refusal nothing
+  is changed (`git_facts.py:1643-1651`). The quiescence is always
+  `unattested` (`git_facts.py:1532`). *[P]*
+* *Where it is recorded.* The ref and its objects exist only in the consumer
+  repository. The journal records `ext.preservation.result`, `not_needed` or
+  `refused` (`preservation.py:115-132`); `wfc status` prints the latest fact
+  (`lifecycle.py:3009`); the post-run archive projects the fact -- ref,
+  commit, tree, counts, quiescence or refusal reason -- into `audit.json`
+  (`src/workflow_coordinator/frontdoor/postrun.py:104-128`,
+  `src/workflow_coordinator/frontdoor/audit.py:890-905`), or the limit
+  `preservation_not_recorded` when there is none. The preserved content
+  itself is not copied into the Evidence repository. *[P]* WFC pushes no
+  preserved ref anywhere; a lost clone loses the content. *[A]*
+* *One fact per classification.* A terminal fact recorded after the current
+  `classified` record ends the step for that classification; a refusal is
+  not retried (`preservation.py:99-101`). A crash inside the step is
+  resolved on the next `run`/`resume` without a second ref
+  (`git_facts.py:1770-1787`). *[P]*
+* *Hardening since BP4b.* The post-Beta packages E0 and E0b made the index
+  copy keep the live index's mtime (`git_facts.py:1541-1575`) so that Git's
+  racy-clean protection cannot hide a dirty path from the capture
+  (link:../wfc_postbeta_e0_preservation_flake_broad_review.adoc[E0 review],
+  link:../wfc_postbeta_e0b_index_copy_sites_broad_review.adoc[E0b review]);
+  tests `tests/unit/test_candidate_preservation.py:172`,
+  and, for the other index-copy sites,
+  `tests/unit/test_index_copy_mtime.py:88-134`. *[P]*
+
+The capture predicates are tested at the unit level:
+`tests/unit/test_candidate_preservation.py:63` (in-scope dirty and untracked
+work preserved, repository otherwise untouched), `:218` (HEAD moved), `:229`
+(path outside scope), `:242`/`:252` (clean filter), `:271`/`:284` (special
+file, escaping symlink), `:299`/`:309` (size and count caps), `:320`
+(unstable tree), `:331` (staged residue captured, live index untouched).
+*[P]*
+
+[[evidence-recovery]]
+== What the evidence recovery of `0.1.0b3` changed
+
+The evidence recovery (`robust@v2`, the Hop journal and the third `wfc
+resume` class, *pending-Hop completion*) is contained in `v0.1.0b3` (its
+integration branch, including `d3db98c2`, is an ancestor of the tag; see
+link:../../../release_notes/release_notes.adoc[the release notes],
+"0.1.0b3"). Its subject is different work: a Hop whose agent result was
+*accepted and committed* but whose evidence produced no verdict, for
+example because the engine was killed while evidence ran. `wfc resume`
+completes that Hop without a provider call and without a commit, and it
+*requires a clean worktree*
+(link:../../../operator_manual/ch06_recovery/01_outcomes.adoc#hop-completion[recovery
+outcomes]); it never adopts a commit no journal record names (decision K4,
+link:../evidence-recovery-v2/decisions.adoc[decisions]). Tests:
+`tests/unit/test_hop_completion_lifecycle.py:718` and `:1159`,
+`tests/integration/test_robust_v2_e2e_fake_provider.py:458`, each with a real
+`SIGKILL` of the Front-Door-launched engine, all after the Hop's commit.
+*[P]*
+
+So the evidence recovery saves *adopted* (committed) work that an engine
+death used to strand; it does not preserve *unadopted* worktree content and
+does not replace the BP4b capture. Its liveness coupling (decision K5) covers
+evidence commands, which inherit a liveness descriptor
+(`src/workflow_coordinator/evidence.py:599-608`), not provider processes.
+For the requirement of the FTR it is adjacent work: it neither fulfils,
+replaces nor moots any case below. *[A]*
+
+[[cases]]
+== Cases
+
+[[case-engine-direct]]
+=== C1 Engine killed mid-Hop, provider unconfined (`boundary: direct`)
+
+Path:: The controller's `wait()` returns when the engine dies; the Run is
+still `running` or `ready` with its dispatch marker, so it is classified
+`interrupted` (`lifecycle.py:1118-1120`) and the capture runs at once
+(`lifecycle.py:2650`). `direct` is the default boundary
+(`src/workflow_coordinator/frontdoor/config.py:133`), and an unconfined
+provider writes into the worktree directly. *[P]*
+Tests:: `tests/unit/test_preservation_lifecycle.py:168` asserts `interrupted`,
+exit code 14, `refs/wfc/preserved/<run_id>/1` containing the dirty file,
+quiescence `unattested`, HEAD unchanged and the dirty file still in the
+worktree; `tests/unit/test_postrun_lifecycle.py:324` asserts the same fact in
+`audit.json`. Both use the fake engine's `dispatch_then_crash` mode, which
+writes the dirty file, the Run and the marker and then *exits with code 9*
+(`tests/fixtures/bp4/fake_engine.py:187-199`); no test kills a real engine
+with a signal while a provider is still writing. *[P]*
+Preserved:: in-scope worktree content at classification time, as a
+non-authoritative ref; working tree, index and HEAD untouched. *[P]*
+Not preserved:: anything the C3, C6 and C7 cases below exclude.
+Result:: *fulfilled by BP4b's preservation* (`preservation.py`,
+`git_facts.preserve_candidate`) for in-scope work. *[P]* That a real
+`SIGKILL` reaches the same path as the fake engine's exit is the
+investigator's judgement: the controller sees only the exit and the
+persisted state. *[A]*
+
+[[case-engine-staged]]
+=== C2 Engine killed mid-Hop under `boundary: bubblewrap` with a staged write
+
+Path:: Under the Bubblewrap boundary a writable grant that is an existing
+regular *file*, and every creation grant for a new file, is not bound into
+the repository: the provider writes into a private staging directory in the
+Coordinator's temporary directory (prefix `wfc-boundary-staging-`), and only
+`execution_launcher.finish()` copies authorized results back into the
+repository after the provider has exited
+(`src/workflow_coordinator/execution_boundary.py:7-25`, `:156`;
+`src/workflow_coordinator/execution_launcher.py:1017`, `:1027-1038`).
+The adapters call `finish()` in a `finally` block after the provider exits
+(`src/workflow_coordinator/claude_adapter.py:813`,
+`src/workflow_coordinator/codex_adapter.py:735`). A writable *directory*
+grant is bound directly and behaves as C1. *[P]*
+Tests:: none for an engine death with staged writes. *[P]*
+Preserved:: nothing of the staged work. A `SIGKILL` of the engine skips the
+`finally` block, so nothing is carried back; the worktree shows no change and
+the capture records `not_needed` or captures only directory-grant writes.
+The staging directory is left on disk, but no journal record, ref or archive
+names it, and nothing removes or preserves it. *[A]*
+Result:: *uncovered.* *[A]* A file-scoped Commission (the usual shape of
+documentation Commissions) under the Bubblewrap boundary loses the work of an
+interrupted Hop from every place WFC records.
+
+[[case-surviving-provider]]
+=== C3 Surviving provider process, quiescence unattested
+
+Path:: Unconfined providers are started in their own session
+(`claude_adapter.py:770`, `codex_adapter.py:701`), do not inherit the
+ownership lock (only the engine does, `lifecycle.py:1091`) and are not
+supervised; that is the maintainer's decision DG-3 (Variant B) and the
+documented limitation of
+link:../../../cold_storage/backlog/pre-0.1.0b1/beta1-productization/wfc_beta1_bp4b_candidate_preservation_001_limitations.adoc[the
+BP4b limitations record]. The capture runs right after classification; two
+equal tree observations are required, otherwise it refuses "worktree is not
+stable" (`git_facts.py:1764-1767`), and the refusal is final for that
+classification (`preservation.py:99-101`). *[P]* Under `boundary:
+bubblewrap` the provider runs with `--die-with-parent` and `--unshare-pid`
+(`execution_boundary.py:1630`, `:1681`). *[P]*
+Tests:: `tests/unit/test_candidate_preservation.py:320` (unstable tree
+refused); `tests/integration/test_execution_boundary_dispatch.py:578` proves
+that a detached descendant dies with the sandbox when the *adapter* kills a
+timed-out invocation, not when the engine dies. *[P]*
+Preserved:: one snapshot at capture time if the provider is not writing at
+that instant. *[P]*
+Not preserved:: anything a surviving provider writes after the capture
+(there is no second capture); everything, if it is writing during the two
+observations (terminal refusal). *[A]*
+Result:: *uncovered* under `boundary: direct`: the snapshot is a stated
+limitation, not quiescence, and nothing since BP4b changed it; the evidence
+recovery's K5 coupling does not reach providers. *[A]* Under `boundary:
+bubblewrap` the case is *moot because* the provider's PID namespace dies
+with the engine; that rests on bwrap's documented `--die-with-parent`
+semantics and is not tested for an engine death. *[A]*
+
+[[case-controller-crash]]
+=== C4 Coordinator crash: the lifecycle controller dies, the engine lives
+
+Path:: If `wfc run` itself is killed, the engine keeps running and holding
+the lock; `wfc resume` and `wfc status` report `engine_active` and do
+nothing (`lifecycle.py:1195-1196`). After the engine exits, the next `wfc
+resume` classifies the Run through `_continue_after_launch` and `_evaluate`
+and then runs the capture (`lifecycle.py:2686`). *[P]*
+Tests:: `tests/unit/test_lifecycle_crash_matrix.py:453` kills the controller
+with `SIGKILL`, asserts `engine_active`, kills the engine and asserts
+`interrupted` on the next resume; it leaves no dirty file and asserts no
+preservation fact. A crash inside the capture step itself is covered by
+`tests/unit/test_preservation_lifecycle.py:262` (after the ref, before the
+fact) and `:298` (after the intent): the next `wfc resume` records exactly
+one ref. *[P]*
+Preserved:: as C1, but only once someone runs `wfc resume`; `wfc status`
+never captures (`preservation.py:68-69`). *[P]*
+Result:: *fulfilled by BP4b's preservation*, deferred to the next explicit
+`wfc resume`. *[A]* One sub-case is not:
+
+C4b, crash between classification and capture, then a refused recovery::
+`resume_lifecycle` first tries same-Run recovery on an already classified
+checkout and, when that attempt *refuses*, returns before the capture
+(`lifecycle.py:2667-2681`). The attempt is in scope, and refuses, for every
+`awaiting_human` or `reconcile_required` Run whose stop reason starts with
+`mechanical_preemption:` but is not a recoverable durable-artifact anomaly
+(`src/workflow_coordinator/reducer.py:576-588`), and for an in-scope Run
+with a dirty worktree (`lifecycle.py:1608-1609`). If the controller died
+after the `classified` record and before the preservation fact -- normally
+the two follow each other directly (`lifecycle.py:2649-2650`) -- every later
+`wfc resume` refuses the same way and the pending capture never runs. *[P]*
+for the path; no test covers it; how often the window is hit is not known.
+*Uncovered.* *[A]*
+
+[[case-other]]
+=== C5 Other interruptions
+
+Terminal interrupt, engine and controller together:: The engine shares the
+controller's process group (`lifecycle.py:1091`, no new session), so a
+terminal `SIGINT` reaches both; neither classifies at that moment. The next
+`wfc resume` finds the lock free, classifies `interrupted` and captures, as
+C4. An unconfined provider leads its own session and survives (C3). A Python
+`KeyboardInterrupt` in the engine runs the adapter's `finally` block, so
+staged files are carried back, unlike C2. *[A]* No test sends `SIGINT`.
+Result: *fulfilled by BP4b's preservation, deferred to `wfc resume`*, with C3
+applying. *[A]*
+Host crash or power loss:: Decision K3 claims journal consistency only for
+process death. After a reboot the next `wfc resume` classifies and captures
+whatever the file system kept. No test. *[A]* Result: *fulfilled* as far as
+the worktree survived; nothing beyond that is claimed. *[A]*
+Hop timeout:: The adapter ends the provider's process group (`SIGTERM`, then
+`SIGKILL`, `claude_adapter.py:783-790`), carries staged files back in its
+`finally` block and the engine stops the Run normally; the capture follows
+the stop classification (C6). *[P]* Result: *fulfilled by BP4b's
+preservation* through C6. *[A]*
+Crash between launch intent and launch record:: The checkout is classified
+`uncertain_launch` (`lifecycle.py:1181-1185`) and every `wfc resume` refuses
+(`lifecycle.py:2502-2506`); an engine that did start in that window may run
+a Hop, but no capture ever runs for it. *[P]* No test with agent work in this
+shape. Result: *uncovered* (narrow window). *[A]*
+Engine exited before any state:: `engine_exited_before_state` records "no
+provider dispatch recorded" (`lifecycle.py:1199-1203`) and is no capture
+trigger. Result: *moot because* no provider ran, so there is no agent work.
+*[A]*
+
+[[case-awaiting-human]]
+=== C6 `awaiting_human` and the other stops
+
+Path:: `awaiting_human`, `awaiting_human_budget`, `reconcile_required` and
+`stopped` trigger the capture as `interrupted` does
+(`preservation.py:30-32`); a `completed` Run does not, because normally
+adopted work needs no candidate. *[P]*
+Tests:: `tests/unit/test_preservation_lifecycle.py:240` (result, idempotent
+across run and resume), `:341` (`wfc status` reports it read-only), `:198`
+(clean worktree: `not_needed`), `:188` (completed: no preservation step),
+`:209` (lock held: refused, repository byte-identical), `:323` (path outside
+scope: refused, classification and exit code unchanged);
+`tests/unit/test_postrun_lifecycle.py:287` and `:303`. All use the fake
+engine. *[P]*
+Preserved:: in-scope unadopted work at the stop. *[P]*
+Not preserved:: the capture is all-or-nothing. It refuses as a whole, and
+keeps nothing, when any changed path lies outside the Commission's scope
+(`git_facts.py:1734-1736`) -- the shape of a stop caused by an
+out-of-scope write -- when the files exceed 2048 or 64 MiB
+(`git_facts.py:1535-1536`, `:1759-1762`), when a special file or escaping
+symlink is in scope, when HEAD moved, or when a clean or process filter is
+configured. Ignored files are never captured (no `--ignored`,
+`git_facts.py:1697`). *[P]* For these the manual salvage procedure
+(link:../../../operator_manual/ch06_recovery/01_outcomes.adoc#salvage[outcomes
+2 and 3]) and `export-salvage`
+(`src/workflow_coordinator/operator.py:3409-3427`, phase scope, explicitly
+untrusted bundle) remain the way on; both are human acts. *[P]*
+Result:: *fulfilled by BP4b's preservation* for in-scope work; the refusal
+classes are *uncovered* by any automatic preservation. *[A]* Whether they
+are a deliberate boundary or a remaining requirement is the maintainer's
+judgement; BP4b recorded them as conservative refusals.
+
+[[case-inconsistent]]
+=== C7 A `completed` Run with a dirty worktree (`inconsistent`)
+
+Path:: A Run whose status is `completed` but whose worktree is not clean --
+for example because a surviving provider wrote after the last Hop -- is
+classified `inconsistent` (`lifecycle.py:1100-1116`); `inconsistent` is
+neither a terminal classification nor a capture trigger
+(`lifecycle.py:254-257`, `preservation.py:30-32`), and `wfc run` raises
+before the capture (`lifecycle.py:2568-2570`, reached from
+`lifecycle.py:2649`). *[P]*
+Tests:: `tests/unit/test_lifecycle_crash_matrix.py:155` covers the
+classification; none covers preservation for it. *[P]*
+Result:: *uncovered.* *[A]*
+
+[[case-evidence-recovery]]
+=== C8 Engine killed while evidence of an accepted, committed Hop ran
+
+Path and tests:: see <<evidence-recovery>>. The agent's work is already
+committed by the trusted commit; the worktree is clean, so the capture
+records `not_needed`; `wfc resume` completes the Hop under `robust@v2`. *[P]*
+Result:: *moot because* the work is adopted, not unadopted; under `robust@v1`
+and `simple@v1` the committed Hop is not completed but stays in Git. *[A]*
+
+[[summary]]
+== Summary
+
+[cols="3,3,2",options="header"]
+|===
+|Case |Result |Basis
+
+|C1 engine killed mid-Hop, `direct`
+|fulfilled by BP4b preservation (in-scope work)
+|[P] path and fake-engine test; [A] real-signal equivalence
+
+|C2 engine killed mid-Hop, `bubblewrap`, staged file or creation grant
+|uncovered
+|[P] path, [A] consequence; no test
+
+|C3 surviving provider, `direct`
+|uncovered (snapshot only, terminal refusal while writing)
+|[P] path, [A] judgement
+
+|C3 surviving provider, `bubblewrap`
+|moot (provider dies with the engine)
+|[P] flags, [A] engine-death semantics; not tested
+
+|C4 controller crash, engine lives
+|fulfilled, deferred to `wfc resume`
+|[P] path, [A] equivalence
+
+|C4b crash between classification and capture, refused recovery
+|uncovered
+|[P] path; no test
+
+|C5 terminal interrupt, host crash, Hop timeout
+|fulfilled (deferred to `wfc resume`; C3 applies)
+|[A]; no test
+
+|C5 crash between launch intent and launch record
+|uncovered (narrow)
+|[P] path, [A] reachability
+
+|C5 engine exited before any state
+|moot (no provider ran)
+|[A]
+
+|C6 `awaiting_human` and other stops
+|fulfilled for in-scope work; refusal classes uncovered
+|[P] tests with fake engine
+
+|C7 completed Run, dirty worktree
+|uncovered
+|[P] path; no test
+
+|C8 accepted, committed Hop, engine killed during evidence
+|moot (adopted work)
+|[P] tests with real `SIGKILL`
+|===
+
+Neither the evidence recovery of `0.1.0b3` nor other later work replaces the
+requirement; BP4b's preservation, hardened by E0/E0b, fulfils its central
+cases; several cases remain uncovered. *[A]*
+
+[[remaining]]
+== What each uncovered case would need
+
+Named only, as the step requires; no design or proposal.
+
+* *C2:* the staged results of an interrupted confined invocation reach the
+  capture, or are recorded and kept where the capture or salvage finds them.
+* *C3 (`direct`):* either a quiescence the capture can rely on, or a later
+  capture of what a surviving provider wrote; or the maintainer's statement
+  that the snapshot with `unattested` quiescence is the accepted end state.
+* *C4b:* the pending capture runs even when the same-Run recovery attempt
+  refuses.
+* *C5 launch window and C7:* a decision whether `uncertain_launch` and
+  `inconsistent` checkouts with agent work are capture triggers.
+* *C6 refusal classes:* a decision whether all-or-nothing refusal (outside
+  scope, caps, ignored files, special files) is the accepted boundary, with
+  manual salvage as the way on, or a remaining requirement.
+* *Test gap (all cases):* no test kills a real engine with a signal while a
+  provider is still writing uncommitted work; the lifecycle tests use a fake
+  engine that exits by itself.
+
+[[decision]]
+== Consequence for the FTR record
+
+Not every case is fulfilled, replaced or moot with evidence, so the record is
+not closed. The cases above that are uncovered are specific enough to name,
+so the record is *modified* to them: it stays open, its requirement is
+narrowed to C2, C3 (`direct`), C4b, the launch window of C5, C7 and the C6
+refusal classes, and it links this report for the cases found fulfilled or
+moot. This follows MD-14 ("erst auf Grundlage dieser Untersuchung
+schliessen, modifizieren oder offen halten"); it is no acceptance of BP4b
+and no statement that any case is accepted by the maintainer.
