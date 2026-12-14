@@ -17,7 +17,7 @@ at the end of the escalation text.
 
 Passing that request through `consumer_request_from_yaml` and
 `compile_commission` produced the final text `'Repro line.\r\n\r\n'`.
-[`_task_text`](../../src/workflow_coordinator/commissioning.py#L166) strips
+[`_task_text`](../../../../../src/workflow_coordinator/commissioning.py#L166) strips
 only LF. The preceding CR stops the strip, so appending LF recreates the
 last CRLF and leaves a blank line at EOF. Physical CRLF line endings in
 literal-block YAML are normalized by the parser and passed the same check.
@@ -58,7 +58,7 @@ F001 remains resolved. No blocking findings remain.
   one final LF. It preserves the four-section template, and literal-block
   authoring still works with the same parser. The fix is confined to the final
   field and adds no rendering abstraction.
-  [Renderer](../../src/workflow_coordinator/commissioning.py#L166)
+  [Renderer](../../../../../src/workflow_coordinator/commissioning.py#L166)
 - All four committed compiler assertions passed in a local probe using pinned
   checkout guidance in place of the disposable Git fixture. The clip, keep, and
   escaped CRLF cases failed with the baseline renderer. Only the escaped CRLF
@@ -66,14 +66,14 @@ F001 remains resolved. No blocking findings remain.
   probe compared the written bytes to the compiled text across five suffix
   variants. Each ended in one LF and preserved internal CRLF, embedded blank
   lines, and content spaces.
-  [Regression test](../../tests/unit/test_consumer_compiler.py#L131)
+  [Regression test](../../../../../tests/unit/test_consumer_compiler.py#L131)
 - The full candidate diff covers the renderer, focused regression coverage,
   both backlog records, and the prior review artifacts. Both backlog records
   accurately record the Development implementation milestone and leave
   acceptance pending. The old renderer excerpt and stale line references
   in the bug record remain a nonblocking provenance note. The diff excludes
   historical bundles, Runtime, configuration, and the execution boundary.
-  [Bug record](../backlog/BUG-WFC-COMMISSION-TASK-RENDER-TRAILING-NEWLINE.adoc)
-  [Active backlog card](../backlog/_open.adoc)
+  [Bug record](BUG-WFC-COMMISSION-TASK-RENDER-TRAILING-NEWLINE.adoc)
+  [Active backlog card](../../../../backlog/_open.adoc)
 - The Coordinator reports passing trusted evidence for `lint`,
   `format-check`, `task-check`, and `docs-render`.
