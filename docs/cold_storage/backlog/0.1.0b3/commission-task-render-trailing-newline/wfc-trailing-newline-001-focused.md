@@ -12,7 +12,7 @@ to renewed broad review.
 `_task_text` removes the terminal CR and LF characters from the final
 field before appending one LF. This confines normalization to the end
 of the task and preserves embedded line endings and the four-section
-template. [Renderer](../../src/workflow_coordinator/commissioning.py#L166)
+template. [Renderer](../../../../../src/workflow_coordinator/commissioning.py#L166)
 
 All four committed compiler regression assertions passed using guidance
 pinned in the checkout in place of the disposable Git fixture. Against the
@@ -21,7 +21,7 @@ failed as expected. Against the H002 renderer, only the escaped CRLF case
 failed. A separate compilation and materialization probe compared the
 written bytes with the compiled text and verified that embedded CRLF blank
 lines and content spaces survived, with exactly one LF at EOF.
-[Regression test](../../tests/unit/test_consumer_compiler.py#L131)
+[Regression test](../../../../../tests/unit/test_consumer_compiler.py#L131)
 
 ## Scope and milestone
 
@@ -30,8 +30,8 @@ coverage, both backlog records, and the H002 review artifact. The backlog
 records show implementation on Development with independent acceptance
 pending. The bug record's old template and stale renderer line numbers
 are a nonblocking provenance note.
-[Bug record](../backlog/BUG-WFC-COMMISSION-TASK-RENDER-TRAILING-NEWLINE.adoc)
-[Active backlog card](../backlog/_open.adoc)
+[Bug record](BUG-WFC-COMMISSION-TASK-RENDER-TRAILING-NEWLINE.adoc)
+[Active backlog card](../../../../backlog/_open.adoc)
 
 Agent-local lint, format check, candidate diff whitespace checks, and
 strict rendering of all 683 AsciiDoc files passed. The full test suite is
