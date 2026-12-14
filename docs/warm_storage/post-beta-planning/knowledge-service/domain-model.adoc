@@ -1,0 +1,658 @@
+= Knowledge Service: domain model for documents, metadata, processing and retrieval
+:toc:
+:toclevels: 2
+
+Maturity:: planning package (`WI-KS-PLAN-001`); a possible model, nothing decided
+Authority:: informative; non-authorizing. No schema, table, field name or identifier format is fixed here; names are working names.
+Updated:: 2026-12-14, base `9dc427ec`
+Owns:: The concepts and their relations: collections; work, edition and file; identity and de-duplication; metadata core and collection profiles; currency and provenance; the storage layout; processing, jobs and derived artifacts; embedding sets; the retrieval units; source references. Markers as in link:knowledge-service-plan.adoc#markers[the entry document].
+
+[[principles]]
+== Principles of the model
+
+*[N]* Six rules carry the rest.
+
+DM-1 -- Three classes of data, never mixed::
+*Originals* (the files as acquired; authoritative; not reproducible by the
+service), *authoritative metadata* (catalogue facts, assignments and manual
+corrections; not reproducible), and *derived data* (everything computed
+from the first two; reproducible). Each class has its own place in storage
+and can be addressed separately (brief 6, S2).
+
+DM-2 -- Identity is technical and permanent::
+Every work, edition, file and section has an identifier that never changes
+and never encodes a topic, a path or a title. Reclassifying or renaming
+moves nothing.
+
+DM-3 -- Three kinds of organisation, kept distinct::
+*File storage* (where bytes lie), *logical organisation* (collections,
+works, editions), *search classification* (topics, types, tags). Brief 7
+asks for this distinction; a book that belongs to several topics shows why.
+
+DM-4 -- Structure before fragments::
+Sections come from the original's own structure and are the unit that is
+read and cited. Chunks are derived search units.
+
+DM-5 -- Every derived thing knows its origin::
+Which original, which step, which version of the step, which parameters.
+
+DM-6 -- A small typed core plus collection profiles::
+The general model contains what every document has. What only some domains
+have lives in a profile of the collection (S1).
+
+[[concepts]]
+== The concepts at a glance
+
+[cols="2,4,2,2",options="header"]
+|===
+|Concept |Meaning |Data class |An entity of its own?
+
+|Collection
+|A named corpus with a metadata profile; the unit of "search here or across".
+|authoritative
+|yes
+
+|Work
+|The intellectual work, independent of edition and format.
+|authoritative
+|yes, deliberately thin
+
+|Edition
+|One edition, revision or version of a work: what a citation names.
+|authoritative
+|yes
+
+|File
+|One file representation of an edition (EPUB, PDF, HTML ...), identified by its content digest.
+|original (bytes) and authoritative (record)
+|yes
+
+|Identifier
+|An external identity of a work or edition: ISBN, DOI, arXiv identifier with version, canonical URL *[U: UK-28]*.
+|authoritative
+|a typed list, not a concept with behaviour
+
+|Contributor
+|Author, editor, issuing body.
+|authoritative
+|a list on the edition; no person registry in the MVP
+
+|Classification
+|The assignment of a document to a term of a classification scheme (topic, type, tag), with its origin.
+|authoritative
+|yes (assignment); schemes are data
+
+|Provenance record
+|Where a file or a metadata value came from, when, through which import.
+|authoritative
+|yes
+
+|Normalized document
+|The structured result of extracting one file.
+|derived
+|an artifact file with a record
+
+|Section
+|A headed unit of a file with a location in the original.
+|derived
+|yes
+
+|Chunk
+|A search unit inside a section.
+|derived
+|yes
+
+|Embedding set
+|All vectors produced by one model with one chunking, with its parameters.
+|derived
+|yes
+
+|Job, step, processing record
+|What was asked to be processed, what ran, with which result.
+|operational
+|yes
+
+|Generated text (later)
+|Summaries, outlines, tags produced by a language model.
+|derived, labelled as generated
+|later
+|===
+
+*[B]* Brief 7: "not all must become entities." *[A]* The table errs on the
+side of fewer: no person registry, no publisher registry, no series entity,
+no knowledge graph. Each can be added when a use demands it, because
+identifiers are stable.
+
+[[identity]]
+== Work, edition, file: identity and de-duplication
+
+[[identity-levels]]
+=== The three levels
+
+* A *work* groups editions. It exists so that "the same book, second and
+  third edition" and "the same book as EPUB and PDF" are visible and so that
+  a search can prefer or compare editions. *[N]* It is created automatically
+  one-to-one with the first edition and only *merged* by an explicit act.
+* An *edition* carries the bibliographic facts: title as printed, edition
+  statement, version label (for example an early-access version of a book
+  *[U: UK-3]* or the version of a preprint), publisher, publication date,
+  language, identifiers, publication status. It may exist *without any
+  file*: a catalogued source whose download is not confirmed (brief 3) is an
+  edition with no file, visible in the catalogue and absent from content
+  search.
+* A *file* is a concrete representation. Several files can belong to one
+  edition: EPUB and PDF, or two differently produced downloads.
+
+[[identity-dedup]]
+=== What counts as the same
+
+[cols="2,3,3",options="header"]
+|===
+|Relation |How it is recognized |What the service does
+
+|Identical file
+|The same content digest.
+|Stores it once; records the additional provenance; reports "already present". Fully automatic.
+
+|Same content, different bytes
+|Different digests but an equal fingerprint of the extracted text. Publishers may personalize downloads, so that two downloads of one edition differ in bytes *[U: UK-2]*.
+|Proposes "another file of the same edition"; keeps both originals; a human or an explicit rule confirms.
+
+|Same edition, different format
+|Matching bibliographic facts. An equal ISBN is *not* required: formats of one edition commonly carry different ISBNs *[U: UK-28]*.
+|Proposes attaching to the same edition; confirmation required.
+
+|Different edition or version of one work
+|Similar title and contributors, different edition statement, version label or year.
+|Proposes the same *work*, as a *different edition*. Never treated as a duplicate (brief 7).
+
+|Different works
+|Everything else.
+|Separate works.
+|===
+
+*[N]* The rule behind the table: *only byte identity is decided
+automatically.* Every other relation is a proposal that the interface shows
+and a human confirms or rejects; a rejected proposal is remembered. That
+costs occasional clicks and removes the one error the brief names
+explicitly, editions merged as duplicates by accident. At 1,000 documents
+the manual effort is bounded; it can be reduced later by rules once their
+error rate is known from real proposals.
+
+[[identity-ids]]
+=== Identifiers
+
+*[N]* Works, editions, files and sections get opaque identifiers minted by
+the service. A file is additionally addressable by its digest, which is the
+one identity that can be recomputed by anybody from the bytes. External
+identifiers (ISBN, DOI, arXiv) are attributes used for matching, citing and
+import, never primary keys: they are missing, wrong or ambiguous too often.
+
+A *section* identifier must survive re-extraction, or every reference
+breaks when an extractor improves. *[N]* It is therefore derived from the
+*original's own structure*, not from the extraction run: for an EPUB the
+content document and anchor that a table-of-contents entry points to
+*[U: UK-1]*; for a PDF the outline entry or, where there is none, the page
+range of a detected heading *[U: UK-4]*. When a new extraction sees a
+different structure, old sections are retired, not deleted, and each
+existing reference is re-anchored by its quote (<<references>>) or reported
+as no longer resolvable. This is the hardest identity question of the
+model; it is an open architecture question
+(link:maintainer-decisions.adoc#ks-q-1[KS-Q-1]) with an experiment
+(link:unverified-knowledge-and-experiments.adoc#ex-10[EX-10]).
+
+[[collections]]
+== Collections, metadata core and profiles
+
+[[collections-model]]
+=== Collections
+
+*[B]* S1: the IT-heavy corpus is the initial use case, not the functional
+limit; a research must be restrictable to one corpus or run across corpora.
+
+*[N]* A *collection* is a named set of editions with:
+
+* a *metadata profile* (below);
+* default *languages* for lexical analysis;
+* optionally a default *reference style* (how a location is worded for a
+  human: "chapter 4, section 4.2" or "Art. 5 (2)").
+
+An edition belongs to at least one collection and may belong to several.
+Every search operation accepts a set of collections; without one it
+searches all the caller may see. Collections are also the natural unit for
+"index this first", for a different embedding model, and for a different
+later backup strategy (S2 mentions strategies per corpus).
+
+[[collections-core]]
+=== The typed core
+
+What every document has, in every domain:
+
+[cols="2,4",options="header"]
+|===
+|On |Core attributes
+
+|Edition
+|title, subtitle, contributors with roles, publisher or issuing body, publication date with its precision, edition statement, version label, language, document type, publication status, identifiers, relation to other editions (for example "succeeded by").
+
+|File
+|digest, size, media type, detected format and format version, original file name, text fingerprint, page count where the format has pages, processing state.
+
+|Section
+|identifier, position in the hierarchy, level, ordinal, printed number or label as in the original ("3.2", "Appendix B"), title, location in the original, page range where known, length, language.
+|===
+
+Document *type* is a small open vocabulary (book, paper, article,
+specification, standard, legal text, report, record, other). It is a filter,
+not a class hierarchy.
+
+[[collections-profiles]]
+=== Collection profiles
+
+*[N]* A profile declares additional named attributes for editions and
+sections of a collection, each with a simple type (text, number, date,
+date range, term of a vocabulary, list of these). Values are stored
+generically, validated against the profile, exposed as filters, and shown
+in the interface. A profile is *data*, edited without a code change.
+
+*[B]* The examples of S1, read as possible profiles, not as a prescribed
+schema:
+
+[cols="2,3,3",options="header"]
+|===
+|Domain |Edition attributes a profile might add |Section labels and reference style
+
+|Technical books (the MVP's only profile)
+|technical topics; technologies and version ranges covered; series
+|part, chapter, section, appendix; "chapter 4, section 4.2"
+
+|Scientific papers
+|venue, peer-review status, version of record or preprint, related identifiers
+|section, figure, table; page-bound citation
+
+|Normative texts
+|jurisdiction, issuing body, valid from and to, binding force, scope, version or consolidation date
+|part, article, paragraph, clause; "Art. 5 (2)"
+
+|Literary texts
+|genre, original language, translator, period
+|book, chapter, act, scene, verse
+|===
+
+*[A]* What this does and does not promise. It promises that a second domain
+needs *data* (a collection, a profile, perhaps an extractor for a new
+format) and no change to the general model. It does not promise that
+domain-specific *behaviour* comes for free: "which version of this law was
+valid on a date" is a query over profile attributes that would have to be
+built when that collection exists. No such behaviour is built on
+speculation (S1), and no compliance system is part of the MVP (brief 9).
+
+[[classification]]
+=== Classification
+
+*[N]* A classification *scheme* is a named list of terms (flat or with one
+level of nesting); an *assignment* links an edition to a term with its
+origin: imported from the previous directory structure, from a catalogue,
+set by hand, or later proposed by a tagging step and marked as such. An
+edition can carry any number of terms of any number of schemes. The topics
+of the technical corpus are one scheme of one collection, not part of the
+model. This answers brief 7: books belong to several topics, assignments
+change, and reclassification is a change of rows.
+
+[[currency]]
+== Currency and provenance
+
+[[currency-facts]]
+=== What is recorded
+
+*[B]* Brief 9 lists what to investigate. *[N]* The model records *facts*
+and offers *filters*; it never ranks by age on its own.
+
+[cols="2,4",options="header"]
+|===
+|Aspect |Representation
+
+|Publication date and edition
+|Core attributes of the edition; date with precision (year, month or day) because many sources state only a year.
+
+|Document version
+|The version label of the edition; a new version of the same document is a new edition of the same work. A file is never replaced in place.
+
+|Preprint versus published
+|Publication status; both are editions of one work, linked.
+
+|Specification versus book versus article
+|Document type.
+
+|Foundations versus version-dependent guides
+|An optional profile attribute "technologies and version ranges covered". Where it is empty nothing is inferred. *[A]* This is the one aspect that cannot be extracted reliably; it is filled by hand or, later, by a labelled tagging step.
+
+|Competing recommendations
+|Not modelled. The service returns the passages with their edition facts; comparing is the agent's work (KS-S9).
+
+|Referenceability of older sources
+|Old editions stay in the service, findable and resolvable; references name the edition.
+
+|Later updates of a document
+|A new edition; the relation "succeeded by" on the old one; search results show that a newer edition exists.
+
+|Validity, binding force, scope of normative sources
+|Profile attributes of a later normative collection; representable, not built.
+|===
+
+*[B]* "Do not automatically devalue or remove historical literature." *[N]*
+Consequences in behaviour: the default ranking does not use the
+publication date; date and edition filters are explicit parameters; a hit
+from a superseded edition is returned with that fact stated, not hidden.
+
+[[provenance]]
+=== Provenance
+
+*[N]* Recorded per file: the import that brought it in, the time, the
+source location as given (directory path, download address, catalogue
+reference), the original file name. Recorded per metadata value: its
+*origin* -- extracted from the file, imported from a catalogue, or set by
+hand -- with a fixed precedence: manual over catalogue over extracted
+(KS-R18, KS-S4). A reprocessing can therefore never overwrite a correction.
+
+[[layout]]
+== Storage layout
+
+[[layout-variants]]
+=== The three variants of brief 7
+
+[cols="2,3,3",options="header"]
+|===
+|Variant |For it |Against it
+
+|A: thematic directory hierarchy
+|Readable without any software; probably how the library is organised today.
+|A book has one place but several topics; reclassifying means moving files and breaking every reference; editions and formats sit side by side by naming convention only; identity is a path.
+
+|B: document pool with technical identity plus metadata
+|Identity is permanent; reclassification touches no file; duplicates are detected by construction; integrity is checkable; several formats and editions are modelled, not implied.
+|Not browsable by topic on the file system.
+
+|C: combination
+|B as the truth, with a thematic *view* generated from the metadata for people who want to browse files.
+|The view is one more derived thing; it must be clear that it is not the source.
+|===
+
+[[layout-recommendation]]
+=== Recommendation
+
+*[N]* *B as the storage truth; C's view only as an optional export.* The
+considerations of brief 7 decide it: several topics per book, changing
+assignments, editions that must not collapse, PDF and EPUB of one work,
+permanent referenceability, no physical moves on reclassification -- each
+of them is a defect of A and a property of B.
+
+Three roots, one per data class (DM-1). The paths are an illustration:
+
+----
+originals/        immutable, content-addressed
+  ab/abcdef.../   directory named by the full digest
+    <original file name>
+catalogue         authoritative metadata (in the database, in a part of
+                  its own that can be exported and dumped separately)
+derived/          reproducible
+  normalized/<file id>/<extractor version>/document.json
+  (indexes and vectors: in the database, in a part of their own)
+----
+
+Details that matter:
+
+* The *original file name is kept* below the digest directory. The pool
+  stays intelligible to a person and to any later mirroring or
+  re-acquisition procedure without the database.
+* A *manifest* of the pool (digest, size, original name, provenance,
+  identifiers) can be exported as a plain file at any time. It is the
+  hand-over point to whatever backup strategy is chosen later (S2): a
+  mirror can be verified against it, and a re-acquisition list can be
+  generated from it.
+* *Import copies; it does not move.* The existing files stay where they are
+  until the maintainer decides otherwise. The duplication is a few tens of
+  gigabytes (link:sizing-and-estimates.adoc#corpus[EST-5]) and avoids making
+  the new pool the only copy before a backup strategy exists.
+* The previous directory path of an imported file is kept as provenance
+  and can seed classification assignments, so the knowledge encoded in the
+  old hierarchy is not lost.
+* Authoritative metadata and derived data live in *separate parts of the
+  database* so that a dump can take the catalogue alone. Whether a later
+  backup also takes derived data (faster restore) or rebuilds it (smaller
+  backup) is then a free choice.
+
+[[processing]]
+== Processing: steps, jobs and records
+
+[[processing-steps]]
+=== The steps and when they arrive
+
+*[B]* Brief 6 lists possible steps and says that not every step belongs in
+the initial pipeline. *[N]*:
+
+[cols="2,3,2",options="header"]
+|===
+|Step |What it produces |Arrives with
+
+|Import from existing files
+|File in the pool, file record, provenance record
+|first increment
+
+|Format detection
+|Media type, format, format version; "unsupported" with reason
+|first increment
+
+|Identification and exact-duplicate detection
+|Digest; "already present"
+|first increment
+
+|Bibliographic metadata extraction
+|Edition facts from the file's own metadata *[U: UK-1]*, *[U: UK-4]*
+|first increment
+
+|Adoption of catalogue information
+|Edition facts and classifications from a supplied catalogue file
+|first increment, as far as a catalogue is supplied
+
+|Content extraction with structure
+|Normalized document: sections, headings, blocks, locations
+|content increment; EPUB first, then PDF text, then HTML
+
+|Text fingerprint, near-duplicate and edition proposals
+|Proposals for a human
+|content increment
+
+|Sectioning and chunking
+|Section and chunk rows
+|content increment
+
+|Lexical indexing
+|Index over document profiles, sections, chunks
+|retrieval increment
+
+|Embedding
+|Vectors of one embedding set
+|only if adopted after the qualification
+
+|Classification or tagging by a model
+|Proposed assignments, labelled
+|later, optional
+
+|Summaries, outlines
+|Generated text, labelled
+|later, optional (P3)
+|===
+
+[[processing-records]]
+=== Jobs, steps and processing records
+
+*[N]* No workflow engine. Three plain concepts:
+
+* A *job* is a request: "import this directory", "process these files",
+  "re-index this collection", "build embedding set X". It has a state and
+  counters and is a row in the database.
+* A *step* is a function with a *name and a version*, an input (a file or a
+  derived artifact) and an output. The order of steps for a format is code.
+* A *processing record* is written for each step run on each input: step
+  name and version, input identity, parameter digest, start, end, outcome
+  (done, skipped as up to date, failed with a bounded reason), output
+  identity.
+
+The properties brief 6 asks about follow from one mechanism, the
+*idempotence key* (input identity, step name, step version, parameter
+digest):
+
+[cols="2,4",options="header"]
+|===
+|Property |How it follows
+
+|Idempotence
+|A step with an existing successful record for its key is skipped.
+
+|Resumption of an interrupted import
+|Restarting a job re-walks its inputs; finished steps are skipped by their records.
+
+|Incremental addition
+|New files have no records; everything else is skipped.
+
+|Replacing or reprocessing one document
+|Selecting the file and forcing the step, or raising the step's version.
+
+|Versioning of processing results
+|The output of a step is stored under its version; the previous output stays until the new one is complete and switched to, then it is removed by an explicit clean-up.
+
+|Faulty or unsupported formats
+|A failed record with a reason; the job continues; the document stays downloadable; a later extractor version retries it.
+
+|Selective re-indexing
+|Index steps are steps like any other, selectable by collection, document or step version.
+
+|Observability and status
+|The records *are* the status: per job, per document and per step, shown in the interface and queryable.
+|===
+
+*[N]* An original is never changed by processing; a metadata correction is
+never changed by processing (precedence, <<provenance>>); and the switch to
+new derived data for a document is one transaction, so a reader sees either
+the old or the new sections of a document, never a mixture.
+
+[[derived]]
+=== Derived artifacts
+
+Normalized documents, sections, chunks, index entries, vectors and, later,
+generated text are derived. Each names the file, the step and the step
+version it came from. Generated text additionally names the model and is
+*never* returned as if it were source text: a summary is a different kind of
+result from a passage and is not citable as the document.
+
+[[embedding-sets]]
+=== Embedding sets
+
+*[N]* An *embedding set* is identified by: model name and revision,
+dimension, normalization, the chunking parameters and the text that was
+embedded (with or without the heading path). Vectors belong to exactly one
+set. Several sets can exist; each collection has at most one *active* set.
+Building a set is a resumable job; switching is changing the active
+pointer; discarding is deleting the set. A query against the semantic index
+names, in its answer, the set it used (KS-R12). Because a vector column has
+one dimension *[U: UK-8]*, sets of different dimension need separate
+storage; that is a detail of the index module, invisible outside it.
+
+[[retrieval-model]]
+== Retrieval: units, hits and generations
+
+*[N]* The retrieval model has three searchable units (document profile,
+section, chunk; link:architecture-exploration.adoc#retrieval-why[why]) and
+these result concepts:
+
+* A *hit* is a matched unit with: the unit's identity, the path from
+  edition to section, the *match kinds* that produced it (metadata,
+  lexical, semantic), a score per kind and a fused rank, a short excerpt
+  with the matched terms marked where lexical, and a source reference.
+* A *result* is a bounded, ordered list of hits or of groups of hits, with
+  the total count where it is cheap to know, a statement whether the list
+  was cut, a continuation token, and the *index generation*.
+* The *index generation* names the state the answer was computed from: a
+  counter that changes when the searchable content changes, plus the active
+  embedding set where one was used. It makes "the same query later returned
+  something else" explainable. It is not a promise of reproducibility:
+  ranked retrieval over a growing corpus is not reproducible; what was
+  returned can only be *recorded*
+  (link:../cold-storage-retrieval/architecture-options.adoc#outlook-differences[the
+  earlier outlook says the same]).
+
+[[references]]
+== Source references
+
+*[B]* Brief 10: a third party should find a referenced passage without a
+new unspecific search, and citations should rest on actually retrieved or
+verifiable sources.
+
+[[references-parts]]
+=== What a reference contains
+
+*[N]* A reference is a small structured value with a compact text form. It
+is returned with every passage and section and can be handed back to the
+service unchanged.
+
+[cols="2,4,2",options="header"]
+|===
+|Part |Content |Always present?
+
+|Document identity
+|Edition identifier; work identifier; title, contributors, year and edition statement as text for a human reader.
+|yes
+
+|External identity
+|ISBN, DOI, arXiv identifier with version, canonical address, as far as known.
+|where known
+
+|File identity
+|File identifier, format and the content digest.
+|yes
+
+|Structural location
+|Section identifier and the section path as text (printed numbers and titles), plus the location in the original's own terms: content document and anchor for EPUB *[U: UK-1]*; outline entry for PDF.
+|yes
+
+|Page
+|Physical page index and, where the file defines one, the printed page label, for formats with pages; for EPUB only if the file carries a page list *[U: UK-1]*, *[U: UK-4]*.
+|only where reliably determined; otherwise explicitly absent
+
+|Quote anchor
+|A short exact excerpt of the passage with a little text before and after it, or a digest of the passage where the text itself should not travel. The form follows a published selector model *[U: UK-27]*.
+|for passages
+
+|Provenance of the answer
+|Index generation, extraction step version.
+|yes
+|===
+
+Three properties are the point of this shape:
+
+* *Followable without the service.* Title, edition, section path and page
+  let a person open the book and find the place.
+* *Verifiable with the service.* "Resolve" takes a reference and returns
+  the current text at that location, with a statement whether the quote
+  anchor still matches. A Reviewer can check a citation mechanically.
+* *Robust against reprocessing.* If a section identifier was retired, the
+  quote anchor re-finds the passage in the same file; the answer then says
+  "relocated" and gives the new location, or "not resolvable".
+
+*[A]* Honesty about pages: an EPUB has no pages unless its producer added a
+page list, and a PDF's printed page numbers differ from its physical ones
+unless page labels are present. The service states a page only where the
+file supports it, and says "no page" otherwise; a guessed page number is
+worse than none.
+
+[[references-evidence]]
+=== References and WFC Evidence
+
+*[N]* Nothing about references is specific to WFC. What a Run keeps is
+treated in link:generic-mcp-integration.adoc#evidence[the generic MCP
+integration]: the call log holds metadata and digests, never the text of
+books; the agent's own artifact carries the references it used; the
+Knowledge Service can resolve them later. A reference is evidence that a
+passage *exists at a location*, not that the passage is *right*. Service
+answers remain untrusted data (brief 10).

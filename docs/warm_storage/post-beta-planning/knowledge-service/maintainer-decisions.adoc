@@ -1,0 +1,638 @@
+= Knowledge Service and generic MCP integration: open maintainer decisions
+:toc:
+:toclevels: 2
+
+Maturity:: planning package (`WI-KS-PLAN-001`); every item is *open*
+Authority:: informative; non-authorizing. Nothing here is decided, and a recommendation is not a decision. Only the maintainer decides; a decision is recorded by the maintainer or on the maintainer's explicit statement.
+Updated:: 2026-12-14, base `9dc427ec`
+Owns:: The open maintainer decisions KS-MD-1 to KS-MD-24, each with options, a recommendation and consequences, in the order in which they are needed; and the open architecture questions KS-Q-1 to KS-Q-10 that implementation planning or an experiment answers without a maintainer decision. Markers as in link:knowledge-service-plan.adoc#markers[the entry document]; every recommendation is *[N]*.
+
+[[overview]]
+== Overview
+
+"Needed before" names the first work that cannot start sensibly without
+the decision (link:implementation-plan.adoc[implementation plan]).
+
+[cols="1,4,4,2",options="header"]
+|===
+|ID |Question |Recommendation |Needed before
+
+|<<ks-md-1,KS-MD-1>>
+|Where the two efforts live and which records own them
+|Own repository for the service; one new WFC record for the generic MCP integration
+|KS-F0, GM-F0
+
+|<<ks-md-2,KS-MD-2>>
+|Application architecture and stack
+|Modular monolith with a separate ingestion process; Python with a typed asynchronous web stack under strict gates
+|KS-F0
+
+|<<ks-md-3,KS-MD-3>>
+|Data store
+|One relational server for catalogue, lexical index and optional vectors
+|KS-F0
+
+|<<ks-md-4,KS-MD-4>>
+|Lexical index variant
+|Decide after EX-2; index behind an internal interface
+|KS-W4.2
+
+|<<ks-md-5,KS-MD-5>>
+|Semantic search in the MVP, and the rule that decides it
+|Conditional on the qualification, with thresholds fixed beforehand
+|KS-F6
+
+|<<ks-md-6,KS-MD-6>>
+|Embedding and model strategy
+|Local on a processor; model by measurement; no language model in ingestion or query path
+|KS-F6
+
+|<<ks-md-7,KS-MD-7>>
+|Storage layout of originals
+|Content-addressed pool; import copies, never moves
+|KS-F1
+
+|<<ks-md-8,KS-MD-8>>
+|Identity depth and merge policy
+|Work, edition, file; only byte identity automatic
+|KS-F1
+
+|<<ks-md-9,KS-MD-9>>
+|Domain-agnosticism
+|Collections with metadata profiles; one profile in the MVP
+|KS-F1
+
+|<<ks-md-10,KS-MD-10>>
+|Deployment
+|One virtual machine with containers on NAS-03; database on local block storage
+|KS-F9
+
+|<<ks-md-11,KS-MD-11>>
+|Interim stance while the backup strategy is undecided
+|Keep sources in place; copy the catalogue export elsewhere by hand
+|KS-F9
+
+|<<ks-md-12,KS-MD-12>>
+|Human interface technology
+|Server-rendered pages
+|KS-F2
+
+|<<ks-md-13,KS-MD-13>>
+|Extraction scope and order
+|EPUB first; PDF text when the sub-corpus needs it; no character recognition
+|KS-F3
+
+|<<ks-md-14,KS-MD-14>>
+|Sub-corpus and who writes the expected results
+|Maintainer chooses the sub-corpus and confirms the expected results
+|KS-W0.3
+
+|<<ks-md-15,KS-MD-15>>
+|Generic MCP: integration option
+|Host-side bridge per invocation
+|GM-F0
+
+|<<ks-md-16,KS-MD-16>>
+|Generic MCP: path through the existing code
+|Narrow extraction of the shared mechanics first
+|GM-F1
+
+|<<ks-md-17,KS-MD-17>>
+|Generic MCP: client dependency
+|Standard-library client for the profile, after a spike
+|GM-F2
+
+|<<ks-md-18,KS-MD-18>>
+|Generic MCP: declaration placement and boundary modes
+|Service and authorization in the Consumer Config; requirement in the Commission; `bubblewrap` only
+|GM-F3
+
+|<<ks-md-19,KS-MD-19>>
+|Availability and failure policy for external services
+|Optional by default, required by the Commission; four probe outcomes with distinct names
+|GM-F1
+
+|<<ks-md-20,KS-MD-20>>
+|Tool-surface control, evidence level and argument logging
+|Freeze and record always; pin optional; evidence level E1 first
+|GM-F3
+
+|<<ks-md-21,KS-MD-21>>
+|Credential reference
+|Token file named by a launch-shell variable; read by the bridge only
+|GM-F3
+
+|<<ks-md-22,KS-MD-22>>
+|Transport and profile scope
+|MCP over HTTP, tools only; no locally launched third-party servers
+|GM-F0
+
+|<<ks-md-23,KS-MD-23>>
+|Order and priority of the two streams
+|Stream KS to first agentic use first; stream GM in parallel as capacity allows
+|start
+
+|<<ks-md-24,KS-MD-24>>
+|Access posture of the service
+|Static tokens by access class; no whole-file download for agents
+|KS-F5
+|===
+
+[[product]]
+== Product, stack and data
+
+[[ks-md-1]]
+=== KS-MD-1 -- Where the two efforts live and which records own them
+
+Question:: In which repository is the Knowledge Service developed, and
+which backlog records own the two efforts in WFC?
+Options::
+(a) The service in its own repository as a WFC consumer; in WFC one new
+record for the generic MCP integration, related to the two gap records;
+this package attached to it. +
+(b) The service inside the WFC repository. +
+(c) No new WFC record; the generic integration is planned under the
+existing external-knowledge-access record.
+Recommendation:: (a).
+Consequences:: (a) keeps WFC free of product code that is not WFC and makes
+the service a real consumer of WFC, which exercises WFC on a new kind of
+project; it needs a small pointer record or README row so that this
+package has an owner (link:knowledge-service-plan.adoc#integration[notes
+for the Operator]). (b) couples release cycles and widens WFC's scope.
+(c) is leaner but loads a gap inventory record with an implementation
+programme.
+
+[[ks-md-2]]
+=== KS-MD-2 -- Application architecture and stack
+
+Question:: Which application architecture and which language and
+framework family?
+Options::
+(a) Modular monolith with a separate ingestion process; Python with an
+asynchronous typed web framework, typed data access with migrations, the
+first-party MCP kit; strict type checking, boundary validation and
+extraction tests as gates. +
+(b) The same architecture in a statically typed language (Kotlin or Rust),
+extraction delegated to a separate converter process. +
+(c) Decide after the comparative experiment
+link:unverified-knowledge-and-experiments.adoc#ex-6[EX-6].
+Recommendation:: (a); (c) only if the maintainer doubts the judgement on
+agent suitability, which rests on unverified knowledge.
+Consequences:: (a) follows the extraction ecosystem
+(link:architecture-exploration.adoc#stack-assessment[assessment]); its risk
+is weaker static guarantees, met by gates. (b) buys compiler guarantees
+with two languages and a process boundary in the most iterated part. (c)
+costs a few Commissions and delays the start by their duration.
+
+[[ks-md-3]]
+=== KS-MD-3 -- Data store
+
+Question:: Which persistence for catalogue, full text and vectors?
+Options::
+(a) One relational server with full-text search and a vector extension. +
+(b) An embedded database with its full-text module and a vector
+extension. +
+(c) A relational server plus a separate vector database or search
+service.
+Recommendation:: (a).
+Consequences:: (a) is one operated component, with concurrency and one
+consistent store; its lexical ranking is the point to verify (KS-MD-4).
+(b) operates nothing but accepts a single writer and a younger vector
+path, and makes a later change a migration. (c) is not justified by the
+size (link:sizing-and-estimates.adoc#indexes[sizing]) and doubles what must
+be kept consistent.
+
+[[ks-md-4]]
+=== KS-MD-4 -- Lexical index variant
+
+Question:: Which lexical ranking inside the chosen store?
+Options::
+(a) The store's built-in full-text search. +
+(b) A BM25 extension of the store. +
+(c) An embedded BM25 index beside the store, as a derived artifact. +
+(d) A separate search service.
+Recommendation:: Decide after
+link:unverified-knowledge-and-experiments.adoc#ex-2[EX-2]; prefer (a) if it
+passes, then (b) or (c) by measured quality and operating effort; (d) only
+on a measured deficit the others cannot close.
+Consequences:: Because the index sits behind one internal interface, the
+decision can be taken late and revised without touching the model or the
+operations.
+
+[[ks-md-5]]
+=== KS-MD-5 -- Semantic search in the MVP
+
+Question:: Is semantic (and with it hybrid) search part of the MVP, and
+by which rule is that decided?
+Options::
+(a) Conditional: lexical first; semantic only if the qualification shows
+a clear gain by rules fixed beforehand
+(link:qualification-strategy.adoc#rules[rules]). +
+(b) From the start, in the first retrieval increment. +
+(c) Not in the MVP at all; revisit after a period of use.
+Recommendation:: (a), with the thresholds reviewed by the maintainer
+before the run.
+Consequences:: (a) delays semantic search by the qualification and makes
+its benefit a recorded fact; the model and index are prepared for it
+(embedding sets). (b) reaches the expected end state sooner and commits to
+embedding cost, a model and a second index before knowing their value.
+(c) is the least effort and risks missing the open-question scenarios
+where lexical search is structurally weak.
+
+[[ks-md-6]]
+=== KS-MD-6 -- Embedding and model strategy
+
+Question:: Where do embeddings come from, and may language models take
+part in ingestion or querying?
+Options::
+(a) Local embedding on a processor, behind a narrow interface; the model
+chosen by measurement; the runtime as a library in the processes or as a
+small embedding server; no language model in the MVP's ingestion or query
+path. +
+(b) An external embedding service. +
+(c) (a) plus optional generated summaries and tags from the start.
+Recommendation:: (a); the runtime form (library or server) chosen in
+EX-3 by operating effort. An external service stays possible behind the
+same interface and is off by default.
+Consequences:: (a) keeps all content on the host and makes the initial
+embedding an unattended batch of hours to days. (b) is faster and sends
+the full text of the corpus to a third party, which touches the licence
+assessment the maintainer reserves. (c) adds cost and the risk of
+generated text being read as source, before any need was observed.
+
+[[ks-md-7]]
+=== KS-MD-7 -- Storage layout of originals
+
+Question:: How are original files stored?
+Options::
+(a) A content-addressed pool with the original file name kept; logical
+organisation in metadata; import copies and leaves the source in place. +
+(b) The existing thematic directory hierarchy stays the storage; the
+service indexes it in place. +
+(c) (a) plus a generated thematic view for browsing.
+Recommendation:: (a); (c) as an optional export later.
+Consequences:: (a) gives permanent identity and free reclassification and
+duplicates a few tens of gigabytes during the transition. (b) avoids the
+copy and inherits every weakness of paths as identity. See
+link:domain-model.adoc#layout[storage layout].
+
+[[ks-md-8]]
+=== KS-MD-8 -- Identity depth and merge policy
+
+Question:: Which identity levels exist, and what is merged automatically?
+Options::
+(a) Work, edition and file; only byte-identical files are handled
+automatically; every other relation is a proposal confirmed by a human. +
+(b) As (a), with automatic merging by rules (identifiers, title
+similarity). +
+(c) Edition and file only; no work level.
+Recommendation:: (a); rules later, once real proposals show their error
+rate.
+Consequences:: (a) costs occasional manual confirmation and excludes the
+error the brief names, editions treated as duplicates. (b) saves clicks at
+the price of silent mistakes. (c) is simpler and cannot show "same book,
+other edition".
+
+[[ks-md-9]]
+=== KS-MD-9 -- Domain-agnosticism
+
+Question:: How do later domains fit without a universal architecture?
+Options::
+(a) Collections with declared metadata profiles over a small typed core;
+one profile (technical literature) in the MVP. +
+(b) A fixed schema for technical literature now; generalize when a second
+domain arrives. +
+(c) A fully generic attribute model without a typed core.
+Recommendation:: (a).
+Consequences:: (a) costs a little generality now (the profile mechanism)
+and avoids a schema migration with the second domain. (b) is cheapest
+today and builds an IT-specific model the supplement excludes. (c) pushes
+all meaning into untyped data and weakens filters and tests. See
+link:domain-model.adoc#collections[collections and profiles].
+
+[[deployment]]
+== Deployment, operation and scope of the first versions
+
+[[ks-md-10]]
+=== KS-MD-10 -- Deployment
+
+Question:: Where and how does the service run?
+Options::
+(a) One virtual machine on NAS-03 with the containers of the reference
+architecture; database on local block storage, originals on local bulk
+storage. +
+(b) A system container instead of a virtual machine. +
+(c) Application on another server, storage on NAS-03.
+Recommendation:: (a), with sizes confirmed by
+link:unverified-knowledge-and-experiments.adoc#ex-9[EX-9].
+Consequences:: See link:reference-architecture.adoc#placement[placement].
+The decision is needed only when the service moves from a development
+machine to its home; development and the first agentic use do not wait
+for it.
+
+[[ks-md-11]]
+=== KS-MD-11 -- Interim stance while the backup strategy is undecided
+
+Question:: The long-term strategy is out of scope (S2). What holds until
+it is decided?
+Options::
+(a) Source files stay where they are after import; the catalogue export
+is copied to another machine by hand or by an existing homelab job from
+time to time. +
+(b) Nothing: accept that manual catalogue work could be lost. +
+(c) Decide the strategy first and start curation afterwards.
+Recommendation:: (a).
+Consequences:: (a) needs no infrastructure and bounds the loss to the
+curation since the last copy. (b) is defensible only while little manual
+work exists. (c) couples the start of use to an open decision. None of the
+options designs a backup; the application only produces the export and the
+manifest (link:reference-architecture.adoc#backup[backup assumption]).
+
+[[ks-md-12]]
+=== KS-MD-12 -- Human interface technology
+
+Question:: How is the rudimentary web interface built?
+Options::
+(a) Server-rendered pages inside the service. +
+(b) A single-page application. +
+(c) The generated administration interface of a full-stack framework,
+which would also change the web and data layer of KS-MD-2.
+Recommendation:: (a).
+Consequences:: (a) has one code base and tests as plain responses. (b)
+adds a second code base for an interface the brief wants rudimentary. (c)
+shortens catalogue editing and couples the stack choice to it.
+
+[[ks-md-13]]
+=== KS-MD-13 -- Extraction scope and order
+
+Question:: Which formats does the first usable version extract?
+Options::
+(a) EPUB first; conventional PDF text extraction with page mapping when
+the sub-corpus needs it (papers); HTML after; no character recognition; a
+heavier layout-model converter only as a later per-document option. +
+(b) EPUB and PDF with a layout-model converter from the start. +
+(c) EPUB only until the library is ingested.
+Recommendation:: (a).
+Consequences:: (a) follows the corpus (EPUB-first) and keeps the least
+predictable extraction for when it is needed. (b) raises ingestion effort
+by orders of magnitude
+(link:sizing-and-estimates.adoc#ingestion[sizing]) before any need is
+shown. (c) excludes papers from the qualification.
+
+[[ks-md-14]]
+=== KS-MD-14 -- Sub-corpus and expected results
+
+Question:: Who chooses the sub-corpus and who writes the expected results
+of the test questions?
+Options::
+(a) The maintainer chooses 30 to 60 documents by the coverage list; the
+maintainer writes the questions drawn from real need; an agent that reads
+the documents proposes the rest and the maintainer confirms a sample. +
+(b) Agents choose and write everything; the maintainer reviews the
+report. +
+(c) The maintainer writes everything.
+Recommendation:: (a).
+Consequences:: (a) costs the maintainer a few hours and keeps the
+judgement of relevance with the person whose work the service serves. (b)
+is cheaper and measures agents against agents. (c) is the most reliable
+and the most expensive.
+
+[[generic-mcp]]
+== Generic MCP integration in WFC
+
+[[ks-md-15]]
+=== KS-MD-15 -- Integration option
+
+Question:: How does a Hop reach a long-lived external MCP service?
+Options::
+(a) A host-side bridge per invocation, on the existing sidecar mechanics. +
+(b) Direct registration of the remote server with the provider. +
+(c) A long-lived shared WFC gateway. +
+(d) A service-specific sidecar.
+Recommendation:: (a).
+Consequences:: See link:generic-mcp-integration.adoc#options[options].
+(a) is the only option in which credential isolation, bounds, a
+Coordinator-owned call log and start verification hold; it costs a client
+implementation and one host process per invocation.
+
+[[ks-md-16]]
+=== KS-MD-16 -- Path through the existing code
+
+Question:: How is the third, configurable sidecar added?
+Options::
+(a) A third parallel copy; the two existing sidecars untouched. +
+(b) First a behaviour-preserving extraction of the four shared mechanics,
+with every existing test and launch golden as the pin; then the bridge. +
+(c) A general sidecar framework.
+Recommendation:: (b); (a) is an acceptable first step if qualified code
+should not be touched soon after Beta 4. Not (c).
+Consequences:: (b) pays the duplication once and touches code that was
+qualified twice; its risk is regression, bounded by the existing tests.
+(a) has the lowest regression risk and leaves three copies to maintain.
+(c) contradicts the recorded restraint (MD-15, CS-MD-7) without a present
+need.
+
+[[ks-md-17]]
+=== KS-MD-17 -- Client dependency
+
+Question:: How does the bridge speak MCP over HTTP?
+Options::
+(a) A client for the agreed profile on the standard library. +
+(b) The first-party MCP kit as an optional dependency of the capability.
+Recommendation:: (a), confirmed by the spike
+link:unverified-knowledge-and-experiments.adoc#ex-8[EX-8]; (b) as the
+fallback.
+Consequences:: (a) keeps the Runtime with its single dependency and makes
+WFC responsible for following the protocol's transport details. (b)
+delegates protocol correctness and introduces a dependency tree and
+version coupling into the Runtime.
+
+[[ks-md-18]]
+=== KS-MD-18 -- Declaration placement and boundary modes
+
+Question:: Who declares what, and under which boundary modes is the
+capability active?
+Options::
+(a) Service definition, tool allow-list and authorized phases in the
+Consumer Config (pinned); requirement in the Commission; active only
+under `bubblewrap`, inert and shown under `direct`. +
+(b) Everything in the Commission. +
+(c) As (a), but also active under `direct`.
+Recommendation:: (a).
+Consequences:: (a) follows the precedent of `git_read` (operator-owned,
+pinned) and keeps host facts out of Commissions. (b) lets a task text
+decide addresses. (c) would let the capability run where the statement
+"the credential stays outside the agent's reach" is false.
+
+[[ks-md-19]]
+=== KS-MD-19 -- Availability and failure policy for external services
+
+Question:: What happens when a declared external service is not
+available, and who decides whether it is required? This is the decision
+the capability-availability record asks for; MD-11 and CS-MD-11 stay
+unchanged for the two existing sidecars.
+Options::
+(a) Optional by default; a Commission can require. Probe before dispatch
+with four outcomes. Optional and unavailable: the Hop runs without the
+service and the records and the context say so. Required and unavailable:
+refused as not started under an availability name. Unauthorized and
+incompatible: always refused under their own names. Required and lost
+during the Hop: stop before evidence under a name of its own. +
+(b) As (a), but a required service lost during the Hop only adds a
+diagnostic, and the reviewing phase judges. +
+(c) Every declared service is required (today's rule extended). +
+(d) Every declared service is optional.
+Recommendation:: (a); (b) if the maintainer prefers not to add a new
+stopping rule before experience exists.
+Consequences:: (a) separates availability from authorization and from
+security invariants, never blocks work that does not need the service, and
+never lets a research Commission succeed silently without its source; it
+adds one probe, one context line and up to two named outcomes. (c) makes
+every Hop depend on every external service. (d) allows a research
+Commission to complete on the agent's memory without anyone noticing. See
+link:generic-mcp-integration.adoc#availability[availability].
+
+[[ks-md-20]]
+=== KS-MD-20 -- Tool-surface control, evidence level and argument logging
+
+Question:: How far does WFC control and record what an external service
+contributes?
+Options::
+(a) Tool surface bounded, frozen per invocation and recorded by digest;
+pinning the digest in the configuration optional per service; evidence
+level E1 (metadata and digests); arguments logged bounded, or as a digest
+where the service is marked so. +
+(b) As (a) with the digest pin mandatory. +
+(c) As (a) with evidence level E2 (bounded reference strings) from the
+start.
+Recommendation:: (a); E2 as a follow-up when reviewers ask for it.
+Consequences:: A mandatory pin (b) makes every service upgrade an operator
+action, which is right for a foreign service and heavy for one's own. E2
+(c) needs a convention in the service's answers and makes the sources of
+each answer visible in the Run. See
+link:generic-mcp-integration.adoc#evidence-levels[evidence levels].
+
+[[ks-md-21]]
+=== KS-MD-21 -- Credential reference
+
+Question:: How does the bridge obtain a service's credential?
+Options::
+(a) The Consumer Config names a launch-shell variable; that variable
+holds the path of a token file; the file is admitted by its metadata and
+read by the bridge only. +
+(b) The token directly in a launch-shell variable. +
+(c) No credential support; only unauthenticated services inside the
+homelab.
+Recommendation:: (a).
+Consequences:: (a) follows the existing key-file pattern and adds the
+first case of a WFC process reading a secret. (b) is simpler and puts the
+secret into process environments. (c) removes the only thing that makes
+the bridge the exclusive path to the service
+(link:generic-mcp-integration.adoc#boundary-limits[limits of the
+boundary]).
+
+[[ks-md-22]]
+=== KS-MD-22 -- Transport and profile scope
+
+Question:: Which part of MCP does the generic integration support at
+first?
+Options::
+(a) MCP over HTTP, request and response, tools only, text results; the
+profile of link:generic-mcp-integration.adoc#profile[PR-1 to PR-10]. +
+(b) (a) plus locally launched third-party servers. +
+(c) (a) plus resources and prompts.
+Recommendation:: (a).
+Consequences:: (a) covers a long-lived service, the brief's case. (b)
+means running foreign code per invocation and needs a trust decision of
+its own. (c) adds surface no named consumer needs.
+
+[[sequence]]
+== Sequence and posture
+
+[[ks-md-23]]
+=== KS-MD-23 -- Order and priority of the two streams
+
+Question:: Which stream first, and how do they relate to the Level-1
+work?
+Options::
+(a) Stream KS first, to the first agentic use by host-side sessions
+(milestone M2); stream GM in parallel as capacity allows, starting with
+its decisions and probes; Level-1 concept work uses the service from M2. +
+(b) Stream GM first, with the reference server; the service afterwards. +
+(c) Strictly serial: the service complete, then the integration.
+Recommendation:: (a).
+Consequences:: (a) brings value earliest and gives the generic
+integration a real consumer by the time it is qualified. (b) produces a
+qualified mechanism with no service to connect. (c) is simplest to
+steer and delays Level-0 use the longest. The parallelism in (a) is
+bounded: different repositories, no shared files (*[O]* the Beta 4
+programme's rule on bounded parallelism,
+link:../../../backlog/FTR-WFC-BETA4-CONSOLIDATION-PROGRAM.adoc#steps[step
+7]).
+
+[[ks-md-24]]
+=== KS-MD-24 -- Access posture of the service
+
+Question:: How is access controlled in the homelab?
+Options::
+(a) Static tokens with the classes read, download, ingestion and
+administration; agents get read only; no whole-file download through the
+agent interface. +
+(b) No authentication inside the homelab. +
+(c) User accounts.
+Recommendation:: (a).
+Consequences:: (a) is the least that keeps the WFC bridge the controlled
+path and keeps files out of agent work areas. (b) makes the service
+reachable from every Hop's network without a record. (c) is user
+management on suspicion, which the brief excludes.
+
+[[questions]]
+== Open architecture questions (no maintainer decision needed)
+
+Answered by implementation planning or by an experiment; listed so that
+they are not mistaken for settled.
+
+[cols="1,4,3",options="header"]
+|===
+|ID |Question |Answered by
+
+|[[ks-q-1]]KS-Q-1
+|How stable are section identifiers derived from the original's structure across extractor versions, and how reliably does the quote anchor re-find a passage?
+|link:unverified-knowledge-and-experiments.adoc#ex-10[EX-10]
+
+|[[ks-q-2]]KS-Q-2
+|Chunk size, overlap and whether the heading path is embedded with the chunk.
+|link:unverified-knowledge-and-experiments.adoc#ex-3[EX-3]
+
+|[[ks-q-3]]KS-Q-3
+|Which heuristics propose "same edition" and "same work", and with which error rate.
+|Use on the sub-corpus (KS-W3.2)
+
+|[[ks-q-4]]KS-Q-4
+|The form of the normalized document: an own minimal form or an existing document model.
+|link:unverified-knowledge-and-experiments.adoc#ex-1[EX-1]
+
+|[[ks-q-5]]KS-Q-5
+|Grouping and fusion details, and the similarity floor for semantic hits.
+|The qualification runs
+
+|[[ks-q-6]]KS-Q-6
+|Whether the bridge process, which holds a credential and parses remote input, should itself run in a confined view.
+|Design of GM-F2; the Git read record keeps whole-sidecar isolation as a later alternative
+
+|[[ks-q-7]]KS-Q-7
+|How a not-started refusal for availability maps onto the existing recovery classes and continuation commands.
+|Design of GM-F3, from the recovery code
+
+|[[ks-q-8]]KS-Q-8
+|Whether and how a Commission can be *restricted* to a part of a service's data (one collection) in an enforced way.
+|Service side first (a token per scope); a generic WFC mechanism only on a shown need
+
+|[[ks-q-9]]KS-Q-9
+|One bridge process for all declared services or one per service; the name and shape of the call log.
+|Design of GM-F2
+
+|[[ks-q-10]]KS-Q-10
+|Lexical analysis in collections with mixed languages.
+|When the first such collection exists
+|===

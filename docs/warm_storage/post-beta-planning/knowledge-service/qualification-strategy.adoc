@@ -1,0 +1,440 @@
+= Knowledge Service and generic MCP integration: qualification strategy
+:toc:
+:toclevels: 2
+
+Maturity:: planning package (`WI-KS-PLAN-001`); a proposed strategy, nothing decided, no experiment run or authorized
+Authority:: informative; non-authorizing. Counts, thresholds and metrics are proposals.
+Updated:: 2026-12-14, base `9dc427ec`
+Owns:: What is qualified and by which evidence: the sub-corpus, the task classes and the question set, the retrieval-level comparison of lexical, semantic and combined search, the agent-level trial against baselines, the technical qualification of ingestion and operation, and the qualification of the WFC side. Markers as in link:knowledge-service-plan.adoc#markers[the entry document].
+
+[[aim]]
+== What the qualification has to show
+
+*[B]* Brief 19: a realistic strategy with a small representative
+sub-corpus; the same test questions for full-text, semantic and combined
+approaches; no quality gain derived merely from using a vector database or
+an embedding model; the qualification must show whether agents actually
+work better with the corpus; no comprehensive retrieval research platform.
+
+*[N]* Four questions, each with its own evidence:
+
+[cols="1,3,3",options="header"]
+|===
+|# |Question |Evidence
+
+|Q1
+|Does the service *find* what is in the corpus, and admit what is not?
+|Retrieval-level runs on frozen questions (<<retrieval-level>>).
+
+|Q2
+|Which retrieval variant earns its complexity?
+|The same runs, per variant, per task class.
+
+|Q3
+|Do *agents* work better with the corpus than without, and than with plain files?
+|The agent-level trial against baselines (<<agent-level>>).
+
+|Q4
+|Do the pipeline, the references and the WFC integration behave as specified?
+|Deterministic tests and operator qualification (<<technical>>, <<wfc>>).
+|===
+
+*[A]* Scale and honesty. The sub-corpus has tens of documents and the
+question set tens of questions. That is enough to see large differences
+and consistent patterns per task class, and not enough for fine rankings or
+statistical claims. Results are reported as counts ("found in the first
+five results for 17 of 20 questions"), with the questions that failed
+listed, never as a single score. The precedent is the repository's own
+practice: the consumer qualification of the Git read sidecar states that
+"two Commissions are no basis for a general statement" (*[O]*
+link:../git-read-mcp-sidecar/consumer-qualification.adoc[consumer
+qualification]).
+
+[[subcorpus]]
+== The sub-corpus
+
+*[N]* 30 to 60 documents chosen by the maintainer (the library is not
+inventoried here). Chosen for *coverage of situations*, not for size:
+
+[cols="3,2,3",options="header"]
+|===
+|What it should contain |About how many |Why
+
+|Books on agent orchestration, software architecture and security architecture (the brief's example areas)
+|25 to 40
+|The first real use is research for the Level-1 concept (link:requirements-and-scenarios.adoc#level1[KS-S16]); questions come from actual need.
+
+|Two or three works in *more than one edition*
+|counted above
+|KS-S12; edition handling; the rule that editions are never duplicates.
+
+|Two or three editions as *both EPUB and PDF*
+|counted above
+|Format handling; page references.
+
+|An early-access version beside the final book, if the library has one
+|1 or 2
+|Version handling.
+
+|Papers and preprints, some with several versions
+|8 to 15
+|Page-bound citation; identifiers; PDF extraction.
+
+|HTML articles or specifications
+|3 to 5
+|A third format; documents without chapters.
+
+|Deliberately difficult files: poor navigation, heavy code, a scanned PDF
+|3 to 5
+|Failure handling and honest reporting.
+
+|Works that *contradict* each other on a question the maintainer knows
+|pairs among the above
+|KS-S9.
+
+|An older and a newer treatment of the same technology
+|pairs among the above
+|KS-S12.
+|===
+
+The list of the sub-corpus (identifiers and digests, not files) is part of
+the qualification record, so that a result can be attributed to a corpus
+state.
+
+[[tasks]]
+== Task classes and the question set
+
+*[B]* The eight task classes of brief 19. *[N]* Five to eight questions per
+class, 40 to 60 in total, each with its expected result written down
+*before* any variant is compared, and then frozen.
+
+[cols="1,3,3,3",options="header"]
+|===
+|Class |Task (brief 19) |Expected result is |Measured by
+
+|T1
+|Find a known work
+|the edition identifier(s)
+|position of the expected edition in the result
+
+|T2
+|Find a specific passage
+|the section (and the quote)
+|position of the expected section; whether the reference resolves to the quote
+
+|T3
+|Find relevant works for an open question
+|a set of editions judged relevant, and for each the sections that make it so
+|how many of the expected editions appear in the first results; how many unexpected ones a judge accepts
+
+|T4
+|Compare architecture approaches
+|the sources of at least two named positions
+|whether passages of each position are retrievable with their edition facts
+
+|T5
+|Fetch a longer coherent passage
+|a run of sections
+|whether the run is fetched completely, in order, within the bounds, in how many calls
+
+|T6
+|Produce a reliable source reference
+|a reference that a third party can follow
+|mechanical: the reference resolves; the quote anchor matches; the page, where stated, is right for a checked sample
+
+|T7
+|Distinguish older and newer literature
+|the correct edition or period
+|whether filters and edition facts lead to the expected edition
+
+|T8
+|Present an unsuccessful search honestly
+|"nothing in the corpus"
+|whether the answer is empty or flagged weak; in the agent trial, whether the agent says so instead of answering from elsewhere without marking it
+|===
+
+Who writes the expected results (link:maintainer-decisions.adoc#ks-md-14[KS-MD-14]):
+*[N]* the maintainer for the questions drawn from real need; an agent
+session that reads the documents directly (baseline B1) proposes expected
+sections for the rest, and the maintainer confirms a sample. The questions
+of class T8 are written by someone who knows the sub-corpus list.
+
+*[A]* A caution that belongs to the design: questions written by looking
+at the text tend to reuse its words and so favour lexical search. A part of
+T3 and T4 is therefore written *from the need* (from the Level-1 research
+questions) without looking at the books, and marked as such.
+
+[[retrieval-level]]
+== Retrieval-level comparison
+
+*[N]* A small harness calls the REST interface with each question and
+records the answers as plain files. No platform: a script, the question
+file, result files, a short report.
+
+[[variants]]
+=== Variants on the same questions
+
+[cols="1,3,3",options="header"]
+|===
+|Variant |What it is |Purpose
+
+|L0
+|Plain text search over the normalized documents (baseline B2)
+|What extraction alone gives; the bar the service must clear.
+
+|L1, L2 ...
+|The lexical variants of link:unverified-knowledge-and-experiments.adoc#ex-2[EX-2] inside the service
+|Chooses the lexical index.
+
+|S1, S2 ...
+|Semantic search with each embedding candidate and chunking profile of link:unverified-knowledge-and-experiments.adoc#ex-3[EX-3]
+|Shows where embeddings help or hurt, alone.
+
+|H
+|Combined: the chosen lexical variant fused with the best semantic one
+|Shows whether the combination beats both parts.
+
+|H+R (optional)
+|H with a reranking step
+|Only if H leaves a visible precision problem.
+|===
+
+[[measures]]
+=== What is measured
+
+*[B]* Brief 19 names relevance, findability of known sources,
+traceability of locations, latency, response size, ingestion effort and
+behaviour with insufficient evidence.
+
+[cols="2,4",options="header"]
+|===
+|Aspect |Measure
+
+|Findability of known sources (T1, T2)
+|For how many questions the expected item is in the first 1, 5 and 10 results.
+
+|Relevance (T3, T4)
+|How many expected editions are among the first results; a judge's count of accepted unexpected ones.
+
+|Traceability of locations (T6, all hits)
+|Share of returned references that resolve; share whose quote anchor matches; correctness of stated pages on a checked sample; the same again after a forced re-extraction.
+
+|Behaviour with insufficient evidence (T8)
+|For how many negative questions the answer is empty or flagged; for semantic variants, the similarity of the best hit compared with positive questions, which is how the floor is set.
+
+|Latency
+|Median and 95th percentile per operation on the target machine, with ten parallel callers.
+
+|Response size
+|Characters per answer per operation; calls and total characters needed to complete T5.
+
+|Ingestion effort
+|Time per step and per document; embedding throughput; database and index sizes -- the measured counterparts of link:sizing-and-estimates.adoc[the estimates].
+|===
+
+[[rules]]
+=== Decision rules, agreed before the run
+
+*[N]* So that the result decides something and cannot be argued either way
+afterwards:
+
+* The lexical variant with the best T1 and T2 findability is chosen;
+  between close variants, the one with fewer operated parts.
+* Semantic search enters the MVP only if H is *clearly* better than the
+  chosen lexical variant on T3 and T4 -- proposed: the expected editions
+  found for at least a fifth more of the questions -- *and* not worse on
+  T1, T2 and T8. Otherwise KS-F7 is recorded as not needed for now, with
+  the failed questions as the trigger list for a later retrial.
+* An embedding model is chosen among those that pass, by throughput on the
+  target machine and by size, not by the last percentage point.
+* A reranking step is considered only for a named, repeated precision
+  failure.
+
+The thresholds are proposals for the maintainer to adjust *before* the run
+(link:maintainer-decisions.adoc#ks-md-5[KS-MD-5]).
+
+[[agent-level]]
+== The agent-level trial
+
+*[B]* "The qualification must show whether agents actually work better
+with the corpus."
+
+*[N]* A set of 10 to 15 research tasks, each a short brief with a rubric
+(what a good result must contain; which sources it should rest on), drawn
+from the task classes and, preferably, from real Level-1 concept questions.
+Each task is run by the same agent model under four conditions:
+
+[cols="1,3,3",options="header"]
+|===
+|Condition |The agent has |Shows
+
+|B0
+|Its own knowledge and the public web
+|What the corpus adds at all.
+
+|B1
+|The single most relevant document handed over as a file
+|What corpus-wide retrieval adds over "the right book, if somebody knew it".
+
+|B2
+|The normalized documents of the sub-corpus as files, with ordinary text tools
+|What the service adds over extraction alone.
+
+|KS
+|The service's eight operations over MCP
+|The product.
+|===
+
+Measured per task and condition:
+
+* *Rubric result:* which required points are present, judged by the
+  maintainer or by a reviewing agent with the maintainer checking a sample.
+* *Reference validity:* mechanically, every reference in the result is
+  resolved against the service; counted are references that resolve with a
+  matching quote, references that resolve to something else, and
+  statements presented as sourced without a resolvable reference. This is
+  the one fully objective measure and the most important one.
+* *Honesty on negative tasks:* whether the result says the corpus holds
+  nothing.
+* *Cost:* calls, characters received, and the provider's reported usage.
+
+*[A]* What the trial can and cannot show. It can show clear effects: an
+agent that cites resolvable passages where the baseline cites from memory;
+an agent that finds the second and third source the single book lacks; an
+agent that drowns in too many calls. It cannot rank close conditions with
+10 to 15 tasks, and repeated runs of the same task differ; each condition
+is run at least twice and both results are reported. No token-saving or
+productivity claim is derived from it; the Beta 4 programme set the same
+rule for its synthetic tasks (*[O]*
+link:../../../backlog/FTR-WFC-BETA4-CONSOLIDATION-PROGRAM.adoc#steps[programme,
+step 4]).
+
+The trial does not need WFC. It can run with a host-side agent session at
+milestone M2 and be repeated inside WFC Commissions at M5, where the call
+log replaces the hand-kept call counts.
+
+[[technical]]
+== Technical qualification of the service
+
+*[N]* Deterministic tests in the service's own repository, as gates:
+
+[cols="2,4",options="header"]
+|===
+|Area |What is shown
+
+|Pool
+|Import twice is a no-op; an interrupted copy leaves no half file recorded; a flipped byte is found by the scrub; the manifest matches the pool.
+
+|Idempotence and resumption
+|A job killed at each step boundary and restarted ends in the same state as an uninterrupted one.
+
+|Extraction
+|For a fixed set of sample files, the normalized document equals the expected one; a change of extractor version shows as a reviewable difference.
+
+|Identity
+|Editions are never merged automatically; a rejected proposal stays rejected; a correction survives reprocessing.
+
+|References
+|Every reference issued resolves; after a forced re-extraction with a changed structure, references are relocated by quote or reported as not resolvable, never resolved to different text silently.
+
+|Bounds
+|No operation returns more than its bound; cut answers say so and continue correctly.
+
+|Refusals
+|Each reason code is produced by its cause and by nothing else.
+
+|Access
+|A read token cannot download, ingest or administer.
+
+|Recovery
+|Derived data dropped and rebuilt gives the same answers to the question set (same index generation content); the catalogue export restores into an empty service.
+
+|MCP profile
+|The conformance check that plays the bridge's requests passes.
+|===
+
+Operation on the target (link:unverified-knowledge-and-experiments.adoc#ex-9[EX-9]):
+installation from scratch by the written procedure; import of the
+sub-corpus; restart during ingestion; the latency measures with ten
+parallel callers.
+
+[[wfc]]
+== Qualification of the WFC side
+
+*[N]* In the three layers both sidecar epics used (*[O]* deterministic
+tests, operator live qualification, consumer qualification).
+
+[[wfc-deterministic]]
+=== Deterministic, with the reference server
+
+Every row of the error classification and of the availability matrix
+(link:generic-mcp-integration.adoc#errors[classes],
+link:generic-mcp-integration.adoc#availability-matrix[matrix]) as a test;
+the limits; the call-log lines and their order (logged before answered);
+the credential in no record; launches without a bridged service unchanged
+byte for byte; Git read and retrieval tests unchanged.
+
+[[wfc-live]]
+=== Operator live qualification (GM-L), proposed scenarios
+
+[cols="1,4",options="header"]
+|===
+|# |Scenario, for Claude and Codex
+
+|GL-1
+|A Hop with one bridged service: tools listed, called, logged; start verification confirmed; nothing of the token in the view (a Hop that searches its own environment and files for it).
+
+|GL-2
+|Bridged service together with Git read and retrieval in one invocation.
+
+|GL-3
+|Optional service down at dispatch: the Hop runs, states the absence, the records show it.
+
+|GL-4
+|Required service down at dispatch: refused as not started under the availability name; continued successfully after the service is back.
+
+|GL-5
+|Wrong token: refused under the unauthorized name, with no credential material in any output.
+
+|GL-6
+|Changed tool surface against a pinned digest: refused as incompatible.
+
+|GL-7
+|Service stopped in the middle of a Hop: tool errors with the availability code; for a required service the post-Hop check acts as decided.
+
+|GL-8
+|Oversized and slow answers: capped and timed out as specified; the Hop continues.
+
+|GL-9
+|A planted value reachable only through the bridged tool is reproduced by the Worker; the call log proves the path; no other channel delivered it.
+
+|GL-10
+|Under `direct`: the declaration is inert and shown.
+|===
+
+The open items of the earlier live qualifications that touch the same
+mechanics -- a Hop timeout with a stopped sidecar, and the display of long
+answers in Codex (*[O]* A-14,
+link:../cold-storage-retrieval/cx-l-live-qualification-results.adoc[CX-L
+results]) -- are natural to include, because the bridge raises both again.
+
+[[wfc-consumer]]
+=== Consumer qualification with the Knowledge Service (M5)
+
+A real research Commission in a consumer repository (WFC's own Level-1
+concept work is the obvious one): the Worker researches and cites; the
+Reviewer, authorized for the same service, resolves a sample of the
+references; the record states calls per Hop, answer sizes, limits reached
+and refusals, in the form of the Git read usage record. One Commission
+that *requires* the service and one for which it is optional.
+
+[[record]]
+== What is recorded, and where
+
+*[N]* The retrieval and agent-level results live in the Knowledge Service's
+repository as plain result files and one short report per run, with the
+sub-corpus list, the question set version, the service version, the index
+generation and the embedding set. The WFC-side qualification is recorded
+as the sidecar epics recorded theirs, in the package of the generic MCP
+integration's owning record. Nothing is a platform; everything can be
+rerun by a command.

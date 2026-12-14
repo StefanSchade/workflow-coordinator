@@ -1,0 +1,424 @@
+= Knowledge Service: recommended MVP stack, reference architecture and operations concept
+:toc:
+:toclevels: 2
+
+Maturity:: planning package (`WI-KS-PLAN-001`); a recommendation, nothing decided
+Authority:: informative; non-authorizing. No product, framework, version, sizing or configuration is fixed here.
+Updated:: 2026-12-14, base `9dc427ec`
+Owns:: The coherent recommendation that follows from link:architecture-exploration.adoc[the exploration]: the MVP stack, the deployable reference architecture for Proxmox on NAS-03 with the placement of each kind of state, the ingestion and query flows, and the operations concept for the homelab, with backup handled as the assumption of supplement S2. Markers as in link:knowledge-service-plan.adoc#markers[the entry document].
+
+[[recommendation]]
+== The recommendation as one coherent whole
+
+Everything in this section is *[N]*; each row names the decision that the
+maintainer would take and the experiment that could change it.
+
+[cols="2,4,2",options="header"]
+|===
+|Area |Recommendation |Decision; experiment
+
+|Product shape
+|A standalone service in its own repository, developed with WFC as an ordinary consumer project.
+|link:maintainer-decisions.adoc#ks-md-1[KS-MD-1]
+
+|Application architecture
+|Modular monolith with a separate ingestion process: one code base and image, entry points `serve` and `ingest`; seven internal modules (link:architecture-exploration.adoc#application[exploration]).
+|link:maintainer-decisions.adoc#ks-md-2[KS-MD-2]
+
+|Language and frameworks
+|Python; an asynchronous, typed web framework; a typed data-access layer with explicit migrations; the first-party MCP kit; server-rendered pages. Strict type checking, boundary validation and extraction tests against expected documents as mandatory gates.
+|link:maintainer-decisions.adoc#ks-md-2[KS-MD-2]; link:unverified-knowledge-and-experiments.adoc#ex-6[EX-6]
+
+|Data storage
+|Originals as files in a content-addressed pool; one relational database server (candidate: PostgreSQL) for catalogue, section and chunk text, lexical index and, if adopted, vectors (candidate: the pgvector extension); catalogue and derived data in separate parts of the database.
+|link:maintainer-decisions.adoc#ks-md-3[KS-MD-3], link:maintainer-decisions.adoc#ks-md-4[KS-MD-4]; link:unverified-knowledge-and-experiments.adoc#ex-2[EX-2]
+
+|Retrieval
+|Metadata filters and lexical search first; documents, sections and chunks as distinct units; hits grouped and explained; semantic and hybrid search only after a measured gain.
+|link:maintainer-decisions.adoc#ks-md-5[KS-MD-5]; link:unverified-knowledge-and-experiments.adoc#ex-3[EX-3]
+
+|Embedding
+|Local, on a processor, behind a narrow interface; versioned embedding sets; model chosen by measurement on the own questions.
+|link:maintainer-decisions.adoc#ks-md-6[KS-MD-6]; link:unverified-knowledge-and-experiments.adoc#ex-3[EX-3]
+
+|Interfaces
+|One application layer; REST for programs and the interface, MCP over HTTP for agents; synchronous research operations; asynchronous ingestion jobs with status polling; no WebSockets, no message broker.
+|link:service-interfaces.adoc[interfaces]
+
+|Deployment
+|One virtual machine on NAS-03 with three containers (service, ingestion, database), a fourth for embedding only if adopted; database on local block storage; originals on local bulk storage.
+|link:maintainer-decisions.adoc#ks-md-10[KS-MD-10]; link:unverified-knowledge-and-experiments.adoc#ex-9[EX-9]
+
+|MVP increments
+|Catalogue and pool; rudimentary interface; structured content of a sub-corpus; retrieval interface; MCP endpoint; qualification; then growth.
+|link:implementation-plan.adoc[implementation plan]
+
+|Qualification
+|A sub-corpus of 30 to 60 documents, frozen questions in eight task classes, the same questions for every retrieval variant, baselines without the service.
+|link:qualification-strategy.adoc[qualification]
+|===
+
+*[A]* Why this is coherent and not a list. One fact drives every row: the
+corpus is small (link:sizing-and-estimates.adoc#corpus[sizing]) and the
+operator is one person. So every choice minimizes the number of things that
+run, must be kept consistent and must be understood, and spends complexity
+only where the product's value lies: faithful structure, stable references
+and honest retrieval. The stack follows the ingestion problem; the storage
+follows the wish for one consistent store; the deployment follows the
+storage; the interfaces follow the two accesses; the increments follow the
+dependency from originals to structure to retrieval; and the qualification
+is the mechanism that decides the two questions deliberately left open
+(lexical variant, semantic search).
+
+[[components]]
+== Components
+
+----
+ browser            host-side agent             WFC Hop (Worker, Reviewer)
+    |                     |                              |
+    | HTTP                | MCP over HTTP                | MCP (stdio, in view)
+    |                     |                              v
+    |                     |                    WFC bridge (per invocation,
+    |                     |                    host side, call log)
+    |                     |                              | MCP over HTTP
+    v                     v                              v
+ +--------------------------------------------------------------+
+ | service process: web pages, REST, MCP, administration        |
+ |   interfaces -> retrieval, catalogue, ingestion (job intake) |
+ +--------------------------------------------------------------+
+        |                     |                       ^
+        v                     v                       |
+ +-------------+   +---------------------+   +------------------+
+ | originals   |   | database            |   | ingestion process|
+ | pool (files)|   |  catalogue (auth.)  |<--|  jobs, extraction|
+ | read-only to|   |  derived: sections, |   |  chunking, index |
+ | the service |   |  chunks, indexes    |   |  (embedding)     |
+ +-------------+   +---------------------+   +------------------+
+        ^                                             |
+        +---------------------------------------------+
+          writes new originals; reads originals; writes derived files
+----
+
+[cols="2,4,2",options="header"]
+|===
+|Component |Responsibility |State it owns
+
+|Service process
+|Serves the web pages, the REST interface and the MCP endpoint; answers all retrieval operations; accepts corrections; accepts job requests and reports status. Never does heavy processing.
+|none (stateless; restartable at any time)
+
+|Ingestion process
+|Takes jobs from the database, runs the steps, writes originals into the pool, derived files and derived rows; computes embeddings if adopted.
+|none of its own; all progress is in processing records
+
+|Database
+|Catalogue (authoritative), processing records and jobs, section and chunk text, lexical index, vectors.
+|the database files
+
+|Originals pool
+|Immutable original files with their digests.
+|the pool directory
+
+|Derived file store
+|Normalized documents.
+|a directory; fully reproducible
+
+|Embedding runtime (only if adopted)
+|Turns texts into vectors for the ingestion process and for single queries.
+|model files; reproducible by download
+|===
+
+*[A]* What is absent, on purpose: no message broker (the job table is the
+queue *[U: UK-23]*), no cache service, no object store, no search cluster,
+no separate vector database, no identity provider, no reverse-proxy
+requirement of its own (an existing homelab proxy can sit in front), no
+language model.
+
+[[ingestion]]
+== The ingestion flow
+
+. The operator requests an import of a directory or of single files
+  (command line or interface). The service writes a *job*.
+. The ingestion process walks the inputs. For each file: compute the
+  digest; if present, record the additional provenance and stop; otherwise
+  copy into the pool, verify the copy against the digest, write the file
+  and provenance records.
+. Detect the format. Unsupported: record and stop for this file.
+. Extract bibliographic metadata; create the edition and work (one-to-one)
+  or attach to a catalogued edition that is waiting for its file; apply any
+  supplied catalogue information by precedence.
+. Extract content into a normalized document; derive the text fingerprint;
+  create proposals for "same edition" and "same work".
+. Load sections and chunks; switch the document to them in one
+  transaction; index lexically.
+. If an embedding set is active for the collection: embed the new chunks.
+. Each step writes its processing record; the job's counters are the sum.
+
+A crash at any point leaves originals complete or absent (copy, verify,
+then record), authoritative data consistent (transactions) and derived data
+either old or new. Restarting the job resumes
+(link:domain-model.adoc#processing-records[idempotence key]).
+
+[[query]]
+== The query flow
+
+. A caller sends one retrieval operation with filters and limits.
+. The retrieval module resolves the filters to a set of editions (metadata
+  only), runs the lexical query and, if requested and available, the
+  semantic query inside that set, fuses the rankings, groups by document
+  and section, cuts to the limit.
+. It attaches a source reference to every hit and the index generation to
+  the answer, and returns a bounded answer.
+
+No step calls a language model. A semantic query needs one embedding of
+the query text; if the embedding runtime is unavailable, the operation
+*says so and falls back to lexical only if the caller allowed it*, never
+silently (KS-R11, KS-R12).
+
+[[deployment]]
+== Deployable reference architecture for Proxmox on NAS-03
+
+*[B]* NAS-03: planned Proxmox, five old 4 TB disks, server plus local bulk
+storage for data-intensive services and databases, not equal in trust to
+NAS-02. *[U: UK-25]* Processor and memory of the machine are not stated in
+the brief; the sizing below is a proposal to be checked against the real
+machine.
+
+[[deployment-unit]]
+=== The unit
+
+*[N]* One virtual machine (*[U: UK-24]* for the hypervisor details) with a
+container runtime and one composition file that defines:
+
+[cols="2,3,3",options="header"]
+|===
+|Container |Image |Notes
+
+|`service`
+|the application image, entry point `serve`
+|the only container with a published port
+
+|`ingest`
+|the same application image, entry point `ingest`
+|no port; can be stopped without affecting reading
+
+|`database`
+|the database server's official image with the vector extension available
+|reachable only inside the composition network
+
+|`embedder` (only if adopted)
+|an embedding server image, or none if the library runs inside `ingest` and `service`
+|reachable only inside the composition network
+|===
+
+Proposed initial size of the virtual machine (*[E]*, derived from
+link:sizing-and-estimates.adoc#indexes[EST-10]): four to eight virtual
+processors, 16 GB of memory, a system and database disk of about 100 GB,
+and a bulk volume for originals and derived files of about 200 GB. All four
+numbers have generous headroom over the estimates and are small against the
+host; they are a starting point, not a requirement.
+
+[[placement]]
+=== Placement of each kind of state
+
+*[B]* Brief 14 asks to evaluate the placement of database files, document
+files and application separately.
+
+[cols="2,3,4",options="header"]
+|===
+|State |Placement |Reason
+
+|Database files
+|A virtual disk of the machine, on NAS-03's local storage; *not* on a network share.
+|A database needs dependable write ordering and low latency from its storage; running it over a network file system is commonly advised against *[U: UK-24]*. Local placement also makes the 2.5 Gbit/s link irrelevant for queries.
+
+|Originals pool
+|A bulk volume on NAS-03's local storage, attached to the machine; mounted read-write into `ingest` and read-only into `service`.
+|Read-mostly, large, immutable; the place a later backup strategy will read from. A network share would also work for this state, because access is sequential and rare.
+
+|Derived file store
+|The same bulk volume, a separate directory.
+|Reproducible; kept apart from originals by path so that either can be handled alone.
+
+|Application
+|Inside the same virtual machine.
+|It is stateless; placing it elsewhere buys nothing and adds a network dependency between it and the database.
+
+|Ingestion
+|Inside the same virtual machine by default; occasionally on another machine for a heavy batch.
+|It needs a database connection and read access to the pool, nothing else. Running it elsewhere is a matter of starting the same container there; no additional distributed component is involved.
+
+|Embedding model files
+|A directory of the machine; reproducible by download.
+|Pinned by name and revision in the embedding set.
+|===
+
+*[A]* On the separation of compute and storage (brief 14): with one small
+workload and storage on the same host, separating them would replace local
+disk access by network access and one machine by two, for no gain. The
+separation that *is* useful is the one already in the design, between the
+interactive service and the batch ingestion.
+
+*[A]* On the redundancy of NAS-03's five old disks: how the host's storage
+pool is laid out (and so how many disk failures it survives) is a
+hypervisor and hardware decision outside this package. The application
+assumes nothing about it and makes corruption *detectable* instead
+(<<operations-integrity>>).
+
+[[network]]
+=== Network and exposure
+
+* The service listens on the homelab network only; no public exposure
+  (brief 4).
+* *[E]* The 2.5 Gbit/s link is not a constraint for any flow
+  (link:sizing-and-estimates.adoc#network[sizing, network]).
+* Transport encryption inside the homelab can be provided by an existing
+  reverse proxy; the application does not require one. Access tokens are
+  required regardless (link:service-interfaces.adoc#access[access
+  control]): *[P]* a WFC Hop's view shares the host's network
+  (`src/workflow_coordinator/execution_boundary.py:1630` builds the system
+  view without a network namespace, unlike the confined Git view at
+  `src/workflow_coordinator/git_read.py:245`), so an unauthenticated
+  service would be reachable from inside any Hop without the bridge.
+
+[[kubernetes]]
+=== A later move to a cluster
+
+*[B]* Possible without presupposing it. *[N]* The design properties that
+keep it possible are free: all processes are containers configured by
+environment variables; the service and the ingestion process are stateless;
+state is in exactly two named places; migrations are an explicit command.
+A later cluster deployment maps the two processes to workloads, the
+database to an operator-managed or plain stateful workload *[U: UK-26]*,
+and the two directories to volumes. Nothing in the MVP is built for that
+day: no service discovery, no sidecars, no distributed locking.
+
+[[operations]]
+== Operations concept for the homelab
+
+*[N]* Designed for one person who operates it beside other work.
+
+[[operations-lifecycle]]
+=== Running it
+
+[cols="2,4",options="header"]
+|===
+|Task |How
+
+|Start, stop, restart
+|The composition; containers restart on failure. The service becomes ready only after it reached the database and found the schema at the expected version.
+
+|Configuration
+|Environment variables and one configuration file; no secrets in images or in a repository. Tokens are files on the machine.
+
+|Upgrade
+|Pinned image versions; an upgrade is: stop `ingest`, apply migrations by an explicit command, start the new images. The schema version is checked at start; a mismatch refuses to start instead of migrating implicitly.
+
+|Logs
+|Structured lines to standard output, collected by the container runtime. One line per request with operation, caller token name, duration, sizes, outcome; never passage text.
+
+|Status
+|A status page and a matching REST resource: database reachable, pool reachable, counts by processing state, running and failed jobs, active index generation and embedding set, last integrity scrub. A health address for liveness and one for readiness.
+
+|Metrics
+|Counters and durations in the status resource. A metrics endpoint in a common exposition format can be added when a homelab monitoring stack wants it; it is not required.
+|===
+
+[[operations-integrity]]
+=== Integrity
+
+* *Originals:* a scrub job re-reads every original and compares digests,
+  on demand and on a schedule (for example monthly; the whole pool is read
+  in minutes to an hour by the estimates). A mismatch or a missing file is
+  reported on the status page and never repaired silently, because the
+  service has no second copy by design (S2).
+* *Catalogue:* transactional; exportable at any time as a plain,
+  line-oriented file that contains every authoritative fact.
+* *Derived data:* a consistency check compares processing records with
+  what exists (a section set for every processed file, index entries for
+  every section) and schedules repairs, since repair is recomputation.
+
+[[operations-recovery]]
+=== Failure and recovery classes
+
+[cols="2,3,3",options="header"]
+|===
+|What is lost |Recovery |Depends on
+
+|A process or the virtual machine crashes
+|Restart. Jobs resume.
+|nothing
+
+|Derived data (indexes, vectors, sections, normalized documents)
+|Rebuild from originals and catalogue: hours without embedding, hours to days with it (link:sizing-and-estimates.adoc#ingestion[sizing]).
+|originals and catalogue intact
+
+|The catalogue (authoritative metadata)
+|From a copy of the catalogue export or a database dump. Without one: re-import of originals recreates extracted metadata; manual corrections, work and edition assignments and classifications are *lost*.
+|the external recovery plan (S2)
+
+|Originals
+|From wherever the long-term strategy keeps them.
+|the external recovery plan (S2)
+
+|The whole host
+|New machine, restore originals and catalogue, rebuild derived data.
+|the external recovery plan (S2)
+|===
+
+[[backup]]
+=== Backup: the assumption of supplement S2 and what the architecture provides
+
+*[B]* S2: the long-term backup and restore strategy is undecided and out of
+scope. Assumed: the stock lives on NAS-03; long-term backup is regulated
+separately; a suitable external recovery plan is presupposed. No backup
+infrastructure, replication, high availability or automated re-acquisition
+is designed.
+
+*[N]* The architecture therefore designs *no backup*, and provides exactly
+three properties so that no later strategy is precluded:
+
+. *Three separately addressable data classes* (link:domain-model.adoc#principles[DM-1]):
+  the pool directory, the catalogue part of the database, the derived data.
+  A strategy can mirror the first, dump the second, and either copy or
+  rebuild the third.
+. *A manifest of the pool and a plain export of the catalogue*
+  (link:domain-model.adoc#layout-recommendation[storage layout]), both
+  producible at any time by a command. They are the hand-over points:
+  a mirror can be verified against the manifest; a re-acquisition list can
+  be generated from it; the export restores the catalogue into an empty
+  service. Producing them is a feature of the application; *where they are
+  copied to, how often and by what* is the undecided strategy.
+. *Import, not move* of originals, so that the new pool is not the only
+  copy merely because the service was introduced.
+
+*[A]* One consequence must be stated plainly instead of being hidden in an
+assumption. Until the maintainer decides the strategy, manual catalogue
+work (corrections, edition merges, classifications) exists only in the
+database on a host that the brief calls not equal in trust to NAS-02, on
+old disks. The exposure is small at the beginning and grows with every
+hour of curation. The cheapest mitigation is not part of the application:
+copying the catalogue export somewhere else from time to time. Whether and
+how is the maintainer's
+(link:maintainer-decisions.adoc#ks-md-11[KS-MD-11]); this package only
+makes sure the file exists.
+
+[[operations-security]]
+=== Security posture
+
+*[N]* Proportionate to a homelab with licensed content and no public
+exposure: network-internal listening; static tokens that separate reading,
+administration and ingestion; no user accounts; every download and every
+administrative act logged with the token name; the service process cannot
+write the pool. Content never leaves the host through the service's own
+behaviour: no telemetry, no external model calls in the default
+configuration. Details: link:service-interfaces.adoc#access[access
+control].
+
+[[operations-routine]]
+=== Routine work, realistically
+
+Adding documents (minutes, on demand); looking at failed files after an
+import; confirming or rejecting edition proposals; an occasional upgrade;
+reading the scrub result. Nothing needs daily attention, and an outage of
+the service stops research, not development (brief 17).

@@ -1,0 +1,373 @@
+= Knowledge Service: interfaces and interaction design
+:toc:
+:toclevels: 2
+
+Maturity:: planning package (`WI-KS-PLAN-001`); coarse design, nothing decided
+Authority:: informative; non-authorizing. Operation names, parameters, resource paths and limits are working proposals, not interface signatures.
+Updated:: 2026-12-14, base `9dc427ec`
+Owns:: The interaction classes and the mechanism each uses; the single application layer behind REST, MCP and the web pages; the agent's retrieval operations with their answer shape, bounds and refusals; asynchronous ingestion jobs; the human interface; the command line; access control. The WFC side of the agent access is owned by link:generic-mcp-integration.adoc[the generic MCP integration]. Markers as in link:knowledge-service-plan.adoc#markers[the entry document].
+
+[[classes]]
+== Interaction classes and their mechanisms
+
+*[B]* Brief 15 asks to distinguish six kinds of interaction and to introduce
+no mechanism merely because large service architectures use it.
+
+[cols="2,2,3,3",options="header"]
+|===
+|Interaction |Caller |Mechanism (*[N]*) |Why this and nothing more
+
+|Interactive research
+|agent; later the web interface
+|Synchronous request and response; MCP tool call or REST request
+|Every operation is designed to answer in about a second (link:requirements-and-scenarios.adoc#quality[quality]); nothing needs to stream.
+
+|Retrieval of metadata and sections
+|agent, web interface, programs
+|Synchronous; paged
+|Bounded answers; a long section is fetched page by page.
+
+|Document download
+|human, programs
+|Plain HTTP download with range support
+|A file transfer; not offered to agents through MCP (<<agent-download>>).
+
+|Starting a longer ingestion
+|operator
+|A request that creates a *job* and returns its identifier at once
+|Work of minutes to days must not hold a connection.
+
+|Status query
+|operator, web interface
+|Polling the job resource; the status page refreshes
+|A job changes state every few seconds at most; polling every few seconds is exact enough and has no moving part.
+
+|Administration
+|operator
+|Synchronous REST and command line
+|Rare, small operations.
+|===
+
+[cols="2,4",options="header"]
+|===
+|Mechanism considered |Verdict (*[N]*)
+
+|REST over HTTP with JSON
+|Used: the interface for the web pages, the command line and other programs.
+
+|MCP
+|Used: the agent interface, as a thin projection of the same operations.
+
+|Synchronous calls
+|Used for everything interactive.
+
+|Asynchronous jobs with polling
+|Used for ingestion and index building, and only there.
+
+|Streaming responses
+|Not used. No operation produces a long answer by design; a language-model answer, the usual reason for streaming, does not exist here.
+
+|WebSockets
+|Not used. The only candidate is live job progress in the browser; polling covers it.
+
+|Message broker
+|Not used. The only queue is the job table in the database; one producer, one consumer, low rate.
+
+|Server-initiated MCP messages (notifications, sampling, elicitation)
+|Not used. The service only answers tool calls, which keeps the MCP profile small enough for a simple bridge (link:generic-mcp-integration.adoc#profile[profile]).
+|===
+
+*[A]* The brief's hypothesis holds: ordinary synchronous research
+operations plus asynchronous ingestion jobs with simple status polling
+suffice for the MVP. No requirement was found that needs more.
+
+[[layer]]
+== One application layer, three projections
+
+*[N]* The retrieval, catalogue and ingestion modules expose operations as
+ordinary typed functions. REST handlers, MCP tools and web pages are thin
+adapters over them: they translate input, call one operation, render the
+result. Consequences:
+
+* a search added for agents is available to the web interface without
+  backend work (P3 arrives cheaply);
+* limits, references and refusals are implemented once;
+* the service is fully usable without WFC and without MCP (brief 16);
+* tests exercise the operations directly and each adapter thinly.
+
+[[operations]]
+== The agent's retrieval operations
+
+*[N]* Eight operations. The number is deliberately small: every tool
+definition occupies the agent's context in every session, and the two
+existing WFC sidecars work with eight and six tools (*[P]*
+`src/workflow_coordinator/git_read.py:124`,
+`src/workflow_coordinator/retrieval.py:129`). The vocabulary follows the
+retrieval sidecar's, which agents already used successfully in the
+qualifications (*[O]*
+link:../beta4-qualification/ascii-engine-qualification-results.adoc[results]).
+
+[cols="2,3,3,2",options="header"]
+|===
+|Operation (working name) |Input |Output |Serves
+
+|`describe`
+|none
+|What the service holds: collections with counts and profiles, document types, languages, available match kinds, the index generation, the limits of every operation.
+|orientation; KS-S11 (knowing what was searchable)
+
+|`find_documents`
+|One or several query strings; filters (collection, type, period, language, publisher, classification, has-content); limit; continuation.
+|Ranked editions with bibliographic facts, formats, "newer edition exists", and the reasons for each match (title, table-of-contents entries, number of matching sections).
+|KS-S5, KS-S6, KS-S12
+
+|`get_document`
+|Edition or work identifier.
+|Bibliographic record, identifiers, other editions of the work, files and formats, collections, classifications, processing state.
+|KS-S5, KS-S12
+
+|`get_outline`
+|Edition or file identifier; optional subtree and depth.
+|The table of contents: section identifiers, printed numbers, titles, levels, lengths, page ranges where known.
+|KS-S5, KS-S8, KS-S13
+
+|`search_passages`
+|One or several query strings; the same filters; optionally restricted to one document or one subtree; match kinds wanted (lexical, semantic, both); limit; continuation.
+|Hits grouped by document and section: excerpt, match kinds and scores, section path, source reference.
+|KS-S6 to KS-S10
+
+|`read_section`
+|Section identifier; optional start position and length; optionally "with subsections".
+|The section's text as structured plain text (headings, paragraphs, code blocks marked), its reference, the neighbours' identifiers (previous, next, parent), and a continuation position if cut.
+|KS-S7, KS-S8, KS-S13
+
+|`expand_passage`
+|A hit's reference; how much before and after.
+|The text around the passage inside its section, with reference.
+|KS-S9, KS-S13
+
+|`resolve_reference`
+|A source reference as returned earlier (structured or compact text form).
+|The current text at that location; whether the quote anchor matches; the status resolved, relocated or not resolvable; the full citation for a human reader.
+|KS-S10, KS-S14
+|===
+
+[[operations-rules]]
+=== Rules common to all operations
+
+*[N]*
+
+Answer shape::
+One JSON object with three parts: `provenance` (index generation, embedding
+set if used, extraction version where relevant), `truncated` (whether
+anything was cut, and how to continue), `data`. The existing sidecars use
+the same three parts (*[P]*
+`src/workflow_coordinator/git_read_server.py:474-478`), so agents under WFC
+meet one convention.
+
+Bounds::
+Every answer has a hard size bound that is part of the operation's
+description and of `describe`. *[N]* The default bounds are chosen below
+32,000 characters, the cap the WFC sidecars apply to stay under the
+providers' thresholds (*[P]* `src/workflow_coordinator/git_read.py:95`;
+*[O]* decision MD-13), so that an answer is never cut a second time on its
+way through the bridge. Larger content is paged by the caller.
+
+Small by default::
+Search answers return short excerpts and references, not passages; reading
+is a separate, deliberate call. The default number of hits is small (about
+ten groups) and can be raised up to the bound.
+
+Refusals::
+A refused or failed call returns a *stable reason code* and a short
+message, for example `invalid_arguments`, `unknown_identifier`,
+`not_resolvable`, `semantic_unavailable`, `limit_exceeded`,
+`temporarily_unavailable`. Codes are part of the interface; messages are
+not.
+
+Empty results::
+"No hits" is a successful answer with an empty list and the facts needed to
+judge it (which collections and match kinds were searched). It is never an
+error and never padded with weak neighbours (KS-S11). With semantic search,
+a hit below a documented similarity floor is either omitted or flagged; the
+floor is determined in the qualification.
+
+Content is data::
+Passage text is returned in a clearly named field, and the tool
+descriptions state that it is quoted source material. The service cannot
+prevent a book from containing text that reads like an instruction; it can
+make the boundary explicit. Consumers treat all of it as untrusted data
+(brief 10).
+
+No side effects::
+All eight operations are read-only. No agent-facing operation changes the
+catalogue, starts a job or reveals a file path.
+
+[[agent-download]]
+=== Why agents get no download operation
+
+*[N]* An agent can read any section through `read_section`. Handing whole
+files to agents through MCP would bypass the bounds, defeat the call log's
+purpose (link:generic-mcp-integration.adoc#evidence[evidence]) and move
+licensed files into agent work areas. Whole-file hand-over stays a
+deliberate human act (baseline B1). This is a default, reversible by a
+decision if a use case needs it.
+
+[[example]]
+=== An illustrative sequence (KS-S8)
+
+. `find_documents` with the queries "saga pattern" and "long-running
+  transactions", filter type book: five editions, one with a chapter title
+  that matches.
+. `get_outline` of that edition, depth 2: the chapter and its eight
+  sections with lengths.
+. `read_section` of the chapter's introduction, then of two sections.
+. `search_passages` restricted to the same edition for "compensating
+  transaction": a hit in an earlier chapter.
+. `expand_passage` on that hit; then the agent writes its summary with
+  four references.
+. Later, a Reviewer calls `resolve_reference` on two of them.
+
+About ten calls, each answer a few kilobytes. *[A]* The sequence is typical
+of what the operations are designed for; whether agents actually work this
+way is a question of the agent-level trial
+(link:qualification-strategy.adoc#agent-level[qualification]).
+
+[[rest]]
+== The REST interface, coarsely
+
+*[N]* Resource groups, without paths or fields:
+
+[cols="2,4,2",options="header"]
+|===
+|Group |Content |Access class
+
+|Retrieval
+|The eight operations above, one resource each.
+|read
+
+|Catalogue
+|Collections, works, editions, files, classifications; listing with filters; single records.
+|read
+
+|Files
+|Download of an original by file identifier.
+|read (a separate permission, see <<access>>)
+
+|Catalogue changes
+|Corrections, work and edition assignment, proposal confirmation, classification assignment, collection and profile maintenance.
+|administration
+
+|Jobs
+|Create (import, process, re-index, build an embedding set, scrub, export); read one; list; cancel.
+|ingestion
+
+|Status
+|Health, readiness, the status summary.
+|open on the network for health; read for the summary
+|===
+
+A machine-readable description of the REST interface is generated from the
+code, so that agents developing against it and the web interface's tests
+have one source.
+
+[[jobs]]
+== Asynchronous ingestion jobs
+
+*[N]* A job has: kind, parameters, requester, state (queued, running,
+succeeded, succeeded with failures, failed, cancelled), counters (inputs
+seen, done, skipped, failed), the current step, start and end times, and a
+bounded list of the most recent failures with links to the affected
+documents. Creating a job returns at once; reading the job is the status
+query. Cancelling takes effect between steps. Restarting a failed or
+interrupted job is creating it again: finished work is skipped
+(link:domain-model.adoc#processing-records[processing records]).
+
+One ingestion process works through jobs in order by default. Parallelism
+*inside* a job (several files at once) is a configuration of that process,
+bounded so that the interactive service keeps its processors.
+
+[[web]]
+== The human interface
+
+*[N]* Rudimentary, as brief 5 asks. Five page kinds:
+
+[cols="2,4",options="header"]
+|===
+|Page |Content
+
+|Document list
+|Filters on the core metadata and collections; columns title, contributors, year, type, formats, processing state.
+
+|Document
+|Bibliographic record; editions of the work; files with download; outline (once content exists); processing history; proposals awaiting confirmation; minimal correction form.
+
+|Imports and jobs
+|Job list and job detail with counters and failures.
+
+|Status
+|The status summary of link:reference-architecture.adoc#operations-lifecycle[operations].
+
+|Administration
+|Collections and profiles, classification schemes, tokens (names only).
+|===
+
+Search over content in the web interface is P3; because the operations
+exist for agents, the page is a form over `find_documents` and
+`search_passages` whenever it is wanted.
+
+[[cli]]
+== The command line
+
+*[N]* A thin client of the REST interface for the operator and for scripts:
+import a path, show a job, list failures, re-process, export the manifest
+and the catalogue, run a scrub, apply migrations. It exists because imports
+start from a shell on the machine that holds the files, and because agents
+that develop and operate the service work well with commands.
+
+[[access]]
+== Access control
+
+*[N]* No user management (brief 20). A small set of static bearer tokens,
+each with a name and one or more access classes:
+
+[cols="1,4",options="header"]
+|===
+|Class |Allows
+
+|read
+|Retrieval operations and catalogue reading.
+
+|download
+|Fetching original files.
+
+|ingestion
+|Creating and cancelling jobs.
+
+|administration
+|Catalogue changes, collections, profiles.
+|===
+
+* The web interface in the homelab uses a token entered once per browser,
+  or sits behind whatever the homelab's proxy already provides.
+* An agent token has *read* only. The WFC bridge holds such a token on the
+  host side; it never enters an agent's view
+  (link:generic-mcp-integration.adoc#credentials[credentials]).
+* Every request is logged with the token *name*, so the service's own log
+  shows which consumer asked what. Query texts are logged bounded;
+  whether they are logged at all is a setting, since a query can contain
+  text from the consumer's repository.
+* The authorization framework that the MCP specification defines for
+  remote servers *[U: UK-18]* is not needed for a homelab service with
+  static tokens and is not part of the MVP.
+
+[[versioning]]
+== Stability of the interface
+
+*[N]* The agent operations are the contract with the most consumers and the
+slowest to change, because tool descriptions are learned by use and
+referenced in Commissions. Rules: additive changes only within a version;
+reason codes never change meaning; a breaking change is a new operation
+name beside the old one for a transition. The MCP server reports its name
+and version, which the WFC bridge records per invocation
+(link:generic-mcp-integration.adoc#evidence[evidence]).
