@@ -53,6 +53,17 @@ durable, append-only, fsync-framed lifecycle journal under
 any lifecycle effect, inherited by the launched engine via `pass_fds`); see
 link:../warm_storage/beta1-productization/wfc_beta1_bp4a_lifecycle_controller_001_limitations.adoc[the
 BP4a limitations record] for what the lock does and does not prove.
+Current limits: the lock shows that something a lifecycle attempt launched
+may still run, never that nothing writes to the repository (no quiescence
+proof). Provider processes the engine starts do not inherit it, and without a
+subreaper nothing in the lifecycle tracks a provider that outlives a dead
+engine (under `boundary: bubblewrap`, `execution_boundary.build_argv` starts
+the confined provider with `bwrap --die-with-parent`). An unresolved
+`launch_intent` is always classified `uncertain_launch` and never launched
+past; only a synchronously observed `launch_failed_no_engine` permits a
+relaunch, at most `MAX_LAUNCH_ATTEMPTS` (3) in total. The record's "one
+execution adapter per Run" predates per-phase bindings; `resolve_execution`
+above is current.
 `git_facts.py` also defines `preserve_candidate` (BP4b): an additive capture
 seam used only by `frontdoor/preservation.py`, which glues it to BP4a's
 `classified` journal record and ownership lock and is itself called by
@@ -64,6 +75,11 @@ publishes it, if anything changed in authorized scope, as one create-only
 `refs/wfc/preserved/<run_id>/<n>` ref; see
 link:../warm_storage/beta1-productization/wfc_beta1_bp4b_candidate_preservation_001_limitations.adoc[the
 BP4b limitations record] for what that capture does and does not prove.
+Current limits: the capture always records `quiescence: "unattested"`, since
+two stable tree observations do not exclude a later writer; a preserved ref is
+inert content -- not adoption, acceptance, scope widening or a Finding
+transfer -- and no recovery workflow; a refusal is recorded once as
+`ext.preservation.refused` and not retried for the same classified Run.
 `frontdoor/audit.py` implements the installed `wfc audit` (BP6a): a pure,
 read-only, default-deny projection of an already archived Attempt directory
 into `audit.json` (`wfc.audit/1`), built field by field from an explicit
@@ -78,6 +94,16 @@ alone. Neither module writes to, reads Git state from, or re-verifies the raw
 archive; see
 link:../warm_storage/beta1-productization/wfc_beta1_bp6a_audit_projection_001_limitations.adoc[the
 BP6a limitations record] for what the projection does and does not establish.
+Current limits: `audit.json` is derived from the already verified archive and
+is only as trustworthy as that archive; a fact the archived files do not carry
+is omitted or `null` with a named code in `limits`, never inferred; `wfc
+report` maps any status
+outside its closed vocabulary to `unknown`, never to success; `write_audit` is
+create-only and never backfills an older archive. The record's "nothing is
+wired in yet" and "usage is never reported" are superseded: BP6b and BP6c
+wired the projection into `wfc archive` and the lifecycle, and Hop usage is
+now projected where an adapter reports it (`usage_not_reported` and
+`usage_partially_reported` in `limits` otherwise).
 BP6b adds the optional `evidence` block to `frontdoor/config.py`
 (`resolve_evidence`: an explicit `repository` resolved against the payload
 root, or a default under `<data home>/wfc/evidence/<repository_name>`, plus
@@ -100,6 +126,12 @@ manifest rather than comparing bytes on disk. See
 link:../warm_storage/beta1-productization/wfc_beta1_bp6b_evidence_retention_001_limitations.adoc[the
 BP6b limitations record] for what each retention mode keeps and what it does
 not.
+Current limits: raw files kept under `local` are not backed up by Git; the
+Evidence repository has no remote and nothing is ever pushed (`wfc init`
+configures none, `wfc archive` never pushes); there is no size or age cap on
+raw retention and no cross-Attempt accounting (decision DG-2). The record's
+"nothing is wired into `wfc run`/`wfc resume` yet" is superseded by BP6c
+below.
 `frontdoor/postrun.py` (BP6c) is the additive post-classification step
 `frontdoor/lifecycle.py`'s `run`/`resume` entry points call right after
 `classified` and BP4b's own preservation step (never from `status`, which
@@ -122,6 +154,13 @@ lifecycle's own differently-named, per-checkout cached envelope file is
 never mistaken for a missing OPS directory. See
 link:../warm_storage/beta1-productization/wfc_beta1_bp6c_lifecycle_archive_wiring_002_limitations.adoc[the
 BP6c limitations record] for what this step proves and does not.
+Current limits: a recorded `ext.archive.result` proves a committed,
+digest-verified archive with its `audit.json`, not that the Run succeeded --
+a stopped Run is archived and reported as stopped; unlike BP4b's refusal,
+neither `ext.archive.skipped` nor `ext.archive.refused` is cached, so every
+`wfc run`/`wfc resume` before a result re-attempts the whole step;
+`ARCHIVE_FAILED_EXIT_CODE` (32) never appears in `EXIT_CODES` or as a
+classification.
 The
 link:{developer-docs}/technical_model/workflow_program_architecture.adoc#_one_hop_end_to_end[Technical Model's Hop path]
 provides a more detailed map.
