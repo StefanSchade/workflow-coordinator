@@ -1,0 +1,245 @@
+= Knowledge Service: sizing and estimates
+:toc:
+:toclevels: 2
+
+Maturity:: planning package (`WI-KS-PLAN-001`); estimates only
+Authority:: informative; non-authorizing
+Updated:: 2026-12-14, base `9dc427ec`
+Owns:: The estimates EST-1 to EST-12 of corpus size, section and chunk counts, index sizes, ingestion effort and query volume, each with its assumptions, and what they imply for storage, memory and the network. Markers as in link:knowledge-service-plan.adoc#markers[the entry document].
+
+[[standing]]
+== Standing of every number in this document
+
+*Every number here is an estimate* (*[E]*) unless it is marked *[B]* (the
+brief's stated figure) or *[P]* (read from the repository). The estimates
+are orders of magnitude for architectural choices: they answer "megabytes,
+gigabytes or terabytes" and "minutes, hours or days", nothing finer. They
+rest on general knowledge about technical books and text processing that
+could not be checked here (*[U: UK-31]*, *[U: UK-32]*) and on no measurement
+of the actual library. Experiment
+link:unverified-knowledge-and-experiments.adoc#ex-1[EX-1] replaces them by
+measured values from a sample before any design depends on their detail.
+
+The partial stocks of the brief are not added up (brief 3). The only
+corpus-wide figure used is the brief's "about 1,000 technical EPUBs".
+
+[[corpus]]
+== Corpus
+
+[cols="1,3,2,4",options="header"]
+|===
+|ID |Quantity |Estimate |Assumptions
+
+|EST-1
+|Documents in the first productive years
+|1,000 to 1,500; design headroom to about 10,000 without an architectural change
+|*[B]* about 1,000 books; papers, articles and specifications added later. The headroom factor is *[N]*: it is what the recommended architecture should absorb without redesign, not a forecast.
+
+|EST-2
+|Pages per book
+|300 to 600, centre about 450
+|*[B]* 140 Packt books, about 65,000 pages; the quotient, about 464 pages per book, is computed here. Whether the other stocks resemble Packt is an assumption.
+
+|EST-3
+|Plain text per book
+|0.5 to 1.5 MB, centre about 1 MB; about 125,000 to 375,000 tokens
+|About 2,200 characters per page of technical prose with code and figures *[U: UK-31]*; about four characters per token *[U: UK-32]*.
+
+|EST-4
+|Plain text of the book stock
+|about 1 GB (0.5 to 1.5 GB); about 250 million tokens (125 to 375 million)
+|EST-1 times EST-3; about four characters per token for English technical text *[U: UK-32]*.
+
+|EST-5
+|Original files of the book stock
+|20 to 60 GB
+|5 to 40 MB per EPUB or PDF with images, some books in both formats *[U: UK-31]*. Well under one percent of the 20 TB raw capacity the brief names for NAS-03 (*[B]*).
+|===
+
+*[A]* The corpus is *small* by the standards of the technologies under
+discussion. One gigabyte of text is a size at which almost every storage and
+search technology works on one machine. This is the single most important
+sizing fact: it removes scale as a reason for any distributed component and
+shifts the weight of every decision to retrieval quality, operating effort
+and development effort.
+
+[[units]]
+== Sections and chunks
+
+[cols="1,3,2,4",options="header"]
+|===
+|ID |Quantity |Estimate |Assumptions
+
+|EST-6
+|Sections per book; sections overall
+|150 to 350 per book, centre 250; about 250,000 overall
+|15 to 25 chapters with 8 to 15 headed sections each. A mean section is then about 4,000 characters, about 1,000 tokens, with a long tail of sections several times larger.
+
+|EST-7
+|Chunks overall
+|500,000 to 900,000, centre 650,000
+|Paragraph-aligned chunks of 1,200 to 2,000 characters (300 to 500 tokens) inside sections, a small overlap or heading prefix included.
+|===
+
+*[A]* The mean section of EST-6 is already a good reading unit for an agent
+(about 1,000 tokens). That supports the recommendation to cite and read
+*sections* and to use chunks only for finding
+(link:architecture-exploration.adoc#retrieval[exploration, retrieval]). The
+long tail is the reason every read operation is pageable.
+
+[[indexes]]
+== Index and database sizes
+
+[cols="1,3,2,4",options="header"]
+|===
+|ID |Quantity |Estimate |Assumptions
+
+|EST-8
+|Vectors of one embedding set
+|about 1 GB at 384 dimensions, 2 GB at 768, 2.7 GB at 1,024; about double with a graph index
+|EST-7 times dimension times four bytes; half with half-precision storage. The index overhead factor is *[U: UK-8]*. Two sets coexist while an embedding model is being changed.
+
+|EST-9
+|Text and full-text index in the database
+|3 to 6 GB
+|Section text and chunk text stored (about twice EST-4, since chunks repeat section text) plus an inverted index of 30 to 100 percent of the indexed text *[U: UK-7]*.
+
+|EST-10
+|Whole database, one embedding set
+|5 to 15 GB
+|EST-8 plus EST-9 plus catalogue, processing records and call statistics, which are negligible.
+
+|EST-11
+|Derived file store (normalized documents)
+|2 to 3 GB
+|One structured intermediate document per file, about two to three times its plain text.
+|===
+
+*[A]* Consequences:
+
+* The whole database fits on a small virtual disk and largely in the memory
+  of a modest virtual machine (16 GB would hold it with room to spare under
+  these estimates). Memory, not disk, is the resource to watch if vectors
+  are used.
+* At 650,000 vectors, an *exact* scan is a candidate beside an approximate
+  index: it reads EST-8 once per query, which on one machine is a matter of
+  a fraction of a second to about a second *[U: UK-8]*, and far less after a
+  metadata filter. Whether an approximate index is needed at all is
+  therefore a measurement, not a premise
+  (link:unverified-knowledge-and-experiments.adoc#ex-3[EX-3]).
+* Nothing here approaches a size that a separate vector database or search
+  cluster is built for (brief 11).
+
+[[ingestion]]
+== Ingestion effort
+
+The hardware of NAS-03 beyond its disks is not stated in the brief
+(*[U: UK-25]*); all durations below assume an ordinary multi-core
+processor without a graphics processor and must be measured on the target
+(link:unverified-knowledge-and-experiments.adoc#ex-9[EX-9]).
+
+[cols="3,2,4",options="header"]
+|===
+|Step |Estimate for the whole book stock |Assumptions
+
+|Copy into the pool and digest
+|minutes
+|EST-5 at 100 to 200 MB per second from disks or over the 2.5 Gbit/s link.
+
+|EPUB structure and text extraction
+|one to three hours, single-threaded
+|1 to 10 seconds per book; EPUB is structured markup *[U: UK-1]*.
+
+|PDF text extraction with page mapping
+|hours to a day, parallel by cores
+|5 to 60 seconds per book with a conventional text extractor *[U: UK-4]*, *[U: UK-5]*.
+
+|Layout-model-based PDF conversion
+|hundreds of hours
+|Minutes to tens of minutes per book on a processor *[U: UK-5]*. Not a default step; a per-document option where conventional extraction fails.
+
+|Lexical indexing
+|minutes to an hour
+|EST-4.
+
+|Embedding of all chunks, local processor
+|nine hours at 20 chunks per second; a day and a half at 5; a week at 1
+|EST-7; throughput depends on the model size and the machine by more than an order of magnitude *[U: UK-15]*.
+
+|Embedding of one query
+|10 to 100 ms
+|One short text on a processor *[U: UK-15]*.
+|===
+
+*[A]* Consequences:
+
+* Everything except embedding is cheap enough to repeat freely. Reprocessing
+  is an ordinary operation, not an event.
+* Embedding the whole stock on a processor is a *one-time unattended batch
+  of hours to days*, which is acceptable for a homelab and needs no graphics
+  processor (brief 12). It is, however, long enough that it must be
+  resumable, incremental and independent of the interactive service, and
+  that changing the model is a deliberate act with a measured benefit.
+* EST-12 below is the reason the first end-to-end MVP does not wait for any
+  of this: a sub-corpus of 40 documents is about 26,000 chunks, embedded in
+  about twenty minutes at 20 chunks per second, an hour and a half at 5, and
+  about seven hours at the slow end of 1 -- at worst one unattended night.
+
+[cols="1,3,2,4",options="header"]
+|===
+|ID |Quantity |Estimate |Assumptions
+
+|EST-12
+|Qualification sub-corpus
+|30 to 60 documents; 20 to 60 MB of text; 15,000 to 40,000 chunks
+|The sub-corpus of link:qualification-strategy.adoc#subcorpus[the qualification], scaled from EST-3 and EST-7.
+|===
+
+[[queries]]
+== Query volume
+
+* *[B]* One main human user, a few concurrent agents, up to about ten
+  parallel accesses.
+* *[O]* The recorded use of the existing sidecars is a sober reference
+  point: in the Git read consumer qualification the Hops made two to five
+  calls each, with the largest answer at 15,315 bytes, far below the fixed
+  budget of 1,000 calls per Hop
+  (link:../git-read-mcp-sidecar/consumer-qualification.adoc[consumer
+  qualification, usage record]). Two Commissions are no basis for a general
+  statement, as that record says itself.
+* *[E]* A research task is call-heavier than a history lookup: 10 to 40
+  calls per Hop is assumed, a few research Hops and a few interactive
+  sessions per day, so *hundreds to a few thousand calls per day*, with
+  bursts of a few calls per second.
+
+*[A]* That is a trivial load. Retrieval performance is a question of the
+latency of a single call and the size of its answer, not of throughput.
+
+[[network]]
+== What the 2.5 Gbit/s link means
+
+*[B]* 2.5 Gbit/s between NAS and servers; no upgrade without proven need.
+
+*[E]* The link carries roughly 250 to 300 MB per second. Against that:
+
+[cols="3,3",options="header"]
+|===
+|Transfer |Duration
+
+|Initial copy of the book stock (EST-5) from another machine
+|two to five minutes of transfer time; in practice bounded by the disks
+
+|One original fetched by a remote ingestion process
+|well under a second
+
+|A search answer of at most a few tens of kilobytes
+|not measurable against the processing time
+
+|A later full copy of originals and database for any backup strategy
+|minutes
+|===
+
+*[A]* No estimate produces a need for a faster network. The link would
+matter only if database files were placed on network storage, which the
+recommendation avoids for reasons of integrity and latency, not throughput
+(link:reference-architecture.adoc#placement[placement]).

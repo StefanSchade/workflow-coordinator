@@ -1,0 +1,521 @@
+= Knowledge Service and generic MCP integration: incremental implementation plan
+:toc:
+:toclevels: 2
+
+Maturity:: planning package (`WI-KS-PLAN-001`); a proposed order of bounded work, nothing scheduled or authorized
+Authority:: informative; non-authorizing. No Commission, experiment, cost or quota is authorized; sizes and counts are estimates.
+Updated:: 2026-12-14, base `9dc427ec`
+Owns:: The two streams, their features and work packages, the dependencies and milestones, the decision points before heavy implementation, what is mandatory for early agentic use, the mapping to the order A to H of the brief, and the risks. Markers as in link:knowledge-service-plan.adoc#markers[the entry document].
+
+[[principles]]
+== Planning principles
+
+*[N]*
+
+. *Two streams, one thin seam.* Stream KS builds the Knowledge Service in
+  its own repository. Stream GM builds the generic MCP integration in WFC.
+  They share only the MCP profile
+  (link:generic-mcp-integration.adoc#profile[profile]) and never block each
+  other: GM qualifies against a reference server, KS against its own tests
+  and a host-side agent.
+. *End to end before breadth.* The first goal is one document that travels
+  the whole path -- imported, structured, findable, readable, citable by an
+  agent -- then a sub-corpus, then the library.
+. *Decide by measurement where the exploration could not.* Four questions
+  are left to experiments on purpose (extraction libraries, lexical
+  variant, semantic search, HTTP client); each sits *before* the work that
+  depends on it.
+. *Every work package is one bounded Commission* with an independent
+  review, in the manner both sidecar epics were built (*[O]* strictly
+  serial slices, each its own Commission,
+  link:../../../backlog/FTR-WFC-GIT-READ-MCP-SIDECAR.adoc#decisions[MD-15]).
+  The Knowledge Service is developed as an ordinary WFC consumer, which
+  also makes it a test of WFC on a new, non-trivial consumer.
+. *No full indexing as a precondition* (brief 18). The library is ingested
+  after the service has proven itself on the sub-corpus.
+
+Sizes are given as S, M and L in the sense the earlier epics used (a small,
+medium or large slice for one Commission). They are *[E]*: no velocity data
+exists for this kind of product.
+
+[[overview]]
+== Overview and milestones
+
+----
+Stream KS (own repository)                 Stream GM (WFC)
+
+KS-F0 foundations, EX-1                    GM-F0 decisions, profile, probes
+KS-F1 catalogue and pool        ---+       GM-F1 extraction of shared mechanics
+KS-F2 rudimentary web interface    |       GM-F2 bridge core, reference server
+KS-F3 structured content (EPUB)    |       GM-F3 declaration and integration
+KS-F4 retrieval interface, EX-2    |       GM-L  live qualification
+KS-F5 MCP endpoint  ==> M2 --------+--     GM-F4 documentation, skill  ==> M4
+KS-F6 qualification, EX-3  ==> M3  |
+KS-F7 semantic and hybrid (cond.)  |               M5: Knowledge Service
+KS-F8 further formats (PDF, HTML)  +------------>      through the bridge in
+KS-F9 corpus growth                                    a real Commission
+KS-F10 comfort features (P3)
+----
+
+[cols="1,3,3",options="header"]
+|===
+|Milestone |Reached when |Value
+
+|M1
+|One EPUB is imported, appears in the interface, and its outline and sections can be read through the REST interface.
+|The model and the pipeline hold end to end.
+
+|M2
+|The sub-corpus is ingested; the eight operations work over MCP; a host-side agent session completes research tasks with resolvable references.
+|*First productive agentic use* (Level 1 and interactive sessions), without WFC changes.
+
+|M3
+|The qualification has run on frozen questions; the lexical variant and the question of semantic search are decided on its results.
+|The retrieval design rests on measurement.
+
+|M4
+|The bridge is live-qualified with the reference server for both providers.
+|WFC can connect external MCP services; nothing of it knows the Knowledge Service.
+
+|M5
+|A real Commission uses the Knowledge Service through the bridge; its Reviewer verifies references; the call log shows the use.
+|The combined goal of the brief: (b), (c) and the basis of (d).
+
+|M6
+|The library is ingested and operated routinely.
+|Full corpus.
+|===
+
+*[A]* M2 does not depend on stream GM, and M4 does not depend on stream
+KS. Only M5 needs both. That is the practical meaning of "two separate
+development efforts".
+
+[[stream-ks]]
+== Stream KS: the Knowledge Service
+
+[[ks-f0]]
+=== KS-F0 -- Foundations and the corpus probe
+
+[cols="1,4,1",options="header"]
+|===
+|Package |Content |Size
+
+|KS-W0.1
+|Repository, project skeleton, the composition for local development with a database, the gates (lint, strict type check, tests, documentation render), the WFC consumer configuration. One trivial end-to-end request through a container.
+|M
+
+|KS-W0.2
+|link:unverified-knowledge-and-experiments.adoc#ex-1[EX-1]: a read-only probe of a sample of the real library -- formats, sizes, metadata presence, table-of-contents depth, extraction failures per candidate library. Replaces the estimates; chooses the extraction libraries.
+|M
+
+|KS-W0.3
+|The sub-corpus list for the qualification, chosen by the maintainer (link:qualification-strategy.adoc#subcorpus[sub-corpus]).
+|S (maintainer)
+|===
+
+Needs first: KS-MD-1, KS-MD-2, KS-MD-3.
+
+[[ks-f1]]
+=== KS-F1 -- Catalogue and originals pool (brief: A)
+
+[cols="1,4,1",options="header"]
+|===
+|Package |Content |Size
+
+|KS-W1.1
+|Schema and migrations for collection, work, edition, file, identifier, provenance, classification; catalogue and derived data in separate parts of the database.
+|M
+
+|KS-W1.2
+|The pool: copy, verify, content-addressed layout, exact-duplicate detection, manifest export, scrub.
+|M
+
+|KS-W1.3
+|Jobs and processing records with the idempotence key; the ingestion entry point; the import job; format detection; unsupported and failed files.
+|L
+
+|KS-W1.4
+|Bibliographic metadata extraction for EPUB and PDF; origin and precedence of metadata values; optional adoption of a supplied catalogue file.
+|M
+
+|KS-W1.5
+|REST for catalogue and jobs; the command line; the status resource.
+|M
+|===
+
+Acceptance sketch: importing a directory twice changes nothing the second
+time; interrupting and restarting an import yields the same state as an
+uninterrupted one; a corrupt file is reported and does not stop the job; a
+manual correction survives re-import; the manifest lists every original
+with its digest.
+
+[[ks-f2]]
+=== KS-F2 -- Rudimentary web interface (brief: B)
+
+[cols="1,4,1",options="header"]
+|===
+|Package |Content |Size
+
+|KS-W2.1
+|Document list with filters; document page with formats and download; token entry.
+|M
+
+|KS-W2.2
+|Jobs and status pages; proposals (same edition, same work) with confirm and reject; the minimal correction form.
+|M
+|===
+
+Can run in parallel with KS-F3 once KS-F1 exists; it is P1 and not a
+precondition of agent access.
+
+[[ks-f3]]
+=== KS-F3 -- Structured content of the sub-corpus (brief: C)
+
+[cols="1,4,1",options="header"]
+|===
+|Package |Content |Size
+
+|KS-W3.1
+|The normalized document form and its validation; the EPUB extractor: reading order, headings and nesting from the navigation and the markup, code blocks, locations in the original; expected-document tests on sample files.
+|L
+
+|KS-W3.2
+|Sections with stable identifiers from the original's structure; chunking inside sections; the transactional switch of a document's derived data; text fingerprint and proposals.
+|L
+
+|KS-W3.3
+|Reprocessing: one document, one collection, by step version; retirement of old sections; re-anchoring of references by quote (link:unverified-knowledge-and-experiments.adoc#ex-10[EX-10] informs the rule).
+|M
+|===
+
+Milestone M1 is reached inside this feature.
+
+[[ks-f4]]
+=== KS-F4 -- Retrieval interface (brief: D)
+
+[cols="1,4,1",options="header"]
+|===
+|Package |Content |Size
+
+|KS-W4.1
+|link:unverified-knowledge-and-experiments.adoc#ex-2[EX-2]: the lexical variants compared on a first set of questions; the internal index interface.
+|M
+
+|KS-W4.2
+|Document profiles; lexical index over profiles, sections and chunks; metadata filters; `describe`, `find_documents`, `get_document`, `get_outline`.
+|L
+
+|KS-W4.3
+|`search_passages` with grouping and explanation; `read_section`, `expand_passage`; bounds, paging, reason codes, the index generation.
+|L
+
+|KS-W4.4
+|Source references: structure, compact form, `resolve_reference` with the states resolved, relocated, not resolvable.
+|M
+|===
+
+[[ks-f5]]
+=== KS-F5 -- The service's MCP endpoint (brief: E, service side)
+
+[cols="1,4,1",options="header"]
+|===
+|Package |Content |Size
+
+|KS-W5.1
+|The eight operations as MCP tools within the profile; tool descriptions written for agents; token classes; a conformance check that plays the bridge's requests.
+|M
+
+|KS-W5.2
+|First use by a host-side agent session on real questions; observations on tool descriptions, answer sizes and call counts fed back (the start of link:unverified-knowledge-and-experiments.adoc#ex-5[EX-5]).
+|S
+|===
+
+Milestone M2. From here the service is useful to Level-1 and interactive
+work (brief: F, first form).
+
+[[ks-f6]]
+=== KS-F6 -- Qualification
+
+[cols="1,4,1",options="header"]
+|===
+|Package |Content |Size
+
+|KS-W6.1
+|The question set with expected sources, frozen; the harness that runs it against the REST interface and writes results as plain files.
+|M
+
+|KS-W6.2
+|link:unverified-knowledge-and-experiments.adoc#ex-3[EX-3]: embedding candidates and chunking profiles on the sub-corpus, with throughput on the target machine; lexical, semantic and combined on the same questions.
+|L
+
+|KS-W6.3
+|The agent-level trial with baselines; the qualification record with the recommendation for KS-MD-5.
+|M
+|===
+
+Milestone M3. Detail: link:qualification-strategy.adoc[qualification].
+
+[[ks-f7]]
+=== KS-F7 -- Semantic and hybrid retrieval (conditional)
+
+Only if M3 shows a gain. Embedding sets, the embedding interface and
+runtime, the vector index, fusion, the similarity floor, building and
+switching sets as jobs. Two packages (L, M). If M3 shows no gain, this
+feature is recorded as not needed, with the trigger that would reopen it.
+
+[[ks-f8]]
+=== KS-F8 -- Further formats
+
+PDF text extraction with page mapping and outline-based sections (L); HTML
+articles (M); papers with their identifiers and versions (M). Each format
+is an extractor producing the same normalized document, with its own
+expected-document tests. *[A]* PDF is deliberately after EPUB: the brief's
+corpus is EPUB-first, EPUB carries its structure explicitly, and PDF
+structure recovery is where extraction effort is least predictable
+(*[U: UK-4]*). Papers of the sub-corpus need it, so one PDF package is
+pulled before KS-F6 if the sub-corpus contains papers
+(link:maintainer-decisions.adoc#ks-md-13[KS-MD-13]).
+
+[[ks-f9]]
+=== KS-F9 -- Corpus growth and demand-driven improvement (brief: G)
+
+Deployment on NAS-03 (link:unverified-knowledge-and-experiments.adoc#ex-9[EX-9]
+first); import of the library in batches by collection or publisher;
+working through failures and proposals; improvements driven by recorded
+use: which questions failed, which answers were too large, which filters
+were missing. No package list in advance; each improvement is its own
+small Commission with a recorded reason.
+
+[[ks-f10]]
+=== KS-F10 -- Human comfort (brief: H, priority P3)
+
+Search in the web interface; preview and navigation; edition comparison;
+labelled generated summaries and tags; generated overviews. Each arises
+from actual use; none is planned further here.
+
+[[stream-gm]]
+== Stream GM: the generic MCP integration in WFC
+
+[cols="1,4,1",options="header"]
+|===
+|Feature |Content |Size
+
+|GM-F0
+|The maintainer's decisions KS-MD-15 to KS-MD-22; the owning backlog record; the MCP profile as a document; operator probes link:unverified-knowledge-and-experiments.adoc#ex-7[EX-7] (a third server entry under the existing launch variant for both providers; their behaviour with many tools and long descriptions) and the client spike link:unverified-knowledge-and-experiments.adoc#ex-8[EX-8]. Documentation and probes only.
+|S to M
+
+|GM-F1
+|Extraction of the shared mechanics (link:generic-mcp-integration.adoc#path[path G-b]): neutral transport module, one lifecycle implementation, endpoint sequence in the adapters. Behaviour-preserving; every existing test and launch golden unchanged. Inert for consumers. Omitted if the maintainer chooses path G-a.
+|L
+
+|GM-F2
+|The bridge core: MCP client for the profile, start probe, tool-surface bounds and freeze, call handling, limits, error classes, call-log lines; the reference server; deterministic tests for every class. Inert: nothing starts it.
+|L
+
+|GM-F3
+|Declaration and integration: Consumer Config and Consumer Request facts, pinning, plan display, the credential reference, the scope, registration for both providers, context lines, archive entry; the availability policy as decided. May be split as CX4 was.
+|L
+
+|GM-L
+|Operator live qualification with the reference server (link:qualification-strategy.adoc#wfc[scenarios]).
+|operator
+
+|GM-F4
+|Operator Manual, Agent Skill references, technical model, release notes; the consumer qualification with the Knowledge Service (milestone M5).
+|M
+|===
+
+Needs first: the decision under
+link:../../../backlog/FTR-WFC-CAPABILITY-AVAILABILITY-POLICY.adoc[the
+availability-policy record], which that record itself names as the
+precondition of the first external capability.
+
+*[A]* GM-F1 to GM-F3 mirror the slice shapes that worked twice: a core that
+is inert, then the integration that makes it live, then the operator's live
+qualification, then the documentary close-out.
+
+[[early]]
+== What is mandatory for early agentic use, and what follows independently
+
+*[B]* Brief 18 asks to show this.
+
+[cols="3,2,3",options="header"]
+|===
+|Work |Mandatory for M2? |Remark
+
+|KS-F0, KS-F1, KS-F3 (EPUB), KS-F4, KS-F5
+|yes
+|The shortest path from files to cited passages.
+
+|KS-F2 web interface
+|no
+|P1 for the human; parallel.
+
+|KS-F6 qualification
+|no, but it is what makes the use trustworthy
+|Its first questions are already used in KS-F4.
+
+|KS-F7 semantic retrieval
+|no
+|Conditional.
+
+|KS-F8 PDF and HTML
+|only for sub-corpus documents that exist in no other form
+|The papers of the sub-corpus are the likely case.
+
+|Deployment on NAS-03
+|no
+|M2 can be reached on a development machine; the sub-corpus is small (link:sizing-and-estimates.adoc#ingestion[EST-12]).
+
+|The whole stream GM
+|no
+|Needed for Level-0 Hops (M5), not for host-side agents.
+
+|Ingestion of the library
+|no
+|After M3.
+|===
+
+[[mapping]]
+== Mapping to the order of the brief
+
+[cols="1,3,3",options="header"]
+|===
+|Brief |Step |Here
+
+|A
+|Basic document management and ingestion
+|KS-F1
+
+|B
+|Rudimentary web interface with search and download
+|KS-F2 (metadata search and download; content search in the interface is P3)
+
+|C
+|Structured content access of a representative sub-corpus
+|KS-F3, KS-F8 as needed
+
+|D
+|A suitable retrieval interface
+|KS-F4
+
+|E
+|MCP connection and WFC integration
+|KS-F5 (service side) and stream GM (WFC side)
+
+|F
+|Real knowledge research by development agents
+|M2 (host-side), M5 (Level-0 Hops)
+
+|G
+|Corpus growth and demand-driven retrieval improvement
+|KS-F6, KS-F7, KS-F9
+
+|H
+|Later human comfort features
+|KS-F10
+|===
+
+*[A]* The one adjustment to the brief's order: step E is split. The
+service's own MCP endpoint comes directly after the retrieval interface,
+because it is small and brings real agent use forward; the WFC integration
+is a parallel stream that neither precedes nor follows it.
+
+[[decision-points]]
+== Decision points before heavy implementation
+
+[cols="2,3,3",options="header"]
+|===
+|Before |Decide |Informed by
+
+|KS-F0
+|Repository and ownership; stack; data store
+|KS-MD-1 to KS-MD-3; optionally link:unverified-knowledge-and-experiments.adoc#ex-6[EX-6]
+
+|KS-W3.1
+|Extraction libraries
+|EX-1
+
+|KS-W4.2
+|Lexical variant
+|EX-2
+
+|KS-F7
+|Semantic search at all; model; chunking profile
+|EX-3, the qualification record
+
+|KS-F9
+|Deployment details on the real machine
+|EX-9; KS-MD-10, KS-MD-11
+
+|GM-F1
+|Path through the code; availability policy; client dependency
+|KS-MD-16, KS-MD-17, KS-MD-19; EX-8
+
+|GM-F3
+|Declaration placement, evidence level, credential reference
+|KS-MD-18, KS-MD-20, KS-MD-21
+|===
+
+[[effort]]
+== Effort, as an estimate
+
+*[E]* In Commissions, the only unit for which the repository has
+experience: stream KS to M2 about 14 to 18 Commissions (the packages of
+KS-F0 to KS-F5 with some splits and corrections), to M3 about 4 more;
+stream GM about 5 to 7 Commissions plus the operator's probes and live
+qualification. *[A]* The two sidecar epics needed four to six slices each
+for a narrower subject; the estimate assumes the same slice discipline and
+no large surprises in extraction, which is where the uncertainty is.
+
+[[risks]]
+== Risks and how the plan meets them
+
+[cols="3,2,4",options="header"]
+|===
+|Risk |Kind |Measure in the plan
+
+|Extraction of real files is worse than assumed (broken navigation, flat markup, odd PDFs).
+|quality, effort
+|EX-1 before any extractor is built; expected-document tests; failed files recorded, not fatal; a per-document option for a heavier converter later.
+
+|Stable section identifiers and reference re-anchoring are harder than the model suggests.
+|complexity
+|EX-10; the quote anchor as a second, independent way to re-find a passage; the honest state "not resolvable".
+
+|Lexical ranking in the single store is too weak.
+|retrieval quality
+|EX-2; the index behind an internal interface; alternatives named with their cost.
+
+|Semantic search is adopted without a benefit, or rejected without a trial.
+|retrieval quality, complexity
+|M3 decides on the same questions; conditional feature KS-F7.
+
+|Agents do not use the operations as designed (too many calls, oversized reads, ignored references).
+|product value
+|KS-W5.2 early; the agent-level trial; tool descriptions are treated as part of the product and iterated.
+
+|The service grows into a library manager or a chat product.
+|scope
+|The non-goals; P3 only from recorded use; every improvement with a recorded reason.
+
+|Refactoring the shared sidecar mechanics breaks qualified behaviour.
+|regression
+|Existing tests and goldens as the pin; GM-F1 inert and separately reviewed; path G-a as the fallback.
+
+|An MCP client on the standard library underestimates the transport.
+|effort
+|EX-8 before GM-F2; the optional-dependency fallback.
+
+|Provider behaviour with a bridged server differs from the two qualified servers.
+|operational
+|EX-7 probes before design freeze; GM-L for both providers.
+
+|The catalogue's manual work is lost before a backup strategy exists.
+|operations
+|The catalogue export exists from KS-F1; link:maintainer-decisions.adoc#ks-md-11[KS-MD-11] asks for an interim stance.
+
+|NAS-03's processor is too slow for embedding the library in acceptable time.
+|operations
+|EX-9 measures it; the ingestion process can run elsewhere for the batch; embedding is conditional anyway.
+|===

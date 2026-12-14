@@ -1,0 +1,646 @@
+= Knowledge Service: architecture exploration and trade-offs
+:toc:
+:toclevels: 2
+
+Maturity:: planning package (`WI-KS-PLAN-001`); comparison of alternatives, nothing decided
+Authority:: informative; non-authorizing
+Updated:: 2026-12-14, base `9dc427ec`
+Owns:: The comparison of the relevant alternatives: existing mechanisms, products and simpler approaches; data storage; retrieval; embedding and models; application architecture; language and stack including suitability for LLM-assisted development; user interface; deployment. Each section ends with the direction the comparison supports; the coherent recommendation is link:reference-architecture.adoc[the reference architecture]. Markers as in link:knowledge-service-plan.adoc#markers[the entry document].
+
+[[reading]]
+== How to read the comparisons
+
+Almost everything this document says about a named product, library or
+model is *unverified knowledge* (*[U]*): there was no network access, and
+the repository contains none of them. Names are *candidates and examples*.
+A comparison row states what would have to be true for the candidate to
+fit; the register says how to check it
+(link:unverified-knowledge-and-experiments.adoc#register[register]).
+
+The criteria are the brief's: sufficient function, retrieval quality,
+operating effort in a homelab, complexity, risk, and (S3) suitability for a
+development done mostly by agents under WFC.
+
+[[baselines]]
+== Existing mechanisms, products and simpler approaches
+
+[[baselines-wfc]]
+=== What WFC offers today
+
+[cols="2,4,3",options="header"]
+|===
+|Mechanism |What it does (*[P]* or *[O]*) |Fit for the corpus
+
+|Retrieval sidecar `wfc_retrieval`
+|*[P]* Serves committed Git objects of the Run's own repository at the Hop base, from an in-memory snapshot bounded at 128 MiB, 40,000 entries and 2 MiB per document, with six tools `context`, `list`, `find`, `search`, `outline`, `read` (`src/workflow_coordinator/retrieval.py:102-129`). *[O]* Limited to committed content by decision CS-MD-6.
+|None for the library: the books are not repository content, exceed the snapshot bounds by an order of magnitude (link:sizing-and-estimates.adoc#corpus[EST-4]) and must not be committed. Its *tool vocabulary* is a tested precedent for navigation by outline and section.
+
+|Document catalog pilot (K1)
+|*[O]* A derived, non-authoritative projection of the repository's own documentation for Level-1 navigation (link:../../../backlog/FTR-WFC-KNOWLEDGE-CATALOG-PILOT.adoc[record]).
+|None; a pattern (derived, regenerable, non-authoritative index) worth keeping.
+
+|Hand-over through the Commission
+|*[O]* Level 1 researches on the host and pastes excerpts with provenance into the task, or stages files (link:../cold-storage-retrieval/architecture-gaps.adoc#gap-43-inventory[gap 4.3, inventory]).
+|Works today, by hand, with selection risk. It is the baseline the generic integration has to beat, and it remains the fallback when a service is unavailable.
+
+|Providers' web tools
+|*[P]* `WebFetch`, `WebSearch` and `curl` are allowed in a Claude Hop (`src/workflow_coordinator/claude_adapter.py:94`, `:596`); Codex runs with network access (`src/workflow_coordinator/codex_adapter.py:569`).
+|No access to private books; unpinned and unrecorded. Baseline B0 of the qualification.
+
+|`development_environment` resources
+|*[O]* Read-only host binds of the classes `toolchain` and `dependency_store` only; explicitly not a documentation source (link:../../../backlog/FTR-WFC-EXTERNAL-KNOWLEDGE-ACCESS.adoc[external knowledge access, relations]).
+|Must not be reused for a book directory.
+|===
+
+*[A]* No existing WFC mechanism covers the use case; none should be
+stretched to cover it. The record that owns the gap says the same
+(scenario (d): "missing").
+
+[[baselines-simple]]
+=== Simpler approaches
+
+[cols="2,3,3,2",options="header"]
+|===
+|Approach |Strengths |Limits against the requirements |Role
+
+|B1: hand single files to the agent
+|No infrastructure; the agent reads the real document.
+|No corpus-wide finding (KS-R5, KS-R8), no identity, no editions, no processing state; nothing a third party can resolve. A whole book is about 125,000 to 375,000 tokens *[E]* (link:sizing-and-estimates.adoc#corpus[EST-3]), of the order of a whole context window of current models *[U: UK-33]*: reading one book whole takes a large share of an agent's context, and comparing several books by reading them whole does not scale beyond a few.
+|Baseline and complement (brief 1): useful once the *right* book is known.
+
+|B2: extracted text as files plus text search
+|Very little to build after extraction; exact-term search is strong for technical vocabulary; transparent.
+|No metadata filters, no ranking across documents, no section identity, no references that survive re-extraction, no human interface, no controlled access from a Hop (a directory would have to enter the view, which gap 4.3 advises against).
+|Baseline in the qualification, and a *by-product*: the normalized documents of the service are exactly these files.
+
+|B3: a spreadsheet or catalogue file of the library
+|Cheap overview; may already exist.
+|No content access.
+|Input: "adoption of existing catalogue information" (KS-R18).
+|===
+
+*[A]* B2 deserves respect. For the task classes "known work" and "exact
+passage" a text search over cleanly extracted files may come close to any
+service. The qualification therefore measures the service against B2 on the
+same questions; the service has to win on the classes where B2 is
+structurally weak: topic-to-document finding, filtered search, stepwise
+reading with references, and honest negative results.
+
+[[baselines-products]]
+=== Available products
+
+[cols="2,3,3,2",options="header"]
+|===
+|Class and examples |What it would cover |What is missing or costly |Stance
+
+|Library managers with a web interface: Calibre with its content server, Calibre-Web, Kavita *[U: UK-21]*
+|Much of P1: list, metadata, formats, download, in some cases reading in the browser and full-text search.
+|No section-level access for agents, no MCP, no stable section references, no processing provenance, an identity scheme of their own. Running one *beside* the service means two identities and two places for metadata.
+|Not part of the architecture. If the library is already managed in such a tool, its metadata is an *import source* (KS-R18). Otherwise the P1 interface of the service is small enough to build.
+
+|Document management for scanned paperwork: Paperless-ngx *[U: UK-21]*
+|Import, optical character recognition, tagging, search for office documents.
+|Not made for structured books, editions or section retrieval.
+|Not suitable.
+
+|Reference managers: Zotero *[U: UK-21]*
+|Bibliographic metadata of papers, identifiers, citation export.
+|Not a retrieval service for agents.
+|A possible later metadata source and export target for the paper corpora.
+
+|Ready-made retrieval-augmented chat products: Open WebUI knowledge collections, AnythingLLM, RAGFlow, Kotaemon, Onyx, Khoj, PrivateGPT *[U: UK-22]*
+|Upload, chunk, embed, chat with citations of some form; quick to try.
+|Built around a chat that generates the answer, which the brief excludes as the main goal; chunk-centred retrieval with little control over structure, editions, identity and reference stability; several of them bring a stack of their own (search engine, object store, queue) that exceeds the whole recommended architecture; agent-facing interfaces vary.
+|Comparison point. One of them can serve as a quick *pre-experiment* for "does plain top-k chunk retrieval suffice?" (link:unverified-knowledge-and-experiments.adoc#ex-5[EX-5]) without becoming the architecture.
+
+|Retrieval frameworks: LlamaIndex, LangChain, Haystack *[U: UK-22]*
+|Ready pipelines for loading, chunking, embedding, retrieving.
+|The valuable core of this service (identity, structure, references, processing provenance) is not what they provide; they add a large, fast-moving dependency surface that agents and maintainers must track.
+|Use single libraries narrowly (a parser, a tokenizer); do not make a framework the architecture.
+
+|Existing MCP servers for documents or search *[U: UK-19]*
+|Possibly a quick agent access to a directory or a search engine.
+|Unknown fit; none known to this package that provides structure, editions and stable references.
+|To be looked at in the verification of UK-19; no dependency assumed.
+|===
+
+*[A]* The honest summary: *no product replaces the service, and the service
+should replace no product's strength.* Human reading comfort is where
+products are far ahead; the brief places that in P3 and keeps the MVP
+interface rudimentary. If comfortable reading becomes important, linking out
+to a reader or library manager for the downloaded file is cheaper than
+building one.
+
+[[storage]]
+== Data storage
+
+Five things are stored (brief 11): original files; bibliographic and
+administrative metadata; the full-text index; vectors; derived
+representations.
+
+[[storage-originals]]
+=== Originals
+
+All variants agree: originals are *files on a file system*, immutable,
+addressed by content digest, never in the database. The layout is discussed
+in link:domain-model.adoc#layout[the domain model]. An object store
+(S3-compatible service) is a possible later form of the same pool; in the
+MVP it would be one more component to operate for no benefit at this size
+(link:sizing-and-estimates.adoc#corpus[EST-5]).
+
+[[storage-variants]]
+=== Metadata, full text and vectors: the variants
+
+[cols="2,3,3,3",options="header"]
+|===
+|Variant |For it |Against it |Operated components
+
+|V1: one relational server with full-text search and a vector extension (candidate: PostgreSQL with pgvector)
+|One store for authoritative metadata, lexical index and vectors; metadata filters, lexical and vector ranking combine in one query and one transaction; concurrent ingestion and reading without special care; mature operations, dumps, migrations; a well-trodden path into a later cluster *[U: UK-7]*, *[U: UK-8]*, *[U: UK-26]*.
+|The built-in lexical ranking is not the BM25 family, which may cost quality on technical vocabulary; a BM25 extension would be one more thing to trust *[U: UK-7]*, *[U: UK-9]*. A vector column has one fixed dimension *[U: UK-8]*.
+|One database server.
+
+|V2: embedded database (candidate: SQLite with its full-text module and a vector extension)
+|No server at all; the full-text module ranks with BM25; the database is one file *[U: UK-10]*.
+|One writer at a time, so the ingestion process and the service contend; the file must sit on local storage; vector support is young and exact-scan only as far as known *[U: UK-10]*; a later move to a cluster or to several writers is a migration.
+|None beyond the application.
+
+|V3: relational server plus a separate vector database (candidates: Qdrant, Weaviate, Milvus, Chroma, LanceDB) *[U: UK-12]*
+|Specialized vector search with filtering, quantization and tooling.
+|Two stores to keep consistent (every reprocessing touches both), two things to back up or rebuild, metadata filters duplicated into the vector store's payload; no need arises from the size (link:sizing-and-estimates.adoc#indexes[EST-8]).
+|Two servers.
+
+|V4: relational server plus a separate search service (candidates: OpenSearch or Elasticsearch, Meilisearch, Typesense, Vespa) *[U: UK-11]*
+|Strong lexical ranking, analyzers per language, highlighting, in some cases hybrid search in one engine.
+|The same consistency and operations cost as V3; the larger engines are heavy for a homelab; the index duplicates text that the database also holds.
+|Two servers.
+
+|V5: file storage with a database index only
+|Simple; text stays in files.
+|This is V1 or V2 with the section text outside the database: every read joins a file read to a query, and consistency between files and rows becomes the application's job.
+|As V1 or V2.
+|===
+
+[[storage-assessment]]
+=== Assessment
+
+*[A]* The size removes every scale argument
+(link:sizing-and-estimates.adoc#indexes[EST-8 to EST-10]). A separate
+vector database (V3) adds a second source of truth and no measurable
+benefit at 650,000 vectors; the brief's doubt is justified. A separate
+search service (V4) would buy better lexical ranking; whether that matters
+on *this* corpus is a measurement, not an assumption.
+
+The real choice is V1 against V2.
+
+* V2 is the simplest thing that could work for increments A to D of the
+  brief. Its two real costs are the single writer (an ingestion process
+  that writes for hours beside a service that records corrections) and the
+  weaker vector path.
+* V1 costs one server process in a container and gives concurrency,
+  one-query hybrid retrieval with filters, and no migration when vectors
+  arrive.
+
+*[N]* Direction: *V1, one relational server holding catalogue, lexical
+index and, if adopted, vectors*, with two safeguards against its weak spot:
+
+. the lexical index sits behind one internal interface (index a unit, query
+  with filters, return ranked unit identifiers), so that the built-in
+  ranking, a BM25 extension or an embedded BM25 index file can be exchanged
+  without touching the rest;
+. link:unverified-knowledge-and-experiments.adoc#ex-2[EX-2] compares these
+  lexical variants on the qualification questions *before* the retrieval
+  feature is built in earnest.
+
+V2 stays the recorded fallback if the maintainer weights "no server"
+higher (link:maintainer-decisions.adoc#ks-md-3[KS-MD-3]). V3 and V4 are not
+recommended for the MVP and have a named trigger: a measured quality or
+latency deficit that the single store cannot close.
+
+[[storage-derived]]
+=== Derived representations
+
+*[N]* Two forms, both reproducible:
+
+* a *normalized document* per file -- the structured result of extraction
+  (sections, headings, blocks, locations) as one file in a derived file
+  store, versioned by extractor. It makes extraction inspectable and
+  testable against expected files, lets chunking and indexing be redone
+  without re-extraction, and is the text-file baseline B2 for free;
+* *rows* for sections and chunks with their text, loaded from the
+  normalized document, on which the indexes are built.
+
+Storing section text in the database, not only in files, is a deliberate
+duplication of about one gigabyte: it makes "search, then read the section"
+one consistent operation.
+
+[[retrieval]]
+== Retrieval architecture
+
+*[B]* Brief 8 asks not to assume that generic top-k chunk retrieval
+suffices.
+
+[[retrieval-why]]
+=== Why top-k chunks are not the design
+
+*[A]* Chunk retrieval answers "which text fragments resemble the query". The
+scenarios ask other things:
+
+* KS-S5 and KS-S6 ask for *documents*; a list of fragments from three books
+  hides that a fourth has a whole chapter on the topic.
+* KS-S7 and KS-S8 need the *surrounding structure* to tell a definition
+  from a mention and to read in order.
+* KS-S9 needs *who says it and when*: work, edition, year.
+* KS-S10 needs a *location*, not a similar passage.
+* KS-S11 needs the ability to return nothing; nearest-neighbour search
+  always returns something.
+
+A fragment cut at a size boundary is also a poor thing to cite. So the
+design separates three roles:
+
+[cols="1,2,4",options="header"]
+|===
+|Unit |Role |Consequence
+
+|Document (edition)
+|What is found for a topic, filtered, compared, cited at the top level.
+|A searchable *document profile*: title, subtitle, authors, publisher description where present, and the full table of contents. The table of contents of a technical book is a dense, free, human-written summary of its topics; it needs no generated summary.
+
+|Section
+|What is read and cited.
+|Sections come from the original's own structure and carry the stable location.
+
+|Chunk
+|What is matched.
+|Derived inside sections, replaceable, never cited on its own; a hit is always reported with its section.
+|===
+
+[[retrieval-methods]]
+=== The methods compared
+
+[cols="2,3,3,2",options="header"]
+|===
+|Method |Good at |Weak at |Place in the plan
+
+|Metadata search and filters
+|KS-S5, KS-S12; restricting every other search by collection, type, period, language.
+|Says nothing about content.
+|Foundation; in the first usable version.
+
+|Lexical full-text search
+|Exact technical terms, names, identifiers, quotations (KS-S7, KS-S10); transparent ("these words occur here"); can return nothing.
+|Vocabulary mismatch: a question phrased differently from the text; concepts without a fixed term.
+|The baseline every other method is measured against; in the first usable version.
+
+|Semantic search with embeddings
+|Paraphrased and conceptual questions (KS-S6, KS-S8), cross-language matching with a multilingual model *[U: UK-13]*.
+|Exact identifiers and rare terms; always returns neighbours, relevant or not; opaque; depends on a model that will be replaced.
+|Conditional: adopted where EX-3 shows a gain on the open-question classes.
+
+|Hybrid search (lexical and semantic rankings fused)
+|Combines both; rank fusion is simple and needs no score calibration *[U: UK-17]*.
+|Two indexes to maintain; fusion can dilute a clear lexical winner.
+|The expected end state *if* semantic search is adopted; measured, not presumed.
+
+|Hierarchical search (documents, then sections, then chunks)
+|KS-S6, KS-S8, KS-S13; keeps answers small.
+|More calls per task.
+|Core of the interface: the agent drives the hierarchy.
+
+|Targeted retrieval of coherent sections
+|KS-S8; faithful reading.
+|Large sections need paging.
+|Core of the interface.
+
+|Query expansion
+|Vocabulary mismatch.
+|A service-side expansion needs a language model in the query path, with cost, latency and opacity.
+|Left to the agent in the MVP: the consuming agent reformulates and issues several queries, which it does well and visibly. The service helps by accepting several query strings in one call.
+
+|Relevance scoring and reranking
+|Precision of the top results *[U: UK-16]*.
+|A second model; seconds of processor time per query for tens of candidates.
+|Optional later step, only on measured need (link:unverified-knowledge-and-experiments.adoc#ex-3[EX-3]).
+|===
+
+[[retrieval-agent]]
+=== What the agent combines itself
+
+*[N]* The service offers small, composable operations and leaves the
+strategy to the agent
+(link:service-interfaces.adoc#operations[operations]): find documents;
+inspect an outline; search passages with filters, optionally inside one
+document; read a section; expand around a hit; resolve a reference. The
+service does *not* plan a research, merge sources into a narrative or judge
+which of two contradicting sources is right.
+
+Two things the service does itself, because only it can do them cheaply:
+
+* *grouping:* passage hits are returned grouped by document and section,
+  with counts, so that "one book has twelve hits in one chapter" is visible
+  without twelve separate results;
+* *explaining:* each hit says how it matched (lexical terms, semantic
+  similarity, metadata) and with which score, so that weak results are
+  recognizable as weak (KS-S11).
+
+[[retrieval-languages]]
+=== Languages
+
+*[A]* The initial corpus is predominantly English technical literature;
+later corpora named in S1 (laws, literary and historical texts) are likely
+to include other languages. Lexical search is language-bound (stemming,
+stop words) and embedding models differ in their multilingual ability
+*[U: UK-7]*, *[U: UK-13]*. The language is therefore a metadata attribute of
+every file and section from the start, used to select the lexical
+configuration; choosing a multilingual embedding model is a criterion of
+EX-3, not a default.
+
+[[embedding]]
+== Embedding and model strategy
+
+[cols="2,3,3",options="header"]
+|===
+|Question (brief 12) |Finding |Direction
+
+|Local embedding models
+|Open models of small to medium size run on a processor *[U: UK-13]*; throughput differs by more than an order of magnitude between a small and a large model (link:sizing-and-estimates.adoc#ingestion[sizing, ingestion]).
+|The default for the homelab. No graphics processor is assumed.
+
+|External embedding services
+|Fast and good; cost at this size is small in absolute terms (link:sizing-and-estimates.adoc#corpus[EST-4] is a few hundred million tokens, once) *[U: UK-13]*; but the full text of every book leaves the host, and re-embedding depends on a vendor keeping a model available.
+|An optional alternative behind the same interface, off by default. Whether licensed text may be sent out is the maintainer's assessment (brief 20), which this package does not make.
+
+|Suitability for technical literature
+|General-purpose models are trained on mixed text; behaviour on code-heavy and jargon-heavy passages is not predictable from public leaderboards *[U: UK-13]*.
+|Decided by EX-3 on the own questions, never by a leaderboard rank.
+
+|Resource need and indexing speed
+|See sizing: hours to days once, milliseconds per query.
+|A resumable batch in the ingestion process; the query path needs the same model for one short text.
+
+|Incremental processing
+|A new document adds its chunks only.
+|Natural with per-chunk records.
+
+|Changing the model and re-indexing
+|Vectors of different models are not comparable; a change re-embeds everything.
+|An *embedding set* is a first-class, versioned thing (link:domain-model.adoc#embedding-sets[domain model]); several coexist; one is active; a switch is a comparison followed by a pointer change.
+
+|Summaries, tagging, outlines
+|Language-model work per document, with cost and with the risk of presenting generated text as source.
+|Separate, optional, later steps; never a precondition of ingestion; stored as labelled derived artifacts. Ingesting a book never requires sending its full content to an external language model (brief 12).
+|===
+
+*[N]* The embedding runtime sits behind one narrow interface: "embed these
+texts with model M, return vectors". Two realizations are candidates: a
+library inside the ingestion process, or a small separate embedding server
+with a widely used request shape *[U: UK-14]*. The second keeps the
+application independent of the machine-learning runtime and allows running
+the batch on another machine; the first saves a container. The choice is
+link:maintainer-decisions.adoc#ks-md-6[KS-MD-6] and can be changed later
+without touching the data model.
+
+[[application]]
+== Application architecture
+
+[cols="2,3,3",options="header"]
+|===
+|Variant (brief 13) |For it |Against it
+
+|AV1: modular monolith, one process
+|Simplest deployment; one code base; clear internal modules.
+|Extraction and embedding are processor-heavy and crash-prone on malformed files; in one process they compete with interactive requests and a parser failure can take the interface down.
+
+|AV2: monolith with a separate ingestion process
+|The same code base and image, two entry points: serving (interface, REST, MCP) and ingestion (jobs). Heavy and risky work is isolated; the ingestion process can be stopped, restarted or run on another machine without touching the interface.
+|Two processes to supervise; a job hand-over between them (a database table suffices).
+
+|AV3: several independent services
+|Independent scaling and deployment.
+|No scaling need (link:sizing-and-estimates.adoc#queries[query volume]); several repositories or images, interfaces between them, distributed failure modes; hard to keep coherent for agents and maintainer.
+
+|AV4: functional decomposition with later extractable components
+|Keeps a later split possible.
+|This is a property of AV1 or AV2 done well, not a variant of its own.
+|===
+
+*[A]* The modular monolith is confirmed as the right hypothesis with one
+refinement that follows from the workload rather than from fashion: *AV2*.
+The split is along the one real fault line (interactive versus batch) and
+costs no abstraction: both processes import the same modules. The only
+compute-heavy component that may later live elsewhere, embedding, is
+already behind a narrow interface.
+
+*[N]* Internal modules, each with an explicit interface and no access to
+another module's tables:
+
+* *catalogue* -- works, editions, files, collections, classifications,
+  manual corrections;
+* *pool* -- original files, digests, integrity;
+* *ingestion* -- jobs, steps, processing records;
+* *extraction* -- one extractor per format, producing normalized documents;
+* *index* -- lexical index, embedding sets, vector index;
+* *retrieval* -- the operations of the interface, references, limits;
+* *interfaces* -- REST, MCP, web pages, command line, all thin over
+  retrieval, catalogue and ingestion.
+
+No generic workflow engine for ingestion (brief 6): a job is a row, a step
+is a function with a recorded version, the order of steps is code.
+
+[[stack]]
+== Language and stack
+
+*[B]* S3: the named technologies are illustrative; no preference for a
+language because WFC uses it; suitability for LLM-assisted development is an
+additional criterion; no blanket statements about single languages without
+sufficient basis.
+
+[[stack-criteria]]
+=== What the comparison can and cannot establish
+
+*[A]* This package has no measurement of how reliably agents implement and
+maintain a service of this kind in different languages. Every statement in
+the last column of the table below is a
+judgement from general experience (*[U: UK-29]*), not a finding. The column
+"Types, diagnostics, tests" and the remarks on web frameworks and
+deployment in the column "MCP and web" are general characterizations of
+the languages and their tools, not measurements either (*[U: UK-34]*); the
+ecosystem and MCP-kit statements carry their own entries cell by cell.
+None of these cells may decide
+link:maintainer-decisions.adoc#ks-md-2[KS-MD-2] on its own. Two things
+*are* evidenced in the repository: the maintainer's WFC practice has a
+Python consumer (WFC itself, with `ruff` and `pytest` gates, `pyproject.toml`)
+and a Rust consumer (ASCII Engine, with format, lint, test and
+documentation gates,
+link:../beta4-qualification/ascii-engine-qualification-results.adoc[qualification
+results]). So agent-driven development under WFC gates is practised in both
+a dynamically and a statically typed language.
+
+[[stack-table]]
+=== Candidates
+
+[cols="2,3,3,3,3",options="header"]
+|===
+|Candidate |Extraction, embedding and retrieval ecosystem |MCP and web |Types, diagnostics, tests *[U: UK-34]* |Agent-assisted development (judgement) *[U: UK-29]*
+
+|Python with an asynchronous web framework (candidate: FastAPI)
+|The broadest: EPUB, PDF, HTML and paper parsers, embedding runtimes, database drivers with vector support *[U: UK-5]*, *[U: UK-14]*.
+|A first-party MCP software kit *[U: UK-19]*; mature web frameworks *[U: UK-23]*.
+|Optional static typing; strict checking and validated models at boundaries are available but must be enforced by gates; fast test cycle *[U: UK-34]*.
+|Very widely represented; short correction loops; errors surface at run time unless types and tests are strict.
+
+|TypeScript on Node.js
+|Good for HTML and EPUB markup; thinner for PDF pipelines and local embedding *[U: UK-6]*.
+|The other first-party MCP kit *[U: UK-19]*; strong web tooling *[U: UK-34]*.
+|Structural static typing with escape hatches; large dependency trees; build chain *[U: UK-34]*.
+|Very widely represented; dependency and build churn is a recurring correction cause.
+
+|Kotlin or Java with a server framework (candidate: Spring Boot)
+|Solid general document extraction on the virtual machine platform; local embedding through a separate server *[U: UK-6]*.
+|MCP kits exist *[U: UK-19]*; mature server frameworks *[U: UK-34]*.
+|Strong static typing and tooling; slower build and test cycle; heavier runtime *[U: UK-34]*.
+|Widely represented; verbose but predictable; framework conventions help agents.
+
+|Rust with a web framework (candidates: Axum, Actix)
+|Thin for EPUB and PDF extraction; embedding through a separate server *[U: UK-6]*.
+|An MCP kit exists *[U: UK-19]*; good web frameworks *[U: UK-34]*.
+|The strongest compiler feedback; a single static binary; long compile times *[U: UK-34]*.
+|Less represented; the compiler catches much, but ownership and asynchronous lifetimes can lengthen correction loops.
+
+|Go
+|Thin for extraction; embedding through a separate server *[U: UK-6]*.
+|An MCP kit exists *[U: UK-19]*; simple deployment *[U: UK-34]*.
+|Simple static typing; fast builds; single binary *[U: UK-34]*.
+|Well represented; simple language, few idioms to get wrong.
+
+|C# on .NET
+|Moderate for extraction *[U: UK-6]*.
+|An MCP kit exists *[U: UK-19]*.
+|Strong static typing and tooling *[U: UK-34]*.
+|Well represented; not otherwise present in the maintainer's environment as far as the repository shows.
+|===
+
+[[stack-assessment]]
+=== Assessment
+
+*[A]* The centre of gravity of this product is *ingestion*: reading
+imperfect EPUB, PDF and HTML files and turning them into faithful structure
+with locations. That is where the libraries differ most, where most of the
+code and most of the defects will be, and where a missing or weak library
+turns into months of own parser work. On that criterion alone one ecosystem
+is clearly ahead as far as this package knows (*[U: UK-5]*,
+*[U: UK-6]*). The retrieval and interface parts are ordinary web and
+database work in every candidate.
+
+Static typing matters most where agents maintain code over years. A
+dynamically typed language is acceptable under three compensations, each a
+gate an agent cannot skip: strict static type checking of the whole code
+base; validated typed models at every boundary (interface, database,
+normalized document); and extraction tests against expected normalized
+documents for a fixed set of sample files.
+
+*[N]* Direction: *Python with an asynchronous typed web framework, a typed
+data-access layer with explicit migrations, the first-party MCP kit, and a
+server-rendered web interface*, under the three compensations above. The
+reason is the extraction ecosystem, not WFC's own language.
+
+The runner-up is a statically typed service (Kotlin, or Rust) with
+extraction delegated to a separate converter process; it buys compiler
+guarantees at the price of two languages and a process boundary in the very
+part that needs the most iteration. It is not recommended for the MVP.
+
+Because the judgement rests on *[U]*, a small comparative implementation
+experiment is defined
+(link:unverified-knowledge-and-experiments.adoc#ex-6[EX-6]): the same
+vertical slice in two stacks under WFC, compared by Hops, correction loops
+and defect findings. It is offered for the case that the maintainer doubts
+the direction; it is not a precondition, and it is not run here.
+
+[[ui]]
+=== The human interface
+
+[cols="2,3,3",options="header"]
+|===
+|Variant |For it |Against it
+
+|Server-rendered pages with small progressive enhancement *[U: UK-23]*
+|No second build chain, no second language; pages are testable as plain responses, which suits agent-written tests; enough for lists, filters, detail pages, job status.
+|Rich in-browser reading or annotation would outgrow it.
+
+|Single-page application (candidate: React)
+|Rich interaction for P3.
+|A second code base, build chain and test approach for an interface the brief wants rudimentary.
+
+|A generated administration interface of a full-stack framework (candidate: Django) *[U: UK-23]*
+|Catalogue editing almost for free.
+|Couples the choice of the whole web and data layer to it; a less natural fit for an asynchronous MCP endpoint in the same process.
+|===
+
+*[N]* Direction: server-rendered pages; a single-page application only
+when a P3 feature demonstrably needs it. The full-stack alternative is
+named in link:maintainer-decisions.adoc#ks-md-12[KS-MD-12] because it would
+shorten P1 at the cost of a different stack.
+
+[[deployment]]
+== Deployment variants
+
+[cols="2,3,3",options="header"]
+|===
+|Variant (brief 14) |For it |Against it
+
+|D1: one virtual machine on NAS-03, application containers inside
+|Clear isolation from the hypervisor and other guests; the unit is easy to snapshot, move and later replace by cluster workloads; database and files on local storage of the same host.
+|One guest kernel of overhead.
+
+|D2: system container instead of a virtual machine *[U: UK-24]*
+|Lighter.
+|Container-in-container and storage pass-through have more sharp edges; weaker isolation.
+
+|D3: application on another server, database and files on NAS-03
+|Separates compute from storage; frees NAS-03's processor.
+|Database over the network or file-level database storage on a share, both worse than local for integrity and latency *[U: UK-24]*; more machines involved in every failure.
+
+|D4: split ingestion compute onto another machine
+|Embedding batches on a stronger machine.
+|Needs network access to database and originals from there.
+
+|D5: cluster deployment now
+|Matches the long-term perspective.
+|The cluster is not a productive target (brief 4); it would add orchestration to a system with one user.
+|===
+
+*[N]* Direction: *D1*, with D4 available as an occasional mode because the
+ingestion process is separate anyway and needs only the database connection
+and read access to the pool. D3 and D5 are not recommended now; nothing in
+D1 prevents either later, because all processes are containers configured
+by environment and all state is in two named places (database, pool).
+Detail: link:reference-architecture.adoc#deployment[reference architecture].
+
+[[synthesis]]
+== What the exploration supports
+
+[cols="2,4",options="header"]
+|===
+|Area |Direction (all *[N]*)
+
+|Products
+|Build a small service; import metadata from existing tools where present; measure against plain files and against no corpus.
+
+|Storage
+|Files for originals; one relational server for catalogue, lexical index and optional vectors; no separate vector database or search service without a measured deficit.
+
+|Retrieval
+|Structure first; lexical baseline; semantic and hybrid conditional on measurement; the agent drives.
+
+|Embedding
+|Local, on a processor, behind a narrow interface; versioned embedding sets; no generated text in the MVP.
+
+|Application
+|Modular monolith with a separate ingestion process; no broker, no workflow engine.
+
+|Stack
+|The ecosystem with the strongest extraction libraries, under strict typing and test gates; server-rendered interface.
+
+|Deployment
+|One virtual machine with containers on NAS-03.
+|===
