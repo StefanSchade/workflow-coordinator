@@ -16,10 +16,10 @@ that fails without the fix:
 
 - **F001 (symlinked directory component).** `validate()` now calls
   `_check_canonical_directory_components`
-  ([boundary L313–L333](../../src/workflow_coordinator/execution_boundary.py#L313))
+  ([boundary L313–L333](../../../../../../src/workflow_coordinator/execution_boundary.py#L313))
   on the entry, every hop and the final target, before any of the
   string-level guardrails
-  ([L544](../../src/workflow_coordinator/execution_boundary.py#L544)).
+  ([L544](../../../../../../src/workflow_coordinator/execution_boundary.py#L544)).
   Independently reproduced in this checkout (direct
   `validate()`/`build_argv()` calls, no `bwrap`, a canonical scratch base):
   all three H002 bypasses are now refused by name — the `.claude/local`
@@ -38,25 +38,25 @@ that fails without the fix:
   is actually guaranteed rather than a contradictory or false one: a sibling
   file next to the grant yields empty stdout, and the carrier directory lists
   exactly the one authorized name
-  ([L531–L537](../../tests/integration/test_execution_boundary_bwrap.py#L531),
-  [L569–L573](../../tests/integration/test_execution_boundary_bwrap.py#L569)).
+  ([L531–L537](../../../../../../tests/integration/test_execution_boundary_bwrap.py#L531),
+  [L569–L573](../../../../../../tests/integration/test_execution_boundary_bwrap.py#L569)).
   The mutually exclusive `returncode == 0` / `stdout == b''` pair is gone, and
   the "parent is absent" assertion is replaced by "parent shows nothing but
   the grant", which matches the `bwrap` behaviour the module itself relies on
-  at [L1097](../../src/workflow_coordinator/execution_boundary.py#L1097). `ls`
+  at [L1097](../../../../../../src/workflow_coordinator/execution_boundary.py#L1097). `ls`
   is available in the view (`--ro-bind /usr /usr`,
-  [L1011](../../src/workflow_coordinator/execution_boundary.py#L1011)), so the
+  [L1011](../../../../../../src/workflow_coordinator/execution_boundary.py#L1011)), so the
   new `ls` observable is sound. `bwrap` still cannot be executed in this
   review shell, so the passing of these two cases rests on the
   Coordinator-owned `task-check` result, which is reported green.
 - **F003 (false "not reachable" refusal).** `_preflight_boundary` now tests
   coverage instead of exact membership
-  ([operator L188–L199](../../src/workflow_coordinator/operator.py#L188)).
+  ([operator L188–L199](../../../../../../src/workflow_coordinator/operator.py#L188)).
   Reproduced that the exact prior refusal is gone: with the package directory
   as the single entry, `<package>/cli.js` is now covered. This grants nothing
   new — the subtree is already `--ro-bind`-ed — and the `is_dir()` guard keeps
   a *file* entry on strict equality. The new unit case at
-  [preflight L469](../../tests/unit/test_execution_boundary_dispatch_preflight.py#L469)
+  [preflight L469](../../../../../../tests/unit/test_execution_boundary_dispatch_preflight.py#L469)
   fails without the fix; the negative case ("not covered by any grant") and
   the unresolvable-configuration case are retained.
 
@@ -111,7 +111,7 @@ can see the trade-off.
 - Two cosmetic defects H002 reported are still present: ch01 L70 breaks
   mid-hyphenation ("designated external-" / "mount kind"), which AsciiDoc
   renders as "external- mount kind"; and the header comment at
-  [test_execution_boundary_bwrap.py#L502](../../tests/integration/test_execution_boundary_bwrap.py#L502)
+  [test_execution_boundary_bwrap.py#L502](../../../../../../tests/integration/test_execution_boundary_bwrap.py#L502)
   still reads "both read-only, read-write (writable)", which misstates the
   read-only property the cases below it actually assert. Neither changes
   behaviour; both are worth a line at the next touch of these files.
@@ -156,7 +156,7 @@ Front Door, no reducer, no release surface, no Git mutation, and no
 authentication-policy change. The shape of the solution is right: a fourth,
 separately named designated mount kind
 (`WFC_BOUNDARY_PROVIDER_EXECUTABLE_PATHS`), read-only, dropped in direct mode
-([derive](../../src/workflow_coordinator/execution_launcher.py#L550)), with no
+([derive](../../../../../../src/workflow_coordinator/execution_launcher.py#L550)), with no
 version pinning across invocations and no auto-discovery of transitive
 dependencies. The blocking findings are about the strength of the new
 category's checks, two unpassable new tests, and a preflight refusal that
@@ -167,16 +167,16 @@ contradicts the page the same commit writes — not about the design choice.
 #### B1 — every check in the new category is applied to a literal path string, so a symlinked *directory component* defeats all of them
 
 `_resolve_host_symlink_chain`
-([boundary](../../src/workflow_coordinator/execution_boundary.py#L274)) walks
+([boundary](../../../../../../src/workflow_coordinator/execution_boundary.py#L274)) walks
 only the **last** component of each hop. Directory components are never
 inspected, and relative hop targets are folded lexically with
 `os.path.normpath`. Every guardrail the category rests on —
 `_check_provider_executable_not_broad`
-([L313](../../src/workflow_coordinator/execution_boundary.py#L313)) and the
+([L313](../../../../../../src/workflow_coordinator/execution_boundary.py#L313)) and the
 repository / system-root / other-mount / generated-system-view overlap checks
-([L507–L542](../../src/workflow_coordinator/execution_boundary.py#L507)) — then
+([L507–L542](../../../../../../src/workflow_coordinator/execution_boundary.py#L507)) — then
 compares strings, while `build_argv` hands that same string to `bwrap`
-([L1084–L1092](../../src/workflow_coordinator/execution_boundary.py#L1084)),
+([L1084–L1092](../../../../../../src/workflow_coordinator/execution_boundary.py#L1084)),
 which resolves it through the host kernel. The path that is checked and the
 inode that is mounted are therefore not the same thing.
 
@@ -196,12 +196,12 @@ Reproduced in this checkout (direct `validate()`/`build_argv()` calls, no
 - `install/r -> <repository>`, entry `install/r/.git`: **accepted**, emitting
   `--ro-bind` of the real, otherwise *masked* `.git` directory while the
   `--tmpfs <repo>/.git` mask is still in the same argv
-  ([mask](../../src/workflow_coordinator/execution_boundary.py#L1062)). The
+  ([mask](../../../../../../src/workflow_coordinator/execution_boundary.py#L1062)). The
   repository-overlap check and the `.git` mask — an existing security
   boundary this module takes considerable care over — are both bypassed.
 - Control: that same aliased `.git/config` path offered as
   `readable_host_paths` is **refused** — `source must be an absolute real
-  path` ([_real_path](../../src/workflow_coordinator/execution_boundary.py#L185)).
+  path` ([_real_path](../../../../../../src/workflow_coordinator/execution_boundary.py#L185)).
 
 That control is the point. Every pre-existing category requires a fully
 canonical real path, which is exactly what makes its string-level checks
@@ -233,7 +233,7 @@ mechanism or state is added.
 `make test` runs these cases on any host where the suite runs at all.
 
 - `test_provider_executable_symlink_entry_is_runnable_inside_the_view`
-  ([L531–L533](../../tests/integration/test_execution_boundary_bwrap.py#L531))
+  ([L531–L533](../../../../../../tests/integration/test_execution_boundary_bwrap.py#L531))
   asserts both `result.returncode == 0` and `result.stdout == b''` for
   `sh -c 'cat <sibling> 2>/dev/null; [ -d <install> ] && echo present'`. The
   script's status is the status of the trailing `&&` list, so the two
@@ -242,11 +242,11 @@ mechanism or state is added.
   `stdout=b'present\n'`; directory absent → `rc=1`, `stdout=b''`. Either way
   one assertion fails.
 - `test_provider_executable_directory_grant_exposes_its_whole_tree_read_only`
-  ([L559–L561](../../tests/integration/test_execution_boundary_bwrap.py#L559))
+  ([L559–L561](../../../../../../tests/integration/test_execution_boundary_bwrap.py#L559))
   asserts `b'exit:0' not in result.stdout` for `ls <parent-of-the-grant>`.
   `bwrap` materialises the directories it needs to carry a bind destination —
   a behaviour this module itself relies on and names at
-  [L1097–L1100](../../src/workflow_coordinator/execution_boundary.py#L1097)
+  [L1097–L1100](../../../../../../src/workflow_coordinator/execution_boundary.py#L1097)
   ("every directory bwrap materialised to carry a bind destination") — so the
   grant's parent exists in the view, `ls` exits 0, and the assertion fails.
 
@@ -267,9 +267,9 @@ trusted evidence.
 
 `_preflight_boundary` tests exact set membership,
 `Path(resolved_executable) not in reachable`
-([operator](../../src/workflow_coordinator/operator.py#L188)), while
+([operator](../../../../../../src/workflow_coordinator/operator.py#L188)), while
 `provider_executable_targets` returns only the entries, hops and final
-targets ([L614](../../src/workflow_coordinator/execution_boundary.py#L614)).
+targets ([L614](../../../../../../src/workflow_coordinator/execution_boundary.py#L614)).
 For a *directory* entry the whole subtree is genuinely bound read-only, and
 ch01 L75–L82 promises exactly that ("absolute host paths (files or
 directories) … Only the entry (and, for a directory, everything under it)
@@ -292,7 +292,7 @@ reachability-shaped statement the preflight is making.
 ### Non-blocking observations (H002)
 
 - `build_argv` re-walks each chain after `_revalidated()` has already walked
-  it ([L1084](../../src/workflow_coordinator/execution_boundary.py#L1084)),
+  it ([L1084](../../../../../../src/workflow_coordinator/execution_boundary.py#L1084)),
   and `provider_executable_targets` walks a third time from the raw grant.
   `ValidatedBoundary` therefore no longer determines the mount set for this
   one category, unlike every other. Carrying the walked chain (hops plus
@@ -325,7 +325,7 @@ reachability-shaped statement the preflight is making.
 - ch01 L70 breaks a line mid-hyphenation ("fourth designated external-" /
   "mount kind"), which AsciiDoc renders as "external- mount kind". The header
   comment at
-  [tests/integration/test_execution_boundary_bwrap.py#L502](../../tests/integration/test_execution_boundary_bwrap.py#L502)
+  [tests/integration/test_execution_boundary_bwrap.py#L502](../../../../../../tests/integration/test_execution_boundary_bwrap.py#L502)
   reads "both read-only, read-write (writable)", which does not describe the
   cases below it.
 
