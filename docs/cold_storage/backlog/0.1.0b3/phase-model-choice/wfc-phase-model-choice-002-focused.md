@@ -34,9 +34,9 @@ PROBE continuation launch intent: False
 
 **Path coverage audited independently, not taken from the Hop report.** The
 Front Door has exactly two engine spawn sites,
-[`_do_launch`](../../src/workflow_coordinator/frontdoor/lifecycle.py#L903) via
+[`_do_launch`](../../../../../src/workflow_coordinator/frontdoor/lifecycle.py#L903) via
 `_engine_argv` and
-[`_do_continuation_launch`](../../src/workflow_coordinator/frontdoor/lifecycle.py#L1195)
+[`_do_continuation_launch`](../../../../../src/workflow_coordinator/frontdoor/lifecycle.py#L1195)
 via `_continuation_engine_argv`; both now call `_pinned_configuration`. Tracing
 every route to them: a fresh launch checks at `_do_prelaunch`
 (`_envelope_adapter`) and `_do_verify`; a resume that re-enters a partially
@@ -49,7 +49,7 @@ nothing. `_do_probe`'s `subprocess.run` is the evidence-command probe, not a
 provider. No remaining route reaches a provider around the refusal.
 
 **Claims now match the code.** The migration section of
-[`ch03_running/01_preparation.adoc`](../operator_manual/ch03_running/01_preparation.adoc)
+[`ch03_running/01_preparation.adoc`](../../../../operator_manual/ch03_running/01_preparation.adoc)
 enumerates the covered commands, states the real operator consequence (a Run
 mid-flight at migration time is abandoned and salvaged with a successor, not
 continued) and states that the format number is checked in its own right rather
