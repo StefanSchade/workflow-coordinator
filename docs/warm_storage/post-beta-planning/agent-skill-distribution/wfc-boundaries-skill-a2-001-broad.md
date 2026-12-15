@@ -21,26 +21,26 @@ the worker's summary.
 
 - **The human above both levels; a record is not an approval.**
   `authority_source` is a plain `Consumer Request` text field
-  ([request parser](../../src/workflow_coordinator/frontdoor/request.py#L174))
+  ([request parser](../../../../src/workflow_coordinator/frontdoor/request.py#L174))
   and `--yes` is a confirmation callback whose refusal is the only decision it
   can express
-  ([authorize](../../src/workflow_coordinator/frontdoor/lifecycle.py#L346));
+  ([authorize](../../../../src/workflow_coordinator/frontdoor/lifecycle.py#L346));
   nothing verifies that a human spoke. The new wording claims no more than
   that, and agrees with the pre-existing `--yes` authority rule.
 - **A Hop cannot widen its own projected authority; the Coordinator commits.**
   The post-Hop control is `trusted_commit` with
   `allowed_paths=phase.authorized_scope`, and a result with no permitted intent
   falls through to `observe_hop` with the same bound
-  ([vertical](../../src/workflow_coordinator/vertical.py#L405)). The projection
+  ([vertical](../../../../src/workflow_coordinator/vertical.py#L405)). The projection
   of scope, actions, routes and Finding rights is per phase, as this
   invocation's own contract shows.
 - **Governance readable, never writable, with both real refusals.**
   Compilation refuses a Consumer Request scope path at or inside
   `governance_dir`, or at the guidance path
-  ([compile](../../src/workflow_coordinator/commissioning.py#L311)), and
+  ([compile](../../../../src/workflow_coordinator/commissioning.py#L311)), and
   admission refuses a phase whose `authorized_scope` overlaps
   `policy.governance_paths` in either direction
-  ([admission](../../src/workflow_coordinator/operator.py#L262)). Readability
+  ([admission](../../../../src/workflow_coordinator/operator.py#L262)). Readability
   was confirmed empirically: this Hop's checkout carries
   `.wfc/governance/wfc-boundaries-skill-a2-001/` (bundle, `policy.yaml`,
   `request.yaml`, `task.md`) and the guidance file, while this phase's
@@ -49,33 +49,33 @@ the worker's summary.
   consequence.** `verify_commission` re-reads the Request, the Consumer Config
   and every compiled byte with `_tree_text` at the Commission commit, plus the
   guidance both there and at its pinned `source_commit`
-  ([verify](../../src/workflow_coordinator/frontdoor/verify.py#L70)).
+  ([verify](../../../../src/workflow_coordinator/frontdoor/verify.py#L70)).
   Authorization, by contrast, reads the config from the working tree
   (`(repository / config_path).read_text()`), and `_do_commit` commits only the
   compiled bundle plus `request.yaml` under `target_dir`
-  ([commit](../../src/workflow_coordinator/frontdoor/lifecycle.py#L703)) — so an
+  ([commit](../../../../src/workflow_coordinator/frontdoor/lifecycle.py#L703)) — so an
   untracked or ignored config does pass authorization and then fails
   post-commit verification as `inconsistent`
-  ([classification](../../src/workflow_coordinator/frontdoor/lifecycle.py#L757)),
+  ([classification](../../../../src/workflow_coordinator/frontdoor/lifecycle.py#L757)),
   after the Commission commit. `wfc run --request` is a required plain
   filesystem path and `task` is inline in the request, so the statement that
   neither is the operator's to commit holds.
 - **Three stacked tool policies, and no accidental security guarantee.**
   `_system_view_args` unshares PID and starts a new session but no network
   namespace, and binds `/usr`, the `/bin` family and narrow `/etc` read-only
-  ([system view](../../src/workflow_coordinator/execution_boundary.py#L834));
+  ([system view](../../../../src/workflow_coordinator/execution_boundary.py#L834));
   the repository itself is bound `--ro-bind` with writable paths derived from
   the authorized scope alone
-  ([grant derivation](../../src/workflow_coordinator/execution_launcher.py#L497)),
+  ([grant derivation](../../../../src/workflow_coordinator/execution_launcher.py#L497)),
   and `.git` is masked. Coordinator evidence runs with `subprocess.Popen` on
   the host, never in the view
-  ([evidence runner](../../src/workflow_coordinator/evidence.py#L329)), so "a
+  ([evidence runner](../../../../src/workflow_coordinator/evidence.py#L329)), so "a
   gate passing there proves nothing about a Hop's view" is exact. No
   isolation overclaim appears anywhere in the four files (checked for *fully
   isolated*, *complete isolation*, *guarantees isolation*, *cannot escape*).
 - **Executable visibility grants nothing else.** `_preflight_boundary` checks
   only that the *provider* executable resolves under a view-visible root
-  ([preflight](../../src/workflow_coordinator/operator.py#L162)); every other
+  ([preflight](../../../../src/workflow_coordinator/operator.py#L162)); every other
   need is a separate grant or host fact. The `npm init` sentence stays an
   illustration: no `--bind`, `--ro-bind`, `node_modules` or mount instruction
   appears in the section, and it defers to the existing *Dependency discovery*
@@ -87,16 +87,16 @@ the worker's summary.
 - **Stable boundary versus per-Commission grant; no resources DSL.**
   `boundary:` (default `direct`) and `checkout_preparation_hook:` are Consumer
   Config keys
-  ([config](../../src/workflow_coordinator/frontdoor/config.py#L89)) that
+  ([config](../../../../src/workflow_coordinator/frontdoor/config.py#L89)) that
   `verify_commission` re-reads from the Commission commit, so they change only
   by a committed change; `--execution-override` admits only
   `adapter`/`model`/`reasoning` per role
-  ([overrides](../../src/workflow_coordinator/frontdoor/config.py#L145)), so a
+  ([overrides](../../../../src/workflow_coordinator/frontdoor/config.py#L145)), so a
   run cannot select a boundary. No declarative resources or mounts surface
   exists.
 - **Optional qualification Commission.** `simple@v1` is a real supported
   single-Worker program
-  ([programs](../../src/workflow_coordinator/frontdoor/request.py#L24)), and
+  ([programs](../../../../src/workflow_coordinator/frontdoor/request.py#L24)), and
   nothing in compilation or admission requires a prior qualification Run. The
   text recommends and never requires it, and says plainly that it qualifies
   only what it tried.
