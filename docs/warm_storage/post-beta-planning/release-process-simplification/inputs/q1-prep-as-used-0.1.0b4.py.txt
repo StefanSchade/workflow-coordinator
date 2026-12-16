@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+"""Prepare one Q1 smoke Run for 0.1.0b4 (worktree, config, guidance, task, request, plan). Usage: prep.py A|B"""
+import sys, os, subprocess, yaml, re
+from pathlib import Path
+V = sys.argv[1]
+B = Path.home() / "repos/spreadsheet-handling"; Q = Path.home() / "wfc-q1/b4"; WFC = str(Q / "venv/bin/wfc")
+P = dict(
+ A=dict(host="Claude", low="claude", wt="core-q1a-b4", br="wfc/q1a-b4", cid="wfc-q1a-b4-consumer-smoke-claude-001", wi="WI-WFC-Q1A-B4-CONSUMER-SMOKE-CLAUDE-001",
+        adapter="claude_cli", worker=("claude-haiku-5-5","medium"), reviewer=("claude-sonnet-5","high")),
+ B=dict(host="Codex", low="codex", wt="core-q1b-b4", br="wfc/q1b-b4", cid="wfc-q1b-b4-consumer-smoke-codex-001", wi="WI-WFC-Q1B-B4-CONSUMER-SMOKE-CODEX-001",
+        adapter="codex_cli", worker=("gpt-6.2-sol","medium"), reviewer=("gpt-6.1-terra","high")))[V]
+base = f"docs/cold_storage/wfc_smoke_{P['low']}_0_1_0b4"
+target, broad, focused = base + ".adoc", base + "_broad_review.adoc", base + "_focused_review.adoc"
+title = f"= WFC Consumer Smoke {P['host']} 0.1.0b4"
+wt = B / P["wt"]; out = Q / f"q1{V.lower()}"; out.mkdir(exist_ok=True)
+def run(*a, **k): 
+    r = subprocess.run(a, capture_output=True, text=True, **k); 
+    if r.returncode: print("FAILED:", a, r.stdout[-600:], r.stderr[-600:]); sys.exit(1)
+    return r.stdout
+if not wt.exists():
+    run("git", "-C", str(B/"core"), "worktree", "add", "-q", "-b", P["br"], str(wt), "main")
+base_commit = run("git", "-C", str(wt), "rev-parse", "HEAD").strip(); (out/"base.txt").write_text(base_commit + "\n")
+run(WFC, "init", "--repository", str(wt), "--scope-ceiling", target, "--scope-ceiling", broad, "--scope-ceiling", focused,
+    "--max-autonomous-hops", "8", "--config-path", ".wfc/config-q1-b4.yaml", "--evidence-repository", str(B/"wfc-q1-b4-evidence"))
+cfgp = wt / ".wfc/config-q1-b4.yaml"; cfg = yaml.safe_load(cfgp.read_text())
+cfg["default_execution"] = {"adapter": P["adapter"], "model": P["worker"][0], "reasoning": P["worker"][1]}
+cfg["phase_execution"] = {ph: {"adapter": P["adapter"], "model": P["reviewer"][0], "reasoning": P["reviewer"][1]} for ph in ("broad_review", "focused_review")}
+cfgp.write_text(yaml.safe_dump(cfg, sort_keys=False))
+pol = wt / ".wfc/governance/repository-policy.md"; pol.parent.mkdir(parents=True, exist_ok=True)
+pol.write_text("Keep changes small, scoped, and reviewed before they land.\n")
+run("git", "-C", str(wt), "add", ".wfc/config-q1-b4.yaml", ".wfc/governance/repository-policy.md")
+run("git", "-C", str(wt), "-c", "user.name=Level-1 operator", "-c", "user.email=operator@example.invalid", "commit", "-q", "-m",
+    f"chore(q1): wfc consumer configuration and guidance for the Q1-{V} smoke qualification (0.1.0b4)")
+gc = run("git", "-C", str(wt), "log", "-1", "--format=%H", "--", ".wfc/governance/repository-policy.md").strip()
+check = (f'from pathlib import Path; p = Path("{target}"); assert not p.exists() or (p.is_file() and not p.is_symlink() and '
+         f'p.read_text(encoding="utf-8").splitlines()[:1] == ["{title}"])')
+body = (f"Create the single new AsciiDoc file {target}. Its first line must be exactly `{title}` (a level-0 title). Below it add one short "
+        f"paragraph (one or two sentences) stating that the file was created by a WFC consumer smoke qualification run for release 0.1.0b4. "
+        f"Create no other file and change no existing file; the review artifacts named in the Commission are written by the independent "
+        f"reviewer, never by you. The check command passes on the clean repository (file absent) and, once the file exists, verifies that it "
+        f"is a regular file, not a symlink, whose first line is the exact title.")
+acc = (f"{target} exists as a regular file, is not a symlink, and its first line is exactly `{title}`; the task-check passes; no file other "
+       f"than the target and the two reviewer-written review artifacts was changed; the independent review accepted.")
+wh = "No change to any file other than the target file and the review artifacts; no network or provider configuration change; no push, tag or external action."
+esc = "Stop and ask on any ambiguity."
+auth = (f"Maintainer statement of 2026-12-16 (Beta-4 release decisions, point 2): execute the G7 consumer smoke qualification Q1-{V} for 0.1.0b4 on the hosted release artifact "
+        f"(Actions run 49853262813, commit 16c33576) per the release runbook; technical consumer-capability smoke only, not a bugfix qualification.")
+pw = "Bounded worker: create exactly the requested file, nothing else."
+pr = "Independent reviewer: verify the file, the scope and the check by your own execution; write the review artifacts; report material defects only."
+(out/"task.md").write_text(f"# Consumer smoke qualification ({P['host']} adapter): one new AsciiDoc leaf\n\n{body}\n\n## Acceptance\n\n{acc}\n\n## Withheld authority\n\n{wh}\n\n## Default escalation\n\n{esc}\n")
+req = {"schema_version": 1, "commission_id": P["cid"], "work_item_id": P["wi"], "authority_source": auth, "program": {"id": "robust", "revision": "v1"},
+       "task": {"title": f"Consumer smoke qualification ({P['host']} adapter): one new AsciiDoc leaf", "body": body, "acceptance": acc, "withheld_authority": wh, "escalation_default": esc},
+       "scope": [target, broad, focused], "personas": {"worker": pw, "independent_reviewer": pr},
+       "evidence": {"argv": ["python3", "-c", check], "timeout_seconds": 300}, "max_autonomous_hops": 6,
+       "durable_artifacts": {"broad_review": [broad], "focused_review": [focused]},
+       "guidance": {"path": ".wfc/governance/repository-policy.md", "source_commit": gc}}
+(out/"request.yaml").write_text(yaml.safe_dump(req, sort_keys=False, width=200, allow_unicode=True))
+plan = subprocess.run([WFC, "plan", str(out/"task.md"), "--repository", str(wt), "--config", ".wfc/config-q1-b4.yaml", "--scope", target, "--scope", broad, "--scope", focused,
+    "--commission-id", P["cid"], "--work-item-id", P["wi"], "--authority-source", auth, "--program", "robust@v1",
+    "--persona", f"worker={pw}", "--persona", f"independent_reviewer={pr}", "--evidence-argv=python3", "--evidence-argv=-c", f"--evidence-argv={check}",
+    "--evidence-timeout", "300", "--max-autonomous-hops", "6", "--durable-artifact", f"broad_review={broad}", "--durable-artifact", f"focused_review={focused}",
+    "--guidance-path", ".wfc/governance/repository-policy.md", "--guidance-commit", gc], capture_output=True, text=True)
+(out/"plan.txt").write_text(plan.stdout + plan.stderr)
+chk = subprocess.run(["python3", "-c", check], cwd=wt); 
+print("base", base_commit[:10], "guidance", gc[:10], "plan rc", plan.returncode, "baseline check rc", chk.returncode)
+print(plan.stdout[:1500])

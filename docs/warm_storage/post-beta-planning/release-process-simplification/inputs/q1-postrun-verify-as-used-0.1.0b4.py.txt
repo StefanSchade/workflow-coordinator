@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""Read-only post-run verification for a Q1 consumer smoke Run (outside the WFC task-check).
+
+Reads Git state, the archived Evidence and (optionally) `wfc status`; writes nothing, mutates no
+Git or Run artifact.  Exit 0 only if every check passes.  A successful baseline probe or a green
+task-check alone never passes this script: the target file must exist and sit in an accepted commit.
+
+  q1_postrun_verify.py --worktree W --evidence E --target docs/..adoc --title '= ...' \
+      --base <commit before the Commission commit> --commission-id ID --run-id RUN-.. \
+      [--allow PATH ...] [--no-status]
+"""
+import argparse, json, subprocess, sys
+from pathlib import Path
+
+def git(repo, *a):
+    r = subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True)
+    return r.returncode, r.stdout.strip(), r.stderr.strip()
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--worktree", required=True); ap.add_argument("--evidence", required=True)
+    ap.add_argument("--target", required=True); ap.add_argument("--title", required=True)
+    ap.add_argument("--base", required=True); ap.add_argument("--commission-id", required=True)
+    ap.add_argument("--run-id", required=True); ap.add_argument("--allow", action="append", default=[])
+    ap.add_argument("--no-status", action="store_true"); ap.add_argument("--head", default="HEAD")
+    ap.add_argument("--wfc", default="wfc")
+    a = ap.parse_args()
+    wt, ev = Path(a.worktree), Path(a.evidence)
+    results = []
+    def check(name, ok, detail=""):
+        results.append(ok); print(f"[{'PASS' if ok else 'FAIL'}] {name}" + (f" -- {detail}" if detail else ""))
+    # 1 terminal state
+    if a.no_status:
+        print("[SKIP] wfc status (disabled by --no-status; use only for self-tests)")
+    else:
+        r = subprocess.run([a.wfc, "status", "--repository", str(wt)], capture_output=True, text=True)
+        out = r.stdout
+        check("1a status classification completed", "CLASSIFICATION: completed" in out, out.splitlines()[0] if out else r.stderr[:80])
+        check("1b run status completed and run id matches", "RUN STATUS: completed" in out and a.run_id in out)
+    # 2 regular file, not symlink
+    p = wt / a.target
+    check("2 target is a regular file, not a symlink", p.is_file() and not p.is_symlink(), str(p))
+    rc, tree, _ = git(wt, "ls-tree", a.head, "--", a.target)
+    check("2b target is a regular blob (mode 100644/100755) in HEAD", tree.split()[:1] in (["100644"], ["100755"]), tree[:30])
+    # 3 exact first line
+    first = p.read_text(encoding="utf-8").splitlines()[:1] if p.is_file() else None
+    check("3 first line equals the expected title exactly", first == [a.title], repr(first))
+    # 4 file introduced by exactly one commit that is reachable from HEAD
+    rc, adds, _ = git(wt, "log", "--diff-filter=A", "--format=%H", f"{a.base}..{a.head}", "--", a.target)
+    commits = adds.split()
+    check("4 the new file is added by exactly one commit after the base", len(commits) == 1, f"{len(commits)} commit(s) {commits[:1]}")
+    # 5 nothing outside scope
+    rc, names, _ = git(wt, "diff", "--name-only", f"{a.base}..{a.head}")
+    changed = set(names.splitlines())
+    allowed = {a.target, *a.allow}
+    stem = a.target.rsplit(".", 1)[0]
+    extra = {c for c in changed if c not in allowed and not c.startswith(f".wfc/governance/{a.commission_id}/")
+             and not c.startswith(stem + "_") }
+    check("5 only the target, its review artifacts and the Commission directory changed", not extra, f"{len(extra)} unexpected, first: {sorted(extra)[:3]}" if extra else f"{len(changed)} changed path(s)")
+    check("5b the target is among the changed paths", a.target in changed)
+    # 6 evidence archive
+    dirs = [d for d in (ev / "archive").rglob("*") if d.is_dir() and a.run_id[4:] in d.name]
+    if len(dirs) != 1:
+        check("6 exactly one archive directory for the Run", False, f"{len(dirs)} found"); 
+    else:
+        d = dirs[0]
+        man = d / "manifest.json"; aud = d / "audit.json"
+        check("6a manifest.json and audit.json exist", man.is_file() and aud.is_file(), d.name)
+        if man.is_file():
+            f = json.loads(man.read_text())["facts"]
+            check("6b manifest facts: run id, status completed", f.get("run_id") == a.run_id and f.get("run_status") == "completed", f"{f.get('run_id')} {f.get('run_status')}")
+            hops = f.get("hops") or []
+            check("6c recorded hops match hops used", len(hops) == f.get("hop_used"), f"{len(hops)}/{f.get('hop_used')}")
+        if aud.is_file():
+            ad = json.loads(aud.read_text())
+            check("6d audit anomaly_count is 0", ad.get("anomaly_count") == 0, str(ad.get("anomaly_count")))
+        rj = list(d.rglob("run.json"))
+        if rj:
+            run = json.loads(rj[0].read_text())
+            hs = run.get("hops", [])
+            rev = [h for h in hs if h.get("role") == "independent_reviewer"]
+            check("6e last independent-reviewer Hop took the accept route and completed", bool(rev) and rev[-1].get("applied_route") == "accept" and rev[-1].get("outcome") == "completed")
+            check("6f no open Findings", all(x.get("state") in ("resolved", "closed", "withdrawn") for x in (run.get("findings") or [])), str(len(run.get("findings") or [])))
+        rc, lg, _ = git(ev, "log", "--oneline", "-1", "--", str(d.relative_to(ev)))
+        check("6g the archive is committed in the Evidence repository", bool(lg), lg)
+    print("RESULT:", "ALL PASS" if all(results) else "FAILURES")
+    sys.exit(0 if all(results) else 1)
+main()
