@@ -4,7 +4,7 @@
 
 Maturity:: planning package (`WI-KS-PLAN-001`); comparison of alternatives, nothing decided
 Authority:: informative; non-authorizing
-Updated:: 2026-12-14, base `9dc427ec`
+Updated:: 2026-12-14, base `9dc427ec`; revised 2026-12-16, base `d814a3b2` (link:revision-2026-12-16.adoc[revision record]): each direction the maintainer decided carries a dated note; the comparisons themselves are kept as the reasoning behind the decisions
 Owns:: The comparison of the relevant alternatives: existing mechanisms, products and simpler approaches; data storage; retrieval; embedding and models; application architecture; language and stack including suitability for LLM-assisted development; user interface; deployment. Each section ends with the direction the comparison supports; the coherent recommendation is link:reference-architecture.adoc[the reference architecture]. Markers as in link:knowledge-service-plan.adoc#markers[the entry document].
 
 [[reading]]
@@ -217,6 +217,19 @@ higher (link:maintainer-decisions.adoc#ks-md-3[KS-MD-3]). V3 and V4 are not
 recommended for the MVP and have a named trigger: a measured quality or
 latency deficit that the single store cannot close.
 
+_Decided (2026-12-16): V1 with PostgreSQL (*[D: KS-MD-3]*) and its built-in
+full-text search as the lexical implementation (*[D: KS-MD-4]*);
+persistence and retrieval behind application or domain ports; no generic
+database abstraction framework; no separate vector database without
+demonstrated need. Superseded: V2 as the fallback, and safeguard 2 as a
+choice between lexical variants -- EX-2 now qualifies the built-in search
+on the real corpus, and a BM25 extension, an embedded index (V2's module)
+or a search service (V4) is reconsidered only on measured deficiencies.
+Safeguard 1 stays as the lexical retrieval port. *[A]* A port is not a
+generic abstraction: it names the operations the domain needs (index a
+unit, query with filters, return ranked identifiers), with PostgreSQL as
+its one implementation._
+
 [[storage-derived]]
 === Derived representations
 
@@ -295,12 +308,12 @@ design separates three roles:
 |Semantic search with embeddings
 |Paraphrased and conceptual questions (KS-S6, KS-S8), cross-language matching with a multilingual model *[U: UK-13]*.
 |Exact identifiers and rare terms; always returns neighbours, relevant or not; opaque; depends on a model that will be replaced.
-|Conditional: adopted where EX-3 shows a gain on the open-question classes.
+|Conditional: adopted where EX-3 shows a gain on the open-question classes. _Superseded (2026-12-16, *[D: KS-MD-5]*): part of the initial retrieval capability; EX-3 chooses model and configuration and shows where it helps._
 
 |Hybrid search (lexical and semantic rankings fused)
 |Combines both; rank fusion is simple and needs no score calibration *[U: UK-17]*.
 |Two indexes to maintain; fusion can dilute a clear lexical winner.
-|The expected end state *if* semantic search is adopted; measured, not presumed.
+|The expected end state *if* semantic search is adopted; measured, not presumed. _Superseded (2026-12-16, *[D: KS-MD-5]*): planned from the start; the fusion method and when to use it are measured (EX-11, link:maintainer-decisions.adoc#ks-q-12[KS-Q-12])._
 
 |Hierarchical search (documents, then sections, then chunks)
 |KS-S6, KS-S8, KS-S13; keeps answers small.
@@ -400,6 +413,20 @@ the batch on another machine; the first saves a container. The choice is
 link:maintainer-decisions.adoc#ks-md-6[KS-MD-6] and can be changed later
 without touching the data model.
 
+_Decided (2026-12-16, *[D: KS-MD-6]*): local embeddings, CPU-first; models
+and runtime configurations selected empirically; no generative language
+model in the service; an *embedding port* permits local model execution or
+a separately deployed embedding service; compatible, versioned embedding
+sets across ingestion and retrieval
+(link:domain-model.adoc#embedding-sets[embedding sets]). Which of the two
+realizations is used remains an implementation choice by measurement
+(EX-3). "External embedding services" in the table above stay what they
+were: possible behind the port, not planned, and subject to the
+maintainer's assessment of sending text off the host; a separately
+deployed service in the decision's sense is operated by the operator and is
+part of the instance's trust zone
+(link:deployment-and-isolation.adoc#inventory[inventory])._
+
 [[application]]
 == Application architecture
 
@@ -446,6 +473,23 @@ another module's tables:
 
 No generic workflow engine for ingestion (brief 6): a job is a row, a step
 is a function with a recorded version, the order of steps is code.
+
+_Decided and extended (2026-12-16, *[D: KS-MD-2]*): Python and a pragmatic
+modular monolith; explicit typed domain concepts; a clearly defined trusted
+ingress; strict boundary validation; strict type checking; architecture
+tests and appropriate quality gates; ports and adapters; explicit
+authorization boundaries; one coherent code base with independently
+deployable entry points for ingestion, retrieval and, where useful, the
+human web interface; simple local operation. *[N]* AV2 is refined
+accordingly: the serving process becomes `retrieve` and `web`, separated
+by privilege (link:deployment-and-isolation.adoc#privileges[privileges]).
+The seven modules stay; the *interfaces* module is split by entry point,
+not by a new layer. Architecture tests make the module rule above
+("no access to another module's tables") and the direction of
+dependencies a gate. Ports exist where the decision names them: for
+persistence and retrieval (KS-MD-3), for embedding (KS-MD-6) and, later,
+for outbound delivery (link:future-capabilities.adoc#delivery[future
+capabilities])._
 
 [[stack]]
 == Language and stack
@@ -556,6 +600,14 @@ vertical slice in two stacks under WFC, compared by Hops, correction loops
 and defect findings. It is offered for the case that the maintainer doubts
 the direction; it is not a precondition, and it is not run here.
 
+_Decided (2026-12-16, *[D: KS-MD-2]*): Python. No Rust or Kotlin
+technology exploration in this project; EX-6 is withdrawn. The
+compensations above become the decision's gates (strict type checking,
+strict boundary validation, architecture tests and appropriate quality
+gates). The table and the assessment stay as the reasoning that preceded
+the decision; their *[U]* markers are unchanged, since the decision does
+not verify them._
+
 [[ui]]
 === The human interface
 
@@ -580,6 +632,7 @@ the direction; it is not a precondition, and it is not run here.
 when a P3 feature demonstrably needs it. The full-stack alternative is
 named in link:maintainer-decisions.adoc#ks-md-12[KS-MD-12] because it would
 shorten P1 at the cost of a different stack.
+_Decided (2026-12-16, *[D: KS-MD-12]*): server-rendered web interface._
 
 [[deployment]]
 == Deployment variants
@@ -616,6 +669,14 @@ D1 prevents either later, because all processes are containers configured
 by environment and all state is in two named places (database, pool).
 Detail: link:reference-architecture.adoc#deployment[reference architecture].
 
+_Decided and extended (2026-12-16, *[D: KS-MD-10]*): Proxmox on NAS-03,
+local containers, PostgreSQL on NVMe, originals on bulk storage; later
+placement of retrieval on a Kubernetes cluster (D5 for retrieval only) and
+of ingestion workers on other nodes (D4) stays possible; no Kubernetes
+dependency in the MVP. Whether the containers run inside D1's virtual
+machine or as D2's system containers is open
+(link:maintainer-decisions.adoc#ks-q-11[KS-Q-11]); D1 stays the proposal._
+
 [[synthesis]]
 == What the exploration supports
 
@@ -644,3 +705,12 @@ Detail: link:reference-architecture.adoc#deployment[reference architecture].
 |Deployment
 |One virtual machine with containers on NAS-03.
 |===
+
+_Since 2026-12-16 every row is decided in its direction (KS-MD-2 to
+KS-MD-6, KS-MD-10, KS-MD-12), with these changes: retrieval is lexical,
+semantic and hybrid from the start (KS-MD-5); the application has
+independently deployable entry points for ingestion, retrieval and the web
+interface (KS-MD-2); the stack is Python (KS-MD-2); the deployment uses
+local containers on Proxmox, with the virtual machine an open detail
+(KS-MD-10). The list of decisions and what stays an implementation choice
+is in link:revision-2026-12-16.adoc#classification[the revision record]._

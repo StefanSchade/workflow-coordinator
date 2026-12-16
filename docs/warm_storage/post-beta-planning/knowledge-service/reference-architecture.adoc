@@ -4,7 +4,7 @@
 
 Maturity:: planning package (`WI-KS-PLAN-001`); a recommendation, nothing decided
 Authority:: informative; non-authorizing. No product, framework, version, sizing or configuration is fixed here.
-Updated:: 2026-12-14, base `9dc427ec`
+Updated:: 2026-12-14, base `9dc427ec`; revised 2026-12-16, base `d814a3b2` (link:revision-2026-12-16.adoc[revision record]): decided rows marked *[D]*; entry points separated by privilege; deployment on the stated NAS-03 hardware; backup classes and the application-level backup and restore prerequisites
 Owns:: The coherent recommendation that follows from link:architecture-exploration.adoc[the exploration]: the MVP stack, the deployable reference architecture for Proxmox on NAS-03 with the placement of each kind of state, the ingestion and query flows, and the operations concept for the homelab, with backup handled as the assumption of supplement S2. Markers as in link:knowledge-service-plan.adoc#markers[the entry document].
 
 [[recommendation]]
@@ -12,6 +12,9 @@ Owns:: The coherent recommendation that follows from link:architecture-explorati
 
 Everything in this section is *[N]*; each row names the decision that the
 maintainer would take and the experiment that could change it.
+_Since 2026-12-16 the maintainer has taken these decisions; the table
+below the original one states, row by row, what is now decided and what
+remains an implementation choice subject to qualification._
 
 [cols="2,4,2",options="header"]
 |===
@@ -58,6 +61,58 @@ maintainer would take and the experiment that could change it.
 |link:qualification-strategy.adoc[qualification]
 |===
 
+[[recommendation-2026-12-16]]
+=== The same rows after the decisions of 2026-12-16
+
+[cols="2,3,3",options="header"]
+|===
+|Area |Decided (*[D]*) |Remains an implementation choice (*[N]*), subject to qualification
+
+|Product shape
+|Own repository, WFC consumer (KS-MD-1).
+|--
+
+|Application architecture
+|Pragmatic modular monolith, one code base; independently deployable entry points for ingestion, retrieval and, where useful, the web interface; ports and adapters; explicit authorization boundaries; architecture tests and quality gates; simple local operation (KS-MD-2).
+|The entry points `retrieve`, `web`, `ingest` and the command `migrate`, separated by privilege (<<components-2026-12-16>>); the module cut of link:architecture-exploration.adoc#application[the exploration].
+
+|Language and frameworks
+|Python; strict type checking and boundary validation (KS-MD-2); server-rendered web interface (KS-MD-12).
+|The web framework, data-access layer, MCP kit and template engine remain candidates *[U: UK-23]*, *[U: UK-19]*. _Superseded:_ EX-6, the comparison with a statically typed stack, is withdrawn (no Rust or Kotlin exploration).
+
+|Data storage
+|PostgreSQL; persistence and retrieval behind ports; no generic database abstraction; no separate vector database without demonstrated need (KS-MD-3). Content-addressed canonical library of originals (KS-MD-7).
+|Vector storage inside PostgreSQL through an extension (candidate: pgvector, *[U: UK-8]*); the schema; the placement of catalogue and derived data in separate parts.
+
+|Retrieval
+|PostgreSQL full-text search as the lexical implementation (KS-MD-4); lexical, semantic and hybrid retrieval in the initial capability, lexical as the baseline (KS-MD-5). _Supersedes_ "semantic and hybrid search only after a measured gain" above.
+|Fusion method and default strategy per task class (link:maintainer-decisions.adoc#ks-q-12[KS-Q-12], EX-3, EX-11); whether an approximate vector index is needed (EX-3).
+
+|Embedding
+|Local, CPU-first; no generative model in the service; an embedding port for in-process execution or a separately deployed embedding service; compatible, versioned embedding sets (KS-MD-6).
+|Model, chunking and runtime form, chosen by measurement on NAS-03 (EX-3, *[U: UK-13]*, *[U: UK-14]*, *[U: UK-15]*).
+
+|Interfaces
+|--
+|Unchanged; access by static tokens with permission classes is decided (KS-MD-24).
+
+|Deployment
+|Proxmox on NAS-03, local containers, PostgreSQL on NVMe, originals on bulk storage, the stated hardware; later placement on other nodes possible; no Kubernetes dependency (KS-MD-10). Backup classes and application-level prerequisites (KS-MD-11).
+|Virtual machine or system containers (link:maintainer-decisions.adoc#ks-q-11[KS-Q-11]); sizes (EX-9); the backup prerequisites' form (<<backup-2026-12-16>>).
+
+|Isolation
+|Distinct database identities per deployment (KS-MD-24); *[C3]* the directions of link:deployment-and-isolation.adoc[deployment and isolation].
+|Roles per entry point; one database per instance; row-level security only as a later candidate (EX-12).
+
+|MVP increments
+|Early productive use through host-side sessions; generic MCP in parallel (KS-MD-23).
+|The revised order of link:implementation-plan.adoc[the plan].
+
+|Qualification
+|Two levels: synthetic or permitted documents in the repository; a representative private subset outside Git; the maintainer involved (KS-MD-14).
+|Counts, thresholds and the question set (link:qualification-strategy.adoc[qualification]).
+|===
+
 *[A]* Why this is coherent and not a list. One fact drives every row: the
 corpus is small (link:sizing-and-estimates.adoc#corpus[sizing]) and the
 operator is one person. So every choice minimizes the number of things that
@@ -69,9 +124,21 @@ storage; the interfaces follow the two accesses; the increments follow the
 dependency from originals to structure to retrieval; and the qualification
 is the mechanism that decides the two questions deliberately left open
 (lexical variant, semantic search).
+_Superseded in part (2026-12-16): the maintainer decided both questions
+(KS-MD-4, KS-MD-5); the qualification now establishes the quality of the
+decided implementations and the search strategies. The line of reasoning
+-- a small corpus and one operator -- still carries the private instance;
+the isolation of further instances adds deployment properties, not
+components (link:deployment-and-isolation.adoc#compare[isolation
+variants])._
 
 [[components]]
 == Components
+
+_Superseded in part (2026-12-16): the single service process below is
+split into entry points separated by privilege, following *[D: KS-MD-2]*
+and *[C3]*; the diagram and table are kept as the state of 2026-12-14, and
+<<components-2026-12-16>> shows the revised form._
 
 ----
  browser            host-side agent             WFC Hop (Worker, Reviewer)
@@ -134,6 +201,86 @@ no separate vector database, no identity provider, no reverse-proxy
 requirement of its own (an existing homelab proxy can sit in front), no
 language model.
 
+[[components-2026-12-16]]
+=== Components after the revision of 2026-12-16
+
+*[D: KS-MD-2]* One code base with independently deployable entry points
+for ingestion, retrieval and, where useful, the human web interface.
+*[C3]* Retrieval without original files; ingestion and administration
+separate from retrieval. *[N]* The service process becomes two entry
+points, and each process gets its own database identity
+(link:deployment-and-isolation.adoc#privileges[privileges]):
+
+----
+ browser             host-side agent           WFC Hop (Worker, Reviewer)
+    |                     |                              |
+    | HTTP                | MCP over HTTP                | MCP (stdio, in view)
+    |                     |                              v
+    |                     |                    WFC bridge (per invocation,
+    |                     |                    host side, call log)
+    |                     |                              | MCP over HTTP
+    v                     v                              v
+ +----------------+    +---------------------------------------+
+ | web            |    | retrieve                              |
+ | pages, fixes,  |    | MCP and REST retrieval; read-only     |
+ | job requests,  |    | role; no file mounts                  |
+ | downloads      |    +---------------------------------------+
+ +----------------+          |                       |
+   | ro      | curate role   | retrieve role         | query texts
+   v         v               v                       v
+ +-----------+  +--------------------------+  +-------------------+
+ | originals |  | PostgreSQL               |  | embedding port    |
+ | library   |  |  curated catalogue       |  | (in-process, or a |
+ | (content- |  |  derived: sections,      |  | separately        |
+ | addressed)|  |  chunks, FTS, vectors    |  | deployed service) |
+ +-----------+  +--------------------------+  +-------------------+
+      ^ rw                ^ ingest role                ^ chunk texts
+      |                   |                            |
+ +----+-------------------+----------------------------+----+
+ | ingest: jobs, extraction, chunking, indexing, embedding;  |
+ | the legacy library mounted read-only                      |
+ +-----------------------------------------------------------+
+----
+
+[cols="2,4,2",options="header"]
+|===
+|Component |Responsibility |State it owns
+
+|`retrieve`
+|The agent operations over MCP and their REST resources; reads only the database; embeds query texts through the embedding port. Holds no file mount.
+|none (stateless)
+
+|`web`
+|The server-rendered human interface (*[D: KS-MD-12]*), catalogue corrections, job requests and status, downloads of originals (read-only mount). Not exposed publicly in any instance.
+|none (stateless)
+
+|`ingest`
+|As the ingestion process above; additionally the import of the legacy library (read-only) with acquisition records and the completeness report (link:domain-model.adoc#migration[migration]).
+|none of its own; all progress is in processing records
+
+|`migrate` (command)
+|Creates and migrates the schema and the roles of the instance; the only user of the owner role.
+|--
+
+|Database (PostgreSQL, *[D: KS-MD-3]*)
+|As above; full-text search is the lexical index (*[D: KS-MD-4]*); vectors of the active embedding set (*[D: KS-MD-5]*).
+|the database files, on NVMe (*[D: KS-MD-10]*)
+
+|Originals library
+|The canonical content-addressed library (*[D: KS-MD-7]*).
+|the pool directory, on bulk storage (*[D: KS-MD-10]*)
+
+|Embedding port
+|Embeds texts for `ingest` and query texts for `retrieve` with the active set's model; in-process or a separately deployed embedding service (*[D: KS-MD-6]*); reports its model identity (link:domain-model.adoc#embedding-sets[compatibility]).
+|model files; reproducible by download
+|===
+
+*[A]* What stays absent is unchanged: no broker, no cache, no object
+store, no search cluster, no separate vector database, no identity
+provider, no generative model. The revision adds one container and the
+database roles, and no module: all entry points import the same modules
+(link:architecture-exploration.adoc#application[exploration]).
+
 [[ingestion]]
 == The ingestion flow
 
@@ -152,6 +299,10 @@ language model.
 . Load sections and chunks; switch the document to them in one
   transaction; index lexically.
 . If an embedding set is active for the collection: embed the new chunks.
+  _Since 2026-12-16 (*[D: KS-MD-5]*, *[D: KS-MD-6]*): an active set
+  exists from the initial retrieval capability on, one per instance
+  (link:domain-model.adoc#embedding-sets[embedding sets]); new chunks are
+  embedded with its model through the embedding port._
 . Each step writes its processing record; the job's counters are the sum.
 
 A crash at any point leaves originals complete or absent (copy, verify,
@@ -174,6 +325,9 @@ No step calls a language model. A semantic query needs one embedding of
 the query text; if the embedding runtime is unavailable, the operation
 *says so and falls back to lexical only if the caller allowed it*, never
 silently (KS-R11, KS-R12).
+_Since 2026-12-16 the query flow runs in `retrieve` and reads only the
+database; the same rule applies when the embedding port reports a model
+that does not match the active set (KS-R25)._
 
 [[deployment]]
 == Deployable reference architecture for Proxmox on NAS-03
@@ -183,6 +337,17 @@ storage for data-intensive services and databases, not equal in trust to
 NAS-02. *[U: UK-25]* Processor and memory of the machine are not stated in
 the brief; the sizing below is a proposal to be checked against the real
 machine.
+
+_Since 2026-12-16 (*[D: KS-MD-10]*): Proxmox on NAS-03; local containers;
+PostgreSQL on NVMe storage; original documents on bulk storage. NAS-03 is a
+standard Minisforum N5, not the N5 Pro: Ryzen 7 255, 64 GB DDR5 RAM, 4 TB
+NVMe for databases, 1 TB NVMe for the system and virtual machines. The
+processor and memory are therefore stated, which settles that part of
+UK-25; how fast the processor embeds, extracts and answers stays
+unmeasured (*[U: UK-15]*, link:unverified-knowledge-and-experiments.adoc#ex-9[EX-9]).
+*[A]* Not stated, and not assumed here: which devices form the "bulk
+storage", and whether they are the five 4 TB disks of the brief
+(link:revision-2026-12-16.adoc#inconsistencies[revision record, I-6])._
 
 [[deployment-unit]]
 === The unit
@@ -218,6 +383,28 @@ and a bulk volume for originals and derived files of about 200 GB. All four
 numbers have generous headroom over the estimates and are small against the
 host; they are a starting point, not a requirement.
 
+_Revised (2026-12-16), still *[N]* and *[E]*:_
+
+* _Containers: `retrieve` (the published port for agents), `web`
+  (published only on the internal network), `ingest` (no port),
+  `database`, and `embedder` only if the embedding runtime is a separate
+  service; the earlier `service` container is split into `retrieve` and
+  `web` (<<components-2026-12-16>>). "If adopted" no longer applies to
+  embedding (*[D: KS-MD-5]*), only to the separate embedder._
+* _Whether these "local containers" (*[D: KS-MD-10]*) run inside one
+  virtual machine, as proposed above, or as system containers of the
+  hypervisor is open (link:maintainer-decisions.adoc#ks-q-11[KS-Q-11]);
+  the proposal stays the virtual machine, for the isolation reasons of
+  link:architecture-exploration.adoc#deployment[the exploration]._
+* _Size: the proposed 16 GB of memory and four to eight virtual processors
+  are a quarter of the stated 64 GB and leave the host room for other
+  guests; since embedding is now part of the initial capability and runs
+  on the processor, ingestion batches will want more processors for their
+  duration (link:sizing-and-estimates.adoc#ingestion[sizing]). The database
+  disk sits on the 4 TB NVMe device for databases, the system on the 1 TB
+  device; 100 GB for the database leaves room for two embedding sets
+  (link:sizing-and-estimates.adoc#indexes[EST-10])._
+
 [[placement]]
 === Placement of each kind of state
 
@@ -229,11 +416,11 @@ files and application separately.
 |State |Placement |Reason
 
 |Database files
-|A virtual disk of the machine, on NAS-03's local storage; *not* on a network share.
+|A virtual disk of the machine, on NAS-03's local storage; *not* on a network share. _Decided (2026-12-16, *[D: KS-MD-10]*): on NVMe storage, the 4 TB device for databases._
 |A database needs dependable write ordering and low latency from its storage; running it over a network file system is commonly advised against *[U: UK-24]*. Local placement also makes the 2.5 Gbit/s link irrelevant for queries.
 
 |Originals pool
-|A bulk volume on NAS-03's local storage, attached to the machine; mounted read-write into `ingest` and read-only into `service`.
+|A bulk volume on NAS-03's local storage, attached to the machine; mounted read-write into `ingest` and read-only into `service`. _Decided (2026-12-16, *[D: KS-MD-10]*): on bulk storage. Revised: read-only into `web` for downloads; not mounted into `retrieve` (*[C3]*)._
 |Read-mostly, large, immutable; the place a later backup strategy will read from. A network share would also work for this state, because access is sequential and rare.
 
 |Derived file store
@@ -246,7 +433,11 @@ files and application separately.
 
 |Ingestion
 |Inside the same virtual machine by default; occasionally on another machine for a heavy batch.
-|It needs a database connection and read access to the pool, nothing else. Running it elsewhere is a matter of starting the same container there; no additional distributed component is involved.
+|It needs a database connection and read access to the pool, nothing else. Running it elsewhere is a matter of starting the same container there; no additional distributed component is involved. _Corrected (2026-12-16), following the broad review (link:ksp-broad-review.adoc#h006-observations[N4]): ingestion also writes the pool and the derived store, so a worker on another node needs the database reachable from there with the ingestion role and the bulk storage shared with it; *[D: KS-MD-10]* keeps this possible, the MVP does not build it (link:deployment-and-isolation.adoc#distributed[later placement])._
+
+|Import source (added 2026-12-16)
+|The legacy library, mounted read-only into `ingest` only.
+|*[D: KS-MD-7]*: non-destructive migration; answers the broad review's question how files to import reach ingestion (link:ksp-broad-review.adoc#observations[observation 3]).
 
 |Embedding model files
 |A directory of the machine; reproducible by download.
@@ -269,7 +460,10 @@ assumes nothing about it and makes corruption *detectable* instead
 === Network and exposure
 
 * The service listens on the homelab network only; no public exposure
-  (brief 4).
+  (brief 4). _Holds for the private MVP instance. A publicly exposed
+  instance (*[C3]*) exposes `retrieve` only, behind a reverse proxy with
+  transport encryption, on separate deployment terms
+  (link:deployment-and-isolation.adoc#instances[instances])._
 * *[E]* The 2.5 Gbit/s link is not a constraint for any flow
   (link:sizing-and-estimates.adoc#network[sizing, network]).
 * Transport encryption inside the homelab can be provided by an existing
@@ -292,6 +486,15 @@ A later cluster deployment maps the two processes to workloads, the
 database to an operator-managed or plain stateful workload *[U: UK-26]*,
 and the two directories to volumes. Nothing in the MVP is built for that
 day: no service discovery, no sidecars, no distributed locking.
+
+_Decided (2026-12-16, *[D: KS-MD-10]*): the architecture shall permit
+later placement of retrieval on a Kubernetes cluster and of ingestion
+workers on other compute nodes, with no Kubernetes dependency in the MVP.
+*[N]* The privilege separation makes the first nearly free: `retrieve`
+needs a database connection and nothing else. Ingestion workers elsewhere
+need the database and the bulk storage reachable from their node
+(link:deployment-and-isolation.adoc#distributed[later placement]); several
+workers can take jobs from the same table *[U: UK-23]*._
 
 [[operations]]
 == Operations concept for the homelab
@@ -366,6 +569,12 @@ day: no service discovery, no sidecars, no distributed locking.
 |the external recovery plan (S2)
 |===
 
+_Since 2026-12-16 (*[D: KS-MD-11]*), "the external recovery plan (S2)" in
+the last three rows is the operator's nightly backup with NAS-02 as backup
+capacity; the service contributes the prerequisites of
+<<backup-2026-12-16>>. A restore loses at most the curation since the last
+backup._
+
 [[backup]]
 === Backup: the assumption of supplement S2 and what the architecture provides
 
@@ -403,6 +612,68 @@ how is the maintainer's
 (link:maintainer-decisions.adoc#ks-md-11[KS-MD-11]); this package only
 makes sure the file exists.
 
+_Superseded in part (2026-12-16) by *[D: KS-MD-11]*: the strategy is no
+longer undecided (<<backup-2026-12-16>>). The three properties above stay
+and become the prerequisites; the exposure described in the last
+paragraph is bounded by the nightly backup instead of by hand copies._
+
+[[backup-2026-12-16]]
+==== Backup classes and the application-level prerequisites (2026-12-16)
+
+*[D: KS-MD-11]* Original documents are retained permanently in the
+canonical library. NAS-03 provides storage-intensive services; NAS-02
+provides backup capacity for data that is difficult to reconstruct or
+reacquire. Nightly backup is an acceptable operating model. Three classes
+are distinguished: original documents; curated metadata, identities and
+relationships; reproducible derived artifacts, indexes and embeddings. The
+service provides the application-level prerequisites for consistent backup
+and restore and implements no general backup orchestration.
+
+[cols="2,3,3",options="header"]
+|===
+|Class |Where it lives (*[N]*) |Backup stance (*[N]*)
+
+|Original documents
+|The content-addressed library on bulk storage.
+|Backed up to NAS-02; append-only and immutable, so an incremental copy is cheap and complete.
+
+|Curated metadata, identities and relationships
+|The curated part of the database (catalogue, corrections, work and edition relations, classifications, acquisition records).
+|Backed up nightly as a database dump of that part and as the plain catalogue export.
+
+|Reproducible derived artifacts, indexes and embeddings
+|The derived part of the database; the derived file store.
+|Not required in the backup: rebuilt from the other two (link:sizing-and-estimates.adoc#ingestion[hours to days]). Taking it as well is the operator's choice for a faster restore.
+|===
+
+The prerequisites the service provides (*[N]*), each a command or a
+property, none a scheduler:
+
+. *A consistent order without stopping the service.* Originals are
+  written, verified and only then recorded (<<ingestion>>), and the library
+  is append-only. So a backup that takes the curated dump *first* and the
+  library *after* it holds every original the dump names. The order is
+  documented for the operator; no lock is needed.
+. *Dump and export by command:* the curated part of the database alone,
+  and the plain catalogue export (<<operations-integrity>>), each with a
+  timestamp and the schema version.
+. *The manifest of the library*, so that a backup copy can be verified
+  against it.
+. *A restore check*: after a restore, a command compares the curated
+  records with the restored library and reports originals that are named
+  but missing (and, separately, unnamed files, which are harmless); the
+  service refuses to serve a missing original instead of failing later.
+. *A rebuild command* for derived data, by class and by collection, using
+  the ordinary jobs (link:domain-model.adoc#processing-records[processing
+  records]).
+. *Per instance*: each instance has its own dump, export, manifest and
+  check; no artifact mixes instances
+  (link:deployment-and-isolation.adoc#inventory[inventory]).
+
+How the operator schedules and transports the backup to NAS-02 is outside
+the service. *[A]* The earlier exposure -- curation existing only on
+NAS-03 -- is bounded by the nightly backup to one day of curation.
+
 [[operations-security]]
 === Security posture
 
@@ -414,6 +685,22 @@ write the pool. Content never leaves the host through the service's own
 behaviour: no telemetry, no external model calls in the default
 configuration. Details: link:service-interfaces.adoc#access[access
 control].
+
+_Corrected and extended (2026-12-16):_
+
+* _The token classes are the four of the access-control section -- read,
+  download, ingestion and administration; "three" above was a loose
+  wording the broad review noted
+  (link:ksp-broad-review.adoc#h006-observations[N7]). Static tokens with
+  explicit permission classes are decided (*[D: KS-MD-24]*)._
+* _Client authentication, application authorization and deployment-level
+  authority are distinct (*[D: KS-MD-24]*); the entry points run with
+  distinct database identities and file access, and `retrieve` holds no
+  file mount (link:deployment-and-isolation.adoc#privileges[privileges]).
+  "The service process cannot write the pool" becomes: no process but
+  `ingest` can write it, and `retrieve` cannot read it._
+* _"No public exposure" holds for the private instance; further instances
+  follow link:deployment-and-isolation.adoc[deployment and isolation]._
 
 [[operations-routine]]
 === Routine work, realistically
