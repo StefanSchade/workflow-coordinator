@@ -1,7 +1,7 @@
 # Commission authoring
 
 Distils Operator Manual chapter 2,
-[Commission authoring](https://github.com/StefanSchade/workflow-coordinator/blob/v0.1.0b3/docs/operator_manual/ch02_commissioning/02_authoring.adoc)
+[Commission authoring](https://github.com/StefanSchade/workflow-coordinator/blob/v0.1.0b4/docs/operator_manual/ch02_commissioning/02_authoring.adoc)
 at this skill's release tag.
 
 ## Task document
