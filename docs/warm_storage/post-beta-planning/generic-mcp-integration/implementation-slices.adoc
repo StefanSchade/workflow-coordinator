@@ -1,0 +1,491 @@
+= Generic MCP integration: implementation slices of the WFC side
+:toc:
+:toclevels: 2
+
+Maturity:: WFC self-development planning (package link:README.adoc[`generic-mcp-integration/`]), written 2026-12-17 by `WI-KSR-2`, base `fdef073c`
+Authority:: informative; non-authorizing. *No slice is authorized.* Each slice needs the maintainer's authorization as its own Commission with independent review; nothing here changes the Runtime, a launch profile, a failure policy or a test. Slice sizes and the order are proposals (*[N]*); the effort figure is an estimate (*[E]*).
+Owns:: The bounded implementation slices of the WFC side of the generic MCP integration, their dependencies and order, their acceptance criteria and qualification approach, which backlog record owns each, and the separation from Knowledge Service implementation work. Markers as in link:README.adoc#markers[the package README].
+
+[[standing]]
+== Standing
+
+*[C9]* The commission asks to "identify bounded implementation slices and
+their dependencies" and to "distinguish WFC implementation work from
+Knowledge Service implementation work". *[D: KS-MD-15 to KS-MD-22]* The
+working direction is the host-side bridge (O2) on a narrow extraction of
+the shared sidecar mechanics (G-b), with a standard-library client (C1),
+operator-owned declaration, a Commission-declared required availability,
+E1 evidence, a credential by reference and the MCP profile of the shared
+contract -- subject to the clarifications of section 5, applied in
+link:generic-mcp-integration.adoc#revision-2026-12-17[the planning
+document]. *[D: KS-MD-23]* The integration is developed in parallel with
+the Knowledge Service; it never waits for it.
+
+This plan supersedes, as WFC planning, the table of stream GM in the
+Knowledge Service concept
+(link:../knowledge-service/implementation-plan.adoc#stream-gm[stream GM]),
+which stays there as provenance (<<mapping>>).
+
+[[principles]]
+== Planning principles
+
+*[N]*, carried over from the two sidecar epics that worked
+(*[O]* link:../../../cold_storage/backlog/0.1.0b4/git-read-mcp-sidecar/FTR-WFC-GIT-READ-MCP-SIDECAR.adoc#decisions[Git
+read record, MD-15];
+link:../../../backlog/FTR-WFC-CONTEXT-SCULPTING.adoc#decisions[Context
+Sculpting, CS-MD-14]):
+
+* *Strictly serial on one line, except where named.* Each slice is one
+  Commission with an independent review; a correction is a successor
+  Commission, not a widened scope.
+* *Inert before live.* A slice that adds a mechanism adds it unreachable
+  from any consumer configuration; the slice that makes it reachable is a
+  separate one.
+* *Regression pins first.* Every existing Git read and retrieval test, the
+  launch goldens of both providers and the conformance tests pass
+  unchanged in every slice; a launch without a bridged service stays byte
+  for byte as it is (GM-R13).
+* *Qualified without any real service.* Every slice is tested offline
+  against the reference MCP server on the loopback interface; one live
+  qualification by the operator follows the integration (GM-R17).
+* *No framework.* No registry, plugin type or generic service layer
+  (*[O]* MD-15, CS-MD-7); the bridge is one more concrete sidecar.
+
+[[overview]]
+== Overview and order
+
+[cols="1,3,2,2,3",options="header"]
+|===
+|Slice |Content |Depends on |Owning record |Kind
+
+|<<gm-s0,GM-S0>>
+|Decisions, probes, contract review
+|--
+|generic integration; availability policy for GM-Q-1
+|documentation, operator probes, spike
+
+|<<gm-s1,GM-S1>>
+|Extraction of the shared sidecar mechanics (G-b)
+|GM-S0 (authorization)
+|shared-sidecar refactoring
+|behaviour-preserving code change, inert
+
+|<<gm-s2,GM-S2>>
+|Reference MCP server and conformance cases
+|GM-S0 (contract draft reviewed)
+|reference server and live qualification
+|test-support code
+
+|<<gm-s3,GM-S3>>
+|Bridge core
+|GM-S1, GM-S2, EX-8
+|generic integration (security requirements: security record)
+|new code, inert
+
+|<<gm-s4,GM-S4>> (may split into S4a, S4b)
+|Declaration and integration
+|GM-S3; GM-Q-1 decided; KS-Q-7 answered in its design
+|generic integration (policy: availability record)
+|makes the capability live under `bubblewrap`
+
+|<<gm-l,GM-L>>
+|Operator live qualification with the reference server
+|GM-S4; contract version 1.0 released
+|reference server and live qualification
+|operator
+
+|<<gm-s5,GM-S5>>
+|Documentation close-out
+|GM-L
+|generic integration
+|documentation
+
+|<<gm-c,GM-C>> (optional)
+|Consumer qualification with a real service
+|GM-S5; a service conforming to the contract
+|generic integration
+|operator; never a gate
+
+|<<gm-s6,GM-S6>> (optional)
+|Evidence level E2 (reference strings)
+|GM-S5; reviewers ask for it (KS-MD-20)
+|security, authorization and evidence
+|small code change
+|===
+
+----
+GM-S0 ──┬── GM-S1 ──┐
+        └── GM-S2 ──┴── GM-S3 ── GM-S4 ── GM-L ── GM-S5 ──┬── GM-C  (optional)
+                                                          └── GM-S6 (optional)
+----
+
+GM-S1 and GM-S2 share no file: GM-S1 changes the sidecar modules and the
+adapters, GM-S2 adds test-support code only. *[N]* They may run in
+parallel if the maintainer wishes, within the recorded rule on bounded
+parallelism (*[O]*
+link:../../../backlog/FTR-WFC-BETA4-CONSOLIDATION-PROGRAM.adoc#steps[Beta 4
+programme, step 7]); otherwise GM-S1 first. If the maintainer chooses the
+cautious path G-a (KS-MD-16 keeps it acceptable), GM-S1 is omitted and
+GM-S3 depends on GM-S2 only.
+
+*[E]* Effort: six to seven Commissions (S1, S2, S3, S4 as one or two, S5),
+plus GM-S0 and GM-L as operator work; consistent with the earlier estimate
+for stream GM of "about 5 to 7 Commissions plus the operator's probes and
+live qualification" (*[O]*
+link:../knowledge-service/implementation-plan.adoc#effort[implementation
+plan, effort]). An order of magnitude, not a commitment.
+
+[[slices]]
+== The slices
+
+[[gm-s0]]
+=== GM-S0 -- Decisions, probes, contract review
+
+Content::
+* The maintainer's answer to
+  link:generic-mcp-integration.adoc#open-questions[GM-Q-1] (the revised
+  `service_lost` proposal), recorded in
+  link:../../../backlog/FTR-WFC-CAPABILITY-AVAILABILITY-POLICY.adoc[the
+  availability record], which owns the policy.
+* Operator probes
+  link:../knowledge-service/unverified-knowledge-and-experiments.adoc#ex-7[EX-7]
+  (a further local stdio server beside the two existing ones, many tools,
+  long descriptions, a remote entry only to document the rejection of O1,
+  Codex's long answers) and the client spike
+  link:../knowledge-service/unverified-knowledge-and-experiments.adoc#ex-8[EX-8]
+  (the standard-library client against a server built with the first-party
+  kit), each recorded in this package. Both are proposed, not authorized.
+* A review of link:shared-integration-contract.adoc[the shared contract]
+  draft, and the check of its *(spec)* statements against the
+  specification text (contract CQ-1); the contract stays a draft until
+  GM-L.
+Depends on:: the maintainer's authorization of the work.
+Acceptance:: the decision recorded by the maintainer; the probe and spike
+records committed with observed facts kept apart from assumptions; the
+contract's open points either settled in a new draft or listed with the
+slice that settles them.
+Qualification:: none (documentation and probes).
+
+[[gm-s1]]
+=== GM-S1 -- Extraction of the shared sidecar mechanics
+
+Owned by link:../../../backlog/FTR-WFC-MCP-SHARED-SIDECAR-REFACTORING.adoc[FTR-WFC-MCP-SHARED-SIDECAR-REFACTORING].
+
+Content:: path G-b in its narrowest form
+(link:generic-mcp-integration.adoc#path[the path]): the Git-free transport
+and framing into a neutral module; one lifecycle implementation for the
+dispatch-frame scopes, parameterized by a small typed description of what
+differs; a sequence of endpoints in both adapters with the registration
+written once. Nothing of the semantics moves.
+Depends on:: GM-S0 (authorization); KS-MD-16 (decided as the working
+direction).
+Acceptance::
+* every existing test passes unchanged; no existing test is weakened,
+  deleted or re-recorded;
+* the launch goldens of both providers are byte-identical for no sidecar,
+  Git read only, retrieval only and both;
+* the call logs `git-read.jsonl` and `retrieval.jsonl`, the context lines,
+  the limits and the failure policy MD-11 / CS-MD-11 are unchanged;
+* new unit tests pin the shared lifecycle's order (start, ready, lifeline,
+  stop, read-back, stop record, start verification) for both existing
+  parameterizations;
+* no registry, plugin type or declarative sidecar definition; the
+  architecture tests pass.
+Qualification:: offline only; the regression pins are the qualification.
+The three sidecars together are exercised live in GM-L (GL-2).
+Not in this slice:: any bridge code; any change visible to a consumer.
+
+[[gm-s2]]
+=== GM-S2 -- Reference MCP server and conformance cases
+
+Owned by link:../../../backlog/FTR-WFC-MCP-REFERENCE-SERVER-AND-LIVE-QUALIFICATION.adoc[FTR-WFC-MCP-REFERENCE-SERVER-AND-LIVE-QUALIFICATION].
+
+Content:: a small MCP server over HTTP on the loopback interface, as test
+support code that is never shipped as a service
+(link:generic-mcp-integration.adoc#reference-server[the reference
+server]): deterministic tools (fixed text; echo; answer of a requested
+size; wait a requested time; fail with a requested class; reject a
+missing or wrong token; change the surface on request; drop the session
+after a requested number of calls; answer every call with a requested
+failure class while staying connected; record a received correlation
+identifier and return its own request identifier; return reference
+strings; return non-text content; report a contract and server version);
+an implementation of the contract's conformance cases CC-1 to CC-10 as
+tests that run against it.
+Depends on:: GM-S0 (contract draft reviewed).
+Acceptance:: the reference server passes CC-1 to CC-10; it binds the
+loopback interface only and makes no outbound connection; it adds no
+runtime dependency to the shipped package (*[P]* the Runtime's one
+dependency is PyYAML, `pyproject.toml:25`); every failure mode it offers is
+selected by a request argument or a test fixture, never by timing chance.
+Qualification:: offline tests.
+Not in this slice:: any bridge code; any WFC configuration.
+
+[[gm-s3]]
+=== GM-S3 -- Bridge core
+
+Owned by link:../../../backlog/FTR-WFC-GENERIC-EXTERNAL-MCP-SERVICE-INTEGRATION.adoc[FTR-WFC-GENERIC-EXTERNAL-MCP-SERVICE-INTEGRATION];
+its security, authorization and evidence acceptance criteria are owned by
+link:../../../backlog/FTR-WFC-MCP-SECURITY-AUTHORIZATION-AND-EVIDENCE.adoc[FTR-WFC-MCP-SECURITY-AUTHORIZATION-AND-EVIDENCE].
+
+Content:: the bridge process (link:generic-mcp-integration.adoc#bridge[the
+proposed bridge]): the MCP client for the contract's profile (C1, or C2
+if EX-8 says so); the start probe with its four outcomes; bounding,
+freezing and digesting the tool surface; call handling with the limits;
+the error classes; the call-log lines including the six facts' records
+(call counts with zero, counts by class, the loss fact with its basis);
+the optional correlation identifier; the credential held in memory only,
+handed to the process by the scope. Inert: nothing starts it.
+Depends on:: GM-S1 (the neutral transport and lifecycle; not under G-a);
+GM-S2; EX-8.
+Answers in its design:: KS-Q-6 (whether the bridge process runs confined)
+and KS-Q-9 (one process for all services, and the log's shape), recorded
+in the slice's own design note.
+Acceptance::
+* every row of the error classification tested against the reference
+  server, each class distinct, an availability failure never reported as
+  an authorization failure;
+* the six facts recorded as specified, including "no call made" and "loss
+  not observed";
+* each call logged before it is answered; a log that cannot be written
+  stops all further answers;
+* a planted token appears in no log line, diagnostic, error text or
+  output of any test (a test searches all of them);
+* the limits enforced independent of the service (oversized, slow,
+  oversized surface, oversized body);
+* no service-specific name, tool or branch in the code (GM-R14);
+* no adapter, operator or configuration change: the capability is
+  unreachable.
+Qualification:: offline against the reference server.
+
+[[gm-s4]]
+=== GM-S4 -- Declaration and integration
+
+Owned by the generic integration record; the availability policy it
+implements is owned by
+link:../../../backlog/FTR-WFC-CAPABILITY-AVAILABILITY-POLICY.adoc[the
+availability record], the security requirements by the security record.
+May be split, as CX4 was, into GM-S4a (declaration) and GM-S4b (dispatch).
+
+GM-S4a, declaration::
+the Consumer Config facts (service, address, transport, tools, phases,
+per-call timeout, credential reference, argument logging) pinned in the
+execution envelope; the Commission's required availability per phase;
+`wfc plan` display; plan-time refusals by name (a required service not
+authorized for the phase; a credential reference outside the reserved
+prefix, GM-Q-5; a service name WFC reserves); inert and shown under
+`direct`.
+GM-S4b, dispatch::
+the dispatch-frame scope; the probe at dispatch and the availability
+matrix as decided under GM-Q-1; registration for both providers beside the
+existing endpoints; the factual context lines without the requirement
+(GM-R15); the `start` and `stop` lines; the diagnostics
+`service_calls_failed` and `service_lost` as decided; the archive entry;
+the not-started refusals mapped onto the recovery classes (KS-Q-7,
+answered from the recovery code); the projection of facts into a later
+reviewing Hop if GM-Q-2 is answered yes.
+Depends on:: GM-S3; GM-Q-1 decided by the maintainer; for G-b, GM-S1.
+Deferrable parts:: the optional digest pin and the per-service
+argument-logging setting (KS-MD-20 (a) makes both optional; broad review
+H002, observation 7 names them as deferrable) may follow in a later small
+slice if the maintainer prefers.
+Acceptance::
+* launches without a bridged service byte-identical for both providers;
+  all Git read and retrieval tests unchanged;
+* every row of the availability matrix as a test, for optional and
+  required;
+* *a required service that is delivered and never called gives a normal
+  outcome with no diagnostic* (GM-R15; the case of broad review H006,
+  observation N5);
+* calls failed and service lost give the decided records and diagnostics,
+  and never a stop unless GM-Q-1 chose R2;
+* the context lines name no requirement and contain no request to use a
+  service;
+* `direct` inert and shown; the call log kept by `wfc archive`.
+Qualification:: offline (reference server; launch goldens for both
+providers), then GM-L.
+
+[[gm-l]]
+=== GM-L -- Operator live qualification with the reference server
+
+Owned by the reference-server and live-qualification record. One live
+qualification, for Claude and Codex, under `bubblewrap`, against the
+reference server only, on contract version 1.0 (released before it).
+
+Scenarios:: GL-1 to GL-10 of the earlier plan
+(link:../knowledge-service/qualification-strategy.adoc#wfc-live[proposed
+scenarios]), with GL-7 revised and three added (*[N]*):
++
+[cols="1,4",options="header"]
+|===
+|# |Scenario, for Claude and Codex
+
+|GL-7 (revised)
+|Service stopped in the middle of a Hop: tool errors with the availability code; the loss recorded with its basis; for a required service the diagnostics as decided under GM-Q-1; no stop unless R2 was chosen.
+
+|GL-11
+|A required service delivered and not called: the Hop completes normally; zero calls recorded; no diagnostic.
+
+|GL-12
+|Calls failed without loss (the reference server answers with a failure class while connected): counted by class; no loss recorded.
+
+|GL-13
+|Correlation: the identifier the bridge sends is in the call log and in the reference server's record.
+|===
++
+The open items of the earlier live qualifications that the bridge raises
+again -- a Hop timeout with a stopped sidecar, and Codex's display of long
+answers (*[O]* A-14,
+link:../cold-storage-retrieval/cx-l-live-qualification-results.adoc[CX-L
+results]) -- are included.
+Depends on:: GM-S4; contract 1.0 released.
+Acceptance:: a results record in this package per scenario and provider,
+pass, partial or fail as observed, with gaps stated; observed facts kept
+apart from assumptions; no claim beyond what was run.
+
+[[gm-s5]]
+=== GM-S5 -- Documentation close-out
+
+Owned by the generic integration record. Operator Manual (configuration,
+failure modes, the six facts as the operator sees them), the Agent Skill
+references, the technical model, the configuration reference and the
+release notes; the stated limits of GM-L; the released contract moved from
+this planning package to its current documentation home (where is decided
+in the slice, following the documentation conventions).
+Depends on:: GM-L.
+Acceptance:: the documentation describes what was implemented and
+qualified and nothing more; `make docs-render` passes.
+
+[[gm-c]]
+=== GM-C -- Consumer qualification with a real service (optional)
+
+A real Commission in a consumer repository that uses a real conforming
+service -- the Knowledge Service once its MCP endpoint exists and
+conforms, or any other: one Commission that requires the service and one
+for which it is optional; the record states calls per Hop, answer sizes,
+limits reached and refusals, in the form of the Git read usage record
+(*[O]* link:../knowledge-service/qualification-strategy.adoc#wfc-consumer[the
+earlier plan]). *Never a gate* for the integration's release (contract
+SC-39); it waits for the service, the integration does not.
+
+[[gm-s6]]
+=== GM-S6 -- Evidence level E2 (optional)
+
+Owned by the security, authorization and evidence record. The reference
+strings of the contract (SC-28) recorded per call, bounded; tested against
+the reference server. Only when reviewers ask for it (*[D: KS-MD-20]*: E2
+as a follow-up).
+
+[[separation]]
+== WFC work and Knowledge Service work
+
+*[D: KS-MD-1]* Two products, two repositories. *[C9]* No Knowledge Service
+implementation record is created in the WFC backlog.
+
+[cols="2,3,3",options="header"]
+|===
+|Work |Where it is done |Owner
+
+|GM-S0 to GM-S6, GM-L, GM-C
+|WFC repository
+|The four WFC records of this package (link:README.adoc#ownership[ownership])
+
+|The shared contract's text and its revisions
+|Edited at its origin in this package; vendored unchanged by each repository that adopts it (link:shared-integration-contract.adoc#revisions-sync[synchronization])
+|Each repository's maintainer adopts a version
+
+|The service's MCP endpoint conforming to the contract (KS-F5 of the concept)
+|Knowledge Service repository
+|Its own backlog, from the incubation package
+
+|The service's conformance harness implementing CC-1 to CC-10, playing the client's requests
+|Knowledge Service repository
+|Its own backlog
+
+|Host-side agent use of the service without WFC (milestone M2 of the concept)
+|Knowledge Service repository and the maintainer's host sessions
+|Its own backlog
+
+|Recording a received correlation identifier in the service's audit; execution limits below the published call time (Code Mode)
+|Knowledge Service repository
+|Its own backlog
+|===
+
+Nothing of the right-hand column is a WFC slice, and no WFC slice depends
+on it, except the optional GM-C.
+
+[[mapping]]
+== Mapping to stream GM of the concept
+
+[cols="1,2,3",options="header"]
+|===
+|Earlier feature |Here |Change
+
+|GM-F0
+|GM-S0
+|Its decisions are taken (KS-MD-15 to KS-MD-22 as the working direction); what remains is GM-Q-1, the probes, the spike and the contract review. This also settles the loose wording that GM-F0 "lists KS-MD-15 to KS-MD-22 as its content" (broad review H006, N7, third item).
+
+|GM-F1
+|GM-S1
+|Unchanged in content; own record.
+
+|GM-F2
+|GM-S2, GM-S3
+|The reference server split out, because it is a test instrument with its own record and because the conformance cases are shared with every service.
+
+|GM-F3
+|GM-S4
+|The availability behaviour per GM-Q-1; context lines without the requirement.
+
+|GM-L
+|GM-L
+|GL-7 revised; GL-11 to GL-13 added.
+
+|GM-F4
+|GM-S5, GM-C
+|The consumer qualification split out and no longer a gate.
+|===
+
+[[open-questions]]
+== Open questions assigned to slices
+
+[cols="1,3,1",options="header"]
+|===
+|Question |Subject |Answered in
+
+|GM-Q-1
+|Revised `service_lost` proposal (maintainer)
+|GM-S0
+
+|GM-Q-2
+|Facts projected into a reviewing Hop's context
+|GM-S4
+
+|GM-Q-3
+|Closing contact at stop
+|GM-S3
+
+|GM-Q-4
+|Place of the correlation identifier
+|GM-S0 (contract)
+
+|GM-Q-5
+|Reserved prefix of the credential reference
+|GM-S4a
+
+|KS-Q-6
+|Confinement of the bridge process
+|GM-S3
+
+|KS-Q-7
+|Recovery classes of not-started refusals
+|GM-S4b
+
+|KS-Q-8
+|Restriction to part of a service's data
+|Contract SC-16 (no WFC mechanism in version 1)
+
+|KS-Q-9
+|One bridge process or several; log shape
+|GM-S3
+|===
