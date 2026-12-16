@@ -1,0 +1,564 @@
+= WFC MCP service integration contract
+:toc:
+:toclevels: 2
+
+Contract:: `wfc-mcp-service-contract`
+Contract version:: `1.0-draft.1` -- a draft; no version of this contract is released or decided (<<versions>>)
+Status:: *proposal*. Written on 2026-12-17 in the WFC repository as part of the planning of the generic MCP integration (the maintainer's commission of 2026-12-16, section 10). Nothing in it is decided, implemented or qualified. Each repository that adopts it does so by its own decision.
+Portability:: This document is written to be copied *unchanged* into another repository, first the Knowledge Service repository. It contains no link into any repository; the sources it rests on are named in <<references>> as external references.
+Parties:: *Client*: the generic MCP integration of the Workflow Coordinator (WFC), a host-side bridge that connects a WFC Hop to a declared external MCP service. *Service*: any long-lived MCP service that wants to be usable through that bridge; the Knowledge Service is the first.
+Scope:: Exactly what the two parties must agree on, and nothing more: the MCP profile and transport; service discovery and tool exposure; authentication and authorization expectations; request, response and resource bounds; failure semantics; evidence and optional correlation identifiers; version compatibility and independent qualification; and how revisions of this contract are identified and synchronized.
+
+[[purpose]]
+== Purpose and what this contract is not
+
+The two products are developed independently, in separate repositories and
+on separate schedules. They meet at one interface: a WFC Hop calls tools of
+a service over MCP through WFC's bridge. This contract fixes that interface
+so that each side can be built, tested and released without the other.
+
+This contract is *not*:
+
+* a description of any service's operations. The client knows no tool by
+  name and gives no tool a meaning. A service's operations, their
+  arguments and their results are the service's own documentation;
+* a description of WFC's internals (how a Hop is started, how the bridge
+  is launched, how WFC records a Run). Where this contract names what the
+  client records or does, it does so only because the service relies on it
+  or can use it;
+* a policy of either party. Whether a WFC Hop may start without a service,
+  or which callers a service admits, is decided by each party for itself.
+  This contract states only the signals each party gives the other;
+* a requirement that a service be used through WFC at all. A conforming
+  service remains usable by any MCP client, in particular by host-side
+  agent sessions without WFC (<<qualification>>).
+
+[[conventions]]
+== Conventions
+
+* *MUST*, *MUST NOT*, *SHOULD* and *MAY* state the obligations of this
+  contract. A rule stated for the "service" binds every conforming service;
+  a rule stated for the "client" binds WFC's bridge.
+* Rule identifiers `SC-n` are stable within a major version; a rule is
+  never renumbered, only marked withdrawn.
+* *Unverified against the MCP specification:* statements about the Model
+  Context Protocol itself are marked *(spec)*. They were written without
+  access to the specification text and MUST be checked against the
+  specification of the protocol versions named in SC-2 before version 1.0
+  is released (<<open-points>>, CQ-1).
+* Values marked *(value open)* are proposals whose exact figure is fixed
+  before release.
+
+[[terms]]
+== Terms
+
+Hop:: one bounded unit of agent work under WFC; it may call a service's
+tools through the client.
+Bridge:: the client: a WFC process, one per agent invocation, that is an
+MCP server toward the agent's provider and an MCP client toward the
+service.
+Declared service:: a service the WFC operator has configured, with its
+address, the tools on offer and a credential reference.
+Tool surface:: the tools a service lists, with names, descriptions and
+input schemas.
+Reason code:: a short, stable, lower-case identifier that names why a call
+failed.
+Contract version:: the version of this document (<<versions>>).
+Conformance case:: one numbered check in <<conformance>>.
+
+[[profile]]
+== MCP profile and transport
+
+[cols="1,5",options="header"]
+|===
+|Rule |Content
+
+|SC-1
+|*Transport.* MCP over HTTP in the request-and-response form: the client posts one JSON-RPC request and the service answers it with one JSON response (spec). The service MUST NOT rely on server-initiated streams or messages for any behaviour the client needs.
+
+|SC-2
+|*Protocol versions.* Version 1 of this contract covers the MCP protocol versions `2025-06-18` and `2025-11-25`, the versions the agent providers offered to WFC's existing MCP sidecars. The service MUST support at least one of them; the client negotiates at initialization and treats the absence of a common version as incompatibility (<<failures>>). A further protocol version is added by a minor revision of this contract.
+
+|SC-3
+|*Methods.* The client uses `initialize`, `ping`, `tools/list` and `tools/call` (spec). The service MUST implement them. The client does not use and the service MUST NOT require resources, prompts, sampling, elicitation, roots, server notifications or tool-list change notifications.
+
+|SC-4
+|*Results.* A tool result MUST carry its content as text. A structured form MAY accompany the text (spec); the client passes the text to the agent and uses the structured form only for the members this contract names (<<evidence>>). Images, audio and embedded resources are not carried: a result consisting only of such content is treated as incompatible on that call.
+
+|SC-5
+|*Statelessness.* A tool call MUST NOT depend on an earlier call in the same MCP session. A client MAY open a new session at any time, and a service MUST answer the same call in a new session as it would have in the old one.
+
+|SC-6
+|*Encoding.* Requests and responses are UTF-8 JSON. Tool names consist of lower-case ASCII letters, digits and `_`, start with a letter and have at most 48 characters (value open), so that the client can expose them to the agent as `mcp__<service>__<tool>`.
+|===
+
+[[discovery]]
+== Service discovery and tool exposure
+
+[cols="1,5",options="header"]
+|===
+|Rule |Content
+
+|SC-7
+|*No dynamic discovery.* The client learns of a service only from its operator's configuration (address, transport, tools on offer, credential reference). A service MUST NOT expect to be found by any other means, and nothing a service returns can add a service to the client's configuration.
+
+|SC-8
+|*Identity.* At initialization the service MUST report a server name and a server version (spec). The client records both. The version SHOULD change whenever the tool surface or a tool's behaviour changes.
+
+|SC-9
+|*Tool surface.* `tools/list` MUST return every tool the service offers to the presented credential, with name, description and input schema. The client intersects the list with its operator's allow-list; a tool the operator allowed but the service does not list makes the service incompatible for the client's session.
+
+|SC-10
+|*Frozen per session.* The client reads the tool surface once per session, bounds it (<<bounds>>), records a digest of it and does not refresh it. A service MUST NOT expect a changed surface to take effect inside a client session; it takes effect at the client's next session. The client's operator MAY pin the digest; a pinned client treats a changed surface as incompatible.
+
+|SC-11
+|*Descriptions are data.* Tool names, descriptions and schemas reach the agent's context. A service SHOULD write them as plain, factual descriptions of what a tool does; the client treats them as untrusted data and never acts on their content.
+|===
+
+[[authorization]]
+== Authentication and authorization
+
+[cols="1,5",options="header"]
+|===
+|Rule |Content
+
+|SC-12
+|*Static bearer token.* The client authenticates with a static bearer token in the HTTP request's authorization header (spec). The service MUST accept it there and MUST NOT require any other authentication step of the client. The MCP specification's authorization framework and dynamic client registration are not used (spec).
+
+|SC-13
+|*Token handling.* The token appears in no tool argument, no tool result, no error text and no log line of either party. The client reads it only on the host side, outside the agent's reach; the service MUST NOT echo it.
+
+|SC-14
+|*Three layers, three owners.* Client authentication (is this the client the token was issued to?) and application authorization (what may this token do?) are the service's; deployment-level authority (which data an instance can reach at all) is the service operator's. Phase-level authorization (which WFC phase may use which tools) is the client's. Neither party enforces the other's layers, and neither relies on the other enforcing its own.
+
+|SC-15
+|*Least authority for agent-facing tokens.* A token issued to the client SHOULD carry the service's narrowest read-only permission. A token that can change data, administer the service or deliver whole original files SHOULD NOT be issued to an agent-facing client. Whether a client may ever hold a token with a further permission (for example one that permits a service's code-execution tool) is open (<<open-points>>, CQ-4).
+
+|SC-16
+|*Restriction to part of the data.* Where a client's work must be limited to part of a service's data, the service enforces it through the scope of the token (one token per scope); the client declares such a token as a separate service entry. Version 1 defines no client-side mechanism that injects a scope into calls.
+
+|SC-17
+|*Signals.* A missing, unknown or revoked token MUST be answered with the HTTP status for missing authentication; a valid token without permission for the request MUST be answered with the HTTP status for insufficient authorization (spec). A tool-level refusal for a reason of the service's own policy (for example a data-access policy) is a tool error with a reason code (SC-24), not an HTTP status.
+
+|SC-18
+|*Channel.* The token MUST travel only over a channel the service's operator considers trusted for it: the loopback interface, a trusted local network, or transport encryption. Which of them is required for which deployment is the service operator's decision; the client supports transport encryption (value open, CQ-5).
+|===
+
+[[bounds]]
+== Request, response and resource bounds
+
+The client enforces its bounds on every call, independent of the service's
+behaviour. It publishes them so that a service can design for them. The
+values are the proposal of version 1.
+
+[cols="1,3,2,3",options="header"]
+|===
+|Rule |Bound |Value |Consequence when exceeded
+
+|SC-19
+|Answer text the client passes to the agent
+|32,000 characters
+|The client replaces the answer by a tool error that asks to narrow the request. A service SHOULD keep answers below it and page above it.
+
+|SC-20
+|Error text
+|4,000 characters
+|Truncated by the client.
+
+|SC-21
+|Request size from the agent (one call's name and arguments)
+|64 KiB
+|Refused by the client before it reaches the service.
+
+|SC-22
+|Per-call time
+|30 s by default; the client's operator MAY declare more for a service, up to a hard maximum (value open)
+|The client abandons the call and reports a timeout (<<failures>>). A service whose tool may run long (a code execution) MUST keep its own execution limit below the per-call time the client's operator declared for it, and SHOULD document its limit.
+
+|SC-23
+|Tool surface
+|at most a fixed number of tools, characters per description and bytes per schema (values open)
+|The service is incompatible for the client's session.
+
+|--
+|Response body the client reads from the service
+|a fixed multiple of SC-19, read with a hard stop
+|Treated as an oversized answer.
+
+|--
+|Calls and answered bytes per Hop
+|1,000 calls; 16 MiB
+|Further calls refused by the client. A client-side budget, published for information.
+
+|--
+|Start of a session (connect, initialize, list)
+|10 s
+|The service is unavailable for that Hop.
+|===
+
+A service MAY enforce its own, lower limits (rate limits, query cost,
+concurrency). It refuses with a reason code (SC-24), never by delaying an
+answer past SC-22.
+
+[[failures]]
+== Failure semantics
+
+[[failures-service]]
+=== What the service signals
+
+[cols="1,5",options="header"]
+|===
+|Rule |Content
+
+|SC-24
+|*Tool errors carry a reason code.* A call the service refuses or cannot complete is answered as a tool result marked as an error (spec), whose text begins with a reason code followed by a colon and a short explanation. Protocol errors are reserved for protocol faults (malformed request, unknown method).
+
+|SC-25
+|*Common reason codes.* A service SHOULD use these where they apply, and MAY add its own: `invalid_arguments`, `not_found`, `permission_denied` (application authorization), `policy_refused` (a deployment or data-access policy), `rate_limited`, `limit_exceeded` (a resource limit of the service), `unavailable_dependency` (a part of the service is down), `incompatible` (for example a version or index mismatch the caller cannot fix by retrying). A code is stable within a major version of the service's own interface.
+
+|SC-26
+|*Availability is signalled by the transport, not by a tool result.* A service that is starting, overloaded or failing as a whole SHOULD answer with an HTTP status of the server-error family or not at all, rather than with a tool result; a tool result says that the service is up and has answered.
+|===
+
+[[failures-client]]
+=== How the client classifies
+
+The client maps every outcome to exactly one class. The classes are
+reported to the agent as the tool error's leading code; the service's own
+reason codes pass through inside `service_error` unchanged and are never
+re-mapped.
+
+[cols="2,3,3",options="header"]
+|===
+|Client class |Signal |Meaning
+
+|`service_unavailable`
+|Connection refused or reset; name not resolvable; start timeout; server-error HTTP status; dropped session
+|The service cannot be reached now. Not an authorization error; not a security violation.
+
+|`service_timeout`
+|A call exceeded SC-22
+|As above, for one call.
+
+|`service_unauthorized`
+|The HTTP statuses of SC-17
+|The token is wrong for this service: a configuration problem of the client's operator. Never retried.
+
+|`service_incompatible`
+|No common protocol version (SC-2); an allowed tool not listed (SC-9); a surface out of bounds or against a pinned digest (SC-10, SC-23); a result in a form the client does not carry (SC-4)
+|Waiting does not help.
+
+|`service_error`
+|A tool result marked as an error (SC-24)
+|The service's own statement, passed through, bounded.
+
+|`tool_not_authorized`, `budget_exhausted`, `output_truncated`, `invalid_arguments`
+|The client's own bounds and phase authorization
+|Client-side; the service never saw the call, or its answer exceeded SC-19.
+|===
+
+[[failures-facts]]
+=== Availability facts both sides can rely on
+
+The client keeps six facts apart; a service can rely on the following
+consequences, and on nothing beyond them:
+
+* *Declared availability* is the client operator's configuration; a
+  service is never contacted unless declared.
+* *Authorization* is two-sided (SC-14): the client's phase authorization
+  and the service's token permission. A refusal by the service is
+  `service_unauthorized` or a `permission_denied` tool error, never
+  confused with unavailability.
+* *Required availability* is a precondition the client may check when a
+  Hop starts. It never obliges the agent to call the service. A service
+  MUST NOT infer from a client's session that calls will follow.
+* *Actual invocation*: a session in which no tool is called is normal.
+* *Failed invocation*: each failed call is reported to the agent with its
+  class at once; a failed call of a non-availability class says nothing
+  about the service's availability.
+* *Loss during a Hop*: a dropped session or availability failures after a
+  successful start are recorded by the client as a loss. Because of SC-5 a
+  client MAY open a new session after a loss; nothing is replayed.
+
+How each party reacts to these facts (whether a Hop starts, continues or
+stops; whether a service alerts its operator) is that party's policy and
+not part of this contract.
+
+[[evidence]]
+== Evidence and optional correlation identifiers
+
+[cols="1,5",options="header"]
+|===
+|Rule |Content
+
+|SC-27
+|*What the client records (level E1).* Per session: service name and address host, the server name and version (SC-8), the negotiated protocol version, the exposed tool names and the digest of the frozen surface. Per call: sequence, tool, arguments bounded or as a digest (by the client operator's setting), outcome class and code, answered size, the digest of the answer, duration. No answer content and no token. A service can rely on its answers not being copied into WFC's records.
+
+|SC-28
+|*Reference strings (level E2, optional).* A service MAY expose, per tool result, a bounded list of short opaque strings that name what the answer referred to (for example source references or issue keys), in the structured form of the result under one member named `references`: at most 50 strings of at most 200 characters each (values open). A client that supports E2 records them; a client that does not ignores them. A service that does not provide them loses nothing. The member's name and place are open until checked (CQ-2).
+
+|SC-29
+|*Service identifier (optional).* A service MAY return its own request or execution identifier for a call, as an opaque string of at most 128 characters (value open) in the result's metadata (spec; place open, CQ-3). A client records it.
+|===
+
+[[correlation]]
+=== Correlation with a service's own audit records (optional)
+
+[cols="1,5",options="header"]
+|===
+|Rule |Content
+
+|SC-30
+|*Correlation identifier.* A client MAY attach to each `tools/call` request one correlation identifier: an opaque string of at most 64 characters (value open) from the characters `A-Z a-z 0-9 - _ .`, unique per call within the client's records, carried in the request's metadata (spec; place and member name open, CQ-3). It contains no content of the call, no credential and no meaning a service could interpret; the client keeps the mapping to its own records.
+
+|SC-31
+|*Service side.* A service that supports correlation records the identifier beside its own audit entry for that call (for a code execution: beside the execution record). A service that does not support it MUST ignore it and MUST NOT refuse a call because of it.
+
+|SC-32
+|*No interpretation.* Neither party interprets the other's identifiers or audit records. The client needs no knowledge of a service's operations, of programs a tool executes or of the runtime that executes them; correlation works by identifier (SC-29, SC-30) or by digest (SC-27): a service can compute the same digests over what it received and returned.
+|===
+
+A reviewer goes from a line of the client's record to the service's audit
+record by identifier or digest, and reads the service's record there with
+the service's own authorization. Neither record is copied into the other.
+
+[[versions]]
+== Version compatibility
+
+[cols="1,5",options="header"]
+|===
+|Rule |Content
+
+|SC-33
+|*Contract versions.* A contract version is `MAJOR.MINOR`, with a suffix `-draft.n` before release. A *minor* revision is backward compatible: it adds optional members, reason codes, protocol versions or conformance cases, or loosens a bound; a conforming party of the earlier minor version stays conforming. A *major* revision changes or removes a rule or tightens a bound.
+
+|SC-34
+|*Declaring conformance.* Each party states, in its own documentation and release notes, the contract versions it conforms to: for the client, the versions its bridge supports; for a service, the versions it implements. A service SHOULD in addition report its contract version at initialization, in the server's metadata under a member named `contract` with the value `wfc-mcp-service-contract/<version>` (place open, CQ-3).
+
+|SC-35
+|*Compatibility rule.* A client supports every minor version of each major version it lists. A client that knows the service's contract version (from SC-34 or from its operator's configuration) and does not support its major version treats the service as incompatible. A client that does not know it proceeds under SC-2 and SC-9 alone.
+
+|SC-36
+|*Independent versions.* The contract version, the service's server version (SC-8) and the MCP protocol version (SC-2) are three different things and change independently.
+|===
+
+[[qualification]]
+== Independent qualification
+
+[cols="1,5",options="header"]
+|===
+|Rule |Content
+
+|SC-37
+|*The client qualifies against a reference server.* WFC's generic integration is qualified, deterministically and in one live qualification, against a minimal reference MCP server that implements this contract and its conformance cases. No qualification step of the client needs the Knowledge Service or any other particular service.
+
+|SC-38
+|*A service qualifies independently.* A service qualifies against the conformance cases with its own harness, which plays the client's requests, and is usable directly by host-side agent sessions through any MCP client, without WFC. No qualification step of a service needs WFC.
+
+|SC-39
+|*Joint use is not a gate.* A qualification that uses WFC and a particular service together (a consumer qualification) is welcome evidence of fitness for use; it is never a precondition of either party's release.
+|===
+
+Stated plainly for the first two parties: *the generic WFC integration
+qualifies against the reference MCP server; the Knowledge Service
+qualifies independently, against the conformance cases with its own
+harness, and is usable by host-side agent sessions without WFC.*
+
+[[conformance]]
+=== Conformance cases of version 1
+
+Each party implements these cases in its own repository and language. The
+reference server passes all of them by construction; the client's tests
+run against it.
+
+[cols="1,4,2",options="header"]
+|===
+|Case |Check |Rules
+
+|CC-1
+|`initialize` with each supported protocol version; server name and version present; an unsupported version refused.
+|SC-2, SC-8
+
+|CC-2
+|`tools/list` returns name, description and schema for every tool; names match SC-6; the surface is within SC-23.
+|SC-6, SC-9, SC-23
+
+|CC-3
+|A call without a token and with an unknown token: HTTP status for missing authentication. A valid token without permission: HTTP status for insufficient authorization. No token in any response.
+|SC-12, SC-13, SC-17
+
+|CC-4
+|A call in a new session answers as in the first (statelessness).
+|SC-5
+
+|CC-5
+|A refused call is a tool error whose text begins with a reason code.
+|SC-24, SC-25
+
+|CC-6
+|Answers to representative calls stay within SC-19, or page.
+|SC-19
+
+|CC-7
+|A long-running tool ends within its documented limit, below the per-call time.
+|SC-22
+
+|CC-8
+|A request carrying a correlation identifier is answered as without it.
+|SC-30, SC-31
+
+|CC-9
+|If provided: reference strings, service identifier and contract version in the documented places and within their bounds.
+|SC-28, SC-29, SC-34
+
+|CC-10
+|No result relies on resources, prompts, server-initiated messages or non-text content.
+|SC-1, SC-3, SC-4
+|===
+
+[[revisions]]
+== Revisions and synchronization between repositories
+
+[[revisions-identification]]
+=== How a revision is identified
+
+* Every revision has a contract version (SC-33) in this document's header
+  and an entry in <<changes>>.
+* A released version is immutable. Its text, byte for byte, is identified
+  by the version and by the SHA-256 digest of the file, which each
+  repository records next to its copy (the digest cannot be inside the
+  file it digests).
+* Drafts carry `-draft.n` and may change; a party conforms only to a
+  released version.
+
+[[revisions-sync]]
+=== How revisions are synchronized (proposal)
+
+*Proposed: a versioned, copy-based contract.*
+
+. *One editorial origin.* The text is edited in one place, the WFC
+  repository's planning of the generic MCP integration, because the
+  contract describes what WFC's generic bridge supports and is meant for
+  any service, not only the Knowledge Service. The origin edits the text;
+  it does not decide alone (next point).
+. *Change by proposal from either side.* Either repository may propose a
+  revision: a short note naming the rules to change and why. The revision
+  is written at the origin, gets a new version and a change entry, and is
+  released when the maintainer of each party that intends to adopt it has
+  accepted it. A party that does not adopt it stays on its version.
+. *Each repository vendors a copy.* Each repository keeps a copy of every
+  version it conforms to, unchanged, with its version and digest recorded
+  beside it, in its own documentation tree. Its tests refer to its copy.
+  Copying is an ordinary change in that repository, made by its own work
+  item when it chooses.
+. *Each repository qualifies on its own schedule* against the conformance
+  cases of the versions it vendors (<<qualification>>). Nothing in one
+  repository's build, tests or release refers to the other repository.
+. *Compatibility windows instead of lock-step.* Minor revisions are
+  backward compatible (SC-33), so a party may adopt them late or never; a
+  major revision is adopted by each party when it chooses, and the client
+  keeps supporting the earlier major version for as long as its own
+  release notes say.
+
+*Why:* it keeps one text, so the two sides cannot silently drift apart;
+the copies make each repository self-contained, as a portable incubation
+package must be; versions and digests make it visible which text each side
+implements; and because adoption and qualification happen separately, the
+two development cycles are coupled only at the moments their maintainers
+choose.
+
+*Alternatives considered and rejected:*
+
+[cols="2,4",options="header"]
+|===
+|Alternative |Why not
+
+|Each repository links to the other's copy instead of vendoring
+|Not portable; a repository could not be read, built or reviewed without the other; a change in one would change the other's requirements without a decision.
+
+|A third, shared contract repository
+|A new repository with its own ownership and process for one short document and two parties; it adds a synchronization point without removing any.
+
+|A Git submodule or subtree of a shared tree
+|Couples checkouts and tooling of both repositories; a submodule update is a coupling event of exactly the kind to avoid.
+
+|A shared code package (schemas or a client library) published and depended on by both
+|Couples release cycles and adds a runtime dependency to WFC, whose runtime is deliberately dependency-light; the contract is small enough to be text plus conformance cases.
+
+|Two independently maintained descriptions without a common version
+|Drift is invisible until a live failure.
+
+|The service's repository as the origin
+|Would make the generic bridge's contract the property of its first consumer; a second service would have to adopt another product's document.
+|===
+
+[[open-points]]
+== Open points of version 1
+
+Each with a recommendation; to be settled before `1.0` is released.
+
+[cols="1,4,3",options="header"]
+|===
+|# |Open point |Recommendation
+
+|CQ-1
+|Statements marked *(spec)* are unverified against the specification text of the protocol versions of SC-2.
+|Check each against the specification before release; correct the rule where it differs.
+
+|CQ-2
+|The place and name of the reference strings (SC-28) and their bounds.
+|A member `references` of the structured result, if the specification's structured result admits it; otherwise a documented metadata member.
+
+|CQ-3
+|The place and names of the correlation identifier (SC-30), the service identifier (SC-29) and the contract version report (SC-34).
+|The metadata members the specification provides for requests and results, under names prefixed with the contract's name to avoid collisions.
+
+|CQ-4
+|May a client ever hold a token with more than the narrowest read-only permission, for example one that permits a service's code-execution tool?
+|Not in version 1. Revisit when a service offers such a tool and its adversarial qualification has passed; the client's operator would then allow the tool explicitly.
+
+|CQ-5
+|Transport encryption: required beyond the loopback interface, or left to the service operator (SC-18)?
+|Left to the service operator in version 1; the client supports it.
+
+|CQ-6
+|The exact values marked (value open): tool-name length, tool-surface bounds, the hard maximum of the per-call time, the reference-string bounds, the identifier lengths.
+|Fixed from the reference server and the first real service's surface before release.
+|===
+
+[[references]]
+== External references
+
+Sources of this contract, named for provenance only. None is needed to
+read or implement it.
+
+* WFC repository: the planning of the generic MCP integration (document
+  "Generic WFC MCP integration: connecting long-lived external MCP services
+  to a Hop", 2026-12-17), sections "The MCP profile", "Timeouts and error
+  classification", "Six facts and their owners", "Call log and Run
+  evidence", "Optional correlation with a service's own audit records" and
+  "A minimal reference server". Its profile points PR-1 to PR-10 are the
+  origin of SC-1 to SC-5, SC-12, SC-8, SC-19 and SC-28.
+* WFC repository: the maintainer's commission of 2026-12-16, "Knowledge
+  Service and Generic MCP Integration -- Concept Revision and Project
+  Separation", sections 4, 5 and 10, and decisions KS-MD-15 to KS-MD-22
+  and KS-MD-24.
+* WFC repository: the Knowledge Service concept package of 2026-12-16
+  (service interfaces, access control, Code Mode extension, revision
+  record), for the service-side expectations: static tokens with
+  permission classes, a read-only class for agents, execution limits below
+  the client's call time, and the correlation of outer and inner audit.
+* The Model Context Protocol specification of the versions named in SC-2
+  (external; not checked for this draft, CQ-1).
+
+[[changes]]
+== Changes
+
+[cols="1,1,4",options="header"]
+|===
+|Version |Date |Change
+
+|`1.0-draft.1`
+|2026-12-17
+|First draft, extracted from the WFC planning of the generic MCP integration.
+|===

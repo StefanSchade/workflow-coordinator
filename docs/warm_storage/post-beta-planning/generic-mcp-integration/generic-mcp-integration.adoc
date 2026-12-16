@@ -1,0 +1,1501 @@
+= Generic WFC MCP integration: connecting long-lived external MCP services to a Hop
+:toc:
+:toclevels: 2
+
+Maturity:: WFC self-development planning (package link:README.adoc[`generic-mcp-integration/`]); written 2026-12-14 by the planning package `WI-KS-PLAN-001` in `../knowledge-service/`, moved here and revised on 2026-12-17 by `WI-KSR-2` for the commission's section 5 (<<revision-2026-12-17>>). An analysis of the existing code and a proposed direction; the maintainer accepted KS-MD-15 to KS-MD-22 as the *working direction*, subject to the commission's clarifications; nothing here is implemented or authorized.
+Authority:: informative; non-authorizing. It changes no sidecar, no launch profile, no failure policy and no Level-0 behaviour; decisions MD-1 to MD-16 of the Git read sidecar and CS-MD-1 to CS-MD-14 of Context Sculpting stay as recorded. Configuration keys, file names, reason codes and limits below are illustrations. The controlling input of the revision is link:../knowledge-service/inputs/maintainer-commission-2026-12-16.adoc[the maintainer's commission of 2026-12-16]; where this document and the commission differ, the commission controls.
+Updated:: 2026-12-14, base `9dc427ec`; moved and revised 2026-12-17, base `fdef073c`
+Owns:: What the two implemented sidecars do and share (from the code); how a long-lived external service differs; the requirements GM-R1 to GM-R17; the integration options; the proposed bridge; declaration, credentials, limits, error classes; the six availability facts and the availability and failure policy as a proposal to the record that owns it, including the revisited `service_lost` behaviour; the call log, Run evidence and the optional correlation with a service's own audit; the WFC side of the MCP profile (the agreement itself is now link:shared-integration-contract.adoc[the shared integration contract]); the reference server; the path through the existing code. Markers as in link:README.adoc#markers[the package README]; code references are to base `9dc427ec` and were re-checked at `fdef073c`, where the cited source files are unchanged.
+
+[[standing]]
+== Standing
+
+*[B]* Brief 16 and 17: plan the generalization of the MCP sidecar mechanism
+from the existing repository; the Knowledge Service is the first reference
+consumer; WFC gets no Knowledge-Service-specific logic if possible; do not
+change any existing failure policy in this Commission.
+
+This document is WFC planning. The Knowledge Service appears in it only as
+*an* external MCP service. Two existing records own the neighbouring
+questions and are not changed:
+link:../../../backlog/FTR-WFC-EXTERNAL-KNOWLEDGE-ACCESS.adoc[external
+knowledge access] (scenario (e): "no consumer-declared MCP service") and
+link:../../../backlog/FTR-WFC-CAPABILITY-AVAILABILITY-POLICY.adoc[the
+capability availability policy], whose questions <<availability>> answers
+as a proposal.
+
+_Revised (2026-12-17): *[D: KS-MD-1]* the generic MCP integration is WFC
+self-development and the Knowledge Service an independent product in its
+own repository. This document therefore moved from the Knowledge Service
+concept package into the WFC self-development package; its old path is a
+stub that points here. Since 2026-12-17 the two records above are updated
+by pointer (they are no longer "not changed"), and the integration has an
+owning record of its own,
+link:../../../backlog/FTR-WFC-GENERIC-EXTERNAL-MCP-SERVICE-INTEGRATION.adoc[FTR-WFC-GENERIC-EXTERNAL-MCP-SERVICE-INTEGRATION];
+which record owns what is in link:README.adoc#ownership[the package
+README]. *[C5]* The commission's section 5 asks to preserve the generic
+direction, to separate six availability facts, to keep required
+availability from implying mandatory use, to revisit `service_lost`, to
+keep the bridge generic and to keep the reference server sufficient for an
+independent qualification; <<revision-2026-12-17>> lists where each was
+applied._
+
+[[as-is]]
+== What exists: the two sidecars, from the code
+
+[[as-is-mechanics]]
+=== The mechanics
+
+*[P]* Both sidecars are started per provider invocation by the dispatch
+frame, serve a fixed tool set over a small MCP subset on a Unix socket in
+the invocation's provider channel, and are reached by the provider through
+a byte-copying relay inside the view.
+
+[cols="2,4,3",options="header"]
+|===
+|Mechanism |Git read sidecar |Retrieval sidecar
+
+|Lifecycle scope around the provider call
+|`operator._GitReadScope` (`src/workflow_coordinator/operator.py:627`): derives the grant from Coordinator state, creates the call log and its `start` line, starts the process with a composed environment, hands over the grant on standard input, keeps standard input open as the lifeline, waits up to 10 s for one `ready` line (`:503`), writes the relay, calls the adapter, then stops, reads back, writes `stop` and verifies the start.
+|`operator._RetrievalScope` (`:980`), by its own description "a concrete class parallel to `_GitReadScope`", nested directly inside it when both are active.
+
+|Server process
+|`git_read_server.GitReadServer` (`src/workflow_coordinator/git_read_server.py:583`): one client at a time, sequential; `initialize`, `ping`, `tools/list`, `tools/call`; protocol versions `2025-06-18` and `2025-11-25` (`:66`).
+|`retrieval_server.RetrievalServer` (`src/workflow_coordinator/retrieval_server.py:265`): the same subset, parallel code.
+
+|Transport and framing
+|Channel socket bound by relative name with mode `0600` (`git_read_server.py:202`), line framing, strict JSON-RPC decoding, the relay template (`:331`).
+|Imported unchanged from `git_read_server` (`retrieval_server.py:54`); only the socket and relay names differ.
+
+|Provider registration
+|`GitReadEndpoint` (`git_read_server.py:424`): server name `wfc_git`, relay command, tools, 20 s provider timeout (`:416`).
+|`RetrievalEndpoint` (`retrieval_server.py:106`): `wfc_retrieval`, 40 s (`:96`).
+
+|Claude adapter
+|One field per endpoint (`src/workflow_coordinator/claude_adapter.py:395`, `:403`); any endpoint replaces `--safe-mode` by `--disable-slash-commands` (`:440-443`); the launch always carries `--strict-mcp-config` (`:451`); the configuration file holds one entry per active server and `--allowedTools` the union of their tools (`:468-493`).
+|Same adapter; the shared file `wfc-mcp.json` whenever retrieval is active (`:103`).
+
+|Codex adapter
+|One `-c mcp_servers.<server>.*` block with `required=true` (`src/workflow_coordinator/codex_adapter.py:575-596`).
+|A second block of the same shape (`:598-621`).
+
+|Activation
+|Consumer Config key `git_read` with optional `phases`, pinned in the execution envelope; active only under `bubblewrap` (`src/workflow_coordinator/model.py:209-283`).
+|The Commission's `context_view` with a `retrievable` root; only under `bubblewrap`.
+
+|Call log
+|`git-read.jsonl` in the Run root (`operator.py:492`), framed by the Coordinator, appended by the sidecar *before* each answer; metadata and answer digest, no content; kept by `wfc archive` (`src/workflow_coordinator/frontdoor/archive.py:156`).
+|`retrieval.jsonl` (`operator.py:921`; `archive.py:158`); additionally the sources of each answer, still no content.
+
+|Limits
+|One typed definition: 32,000 characters per answer, 4,000 per error text, 15 s per Git process, 1,000 calls and 16 MiB of answers per Hop, 64 KiB per request line (`src/workflow_coordinator/git_read.py:94-113`).
+|The same caps and budgets, 30 s per request (`src/workflow_coordinator/retrieval.py:102-124`).
+
+|Context lines in the prompt
+|Four factual lines: active, server, tools, baseline (`operator.py:2079-2085`).
+|Three factual lines (`:2086-2091`).
+
+|Failure policy
+|*[O]* MD-11: a sidecar that cannot start refuses the dispatch as not started; a provider that exited 0 without a `tools_listed` line ends the Hop before evidence; a loss after confirmation is a diagnostic.
+|*[O]* CS-MD-11: the same, "provisional".
+|===
+
+[[as-is-shared]]
+=== What is already shared, and what is deliberately not
+
+* *[P]* The transport and framing are "plain functions free of Git: a later
+  extraction is a move, not a rewrite", and "there is no registry, plugin
+  type or generic service layer" (`git_read_server.py:31-35`). The retrieval
+  server imports them as they are and describes its server class, tool
+  schemas, start record and endpoint as "parallel concrete code, not a
+  shared sidecar layer" (`retrieval_server.py:35-37`).
+* *[O]* The 2026-12-09 analysis named four mechanisms a further service
+  could share -- the dispatch-frame process scope, the channel-socket
+  transport with its relay, the MCP subset, the provider registration --
+  "and none of the semantics"
+  (link:../../../cold_storage/backlog/0.1.0b4/git-read-mcp-sidecar/FTR-WFC-GIT-READ-MCP-SIDECAR.adoc#first-pattern[Git
+  read record, first pattern], summarizing
+  link:../../../cold_storage/backlog/0.1.0b4/git-read-mcp-sidecar/architecture-and-design.adoc#cold-storage[the
+  design's cold-storage section]).
+* *[A]* Reading the code confirms that analysis. The two scope classes and
+  the two server classes are each a few hundred lines that differ in the
+  grant, the tools, the log's file name and a handful of constants; the two
+  adapters carry one named field and one registration method per sidecar.
+  A third parallel copy of each for every further service is where the
+  duplication stops being a virtue.
+
+[[as-is-boundary]]
+=== Facts about the Execution Boundary that the design must respect
+
+* *[P]* Both capabilities exist only under `bubblewrap`; under `direct` a
+  declaration is inert and shown (`model.py:275-283`; *[O]* MD-3, CS-MD-3).
+* *[P]* Claude is launched with `--strict-mcp-config` and only WFC's own
+  configuration file, so no consumer-declared MCP server reaches a Hop
+  today (`claude_adapter.py:451`).
+* *[P]* The agent's view is a filesystem boundary. It does *not* isolate
+  the network: the provider's view is built without a network namespace
+  (`src/workflow_coordinator/execution_boundary.py:1630`), Claude's settings
+  allow `WebFetch`, `WebSearch` and `curl` (`claude_adapter.py:596`), and
+  Codex runs with network access (`codex_adapter.py:569`). Only the
+  *confined Git process* of the sidecar is network-less
+  (`src/workflow_coordinator/git_read.py:245`).
+* *[P]* WFC already has one pattern for a credential that must not enter
+  WFC's own records: the operator names a key file through a launch-shell
+  variable, and the file is admitted by its metadata alone and never opened
+  by WFC (`src/workflow_coordinator/api_access.py:32`, `:103`).
+* *[P]* A sidecar's environment is composed, never inherited
+  (`operator.py:506-512`).
+
+[[differences]]
+== How a long-lived external service differs
+
+*[O]* The earlier outlook listed the differences for exactly this case
+(link:../cold-storage-retrieval/architecture-options.adoc#outlook-differences[architecture
+options, outlook]). Restated against the mechanics above:
+
+[cols="2,3,3",options="header"]
+|===
+|Aspect |The two existing sidecars |An external MCP service
+
+|Lifetime
+|Created and destroyed per invocation by WFC.
+|Runs for months, independent of every Run; never started, loaded or indexed per Hop (brief 16).
+
+|Backend
+|The Run's own Git objects, read by WFC code.
+|Somebody else's process on another machine, speaking MCP.
+
+|Tool surface
+|Fixed in WFC code and tests.
+|Defined by the service and able to change without a WFC release.
+
+|Version identity
+|Commit and object identifiers.
+|Whatever the service reports about itself.
+
+|Credential
+|None.
+|Probably a token, which must stay out of the agent's view and WFC's records.
+
+|Availability
+|Present whenever the checkout is.
+|Can be down, slow or misconfigured.
+
+|Information flow
+|Inbound only.
+|Outbound as well: the arguments of a call leave the host and may contain repository content.
+
+|Trust
+|WFC's own code inside WFC's boundaries.
+|Outside every WFC boundary; every answer and every tool description is untrusted data.
+|===
+
+[[requirements]]
+== Requirements for the generic integration
+
+*[N]*, derived from brief 16 and 17 and from the existing guarantees.
+GM-R15 to GM-R17 were added on 2026-12-17 from the commission's section 5
+(*[C5]*); GM-R11 is revised in place, its earlier wording kept.
+
+[cols="1,5",options="header"]
+|===
+|ID |Requirement
+
+|GM-R1
+|A Hop can use tools of a *declared, long-lived external MCP service* without WFC starting, loading or indexing that service.
+
+|GM-R2
+|The mechanism is generic: a second service (the brief names an external quality system) needs configuration, not code.
+
+|GM-R3
+|Service address, transport and options are operator-side configuration, pinned for the Run; never taken from task text, agent output or the worktree.
+
+|GM-R4
+|Tool availability is controlled: only declared tools of a declared service, for declared phases.
+
+|GM-R5
+|Credentials and connection secrets never enter the agent's view, the prompt, the call log, the archive or any diagnostic.
+
+|GM-R6
+|Every answer is bounded in size and time by WFC, independent of the service's own behaviour.
+
+|GM-R7
+|Errors are classified: availability, authorization at the service, incompatibility, WFC-side policy refusal, and the service's own tool errors are distinguishable by a stable code. An availability error is never reported as an authorization error or as a violation of a security invariant.
+
+|GM-R8
+|It runs beside the Git read and retrieval sidecars in one invocation, for both providers, without changing their behaviour.
+
+|GM-R9
+|Every tool call is traceable in a Coordinator-owned call log, written before the answer, without the answer's content.
+
+|GM-R10
+|The Run's evidence can show which service, in which version, with which tool surface, was used by which invocation.
+
+|GM-R11
+|Optional and task-mandatory use are distinguished: an unavailable optional service does not block other work; an unavailable required service never leads to a silent claim of success. _Revised (2026-12-17, *[C5]*): "task-mandatory use" is replaced, because it reads as an obligation to call. Now: optional and *required availability* are distinguished; required availability is a precondition of the Hop's start and never an obligation to use the service (GM-R15); an unavailable optional service does not block other work; a required service that is unavailable at dispatch never lets the Hop start, and a failure or loss during the Hop is never hidden from the agent or the Run's records._
+
+|GM-R12
+|"Declared means delivered" holds: a Hop never runs under a prompt that names tools it does not have.
+
+|GM-R13
+|Existing failure policies, launch profiles and regression tests of the two sidecars stay as they are until a separately authorized change.
+
+|GM-R14
+|The mechanism contains no logic specific to one service; anything service-specific must be shown to be necessary before it is added.
+
+|GM-R15
+|_Added 2026-12-17._ Required availability does not imply mandatory use. No Coordinator rule derives a stop, a refusal or a failed outcome from the number of calls the agent made, and no Coordinator-owned text asks the agent to use a service (*[O]* CS-MD-4, no steering).
+
+|GM-R16
+|_Added 2026-12-17._ Declared availability, required availability, authorization, actual invocation, failed invocation and loss of a service during a Hop are separate facts, each with one owner, each recorded where it arises, none inferred from another (<<availability-facts>>).
+
+|GM-R17
+|_Added 2026-12-17._ The generic integration is qualified, deterministically and live, against the reference MCP server alone; no qualification step of WFC needs the Knowledge Service or any other particular service, and no step of a service's qualification needs WFC (<<reference-server>>; link:shared-integration-contract.adoc#qualification[contract, qualification]).
+|===
+
+[[options]]
+== Integration options
+
+[cols="2,3,3",options="header"]
+|===
+|Option |For it |Against it
+
+|O1: register the remote service directly with the provider (a network MCP server entry in the Claude file and the Codex configuration) *[U: UK-20]*
+|No WFC process; least code.
+|The credential would have to be given to the provider process and so enter the view (GM-R5); no Coordinator-owned call log (GM-R9), only provider transcripts; no WFC-side bound on answers or time (GM-R6); the tool surface reaches the model unfiltered (GM-R4); the two providers' differing behaviour toward a failed server (*[O]* OP-3, OP-4a) becomes the availability policy (GM-R11); "declared means delivered" cannot be verified (GM-R12).
+
+|O2: a host-side *bridge* per invocation: an MCP server toward the provider over the existing channel socket and relay, an MCP client toward the service
+|Reuses all four shared mechanisms; the credential stays on the host; filtering, bounds, classification, call log and start verification live where WFC can enforce them; the provider sees one more local stdio server, a shape qualified twice.
+|New code: an MCP client over HTTP; one more host process per invocation; WFC now parses untrusted remote responses.
+
+|O3: one long-lived WFC gateway process shared by all Runs
+|One connection to the service; no per-invocation start cost.
+|A daemon that WFC does not have today; Run, Hop and invocation identity would have to be carried into a shared process; lifecycle, supervision and crash recovery of a new kind; per-Run evidence harder. Nothing in the load needs it.
+
+|O4: no MCP; the agent calls the service's REST interface with `curl`
+|Works today under the open network (<<as-is-boundary>>).
+|Uncontrolled and unrecorded; the token would have to be in the prompt or the view; nothing of GM-R4 to GM-R12 holds.
+
+|O5: a service-specific sidecar (a "knowledge sidecar" that knows the service's operations)
+|Could shape answers and evidence precisely.
+|Knowledge-Service-specific WFC logic (GM-R14), a third parallel copy, and the same again for the next service.
+|===
+
+*[N]* Direction: *O2*. *[O]* The earlier outlook reached the same
+conclusion in one sentence: "Where a remote service is involved, a local
+WFC-owned relay or proxy is the only place where WFC-side bounds,
+provenance checks and the call log can live"
+(link:../cold-storage-retrieval/architecture-options.adoc#outlook-trust[outlook,
+trust boundaries]). O1 is not a cheaper variant of the same thing: it gives
+up exactly the properties that distinguish a WFC capability from a provider
+feature.
+
+_Decided as the working direction (2026-12-16): O2 is option (a) of
+link:../knowledge-service/maintainer-decisions.adoc#ks-md-15[KS-MD-15]
+(*[D: KS-MD-15]*), subject to the commission's clarifications._
+
+*[A]* The restraint of MD-15 and CS-MD-7 is kept in O2 by what it does
+*not* introduce: no plugin interface for in-process tool providers, no
+registry of sidecar types, no generic "service" abstraction over Git read
+and retrieval. It is *one more concrete sidecar* whose backend happens to
+be configurable: an MCP endpoint instead of a Git directory.
+
+[[bridge]]
+== The proposed bridge
+
+All of this section is *[N]*.
+
+[[bridge-shape]]
+=== Shape
+
+* One *bridge process per provider invocation*, started by a dispatch-frame
+  scope exactly like the existing sidecars: composed environment, start
+  record on standard input, lifeline, one `ready` line, stopped and recorded
+  before the trusted commit and evidence.
+* For each declared service that is to be delivered, the bridge binds one
+  socket in the provider channel and the scope writes one relay; the
+  provider gets one stdio server entry per service, beside `wfc_git` and
+  `wfc_retrieval`. Tools appear to the model as
+  `mcp__<service name>__<tool>`, the form WFC already uses for its own
+  servers (*[P]* `src/workflow_coordinator/git_read_server.py:447`,
+  `src/workflow_coordinator/retrieval_server.py:129`); service names are checked against the
+  names WFC reserves.
+* Toward each service the bridge is an MCP client over HTTP
+  (*[U: UK-18]*). It opens the session at start, not at the first call.
+
+Whether one process serves all declared services or each service gets its
+own is an implementation detail with one visible consequence (one log
+stream or several); one process is proposed.
+
+_Added 2026-12-17 (*[C4]*, *[C5]*): the bridge is independent of every
+service implementation and of any execution runtime a service may run
+behind its tools. A service's code-execution tool (the Knowledge Service's
+planned Code Mode operation `run_program`,
+link:../knowledge-service/code-mode-extension.adoc#bridge[Code Mode,
+independence]) is one more tool in the service's surface, filtered,
+bounded and logged like any other; the bridge neither parses nor executes
+the code it carries as an argument._
+
+[[bridge-start]]
+=== Start: probe, tool surface, verification
+
+. *Connect and initialize* the upstream session within a start timeout.
+. *List the upstream tools.* Intersect with the declared tool allow-list.
+  A declared tool that the service does not offer makes the service
+  *incompatible* for this invocation.
+. *Bound and freeze the tool surface:* names, descriptions and input
+  schemas are taken once, checked against size bounds (number of tools,
+  characters per description, bytes per schema) and never refreshed during
+  the invocation. Tool descriptions enter the model's context and are
+  written by a third party (*[U: UK-33]*); bounding and freezing them is
+  the minimum control against a tool surface that changes or carries
+  instructions *[U: UK-30]*.
+. *Record* in the call log: service name, the endpoint's host, the
+  service's self-reported name and version, the negotiated protocol
+  version, the exposed tools, and a digest of the frozen tool definitions.
+  Optionally the declaration pins that digest, and a mismatch is
+  *incompatible* (link:../knowledge-service/maintainer-decisions.adoc#ks-md-20[KS-MD-20]).
+. *Ready.* The existing start verification then applies unchanged: the
+  provider must request the tool list (`tools_listed`), or a Hop that
+  exited 0 ends before evidence.
+
+The outcome of steps 1 to 3 is one of *available*, *unavailable*,
+*unauthorized*, *incompatible*; what follows from each is the availability
+policy (<<availability>>).
+
+[[bridge-call]]
+=== A call
+
+. The provider calls a tool. The bridge checks that it is in the frozen
+  surface and that the per-Hop budgets are not exhausted.
+. It forwards name and arguments upstream with a per-call timeout.
+. It bounds the answer (<<limits>>), classifies the outcome (<<errors>>),
+  writes the `call` line, and only then answers.
+
+The bridge passes arguments and text content through. It does not
+interpret, rewrite, summarize or cache answers, and it does not validate
+arguments against the tool's schema beyond size; the service does that.
+
+_Added 2026-12-17: optionally the bridge attaches a correlation identifier
+to the forwarded request and records it in the `call` line
+(<<correlation>>). It is opaque, carries no content and changes nothing in
+the call's handling._
+
+[[limits]]
+=== Limits
+
+Proposed as fixed, typed values in one place, like MD-13, with *one*
+difference: an external service may need a longer per-call time than a
+local Git process, so the per-call timeout is the one limit a service
+declaration may set, within a hard maximum.
+
+[cols="2,3,3",options="header"]
+|===
+|Limit |Proposed value |Precedent
+
+|Answer text
+|32,000 characters; an answer above it is replaced by a tool error that asks to narrow the request
+|*[P]* `git_read.py:95`; the behaviour of `git_read_server.py:829-841`
+
+|Error text
+|4,000 characters
+|*[P]* `git_read.py:96`
+
+|Calls and answered bytes per Hop
+|1,000 calls; 16 MiB
+|*[P]* `git_read.py:100-101`
+
+|Request line from the provider
+|64 KiB
+|*[P]* `git_read.py:102`
+
+|Upstream response body
+|a fixed multiple of the answer cap, read with a hard stop
+|new; protects the bridge itself
+
+|Start (connect, initialize, list)
+|10 s
+|*[P]* the existing 10 s wait for `ready` (`operator.py:503`)
+
+|Per call, upstream
+|default 30 s, declarable up to a hard maximum
+|*[P]* 15 s and 30 s today; the provider's own timeout sits above the sidecar's (`git_read_server.py:416`, `retrieval_server.py:96`)
+
+|Tool surface
+|at most a fixed number of tools per service, a fixed number of characters per description and bytes per schema
+|new; <<bridge-start>>
+|===
+
+*[A]* A service designed for agents answers well inside these bounds
+(link:../knowledge-service/service-interfaces.adoc#operations-rules[the Knowledge Service's
+operations are designed to]). A service that does not is still usable; its
+oversized answers become honest tool errors.
+
+_Added 2026-12-17: the values a service must know -- the answer cap, the
+error-text cap, the request size, the default and the hard maximum of the
+per-call timeout, the tool-surface bounds -- are published in
+link:shared-integration-contract.adoc#bounds[the shared integration
+contract]. A service with a long-running tool (a Code Mode execution) keeps
+its own execution limit below the published per-call timeout
+(link:../knowledge-service/revision-2026-12-16.adoc#inconsistencies[revision
+record, I-13])._
+
+[[errors]]
+=== Timeouts and error classification
+
+[cols="2,3,3",options="header"]
+|===
+|Class and code (working names) |Cause |What it is *not*
+
+|`service_unavailable`
+|Connection refused or reset, name not resolvable, connect or start timeout, an HTTP status of the server-error family, a dropped session.
+|Not an authorization error; not a boundary violation.
+
+|`service_timeout`
+|A call exceeded its per-call time.
+|As above.
+
+|`service_unauthorized`
+|The service rejected the credential (the HTTP statuses for missing or insufficient authorization *[U: UK-18]*).
+|A *configuration* problem of the operator's credential. Not a WFC authorization decision; never retried; the message never contains credential material.
+
+|`service_incompatible`
+|No common protocol version; a declared tool missing; the tool surface exceeds its bounds or differs from a pinned digest; an answer in a content form the bridge does not carry.
+|Not availability: waiting does not help.
+
+|`tool_not_authorized`
+|The provider called a tool outside the frozen surface.
+|WFC-side policy. The only class that *is* an authorization refusal.
+
+|`budget_exhausted`, `output_truncated`, `invalid_arguments` (size)
+|WFC-side bounds.
+|The existing codes of the sidecars, unchanged in meaning.
+
+|`service_error`
+|The service answered with a tool error of its own; passed through, bounded.
+|The service's statement, untrusted like every answer.
+
+|`log_unavailable`
+|The call log cannot be written.
+|*[P]* The existing fail-closed rule (`git_read_server.py:87`): no further call is answered.
+|===
+
+*[B]* "Do not equate availability errors with authorization errors or
+violations of security invariants." The table is that separation. The
+security invariants stay fail-closed and are untouched by availability: the
+credential never leaves the host side, the call log is written before every
+answer, the tool surface is the declared one.
+
+_Added 2026-12-17: each class belongs to exactly one of the six facts of
+<<availability-facts>>. `service_unavailable` and `service_timeout` are
+failed invocations of the availability kind and the evidence from which a
+loss during the Hop is derived; `service_unauthorized` at the probe is the
+service-side authorization; `tool_not_authorized` is the WFC-side
+authorization; `service_error`, `service_incompatible` on a call and the
+WFC-side bounds are failed invocations that say nothing about
+availability. A service's own reason codes inside `service_error` are
+passed through and never mapped onto these classes
+(link:shared-integration-contract.adoc#failures[contract, failure
+semantics])._
+
+[[coexistence]]
+=== Beside the existing sidecars
+
+* *Registration.* *[P]* The Claude adapter already writes one shared
+  configuration file with one entry per active WFC server and passes the
+  union of tool names (`claude_adapter.py:468-493`); Codex gets one block
+  per server (`codex_adapter.py:575-621`). Bridged services are further
+  entries and blocks of the same shape.
+* *Launch profile.* *[P]* Any WFC endpoint already selects the one MD-10
+  (a) variant (`claude_adapter.py:437-447`); a bridged service selects the
+  same variant and introduces no new one.
+* *Provider-level required flag.* The *local* bridge server is always
+  registered as required, as today, because WFC decided before the launch
+  whether a service is delivered. Optionality is decided by WFC at the
+  probe, not by provider defaults; this removes the provider asymmetry the
+  availability record names (*[O]* "Claude fails open, Codex fails closed").
+  _Corrected (2026-12-17; broad review H006, observation N7): "always
+  registered as required" holds for Codex only, whose block carries
+  `required=true` (*[P]* `codex_adapter.py:589`); Claude's configuration has
+  no such flag, and its equivalent is WFC's start verification on the
+  client's `tools/list` (*[O]* MD-11, as the as-is table says). Read: the
+  local bridge server is registered exactly as `wfc_git` and
+  `wfc_retrieval` are -- `required=true` for Codex, the start verification
+  for both -- because WFC decided before the launch whether a service is
+  delivered. Optionality is decided by WFC at the probe, not by provider
+  defaults; the asymmetry is removed by the start verification, not by a
+  provider flag._
+* *Nesting.* One more scope around the provider call; all sidecars stop
+  before the trusted commit and evidence, as today.
+* *Context lines.* Factual lines in the Coordinator-owned context, in the
+  existing style: service, state, tools. No request to use the service
+  (*[O]* CS-MD-4, no steering). _Refined (2026-12-17, GM-R15): the lines do
+  not state whether the Commission requires the service. "Required" is a
+  start precondition the Coordinator has already checked; repeated to the
+  agent it would read as an instruction to call. The requirement is shown
+  to the operator (plan display) and recorded in the call log's `start`
+  line._
+* *Boundary modes.* Proposed: active only under `bubblewrap`, inert and
+  shown under `direct`, as both existing capabilities (*[O]* MD-3,
+  CS-MD-3). Under `direct` the agent runs with the operator's own access
+  and the statement "the credential stays outside the view" would be false.
+* *Unchanged.* Git read and retrieval tools, grants, logs, limits and
+  launches without a bridged service, byte for byte (GM-R13).
+
+[[boundary-limits]]
+=== What the boundary does and does not give here
+
+*[A]* Stated plainly, because the brief asks for the limits of the
+execution boundary:
+
+* The bridge makes the service reachable *in a controlled way*. It does
+  not make the bridge the *only* way: the view shares the host's network
+  (<<as-is-boundary>>), so an agent could address the service directly if
+  the service answered unauthenticated requests. Exclusivity therefore
+  rests on the *service requiring a credential that only the bridge
+  holds*, which is a property of the service's deployment
+  (link:../knowledge-service/service-interfaces.adoc#access[access control]), not of WFC.
+* Arguments leave the host. Whatever the agent can read it can put into a
+  query. For a service inside the homelab that is an accepted flow; for a
+  service outside it, it is a decision per service that the declaration
+  must make visible. No content inspection is proposed.
+* The service's answers and tool descriptions are untrusted. The bridge
+  bounds and records them; it cannot make them harmless. A passage from a
+  book can contain text that reads like an instruction; the agent operating
+  contract's rule that provider output and diagnostic text are never
+  trusted applies to tool answers in the same way.
+* A context view's `hidden` state concerns repository paths; an external
+  knowledge service holds no repository content, so the refusal that
+  applies to the Git read sidecar there (*[O]* gap 4.1) has no counterpart.
+
+[[boundary-principles]]
+=== Execution-boundary principles preserved
+
+_Added 2026-12-17._ *[D: KS-MD-15 to KS-MD-22]* "preserve the existing WFC
+execution-boundary principles". *[N]* The bridge keeps each of them; none
+is relaxed for an external service, and none depends on the service
+behaving well:
+
+[cols="2,4",options="header"]
+|===
+|Principle |How the bridge keeps it
+
+|Capabilities only where the boundary holds
+|Active under `bubblewrap` only; inert and shown under `direct` (*[O]* MD-3, CS-MD-3).
+
+|Composed, never inherited environment
+|The bridge process gets a composed environment like the sidecars (*[P]* `operator.py:506-512`); the provider never receives the credential or its reference.
+
+|Declared means delivered
+|Tools are in the prompt exactly when registered and start-verified (GM-R12); an undelivered service is stated as a fact, not an instruction.
+
+|No steering
+|Context lines are factual; no Coordinator text asks the agent to use a service, and "required" is not shown to the agent (GM-R15).
+
+|Log before answer, fail closed
+|Every call is logged before it is answered; a log that cannot be written stops all further answers (`log_unavailable`).
+
+|Untrusted provider output and service data
+|Answers and tool descriptions are bounded, frozen and recorded, never interpreted; nothing in them changes WFC's decisions.
+
+|Sidecars outside the trusted commit and evidence
+|The bridge stops before the trusted commit and the Evidence commands, as the sidecars do; no Evidence gate, trusted command or Finding rule changes.
+
+|Availability separate from authorization and security invariants
+|The error classes (<<errors>>) and the six facts (<<availability-facts>>); a security invariant never degrades with availability.
+
+|Existing sidecars unchanged
+|GM-R13; the regression pins of <<path>>.
+|===
+
+[[declaration]]
+== Declaration: kinds of fact and their owners
+
+*[O]* The outlook already listed the kinds of fact a declaration must state
+(link:../cold-storage-retrieval/architecture-options.adoc#outlook-declaration[outlook,
+declaration]). *[N]* Assigned to owners:
+
+[cols="3,2,3",options="header"]
+|===
+|Fact |Owner |Reason
+
+|Service name, endpoint address, transport, per-call timeout
+|Consumer Config (operator), pinned in the execution envelope
+|*[P]* The precedent of `git_read`: a Consumer Config key, pinned (`model.py:232-262`). Addresses are host facts, not Commission facts.
+
+|Tool allow-list; optionally the pinned digest of the tool definitions
+|Consumer Config
+|The operator decides what a service may contribute.
+
+|Phases that may use the service (authorization)
+|Consumer Config, as `git_read.phases` does
+|*[P]* `model.py:213-228`.
+
+|Where the credential comes from, by reference only
+|The operator's launch shell (<<credentials>>)
+|Never in a file that is pinned, archived or shown.
+
+|Whether the Commission *requires* the service
+|The Commission (Consumer Request), per phase
+|Only the task knows whether research is its substance (<<availability>>). _Refined (2026-12-17): what the Commission declares is *required availability* -- "do not start this phase's Hop without the service" -- not required use (GM-R15)._
+
+|Whether arguments may be logged in clear
+|Consumer Config, per service
+|A data-handling choice (<<evidence>>).
+|===
+
+An illustration of the kinds of fact, *not a proposed syntax*:
+
+----
+Consumer Config (operator-owned, pinned):
+  external MCP services:
+    knowledge:
+      endpoint: the service's MCP address in the homelab
+      tools: [describe, find_documents, get_document, get_outline,
+              search_passages, read_section, expand_passage,
+              resolve_reference]
+      phases: [implement, broad_review]
+      call timeout: 30 s
+      credential: by reference (see credentials)
+
+Consumer Request (Commission):
+  requires: knowledge, for phase implement
+----
+
+_Refined (2026-12-17): in the illustration, `requires` would better be
+named for what it means -- for example "requires available before start"
+-- so that neither an operator nor a Commission author reads it as an
+obligation to call. Still not a proposed syntax._
+
+`wfc plan` would show, per phase, each declared service with its tools and
+whether the Commission requires it; a reachability check at plan time is
+possible but only informational, since the binding probe is at dispatch.
+
+[[credentials]]
+== Credentials and connection information
+
+*[N]* The pattern of the API key file, reused in spirit:
+
+* The Consumer Config names, per service, *a reference*: the name of a
+  launch-shell variable that holds the path of a token file. The variable
+  and the file exist on the operator's host only.
+* The file is admitted by its metadata (regular file, owned by the user,
+  no group or other permission), as `admit_api_key_file` does (*[P]*
+  `api_access.py:103`). Unlike the provider's key file, the token must be
+  *read* by WFC's bridge, because the bridge is the client; it is read once
+  at start, held in memory, sent only as a request header to the declared
+  endpoint, and never written anywhere.
+* The path, the token and the header never appear in the start record that
+  is logged, in the call log, in diagnostics, in the plan display or in the
+  archive; the endpoint's host does.
+* The variable name is reserved like the existing control names, so no
+  consumer declaration can pass it into a provider environment (*[P]* the
+  reserved-name table, `src/workflow_coordinator/resource_plan.py:685-696`).
+  _Refined (2026-12-17; broad review H002, observation 9): that table
+  reserves fixed names and prefixes (*[P]* for example `WFC_BOUNDARY_*`,
+  `WFC_ANTHROPIC_*`, `resource_plan.py:691-695`), so a freely named
+  variable would not be covered. Proposal: the reference must use one
+  reserved prefix of its own, a working name like `WFC_MCP_*`; a
+  reference outside that prefix is refused at plan time._
+* A missing or inadmissible credential for a declared service is
+  *unauthorized* at the probe, before any network contact.
+
+*[A]* This is new in one respect and should be reviewed as such: for the
+first time a WFC process holds a secret in memory. The bridge runs on the
+host side, outside the view, with a composed environment; isolating the
+whole bridge process further (the "whole-sidecar isolation" that the Git
+read record keeps as a later alternative) becomes more attractive here and
+is an open architecture question
+(link:../knowledge-service/maintainer-decisions.adoc#ks-q-6[KS-Q-6]).
+
+_Since 2026-12-17 the security requirements of this section, of the call
+log and of the tool-surface control are owned by
+link:../../../backlog/FTR-WFC-MCP-SECURITY-AUTHORIZATION-AND-EVIDENCE.adoc[FTR-WFC-MCP-SECURITY-AUTHORIZATION-AND-EVIDENCE],
+which carries KS-Q-6 as its open question._
+
+[[profile]]
+== The MCP profile: the early agreed interface
+
+*[B]* Brief 18: treat the two efforts as separate with an early agreed
+interface. *[N]* The agreement is not about the Knowledge Service's
+operations (the bridge does not know them); it is the *subset of MCP* that
+the bridge supports and a service must stay within. Everything about the
+protocol itself is *[U: UK-18]* until checked against the specification
+text of the pinned versions.
+
+_Revised (2026-12-17, *[C10]*): the agreement is now written down as
+link:shared-integration-contract.adoc[the shared integration contract],
+version 1 in draft, a portable document that the Knowledge Service
+repository (and any other service) can carry unchanged. PR-1 to PR-10
+below are kept as the origin of its profile section; where the two differ,
+the contract is the newer proposal. Neither is decided._
+
+[cols="1,4",options="header"]
+|===
+|Point |Agreement
+
+|PR-1
+|Transport: MCP over HTTP in the request-and-response form; one request, one JSON response. No reliance on server-initiated streams.
+
+|PR-2
+|Protocol versions: the versions the providers offered to the existing sidecars (*[P]* `2025-06-18`, `2025-11-25`, `git_read_server.py:66`), re-checked when a provider or the service's kit is upgraded.
+
+|PR-3
+|Features used: `initialize`, `tools/list`, `tools/call`, `ping`. Not used and not required: resources, prompts, sampling, elicitation, roots, notifications from the server, tool-list change notifications.
+
+|PR-4
+|Tool results: text content. A structured form may accompany it if both sides support it; images, audio and embedded resources are not carried.
+
+|PR-5
+|Tool errors are reported as tool results marked as errors, with a stable code at the start of the text; protocol errors only for protocol faults. *[P]* This is how the existing sidecars report refusals (`git_read_server.py:549-556`).
+
+|PR-6
+|Sizes: a service designed for WFC keeps answers below the bridge's cap and pages above it. The cap is published.
+
+|PR-7
+|Authentication: a static bearer token in a request header.
+
+|PR-8
+|Identity: the service reports a name and a version at initialization; the bridge records them.
+
+|PR-9
+|Statelessness: a tool call does not depend on an earlier call of the same session, so a reconnect is harmless.
+
+|PR-10
+|Optional convention for references: see <<evidence-levels>>.
+|===
+
+The profile is small enough to be written down in one page and tested from
+both sides: the bridge against the reference server (<<reference-server>>),
+a service against a conformance check that plays the bridge's requests.
+
+[[availability]]
+== Availability and failure policy
+
+*[B]* Brief 17. *[O]* The owning record's questions are in
+link:../../../backlog/FTR-WFC-CAPABILITY-AVAILABILITY-POLICY.adoc[FTR-WFC-CAPABILITY-AVAILABILITY-POLICY].
+This section is a *proposal to that record*, bundled as
+link:../knowledge-service/maintainer-decisions.adoc#ks-md-19[KS-MD-19]. It changes nothing:
+MD-11 and CS-MD-11 remain the rule for the two existing sidecars, whose
+backends are local and whose absence is always a defect.
+
+_Status (2026-12-17): KS-MD-19 option (a) is accepted as the working
+direction (*[D: KS-MD-19]*), subject to the commission's clarifications,
+"which concern this decision most". *[C5]* They are applied below:
+<<availability-facts>> separates the six facts; <<availability-two>> and
+<<availability-matrix>> are kept, refined where "required" was ambiguous;
+the post-Hop `service_lost` check is marked superseded and
+<<service-lost-revisited>> gives the revised proposal and its reasoning.
+The revised proposal departs from option (a) in one point and is therefore
+put to the maintainer for confirmation (<<open-questions>>, GM-Q-1); until
+then it is a proposal._
+
+[[availability-facts]]
+=== Six facts and their owners
+
+_Added 2026-12-17 (*[C5]*; GM-R16)._ *[N]* The policy rests on six facts.
+Each has one owner, arises at one moment and is recorded where it arises.
+None is inferred from another: a declaration is not an authorization, an
+authorization is not a requirement, a requirement is not a use, a failed
+call is not a loss, and a loss is not a failed result.
+
+[cols="2,3,3,2,3",options="header"]
+|===
+|Fact |Question it answers |Owner (who states or observes it) |When, and where recorded |What follows from it (proposal)
+
+|*Declared availability*
+|Is this service configured to be offered to this Run at all: name, address, transport, tools on offer?
+|The operator, in the Consumer Config, pinned in the execution envelope (KS-MD-18 (a)).
+|Before the Run; plan display, envelope, the call log's `start` line.
+|Without it the service does not exist for WFC; no Commission, task text or agent output can make it appear (GM-R3).
+
+|*Authorization*
+|May this phase use this service, and which of its tools?
+|WFC side: the operator (Consumer Config `phases` and tool allow-list), enforced by the bridge's frozen surface. Service side: the service, for the credential it was given (its permission class), enforced by the service.
+|Pinned before the Run; enforced at the probe and on each call; `tools_listed`, `call` lines (`tool_not_authorized`, `service_unauthorized`).
+|A Commission can neither create nor widen it. A refusal by the service is `service_unauthorized`, an operator configuration problem, never a WFC authorization decision.
+
+|*Required availability*
+|Must the service be delivered for this phase's Hop to start?
+|The Commission (Consumer Request), per phase; default optional. It is valid only within an authorization (refused at plan time otherwise).
+|Evaluated once, at dispatch, against the probe outcome; plan display and `start` line. Not shown to the agent.
+|A start precondition and nothing more: required and not delivered means not started; required and delivered means the Hop runs exactly as with an optional service. It never obliges the agent to call (GM-R15).
+
+|*Actual invocation*
+|Did the agent call the service, which tools, how often, with what outcome?
+|The agent decides, unsteered. The bridge observes; the Coordinator owns the record.
+|During the Hop; one `call` line per call; counts in the `stop` line.
+|Evidence of use, never a condition. No rule derives an outcome from the count; "no call made" is a legitimate result (<<service-lost-revisited>>).
+
+|*Failed invocation*
+|Did a particular call fail, and of which class?
+|The bridge classifies (<<errors>>); the cause may lie with the service, the network or WFC's own bounds.
+|Per call; the `call` line with class and code; the agent receives the tool error at once.
+|The agent sees it and can report it; counts by class in the `stop` line. A failed call of a non-availability class says nothing about the service's availability.
+
+|*Loss of the service during the Hop*
+|Did a service that was delivered at the start become unusable afterwards?
+|The bridge, from its own contact with the service: a dropped session, or availability-class failures after a successful start with no later success.
+|During the Hop, when observed; recorded with its basis (which call observed it) in the `stop` line. "Not observed" is recorded as such.
+|A fact for the operator, the Run's records and the next Hop's probe. Under the revised proposal a diagnostic, not a stop (<<service-lost-revisited>>).
+|===
+
+One observation links the first three facts to the Hop: the *probe outcome
+at dispatch* (available, unavailable, unauthorized, incompatible;
+<<bridge-start>>). It is not a seventh declaration; it is the moment at
+which declared availability and authorization meet reality and required
+availability is checked.
+
+*[A]* Two confusions this table prevents. "Required" was read in the
+earlier proposal as "the result depends on the service", and from that a
+post-Hop rule about calls was derived; but the Commission can only state a
+precondition, and only the agent and later the reviewer know what the
+result depended on. And a failed call was read as evidence of loss; but a
+call can fail because the agent asked for too much (`output_truncated`),
+because the service refused a request (`service_error`) or because WFC's
+budget is spent, none of which says the service is gone.
+
+[[availability-two]]
+=== Two properties, two owners
+
+* *Authorization* -- may this phase use this service and these tools? --
+  is declared by the operator in the Consumer Config and pinned.
+* *Requirement* -- does this Commission need the service to do its task?
+  -- is declared by the Commission. Default: *optional*.
+
+A Commission can raise the requirement (optional to required). It cannot
+create an authorization: requiring a service that the Consumer Config does
+not authorize for the phase is refused at plan time, by name.
+
+_Refined (2026-12-17): the two properties stay as stated; the requirement
+is precisely *required availability* -- "this phase's Hop needs the
+service delivered to start" -- and its owner, the Commission, cannot turn
+it into an obligation to call (<<availability-facts>>). The availability
+record's question "may a Commission downgrade what the maintainer declared
+required?" (broad review H002, observation 8) does not arise in this
+proposal: the operator side declares and authorizes, it never requires;
+only the Commission requires, and a Commission that does not require a
+service leaves it optional. Should an operator-side requirement ever be
+wanted (for example "every review phase of this consumer needs its quality
+service"), it would be a new fact with its own owner and needs a decision
+of its own._
+
+[[availability-matrix]]
+=== Behaviour
+
+[cols="2,3,3",options="header"]
+|===
+|Probe outcome at dispatch |Service optional |Service required by the Commission
+
+|available
+|Delivered. Context lines state it; start verification applies.
+|The same.
+
+|unavailable (`service_unavailable`, `service_timeout`)
+|The Hop runs *without* the service: no registration, no tool names in the prompt, one factual context line that the service is declared and currently unavailable, a `start` and `stop` record with that outcome, a diagnostic line. The Run's records and any later review can see it.
+|The dispatch is refused as *not started*, under the name `service_unavailable` -- an availability class of its own. No Hop is consumed by a claim of research. The Run stops in a state that can be continued when the service is back.
+
+|unauthorized (`service_unauthorized`)
+|Refused as not started under its own name: a broken credential is an operator error that should not be masked by "optional".
+|The same.
+
+|incompatible (`service_incompatible`)
+|Refused as not started under its own name: the pinned configuration no longer matches reality, and running without saying so would hide it.
+|The same.
+|===
+
+_Refined (2026-12-17): the matrix concerns the start only and stands as
+proposed. In the "available" row, "the same" for a required service means
+exactly the same: the context lines do not add that the service is
+required (<<coexistence>>, context lines)._
+
+[[availability-during]]
+During the Hop, after a successful start:
+
+* A call that fails for availability returns a tool error with its code.
+  The agent sees it and can say so in its result.
+* The `stop` record counts calls by outcome class. *[N]* For a *required*
+  service, the Coordinator adds one deterministic check before evidence:
+  if the service was delivered but *no call succeeded*, or if the last
+  calls ended in an availability failure, the outcome carries a named
+  diagnostic, and the proposed default is to stop before evidence under
+  `service_lost`. The alternative, to continue with the diagnostic and
+  leave the judgement to the reviewing phase, is the option in KS-MD-19.
+
+_Superseded (2026-12-17) by <<service-lost-revisited>>: the second bullet's
+post-Hop check. Its condition "no call succeeded" also holds for a Hop that
+made no call, so it would stop a Hop that lost nothing and turn "required"
+into an obligation to call (broad review H006, observation
+link:../knowledge-service/ksp-broad-review.adoc#h006-observations[N5]); it
+also treats every failed call as a loss. The first bullet and the counts
+by outcome class stand._
+
+[[service-lost-revisited]]
+=== The `service_lost` question revisited
+
+_Added 2026-12-17 (*[C5]*: "revisit the relevant broad-review observation
+concerning the proposed `service_lost` behavior")._
+
+The observation:: *[O]* "The proposed `service_lost` check can stop a Hop
+that lost nothing. [...] Such a rule turns 'required' into an obligation to
+call, which the no-steering rule (CS-MD-4) avoids elsewhere. KS-MD-19
+should separate 'calls failed' from 'no call made'; this adds weight to its
+option (b)." (link:../knowledge-service/ksp-broad-review.adoc#h006-observations[broad
+review H006, N5]). The first broad review had already called the stop "a
+new stopping rule before any experience exists" and option (b) "the lighter
+start" (link:../knowledge-service/ksp-broad-review.adoc#observations[H002,
+observation 7]).
+
+*[N]* The three situations after a successful start, kept apart:
+
+[cols="2,3,3",options="header"]
+|===
+|Situation |What it is |Revised proposal
+
+|*No call made*
+|The agent did not use the service. A fact about the agent's choice, not about the service.
+|Nothing follows. The `stop` line records zero calls, as it records any count. No diagnostic, no stop, no context text before or after. Whether the result should have consulted the service is a question about the result, for the reviewing phase.
+
+|*Calls failed*
+|One or more calls ended in a failure class; each failure was returned to the agent as a tool error at once.
+|Counted by class in the `stop` line. For a required service whose calls of the availability kind failed with no later success, the Hop outcome carries a named diagnostic (working name `service_calls_failed`) beside the counts. No stop: the agent saw every failure when it happened and remains bound to report honestly; the reviewing phase judges whether the result is sound without the missing answers.
+
+|*Service lost during the Hop*
+|The bridge observed after the start that the service became unusable (dropped session, availability failures with no later success). A state of the service, observed only through contact.
+|Recorded as a fact with its basis (`service_lost`, now the name of a recorded fact rather than of a stop), for optional and required services alike; a diagnostic for the operator; the next Hop's probe decides afresh about the next start. No stop. A loss no call observed is "not observed", and nothing is invented: the bridge makes no extra contact to look for it (open point GM-Q-3).
+|===
+
+What stays fail-closed, unchanged:: the not-started refusals at dispatch
+(required and unavailable; unauthorized; incompatible); the start
+verification; `log_unavailable` and every other security invariant
+(<<errors>>); MD-11 and CS-MD-11 for the two existing sidecars.
+
+Why this shape (*[A]*)::
+* *No obligation to call.* Nothing depends on the number of calls; a
+  correction Hop in a phase for which the service is required, or a Hop
+  whose question the agent could answer from the repository, completes
+  normally (N5; GM-R15; *[O]* CS-MD-4).
+* *The guarantee that matters most is kept where it is deterministic.*
+  The earlier rationale's main concern, a research Commission running
+  without its source, is met at dispatch: a required service that is not
+  delivered never lets the Hop start. That check needs no judgement.
+* *What happens after the start is a question about the result, not about
+  the service.* Whether a result needed the answers that a failed call
+  would have given cannot be decided from call counts; a deterministic stop
+  would stop Hops whose results were unaffected and let pass Hops that
+  failed silently in other ways. The reviewing phase, which reads the
+  result, is the competent place; the diagnostic makes sure it is not
+  missed.
+* *Nothing fails silently.* Every failed call is a tool error the agent
+  sees at once; every failure and loss is in the Coordinator-owned call
+  log and the Hop's diagnostics; the operator sees them in the Run's
+  status.
+* *No new stopping rule before experience* (H002 observation 7), and no
+  new recovery class: only not-started refusals need a mapping onto the
+  recovery classes (link:../knowledge-service/maintainer-decisions.adoc#ks-q-7[KS-Q-7]).
+* *Loss is a fact of its own,* because the operator needs it whether or
+  not the agent was affected, and because "calls failed" includes failures
+  that say nothing about availability.
+
+Alternatives considered::
+* *R1, the earlier rule* (stop before evidence when a required service was
+  delivered and no call succeeded or the last calls failed): superseded,
+  for the reasons above.
+* *R2, stop only when a required service was lost and calls failed* (at
+  least one availability failure, no later success): it no longer obliges
+  anyone to call, but it is still a deterministic stop on a semantic
+  question and discards the Hop's work. *Kept as the fallback* if the
+  maintainer wants a hard guarantee for research Commissions; it then needs
+  KS-Q-7 answered for a stop after the start.
+* *R3, the revised proposal above* (diagnostics, no stop): recommended.
+  It is option (b) of KS-MD-19 with the three situations separated.
+* *R4, let the agent declare in its result whether it relied on the
+  service:* rejected. It would change the result contract for one
+  capability and ask the agent about its tool use, which is steering by
+  another route.
+* *R5, the bridge retries or re-probes and hides short interruptions:*
+  not a policy question. Whether the bridge may re-initialize a dropped
+  session once before reporting a call as failed is an implementation
+  choice of the bridge core (PR-9 makes it harmless); it never turns a
+  failure into a success that did not happen.
+
+Visible to the reviewing phase:: Whether the `stop` counts and the
+diagnostics are projected into a later reviewing Hop's Coordinator-owned
+context as factual lines is a separate question of the integration slice
+(open point GM-Q-2). Today the Run's records and the operator carry them.
+
+[[availability-why]]
+=== Why this shape
+
+* *Optional must not block* (brief 17): development work continues; the
+  hand-over pattern of today remains available to Level 1 as the fallback.
+* *Required must not fail silently:* the refusal happens *before* the
+  agent runs, so there is no result that could misstate its sources; and
+  the post-Hop check covers a service lost in the middle.
+  _Superseded in part (2026-12-17): the clause about the post-Hop check.
+  A service lost in the middle is recorded and diagnosed, not stopped
+  (<<service-lost-revisited>>); "not silently" now rests on the tool errors
+  the agent sees, the call log and the diagnostics._
+* *"Declared means delivered" is preserved in both directions:* tools are
+  in the prompt exactly when they are registered and the start was
+  verified; their absence is stated as a fact, in Coordinator-owned
+  context, not as an instruction.
+* *Unauthorized and incompatible are never downgraded to optional,*
+  because they are not availability: they do not heal by waiting and they
+  indicate that the operator's pinned configuration is wrong.
+* *An acceptance gate is not a sidecar.* *[O]* The availability record
+  already draws this line: a result that is acceptance evidence, such as a
+  quality system's verdict, belongs to the trusted Evidence commands and
+  must never degrade silently. The bridge is for agent-facing aids. The
+  external quality system named in the brief is therefore a bridge
+  consumer only for what agents *read* from it, not for its gate.
+
+How a not-started refusal for availability maps onto the existing recovery
+classes and continuation commands is an implementation-planning question
+that must be answered from the recovery code, not here
+(link:../knowledge-service/maintainer-decisions.adoc#ks-q-7[KS-Q-7]).
+
+[[evidence]]
+== Call log and Run evidence
+
+[[evidence-log]]
+=== The call log
+
+*[N]* One Coordinator-owned log for bridged services in the Run root,
+beside `git-read.jsonl` and `retrieval.jsonl`, with the same frame and the
+same rule (written before the answer; fail closed). One fixed file name
+with the service in every line, so that the archive's fixed list needs one
+entry (*[P]* the list is by name, `archive.py:153-158`).
+
+[cols="2,4",options="header"]
+|===
+|Line |Content
+
+|`start` (Coordinator)
+|Run, Hop, invocation, phase, adapter; per service: name, endpoint host, requirement (optional or required), probe outcome.
+
+|`upstream` (bridge)
+|Service name; self-reported server name and version; negotiated protocol version; exposed tool names; digest of the frozen tool definitions.
+
+|`connect`, `initialize`, `tools_listed`
+|As today, per service.
+
+|`call`
+|Sequence, service, tool, arguments (bounded, or a digest, by the service's setting), outcome class and code, answered bytes, answer digest, duration; the upstream's request identifier if it supplies one.
+
+|`budget_exhausted`, `exit`, `fatal`
+|As today.
+
+|`stop` (Coordinator)
+|How the bridge stopped; counts by outcome class; start verification; for a required service the result of the post-Hop check.
+|===
+
+No line holds answer content (*[O]* MD-12, CS-MD-12).
+
+_Revised (2026-12-17): the `start` line's "requirement" is the required
+availability. The `call` line additionally holds the correlation
+identifier, when one is sent (<<correlation>>). The `stop` line's "result
+of the post-Hop check" is superseded by: per service, the call count (zero
+included), the counts by outcome class, and the loss fact with its basis
+or "not observed"; the diagnostics of <<service-lost-revisited>> are
+derived from these lines, never from anything the agent says._
+
+[[evidence-levels]]
+=== What a Run can keep about a retrieval without copying books
+
+*[B]* Brief 10 asks what can be kept in WFC Evidence without duplicating
+whole books or large text.
+
+[cols="1,3,3",options="header"]
+|===
+|Level |Kept |Enables
+
+|E1 (proposed for the first increment)
+|The lines above: which service and version, which tool, which arguments, when, how large, and the digest of each answer.
+|Proof that a call happened and what was asked; detection that a claimed answer does not match (by digest). Generic for every service.
+
+|E2 (proposed as a small follow-up, if reviewers need it)
+|In addition, a bounded list of *reference strings* per answer, taken from one neutral, documented place in the tool result (PR-10): a list of short opaque strings that the service chooses to expose as "what this answer referred to".
+|The Run shows *which sources were returned*, still without text. Generic: the Knowledge Service puts source references there; a quality system could put issue keys there; a service that does not know the convention loses nothing.
+
+|E3 (not proposed)
+|Answer content.
+|Would duplicate licensed text into Run state and archives.
+|===
+
+_Decided as the working direction (2026-12-16): E1 first, E2 as a follow-up
+when reviewers ask for it (*[D: KS-MD-20]*). The place of the reference
+strings in a tool result is a point of
+link:shared-integration-contract.adoc#evidence[the shared integration
+contract]._
+
+The division of labour (*[N]*):
+
+* the *agent's artifact* carries the references it actually relied on,
+  because only the agent knows which retrieved passage it used;
+* the *call log* shows that the retrievals happened, and under E2 which
+  sources were on offer;
+* the *service* can resolve any reference later
+  (link:../knowledge-service/domain-model.adoc#references[source references]), so a Reviewer
+  with the same service declared can verify a citation by a call of its
+  own, which is itself logged.
+
+*[A]* None of this turns a retrieved statement into an authority. The call
+log is evidence of *use*, the reference is evidence of *location*; whether
+the source is right and applicable remains the agent's and the reviewer's
+judgement (brief 10: answers remain untrusted data).
+
+[[correlation]]
+=== Optional correlation with a service's own audit records
+
+_Added 2026-12-17 (*[C4]*: "consider correlation between WFC-owned outer
+MCP call evidence and Knowledge Service-owned inner execution audit
+records; do not require WFC to understand generated Python code or
+Knowledge Service-specific operations")._
+
+*[N]* Two kinds of record, two owners:
+
+* the *outer* record is WFC's: the call log's `call` line, owned by the
+  Coordinator, written by the bridge before the answer;
+* the *inner* record is the service's: whatever the service audits about
+  the call -- for a Code Mode execution its program digest, the mediated
+  operations and the resources used
+  (link:../knowledge-service/code-mode-extension.adoc#audit[Code Mode,
+  audit]) -- owned and kept by the service, never copied into WFC.
+
+They can be joined at three points, of which WFC needs to understand none:
+
+. *By digest, always available.* The call line holds the digest of the
+  arguments (where the setting asks for it) and of the answer; the service
+  can compute the same digests over what it received and returned. For a
+  Code Mode call the program text is an argument like any other.
+. *By the service's identifier, if the service returns one.* The bridge
+  records an upstream request or execution identifier from a documented
+  place in the result (already in the `call` line above), bounded and
+  opaque.
+. *By a correlation identifier the bridge sends, if both sides support it.*
+  The bridge generates one opaque identifier per call, unique within the
+  Run, attaches it to the forwarded request in a documented place and
+  records it in the `call` line; a service that supports it records it
+  beside its own audit entry. It carries no Run content, no credential and
+  no meaning; the mapping to Run, Hop and invocation stays in WFC's call
+  log.
+
+All three are optional: a service that ignores the identifier stays
+conformant, and a call log without one is complete under E1. Where in an
+MCP request the identifier travels (a metadata member of the request is
+the candidate) is *[U: UK-18]* and a point of the contract
+(link:shared-integration-contract.adoc#correlation[contract,
+correlation]). *[A]* The bridge stays generic: it neither parses
+generated code nor knows which operations a program called; a Reviewer
+goes from a call line to the service's audit by identifier or digest and
+reads the inner record there, with the service's own authorization.
+
+[[no-specific]]
+== Is Knowledge-Service-specific WFC logic needed?
+
+*[B]* Examine whether a generic adapter covers the use case completely.
+
+[cols="3,3,2",options="header"]
+|===
+|Need of the Knowledge Service use case |Covered generically by |Specific logic needed?
+
+|Connect to a long-lived service at a configured address
+|<<declaration>>, <<bridge-shape>>
+|no
+
+|Offer eight read-only tools to selected phases
+|Tool allow-list and phases
+|no
+
+|Keep the token out of the view
+|<<credentials>>
+|no
+
+|Bounded, pageable answers
+|The service designs for the published cap; the bridge enforces it
+|no
+
+|Traceable calls
+|<<evidence-log>>
+|no
+
+|Sources of an answer visible in the Run
+|E2, a neutral convention any service may use
+|no
+
+|Citations verifiable by a Reviewer
+|The Reviewer phase is authorized for the same service and calls `resolve_reference`
+|no
+
+|Optional for most Commissions, required for research Commissions
+|<<availability>>
+|no
+
+|Corpus or index version of an answer
+|Inside the answer (the service's `provenance`); the digest is logged
+|no
+
+|Restricting a Commission to one collection
+|*Not covered generically.* Options: the task text asks for it (not enforced); a separate token or endpoint per collection (enforced by the service); or fixed per-service arguments injected by the bridge (generic, but new machinery).
+|not specific, but an open question (link:../knowledge-service/maintainer-decisions.adoc#ks-q-8[KS-Q-8])
+
+|_Added 2026-12-17:_ Code Mode's `run_program` (a future capability of the service)
+|One more tool in the allow-list; the per-call timeout and the answer cap bound it; correlation by digest or identifier (<<correlation>>)
+|no
+
+|_Added 2026-12-17:_ Several instances (private, corporate, public) and access labels
+|One declared service per instance, each with its own address and credential; the scope of a credential is the service's concern
+|no
+|===
+
+*[A]* Result: no concrete requirement for Knowledge-Service-specific logic
+in WFC was found. The one open point, enforced restriction to a part of a
+service's data, is a general question for any external service and has a
+solution on the service side that needs no WFC change.
+
+_Refined (2026-12-17): KS-Q-8 is refined on the service side to a scope by
+access label (link:../knowledge-service/maintainer-decisions.adoc#ks-q-8[KS-Q-8]).
+For the WFC side the recommendation stays: no generic restriction
+mechanism in WFC; one credential per scope, enforced by the service,
+declared as a separate service entry where a Commission must be limited
+(link:shared-integration-contract.adoc#authorization[contract,
+authorization])._
+
+[[reference-server]]
+== A minimal reference server for the technical qualification
+
+*[B]* Brief 18 asks to consider a minimal reference service or test server.
+*[N]* Yes, and it is the more important half of the early interface:
+
+* a small MCP server over HTTP that lives with WFC's tests, uses only what
+  the profile allows, and offers a few deterministic tools: return a fixed
+  text; echo an argument; return an answer of a requested size; wait a
+  requested time; fail with a requested class; reject a missing token;
+  change its tool surface on request;
+* it lets every row of <<errors>> and <<availability-matrix>> be exercised
+  deterministically, without a Knowledge Service, without a corpus and
+  without network beyond the loopback interface;
+* in the live qualification it can hold a planted secret, in the manner of
+  the Beta 4 sidecar qualification (*[O]*
+  link:../../../backlog/FTR-WFC-BETA4-CONSOLIDATION-PROGRAM.adoc#maintainer-refinements[programme,
+  refinements]): a Commission must reproduce a value that is reachable only
+  through the bridged tool, and the call log proves the path.
+
+With it, the WFC stream never waits for the Knowledge Service, and the
+Knowledge Service never needs WFC to test its MCP endpoint.
+
+_Added 2026-12-17 (*[C5]*: "the reference MCP server shall remain
+sufficient to qualify the generic integration independently"; GM-R17).
+*[N]* To exercise the six facts and the revised `service_lost` proposal
+without any real service, the reference server additionally offers, all
+deterministic and on the loopback interface only:_
+
+* _drop the session after a requested number of calls, and refuse
+  connections from then on (loss during the Hop);_
+* _answer every call with a requested failure class while staying
+  connected (calls failed without loss);_
+* _record the correlation identifier it receives and return a request
+  identifier of its own in the documented place (<<correlation>>);_
+* _return reference strings in the documented place (E2), and answers in
+  a content form the bridge does not carry (incompatible on a call);_
+* _report a contract version and a server version on request, so that a
+  version mismatch can be tested (link:shared-integration-contract.adoc#versions[contract,
+  versions])._
+
+_It implements the contract's conformance cases itself, so the same cases
+qualify the bridge against it and, in their own repositories, any service.
+The reference server is test code; it is never shipped as a service and
+never contacted outside a test or the live qualification. Its slice and
+the live qualification are owned by
+link:../../../backlog/FTR-WFC-MCP-REFERENCE-SERVER-AND-LIVE-QUALIFICATION.adoc[FTR-WFC-MCP-REFERENCE-SERVER-AND-LIVE-QUALIFICATION]
+(link:implementation-slices.adoc[slices GM-S2 and GM-L])._
+
+[[path]]
+== The path through the existing code
+
+*[N]* Three ways to get from two concrete sidecars to a third, configurable
+one.
+
+[cols="2,3,3",options="header"]
+|===
+|Path |For it |Against it
+
+|G-a: a third parallel copy (a bridge scope, server, endpoint and adapter field beside the two existing ones)
+|No existing line changes; lowest regression risk.
+|A third copy of the lifecycle and server code; adapters grow a third named field and method each; the next service-independent fix must be made three times.
+
+|G-b: extract the four shared mechanisms first, then add the bridge on them
+|Pays the duplication once; the bridge becomes small; the earlier analyses planned exactly this extraction for the moment a further service is accepted.
+|Touches qualified code of both sidecars; needs strict regression pins.
+
+|G-c: a general sidecar framework (registry, plugin types, declarative sidecar definitions)
+|Maximal generality.
+|Speculative; contradicts the restraint of MD-15 and CS-MD-7; no present need beyond "one more backend kind".
+|===
+
+*[N]* Direction: *G-b, in its narrowest form*, as a slice of its own before
+the bridge:
+
+. the Git-free transport and framing move to a neutral module (the move
+  the module's own description anticipates);
+. the two scope classes share one lifecycle implementation (start, ready,
+  lifeline, stop, read-back, stop record, start verification),
+  parameterized by a small typed description of what differs;
+. the adapters hold a sequence of endpoints instead of one named field per
+  sidecar, with the registration written once;
+. *nothing of the semantics moves:* grants, tools, backends, limits and
+  log contents of Git read and retrieval stay where they are.
+
+The regression pin is what exists: every existing Git read and retrieval
+test, the launch goldens and the conformance tests pass unchanged, and a
+Git-only launch stays byte for byte as it is (the standard that CX4b
+already met when it added the second endpoint, *[O]*
+link:../../../backlog/FTR-WFC-CONTEXT-SCULPTING.adoc#history[Context
+Sculpting, history]). If the maintainer prefers not to touch qualified code
+right after Beta 4, G-a is a sound first step and G-b can follow; the
+choice is link:../knowledge-service/maintainer-decisions.adoc#ks-md-16[KS-MD-16].
+
+_Decided as the working direction (2026-12-16): G-b, the recommendation of
+KS-MD-16 (*[D: KS-MD-16]*), with G-a kept by that decision as an
+acceptable first step. Since 2026-12-17 the extraction is owned by
+link:../../../backlog/FTR-WFC-MCP-SHARED-SIDECAR-REFACTORING.adoc[FTR-WFC-MCP-SHARED-SIDECAR-REFACTORING]
+(link:implementation-slices.adoc#gm-s1[slice GM-S1])._
+
+[[client]]
+=== The one genuinely new part: an MCP client over HTTP
+
+*[P]* WFC has one runtime dependency, PyYAML (`pyproject.toml`), and the
+sidecars speak their MCP subset with the standard library alone
+(*[O]* "no new runtime dependency", Git read record, architecture).
+
+[cols="2,3,3",options="header"]
+|===
+|Option |For it |Against it
+
+|C1: a client for the profile's subset on the standard library
+|Keeps the Runtime dependency-free; the subset (four methods, request and response, one header for the token) is small; consistent with the server side.
+|WFC owns protocol details of the HTTP transport *[U: UK-18]* and must follow specification changes itself; transport encryption and certificate handling through the standard library.
+
+|C2: the first-party MCP kit as an optional dependency of the capability *[U: UK-19]*
+|Protocol correctness is the kit's job.
+|A sizeable dependency tree in the Runtime for one capability; version coupling between WFC, the kit and the providers; a new kind of prerequisite, to be handled like the host prerequisites of MD-16: of the activated capability only, not of WFC in general (*[O]* MD-16).
+|===
+
+*[N]* Direction: C1, bounded by the profile, checked by a small spike
+against a server built with the first-party kit
+(link:../knowledge-service/unverified-knowledge-and-experiments.adoc#ex-8[EX-8]) before the
+bridge is designed in detail. If the spike shows the transport to be less
+simple than assumed, C2 as an optional dependency of the capability is the
+fallback (link:../knowledge-service/maintainer-decisions.adoc#ks-md-17[KS-MD-17]).
+
+_Decided as the working direction (2026-12-16): C1, confirmed by EX-8, with
+C2 as the fallback (*[D: KS-MD-17]*). EX-8 is proposed, not run and not
+authorized._
+
+[[non-scope]]
+== Not planned
+
+* Launching third-party MCP servers as local processes per invocation
+  (the stdio form of a consumer-declared server). It raises a different
+  question -- running foreign code on the host or in a view -- and no
+  present need was named. Trigger: a concrete service that exists only in
+  that form.
+* Resources, prompts, sampling and elicitation; server-initiated messages
+  *[U: UK-18]*.
+* The authorization framework of the MCP specification; dynamic client
+  registration *[U: UK-18]*.
+* Caching, rewriting or summarizing answers in the bridge.
+* Any change to Evidence gates, to trusted Evidence commands or to the
+  Finding model.
+* Any use by Level 1 through WFC: a host-side session connects to a
+  service with its own client; WFC is not involved
+  (link:../knowledge-service/requirements-and-scenarios.adoc#level1[KS-S16]).
+* _Added 2026-12-17:_ any knowledge of a particular service's operations,
+  of the programs a code-execution tool runs or of the runtime that runs
+  them (*[C4]*); any Knowledge Service implementation work in WFC
+  (*[C9]*; link:implementation-slices.adoc#separation[slices,
+  separation]).
+* _Added 2026-12-17:_ any Coordinator rule that obliges an agent to call
+  a service (GM-R15).
+
+[[open-questions]]
+== Open questions of this revision
+
+_Added 2026-12-17._ Each with a recommendation (*[N]*); none decided here.
+
+[cols="1,4,3",options="header"]
+|===
+|# |Question |Recommendation
+
+|GM-Q-1
+|Does the maintainer confirm the revised `service_lost` proposal (R3: no stop after a successful start; `service_calls_failed` and `service_lost` as recorded facts and diagnostics), which departs from KS-MD-19 option (a) in its post-Hop stop, or prefer the fallback R2?
+|R3. It is option (b) of KS-MD-19, which the earlier decision note named for the case "no new stopping rule before experience"; R2 can be added later on recorded experience.
+
+|GM-Q-2
+|Are the `stop` counts and the diagnostics of a bridged service projected into a later reviewing Hop's Coordinator-owned context as factual lines?
+|Yes, as facts in the existing style (service, calls by class, loss observed or not), without any request; decided in the design of GM-S4, against CS-MD-4.
+
+|GM-Q-3
+|Should the bridge make a closing contact (one `ping`) at stop so that a loss no call observed is recorded?
+|No. A loss no call observed did not affect the Hop; the next probe sees it. Revisit if operators ask for it.
+
+|GM-Q-4
+|Does the correlation identifier travel in a request metadata member, and which name does it carry?
+|Settled by the contract after checking the specification text (*[U: UK-18]*); until then the contract marks it open.
+
+|GM-Q-5
+|Is the credential reference restricted to one reserved prefix (working name `WFC_MCP_*`)?
+|Yes (<<credentials>>); decided in GM-S4 with the reserved-name table.
+|===
+
+KS-Q-6 (bridge isolation), KS-Q-7 (recovery mapping), KS-Q-8 (restriction
+to part of a service's data) and KS-Q-9 (one bridge process or several)
+stay open as recorded in
+link:../knowledge-service/maintainer-decisions.adoc#questions[the decision
+record], now assigned to the slices that answer them
+(link:implementation-slices.adoc[implementation slices]).
+
+[[revision-2026-12-17]]
+== Revision of 2026-12-17
+
+*[C5]* The commission's section 5, applied by `WI-KSR-2` (base `fdef073c`).
+Nothing was deleted; every changed passage keeps its earlier text with a
+dated note.
+
+[cols="2,4",options="header"]
+|===
+|Direction of section 5 |Where applied
+
+|Preserve the generic MCP planning direction
+|Directions O2, G-b, C1, E1 and the profile kept, each with its decision note (<<options>>, <<path>>, <<client>>, <<evidence-levels>>); <<boundary-principles>> added.
+
+|Distinguish declared availability, required availability, authorization, actual invocation, failed invocation, loss during a Hop
+|<<availability-facts>> (new); GM-R16; the error classes mapped to the facts (<<errors>>); the call log's lines revised (<<evidence-log>>).
+
+|Required availability must not imply mandatory usage
+|GM-R11 revised, GM-R15 added; context lines refined (<<coexistence>>); declaration refined (<<declaration>>); <<availability-two>> refined.
+
+|Revisit the broad-review observation on `service_lost`
+|The post-Hop check superseded and kept visible (<<availability-during>>); <<service-lost-revisited>> with three situations, reasoning and alternatives; GM-Q-1 for the maintainer.
+
+|Keep the bridge generic, no Knowledge-Service functionality in WFC
+|<<bridge-shape>> note; two rows added to <<no-specific>>; <<non-scope>> extended.
+
+|Reference server sufficient for independent qualification
+|GM-R17; <<reference-server>> extended.
+
+|(Section 4) Correlation of outer and inner evidence without understanding generated code
+|<<correlation>> (new); `call` line revised.
+|===
+
+Also corrected: the wording on the provider-level required flag (broad
+review H006, N7, first item; <<coexistence>>); the credential variable's
+reservation (H002, observation 9; <<credentials>>); the downgrade question
+of the availability record answered explicitly (H002, observation 8;
+<<availability-two>>). Links repaired for the new location. The other two
+items of N7 lie outside this document: the token classes are resolved in
+the Knowledge Service concept
+(link:../knowledge-service/revision-2026-12-16.adoc#review-observations[revision
+record]); the content of GM-F0 is superseded by the slice plan of this
+package (link:implementation-slices.adoc#mapping[mapping]).
