@@ -1,0 +1,491 @@
+= Target release process: state machine, autonomy, resume and closure
+
+Authority:: informative, non-authorizing; *[P] proposal* throughout unless a
+line cites a decision. It becomes the contract only through `RPS-WI-06`
+(link:work-items.adoc[work items]). Requirement IDs refer to
+link:requirements.adoc#list[the consolidated list]; the binding mechanism is
+specified in link:qualification-binding.adoc#recommendation[the binding
+recommendation].
+
+:ch04: ../../../developer_guide/ch04_release_management.adoc
+
+[[order]]
+== The release order (the initial commission of each release)
+
+The happy path starts after one maintainer instruction, the release order
+(RPS-R07). Its fixed form, so that nothing in it has to be asked later
+(Agent Skill item 6: an act the instruction already covers is not re-asked):
+
+[cols="1,4",options="header"]
+|===
+|Field |Content
+
+|Version |`0.1.0bN`; the tag `v0.1.0bN`.
+|Push mode |`two-pushes` (default) or `atomic` (<<authentication>>); the actor is the maintainer.
+|Q1 profile |"the committed Q1 profile at the release commit" (adapters, models, reasoning; MR-7).
+|Qualification status |authorization to post the qualification commit status with the provisioned credential (MR-3).
+|Closure |"standard closure": the release record by a `robust@v2` WFC documentation Run with independent review, integration into local `main`, archiving, evidence preservation, cleanup of own resources (decisions 7 and 8).
+|Settings |"external settings unchanged since the last release", only if the Operator cannot read them itself (<<halts,H-05>>).
+|===
+
+[[states]]
+== States, their defining evidence and the transitions
+
+A state holds when its evidence holds *and* the evidence of every earlier
+state still holds. The Operator never infers a state from its own memory; the
+release ledger is advisory only (<<resume>>).
+
+Two persistent repositories hold the evidence, both outside every
+disposable directory: WFC's *Q1 Evidence repository*, created by `wfc init`
+and written only by WFC's own archiving (never by hand, Agent Skill "Never");
+and the *release evidence repository*, created and written by the release
+tooling, holding the qualification record, the release ledger and the
+inspector snapshots.
+
+[cols="1,2,5,2",options="header"]
+|===
+|ID |State |Defining evidence (read-only) |Next / actor
+
+|S00
+|`ordered`
+|The release order in the form above, quoted in the ledger.
+|S01 / Operator
+
+|S01
+|`prepared`
+|Local `main` carries `chore(release): prepare <v>` made by
+`make release-prepare VERSION=<v>`; `pyproject.toml` version is `<v>`; the
+notes heading reads `(released)`; `make release-check` in *pre-push mode*
+passes: local `main` is `origin/main` plus exactly this commit (RPS-R45).
+|S02 / Operator
+
+|S02
+|`preflighted`
+|In a fresh checkout of the commit: `lint`, `format-check`, `test`,
+`docs-render`, `doc-catalog-check`, `build`, `dist-audit` exit 0; the Q1
+probe passes on the local build (provider CLIs authenticated, every profile
+model answers, no clean or process Git filter, a dry Q1 preparation
+succeeds; RPS-R38); the `pypi` environment shows a required-reviewer rule, or
+the order carries the settings sentence.
+|S03 / maintainer (A1)
+
+|S03
+|`main_pushed`
+|`git ls-remote` over public HTTPS shows `refs/heads/main` at the release
+commit.
+|S04 / CI
+
+|S04
+|`main_green`
+|The `push` run for that commit: `check` and `python-compat` success.
+|S05 / maintainer (A2)
+
+|S05
+|`tag_pushed`
+|`refs/tags/v<v>` exists remotely, is annotated and peels to the release
+commit.
+|S06 / CI
+
+|S06
+|`staged`
+|The tag run: `check`, `python-compat`, `publish-testpypi` success; TestPyPI's
+JSON API lists exactly one wheel and one sdist for `<v>`; their SHA-256 and
+URLs are captured.
+|S07 / Operator
+
+|S07
+|`q1_prepared`
+|Both files downloaded from those URLs, SHA-256 equal to the JSON digests;
+the wheel installed in a fresh venv without index dependency resolution
+(RPS-R39); `wfc --version --json` shows `<v>`, `source_commit` null and the
+`implementation_tree_sha256` computed from the tagged commit (RPS-R40); two
+disposable consumers, configurations, requests and `wfc plan` previews; the
+baseline check passes in both.
+|S08 / Operator
+
+|S08
+|`q1_executed`
+|Q1-A, then Q1-B, launched under the release order; each Run terminal per
+`wfc status`; each archive committed in the persistent Q1 Evidence
+repository.
+|S09 / Operator
+
+|S09
+|`q1_verified`
+|The post-run verification of both Runs ALL PASS; the qualification record
+written and committed in the release evidence repository with verdict
+`passed` and its SHA-256 (RPS-R41).
+|S10 / Operator
+
+|S10
+|`qualification_posted`
+|The commit status `wfc/release-qualification` on the tagged commit:
+`success`, created by the designated account, carrying both artifact digests.
+|S11 / CI
+
+|S11
+|`awaiting_approval`
+|`qualification-gate` success; `publish-pypi` waiting for the `pypi` review.
+The Operator sends the one approval notice (<<notice>>) and waits.
+|S12 / *maintainer (G8)*
+
+|S12
+|`published`
+|`publish-pypi` success; PyPI's JSON API lists exactly the two files with the
+recorded digests.
+|S13 / CI
+
+|S13
+|`released`
+|`release` success; the GitHub Release carries the wheel, the sdist and
+`SHA256SUMS.txt` with the recorded digests.
+|S14 / Operator
+
+|S14
+|`verified`
+|Post-publication verification passes (<<closure>>).
+|S15 / Operator
+
+|S15
+|`recorded`
+|The release-record Run `completed` with an accepting independent review and
+integrated into local `main`.
+|S16 / Operator
+
+|S16
+|`closed`
+|Archive Runs integrated; Q1 evidence preserved; every resource of the
+manifest removed; the completion report sent. *Only now* is the release
+reported complete (decision 9, RPS-R54).
+|end
+|===
+
+Transitions are only forward along the table. Any evidence that contradicts
+an already reached state is an *unexpected state* (<<halts,H-20>>), never a
+reason to move backwards silently. With push mode `atomic`, S03 and S05 are
+reached by one act and S04 is the tag run's `check`.
+
+[[halts]]
+== Controlled halts
+
+A halt stops every Operator step that could spend or publish anything and
+sends one report: the state reached; the failing evidence (command or URL,
+expected and observed value); what is already spent (tag, TestPyPI version,
+PyPI version); what is intact; the matching row of the
+link:{ch04}#recovery[recovery table]; the exact decision or act needed and
+from whom; the resources held. Read-only monitoring continues.
+
+[cols="1,4,3,3",options="header"]
+|===
+|ID |Condition (commission class) |Typical states |Continuation
+
+|H-01
+|`release-prepare` or the pre-push check refuses; `origin/main` moved
+(error)
+|S00-S01
+|Operator corrects its own preparation; otherwise maintainer
+
+|H-02
+|A local gate is red (error)
+|S01-S02
+|Maintainer: a development Commission; then a new S01
+
+|H-03
+|Q1 probe fails: model not answering, CLI not authenticated, Git filter
+(missing evidence)
+|S02
+|Maintainer: re-authenticate, or approve a changed profile (MR-7); never a
+silent substitute (RPS-R35)
+
+|H-04
+|A hosted `check` or `python-compat` job fails (error)
+|S03-S06
+|Per recovery table: repository-caused, fix and new preparation (before the
+tag) or delete and re-tag (after the tag, before any upload); otherwise
+maintainer re-runs the failed jobs
+
+|H-05
+|The `pypi` protection rule cannot be read or shows no required reviewer
+(missing evidence, unexpected state)
+|S02
+|Maintainer confirms or fixes the setting (ES-2); with a confirmation sentence
+in the order the halt does not arise
+
+|H-06
+|The remote tag is lightweight, points to another commit or existed before the
+order (identity mismatch)
+|S05
+|Maintainer; never re-tag automatically
+
+|H-07
+|TestPyPI lists other or more files, or a download's SHA-256 differs from the
+index digest (identity mismatch)
+|S06-S07
+|Maintainer; the version is spent
+
+|H-08
+|The installed wheel's version, `source_commit` or
+`implementation_tree_sha256` differs from the tagged source (identity
+mismatch)
+|S07
+|Maintainer; the version is spent; never qualify anyway
+
+|H-09
+|A Q1 Run stops: `refused_probe`, `awaiting_human`, budget, timeout,
+reconcile (missing evidence; RPS-R33)
+|S08
+|Record verdict `not_run` or `failed` and post no status (the gate keeps
+waiting); maintainer: abandon the version (decision 3), after which the
+Operator posts the final `failure`, or authorize one fresh Q1 attempt at fresh
+paths (link:qualification-binding.adoc#recommendation[binding])
+
+|H-10
+|A blocking Finding stays open, or the independent review does not accept
+(blocking finding)
+|S08
+|As H-09; a negative review is never worked around
+
+|H-11
+|The post-run verification fails a check (missing evidence)
+|S09
+|As H-09
+
+|H-12
+|The status cannot be posted: credential missing, expired or refused
+(missing evidence)
+|S10
+|Maintainer renews the credential (MR-3); then the Operator posts again
+
+|H-13
+|`qualification-gate` fails: no status before its time limit, a `failure`
+status, a digest mismatch, a foreign creator (missing evidence, identity
+mismatch, stale record)
+|S10-S11
+|Maintainer re-runs the gate after the cause is removed; a `failure` status is
+final for the version
+
+|H-14
+|`publish-pypi`'s pre-upload checks refuse: approval absent, status changed,
+PyPI holds a different file (identity mismatch, stale record)
+|S11-S12
+|Maintainer; nothing was uploaded
+
+|H-15
+|`publish-pypi` or `release` fails after the approval (error)
+|S12-S13
+|Recovery table: maintainer re-runs the failed jobs; a partial PyPI upload is
+reported as such
+
+|H-16
+|A published digest differs from the record, or PyPI and TestPyPI differ
+(identity mismatch)
+|S12-S14
+|Maintainer: yank and next version
+
+|H-17
+|Post-publication checks still fail after the bounded retry window (missing
+evidence; RPS-R68)
+|S14
+|Maintainer; publication stands
+
+|H-18
+|The release-record or an archive Run stops or is not accepted (error,
+blocking finding)
+|S15-S16
+|Level 1 per link:../../../operator_manual/ch10_level1_orchestration/01_operating_pattern.adoc#level1-stops[ch10
+stops] for technical stops (successor with the same scope); otherwise
+maintainer
+
+|H-19
+|A resource to clean up is not in the manifest, or an Evidence or release
+evidence repository would be touched (unexpected state)
+|S16
+|Leave it, report it
+
+|H-20
+|Any evidence that fits no state or contradicts a reached one, for example
+PyPI lists the version but no tag run published it, two tag runs exist, a
+status exists for other digests (unexpected state)
+|any
+|Maintainer
+|===
+
+An *interrupted process* is not a halt: it is resumed by <<resume>>. A halt
+that names the maintainer is the only place where a maintainer interaction
+arises outside <<human-acts>> (RPS-R03).
+
+[[resume]]
+== Restart and resume from the actual state
+
+*What is inspected* (read-only, `RPS-WI-04`'s inspector): local Git (release
+commit, local tag); the remote over public HTTPS (`main`, the tag and its
+peel); the GitHub Actions API (runs by head commit and event, jobs and
+conclusions, pending deployments, approvals, commit statuses); TestPyPI's and
+PyPI's JSON APIs; the GitHub Release API; the Q1 Evidence repository
+(archives) and the release evidence repository (the qualification record,
+the ledger); `wfc status` of each Q1 and record
+checkout; the resource manifest. The result is the highest state of
+<<states>> whose evidence and all earlier evidence hold, plus the next action
+and who owns it.
+
+[cols="2,3",options="header"]
+|===
+|Never repeated (once its evidence exists) |Instead
+
+|The tag creation and push
+|A remote tag is final; mismatch is H-06.
+
+|The TestPyPI upload
+|Never re-run `publish-testpypi` after success (TestPyPI refuses a second upload; RPS-R17 forbids `skip-existing`).
+
+|The PyPI upload
+|Never request a re-run of a successful `publish-pypi`; a partial upload is H-15.
+
+|A completed or stopped Q1 Run
+|Its archive is the evidence; one lifecycle per checkout; a new attempt only by H-09's decision, at fresh paths.
+
+|A `failure` qualification status
+|Final for the version; never overwritten by `success`.
+
+|The approval
+|Never inferred, never requested twice for one gate pass.
+|===
+
+*Idempotent* (safe to repeat from the start of the step): every inspection
+and verification; S01's pre-push check; S02's local gates; S07's preparation
+before launch, after deleting the incomplete own workspace it created; the
+writing of the qualification record (deterministic content, compared to the
+committed one); posting a `success` status with the same digests when none
+from the designated account exists yet; the `release` job; post-publication
+verification; the release-record Run's preparation before launch; cleanup by
+manifest.
+
+*Resume of a running Q1 or record Run* follows WFC's own rule: `wfc status`,
+`wfc resume --preview`, `wfc resume` only where the printed classification
+permits it
+(link:../../../operator_manual/ch10_level1_orchestration/01_operating_pattern.adoc#level1-human-decisions[ch10]).
+
+[[autonomy]]
+== Autonomy matrix
+
+[cols="3,1,2,2",options="header"]
+|===
+|Step |CI |Operator |Maintainer
+
+|Release order |-- |reads, records |*gives (the commission act)*
+|Prepare, pre-push check, local gates, Q1 probe |-- |runs |--
+|Push `main` (and tag, if `atomic`) |-- |prints the command, waits by state |*authentication A1*
+|`check`, `python-compat` on `main` |runs |monitors by state |--
+|Create and push the tag |-- |prints the command, waits by state |*authentication A2*
+|Tag run up to `publish-testpypi` (G1-G6, G9) |runs |monitors |--
+|Verify TestPyPI, prepare, run, verify Q1 (G7) |-- |runs |--
+|Write the record, post the status |-- |runs (order + MR-3) |--
+|`qualification-gate` (G7 binding) |runs |monitors |--
+|Approval notice |-- |sends once |reads
+|`pypi` approval (G8) |enforces the wait |never infers it |*the one regular release act*
+|`publish-pypi`, `release` |runs |monitors |--
+|Post-publication verification |-- |runs |--
+|Release-record Run, integration into local `main` |-- |runs (decision 7) |--
+|Archive Runs, evidence preservation, cleanup |-- |runs (decision 8) |--
+|Completion report |-- |sends once, at S16 |reads
+|Push of the documentation commits |-- |reports them as pending |with the next ordinary push
+|Halt dispositions (<<halts>>) |-- |reports |decides
+|===
+
+[[human-acts]]
+== The human acts of the happy path
+
+*Exactly one regular release act:* the `pypi` environment approval (G8),
+which is the binding authorization (decision 6). The commission act before it
+(the release order) starts the release and is not counted.
+
+[[authentication]]
+*Unavoidable authentication acts, stated honestly.* The SSH key that pushes to
+the remote is the maintainer's and passphrase-protected [V]
+(link:../../../cold_storage/project_history/0.1.0b4/29-the-release-of-0-1-0b4.adoc#ch29-push[ch29]);
+the Operator cannot push or tag and this package does not assume it can.
+
+[cols="1,3,3",options="header"]
+|===
+|Act |When |Note
+
+|A1 push of the release commit |after S02 |maintainer, per release
+|A2 push of the tag |after S04 |maintainer, per release; the order authorizes the tag (RPS-R08)
+|A3 provider CLI login |only if the S02 probe finds it expired |maintainer or Operator host owner; caught before the tag
+|A4 renewal of the status credential |only at its expiry |maintainer (MR-3)
+|(not counted) push of the release-record and archive commits |after S16 |rides on the maintainer's next ordinary push; not a release interaction and not part of "complete"
+|===
+
+*Options that shrink the authentication acts* (maintainer's choice, MR-4):
+
+[cols="2,3,3,1",options="header"]
+|===
+|Option |Effect |Cost or risk |Recommendation
+
+|Two pushes (default)
+|The commission's desired order: hosted checks on `main` before the tag
+|Two passphrase entries
+|default
+
+|One atomic push `git push --atomic origin main v<v>` after S02
+|One act; the tag run's `check` is the first hosted check
+|A repository-caused `check` failure then needs a tag deletion and a re-tag
+(before any upload, permitted by the recovery table)
+|recommended if one fewer act matters more than the early signal
+
+|Unlock the key in an agent-visible `ssh-agent` for the session
+|Zero push acts
+|The agent could push anything the key reaches, in every repository, for the
+window
+|not recommended
+
+|A `contents: write` token for the Operator, or tag creation by a dispatched
+workflow
+|Zero push acts
+|Widens a trust boundary; a tag made with the job token does not start the
+tag workflow [X], so a personal token would be needed
+|not recommended
+|===
+
+[[notice]]
+== The approval notice
+
+Sent once, at S11, not a question: version and tagged commit; the gate
+results G1 to G6 and G9 from the tag run; G7: both Run IDs, verdicts,
+models, the limitation (consumer smoke only), the record's SHA-256; the
+artifact SHA-256 and their equality on TestPyPI; that `qualification-gate`
+passed; where to approve; that no chat reply is expected (decision 6).
+
+[[closure]]
+== Post-publication closure
+
+. *Verify (S14).* With bounded retries for index propagation (RPS-R68):
+  PyPI's JSON lists exactly the two files with the recorded SHA-256; the
+  files downloaded from PyPI, TestPyPI and the GitHub Release hash equal to
+  the record and to `SHA256SUMS.txt`; `wfc_dist_audit.py` passes over the PyPI
+  downloads; `pip install --pre workflow-coordinator==<v>` in a fresh venv
+  reports the identity of S07; `wfc skill install` for both hosts in an
+  isolated home reports `current` at `<v>` (the Beta 4 Operator checks,
+  link:../../../cold_storage/project_history/0.1.0b4/29-the-release-of-0-1-0b4.adoc#ch29-verify[ch29],
+  made a fixed step).
+. *Record (S15).* A WFC documentation Run, `robust@v2`, independent review
+  (decision 7), like `WI-HIST-B4-001`: scope the chapter
+  `docs/cold_storage/project_history/<v>/NN-the-release-of-<v>.adoc`, the
+  history `README.adoc` and the two review artifacts under
+  `docs/cold_storage/backlog/<v>/release-<v>/`; the task carries the
+  generated fact table with evidence classes (RPS-R67) and the qualification
+  record verbatim with its SHA-256, so the G7 evidence is held in the
+  repository. Integration into local `main` is covered by the order.
+. *Archive and preserve (S16).* One bounded archive Run per completed set
+  (link:../../../ai_info/doc_conventions.adoc#knowledge-lifecycle[recurring
+  lifecycle]). The Q1 Evidence repository and the release evidence
+  repository live at persistent paths outside every disposable directory and
+  are never cleaned up; the chapter names both by their logical names, never
+  by an absolute home path.
+. *Clean up (S16).* Remove exactly the manifest's entries: the Q1 consumer
+  workspaces and checkouts, their scratch directories, the venvs, the
+  downloads, the record and archive checkouts and their scratch; nothing else
+  (RPS-R55).
+. *Report (S16).* One completion report: published identity, gate summary,
+  Q1 verdicts, record and archive commits, removed resources, the
+  documentation commits awaiting the next push, the credential expiry date.

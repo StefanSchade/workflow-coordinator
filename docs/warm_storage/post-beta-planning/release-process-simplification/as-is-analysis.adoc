@@ -1,0 +1,397 @@
+= As-is analysis of the WFC release process (contract and Beta 4 practice)
+
+Authority:: informative, non-authorizing; labels as in
+link:README.adoc#labels[the package README]. Every claim about the current
+process cites a file and anchor, or a line of a file without anchors.
+
+:ch04: ../../../developer_guide/ch04_release_management.adoc
+:ch29: ../../../cold_storage/project_history/0.1.0b4/29-the-release-of-0-1-0b4.adoc
+:ch21a: ../../../cold_storage/project_history/0.1.0b3/21a-the-release-of-0-1-0b3.adoc
+:ch16: ../../../cold_storage/project_history/0.1.0b2/16-the-release-of-0-1-0b2.adoc
+:rplan: ../../../cold_storage/backlog/0.1.0b2/release-streamlining/beta2_release_streamlining_plan.adoc
+:p3: ../../../cold_storage/backlog/pre-0.1.0b1/release-engineering/postbeta_plan_p3_release_engineering.adoc
+:smoke: ../../../cold_storage/backlog/release-neutral/release-consumer-smoke-placement/FTR-WFC-RELEASE-CONSUMER-SMOKE-PLACEMENT.adoc
+
+[[sources]]
+== Sources read
+
+The contract: link:{ch04}#release-management[chapter 4] (gates G1 to G9,
+sequence, runbook, external set-up, recovery); `.github/workflows/release.yml`;
+`scripts/wfc_release_prepare.py`, `scripts/wfc_release_check.py`,
+`scripts/wfc_dist_audit.py`; the `Makefile` targets `release-prepare`,
+`release-check`, `dist-audit` (`Makefile:88-97`). The history:
+link:{p3}#q1[the P3 plan's Q1] and link:{p3}#q1-open[its decisions of
+2026-11-23]; link:{rplan}#decisions-taken[the R-plan's decisions D1 to D6];
+link:{smoke}[FTR-WFC-RELEASE-CONSUMER-SMOKE-PLACEMENT] (slice R4, W3, W10,
+withdrawn by D1). Process evidence: link:{ch29}#ch29-cutoff[chapter 29]
+(Beta 4), link:{ch21a}#ch21a-g7[chapter 21a] (Beta 3),
+link:{ch16}#ch16-tag[chapter 16] (Beta 2),
+link:../../../cold_storage/backlog/0.1.0b2/release-streamlining/wfc_q1_b2_consumer_smoke_record.adoc#setup[the
+Beta 2 Q1 record], link:../wfc_level1_operator_friction_log.adoc[the friction
+log], link:../beta4-readiness/maintainer-decisions-2026-12-16.adoc#statement-b[the
+Beta 4 decisions], link:inputs/README.adoc[the three as-used Q1 scripts].
+Reusable tooling: `examples/consumer-demo/` and
+link:../../../backlog/FTR-WFC-CONSUMER-DEMO-WORKSPACE.adoc#slices[its record].
+The Level-1 bounds:
+link:../../../operator_manual/ch10_level1_orchestration/01_operating_pattern.adoc#level1-human-decisions[chapter
+10] and `src/workflow_coordinator/agent_skill/wfc/SKILL.md` items 1 to 9
+(lines 50-95).
+
+[[steps]]
+== The process, step by step, with its owner
+
+"Prescribed" is chapter 4; "Beta 4" is what happened on 2026-12-16.
+
+[cols="1,4,2,5",options="header"]
+|===
+|# |Step |Owner (prescribed / Beta 4) |Source and observation
+
+|1
+|Release order
+|maintainer / maintainer
+|[V] link:../beta4-readiness/maintainer-decisions-2026-12-16.adoc#statement-b[Statement
+B] "Zu 2" and "Zu 3": Q1 on the hosted artifact, `make release-prepare` after
+green closing gates, no tag, push or publication by the Operator.
+
+|2
+|Prepare: `make release-prepare VERSION=<v>`, one commit
+|maintainer step in the runbook / Operator ran it and committed
+|[V] link:{ch04}#release-runbook[runbook *Prepare*]; link:{ch29}#ch29-prepare[ch29]:
+`16c33576`, ten files, the script edited, the Operator committed.
+
+|3
+|Local gates (lint, format, docs-render, doc-catalog, test, build, dist-audit)
+|not prescribed as a list / Operator
+|[V] link:{ch29}#ch29-push[ch29]: all exited 0 in a fresh checkout.
+
+|4
+|Preflight `make release-check` (branch mode)
+|"the maintainer's local pre-tag check" (link:{ch04}#release-ci[CI section]) / Operator
+|[V] link:{ch29}#ch29-push[ch29]: failed *only* the two sync checks before
+the push; the same in link:{ch16}#ch16-pushes[ch16]. The check cannot pass
+before the push it precedes (`scripts/wfc_release_check.py:86-106`).
+
+|5
+|Push the release commit to `main`
+|maintainer (ES-3 wording) / maintainer
+|[V] link:{ch29}#ch29-push[ch29]: the pushing SSH key is the maintainer's
+and passphrase-protected; the maintainer pushed.
+
+|6
+|Push run: `check` (G1 partly, G2 to G5), `python-compat` (G9)
+|CI / CI
+|[V] link:{ch29}#ch29-hosted[ch29]: run `49853262813`, `check` 14 min.
+
+|7
+|Report the hosted result
+|not prescribed / maintainer asked [O]
+|[O] a status question after each hosted run.
+
+|8
+|Hand the `check` artifact to Q1
+|maintainer gives the downloaded artifact (link:{ch04}#release-gates[sequence step 2]) / Operator downloaded by hand [O]
+|[V] link:{ch29}#ch29-hosted[ch29]: push-run artifact `release-dist`,
+used by Q1. Download needs authentication
+(link:{smoke}#problem[the FTR's problem section]).
+
+|9
+|Prepare Q1-A and Q1-B
+|not tooled / Operator with ad-hoc scripts
+|[V] link:inputs/README.adoc[inputs]: `prep.py`, `launch.sh` outside the
+repository; [O] adapted by `sed` from the 0.1.0b2 script, four silent drifts
+(<<drifts>>).
+
+|10
+|Start Q1-A, start Q1-B
+|maintainer "authorizes them" (sequence step 2) / two separate goes [O]
+|[V] link:{p3}#q1-open[P3 (c)]: "not started unilaterally by the Operator".
+
+|11
+|Post-run verification
+|"the Operator and the maintainer verify, read-only" (link:{p3}#q1-postrun[P3]) / Operator
+|[V] link:{ch29}#ch29-q1[ch29]: `q1_postrun_verify.py` ALL PASS; the script
+is not in the repository (link:inputs/README.adoc[inputs]).
+
+|12
+|G7 disposition and the `pypi` pre-tag confirmation
+|maintainer (G7 row; ES-2) / maintainer
+|[V] link:{ch29}#ch29-g7[ch29]: "G7 akzeptiert, Settings geprueft, Tag folgt".
+
+|13
+|Create and push the tag
+|maintainer (ES-4) / maintainer
+|[V] link:{ch29}#ch29-push[ch29]: annotated tag 18:22:29Z.
+
+|14
+|Tag run: `check` again, `python-compat`, `publish-testpypi` (G6)
+|CI / CI
+|[V] link:{ch29}#ch29-hosted[ch29]: TestPyPI upload 18:33Z.
+
+|15
+|Verify TestPyPI
+|"CI and Operator" (G6 row) / on maintainer request [O]
+|[O] a request to verify TestPyPI.
+
+|16
+|Wait at the `pypi` environment; approve (G8)
+|maintainer / maintainer
+|[V] link:{ch29}#ch29-hosted[ch29]: 5 min 39 s; link:{ch21a}#ch21a-hosted[ch21a]:
+58 min 29 s for Beta 3.
+
+|17
+|`publish-pypi`, `release`
+|CI / CI
+|[V] link:{ch29}#ch29-hosted[ch29]; the published bytes are the tag run's
+`check` bytes (link:{ch29}#ch29-digests[digests]).
+
+|18
+|Verify PyPI page and GitHub Release
+|maintainer (runbook *Verify*) / Operator on request [O]
+|[V] link:{ch29}#ch29-verify[ch29]: the Operator's own checks;
+"the runbook's *Verify* step ... is the maintainer's".
+
+|19
+|Carry the qualification from the Q1 file to the published file
+|not prescribed / Operator, member by member
+|[V] link:{ch29}#ch29-digests[ch29]: push-run, tag-run and local builds
+differ by file hash; content-identical member by member; same
+`implementation_tree_sha256`.
+
+|20
+|Release record and history chapter
+|"write the release chapter" (runbook *Archive and history*) / maintainer decided the method [O]; WFC Run
+|[V] commits `d1e47fbc`, `27a75b28` (`WI-HIST-B4-001`, `robust@v2`,
+`.wfc/governance/wfc-rel4-001/request.yaml`).
+
+|21
+|Archive completed sets, clean up Q1 worktrees and checkouts
+|runbook / not done at the cut-off
+|[V] link:{ch29}#ch29-open[ch29 "Open at the cut-off"].
+|===
+
+[[interaction-count]]
+== Interaction count of the Beta 4 release
+
+Maintainer interaction points after the release order, classified. Source:
+the Operator facts of 2026-12-16 [O], cross-checked where a file records them.
+
+[cols="1,4,2,3",options="header"]
+|===
+|# |Interaction |Class |File evidence
+
+|I-1, I-2 |Status question after the push run and after the tag run |avoidable friction |[O] only
+|I-3 |Push of `main` |authentication |[V] ch29-push
+|I-4 |Go for Q1-A |decision, avoidable (decision 4) |[V] P3 (c) requires it
+|I-5 |Go for Q1-B |decision, avoidable (decision 4) |[O]
+|I-6 |G7 disposition |decision, avoidable on success (decision 5) |[V] ch29-g7
+|I-7 |Confirmation of the external settings before the tag |decision, avoidable (<<contradictions,K-9>>) |[V] ch29-g7 (inference [4] there)
+|I-8 |Create and push the tag |authentication |[V] ch29-push
+|I-9 |Request to verify TestPyPI |avoidable friction |[O]
+|I-10 |G8 approval |*decision, kept* (decision 6) |[V] ch29-decisions, ch29-hosted
+|I-11 |Request to verify PyPI and the GitHub Release |avoidable friction (decisions 7 to 9) |[O]; [V] ch29-verify
+|I-12 |Decision how to create the release record |decision, avoidable (decision 7) |[O]
+|I-13 |Archive and cleanup still open, needs another order |avoidable friction (decision 8) |[V] ch29-open
+|===
+
+Total 13: one release decision (I-10), two authentication acts (I-3, I-8),
+ten avoidable (I-1, I-2, I-4 to I-7, I-9, I-11 to I-13). I-6 and I-7 were one
+sentence of the maintainer; they are counted separately because they answer
+two prescribed steps (G7 row, ES-2). [D]
+
+*Operator effort without a maintainer interaction* [O]/[V]: the hand download
+of `release-dist` (step 8), the hand-adapted Q1 preparation (step 9), the
+member-by-member comparison and its chapter (step 19).
+
+[[drifts]]
+== The four silent drifts of the ad-hoc Q1 preparation
+
+[cols="1,4,4",options="header"]
+|===
+|# |Drift [O] |Repository fact
+
+|DR-1
+|Consumer configuration schema: a role-keyed `default_execution` was refused
+|[V] `src/workflow_coordinator/frontdoor/config.py:59-68`, `:316-332`:
+phase-only `schema_version: 2`, role-keyed form refused. The as-used
+`q1-prep-as-used-0.1.0b4.py.txt:26-27` writes the fixed form.
+
+|DR-2
+|Stale Codex model IDs (`gpt-5.6-*` of the 0.1.0b2 plan)
+|[V] link:{p3}#q1[P3 Q1 table] names `gpt-5.6-sol`/`gpt-5.6-terra`;
+link:{ch29}#ch29-q1[ch29] records `gpt-6.2-sol`/`gpt-6.1-terra`; the as-used
+script hard-codes the latter (lines 10-11).
+
+|DR-3
+|A Work-Item ID kept an upper-case `B2`
+|[O]; the as-used script now derives `B4` IDs by hand (lines 8-10).
+
+|DR-4
+|The Evidence repository initialised by hand with a managed `.gitignore`
+|[V] `wfc init --evidence-repository` creates a new Evidence repository with
+the managed block itself (`src/workflow_coordinator/frontdoor/init.py:75-90`);
+the demo kit keeps its own copy of that block
+(`examples/consumer-demo/make_workspace.py:39`), and a drift of it was fixed
+once before (`.wfc/governance/wfc-demo-evidence-gitignore-drift-001/`).
+|===
+
+Further hard-wiring in the as-used scripts [V]: absolute home-directory paths
+(`q1-prep-as-used-0.1.0b4.py.txt:6`, `q1-launch-as-used-0.1.0b4.sh.txt:3-4`);
+a hand-built request YAML (`q1-prep-as-used-0.1.0b4.py.txt:51-56`) although `wfc request` emits one
+(`src/workflow_coordinator/frontdoor/emit_request.py:1-20`); the verifier
+parses `wfc status` text lines (`q1-postrun-verify-as-used-0.1.0b4.py.txt:38-39`).
+
+[[contradictions]]
+== Contradictions and obsolete statements between the sources
+
+[cols="1,5,3",options="header"]
+|===
+|# |Statement and conflict |Disposition (see link:requirements.adoc[requirements])
+
+|K-1
+|Q1 before the tag: link:{ch04}#release-gates[ch04 sequence steps 2-3],
+link:{ch04}#release-runbook[runbook *Tag*], link:{p3}#q1-open[P3 (c)]
+"confirmed again and finally", link:{rplan}#d1[D1 = Option B]. Commission
+decision 1 reverses D1 in favour of Option A.
+|superseded by decision 1
+
+|K-2
+|D1 Option B promised that `implementation_tree_sha256` is "printed in both
+runs and asserted equal in the tag run" as R3's work
+(link:{rplan}#decisions-taken[decisions]); R3 only prints it
+(`release.yml:222-223`; R3 record, W5). No assertion exists; Beta 2, 3 and 4
+transferred the qualification by hand (link:{ch16}#ch16-tag[ch16],
+link:{ch21a}#ch21a-digests[ch21a], link:{ch29}#ch29-digests[ch29]).
+|obsolete under decision 1 (no transfer needed)
+
+|K-3
+|D5 decided a *disposable repository* (`make_workspace.py`) as the smoke's
+consumer (link:{rplan}#d5[D5],
+link:../../../backlog/FTR-WFC-CONSUMER-DEMO-WORKSPACE.adoc#decisions[demo
+record "D2 and the Beta-2 smoke"]); link:{ch04}#external-setup[ES-6] still
+names a `spreadsheet-handling` checkout, and Beta 2 and Beta 4 ran in `core`
+worktrees (link:../../../cold_storage/backlog/0.1.0b2/release-streamlining/wfc_q1_b2_consumer_smoke_record.adoc#setup[b2
+record], link:{ch29}#ch29-q1[ch29]).
+|D5 kept and implemented; ES-6 revised
+
+|K-4
+|Runbook *Preflight* requires local `main` in sync with `origin/main` before
+tagging, and the CI section calls branch mode the pre-tag check; in practice
+branch mode is run before the push and necessarily fails the two sync checks
+(link:{ch29}#ch29-push[ch29], link:{ch16}#ch16-pushes[ch16]).
+|revised: a pre-push mode
+
+|K-5
+|Runbook *Tag*: "Do not tag an unqualified commit ... a pushed tag spends a
+TestPyPI version". Decisions 1 and 3 tag before qualification and accept a
+spent beta number.
+|superseded by decisions 1 and 3
+
+|K-6
+|G7 owner "Maintainer", "dispositioned" (link:{ch04}#release-gates[gate
+table], link:{p3}#g7[P3 G7]); decision 5: G7 stays a technical gate, no
+separate human disposition on success, results feed G8.
+|revised by decision 5
+
+|K-7
+|Runbook *Verify*: the maintainer checks two pages; the R-plan deliberately
+did not automate post-publication verification
+(link:{rplan}#not-done[not done, W9]: a red post-publication run that means
+nothing). Decisions 7 to 9 and the acceptance criterion "Abschlussverifikation
+ohne erneute Beauftragung" require automatic verification.
+|revised: Operator-side, retried, not a CI job (keeps W9's reason)
+
+|K-8
+|link:{smoke}#variant-a[Variant A]: the result "goes into the GitHub Release
+text, not into `docs/`", and a non-goal forbids "an automatic gate that could
+approve or block a publication without the maintainer". The commission asks
+for the most robust binding and a release record (decision 7).
+|revised: a gate that can only block, never approve
+
+|K-9
+|link:{ch04}#external-setup[ES-2] pre-tag confirmation by the maintainer in
+Settings; the `publish-pypi` comment cites it as ES-4
+(`release.yml:377-381`). No mechanical check exists that `publish-pypi` ran
+after an approval.
+|revised: read-only check plus an in-job approval check
+
+|K-10
+|Q1 "starts only after the hosted CI run is green" and needs separate
+authorization (link:{ch04}#release-ci[maintainer follow-up],
+link:{p3}#q1[P3 prerequisites]); decision 4: one qualification order, no
+separate start approvals.
+|revised by decision 4
+
+|K-11
+|Runbook *Archive and history* names no method; decision 7 makes a
+`robust@v2` WFC documentation Run with independent review the default.
+|revised by decision 7
+
+|K-12
+|Stale statements: `release.yml:3-10` says C6/MD-5 "stays OPEN" (accepted
+2026-11-23, link:{ch04}#release-contract[C6]); `release.yml:4` and ch04's
+standing line cite `docs/backlog/postbeta_plan_p3_release_engineering.adoc`,
+now under `docs/cold_storage/backlog/pre-0.1.0b1/release-engineering/`.
+|obsolete text, corrected in the switch-over
+
+|K-13
+|link:{rplan}#d2[D2] recommended revisiting TestPyPI after two clean
+releases; decision 2 makes TestPyPI permanent.
+|revised by decision 2
+
+|K-14
+|Smoke-placement AC-4: no new permission in `release.yml`. The recommended
+binding needs read-only job permissions (`statuses: read`, `actions: read`).
+|revised, read-only only
+|===
+
+No two sources contradict each other so that a consistent package is
+impossible: every conflict is resolved by the commission (later and
+controlling) or by a decision it leaves standing. [D]
+
+[[beta3-gap]]
+== The Beta 3 evidence gap as process evidence
+
+[V] link:{ch21a}#ch21a-g7[Chapter 21a]: the G7 disposition of `0.1.0b3` "is
+not reconstructable"; no Q1 or G7 record exists for it; "Nothing in the
+pipeline checks G7: `release.yml` names neither G7 nor a Q1 archive"; the
+publication "is therefore no evidence that a G7 qualification was carried
+out". [D] The same pipeline would publish today without any qualification,
+because G7 is a human step with no mechanical trace and G8 is independent of
+it. The commission's binding requirement and requirement `RPS-R30` answer
+exactly this.
+
+[[reusable]]
+== What exists and can be reused
+
+[cols="2,4,3",options="header"]
+|===
+|Tool |What it does [V] |Reuse
+
+|`examples/consumer-demo/make_workspace.py`
+|Creates a disposable consumer `greeter/` with its Evidence repository, runs
+`wfc init`, a baseline check, renders requests; refuses a non-empty target or
+one inside a Git work tree (lines 105-121, 144-186)
+|The Q1 consumer (D5); needs a persistent Evidence-repository location
+
+|`examples/consumer-demo/scripted_provider.py`, `rehearse.py`
+|Offline Runs with a scripted provider (`rehearsal-no-model`)
+|Offline end-to-end tests of the Q1 tooling
+
+|`wfc prepare-checkout`, `wfc request`, `wfc plan`
+|Fresh worktree with scratch `TMPDIR`; emits the Consumer Request the plan
+previews (`emit_request.py:1-20`)
+|Replaces hand-built YAML and paths (DR-1, DR-3)
+
+|`scripts/wfc_dist_audit.py`, `scripts/wfc_release_check.py`
+|Allow-list audit; read-only preflight
+|Post-publication audit; pre-push mode
+
+|`implementation_identity()`
+|`implementation_tree_sha256` over the installed package
+(`src/workflow_coordinator/implementation_identity.py:48-68`)
+|Identity check of the TestPyPI wheel against the tagged source
+
+|`release.yml` `release` job
+|Idempotent GitHub Release (`release.yml:415-443`)
+|Unchanged
+|===
