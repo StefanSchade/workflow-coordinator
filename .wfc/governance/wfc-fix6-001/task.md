@@ -1,0 +1,30 @@
+# Beta 4: correct six documentation defects before the release preparation
+
+Correct exactly the six defects below. They were found by the independent final readiness check (`docs/warm_storage/post-beta-planning/beta4-readiness/readiness-summary.adoc`, section `final-check`, the lists "Discrepancies in the release notes" and "Observations on other documents") and are confirmed by the maintainer's instruction of 2026-12-16 ("fix the six documentation defects before the release preparation"). Read that section and the files named below first. The release preparation freezes the release notes, so these edits must be correct and complete now. Change nothing else; do not touch source, skills, tests, configuration or any other document. Use only the facts here and in the files you read; invent nothing.
+
+## The six defects
+
+1. **Release notes, `[[b4-codex-operator-setup]]`: limits of the observation.** State, in the existing section and in the same factual register, the limits of the observation: one Run on one consumer repository (`code-breaker`), Codex `codex-cli 0.178.0` (other Codex qualifications in these notes name `0.172.0`), models `terra` and `sol`, and that Codex was not exercised as reviewer of Claude-implemented work, nor Claude as reviewer of Codex-implemented work. Replace "operator observation" by "Level-1 observation", the wording of `docs/backlog/FTR-WFC-PROVIDER-EXECUTABLE-EARLY-REFUSAL.adoc`. Keep: no maintainer acceptance is recorded.
+2. **Release notes, same section: the misleading `resume` recommendation.** Add the observed fact (Run `RUN-69108f3aac6b4c2f8794e3684b1bac0f`): after the stop in Hop `H001` the Run's report advised answering the question and running `wfc resume`, while `wfc resume --preview` refused because of an open semantic stop; the recovery was a new Run. Say that the consistent recommendation is target (f) of the FTR and not part of this release. This is an observation, not a claim about every stop.
+3. **Release notes, integration labels.** The sections `b4-development-execution`, `b4-codex-environment`, `b4-codex-bubblewrap`, `b4-ignored-state`, `b4-credential-selectors` and `b4-api-billing` carry no integration label, while `b4-git-read`, `b4-claude-bash-working-directory` and `b4-context-view` say "integrated in `main`; not released". Verify with read-only knowledge available to you (the readiness summary row "Overall technical qualification" and the check in `final-check` state that the controlled development execution, the Codex environment and `bubblewrap` slices and the ignored-state stop are commits on the first-parent line of `main` after `v0.1.0b3`, for example `c97e668a`, `607c29dd`, `fb005b4b`, `5942ed45`) and add the same label `(integrated in `main`; not released)` to those six headings where the section's own text supports it; for the one section whose text is about API billing, check that it describes integrated code before labelling it, and if it does not support the label, leave that heading unlabelled and say so in your handoff. Also reword the first section's phrase about "non-integrated qualification branches" so that it cannot be read as a statement about the capability: it says where the qualification ran, not that the capability is not integrated. Keep every anchor (`[[...]]`) unchanged.
+4. **Release notes, `[[b4-upgrade]]`.** The text "read the S4b residual above" points at nothing headed as a residual. Make it point at what exists: decision S4b and the statement of what is not qualified at the end of `<<b4-codex-bubblewrap>>`, with a working cross reference.
+5. **Backlog index.** `docs/backlog/README.adoc` does not list `FTR-WFC-PROVIDER-EXECUTABLE-EARLY-REFUSAL.adoc`, which `docs/backlog/_open.adoc` already lists. Add it in the index's own form and place, following how the other open FTRs are listed, with the status wording the FTR itself uses (*proposed, planned for after `0.1.0b4`; no Commission authorized*).
+6. **Friction log.** `docs/warm_storage/post-beta-planning/wfc_level1_operator_friction_log.adoc` has no entry for the Codex qualification of 2026-12-16. Add one row, number 86, in the table's own four-column form and style, as an observation only ("no order derived"), recording: the executable under `~/.codex` refused after the Commission commit and classified `inconsistent` with nothing dispatched (Run `RUN-0bde1742be32476a852517d4966f1a7a`); the Codex package being a directory so that a single copied binary stopped Hop `H001` (Run `RUN-69108f3aac6b4c2f8794e3684b1bac0f`); the report recommending `wfc resume` while `wfc resume --preview` refused; the network setting and the read-only default state directory as operator-side findings; with links to the release note section and to the FTR. Carry no acceptance.
+
+## Rules for your Hop
+
+* Change only the three files `docs/release_notes/release_notes.adoc`, `docs/backlog/README.adoc` and `docs/warm_storage/post-beta-planning/wfc_level1_operator_friction_log.adoc`, plus your review artifacts. Keep `make docs-render` and `make lint` green; every new link target must exist.
+* Commit only through the CommitIntent mechanism; no Git write commands; never change directory in a Bash call; leave no untracked or ignored file anywhere.
+* State no acceptance, closure, qualification or release the maintainer has not stated.
+
+## Acceptance
+
+All six defects are corrected exactly as described, nothing else changed, the anchors are intact, and `make docs-render` and `make lint` pass. The independent review checks each of the six against the sources and applies the blocking threshold; the handoff states for defect 3 which headings were labelled and why.
+
+## Withheld authority
+
+No change outside the three files and the review artifacts; no source, skill, test, configuration or `.wfc/` change; no Runtime, adapter, launch, plan or archive action; no push, tag, release, integration into main or Runtime promotion.
+
+## Default escalation
+
+A real uncertainty is recorded in the handoff and the rest is done; stop only if the facts contradict each other so that a defect cannot be corrected, and say precisely where.
