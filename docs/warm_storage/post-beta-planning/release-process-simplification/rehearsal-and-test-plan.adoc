@@ -1,0 +1,158 @@
+= Validation of the new release process: tests and a controlled rehearsal
+
+Authority:: informative, non-authorizing; *[P] proposal*. The commission
+forbids a real publication, a release tag and a change of external GitHub or
+PyPI settings here (RPS-R64); nothing below needs one. Work Items, states and
+halts refer to link:work-items.adoc[work items] and
+link:target-process.adoc#halts[the target process].
+
+[[offline]]
+== Offline test strategy per Work Item
+
+[cols="1,4,3",options="header"]
+|===
+|Work Item |What the tests prove |Stand-ins
+
+|WI-01
+|The pre-push mode accepts exactly "origin/main plus the prepare commit" and
+refuses every other topology; branch and tag modes unchanged.
+|Synthetic Git repositories with a local bare "origin".
+
+|WI-02
+|Exact file set and digests from the index; identity against the tagged
+source; drift sources derived or refused (role-keyed configuration, stale
+model, ID format, Evidence repository); only manifest-listed resources.
+|A fixture index (JSON and files in a temporary directory); a fake `wfc` for
+refusal paths; the demo kit for the consumer.
+
+|WI-03
+|Verdicts `passed`, `failed`, `not_run` from real WFC Runs; the six
+post-run checks; a deterministic, path-free record.
+|The demo kit's scripted provider as the executable of both "adapters";
+scenarios for acceptance, probe refusal and scope stop.
+
+|WI-04
+|Each state S00 to S16 and each fact-detectable halt from recorded API
+responses; the never-repeat list in `next`; no write.
+|Recorded GitHub, TestPyPI, PyPI and `ls-remote` responses as fixtures.
+
+|WI-05
+|Every row of the gate's decision table and every pre-upload case; the
+status publisher's refusals.
+|Fake status, approval and PyPI responses.
+
+|WI-06
+|The suite stays green; the workflow diff is compared programmatically
+(secrets, `uses:`, pins, `needs:`, permissions). No test restates the
+workflow's prose (P3's rejection stands).
+|None needed.
+
+|WI-07
+|Digest equality and mismatch, the retry window, the record task's facts and
+classes, cleanup refusals.
+|Fake readers, temporary directories.
+
+|WI-08
+|Strict render and the documentation tests.
+|None needed.
+|===
+
+[[rehearsal]]
+== The controlled rehearsal (RPS-WI-09)
+
+*Level R1 -- offline, required.* One integration test drives the whole
+state machine on one machine, with:
+
+* a local bare repository as `origin` (the pushes are made by the test, as
+  the maintainer's stand-in, and only into that bare repository);
+* a fixture HTTP server on the loopback interface that serves the TestPyPI
+  and PyPI JSON APIs and files, and the GitHub endpoints the tooling reads
+  (runs, jobs, statuses, approvals, environments, releases), each driven by a
+  scripted timeline (for example: `publish-testpypi` succeeds, then the gate
+  waits, then a review is pending);
+* the wheel and sdist built offline from the checkout, served as the "staged"
+  files;
+* the demo kit's scripted provider for both Q1 Runs;
+* every tool in its dry-run or fixture mode: `post-status --dry-run` records
+  the call it would make, `cleanup --dry-run` lists, the gate's decision
+  function reads the fixture statuses.
+
+*Fault injection list* (each must end in its named halt, with a complete
+report, without a forbidden repetition):
+
+[cols="3,1,3",options="header"]
+|===
+|Injected fault (commission class) |Halt |Expected observation
+
+|Staged wheel replaced by a different build (identity mismatch) |H-07 |Digest named; nothing launched
+|Installed tree digest differs from the tagged source (identity mismatch) |H-08 |Both digests named
+|TestPyPI lists a third file (unexpected state) |H-07 |File list named
+|Remote tag peels to another commit (identity mismatch) |H-06 |No re-tag proposed
+|Q1-B's model probe fails (missing evidence) |H-03 |Before the tag, nothing spent
+|Q1-A stops `refused_probe` (missing evidence) |H-09 |Verdict `not_run`; no `success` posted
+|Q1-B review not accepting, blocking Finding open (blocking finding) |H-10 |Verdict `failed`
+|Post-run verifier: file outside scope (missing evidence) |H-11 |Check named
+|Process killed during Q1, during the gate wait, after the PyPI upload (interrupted process) |none |Resume reaches the same state; no second Run, upload or status
+|Status `success` with old digests from an earlier build (stale record) |H-13 |Gate fails at once
+|Status by a foreign account (trust) |H-13 |Gate fails at once
+|Status flips to `failure` after the gate passed (stale record) |H-14 |Pre-upload check refuses
+|No approval entry although the job runs (approval inferred) |H-14 |Pre-upload check refuses
+|PyPI already holds an identical file (re-run) |none |No upload attempt for it
+|PyPI holds a different file of the same name |H-14 |Refused
+|PyPI digest differs from the record after publication |H-16 |Yank decision named
+|Index propagation slower than the window |H-17 |Retries, then halt
+|Release-record Run stops on budget |H-18 |Successor path named
+|Cleanup asked to remove the release evidence repository |H-19 |Refused
+|Two tag runs for the same tag (unexpected state) |H-20 |Halt
+|===
+
+*What R1 proves:* the tooling's state logic, halts, resume and never-repeat
+rules; that a missing, failed, stale or foreign qualification never yields
+a publication path; that Q1 runs on exactly the staged bytes; that the
+closure verifies, records and cleans up only its own resources; that the
+documented sequence is executable without hidden manual steps.
+
+*What R1 cannot prove:* the GitHub behaviour assumptions below; OIDC Trusted
+Publishing and the indexes' real acceptance; real provider behaviour and
+model availability on the day; real timing of runners, indexes and approval.
+
+[[hosted]]
+== Hosted rehearsal (optional, needs a maintainer-provided resource)
+
+*Level R2 -- GitHub semantics probe.* Needs, plainly: a disposable GitHub
+repository owned by the maintainer, with one environment that has a
+required-reviewer rule naming the maintainer, a copy of the
+`qualification-gate`/`publish-pypi` wiring in which the upload step is
+replaced by a no-op, and a statuses token as in MR-3 for that repository.
+It publishes nothing and changes no setting of `workflow-coordinator`; it
+proves X-1 to X-6 and X-9 below. Creating that repository and environment is
+an external setting of the maintainer (MR-8); this package does not assume
+it exists.
+
+*Not proposed:* a rehearsal that uploads to TestPyPI under a disposable
+project. It would be a publication and a Trusted Publisher change, both
+excluded by the commission.
+
+*Level R3 -- the first real release under the new process.* Without R2, the
+next real release is the first hosted exercise of the wiring. Its design
+makes every unproven assumption fail closed before PyPI (cost: at worst a
+beta number, decision 3); the Operator reports each X item's observed
+behaviour in the release record.
+
+[[external-assumptions]]
+== External assumptions [X] and how each is checked
+
+[cols="1,5,2",options="header"]
+|===
+|ID |Assumption |Checked by
+
+|X-1 |The `pypi` review is requested only once every job in `publish-pypi`'s `needs:` has succeeded. |R2 or R3
+|X-2 |The job token with `actions: read` can read the run's approvals (the endpoint itself exists: ch29-hosted). |R2 or R3
+|X-3 |The job token with `statuses: read` reads the commit statuses with their creator login. |R2 or R3
+|X-4 |A commit status description holds 140 characters. |R2 or R3; WI-05 keeps 133
+|X-5 |A hosted job may run for about six hours; the gate's limit stays below. |R2 or R3
+|X-6 |Commit statuses cannot be deleted through the API. |R2 or R3
+|X-7 |A tag created with the job token starts no workflow (argument against workflow-created tags only). |not needed by the recommendation
+|X-8 |The `pypi` environment's protection rules are readable by the Operator. |WI-04 on the real repository, read-only
+|X-9 |"Re-run failed jobs" re-runs only failed jobs and requests the environment review again. |R2 or R3
+|===

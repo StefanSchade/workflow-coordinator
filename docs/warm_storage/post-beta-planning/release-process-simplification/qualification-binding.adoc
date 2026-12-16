@@ -1,0 +1,215 @@
+= Binding a passed qualification to the pending PyPI approval
+
+Authority:: informative, non-authorizing; *[P] proposal*. Answers the
+commission's question "Pruefe, wie die technische Bindung zwischen
+bestandener Qualification und ausstehender PyPI-Freigabe moeglichst
+belastbar gestaltet werden kann" (link:inputs/maintainer-commission-2026-12-16.adoc[commission],
+technical requirements) and requirements RPS-R29, RPS-R30, RPS-R41 to
+RPS-R43 (link:requirements.adoc#list[list]). Statements about GitHub
+behaviour marked [X] are verified as in
+link:rehearsal-and-test-plan.adoc#external-assumptions[the rehearsal plan].
+
+[[constraints]]
+== Constraints the binding must meet
+
+[cols="1,5",options="header"]
+|===
+|# |Constraint and source
+
+|B-1 |Q1 runs outside hosted CI; provider credentials never enter CI (RPS-R21).
+|B-2 |The record names the exact wheel and sdist SHA-256, the TestPyPI file URLs, the archived Run IDs and the verifier result (RPS-R41).
+|B-3 |Who can write the record is part of the trust model.
+|B-4 |An approval given before the record exists must not publish (RPS-R43).
+|B-5 |Re-running a failed job must not repeat a completed publication (RPS-R56).
+|B-6 |The gate behaves deterministically on resume and re-run.
+|B-7 |No repository secret, no new third-party action, no action moved between Dependabot groups, permissions read-only and job-scoped (RPS-R13 to RPS-R15).
+|B-8 |The approval stays the one human release act and the binding authorization (decisions 5 and 6); a mechanical gate may only refuse, never authorize.
+|===
+
+[V] Facts the design rests on: `release.yml` grants `contents: read` at the
+top and only `id-token: write` (publish jobs) or `contents: write`
+(`release`) above it (`release.yml:28-29`, `:349-351`, `:383-385`,
+`:407-408`); the publish jobs re-verify `SHA256SUMS.txt` (`:358-362`,
+`:392-396`); the approvals endpoint of a run returns the `pypi` review with
+its state and comment
+(link:../../../cold_storage/project_history/0.1.0b4/29-the-release-of-0-1-0b4.adoc#ch29-hosted[ch29]);
+the Operator cannot push (ch29-push). [O] The Operator has no GitHub write
+credential today.
+
+[[options]]
+== The options
+
+[cols="2,3,3,3",options="header"]
+|===
+|Option |Mechanism and who can write |Failure modes |Against B-1 to B-8
+
+|*O0* Status quo
+|The maintainer approves after reading the Operator's report; nothing
+mechanical.
+|Approval without qualification (the Beta 3 gap, as-is
+link:as-is-analysis.adoc#beta3-gap[Beta 3 gap]); evidence only in chat.
+|Fails B-4, B-6.
+
+|*O1* `qualification-gate` job in `release.yml`
+|A job between `publish-testpypi` and `publish-pypi`; `publish-pypi` needs it,
+so the review request appears only after it passes [X]. It needs a record
+source CI can read (O2, O3 or O4).
+|Without a readable source it can only wait and time out; a long wait holds a
+runner (time limit of a hosted job [X]).
+|Meets B-4 and B-6 by construction; B-2/B-3 depend on the source.
+
+|*O2* Commit status on the tagged commit, posted by the Operator
+|Context `wfc/release-qualification`, state, and a description carrying both
+artifact digests. Writers: anyone with status write access to the repository;
+the gate accepts only the designated account.
+|Token theft allows a forged `success` (the approval still stands between it
+and PyPI, and the digests must match the real artifact); the 140-character
+description limit [X]; token expiry.
+|B-1 met (no provider in CI); B-2 partly (digests; the rest via O3); needs a
+maintainer-provisioned credential (MR-3).
+
+|*O3* Digest-bound record in a release evidence repository
+|Canonical JSON with all B-2 facts, committed in a release evidence
+repository the Q1 tool owns, beside (never inside) WFC's Evidence repository
+of the Q1 Runs, which no one edits by hand (Agent Skill "Never"); its
+SHA-256 is its reference. Writer: the Q1 tool. Signing it would need a new
+key and trust root (P3 "not in this release": signing or provenance).
+|CI cannot read a local, remote-less repository; a record alone binds nothing
+in CI.
+|B-2, B-3 met for the durable record; B-4 not met alone.
+
+|*O4* Approval comment of the environment reviewer
+|The maintainer approves with a comment carrying the digests; `publish-pypi`
+reads the run's approvals and requires a matching comment. Writer: only a
+required reviewer.
+|Turns the one click into copying a digest line; a typo fails closed; the
+comment attests, it does not prove Q1 ran.
+|B-4 met; B-8 partly (a data-entry act); no credential needed.
+
+|*O5* Separate publish workflow triggered by the status
+|A second workflow on the `status` event downloads the tag run's artifact and
+publishes.
+|Moves the Trusted Publisher to a new workflow file (an external setting
+change, ES-1); cross-run artifact transfer.
+|B-7 at risk; external setting; not proposed.
+|===
+
+[[recommendation]]
+== Recommendation: O1 reading O2, with O3 as the durable record
+
+*Operator side (outside CI).* After both Q1 Runs pass the post-run
+verification, the Q1 tool writes the qualification record (O3) and commits
+it in the release evidence repository, then posts one commit status on the tagged
+commit with the provisioned credential: context `wfc/release-qualification`,
+state `success`, description `w=<wheel SHA-256> s=<sdist SHA-256>` (133
+characters), target URL the TestPyPI page of the version. At the start of Q1
+it posts `pending` with the same context. A non-pass verdict halts (H-09)
+without posting; once the maintainer abandons the version, the Operator posts
+`failure`, which is final for that commit.
+
+*CI side, `qualification-gate`* (tags only, `needs: publish-testpypi`,
+permissions `contents: read`, `statuses: read`, time limit about five hours
+[X]). It downloads `release-dist` and a small `release-tools` artifact that
+`check` uploads beside it (the gate script from the tagged commit; no
+checkout action is added to a publication-path job, so no action moves
+between Dependabot groups), re-verifies `SHA256SUMS.txt`, and polls the
+statuses of `GITHUB_SHA` once a minute:
+
+[cols="3,1,3",options="header"]
+|===
+|Observed (statuses of the context on the tagged commit) |Gate |Reason
+
+|The repository variable naming the designated account is unset |fail now |configuration missing; fail closed
+|Any `failure` or `error` by the designated account |fail now |a failed qualification is final
+|Latest status by another account |fail now |foreign writer
+|Latest `success` by the designated account, digests equal to `dist/` |pass |qualification recorded for these bytes
+|Latest `success` by the designated account, digests differ |fail now |identity mismatch or stale record
+|None, or only `pending` |wait |Q1 still running
+|Time limit reached while waiting |fail |missing evidence
+|===
+
+*CI side, `publish-pypi`* (`needs: [publish-testpypi, qualification-gate]`,
+adds `statuses: read` and `actions: read`). Before the upload, after the
+approval: (1) re-run the gate decision once (a status changed after the gate
+passed fails closed: stale record); (2) read the run's approvals and require
+one `approved` review for `pypi` (RPS-R05: approval never inferred); (3) read
+PyPI's JSON for the version: a file already present with the *same* SHA-256 is
+removed from the upload set, a file present with a *different* SHA-256 fails,
+and an empty upload set ends the step without an upload. TestPyPI keeps its
+real upload without any skip (RPS-R17).
+
+[[failure-modes]]
+== How the recommendation behaves
+
+[cols="3,4",options="header"]
+|===
+|Case |Behaviour
+
+|Approval before the record exists
+|Not possible to give: the review is requested only when `qualification-gate`
+has passed [X]. If GitHub requested it anyway, check (1) fails before any
+upload.
+
+|Absent record
+|The gate waits, then fails at its limit; nothing is requested, nothing is
+published (H-13).
+
+|Mismatching or stale record
+|The gate or check (1) fails at once (H-13, H-14).
+
+|Q1 failed
+|H-09; after the maintainer's abandonment a final `failure` status; the
+version is spent (decision 3).
+
+|Re-run of failed jobs after a gate failure
+|The gate re-evaluates the current statuses; with a valid `success` it
+passes and a new review is requested.
+
+|Re-run of a failed `publish-pypi` or `release`
+|Successful jobs are not re-run; check (3) never uploads a file PyPI already
+holds; `release` is idempotent.
+
+|"Re-run all jobs" by mistake
+|`check` builds new bytes; `publish-testpypi` is refused by TestPyPI (the
+version exists) and the status digests no longer match: the chain stops,
+nothing is published. The recovery table names only "re-run the failed jobs".
+
+|Operator interrupted during Q1
+|The gate keeps waiting; the Operator resumes from the actual state
+(link:target-process.adoc#resume[resume]) and posts when the record exists.
+
+|Credential stolen
+|A forged `success` lets the review request appear without a real Q1; the
+published bytes are still the checked, digest-matched ones and the approval
+still stands. This is the residual risk; it is bounded by the token's scope
+(statuses only, one repository) and expiry.
+|===
+
+*Trust model (B-3).* Writers of the binding evidence: the Operator account's
+token (status), the Operator's Q1 tool (record), the maintainer (the
+variable, the workflow through reviewed integration and push, the approval).
+Statuses made with the job token are written by the Actions bot and are
+rejected by the creator rule. Statuses cannot be deleted through the API, so
+a final `failure` stays [X]. Changing the gate needs a reviewed
+`release.yml` change and the maintainer's push.
+
+*What stays human, and why.* The approval (G8) stays the authorization:
+publication is irreversible, and a gate that could authorize would remove the
+human stop P3 kept deliberately
+(link:../../../cold_storage/backlog/pre-0.1.0b1/release-engineering/postbeta_plan_p3_release_engineering.adoc#gates[P3
+"rejected packages"]). The maintainer also keeps the halt dispositions, the
+credential and the repository variable (MR-3), the pushes, and the
+judgement of the Q1 limitations at approval time (decision 5).
+
+[[fallback]]
+== Fallback if the credential is not provisioned
+
+Without MR-3 there is no channel from the Operator to CI. Then: no
+`qualification-gate`; `publish-pypi` requires an approval comment
+`wfc-qualification w=<...> s=<...>` matching its `dist/` (O4) before the
+upload; the approval notice of the target process gives the exact line. The
+review request then appears right after TestPyPI, before Q1, and the binding
+rests on the comment as the reviewer's attestation. It still meets B-4 (an
+approval without the matching comment publishes nothing) but not the "prompt
+only after a recorded qualification" property. Choosing it is a maintainer
+decision (MR-3), because it is the weaker binding.

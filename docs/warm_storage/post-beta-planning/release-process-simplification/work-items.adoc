@@ -1,0 +1,371 @@
+= Work Items of the release-process implementation (RPS-WI-01 to RPS-WI-09)
+
+Authority:: informative, non-authorizing; *[P] proposal*. No Work Item is
+authorized by this package (MR-1 of link:README.adoc#maintainer-reserved[the
+README]). Requirement IDs refer to link:requirements.adoc#list[the list];
+states and halts to link:target-process.adoc[the target process]; the gate to
+link:qualification-binding.adoc#recommendation[the binding].
+
+[[common]]
+== Common rules for every Work Item
+
+* *Program `robust@v2`* for all nine. Reason: the commission requires
+  independent review (RPS-R63), which `simple@v1` does not have, and
+  `robust@v2` runs the deterministic gates in `implement` and `correct`
+  before the reviewer
+  (`src/workflow_coordinator/agent_skill/wfc/references/commission.md:193-202`).
+* *Evidence:* `make lint`, `make format-check`, `python -m pytest -q`; and
+  `make docs-render` for every Work Item that changes a document.
+* *Models (suggested; the binding is the authorizing human's):* "demanding"
+  worker `claude-sonnet-5` (high) with reviewer `claude-opus-5` (high), the
+  profile the R-plan used for its slices; "architectural" worker and reviewer
+  `claude-opus-5` (high) where a trust boundary or the publication path
+  moves.
+* *Tests are offline:* no network, no provider, no GitHub, no index. External
+  services are replaced by an injected fetcher or a local HTTP fixture; a
+  provider is replaced by the demo kit's scripted provider
+  (`examples/consumer-demo/scripted_provider.py`). No test is weakened or
+  deleted.
+* *No Work Item performs* a push, tag, publication, provider call outside its
+  own offline fake, external-setting change or Runtime promotion.
+* *Owning documentation:* a Work Item that changes behaviour updates its
+  owning document in the same Run (ch03). The release contract changes only
+  in `RPS-WI-01` (one paragraph) and `RPS-WI-06` (the switch-over), so that
+  chapter 4 never describes a process that does not run (RPS-R62).
+* *Estimates* use the recorded convergence data: a docs-only slice needed 2
+  Hops, a code slice 5 to 7, a plan 12
+  (link:../wfc_level1_operator_friction_log.adoc[friction entry 10];
+  link:../../../cold_storage/backlog/0.1.0b2/release-streamlining/FTR-WFC-RELEASE-PIPELINE-ROBUSTNESS.adoc[R3]:
+  5 of 10). The Hop budget is an upper limit, not an estimate. Cost scales
+  with Hops; no currency figure is recorded in the repository, so none is
+  invented.
+
+[[items]]
+== The Work Items
+
+[[wi-01]]
+=== RPS-WI-01 -- Pre-push preflight
+
+[horizontal]
+Goal:: A preflight that can pass before the push it precedes (K-4), and one
+command for the local gates of S02. RPS-R10, R45.
+Scope:: `scripts/wfc_release_check.py` (new `--pre-push` mode: attached HEAD
+on `main`, clean tree, local `main` equal to `origin/main` plus exactly one
+commit whose subject is `chore(release): prepare <version>`, plus every
+existing check); `Makefile` (target `release-preflight`: `lint`,
+`format-check`, `test`, `docs-render`, `doc-catalog-check`, `build`,
+`dist-audit`, `release-check --pre-push`, in that order, stopping at the
+first failure); `tests/unit/test_release_tooling.py`;
+`docs/developer_guide/ch04_release_management.adoc` (runbook *Preflight*
+paragraph only).
+Models:: demanding. Hop budget 8 (expected 3 to 4), about 1.5 hours.
+Depends on:: nothing.
+Acceptance:: The pre-push mode passes on a synthetic repository whose `main`
+is `origin/main` plus the prepare commit; it refuses zero or two commits
+ahead, a diverged `main`, a different subject, an unclean tree, another
+branch; branch and tag modes behave exactly as before (existing tests
+unchanged and green); the target stops at the first failing gate.
+Tests:: Synthetic Git repositories in the existing test module.
+Documents:: ch04 runbook *Preflight*.
+Risks:: Low. The sync rule must stay as strict as before after the push.
+
+[[wi-02]]
+=== RPS-WI-02 -- Q1 preparation and probe
+
+[horizontal]
+Goal:: Versioned, drift-free Q1 preparation on exactly the TestPyPI files,
+reusing the demo kit. RPS-R19, R20, R25, R27, R28, R31, R35 to R40, R48.
+Scope:: new `scripts/wfc_release_q1.py` (subcommands `probe`, `fetch`,
+`prepare`; a resource manifest of everything it creates); new
+`scripts/wfc_release_q1_profile.yaml` (per variant A and B: adapter, worker
+and review models and reasoning, program `robust@v1`, Hop budget 6, target
+and title patterns, the baseline-compatible check template of P3);
+`examples/consumer-demo/make_workspace.py` (an optional
+`--evidence-repository PATH` and an importable entry with that parameter;
+default behaviour unchanged); `examples/consumer-demo/README.md`;
+new `tests/unit/test_release_q1_prepare.py`;
+`tests/integration/test_consumer_demo_kit.py`.
+Design decided here [P]:: `fetch` reads the index JSON (default TestPyPI;
+`--index-url` for a local fixture), requires exactly one wheel and one sdist,
+verifies each SHA-256 against the index digest and, when given, against
+`--expect-sha256`. `prepare` installs the wheel with `--no-deps` into a fresh
+venv and the dependencies from the offline bundle (`scripts/wfc_test_inputs.py`),
+compares `wfc --version --json` with the tag version, `source_commit` null
+and the `implementation_tree_sha256` computed from the tagged commit; creates
+one disposable consumer per variant with `make_workspace.py`, the WFC Evidence
+repository at a persistent path outside it (created once by `wfc init`,
+adopted by the second), a fresh checkout per Run with `wfc prepare-checkout`;
+writes only `default_execution` and `phase_execution` from the profile into
+the configuration `wfc init` produced; emits each request with `wfc request`;
+derives every Commission and Work-Item ID from the version by one tested
+function; refuses unless `wfc plan` and the baseline check pass. `probe`
+checks the provider CLIs, one minimal call per profile model, the absence of
+clean and process Git filters and the Codex session prerequisites of friction
+entry 86; it is also usable on the local build before the tag (S02).
+Models:: demanding. Hop budget 12 (expected 5 to 7), about 3 hours.
+Depends on:: nothing (parallel with WI-01 and WI-04).
+Acceptance:: Offline: a fixture index with a matching pair prepares two
+consumers ready to launch; a wrong digest, a third file, a missing sdist, a
+version or tree-digest mismatch, a role-keyed configuration, an unavailable
+model and a plan refusal each refuse with a named reason and leave only
+manifest-listed resources; no absolute home path and no model ID outside the
+profile appears in the tool; the demo kit's existing behaviour and tests stay
+green.
+Tests:: Unit tests with a fake index and a fake `wfc`; the kit's integration
+test extended for the new option.
+Documents:: The tool's usage text; `examples/consumer-demo/README.md`. Front
+Door docs-sync check applies (RPS-R66): the Agent Skill and the chapter 9
+tutorials are checked against the commands the tool drives.
+Risks:: The tree digest of the tagged sources may differ from the installed
+one by construction; then compare with the identity of the wheel built
+locally from the tag in S02 and record why. Model probes cost a few tokens.
+
+[[wi-03]]
+=== RPS-WI-03 -- Q1 execution, post-run verification and the qualification record
+
+[horizontal]
+Goal:: Run both Q1 Runs as one order, verify them read-only and write the
+record. RPS-R18, R24, R26, R27, R28, R30 to R34, R41, R42, R49, R57.
+Scope:: `scripts/wfc_release_q1.py` (subcommands `launch`, `verify`, `record`
+and `run` for all three in order); new `tests/unit/test_release_q1_verify.py`;
+new `tests/integration/test_release_q1_rehearsal.py`.
+Design decided here [P]:: Q1-A, then Q1-B, both always (reported separately;
+the halt report needs both outcomes); `--yes` under the release order as
+`authority_source`; the verifier ports the six P3 checks of the as-used
+verifier but reads the archive files and `wfc report --json` instead of
+parsing `wfc status` text; the record is canonical JSON (RPS-R41) with
+verdicts `passed`, `failed`, `not_run` per Run and overall `passed` only if
+both pass; it is committed in a *release evidence repository* the tool owns,
+never in WFC's Evidence repository, which no one edits by hand (Agent Skill
+"Never").
+Models:: demanding. Hop budget 12 (expected 5 to 7), about 3 hours.
+Depends on:: RPS-WI-02.
+Acceptance:: With the scripted provider: two accepted Runs give `passed`;
+a refused probe, a scope stop and a non-accepting review each give
+`not_run` or `failed`, never `passed`; an absent archive, a file outside
+scope, a symlink target, a wrong first line each fail the verifier; the
+record is byte-identical when written twice from the same facts and contains
+no absolute home path.
+Tests:: Unit tests of the verifier on synthetic repositories and archives;
+an offline end-to-end rehearsal with the demo kit's scripted provider.
+Documents:: Usage text. Front Door docs-sync check applies.
+Risks:: The archive layout read by the verifier is a WFC-internal format;
+the tests pin it so that a change is noticed.
+
+[[wi-04]]
+=== RPS-WI-04 -- Release-state inspector, resume and wait
+
+[horizontal]
+Goal:: One read-only command that names the current state, the next action
+and its owner, detects the halts, and waits by state instead of asking.
+RPS-R01, R03, R47 to R50, R56, R57.
+Scope:: new `scripts/wfc_release_facts.py` (read-only readers: local Git,
+`git ls-remote` over public HTTPS, the GitHub REST API with an optional
+read token from the environment, the index JSON APIs; one injectable fetcher);
+new `scripts/wfc_release_state.py` (`inspect`, `next`, `wait --until STATE`,
+`notice` for the approval notice and the consolidated gate summary); new
+`tests/unit/test_release_state.py`; new fixtures under
+`tests/fixtures/release_state/`.
+Models:: demanding. Hop budget 12 (expected 5 to 7), about 3 hours.
+Depends on:: nothing (parallel with WI-01 and WI-02).
+Acceptance:: For a fixture of every state S00 to S16 the inspector names that
+state and the next action; for every halt H-01 to H-20 that is detectable
+from facts it names the halt and the report fields; it never writes; `wait`
+polls at a bounded interval and stops at a halt; the never-repeat list of
+link:target-process.adoc#resume[resume] is enforced in `next`; it tries the
+`pypi` environment read and reports "unreadable" instead of guessing.
+Tests:: Recorded API responses as fixtures; no network.
+Documents:: Usage text (ch04 at the switch-over).
+Risks:: Unauthenticated API rate limits; the reader backs off and reports.
+
+[[wi-05]]
+=== RPS-WI-05 -- Qualification gate logic and status publisher
+
+[horizontal]
+Goal:: The CI-side decision of the binding and the Operator-side status post,
+both testable offline, with no workflow change yet. RPS-R05, R18, R29, R30,
+R42, R43, R57.
+Scope:: new `scripts/wfc_release_gate.py` (standard library only:
+`wait` with the decision table of the binding, `check-before-upload` with the
+three checks; a pure decision function and a thin reader);
+`scripts/wfc_release_q1.py` (subcommand `post-status`, `--dry-run`, token
+read from a named environment variable and never printed); new
+`tests/unit/test_release_gate.py`.
+Models:: architectural. Hop budget 12 (expected 5 to 8), about 2.5 hours.
+Depends on:: RPS-WI-03 (record), RPS-WI-04 (readers).
+Acceptance:: Every row of the binding's decision table and every
+pre-upload case (approval present or absent, status changed, PyPI file equal
+or different, empty upload set) is a test; an unset creator variable fails;
+the status description is at most 140 characters; `post-status` refuses to
+post `success` unless a committed record with verdict `passed` and equal
+digests exists, and never posts `success` after a `failure`.
+Tests:: Fake API responses; no network.
+Documents:: Usage text (ch04 at the switch-over).
+Risks:: GitHub semantics [X] (latest status per context, creator field); the
+tests pin the assumed shape and the rehearsal checks it.
+
+[[wi-06]]
+=== RPS-WI-06 -- Switch-over: `release.yml` and the release contract
+
+[horizontal]
+Goal:: Make the target process the contract and the pipeline in one step.
+RPS-R02, R04, R05, R08, R09, R12 to R17, R19 to R24, R26, R29, R30, R43,
+R44, R46, R58, R59, R61, R62, R65.
+Scope:: `.github/workflows/release.yml` (`check` uploads a `release-tools`
+artifact with the gate script; new job `qualification-gate`; `publish-pypi`
+needs it, gains `statuses: read` and `actions: read` and the pre-upload
+step; stale comments of K-9 and K-12 corrected; no new action, pins
+unchanged); `docs/developer_guide/ch04_release_management.adoc` (standing
+line, CI section, external set-up with the credential and the variable,
+sequence and gate table with G7 revised, the release order, runbook *Tag*,
+*Publish*, *Approve*, *Verify*, *Archive and history*, recovery rows,
+decided-history pointer); `Makefile` (`release-state` target; the Q1 probe in
+`release-preflight`).
+*Only this Work Item touches `.github/workflows/release.yml`.* It runs with
+the temporary, file-exact ceiling entry under the maintainer's standing
+authorization of 2026-11-25
+(link:../../../cold_storage/backlog/0.1.0b2/release-streamlining/beta2_release_streamlining_plan.adoc#decisions-taken[decisions]),
+made together with the expectation of
+`tests/unit/test_self_development_consumer_config.py` in a worktree-local
+base commit and never integrated (friction entry 11, RPS-R23). Nothing else
+is added to the ceiling.
+Models:: architectural. Hop budget 14 (expected 6 to 9), about 3.5 hours.
+Depends on:: RPS-WI-01 to RPS-WI-05 and RPS-WI-07 integrated.
+Acceptance:: Compared programmatically: no secret, no new `uses:`, the
+pinned SHAs unchanged, the `needs:` graph differs exactly by the new job and
+`publish-pypi`'s added dependency, permissions differ only by the two
+read scopes; `publish-testpypi` unchanged (real upload); chapter 4 describes
+exactly the merged pipeline and tooling, every superseded statement of
+link:requirements.adoc#superseded[the list] is replaced and cross-referenced;
+`docs-render` and the suite green.
+Tests:: No test parses the workflow to restate prose (P3's rejection
+stands); the gate's logic is tested in WI-05; the wiring is verified by the
+reviewer's reading and by the rehearsal and the first real release.
+Documents:: ch04 (the switch-over).
+Risks:: The wiring is first exercised on a real tag unless MR-8 is
+provided; mitigated by fail-closed defaults (a broken gate stops before PyPI,
+the cost is a beta number, decision 3).
+
+[[wi-07]]
+=== RPS-WI-07 -- Release-closure automation
+
+[horizontal]
+Goal:: Post-publication verification, the release-record Commission input,
+evidence preservation and cleanup without a further order. RPS-R06, R18,
+R34, R51 to R55, R67, R68.
+Scope:: new `scripts/wfc_release_closure.py` (`verify-published` with a
+bounded retry window; `record-task` writing the release-record task text with
+the labelled fact table and the qualification record verbatim; `cleanup`
+removing exactly the manifest's entries, `--dry-run` by default); new
+`scripts/wfc_release_record_task.md` (template following the
+`wfc-rel4-001` request: scope chapter, history README, two review
+artifacts; `robust@v2`); new `tests/unit/test_release_closure.py`.
+Models:: demanding. Hop budget 12 (expected 5 to 7), about 3 hours.
+Depends on:: RPS-WI-04 (readers); the manifest format of RPS-WI-02.
+Acceptance:: Fixture PyPI, TestPyPI and Release data with equal digests
+pass; any difference halts with the named mismatch; propagation delay within
+the window passes, beyond it halts; `cleanup` refuses a path outside the
+manifest, any Evidence or release evidence repository, and a path outside the
+release scratch root; the generated task contains every fact with its class.
+Tests:: Fake readers; temporary directories.
+Documents:: Usage text (ch04 at the switch-over).
+Risks:: Index propagation timing; the window is configurable.
+
+[[wi-08]]
+=== RPS-WI-08 -- Operating documentation and governance consolidation
+
+[horizontal]
+Goal:: Bring every operating document in line with the switched-over
+contract. RPS-R01, R04, R16, R46, R50, R52, R54, R61, R62.
+Scope:: `docs/operator_manual/ch10_level1_orchestration/01_operating_pattern.adoc`
+(the release order as the instruction that covers posting the status, the
+record Run and the closure; pointer to ch04);
+`docs/backlog/FTR-WFC-CONSUMER-DEMO-WORKSPACE.adoc` (D5 realized by the Q1
+tool; S3 and its D2 unchanged); `docs/backlog/FTR-WFC-RELEASE-PROCESS-SIMPLIFICATION.adoc`
+(implementation record); `docs/backlog/_open.adoc` (card and the G7 sentence
+of "Where the next release stands");
+`docs/warm_storage/post-beta-planning/wfc_level1_operator_friction_log.adoc`
+(a dated entry for the Beta 4 release friction with a pointer to the FTR);
+`docs/ai_info/doc_conventions.adoc` (the "At each release" item);
+`docs/ai_info/_ai_info.adoc` (the chapter 4 row).
+Models:: demanding. Hop budget 10 (expected 2 to 4), about 2 hours.
+Depends on:: RPS-WI-06.
+Acceptance:: Every row of link:normative-impact.adoc[the normative-impact
+list] owned by this Work Item is done; no historical record changed; the
+Agent Skill is checked and stays unchanged (its item 5 and 6 already carry
+the release order).
+Tests:: `docs-render`; the existing documentation tests.
+Documents:: As scoped.
+Risks:: Low.
+
+[[wi-09]]
+=== RPS-WI-09 -- Controlled release rehearsal
+
+[horizontal]
+Goal:: Validate the switched-over process end to end without a publication,
+tag or settings change (RPS-R60, R64), per
+link:rehearsal-and-test-plan.adoc[the rehearsal plan].
+Scope:: new `tests/integration/test_release_rehearsal.py`; new fixtures
+under `tests/fixtures/release_rehearsal/`; new
+`docs/warm_storage/post-beta-planning/release-process-simplification/rehearsal-record.adoc`.
+Models:: demanding. Hop budget 10 (expected 3 to 5), about 2.5 hours.
+Depends on:: RPS-WI-06 (may run in parallel with RPS-WI-08).
+Acceptance:: The rehearsal drives S00 to S16 against local fixtures and
+every fault of the injection list ends in its named halt with a complete
+report and without a forbidden repetition; the record states what was and was
+not proven.
+Tests:: The rehearsal itself.
+Documents:: The rehearsal record.
+Risks:: Fixture fidelity to the real APIs; the record names the residual
+assumptions [X].
+
+[[order]]
+== Order, lanes and safe parallelism
+
+----
+Lane A:  WI-01 ----------------------------------------\
+Lane B:  WI-02 --> WI-03 --> WI-05 --------------------->  WI-06 --> WI-08
+Lane C:  WI-04 --------------> WI-07 ------------------/        \-> WI-09
+                  (WI-05 also needs WI-04)
+----
+
+* *Safe in parallel:* WI-01, WI-02 and WI-04 at the start; WI-03 with WI-07;
+  WI-08 with WI-09. They share no file: chapter 4 is edited only by WI-01 (one
+  paragraph) and WI-06; `scripts/wfc_release_q1.py` only by WI-02, WI-03,
+  WI-05 in sequence; `Makefile` only by WI-01 and later WI-06.
+* *Serial:* the critical path WI-02, WI-03, WI-05, WI-06, WI-09 (five Runs).
+* *Release freeze:* no release uses the new tooling before WI-06 is
+  integrated; a release before that follows chapter 4 as it stands.
+* *Total:* expected about 40 to 60 Hops, upper limit 102, about 24 hours of
+  Run time spread over the lanes.
+
+[[risks]]
+== Program risks
+
+[cols="3,4",options="header"]
+|===
+|Risk |Mitigation
+
+|A GitHub behaviour assumption [X] is wrong (review requested before `needs:`
+complete, token cannot read approvals, description limit)
+|Fail-closed defaults; the rehearsal plan's checks; MR-8 if the maintainer
+wants proof before a real tag.
+
+|MR-3 declined
+|The fallback binding of link:qualification-binding.adoc#fallback[the binding]; WI-05/WI-06 implement it instead, with a smaller scope.
+
+|A model of the Q1 profile disappears between releases
+|`probe` in S02 halts before the tag (H-03).
+
+|TestPyPI unavailable during the pause
+|S06/S07 wait and then halt; nothing is published; the version may be spent.
+
+|Hosted-runner time while the gate waits
+|Bounded wait; Q1 is prepared before the tag and runs in minutes (Beta 2: about four minutes for two Runs, ch21a inference).
+
+|Chapter 4 drifts from the pipeline between WI-01 and WI-06
+|Only additive tooling lands before WI-06; WI-06 is the single switch-over.
+
+|The pinning test blocks WI-06's baseline probe
+|Change it together with the ceiling entry in the worktree-local base commit (friction entry 11).
+|===
