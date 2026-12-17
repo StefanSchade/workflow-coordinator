@@ -7,11 +7,24 @@ Deleting the workspace directory removes every trace.
 
 ## Commands
 
-    python3 make_workspace.py WORKSPACE [--wfc PATH]
+    python3 make_workspace.py WORKSPACE [--wfc PATH] [--evidence-repository PATH]
 
 Creates the workspace at `WORKSPACE`, a path that does not yet exist or is
 an empty directory, outside every Git work tree. The `wfc` executable used
 is `--wfc`, else the `WFC_BIN` environment variable, else `wfc` on `PATH`.
+
+By default the kit seeds the Evidence repository `greeter-evidence/` inside
+the workspace, so deleting the workspace removes it too. With
+`--evidence-repository PATH` the kit seeds none: `wfc init` creates the
+Evidence repository at `PATH` (absolute, or relative to the current
+directory) the first time and adopts it when it already is one, so a
+persistent Evidence repository outside the workspace can serve several
+workspaces and outlives each of them. `PATH` must lie outside the workspace;
+a non-empty `PATH` that is not an Evidence repository is refused before
+anything is created. The same option is the `evidence_repository` parameter
+of `create_workspace(workspace, wfc_bin, evidence_repository=None)`, the
+importable entry that `scripts/wfc_release_q1.py` uses to prepare the Q1
+consumers of a release; without the option, behaviour is unchanged.
 
     python3 rehearse.py WORKSPACE SCENARIO [--wfc PATH]
 

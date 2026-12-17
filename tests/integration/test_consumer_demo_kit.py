@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import inspect
 import json
 import os
 import re
@@ -179,6 +180,103 @@ def test_workspace_creation_and_evidence_identity_do_not_depend_on_a_host_git_id
     assert len(_git(evidence, "log", "--format=%H").strip().splitlines()) == 1
     assert _git(evidence, "config", "user.name").strip() == _git(greeter, "config", "user.name").strip()
     assert _git(evidence, "config", "user.email").strip() == _git(greeter, "config", "user.email").strip()
+
+
+# ==========================================================================
+# Evidence repository outside the workspace (RPS-WI-02): the optional
+# `--evidence-repository PATH` and the importable `create_workspace` entry.
+# ==========================================================================
+
+def _host_git_identity(home: Path) -> None:
+    """`wfc init` creates a new Evidence repository itself, so its one commit
+    needs a host identity: the throwaway home gets one (never the real one)."""
+    (home / ".gitconfig").write_text(
+        "[user]\n\tname = Evidence Test\n\temail = evidence-test@example.invalid\n", encoding="utf-8",
+    )
+
+
+def _load_make_workspace_module():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("kit_make_workspace_under_test", MAKE_WORKSPACE)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_evidence_repository_option_is_created_once_outside_and_adopted_by_a_second_workspace(
+    tmp_path: Path, throwaway_home: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    _wfc_on_path(tmp_path, monkeypatch)
+    _host_git_identity(throwaway_home)
+    evidence = tmp_path / "persistent-evidence"
+    first, second = tmp_path / "ws-one", tmp_path / "ws-two"
+
+    created = _run_make_workspace(first, "--evidence-repository", str(evidence))
+
+    assert created.returncode == 0, created.stdout + created.stderr
+    assert not (first / "greeter-evidence").exists()
+    assert (evidence / "archive").is_dir()
+    assert (evidence / ".gitignore").read_bytes() == evidence_gitignore_block().encode("utf-8")
+    commits = _git(evidence, "log", "--format=%H").split()
+    assert len(commits) == 1
+    assert "Evidence repository (outside the workspace" in created.stdout
+    first_config = yaml.safe_load((first / "greeter" / ".wfc" / "config.yaml").read_text(encoding="utf-8"))
+    assert Path(first_config["evidence"]["repository"]) == evidence.resolve()
+    log = _git(first / "greeter", "log", "--format=%s").strip().splitlines()
+    assert log == ["chore: add WFC Consumer Config", "chore: seed demo repository"]
+
+    adopted = _run_make_workspace(second, "--evidence-repository", str(evidence))
+
+    assert adopted.returncode == 0, adopted.stdout + adopted.stderr
+    assert not (second / "greeter-evidence").exists()
+    assert _git(evidence, "log", "--format=%H").split() == commits
+    second_config = yaml.safe_load((second / "greeter" / ".wfc" / "config.yaml").read_text(encoding="utf-8"))
+    assert Path(second_config["evidence"]["repository"]) == evidence.resolve()
+
+
+def test_evidence_repository_inside_the_workspace_or_not_an_evidence_repository_is_refused_before_anything_is_created(
+    tmp_path: Path, throwaway_home: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    _wfc_on_path(tmp_path, monkeypatch)
+    _host_git_identity(throwaway_home)
+    workspace = tmp_path / "ws"
+
+    inside = _run_make_workspace(workspace, "--evidence-repository", str(workspace / "evidence"))
+
+    assert inside.returncode == 2
+    assert "must be outside the workspace" in inside.stderr
+    assert not workspace.exists()
+
+    stranger = tmp_path / "some-directory"
+    stranger.mkdir()
+    (stranger / "notes.txt").write_text("not an Evidence repository", encoding="utf-8")
+
+    refused = _run_make_workspace(workspace, "--evidence-repository", str(stranger))
+
+    assert refused.returncode == 2
+    assert "not a WFC Evidence repository" in refused.stderr
+    assert not workspace.exists()
+    assert [path.name for path in stranger.iterdir()] == ["notes.txt"]
+
+
+def test_create_workspace_is_importable_with_an_optional_evidence_repository(
+    tmp_path: Path, throwaway_home: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    _wfc_on_path(tmp_path, monkeypatch)
+    _host_git_identity(throwaway_home)
+    module = _load_make_workspace_module()
+    parameter = inspect.signature(module.create_workspace).parameters["evidence_repository"]
+    assert parameter.default is None
+    evidence = tmp_path / "evidence-by-import"
+    workspace = tmp_path / "ws-import"
+
+    code = module.create_workspace(workspace, str(tmp_path / "bin" / "wfc"), evidence_repository=evidence)
+
+    assert code == 0
+    assert (evidence / "archive").is_dir() and not (workspace / "greeter-evidence").exists()
+    assert (workspace / "requests" / "t1-hello-page.request.yaml").is_file()
 
 
 # ==========================================================================
