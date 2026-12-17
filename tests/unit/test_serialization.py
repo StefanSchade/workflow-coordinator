@@ -27,6 +27,7 @@ from workflow_coordinator.model import (
 from workflow_coordinator.reducer import reduce_result
 from workflow_coordinator.serialization import (
     ValidationError,
+    execution_attempt_to_data,
     execution_evidence_from_json,
     execution_evidence_to_json,
     pre_route_anchor_material,
@@ -1280,6 +1281,83 @@ def test_schema4_observation_rejects_malformed_untrusted_diagnostic(mutate, mess
     mutate(malformed["attempts"][0]["trusted_observations"][0]["untrusted_diagnostic"])
     with pytest.raises(ValidationError, match=message):
         execution_evidence_from_json(json.dumps(malformed))
+
+
+def _schema4_evidence_json(prefix: str):
+    workflow, run = tracked_convergence_run()
+    run, _, evaluator_hop = convergence_cycle(run, workflow, evidence_prefix=prefix)
+    run, _, evidence_json = qualification_evidence(run, {evaluator_hop: ("pass",)})
+    return evidence_json
+
+
+def test_schema4_observation_without_timing_writes_no_timing_keys_and_replays_byte_identical():
+    evidence_json = _schema4_evidence_json("timing-absent")
+    assert '"started_at"' not in evidence_json
+    assert '"duration_seconds"' not in evidence_json
+    document = execution_evidence_from_json(evidence_json)
+    observation = document.attempts[0].trusted_observations[0]
+    assert observation.started_at is None and observation.duration_seconds is None
+    assert execution_evidence_to_json(document) == evidence_json
+    attempt_data = execution_attempt_to_data(document.attempts[0])
+    assert "started_at" not in attempt_data["trusted_observations"][0]
+
+
+def test_schema4_observation_round_trips_timing_without_disturbing_other_fields():
+    evidence_json = _schema4_evidence_json("timing-present")
+    document = execution_evidence_from_json(evidence_json)
+    attempt = document.attempts[0]
+    observation = replace(
+        attempt.trusted_observations[0],
+        started_at="2026-12-17T08:00:00.500000Z",
+        duration_seconds=95.25,
+    )
+    document = replace(
+        document, attempts=(replace(attempt, trusted_observations=(observation,)),)
+    )
+
+    encoded = execution_evidence_to_json(document)
+    assert execution_evidence_from_json(encoded) == document
+    original = json.loads(evidence_json)["attempts"][0]["trusted_observations"][0]
+    round_tripped = json.loads(encoded)["attempts"][0]["trusted_observations"][0]
+    assert round_tripped["started_at"] == "2026-12-17T08:00:00.500000Z"
+    assert round_tripped["duration_seconds"] == 95.25
+    assert {key: round_tripped[key] for key in original} == original
+    # The pre-route anchor does not cover Observations, so it is unchanged.
+    assert (
+        json.loads(encoded)["attempts"][0]["pre_route_anchor_sha256"]
+        == json.loads(evidence_json)["attempts"][0]["pre_route_anchor_sha256"]
+    )
+    assert execution_attempt_to_data(document.attempts[0])["trusted_observations"][0][
+        "duration_seconds"
+    ] == 95.25
+
+
+@pytest.mark.parametrize(
+    ("timing", "message"),
+    [
+        ({"started_at": "2026-12-17T08:00:00Z"}, "incomplete timing"),
+        ({"duration_seconds": 3.0}, "incomplete timing"),
+        ({"started_at": None, "duration_seconds": 3.0}, "incomplete timing"),
+        ({"started_at": "yesterday", "duration_seconds": 3.0}, "started_at"),
+        ({"started_at": "2026-12-17T08:00:00Z", "duration_seconds": -1}, "duration_seconds"),
+        ({"started_at": "2026-12-17T08:00:00Z", "duration_seconds": False}, "duration_seconds"),
+    ],
+)
+def test_schema4_observation_rejects_malformed_timing(timing, message):
+    malformed = json.loads(_schema4_evidence_json("timing-malformed"))
+    malformed["attempts"][0]["trusted_observations"][0].update(timing)
+    with pytest.raises(ValidationError, match=message):
+        execution_evidence_from_json(json.dumps(malformed))
+
+
+def test_schema4_observation_accepts_explicit_null_timing_as_absent():
+    explicit = json.loads(_schema4_evidence_json("timing-null"))
+    explicit["attempts"][0]["trusted_observations"][0].update(
+        started_at=None, duration_seconds=None
+    )
+    document = execution_evidence_from_json(json.dumps(explicit))
+    observation = document.attempts[0].trusted_observations[0]
+    assert observation.started_at is None and observation.duration_seconds is None
 
 
 def test_v3_hop_anchor_is_the_only_new_semantic_wire_field():

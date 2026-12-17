@@ -1245,6 +1245,44 @@ its own boundary-validation error after that command returned and before the
 next one is spawned; it judges nothing, and the fail-fast decision is taken
 from the Observation exactly as before.
 
+=== Timing records
+
+An `Observation` of an actually spawned evidence process carries two optional
+timing facts beside its exit code: `started_at`, the UTC start as ISO-8601
+(`YYYY-MM-DDTHH:MM:SS.ffffffZ`, taken immediately before the spawn), and
+`duration_seconds`, the wall-clock duration as a monotonic difference, read
+once the process has ended (and, on a timeout, signal or failed supervisor
+setup, been drained). Both are present or both absent: a resolution or spawn
+error, where no process ran, has neither, and neither has any Observation
+recorded before they existed. Every persisted projection -- the Hop journal's
+`evidence_command_observed` record, `checkpoint.json`'s `evidence` and the
+schema-4 `trusted_observations` of `execution-evidence.json` -- writes the
+two keys only when present, so an older record keeps its exact bytes and
+digest; the readers (`persistence.observation_from_data`,
+`serialization._observation`) accept their absence and otherwise require
+both, a `Z`-suffixed UTC start and a finite, non-negative duration. The pair
+is informational only: `observation_error`, `evidence_verdict`,
+`evidence_outcome`, the pre-route anchor and every route ignore it.
+
+They complement rather than repeat what was already recorded: a Hop's
+`started_at`/`ended_at` hold the placeholder `local`, not a time, and a Hop
+journal record's `ts` is only the epoch time its append was written, which
+brackets a command together with the journal's own writes rather than
+measuring it.
+
+`scripts/wfc_gate_timing.py` times the integration gates the same way outside
+WFC: `wfc_gate_timing.py --output FILE [--run-ref REF] GATE...` runs each
+named gate as `make GATE`, unchanged and in order, every gate even after a
+failure, and appends one JSON line per gate as soon as it ends and one summary
+line after the last. Every line carries `schema_version` (1), `record`
+(`gate` or `summary`), `started_at` (UTC ISO-8601), `duration_seconds`,
+`exit_code`, `commit` (`git rev-parse HEAD` before the first gate, `null` if
+unreadable) and `run_ref` (`--run-ref` or `null`); a `gate` line adds the
+`gate` name, the `summary` line the ordered `gates` and, as its `exit_code`,
+the first non-zero gate exit code. The script exits with that code (a gate
+ended by signal N is recorded as `-N` and exits `128 + N`; a `make` that could
+not be started is recorded as 127), and 0 if every gate passed.
+
 == The Hop journal
 
 `hop_journal.py` holds the framed, append-only, `fsync`-durable record log

@@ -11,7 +11,9 @@ import os
 import signal
 import stat
 import subprocess
+import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
 from types import MappingProxyType
@@ -302,6 +304,7 @@ def _observation(
     error_class: str | None = None,
     stdout: bytes | None = None,
     stderr: bytes | None = None,
+    timing: _ProcessTiming | None = None,
 ) -> Observation:
     stdout_facts = (None, None, None) if stdout is None else _stream_facts(stdout)
     stderr_facts = (None, None, None) if stderr is None else _stream_facts(stderr)
@@ -343,7 +346,26 @@ def _observation(
         stderr_sha256=stderr_facts[1],
         stderr_body_omitted=stderr_facts[2],
         untrusted_diagnostic=untrusted_diagnostic,
+        started_at=None if timing is None else timing.started_at,
+        duration_seconds=None if timing is None else timing.elapsed_seconds(),
     )
+
+
+class _ProcessTiming:
+    """Wall-clock timing of one spawned evidence process (informational).
+
+    The start is the UTC wall clock, the duration a monotonic difference, so
+    a wall-clock step during the command cannot make it negative. Taken
+    immediately before the spawn; read when the Observation is built, i.e.
+    after the process has ended (and, on a non-clean end, been drained).
+    """
+
+    def __init__(self) -> None:
+        self.started_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        self._began = time.monotonic()
+
+    def elapsed_seconds(self) -> float:
+        return round(max(0.0, time.monotonic() - self._began), 6)
 
 
 def _terminate_group(pid: int) -> None:
@@ -580,6 +602,9 @@ class ProductionEvidenceRunner:
             )
         executed = (resolution.invocation_path, *command.authored_argv[1:])
         process: subprocess.Popen[bytes] | None = None
+        # Optional timing facts; only an Observation of an actually spawned
+        # process carries them (a spawn error below records none).
+        timing = _ProcessTiming()
         try:
             process = subprocess.Popen(
                 executed,
@@ -648,6 +673,7 @@ class ProductionEvidenceRunner:
                     error_class="supervisor_setup_failed",
                     stdout=stdout,
                     stderr=stderr,
+                    timing=timing,
                 )
             try:
                 stdout, stderr = process.communicate(timeout=command.timeout_seconds)
@@ -662,6 +688,7 @@ class ProductionEvidenceRunner:
                     error_class="timeout",
                     stdout=stdout,
                     stderr=stderr,
+                    timing=timing,
                 )
             except Exception as error:
                 stdout, stderr = _terminate_and_drain(process)
@@ -674,6 +701,7 @@ class ProductionEvidenceRunner:
                     error_class=f"communication:{type(error).__name__}",
                     stdout=stdout,
                     stderr=stderr,
+                    timing=timing,
                 )
             returncode = process.returncode
             if returncode < 0:
@@ -687,6 +715,7 @@ class ProductionEvidenceRunner:
                     error_class="signal",
                     stdout=stdout,
                     stderr=stderr,
+                    timing=timing,
                 )
             status = "pass" if returncode == 0 else "fail"
             return _observation(
@@ -698,6 +727,7 @@ class ProductionEvidenceRunner:
                 exit_code=returncode,
                 stdout=stdout,
                 stderr=stderr,
+                timing=timing,
             )
         finally:
             # Checkpoint P2 also covers an engine death by ``SIGINT``: unlike

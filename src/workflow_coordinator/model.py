@@ -1170,6 +1170,19 @@ class Observation:
     stderr_sha256: str | None
     stderr_body_omitted: bool | None
     untrusted_diagnostic: UntrustedDiagnosticCapture | None = None
+    # Optional timing facts of an actually spawned evidence process: its UTC
+    # start (ISO-8601, ``YYYY-MM-DDTHH:MM:SS.ffffffZ``) and its wall-clock
+    # duration in seconds. Both present or both absent; absent for an
+    # Observation recorded before they existed and for one whose process was
+    # never spawned. Informational only: not consulted by any validation,
+    # verdict, reducer or routing decision, and omitted from every persisted
+    # projection when absent, so existing records keep their exact bytes.
+    started_at: str | None = None
+    duration_seconds: float | None = None
+
+
+#: The optional, absent-tolerant timing keys of a persisted Observation.
+OBSERVATION_TIMING_FIELDS = ("started_at", "duration_seconds")
 
 
 @dataclass(frozen=True)
