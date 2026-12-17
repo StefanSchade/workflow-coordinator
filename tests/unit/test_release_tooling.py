@@ -9,10 +9,15 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import os
+import shutil
 import subprocess
+import sys
 import tarfile
 import zipfile
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -225,6 +230,290 @@ def test_tag_mode_refuses_planned_notes_and_relative_readme(tmp_path):
     assert mode == "tag"
     assert any("still marked 'planned'" in failure for failure in failures)
     assert any("repository-relative documentation link" in failure for failure in failures)
+
+
+# ---------------------------------------------------------------------------
+# Pre-push mode (RPS-WI-01)
+# ---------------------------------------------------------------------------
+
+NEXT_VERSION = "0.1.0b2"
+PREPARE_SUBJECT = f"chore(release): prepare {NEXT_VERSION}"
+EXPECTED_SUBJECT = "expected 'chore(release): prepare 0.1.0b2'"
+
+
+def _stage_prepare_changes(repo: Path, version: str = NEXT_VERSION) -> None:
+    """What `make release-prepare` changes: the version and the frozen notes heading."""
+    (repo / "pyproject.toml").write_text(
+        f'[project]\nname = "workflow_coordinator"\nversion = "{version}"\n', encoding="utf-8"
+    )
+    notes = repo / "docs" / "release_notes" / "release_notes.adoc"
+    notes.write_text(
+        f"= Release Notes\n\n== {version} -- (released)\n\nBody.\n\n"
+        f"== {VERSION} -- (released)\n\nBody.\n",
+        encoding="utf-8",
+    )
+    _git(repo, "add", ".")
+
+
+def _prepare_commit(repo: Path, subject: str = PREPARE_SUBJECT) -> None:
+    _stage_prepare_changes(repo)
+    _git(repo, "commit", "-m", subject)
+
+
+def _unpublished_commit(repo: Path, name: str) -> None:
+    (repo / name).write_text("more\n", encoding="utf-8")
+    _git(repo, "add", name)
+    _git(repo, "commit", "-m", f"chore: {name}")
+
+
+def _set_identity(repo: Path) -> None:
+    for key, value in (("user.email", "fixture@example.invalid"), ("user.name", "Fixture")):
+        _git(repo, "config", key, value)
+
+
+def _prepared_repo(tmp_path: Path) -> Path:
+    repo = _init_repo_pair(tmp_path)
+    _prepare_commit(repo)
+    return repo
+
+
+def _pre_push_failures(repo: Path, tag: str | None = None) -> list[str]:
+    mode, failures = release_check.run_checks(repo, tag, pre_push=True)
+    assert mode == "pre-push"
+    return failures
+
+
+def test_pre_push_mode_passes_origin_main_plus_the_prepare_commit(tmp_path):
+    assert _pre_push_failures(_prepared_repo(tmp_path)) == []
+
+
+def test_branch_mode_still_refuses_the_same_unpushed_prepare_commit(tmp_path):
+    mode, failures = release_check.run_checks(_prepared_repo(tmp_path), None)
+    assert mode == "branch"
+    assert any("out of sync" in failure for failure in failures)
+    assert any("not reachable" in failure for failure in failures)
+
+
+def test_branch_mode_passes_after_the_prepare_commit_is_pushed(tmp_path):
+    repo = _prepared_repo(tmp_path)
+    _git(repo, "push", "origin", "main")
+    _git(repo, "fetch", "origin")
+    mode, failures = release_check.run_checks(repo, None)
+    assert mode == "branch"
+    assert failures == []
+
+
+def test_pre_push_mode_refuses_zero_commits_ahead(tmp_path):
+    failures = _pre_push_failures(_init_repo_pair(tmp_path))
+    assert any("exactly one commit, found 0" in failure for failure in failures)
+
+
+def test_pre_push_mode_refuses_two_commits_ahead(tmp_path):
+    repo = _init_repo_pair(tmp_path)
+    _unpublished_commit(repo, "extra.txt")
+    _prepare_commit(repo)
+    assert any("exactly one commit, found 2" in failure for failure in _pre_push_failures(repo))
+
+
+def test_pre_push_mode_refuses_a_diverged_main(tmp_path):
+    repo = _init_repo_pair(tmp_path)
+    other = tmp_path / "other"
+    subprocess.run(
+        ("git", "clone", "--branch", "main", str(tmp_path / "origin.git"), str(other)),
+        check=True,
+        capture_output=True,
+    )
+    _set_identity(other)
+    _unpublished_commit(other, "theirs.txt")
+    _git(other, "push", "origin", "HEAD:main")
+    _prepare_commit(repo)
+    _git(repo, "fetch", "origin")
+    failures = _pre_push_failures(repo)
+    assert any("does not contain origin/main" in failure for failure in failures)
+
+
+def test_pre_push_mode_refuses_local_main_behind_origin(tmp_path):
+    repo = _init_repo_pair(tmp_path)
+    _unpublished_commit(repo, "extra.txt")
+    _git(repo, "push", "origin", "main")
+    _git(repo, "reset", "--hard", "HEAD~1")
+    _git(repo, "fetch", "origin")
+    failures = _pre_push_failures(repo)
+    assert any("does not contain origin/main" in failure for failure in failures)
+
+
+def test_pre_push_mode_refuses_a_different_subject(tmp_path):
+    repo = _init_repo_pair(tmp_path)
+    _prepare_commit(repo, subject="chore: prepare the release")
+    assert any(EXPECTED_SUBJECT in failure for failure in _pre_push_failures(repo))
+
+
+def test_pre_push_mode_refuses_a_subject_naming_another_version(tmp_path):
+    repo = _init_repo_pair(tmp_path)
+    _prepare_commit(repo, subject="chore(release): prepare 0.1.0b3")
+    assert any(EXPECTED_SUBJECT in failure for failure in _pre_push_failures(repo))
+
+
+def test_pre_push_mode_refuses_a_merge_commit_as_the_commit_ahead(tmp_path):
+    repo = _init_repo_pair(tmp_path)
+    _unpublished_commit(repo, "extra.txt")
+    _git(repo, "push", "origin", "main")
+    _git(repo, "fetch", "origin")
+    _stage_prepare_changes(repo)
+    tree = _git(repo, "write-tree")
+    merge = _git(repo, "commit-tree", tree, "-p", "HEAD", "-p", "HEAD~1", "-m", PREPARE_SUBJECT)
+    _git(repo, "reset", "--hard", merge)
+    assert any("merge commit" in failure for failure in _pre_push_failures(repo))
+
+
+def test_pre_push_mode_refuses_an_unclean_tree(tmp_path):
+    repo = _prepared_repo(tmp_path)
+    (repo / "README.md").write_text("dirty\n", encoding="utf-8")
+    assert any("not clean" in failure for failure in _pre_push_failures(repo))
+
+
+def test_pre_push_mode_refuses_another_branch(tmp_path):
+    repo = _prepared_repo(tmp_path)
+    _git(repo, "checkout", "-b", "topic")
+    assert any("not 'main'" in failure for failure in _pre_push_failures(repo))
+
+
+def test_pre_push_mode_refuses_a_detached_head(tmp_path):
+    repo = _prepared_repo(tmp_path)
+    _git(repo, "checkout", "--detach", "main")
+    failures = _pre_push_failures(repo)
+    assert any("needs an attached HEAD on 'main'" in failure for failure in failures)
+
+
+def test_pre_push_mode_refuses_missing_origin_tracking(tmp_path):
+    repo = _prepared_repo(tmp_path)
+    _git(repo, "remote", "remove", "origin")
+    assert any("not known locally" in failure for failure in _pre_push_failures(repo))
+
+
+def test_pre_push_mode_keeps_every_other_check(tmp_path):
+    repo = _init_repo_pair(tmp_path, readme_relative=True)
+    _prepare_commit(repo)
+    notes = repo / "docs" / "release_notes" / "release_notes.adoc"
+    notes.write_text(f"= Release Notes\n\n== {NEXT_VERSION} -- planned\n", encoding="utf-8")
+    _git(repo, "commit", "-a", "--amend", "-m", PREPARE_SUBJECT)
+    failures = _pre_push_failures(repo, "v9.9.9")
+    assert any("still marked 'planned'" in failure for failure in failures)
+    assert any("repository-relative documentation link" in failure for failure in failures)
+    assert any("does not match the version-derived tag" in failure for failure in failures)
+
+
+def test_pre_push_flag_is_wired_into_the_command_line(tmp_path):
+    repo = _prepared_repo(tmp_path)
+    script = ROOT / "scripts" / "wfc_release_check.py"
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    command = (sys.executable, "-I", str(script), "--repo", str(repo))
+    pre_push = subprocess.run((*command, "--pre-push"), text=True, capture_output=True, env=env)
+    assert pre_push.returncode == 0, pre_push.stdout + pre_push.stderr
+    assert "all checks passed (pre-push mode)" in pre_push.stdout
+    plain = subprocess.run(command, text=True, capture_output=True, env=env)
+    assert plain.returncode == 1
+    assert "out of sync" in plain.stdout
+
+
+# ---------------------------------------------------------------------------
+# make release-preflight: order and stop at the first failing gate (RPS-WI-01)
+# ---------------------------------------------------------------------------
+
+PREFLIGHT_GATES = (
+    ("lint", "ruff check"),
+    ("format-check", "ruff format"),
+    ("test", "pytest"),
+    ("docs-render", "wfc_docs_render.py"),
+    ("doc-catalog-check", "wfc_doc_catalog.py check"),
+    ("build", "-m build"),
+    ("dist-audit", "wfc_dist_audit.py"),
+    ("release-check --pre-push", "wfc_release_check.py --pre-push"),
+)
+
+# A stand-in for the Python interpreter: it records its arguments and fails when
+# they contain the marker of the gate under test, so no real gate runs.
+FAKE_PYTHON = """#!/bin/sh
+echo "$*" >> "$PREFLIGHT_LOG"
+if [ -n "$PREFLIGHT_FAIL_ON" ]; then
+  case "$*" in
+    *"$PREFLIGHT_FAIL_ON"*) exit 1 ;;
+  esac
+fi
+exit 0
+"""
+
+needs_make = pytest.mark.skipif(
+    shutil.which("make") is None or sys.platform == "win32", reason="needs POSIX make and sh"
+)
+
+
+def _run_preflight(workdir: Path, fail_on: str = "", *make_flags: str):
+    fake = workdir / "fake-python"
+    fake.write_text(FAKE_PYTHON, encoding="utf-8")
+    fake.chmod(0o755)
+    log = workdir / "gates.log"
+    log.write_text("", encoding="utf-8")
+    run = subprocess.run(
+        ("make", "-s", *make_flags, f"PYTHON={fake}", "release-preflight"),
+        cwd=ROOT,
+        text=True,
+        capture_output=True,
+        env={**os.environ, "PREFLIGHT_LOG": str(log), "PREFLIGHT_FAIL_ON": fail_on},
+    )
+    return run, log.read_text(encoding="utf-8").splitlines()
+
+
+def _gate_markers(lines: list[str]) -> list[str]:
+    markers = []
+    for line in lines:
+        hit = [marker for _, marker in PREFLIGHT_GATES if marker in line]
+        assert len(hit) == 1, f"call matches no single gate: {line!r}"
+        markers.append(hit[0])
+    return markers
+
+
+@needs_make
+def test_release_preflight_runs_every_gate_in_the_planned_order(tmp_path):
+    run, lines = _run_preflight(tmp_path)
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert _gate_markers(lines) == [marker for _, marker in PREFLIGHT_GATES]
+
+
+@needs_make
+def test_release_check_target_selects_pre_push_mode_only_when_asked(tmp_path):
+    fake = tmp_path / "fake-python"
+    fake.write_text(FAKE_PYTHON, encoding="utf-8")
+    fake.chmod(0o755)
+    log = tmp_path / "gates.log"
+    log.write_text("", encoding="utf-8")
+    env = {**os.environ, "PREFLIGHT_LOG": str(log), "PREFLIGHT_FAIL_ON": ""}
+    for arguments in ((), ("PRE_PUSH=1",), ("TAG=v1",)):
+        command = ("make", "-s", f"PYTHON={fake}", "release-check", *arguments)
+        subprocess.run(command, cwd=ROOT, env=env, check=True, capture_output=True)
+    plain, pre_push, tagged = log.read_text(encoding="utf-8").splitlines()
+    assert "--pre-push" not in plain
+    assert "--pre-push" in pre_push
+    assert "--pre-push" not in tagged
+    assert "--tag v1" in tagged
+
+
+@needs_make
+def test_release_preflight_keeps_its_order_under_parallel_make(tmp_path):
+    run, lines = _run_preflight(tmp_path, "", "-j4")
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert _gate_markers(lines) == [marker for _, marker in PREFLIGHT_GATES]
+
+
+@needs_make
+@pytest.mark.parametrize("index", range(len(PREFLIGHT_GATES)))
+def test_release_preflight_stops_at_the_first_failing_gate(tmp_path, index):
+    name, marker = PREFLIGHT_GATES[index]
+    run, lines = _run_preflight(tmp_path, marker)
+    assert run.returncode != 0, f"{name}: the target must fail"
+    assert _gate_markers(lines) == [m for _, m in PREFLIGHT_GATES[: index + 1]], (
+        f"{name}: a later gate ran"
+    )
 
 
 # ---------------------------------------------------------------------------

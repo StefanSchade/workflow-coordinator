@@ -8,6 +8,15 @@ release run). Both modes assert tag-equals-version, frozen release notes and
 absolute README documentation links; branch mode additionally asserts branch
 identity, a clean tree and sync with ``origin/main``; tag mode instead asserts
 that the checked-out commit is reachable from ``origin/main``.
+
+``--pre-push`` selects *pre-push mode*, for the maintainer's local run after
+``make release-prepare`` and before the push that publishes the commit. It
+requires the same attached HEAD on ``main`` and a clean tree, and replaces the
+two sync-with-``origin/main`` checks, which cannot hold before the push, by one
+topology check: local ``main`` is ``origin/main`` plus exactly one commit, a
+non-merge commit whose subject is ``chore(release): prepare <version>``. Every
+other check is unchanged. After the push the branch-mode sync rule applies as
+before.
 """
 
 from __future__ import annotations
@@ -96,6 +105,43 @@ def check_local_main_sync(repo: Path) -> str | None:
     return None
 
 
+def prepare_commit_subject(version: str) -> str:
+    return f"chore(release): prepare {version}"
+
+
+def check_pre_push_topology(repo: Path, version: str) -> str | None:
+    """Local ``main`` must be ``origin/main`` plus exactly the prepare commit."""
+    remote_sha = _remote_main_sha(repo)
+    if remote_sha is None:
+        return "origin/main is not known locally; fetch origin before running this check"
+    local = _run_git(repo, "rev-parse", "--verify", "--quiet", "refs/heads/main")
+    if local.returncode != 0:
+        return "local branch 'main' does not exist"
+    local_sha = local.stdout.strip()
+    ancestor = _run_git(repo, "merge-base", "--is-ancestor", remote_sha, local_sha)
+    if ancestor.returncode != 0:
+        return (
+            f"local main ({local_sha[:12]}) does not contain origin/main ({remote_sha[:12]}); "
+            "it has diverged from or is behind origin/main"
+        )
+    ahead = _run_git(repo, "rev-list", "--parents", f"{remote_sha}..{local_sha}")
+    if ahead.returncode != 0:
+        return "could not list the commits of local main that origin/main lacks"
+    commits = ahead.stdout.splitlines()
+    if len(commits) != 1:
+        return (
+            f"local main must be origin/main plus exactly one commit, found {len(commits)} "
+            "commit(s) ahead of origin/main"
+        )
+    if len(commits[0].split()) != 2:
+        return "the commit ahead of origin/main is a merge commit; expected the prepare commit"
+    subject = _run_git(repo, "log", "-1", "--format=%s", local_sha).stdout.strip()
+    expected = prepare_commit_subject(version)
+    if subject != expected:
+        return f"the commit ahead of origin/main has subject '{subject}', expected '{expected}'"
+    return None
+
+
 def check_head_reachable_from_origin_main(repo: Path) -> str | None:
     remote_sha = _remote_main_sha(repo)
     if remote_sha is None:
@@ -147,15 +193,28 @@ def check_readme_links(repo: Path, version: str) -> str | None:
     return None
 
 
-def run_checks(repo: Path, explicit_tag: str | None) -> tuple[str, list[str]]:
+def run_checks(
+    repo: Path, explicit_tag: str | None, pre_push: bool = False
+) -> tuple[str, list[str]]:
     mode, branch = _detect_mode(repo)
     version = _read_version(repo)
-    tag, tag_error = _resolve_tag(repo, mode, explicit_tag, version)
+    tag, tag_error = _resolve_tag(repo, "branch" if pre_push else mode, explicit_tag, version)
 
     checks: list[str | None] = []
-    if mode == "branch":
+    if pre_push:
+        mode = "pre-push"
+        if branch is None:
+            checks.append("pre-push mode needs an attached HEAD on 'main'; HEAD is detached")
+        else:
+            checks += [
+                check_on_main(branch),
+                check_clean_tree(repo),
+                check_pre_push_topology(repo, version),
+            ]
+    elif mode == "branch":
         checks += [check_on_main(branch), check_clean_tree(repo), check_local_main_sync(repo)]
-    checks.append(check_head_reachable_from_origin_main(repo))
+    if not pre_push:
+        checks.append(check_head_reachable_from_origin_main(repo))
     if tag_error:
         checks.append(tag_error)
     else:
@@ -175,12 +234,20 @@ def _parse_arguments() -> argparse.Namespace:
         help="the tag to validate (default: v<version> in branch mode, "
         "the checked-out tag in tag mode)",
     )
+    parser.add_argument(
+        "--pre-push",
+        action="store_true",
+        help="check a release candidate before the push: local main is origin/main plus "
+        "exactly one 'chore(release): prepare <version>' commit",
+    )
     return parser.parse_args()
 
 
 def main() -> int:
     arguments = _parse_arguments()
-    mode, failures = run_checks(arguments.repo.resolve(), arguments.tag)
+    mode, failures = run_checks(
+        arguments.repo.resolve(), arguments.tag, pre_push=arguments.pre_push
+    )
     for failure in failures:
         print(f"FAIL: {failure}")
     if failures:
