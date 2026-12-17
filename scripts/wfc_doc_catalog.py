@@ -18,7 +18,7 @@ from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parent.parent
 OUTPUT = Path("build/wfc/document_catalog.jsonl")
-LIMIT = 1024 * 1024
+LIMIT = 2 * 1024 * 1024
 FIELDS = (
     "WorkItem",
     "Run",
