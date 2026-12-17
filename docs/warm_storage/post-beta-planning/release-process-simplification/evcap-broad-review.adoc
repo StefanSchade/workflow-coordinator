@@ -1,0 +1,122 @@
+= Per-command evidence timeout cap raised to 1500 seconds — independent broad review
+
+Independent check of the change that raises
+`COORDINATOR_HARD_MAX_EVIDENCE_TIMEOUT_SECONDS` from 900 to 1500 seconds,
+against the Commission task of `WI-WFC-EVIDENCE-TIMEOUT-CAP-001` (maintainer
+decision of 2026-12-17). This record changes no product code, test or
+release-facing document.
+
+WorkItem:: `WI-WFC-EVIDENCE-TIMEOUT-CAP-001`
+Run:: `RUN-ae40ba9daf574f0bb0a75ecb5662c634`
+Hops recorded here:: `H002` (broad review, accept, <<h002>>)
+Authority:: informative. This is a review record, not a contract. The
+Coordinator dispositions Finding state.
+
+[[h002]]
+== Verdict — `H002`, broad review: accept
+
+Invocation:: `INV-c1eb0a482db649f285e5522422f7f9e9`
+Review base HEAD:: `c2e6ec2f37972b9804cd01a9a322d474784ac53c`
+Under review:: `git diff 031014b0..c2e6ec2f`, the single implementation commit
+`c2e6ec2f` from `H001` (12 files: two source files, three test files, seven
+documents).
+Findings:: none. This Run has no prior Finding.
+Trusted evidence:: `lint` pass, `docs-render` pass, `test-unit` pass,
+`test-other` pass (Coordinator-owned). pytest is not installed in this review
+sandbox, and running Python to render the help text was denied by the
+sandbox's approval rule, so I ran no test myself. The checks below rest on
+reading the diff and the code it touches.
+
+=== Acceptance criteria
+
+[cols="2,1,4",options="header"]
+|===
+| Criterion | Result | Basis
+
+| Hard maximum is 1500
+| met
+| `model.py:30` sets `COORDINATOR_HARD_MAX_EVIDENCE_TIMEOUT_SECONDS = 1500`.
+All three enforcement points read the constant and contain no literal:
+request parse (`frontdoor/request.py:127-129`), the policy basis
+(`serialization.py:369-372`) and the evidence runner
+(`evidence.py:221-225`). No other source file in `src/` holds a 900 or 901
+that acts as the evidence cap.
+
+| Default stays 900
+| met
+| `frontdoor/plan.py:88` `DEFAULT_EVIDENCE_TIMEOUT_SECONDS = 900` unchanged
+and still passed as `default_timeout` (`plan.py:829`).
+
+| Help states the real maximum (from the constant) and the default separately
+| met
+| `plan.py:751-755` now reads `(default {DEFAULT_EVIDENCE_TIMEOUT_SECONDS}; at
+most {COORDINATOR_HARD_MAX_EVIDENCE_TIMEOUT_SECONDS} per command)`, with the
+constant imported from `..model`. `add_plan_input_arguments` is the shared
+option set for `wfc plan` and `wfc request` (`emit_request.py:108`). The new
+test `test_plan_help_states_the_default_and_the_hard_maximum_separately` pins
+the rendered text.
+
+| Error text follows the constant; pinned `1..900` becomes `1..1500`
+| met
+| `test_consumer_compiler.py` and `test_frontdoor_init_plan.py` now pin
+`1..1500`. No remaining `1..900` in `tests/`.
+
+| Boundaries tested: 1500 accepted, 1501 refused, at request parse and in the
+policy basis
+| met
+| Request parse: 1501 refused (`test_consumer_compiler.py` parametrization,
+and through `wfc plan` in `test_frontdoor_init_plan.py`); 1500 accepted
+(`test_consumer_request_accepts_the_hard_maximum_evidence_timeout`,
+`test_plan_accepts_the_hard_maximum_evidence_timeout`). Policy basis: 1501
+refused (parametrization) and 1500 accepted, with 1501 refused on `1..1500`
+(`test_policy_basis_hard_maximum_is_1500_and_accepted_at_the_bound`). The
+evidence runner is covered too: 1501 refused and 1500 accepted by
+`prepare_evidence_commands`.
+
+| No test weakened or deleted
+| met
+| The only edited assertions move the refusal value 901 to 1501 and the pinned
+text to `1..1500`. They had to change: 901 is now valid, so the old cases
+would fail. Every other parametrization value (`True`, `1.5`, `0`, `-1`)
+stays. All other changes add tests.
+
+| Other timeouts untouched
+| met
+| The diff touches no hop, hook, probe, verify or proof-harness timeout.
+`prepare_checkout.py:80`, `frontdoor/verify.py:39`, `operator.py:1714`,
+`vertical.py:406` and `proof_harness.py` still read 900 as before.
+
+| Contract versions and trust boundaries unchanged
+| met
+| No resource, contract or version file is in the diff. The only trust-boundary
+change is the value of the bound.
+
+| Documentation
+| met
+| All seven named documents are updated. Each says "at most 1500" and keeps
+900 where the text means the default: `commission.md` (both lines),
+Operator Manual ch02, ch04 and ch09, technical model ch02/03 and
+`operator-notes.md`. The release notes have one new entry,
+`[[b4-evidence-timeout-cap]]`. The semantic-model page is unchanged. The
+remaining mentions of 900 in current documents are defaults, other timeouts,
+or historical release-note entries (`release_notes.adoc:1089`, `:1406`).
+|===
+
+=== Simplicity
+
+This is the smallest change that meets the task: one constant, one import,
+and a help string derived from the constant. No new mechanism, state or
+safeguard.
+
+=== Non-blocking observations
+
+. *Release-notes section heading.* The Worker placed the entry under
+  `== 0.1.0b4 -- (released)`, whose entries are all marked "not released".
+  This inconsistency was already there before this change, and the placement
+  matches the neighbouring entries. Correcting the heading is outside this
+  Commission's scope.
+. *Line wrapping.* Two edited paragraphs leave one overlong line each
+  (`operator-notes.md:52`, `02_authoring.adoc:119`). This is cosmetic: it
+  does not affect rendering (`docs-render` passes).
+. *Historical mentions.* Backlog records and warm-storage reviews still state
+  the 900 cap. They are provenance, and the task does not name them.

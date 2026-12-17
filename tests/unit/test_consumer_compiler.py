@@ -260,12 +260,12 @@ def test_consumer_request_single_mapping_is_the_degenerate_task_check_list(repos
             "argv must be a non-empty list",
         ),
         (
-            "evidence:\n  - {name: lint, argv: [sh, l.sh], timeout_seconds: 901}\n",
-            "timeout_seconds must be a non-boolean integer in 1..900",
+            "evidence:\n  - {name: lint, argv: [sh, l.sh], timeout_seconds: 1501}\n",
+            "timeout_seconds must be a non-boolean integer in 1..1500",
         ),
         (
             "evidence:\n  - {name: lint, argv: [sh, l.sh], timeout_seconds: true}\n",
-            "timeout_seconds must be a non-boolean integer in 1..900",
+            "timeout_seconds must be a non-boolean integer in 1..1500",
         ),
         (
             "evidence:\n  name: lint\n  argv: [sh, l.sh]\n  timeout_seconds: 10\n",
@@ -284,6 +284,13 @@ def test_consumer_request_refuses_a_malformed_evidence_sequence(
     head = git(repository, "rev-parse", "HEAD")
     with pytest.raises(CommissionError, match=message):
         consumer_request_from_yaml(sequence_request_text(head, block=block))
+
+
+def test_consumer_request_accepts_the_hard_maximum_evidence_timeout(repository: Path) -> None:
+    head = git(repository, "rev-parse", "HEAD")
+    block = "evidence:\n  - {name: lint, argv: [sh, l.sh], timeout_seconds: 1500}\n"
+    request = consumer_request_from_yaml(sequence_request_text(head, block=block))
+    assert [command.timeout_seconds for command in request.evidence] == [1500]
 
 
 def test_consumer_compile_gives_every_gated_phase_the_identical_ordered_sequence(repository: Path) -> None:

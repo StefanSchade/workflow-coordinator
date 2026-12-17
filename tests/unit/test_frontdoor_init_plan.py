@@ -666,8 +666,8 @@ def test_plan_without_any_evidence_command_flag_stays_the_degenerate_task_check(
             r"must match \[a-z\]",
         ),
         (
-            ["--evidence-command", "lint", "--evidence-argv", "make", "--evidence-timeout", "901"],
-            "timeout_seconds must be a non-boolean integer in 1..900",
+            ["--evidence-command", "lint", "--evidence-argv", "make", "--evidence-timeout", "1501"],
+            "timeout_seconds must be a non-boolean integer in 1..1500",
         ),
     ],
     ids=["duplicate-gate", "gate-without-argv", "double-timeout", "name-shape", "timeout-above-cap"],
@@ -679,6 +679,30 @@ def test_plan_refuses_a_malformed_gate_sequence(repository: Path, gates: list[st
 
     assert code == 2
     assert re.search(message, err), err
+
+
+def test_plan_accepts_the_hard_maximum_evidence_timeout(repository: Path):
+    task_path = _initialized(repository)
+
+    code, out, err = _run(_plan_args_with_gates(
+        repository, task_path=task_path,
+        gates=["--evidence-command", "task-check", "--evidence-argv", "sh",
+               "--evidence-argv", "checks/check.sh", "--evidence-timeout", "1500"],
+    ))
+
+    assert code == 0, err
+
+
+def test_plan_help_states_the_default_and_the_hard_maximum_separately(capsys):
+    from workflow_coordinator.frontdoor.plan import DEFAULT_EVIDENCE_TIMEOUT_SECONDS, _parse_args
+    from workflow_coordinator.model import COORDINATOR_HARD_MAX_EVIDENCE_TIMEOUT_SECONDS
+
+    assert DEFAULT_EVIDENCE_TIMEOUT_SECONDS == 900
+    assert COORDINATOR_HARD_MAX_EVIDENCE_TIMEOUT_SECONDS == 1500
+    with pytest.raises(SystemExit):
+        _parse_args(["--help"])
+    help_text = " ".join(capsys.readouterr().out.split())
+    assert "(default 900; at most 1500 per command)" in help_text
 
 
 def test_plan_still_requires_at_least_one_evidence_argv(repository: Path, capsys):

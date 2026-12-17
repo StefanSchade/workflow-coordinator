@@ -64,7 +64,13 @@ from ..execution_launcher import (
 )
 from .. import git_read
 from .. import retrieval
-from ..model import ContextView, ContextViewRefusal, ViewDeclaration, ViewState
+from ..model import (
+    COORDINATOR_HARD_MAX_EVIDENCE_TIMEOUT_SECONDS,
+    ContextView,
+    ContextViewRefusal,
+    ViewDeclaration,
+    ViewState,
+)
 from ..serialization import workflow_profile_from_yaml
 from ..git_facts import GitPreflightError, repository_head, repository_identity
 from ..operator import (
@@ -746,7 +752,7 @@ def add_plan_input_arguments(parser: argparse.ArgumentParser) -> None:
                          default=None, type=int, metavar="SECONDS",
                          help="timeout of the evidence command currently open "
                               f"(default {DEFAULT_EVIDENCE_TIMEOUT_SECONDS}; at most "
-                              f"{DEFAULT_EVIDENCE_TIMEOUT_SECONDS} per command)")
+                              f"{COORDINATOR_HARD_MAX_EVIDENCE_TIMEOUT_SECONDS} per command)")
     parser.add_argument("--max-autonomous-hops", type=int, default=None,
                          help="defaults to the Consumer Config's own ceiling")
     parser.add_argument("--durable-artifact", action="append", default=[], metavar="PHASE=PATH",

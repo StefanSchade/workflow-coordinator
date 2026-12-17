@@ -47,9 +47,9 @@ defect (an unused import left by a removal) has survived ten Hops and two
 broad reviews under a tests-only evidence command; the cheap gate is what
 catches it.
 
-Timing against the 900-second per-command cap: the suite runs in roughly six
-minutes with the verified offline input bundle in the environment, and has
-reached 897 seconds without it. Treat a Run launched without the bundle as a
+Timing against the per-command timeout (default 900 seconds, at most 1500):
+the suite runs in roughly six minutes with the verified offline input bundle
+in the environment, and has reached 897 seconds without it. Treat a Run launched without the bundle as a
 Run that will fail its own task-check.
 
 ## Preparing a Run checkout
