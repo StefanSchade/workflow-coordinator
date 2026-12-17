@@ -1,0 +1,245 @@
+= RPS-WI-04 Release-state inspector, resume and wait — independent broad review
+
+Independent check of the committed implementation of `RPS-WI-04` against
+link:work-items.adoc#wi-04[the Work Item] (goal, scope, acceptance, tests,
+documents, risks) and its link:work-items.adoc#common[common rules], the
+requirements it cites (`RPS-R01`, `R03`, `R47` to `R50`, `R56`, `R57` of
+link:requirements.adoc[the list]), the states, halts, resume rules and notice
+of link:target-process.adoc[the target process], and the
+link:inputs/maintainer-commission-2026-12-16.adoc[maintainer's commission of
+2026-12-16]. This record changes no product code, test or release-facing
+document.
+
+WorkItem:: `WI-RPS-WI-04`
+Run:: `RUN-85f614a23aa044268c6e893cabef113a`
+Hops recorded here:: `H002` (broad review, accept, <<h002>>)
+Authority:: informative. This is a review record, not a contract. Finding
+state itself is dispositioned by the Coordinator.
+
+[[h002]]
+== Verdict — `H002`, broad review: accept
+
+Invocation:: `INV-ccb15d20c49d450e82ed1d6ab678aba2`
+Review base HEAD:: `ce8420597d17dbf7a6db9da02d487b23ffde9280`
+Under review:: `ccb67242..ce842059`. The one commit `ce842059` adds 25 files,
+all inside the Work Item's scope: `scripts/wfc_release_facts.py` (new),
+`scripts/wfc_release_state.py` (new), `tests/unit/test_release_state.py`
+(new) and 22 fixtures plus a fixture README under
+`tests/fixtures/release_state/` (new). No existing file is changed.
+Findings:: none. The Run has no prior Finding.
+Trusted evidence:: `lint` pass, `docs-render` pass, `test` pass
+(Coordinator-owned). The Worker could not run pytest in `H001`. This trusted
+run is therefore the first real pytest execution of the new module, and it
+passes.
+
+*Accept.* Every acceptance criterion of the Work Item holds and each has an
+offline test. Every state S00 to S16 and every halt H-01 to H-20 of the target
+process is implemented. The tool has no write path. No gate, trust boundary
+or control is weakened, and no reserved decision is touched. The observations
+below do not block.
+
+=== Acceptance criteria
+
+[cols="3,4",options="header"]
+|===
+|Criterion |Observed
+
+|For a fixture of every state S00 to S16 the inspector names that state and
+the next action
+|`test_every_state_is_named_with_its_next_action` is parametrized over 0 to
+16. Each world is cumulative, so world _k_ holds the evidence of S00 to S__k__
+and nothing beyond it. The test asserts the state id and name, the next
+action and its owner, no halt and nothing unreadable. It also asserts that
+every earlier check holds, so the "all earlier evidence still holds" rule is
+tested, not only the top state. The local repository is real Git with a bare
+origin. `wfc status` is a fake runner, and the remote is recorded responses
+behind the one fetcher. A further test covers the state before any order
+(`record_order`, maintainer), and the atomic push mode reads S04 from the tag
+run.
+
+|For every halt H-01 to H-20 that is detectable from facts it names the halt
+and the report fields
+|`HALT_CASES` has 38 cases, and `test_every_halt_of_the_target_process_is_covered_by_a_case`
+asserts that all twenty IDs appear. For each case the test checks the report
+fields of target-process "Controlled halts": the state reached, the failing
+evidence (evidence, expected, observed), spent (tag, TestPyPI and PyPI
+version), intact, the ch04 recovery-table row, the decision needed and from
+whom, and the resources held. It also checks that the next action becomes
+`report_halt`. The text and JSON renderings are tested through `inspect`
+(exit 3).
+
+|It never writes
+|`test_inspection_never_writes` takes a byte and mtime snapshot of every file
+under the test root, including each `.git` directory. It runs `inspect`,
+`inspect --json`, `next`, `next --check` and `notice --kind gates`, then
+compares the snapshot at stages 1, 8 and 16. Every Git argv is on
+`READ_ONLY_GIT`, and the remaining argv is only `fake-wfc status`. Twelve
+write-type Git subcommands are refused before anything runs. `Request` has no
+method or body field, and the default fetcher issues GET only. A static test
+keeps write calls, `subprocess` and `shutil` out of the state module. On
+reading the code: Git runs with `GIT_OPTIONAL_LOCKS=0`, so `git status` does
+not refresh the index, and `wfc status` is documented as read-only (ch02,
+ch09).
+
+|`wait` polls at a bounded interval and stops at a halt
+|The interval is clamped to 10..900 s, with tests for the lower and the upper
+bound, and the timeout is capped at 24 h. `wait` stops at the target (0), at
+a halt (3, after exactly one sleep in the test) or at the timeout (4). It
+prints one line per change of state. The CLI path is tested with S06, a state
+name, an unknown state (2) and a halt.
+
+|The never-repeat list of target-process `resume` is enforced in `next`
+|All six rows are covered: tag (`create_tag`, `push_tag`), TestPyPI upload,
+PyPI upload (also after a partial upload), a completed or stopped Q1 Run, a
+`failure` status, and the approval with its notice. `next --check` returns 0
+before the evidence exists and 3 after it, with the reason. `next` never
+prints a guarded action. A running Q1 Run turns `run_q1` into `resume_q1`,
+which follows WFC's own resume rule. A lightweight tag gives H-06, not a
+re-tag. The notice is refused a second time once the ledger records it.
+
+|It tries the `pypi` environment read and reports "unreadable" instead of
+guessing
+|Without the order's settings sentence, the environment is read live through
+the fetcher. An unreadable answer gives S02 `holds=None`, an `unreadable`
+line and H-05. A readable answer without a reviewer gives H-05 "no required
+reviewer". With the sentence, the halt does not arise (H-05 continuation).
+After the tag exists, a recorded preflight read carries S02. A 404 on a
+protected GitHub endpoint is `unreadable`, not `absent`.
+
+|Tests: recorded API responses as fixtures; no network
+|Every response comes from `tests/fixtures/release_state/` or the in-test
+fetcher. `test_the_inspector_reads_every_declared_source_and_only_those`
+limits the hosts to GitHub, TestPyPI and PyPI, and all requests go through
+the fake fetcher.
+
+|Risk: unauthenticated API rate limits; the reader backs off and reports
+|403 or 429 with `retry-after` or `x-ratelimit-remaining: 0` gets a bounded
+back-off: at most three attempts, and no wait longer than 120 s. After that
+the source is reported as unreadable. The back-off is shown in the notes of
+the assessment. All three behaviours are tested.
+|===
+
+=== Cited requirements
+
+* `RPS-R47` (monitoring by state, no status questions): `wait --until` and the
+  CI owner named for S03/S04/S05/S10/S12 with progress notes.
+* `RPS-R48` (TestPyPI verified automatically): S06 needs exactly one wheel and
+  one sdist with SHA-256. S07 compares the manifest and the downloaded files
+  with those digests. A deviation is H-07.
+* `RPS-R49` (one consolidated gate summary): `notice --kind gates` prints G1
+  to G6, G9, the G7 record verdict and the latest qualification status. Each
+  gate that was not observed is named as such.
+* `RPS-R50` and target-process `notice`: the approval notice is printed only
+  at S11, with no halt, and only once. It carries the version, tag and commit;
+  G1 to G6 and G9; both Q1 Run IDs, verdicts and models; the "consumer smoke
+  only" limitation; the record SHA-256; the artifact digests and their
+  equality on TestPyPI; that `qualification-gate` passed; where to approve;
+  and that no chat reply is expected. It contains no question mark (tested).
+* `RPS-R56`: resume from the actual state is the inspection itself, and the
+  never-repeat rows are above.
+* `RPS-R57`: every halt row gives a targeted report. Unreadable evidence
+  stops the chain at `restore_readability` and is never guessed
+  (`test_an_unreadable_remote_stops_the_chain_without_a_guess`).
+* `RPS-R01`, `R03`: the next action always names its owner. A maintainer act
+  appears only as A1 or A2 (pushes), as G8, or in a halt.
+
+=== The Worker's eight open points
+
+. *Ledger and record reading contract.* WI-03 and WI-07 are not yet built, so
+  defining a minimal advisory contract in the module docstring is the right
+  call. The record reader is isolated in `_record_check`, and observed facts
+  outrank recorded ones. WI-03, WI-05 (status post) and WI-07 must write to
+  this contract or adjust this reader. That is a plan-level follow-up, not a
+  defect here.
+. *`git ls-remote` as the smart-HTTP advertisement.* This keeps the one
+  fetcher as the only network seam, which the operator note requires. The
+  parser refuses a missing service header and malformed packets (tested). It
+  is confirmed live only in RPS-WI-09 R3, as stated.
+. *Pinned GitHub shapes.* These are pinned and listed in the fixture README.
+  This matches the plan's [X] treatment.
+. *`qualification-gate` required for S11.* This is correct: the inspector
+  implements the target process, and the plan's release freeze means no
+  release uses it before WI-06. G1 to G5 are reported through the `check` job
+  and are not resolved step by step. That is acceptable for the summary.
+. *`pypi` environment without a token.* This matches H-05 and the order's
+  settings field. See observation 1.
+. *S02 is `recorded`.* A read-only tool cannot re-run gates, so this is
+  correct. A missing preflight under later observed evidence gives H-20
+  (tested).
+. *S07/S08 after cleanup implied by a committed, passing record.* This is
+  sound. The record must be committed and clean in its repository, and its
+  digests must equal TestPyPI's.
+. *Halt mappings.* I confirm them:
+** a failing `publish-testpypi` maps to H-04, and a partial TestPyPI listing
+   additionally raises H-07 and shows in "spent";
+** a `publish-pypi` failure maps to H-14 when PyPI lists nothing and to H-15
+   when it lists files;
+** a status for other digests maps to H-13 when the gate failed and
+   otherwise to H-20, which target-process H-20 names explicitly.
+
+=== Gates, controls and reserved decisions
+
+The change performs no push, tag, publication, external-setting change or
+Runtime promotion. It changes no existing file, gate, workflow or reviewer
+requirement. The optional read token is read from an environment variable by
+name. It is sent only to `api.github.com` and is stripped on a cross-host
+redirect, and it is never printed (tested). The fetcher reads only https, or
+http on loopback, including after a redirect. Committed fixtures contain no
+home path. The default repository `StefanSchade/workflow-coordinator` is the
+public repository identity that `wfc_release_check.py` already uses. The
+usage text is the module docstring, which also serves as `--help`, and ch04
+is left to the switch-over as the Work Item says.
+
+=== Simplicity and maintainability
+
+The two modules are large (about 720 and 1790 lines). The size follows the
+plan's demand for seventeen state checks and twenty halt detectors, and the
+code keeps a clear split:
+
+* `wfc_release_facts.py` only reads and returns tri-state `Fact`s;
+* `Inspection` memoizes each source once per assessment;
+* `Evaluator` has one method per state;
+* `assess` derives the chain, the gap rule (H-20), the never-repeat guard and
+  the reports.
+
+I found no duplicated responsibility, persistent state or recurring
+operational burden that a materially simpler design would remove. A few small
+derived values, such as the index pair, are recomputed. That is stylistic.
+
+=== Non-blocking observations
+
+. *The settings sentence suppresses the live read.* With
+  `order.settings_confirmed`, the environment is not read at all, so a
+  readable "no required reviewer" would go unseen. This follows H-05's
+  wording ("with a confirmation sentence in the order the halt does not
+  arise"). The order table, however, intends the sentence only for when the
+  Operator cannot read the setting itself. Reading first and letting the
+  sentence cover only "unreadable" would be stricter. That is a WI-08/MR
+  wording question.
+. *`--expect-tree-sha256` of WI-02 meets H-08 here.* S07 compares
+  `implementation_tree_sha256` with the manifest's `tagged_tree_sha256`, not
+  with `expected_tree_sha256`. A preparation made with WI-02's explicit
+  override therefore halts with H-08. This agrees with `RPS-R40` ("a
+  difference halts") and puts the "record why" of WI-02's risk note in front
+  of the maintainer. It is a deliberate seam to keep in mind for WI-03 and
+  WI-09.
+. *S03 accepts the release commit as an ancestor of the remote `main`.* The
+  state table says "at the release commit". The leniency lets a later
+  inspection survive a moved `main`. Tag identity is checked separately by
+  peel (H-06), so nothing is weakened.
+. *S11 counts `queued` as reached.* GitHub reports a job that waits for an
+  environment review as `waiting`. `queued` there more likely means after
+  approval, so a notice could at most be printed once redundantly. The ledger
+  guard still prevents a second sending.
+. *A second tag run on the same commit is always H-20.* A "delete and re-tag"
+  recovery onto the same commit (recovery table, before any upload) will
+  therefore stop at H-20 until the maintainer reads it. This fails closed and
+  follows H-20's own example. WI-08's runbook should mention it.
+. *Unlisted `wfc status` classifications are "not yet", not H-09.* The stop
+  set is a closed list. A classification outside it and outside the running
+  set leaves S08 unmet without a halt, and `wait` then ends at its timeout
+  (exit 4) rather than at a halt. Nothing is spent either way.
+. *No local test run.* No pytest was available in the review sandbox, and an
+  interpreter-based stand-in needed an approval this session cannot grant.
+  This review rests on reading the code and tests and on the Coordinator's
+  trusted `lint`, `docs-render` and `test` evidence, which passed.
