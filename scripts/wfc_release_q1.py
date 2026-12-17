@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Q1 preparation and probe for the release qualification (RPS-WI-02).
+"""Q1 preparation, execution, verification and record for the release qualification.
 
 Q1 is the consumer smoke qualification of a release: two minimal WFC Runs, one
 per provider adapter (variants A and B), on exactly the files the tag run
-published on TestPyPI. This tool makes the preparation of both Runs
-versioned, derived and drift-free; it never starts a Run and never changes
-anything outside the directories it is told to create.
+published on TestPyPI. This tool makes the preparation, the execution, the
+read-only post-run verification and the qualification record of both Runs
+versioned, derived and drift-free (RPS-WI-02, RPS-WI-03). It changes nothing
+outside the directories it is told to create; `probe`, `fetch` and `prepare`
+never start a Run.
 
 Subcommands (offline except where the index or a provider is named):
 
@@ -29,17 +31,48 @@ Subcommands (offline except where the index or a provider is named):
            configuration `wfc init` produced, prepare a fresh checkout per Run
            with `wfc prepare-checkout`, emit each Consumer Request with
            `wfc request`, and require `wfc plan` and the baseline check to pass.
+  launch   Run the two prepared Runs as one order, Q1-A and then Q1-B, always
+           both (each is reported separately and one never replaces the other):
+           `wfc run --yes` of the venv's `wfc` on each checkout, `--yes` being
+           the release order that the request names as its authority_source.
+           A variant already launched is never launched again; the outcome of
+           each launch is written to ROOT/q1-manifest.json and ROOT/logs.
+  verify   Read-only. Check each Run after its launch by the six post-run
+           checks of P3 (terminal state, the target as a regular file and
+           blob, its exact first line, one adding commit, nothing outside the
+           scope, the archive) from the checkout, the archive files of the
+           Q1 Evidence repository and `wfc report --json`; never from the text
+           of `wfc status`. It writes nothing. Prints each check and one
+           verdict per Run (`passed`, `failed`, `not_run`) and the overall
+           verdict; `--json` prints that report as canonical JSON.
+  record   Verify as above, then write the qualification record as canonical
+           JSON (no timestamp, no absolute path) and commit it in the release
+           evidence repository (--release-evidence-repository), a repository
+           this tool owns, created once and never WFC's Evidence repository.
+           The same facts always give the same bytes; a committed record that
+           differs is never overwritten. The record is written for every
+           verdict; only `passed` for both Runs is `passed` overall.
+  run      launch, then record, in that order, for the whole order.
+
+A missing result is never a pass: a Run that did not start is `not_run`, a Run
+that stopped, was not accepted or fails one check is `failed`, and the overall
+verdict is `passed` only if both Runs are `passed`. Q1 is a technical consumer
+smoke only, never a bugfix qualification; the record states that.
 
 Everything the tool creates is listed in ROOT/q1-manifest.json *before* it is
 created, so a refusal leaves only listed resources. The tool removes nothing.
 Every provider adapter, model and reasoning level comes from the profile
 (scripts/wfc_release_q1_profile.yaml); the tool never substitutes one.
 
-Exit status: 0 success, 1 a named refusal (`refused (CODE): detail` on stderr),
-2 a usage error. Requires PyYAML (a dependency of WFC itself) and Git.
+Exit status: 0 success (for launch, verify, record and run: both Runs passed),
+1 a named refusal (`refused (CODE): detail` on stderr), 2 a usage error, 3 a
+halt: a Run is not `passed` (the report names the verdicts and the failed
+checks; nothing is repaired, retried or posted). Requires PyYAML (a dependency
+of WFC itself) and Git.
 
 Drivers of the installed `wfc` CLI (Front Door docs-sync, RPS-R66): `--version
---json`, `init` (through the kit), `prepare-checkout`, `request`, `plan`.
+--json`, `init` (through the kit), `prepare-checkout`, `request`, `plan`, `run
+--yes` and `report --json`.
 """
 
 from __future__ import annotations
@@ -75,9 +108,11 @@ MANIFEST_NAME = "q1-manifest.json"
 FILES_DIR = "files"
 VENV_DIR = "venv"
 CONSUMERS_DIR = "consumers"
+LOGS_DIR = "logs"
 CONFIG_PATH = ".wfc/config.yaml"
 PACKAGE_PATH = "src/workflow_coordinator"
 BASE_REF = "main"
+GOVERNANCE_DIR = ".wfc/governance"
 
 # The provider adapters the profile may name, and the executable each one is
 # looked up by. These are adapter protocol names, never model identifiers.
@@ -86,6 +121,23 @@ VARIANT_KEYS = ("A", "B")
 MODEL_PROBE_PROMPT = "Reply with the single word OK."
 MODEL_PROBE_TIMEOUT_SECONDS = 180
 STEP_TIMEOUT_SECONDS = 900
+HOP_TIMEOUT_SECONDS = 3600
+
+# The release evidence repository the tool owns (RPS-R41, binding O3): a marker
+# file makes it recognisable, so that the tool never writes into a repository
+# it did not create.
+RELEASE_EVIDENCE_MARKER = ".wfc-release-evidence"
+RELEASE_EVIDENCE_MARKER_TEXT = "release evidence repository of scripts/wfc_release_q1.py\n"
+RECORD_DIR = "records"
+RECORD_NAME = "qualification-record.json"
+RECORD_KIND = "wfc-release-qualification-record"
+LIMITATION = (
+    "Q1 is a technical consumer smoke qualification only (one new AsciiDoc leaf per "
+    "adapter); it is not a bugfix qualification and says nothing about the behaviour of "
+    "a model beyond that task."
+)
+VERDICTS = ("passed", "failed", "not_run")
+HALT_EXIT_STATUS = 3
 
 MAX_JSON_BYTES = 8 * 1024 * 1024
 MAX_FILE_BYTES = 256 * 1024 * 1024
@@ -102,6 +154,18 @@ _PROGRAM = re.compile(r"[a-z][a-z0-9_-]*@v[0-9]+")
 _PHASE_NAME = re.compile(r"[a-z][a-z_]*")
 _PLACEHOLDER = re.compile(r"\{([a-z][a-z0-9_]*)\}")
 _DEFAULT_EXECUTION_LINE = "default_execution: {}"
+_RUN_ID = re.compile(r"^RUN ID: (RUN-[0-9a-f]+)\s*$", re.MULTILINE)
+_COMMISSION_DIGEST = re.compile(r"^Commission digest: sha256:([0-9a-f]{64})\s*$", re.MULTILINE)
+_ENVELOPE_DIGEST = re.compile(r"^Execution envelope digest: sha256:([0-9a-f]{64})\s*$", re.MULTILINE)
+_TAG_RUN_ID = re.compile(r"[0-9]{1,20}")
+_RECORD_ABSOLUTE_PATH = re.compile(
+    r"(?<![\w.:/-])/(?:home|Users|root|tmp|var|private|mnt|media|srv|run|opt|usr|etc)/"
+)
+# `wfc run` exit codes of a lifecycle that never started a Run: the refusals, a
+# failed engine start and `not_launched` (workflow_coordinator.frontdoor.
+# lifecycle.EXIT_CODES, whose values are frozen; a test pins this set against
+# that table), plus 2 (usage) and 127 (the executable could not be started).
+NOT_RUN_EXIT_CODES = frozenset({2, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 33, 127})
 _DROPPED_ENVIRONMENT = frozenset({"PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "WFC_BIN"})
 
 
@@ -442,6 +506,23 @@ class Manifest:
         })
         manifest.save()
         return manifest
+
+    @classmethod
+    def open(cls, root: Path) -> "Manifest":
+        """Open the manifest of a prepared root; it creates nothing."""
+        path = root / MANIFEST_NAME
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            raise Refusal("manifest_unreadable", f"{path.name} of {root.name}: {error}") from error
+        if not isinstance(data, dict) or not isinstance(data.get("variants"), dict) \
+                or data.get("status") not in ("prepared", "q1_launched"):
+            raise Refusal("not_prepared", f"{path.name} is not that of a prepared Q1 root "
+                          "(run `prepare` first)")
+        if set(data["variants"]) != set(VARIANT_KEYS):
+            raise Refusal("not_prepared", "the manifest does not hold exactly the variants "
+                          f"{', '.join(VARIANT_KEYS)}")
+        return cls(root, data)
 
     def rel(self, path: Path) -> str:
         resolved = Path(path).resolve()
@@ -977,9 +1058,11 @@ def _prepare_variant(key: str, derived: dict, profile: dict, root: Path, wfc: Pa
         "request": manifest.rel(request_path),
         "review_artifacts": derived["review_artifacts"],
         "reviewer": derived["reviewer"],
+        "scope": derived["scope"],
         "scratch": manifest.rel(scratch),
         "target": derived["target"],
         "task": manifest.rel(task_path),
+        "title": derived["title"],
         "work_item_id": derived["work_item_id"],
         "worker": derived["worker"],
         "workspace": manifest.rel(workspace),
@@ -1064,6 +1147,571 @@ def prepare_command(args, ctx: Context, profile: dict) -> Manifest:
     return manifest
 
 
+# ---------------------------------------------------------------- execution
+
+def _wfc_executable(arg, root: Path) -> Path:
+    wfc = Path(arg) if arg else root / VENV_DIR / "bin" / "wfc"
+    if not os.access(wfc, os.X_OK):
+        raise Refusal("wfc_not_installed", f"no executable `wfc` at {wfc.name}; the Q1 root must "
+                      "hold the venv `prepare` created (or name one with --wfc)")
+    return wfc
+
+
+def _prepared_variant(manifest: Manifest, key: str, *fields: str) -> dict:
+    """One variant of the manifest; a missing fact is a refusal, never a default."""
+    variant = manifest.data["variants"].get(key)
+    missing = [name for name in fields if not isinstance(variant, dict) or name not in variant]
+    if missing:
+        raise Refusal("manifest_incomplete", f"variant {key} of the manifest lacks "
+                      f"{', '.join(missing)}; prepare the root again with this tool")
+    return variant
+
+
+def _release_order_refusal(manifest: Manifest, key: str, variant: dict) -> str | None:
+    """Why the request of ``key`` does not carry the release order, or None.
+
+    ``wfc run --yes`` answers the authorization prompt; it may only do so under
+    the release order the request names as its ``authority_source`` for exactly
+    this version and these two files.
+    """
+    path = manifest.root / variant["request"]
+    try:
+        request = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError) as error:
+        return f"{path.name}: {error}"
+    if not isinstance(request, dict):
+        return f"{path.name} is not a mapping"
+    for name in ("commission_id", "work_item_id"):
+        if request.get(name) != variant[name]:
+            return f"{name} of {path.name} is {request.get(name)!r}, the manifest says {variant[name]!r}"
+    authority = request.get("authority_source")
+    files = manifest.data.get("files") or {}
+    needed = [manifest.data.get("version"), (files.get("wheel") or {}).get("sha256"),
+              (files.get("sdist") or {}).get("sha256")]
+    if not isinstance(authority, str) or not all(isinstance(n, str) and n in authority
+                                                 for n in needed):
+        return (f"the authority_source of {path.name} does not name the release order for "
+                f"{manifest.data.get('version')} and both file digests")
+    return None
+
+
+def parse_launch_output(output: str) -> dict:
+    """The Run ID and the two digests the lifecycle prints when it authorizes a Run."""
+    def last(pattern):
+        found = pattern.findall(output)
+        return found[-1] if found else None
+    return {"run_id": last(_RUN_ID), "commission_digest": last(_COMMISSION_DIGEST),
+            "envelope_digest": last(_ENVELOPE_DIGEST)}
+
+
+def _launch_variant(key: str, variant: dict, manifest: Manifest, wfc: Path, executable,
+                    reason: str, hop_timeout: int, ctx: Context) -> dict:
+    run = {"adapter": variant["adapter"], "commission_id": variant["commission_id"],
+           "work_item_id": variant["work_item_id"], "launched": False, "state": "not_launched",
+           "exit_code": None, "run_id": None, "commission_digest": None, "envelope_digest": None,
+           "log": None, "reason": reason}
+    runs = manifest.data.setdefault("runs", {})
+    if executable is None:
+        runs[key] = run
+        manifest.set("runs", runs)
+        return run
+    log = manifest.root / LOGS_DIR / f"q1{key.lower()}.log"
+    manifest.add_resource(log, "file", variant=key)
+    run.update(launched=True, state="launching", reason="", log=manifest.rel(log))
+    runs[key] = dict(run)
+    manifest.set("runs", runs)  # written before the effect: a crash is never read as "not launched"
+    checkout = manifest.root / variant["checkout"]
+    scratch = manifest.root / variant["scratch"]
+    environment = ctx.clean_environ(
+        TMPDIR=str(scratch / "tmp"),
+        PATH=os.pathsep.join([str(wfc.parent), str(Path(executable).parent),
+                              ctx.environ.get("PATH", "")]),
+    )
+    argv = [str(wfc), "run", "--repository", str(checkout),
+            "--request", str(manifest.root / variant["request"]),
+            "--executable", str(executable), "--hop-timeout-seconds", str(hop_timeout), "--yes"]
+    result = ctx.run(argv, cwd=str(checkout), env=environment)
+    log.write_text(f"{result.stdout}\n--- stderr ---\n{result.stderr}\nexit {result.returncode}\n",
+                   encoding="utf-8", errors="replace")
+    run.update(parse_launch_output(result.stdout))
+    run.update(state="finished", exit_code=result.returncode)
+    runs[key] = dict(run)
+    manifest.set("runs", runs)
+    return run
+
+
+def launch_command(args, ctx: Context) -> Manifest:
+    """Q1-A, then Q1-B, always both; never a variant that was launched before."""
+    if args.hop_timeout_seconds <= 0:
+        raise Refusal("usage", "--hop-timeout-seconds must be a positive number of seconds")
+    root = Path(args.root).resolve()
+    manifest = Manifest.open(root)
+    if manifest.data.get("runs"):
+        raise Refusal("launch_repeated", "this root was launched before; a completed or stopped "
+                      "Q1 Run is evidence and is never launched again (a new attempt is the "
+                      "maintainer's decision and needs a freshly prepared root)")
+    wfc = _wfc_executable(args.wfc, root)
+    fields = ("adapter", "checkout", "commission_id", "request", "scratch", "work_item_id")
+    variants = {key: _prepared_variant(manifest, key, *fields) for key in VARIANT_KEYS}
+    for key, variant in variants.items():
+        for name in ("checkout", "scratch"):
+            if not (root / variant[name]).is_dir():
+                raise Refusal("not_prepared", f"variant {key}: {variant[name]} does not exist")
+        why = _release_order_refusal(manifest, key, variant)
+        if why:
+            raise Refusal("order_not_named", f"variant {key}: {why}")
+    explicit = {"claude_cli": args.claude, "codex_cli": args.codex}
+    manifest.add_resource(root / LOGS_DIR, "logs")
+    (root / LOGS_DIR).mkdir(exist_ok=True)
+    for key in VARIANT_KEYS:
+        variant = variants[key]
+        resolved: dict[str, str] = {}
+        check = _check_provider_cli(variant["adapter"], explicit.get(variant["adapter"]), ctx,
+                                    resolved)
+        reason = "" if check.ok else f"{check.code}: {check.detail}"
+        _launch_variant(key, variant, manifest, wfc, resolved.get(variant["adapter"]), reason,
+                        args.hop_timeout_seconds, ctx)
+    manifest.set("status", "q1_launched")
+    return manifest
+
+
+def _print_launch(manifest: Manifest) -> int:
+    clean = True
+    for key in VARIANT_KEYS:
+        run = manifest.data["runs"][key]
+        if not run["launched"]:
+            clean = False
+            print(f"Q1-{key}: not launched ({run['reason']})")
+            continue
+        clean = clean and run["exit_code"] == 0
+        print(f"Q1-{key}: exit {run['exit_code']}, Run {run['run_id']}, Commission digest "
+              f"{run['commission_digest']}, envelope digest {run['envelope_digest']}, "
+              f"log {run['log']}")
+    print("launched: both Runs ended with exit 0 (verify them next)" if clean
+          else "launched: a Run did not end with exit 0; report it, do not repair it (halt H-09)")
+    return 0 if clean else HALT_EXIT_STATUS
+
+
+# ------------------------------------------------------------- verification
+
+def _is_int(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _read_git(repository: Path, ctx: Context, *args: str) -> tuple[int, str]:
+    """One read-only Git call; optional locks are off so not even the index is refreshed."""
+    completed = subprocess.run(
+        ["git", "-C", str(repository), *args], capture_output=True, check=False,
+        env=ctx.clean_environ(GIT_OPTIONAL_LOCKS="0"),
+    )
+    return completed.returncode, completed.stdout.decode("utf-8", "replace")
+
+
+def _read_json_object(path: Path):
+    """``(data, problem)`` of a JSON object file that is not a symlink."""
+    if path.is_symlink() or not path.is_file():
+        return None, f"{path.name} is not a regular file"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        return None, f"{path.name}: {error}"
+    return (data, None) if isinstance(data, dict) else (None, f"{path.name} is not an object")
+
+
+def find_archive(evidence: Path, run_id: str) -> tuple[Path | None, str]:
+    """The one archive directory whose manifest names ``run_id`` (the layout WFC archives:
+    ``archive/<class>/<attempt>/manifest.json`` with ``facts.run_id``)."""
+    root = evidence / "archive"
+    if not root.is_dir():
+        return None, "the Q1 Evidence repository has no archive directory"
+    found = []
+    for path in sorted(root.rglob("manifest.json")):
+        data, _ = _read_json_object(path)
+        facts = data.get("facts") if data else None
+        if isinstance(facts, dict) and facts.get("run_id") == run_id:
+            found.append(path.parent)
+    if len(found) != 1:
+        return None, f"{len(found)} archive directories name {run_id}"
+    return found[0], ""
+
+
+def _changed_paths(raw: str) -> dict[str, tuple[str, str]]:
+    """``path -> (status, new mode)`` of ``git diff --raw -z --no-renames``."""
+    tokens = raw.split("\0")
+    changed = {}
+    index = 0
+    while index + 1 < len(tokens):
+        meta = tokens[index]
+        if not meta.startswith(":"):
+            break
+        fields = meta[1:].split(" ")
+        changed[tokens[index + 1]] = (fields[4][:1], fields[1])
+        index += 2
+    return changed
+
+
+def verify_run(key: str, variant: dict, run: dict, root: Path, evidence: Path, wfc: Path,
+               ctx: Context) -> tuple[list[dict], dict]:
+    """The six post-run checks of P3 for one Run, read-only.
+
+    Reads the checkout with Git, the archive files of the Q1 Evidence repository and
+    ``wfc report --json``; never the text of ``wfc status``. Returns the checks and the
+    facts the record needs. A successful baseline probe or a green task-check alone never
+    passes: the target must exist and sit in an accepted commit.
+    """
+    checks: list[dict] = []
+    facts: dict = {"archive": None, "archive_commit": None}
+
+    def check(identifier: str, name: str, ok, detail: str = "") -> bool:
+        checks.append({"id": identifier, "name": name, "ok": bool(ok), "detail": detail})
+        return bool(ok)
+
+    checkout = root / variant["checkout"]
+    target, title, base = variant["target"], variant["title"], variant["base_commit"]
+    scope = set(variant["scope"])
+    commission_dir = f"{GOVERNANCE_DIR}/{variant['commission_id']}/"
+    run_id = run.get("run_id")
+
+    check("0a", "the launch recorded the Run ID and both digests",
+          run_id and run.get("commission_digest") and run.get("envelope_digest"),
+          "" if run_id else "no `RUN ID` in the output of `wfc run`")
+    code, head = _read_git(checkout, ctx, "rev-parse", "--verify", "HEAD")
+    head = head.strip() if code == 0 else ""
+    check("0b", "the base commit is an ancestor of HEAD",
+          head and _read_git(checkout, ctx, "merge-base", "--is-ancestor", base, "HEAD")[0] == 0,
+          f"base {base[:12]}")
+
+    # 1 terminal state, from the archive and `wfc report --json`
+    archive, why = find_archive(evidence, run_id) if run_id else (None, "no Run ID")
+    report = None
+    audit = manifest_facts = None
+    if archive is not None:
+        manifest_data, _ = _read_json_object(archive / "manifest.json")
+        audit, _ = _read_json_object(archive / "audit.json")
+        manifest_facts = (manifest_data or {}).get("facts")
+        result = ctx.run([str(wfc), "report", "--json", str(archive)], env=ctx.clean_environ(),
+                         timeout=STEP_TIMEOUT_SECONDS)
+        try:
+            report = json.loads(result.stdout) if result.returncode == 0 else None
+        except ValueError:
+            report = None
+        if not isinstance(report, dict):
+            report = None
+    classification = ((audit or {}).get("lifecycle") or {}).get("classification")
+    check("1a", "the Run is terminal and completed (report and audit)",
+          report and report.get("schema") == "wfc.report/1" and report.get("status") == "completed"
+          and report.get("status_known") is True and classification == "completed",
+          f"report {None if report is None else report.get('status')}, "
+          f"classification {classification}")
+    check("1b", "the Run ID and the Work Item ID match the launch",
+          report and report.get("run_id") == run_id
+          and report.get("work_item_id") == variant["work_item_id"],
+          f"expected {run_id}, report {None if report is None else report.get('run_id')}")
+
+    # 2 and 3: the target as a regular file and blob with the exact first line
+    path = checkout / target
+    inside = os.path.realpath(path).startswith(os.path.realpath(checkout) + os.sep)
+    check("2", "the target is a regular file, not a symlink, inside the checkout",
+          path.is_file() and not path.is_symlink() and inside, target)
+    _, tree = _read_git(checkout, ctx, "ls-tree", "HEAD", "--", target)
+    check("2b", "the target is a regular blob (mode 100644/100755) in HEAD",
+          tree.split()[:1] in (["100644"], ["100755"]), tree.split()[0] if tree.split() else "absent")
+    code, blob = _read_git(checkout, ctx, "show", f"HEAD:{target}")
+    first = blob.splitlines()[:1] if code == 0 else None
+    check("3", "the first line of the committed target equals the expected title exactly",
+          first == [title], repr(first))
+
+    # 4 and 5: one adding commit; nothing outside the scope
+    _, added = _read_git(checkout, ctx, "log", "--no-renames", "--diff-filter=A", "--format=%H",
+                         f"{base}..HEAD", "--", target)
+    check("4", "the new file is added by exactly one commit after the base",
+          len(added.split()) == 1, f"{len(added.split())} commit(s)")
+    code, raw = _read_git(checkout, ctx, "diff", "--raw", "-z", "--no-renames", base, "HEAD")
+    changed = _changed_paths(raw) if code == 0 else {}
+    extra = sorted(p for p in changed if p not in scope and not p.startswith(commission_dir))
+    check("5", "only the target, its review artifacts and the Commission directory changed",
+          code == 0 and not extra,
+          f"{len(extra)} unexpected, first: {extra[:3]}" if extra else f"{len(changed)} changed path(s)")
+    check("5b", "the target is among the changed paths", target in changed)
+    irregular = sorted(p for p, (status, mode) in changed.items()
+                       if status not in ("A", "M") or mode not in ("100644", "100755"))
+    check("5c", "every changed path is an added or modified regular file",
+          code == 0 and not irregular, f"first: {irregular[:3]}" if irregular else "")
+    _, dirty = _read_git(checkout, ctx, "status", "--porcelain", "--untracked-files=all")
+    check("5d", "the checkout is clean", not dirty.strip(), _tail(dirty, 200))
+
+    # 6 the archive
+    if archive is None:
+        check("6", "exactly one archive directory for the Run", False, why)
+        return checks, facts
+    relative = archive.relative_to(evidence).as_posix()
+    check("6", "exactly one archive directory for the Run", True, relative)
+    check("6a", "manifest.json and audit.json exist and are JSON objects",
+          manifest_facts is not None and audit is not None, relative)
+    manifest_facts = manifest_facts if isinstance(manifest_facts, dict) else {}
+    audit = audit if isinstance(audit, dict) else {}
+    check("6b", "manifest facts: Run ID, Work Item ID, status completed",
+          manifest_facts.get("run_id") == run_id and manifest_facts.get("run_status") == "completed"
+          and manifest_facts.get("work_item_id") == variant["work_item_id"],
+          f"{manifest_facts.get('run_id')} {manifest_facts.get('run_status')}")
+    hops = manifest_facts.get("hops")
+    check("6c", "recorded Hops match the Hops used",
+          isinstance(hops, list) and _is_int(manifest_facts.get("hop_used"))
+          and len(hops) == manifest_facts.get("hop_used"),
+          f"{len(hops) if isinstance(hops, list) else None}/{manifest_facts.get('hop_used')}")
+    check("6d", "the audit anomaly_count is 0", audit.get("anomaly_count") == 0,
+          str(audit.get("anomaly_count")))
+    audit_hops = audit.get("hops") if isinstance(audit.get("hops"), list) else []
+    reviews = [h for h in audit_hops if isinstance(h, dict) and h.get("role") == "independent_reviewer"]
+    check("6e", "the last independent-reviewer Hop took the accept route and completed",
+          bool(reviews) and reviews[-1].get("applied_route") == "accept"
+          and reviews[-1].get("outcome") == "completed")
+    findings = audit.get("findings") if isinstance(audit.get("findings"), list) else None
+    check("6f", "no open Findings",
+          findings is not None and report is not None
+          and report.get("findings_open_blocking") == []
+          and all(isinstance(f, dict) and f.get("state") in ("resolved", "closed", "withdrawn")
+                  for f in findings),
+          str(len(findings)) if findings is not None else "no findings list")
+    _, archived = _read_git(evidence, ctx, "log", "-1", "--format=%H", "--", relative)
+    _, uncommitted = _read_git(evidence, ctx, "status", "--porcelain", "--", relative)
+    archive_commit = archived.strip()
+    check("6g", "the archive is committed in the Evidence repository and unchanged",
+          _COMMIT.fullmatch(archive_commit) and not uncommitted.strip(), archive_commit[:12])
+    check("6h", "the archived final head is the head of the checkout",
+          head and manifest_facts.get("final_head") == head, head[:12])
+    worker, reviewer = variant["worker"], variant["reviewer"]
+    check("6i", "the archived adapter, models and reasoning are the profile's",
+          manifest_facts.get("adapters") == [variant["adapter"]]
+          and set(manifest_facts.get("models") or []) == {worker["model"], reviewer["model"]}
+          and set(manifest_facts.get("reasoning_levels") or [])
+          == {worker["reasoning"], reviewer["reasoning"]},
+          f"{manifest_facts.get('adapters')} {manifest_facts.get('models')}")
+    envelope = (audit.get("governance") or {}).get("execution_envelope_sha256")
+    check("6j", "the archived execution envelope is the one authorized at launch",
+          envelope and envelope == run.get("envelope_digest"), "")
+    facts.update(archive=relative, archive_commit=archive_commit or None,
+                 models=sorted(manifest_facts.get("models") or []),
+                 hops_used=manifest_facts.get("hop_used"))
+    return checks, facts
+
+
+def run_verdict(run: dict | None, checks: list[dict]) -> tuple[str, str]:
+    """``(verdict, reason)``: ``passed`` only for exit 0 and every check passing."""
+    if run is None:
+        return "not_run", "the Run was never launched"
+    if not run.get("launched"):
+        return "not_run", f"not launched: {run.get('reason')}"
+    code = run.get("exit_code")
+    if code in NOT_RUN_EXIT_CODES:
+        return "not_run", f"`wfc run` exited {code} before a Run started"
+    if code != 0:
+        return "failed", f"`wfc run` exited {code}" if code is not None else "the launch never ended"
+    failed = [c["id"] for c in checks if not c["ok"]]
+    if failed or not checks:
+        return "failed", f"failed checks: {', '.join(failed) if failed else 'none ran'}"
+    return "passed", ""
+
+
+def overall_verdict(verdicts) -> str:
+    """``passed`` only if every Run passed; else ``failed`` if one failed; else ``not_run``."""
+    verdicts = list(verdicts)
+    if verdicts and all(v == "passed" for v in verdicts):
+        return "passed"
+    return "failed" if "failed" in verdicts else "not_run"
+
+
+def qualify(manifest: Manifest, wfc: Path, ctx: Context) -> dict:
+    """Verify both Runs from the launch facts of the manifest; reads only."""
+    evidence_text = manifest.data.get("evidence_repository")
+    runs = manifest.data.get("runs") if isinstance(manifest.data.get("runs"), dict) else {}
+    results = {}
+    for key in VARIANT_KEYS:
+        variant = _prepared_variant(
+            manifest, key, "adapter", "base_commit", "checkout", "commission_id", "reviewer",
+            "scope", "target", "title", "work_item_id", "worker")
+        run = runs.get(key)
+        checks: list[dict] = []
+        facts: dict = {"archive": None, "archive_commit": None}
+        started = isinstance(run, dict) and run.get("launched") \
+            and run.get("exit_code") not in NOT_RUN_EXIT_CODES
+        if started:
+            if not isinstance(evidence_text, str):
+                raise Refusal("manifest_incomplete", "the manifest names no Evidence repository")
+            checks, facts = verify_run(key, variant, run, manifest.root, Path(evidence_text),
+                                       wfc, ctx)
+        verdict, reason = run_verdict(run, checks)
+        results[key] = {"verdict": verdict, "reason": reason, "checks": checks, "facts": facts,
+                        "run": run}
+    return {"runs": results, "verdict": overall_verdict(r["verdict"] for r in results.values())}
+
+
+def _print_qualification(qualification: dict) -> int:
+    for key in VARIANT_KEYS:
+        result = qualification["runs"][key]
+        print(f"Q1-{key}")
+        for item in result["checks"]:
+            detail = f" -- {item['detail']}" if item["detail"] else ""
+            print(f"  [{'PASS' if item['ok'] else 'FAIL'}] {item['id']} {item['name']}{detail}")
+        reason = f" ({result['reason']})" if result["reason"] else ""
+        print(f"  verdict: {result['verdict']}{reason}")
+    print(f"RESULT: {qualification['verdict']}")
+    return 0 if qualification["verdict"] == "passed" else HALT_EXIT_STATUS
+
+
+def _qualification_json(qualification: dict) -> str:
+    """The report of ``verify --json``: the verdicts and the checks, never a raw path."""
+    return canonical_json({
+        "verdict": qualification["verdict"],
+        "runs": {key: {"verdict": r["verdict"], "reason": r["reason"], "checks": r["checks"]}
+                 for key, r in qualification["runs"].items()},
+    })
+
+
+def verify_command(args, ctx: Context) -> tuple[Manifest, dict]:
+    root = Path(args.root).resolve()
+    manifest = Manifest.open(root)
+    wfc = _wfc_executable(args.wfc, root)
+    return manifest, qualify(manifest, wfc, ctx)
+
+
+# ------------------------------------------------------------------- record
+
+def build_record(data: dict, qualification: dict, tag_run_id: str | None) -> dict:
+    """The qualification record (RPS-R41) from the manifest and the verification.
+
+    No timestamp and no path outside a repository: the same facts give the same bytes.
+    """
+    files = data.get("files") or {}
+    identity = data.get("identity") or {}
+    runs = {}
+    for key in VARIANT_KEYS:
+        result = qualification["runs"][key]
+        variant, run, facts = data["variants"][key], result["run"] or {}, result["facts"]
+        runs[key] = {
+            "adapter": variant["adapter"],
+            "archive": facts["archive"],
+            "archive_commit": facts["archive_commit"],
+            "checks": [{"id": c["id"], "ok": c["ok"]} for c in result["checks"]],
+            "commission_digest": run.get("commission_digest"),
+            "commission_id": variant["commission_id"],
+            "envelope_digest": run.get("envelope_digest"),
+            "exit_code": run.get("exit_code"),
+            "reason": result["reason"],
+            "reviewer": variant["reviewer"],
+            "run_id": run.get("run_id"),
+            "verdict": result["verdict"],
+            "work_item_id": variant["work_item_id"],
+            "worker": variant["worker"],
+        }
+    return {
+        "schema_version": 1,
+        "kind": RECORD_KIND,
+        "version": data["version"],
+        "tag": data["tag"],
+        "tagged_commit": data.get("tagged_commit"),
+        "tag_run_id": tag_run_id,
+        "artifacts": {kind: {"filename": (files.get(kind) or {}).get("filename"),
+                             "sha256": (files.get(kind) or {}).get("sha256"),
+                             "url": (files.get(kind) or {}).get("url")}
+                      for kind in ("wheel", "sdist")},
+        "identity": {"implementation_tree_sha256": identity.get("implementation_tree_sha256"),
+                     "source_commit": identity.get("source_commit"),
+                     "version": identity.get("version")},
+        "runs": runs,
+        "verdict": qualification["verdict"],
+        "limitation": LIMITATION,
+    }
+
+
+def record_text(record: dict, *forbidden: str) -> str:
+    """Canonical JSON of the record; a path of this machine in it is a refusal."""
+    text = canonical_json(record)
+    leaked = [value for value in forbidden if value and value in text]
+    if _RECORD_ABSOLUTE_PATH.search(text) or leaked:
+        raise Refusal("record_not_path_free", "the record would contain an absolute path; "
+                      "a committed artifact names none")
+    return text
+
+
+def _ensure_release_repository(path: Path, root: Path, evidence: Path, manifest: Manifest,
+                               ctx: Context) -> Path:
+    """The release evidence repository: created once, owned by this tool, adopted by marker."""
+    path = path.resolve()
+    for other, name in ((root, "the Q1 root"), (evidence, "the Q1 Evidence repository")):
+        if path == other or other in path.parents or path in other.parents:
+            raise Refusal("release_repository_location", f"the release evidence repository must "
+                          f"be persistent and separate from {name}")
+    existed = path.exists()
+    if existed:
+        if not path.is_dir():
+            raise Refusal("release_repository_invalid", f"not a directory: {path.name}")
+        entries = set(os.listdir(path))
+        if entries:
+            marker = path / RELEASE_EVIDENCE_MARKER
+            toplevel = _git_in(path, "rev-parse", "--show-toplevel").strip() \
+                if (path / ".git").exists() else ""
+            if (not marker.is_file() or marker.read_text(encoding="utf-8")
+                    != RELEASE_EVIDENCE_MARKER_TEXT or Path(toplevel).resolve() != path):
+                raise Refusal("release_repository_foreign", f"{path.name} is not a release "
+                              "evidence repository of this tool (no marker); it is never written to")
+            return path
+    elif not path.parent.is_dir():
+        raise Refusal("release_repository_invalid", f"parent directory does not exist: {path.parent}")
+    manifest.add_resource(path, "release_evidence_repository", persistent=True, preexisting=existed)
+    path.mkdir(exist_ok=True)
+    _git_in(path, "init", "-q", "-b", BASE_REF)
+    (path / RELEASE_EVIDENCE_MARKER).write_text(RELEASE_EVIDENCE_MARKER_TEXT, encoding="utf-8")
+    _git_in(path, "add", "--", RELEASE_EVIDENCE_MARKER)
+    _git_in(path, "commit", "-q", "-m", "chore(release-evidence): initialize the repository")
+    return path
+
+
+def write_record(repository: Path, record: dict, text: str) -> dict:
+    """Write and commit the record; the same bytes again change nothing, other bytes refuse."""
+    relative = f"{RECORD_DIR}/{record['tag']}/{RECORD_NAME}"
+    path = repository / relative
+    digest = sha256_hex(text.encode("utf-8"))
+    if path.exists():
+        if path.is_symlink() or path.read_text(encoding="utf-8") != text:
+            raise Refusal("record_conflict", f"{relative} is committed with other content; a "
+                          "committed record is never overwritten (a fresh attempt is the "
+                          "maintainer's decision, halt H-09)")
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    state = _git_in(repository, "status", "--porcelain", "--", relative).strip()
+    if state:
+        _git_in(repository, "add", "--", relative)
+        _git_in(repository, "commit", "-q", "-m",
+                f"chore(qualification): record Q1 {record['verdict']} for {record['tag']}\n\n"
+                f"sha256 {digest}")
+    commit = _git_in(repository, "log", "-1", "--format=%H", "--", relative).strip()
+    return {"path": relative, "sha256": digest, "commit": commit, "written": bool(state)}
+
+
+def record_command(args, ctx: Context, manifest: Manifest | None = None) -> tuple[dict, dict]:
+    if args.tag_run_id is not None and not _TAG_RUN_ID.fullmatch(args.tag_run_id):
+        raise Refusal("tag_run_id_invalid", "--tag-run-id reads the digits of the Actions run ID")
+    root = Path(args.root).resolve()
+    manifest = manifest or Manifest.open(root)
+    wfc = _wfc_executable(args.wfc, root)
+    qualification = qualify(manifest, wfc, ctx)
+    evidence = Path(manifest.data["evidence_repository"]).resolve()
+    record = build_record(manifest.data, qualification, args.tag_run_id)
+    text = record_text(record, str(root), str(evidence),
+                       str(Path(args.release_evidence_repository).resolve()))
+    repository = _ensure_release_repository(args.release_evidence_repository, root, evidence,
+                                            manifest, ctx)
+    manifest.set("release_evidence_repository", str(repository))
+    return qualification, write_record(repository, record, text)
+
+
+def _print_record(written: dict) -> None:
+    print(f"qualification record {written['path']} sha256 {written['sha256']} "
+          f"commit {written['commit']} ({'written' if written['written'] else 'unchanged'})")
+
+
 # ----------------------------------------------------------------------- CLI
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1109,6 +1757,36 @@ def build_parser() -> argparse.ArgumentParser:
     prepare.add_argument("--inputs-profile", default=None,
                          help="the bundle's profile id, e.g. cp313-linux-x86_64")
     prepare.add_argument("--python", default=None, help="the interpreter for the venv")
+
+    def prepared(p, *, launch: bool, record: bool):
+        p.add_argument("--root", required=True, type=Path,
+                       help="the Q1 root `prepare` created (holds q1-manifest.json)")
+        p.add_argument("--wfc", default=None,
+                       help="the wfc executable (default: the venv of the root, i.e. the "
+                            "published wheel)")
+        if launch:
+            p.add_argument("--claude", default=None,
+                           help="the Claude CLI executable (default: on PATH)")
+            p.add_argument("--codex", default=None,
+                           help="the Codex CLI executable (default: on PATH)")
+            p.add_argument("--hop-timeout-seconds", type=int, default=HOP_TIMEOUT_SECONDS,
+                           help="`wfc run` per-Hop cap (default: %(default)s)")
+        if record:
+            p.add_argument("--release-evidence-repository", required=True, type=Path,
+                           metavar="PATH", help="the persistent release evidence repository "
+                           "this tool owns (created once; never WFC's Evidence repository)")
+            p.add_argument("--tag-run-id", default=None, metavar="DIGITS",
+                           help="the Actions run ID of the tag run, recorded as given")
+
+    launch = sub.add_parser("launch", help="run Q1-A, then Q1-B, under the release order")
+    prepared(launch, launch=True, record=False)
+    verify = sub.add_parser("verify", help="check both Runs read-only; writes nothing")
+    prepared(verify, launch=False, record=False)
+    verify.add_argument("--json", action="store_true", help="print the report as canonical JSON")
+    record = sub.add_parser("record", help="verify both Runs and commit the qualification record")
+    prepared(record, launch=False, record=True)
+    run = sub.add_parser("run", help="launch, verify and record, in that order")
+    prepared(run, launch=True, record=True)
     return parser
 
 
@@ -1128,20 +1806,17 @@ def main(argv=None, ctx: Context | None = None) -> int:
     args = build_parser().parse_args(argv)
     ctx = ctx or Context()
     try:
+        if args.command in ("launch", "verify", "record", "run"):
+            return _prepared_command(args, ctx)
         profile = load_profile(args.profile)
         if args.command == "probe":
             executables = {"claude_cli": args.claude, "codex_cli": args.codex}
             return _print_probe(run_probe(profile, ctx, executables=executables, wfc=args.wfc))
         manifest = (fetch_command if args.command == "fetch" else prepare_command)(args, ctx, profile)
     except Refusal as refusal:
-        print(f"wfc_release_q1: refused ({refusal.code}): {refusal.detail}", file=sys.stderr)
-        listed = Path(getattr(args, "root", "")) / MANIFEST_NAME if hasattr(args, "root") else None
-        if listed is not None and listed.is_file():
-            print(f"resources created so far are listed in {listed}", file=sys.stderr)
-        return 1
+        return _refused(args, refusal.code, refusal.detail)
     except OSError as error:
-        print(f"wfc_release_q1: refused (io_error): {error}", file=sys.stderr)
-        return 1
+        return _refused(args, "io_error", str(error))
     if args.command == "fetch":
         for kind, record in manifest.data["files"].items():
             print(f"{kind}: {record['filename']} sha256 {record['sha256']}")
@@ -1151,6 +1826,34 @@ def main(argv=None, ctx: Context | None = None) -> int:
                   f"(request {record['request']})")
         print(f"manifest: {manifest.path}")
     return 0
+
+
+def _refused(args, code: str, detail: str) -> int:
+    print(f"wfc_release_q1: refused ({code}): {detail}", file=sys.stderr)
+    listed = Path(getattr(args, "root", "")) / MANIFEST_NAME if hasattr(args, "root") else None
+    if listed is not None and listed.is_file():
+        print(f"resources created so far are listed in {listed}", file=sys.stderr)
+    return 1
+
+
+def _prepared_command(args, ctx: Context) -> int:
+    """launch, verify, record and run: the commands of a prepared root."""
+    if args.command == "verify":
+        _, qualification = verify_command(args, ctx)
+        if args.json:
+            sys.stdout.write(_qualification_json(qualification))
+            return 0 if qualification["verdict"] == "passed" else HALT_EXIT_STATUS
+        return _print_qualification(qualification)
+    manifest = None
+    if args.command in ("launch", "run"):
+        manifest = launch_command(args, ctx)
+        status = _print_launch(manifest)
+        if args.command == "launch":
+            return status
+    qualification, written = record_command(args, ctx, manifest)
+    code = _print_qualification(qualification)
+    _print_record(written)
+    return code
 
 
 if __name__ == "__main__":

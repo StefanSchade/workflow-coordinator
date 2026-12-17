@@ -1,0 +1,116 @@
+= RPS-WI-03 Q1 execution, post-run verification and the qualification record — independent broad review of the successor Run
+
+Independent check of the `RPS-WI-03` implementation at the successor
+Commission `WI-RPS-WI-03f`. It is checked against
+link:work-items.adoc#wi-03[the Work Item] and its
+link:work-items.adoc#common[common rules], the requirements the Work Item
+cites, the six post-run points of P3 that `RPS-R32` keeps, and the
+link:inputs/maintainer-commission-2026-12-16.adoc[maintainer's commission of
+2026-12-16]. The earlier Run's review is
+link:rpswi03b-broad-review.adoc[rpswi03b-broad-review.adoc]. This record
+changes no product code, test or release-facing document.
+
+WorkItem:: `WI-RPS-WI-03f`
+Run:: `RUN-ed70123c32f04e5fadc3149ce041decb`
+Hops recorded here:: `H002` (broad review, accept, <<h002>>)
+Authority:: informative. This is a review record, not a contract. The
+Coordinator dispositions Finding state.
+
+[[h002]]
+== Verdict — `H002`, broad review: accept
+
+Invocation:: `INV-3fc35208d4b4427ead00a8a08463c068`
+Review base HEAD:: `b0ee8213c23547bbb49ee934e3b7fa87d4cc85cf`
+Under review:: The implementation commit `13537ca2` (`scripts/wfc_release_q1.py`,
+`tests/unit/test_release_q1_verify.py`,
+`tests/integration/test_release_q1_rehearsal.py`), carried unchanged into this
+Run's base. In `H001` the Worker found no defect and made no commit
+(`prior_range` is empty). `git diff fce1728b..b0ee8213` touches these three
+files and otherwise only the commission directory and the earlier review
+record. The candidate is therefore byte-identical to the one the earlier Run
+accepted.
+Findings:: none. This Run has no prior Finding.
+Trusted evidence:: `lint` pass, `docs-render` pass, `test-unit` pass,
+`test-other` pass (Coordinator-owned). The earlier Run failed only because
+the single `make test` command exceeded the evidence time cap. Here the
+suite runs in two parts, and both pass. pytest is not installed in this
+review sandbox, so I ran no test myself. An exploratory Python probe of the
+record path check was denied by the sandbox's approval rule. The
+observations below rest on reading the code.
+
+*Accept.* Every acceptance criterion of `#wi-03` holds, and each has an
+offline test in the two modules that now pass under trusted evidence. No
+gate, trust boundary or control is weakened, and no reserved decision
+(MR-1 to MR-9) is touched. I agree with the earlier Run's acceptance-criteria
+table and design analysis. Below I record only what I checked again myself,
+plus one new non-blocking observation.
+
+=== What I checked again myself
+
+* *Verdict logic* (`RPS-R42`, `R57`). `run_verdict` returns `passed` only
+  for a launched Run with exit 0 and a non-empty, all-green check list. A
+  launch that never ended (`exit_code` None) and any exit that is neither 0
+  nor in `NOT_RUN_EXIT_CODES` give `failed`. `overall_verdict` gives `passed`
+  only when the list is non-empty and every Run passed; otherwise `failed`
+  outranks `not_run`.
+* *`NOT_RUN_EXIT_CODES` against the lifecycle table.* The set
+  `{2, 19 … 29, 33, 127}` contains only refusals and launch failures from
+  `frontdoor/lifecycle.py` `EXIT_CODES`, plus usage and exec failure. No
+  outcome after a Run starts (10 to 18, 30, 31) is in it. The newer code 34
+  (`refused_budget_extension`) is not a `wfc run` outcome, and if it ever
+  appeared it would count as `failed`, never `passed`.
+  `test_the_not_run_exit_codes_are_the_lifecycle_refusals_of_this_wfc` pins
+  the set.
+* *Verifier reads* (P3, `RPS-R32`). `verify_run` uses only `git` (with
+  `GIT_OPTIONAL_LOCKS=0`), the archive's `manifest.json` and `audit.json`
+  (symlinks refused) and `wfc report --json`. Check 2 combines `is_file`,
+  `not is_symlink` and a realpath containment test, so a symlinked parent
+  directory also fails. `_changed_paths` reads the status and the new mode
+  from `diff --raw -z`, so a deletion (mode `000000`, status `D`) fails 5c.
+  Check 4 counts adding commits for the target over `base..HEAD`. A Run
+  without an archive fails 6 and returns early, so it can never pass on
+  checks 0 to 5 alone.
+* *Record* (`RPS-R41`, `R34`). `build_record` has no timestamp, carries only
+  check IDs and booleans (never check details), and `canonical_json` fixes
+  the key order. `record_text` refuses an absolute system path and the
+  concrete root, the Evidence repository and the release-evidence-repository
+  paths. `write_record` never overwrites other bytes (`record_conflict`).
+* *Release order and `--yes`* (`RPS-R26`, `R27`). `_release_order_refusal`
+  requires the request's Commission and Work-Item IDs to match the manifest,
+  and its `authority_source` to name the version and both file digests.
+  `--yes` is passed only after both variants pass this check.
+* *Scope and reserved decisions.* The product files are inside the Commission
+  scope. No push, tag, publication, provider call outside the scripted fake,
+  external-setting change or Runtime promotion. Commits go only to the
+  tool-owned, marker-checked release evidence repository, never to WFC's
+  Evidence repository.
+
+=== Simplicity and maintainability
+
+No change from the earlier assessment. The verifier is one linear function
+of boolean checks with no extra state. Launch state is a single `runs` map in
+the existing manifest. I see no materially simpler design that keeps the
+same guarantees.
+
+=== Non-blocking observations
+
+. *New: a not-launched reason can carry an operator-supplied absolute path.*
+  If the operator passes an explicit `--claude` or `--codex` absolute path
+  that does not resolve, `_check_provider_cli` puts that path into the
+  detail, and the detail becomes the Run's `reason` in the record. The
+  record would then contain an absolute path, so `record_text` refuses it
+  with `record_not_path_free`. This fails closed: the record is never a
+  false `passed` and never leaks a path. The cost is that this particular
+  `not_run` outcome cannot be recorded until the operator relaunches with
+  a bare executable name or a working path. The default lookup by bare name
+  (`claude`, `codex`) is unaffected. The unit and integration tests for
+  `not_run` use the bare name. The fix is small: report only the
+  executable's base name in that detail. It needs no new mechanism and can
+  go into any later correction of this module.
+. *Carried from the earlier review, unchanged:* the Commission digest is
+  recorded but not cross-checked against the lifecycle journal. Check 6f's
+  state set (`resolved`, `closed`, `withdrawn`) is not aligned with
+  `FindingState`, so a `residual` or `superseded` Finding would fail 6f.
+  That fails closed. The record path is per tag, so a second Q1 attempt
+  needs a maintainer naming rule. The rehearsal exercises only the
+  `codex_cli` transport offline.
