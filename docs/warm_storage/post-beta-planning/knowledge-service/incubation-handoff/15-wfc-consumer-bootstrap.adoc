@@ -1,0 +1,631 @@
+= Knowledge Service: bootstrapping the repository as a WFC Beta 4 consumer
+:toc:
+:toclevels: 2
+
+Status:: seed, promote into the product documentation (link:README.adoc#seed[what that means]); its operating parts become the repository's own operator notes
+Authority:: informative; non-authorizing. Every statement about WFC is *[O]*: what the documentation of WFC release `v0.1.0b4` states, cited by document and section (<<external>>, sources W1 to W9), not re-verified here and not extended. Every value proposed for this repository -- scope ceiling, Evidence location, execution binding, Hop ceiling, file names, tools -- is a proposal (*[N]*). WFC's own documentation says that the scope ceiling, the Evidence repository, the execution bindings, the Hop ceiling, the preparation hook and the development-environment declaration are the *maintainer's decisions*; this file prepares them and decides none (link:04-decisions-and-open-questions.adoc#maintainer-questions[RQ-7]). Nothing here creates the repository or runs WFC.
+Owns:: What the WFC release provides to this product and what it does not; the prerequisites; installing the released Runtime and its agent skill; `wfc init` and the configuration it needs; the guidance file; the preparation hook and the development-environment declaration; what to commit first; how Commissions, scope and evidence commands work for this product's gates; the per-Run procedure; the Level-1 operator practice that matters; the release's known operator-setup limits that matter for a new consumer.
+Derived from:: WFC release `v0.1.0b4` documentation and command-line definitions (sources W1 to W9 under <<external>>); concept package files `implementation-plan.adoc` (sections `principles`, `ks-f0`), `knowledge-service-plan.adoc` (section `integration`), `revision-2026-12-16.adoc` (section `baseline`); the maintainer's commission of 2026-12-16 (sections 1, 8, 11 and 12)
+
+[[standing]]
+== Standing
+
+*[D: KS-MD-1]* The Knowledge Service is developed as an ordinary consumer
+of WFC. *[O]* The maintainer's commission of 2026-12-16 states the
+intention to establish the new repository from scratch, using the released
+WFC Beta 4 Runtime, and to initialize it as a fresh Beta 4 consumer
+(its context and section 12; link:04-decisions-and-open-questions.adoc#external[the
+commission]). WFC Beta 4 is the release `0.1.0b4`, tag `v0.1.0b4`, released
+on 16 December 2026; WFC's release record states that the package was
+published on the Python package index (W8).
+
+WFC's consumer documentation is stack-agnostic: it runs the commands a
+repository declares and installs nothing project-specific (W1, "Prerequisites";
+W5, "Prerequisites"). Everything below that is specific to this product is
+therefore this package's proposal, built only from mechanisms the cited
+documentation describes. The commands shown are the ones the documentation
+shows; values in capitals (`MODEL`, `PATH`) are placeholders.
+
+[[release-limits]]
+== What the release provides to this product, and what it does not
+
+[cols="2,3,3",options="header"]
+|===
+|Need of the product |What `v0.1.0b4` provides (*[O]*) |Consequence (*[N]*)
+
+|Developing the product with WFC
+|Commissions with an authorized scope, the programs `simple@v1`, `robust@v1` and `robust@v2`, trusted evidence commands, an independent reviewer, Coordinator-owned commits, archived Evidence (W1; W2).
+|Every work package is one Commission (link:13-implementation-plan.adoc#principles[plan]).
+
+|Using the Knowledge Service from inside a WFC Hop
+|Not provided: the release notes state that there is no generic MCP sidecar framework; WFC's own two sidecars (Git read, retrieval) are the only ones (W7, "Not included").
+|The first productive use is through host-side agent sessions that register the service's MCP endpoint directly (*[D: KS-MD-23]*); use from Hops waits for a WFC release with the generic bridge (milestone M5, link:13-implementation-plan.adoc#milestones[milestones]).
+
+|Running the product's own tests inside a Hop
+|An optional `development_environment` declaration gives Hops the repository's own toolchain and moves tool caches into a per-invocation work area (W6).
+|Used from the first Commission, because Python tools write caches (<<development-environment>>).
+
+|Isolation of the agent
+|An optional execution boundary (`boundary: bubblewrap`), off by default (`boundary: direct`); not preventive-isolation-qualified; under it, no Git inside a Hop (W1, "Bubblewrap and qualified platform", "Limitations of this Beta").
+|The bootstrap uses the default `direct`; the post-Hop scope check and the independent review hold the work in scope (W1).
+|===
+
+[[prerequisites]]
+== Prerequisites on the maintainer's host
+
+*[O]* From W1 ("Prerequisites", "Git identity and filters", "Bubblewrap and
+qualified platform") and W5 ("Prerequisites"):
+
+* Git, and a completely clean working tree at every launch -- an untracked
+  file anywhere inside the repository counts as dirty.
+* Python 3.10 or newer to run `wfc`; the only platform WFC's own
+  development has qualified is CPython 3.13 on Linux x86-64.
+* An installed, already authenticated provider command-line tool for the
+  chosen adapter: `claude` for `claude_cli`, `codex` for `codex_cli`.
+* A Git identity (`user.name`, `user.email`) in a Git configuration file
+  Git actually reads, not only in environment variables, because WFC's
+  trusted Git operations strip inherited `GIT_*` variables.
+* *No* `filter.*.clean` or `filter.*.process` configuration reachable from
+  the repository, Git LFS included: WFC's trusted commits refuse outright
+  when one is visible. Check read-only with
+  `git config --show-origin --get-regexp '^filter\..*\.(clean|process)$'`.
+* A `TMPDIR` outside the repository's working tree.
+* `bwrap` is not required while the execution boundary stays off.
+
+*[N]* Consequences for this product: the repository uses no Git LFS (test
+documents are generated and small, link:12-qualification-and-experiments.adoc#test-corpus-level1[level-1
+test corpus]); the repository, its Evidence repository, scratch
+directories and Run checkouts live outside `/tmp` (W7 records that a
+`bubblewrap` Run in a repository under `/tmp` is refused; keeping all of it
+outside `/tmp` costs nothing under `direct` either).
+
+[[install]]
+== Install the released Runtime and the agent skill
+
+*[O]* W1 ("Install"), W5 ("Install and version discovery"): install WFC in
+its own virtual environment, outside every consumer repository:
+
+[source,shell]
+----
+python3 -m venv ~/.venvs/wfc
+source ~/.venvs/wfc/bin/activate
+python3 -m pip install 'workflow-coordinator==0.1.0b4'
+wfc --version --json
+----
+
+The exact pin is deliberate: a plain install does not select a
+pre-release. A wheel install reports version `0.1.0b4` and a null source
+commit. There is no top-level `wfc --help`; each subcommand has its own
+`--help` (for example `wfc init --help`), and an unrecognized subcommand
+must not be run.
+
+*[O]* W1 ("Install the agent skill"): if an agent session operates WFC for
+the maintainer, install the packaged skill into that host once:
+
+[source,shell]
+----
+wfc skill install claude
+wfc skill install codex
+----
+
+It writes only the skill directory -- no project file, no host settings,
+no commit. The supported entry is an explicit invocation at the start of a
+message, `/wfc` in Claude Code and `$wfc` in Codex; `wfc skill status HOST`
+reports whether an installation is current, and `wfc skill show` prints the
+skill. The skill grants no authority (W1; W4).
+
+[[init]]
+== `wfc init` and the configuration
+
+*[O]* W1 ("`wfc init` and configuration"), W5 ("`wfc init` and
+configuration", "Execution bindings and adapters"): from the repository
+root, `wfc init` writes `.wfc/config.yaml` (never committing it) and creates
+or adopts the named Evidence repository, a separate repository without a
+remote. `--scope-ceiling` is repeatable and names every path a future
+Commission's scope may touch; a ceiling path covers itself and its
+descendants; a root-level file is listed individually. The written file has
+`schema_version: 2` and an empty `default_execution: {}`, which must be
+*replaced* (not supplemented) by one role-free binding with `adapter`,
+`model` and `reasoning`; a second `default_execution` key makes every
+command refuse the file. `wfc init` also accepts `--max-autonomous-hops`,
+which becomes the configuration's Hop ceiling `max_autonomous_hops`; the
+release's source sets its default to 5, and `wfc plan`'s own
+`--max-autonomous-hops` defaults to that ceiling (W9).
+
+*[N]* Proposed for this repository (the maintainer decides each value):
+
+[source,shell]
+----
+wfc init --repository . \
+  --scope-ceiling src --scope-ceiling tests --scope-ceiling docs \
+  --scope-ceiling deploy \
+  --scope-ceiling pyproject.toml --scope-ceiling uv.lock \
+  --scope-ceiling README.adoc \
+  --evidence-repository ../knowledge-service-evidence \
+  --max-autonomous-hops 12
+----
+
+[cols="2,4",options="header"]
+|===
+|Value (*[N]*) |Why
+
+|Ceiling `src`, `tests`, `docs`, `deploy`, `pyproject.toml`, `uv.lock`, `README.adoc`
+|Everything a product Commission writes: code, tests, documentation, the local composition and container files (from B2), the project configuration and its lockfile. Each Commission's own scope is narrower.
+
+|Not in the ceiling: `checks/`, `.gitignore`, `.wfc/`
+|The gate scripts and the preparation hook are maintainer-owned (link:14-quality-gates-and-constraints.adoc#gate-ownership[gate ownership]); `.wfc/` holds the configuration, the governance directory and the guidance file, and WFC refuses a scope at or inside the governance directory or the guidance path anyway (W4, "Scope and the scope ceiling"). A Worker therefore cannot change what the Coordinator runs, nor the configuration it runs under.
+
+|Evidence repository `../knowledge-service-evidence`
+|A sibling of the repository, outside it and outside `/tmp`; remote-less; WFC never pushes it (W1, "Where Evidence lands").
+
+|Hop ceiling 12
+|A `robust@v1` Commission needs four Hops without correction and more with one; WFC's Level-1 guidance suggests about twice the expected number of Hops as a Commission's ceiling (W3, "From a larger goal to bounded Commissions"). Each Commission sets its own budget at or below the ceiling.
+|===
+
+The binding, the hook declaration and the development environment complete
+the file. *[N]* A proposal, with the WFC reference declaration as its model
+(W6, "Adopting it on a Python consumer"):
+
+[source,yaml]
+----
+schema_version: 2
+repository_name: knowledge-service
+governance_dir: .wfc/governance
+work_item_scope_ceiling:
+  - src
+  - tests
+  - docs
+  - deploy
+  - pyproject.toml
+  - uv.lock
+  - README.adoc
+max_autonomous_hops: 12
+default_execution:
+  adapter: claude_cli
+  model: MODEL
+  reasoning: high
+evidence:
+  repository: ../knowledge-service-evidence
+checkout_preparation_hook: checks/prepare-checkout.sh
+development_environment:
+  resources:
+    venv:
+      class: toolchain
+      path_from: KS_DEV_VENV
+  path_prepend:
+    - "{resource:venv}/bin"
+  agent_only:
+    PYTHONPYCACHEPREFIX: "{work}/pycache"
+    PYTEST_ADDOPTS: "-p no:cacheprovider --basetemp={work}/pytest"
+    RUFF_CACHE_DIR: "{work}/ruff-cache"
+    MYPY_CACHE_DIR: "{work}/mypy-cache"
+----
+
+* The keys before `checkout_preparation_hook` are those `wfc init` writes,
+  with the binding filled in; the `evidence:` block is written by `wfc
+  init` when `--evidence-repository` is given (W1). Compare the file with
+  what `wfc init` actually wrote and keep its form; do not edit by hand
+  what it wrote unless the documentation says so.
+* `adapter` is `claude_cli` or `codex_cli`; one adapter per Run; a phase
+  is selected by executing phase, never by role (W5). The proposal uses
+  `claude_cli` because the release notes record that Codex needs further
+  operator steps in some set-ups (W7, "Codex as provider and as Level-1
+  orchestrator"); `MODEL` and `reasoning` are the maintainer's choice and
+  are shown per phase by `wfc plan`.
+* No `phase_execution` block initially: a block that names a phase the
+  selected program does not execute is refused, so it would forbid a later
+  `simple@v1` Commission (W1). Per-Run differences are given with
+  `--execution-override PHASE.FIELD=VALUE` (W5).
+* `development_environment` is explained in <<development-environment>>;
+  the variable names `KS_DEV_VENV` and `MYPY_CACHE_DIR` are this package's
+  (*[U: UK-40]* for the latter's effect).
+
+[[guidance]]
+== The guidance file
+
+*[O]* W1 ("Writing a request"), W4 ("Task document"): a Commission names a
+guidance file (`--guidance-path`), the Worker's committed policy document,
+read by the Runtime from Git history at a pinned commit, binding inside the
+Run; it must exist and be committed before `wfc plan`. A Run can never
+write it (W4, "Scope and the scope ceiling").
+
+*[N]* Proposed path `.wfc/governance/repository-policy.md`, with a short
+text the maintainer adapts:
+
+[source,markdown]
+----
+# Knowledge Service repository policy
+
+- Work only inside the Commission's scope; report a needed change outside it.
+- Never weaken, skip or delete a gate, a rule selection, a strictness flag
+  or a test to make a change pass; a change to gate configuration is stated
+  in the result and is reviewed.
+- The quality gates and architectural constraints are those of
+  docs/incubation/14-quality-gates-and-constraints.adoc until promoted.
+- docs/incubation/ is a read-only project seed; promote material out of it,
+  never edit it in place.
+- No document of the maintainer's private library, no excerpt of one, no
+  secret, token or absolute home-directory path enters the repository.
+  Test documents are synthetic or explicitly permitted.
+- Agents do not write to Git: report a CommitIntent with every changed path
+  and a one-line Conventional-Commit subject.
+- Decisions recorded in docs/incubation/04-decisions-and-open-questions.adoc
+  are the maintainer's; an implementation choice that contradicts one is
+  reported, not made.
+----
+
+[[hook]]
+== The preparation hook
+
+*[O]* W6 (chapter 3, "The preparation hook: contract, trust and
+responsibility"), W5: `wfc prepare-checkout` creates a fresh worktree and a
+sibling scratch directory and runs the declared hook, a committed
+executable (mode `100755`) read at the base ref, with the arguments
+`<checkout-path> <scratch-path> <base-commit>`, the new worktree as working
+directory, the operator's environment and `TMPDIR` in the scratch
+directory. The hook prints on standard output only `NAME=VALUE` lines to
+export; `WFC_PREPARE_PATH_PREPEND` names one directory in the checkout or
+scratch directory to put first in `PATH`; `PATH` and `TMPDIR` may not be
+declared. A committed hook is code the maintainer approved by committing
+it: it runs on the host, as the operator, outside every WFC boundary. What
+it builds belongs in the scratch directory, never in the checkout.
+
+*[N]* Proposed `checks/prepare-checkout.sh` (maintainer-owned; the `uv`
+command lines are *[U: UK-40]* and must be checked against the installed
+version before the first Run):
+
+[source,shell]
+----
+#!/bin/sh
+# Preparation hook for `wfc prepare-checkout`.
+# Arguments: CHECKOUT SCRATCH BASE_COMMIT. Only NAME=VALUE lines on stdout.
+set -eu
+checkout="$1"
+scratch="$2"
+venv="$scratch/venv"
+# Build the project's environment from the committed lockfile, in the
+# scratch directory, with a system interpreter outside the home directory.
+UV_PROJECT_ENVIRONMENT="$venv" UV_CACHE_DIR="$scratch/uv-cache" \
+  uv sync --locked --python /usr/bin/python3 --project "$checkout" >&2
+echo "KS_DEV_VENV=$venv"
+echo "WFC_PREPARE_PATH_PREPEND=$venv/bin"
+echo "UV_PROJECT_ENVIRONMENT=$venv"
+echo "UV_CACHE_DIR=$scratch/uv-cache"
+echo "UV_OFFLINE=1"
+echo "PYTHONPYCACHEPREFIX=$scratch/pycache"
+echo "RUFF_CACHE_DIR=$scratch/ruff-cache"
+echo "MYPY_CACHE_DIR=$scratch/mypy-cache"
+echo "PYTEST_ADDOPTS=-p no:cacheprovider --basetemp=$scratch/pytest"
+----
+
+The exported variables reach the gates through `launch-env.sh`; the gates
+then write no cache into the working tree (link:14-quality-gates-and-constraints.adoc#evidence-contract[evidence
+contract]). The interpreter outside the home directory follows W6's note
+for a `direct` Run.
+
+[[development-environment]]
+== The development-environment declaration
+
+*[O]* W6, W7 ("Agent-written ignored state stops the Run"): WFC fingerprints
+the Git-ignored entries inside a Hop's writable grants before dispatch and
+stops the Run if the agent created, changed or deleted any of them; a
+Worker that runs Python, a test runner or a linter inside a writable grant
+normally writes such caches. The remedy the documentation names is the
+`development_environment` declaration: the toolchain as a read-only
+resource whose path comes from a launch-environment variable, and the
+caches as `agent_only` values pointing into the invocation's fresh work
+area (the placeholder `+{work}+`). The gates keep the launch environment;
+the declaration never reaches an evidence command; under `direct`, the
+virtual environment's base interpreter must lie outside the home directory.
+Adding the declaration is the maintainer's decision, made by committing it.
+
+*[N]* The declaration in <<init>> is this repository's application of
+WFC's reference declaration: the hook's virtual environment as the
+`toolchain` resource, its `bin` directory first in `PATH`, and bytecode,
+pytest, Ruff and mypy caches in the work area. Without it, a Worker that
+runs the tests would stop its own Run.
+
+[[first-commit]]
+== What to commit first
+
+*[O]* W1, W4: the evidence commands must already exist and be committed,
+must exit `0` from the repository root on the clean tree, and must leave the
+tree and `HEAD` unchanged, because `wfc run` executes them as a mandatory
+baseline probe before any provider starts; a failure is `refused_probe` and
+consumes the checkout's one lifecycle. `.wfc/config.yaml` and the guidance
+file must be committed before planning, because `wfc run` re-reads both
+from the Commission commit.
+
+*[N]* The first Commission's gates therefore need a committed base on which
+they already pass. The maintainer's own *base commit*, made by hand
+(package KS-W0.0, link:13-implementation-plan.adoc#ks-f0[KS-F0]), contains
+exactly:
+
+[cols="2,4",options="header"]
+|===
+|Path |Content
+
+|`.wfc/config.yaml`
+|As in <<init>>.
+
+|`.wfc/governance/repository-policy.md`
+|As in <<guidance>>.
+
+|`docs/incubation/`
+|This package, copied unchanged (link:README.adoc#copy[how to copy it]).
+
+|`README.adoc`
+|Two paragraphs: what the product is, and that `docs/incubation/README.adoc` is the entry point until the incubation is promoted.
+
+|`.gitignore`
+|Python and editor artefacts (`__pycache__/`, `*.egg-info/`, `.venv/`, `dist/`, `build/`).
+
+|`pyproject.toml` and `uv.lock`
+|A minimal project: name `knowledge-service`, the Python version the maintainer chooses (proposal: 3.13, the platform WFC itself is qualified on), a `src` layout with the package `knowledge_service`, and a development dependency group with the gate tools pinned (*[U: UK-40]*). The lockfile is produced on the maintainer's host.
+
+|`src/knowledge_service/__init__.py`, `src/knowledge_service/py.typed`
+|An empty, typed package.
+
+|`tests/test_package.py`
+|One test that imports the package, so that the test gate has something to collect.
+
+|`checks/prepare-checkout.sh`
+|The hook of <<hook>>, mode `100755`.
+
+|`checks/lint.sh`, `checks/format.sh`, `checks/typecheck.sh`, `checks/test.sh`
+|One gate each (QG-1 to QG-4), mode `100755`, of the form shown below.
+|===
+
+[source,shell]
+----
+#!/bin/sh
+# checks/lint.sh -- QG-1. Runs from the repository root with launch-env.sh sourced.
+set -eu
+exec uv run --locked ruff check .
+----
+
+The other three differ only in the last line (*[U: UK-40]*):
+`exec uv run --locked ruff format --check .`,
+`exec uv run --locked mypy --strict src tests` and
+`exec uv run --locked pytest`.
+
+*[N]* Before committing, the maintainer runs `wfc prepare-checkout` on the
+base and runs each gate in the prepared checkout with `launch-env.sh`
+sourced, checking exit `0`, an unchanged `HEAD` and a clean `git status`
+(W4, "Launch readiness", step 4). Optionally the maintainer also commits
+`docs/operator-notes.md`, WFC's documented convention for a repository's
+own Level-1 notes (gate names and costs, hook set-up, hazards observed); it
+confers no authority and is not the guidance file (W1, "Optional: your own
+operator notes").
+
+[[commissions]]
+== Commissions, scope and evidence for this product's gates
+
+*[O]* W1 ("Writing a request", "`wfc plan` preview"), W2, W4:
+
+* A task document has a `# title`, a body, and the sections `Acceptance`,
+  `Withheld authority` and `Default escalation`; it is written *outside* the
+  repository, in a sibling scratch directory.
+* `wfc plan TASK --repository . --scope PATH ... --commission-id ID
+  --work-item-id ID --authority-source TEXT --program PROGRAM --persona
+  ROLE=TEXT ... --evidence-command NAME --evidence-argv TOKEN ...
+  --guidance-path PATH` is a read-only preview; `wfc request` with the same
+  flags and `--output` writes the Consumer Request outside the repository;
+  `wfc run --request` authorizes, commits the Commission and launches.
+* `--scope` is repeatable and file-exact or deliberately directory-scoped;
+  every scope path must equal or lie beneath a ceiling path; a scope can
+  never include the governance directory or the guidance file. A
+  Commission that changes dependencies puts the lockfile in scope.
+* The evidence commands are an ordered sequence of named commands, each
+  with its own timeout of at most 900 seconds, cheapest first; every gated
+  phase runs the same sequence; the first failure stops it. Each gate gets
+  its own `--evidence-command NAME`.
+* `--program` is `simple@v1`, `robust@v1` or `robust@v2`; `robust@v1` and
+  `robust@v2` take an `independent_reviewer` persona and
+  `--durable-artifact broad_review=PATH` and `focused_review=PATH` for the
+  review records; `--max-autonomous-hops` defaults to the configuration's
+  ceiling.
+* The task text states the commit mechanics: agents run no Git mutation and
+  report a CommitIntent with a one-line Conventional-Commit subject; the
+  Coordinator runs the declared gates after the Hop; a stale or out-of-scope
+  finding is reported as a note in a `completed` result, not combined with a
+  CommitIntent and an escalation.
+
+*[N]* For this product:
+
+* The evidence sequence is the gates of
+  link:14-quality-gates-and-constraints.adoc#first-run-gates[14] as named
+  commands -- `lint`, `format`, `typecheck`, `test`, later `integration` --
+  each an argument vector `sh checks/NAME.sh`.
+* Review records are durable artifacts under `docs/reviews/`, named after
+  the Commission.
+* Every Commission that is a product or architecture change uses
+  `robust@v1` (or `robust@v2` once the gates are a signal the Worker should
+  meet before review); `simple@v1` only for small, low-risk changes
+  (documentation corrections), as W4 recommends.
+* Commission identifiers follow the plan's packages (for example
+  `ks-b1-001` for B1), work-item identifiers `WI-KS-...`.
+
+[[per-run]]
+== One Run, step by step
+
+*[O]* W1 ("One prepared checkout per Run", "Unattended `wfc run --yes`",
+"`wfc status` / `audit` / `report`"), W3 ("The launch / monitor / verify /
+integrate loop"), W4 ("Launch readiness"):
+
+[source,shell]
+----
+wfc prepare-checkout --repository . --path ../ks-run-ID --branch work/ID
+source ../ks-run-ID-scratch/launch-env.sh
+# in ../ks-run-ID:
+wfc plan ../ks-scratch/ID/task.md --repository . ...      # read-only preview
+wfc request ../ks-scratch/ID/task.md --repository . ... \
+  --output ../ks-scratch/ID/request.yaml
+wfc run --repository . --request ../ks-scratch/ID/request.yaml \
+  --executable claude --yes
+wfc status --repository .
+wfc report --repository .
+----
+
+* Each Run needs a checkout at a *fresh path*: a checkout that authorized
+  one lifecycle refuses every later `wfc run`.
+* Read the printed `CLASSIFICATION`, not the exit code: legitimate stops
+  such as `awaiting_human` exit non-zero too.
+* `--yes` authorizes without a prompt; it is the human's standing
+  delegation, decided when the Commission is authored. Without it, `wfc
+  run` asks.
+* `--executable` matches the adapter (`claude` for `claude_cli`).
+* `wfc report --repository .` renders the archived Attempt; with more than
+  one Attempt archived, name the Attempt's `audit.json` directly.
+
+[[level1-practice]]
+== Level-1 operator practice that matters here
+
+*[O]* W3, W4 ("Program and model choices", "Hop budget", "Commission-authoring
+rules"):
+
+* *Small Commissions.* Break a goal into packages, each one Commission with
+  a file-exact or deliberately directory-scoped scope, acceptance,
+  withheld authority, default escalation and a Hop budget. The Hop budget
+  is a worst-case safety ceiling, not an estimate; an exhausted budget is
+  extended only on the maintainer's explicit instruction, and an agent never
+  extends it.
+* *Independent review.* Anything whose acceptance should rest on
+  adversarial review runs `robust@v1` or `robust@v2`. Only the independent
+  reviewer opens or resolves Findings; Level 1 never does.
+* *Verify before integrating.* Re-run the repository's own checks in the
+  Run's worktree, compare the change with the declared scope, read the
+  review record and the archived Evidence; never integrate on the Worker's
+  own report. `completed` authorizes no integration by itself.
+* *Local integration only.* WFC commits inside the Run checkout on its own
+  branch and never pushes; integration is a human or Level-1 act, a
+  fast-forward of the accepted branch into `main`
+  (`git -C MAIN_CHECKOUT merge --ff-only work/ID`), followed by removing the
+  worktree and branch and recording the Run, Hops used and Evidence commit.
+* *Sequence is the default*: launch, monitor, verify, integrate, then the
+  next Commission; never a second lifecycle in one checkout, never two
+  archive steps at once.
+* *Verify, do not inherit*: check each claim about a shipped file against
+  the file before writing it into a task document.
+* *Start small* and judge cost from actual use; WFC records provider-reported
+  usage, not a bill.
+
+*[N]* For this product in addition: one Commission per work package of
+link:13-implementation-plan.adoc#features[the plan]; experiments that need
+the maintainer's files or machine run as the maintainer's own steps or as
+Commissions whose outputs exclude private content
+(link:12-qualification-and-experiments.adoc#levels[levels]); record each
+integrated Run in the product's own backlog.
+
+[[setup-limits]]
+== Known operator-setup limits of the release that matter here
+
+*[O]* From W1 ("Limitations of this Beta") and W7 ("Upgrade notes",
+"Codex as provider and as Level-1 orchestrator", "Agent-written ignored
+state stops the Run"), restricted to what a new consumer of this kind meets:
+
+[cols="2,3,3",options="header"]
+|===
+|Limit |What the documentation says |How this package meets it (*[N]*)
+
+|Baseline probe
+|The evidence sequence runs before launch on the clean tree; a failure consumes the checkout's lifecycle.
+|The base commit with passing gates (<<first-commit>>); a readiness check of each gate before every launch.
+
+|One lifecycle per checkout
+|Prepare a fresh checkout for every Run.
+|`wfc prepare-checkout` per Run (<<per-run>>).
+
+|Clean tree; ceiling
+|The working tree must be clean at launch; every scope path lies within the ceiling; a root-level file is listed individually.
+|Task documents, requests and scratch outside the repository; root files named in the ceiling.
+
+|Agent-written ignored state
+|Stops the Run.
+|The development-environment declaration and the hook's cache variables (<<development-environment>>).
+
+|Evidence-command contract
+|Restart-safe; no process left behind; at most 900 seconds per command.
+|QG-5's database stopped on every exit path (link:14-quality-gates-and-constraints.adoc#evidence-contract[14]).
+
+|Git identity and filters
+|Identity in Git configuration; any visible clean or process filter, Git LFS included, refuses trusted commits.
+|No Git LFS in the repository.
+
+|Execution boundary
+|Off by default; when on, no Git inside a Hop and a repository under `/tmp` is refused; not preventive-isolation-qualified.
+|The bootstrap runs under `direct`; enabling the boundary later is the maintainer's decision.
+
+|One adapter per Run
+|Every phase of a Run uses the same adapter and executable.
+|One binding; reviews differ by model through `--execution-override` if wanted.
+
+|Codex set-up
+|Codex as provider or Level-1 session needs extra operator steps in some set-ups (executable copied outside the provider's own directories; network access for a Codex Level-1 session).
+|The proposal binds `claude_cli`; Codex follows W7 if chosen.
+
+|Claude subscription check
+|A subscription phase whose CLI would not use the subscription login is refused before dispatch; API billing is an explicit, per-phase human choice.
+|No `access: api_key` unless the maintainer chooses it.
+
+|Recovery
+|No `wfc continue`; a stopped Run is recovered by a successor Commission on a fresh checkout; `wfc resume` only for its named classes.
+|Stops handled by the skill's stop table (W4); a successor Commission rather than repair in place.
+
+|Never pushes, never integrates
+|Neither the repository nor the Evidence repository is pushed by WFC.
+|Integration and any push are the maintainer's own acts.
+|===
+
+[[external]]
+== External references
+
+All sources are documents of the WFC repository *at the release tag
+`v0.1.0b4`*; the file names are given so that the exact text can be found
+in that release, not as links. None is needed to read this file; each is
+needed to check it.
+
+[cols="1,3,3",options="header"]
+|===
+|Key |Document and sections |File at tag `v0.1.0b4`
+
+|W1
+|Operator Manual, chapter 9, "Consumer quickstart": Prerequisites; Git identity and filters; Bubblewrap and qualified platform; Install; Install the agent skill; `wfc init` and configuration; One prepared checkout per Run; Optional: your own operator notes; Writing a request; `wfc plan` preview; Unattended `wfc run --yes`; `wfc status` / `audit` / `report`; Where Evidence lands; Limitations of this Beta
+|`docs/operator_manual/ch09_consumer_quickstart/01_quickstart.adoc`
+
+|W2
+|Operator Manual, chapter 2, "Commissioning": Consumer Request quickstart; `max_autonomous_hops`
+|`docs/operator_manual/ch02_commissioning/02_authoring.adoc`
+
+|W3
+|Operator Manual, chapter 10, "Level-1 orchestration": From a larger goal to bounded Commissions; Authorization and independent review stay in the loop; The launch / monitor / verify / integrate loop; Establishing what was actually accepted; Starting small
+|`docs/operator_manual/ch10_level1_orchestration/01_operating_pattern.adoc`
+
+|W4
+|Agent Skill reference "Commission authoring": Task document; `wfc plan` preview; `wfc request`; Commission-authoring rules; Scope and the scope ceiling; Program and model choices; Hop budget; The evidence commands and their baseline probe; Launch readiness
+|`src/workflow_coordinator/agent_skill/wfc/references/commission.md`
+
+|W5
+|Agent Skill reference "Setup": Prerequisites; Install and version discovery; `wfc init` and configuration; Execution bindings and adapters; Git identity and filters; `wfc prepare-checkout`; The preparation hook; Development resources; Consumer operator notes
+|`src/workflow_coordinator/agent_skill/wfc/references/setup.md`
+
+|W6
+|Operator Manual, chapter 3, "Running": Preparing the fresh checkout; The preparation hook: contract, trust and responsibility; Controlled development execution (How the parts fit; Adopting it on a Python consumer); and the reference declaration it cites
+|`docs/operator_manual/ch03_running/01_preparation.adoc`, `docs/operator_manual/ch03_running/03_development_execution.adoc`, `tests/fixtures/development_environment/wfc_self_development.yaml`
+
+|W7
+|Release notes, section `0.1.0b4`: Agent-written ignored state stops the Run; Codex as provider and as Level-1 orchestrator; Not included; Upgrade notes for consumers; and the consumer demo kit's README (a disposable demo workspace with rehearsable Commissions, useful for a first trial of WFC before the product repository)
+|`docs/release_notes/release_notes.adoc`, `examples/consumer-demo/README.md`
+
+|W8
+|The release record of `0.1.0b4`: publication to the package index, the release tag (committed to the WFC repository after the tag, as chapter 29 of WFC's project history)
+|`docs/cold_storage/project_history/0.1.0b4/29-the-release-of-0-1-0b4.adoc` (after the tag)
+
+|W9
+|The command-line definitions of `wfc init` and `wfc plan` (the options `--scope-ceiling`, `--evidence-repository`, `--max-autonomous-hops`, `--durable-artifact` and their defaults), as printed by each subcommand's `--help`
+|`src/workflow_coordinator/frontdoor/init.py`, `src/workflow_coordinator/frontdoor/plan.py`
+|===
+
+* The *Python development tools* named for the gates and the hook (uv,
+  Ruff, mypy, pytest) are candidates; their command lines are
+  *[U: UK-40]*.

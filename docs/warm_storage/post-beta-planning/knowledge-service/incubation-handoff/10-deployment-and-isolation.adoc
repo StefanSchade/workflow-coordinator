@@ -1,0 +1,455 @@
+= Knowledge Service: deployment, multiple instances and isolation
+:toc:
+:toclevels: 2
+
+Status:: seed, promote into the product documentation (link:README.adoc#seed[what that means])
+Authority:: informative; non-authorizing. Decisions are marked *[D]*, the commission's deployment and security direction *[C3]*; isolation variants, role names, configuration keys and sizes are proposals or estimates (*[N]*, *[E]*), and statements about PostgreSQL, Proxmox and Kubernetes are unverified (*[U]*). Nothing here deploys anything, and no second instance is planned.
+Owns:: The initial deployment in summary; instances of the one product (private, corporate, publicly exposed) and what they may share; database identities and database-enforced restrictions, row-level security as a candidate; the inventory of every representation of protected information with its protection requirement; retrieval without direct access to original files; access policies; the comparison of a shared repository with restricted access against stronger isolation, with the recommendation for the MVP; the configurable resource limits and access policies of a deployment; later placement of retrieval on a Kubernetes cluster and of ingestion workers on other nodes; what the MVP builds and what it only keeps possible.
+Derived from:: concept package files `deployment-and-isolation.adoc` (all sections), `reference-architecture.adoc` (sections `deployment`, `deployment-unit`, `placement`, `network`, `kubernetes`), `sizing-and-estimates.adoc` (section `instances`), `revision-2026-12-16.adoc` (sections `extensions`, `inconsistencies` I-3, I-5, I-8, I-10, `questions` RQ-5)
+
+[[initial]]
+== The initial deployment
+
+*[D: KS-MD-10]* Proxmox on NAS-03; local containers; PostgreSQL on NVMe
+storage; original documents on bulk storage. NAS-03 is a standard
+Minisforum N5, not the N5 Pro: Ryzen 7 255, 64 GB DDR5 RAM, 4 TB NVMe for
+databases and 1 TB NVMe for the system and virtual machines. *[D: KS-MD-11]*
+NAS-02 provides backup capacity for what is hard to reconstruct or
+reacquire; nightly backup is the operating model.
+
+*[N]* The unit, its containers, the placement of each kind of state and the
+proposed initial sizes are in
+link:06-reference-architecture.adoc#deployment[the reference architecture]
+and are not repeated here. In one sentence: one composition of the
+application image (entry points `retrieve`, `web`, `ingest`), PostgreSQL
+with a vector extension and, only if chosen, an embedding server; the
+database files on the NVMe for databases; the canonical library and the
+derived file store on bulk storage; the legacy library mounted read-only
+into `ingest`. Whether the containers run inside one virtual machine or as
+system containers of Proxmox is
+link:04-decisions-and-open-questions.adoc#maintainer-questions[RQ-3]; which
+devices form the bulk storage is RQ-2; sizes are estimates until EX-9
+(link:12-qualification-and-experiments.adoc#ex-9[EX-9]). The private
+instance listens on the homelab network only and is not publicly exposed.
+
+[[instances]]
+== Instances of one product
+
+*[C3]* Accommodate multiple instances of the same product -- private,
+corporate and publicly exposed; different instances may share a PostgreSQL
+server and document-storage infrastructure; a public instance must not
+acquire authority to read private documents merely because it shares
+infrastructure with a private one.
+
+*[N]* An *instance* is one independently configured deployment of the one
+code base. Everything that grants authority belongs to exactly one
+instance:
+
+[cols="2,4",options="header"]
+|===
+|Belongs to one instance |Remark
+
+|Configuration
+|Its own file and environment; no setting is read from another instance.
+
+|Tokens and permission classes
+|Its own token set; a token of one instance means nothing to another.
+
+|Database identities
+|Its own roles on the database server (<<db-identities>>); no role is shared.
+
+|Database objects
+|Its own database (recommended) or its own schema on a shared server (<<compare>>); never rows in tables shared with another instance in the MVP.
+
+|Canonical library and derived file store
+|Its own directories, owned by its own operating-system identities; readable by no process of another instance.
+
+|Access policy and resource limits
+|Its own (<<configuration>>).
+
+|Logs, audit records, exports, dumps
+|Its own; collected and stored separately.
+|===
+
+What instances *may* share (*[C3]*): the database *server* (one PostgreSQL
+installation with several databases) and the document-storage
+*infrastructure* (one storage system with several directories). Sharing
+infrastructure grants nothing by itself; authority comes only from an
+identity that the instance's own configuration names.
+
+[cols="1,3,3",options="header"]
+|===
+|Kind |Typical content and clients |Exposure and posture (*[N]*)
+
+|Private
+|The maintainer's library; the maintainer, host-side agents and WFC Hops.
+|Homelab network only. The MVP instance; the only one built in the MVP.
+
+|Corporate
+|A curated set for a team or an employer's context; a few named clients.
+|Reachable inside that organisation's network; tokens per client; download possibly disabled.
+
+|Publicly exposed
+|Documents whose publication is permitted; anonymous or loosely identified clients.
+|`retrieve` only towards the public side; no ingestion or administration endpoint reachable from it; download off by default; strict rate limits and budgets; behind a reverse proxy with transport encryption.
+|===
+
+*[A]* Nothing of the content of a corporate or public instance is known or
+assumed; the kinds stand for exposure classes, not for planned
+deployments. An exposed instance of this small product is neither a
+mass-scale platform nor a multi-tenant offering, so the brief's non-goals
+stand (link:04-decisions-and-open-questions.adoc#tensions[I-3]).
+
+[[db-identities]]
+== Database identities and database-enforced restrictions
+
+*[C3]* Distinct database identities and database-enforced access
+restrictions, potentially including row-level security. *[N]* What the
+database itself enforces, in increasing strength:
+
+. *Per entry point:* the roles `<instance>_retrieve`, `<instance>_curate`,
+  `<instance>_ingest` and `<instance>_owner` (illustrative names;
+  link:06-reference-architecture.adoc#entry-points[entry points]), each with
+  privileges on the objects it needs and nothing else; no application role
+  is a superuser, owns objects, may create roles or may bypass row-level
+  policies *[U: UK-38]*.
+. *Per instance:* each instance has its own database on the shared server;
+  its roles may connect only to it *[U: UK-38]*. A role of a public
+  instance has no privilege in the private instance's database, so a
+  mistake in the public instance's application code cannot read private
+  rows.
+. *Within an instance (later, if needed):* row-level policies restrict the
+  rows a role or a client may see, for example by the access label of the
+  edition (<<access-policy>>) *[U: UK-38]*. Not needed in the MVP, whose
+  instance exposes all its content to every `read` token.
+
+*[A]* Row-level security is a *candidate*, not a precondition. It is the
+natural tool when one instance must serve clients with different visibility
+from the same tables, and it is a weaker separation than distinct
+databases: one wrong policy, one role with the bypass attribute, or one
+function that runs with its owner's rights exposes everything
+*[U: UK-38]*. It also touches every query of the retrieval path, including
+full-text and vector queries, whose plans and performance with policies are
+unknown. Its feasibility is EX-12
+(link:12-qualification-and-experiments.adoc#ex-12[EX-12]).
+
+The shared server's own administration (its superuser, its configuration,
+its backups) is deployment-level authority of the operator and is held by
+no instance process.
+
+[[inventory]]
+== Inventory of the representations of protected information
+
+*[C3]* Consider every representation of protected information, not only the
+original files. *[N]* "Protected information" is the content and the
+metadata of an instance's documents, and the queries of its clients. Each
+representation below can disclose part of it and has a protection
+requirement; "Isolation" names how the design meets it.
+
+[cols="2,3,3,3",options="header"]
+|===
+|Representation |What it discloses |Protection requirement |Isolation (*[N]*)
+
+|Original files (canonical library)
+|Everything.
+|Readable only by `ingest` and, for download, by `web`; never by `retrieve`; never by another instance.
+|Per-instance directory owned by the instance's ingestion identity; read-only mount into `web`; no mount into `retrieve`.
+
+|Catalogue metadata (titles, contributors, publishers, identifiers, collections, classifications, acquisition provenance, bundle membership, original paths and file names)
+|Which documents an instance holds and where they came from; for a private library this is itself private, and paths can reveal personal organisation.
+|Same audience as the content; original paths and acquisition provenance only for administration, not for retrieval clients.
+|Instance database; the views `retrieve` reads omit acquisition provenance and original paths.
+
+|Extracted sections and chunks
+|The text, in full.
+|As originals.
+|Instance database; read by `retrieve` only through the instance's role.
+
+|Normalized documents (derived file store)
+|The text, in full, with structure.
+|As originals.
+|Per-instance directory; written by `ingest`; mounted into neither `retrieve` nor `web`.
+
+|Lexical indexes
+|The vocabulary of every section and the positions of its words; a large part of the text can be reconstructed from an inverted index *[A]*.
+|As the text.
+|Inside the instance database; never exported separately.
+
+|Embeddings and semantic retrieval
+|Approximations of the text's meaning; text can in part be reconstructed from embeddings *[U: UK-37]*. A semantic search also reveals *that* a similar passage exists.
+|As the text; an embedding is not an anonymization.
+|Inside the instance database. A separately deployed embedding service receives text in clear and is part of the instance's trust zone: it serves one instance, or several only of the same exposure class, and keeps no texts (link:04-decisions-and-open-questions.adoc#tensions[I-8]).
+
+|Source references and quote anchors
+|Title, edition, section path and a short exact excerpt.
+|Disclosed to the clients that received them; a reference resolves only for a client that may read its target.
+|`resolve_reference` re-applies the access policy; a reference from another instance does not resolve.
+
+|Query texts and arguments
+|The client's subject of research; possibly text from the client's own repository.
+|Logged only bounded or as a digest, by setting; off by default in an exposed instance.
+|The instance's own log stream (link:09-security-and-authorization.adoc#logs-errors[logs]).
+
+|Logs, audit records, processing records
+|Titles, identifiers, failure reasons (which can quote text), client names, query digests.
+|Readable by the instance's operator; no passage text in logs.
+|Per-instance log collection; failure reasons bounded and visible to administration only.
+
+|Manifest of the library, catalogue export, database dumps, backups
+|The catalogue in full (manifest, export); everything (dumps of derived data, library backups).
+|As the most sensitive class they contain; stored with the instance's protection (link:06-reference-architecture.adoc#backup[backup]).
+|Produced per instance; written where the operator's backup takes them; never into a location readable by another instance.
+
+|Temporary files and caches (extraction scratch space, model caches)
+|Fragments of text.
+|As the text; removed after use.
+|Per-process temporary directory; no cache shared across instances; model files carry no corpus content.
+
+|Code Mode programs, results and inner audit (future)
+|The program text (which may quote content), what it read, its result.
+|As the text and the queries.
+|Per instance; program text logged only as a digest or bounded by setting (link:11-code-mode-extension.adoc#audit[inner audit]).
+
+|Generated browsing views and delivery adapters (future)
+|Titles and files.
+|As the originals they expose.
+|Per instance, if ever built (link:13-implementation-plan.adoc#future[future capabilities]).
+|===
+
+*[A]* Two consequences are easy to miss. First, a public instance that
+shares *only* the server with a private instance must not share the derived
+data either: the private instance's indexes and embeddings are as sensitive
+as its texts. Second, a document that both a private and a public instance
+hold is imported into *both*; deduplication across instances would make
+one instance's library readable by the other's process and is therefore not
+done (link:03-corpus-and-migration.adoc#estimates-other[EST-14]).
+
+[[no-originals]]
+== Retrieval without direct access to original files
+
+*[C3]* Avoid requiring direct access to original files for retrieval
+processes where the requested functionality does not require it. *[N]*
+`retrieve` holds *no* file mount: everything retrieval returns -- section
+text, excerpts, references, reference resolution -- is read from the
+database, where section text is deliberately stored
+(link:06-reference-architecture.adoc#persistence[persistence]). The only
+function that needs an original in the MVP is the human download, and it
+lives in `web` (link:04-decisions-and-open-questions.adoc#tensions[I-10]).
+The requirement is stated without exception
+(link:02-requirements.adoc#functional-revision[KS-R34]); a later retrieval
+function that needs originals (for example page images after OCR) would
+revisit KS-R34, not work around it.
+
+[[access-policy]]
+== Access policies
+
+*[D: KS-MD-9]* Thematic collections, metadata profiles and access policies
+are separate concerns. *[C3]* Access policies are configurable per
+deployment. *[N]*:
+
+* An *access policy* says which clients may see which part of an instance's
+  content. It is configuration of the instance, applied at the one
+  authorization point
+  (link:09-security-and-authorization.adoc#authorization-point[authorization
+  point]), not a property of a collection.
+* In the MVP the policy is the simplest true one: every `read` token sees
+  all content of the private instance.
+* The room for a later restriction is the *access label* on an edition
+  (link:05-domain-model.adoc#access-labels[access labels]); a later policy
+  maps tokens to the labels they may see, and row-level security can
+  enforce it in the database (<<db-identities>>).
+* Separation *between* instances is a deployment boundary, never a label.
+
+*[A]* A scoped token remains the way to restrict a client to part of an
+instance's data; the scope is an access label, not a collection
+(link:04-decisions-and-open-questions.adoc#ks-q-8[KS-Q-8]). The shared
+integration contract expects exactly this service-side scoping and gives
+WFC no client-side scope mechanism (SC-16).
+
+[[compare]]
+== A shared repository with restricted access against stronger isolation
+
+*[C3]* Compare shared repositories with restricted access against stronger
+deployment and data-isolation alternatives; no mandatory full
+multi-tenancy in the MVP.
+
+[cols="2,3,3,2",options="header"]
+|===
+|Variant |For it |Against it |Fits
+
+|I1: one shared repository -- one database, one library -- with restricted access per instance (row-level policies by instance or access label)
+|One copy of each document and its derived data; one ingestion; a document becomes public by a label change.
+|All instances' data in the same tables and the same library; isolation rests on every policy, role attribute and function being right *[U: UK-38]*; the public process can at least *address* private rows; the library must be readable by the public download path or copied out; one instance's load is every instance's load. Multi-tenancy in all but name.
+|Not recommended for instances of different exposure.
+
+|I2: one database server, one database per instance, one library directory per instance on shared storage
+|Database-enforced separation by connection privileges; operating-system-enforced separation of files; one server and one storage system to operate; backups per instance; a document in two instances is simply imported twice.
+|Duplicate storage and processing for shared documents (small at this corpus size, EST-14); a shared server's resources are shared unless limited per role *[U: UK-38]*; the server's administrator sees all.
+|*Recommended* for any second instance.
+
+|I3: one database server, one schema per instance in a shared database
+|As I2 with one database fewer.
+|Weaker than I2: roles of one database can see the other schemas' existence and need explicit revocation of default privileges *[U: UK-38]*; little operational gain.
+|Acceptable fallback if separate databases are impractical.
+
+|I4: separate database servers per exposure class, shared storage system
+|Also isolates resources, configuration and server-level administration; a public instance's load or the compromise of its server does not touch the private server.
+|One more server to operate and back up.
+|Recommended for a *publicly exposed* instance (*[A]*).
+
+|I5: separate hosts or virtual machines per instance
+|The strongest separation, including the kernel and the storage stack.
+|The most operation; gives up the sharing the commission allows.
+|Only if a public instance's exposure demands it.
+|===
+
+*[N]* Recommendation:
+
+. *MVP:* exactly one private instance, built with the properties that make
+  a second instance a matter of configuration: the privilege-separated
+  entry points and their roles, all objects in one database owned by the
+  instance's owner role, all file paths per instance, no global state
+  outside the instance's configuration. No row-level security, no access
+  labels in use, no second instance.
+. *A second, non-public instance* (corporate): variant I2.
+. *A publicly exposed instance:* variant I4, or I2 with per-role resource
+  limits if a separate server is not justified; `retrieve` alone exposed;
+  only documents whose publication is permitted.
+. *Row-level security* stays a candidate for restricting clients *within*
+  one instance, after EX-12; it is never the separation between instances
+  of different exposure.
+. *No mandatory full multi-tenancy* (*[C3]*): variant I1 is not built.
+
+*[A]* Why this is not more architecture than the requirements justify: the
+MVP gains two database roles and one container; everything else is a
+deployment recipe applied only when a second instance is wanted. Whether
+EX-12 should precede the MVP's completion is
+link:04-decisions-and-open-questions.adoc#maintainer-questions[RQ-5]
+(recommendation: no).
+
+[[configuration]]
+== Configurable resource limits and access policies
+
+*[C3]* Deployment-dependent resource limits and access policies are
+configurable. *[N]* Per instance, illustrative
+(link:02-requirements.adoc#functional-revision[KS-R36]):
+
+[cols="2,4",options="header"]
+|===
+|Setting |Purpose
+
+|Exposed entry points and their addresses
+|Which of `retrieve` and `web` run, and on which network.
+
+|Tokens: client names, permission classes, (later) access labels
+|The first two layers of authority (link:09-security-and-authorization.adoc#layers[layers]).
+
+|Answer bounds per operation
+|Below the consuming bridge's published cap by default; smaller for an exposed instance.
+
+|Concurrency and rate limits per token and for the instance
+|Protect the database and the embedding port from one client.
+
+|Statement timeout and connection limit of each role
+|A database-side bound on a single query and on the connections of an entry point *[U: UK-38]*.
+
+|Semantic retrieval on or off; embedding concurrency
+|The embedding port is the most processor-intensive part of a query.
+
+|Download permitted; logging of query texts (off, bounded, digest)
+|Exposure of originals and of clients' queries.
+
+|Ingestion parallelism
+|Batch work leaves processors to the interactive entry points.
+
+|Code Mode on or off, and its limits (future)
+|link:11-code-mode-extension.adoc#limits[Code Mode limits].
+|===
+
+The settings are read at start from the instance's configuration, validated
+(an invalid setting stops the start), and reported without secrets in
+`describe` and on the status page, so a client and the operator can see the
+bounds in force.
+
+[[distributed]]
+== Later placement on other nodes
+
+*[D: KS-MD-10]* The architecture permits later placement of retrieval on a
+Kubernetes cluster and of ingestion workers on other compute nodes; no
+Kubernetes dependency in the MVP. *[N]* The isolation design is what makes
+this possible without change (link:06-reference-architecture.adoc#later-placement[later
+placement]):
+
+* `retrieve` needs a database connection, a database identity and its
+  token configuration -- nothing else, no files -- so a cluster workload of
+  it needs only network access to the database. Running the database itself
+  on a cluster is a separate question *[U: UK-26]* that the decision does
+  not raise.
+* An ingestion worker on another node needs a database connection with the
+  ingestion role, write access to the instance's library and derived store
+  (for example a network share of the bulk storage), read access to the
+  import source and, if used, the embedding service. This is a deployment
+  step, not a free one.
+* Once the database is reached over a network, connections are encrypted
+  and authenticated per role, and the database listens only where the
+  instance's processes run *[U: UK-38]*.
+* Nothing in the MVP is built for that day: no service discovery, no
+  sidecars, no distributed locking, no cluster manifests.
+
+[[mvp]]
+== What the MVP builds, and what it only keeps possible
+
+[cols="3,2",options="header"]
+|===
+|Item |In the MVP?
+
+|Entry points `retrieve`, `web`, `ingest` and the command `migrate`, with distinct database roles
+|yes (*[N]*)
+
+|`retrieve` without file mounts; published views without acquisition provenance and original paths
+|yes (*[N]*)
+
+|Static tokens with the four permission classes; one authorization point per operation
+|yes (*[D: KS-MD-24]*, *[N]*)
+
+|Per-instance configuration of bounds, rate limits, download and query logging
+|yes, for the one instance (*[N]*)
+
+|A second instance (corporate or public)
+|no; a configuration and deployment recipe when wanted (KS-L1, link:13-implementation-plan.adoc#later[later features])
+
+|Access labels in use and row-level security
+|no; candidate after EX-12
+
+|Separate database servers per exposure class
+|no; with the first public instance
+
+|Kubernetes manifests, remote ingestion workers
+|no; kept possible only (*[D: KS-MD-10]*)
+|===
+
+[[questions]]
+== Open questions
+
+* *[N]* Whether an instance's `web` should be split into a read-only
+  browsing part and an administration part; recommended only when an
+  instance exposes human browsing to clients who must not curate.
+* *[A]* How a client is identified in a publicly exposed instance that
+  serves anonymous readers (one shared public token, or none) is left to
+  the first such instance; the three layers hold either way.
+* RQ-2, RQ-3 and RQ-5 are the maintainer's
+  (link:04-decisions-and-open-questions.adoc#maintainer-questions[questions]).
+
+[[external]]
+== External references
+
+* *PostgreSQL documentation*, roles, privileges, row-level security:
+  \https://www.postgresql.org/docs/current/ (*[U: UK-38]*).
+* *Proxmox VE*: the hypervisor of NAS-03 (*[D: KS-MD-10]*); virtual
+  machines and system containers as in its documentation (*[U: UK-24]*).
+* *Kubernetes*: named by KS-MD-10 as a possible later placement of
+  retrieval only; operators for running PostgreSQL on a cluster exist
+  *[U: UK-26]*.
+* *WFC MCP service integration contract* (`1.0-draft.1`): rule SC-16 on
+  service-side scoping; copied as link:shared-integration-contract.adoc[the
+  contract].

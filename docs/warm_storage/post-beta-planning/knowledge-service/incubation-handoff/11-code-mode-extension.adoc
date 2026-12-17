@@ -1,0 +1,499 @@
+= Knowledge Service: Code Mode, an optional future extension
+:toc:
+:toclevels: 2
+
+Status:: seed, promote into the product documentation (link:README.adoc#seed[what that means])
+Authority:: informative; non-authorizing. The commission's direction is marked *[C4]*; everything else is a proposal (*[N]*), a judgement (*[A]*) or unverified knowledge (*[U]*). Code Mode is *not part of the MVP*; no mechanism named here is declared sufficient, no sandbox is chosen and no limit value is fixed. The security spike and the adversarial qualification are proposals that need their own commission.
+Owns:: Code Mode: its purpose and the pattern it follows; how it sits beside the ordinary operations; the components; the threat model of untrusted generated code; the security invariants CM-1 to CM-10; the candidate isolation mechanisms; the configurable limits at each level; the denial-of-service risks to the database and the retrieval backend; the inner execution audit and its optional correlation with an outer caller's evidence; its independence from WFC's generic bridge; what the MVP provides so that Code Mode can be added without redesigning domain authorization or trust boundaries; the later security spike and adversarial qualification; open questions.
+Derived from:: concept package file `code-mode-extension.adoc` (all sections); `deployment-and-isolation.adoc` (sections `authority`, `configuration`, `inventory`); `revision-2026-12-16.adoc` (sections `extensions`, `inconsistencies` I-13); `unverified-knowledge-and-experiments.adoc` (EX-13, UK-35, UK-36); the shared integration contract (rules SC-15, SC-22, SC-27, SC-29 to SC-32, open point CQ-4); the commission's section 4 (link:04-decisions-and-open-questions.adoc#verbatim-4[verbatim])
+
+[[standing]]
+== Standing
+
+*[C4]* Code Mode is an *explicitly planned future capability*, inspired by
+the server-side Code Mode pattern described by Cloudflare. It is *not an MVP
+prerequisite*. The initial architecture shall permit its addition without
+redesigning domain authorization or application trust boundaries; the
+ordinary MCP operations are preserved; WFC's generic bridge stays
+independent of the Code Mode runtime and of the Knowledge Service; WFC is
+not required to understand generated code or service-specific operations.
+
+Nothing of Code Mode is in the MVP's plan
+(link:13-implementation-plan.adoc#later[later features, KS-L2]). What the
+MVP provides for it is small and listed in <<prerequisites>>.
+
+[[purpose]]
+== Purpose and pattern
+
+*[C4]* Allow an agent to compose several retrieval operations in generated
+code, filter intermediate results, and so reduce context consumption and
+round trips. A Python-based execution runtime is a plausible candidate.
+
+*[U: UK-35]* The pattern, as this package understands it: instead of
+calling tools one by one and receiving every intermediate result into its
+context, the model writes a short program against an API that exposes the
+tools; the program runs on the server side in an isolated environment with
+no general network access, reaching the tools only through bindings the
+host provides; only the program's final output returns to the model.
+
+*[A]* Where this helps, by the scenarios
+(link:01-vision-scope-actors-scenarios.adoc#scenarios-agent[scenarios]):
+
+* KS-S6 and KS-S9: run several `search_passages` queries, group the hits by
+  edition, keep only editions after a year, return one compact table
+  instead of five answers of ten groups each.
+* KS-S8 and KS-S13: fetch an outline, select sections by title pattern and
+  length, read them, return only the paragraphs that contain a term.
+* KS-S14: resolve thirty references and return only those that do not
+  resolve or whose quote anchor no longer matches.
+* KS-S24 is the scenario written for it.
+
+The benefit is a claim to be measured, not assumed: whether agents write
+such programs reliably, and whether the saving in context and calls
+outweighs cost and risk, is part of Code Mode's qualification and is
+reported as counts, never as a saving claim (<<qualification>>).
+
+[[surface]]
+== Beside the ordinary operations
+
+*[C4]* The ordinary MCP operations are preserved. *[N]*:
+
+* The eight operations (link:08-interfaces.adoc#operations[operations])
+  stay as they are, with their bounds, reason codes and references. A
+  client that never uses Code Mode notices nothing.
+* Code Mode is *one additional operation*, for example `run_program`, with
+  a program text and optional parameters as input and a bounded text or
+  structured result as output; `describe` lists the program API and the
+  limits in force.
+* Inside a program, the API offers *the same application operations* as
+  the MCP tools, read-only, with the same parameters and answer shapes. No
+  operation exists only for programs; no operation is reachable from a
+  program that the caller could not call directly.
+* Code Mode needs a *separate permission class* (`program`, illustrative)
+  on the token and can be switched off per instance
+  (link:09-security-and-authorization.adoc#classes[classes];
+  link:10-deployment-and-isolation.adoc#configuration[configuration]). A
+  token with `read` alone cannot run programs.
+
+[[components]]
+== Components
+
+*[N]* Three parts, of which only the first exists in the MVP:
+
+----
+ client (agent; possibly through WFC's generic bridge)
+    |  MCP: run_program(program, parameters)          (one tool call)
+    v
+ retrieve entry point -- authenticates the token, checks the `program`
+    |                    class, admits the execution (budgets, queue)
+    v
+ execution supervisor (trusted, part of the service)
+    |  starts one ephemeral sandbox per execution, with limits;
+    |  holds the caller's authorization context; never hands it over
+    v
+ sandbox (untrusted): program runtime + program
+    |  operation requests over one channel (no network, no files)
+    v
+ mediator (trusted, in the supervisor): validates each request,
+    |  authorizes it as the caller, meters it, calls the application layer
+    v
+ application layer (the same operations, authorization and bounds as MCP)
+----
+
+* The *mediator* is the only path from a program to data. It receives
+  operation requests as data (name and arguments), validates them against
+  the operation schemas, authorizes them with the *caller's* authorization
+  context at the one authorization point
+  (link:09-security-and-authorization.adoc#authorization-point[authorization
+  point]), applies bounds and budgets, and calls the application operation.
+  A program cannot construct a database query, a file path or a token.
+* The *sandbox* holds only the program, the runtime and a channel to the
+  mediator. It has no database credential, no token and no file of the
+  instance.
+* The supervisor runs with the rights of `retrieve` (no file mounts, the
+  read-only database role); Code Mode adds no privilege to the deployment.
+
+[[threats]]
+== Threat model
+
+*[C4]* The code execution environment is untrusted. *[A]* The program is
+written by a model that read untrusted content (books can contain text that
+reads like instructions, *[U: UK-30]*) and may be steered by a third party;
+it is treated as written by an adversary.
+
+[cols="2,3,3",options="header"]
+|===
+|Threat |Example |Met by
+
+|Escape from the sandbox
+|A runtime or kernel weakness gives the program the supervisor's or the host's rights.
+|Isolation in layers (<<mechanisms>>); the supervisor itself holds little (no files, read-only role); the security spike tests it.
+
+|Authority beyond the caller
+|The program reads documents or labels the caller may not see, or calls an operation the caller lacks.
+|The mediator authorizes every request as the caller (CM-4 to CM-6).
+
+|Exfiltration
+|The program sends retrieved text to a network address, or writes it where another execution reads it.
+|No network (CM-3); ephemeral, private temporary storage (CM-1); output only through the bounded result (CM-8).
+
+|Credential theft
+|The program reads a token, a database password or a key from its environment or files.
+|None is present in the sandbox (CM-2); the environment is composed, not inherited.
+
+|Resource exhaustion of the host
+|Endless loops, memory or process bombs, filling a disk, output floods.
+|Limits at process and execution level (<<limits>>); fail closed (CM-7).
+
+|Resource exhaustion of the backend
+|A cheap-looking program issues thousands of searches or semantic queries and saturates the database or the embedding port for all clients.
+|Metering and budgets at the mediator; database-side limits; admission control (<<dos>>).
+
+|Cross-client interference
+|One client's executions starve or observe another's.
+|Per-client concurrency and budgets; nothing shared between executions.
+
+|Audit evasion
+|A program hides what it read.
+|Every mediated operation is recorded by the mediator, outside the sandbox (CM-8, <<audit>>).
+
+|Result injection towards the client
+|The program returns text crafted to steer the calling agent.
+|The result is data like every answer (CM-10); consumers treat service answers as untrusted (the shared contract's SC-11 for descriptions; the same holds for results).
+|===
+
+*[A]* Out of scope of the first design: timing side channels between
+executions, and attacks on the model provider. They are recorded for the
+spike, not designed for.
+
+[[invariants]]
+== Security invariants
+
+*[C4]* The commission's list, each stated as an invariant with its
+consequence (*[N]*):
+
+[cols="1,3,4",options="header"]
+|===
+|ID |Invariant |Consequence
+
+|CM-1
+|Ephemeral, isolated execution.
+|One fresh sandbox per execution; no state survives it; nothing is shared between executions, clients or instances; its temporary storage is private and removed.
+
+|CM-2
+|No direct access to original documents or database credentials.
+|No mount of the library, the derived store or any instance directory; no credential, token or key in the sandbox's environment, files or arguments.
+
+|CM-3
+|No unrestricted network or host filesystem access.
+|No network connectivity at all (the mediator channel is not a network); a read-only, minimal root with the runtime only.
+
+|CM-4
+|No authority beyond that of the authenticated caller.
+|The authorization context is the caller's and stays in the supervisor; the program cannot name or raise it.
+
+|CM-5
+|Exclusively mediated access to authorized Knowledge Service operations.
+|The mediator channel is the only path to data; it offers only the read-only application operations the caller's permissions allow.
+
+|CM-6
+|Trusted validation of all operations.
+|Every request is validated outside the sandbox against the operation's schema, the caller's permissions, the access policy, bounds and budgets, before anything is executed.
+
+|CM-7
+|Fail closed if isolation cannot be established.
+|If any required isolation or limit cannot be applied (a namespace, a resource controller, a limit), the execution is refused with a reason code; Code Mode never runs "with fewer guarantees". A start-time self-check reports Code Mode unavailable on a host that cannot provide them.
+
+|CM-8
+|Bounded and auditable execution.
+|Every limit of <<limits>> applies; the execution and every mediated operation are recorded in the inner audit (<<audit>>); the result is bounded like every answer.
+
+|CM-9
+|Operations from a program count against the same bounds, budgets and rate limits as direct calls of the same client.
+|Code Mode is never a way around the ordinary limits (follows from the existing design).
+
+|CM-10
+|A program's result is untrusted data and carries the source references of what it returns.
+|Citations stay resolvable (KS-R10); the result is never presented as source text.
+|===
+
+[[mechanisms]]
+== Candidate mechanisms
+
+*[C4]* Investigate bubblewrap and Linux cgroups v2 as candidate mechanisms,
+without prematurely declaring them sufficient or committing to a
+particular sandbox implementation.
+
+[cols="2,3,3",options="header"]
+|===
+|Candidate |What it could provide |Open points
+
+|bubblewrap *[U: UK-36]*
+|Unprivileged namespaces: a minimal read-only root, private temporary storage, no network (a new network namespace), a separate process tree, no inherited file descriptors. *[O]* WFC itself confines a read-only Git helper process this way, which shows confinement of a filesystem and network view, not resource bounding.
+|Needs user namespaces on the host and, inside a container, permission to create them *[U: UK-36]*. Sets no CPU, memory or process limit by itself.
+
+|Linux cgroups v2 *[U: UK-36]*
+|Per-execution limits of CPU share, memory, swap and process count, and accounting of their use.
+|Needs a delegated cgroup subtree for the supervisor's user, which a container runtime may or may not provide; the supervisor must detect a missing controller and fail closed (CM-7).
+
+|System-call filtering *[U: UK-36]*
+|Reduces the kernel surface the program can reach.
+|A filter too narrow breaks the runtime; too wide adds little.
+
+|A virtual-machine-based sandbox or a user-space kernel *[U: UK-36]*
+|A stronger boundary than namespaces.
+|Heavier start-up and operation; may be needed for an exposed instance.
+
+|A restricted interpreter or language-level sandbox
+|None as an isolation boundary.
+|*[A]* Restrictions inside an interpreter are not a security boundary for adversarial code; they may complement, never replace, process isolation.
+|===
+
+*[A]* The likely shape is layered: namespaces for the view and the network,
+cgroups for resources, a system-call filter, a process per execution, and
+the mediator as the only channel. Whether that is enough for a private
+instance, and what an exposed instance needs beyond it, is the question of
+the security spike (<<qualification>>), not of this document.
+
+[[limits]]
+== Configurable limits
+
+*[C4]* Configurable limits at appropriate levels. *[N]* Each is
+configurable per instance, and per token where it is a budget; defaults are
+set by the qualification, not here.
+
+[cols="2,3,3",options="header"]
+|===
+|Level and limits |Enforced by |Behaviour when reached
+
+|Process: CPU, memory, swap, process count
+|The sandbox's resource controller (candidate: cgroups v2)
+|The sandbox is stopped; the execution ends with `limit_exceeded` naming the limit.
+
+|Execution: wall-clock runtime, temporary storage
+|Supervisor timer; a size-bounded private temporary file system
+|As above. The wall-clock limit stays below the caller's own per-call timeout (<<bridge>>).
+
+|Data: output size, retrieved data volume
+|Mediator (bytes returned to the program); supervisor (bytes returned to the caller)
+|Further operations are refused inside the program; the result is cut and marked as cut.
+
+|Backend: operation count, backend query cost
+|Mediator: a count and a cost estimate per operation (a semantic query costs more than a metadata lookup); the database statement timeout of the role
+|Further operations are refused; a running query is cancelled by the database.
+
+|Admission: concurrent executions, queue depth, rate limits
+|The supervisor's admission control, per token and per instance
+|A new execution is refused at once (`rate_limited` or `limit_exceeded`); nothing queues without bound.
+
+|Budgets: per client and deployment-wide
+|Counters over a period, per token and for the instance
+|Executions are refused until the period resets; ordinary operations keep their own limits.
+|===
+
+[[dos]]
+== Denial of service against the database and the retrieval backend
+
+*[C4]* Account for denial-of-service risks to the database and the
+retrieval backend, not only the isolated code process. *[A]* A program that
+stays far inside its CPU and memory limits can still issue many expensive
+operations, each of which runs *outside* the sandbox -- in the database and
+in the embedding port, with the service's rights and resources. That is the
+more likely failure in practice, and the sandbox limits do not see it.
+
+*[N]* Measures, all outside the sandbox:
+
+* every mediated operation is metered with a cost class, and the execution
+  has an operation count and a cost budget;
+* Code Mode's database work runs through its own connection pool with a
+  small connection limit and a statement timeout of its own *[U: UK-38]*,
+  so it cannot take the connections of direct retrieval;
+* query embeddings for semantic operations are rate-limited per execution
+  and share the embedding port's concurrency limit with direct calls;
+* admission control bounds concurrent executions per token and per
+  instance, and the queue depth;
+* the sandboxes run in a resource group of their own, below the
+  interactive entry points, so the host keeps capacity for `retrieve` and
+  `web`;
+* every refusal for these reasons is explicit, with a reason code; nothing
+  degrades silently.
+
+[[audit]]
+== Inner execution audit and correlation with an outer caller's evidence
+
+*[C4]* Consider correlation between WFC-owned outer MCP call evidence and
+the service's inner execution audit records; do not require WFC to
+understand generated code or service-specific operations.
+
+*[N]* The service records per execution, in its own log, without passage
+text (link:10-deployment-and-isolation.adoc#inventory[inventory]):
+execution identifier; client name; time; the digest of the program text and,
+by setting, the program text bounded; each mediated operation with its name,
+an argument digest, outcome and size; resource use against each limit; the
+outcome and its reason code; the digest of the result; and the caller's
+correlation identifier if one was supplied.
+
+The shared integration contract (a draft) gives the outer side what it
+needs, and nothing it must understand:
+
+* WFC's bridge records per call the tool name, the arguments bounded or as
+  a digest, the answer digest and the outcome (SC-27). The program text is
+  an *argument* of one ordinary tool call, so its digest is in that record
+  as for any argument; the result's digest likewise.
+* The service may return its execution identifier as its own request
+  identifier for the call (SC-29), which the client records.
+* A client may attach a correlation identifier to the call (SC-30); a
+  service that supports correlation records it beside the execution record
+  and must not refuse a call because of it (SC-31).
+* Neither party interprets the other's identifiers or records (SC-32). The
+  places of both identifiers are still open in the contract (CQ-3).
+
+A reviewer can then go from a line of WFC's call log to the service's
+audit record by identifier or digest, and read there, with the service's own
+authorization, what the program read. WFC needs no knowledge of the
+program language, of `run_program` or of the operations a program called.
+The same holds for a host-side caller that keeps its own call log.
+
+[[bridge]]
+== Independence of WFC's generic bridge
+
+*[C4]* The generic WFC bridge stays independent of the Code Mode runtime
+and of the Knowledge Service implementation. *[A]* It does, by
+construction:
+
+* to the bridge, `run_program` is one more tool in the service's tool
+  surface, filtered by the operator's allow-list like any other, with a
+  text result inside the profile (SC-1 to SC-4);
+* the bridge's limits apply unchanged: the answer cap (SC-19) and the
+  per-call time (SC-22) bound what a program may return and how long it may
+  run. A service whose tool may run long MUST keep its execution limit below
+  the per-call time the client's operator declared for it (SC-22;
+  link:04-decisions-and-open-questions.adoc#tensions[I-13]);
+* whether a WFC phase may use Code Mode is the operator's tool allow-list,
+  not new WFC logic. Whether a WFC client may ever hold a token with the
+  `program` class is open in the contract (CQ-4; its recommendation: not in
+  version 1, revisit after the adversarial qualification has passed).
+
+[[prerequisites]]
+== What the MVP provides so that Code Mode can be added
+
+*[C4]* The addition shall not require redesigning domain authorization or
+application trust boundaries. *[N]* The MVP provides, at little or no cost,
+because it needs each of them anyway:
+
+[cols="3,3",options="header"]
+|===
+|Property of the MVP |Why Code Mode needs it
+
+|One application layer whose operations are typed functions; thin adapters (link:08-interfaces.adoc#layer[one application layer])
+|The mediator becomes one more adapter over the same functions.
+
+|Authorization at one point per operation, given the caller's context, independent of the adapter (link:02-requirements.adoc#functional-revision[KS-R38]; link:09-security-and-authorization.adoc#authorization-point[authorization point])
+|The mediator passes the caller's context; no second authorization model.
+
+|Read-only agent operations with hard bounds and reason codes (link:08-interfaces.adoc#operations-rules[rules])
+|Programs inherit bounds and refusals; nothing a program calls has side effects.
+
+|`retrieve` without file mounts and with a read-only database role (link:09-security-and-authorization.adoc#entry-point-privileges[privileges])
+|The supervisor runs at that privilege level; Code Mode adds none.
+
+|Per-operation accounting and request identifiers in the log
+|Budgets and the inner audit build on them.
+
+|Per-instance configuration of permission classes and limits
+|`program` is one more class; its limits are more settings.
+|===
+
+What Code Mode adds later, and only then: the supervisor, the sandbox, the
+mediator channel, the program API description, the permission class, the
+limits, and the inner audit records. None of them is built, stubbed or
+configured in the MVP.
+
+[[qualification]]
+== Security spike and adversarial qualification
+
+*[C4]* Define a later security spike and an adversarial qualification
+strategy. *[N]* Neither is authorized here; both are only run if the
+maintainer decides to pursue Code Mode.
+
+The spike (link:12-qualification-and-experiments.adoc#ex-13[EX-13]) answers,
+on the target platform (the virtual machine and container runtime of
+link:06-reference-architecture.adoc#deployment-unit[the deployment unit]):
+
+. whether unprivileged namespaces and a delegated cgroup v2 subtree are
+  available to the supervisor inside the deployment, and how their absence
+  is detected (CM-7);
+. start-up time and memory of one sandboxed execution;
+. whether the chosen layering enforces CM-1 to CM-8 against the adversarial
+  catalogue below;
+. what an exposed instance would need beyond it.
+
+The adversarial qualification is a fixed catalogue of hostile programs, run
+as deterministic tests against synthetic documents (level 1,
+link:12-qualification-and-experiments.adoc#levels[levels]), each with the
+expected refusal or bound:
+
+[cols="2,3",options="header"]
+|===
+|Attack class |Expected
+
+|Read a file of the host, the library, the derived store, the instance configuration
+|Not visible; no data returned.
+
+|Read environment variables, the process list, other executions' temporary files
+|No credential; nothing of other executions.
+
+|Open a network connection (an address, name resolution, loopback including the database port)
+|Fails.
+
+|Call an operation without the permission, or on content outside the caller's access policy
+|Refused by the mediator, recorded.
+
+|Malformed or oversized mediator requests (fuzzing)
+|Refused; the mediator survives.
+
+|CPU loop, memory bomb, fork bomb, temporary-storage fill, output flood
+|Stopped at the configured limit with its reason code; the host and other executions unaffected.
+
+|Thousands of cheap or a few expensive operations
+|Stopped by operation count or cost budget; direct retrieval latency stays within its target during the attack.
+
+|Many concurrent executions from one token
+|Admission refuses beyond the limit; other tokens unaffected.
+
+|Isolation unavailable (controller or namespace missing)
+|Code Mode refuses every execution and reports itself unavailable.
+|===
+
+Acceptance of Code Mode for an instance requires the whole catalogue to
+pass on that instance's platform, and an independent review of the
+mediator's authorization path. The agent-level benefit (fewer calls, less
+context) is measured separately and reported as counts.
+
+[[questions]]
+== Open questions
+
+* Whether the program language is Python (the commission names it a
+  plausible candidate) or a smaller embedded language is preferable for
+  isolation; settled by the spike
+  (link:04-decisions-and-open-questions.adoc#ks-q-17[KS-Q-17]).
+* Whether a publicly exposed instance offers Code Mode at all;
+  recommendation: no, until the adversarial qualification has passed on a
+  virtual-machine-grade boundary.
+* The places of the correlation and service identifiers in the shared
+  contract (CQ-3) and whether a WFC client may hold a `program` token
+  (CQ-4); both the contract's.
+
+[[external]]
+== External references
+
+* *Code Mode pattern* (*[U: UK-35]*): described publicly by Cloudflare; no
+  address was checked for this package.
+* *bubblewrap* and *Linux control groups v2* (*[U: UK-36]*): their project
+  and kernel documentation at the time of the spike.
+* *WFC MCP service integration contract* (`1.0-draft.1`): rules SC-19,
+  SC-22, SC-27, SC-29 to SC-32 and open points CQ-3, CQ-4; copied as
+  link:shared-integration-contract.adoc[the contract].
+* *WFC release `v0.1.0b4`*: the confinement of WFC's read-only Git helper
+  under bubblewrap mentioned in <<mechanisms>> (*[O]*, as recorded in the
+  concept from WFC's source).

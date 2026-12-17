@@ -1,0 +1,345 @@
+= Knowledge Service: initial quality gates and architectural constraints
+:toc:
+:toclevels: 2
+
+Status:: seed, promote into the product documentation (link:README.adoc#seed[what that means]); the gates and constraints become the product repository's developer guide and its architecture tests
+Authority:: informative; non-authorizing. That there are strict type checking, architecture tests, a trusted ingress, strict boundary validation, ports and adapters and appropriate quality gates is the maintainer's decision (*[D: KS-MD-2]*). Which tools implement the gates, every rule's exact wording and every threshold are proposals (*[N]*); the tools are candidates whose behaviour is unverified (*[U: UK-40]*). The development toolchain is the maintainer's choice (link:04-decisions-and-open-questions.adoc#maintainer-questions[RQ-7]).
+Owns:: The initial quality gates QG-1 to QG-6 and when each arrives; the architectural constraints AC-1 to AC-16 with how each is checked; the rules of trusted ingress and boundary validation, and of ports and adapters, as checkable rules; the test layers; the documentation checks; the gates the first Run's evidence runs; what the WFC evidence-command contract asks of the gates.
+Derived from:: concept package files `reference-architecture.adoc` (sections `components-2026-12-16`, `operations`), `architecture-exploration.adoc` (sections `application`, `stack-assessment`), `implementation-plan.adoc` (section `ks-f0`), `qualification-strategy.adoc` (section `technical`), `service-interfaces.adoc` (section `layer`), `maintainer-decisions.adoc` (section `ks-md-2`); the commission's KS-MD-2 (link:04-decisions-and-open-questions.adoc#verbatim-2[verbatim]); WFC `v0.1.0b4` Operator Manual on the evidence sequence and its contract (named under <<external>>)
+
+[[decided]]
+== What is decided, and what this file adds
+
+*[D: KS-MD-2]* Apply lessons from the maintainer's earlier projects:
+explicit, typed domain concepts; clearly defined trusted ingress; strict
+boundary validation; strict type checking; architecture tests and
+appropriate quality gates; ports and adapters; explicit authorization
+boundaries. Python; a pragmatic modular monolith; one coherent code base
+with independently deployable entry points; the MVP straightforward to
+operate locally.
+
+*[N]* This file turns those words into checkable rules: each gate is one
+command that exits zero or not, each constraint names the test or tool that
+checks it. Where the reference architecture explains *why*
+(link:06-reference-architecture.adoc#lessons[lessons],
+link:06-reference-architecture.adoc#modules[modules]), this file says *what is
+checked*.
+
+[[gates]]
+== Quality gates
+
+*[N]* Ordered cheapest first, as WFC asks of a Commission's evidence
+sequence (<<evidence-contract>>). Each gate is a committed script that runs
+one tool with the repository's committed configuration.
+
+[cols="1,2,3,2,2",options="header"]
+|===
+|Gate |What |Candidate tool and rule (*[U: UK-40]*) |Arrives with |Fails on
+
+|QG-1
+|Lint
+|Ruff, rule selection committed in the project configuration, including import sorting and the rules that forbid unused imports and bare `except`.
+|B1
+|any finding
+
+|QG-2
+|Format
+|Ruff's formatter in check mode.
+|B1
+|any file that would be reformatted
+
+|QG-3
+|Strict static type checking
+|mypy in strict mode over the source and the tests (pyright in strict mode is the alternative); no untyped definitions; a per-line suppression needs a stated reason in the same line.
+|B1
+|any error
+
+|QG-4
+|Tests without external services
+|pytest: unit, property, architecture and documentation-consistency tests (<<test-layers>>); warnings as errors; no network.
+|B1
+|any failure, error or unexpected pass
+
+|QG-5
+|Integration tests with a real database
+|pytest with a disposable PostgreSQL started and stopped by the test session or the gate script, never left running (<<evidence-contract>>).
+|B2
+|any failure; any process left behind
+
+|QG-6 (optional)
+|Strict documentation render
+|An AsciiDoc renderer at warning level over `docs/`.
+|when the maintainer installs its toolchain
+|any warning
+|===
+
+*[A]* Why these and not more. They are the cheapest deterministic checks
+that catch what an agent most often gets wrong -- an unused import after a
+removal, an untyped boundary, a module reaching across the dependency rule,
+a broken link in a document -- and each runs in seconds to minutes. Gates
+are never skipped and never weakened to make a change pass; a change to a
+gate's configuration is a reviewed change of its own
+(<<gate-ownership>>).
+
+[[gate-ownership]]
+=== Who owns the gates
+
+*[N]* The gate *scripts* and the preparation hook are maintainer-owned and
+lie outside every Commission's scope (link:15-wfc-consumer-bootstrap.adoc#first-commit[the
+first commit]): a Worker cannot change what the Coordinator runs. The tool
+*configuration* (rule selections, strictness flags) lives in the project
+configuration file, which Commissions must be able to change; the
+repository's guidance file therefore states that a Worker never relaxes a
+rule, strictness flag or test to make a change pass, and the independent
+review checks every change to it.
+
+[[constraints]]
+== Architectural constraints
+
+*[N]* Each constraint is checked mechanically where it can be; the "Checked
+by" column names how. "Architecture test" means a test of QG-4 that reads
+the source tree (for example its import statements) and fails on a
+violation; each such test has a companion test that shows it detects a
+planted violation, so that an empty or vacuous rule cannot pass unnoticed.
+
+[cols="1,4,2,2",options="header"]
+|===
+|ID |Constraint |Source |Checked by
+
+|AC-1
+|The seven modules (`catalogue`, `library`, `ingestion`, `extraction`, `index`, `retrieval`, `interfaces`) depend on each other only as the dependency rule allows; nothing depends on `interfaces`.
+|*[D: KS-MD-2]*; link:06-reference-architecture.adoc#modules[modules]
+|architecture test
+
+|AC-2
+|No module reads another module's tables; data access goes through the owning module's interface.
+|link:06-reference-architecture.adoc#modules[modules]
+|architecture test (persistence code of a module imports only its own table definitions)
+
+|AC-3
+|`retrieval` never imports `library` or `extraction`; the `retrieve` entry point has no file access to originals.
+|KS-R34
+|architecture test; privilege test from B2
+
+|AC-4
+|Domain types and application operations import no adapter, framework, database driver, HTTP, MCP or embedding-runtime library.
+|*[D: KS-MD-2]* ports and adapters
+|architecture test (an allow-list of imports for the domain packages)
+
+|AC-5
+|Every application operation reachable from an adapter passes the one authorization point with an authorization context; the context is constructed only from an authenticated token, never from request arguments.
+|KS-R38; link:09-security-and-authorization.adoc#authorization-point[authorization point]
+|architecture test plus unit tests per operation
+
+|AC-6
+|Identifiers of different kinds are distinct types; no bare `str` or `int` identifier in a domain or application signature.
+|DI-13
+|QG-3 plus an architecture test over public signatures
+
+|AC-7
+|Nothing that crosses a trust boundary reaches the domain unvalidated: every adapter validates input into typed values; domain constructors accept only validated values.
+|DI-14; link:05-domain-model.adoc#typed-ingress[trusted ingress]
+|<<ingress-rules>>; unit tests per adapter with invalid input
+
+|AC-8
+|A port exists only where the application needs one and has one real implementation; no generic repository or database abstraction framework.
+|*[D: KS-MD-3]*
+|review; architecture test that ports live in the application layer and adapters outside it
+
+|AC-9
+|No generative language model, and no dependency whose purpose is one, in the service.
+|*[D: KS-MD-6]*
+|dependency allow-list test over the project configuration
+
+|AC-10
+|No workflow engine, message broker or Kubernetes dependency in the MVP.
+|link:06-reference-architecture.adoc#absent[absent]; *[D: KS-MD-10]*
+|dependency allow-list test
+
+|AC-11
+|Originals are never modified, moved or deleted by the service; the library is append-only.
+|DI-1
+|unit tests of the library module; review
+
+|AC-12
+|Configuration, profile and token files are validated at start; an invalid one stops the start with a message naming the file and key, never a secret.
+|link:09-security-and-authorization.adoc#ingress[ingress]
+|unit tests
+
+|AC-13
+|No secret, token, credential or absolute home-directory path in the repository; no passage text in log lines.
+|link:09-security-and-authorization.adoc#secrets[secrets]
+|a repository-scan test; log tests
+
+|AC-14
+|Test documents are synthetic or explicitly permitted, with licence and source recorded beside a permitted one; no file of the private library, no excerpt of one.
+|*[D: KS-MD-14]*; KS-R39
+|a test that every file under the test-data directory is generated or listed in a permitted-files manifest
+
+|AC-15
+|Unit, property and architecture tests use no network and no external service.
+|<<test-layers>>
+|test configuration (network disabled); review
+
+|AC-16
+|Every entry point starts in a local composition with the same commands as on the target; no development-only single-process mode that hides privilege separation.
+|*[D: KS-MD-2]*; link:04-decisions-and-open-questions.adoc#tensions[I-5]
+|the composition smoke test of B2
+|===
+
+[[ingress-rules]]
+== Trusted ingress and boundary validation, as rules
+
+*[D: KS-MD-2]* *[N]*:
+
+. Every input from outside is listed with the adapter that validates it
+  (link:05-domain-model.adoc#typed-ingress[the list]); a new input kind is
+  added to that list in the same change that adds it.
+. Validation produces typed values or a refusal with a reason code; there
+  is no "partly valid" value and no validation inside the domain core.
+. Validated models are strict: unknown fields refused, types not coerced
+  silently, sizes bounded.
+. External identifiers (ISBN, DOI, arXiv) are value types with their own
+  validation, never keys.
+. Extractor output is validated against the declared normalized-document
+  schema before sections are loaded.
+. Embedding-service answers are checked for model identity, dimension and
+  count before use.
+. Database rows read back are mapped into typed values at the persistence
+  adapter, so that a schema drift fails at the boundary.
+
+[[ports-rules]]
+== Ports and adapters, as rules
+
+*[D: KS-MD-3]*, *[D: KS-MD-6]* *[N]*:
+
+. Ports are defined by the application layer in its own terms (the ports of
+  link:06-reference-architecture.adoc#ports[the reference architecture]);
+  adapters implement them and live outside the application and domain
+  packages.
+. A port is not introduced where nothing varies or where nothing needs to
+  be replaced in a test; it is never a generic abstraction over a
+  technology.
+. Inbound adapters (REST, MCP, web pages, command line, later a Code Mode
+  mediator) are thin: validate, call one operation with the authorization
+  context, render.
+. Adapters do not call each other; composition happens in the entry point.
+. The PostgreSQL adapter is the only place that contains SQL; query text is
+  never assembled from caller input.
+
+[[test-layers]]
+== Test layers
+
+*[N]*
+
+[cols="2,3,2,1",options="header"]
+|===
+|Layer |What it covers |Runs in |Arrives with
+
+|Unit
+|Domain values, invariants DI-1 to DI-14, application operations with in-memory port implementations, adapters' validation.
+|QG-4
+|B1
+
+|Property
+|Invariants over generated inputs: identifiers, precedence of metadata origins, bounds and paging.
+|QG-4
+|with the code they test
+
+|Architecture
+|AC-1 to AC-10 and their planted-violation companions.
+|QG-4
+|B1
+
+|Documentation consistency
+|Every relative link and anchor in `docs/` resolves inside the repository; the incubation package's internal links resolve.
+|QG-4
+|B1
+
+|Extraction
+|Synthetic EPUB, HTML and PDF files against expected normalized documents (link:12-qualification-and-experiments.adoc#test-corpus-level1[level-1 test corpus]).
+|QG-4
+|KS-F3
+
+|Integration
+|The PostgreSQL adapter, migrations, roles and privileges, full-text and vector queries, against a real disposable database.
+|QG-5
+|B2
+
+|End to end
+|The composition: entry points start, answer health and readiness, a request passes through `retrieve` to the database.
+|QG-5
+|B2
+
+|Contract conformance
+|CC-1 to CC-10 against the MCP endpoint (link:08-interfaces.adoc#mcp[MCP endpoint]).
+|QG-5
+|KS-F5
+
+|Adversarial (Code Mode)
+|The catalogue of link:11-code-mode-extension.adoc#qualification[Code Mode].
+|its own gate
+|only if Code Mode is pursued
+|===
+
+[[doc-checks]]
+== Documentation checks
+
+*[N]* The product's documentation lives in AsciiDoc under `docs/`, with
+this package under `docs/incubation/`. From B1 on, a test of QG-4 checks
+that every `link:` target and anchor that points inside the repository
+resolves; links that leave the repository are allowed only in "External
+references" sections. A strict render (QG-6) needs a renderer toolchain the
+maintainer chooses to install; until then the link test is the
+documentation gate. The incubation package is checked like any other
+documentation, and not edited except by the promotion rules
+(link:17-provenance-and-promotion.adoc#promotion[promotion]).
+
+[[first-run-gates]]
+== The gates a first Run's evidence runs
+
+*[N]* The first bootstrap Commission declares the evidence sequence
+QG-1, QG-2, QG-3, QG-4, in that order, as four named commands
+(link:16-first-bootstrap-commission.adoc#evidence[its evidence]). QG-5 is
+added by the Commission that creates the composition (B2), from which time
+every Commission declares QG-1 to QG-5. QG-6 is added when its toolchain is
+installed.
+
+[[evidence-contract]]
+== What WFC's evidence contract asks of the gates
+
+*[O]* WFC `v0.1.0b4` runs a Commission's declared evidence commands
+verbatim, in order, stopping at the first failure; the identical sequence
+runs before any provider starts as a baseline probe, which must pass on the
+clean tree and leave the tree and `HEAD` unchanged; each command has a
+timeout of at most 900 seconds; the same sequence runs for every gated
+phase. Evidence commands need not be idempotent, but must be restart-safe
+and must leave no process behind. (Sources under <<external>>.)
+
+*[N]* Consequences for this repository's gates:
+
+* Every gate passes on the base commit before the first Commission
+  (link:15-wfc-consumer-bootstrap.adoc#first-commit[the first commit]).
+* No gate writes into the working tree: tool caches, virtual environments
+  and temporary files go to the Run's scratch directory through variables
+  the preparation hook exports (link:15-wfc-consumer-bootstrap.adoc#hook[the
+  hook]).
+* QG-5 starts its database in the scratch directory or as a disposable
+  container and stops it on every exit path, including failure and
+  timeout; a database left running would violate the contract.
+* Each gate stays well below 900 seconds; a gate that grows towards it is
+  split, not given a longer timeout.
+
+[[external]]
+== External references
+
+* *WFC release `v0.1.0b4`*, Operator Manual chapter 9, "Consumer
+  quickstart", sections "Writing a request" and "Limitations of this Beta"
+  (the evidence sequence, its baseline probe and per-command timeout), and
+  chapter 4, "Evidence", the evidence-command contract; in the WFC
+  repository at tag `v0.1.0b4`, files
+  `docs/operator_manual/ch09_consumer_quickstart/01_quickstart.adoc` and
+  `docs/operator_manual/ch04_evidence/01_acceptance.adoc`.
+* *Candidate development tools* (*[U: UK-40]*): uv, Ruff, mypy (or
+  pyright), pytest; their own documentation at the version pinned by the
+  repository's lockfile.
