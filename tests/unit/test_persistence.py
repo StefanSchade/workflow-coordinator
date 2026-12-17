@@ -218,6 +218,85 @@ def test_observation_to_data_projects_untrusted_diagnostic_without_disturbing_tr
     }
 
 
+def test_observation_timing_is_projected_only_when_present_and_round_trips(tmp_path):
+    from workflow_coordinator.persistence import observation_from_data, observation_to_data
+
+    command = prepared_evidence(tmp_path)["tests"]
+    untimed = simulated_observation(command)
+    timed = replace(
+        untimed, started_at="2026-12-17T09:30:00.123456Z", duration_seconds=42.000125
+    )
+
+    untimed_data = observation_to_data(untimed)
+    timed_data = observation_to_data(timed)
+
+    assert "started_at" not in untimed_data and "duration_seconds" not in untimed_data
+    assert timed_data["started_at"] == "2026-12-17T09:30:00.123456Z"
+    assert timed_data["duration_seconds"] == 42.000125
+    # The timing pair is purely additive: every other key projects identically.
+    assert {key: timed_data[key] for key in untimed_data} == untimed_data
+    assert set(timed_data) - set(untimed_data) == {"started_at", "duration_seconds"}
+
+    assert observation_from_data(untimed_data) == untimed
+    assert observation_from_data(timed_data) == timed
+    # Through the JSON a journal record actually holds, too.
+    assert observation_from_data(json.loads(json.dumps(timed_data))) == timed
+
+
+@pytest.mark.parametrize(
+    ("timing", "message"),
+    [
+        ({"started_at": "2026-12-17T09:30:00Z"}, "incomplete timing"),
+        ({"duration_seconds": 1.0}, "incomplete timing"),
+        ({"started_at": "2026-12-17 09:30:00", "duration_seconds": 1.0}, "started_at"),
+        ({"started_at": "2026-12-17T09:30:00+01:00", "duration_seconds": 1.0}, "started_at"),
+        ({"started_at": "2026-13-17T09:30:00Z", "duration_seconds": 1.0}, "started_at"),
+        ({"started_at": "2026-12-17T09:30:00Z", "duration_seconds": -0.5}, "duration_seconds"),
+        ({"started_at": "2026-12-17T09:30:00Z", "duration_seconds": True}, "duration_seconds"),
+        ({"started_at": "2026-12-17T09:30:00Z", "duration_seconds": "1"}, "duration_seconds"),
+    ],
+)
+def test_observation_from_data_rejects_malformed_timing(tmp_path, timing, message):
+    from workflow_coordinator.persistence import observation_from_data, observation_to_data
+
+    data = observation_to_data(simulated_observation(prepared_evidence(tmp_path)["tests"]))
+    data.update(timing)
+    with pytest.raises(ValueError, match=message):
+        observation_from_data(data)
+
+
+def test_recorded_fixture_observations_without_timing_reproject_byte_identically():
+    """Committed real-run Observations predate the timing pair: they read back
+    with no timing and re-project to the exact bytes (and so the exact
+    digest) they were recorded with. The fixtures themselves are untouched."""
+    from pathlib import Path
+
+    from workflow_coordinator.persistence import observation_from_data, observation_to_data
+
+    fixtures = sorted(
+        (Path(__file__).resolve().parent.parent / "fixtures").glob(
+            "*/real_run/run/checkouts/*/execution-evidence.json"
+        )
+    )
+    recorded = [
+        observation
+        for path in fixtures
+        for attempt in json.loads(path.read_text(encoding="utf-8"))["attempts"]
+        for observation in attempt.get("trusted_observations", [])
+    ]
+    assert recorded, "expected committed real-run Observations to compare against"
+
+    def digest(value):
+        return hashlib.sha256(
+            json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+
+    for raw in recorded:
+        observation = observation_from_data(raw)
+        assert observation.started_at is None and observation.duration_seconds is None
+        assert digest(observation_to_data(observation)) == digest(raw)
+
+
 def test_checkpoint_optionally_projects_derived_convergence_facts_and_sources():
     workflow, run = tracked_convergence_run()
     run, _, evaluator_hop = convergence_cycle(

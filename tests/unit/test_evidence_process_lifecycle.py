@@ -689,6 +689,10 @@ def test_observe_fails_closed_and_ends_a_sigterm_ignoring_group_when_supervisor_
     assert observation.status == "error"
     assert observation.error_class == "supervisor_setup_failed"
     assert elapsed < 20, "failing closed must not wait for the command's own timeout"
+    # The group was actually spawned, so the Observation carries its
+    # informational timing, bounded by the caller's own measurement.
+    assert observation.started_at is not None
+    assert 0 <= observation.duration_seconds <= elapsed
 
     assert child_sentinel.exists(), "the descendant never started"
     child_pid = int(child_sentinel.read_text())

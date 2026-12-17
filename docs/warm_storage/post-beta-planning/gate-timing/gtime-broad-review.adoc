@@ -1,0 +1,82 @@
+= Gate and evidence timing (`WI-WFC-GATE-TIMING-001`): broad review
+:toc:
+:toclevels: 2
+
+This record belongs to `WI-WFC-GATE-TIMING-001`, which records how long the
+evidence commands and the integration gates take, as a durable,
+machine-readable record. The task asked the Worker to check first which
+timing facts WFC already records and to put that finding here. The section
+below is that Worker input. The independent broad-review passes are added
+above it, newest first, and carry their own status.
+
+[[worker-investigation]]
+== Worker investigation (H001): timing facts recorded before this change
+
+WorkItem:: `WI-WFC-GATE-TIMING-001`
+Run / Hop:: `RUN-4a5d0c4283e540469e7aa43121598f89` / `H001` (`implement`,
+Worker). This is not a review verdict.
+Base:: `b03ce57e`.
+
+=== What already existed
+
+Hop `started_at` / `ended_at` (`model.Hop`)::
+These are not times. Both engine paths that record a Hop
+(`vertical.run_one_hop` and `slice4.complete_accepted_hop`) write the
+placeholder `local`. `persistence.recover_uncertain_dispatch` writes
+`unknown` / `null`. They say nothing about duration, so a new record does not
+repeat them. They are left unchanged, because filling them would change the
+bytes of `run.json` and is outside this scope.
+
+Hop journal record `ts` (`hop_journal.Journal.append`)::
+Every framed record of `hop-journal.jsonl` carries `ts = time.time()`, the
+epoch time at which the record was appended. The journal is archived. The
+`evidence_attempt_started` record and each per-command
+`evidence_command_observed` record therefore bracket every command, so a
+duration can be inferred from them. That inference is indirect:
++
+* it includes the journal's own `fsync`ed writes and the boundary
+  validation between commands;
+* the first command's start is only the attempt record's write time;
+* the time is not inside the Observation, so it does not reach
+  `execution-evidence.json` or `checkpoint.json`.
++
+The new Observation fields measure the process itself and travel with it. The
+`ts` is kept and is not duplicated in meaning.
+
+`Observation` (`model.py`)::
+Before this change, the Observation had no time or duration. It held only the
+exit code, signal, error class and stream facts.
+
+Archive (`frontdoor/archive.py`)::
+The archive copies `execution-evidence.json`, `usage.json` and
+`hop-journal.jsonl` as recorded. Its only wall-clock fact is the manifest's
+`archived_at`, which the equivalence check ignores. It adds no timing of its
+own.
+
+Elsewhere::
+The `git_read` and `retrieval` sidecars log `duration_ms` per request. These
+are sidecar answers, not evidence. Nothing recorded the duration of a
+`make` gate.
+
+=== Consequence for the change
+
+* The two new facts, `started_at` and `duration_seconds`, are added to the
+  `Observation` itself. They are optional and absent-tolerant.
+* Every persisted projection writes the two keys only when present, so
+  existing records, fixtures and their digests are unchanged.
+* No other timing record was added.
+* The integration-gate timing lives outside WFC in
+  `scripts/wfc_gate_timing.py`, as an append-only JSONL file.
+* The record shapes are described in the technical model, chapter 2,
+  section "Timing records" (`03_reduction_git_evidence.adoc`).
+
+=== Inconsistencies noted, not changed
+
+* The task names "hop `started_at`/`ended_at`" as an existing timing fact.
+  It is a placeholder, as described above.
+* The existing test
+  `test_exact_attempt_projection_has_no_output_body_or_combined_digest`
+  asserts the closed key set of a *production* Observation's projection.
+  Because a spawned command is now timed, that set gained `started_at` and
+  `duration_seconds`. The assertion stays closed. Every other key and the
+  untimed projection are unchanged, and both are covered by new tests.

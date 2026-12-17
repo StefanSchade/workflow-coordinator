@@ -6,9 +6,11 @@ import base64
 import binascii
 import json
 import hashlib
+import math
 import re
 from collections.abc import Hashable
 from dataclasses import dataclass, fields
+from datetime import datetime
 from enum import Enum
 from pathlib import Path
 from pathlib import PurePosixPath
@@ -62,6 +64,7 @@ from .model import (
     SupersedeFinding,
     HopSummary,
     LegacyExecutionEvidenceDocument,
+    OBSERVATION_TIMING_FIELDS,
     Observation,
     Outcome,
     Phase,
@@ -2062,12 +2065,76 @@ def _untrusted_diagnostic(value: Any, *, context: str) -> UntrustedDiagnosticCap
     )
 
 
+_OBSERVATION_STARTED_AT = re.compile(
+    r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z"
+)
+
+
+def observation_timing(
+    started_at: Any, duration_seconds: Any, *, context: str
+) -> tuple[str | None, float | None]:
+    """Validate the optional Observation timing pair, absent-tolerant.
+
+    Both absent (``None``) is the shape of every Observation recorded before
+    the pair existed and of one whose process was never spawned. Otherwise
+    both must be present: a UTC ISO-8601 start ending in ``Z`` and a finite,
+    non-negative number of seconds. Nothing here judges the evidence itself.
+    """
+
+    if started_at is None and duration_seconds is None:
+        return None, None
+    if started_at is None or duration_seconds is None:
+        raise ValidationError(f"{context} has incomplete timing facts")
+    if not isinstance(started_at, str) or not _OBSERVATION_STARTED_AT.fullmatch(started_at):
+        raise ValidationError(f"{context}.started_at must be a UTC ISO-8601 timestamp")
+    try:
+        datetime.fromisoformat(started_at.replace("Z", "+00:00"))
+    except ValueError as error:
+        raise ValidationError(
+            f"{context}.started_at must be a UTC ISO-8601 timestamp"
+        ) from error
+    if (
+        isinstance(duration_seconds, bool)
+        or not isinstance(duration_seconds, (int, float))
+        or not math.isfinite(duration_seconds)
+        or duration_seconds < 0
+    ):
+        raise ValidationError(
+            f"{context}.duration_seconds must be a finite, non-negative number"
+        )
+    return started_at, float(duration_seconds)
+
+
+def omit_absent_observation_timing(data: dict[str, Any]) -> dict[str, Any]:
+    """Drop absent timing keys from one projected Observation, in place.
+
+    Absent timing is equivalent to the keys being absent, so an Observation
+    recorded before the timing facts existed -- which never had the keys --
+    re-projects byte-identical; only an actually timed Observation writes them.
+    """
+
+    for key in OBSERVATION_TIMING_FIELDS:
+        if data.get(key, ...) is None:
+            data.pop(key)
+    return data
+
+
+def _omit_absent_attempt_timing(attempt: dict[str, Any]) -> dict[str, Any]:
+    for observation in attempt.get("trusted_observations", []):
+        omit_absent_observation_timing(observation)
+    return attempt
+
+
 def _observation(value: Any, *, context: str) -> Observation:
+    optional = {"untrusted_diagnostic", *OBSERVATION_TIMING_FIELDS}
     data = _fields(
         value,
         context=context,
-        required={field.name for field in fields(Observation)} - {"untrusted_diagnostic"},
-        optional={"untrusted_diagnostic"},
+        required={field.name for field in fields(Observation)} - optional,
+        optional=optional,
+    )
+    started_at, duration_seconds = observation_timing(
+        data.get("started_at"), data.get("duration_seconds"), context=context
     )
     status = _string(data["status"], context=f"{context}.status")
     if status not in {"pass", "fail", "error", "not_run"}:
@@ -2155,6 +2222,8 @@ def _observation(value: Any, *, context: str) -> Observation:
         untrusted_diagnostic=_untrusted_diagnostic(
             data.get("untrusted_diagnostic"), context=f"{context}.untrusted_diagnostic"
         ),
+        started_at=started_at,
+        duration_seconds=duration_seconds,
     )
 
 
@@ -2181,7 +2250,7 @@ def execution_attempt_to_data(attempt: StagedQualificationAttempt) -> dict[str, 
         # Equivalent to the key being absent, so an attempt recorded before
         # this slice -- which never had it -- replays byte-identical.
         data.pop("boundary", None)
-    return data
+    return _omit_absent_attempt_timing(data)
 
 
 def _staged_qualification_attempt(
@@ -2302,6 +2371,7 @@ def execution_evidence_to_json(document: ExecutionEvidenceDocument) -> str:
     for attempt in data.get("attempts", []):
         if attempt.get("boundary") == "direct":
             attempt.pop("boundary", None)
+        _omit_absent_attempt_timing(attempt)
     text = json.dumps(data, sort_keys=True, separators=(",", ":")) + "\n"
     parsed = execution_evidence_from_json(text)
     if parsed != document:

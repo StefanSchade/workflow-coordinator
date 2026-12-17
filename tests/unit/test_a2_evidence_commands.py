@@ -659,7 +659,7 @@ def test_exact_attempt_projection_has_no_output_body_or_combined_digest(tmp_path
         "path_source", "path_digest", "exit_code", "signal", "error_class",
         "stdout_byte_count", "stdout_sha256", "stdout_body_omitted",
         "stderr_byte_count", "stderr_sha256", "stderr_body_omitted",
-        "untrusted_diagnostic",
+        "untrusted_diagnostic", "started_at", "duration_seconds",
     }
     assert data["provider"] == data["command_name"] == "audit"
     assert "digest" not in data
@@ -668,6 +668,87 @@ def test_exact_attempt_projection_has_no_output_body_or_combined_digest(tmp_path
     assert observation.status == "pass"
     assert observation.untrusted_diagnostic is None
     assert data["untrusted_diagnostic"] is None
+
+
+def _assert_timed(observation, *, at_least: float = 0.0) -> None:
+    from datetime import datetime, timezone
+
+    assert observation.started_at is not None and observation.started_at.endswith("Z")
+    started = datetime.fromisoformat(observation.started_at.replace("Z", "+00:00"))
+    assert started.tzinfo == timezone.utc
+    assert abs((datetime.now(timezone.utc) - started).total_seconds()) < 600
+    assert isinstance(observation.duration_seconds, float)
+    assert observation.duration_seconds >= at_least
+
+
+@pytest.mark.parametrize(("exit_code", "status"), [(0, "pass"), (3, "fail")])
+def test_spawned_command_records_its_start_and_wall_clock_duration(tmp_path, exit_code, status):
+    code = f"import time; time.sleep(0.2); raise SystemExit({exit_code})"
+    prepared = prepare_evidence_commands(
+        ("timed",), {"timed": EvidenceCommand((sys.executable, "-c", code), 10)}, tmp_path
+    )[0]
+    observation = PRODUCTION_EVIDENCE_RUNNER.observe(prepared)
+    assert observation.status == status and observation.exit_code == exit_code
+    _assert_timed(observation, at_least=0.2)
+    data = observation_to_data(observation)
+    assert data["started_at"] == observation.started_at
+    assert data["duration_seconds"] == observation.duration_seconds
+
+
+def test_timeout_and_signal_observations_are_timed_too(tmp_path):
+    prepared = prepare_evidence_commands(
+        ("timeout", "signal"),
+        {
+            "timeout": EvidenceCommand((sys.executable, "-c", "import time; time.sleep(30)"), 1),
+            "signal": EvidenceCommand(
+                (sys.executable, "-c", "import os,signal; os.kill(os.getpid(), signal.SIGTERM)"),
+                10,
+            ),
+        },
+        tmp_path,
+    )
+    timed_out = PRODUCTION_EVIDENCE_RUNNER.observe(prepared[0])
+    assert timed_out.error_class == "timeout"
+    _assert_timed(timed_out, at_least=1.0)
+    signalled = PRODUCTION_EVIDENCE_RUNNER.observe(prepared[1])
+    assert signalled.error_class == "signal"
+    _assert_timed(signalled)
+
+
+def test_unspawned_command_records_no_timing_and_projects_no_timing_keys(tmp_path, monkeypatch):
+    prepared = prepare_evidence_commands(
+        ("spawn",), {"spawn": EvidenceCommand((sys.executable, "-c", "pass"), 10)}, tmp_path
+    )[0]
+
+    def denied(*args, **kwargs):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(evidence.subprocess, "Popen", denied)
+    observation = PRODUCTION_EVIDENCE_RUNNER.observe(prepared)
+    assert observation.error_class == "spawn:PermissionError"
+    assert observation.started_at is None and observation.duration_seconds is None
+    data = observation_to_data(observation)
+    assert "started_at" not in data and "duration_seconds" not in data
+
+
+def test_timing_facts_do_not_change_boundary_validation_or_the_verdict(tmp_path):
+    prepared = prepare_evidence_commands(
+        ("check",), {"check": EvidenceCommand((sys.executable, "-c", "pass"), 10)}, tmp_path
+    )[0]
+    for status in ("pass", "fail"):
+        untimed = simulated_observation(prepared, status=status, summary=f"exit {status}")
+        timed = replace(
+            untimed, started_at="2026-12-17T10:00:00.000000Z", duration_seconds=12.5
+        )
+        assert observation_error(timed, expected=prepared) == observation_error(
+            untimed, expected=prepared
+        )
+        assert evidence.evidence_verdict((timed,), ()) == evidence.evidence_verdict(
+            (untimed,), ()
+        )
+        assert evidence.observed_evidence_outcome(
+            (timed,), (), planned_command_count=1
+        ) == evidence.observed_evidence_outcome((untimed,), (), planned_command_count=1)
 
 
 def git(repository: Path, *args: str) -> str:

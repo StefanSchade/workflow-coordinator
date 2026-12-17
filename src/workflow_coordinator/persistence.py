@@ -41,6 +41,8 @@ from .serialization import (
     execution_evidence_from_json,
     execution_evidence_to_json,
     load_run,
+    observation_timing,
+    omit_absent_observation_timing,
     run_to_json,
 )
 from .model import WorkflowProfile, record_hop
@@ -49,10 +51,14 @@ Replace = Callable[[str, str], None]
 
 
 def observation_to_data(observation: Observation) -> dict[str, Any]:
-    """Project the exact bounded A2 attempt record without stream bodies."""
+    """Project the exact bounded A2 attempt record without stream bodies.
+
+    The optional timing pair (``started_at``, ``duration_seconds``) is written
+    only when present, so an Observation without it projects to exactly the
+    bytes it always did."""
 
     fingerprint = observation.stat_fingerprint
-    return {
+    return omit_absent_observation_timing({
         "provider": observation.provider,
         "status": observation.status,
         "command_name": observation.command_name,
@@ -94,7 +100,9 @@ def observation_to_data(observation: Observation) -> dict[str, Any]:
                 "stderr_tail_truncated": observation.untrusted_diagnostic.stderr_tail_truncated,
             }
         ),
-    }
+        "started_at": observation.started_at,
+        "duration_seconds": observation.duration_seconds,
+    })
 
 
 def observation_from_data(data: Mapping[str, Any]) -> Observation:
@@ -132,6 +140,12 @@ def observation_from_data(data: Mapping[str, Any]) -> Observation:
     command = required("command")
     if isinstance(command, (str, bytes)) or not isinstance(command, (list, tuple)):
         raise ValueError("persisted Observation has a malformed command")
+    # Absent-tolerant: a record written before the timing pair existed has
+    # neither key and reads back with neither fact.
+    started_at, duration_seconds = observation_timing(
+        data.get("started_at"), data.get("duration_seconds"),
+        context="persisted Observation",
+    )
     return Observation(
         provider=str(required("provider")),
         status=str(required("status")),
@@ -186,6 +200,8 @@ def observation_from_data(data: Mapping[str, Any]) -> Observation:
                 stderr_tail_truncated=bool(capture["stderr_tail_truncated"]),
             )
         ),
+        started_at=started_at,
+        duration_seconds=duration_seconds,
     )
 
 
