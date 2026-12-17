@@ -111,6 +111,12 @@ def test_atomic_noop_and_failure(tree):
     assert output.read_bytes() == b"new"
 
 
+def test_limit_is_two_mebibytes():
+    assert catalog.LIMIT == 2 * 1024 * 1024
+    with pytest.raises(ValueError, match=r"catalog is \d+ bytes; limit is 2097152"):
+        catalog.encode([{"x": "a" * (2 * 1024 * 1024)}])
+
+
 def test_missing_stale_live_and_check(tree, capsys):
     assert catalog.main(["query", "--id", "WI-HEADER-2"]) == 2
     assert "generate" in capsys.readouterr().err
