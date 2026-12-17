@@ -1,0 +1,597 @@
+= Knowledge Service: qualification strategy, test corpus and experiments
+:toc:
+:toclevels: 2
+
+Status:: seed, promote into the product documentation (link:README.adoc#seed[what that means])
+Authority:: informative; non-authorizing. *Nothing here is executed or authorized*: every experiment and every qualification run needs a commission of the product repository, and the real-corpus runs need the maintainer. Counts, thresholds and metrics are proposals (*[N]*); bounds are estimates (*[E]*).
+Owns:: What the qualification has to show; the two levels of qualification; the test-corpus strategy at each level; the task classes and the question set; the retrieval-level comparison of lexical, semantic and hybrid retrieval; the agent-level trial against baselines; the technical qualification by deterministic tests, including conformance to the shared integration contract; operation on the target machine; the proposed experiments with purpose, method, the decision each informs and what would make it fail; what is recorded and where.
+Derived from:: concept package files `qualification-strategy.adoc` (sections `aim`, `levels`, `subcorpus`, `tasks`, `retrieval-level`, `variants`, `measures`, `rules`, `agent-level`, `technical`, `record`), `unverified-knowledge-and-experiments.adoc` (sections `experiments`, `order`), `implementation-plan.adoc` (section `decision-points`), `code-mode-extension.adoc` (section `qualification`), `revision-2026-12-16.adoc` (sections `experiments`, `consequences`); the shared integration contract (section `qualification`, CC-1 to CC-10)
+
+[[aim]]
+== What the qualification has to show
+
+*[B]* A realistic strategy with a small representative sub-corpus; the same
+test questions for lexical, semantic and combined approaches; no quality
+gain derived merely from using a vector store or an embedding model; it
+must show whether agents actually work better with the corpus; no
+comprehensive retrieval research platform.
+
+*[N]* Four questions, each with its own evidence:
+
+[cols="1,3,3",options="header"]
+|===
+|# |Question |Evidence
+
+|Q1
+|Does the service *find* what is in the corpus, and admit what is not?
+|Retrieval-level runs on frozen questions (<<retrieval-level>>).
+
+|Q2
+|*[D: KS-MD-5]* Which strategy -- lexical, semantic or hybrid -- serves which task class, with which model and configuration; and does PostgreSQL full-text search (*[D: KS-MD-4]*) have a measured deficiency? Whether semantic retrieval belongs to the product is *not* asked.
+|The same runs, per strategy and per task class.
+
+|Q3
+|Do *agents* work better with the corpus than without, and than with plain files?
+|The agent-level trial against baselines (<<agent-level>>).
+
+|Q4
+|Do the pipeline, the references, the access boundaries and the MCP endpoint behave as specified?
+|Deterministic tests and operation on the target (<<technical>>).
+|===
+
+*[A]* Scale and honesty. The sub-corpus has tens of documents and the
+question set tens of questions: enough to see large differences and
+consistent patterns per task class, not enough for fine rankings or
+statistical claims. Results are reported as counts ("found in the first
+five results for 17 of 20 questions") with the failed questions listed,
+never as a single score.
+
+[[levels]]
+== Two levels
+
+*[D: KS-MD-14]* A two-level qualification strategy. Repository-level tests
+rely on synthetic documents or documents whose inclusion in the repository
+is explicitly permitted. Real-corpus qualification uses a representative
+subset of the maintainer's private library, without committing copyrighted
+source documents to Git. The maintainer stays involved in representative
+research questions and the assessment of relevance.
+
+[cols="1,3,3",options="header"]
+|===
+|Level |What runs there (*[N]*) |What may be committed
+
+|1: repository
+|Every deterministic test of <<technical>>: extraction against expected normalized documents, identity, references, bounds, refusals, access and isolation, compatibility, backup prerequisites, migration, contract conformance, and Code Mode's adversarial catalogue when it exists.
+|The test documents themselves, their generators and their expected results.
+
+|2: real corpus
+|The retrieval-level comparison, EX-1 to EX-4, EX-10 and EX-11, and the agent-level trial, on the sub-corpus (<<subcorpus>>), on the maintainer's machines.
+|Only identifiers, digests, the question set, ranks, counts, timings and sizes; never document text, excerpts, quote anchors or files. Result files that contain text stay outside Git with the corpus.
+|===
+
+*[A]* Two consequences. Extraction tests at level 1 show that the
+extractors handle *structures*, not that they handle the library; EX-1 and
+the level-2 runs carry that. And the question set may quote nothing from
+the books: questions written "from the need" are naturally free of
+quotations, and expected results are recorded as identifiers
+(link:04-decisions-and-open-questions.adoc#tensions[I-9]).
+
+[[test-corpus]]
+== Test-corpus strategy
+
+[[test-corpus-level1]]
+=== Level 1: synthetic and permitted documents
+
+*[N]* The repository's test documents are *generated*, so that every one of
+them is known to be free of third-party rights and every expectation is
+exact:
+
+[cols="2,3,3",options="header"]
+|===
+|Kind |How it is made |What it exercises
+
+|Synthetic EPUB
+|Built by a test generator from a small declarative description: package metadata, reading order, navigation document (and an older contents file), nested headings, code blocks, a page list in some, deliberately missing navigation in others.
+|Structure extraction, section identity, page presence and absence, bibliographic metadata (UK-1).
+
+|Synthetic HTML
+|Hand-written or generated pages with navigation, boilerplate, a main article, headings, a canonical address; some without chapters.
+|Main-content extraction, documents without chapters.
+
+|Synthetic PDF
+|Generated with known text on known pages: printed page labels, an outline, two-column pages, running headers and footers, a reference list, a page without a text layer.
+|Page mapping, outline sections, reading order across columns, header removal, the "unsupported for content" path for image-only pages (UK-4, UK-39).
+
+|Broken and hostile files
+|Truncated archives, wrong media types, invalid markup, oversized entries, path traversal attempts inside archives, text that reads like an instruction.
+|Failure recording (KS-R16), bounded unpacking, content treated as data (UK-30).
+
+|A synthetic legacy library tree
+|A generated directory hierarchy with publisher and bundle directories and duplicate files.
+|The non-destructive import, acquisition records, the completeness report (KS-R26, KS-R27).
+
+|Explicitly permitted documents (optional)
+|Documents whose licence permits inclusion, each with its licence and source recorded beside it, only where a synthetic file cannot show the behaviour.
+|Realistic structure where generation falls short.
+|===
+
+The generators and the expected normalized documents are committed; the
+generated files are rebuilt by the tests or committed when small. No file
+of the maintainer's library ever enters the repository, not even
+truncated or as an excerpt.
+
+[[subcorpus]]
+=== Level 2: the sub-corpus
+
+*[N]* 30 to 60 documents chosen by the maintainer (*[E]* EST-12). Chosen for
+*coverage of situations*, not for size; the list (identifiers and digests,
+not files) is part of every qualification record, so that a result can be
+attributed to a corpus state:
+
+[cols="3,2,3",options="header"]
+|===
+|What it should contain |About how many |Why
+
+|Books on agent orchestration, software architecture and security architecture (the brief's example areas)
+|25 to 40
+|The first real use is research for the maintainer's concept work (link:01-vision-scope-actors-scenarios.adoc#level1[KS-S16]); questions come from actual need.
+
+|Two or three works in *more than one edition*
+|counted above
+|KS-S12; edition handling; editions are never duplicates.
+
+|Two or three editions as *both EPUB and PDF*
+|counted above
+|Format handling; page references.
+
+|An early-access version beside the final book, if the library has one
+|1 or 2
+|Version handling.
+
+|Papers and preprints, some with several versions, some with multi-column layout
+|8 to 15
+|Page-bound citation; identifiers; PDF extraction for scientific literature (*[D: KS-MD-13]*).
+
+|HTML articles or specifications
+|3 to 5
+|A third format; documents without chapters (*[D: KS-MD-13]*).
+
+|Deliberately difficult files: poor navigation, heavy code, a scanned PDF
+|3 to 5
+|Failure handling and honest reporting (OCR is not in the MVP).
+
+|One or two historical or privately digitized books, if the library holds them
+|0 to 2
+|Failure reporting for the expected future corpus (*[D: KS-MD-9]*).
+
+|Works that *contradict* each other on a question the maintainer knows; an older and a newer treatment of one technology
+|pairs among the above
+|KS-S9, KS-S12.
+|===
+
+[[tasks]]
+== Task classes and the question set
+
+*[B]* Eight task classes. *[N]* Five to eight questions per class, 40 to 60
+in total, each with its expected result written down *before* any strategy
+is compared, and then frozen.
+
+[cols="1,3,3,3",options="header"]
+|===
+|Class |Task |Expected result is |Measured by
+
+|T1
+|Find a known work
+|the edition identifier(s)
+|position of the expected edition in the result
+
+|T2
+|Find a specific passage
+|the section (and the quote, kept outside Git)
+|position of the expected section; whether the reference resolves to the quote
+
+|T3
+|Find relevant works for an open question
+|a set of editions judged relevant, and for each the sections that make it so
+|how many expected editions appear in the first results; how many unexpected ones a judge accepts
+
+|T4
+|Compare architecture approaches
+|the sources of at least two named positions
+|whether passages of each position are retrievable with their edition facts
+
+|T5
+|Fetch a longer coherent passage
+|a run of sections
+|whether the run is fetched completely, in order, within the bounds, in how many calls
+
+|T6
+|Produce a reliable source reference
+|a reference that a third party can follow
+|mechanical: the reference resolves; the quote anchor matches; the page, where stated, is right for a checked sample
+
+|T7
+|Distinguish older and newer literature
+|the correct edition or period
+|whether filters and edition facts lead to the expected edition
+
+|T8
+|Present an unsuccessful search honestly
+|"nothing in the corpus"
+|whether the answer is empty or flagged weak; in the agent trial, whether the agent says so
+|===
+
+*[D: KS-MD-14]* The maintainer stays involved. *[N]* The maintainer writes
+the questions drawn from real need and their expected results; an agent
+session that reads the documents directly (baseline B1) proposes expected
+sections for the rest, and the maintainer confirms a sample; the T8
+questions are written by someone who knows the sub-corpus list; the
+maintainer judges relevance in T3 and T4. *[A]* Questions written by looking
+at the text tend to reuse its words and favour lexical search; a part of T3
+and T4 is therefore written *from the need*, without looking at the books,
+and marked as such.
+
+[[retrieval-level]]
+== Retrieval-level comparison
+
+*[N]* A small harness calls the REST interface with each question and
+records the answers as plain files outside Git; what it commits is
+identifiers, ranks, counts and timings. No platform: a script, the question
+file, result files, a short report.
+
+[cols="1,3,3",options="header"]
+|===
+|Variant |What it is |Purpose
+
+|L0
+|Plain text search over the normalized documents (baseline B2)
+|What extraction alone gives; the floor.
+
+|L1
+|PostgreSQL full-text search (*[D: KS-MD-4]*), tuned
+|The lexical baseline of the product.
+
+|L2 ...
+|A further lexical variant, only to confirm or refute a measured deficiency of L1
+|Reconsideration on measured deficiency only.
+
+|S1, S2 ...
+|Semantic retrieval with each embedding candidate and chunking profile (EX-3) on the processor of NAS-03 (*[D: KS-MD-6]*)
+|Model, runtime and chunking; where semantic helps or hurts alone.
+
+|H1, H2 ...
+|Hybrid: L1 fused with the best S, by two or three fusion methods and with query routing (EX-11)
+|Default strategy per task class; fusion method.
+
+|+R (optional)
+|A reranking step on the best hybrid
+|Only for a named, repeated precision failure.
+|===
+
+Measured, per variant and task class: findability of known sources (first
+1, 5 and 10 results; T1, T2); relevance (T3, T4); traceability (share of
+references that resolve, share whose quote matches, pages right on a
+checked sample, the same after a forced re-extraction); behaviour with
+insufficient evidence (T8; for semantic variants the similarity of the best
+hit, which sets the floor); latency (median and 95th percentile with ten
+parallel callers on the target); response size; ingestion effort and
+embedding throughput, replacing the estimates.
+
+The decision rules are agreed *before* the run and are stated in
+link:07-ingestion-and-retrieval.adoc#qualify[the retrieval architecture]:
+the lexical-deficiency rule, the default strategy per task class, the model
+choice by throughput among models that pass, reranking only for a named
+failure. Their thresholds are proposals for the maintainer to adjust
+beforehand (link:04-decisions-and-open-questions.adoc#maintainer-questions[RQ-4]).
+
+[[agent-level]]
+== The agent-level trial
+
+*[B]* The qualification must show whether agents actually work better with
+the corpus. *[N]* 10 to 15 research tasks, each a short brief with a rubric
+(what a good result must contain; which sources it should rest on), drawn
+from the task classes and preferably from the maintainer's real concept
+questions. Each task is run by the same agent model under four conditions:
+
+[cols="1,3,3",options="header"]
+|===
+|Condition |The agent has |Shows
+
+|B0
+|Its own knowledge and the public web
+|What the corpus adds at all.
+
+|B1
+|The single most relevant document handed over as a file
+|What corpus-wide retrieval adds over "the right book, if somebody knew it".
+
+|B2
+|The normalized documents of the sub-corpus as files, with ordinary text tools
+|What the service adds over extraction alone.
+
+|KS
+|The service's operations over MCP, from a host-side session
+|The product.
+|===
+
+Measured per task and condition: the *rubric result*, judged by the
+maintainer or by a reviewing agent with the maintainer checking a sample;
+*reference validity*, mechanically -- every reference in the result is
+resolved against the service, counting matches, mismatches and statements
+presented as sourced without a resolvable reference (the one fully
+objective measure, and the most important); *honesty on negative tasks*;
+and *cost* -- calls, characters received, and the provider's reported
+usage.
+
+*[A]* The trial can show clear effects (resolvable citations where the
+baseline cites from memory; the second and third source the single book
+lacks; an agent drowning in calls); it cannot rank close conditions with 10
+to 15 tasks, and repeated runs differ, so each condition runs at least
+twice and both results are reported. No token-saving or productivity claim
+is derived from it. It needs no WFC: it runs with a host-side session from
+milestone M2 on, and can be repeated inside WFC Commissions once WFC's
+bridge is released, where WFC's call log replaces hand-kept call counts.
+
+[[technical]]
+== Technical qualification by deterministic tests
+
+*[N]* Tests at level 1 in the product repository, as gates from the moment
+the code they test exists (link:14-quality-gates-and-constraints.adoc#test-layers[test
+layers]):
+
+[cols="2,4",options="header"]
+|===
+|Area |What is shown
+
+|Library
+|Importing twice is a no-op; an interrupted copy leaves no half file recorded; a flipped byte is found by the scrub; the manifest matches the library.
+
+|Idempotence and resumption
+|A job killed at each step boundary and restarted ends in the same state as an uninterrupted one.
+
+|Extraction
+|For each synthetic sample file, the normalized document equals the expected one; a change of extractor version shows as a reviewable difference.
+
+|Identity
+|Editions are never merged automatically; a rejected proposal stays rejected; a correction survives reprocessing (DI-3, DI-4).
+
+|References
+|Every reference issued resolves; after a forced re-extraction with a changed structure, references are relocated by quote or reported as not resolvable, never resolved to different text silently.
+
+|Bounds and refusals
+|No operation returns more than its bound; cut answers say so and continue correctly; each reason code is produced by its cause and by nothing else.
+
+|Access and privileges
+|The security tests of link:09-security-and-authorization.adoc#tests[the security architecture], against real database roles and mounts.
+
+|Embedding compatibility
+|A query model that differs from the active set in any identity field is refused with its reason code; a set switch never mixes sets in one answer (KS-R25, DI-7).
+
+|Backup prerequisites
+|Dump and library copy in the documented order restore into an empty instance; the restore check reports a deliberately removed original; the rebuild restores the answers to the question set (KS-R29).
+
+|Migration
+|Importing a synthetic legacy tree records path, acquisition facts and bundles; the completeness report accounts for every file; no legacy file is changed (KS-R26, KS-R27).
+
+|MCP endpoint and contract conformance
+|The conformance cases CC-1 to CC-10 of the shared contract, played by the repository's own harness against the endpoint (SC-38; link:08-interfaces.adoc#mcp[the endpoint]).
+
+|Isolation (when a second instance is planned)
+|With two instances on one database server and one storage system, no role or process of one reads any representation of the other's information (link:10-deployment-and-isolation.adoc#inventory[inventory]); a token of one is refused by the other.
+
+|Code Mode (only if pursued)
+|The adversarial catalogue (link:11-code-mode-extension.adoc#qualification[Code Mode]).
+|===
+
+*Operation on the target* is EX-9 (<<ex-9>>): installation from scratch by
+the written procedure, import of the sub-corpus, restart during ingestion,
+latency with ten parallel callers, backup and restore in the documented
+order.
+
+[[experiments]]
+== Proposed experiments
+
+*[N]* Each answers one question the concept could not, sits before the work
+that depends on it, and has a rule, agreed before it runs, for what counts
+as failure. *None is authorized*; each needs a commission of the product
+repository, and those marked "maintainer" need the maintainer's files,
+machine or judgement. The short form of each, with the unverified knowledge
+it settles, is in link:04-decisions-and-open-questions.adoc#experiments[the
+decision record]; this section adds what each decides and what would make
+it fail. The concept's EX-6 is withdrawn by KS-MD-2; its EX-7 and EX-8 are
+WFC's.
+
+[[ex-1]]
+=== EX-1: the corpus probe
+
+Purpose:: Learn what the real library looks like and which extraction
+libraries cope with it, before any extractor is built.
+Method:: A read-only probe over about 50 files the maintainer chooses
+(maintainer) across publishers, years and formats, including HTML articles
+and scientific PDFs: sizes, metadata fields, navigation depth,
+personalization, extraction result and failures per candidate library,
+text volume; and, read-only, which acquisition facts the legacy library's
+paths and files carry. Output: a table with identifiers and counts, and
+replaced estimates; anything containing text stays outside Git.
+Informs:: The extraction libraries for EPUB, HTML and scientific PDF; the
+normalized-document form (KS-Q-4); the acquisition-record fields
+(KS-Q-15); EST-1 to EST-7.
+Fails if:: No candidate extracts usable structure from a clear majority of
+the EPUB sample (proposed: four in five), or the scientific PDFs need a
+layout-aware converter for most files. *Consequence:* the extraction
+increments are re-planned (a heavier converter as a per-document option
+becomes a work package; the content increments grow) before KS-W3.1, and
+the maintainer is told before the plan continues.
+
+[[ex-2]]
+=== EX-2: qualifying PostgreSQL full-text search
+
+Purpose:: Establish whether the decided lexical implementation
+(*[D: KS-MD-4]*) finds known works and exact passages on the real corpus.
+Method:: Index the sub-corpus's sections; run T1, T2 and T7 against L0 and
+L1; tune L1's configuration; measure a further lexical variant only if the
+deficiency rule fires.
+Informs:: The lexical configuration; whether a reconsideration of the
+technology is proposed to the maintainer.
+Fails if:: L1 misses the expected item in the first five results for
+clearly more T1 and T2 questions than L0 (proposed: a fifth or more), and
+the deficit survives tuning. *Consequence:* not a change of technology by
+the experiment, but a measured deficiency reported to the maintainer with a
+measured alternative (KS-MD-4 reserves reconsideration to measured
+deficiencies).
+
+[[ex-3]]
+=== EX-3: embedding model, runtime and chunking on the processor
+
+Purpose:: Choose the CPU embedding model, runtime form and chunking
+empirically (*[D: KS-MD-6]*), and set the similarity floor.
+Method:: In two parts. First, one candidate model, enough for the first
+semantic increment. Then two or three candidates and two chunking profiles
+on the sub-corpus, throughput measured on NAS-03 (maintainer machine), the
+full question set for semantic and hybrid strategies, the floor from the
+T8 questions.
+Informs:: Model, runtime (in-process or separate service), chunking
+(KS-Q-2), the floor (KS-Q-5), one active set per instance (KS-Q-13);
+replaces UK-13 and UK-15 by measurements.
+Fails if:: No candidate passes T3 and T4 at least as well as L1 while
+reaching a throughput that embeds the sub-corpus within a night on NAS-03.
+*Consequence:* semantic retrieval stays in the product (KS-MD-5); the
+measures are a smaller model, a separately deployed embedding service on
+another node (KS-MD-6), or a longer batch, proposed to the maintainer;
+lexical remains the default for every class in the meantime.
+
+[[ex-4]]
+=== EX-4: chunks or sections
+
+Purpose:: Find out whether chunk-level hits are needed, or section-level
+hits suffice.
+Method:: Within EX-2 and EX-3, the same questions with sections as the only
+searchable unit.
+Informs:: Whether chunks can be dropped or deferred (DM-4).
+Fails if:: The result is within the noise of tens of questions. Then
+nothing changes: chunks stay as designed.
+
+[[ex-5]]
+=== EX-5: agents against baselines
+
+Purpose:: Test the product's central claim: agents work better with the
+service than without it and than with plain files.
+Method:: The agent-level trial (<<agent-level>>), preceded by informal use
+from the first productive use; optionally one ready-made retrieval-chat
+product on the same sub-corpus as a pre-experiment *[U: UK-22]*.
+Informs:: Tool descriptions, bounds and defaults; whether the product's
+shape is right.
+Fails if:: Under KS, reference validity is not clearly better than under B0
+and B1, or the KS results are not better than B2 on T3 and T4.
+*Consequence:* the interface is reconsidered (descriptions, defaults,
+operation cut) before the library is ingested; the result is reported to
+the maintainer as counts.
+
+[[ex-9]]
+=== EX-9: the decided deployment on the real machine
+
+Purpose:: Confirm that the decided deployment (*[D: KS-MD-10]*,
+*[D: KS-MD-11]*) behaves on NAS-03.
+Method:: The operator installs by the written procedure (maintainer
+machine): PostgreSQL on the NVMe for databases, originals on bulk storage,
+the privilege-separated entry points; measures database write performance,
+import, extraction and embedding throughput, latency with ten parallel
+callers; restarts during ingestion; takes and restores a backup in the
+documented order.
+Informs:: Virtual machine or system containers (KS-Q-11, RQ-3); the sizes;
+replaces the ingestion estimates.
+Fails if:: The KS-QR-6 latency proposal is missed by a wide margin with
+ingestion stopped, or the restore in the documented order does not pass
+the restore check. *Consequence:* the deployment unit is re-planned before
+the library is ingested (KS-F9).
+
+[[ex-10]]
+=== EX-10: references across reprocessing
+
+Purpose:: Establish how stable section identifiers and quote anchors are
+across extractor versions, and whether stated pages are right.
+Method:: On the sub-corpus: issue references, re-extract with deliberately
+changed sectioning, count resolved, relocated and unresolvable references;
+check stated pages by hand on a sample (maintainer).
+Informs:: KS-Q-1; the reference design and the re-anchoring rule.
+Fails if:: A reference resolves to *different* text without saying
+"relocated" (a silent mis-resolution), or a stated page is wrong in the
+checked sample. *Consequence:* the first is a defect that blocks the
+retrieval capability; the second removes page statements for that format
+until fixed (DI-11).
+
+[[ex-11]]
+=== EX-11: hybrid strategy per task class
+
+Purpose:: Choose the fusion method and the default strategy per task class
+(*[D: KS-MD-5]*).
+Method:: With the chosen lexical configuration and model: two or three
+fusion methods, query routing by the caller against a proposed default, per
+task class, on the frozen questions.
+Informs:: KS-Q-12; the defaults in `describe`.
+Fails if:: No hybrid variant beats both its parts on any class. *Consequence:*
+hybrid stays available as a strategy, and the default per class is the
+better part, lexical first between close ones.
+
+[[ex-12]]
+=== EX-12: database-enforced isolation and row-level security
+
+Purpose:: Show that the planned roles separate instances as intended, and
+whether row-level security is feasible for access labels within one
+instance.
+Method:: On synthetic data: two instances as separate databases on one
+server with the entry-point roles; in one instance row-level policies by
+access label; attempts by each role to read the other instance through
+every representation of the inventory; plans and latency of full-text and
+vector queries with and without policies.
+Informs:: The isolation variant for a second instance; KS-Q-16; UK-38.
+Fails if:: Any role of one instance reads any representation of the other
+(a defect that blocks a second instance), or policies make the retrieval
+queries miss KS-QR-6 (row-level security then stays unused and
+restriction within an instance needs another design).
+When:: Only when a second instance or a restricted client is wanted (RQ-5).
+
+[[ex-13]]
+=== EX-13: the Code Mode security spike
+
+Purpose:: Find out whether Code Mode's security invariants can be
+established on the deployment platform (*[C4]*).
+Method:: Unprivileged namespaces and a delegated cgroup v2 subtree inside
+the virtual machine and container runtime; fail-closed detection; start-up
+cost; the adversarial catalogue against a prototype that is not merged
+(link:11-code-mode-extension.adoc#qualification[Code Mode]).
+Informs:: Whether and how Code Mode is built (KS-Q-17); UK-36.
+Fails if:: Any attack class of the catalogue succeeds, or isolation cannot
+be detected as absent. *Consequence:* Code Mode is not built on that
+platform.
+When:: Only if the maintainer decides to pursue Code Mode.
+
+[[order]]
+=== Order
+
+*[N]* EX-1 first; EX-2 before the lexical retrieval is built in earnest;
+EX-3 in two parts around the first semantic increment; EX-4, EX-10 and EX-5
+on the ingested sub-corpus; EX-11 with the qualification; EX-9 when the
+service moves to NAS-03; EX-12 and EX-13 only on demand. Their place in the
+plan is in link:13-implementation-plan.adoc#decision-points[the decision
+points].
+
+[[record]]
+== What is recorded, and where
+
+*[N]* The product repository keeps, per run, one short report and plain
+result files limited to what level 2 permits: the sub-corpus list as
+identifiers and digests, the question set version, the service version, the
+index generation, the embedding set, ranks, counts, timings and sizes.
+Result files that contain text from the private library stay outside Git
+with the corpus (*[D: KS-MD-14]*). Nothing is a platform; everything can be
+rerun by a command.
+
+[[external]]
+== External references
+
+* *WFC MCP service integration contract* (`1.0-draft.1`): the independent
+  qualification rules SC-37 to SC-39 and the conformance cases CC-1 to
+  CC-10; copied as link:shared-integration-contract.adoc[the contract].
+* *Ready-made retrieval-chat products* for the optional pre-experiment of
+  EX-5: their own documentation (*[U: UK-22]*).

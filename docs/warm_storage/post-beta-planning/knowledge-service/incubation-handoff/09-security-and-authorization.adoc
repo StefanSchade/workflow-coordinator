@@ -1,0 +1,328 @@
+= Knowledge Service: authentication, authorization and security architecture
+:toc:
+:toclevels: 2
+
+Status:: seed, promote into the product documentation (link:README.adoc#seed[what that means])
+Authority:: informative; non-authorizing. The maintainer's decision KS-MD-24 and the commission's direction *[C3]* are marked; class names, role names, token storage, session handling and every setting are proposals (*[N]*), subject to qualification. What is said about PostgreSQL's privilege system is unverified knowledge (*[U: UK-38]*).
+Owns:: The security architecture of one instance: the three layers of authority and their owners; static tokens and the permission classes; the one authorization point; privilege separation of the entry points; ingestion and administration separate from retrieval; the trusted ingress and untrusted content; web sessions; secrets; logs and error handling that do not leak protected content; what the MVP deliberately does not have; the security tests. The protection of information *across* instances is in link:10-deployment-and-isolation.adoc[deployment and isolation].
+Derived from:: concept package files `deployment-and-isolation.adoc` (sections `standing`, `authority`, `privileges`, `db-identities`, `access-policy`, `configuration`), `service-interfaces.adoc` (sections `layer`, `operations-rules`, `access`), `reference-architecture.adoc` (sections `operations-security`, `network`), `domain-model.adoc` (section `collections-access`), `revision-2026-12-16.adoc` (sections `decisions` KS-MD-24, `classification`); the shared integration contract (rules SC-12 to SC-18)
+
+[[decided]]
+== What is decided
+
+*[D: KS-MD-24]* Static tokens and explicit permission classes in the MVP.
+Client authentication, application authorization and deployment-level
+authority are distinguished. Independently configured deployments have
+distinct database identities and resource policies. No general-purpose user
+management and no enterprise identity integration in the MVP. (Option (a),
+chosen: static tokens with the classes read, download, ingestion and
+administration; agents get read only; no whole-file download through the
+agent interface.)
+
+*[D: KS-MD-2]* Clearly defined trusted ingress; strict boundary
+validation; explicit authorization boundaries.
+
+*[C3]* Ingestion and administration privileges separate from retrieval;
+retrieval without direct access to original files where the function does
+not need it; deployment-dependent resource limits and access policies
+configurable; database-enforced restrictions.
+
+Everything below that says *how* is a proposal (*[N]*).
+
+[[layers]]
+== Three layers of authority
+
+*[N]* Each layer has its own owner and mechanism, and none substitutes for
+another:
+
+[cols="2,3,4,2",options="header"]
+|===
+|Layer |Question it answers |Mechanism in the MVP |Owner
+
+|Client authentication
+|Who is calling?
+|A static bearer token per client, presented with each request; the instance maps it to a named client (<<tokens>>).
+|The operator of the instance
+
+|Application authorization
+|May this client perform this operation on this data?
+|The token's permission classes (<<classes>>) and the instance's access policy (link:10-deployment-and-isolation.adoc#access-policy[access policies]), checked at one point for every operation, whichever adapter received it (<<authorization-point>>).
+|The application, configured by the operator
+
+|Deployment-level authority
+|What can this *process* reach at all?
+|The database role the process connects as; the directories mounted into it and their permissions; its network exposure; its resource limits (<<entry-point-privileges>>). Fixed by the deployment, never by a request.
+|The operator of the deployment
+|===
+
+The rule that keeps the layers independent: *an application check never
+widens what the deployment allows, and the deployment never relies on the
+application check alone for what matters most.* A retrieval process whose
+database role cannot read another instance's database cannot leak it, even
+if an application check is wrong; a token without the download class cannot
+fetch a file, even where the process could.
+
+*[A]* The shared integration contract states the same split from the
+consumer's side (SC-14): client authentication and application
+authorization are the service's, deployment-level authority is the service
+operator's, and the phase-level authorization of a WFC Hop is WFC's.
+Neither party enforces the other's layers.
+
+[[tokens]]
+== Client authentication: static tokens
+
+*[N]*
+
+* *Form.* A token is a random secret of sufficient length, issued by the
+  operator, presented as a bearer token in the HTTP authorization header
+  (the shared contract requires exactly this of a WFC client, SC-12).
+* *Storage.* The instance stores, per token, a name, its permission
+  classes, (later) the access labels it may see, and a *digest* of the
+  secret -- never the secret. The operator's token files live on the
+  machine, outside every repository and image.
+* *Check.* Comparison of digests in constant time; an unknown or missing
+  token and a token without any class the entry point serves are refused
+  with the HTTP statuses for missing authentication and insufficient
+  authorization (SC-17), before any operation runs.
+* *Rotation and revocation* are configuration changes: a new token is added,
+  clients move, the old one is removed; nothing else is needed.
+* *Scope.* A token belongs to exactly one instance and means nothing to
+  another (link:10-deployment-and-isolation.adoc#instances[instances]).
+* *Never echoed.* No token appears in a tool argument, a result, an error
+  text or a log line (SC-13). Logs carry the token *name*.
+
+*[A]* The MCP specification defines an authorization framework for remote
+servers *[U: UK-18]*; it is not needed for an instance with static tokens
+and is not part of the MVP; the shared contract does not use it either
+(SC-12). A later identity provider would replace this layer only and leave
+the other two unchanged.
+
+[[classes]]
+== Application authorization: permission classes
+
+*[D: KS-MD-24]* Four classes. *[N]* What each allows and which entry point
+accepts it:
+
+[cols="1,3,2,3",options="header"]
+|===
+|Class |Allows |Accepted by |Typical holder
+
+|`read`
+|The retrieval operations; catalogue reading; the status summary.
+|`retrieve`, `web`
+|Every agent token (host-side session, a WFC bridge); the maintainer's browser.
+
+|`download`
+|Fetching original files.
+|`web` only
+|The maintainer's browser; scripts on the maintainer's behalf. Never an agent token.
+
+|`ingestion`
+|Creating and cancelling jobs.
+|`web` only (the job is executed by `ingest`)
+|The maintainer; an ingestion script.
+
+|`administration`
+|Catalogue changes, proposal decisions, collections and classification schemes; the completeness report.
+|`web` only
+|The maintainer.
+
+|`program` (later, Code Mode only)
+|Running a program through `run_program` (link:11-code-mode-extension.adoc#surface[Code Mode]).
+|`retrieve`
+|Not issued until Code Mode is accepted for the instance; never implied by `read`.
+|===
+
+* An agent-facing token carries `read` only, as KS-MD-24's option (a)
+  says and the shared contract asks of a WFC client's token (SC-15).
+* `retrieve` refuses every class but `read` (and later `program`), so a
+  token with more classes, presented to it, gains nothing there.
+* *Access policies* (which clients see which part of an instance's
+  content) are separate from collections and profiles (*[D: KS-MD-9]*).
+  In the MVP the policy is the simplest true one: every `read` token sees
+  the private instance's whole content. The hook for a later restriction is
+  the access label on the edition
+  (link:05-domain-model.adoc#access-labels[access labels]); its enforcement
+  in the database is row-level security, a candidate after EX-12
+  (link:10-deployment-and-isolation.adoc#db-identities[database
+  identities]).
+
+[[authorization-point]]
+=== One authorization point per operation
+
+*[N]* Every application operation is authorized and bounded at one place,
+given the caller's *authorization context* -- the token name, its classes
+and (later) its access labels -- whichever adapter received the call:
+
+. The adapter authenticates the token (<<tokens>>) and validates the input
+  into typed values (<<ingress>>).
+. It calls the operation with the authorization context; the context is a
+  typed value the adapter constructs from the authenticated token and
+  nothing else -- never from request arguments.
+. The operation checks the class it needs and applies the access policy and
+  the bounds *before* it reads data; a refusal is a reason code
+  (link:08-interfaces.adoc#reason-codes[reason codes]).
+
+This is the property that lets a later Code Mode mediator call the same
+operations with the caller's context and no second authorization model
+(link:02-requirements.adoc#functional-revision[KS-R38];
+link:11-code-mode-extension.adoc#prerequisites[Code Mode prerequisites]).
+It is checked by an architecture test: no operation reachable from an
+adapter lacks the authorization step
+(link:14-quality-gates-and-constraints.adoc#constraints[constraints]).
+
+[[entry-point-privileges]]
+== Deployment-level authority: privilege separation
+
+*[C3]* Ingestion and administration privileges separate from retrieval;
+retrieval without original files. *[N]* The entry points and their database
+roles are tabled in link:06-reference-architecture.adoc#entry-points[the
+reference architecture]; the security consequences:
+
+[cols="2,4",options="header"]
+|===
+|Entry point |What it can reach, and what it cannot
+
+|`retrieve`
+|Read access to the published catalogue and derived data (sections, chunks, indexes, embedding sets) through views that omit original paths and acquisition records. *Cannot* write anything, read an original or the derived file store (no mount), read acquisition records, start a job, or reach another instance's database. A compromised `retrieve` discloses what the instance's `read` clients may read anyway, and nothing more.
+
+|`web`
+|Read as `retrieve`; write on curated metadata; insert job requests; the library read-only, only for download. *Cannot* write derived data or originals, or execute a job. Reachable on the internal network only, never from the public side of an exposed instance.
+
+|`ingest`
+|Write on extracted metadata, processing records and derived data; read curated metadata (for precedence); the library read-write, the import source read-only. *Cannot* change a manual correction. No published port.
+
+|`migrate` (a command)
+|Owns the instance's objects and creates its roles; used by nothing else and run only by the operator.
+|===
+
+* No application process is a superuser, owns objects, may create roles or
+  may bypass row-level policies *[U: UK-38]*.
+* Each role has a connection limit and a statement timeout of its own
+  *[U: UK-38]*, set per instance
+  (link:10-deployment-and-isolation.adoc#configuration[configuration]).
+* The separation is shown by tests against the real database roles and
+  mounts, not only the application (<<tests>>).
+
+[[ingress]]
+== Trusted ingress and untrusted content
+
+*[D: KS-MD-2]* *[N]* Everything that enters from outside is untrusted until
+an adapter has validated it into typed domain values; the inputs that cross
+a trust boundary and where each is validated are listed in
+link:05-domain-model.adoc#typed-ingress[the domain model]. For security
+in particular:
+
+* *Request arguments* are validated before any operation runs; identifiers
+  are typed and opaque; a free-text query is a parameter, never part of a
+  statement (no query text is ever concatenated into SQL).
+* *Original files* are hostile input: extraction runs only in `ingest`,
+  never in a process that serves clients, with bounded resources per file,
+  and a failing file is recorded, not fatal (KS-R16). Archive formats are
+  unpacked with bounds on size, entry count and paths.
+* *Document content is data*: returned in named fields, never interpreted;
+  tool descriptions say that results are quoted source material
+  *[U: UK-30]*.
+* *Answers of a separately deployed embedding service* are checked for
+  model identity, dimension and count before use (DI-7).
+* *Configuration, profile and token files* are validated at start; an
+  invalid one stops the start with a message that names the file and the
+  key, never a secret.
+
+[[web-session]]
+== The web interface
+
+*[N]* The private instance's `web` runs on the homelab network only. The
+maintainer authenticates once per browser with a token (or the homelab's
+existing reverse proxy authenticates in front of it); the browser then holds
+a session that carries the token's *authorization context*, not the token.
+State-changing forms are protected against cross-site request forgery. The
+download path is a plain HTTP response with range support, authorized by
+the `download` class. The page with token administration shows names and
+classes, never values. No user accounts, passwords or self-registration
+exist (*[D: KS-MD-24]*).
+
+[[secrets]]
+== Secrets
+
+*[N]* The secrets of an instance are its token secrets (held by clients;
+the instance holds digests), the database credentials of each role, and,
+later, credentials of an outbound delivery target. They live in files on
+the machine, readable only by the identity that needs them; none is in an
+image, a repository, a log, a dump of the curated data or an answer. A
+client's token is the client's to keep: WFC's bridge, for example, reads its
+token file on the host and never shows it to an agent (SC-13).
+
+[[logs-errors]]
+== Logs and error handling without protected content
+
+*[C3]* Logs and derived artifacts are representations of protected
+information. *[N]*:
+
+* *One structured line per request*: operation, token name, duration,
+  sizes, outcome and reason code, request identifier. Never passage text,
+  never a token, never an original path.
+* *Query texts* are logged off, bounded or as a digest, by an instance
+  setting; off by default in an exposed instance
+  (link:10-deployment-and-isolation.adoc#configuration[configuration]).
+* *Error messages to clients* are short and fixed per reason code; they
+  never contain stack traces, SQL, file paths, configuration values or text
+  of a document the caller may not see. "Not found" and "not visible" are
+  the same answer (link:08-interfaces.adoc#reason-codes[`not_found`]).
+* *Failure reasons of ingestion* (which can quote a file's content) are
+  bounded and stored with the processing record, visible to administration
+  only.
+* *Exports, dumps and manifests* are produced per instance, with the
+  protection of the most sensitive class they contain
+  (link:10-deployment-and-isolation.adoc#inventory[inventory]).
+
+[[absent]]
+== Deliberately absent in the MVP
+
+*[D: KS-MD-24]* No general-purpose user management, no enterprise identity
+integration. *[N]* Also absent: the MCP authorization framework, dynamic
+client registration, per-user accounts, OAuth flows, an own identity
+provider, an own reverse proxy (an existing one can sit in front), row-level
+security and access labels in use, Code Mode. Each is kept possible by the
+three layers and the one authorization point, not built.
+
+[[tests]]
+== Security tests at repository level
+
+*[N]* Deterministic tests on synthetic data (level 1,
+link:12-qualification-and-experiments.adoc#levels[qualification levels]),
+gates from the moment the code they test exists:
+
+[cols="2,4",options="header"]
+|===
+|Area |What is shown
+
+|Authentication
+|Missing, unknown and revoked tokens are refused with the right HTTP status; no token in any response or log line (CC-3).
+
+|Classes
+|A `read` token cannot download, ingest or administer; `retrieve` refuses every class but `read`.
+
+|Authorization point
+|Every operation reachable from an adapter performs the authorization step (architecture test); the authorization context cannot be set from request arguments.
+
+|Privileges
+|`retrieve` cannot write, cannot read an original or the derived store, cannot read acquisition records; `web` cannot write derived data; `ingest` cannot change a manual correction -- each against the real database roles and mounts (KS-R34, KS-R35).
+
+|Leakage
+|Error texts and log lines of a fixed set of failure cases contain no passage text, path, SQL or token.
+
+|Isolation
+|With two instances on one database server, no role or token of one reads any representation of the other's information (link:10-deployment-and-isolation.adoc#inventory[inventory]); added when a second instance is planned (EX-12).
+|===
+
+[[external]]
+== External references
+
+* *WFC MCP service integration contract* (`1.0-draft.1`, a proposal),
+  rules SC-12 to SC-18: copied as link:shared-integration-contract.adoc[the
+  contract].
+* *PostgreSQL documentation*, roles, privileges and row-level security:
+  \https://www.postgresql.org/docs/current/ (*[U: UK-38]*).
+* *Model Context Protocol specification*, authorization:
+  \https://modelcontextprotocol.io/specification (*[U: UK-18]*).

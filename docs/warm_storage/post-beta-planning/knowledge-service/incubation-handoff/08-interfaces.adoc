@@ -1,0 +1,575 @@
+= Knowledge Service: service interfaces and human interfaces
+:toc:
+:toclevels: 2
+
+Status:: seed, promote into the product documentation (link:README.adoc#seed[what that means])
+Authority:: informative; non-authorizing. Decided items are marked *[D]*; operation names, parameters, resource groups, reason codes, page kinds and limits are working proposals (*[N]*), not interface signatures. Where the service meets WFC's bridge, the rules are those of the shared integration contract, itself a draft (link:shared-integration-contract.adoc[contract]).
+Owns:: The interaction classes and the mechanism each uses; the one application layer behind every adapter; the agent's retrieval operations with their answer shape, bounds and refusals; the MCP endpoint and how it meets the shared integration contract; the REST interface; asynchronous ingestion jobs; the server-rendered human interface, its pages and flows; the command line; the stability rules of the interface.
+Derived from:: concept package files `service-interfaces.adoc` (sections `classes`, `layer`, `operations`, `operations-rules`, `agent-download`, `example`, `rest`, `jobs`, `web`, `cli`, `access`, `versioning`), `deployment-and-isolation.adoc` (sections `privileges`, `configuration`), `code-mode-extension.adoc` (section `surface`), `revision-2026-12-16.adoc` (section `interface-later-runs`); the shared integration contract `wfc-mcp-service-contract` `1.0-draft.1` (rules SC-1 to SC-36, conformance cases CC-1 to CC-10)
+
+[[overview]]
+== Decided, proposed, open
+
+[cols="2,3,3",options="header"]
+|===
+|Subject |Decided (*[D]*, *[C__n__]*) |Proposed (*[N]*), subject to qualification
+
+|Accesses
+|Two accesses of equal standing: a human web interface and an agent interface that includes MCP (*[B]*); a server-rendered web interface (KS-MD-12).
+|REST, MCP and web pages as thin adapters over one application layer (<<layer>>).
+
+|Agent operations
+|--
+|Eight read-only operations (<<operations>>); no whole-file download for agents (KS-MD-24, option (a)).
+
+|Retrieval strategies
+|Lexical, semantic and hybrid in the initial capability; lexical as baseline (KS-MD-5).
+|A `strategy` parameter; lexical always available; the default set by the qualification.
+
+|Entry points
+|Independently deployable runtime entry points for ingestion, retrieval and, where useful, the web interface (KS-MD-2).
+|MCP and REST retrieval in `retrieve`; pages, catalogue changes, jobs and downloads in `web` (link:06-reference-architecture.adoc#entry-points[entry points]).
+
+|Access control
+|Static tokens with explicit permission classes (KS-MD-24).
+|The four classes and which entry point accepts which (link:09-security-and-authorization.adoc#classes[security]).
+
+|Meeting WFC
+|The generic WFC bridge is WFC's; the service qualifies independently and is usable without WFC (KS-MD-1, KS-MD-15 to KS-MD-22, KS-MD-23).
+|Conformance to the shared integration contract, once a version of it is released (<<mcp>>).
+|===
+
+[[classes]]
+== Interaction classes and their mechanisms
+
+*[B]* The original brief asks to distinguish the kinds of interaction and to
+introduce no mechanism merely because large service architectures use it.
+
+[cols="2,2,3,3",options="header"]
+|===
+|Interaction |Caller |Mechanism (*[N]*) |Why this and nothing more
+
+|Interactive research
+|agent; later the web interface
+|Synchronous request and response; MCP tool call or REST request
+|Every operation is designed to answer in about a second (link:02-requirements.adoc#quality[KS-QR-6]); nothing needs to stream.
+
+|Retrieval of metadata and sections
+|agent, web interface, programs
+|Synchronous; paged
+|Bounded answers; a long section is fetched page by page.
+
+|Document download
+|human, programs
+|Plain HTTP download with range support, from `web`
+|A file transfer; not offered to agents (<<agent-download>>).
+
+|Starting a longer ingestion
+|operator
+|A request that creates a *job* and returns its identifier at once
+|Work of minutes to days must not hold a connection.
+
+|Status query
+|operator, web interface
+|Polling the job resource; the status page refreshes
+|A job changes state every few seconds at most; polling has no moving part.
+
+|Administration
+|operator
+|Synchronous REST and command line
+|Rare, small operations.
+|===
+
+[cols="2,4",options="header"]
+|===
+|Mechanism considered |Verdict (*[N]*)
+
+|REST over HTTP with JSON
+|Used: for the web pages' own needs, the command line and other programs.
+
+|MCP over HTTP
+|Used: the agent interface, as a thin projection of the same operations.
+
+|Asynchronous jobs with polling
+|Used for ingestion and index building, and only there.
+
+|Streaming responses, WebSockets, a message broker
+|Not used. No operation produces a long answer; no generated answer exists; the only queue is the job table.
+
+|Server-initiated MCP messages (notifications, sampling, elicitation), MCP resources and prompts *[U: UK-18]*
+|Not used. The service only answers tool calls; the shared contract's profile requires nothing more and forbids relying on more (SC-1, SC-3).
+|===
+
+*[A]* Ordinary synchronous research operations plus asynchronous ingestion
+jobs with simple status polling suffice for the MVP; no requirement was
+found that needs more.
+
+[[layer]]
+== One application layer, several adapters
+
+*[D: KS-MD-2]* Ports and adapters; explicit authorization boundaries; a
+clearly defined trusted ingress. *[N]* The retrieval, catalogue and
+ingestion modules expose their operations as ordinary typed functions. REST
+handlers, MCP tools, web pages and command-line commands are thin adapters
+over them:
+
+* each adapter validates its input into typed values -- this *is* the
+  trusted ingress (link:05-domain-model.adoc#typed-ingress[trusted ingress]);
+* it calls one application operation with the caller's *authorization
+  context*; authorization and bounds are applied at *one point per
+  operation*, whichever adapter received the call
+  (link:02-requirements.adoc#functional-revision[KS-R38];
+  link:09-security-and-authorization.adoc#authorization-point[the
+  authorization point]);
+* it renders the result.
+
+Consequences: a search added for agents is available to the web interface
+without backend work; limits, references and refusals are implemented once;
+the service is fully usable without WFC and without MCP; tests exercise the
+operations directly and each adapter thinly; and a later Code Mode mediator
+is one more adapter over the same functions
+(link:11-code-mode-extension.adoc#prerequisites[Code Mode prerequisites]).
+
+The projections are hosted by the entry points
+(link:06-reference-architecture.adoc#entry-points[entry points]): MCP and
+the REST retrieval resources by `retrieve`; the web pages, catalogue
+changes, job requests and downloads by `web`. The operations are the same
+functions in every entry point.
+
+[[operations]]
+== The agent's retrieval operations
+
+*[N]* Eight operations. The number is deliberately small: every tool
+definition occupies the agent's context in every session *[U: UK-33]*, and
+the shared contract bounds the tool surface (SC-23). The names follow a
+vocabulary agents already used successfully in WFC's own read-only
+retrieval tools *[O]*.
+
+[cols="2,3,3,2",options="header"]
+|===
+|Operation (working name) |Input |Output |Serves
+
+|`describe`
+|none
+|What the service holds: collections with counts, the metadata profile, document types, languages, available strategies and match kinds, the index generation, the active embedding set, the limits of every operation in force.
+|orientation; KS-S11 (knowing what was searchable)
+
+|`find_documents`
+|One or several query strings; filters (collection, type, period, language, publisher, classification, has-content); strategy; limit; continuation.
+|Ranked editions with bibliographic facts, formats, "newer edition exists", and the reasons for each match (title, table-of-contents entries, number of matching sections, match kinds).
+|KS-S5, KS-S6, KS-S12
+
+|`get_document`
+|Edition or work identifier.
+|Bibliographic record, external identifiers, other editions of the work, files and formats, collections, classifications, processing state. No original path, no acquisition record (link:10-deployment-and-isolation.adoc#inventory[inventory]).
+|KS-S5, KS-S12
+
+|`get_outline`
+|Edition or file identifier; optional subtree and depth.
+|The table of contents: section identifiers, printed numbers, titles, levels, lengths, page ranges where known.
+|KS-S5, KS-S8, KS-S13
+
+|`search_passages`
+|One or several query strings; the same filters; optionally one document or one subtree; strategy (lexical, semantic, hybrid); limit; continuation.
+|Hits grouped by document and section: excerpt, match kinds with a score each and a fused rank, section path, source reference.
+|KS-S6 to KS-S10
+
+|`read_section`
+|Section identifier; optional start position and length; optionally "with subsections".
+|The section's text as structured plain text (headings, paragraphs, code blocks marked), its reference, the neighbours' identifiers (previous, next, parent), and a continuation position if cut.
+|KS-S7, KS-S8, KS-S13
+
+|`expand_passage`
+|A hit's reference; how much before and after.
+|The text around the passage inside its section, with reference.
+|KS-S9, KS-S13
+
+|`resolve_reference`
+|A source reference as returned earlier (structured or compact text form).
+|The current text at that location; whether the quote anchor matches; the state resolved, relocated or not resolvable; the full citation for a human reader.
+|KS-S10, KS-S14
+|===
+
+*[D: KS-MD-5]* `find_documents` and `search_passages` offer lexical,
+semantic and hybrid retrieval from the initial capability on; lexical is
+always available as the baseline. *[N]* Until the qualification sets a
+default per kind of question
+(link:04-decisions-and-open-questions.adoc#ks-q-12[KS-Q-12]), the default
+strategy is lexical (link:07-ingestion-and-retrieval.adoc#strategies[strategies]).
+
+*[C4]* A later `run_program` operation (Code Mode) is not part of the MVP
+and leaves these eight unchanged
+(link:11-code-mode-extension.adoc#surface[Code Mode]).
+
+[[operations-rules]]
+=== Rules common to all operations
+
+*[N]*
+
+Answer shape::
+One JSON object with three parts: `provenance` (index generation, embedding
+set if a semantic or hybrid strategy contributed, extraction version where
+relevant; KS-R12), `truncated` (whether anything was cut, and how to
+continue), `data`. Over MCP the object is returned as the text of the tool
+result (SC-4); a structured form may accompany it.
+
+Bounds::
+Every answer has a hard size bound that is part of the operation's
+description and of `describe`. The default bounds stay below the answer cap
+a consuming bridge publishes -- the contract's draft proposes 32,000
+characters (SC-19) -- so that an answer is never cut a second time
+(link:02-requirements.adoc#quality[KS-QR-7]). Larger content is paged by the
+caller.
+
+Small by default::
+Search answers return short excerpts and references, not passages; reading
+is a separate, deliberate call. The default number of hits is small (about
+ten groups) and can be raised up to the bound.
+
+Continuations are self-contained::
+A continuation value carries everything needed to resume (it does not refer
+to state kept in an MCP session), so that a call answers the same in a new
+session (SC-5). It names the index generation it belongs to; after a
+generation change it is refused with a reason code instead of resuming
+against different data.
+
+Refusals::
+A refused or failed call returns a *stable reason code* and a short
+message (<<reason-codes>>). Codes are part of the interface; messages are
+not.
+
+Empty results::
+"No hits" is a successful answer with an empty list and the facts needed to
+judge it (which collections, strategies and match kinds were searched). It
+is never an error and never padded with weak neighbours (KS-S11). With
+semantic search, a hit below a documented similarity floor is omitted or
+flagged; the floor is set by the qualification
+(link:04-decisions-and-open-questions.adoc#ks-q-5[KS-Q-5]).
+
+Content is data::
+Passage text is returned in a clearly named field, and the tool
+descriptions state that it is quoted source material. The service cannot
+prevent a book from containing text that reads like an instruction
+*[U: UK-30]*; it makes the boundary explicit. Consumers treat all of it as
+untrusted data.
+
+No side effects::
+All eight operations are read-only. No agent-facing operation changes the
+catalogue, starts a job or reveals a file path.
+
+[[reason-codes]]
+=== Reason codes
+
+*[N]* The concept named working codes before the shared contract existed;
+the contract's draft lists common codes a service should use where they
+apply and lets it add its own (SC-24, SC-25). The proposal is to use the
+contract's codes where one fits and to keep the service's own codes only
+where the contract has none. A refused call is a tool result marked as an
+error whose text *begins* with the code and a colon (SC-24).
+
+[cols="2,2,4",options="header"]
+|===
+|Code |From |When
+
+|`invalid_arguments`
+|contract
+|Input fails validation at the adapter.
+
+|`not_found`
+|contract (the concept's `unknown_identifier`)
+|An identifier names nothing in this instance, or nothing the caller may see (the two are not distinguished, so that existence is not disclosed).
+
+|`permission_denied`
+|contract
+|The token lacks the permission class the operation needs.
+
+|`policy_refused`
+|contract
+|The instance's access policy or a deployment setting refuses the request (for example download switched off).
+
+|`rate_limited`
+|contract
+|A per-token or instance-wide rate limit is reached.
+
+|`limit_exceeded`
+|contract
+|A requested size or count exceeds the operation's bound.
+
+|`unavailable_dependency`
+|contract (part of the concept's `temporarily_unavailable`)
+|A part of the service is down, for example the database for one call. If the service as a whole cannot answer, it signals that by transport (SC-26), not by a tool result.
+
+|`incompatible`
+|contract
+|A continuation from an earlier index generation; a request in a form this version no longer accepts.
+
+|`semantic_unavailable`
+|service
+|A semantic or hybrid strategy was asked for and the embedding port cannot answer; lexical fallback only if the caller allowed it (link:07-ingestion-and-retrieval.adoc#query-flow[query flow]).
+
+|`embedding_incompatible`
+|service
+|The query model's identity differs from the active embedding set's (KS-R25; DI-7).
+
+|`not_resolvable`
+|service
+|`resolve_reference` cannot locate the passage, by identifier or by quote anchor.
+|===
+
+Missing or unknown tokens and tokens without any permission for the entry
+point are not tool errors: they are answered with the HTTP statuses for
+missing authentication and insufficient authorization (SC-17).
+
+[[agent-download]]
+=== Why agents get no download operation
+
+*[D: KS-MD-24]*, option (a): no whole-file download through the agent
+interface. *[N]* An agent can read any section through `read_section`.
+Handing whole files to agents would bypass the bounds, defeat the purpose of
+a consumer's call log and move licensed files into agent work areas;
+`retrieve` has no access to originals anyway
+(link:02-requirements.adoc#functional-revision[KS-R34]). Whole-file
+hand-over stays a deliberate human act (baseline B1,
+link:01-vision-scope-actors-scenarios.adoc#baselines[baselines]).
+
+[[example]]
+=== An illustrative sequence (KS-S8)
+
+. `find_documents` with the queries "saga pattern" and "long-running
+  transactions", filter type book: five editions, one with a chapter title
+  that matches.
+. `get_outline` of that edition, depth 2: the chapter and its eight
+  sections with lengths.
+. `read_section` of the chapter's introduction, then of two sections.
+. `search_passages` restricted to the same edition for "compensating
+  transaction": a hit in an earlier chapter.
+. `expand_passage` on that hit; the agent writes its summary with four
+  references.
+. Later, a reviewer calls `resolve_reference` on two of them.
+
+About ten calls, each answer a few kilobytes. *[A]* Whether agents actually
+work this way is a question of the agent-level trial
+(link:12-qualification-and-experiments.adoc#agent-level[qualification]).
+
+[[mcp]]
+== The MCP endpoint and the shared integration contract
+
+*[D: KS-MD-23]* Early productive use comes through host-side agent sessions
+that register the service's MCP endpoint directly. *[D: KS-MD-1]* The
+service qualifies independently and is usable without WFC. *[N]* The
+endpoint is built to the shared integration contract, so that the same
+endpoint later serves WFC's generic bridge unchanged
+(link:shared-integration-contract.adoc[contract], a draft):
+
+[cols="2,4",options="header"]
+|===
+|Contract rule |What the endpoint does (*[N]*)
+
+|Profile (SC-1 to SC-6)
+|MCP over HTTP, request and response; `initialize`, `ping`, `tools/list`, `tools/call`; tools only; text results; stateless calls; tool names in lower-case ASCII with `_`, which the working names already are.
+
+|Discovery and identity (SC-7 to SC-11)
+|No discovery mechanism. Reports a server name and version at initialization; the version changes with the tool surface or a tool's behaviour. Tool descriptions are plain, factual data.
+
+|Authentication (SC-12, SC-13, SC-17)
+|A static bearer token in the authorization header; never echoed; HTTP statuses for a missing or unknown token and for a token without permission (link:09-security-and-authorization.adoc#tokens[tokens]).
+
+|Least authority (SC-15, SC-16)
+|An agent-facing token carries `read` only. Restriction to part of an instance's data, when ever needed, is the scope of a token by access label, on the service side (link:05-domain-model.adoc#access-labels[access labels]).
+
+|Bounds (SC-19 to SC-23)
+|Default answer bounds below the published answer cap; every operation answers well within the default per-call time; a later `run_program` keeps its execution limit below the per-call time a client declares (SC-22).
+
+|Failures (SC-24 to SC-26)
+|Reason codes as in <<reason-codes>>; whole-service unavailability by transport.
+
+|Evidence (SC-27 to SC-29, optional)
+|May expose the compact text form of the source references of an answer as the contract's reference strings, and its own request identifier; both optional and only in the places the contract fixes before release.
+
+|Correlation (SC-30 to SC-32, optional)
+|Records a client-supplied correlation identifier beside its own request log entry; ignores it if correlation is not implemented; never refuses a call because of it.
+
+|Versions (SC-33 to SC-36)
+|States in its own documentation and release notes the contract versions it conforms to; reports its contract version at initialization once the place is fixed (CQ-3).
+
+|Qualification (SC-38, CC-1 to CC-10)
+|Its own conformance harness, which plays a client's requests, is a test of the repository (link:12-qualification-and-experiments.adoc#technical[technical qualification]); host-side sessions use the endpoint without WFC.
+|===
+
+*[A]* The contract is version `1.0-draft.1`; a party conforms only to a
+released version (link:shared-integration-contract.adoc#revisions-identification[revisions]).
+Until a version is released, the endpoint is built to the draft and the
+conformance harness follows it; the service's release notes then name the
+released version it conforms to. The bridge itself is not part of WFC
+release `v0.1.0b4` (link:15-wfc-consumer-bootstrap.adoc#release-limits[release
+limits]), so the first productive use is host-side.
+
+[[rest]]
+== The REST interface, coarsely
+
+*[N]* Resource groups, without paths or fields:
+
+[cols="2,4,2,2",options="header"]
+|===
+|Group |Content |Permission class |Served by
+
+|Retrieval
+|The eight operations above, one resource each.
+|read
+|`retrieve`
+
+|Catalogue (reading)
+|Collections, works, editions, files, classifications; listing with filters; single records; no original paths and acquisition records.
+|read
+|`retrieve`; `web` for its own pages
+
+|Files
+|Download of an original by file identifier.
+|download
+|`web` only
+
+|Catalogue changes
+|Corrections, work and edition assignment, proposal confirmation and rejection, classification assignment, collection maintenance.
+|administration
+|`web` only
+
+|Jobs
+|Create (import, process, re-index, build an embedding set, scrub, export, completeness report); read one; list; cancel.
+|ingestion
+|`web` only (the job is executed by `ingest`)
+
+|Status
+|Health and readiness; the status summary.
+|none for health and readiness; read for the summary
+|each entry point for itself
+|===
+
+A machine-readable description of the REST interface is generated from the
+code, so that agents developing against it and the web interface's tests
+have one source.
+
+[[jobs]]
+== Asynchronous ingestion jobs
+
+*[N]* A job has kind, parameters, requester (the token name), state
+(queued, running, succeeded, succeeded with failures, failed, cancelled),
+counters, the current step, times and a bounded list of the most recent
+failures with links to the affected documents. Creating a job returns at
+once; reading the job is the status query; cancelling takes effect between
+steps; restarting is creating the job again, and finished work is skipped
+(link:05-domain-model.adoc#processing[processing];
+link:07-ingestion-and-retrieval.adoc#ingestion-jobs[jobs and parallelism]).
+`web` only *inserts* a job request; `ingest` executes it with its own
+privileges (link:09-security-and-authorization.adoc#entry-point-privileges[privileges]).
+
+[[web]]
+== The human interface
+
+*[D: KS-MD-12]* A server-rendered web interface. *[B]* Rudimentary at P1.
+*[N]* It is served by `web`, uses the same application operations as the
+agent interface, and is reachable on the internal network only -- never
+from the public side of an exposed instance
+(link:10-deployment-and-isolation.adoc#instances[instances]).
+
+[[web-pages]]
+=== Pages
+
+[cols="2,4,2",options="header"]
+|===
+|Page |Content |Permission class
+
+|Document list
+|Filters on the core metadata and collections; columns title, contributors, year, type, formats, processing state (KS-R1).
+|read
+
+|Document
+|Bibliographic record; editions of the work; files with download; outline once content exists; processing history; proposals awaiting confirmation; minimal correction form (KS-R2, KS-R4).
+|read; download for files; administration for corrections and proposals
+
+|Imports and jobs
+|Job list and job detail with counters and failures; a form to request an import of a configured source directory (KS-R3).
+|read to view; ingestion to request
+
+|Legacy import
+|The completeness report of the non-destructive migration: every legacy file with its library entry or the reason it has none (KS-R27, link:03-corpus-and-migration.adoc#migration[migration]).
+|administration
+
+|Status
+|The status summary (link:06-reference-architecture.adoc#operations[operations]).
+|read
+
+|Administration
+|Collections and classification schemes; the metadata profile *shown*, not edited (*[D: KS-MD-9]*: no profile editor); token names and classes, never token values.
+|administration
+|===
+
+Search over content in the web interface is P3; because the operations
+exist for agents, the page is a form over `find_documents` and
+`search_passages` whenever it is wanted.
+
+[[web-flows]]
+=== Flows
+
+*[N]* The four flows of the P1 scenarios, each a few plain requests:
+
+[cols="1,4",options="header"]
+|===
+|Scenario |Flow
+
+|KS-S1, KS-S2
+|Document list with filters, then document page, then download of one file (a plain HTTP response from `web`'s read-only mount of the library).
+
+|KS-S3
+|Imports and jobs page: request an import, return to the job detail, refresh until it ends; follow a failure to the affected document.
+
+|KS-S4
+|Document page: correct a title or year in the correction form; confirm or reject a "same edition" or "same work" proposal; assign a collection. The correction is curated data with origin "manual" and survives reprocessing (DI-4).
+
+|KS-S21
+|Legacy import page: read the completeness report; follow a file without an entry to its reason. Retirement of the legacy library is not a page and not a function of the service (link:03-corpus-and-migration.adoc#retirement[retirement]).
+|===
+
+*[N]* Pages are testable as plain responses. Forms that change data are
+protected against cross-site request forgery, and the browser session
+carries the token's authorization context, never the token itself in a
+page (link:09-security-and-authorization.adoc#web-session[web sessions]).
+
+[[cli]]
+== The command line
+
+*[N]* A thin client for the operator and for scripts: import a path, show a
+job, list failures, reprocess, export the manifest and the catalogue, dump
+the curated data, run the restore check, run a scrub, produce the
+completeness report of the legacy library
+(link:06-reference-architecture.adoc#backup[backup prerequisites]).
+Migrations run as the separate `migrate` command with the owner role, not
+through the REST interface. It exists because imports start from a shell on
+the machine that holds the files, and because agents that develop and
+operate the service work well with commands.
+
+[[versioning]]
+== Stability of the interface
+
+*[N]* The agent operations are the contract with the most consumers and the
+slowest to change: tool descriptions are learned by use and named in
+consumers' tool allow-lists. Rules: additive changes only within a version;
+reason codes never change meaning; a breaking change is a new operation
+name beside the old one for a transition; the MCP server reports its name
+and version (SC-8), and the version changes whenever the tool surface or a
+tool's behaviour changes, since a consumer may pin the surface's digest
+(SC-10). The service's own interface version, the contract version and the
+MCP protocol version are three different things (SC-36).
+
+[[external]]
+== External references
+
+* *WFC MCP service integration contract* (`wfc-mcp-service-contract`,
+  version `1.0-draft.1` of 2026-12-17, a proposal): copied unchanged into
+  this package as link:shared-integration-contract.adoc[the contract]; its
+  editorial origin is WFC's planning of the generic MCP integration.
+* *Model Context Protocol specification*:
+  \https://modelcontextprotocol.io/specification (*[U: UK-18]*; the
+  contract's statements about the protocol are unverified, its CQ-1).
+* *WFC release `v0.1.0b4`*: WFC's own read-only retrieval tools, whose
+  vocabulary the operation names follow (*[O]*, as recorded in the concept;
+  not needed to read this file).
