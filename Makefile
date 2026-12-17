@@ -85,16 +85,30 @@ doc-catalog:
 doc-catalog-check:
 	$(PYTHON) scripts/wfc_doc_catalog.py check
 
-.PHONY: release-check dist-audit release-prepare
+.PHONY: release-check dist-audit release-prepare release-preflight
 
 release-check:
-	$(PYTHON) scripts/wfc_release_check.py $(if $(TAG),--tag $(TAG))
+	$(PYTHON) scripts/wfc_release_check.py $(if $(PRE_PUSH),--pre-push) $(if $(TAG),--tag $(TAG))
 
 dist-audit:
 	$(PYTHON) scripts/wfc_dist_audit.py dist/*.whl dist/*.tar.gz
 
 release-prepare:
 	$(PYTHON) scripts/wfc_release_prepare.py --version $(VERSION)
+
+# The local gates before the push, in one command: each is one recipe line, so
+# the first failing gate stops the target and no later gate runs; no gate is a
+# prerequisite, so no `make` invocation mode (`-j` included) can reorder them.
+# The last line is the read-only pre-push check of the prepared commit.
+release-preflight:
+	$(MAKE) lint
+	$(MAKE) format-check
+	$(MAKE) test
+	$(MAKE) docs-render
+	$(MAKE) doc-catalog-check
+	$(MAKE) build
+	$(MAKE) dist-audit
+	$(MAKE) release-check PRE_PUSH=1
 
 # Standalone presentations (docs/presentations): documentation tooling that needs Ruby
 # (asciidoctor and the pinned asciidoctor-revealjs). No other target depends on any of
