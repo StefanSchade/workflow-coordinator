@@ -1,0 +1,580 @@
+= Knowledge Service: ingestion and retrieval architecture
+:toc:
+:toclevels: 2
+
+Status:: seed, promote into the product documentation (link:README.adoc#seed[what that means])
+Authority:: informative; non-authorizing. Decided items are marked *[D]*; methods, parameters, operation names, libraries and models are proposals or candidates (*[N]*, *[U]*). The rules for choosing strategies are proposals for the maintainer to adjust before the qualification runs.
+Owns:: The ingestion architecture -- flow, processing steps, format order, effort -- and the retrieval architecture -- units, methods, lexical retrieval with PostgreSQL full-text search, semantic and hybrid retrieval, strategies, the query flow, the embedding port and versioned compatible embedding sets across ingestion and retrieval, vector search, languages -- and, for each, what is decided and what must be qualified empirically.
+Derived from:: concept package files `reference-architecture.adoc` (sections `ingestion`, `query`), `domain-model.adoc` (sections `processing-steps`, `embedding-sets`, `retrieval-model`), `architecture-exploration.adoc` (sections `retrieval`, `retrieval-why`, `retrieval-methods`, `retrieval-agent`, `retrieval-languages`, `embedding`, `storage-assessment`, `storage-derived`), `sizing-and-estimates.adoc` (section `ingestion`), `service-interfaces.adoc` (sections `operations`, `operations-rules`, `jobs`), `qualification-strategy.adoc` (sections `aim`, `variants`, `rules`), `maintainer-decisions.adoc` (sections `ks-md-4` to `ks-md-6`, `ks-md-13`), `unverified-knowledge-and-experiments.adoc` (EX-2, EX-3, EX-11)
+
+[[overview]]
+== Decided, proposed, to be qualified
+
+[cols="2,3,3,2",options="header"]
+|===
+|Subject |Decided (*[D]*) |Proposed (*[N]*) |Qualified by
+
+|Format order
+|EPUB first; HTML relatively early; PDF text extraction suitable for scientific literature; OCR future (KS-MD-13)
+|The extractor libraries; the normalized-document form; layout-aware conversion as a per-document option
+|link:04-decisions-and-open-questions.adoc#ex-1[EX-1]
+
+|Lexical retrieval
+|PostgreSQL full-text search; reconsidered only on measured deficiency (KS-MD-4)
+|Text-search configurations; ranking parameters; the deficiency rule
+|link:04-decisions-and-open-questions.adoc#ex-2[EX-2]
+
+|Semantic and hybrid retrieval
+|Part of the initial capability; lexical kept as baseline; qualification establishes quality and strategies (KS-MD-5)
+|Fusion method; default strategy per kind of question; similarity floor
+|link:04-decisions-and-open-questions.adoc#ex-3[EX-3], link:04-decisions-and-open-questions.adoc#ex-11[EX-11]
+
+|Embeddings
+|Local, CPU-first, chosen empirically; no generative model; embedding port for in-process or separately deployed execution; compatible versioned sets across ingestion and retrieval (KS-MD-6)
+|Model; runtime form; chunking; one active set per instance; the compatibility fields; exact or approximate vector search
+|EX-3; link:04-decisions-and-open-questions.adoc#ex-9[EX-9]
+
+|Units
+|--
+|Document profile, section, chunk; sections read and cited, chunks only matched
+|link:04-decisions-and-open-questions.adoc#ex-4[EX-4]
+|===
+
+[[ingestion]]
+== Ingestion
+
+[[ingestion-flow]]
+=== The flow
+
+*[N]*, run by the `ingest` entry point
+(link:06-reference-architecture.adoc#entry-points[entry points]):
+
+. The operator requests an import of a directory or of single files
+  (command line or web interface). A *job* is written.
+. `ingest` walks the inputs. For each file: compute the digest; if
+  already present, record the additional provenance and acquisition record
+  and stop; otherwise copy into the canonical library, verify the copy
+  against the digest, then write the file, provenance and acquisition
+  records.
+. Detect the format. Unsupported: record with a reason and stop for this
+  file; the file stays downloadable.
+. Extract bibliographic metadata; create the edition and work (one-to-one)
+  or attach to a catalogued edition waiting for its file; apply any
+  supplied catalogue information by precedence.
+. Extract content into a normalized document; derive the text fingerprint;
+  create proposals for "same edition" and "same work".
+. Load sections and chunks; switch the document to them in one
+  transaction; index lexically.
+. Embed the new chunks with the active embedding set's model through the
+  embedding port (*[D: KS-MD-5]*, *[D: KS-MD-6]*).
+. Each step writes its processing record; the job's counters are the sum.
+
+A crash at any point leaves originals complete or absent (copy, verify,
+then record), curated data consistent (transactions) and derived data
+either old or new. Restarting the job resumes by the idempotence key
+(link:05-domain-model.adoc#processing[processing]).
+
+[[processing-steps]]
+=== The steps and when they arrive
+
+*[N]*
+
+[cols="2,3,2",options="header"]
+|===
+|Step |What it produces |Arrives with
+
+|Import from existing files
+|File in the library, file record, provenance and acquisition records
+|first increment
+
+|Format detection
+|Media type, format, format version; "unsupported" with reason
+|first increment
+
+|Identification and exact-duplicate detection
+|Digest; "already present"
+|first increment
+
+|Bibliographic metadata extraction
+|Edition facts from the file's own metadata *[U: UK-1]*, *[U: UK-4]*
+|first increment
+
+|Adoption of catalogue information
+|Edition facts and classifications from a supplied catalogue file
+|first increment, as far as a catalogue is supplied
+
+|Content extraction with structure
+|Normalized document: sections, headings, blocks, locations
+|content increments, in the order of <<formats>>
+
+|Text fingerprint; edition and work proposals
+|Proposals for a human (*[D: KS-MD-8]*)
+|content increment
+
+|Sectioning and chunking
+|Section and chunk rows
+|content increment
+
+|Lexical indexing
+|Full-text index over document profiles, sections, chunks
+|retrieval increment
+
+|Embedding
+|Vectors of the active embedding set
+|part of the initial retrieval capability (*[D: KS-MD-5]*), after lexical indexing
+
+|Classification, tagging, summaries
+|Labelled proposals or generated text
+|later, optional, and only from a producer *outside* the service (*[D: KS-MD-6]*)
+|===
+
+[[formats]]
+=== Format order
+
+*[D: KS-MD-13]* EPUB first, with HTML support prioritized relatively early,
+and PDF text extraction suitable for scientific literature. OCR and
+scanned-document ingestion are anticipated future capabilities, not MVP
+requirements.
+
+[cols="1,4,3",options="header"]
+|===
+|Format |What extraction must deliver (*[N]*) |What is unverified or open
+
+|EPUB (first)
+|Structure from the navigation document and the content documents in reading order; headings, nesting, code blocks as code; section identity from the content document and anchor a table-of-contents entry points to; pages only if the file carries a page list.
+|How many of the library's files have good navigation, page lists and usable metadata *[U: UK-1]*; EX-1.
+
+|HTML (early)
+|Main content without navigation and boilerplate; headings as structure; documents without chapters handled as one or a few sections; the canonical address as external identity.
+|Main-content extraction quality *[U: UK-5]*; EX-1 includes HTML articles.
+
+|PDF, text (for scientific literature)
+|Text with physical pages and, where defined, printed page labels; structure from the outline or from detected headings; reading order across columns; running headers and footers removed; reference lists recognized as such; page-bound citation.
+|Multi-column layouts, footnotes, formulas and reference lists are handled imperfectly by conventional extraction *[U: UK-4]*, *[U: UK-39]*; specialized scholarly-PDF tools and layout-model converters are candidates, much slower on a processor *[U: UK-5]*, and are a per-document option where conventional extraction fails, not a default step.
+
+|Scanned or image-only files
+|Recorded as "unsupported for content"; downloadable; picked up later by an OCR step without re-import.
+|Future capability (link:01-vision-scope-actors-scenarios.adoc#future[future]).
+|===
+
+*[N]* Candidates for the extraction libraries, all *[U: UK-5]*: EbookLib
+and lxml for EPUB and HTML markup, trafilatura for HTML main content,
+PyMuPDF, pypdf or pdfplumber for PDF text and pages, GROBID or Docling for
+scholarly and layout-aware conversion. Their licences differ, at least one
+widely used PDF library is under a copyleft licence, and the choice is
+made by EX-1 on real files. *[N]* The normalized document's form -- an own
+minimal form or an existing document model -- is
+link:04-decisions-and-open-questions.adoc#ks-q-4[KS-Q-4]; it is validated
+against a declared schema (link:05-domain-model.adoc#typed-ingress[trusted
+ingress]) and tested at repository level against expected normalized
+documents for synthetic sample files (*[D: KS-MD-14]*).
+
+[[ingestion-effort]]
+=== Ingestion effort
+
+*[E]* Orders of magnitude for the whole book stock
+(link:03-corpus-and-migration.adoc#estimates[EST-1 to EST-7]), assuming an
+ordinary multi-core processor without a graphics processor. The processor
+of NAS-03 is stated (Ryzen 7 255, *[D: KS-MD-10]*); the durations are not
+recomputed for it, because its throughput for the candidate models is
+exactly what UK-15 leaves open. EX-3 and EX-9 measure them.
+
+[cols="3,2,4",options="header"]
+|===
+|Step |Estimate *[E]* |Assumptions
+
+|Copy into the library and digest
+|minutes
+|20 to 60 GB at 100 to 200 MB per second.
+
+|EPUB structure and text extraction
+|one to three hours, single-threaded
+|1 to 10 seconds per book *[U: UK-1]*.
+
+|PDF text extraction with page mapping
+|hours to a day, parallel by cores
+|5 to 60 seconds per book with a conventional extractor *[U: UK-4]*, *[U: UK-5]*.
+
+|Layout-model-based PDF conversion
+|hundreds of hours
+|Minutes to tens of minutes per book on a processor *[U: UK-5]*; a per-document option only.
+
+|Lexical indexing
+|minutes to an hour
+|EST-4.
+
+|Embedding of all chunks, local processor
+|nine hours at 20 chunks per second; a day and a half at 5; a week at 1
+|EST-7; throughput differs by model size and machine by more than an order of magnitude *[U: UK-15]*.
+
+|Embedding of one query
+|10 to 100 ms
+|One short text on a processor *[U: UK-15]*.
+|===
+
+*[A]* Everything except embedding is cheap enough to repeat freely;
+reprocessing is an ordinary operation. Embedding the whole stock on a
+processor is a one-time unattended batch of hours to days: acceptable for a
+homelab, but long enough that it must be resumable, incremental and
+independent of interactive retrieval, and that changing the model is a
+deliberate act with a measured benefit. The qualification sub-corpus of 40
+documents is about 26,000 chunks: twenty minutes at 20 chunks per second,
+at worst one night at 1 (EST-12).
+
+[[ingestion-jobs]]
+=== Jobs and parallelism
+
+*[N]* A job has kind, parameters, requester, state (queued, running,
+succeeded, succeeded with failures, failed, cancelled), counters, the
+current step, times and a bounded list of the most recent failures.
+Creating a job returns at once; reading the job is the status query.
+Cancelling takes effect between steps; restarting is creating the job
+again, and finished work is skipped. One `ingest` process works through
+jobs in order by default; parallelism inside a job is configured per
+instance and bounded, so that retrieval keeps its processors
+(link:02-requirements.adoc#functional-revision[KS-R36]).
+
+[[retrieval]]
+== Retrieval
+
+[[retrieval-units]]
+=== Why top-k chunks are not the design
+
+*[B]* Generic top-k chunk retrieval is not to be assumed sufficient.
+*[A]* Chunk retrieval answers "which fragments resemble the query"; the
+scenarios ask other things. KS-S5 and KS-S6 ask for *documents*; a list of
+fragments from three books hides that a fourth has a whole chapter on the
+topic. KS-S7 and KS-S8 need the *surrounding structure*. KS-S9 needs *who
+says it and when*. KS-S10 needs a *location*. KS-S11 needs the ability to
+return *nothing*; nearest-neighbour search always returns something. A
+fragment cut at a size boundary is also a poor thing to cite. So the
+design separates three roles:
+
+[cols="1,2,4",options="header"]
+|===
+|Unit |Role |Consequence
+
+|Document (edition)
+|What is found for a topic, filtered, compared, cited at the top level.
+|A searchable *document profile*: title, subtitle, contributors, publisher description where present, and the full table of contents -- for a technical book a dense, free, human-written summary of its topics.
+
+|Section
+|What is read and cited.
+|From the original's own structure, with a stable location.
+
+|Chunk
+|What is matched.
+|Derived inside sections, replaceable, never cited on its own; a hit is always reported with its section.
+|===
+
+Whether chunks are needed at all, or section-level hits suffice, is
+measured (link:04-decisions-and-open-questions.adoc#ex-4[EX-4]).
+
+[[retrieval-methods]]
+=== Methods
+
+[cols="2,3,3,2",options="header"]
+|===
+|Method |Good at |Weak at |Place
+
+|Metadata search and filters
+|Known works, periods, editions; restricting every other search by collection, type, period, language.
+|Says nothing about content.
+|Foundation
+
+|Lexical full-text search
+|Exact technical terms, names, identifiers, quotations; transparent; can return nothing.
+|Vocabulary mismatch; concepts without a fixed term.
+|*[D: KS-MD-4]* PostgreSQL full-text search; the baseline
+
+|Semantic search with embeddings
+|Paraphrased and conceptual questions; cross-language matching with a multilingual model *[U: UK-13]*.
+|Exact identifiers and rare terms; always returns neighbours; opaque; depends on a model that will be replaced.
+|*[D: KS-MD-5]* initial capability
+
+|Hybrid search (lexical and semantic rankings fused)
+|Combines both; rank fusion is simple and needs no score calibration *[U: UK-17]*.
+|Two indexes; fusion can dilute a clear lexical winner.
+|*[D: KS-MD-5]* initial capability; fusion measured (EX-11)
+
+|Hierarchical search (documents, then sections, then chunks)
+|Topic-to-document finding, stepwise reading; keeps answers small.
+|More calls per task.
+|Core of the interface: the agent drives the hierarchy
+
+|Targeted retrieval of coherent sections
+|Faithful reading.
+|Large sections need paging.
+|Core of the interface
+
+|Query expansion
+|Vocabulary mismatch.
+|A service-side expansion needs a language model in the query path.
+|Left to the agent; the service accepts several query strings in one call (*[D: KS-MD-6]*: no generative model in the service)
+
+|Reranking
+|Precision of the top results *[U: UK-16]*.
+|A second model; seconds of processor time per query.
+|Optional later step, only for a named, repeated precision failure
+|===
+
+[[lexical]]
+=== Lexical retrieval with PostgreSQL full-text search
+
+*[D: KS-MD-4]* PostgreSQL full-text search is the lexical retrieval
+implementation; empirical qualification is retained; the technology is
+reconsidered only if measured deficiencies justify it.
+
+*[N]*:
+
+* Lexical retrieval sits behind the *lexical retrieval port*
+  (link:06-reference-architecture.adoc#ports[ports]): index a unit, query
+  with filters, return ranked unit identifiers with scores and highlights.
+  PostgreSQL is its one implementation.
+* Its language configuration follows the language attribute of each
+  section (<<languages>>).
+* *[U: UK-7]* Its built-in ranking functions are not of the BM25 family,
+  which may cost quality on technical vocabulary. Whether that matters on
+  this corpus is exactly what EX-2 measures, against plain text search over
+  the normalized documents as the floor. A BM25 extension *[U: UK-9]*, an
+  embedded index or a search service *[U: UK-11]* is measured and proposed
+  to the maintainer only if the rule in <<qualify>> finds a deficiency.
+
+[[strategies]]
+=== Strategies: lexical, semantic, hybrid
+
+*[D: KS-MD-5]* Lexical, semantic and hybrid retrieval are part of the
+initial retrieval capability; lexical retrieval is preserved as the
+comparison baseline; the qualification establishes retrieval quality and
+appropriate search strategies.
+
+*[N]*:
+
+* The passage search and the document search accept a *strategy* --
+  lexical, semantic or hybrid; the caller may name it, and lexical is
+  always available.
+* The *default* strategy, and whether the service proposes one per kind of
+  question, are set by the qualification
+  (link:04-decisions-and-open-questions.adoc#ks-q-12[KS-Q-12]). Until
+  then the default is lexical.
+* Every hit states the *match kinds* that produced it, with a score per
+  kind and a fused rank (link:02-requirements.adoc#functional-revision[KS-R23]),
+  so that weak results are recognizable as weak.
+* With semantic search, a hit below a documented *similarity floor* is
+  omitted or flagged; the floor is set from the negative questions of the
+  qualification (link:04-decisions-and-open-questions.adoc#ks-q-5[KS-Q-5]).
+* The service describes the strategies available, the active embedding set
+  and the limits in force in its self-description operation.
+
+*[A]* When semantic and hybrid retrieval must be ready relative to the
+first productive agentic use -- with it, or directly after it on lexical
+retrieval alone -- is
+link:04-decisions-and-open-questions.adoc#maintainer-questions[RQ-1].
+
+[[query-flow]]
+=== The query flow
+
+*[N]*, in `retrieve`, reading only the database:
+
+. A caller sends one retrieval operation with filters, a strategy and
+  limits; the adapter validates it into typed values; the operation is
+  authorized and bounded at the one authorization point.
+. Filters resolve to a set of editions (metadata only).
+. The lexical query and, for semantic or hybrid strategies, the semantic
+  query run inside that set; for hybrid the rankings are fused.
+. Hits are grouped by document and section, with counts ("one book has
+  twelve hits in one chapter" is visible without twelve results), and cut
+  to the limit.
+. A source reference is attached to every hit, the index generation and
+  the embedding set to the answer; the answer is bounded and says whether
+  it was cut.
+
+No step calls a language model. A semantic query needs one embedding of
+the query text. If the embedding port is unavailable, or reports a model
+that does not match the active set, the operation *says so* with a reason
+code (working names `semantic_unavailable`, `embedding_incompatible`) and
+falls back to lexical only if the caller allowed it -- never silently
+(KS-R11, KS-R12, KS-R25). An empty result is a successful, explicit answer
+with the facts needed to judge it (which collections and match kinds were
+searched), never padded with weak neighbours.
+
+*[N]* The agent-facing operations themselves -- finding documents,
+inspecting an outline, searching passages, reading a section, expanding a
+passage, resolving a reference, and a self-description -- with their
+answer shape, bounds and reason codes are part of the service interfaces,
+described in part B. The service plans no research, merges no sources into
+a narrative and judges no contradiction; the agent does.
+
+[[embedding]]
+=== The embedding port
+
+*[D: KS-MD-6]* Local embeddings, CPU-first; models and runtime
+configurations selected empirically; no generative LLM in the service; an
+embedding port permits local model execution or a separately deployed
+embedding service.
+
+*[N]*:
+
+* The port is narrow: "embed these texts with the active set's model;
+  return vectors; report your model identity". `ingest` uses it for chunk
+  texts, `retrieve` for query texts.
+* *Two realizations*, chosen by measurement (EX-3): a library inside the
+  `ingest` and `retrieve` processes, or a small separately deployed
+  embedding server with a widely supported request shape *[U: UK-14]*. The
+  second keeps the application independent of the machine-learning runtime
+  and lets a batch run on another machine; the first saves a container.
+  The choice can change later without touching the data model.
+* A *separately deployed* embedding service is operated by the instance's
+  operator and is part of the instance's *trust zone*: it receives text in
+  clear, serves one instance (or several only of the same exposure class),
+  and keeps no texts. *[A]* Embeddings are as sensitive as the text they
+  come from *[U: UK-37]*
+  (link:04-decisions-and-open-questions.adoc#tensions[I-8]).
+* An *external hosted* embedding service is not planned. It would be
+  possible behind the same port, but sending the corpus's text off the
+  host is the maintainer's assessment, which this package does not make.
+* *Candidates*, all *[U: UK-13]*, *[U: UK-14]*: open embedding models of
+  small to medium size (families such as BGE, E5, GTE, Nomic, Jina,
+  Arctic, and newer ones); runtimes such as sentence-transformers, ONNX
+  Runtime, FastEmbed, Text Embeddings Inference, Ollama, llama.cpp. The
+  model is chosen on the product's own questions and by throughput on
+  NAS-03, never by a leaderboard rank; a multilingual model is a criterion
+  of EX-3, not a default.
+
+[[embedding-sets]]
+=== Versioned, compatible embedding sets across ingestion and retrieval
+
+*[D: KS-MD-6]* Compatible, versioned embedding sets must be maintained
+across ingestion and retrieval. *[N]* How, with the identity defined in
+link:05-domain-model.adoc#embedding-sets[the domain model]:
+
+* *Identity.* A set is identified by model name and revision, dimension,
+  normalization, text preparation and chunking parameters. The embedding
+  port reports the identity of the model it serves.
+* *Compatibility check.* `retrieve` embeds a query only if the port's
+  identity equals the active set's; otherwise it refuses semantic
+  retrieval with `embedding_incompatible`. This holds whether the port
+  runs in-process or calls a separate service, and whether `ingest` and
+  `retrieve` run on the same or different machines.
+* *One active set per instance* (link:04-decisions-and-open-questions.adoc#ks-q-13[KS-Q-13]):
+  a search across collections never compares incomparable vectors.
+* *Changing the model* (KS-S19): a new set is built as a resumable
+  background job beside the active one, compared on the qualification
+  questions, and switched to or discarded. Two sets coexist meanwhile
+  (link:03-corpus-and-migration.adoc#estimates-storage[EST-8]).
+* *A safe switch.* Each query reads the active pointer once; the new set
+  is complete before the pointer changes; `retrieve` loads the matching
+  query model before it answers against the new set, or refuses until it
+  has. No answer mixes two sets.
+* *Provenance.* Every answer to which a semantic or hybrid strategy
+  contributed names the set it used (KS-R12).
+
+[[vector-search]]
+=== Vector search
+
+*[N]* Vectors live in PostgreSQL through an extension (candidate:
+pgvector), one fixed dimension per indexed column *[U: UK-8]*. At about
+650,000 vectors (link:03-corpus-and-migration.adoc#estimates-units[EST-7])
+an *exact* scan is a candidate beside an approximate index: it reads
+one set once per query, a fraction of a second to about a second on one
+machine *[U: UK-8]*, and far less after a metadata filter. Whether an
+approximate index is needed, and how filters combine with it, is measured
+in EX-3; combining filters with approximate search has known subtleties
+*[U: UK-8]*. A separate vector database is not used without a
+demonstrated need (*[D: KS-MD-3]*).
+
+[[languages]]
+=== Languages
+
+*[A]* The initial corpus is predominantly English technical literature;
+later historical literature and other kinds are likely to include other
+languages. Lexical search is language-bound (stemming, stop words) and
+embedding models differ in multilingual ability *[U: UK-7]*,
+*[U: UK-13]*. *[N]* Language is an attribute of every edition and section
+from the start and selects the lexical configuration. Lexical analysis in
+mixed-language collections is
+link:04-decisions-and-open-questions.adoc#ks-q-10[KS-Q-10].
+
+[[qualify]]
+== What must be qualified empirically
+
+*[D: KS-MD-14]* Two levels: repository-level tests on synthetic or
+permitted documents; real-corpus qualification on a representative subset
+of the private library outside Git, with the maintainer involved in the
+research questions and the assessment of relevance. Part B describes the
+qualification strategy, the sub-corpus and the question set; this section
+names what this architecture leaves to it.
+
+[cols="2,3,2",options="header"]
+|===
+|Open point |Question |Experiment
+
+|Extraction
+|Which libraries cope with the real EPUB, HTML and scientific PDF files; the normalized-document form.
+|EX-1
+
+|Lexical quality
+|Does PostgreSQL full-text search find known works and exact passages at least about as well as plain text search over the normalized documents?
+|EX-2
+
+|Model and chunking
+|Which CPU embedding model, runtime form and chunking give acceptable semantic and hybrid results at acceptable throughput on NAS-03?
+|EX-3
+
+|Strategies
+|Which strategy serves which kind of question; which fusion method; whether the caller or the service chooses.
+|EX-11
+
+|Units
+|Are chunks needed, or do sections suffice?
+|EX-4
+
+|References
+|Do references survive re-extraction; are stated pages right?
+|EX-10
+
+|Throughput and latency on the target
+|Extraction, embedding and query latency with ten parallel callers on NAS-03.
+|EX-9
+|===
+
+*[N]* Rules agreed *before* the run, so that the result decides something
+and cannot be argued either way afterwards. The thresholds are proposals
+for the maintainer to adjust beforehand
+(link:04-decisions-and-open-questions.adoc#maintainer-questions[RQ-4]):
+
+* *Lexical baseline.* PostgreSQL full-text search is kept unless it misses
+  the expected item in the first five results for clearly more questions
+  of the known-work and exact-passage classes than plain text search
+  (proposed: a fifth or more), and that deficit survives tuning of its
+  configuration; only then is a further lexical variant measured and
+  proposed to the maintainer.
+* *Default strategy per kind of question.* For each class the default is
+  the strategy with the best measured result; between close ones, the
+  simpler (lexical before hybrid before semantic). A strategy that is
+  worse than lexical on known works, exact passages or honest negative
+  results is never their default.
+* *Model.* Among models whose semantic and hybrid results pass on the
+  open-question and comparison classes, the one with the best throughput
+  on NAS-03 and the smaller size, not the last percentage point.
+* *Reranking* is considered only for a named, repeated precision failure.
+
+*[A]* With tens of documents and tens of questions, the qualification can
+show large differences and consistent patterns per class, not fine
+rankings; results are reported as counts with the failed questions
+listed, never as a single score, and no quality gain is derived merely
+from using an embedding model.
+
+[[external]]
+== External references
+
+* *PostgreSQL documentation*, full-text search:
+  \https://www.postgresql.org/docs/current/textsearch.html (*[U: UK-7]*)
+* *pgvector* (candidate vector extension): \https://github.com/pgvector/pgvector
+  (*[U: UK-8]*)
+* *EPUB 3.3* (W3C Recommendation): \https://www.w3.org/TR/epub-33/
+  (*[U: UK-1]*)
+* *Candidate extraction libraries, embedding models and runtimes* named in
+  <<formats>> and <<embedding>>: their own project documentation and
+  licences at the time of choice; no address was checked for this package
+  (*[U: UK-5]*, *[U: UK-13]*, *[U: UK-14]*).
