@@ -9,6 +9,107 @@ timing facts WFC already records and to put that finding here. The section
 below is that Worker input. The independent broad-review passes are added
 above it, newest first, and carry their own status.
 
+[[broad-review-h002]]
+== Independent broad review (H002): accept
+
+WorkItem:: `WI-WFC-GATE-TIMING-001`
+Run / Hop:: `RUN-4a5d0c4283e540469e7aa43121598f89` / `H002` (`broad_review`,
+independent reviewer).
+Candidate:: `b03ce57e..968ec607` (the single H001 commit `968ec607`).
+Verdict:: *accept*. No blocking Finding.
+Coordinator evidence:: `lint`, `docs-render` and `test` passed (exit 0). These
+are the trusted results. In this review session, `pytest` is not installed and
+agent-side Python execution was refused. The review is therefore static: it
+reads the code and the diff and relies on that trusted evidence for execution.
+
+=== Acceptance criteria
+
+Timing recorded for newly executed evidence commands::
+Met. `evidence.ProductionEvidenceRunner.observe` takes a `_ProcessTiming`
+just before `Popen` and passes it to every Observation built after a process
+was spawned: pass, fail, timeout, signal, communication failure and failed
+supervisor setup. A resolution or spawn error records no timing. The start is
+the UTC wall clock with a `Z` suffix. The duration is a monotonic difference,
+rounded to microseconds and never negative. New tests in
+`test_a2_evidence_commands.py` and `test_evidence_process_lifecycle.py` cover
+the timed and untimed cases.
+
+Absent-tolerant for old records; digests unchanged::
+Met. All three persisted projections omit the keys when they are absent:
+`persistence.observation_to_data`, which feeds the Hop journal record, the
+checkpoint `evidence` and the operator summary's `trusted_observations`;
+`serialization.execution_attempt_to_data`; and
+`serialization.execution_evidence_to_json`. An untimed Observation therefore
+projects to the same bytes as before. Both readers accept a record without the
+keys and use one shared validator, `observation_timing`, so they cannot
+disagree. It requires both keys or neither, a `Z` UTC start and a finite,
+non-negative duration. A `ValidationError` is a `ValueError`, so the
+`slice4` read-back still fails closed the same way. No file under
+`tests/fixtures/` changed in the candidate (`git diff --name-only`).
+`test_archive_equivalence.py` is unmodified. Its embedded operator summaries
+contain untimed Observations, which project the same as before, and
+Coordinator `test` passed.
+
+Gate script produces the specified JSONL and is tested::
+Met. `scripts/wfc_gate_timing.py` runs `make GATE` unchanged, with inherited
+stdio and environment. It runs the gates in order and continues after a
+failure. After each gate it appends and flushes one line with the gate,
+`started_at`, `duration_seconds`, `exit_code`, `commit` (from
+`git rev-parse HEAD`) and `run_ref` (the argument, or `null`). After the last
+gate it writes one summary line with the total duration. It returns the first
+non-zero exit code. `tests/unit/test_wfc_gate_timing.py` covers ordering,
+continuation after a failure, appending, an unreadable commit, refused
+option-shaped names, signal and not-started exit codes, and a real end-to-end
+`make`/`git` run.
+
+No gate or evidence semantics changed::
+Confirmed. The new fields are not read by `observation_error`,
+`evidence_verdict`, `observed_evidence_outcome`, the pre-route anchor or
+routing. A dedicated test shows that timed and untimed Observations get the
+same boundary error, verdict and outcome. The Hop journal's
+`JournalEvidenceObservation` reads only `provider`, `status` and `summary`.
+The gate script changes no Makefile target and no gate command. Refusing gate
+names that look like options or assignments only narrows what the script
+accepts. It does not change any gate.
+
+Technical-model section::
+Met. The new section "Timing records" in `03_reduction_git_evidence.adoc`
+describes both record shapes. The descriptions match the code.
+
+=== Redundancy check
+
+The investigation below is correct. `slice4.complete_accepted_hop` and
+`vertical.run_one_hop` write the placeholder `local` for Hop
+`started_at`/`ended_at`. The journal `ts` is the time a record was appended,
+so it does not measure a process. The new pair lives in the Observation and
+is projected wherever an Observation already is. It is not a separate,
+parallel record. The gate-timing JSONL lives outside WFC, and nothing else
+records gate timing.
+
+=== Simplicity
+
+The change is small and local: two optional dataclass fields, one shared
+validator, one helper that omits absent keys, used at the three existing
+projection points, and a standalone script with injectable clocks for tests.
+A materially simpler design that keeps the byte-identity guarantee was not
+found.
+
+=== Non-blocking observations
+
+* The candidate extends the closed key set in the existing test
+  `test_exact_attempt_projection_has_no_output_body_or_combined_digest` by the
+  two timing keys. This is needed because a production Observation is now
+  timed. The assertion stays closed, and the test is not a fixture or an
+  archive-equivalence test.
+* Readers are absent-tolerant but not forward-tolerant. An older WFC release
+  reading a schema-4 `execution-evidence.json` that contains timing keys
+  refuses them, because the key set is closed. That is how existing additive
+  fields such as `boundary` already behave, and the task did not ask for
+  forward tolerance.
+* Out of scope for this WorkItem: listing `scripts/wfc_gate_timing.py` in
+  `docs/technical_model/ch01_architecture_views/01_component_view.adoc`, as
+  the Worker suggested.
+
 [[worker-investigation]]
 == Worker investigation (H001): timing facts recorded before this change
 
