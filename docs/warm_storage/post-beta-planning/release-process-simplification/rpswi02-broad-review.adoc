@@ -1,0 +1,232 @@
+= RPS-WI-02 Q1 preparation and probe — independent broad review
+
+Independent check of the committed implementation of `RPS-WI-02` against
+link:work-items.adoc#wi-02[the Work Item] (goal, scope, "Design decided here",
+acceptance, tests, documents, risks) and its
+link:work-items.adoc#common[common rules], the
+link:requirements.adoc[requirements] it cites, and the
+link:inputs/maintainer-commission-2026-12-16.adoc[maintainer's commission of
+2026-12-16]. The as-used 0.1.0b4 preparation
+(link:inputs/q1-prep-as-used-0.1.0b4.py.txt[`q1-prep-as-used-0.1.0b4.py.txt`])
+served as the reference for the bindings, the request inputs and the check.
+This record changes no product code, test or release-facing document.
+
+WorkItem:: `WI-RPS-WI-02`
+Run:: `RUN-06dff729e5264ae6ac2eadcd7af2b55f`
+Hops recorded here:: `H002` (broad review, accept, <<h002>>)
+Authority:: informative. This is a review record, not a contract. Finding
+state itself is dispositioned by the Coordinator.
+
+[[h002]]
+== Verdict — `H002`, broad review: accept
+
+Invocation:: `INV-e21f896b6d5d4ba0a2608a13951c655f`
+Review base HEAD:: `85f2641f1c240a56ffc402b71fc36067d6b8cedf`
+Under review:: `73a89e13..85f2641f`. The one commit `85f2641f` changes six
+files, exactly the Work Item's scope: `scripts/wfc_release_q1.py` (new),
+`scripts/wfc_release_q1_profile.yaml` (new),
+`examples/consumer-demo/make_workspace.py`,
+`examples/consumer-demo/README.md`, `tests/unit/test_release_q1_prepare.py`
+(new) and `tests/integration/test_consumer_demo_kit.py`.
+Findings:: none. The Run has no prior Finding.
+Trusted evidence:: `lint` pass, `docs-render` pass, `test` pass
+(Coordinator-owned). The Worker ran nothing in `H001` because its sandbox
+failed. This trusted run is therefore the first execution of the new tests,
+and they pass.
+
+*Accept.* Every acceptance criterion of the Work Item holds, and each has an
+offline test. The implementation follows the "Design decided here" notes. The
+kit's default behaviour is unchanged. No gate, trust boundary or control is
+weakened, and no reserved decision is touched.
+
+=== Acceptance criteria
+
+[cols="3,4",options="header"]
+|===
+|Criterion |Observed
+
+|A fixture index with a matching pair prepares two consumers ready to launch
+|`test_prepare_makes_two_consumers_ready_to_launch` drives the real `wfc`
+entry. The fixture wrapper overrides only `--version --json`. The test runs
+the real demo kit, `wfc init`, `prepare-checkout`, `request` and `plan` and
+the real baseline check. For each variant it asserts:
+
+* a clean checkout on the binding commit;
+* `default_execution` and `phase_execution` equal to the profile's bindings;
+* a request whose IDs and scope match `derive` and whose program is
+  `robust@v1` with 6 Hops;
+* the wheel digest in `authority_source`;
+* the target still absent.
+
+It also asserts that `wfc init` created the one Evidence repository outside
+the root once (one commit), that the second consumer adopted it, and that it
+is listed in the manifest as `persistent`.
+
+|A wrong digest refuses with a named reason and leaves only listed resources
+|`digest_mismatch`. The tool fetches both files and verifies them before it
+writes anything, so no `files/` directory appears. Tests cover `fetch` and
+`prepare`. A `--expect-sha256` mismatch is refused before any download
+(`expect_mismatch`).
+
+|A third file and a missing sdist each refuse
+|`index_file_set`, from `read_index`, which requires exactly one
+`bdist_wheel` and one `sdist`. The refusal comes before the root exists. Tests
+cover both `fetch` and `prepare`.
+
+|A version mismatch refuses
+|`index_version_mismatch` on the index answer and `identity_version_mismatch`
+on the installed `wfc`. Both are tested. The identity test also asserts that
+no consumer and no Evidence repository were created.
+
+|A tree-digest mismatch refuses
+|`identity_tree_mismatch`. The expected digest comes from `tree_digest_at`,
+the tagged commit's blobs digested with the algorithm of
+`implementation_identity`. Three tests pin it:
+
+* a sort-order trap (`a.py` against `a/b.py`) and excluded bytecode, compared
+  with a reference implementation;
+* the commit rather than the work tree;
+* a guarded comparison with the real identity of this checkout.
+
+Every tracked file under `src/workflow_coordinator` is covered by
+`[tool.setuptools.package-data]`, so the default comparison should hold for a
+real wheel. `source_commit` other than null is refused
+(`identity_source_commit`).
+
+|A role-keyed configuration refuses
+|`config_role_keyed` when the config `wfc init` produced is role-keyed. This
+is tested end to end through the fake-wfc mode `role_keyed` and in a unit
+test. Any other unexpected config is `config_unexpected`, and the file is
+left unchanged. A role-keyed profile binding is `profile_invalid`.
+
+|An unavailable model refuses
+|The probe records `model_unavailable` under the profile's own model name and
+exits 1. It asks every profile model exactly once and adds none
+(`test_probe_records_an_unavailable_model_and_never_substitutes_another`). The
+probe creates nothing.
+
+|A plan refusal refuses
+|`plan_refused`. Only listed resources remain, variant B is not created, and
+stderr points to the manifest. The baseline check is also required, and so is
+a clean checkout afterwards (`baseline_check_failed`, `baseline_check_dirty`).
+
+|Each refusal leaves only manifest-listed resources
+|`Manifest.add_resource` runs before every creation: `files`, `venv`,
+`consumers`, each workspace, checkout, scratch directory and request file,
+and the Evidence repository. `_only_listed` asserts this after every refusal
+test. `wfc prepare-checkout` writes no lifecycle state (its module
+docstring). `wfc init` writes only inside the workspace and the listed
+Evidence repository.
+
+|No absolute home path and no model ID outside the profile appear in the tool
+|`test_the_tool_names_no_model_and_no_home_path` checks the profile's model
+IDs, a `claude-N`/`gpt-N` pattern, `/home/`, `~/` and `Path.home`. A reading
+of the source confirms it. The only provider-specific names in the tool are
+the adapter protocol names and their executables.
+
+|The demo kit's existing behaviour and tests stay green
+|Without the option, the code path is the old one: the kit still seeds
+`greeter-evidence`, `_run_wfc_init` keeps its old default location, and the
+layout output is unchanged. The existing kit tests are unchanged; the diff
+only adds an import and three tests (create once and adopt, refusals before
+creation, importable entry).
+|===
+
+=== Design notes of the Work Item
+
+* `fetch`:
+** The default index is TestPyPI, and `--index-url` selects a fixture.
+** The fetcher reaches only `https` URLs, or `http` on loopback, including
+   after a redirect.
+** Each SHA-256 is checked against the index digest and against any
+   `--expect-sha256`.
+* `prepare`, installation:
+** The wheel is installed with `--no-index --no-deps`.
+** Dependencies come only from the bundle of `scripts/wfc_test_inputs.py`,
+   which is verified first. The pip configuration is neutralised.
+* `prepare`, identity: the tool compares the installed identity with the tag
+  version, a null `source_commit` and the tagged-commit tree digest.
+* `prepare`, consumers:
+** One kit consumer is created per variant through the importable
+   `create_workspace`.
+** The persistent Evidence repository lies outside the root.
+** Only `default_execution` and `phase_execution` are written, and a YAML
+   comparison verifies that nothing else changed.
+** Each Run gets a fresh `wfc prepare-checkout`, then `wfc request`.
+* `derive`, the one ID function:
+** It is tested for stability and for rejecting malformed versions.
+** It derives the Work-Item ID from the Commission ID, so no hand-kept
+   upper-case variant remains (DR-3).
+* `probe` checks:
+** the provider CLIs, including a Codex executable under `.codex`;
+** a writable state directory;
+** clean and process Git filters;
+** one minimal call per distinct profile model;
+** a local build's identity, through `--wfc`, for S02.
++
+This covers the Codex prerequisites of friction entry 86. Its network-setting
+finding cannot be checked statically, but the live model call exercises it.
+* Profile: program `robust@v1`, Hop budget 6, the 0.1.0b4 as-used bindings,
+  and the baseline-compatible check of P3. The check now receives the target
+  and the title as arguments instead of interpolating them into the program
+  text, with the same semantics.
+
+=== Documentation
+
+The tool's usage text (`--help`, tested) describes the three subcommands, the
+manifest, the never-substitute rule and the `wfc` commands it drives.
+`examples/consumer-demo/README.md` and the kit's module docstring describe
+the new option and the importable entry.
+
+For the Front Door docs-sync check (RPS-R66), the tool drives only existing
+commands and flags: `--version --json`, `init`, `prepare-checkout --scratch
+--no-hook`, `request --output` and `plan`. WI-02 changes no Front Door
+behaviour, so no Agent Skill or chapter 9 text became inaccurate. I agree
+with the Worker that no edit was required.
+
+=== Gates, controls and reserved decisions
+
+The change performs no push, tag, publication, external-setting change or
+Runtime promotion, and it changes no existing gate. The tests are offline:
+
+* the index is an in-memory fixture;
+* pip and venv are faked;
+* the provider CLIs are fake executables answered by a fake runner;
+* the Git repositories are synthetic and live under `tmp_path` with a
+  throwaway `HOME`.
+
+No test calls a provider or the network. The tool removes nothing. A model
+binding changes only through the committed profile, which is the
+maintainer's decision under MR-7.
+
+=== Non-blocking observations
+
+. *Host Git identity on the `--evidence-repository` path.* With the option,
+  `wfc init` creates the Evidence repository itself, as the plan decides.
+  Its one commit therefore depends on a host Git identity, which the kit's
+  default path deliberately avoids
+  (`BUG-WFC-CONSUMER-DEMO-KIT-GIT-IDENTITY`). The tests supply one. The kit
+  README does not mention this. A one-line note there, or in WI-08's
+  operating documentation, would spare the operator a late failure.
+. *`--expect-tree-sha256` and the reason for it.* The Worker added this flag
+  for the plan's tree-digest risk note. The manifest records the digest as
+  `tree_digest_source: explicit`, next to the tagged-commit digest. The risk
+  note also asks the operator to "record why", and the tool keeps no reason.
+  The natural place for one is WI-03's qualification record. Note that the
+  default path compares with the tagged commit and needs no override.
+. *Environment of `wfc init`.* The kit is called in-process, so its `wfc init`
+  subprocess inherits the operator's environment, including `PYTHONPATH` and
+  `VIRTUAL_ENV`. The tool runs its own `wfc` calls with the cleaned
+  environment. This had no observed effect: `wfc` is the venv's absolute
+  entry. It is a small inconsistency.
+. *Live provider flags.* The probe's provider argv mirrors the adapters'
+  argv (`claude_adapter.py`, `codex_adapter.py`). Offline tests cannot verify
+  it, so the first live `probe` (S02) confirms it.
+. *Size.* The tool is large (about 1150 lines). Its parts map one-to-one to
+  the plan's refusals and checks, and I found no duplicated responsibility or
+  avoidable persistent state. The manifest re-open after an earlier `fetch`
+  is the only stateful convenience, and it is strictly validated.
+. *No local test run.* No pytest was available in the review sandbox, and
+  inline interpreter runs needed an approval that this session cannot grant.
+  The reviewer therefore ran no tests. The Coordinator's trusted `lint`,
+  `docs-render` and `test` evidence passed.
