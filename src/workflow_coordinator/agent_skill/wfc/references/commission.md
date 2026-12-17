@@ -51,7 +51,7 @@ precedence and shape, with the same one-adapter/`--executable` rule at launch.
 The evidence flags declare an **ordered sequence of named commands**:
 `--evidence-command NAME` opens a gate, and the `--evidence-argv TOKEN`
 (repeatable, one token per flag) and optional `--evidence-timeout SECONDS`
-(default and maximum 900, **per command**) that follow belong to it. Tokens
+(default 900, maximum 1500, **per command**) that follow belong to it. Tokens
 given before any `--evidence-command` belong to an implicit first gate named
 `task-check`, so a single `--evidence-argv` pair alone still means what it
 always did. `wfc plan` prints the gates in order with the worst-case total.
@@ -249,7 +249,7 @@ no perfect isolation, no automatic qualification of an untried stack.
 ## The evidence commands and their baseline probe
 
 A Commission declares an **ordered sequence of named trusted commands**, each
-with its own timeout of at most 900 seconds (a per-command cap: the
+with its own timeout of at most 1500 seconds (a per-command cap: the
 sequence's worst case is the sum). **The sequence must be the repository's
 own deterministic gates, not only its tests, cheapest first** -- typically a
 linter, then a formatting check, then the test suite, plus whatever gate

@@ -28,7 +28,11 @@ from workflow_coordinator.evidence import (
     resolve_executable,
     snapshot_environment,
 )
-from workflow_coordinator.model import EvidenceCommand, RunStatus
+from workflow_coordinator.model import (
+    COORDINATOR_HARD_MAX_EVIDENCE_TIMEOUT_SECONDS,
+    EvidenceCommand,
+    RunStatus,
+)
 from workflow_coordinator.operator import (
     OperatorPreflightError,
     _selected_evidence_names,
@@ -164,11 +168,21 @@ def test_empty_later_argv_item_is_preserved():
     assert load_policy(data).evidence_commands["check"].argv == ("git", "")
 
 
-@pytest.mark.parametrize("timeout", [True, 1.5, 0, -1, 901])
+@pytest.mark.parametrize("timeout", [True, 1.5, 0, -1, 1501])
 def test_timeout_is_non_boolean_integer_in_hard_range(timeout):
     data = policy_data()
     data["evidence_commands"]["check"]["timeout_seconds"] = timeout
     with pytest.raises(ValidationError, match="timeout_seconds"):
+        load_policy(data)
+
+
+def test_policy_basis_hard_maximum_is_1500_and_accepted_at_the_bound():
+    assert COORDINATOR_HARD_MAX_EVIDENCE_TIMEOUT_SECONDS == 1500
+    data = policy_data()
+    data["evidence_commands"]["check"]["timeout_seconds"] = 1500
+    assert load_policy(data).evidence_commands["check"].timeout_seconds == 1500
+    data["evidence_commands"]["check"]["timeout_seconds"] = 1501
+    with pytest.raises(ValidationError, match="1..1500"):
         load_policy(data)
 
 
@@ -262,12 +276,19 @@ def test_missing_and_non_executable_selected_commands_reject_admission(tmp_path)
             )
 
 
-@pytest.mark.parametrize("timeout", [0, 901, True, 1.5])
+@pytest.mark.parametrize("timeout", [0, 1501, True, 1.5])
 def test_in_memory_timeout_must_match_hard_runtime_invariant(tmp_path, timeout):
     with pytest.raises(EvidencePreparationError, match="timeout_seconds"):
         prepare_evidence_commands(
             ("check",), {"check": EvidenceCommand(("git",), timeout)}, tmp_path
         )
+
+
+def test_in_memory_timeout_accepts_the_hard_maximum(tmp_path):
+    prepared = prepare_evidence_commands(
+        ("check",), {"check": EvidenceCommand(("git",), 1500)}, tmp_path
+    )
+    assert prepared[0].timeout_seconds == 1500
 
 
 def test_environment_snapshot_missing_path_uses_os_defpath_and_is_immutable():
