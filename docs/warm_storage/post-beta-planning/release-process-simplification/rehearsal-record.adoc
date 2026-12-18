@@ -1,0 +1,471 @@
+= Controlled release rehearsal (RPS-WI-09): what it proved and what it did not
+
+Authority:: informative. This is the *record of one executed rehearsal*, not a
+contract and not a requirement. The release contract is
+link:../../../developer_guide/ch04_release_management.adoc[chapter 4]; the
+process this rehearsal exercises is
+link:target-process.adoc[the target process]; the rehearsal it carries out is
+Level R1 of link:rehearsal-and-test-plan.adoc#rehearsal[the rehearsal and test
+plan]. It satisfies `RPS-R60` (the process is validated by tests and by a
+controlled rehearsal) and respects `RPS-R64` (no real publication, tag or
+settings change).
+Updated:: 2026-12-19, WorkItem `WI-RPS-WI-09`, base `b94dec0d` (the defect
+<<defect-d-3,D-3>> and the qualification of S15 and S16 were added after the
+independent broad review of the first candidate). Labels are
+those of link:README.adoc#labels[the package]: *[V]* verified from a file of
+this repository at that base, *[X]* an external assumption this repository
+cannot verify.
+Artifact:: `tests/integration/test_release_rehearsal.py` with the fixtures
+under `tests/fixtures/release_rehearsal/`. It is part of the required suite
+(`make test`); nothing else is needed to repeat it.
+Evidence of this record:: the statements below are the outcome of executing that
+module. The authoritative evidence is the repository's own gates on the
+integrating commit (`make lint`, `make docs-render`, `make test`); where this
+record and a gate result ever differ, the gate is right and this record is to be
+corrected.
+
+[[what]]
+== What was executed
+
+One integration module drives the whole state machine S00 to S16 once as a
+happy path and then injects every fault of
+link:rehearsal-and-test-plan.adoc#rehearsal[the plan's injection list]. 23 test
+functions, 41 cases in total: 19 of them one per injected fault row, the
+twentieth row (the interrupted process) by the resume test it belongs to.
+
+The release under rehearsal is version `0.1.0b9` with tag `v0.1.0b9` -- a
+version that does not exist and is never published. Nothing in the rehearsal
+leaves its own temporary directory:
+
+[cols="2,4",options="header"]
+|===
+|Real in the rehearsal |Stand-in
+
+|`origin`: a real bare Git repository in a temporary directory. The pushes of
+`main` and of the annotated tag (authentication acts A1 and A2) are made by the
+test as the maintainer's stand-in and reach only that repository; `git
+ls-remote` reads the real smart-HTTP advertisement of it.
+|The maintainer's key and the real remote. No push leaves the directory; the
+test asserts the bare repository ends with exactly `refs/heads/main` and
+`refs/tags/v0.1.0b9`.
+
+|The release tooling: `wfc_release_check.py` (pre-push mode),
+`wfc_release_q1.py` (`probe`, `fetch`, `prepare`, `launch`, `verify`, `record`,
+`post-status --dry-run`), `wfc_release_facts.py`, `wfc_release_state.py`,
+`wfc_release_gate.py`, `wfc_release_closure.py`. Their own URL building,
+transport, JSON parsing, Git reading and decision logic all run.
+|Nothing. The tools are the merged ones of RPS-WI-01 to RPS-WI-08.
+
+|The two CI-side gate steps: the arguments are read out of
+`.github/workflows/release.yml` as data and driven in the pipeline's order
+(`qualification-gate` at S11, the `publish-pypi` pre-upload step after the
+approval at S12), so the rehearsal drives exactly the command the pipeline
+drives.
+|The hosted runner and the artifact download. The workflow is read, never
+re-typed.
+
+|One HTTP server on the loopback interface answering the GitHub REST
+endpoints, the TestPyPI and PyPI JSON APIs and the file downloads, driven by
+the scripted timeline `tests/fixtures/release_rehearsal/timeline.json`. It
+answers no method but GET; a write attempt is recorded and fails the rehearsal.
+|GitHub, TestPyPI, PyPI. The *shapes* are the documented ones; their fidelity
+is assumption <<assumptions,X-10>>.
+
+|Both Q1 Runs: real WFC Runs of the engine in this checkout, driven by the demo
+kit's scripted provider (`examples/consumer-demo/scripted_provider.py`), with
+real consumer workspaces, real checkouts, a real Q1 Evidence repository and
+real archiving.
+|The provider and its models. The Q1 venv and its `pip install` are faked: the
+rehearsal's `venv/bin/wfc` reports the published identity and then calls the
+engine of this checkout, so the Runs are real but the *installed wheel* is not
+really installed (<<limits>>).
+
+|The Q1 probe of S02: the probe really runs against a local executable that
+answers once per profile model.
+|The provider CLI. A second executable that exits non-zero rehearses the
+refusal.
+
+|The wheel and the sdist: built offline from the rehearsal's synthetic
+checkout; the digests TestPyPI, PyPI, the Release, `SHA256SUMS.txt`, the
+manifest, the record and the commit status carry are those bytes' digests.
+|A real `python -m build`. The artifacts are plausible archives, not installable
+distributions.
+|===
+
+[[proved]]
+== What R1 proved
+
+=== The happy path, state by state
+
+With the one exception named in <<defects,D-1>>, the inspector named every
+state S00 to S16 of link:target-process.adoc#states[the state table] at exactly
+the point the timeline makes its evidence true, with that state's next action
+and its owner, with no halt and nothing unreadable, and reported the release
+complete only at S16 (`test_the_rehearsal_drives_every_state_of_the_target_process`,
+`test_the_release_is_reported_complete_only_at_s16`). The timeline's states and
+the inspector's state table are compared against the states read out of the
+target process itself, so a state added to the document and not to the tooling
+fails this test.
+
+Two of those states hold in the walk only under a condition the rehearsal itself
+sets: S15 and S16 are reached because the walk creates the project-history
+chapter under the filename the `s15` matcher accepts, which is *not* the filename
+the generated release-record task tells the Commission to write
+(<<defect-d-3,D-3>>). What that means for the claim below is stated there and in
+<<limits>>.
+
+What the rehearsal established along the way (S08 is the one state the inspector
+does not name, for the reason given in <<defects,D-1>>; its facts hold):
+
+* *S01, S02* -- the pre-push mode of `RPS-WI-01` accepts the prepared
+  repository, and the Q1 probe really passes before the tag [V].
+* *S06, S07* -- `fetch` and `prepare` download both files from the URLs the
+  index advertises, verify each SHA-256 against the index digest, and record an
+  identity equal to the tagged source; the digests in the manifest, in the
+  record and in the status description are the staged bytes'
+  (`test_q1_runs_on_exactly_the_staged_bytes`). This is the Beta 4 defect
+  (qualification on other bytes than the published ones) closed end to end.
+* *S08, S09* -- both Q1 Runs completed with an accepting independent review,
+  both archives are committed in the Q1 Evidence repository, and the
+  qualification record carries verdict `passed`, both Run verdicts, the
+  limitation sentence and both artifact digests.
+* *S10* -- `post-status --dry-run` posts nothing and prints the exact body the
+  gate then reads; its description is within the gate's 140-character limit.
+* *S11, S12* -- the `qualification-gate` command of `release.yml` passes with
+  `gate: pass (qualified)` naming both digests, and the pre-upload step then
+  stages exactly the wheel and the sdist, re-verified by digest, and sets
+  `upload=true`. No token value appears in any output.
+* *S11 (notice)* -- the approval notice names the version, the tagged commit,
+  G1 to G9, both Q1 Runs with the consumer-smoke limitation, the record's
+  digests, that the gate passed and that no reply in chat is expected; sent a
+  second time it is refused.
+* *S14 to S16* -- the post-publication verification passes its checks, the
+  release-record task is generated without any absolute path, and cleanup
+  removes exactly the manifest's non-persistent resources while both Evidence
+  repositories and the record survive. *Qualified for S15 and S16:* the one
+  piece of S15 evidence that the rehearsal's own fixture decides -- that the
+  project-history chapter of the release is on local main -- is not proven. The
+  walk creates that chapter under the name the matcher accepts, not under the
+  name the generated task emits; with the task's own name `s15` does not hold
+  and a release following the task stops at S14 (<<defect-d-3,D-3>>). The acts
+  and readings of S15 and S16 named above are established; that a release which
+  follows the generated task passes S15 is not.
+
+=== Every fault of the injection list
+
+Each row below was injected and the halt of the *Observed* column was reported
+with every field the target process requires: the state reached, the failing
+evidence with its expected and observed value, what is spent, what is intact,
+the recovery row, the decision needed and from whom, and the resources held. In
+every case the next action is `report_halt` -- no step that could spend or
+publish is proposed, and no never-repeat action is taken. *Plan* and *Observed*
+differ in exactly one row, which <<defects,D-2>> explains; the two rows whose
+plan entry is `none` end in no halt, as the plan requires.
+
+[cols="4,1,1,4",options="header"]
+|===
+|Injected fault |Plan |Observed |What the rehearsal saw
+
+|Staged wheel replaced by a different build |H-07 |H-07 |`fetch` refuses with
+`digest_mismatch` and writes no file; with the mismatch forced into the
+preparation the inspector names the wheel and reports nothing launched (no Run
+in the manifest, no archive in the Q1 evidence).
+
+|Installed tree digest differs from the tagged source |H-08 |H-08 |Both
+digests named in one report.
+
+|TestPyPI lists a third file |H-07 |H-07 |`fetch` refuses; the inspector names
+the unexpected `.zip` in its file list.
+
+|Remote tag peels to another commit |H-06 |H-06 |The other commit is named;
+`create_tag` and `push_tag` are both forbidden, so no re-tag is proposed.
+
+|Q1 model probe fails |H-03 |H-03 |The probe refuses naming the model; the halt
+is at S02 with the tag not pushed and nothing uploaded.
+
+|Q1-A stops `refused_probe` |H-09 |H-09 |`wfc run` exits with the engine's
+`refused_probe` code before a lifecycle starts; the record carries run verdict
+`not_run` and overall `not_run`; `post-status` refuses with `record_not_passed`
+and names H-09; no status is posted.
+
+|Q1-B review not accepting, blocking Finding open |H-10 |H-09 + H-11 |The
+record carries verdict `failed`, the post-run checks that fail include `1a`
+(the Run is not terminal), `6e` (the last reviewer Hop did not accept) and `6f`
+(an open Finding), and the archive records `review_accepted: false` with an open
+blocking Finding.
+The halt is reclassified -- see <<defects,D-2>>.
+
+|Post-run verifier: file outside scope |H-11 |H-11 |`verify` fails checks `5`
+and `6h` and gives the Run verdict `failed`; a record with verdict `failed`
+halts the inspector at H-11 with the maintainer as the decider.
+
+|Process killed during Q1, during the gate wait, after the PyPI upload |none
+|none |Two inspections of the same world return the same state; at S10 posting
+a `success` status is still allowed and re-running `publish-testpypi` is
+forbidden; at S12 re-running `publish-pypi` is forbidden. No second Run, upload
+or status is proposed.
+
+|Status `success` with old digests |H-13 |H-13 |The gate fails at once with
+`digest_mismatch` without sleeping; with the failed gate job visible the
+inspector names the stale record.
+
+|Status by a foreign account |H-13 |H-13 |The gate fails at once with
+`foreign_writer`; the inspector names the foreign creator.
+
+|Status flips to `failure` after the gate passed |H-14 |H-14 |The same
+pre-upload command that passed before the flip refuses with `final_failure` and
+stages nothing; with the failed job visible the inspector names H-14 with
+nothing uploaded.
+
+|No approval entry although the job runs |H-14 |H-14 |The pre-upload check
+refuses with `approval_absent` and prints that an approval is never inferred;
+`infer_approval` stays forbidden in every state.
+
+|PyPI already holds an identical file |none |none |With one of the two files
+already on PyPI the upload set is the other one only; with both there, the gate
+passes with `nothing_to_upload` and stages nothing. No halt.
+
+|PyPI holds a different file of the same name |H-14 |H-14 |The pre-upload check
+refuses with `pypi_different_file` before any upload; the inspector reads the
+same contradiction from PyPI's listing as H-16.
+
+|PyPI digest differs from the record after publication |H-16 |H-16 |The halt
+names the wheel digest and the yank decision with its recovery row; the closure
+verification independently reports `failed`.
+
+|Index propagation slower than the window |H-17 |H-17 |The verification retries
+inside the window, reports `exhausted`, and the inspector names the retry
+window.
+
+|Release-record Run stops on budget |H-18 |H-18 |`awaiting_human_budget` is
+named and the continuation is the successor path of ch10.
+
+|Cleanup asked to remove the release evidence repository |H-19 |H-19 |Refused
+with H-19; the release evidence is byte-identical afterwards, the Q1 evidence
+and the Q1 root untouched -- one refused entry removes nothing at all.
+
+|Two tag runs for the same tag |H-20 |H-20 |The second run is named as an
+unexpected state.
+|===
+
+Fourteen of the twenty controlled halts (H-03, H-06 to H-11, H-13, H-14, H-16
+to H-20) were therefore exercised against the integrated tooling. The six that
+the plan's injection list does not cover (H-01, H-02, H-04, H-05, H-12, H-15)
+are covered by the unit tests of `RPS-WI-04` in
+`tests/unit/test_release_state.py` [V].
+
+The test module also asserts that its case table and the plan's list are the
+same set, so a row added to the plan fails the rehearsal until it is rehearsed.
+
+[[limits]]
+== What R1 could not prove
+
+* *The GitHub behaviour assumptions* X-1 to X-9 of
+  link:rehearsal-and-test-plan.adoc#external-assumptions[the plan]. A fixture
+  cannot establish when GitHub requests an environment review, what a job token
+  may read, how long a description may be, how long a job may run, whether a
+  status can be deleted, or what "re-run failed jobs" does. Only the hosted
+  rehearsal R2 (needs MR-8) or the first real release R3 can.
+* *OIDC Trusted Publishing and the indexes' real acceptance.* No upload
+  happens; `publish-testpypi` and `publish-pypi` are observed only as job
+  conclusions in the fixture.
+* *Real provider behaviour and model availability.* Both Q1 Runs use the demo
+  kit's scripted provider, so they prove the Run lifecycle, the archiving and
+  the verification -- not that a model does the work on the day. The probe
+  proves the shape of the prerequisite check, not that a provider CLI is
+  authenticated.
+* *That the installed wheel is the published wheel.* The Q1 venv and its `pip
+  install` are faked; the rehearsal's `wfc` reports the published identity and
+  runs the engine of this checkout. The identity *comparison* of S07 is
+  therefore fully rehearsed (including its mismatch), but not the installation
+  itself. The real installation is covered by
+  `tests/architecture/test_offline_distribution.py` [V].
+* *The seven local gates of S02.* They run on the project, not on the
+  rehearsal's synthetic fixture repository, so the ledger carries them as the
+  recorded evidence the inspector reads. `make test`, which runs this
+  rehearsal, is where they really run.
+* *Real timing.* The retry window and the gate wait use an injected clock;
+  nothing sleeps. Runner, index and approval latencies are not rehearsed.
+* *That S15 is reached the way a release reaches it.* The project-history
+  chapter the walk creates carries the filename the `s15` matcher accepts, not
+  the filename the generated release-record task names; the two forms differ and
+  only the matcher's is accepted (<<defect-d-3,D-3>>). S15 and S16 of the happy
+  path therefore prove the acts and the readings of those two states, not that
+  the release-record step of a real release passes `s15`. The opposite is proven:
+  with the task's own filename `s15` does not hold.
+* *The hosted wiring itself.* That `release.yml`'s `needs:` graph, permissions
+  and artifact passing behave as read is established by the reviewer's reading
+  under `RPS-WI-06` and by the first real release; the rehearsal drives the two
+  gate steps' arguments and their decisions, not the runner that invokes them.
+
+[[defects]]
+== Defects the rehearsal found
+
+All three lie outside `RPS-WI-09`'s scope (`scripts/wfc_release_state.py`), so
+this Work Item records them rather than fixing them. Each is pinned by a test, so
+the fix is observable.
+
+[[defect-d-1]]
+=== D-1 -- after `launch`, the inspector refuses the Q1 manifest
+
+*Fact [V].* `wfc_release_q1.py` sets the manifest status to `prepared` after
+`prepare` and to `q1_launched` after `launch`, and accepts both values itself.
+The S07 check of `wfc_release_state.py` accepts only `prepared`, and the S07
+fallback that reads the committed record instead applies only when the manifest
+is *absent*, not when it carries another status.
+
+*Effect.* From the moment Q1 is launched, an inspection that is given
+`--q1-manifest` reports S06 with H-20 ("evidence of later states without S07")
+instead of the state actually reached. The inspector is the Operator's only
+read of the release state, so this hits every state from S08 to S16 of a real
+release. The workaround available to the Operator is to stop passing the
+manifest from S09 on, which the rehearsal does; the inspector then treats the
+preparation as implied by the committed record. The cost of that workaround is
+that two S16 checks which need the manifest -- that every non-persistent
+resource of the manifest is gone, and that cleanup removed nothing outside it
+-- drop out of the chain, and that halt reports no longer list the resources
+held.
+
+*Evidence.* `test_the_evidence_of_q1_executed_really_holds_even_though_s08_is_not_named`
+(the facts of S08 all hold: both Runs finished with exit 0, both archives are
+committed, the Q1 Evidence repository is clean),
+`test_the_manifest_status_after_launch_is_the_single_cause_of_defect_d_1` (with
+the manifest the chain stops at S06 naming `'q1_launched', not prepared`;
+without it the same world reaches S16) and the strict `xfail` on
+`test_q1_executed_is_named_once_both_runs_are_archived`, which turns into a
+failure the moment the defect is fixed.
+`test_the_manifest_resources_are_all_gone_at_s16` recovers the S16 resource
+check the workaround drops, by evaluating it separately with the manifest.
+
+*Recommendation.* One line in the S07 check of `wfc_release_state.py`: accept
+the manifest statuses `prepared` and `q1_launched`, as the producing tool does.
+A corrective Work Item on `RPS-WI-04`'s scope, with the `xfail` marker removed
+in the same change, is the cheapest path; it needs no new design.
+
+[[defect-d-2]]
+=== D-2 -- a Run stopped by a blocking Finding is reported as missing evidence
+
+*Fact [V].* The S08 check reads `wfc status` of each Q1 checkout first. When
+the classification is one of the stop classifications it records H-09 ("a Q1
+Run stops ... missing evidence") and moves to the next variant without reading
+the archive, which is where the review outcome and the open Findings are. The
+record's verdict `failed` then adds H-11 (the post-run verification failed).
+H-10 ("a blocking Finding stays open, or the independent review does not
+accept") is therefore reachable only for a Run whose checkout is gone or whose
+classification is not a stop -- for example when a passing record is
+contradicted by its own archive.
+
+*Effect.* The commission class of the halt is wrong for the most likely real
+case: a non-accepting review is reported as `missing evidence` instead of
+`blocking finding`, and the continuation the report prints is H-09's ("abandon
+the version, or authorize one fresh Q1 attempt") instead of H-10's ("a negative
+review is never worked around"). Nothing is published either way -- the verdict
+is `failed`, no `success` status can be posted and the gate keeps waiting --
+so this is a report-quality defect, not a gate weakness.
+
+*Evidence.* `fault_review_not_accepting` records the observed halts (H-09 and
+H-11), the failed post-run checks `1a`, `6e`, `6f` and the archive's
+`review_accepted: false` with an open blocking Finding;
+`test_a_non_accepting_review_in_the_archive_is_h_10` shows the H-10 reading
+itself is correct when the archive is reached. The reclassification is declared
+in the test module's `RECLASSIFIED` table rather than hidden, so the plan's row
+and the observed halt stay side by side.
+
+*Recommendation.* In the same corrective Work Item: when a stopped Run's
+archive shows a non-accepting review or an open blocking Finding, report H-10
+(alone or beside H-09). The archive is already read a few lines further down.
+
+[[defect-d-3]]
+=== D-3 -- the chapter the release-record task names is not the chapter S15 accepts
+
+*Fact [V].* `wfc_release_closure.py` builds the project-history chapter of the
+release record as the chapter number, `-the-release-of-`, the version with its
+dots replaced by dashes, and `.adoc`, and hands that path to the release-record
+Commission through `@@CHAPTER@@` of `scripts/wfc_release_record_task.md`. Every
+chapter of `docs/cold_storage/project_history/` uses that dashed form
+(`29-the-release-of-0-1-0b4.adoc`, `21a-the-release-of-0-1-0b3.adoc`,
+`16-the-release-of-0-1-0b2.adoc`). The S15 check of `wfc_release_state.py`
+accepts as that chapter only a filename matching the chapter number,
+`-the-release-of-`, the version *with its dots* and `.adoc`. For `0.1.0b9` the
+tooling therefore names `30-the-release-of-0-1-0b9.adoc` and the check accepts
+only `30-the-release-of-0.1.0b9.adoc`. The two forms cannot both be right, and
+the matcher's is the one that disagrees with the tool, the task and the history.
+
+*Effect.* An Operator who follows the generated task writes a chapter the
+inspector does not find: S15 reports "the project-history chapter of the release
+is not on local main", the release stays at S14 although the record Run is
+integrated, and the only way on is to rename the chapter to a form no other
+release chapter uses. Nothing is spent or published by this -- S15 lies after
+the publication and after the verification -- so it is, like `D-2`, a defect of
+the Operator's read of the state and not a gate weakness; but the last two
+states of every release on the new process are unreachable as the tooling names
+them. The condition was recorded as an observation by two earlier independent
+reviews (`rpswi07-broad-review.adoc`, `rpswi08-broad-review.adoc`) and is
+reproduced here for the first time.
+
+*Evidence.*
+`test_the_closure_verifies_records_and_cleans_up_only_its_own_resources` asserts
+the seam against the generated task itself: `@@CHAPTER@@` names
+`30-the-release-of-0-1-0b9.adoc` -- read back out of the task by `chapter_of` --
+while the walk created `30-the-release-of-0.1.0b9.adoc`.
+`test_s15_refuses_the_chapter_the_record_task_names` then drives a world to S14,
+creates the chapter under that name the task emits, and shows S15 not holding
+with exactly the message quoted above: with the record Run integrated and the
+chapter it names on local main, the chain still cannot pass S15. That test is
+the pin: it asserts the defect, so it fails the moment the matcher accepts the
+name the tooling produces. The happy path keeps the matcher's filename --
+the Operator's only workaround today -- with the defect marked in place at
+`World.record_release`, as `D-1`'s workaround is marked in `World.walk`. The
+fixture's previous-release chapter now carries the dashed form of the real
+history, so the rehearsal's model chapter is the real one.
+
+*Recommendation.* In the same corrective Work Item: let the S15 matcher accept
+the chapter filename the closure tool produces (the version with its dots
+replaced by dashes), or build both names from one shared helper, so that the
+name the Commission is told to write is the name the inspector looks for. While
+that line is touched: the matcher's chapter number is `\d+`, so a chapter number
+with the letter suffix that `record-task --chapter-number` accepts (as
+`21a-the-release-of-0-1-0b3.adoc` in the history) would be refused too; the
+`RPS-WI-07` review recommended the same two corrections. The pinning test and the
+workaround in the rehearsal go away in the same change, and so does the dotted
+name that the S15 unit test of `RPS-WI-04`
+(`tests/unit/test_release_state.py`) fixes as the accepted one [V].
+
+[[assumptions]]
+== Residual assumptions [X]
+
+X-1 to X-9 are link:rehearsal-and-test-plan.adoc#external-assumptions[the
+plan's] and are unchanged by this rehearsal: none of them is checked by R1. One
+assumption is added by the rehearsal itself:
+
+[cols="1,5,2",options="header"]
+|===
+|ID |Assumption |Checked by
+
+|X-10 |The field names, shapes and semantics in
+`tests/fixtures/release_rehearsal/timeline.json` are those of the real GitHub,
+TestPyPI and PyPI responses: the workflow-run and job lists, the commit
+statuses with their creator login, the approvals and pending deployments, the
+environment protection rules, the Release assets with their `digest` field, and
+the index `urls` entries with `digests.sha256`. They were written from the
+documented response fields; the rehearsal exercises the tooling's parsing of
+that shape, not the services. A shape that differs in a field the tooling reads
+would make the tooling fail closed (an unreadable or absent fact, never a
+pass), which is the reason this is a bounded assumption.
+|R2 or R3; the first real release reports each field it actually saw.
+|===
+
+[[repeat]]
+== How to repeat it
+
+`make test` runs the rehearsal with the required suite; nothing else is needed
+and nothing outside the test's own temporary directories is written. It needs
+no network, no provider, no credential and no GitHub or PyPI setting. The
+module is deliberately self-checking against its sources: the states come from
+link:target-process.adoc[the target process], the fault rows from
+link:rehearsal-and-test-plan.adoc[the plan], and the gate arguments from
+`.github/workflows/release.yml`, so a change in any of the three is noticed
+here.
+
+Records:: link:work-items.adoc#wi-09[the Work Item], `RPS-R60` and `RPS-R64` of
+link:requirements.adoc#list[the requirement list].
