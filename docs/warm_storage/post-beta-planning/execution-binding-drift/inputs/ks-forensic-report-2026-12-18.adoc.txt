@@ -1,0 +1,200 @@
+= Execution binding drift between request preparation and Run launch
+:case-id: KS-WFC-EXECUTION-BINDING-20261218-01
+:revdate: 2026-12-18
+
+Status:: Forensic observation; open for WFC maintainer investigation.
+Authority:: Informative. Not an approved design, implementation Commission, or finding against the Knowledge Service domain.
+Origin:: Knowledge Service, an external WFC consumer; early development after its Beta 4-based bootstrap.
+Target:: Workflow Coordinator self-development.
+Suggested disposition:: High-priority product/interface defect candidate. Confirm the scope and choose the remedy in WFC.
+Evidence location:: This private consumer Run Evidence repository. Preserve its existing archives unchanged.
+
+== Summary
+
+During the first preparation for productive API-billed Knowledge Service development on 18 December 2026, the Level-1 operator discovered that execution overrides supplied to `wfc request` had not been supplied again to `wfc run`.
+Earlier reports had described Opus Broad Reviews, and in some cases Opus implementation and correction; the operator subsequently reported that the inspected archived Hops had actually used Sonnet.
+
+This is not evidence that the reviewer phases were skipped or that the resulting code is incorrect.
+It is evidence of a reported discrepancy between the intended execution binding and the executed binding.
+The supplied WFC source snapshot independently supports a mechanism by which this can happen: the Consumer Request and Execution Envelope are separate, yet request emission previews both and persists only the Consumer Request.
+The missing launch-time override allows normal configuration precedence to select another model.
+
+The suspected deficiency is the plan-to-launch contract, not the review algorithm or necessarily the provider adapter.
+It is particularly relevant now that the same execution binding carries API access mode and per-invocation budget.
+
+== Incident timeline and observations
+
+Times are local (Europe/Berlin); the source is the pasted consumer Level-1 interaction, not an independently acquired transcript.
+
+[cols="1,3",options="header"]
+|===
+|When |Observation
+|17 Dec, B1
+|The maintainer accepted Sonnet for implementation/correction and Opus for Broad Review. This establishes that model selection was a deliberate operator/maintainer decision. Whether B1 actually used Opus is not established by this report.
+|17–18 Dec, B2 and F1
+|The operator reported model selections including Opus for selected Broad Reviews and Opus for implementation, correction and Broad Review for B2.4. Development and integration continued. Those model assertions require reconciliation with the archives.
+|18 Dec, around 09:40
+|A bounded Haiku API qualification was attempted for the first productive use of the already implemented API-billing path. The operator reported that the first attempt was refused before any provider call.
+|18 Dec, around 09:42
+|The operator reported successful successor `ks-qp2b-001` with the correct API binding, and disclosed that earlier model overrides had been supplied to `wfc request` but not `wfc run`.
+|===
+
+The operator named B2.1, KS-W1.1, KS-W1.2 and KS-W1.4 as inspected historical cases.
+The reported result was that Hops in the inspected Runs used `claude-sonnet-5`, including Broad Reviews described as Opus.
+The operator also corrected earlier reports that had asserted Opus implementation/correction.
+The statement that _all_ historical Hops used Sonnet should be treated as an audit hypothesis until the full affected population is enumerated from Run Evidence.
+
+The operator's report is the primary narrative source available to the author; the actual archive contents have not been opened here.
+It reports green deterministic gates and successful composition checks for the integrated work.
+Those claims should likewise be understood as operator-reported, not independently reverified by this forensic note.
+
+== Source-level mechanism
+
+The following analysis uses the supplied WFC source/test snapshot, not the live installation on the agent VM.
+The maintainer should bind reproduction to the consumer's actual installed Runtime version and originating source commit (reported as Beta 4 at bootstrap), and compare with current WFC main.
+
+Relevant code entry points:
+
+* `src/workflow_coordinator/frontdoor/plan.py`:
+  `consumer_request_from_plan_inputs()` constructs the closed Consumer Request schema without execution defaults or overrides.
+  `resolve_plan_inputs()` resolves the separate Execution Envelope using configuration and CLI overrides/defaults.
+* `src/workflow_coordinator/frontdoor/emit_request.py`:
+  `main()` calls the plan-resolution path but writes only `inputs.request.raw_text` to the output file.
+  `render_request_summary()` renders the projected envelope as well as the request/Commission preview, and states that the command itself authorizes nothing.
+* `src/workflow_coordinator/frontdoor/request.py`:
+  `ConsumerRequest` has task, scope, program, personas, evidence, budget and guidance fields, but no phase execution binding.
+* `src/workflow_coordinator/frontdoor/lifecycle.py`:
+  `_parse_run_args()` separately accepts execution defaults and overrides.
+  `cmd_run()` parses those flags from its own invocation and passes them in `RunInputs` to the lifecycle.
+  Thus, successful request preparation does not establish that the same flags are supplied at launch.
+* `src/workflow_coordinator/frontdoor/config.py`, `resolve_execution()`: execution binding precedence is field by field, from config `default_execution` through CLI `--execution-default`, config `phase_execution`, and CLI `--execution-override` (highest precedence).
+  A missing launch-time override can therefore result in a valid but different binding.
+
+The existing test `tests/unit/test_frontdoor_emit_request.py::test_plan_and_request_project_identical_digests_for_identical_inputs` checks matching plan/request previews with matching inputs.
+The adjacent `test_emitted_file_matches_the_direct_bp2b_construction_byte_for_byte` checks emitted Request bytes.
+Neither assertion, on its own, demonstrates that the projected envelope is bound to the eventual Run launch.
+This is a specific seam to investigate, not a claim that no other test covers it.
+
+== Reproduction candidate (no billable provider required)
+
+Use a fresh disposable consumer fixture supporting `broad_review`, a valid synthetic task, the ordinary WFC test harness and a scripted provider or pre-dispatch interception.
+Keep all other inputs stable.
+The example below is schematic: replace the ellipsis with the fixture's required arguments.
+
+[source,shell]
+----
+wfc request ... --output request.yaml \
+  --execution-override broad_review.model=claude-opus-5-5
+
+wfc run --request request.yaml
+----
+
+Set the applicable lower-precedence execution binding to Sonnet.
+Inspect the preview, emitted request, resolved launch envelope, actual dispatch arguments and records.
+
+Test the positive counterpart by passing the same override on `wfc run`.
+Test a deliberately divergent launch binding, including both directions of `subscription` versus `api_key` selection, with a fake provider and without real keys.
+The API case must use a valid per-invocation budget binding where required.
+
+Expected current behavior from source analysis: request preparation projects Opus, while the subsequent launch lacking the override can resolve Sonnet without a mismatch check against the previously projected envelope.
+Confirm this empirically; do not make real API calls merely to establish this seam.
+
+Desired product property: once a specific execution binding has been accepted as the basis for a Run, an unattended launch either uses that binding or refuses before provider dispatch if the binding differs.
+The system need not remove deliberate execution overrides or merge the Commission and execution models.
+
+== Evidence navigation
+
+The supplied inventory `kb_evience_files.txt` lists 700 paths from the consumer Evidence repository.
+It verifies the presence of the following artifact paths at inventory time, not their contents, Git identity, or authenticity.
+No existing `forensics/` files appeared in that filtered inventory.
+
+=== Positive comparator and detection point: QP-2
+
+* Commission: `ks-qp2b-001` (operator-reported).
+* Run: `RUN-cfc5a333de98439e9d1815ce46ef2b14`.
+* Evidence archive commit: `7e282f9` (abbreviated, operator-reported; resolve locally).
+* Reported binding: `claude-haiku-5-5`, `access: api_key`, `max_budget_usd: 0.30`, `boundary: bubblewrap`.
+* Reported access check: `api_key_helper/apiKeyHelper (matched)`; completed in one of two Hops, four gates green.
+* First attempt: reportedly refused before provider invocation; the failed attempt's identifier and precise refusal are not in the supplied report.
+
+Archive root (verified as a path prefix in the inventory):
+
+----
+archive/unclassified/knowledge-service-run-cfc5a333de98439e9d1815ce46ef2b14/
+----
+
+Under that root:
+
+* `manifest.json`, `audit.json`
+* `run/operator-plan.json`, `run/operator-summary.json`, `run/checkout-association.json`
+* `run/checkouts/574156b9-36e9-433c-b49d-bb221ff4fb8c/`:
+  `run.json`, `execution-evidence.json`, `provider-access.json`, `hop-journal.jsonl`, `usage.json`
+
+Do not infer that a retained provider settings file or an access record alone proves the served model.
+Distinguish the requested model, dispatch/configuration model and provider-reported model/usage when these are present.
+
+=== Historical population
+
+Resolve the archive-to-Commission mapping for B2.1, KS-W1.1, KS-W1.2 and KS-W1.4 using manifests and checkout associations.
+Their exact archive IDs have not been determined from the filename inventory alone; do not guess them.
+Extend the audit to other Commissions where the operator asserted non-default models, including B1/B1s and B2.4.
+
+Useful additional indexed archive roots (the Commission mappings below are from earlier operator reports, not from parsed manifests):
+
+[cols="1,3",options="header"]
+|===
+|Reported work |Archive directory under `archive/unclassified/`
+|B1 original | `knowledge-service-run-30d3aaae686a4b97a8a7db628e9b4c5e`
+|B1 salvage | `knowledge-service-run-ac8453405a9f44ce93b9ee96fd1f22f6`
+|B2.4 | `knowledge-service-run-145c895fe44f441bbe8a4cafd84e5f43`
+|===
+
+Compare each available planned/requested binding against the launch envelope and per-Hop evidence, and resolve the linked consumer Commission commits using the archive metadata.
+Where the original CLI invocation or intended binding is not retained, mark it unknown rather than reconstructing it from the eventual default model.
+Request the relevant operator chat excerpt or launch script only if the existing records cannot establish that fact.
+The present note preserves the material narrative; a full chat export is not a prerequisite for intake.
+
+== Impact and classification
+
+* _Observed/reported consumer impact:_ reviews said to have used Opus were reported on later inspection to have used Sonnet. Confidence in the execution/reporting chain is reduced. Review role separation, gates and acceptance are a separate question.
+* _Authority/intent impact:_ precise maintainer choices concerning models, reasoning, access mode and budgets can be lost when an operator repeats only part of the launch recipe. Reprinting the effective bindings or digests at launch is valuable, but does not itself enforce equivalence with a prior accepted preview.
+* _Potential financial impact:_ the same omission/mismatch mechanism concerns API-billed vs subscription execution and the associated budget cap. In this incident no unintended API charge is reported. The risk is prospective, not evidence of an actual billing incident.
+* _Classification:_ likely a WFC frontdoor/plan-to-execution contract or usability defect with an operator error as trigger. The code appears to implement the existing separation of Request and Envelope intentionally. Do not characterize this as a provider malfunction or an already established violation of the current formal Runtime contract. Assess that contract and the intended Level-1 usage explicitly.
+* _Priority rationale:_ recurring unattended consumer impact, difficulty of detecting the mismatch in ordinary progress reports, and extension of the binding to billing authority. WFC maintainer determines severity and ordering.
+
+== Mitigation for the consumer
+
+Use the installed WFC interface correctly: explicitly supply the effective execution fields at launch (not just at preview/request time), and compare the previewed envelope digest and effective bindings with those actually launched and archived.
+Use a shared launch recipe or arguments rather than independently reconstructing them.
+Do not attempt to mutate a pinned envelope during resume.
+Do not place credential values in tasks, requests, source or archives.
+
+Audit and correct historical model claims with an additive correction; do not alter original archived Run Evidence.
+Existing completed Reviews should not be automatically invalidated or rerun solely due to model identity.
+A whole-F1 review using the intended stronger model may have substantive value, but that is a consumer-maintainer decision, not a corrective requirement imposed by this report.
+
+== WFC maintainer intake: questions and desired outcome
+
+Investigate whether the current separation of the Consumer Request, execution resolution and Run launch can retain its useful invariants while avoiding a fallible repeated CLI handoff.
+
+Candidate remedies, not design prescriptions:
+
+. Emit an immutable or verifiable execution artifact with request preparation, and allow launch to consume it.
+. Bind launch to a previously accepted expected Execution Envelope digest; reject divergence before any provider dispatch, rather than silently selecting the newly resolved binding.
+. Provide a deterministic launch recipe that conserves execution inputs, and explicit diagnostics/documentation for any non-persisted inputs. This improves usability; alone it may not ensure that an omitted override cannot change an approved billing or model choice.
+
+Consider intentional re-planning, changed consumer config, boundary, precedence, resume invariants, old requests, scripted unattended operation and existing Beta 4 consumers.
+No new per-Run human confirmation loop is requested: the desired improvement is fewer repeated operator decisions and a machine-checkable handoff.
+
+A regression test should cover both the model mismatch and the billing-mode/budget mismatch without real provider costs.
+Verify unchanged happy paths, explicit deliberate re-authorization/replanning, persisted intent versus effective launch identity, and refusal before invocation where the chosen contract requires it.
+Record the disposition in the WFC backlog and link back to this case rather than copying all evidence into the product repository.
+
+== Boundaries of this report
+
+This document is a cross-repository forensic intake, not a full historical audit.
+The archive contents, actual CLI invocations, exact historical affected population, installed Runtime version at each Run and current WFC main behavior remain to be inspected on the agent VM.
+The supplied code and operator report support a plausible specific mechanism; they do not justify inventing missing archive IDs or treating every historical review report as false.
+
+The related observation that empty provider-quota-interrupted Hops consumed the KS-W1.6 Hop budget is a separate defect candidate; do not conflate it with execution-binding drift.
+No credential material, private corpus content or complete chat history is included.
