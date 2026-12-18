@@ -1,0 +1,556 @@
+= BUG-WFC-EXECUTION-BINDING-DRIFT -- An Execution Override Accepted At `wfc request` Is Not Carried To `wfc run`
+
+Type:: bug -- Front Door plan-to-launch contract; execution binding, including billing authority
+Status:: open / analysed and reproduced; no remedy selected and no fix authorized
+Current controlling source:: This record; see link:_open.adoc[the active-work manifest] and link:../warm_storage/post-beta-planning/execution-binding-drift/README.adoc[the intake package].
+Next action:: A bounded, separately authorized design of the request-to-launch handoff, weighing the three candidate remedies below against the invariants named here. No implementation is authorized.
+Not authorized here:: Any change under `src/`, a remedy design beyond the trade-off analysis, a configuration, skill or governance change, a Runtime promotion, or a fix Commission.
+Date:: 2026-12-18
+Origin:: External WFC consumer Knowledge Service, forensic case `KS-WFC-EXECUTION-BINDING-20261218-01`
+Analysis baseline:: `a258155160af16228d98747c071ce0052ba8794a` on `main`, compared with the tag `v0.1.0b4` (`16c335764f4c1718a54c0e37cb822fe53bd83bf8`, 2026-12-16)
+
+== What this record is, and what it is not
+
+An external consumer reported that execution overrides supplied to `wfc
+request` had not been supplied again to `wfc run`, so Runs they believed were
+bound to Opus for the Broad Review phase actually dispatched Sonnet, with no
+mismatch detected anywhere.
+
+This record does two separable things, and keeps them separate:
+
+* It *checks the reported mechanism against this repository's own source and
+  Git history* and records what holds, what does not, and what is more
+  precise than reported.
+* It *reproduces the mechanism deterministically and offline*, without a
+  billable provider, in `tests/unit/test_execution_binding_drift_reproduction.py`.
+
+It does *not* establish anything about the consumer's own Runs. Their Run
+Evidence is private, is referenced here by identifier only, and was not
+available to this analysis. Every statement about the consumer's history
+below is operator-reported and labelled as such.
+
+The consumer's separate observation that quota-interrupted, empty Hops
+consumed a Hop budget is a different defect candidate and is out of this
+record's scope; it is named here once and not analysed.
+
+== Facts established against the source
+
+All source facts below were read at the analysis baseline named in the
+header; the line numbers are that baseline's.
+
+=== The three things that are deliberately separate
+
+. *The Consumer Request* (`frontdoor/request.py`) is the task-shaped half of
+  a BP2b compile input. It carries no execution binding at all: `adapter`,
+  `model`, `reasoning`, `access` and `max_budget_usd` are not legal fields
+  anywhere in its grammar, and `consumer_request_from_yaml` (`:212`) parses
+  it through the closed-schema helper `commissioning._mapping`, which refuses
+  every unexpected key by name. `personas` is keyed by workflow *role*, which
+  is an authority fact and selects no execution setting. This separation is
+  intentional and is stated in the module's own docstring.
+. *The Execution Envelope* (`frontdoor/config.py`, `resolve_execution`,
+  `:452`) is resolved separately, per executing phase, field by field,
+  through four declared precedence layers, lowest first
+  (`EXECUTION_PRECEDENCE`, `:213`): the committed `default_execution`, the
+  CLI `--execution-default`, the committed `phase_execution.<phase>`, and the
+  CLI `--execution-override PHASE.FIELD=VALUE`. It has its own digest and
+  lives entirely outside the Commission's immutable bytes.
+. *The Run launch* (`frontdoor/lifecycle.py`) re-resolves that envelope from
+  its *own* command line. `_parse_run_args` (`:2714`) declares
+  `--execution-default` and `--execution-override` as `wfc run`'s own flags;
+  `cmd_run` (`:2910`) parses them and passes them in `RunInputs`; `_authorize`
+  (`:450`) calls `_compile` (`:369`), which calls `resolve_execution` again
+  with those flags.
+
+=== The mechanism, exactly
+
+`wfc request` (`frontdoor/emit_request.py`) takes the same inputs as `wfc
+plan` through the shared `plan.resolve_plan_inputs` (`plan.py:794`), which
+resolves *both* the Consumer Request (`consumer_request_from_plan_inputs`,
+`plan.py:258`) and the Execution Envelope (`plan.py:839-841`). It *previews
+both*: `render_commission_preview_lines` (`plan.py:505`) prints the effective
+binding of every phase with the layer that decided each field
+(`render_effective_execution_lines`, `plan.py:570`) and then the execution
+envelope digest.
+
+It then persists exactly one thing (`emit_request.py:135`):
+
+[source,python]
+----
+output_path.write_text(inputs.request.raw_text, encoding="utf-8")
+----
+
+The envelope it just printed is not written, not digested into the file, and
+not referenced by it. Nothing in the emitted request records that an
+execution choice was ever made.
+
+At launch, `wfc run --request <path>` re-reads that file and re-resolves the
+envelope from its own flags. If a flag is not repeated, a lower precedence
+layer -- normally the committed `default_execution` or `phase_execution` --
+supplies the field instead, and the result is a *valid but different*
+envelope. Nothing compares it with the previously projected one, because
+nothing durable records what was projected.
+
+=== What the system does check, and why it does not catch this
+
+The absence is specific, and it is worth stating what *is* enforced, because
+a remedy must not duplicate or weaken it:
+
+* `_authorize` re-derives both digests a second time after authorization is
+  granted and refuses `refused_drift` if either moved (`lifecycle.py:496-509`).
+  That guards the gap between showing a digest and acting on it -- a race
+  against an edited request or config. It compares two resolutions of the
+  *same* launch inputs, so it cannot see a difference between the launch and
+  an earlier, separate `wfc request` invocation.
+* After authorization the envelope is pinned at
+  `<checkout>/commission/envelope.yaml` and its digest journalled
+  (`lifecycle.py:519-534`). `_pinned_envelope_text` (`:382`) refuses
+  `refused_drift` if those bytes ever change, and `_pinned_configuration`
+  (`:393`) refuses a pre-phase-only envelope by name. Within a Run, including
+  across `wfc resume`, the binding is therefore already immutable. The gap is
+  strictly *before* the Run exists.
+* `wfc run` announces the effective binding of every phase, with the deciding
+  layer, before authorization -- the same shared renderer `wfc request`
+  printed (`lifecycle.py:468-473`). The information is on screen. It is not
+  compared with anything, and with `--yes` the confirm callback prints both
+  digests and returns `True` without reading input (`lifecycle.py:2700-2711`),
+  which is the unattended case the consumer was in.
+* The journalled `authorized` record stores the launch-time `overrides` and
+  `execution_defaults` (`lifecycle.py:527-528`), and each invocation's
+  dispatched binding -- adapter, model, reasoning, boundary, and for an
+  `api_key` phase its access and cap -- is projected into the Run's
+  `execution-evidence.json` (`operator.py:_binding_evidence`, `:2175`), which
+  *is* archived (`frontdoor/archive.py`, `CHECKOUT_ALLOW`). What the operator
+  *intended* at request time is recorded nowhere, in the Run or in the
+  archive. An audit can therefore establish what was dispatched, never what
+  was meant.
+
+=== The documented contract
+
+`docs/operator_manual/ch03_running/01_preparation.adoc` states, under "Phase
+execution bindings": "Use the same flags for `wfc plan` and `wfc run`; both
+preserve the value exactly ... and both print the effective binding of every
+phase with the layer that decided each field, so no value is ever in force
+silently." The rule the consumer broke is written down. It is a prose rule
+with no machine check, and the sentence addresses `wfc plan` and `wfc run`,
+not the `wfc request`/`wfc run` pair the emitted-request workflow actually
+uses.
+
+A narrower, concrete gap sits in `wfc request`'s own closing statement
+(`emit_request.py:85-93`). It enumerates what the written file carries --
+"scope, program, personas, max_autonomous_hops, the ordered evidence commands
+and authority_source are this operator's own judgement, merely carried here"
+-- directly below a preview of the execution envelope and its digest, and
+says nothing about the envelope *not* being carried. The command is honest
+that it authorizes nothing; it is silent about which of the things it just
+printed survive in the file.
+
+=== Beta 4 versus current main (from Git)
+
+The entire seam is unchanged since the released Beta 4. Between the tag
+`v0.1.0b4` (`16c33576`) and the analysis baseline, the only change anywhere
+under `src/workflow_coordinator/frontdoor/` is eight added and two removed
+lines in `plan.py`: an import of `COORDINATOR_HARD_MAX_EVIDENCE_TIMEOUT_SECONDS`
+and a corrected `--evidence-timeout` help string. `emit_request.py`,
+`request.py`, `config.py` and `lifecycle.py` are byte-identical at the two
+revisions.
+
+`wfc request` has existed since `f293f025` (2026-11-26) and the `access`/
+`max_budget_usd` fields since `886a700b` (2026-12-08); both are contained in
+`v0.1.0b4`. A consumer bootstrapped on Beta 4 and current main therefore face
+the same behaviour, and a reproduction on main is a valid reproduction of
+their installed Runtime -- subject to the unverified item that their
+installation really is at that tag.
+
+=== Where the report is imprecise
+
+The consumer's report is accurate on the mechanism, the entry points and the
+two tests it names. Three refinements:
+
+. The report suggests testing "both directions of `subscription` versus
+  `api_key` selection". Only one direction is reachable by this mechanism.
+  Omitting a flag can only *remove* a CLI layer, never add one, so an omitted
+  override can demote an accepted `api_key` phase to `subscription` (case C
+  below) or restore a committed higher cap (case D). The reverse -- an
+  accepted `subscription` preview silently becoming an API-billed launch --
+  requires `api_key` to come from the committed config while the request
+  overrode it away, and that shape is refused outright at request time:
+  `api_access.check_access_selection` refuses a `max_budget_usd` left standing
+  under `access: subscription` (observed: `wfc request` exits 2 with
+  "`execution binding for phase broad_review.max_budget_usd is set but access
+  is subscription`"). If instead the config pins `access: api_key` without a
+  cap and the cap comes from the CLI, omitting it at launch leaves an
+  incomplete binding, which the same check refuses. WFC is fail-closed in that
+  direction. The prospective financial exposure is therefore *a restored
+  committed cap or model*, not spending conjured from a subscription preview.
+. The report calls the missing mismatch check a property of "the plan-to-launch
+  contract". More precisely, the pinning and drift refusals that would be
+  expected already exist and work -- they are simply anchored at
+  authorization, not at the earlier preview. There is no durable artifact of a
+  preview for them to be anchored to, and `wfc plan`/`wfc request` deliberately
+  leave none.
+. The report notes the two existing tests in
+  `tests/unit/test_frontdoor_emit_request.py` do not cover the seam. Confirmed:
+  `test_plan_and_request_project_identical_digests_for_identical_inputs`
+  compares `wfc plan` with `wfc request` for *identical* inputs, and
+  `test_emitted_file_matches_the_direct_bp2b_construction_byte_for_byte`
+  compares emitted bytes with a direct construction. Neither involves `wfc
+  run`. No other test in the suite compares a request-time envelope with a
+  launch-time one.
+
+== Reproduction
+
+`tests/unit/test_execution_binding_drift_reproduction.py` reproduces the
+mechanism offline, with no provider, no network, no credential and no key
+file. It builds a disposable, non-WFC consumer repository whose committed
+`default_execution` is the lower-precedence binding (`claude_cli` /
+`claude-sonnet-5` / `medium`), runs the real `wfc request` CLI, then drives
+`run_lifecycle` for the same request file with the real `RunInputs`,
+intercepting at the authorization callback: the callback records the envelope
+digest the Front Door resolved and *refuses*, so the lifecycle raises
+`refused_unauthorized` before the pre-launch checks, before any Commission
+commit and before any dispatch. The four tests take about 0.9 seconds in
+total.
+
+Program `robust@v1`, so that the drifting phase is `broad_review`, as in the
+reported case. *These are the observed results, not expectations.*
+
+[cols="1,3",options="header"]
+|===
+|Case |Observed
+
+|*A* -- `wfc request` with `--execution-override broad_review.model=claude-opus-5-5`;
+`wfc run` with no execution flag
+|The request previewed `broad_review: ... model=claude-opus-5-5
+[cli:--execution-override] ...`, digest `6786362152d3e798...`. The launch
+resolved `broad_review: ... model=claude-sonnet-5 [config:default_execution]
+...`, digest `4a440e511397b86e...`. The launch announced the Sonnet binding
+and proceeded to the authorization gesture; nothing refused, warned or
+compared. With `--yes` this is the unattended path.
+
+|*B* -- the same override supplied to both commands
+|Identical bindings and the identical digest `6786362152d3e798...` at both
+ends. The deliberate-override path works exactly as documented.
+
+|*C* -- request with `broad_review.access=api_key` and
+`broad_review.max_budget_usd=0.30`; launch with no execution flag
+|The request previewed an API-billed `broad_review` with a USD 0.30
+per-invocation cap and printed the `API billing:` line. The launch resolved
+`access=subscription [wfc:default]` for *every* phase, printed no API-billing
+line at all, and reached the authorization gesture. Digests differ
+(`d12ddfb23a2b1a5e...` versus `4a440e511397b86e...`).
+
+|*D* -- committed `default_execution` is `access: api_key`,
+`max_budget_usd: 5.00`; the request lowers it with
+`--execution-override broad_review.max_budget_usd=0.30`; the launch omits it
+|The request previewed `broad_review (cap USD 0.30 per invocation)`. The
+launch restored `max_budget_usd=5.00 [config:default_execution]` --
+16.7 times the accepted per-invocation cap -- and reached the authorization
+gesture. Digests differ (`5aa197b6c41bff3c...` versus `5149cdbd2fc19694...`).
+
+|*E* -- the reverse access direction (not part of the committed test)
+|Not reachable: `wfc request` exits 2 before producing anything, refusing a
+cap left standing under `access: subscription`. See "Where the report is
+imprecise" above.
+|===
+
+The three drift cases are marked `xfail(strict=True)`, so the suite stays
+green and any of them turns into a failing `XPASS` the moment the defect is
+fixed. Each asserts the *desired* property in both its admissible forms:
+either the launch resolves the accepted envelope, or it refuses before the
+authorization gesture and therefore before any provider dispatch. Case B is
+an ordinary passing test and must keep passing under any remedy -- it is the
+deliberate-override path.
+
+One test fixture, `no_unrelated_api_key_file_refusal`, neutralises
+`refuse_unadmissible_api_key_file_prelaunch` for case D only -- the one case
+whose *launch* still has an `api_key` phase. That check judges the
+*operator's environment*: whether `WFC_ANTHROPIC_API_KEY_FILE` names a file
+with admissible `lstat` metadata outside every location
+`execution_launcher.development_resource_locations` protects, among them the
+Coordinator's `TMPDIR` and the work-area roots, which is where a test's own
+temporary tree normally lives. A test cannot depend on satisfying it -- when
+the probe for this record first supplied a disposable, non-secret file, the
+launch refused `refused_prelaunch` with "`names a file inside the Coordinator
+TMPDIR`", correctly. The check is orthogonal to which binding a launch
+resolved, and removing it is what lets a non-arrival at the authorization
+gesture mean "something about the binding stopped it" rather than "the
+environment was wrong". No credential, real or fake, exists anywhere in the
+committed module.
+
+No existing test was weakened, changed or deleted.
+
+== Classification
+
+*Both*, with the product owning the enforceable half.
+
+* *Operator error is the proximate trigger.* The documented rule is to supply
+  the same execution flags at launch; the consumer's operator did not. The
+  effective bindings were printed, with the deciding layer, in the launch
+  output they accepted.
+* *A product contract defect is the reason the error was undetectable, and
+  that is the part WFC owns.* `wfc request` exists precisely so that a
+  bounded task's preparation can be made once and carried forward; it
+  previews an execution envelope with its own digest and persists a file that
+  carries none of it, and says nothing about the omission. A correct,
+  complete `wfc run` invocation then differs from the accepted plan with no
+  observable signal: no refusal, no warning, and -- because the preview left
+  nothing durable -- no artifact against which any later audit could detect
+  the difference. WFC already treats exactly this class of difference as
+  `refused_drift` once a Run exists; the invariant simply does not reach back
+  across the preview.
+* *It is not a provider malfunction*, not a review-algorithm defect, and not
+  a violation of the formal Runtime contract as currently written: the
+  separation of Consumer Request and Execution Envelope is deliberate,
+  documented, and load-bearing. The defect is that the contract makes a
+  fallible repeated CLI handoff the only way to keep an accepted binding, and
+  provides no machine-checkable alternative.
+
+== Severity
+
+High, and the extension to billing authority is what makes it so.
+
+* *Recurrence and invisibility.* The failure is silent by construction and
+  survives into the archive: the Run records what it dispatched, never what
+  was intended, so an ordinary progress report reads exactly as it would have
+  if the right binding had been used. The consumer discovered it only by
+  opening archives for an unrelated reason, after multiple Commissions.
+* *Loss of a maintainer decision.* The binding is not an operator
+  convenience; it carries deliberate maintainer choices about model strength
+  per phase. A Broad Review is the point at which an independent reviewer's
+  judgement is relied on, and that is precisely the phase a per-phase
+  override is most often used for.
+* *Billing authority.* Since `886a700b`, the same envelope selects
+  `access: subscription` versus `api_key` and, for an API-billed phase, the
+  per-invocation `max_budget_usd` cap. The same omission therefore silently
+  changes which account a phase is billed to (case C) and can restore a
+  committed cap above the one the operator accepted (case D). This is an
+  authority question, not only a cost question: a cap is a bounded spending
+  authorization, and the launch can proceed on a different one than was
+  accepted, unattended, under `--yes`.
+* *What limits the severity, stated honestly.* No unintended charge is
+  reported in this incident. The exposure is prospective. The mechanism
+  cannot invent API billing where the committed config has none, and WFC
+  remains fail-closed about incomplete or contradictory access selections.
+  The per-invocation cap is in any case an estimate-based stop that can be
+  overshot and is not a Run budget -- `plan.render_effective_execution_lines`
+  says so in the operator's own output -- so the cap is a weaker protection
+  than its drift suggests.
+
+== Desired product property
+
+Once a specific execution binding has been accepted as the basis for a Run,
+an unattended launch either uses that binding or refuses before provider
+dispatch if the binding differs.
+
+Three things this property deliberately does not demand: that deliberate
+execution overrides become harder, that the Commission and the execution
+model be merged, or that a new per-Run human confirmation be introduced. The
+aim is fewer repeated operator decisions and a machine-checkable handoff.
+
+== Candidate remedies and their trade-offs
+
+These are the consumer's three candidates, assessed against the invariants
+this repository actually holds. *No remedy is selected here* and none is
+designed; the trade-offs are the deliverable.
+
+=== R1 -- Emit a verifiable execution artifact with the request; let launch consume it
+
+A second file beside the request, or an envelope section inside it, which
+`wfc run` reads instead of re-resolving.
+
+* _Against the request's closed schema:_ putting the binding inside the
+  request contradicts an explicit, enforced invariant -- the grammar refuses
+  execution fields by name, and `commissioning._mapping` is what makes a
+  forged binding key impossible. A separate file avoids that but creates a
+  second artifact whose relationship to the first must be pinned.
+* _Against "the written bytes grant no authority":_ `wfc request`'s central
+  property is that it authorizes nothing and that `wfc run` re-parses and
+  re-digests the file from a plain filesystem path exactly as it would a
+  hand-authored one. An artifact the launch *consumes* as its binding is an
+  authority-carrying artifact. That is a real change to the Front Door's
+  authority model, not a convenience.
+* _Against old requests and Beta 4 consumers:_ every request emitted by
+  0.1.0b4, and every hand-authored one, has no such artifact. The mechanism
+  must stay optional, or every existing request stops launching.
+* _Against replanning:_ a consumed artifact makes a deliberate change of
+  binding an edit of a file rather than a command-line decision, which is a
+  usability regression for the legitimate case B.
+* _For it:_ it is the only candidate that removes the repeated handoff
+  entirely rather than checking it.
+
+=== R2 -- Bind launch to a previously accepted envelope digest; refuse divergence before dispatch
+
+`wfc request` already prints `execution envelope digest: sha256:...`. `wfc
+run` would accept that digest as an expectation and refuse, pre-dispatch, if
+its own resolution does not match.
+
+* _Against the existing invariants:_ this is the smallest change in kind. The
+  envelope digest already exists, is already printed by both commands from
+  one shared renderer, and is already the thing `_authorize` compares and
+  `_pinned_envelope_text` protects. The refusal would be the same
+  `refused_drift` classification already used for exactly this class of
+  difference, raised at the same place, before the Commission commit and
+  before dispatch.
+* _Against replanning:_ a deliberate re-plan supplies the new digest, or
+  omits the expectation. Nothing is removed.
+* _Against old requests and Beta 4 consumers:_ an unsupplied expectation must
+  keep behaving exactly as today, or every existing invocation breaks. That
+  is also the weakness: a remedy that is off by default does not prevent the
+  omission that caused this incident -- an operator who forgets the override
+  can equally forget the expectation. Whether the expectation can ever be
+  made mandatory, and for whom, is an open question below.
+* _Against unattended operation:_ a digest is machine-checkable and fits a
+  script or launch recipe; no human loop is added, and `--yes` is unaffected.
+* _Against resume:_ `wfc resume` takes no execution flags at all and must not
+  start taking any. Any expectation must therefore be consumed at
+  authorization and recorded there, exactly as `overrides` and
+  `execution_defaults` already are; the pinned envelope then carries the Run
+  as it does today.
+* _Cost:_ a digest refusal names a mismatch but not *which field* differs.
+  The deciding-layer rendering both commands already share would have to be
+  used to say that, or the diagnostic will be worse than the current silent
+  success is misleading.
+
+=== R3 -- A deterministic launch recipe plus explicit diagnostics for non-persisted inputs
+
+Documentation, a shared recipe or script, and an explicit statement in `wfc
+request`'s own output that the execution envelope it just printed is *not*
+carried by the file it wrote.
+
+* _For it:_ the narrowest part of this is squarely a defect in its own right
+  and is nearly free: `wfc request`'s closing statement enumerates what the
+  file carries and omits that the envelope is not among it. Fixing the text
+  is a usability correction with no contract consequences.
+* _Against sufficiency:_ the consumer's report is right that this alone
+  cannot ensure an omitted override does not change an approved billing or
+  model choice. It improves the odds; it enforces nothing. On its own it
+  would leave the billing-authority exposure exactly as it is.
+* _Interaction:_ R3 is complementary to R2, not an alternative to it. If R2
+  is adopted, R3's recipe is what makes the expectation routine rather than
+  remembered.
+
+=== Invariants any remedy must preserve
+
+Carried here so a later design cannot lose them:
+
+* Execution selection stays *phase-only*; no workflow role ever selects an
+  execution setting (`config.py` module docstring, and the refusals in
+  `_unknown_phase_refusal`).
+* The Consumer Request grammar stays closed and execution-free.
+* The envelope stays outside the Commission's immutable bytes.
+* A Run's pinned envelope stays immutable across `wfc resume`, and `wfc
+  resume` gains no execution input.
+* `wfc plan` stays entirely read-only, and `wfc request` keeps writing
+  exactly one file and authorizing nothing.
+* An existing, flag-complete `wfc run --request` invocation keeps working
+  unchanged, including every request emitted by 0.1.0b4.
+* No new per-Run human confirmation; `--yes` keeps working unattended.
+
+== Open questions
+
+. Can a divergence refusal ever be the *default*, and for whom? An
+  opt-in expectation does not prevent the omission that caused this
+  incident, and a default refusal changes behaviour for every existing
+  script. A middle position -- default-on only when the launch resolves a
+  binding for which the committed config alone is not sufficient, or only for
+  an API-billed phase -- is worth examining and is not analysed here.
+. Should an accepted preview have any durable identity at all? Giving the
+  emitted request file, or a sibling, a binding role is a change to the Front
+  Door's "authorizes nothing" property. Recording only the *digest* the
+  operator accepted may preserve that property while still enabling a check.
+. Is the per-invocation cap the right unit of billing authority to protect?
+  It is an estimate-based stop that can be overshot and is explicitly not a
+  Run budget. A remedy that protects it carefully still leaves that honest
+  limitation in place.
+. Should the two access fields be treated more strictly than model and
+  reasoning -- for instance, divergence in `access` or `max_budget_usd`
+  refusing by default while a model difference warns? That would make the
+  billing-authority extension the sharp edge without changing the common
+  case.
+. What should `wfc request` print about an envelope it does not persist, in
+  the one line it has for it?
+
+== What remains unverified
+
+* *The historical population of affected Runs.* Only the consumer's own
+  Evidence can establish it. This record establishes that the mechanism is
+  real and reproducible; it establishes nothing about which of the
+  consumer's Runs took it. The operator-reported claim that the inspected
+  Hops of B2.1, KS-W1.1, KS-W1.2 and KS-W1.4 used `claude-sonnet-5`, and the
+  broader hypothesis that all historical Hops did, are unverified here and
+  must not be treated as established. Per-invocation dispatched bindings are
+  archived in each Run's `execution-evidence.json`, so the *dispatched* side
+  of the audit is recoverable from the consumer's archives; the *intended*
+  side is recorded nowhere and may be irrecoverable where the original CLI
+  invocation was not retained. Where it is not retained, it should be marked
+  unknown, never reconstructed from the eventual default model.
+* *The consumer's installed Runtime version at each Run.* Reported as Beta 4
+  at bootstrap. The Git comparison above shows the seam is identical at
+  `v0.1.0b4` and at the analysis baseline, which makes the version question
+  immaterial to the mechanism -- but only if the installation really is at or
+  after that tag.
+* *Everything in the consumer's incident timeline*, including the claimed
+  model selections, the refused first API qualification attempt, and the
+  reported green gates. All of it is operator-reported, was not independently
+  reverified, and none of it is relied on by the analysis above.
+* *Whether any review conclusion was materially affected.* Nothing here
+  supports invalidating or rerunning a completed review on model identity
+  alone; that is a consumer-maintainer decision.
+
+== Proposed next action
+
+A bounded, separately authorized *design* Commission for the request-to-launch
+handoff, taking R2 as the leading candidate and R3's `wfc request` output
+correction as a separable, much smaller item that need not wait for it. The
+design should answer open questions 1, 2 and 4 explicitly, and must state how
+each invariant listed above is preserved. No implementation, and no change
+under `src/`, is authorized by this record.
+
+Separately, and outside this repository: the consumer audits the affected
+population from their own Evidence, and records the result additively without
+altering archived Run Evidence.
+
+== Evidence
+
+* Consumer forensic case `KS-WFC-EXECUTION-BINDING-20261218-01`, Knowledge
+  Service, 2026-12-18. The report is copied verbatim into this repository as
+  link:../warm_storage/post-beta-planning/execution-binding-drift/inputs/ks-forensic-report-2026-12-18.adoc.txt[the
+  intake package's input]; it is informative, operator-reported and
+  unverified.
+* The consumer's Run Evidence is private and was not available to this
+  analysis. It is referenced, never copied. Positive comparator Run
+  `RUN-cfc5a333de98439e9d1815ce46ef2b14` (Commission `ks-qp2b-001`,
+  operator-reported). Historical Commissions named by the operator for audit:
+  B2.1, KS-W1.1, KS-W1.2, KS-W1.4, and additionally B1/B1s and B2.4. Their
+  archive identifiers were not determined and are not guessed here.
+* Source read at `a258155160af16228d98747c071ce0052ba8794a`:
+  `src/workflow_coordinator/frontdoor/request.py` (`ConsumerRequest`, `:87`;
+  `consumer_request_from_yaml`, `:212`),
+  `frontdoor/plan.py` (`consumer_request_from_plan_inputs`, `:258`;
+  `render_commission_preview_lines`, `:505`;
+  `render_effective_execution_lines`, `:570`; `resolve_plan_inputs`, `:794`),
+  `frontdoor/emit_request.py` (`render_request_summary`, `:71`; `main`, `:120`),
+  `frontdoor/config.py` (`EXECUTION_PRECEDENCE`, `:213`; `resolve_execution`,
+  `:452`),
+  `frontdoor/lifecycle.py` (`_compile`, `:369`; `_pinned_envelope_text`,
+  `:382`; `_authorize`, `:450`; `_make_confirm`, `:2700`; `_parse_run_args`,
+  `:2714`; `cmd_run`, `:2910`),
+  `operator.py` (`_binding_evidence`, `:2175`),
+  `api_access.py` (`check_access_selection`, `:71`; `admit_api_key_file`,
+  `:103`), and `frontdoor/archive.py` (`CHECKOUT_ALLOW`).
+* Git: `git diff --stat v0.1.0b4..a2581551 -- src/workflow_coordinator/frontdoor/`
+  reports one changed file, `plan.py`, with eight insertions and two
+  deletions.
+* Reproduction: `tests/unit/test_execution_binding_drift_reproduction.py`
+  (four tests, three `xfail(strict=True)`), offline, provider-free, about 0.9
+  seconds.
+* The documented rule: `docs/operator_manual/ch03_running/01_preparation.adoc`,
+  section "Phase execution bindings".
+
+== Lifecycle
+
+Open; analysis, reproduction and documentation only. No remedy is selected,
+no implementation or Runtime change is authorized, no Run is launched, and no
+Commission for a fix is authorized by this record. The consumer's archived
+Run Evidence is unchanged and was never read.

@@ -1,0 +1,289 @@
+= Execution-binding drift (WI-EBD-001) — independent broad review
+
+Independent check of the committed candidate for `WI-EBD-001` against its task
+(assess, reproduce, record; no fix), the
+link:README.adoc[intake package] and the consumer's forensic report
+`inputs/ks-forensic-report-2026-12-18.adoc.txt`. The candidate under review is
+link:../../../backlog/BUG-WFC-EXECUTION-BINDING-DRIFT.adoc[BUG-WFC-EXECUTION-BINDING-DRIFT],
+the package README's status change and
+`tests/unit/test_execution_binding_drift_reproduction.py`. This record changes
+no product code, no test and no backlog record.
+
+WorkItem:: `WI-EBD-001`
+Run:: `RUN-e94a588a818949e4a7c45809a4166fad`
+Hops recorded here:: `H002` (broad review, accept, <<h002>>)
+Authority:: informative. This is a review record, not a contract. Finding
+state itself is dispositioned by the Coordinator.
+
+[[h002]]
+== Verdict — `H002`, broad review: accept
+
+Invocation:: `INV-803d0be95f3a4255bdc90a69028e26da`
+Review base HEAD:: `951aded2aa9e97877a9c92f16e3808a129913e8c`
+Under review:: `a2581551..951aded2`. The one commit `951aded2` touches exactly
+three paths, all inside the authorized scope:
+* `docs/backlog/BUG-WFC-EXECUTION-BINDING-DRIFT.adoc` (new, 556 lines);
+* `docs/warm_storage/post-beta-planning/execution-binding-drift/README.adoc`
+  (status pointed at the record, +8/-2);
+* `tests/unit/test_execution_binding_drift_reproduction.py` (new, 394 lines).
+`git diff --stat a2581551 951aded2 -- src/` is empty: nothing under `src/`
+changed, and no existing test was touched (`git diff --name-only a2581551
+951aded2 -- tests/` names the new module only).
+Findings:: none. The Run has no prior Finding.
+Trusted evidence:: `lint` pass, `docs-render` pass, `test` pass
+(Coordinator-owned).
+
+*Accept.* Every claim the record makes about WFC behaviour reproduces against
+the source and the Git history at the stated baseline; I re-derived each one
+independently below. The record is honest about what it did not establish, the
+consumer's Evidence is referenced and nowhere copied, no fix crept in, and the
+reproduction is a genuine negative test rather than a restatement of the
+report. The observations at the end do not block.
+
+=== Claims checked against the source
+
+Line numbers are the record's, read at the analysis baseline
+`a258155160af16228d98747c071ce0052ba8794a`; `src/` is byte-identical at
+`951aded2`, so the working tree is the same text.
+
+[cols="3,4a",options="header"]
+|===
+|Record's claim |Independently observed
+
+|The three separations: Consumer Request, Execution Envelope, Run launch
+|`request.py:87` is `class ConsumerRequest` and `:212`
+`consumer_request_from_yaml`; the dataclass carries task, scope, program,
+personas, evidence, hops, durable artifacts, guidance and `context_view`, and
+no execution field. `config.py:213` is `EXECUTION_PRECEDENCE = (LAYER_CONFIG_DEFAULT,
+LAYER_CLI_DEFAULT, LAYER_CONFIG_PHASE, LAYER_CLI_PHASE)` and `:452`
+`resolve_execution`, whose docstring states the field-by-field, lowest-first
+precedence the record quotes. `lifecycle.py:2714` `_parse_run_args` declares
+`--execution-default` and `--execution-override` as `wfc run`'s own flags;
+`:2910` `cmd_run`; `:450` `_authorize`; `:369` `_compile`. All four citations
+land exactly.
+
+|`wfc request` previews both and persists only the request bytes
+|`plan.py:794` `resolve_plan_inputs` resolves the request at `:831` and the
+envelope at `:839-841`; `emit_request.py:71` `render_request_summary` emits the
+shared `render_commission_preview_lines` body; `emit_request.py:135` is
+literally `output_path.write_text(inputs.request.raw_text, encoding="utf-8")`
+and is the only write. Confirmed.
+
+|`wfc request`'s closing statement enumerates what the file carries and is
+silent about the envelope
+|`emit_request.py:85-93` reads "scope, program, personas, max_autonomous_hops,
+the ordered evidence commands and authority_source are this operator's own
+judgement, merely carried here". The envelope is not mentioned. Confirmed, and
+it is printed directly under the envelope preview.
+
+|The drift refusal exists but is anchored at authorization
+|`lifecycle.py:496-509` re-reads request and config, re-compiles with *the same*
+`inputs.overrides`/`inputs.execution_defaults`, and raises `refused_drift` only
+if either digest moved. It therefore cannot see a difference against a separate
+earlier `wfc request`. Confirmed.
+
+|The pinned envelope is immutable within a Run, including across `wfc resume`
+|`lifecycle.py:519-534` writes `commission/envelope.yaml` and journals the
+digest with `overrides` and `execution_defaults` at `:527-528`;
+`_pinned_envelope_text` (`:382`) raises `refused_drift` on any byte change;
+`_pinned_configuration` (`:393`) refuses a pre-phase-only envelope by name.
+`cmd_resume`/`_parse_resume_args` take `--repository` and `--preview` only — no
+execution input. Confirmed.
+
+|`wfc run` announces the same bindings, and `--yes` returns `True` after
+printing both digests
+|`lifecycle.py:468-473` announces `render_effective_execution_lines` and
+neighbours; `_make_confirm` (`:2700-2711`) prints both digests and returns
+`True` immediately under `yes`. Confirmed.
+
+|Dispatched bindings are archived; intended bindings are not
+|`operator._binding_evidence` projects adapter, model, reasoning, boundary and,
+for `api_key`, access and cap; `archive.CHECKOUT_ALLOW` contains
+`execution-evidence.json`. Nothing anywhere records a request-time envelope.
+Confirmed (the symbol is at `operator.py:2176`, one line off the record's
+`:2175`).
+
+|The documented rule
+|`docs/operator_manual/ch03_running/01_preparation.adoc:521-524` is quoted
+verbatim and correctly, and does address the `wfc plan`/`wfc run` pair, not
+`wfc request`/`wfc run`. Confirmed.
+
+|Correction 1 — only one access direction is reachable
+|This is the record's own most load-bearing correction of the report, and it
+holds. `config.py:530-553` fills each field by precedence, defaults an unnamed
+`access` to `subscription`, and calls `api_access.check_access_selection` with
+`context=f"execution binding for phase {phase}"`. That function (`:71-93`)
+refuses `max_budget_usd` set under `access: subscription` and refuses
+`api_key` without `max_budget_usd`. I tried to construct the reverse direction
+through every layer combination — config `default_execution`, `--execution-default`,
+config `phase_execution`, `--execution-override` — and found none: an omitted
+CLI layer can only remove a statement, and any residue of an API-billed
+binding (a standing cap, or `api_key` without a cap) is refused at one end or
+the other. WFC is fail-closed in that direction, as the record says.
+
+|Correction 3 — the two named tests do not cover the seam
+|`tests/unit/test_frontdoor_emit_request.py:101-110` passes the same three
+`--execution-override` flags to `wfc plan` and `wfc request` and compares the
+two previews; `:142` compares emitted bytes with a direct construction.
+Neither reaches `wfc run`. Searching the suite for a test that drives both the
+`request` CLI and `run_lifecycle` finds only the new module. Confirmed.
+
+|The cap is an estimate-based stop, not a Run budget
+|`plan.render_effective_execution_lines` prints exactly that in the operator's
+own "API billing:" line. The record is right to use this to bound its own
+severity argument rather than to inflate it.
+|===
+
+=== Claims checked against Git
+
+* `git diff --stat v0.1.0b4..a2581551 -- src/workflow_coordinator/frontdoor/`
+  reports one file, `plan.py`, `+8/-2`. The diff is the
+  `COORDINATOR_HARD_MAX_EVIDENCE_TIMEOUT_SECONDS` import and one
+  `--evidence-timeout` help string. `emit_request.py`, `request.py`,
+  `config.py` and `lifecycle.py` are byte-identical at the two revisions, as
+  claimed.
+* `v0.1.0b4` resolves to `16c335764f4c1718a54c0e37cb822fe53bd83bf8`, dated
+  2026-12-16, as the header states.
+* `git merge-base --is-ancestor` confirms both `f293f025` (2026-11-26, adds
+  `wfc request`) and `886a700b` (2026-12-08, adds per-phase access selection)
+  are contained in `v0.1.0b4`.
+
+The Beta 4 versus current-main question the task asked for is therefore
+answered from Git, and the conclusion the record draws from it — that a
+reproduction on main is a valid reproduction of a Beta-4 consumer's Runtime,
+*subject to* the unverified installed version — is the correct strength of
+claim.
+
+=== The reproduction
+
+* *Deterministic and offline.* No network, no provider process, no credential.
+  The only subprocesses are `git init`/`add`/`commit` against a disposable
+  repository in `tmp_path`. `FAKE_PROVIDER` is passed as `executable` but never
+  resolved or launched, because the launch stops earlier.
+* *Nothing is committed or dispatched.* The confirm callback records the
+  envelope digest and returns `False`, so `_authorize` raises
+  `refused_unauthorized` at `lifecycle.py:493-494`, before the lock, before
+  `commission/*` is written at `:519-521` and before any Step 2 pre-launch
+  check or engine launch. The positive test additionally asserts
+  `not state_home.exists()` under a monkeypatched `XDG_STATE_HOME`.
+* *Markers.* Three tests carry `@pytest.mark.xfail(strict=True)` with a reason
+  naming the record; the fourth, the positive counterpart, is an ordinary
+  passing test. Strictness is what makes this a real regression detector: the
+  suite reddens the moment the defect is fixed and the markers are stale.
+* *Coverage against the task.* Request-with-override/launch-without (model),
+  the positive counterpart with the override repeated, the `subscription`
+  versus `api_key` access mode with its per-invocation budget, and a restored
+  committed cap. The one direction the task named that is not committed as a
+  test — the reverse access direction — is correctly explained as unreachable
+  rather than quietly dropped.
+* *No existing test weakened.* The commit adds one file under `tests/` and
+  changes none.
+* *The one neutralised check is justified and bounded.* The
+  `no_unrelated_api_key_file_refusal` fixture replaces
+  `refuse_unadmissible_api_key_file_prelaunch` for the single case whose
+  *launch* still has an `api_key` phase. That check judges
+  `WFC_ANTHROPIC_API_KEY_FILE` against the operator's environment, including
+  the Coordinator `TMPDIR` a test's own tree lives in, so a test cannot depend
+  on satisfying it. It is orthogonal to which binding was resolved, it is
+  monkeypatched per-test rather than altered at source, and the record states
+  plainly why. I would have made the same call.
+
+=== No fix crept in, and nothing left the scope
+
+`src/` is untouched. No configuration, skill or governance file changed. The
+record selects no remedy, designs none, and says so in its header, its
+"Candidate remedies" preamble and its Lifecycle section. The two changes the
+Worker found it needed outside the authorized scope — a package row in
+`docs/warm_storage/README.adoc` and a card in `docs/backlog/_open.adoc` — were
+reported rather than made, which is the correct handling (observation 6).
+
+=== Evidence referenced, not copied
+
+The record names the case `KS-WFC-EXECUTION-BINDING-20261218-01`, the
+comparator Run `RUN-cfc5a333de98439e9d1815ce46ef2b14` and the operator's
+Commission labels, and states that the consumer's Run Evidence was not
+available and that archive identifiers are not guessed. No archive path, no
+manifest content and no credential material from the consumer's repository
+appears anywhere in the three committed paths; a scan for home-directory
+paths and key-shaped strings is clean. The verbatim report itself was already
+in the repository from the intake commit `1a16d6cb` and is unchanged.
+
+=== Unverified items are labelled
+
+The record's "What remains unverified" section names the historical population
+of affected Runs as establishable only from the consumer's own Evidence, the
+installed Runtime version at each Run, the whole operator-reported timeline,
+and the question of whether any review conclusion was affected — and states
+that none of the analysis rests on them. It also records the asymmetry that
+makes the audit tractable at one end only: the dispatched binding is archived,
+the intended binding is nowhere. That is the right finding to hand the
+consumer, and it is the record's own, not the report's.
+
+=== Simplicity and maintainability
+
+The record is long, but the length is distributed across the sections the task
+enumerated rather than spent on any one of them, and its "Invariants any
+remedy must preserve" section is the part most likely to still earn its keep a
+year from now: it is the only place where the seven properties a remedy must
+not break are collected. The reproduction module is 394 lines for four tests,
+of which roughly half is fixture construction shared by all four and docstrings
+explaining the two non-obvious choices (interception at the confirm callback,
+and the one neutralised check). I looked for a materially simpler reproduction
+— asserting on `resolve_execution` directly, or comparing two
+`resolve_plan_inputs` calls — and rejected it: that would test the resolver,
+which is not defective, and would not demonstrate that nothing between the two
+CLI entry points compares the results. Driving the real `wfc request` CLI and
+the real `run_lifecycle` is what makes this a reproduction rather than an
+illustration. No redundant safeguard, no new state and no recurring
+maintenance burden is introduced.
+
+=== Non-blocking observations
+
+. *Off-by-one citation.* The record cites `operator.py` `_binding_evidence` at
+  `:2175`; it is at `:2176`. Every other line citation I checked is exact.
+. *"Before the pre-launch checks" is ambiguous.* The record (and the test
+  module docstring) say the confirm refusal lands "before the pre-launch
+  checks". `lifecycle.py` uses that phrase for two things: the
+  `refuse_*_prelaunch` helpers called from `_authorize` at `:486-492`, which
+  run *before* the confirm callback, and the "Step 2: pre-launch checks"
+  section at `:541`, which runs after. Only the latter reading is true. The
+  record's own fixture discussion makes the real ordering explicit, so no
+  reader is misled, but "before the Step 2 pre-launch checks" would be exact.
+. *One operator-inferred clause sits in a facts section.* "…which is the
+  unattended case the consumer was in" appears under "Facts established against
+  the source". The forensic report does not state that `--yes` was used. The
+  clause is covered by the blanket unverified bullet about the timeline; a
+  local label would be cleaner.
+. *The strict-xfail helper accepts any pre-authorization refusal.*
+  `_assert_accepted_binding_is_honoured_or_refused` returns satisfied whenever
+  the confirm gesture was not reached. An unrelated, environment-dependent
+  refusal would therefore produce a strict `XPASS` and redden the suite rather
+  than pass silently — the right direction, and the only known
+  environment-dependent check is neutralised for the one case that reaches it.
+  Worth knowing if these tests ever fail on a different machine: read it as
+  "something stopped the launch early", not as "the defect is fixed".
+. *The markers encode the property, not a particular remedy.* Under an opt-in
+  R2 (an expectation the launch does not supply), the three tests would still
+  fail. Whoever implements a remedy must either pass the expectation in these
+  tests or adopt a default-on check. The record's "Open questions" 1 already
+  frames the underlying decision; the consequence for these markers is not
+  spelled out there.
+. *Two out-of-scope follow-ups are outstanding (maintainer).*
+  `docs/backlog/_open.adoc` has no card for the new record, although the
+  record links to it as "the active-work manifest", and
+  `docs/warm_storage/README.adoc` has no row for this package. Both were
+  correctly reported instead of made.
+. *Archive identifiers.* The record says the archive identifiers of the named
+  historical Commissions "were not determined and are not guessed here", while
+  the consumer's report does list three reported archive directories for
+  B1/B1s/B2.4. This is a deliberate decision not to copy consumer evidence
+  paths into the product repository, consistent with the task; noting it only
+  so it is not later read as a factual slip.
+. *No local re-execution of the reproduction.* `workflow_coordinator` is not
+  importable for this sandbox's `python3` and pytest is absent, so I could not
+  re-run the four tests or re-derive the envelope digests quoted in the
+  record's reproduction table; those specific digest strings are unverified by
+  this review. The Coordinator's trusted `test` run passed, which does
+  establish that the three `strict=True` tests fail today (a pass would have
+  reddened the suite) and that the positive test passes. This review
+  otherwise rests on reading the source, the Git history and the test module.
