@@ -429,6 +429,10 @@ PREFLIGHT_GATES = (
     ("build", "-m build"),
     ("dist-audit", "wfc_dist_audit.py"),
     ("release-check --pre-push", "wfc_release_check.py --pre-push"),
+    # Last (RPS-WI-06): the Q1 prerequisite probe of state S02 is the only
+    # preflight line that calls a provider, so it runs after every
+    # deterministic local gate.
+    ("release-q1-probe", "wfc_release_q1.py probe"),
 )
 
 # A stand-in for the Python interpreter: it records its arguments and fails when

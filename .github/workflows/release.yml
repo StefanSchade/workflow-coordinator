@@ -1,22 +1,33 @@
 name: release
 
 # Implements docs/developer_guide/ch04_release_management.adoc (package E3 of
-# docs/backlog/postbeta_plan_p3_release_engineering.adoc). C6/MD-5 (what runs
-# on a hosted runner) stays OPEN until a hosted run of this workflow proves
-# route R-A green; this file is that route, offered as evidence, not as a
-# maintainer decision. No repository secret is used anywhere: TestPyPI and
-# PyPI publication use OIDC Trusted Publishing (MD-1); the `pypi` Environment's
-# required-reviewer rule (G8) is a maintainer-created repository setting, not
-# anything this file can create.
+# docs/cold_storage/backlog/pre-0.1.0b1/release-engineering/postbeta_plan_p3_release_engineering.adoc).
+# C6/MD-5 (what runs on a hosted runner) was accepted by the maintainer for
+# 0.1.0b1 on 2026-11-23 on the basis of hosted run #9; this file is route R-A
+# and the gates it runs are the accepted mechanism, not an offer of evidence.
+# No repository secret is used anywhere: TestPyPI and PyPI publication use OIDC
+# Trusted Publishing (MD-1); the `pypi` Environment's required-reviewer rule
+# (G8) is a maintainer-created repository setting, not anything this file can
+# create.
 #
-# Every third-party action is pinned to a full commit SHA, resolved on
-# 2026-11-23 with `git ls-remote` against the upstream repositories: the SHA is
-# the commit the previously used mutable reference (`v6`, `v4`, `release/v1`)
-# pointed to, and the trailing comment names the exact release that commit
-# carries. No action was upgraded by pinning. To change a version, resolve the
-# new tag to its commit with `git ls-remote --tags <repo> <tag> <tag>^{}` (use
-# the peeled `^{}` commit for an annotated tag) and update SHA and comment
-# together. See ch04_release_management.adoc.
+# `qualification-gate` is the CI side of the qualification binding (G7 to G8,
+# ch04's CI section): it reads the commit status the Operator posts once both
+# Q1 Runs passed and the qualification record is committed. It can only refuse;
+# the `pypi` approval stays the one authorization of the publication. Its only
+# HTTP method, and that of `publish-pypi`'s pre-upload step, is GET.
+#
+# Every third-party action is pinned to a full commit SHA, and the trailing
+# comment names the exact release that commit carries. The first pinning
+# (2026-11-23) resolved each mutable reference with `git ls-remote` and upgraded
+# nothing; the Dependabot pull requests of 2026-11-25, merged on 2026-11-27 and
+# 2026-12-01, then moved
+# `actions/checkout`, `actions/setup-python`, `actions/upload-artifact` and
+# `actions/download-artifact` to the majors pinned here, leaving their trailing
+# comments on the superseded version numbers until this file was switched over
+# (no SHA was changed then or here). To change a version, resolve the new tag to
+# its commit with `git ls-remote --tags <repo> <tag> <tag>^{}` (use the peeled
+# `^{}` commit for an annotated tag) and update SHA and comment together. See
+# ch04_release_management.adoc.
 
 on:
   push:
@@ -32,7 +43,7 @@ jobs:
   check:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6.1.0 (v6)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -43,7 +54,7 @@ jobs:
       - name: Fetch origin/main for the tag-mode reachability check
         run: git fetch origin main
 
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v6.3.0 (v6)
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13.5'
 
@@ -225,12 +236,25 @@ jobs:
             echo "- dist-audit result: ${audit_line:-not captured}"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # Nothing downstream rebuilds this artifact; publish-testpypi and
-      # publish-pypi download it unchanged and re-verify SHA256SUMS.txt.
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v6.0.0 (v6)
+      # Nothing downstream rebuilds this artifact; publish-testpypi,
+      # qualification-gate and publish-pypi download it unchanged and re-verify
+      # SHA256SUMS.txt.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-dist
           path: dist/
+          if-no-files-found: error
+
+      # The gate script of the tagged commit, beside the artifact. The
+      # publication-path jobs read it from this artifact instead of checking the
+      # repository out, so no action is added to a job that publishes and no
+      # action moves between the two Dependabot groups. It is the reviewed file
+      # of the commit under release; the jobs below run it with the runner's
+      # python3 (standard library only).
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-tools
+          path: scripts/wfc_release_gate.py
           if-no-files-found: error
 
   # Separate, smaller Python-compatibility job (maintainer decision of
@@ -250,13 +274,13 @@ jobs:
       matrix:
         python-version: ['3.10', '3.11', '3.12']
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6.1.0 (v6)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v6.3.0 (v6)
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v7.0.0 (v7)
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-dist
           path: dist
@@ -350,7 +374,7 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v7.0.0 (v7)
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-dist
           path: dist
@@ -370,35 +394,115 @@ jobs:
           repository-url: https://test.pypi.org/legacy/
           packages-dir: dist/
 
-  publish-pypi:
+  # Gate G7 on the CI side (the qualification binding of ch04's CI section).
+  # Q1 runs outside hosted CI, because provider credentials never enter it; the
+  # Operator posts the `wfc/release-qualification` commit status on the tagged
+  # commit once both Q1 Runs passed and the qualification record is committed.
+  # This job waits for that status and applies the decision table of
+  # scripts/wfc_release_gate.py: it passes only on a `success` by the designated
+  # account whose digests are the digests of this artifact, and fails closed on
+  # an unset account variable, a `failure`, a foreign writer, other digests or
+  # its own time limit. `publish-pypi` needs it, so the `pypi` review is
+  # requested only after a recorded qualification. Read-only: `contents: read`
+  # and `statuses: read`, no token with write access, no index call.
+  qualification-gate:
     needs: publish-testpypi
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
-    # The `pypi` Environment's required-reviewer rule (G8) is a repository
-    # setting only the maintainer can create (external to this file, ES-2),
-    # and must be confirmed to exist and name the maintainer before the first
-    # tag is pushed (ES-4). Approval of the pending deployment is never
-    # inferred from a green `check`/`publish-testpypi` job.
-    environment: pypi
+    # Above the gate's own five-hour limit, so the wait ends with the gate's
+    # named reason instead of a cancelled job.
+    timeout-minutes: 320
     permissions:
       contents: read
-      id-token: write
+      statuses: read
     steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v7.0.0 (v7)
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-dist
           path: dist
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-tools
+          path: release-tools
 
       - name: Verify the checked artifact is unchanged
         run: |
           cd dist
           sha256sum -c SHA256SUMS.txt
-          rm SHA256SUMS.txt
+
+      # WFC_RELEASE_STATUS_ACCOUNT is the repository variable naming the account
+      # whose qualification statuses count (maintainer-provisioned, MR-3). An
+      # unset or empty variable is the `account_unset` row: the gate fails now.
+      - name: Wait for the recorded qualification of these bytes (G7)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          WFC_RELEASE_STATUS_ACCOUNT: ${{ vars.WFC_RELEASE_STATUS_ACCOUNT }}
+        run: >
+          python3 release-tools/wfc_release_gate.py wait
+          --version "${GITHUB_REF_NAME#v}"
+
+  publish-pypi:
+    needs:
+      - publish-testpypi
+      - qualification-gate
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    # The `pypi` Environment's required-reviewer rule (G8) is a repository
+    # setting only the maintainer can create (external to this file, ES-2), and
+    # is confirmed to exist and name the maintainer before the tag is pushed
+    # (ES-2's read check or the release order's settings sentence). Approval of
+    # the pending deployment is never inferred from a green `check`,
+    # `publish-testpypi` or `qualification-gate` job: the pre-upload step below
+    # reads the run's own approvals and refuses without an `approved` review for
+    # `pypi`.
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write
+      # Read-only, job-scoped, for the pre-upload checks only: the commit
+      # statuses of the tagged commit and this run's own approvals.
+      statuses: read
+      actions: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-dist
+          path: dist
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-tools
+          path: release-tools
+
+      - name: Verify the checked artifact is unchanged
+        run: |
+          cd dist
+          sha256sum -c SHA256SUMS.txt
+
+      # After the approval, before the upload: (1) the gate decision once more,
+      # so a status changed after the gate passed is a stale record and refuses;
+      # (2) this run holds an `approved` review for `pypi`; (3) PyPI's JSON for
+      # the version -- a file already there with the same SHA-256 leaves the
+      # upload set, a different one or an unexpected file refuses. dist/ is
+      # never changed; the upload set is staged in upload/ and re-verified
+      # there, and `upload=false` (PyPI already holds every file) ends the job
+      # without an upload instead of re-publishing.
+      - name: Pre-upload checks (stale record, approval, PyPI state)
+        id: pre_upload
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          WFC_RELEASE_STATUS_ACCOUNT: ${{ vars.WFC_RELEASE_STATUS_ACCOUNT }}
+        run: >
+          python3 release-tools/wfc_release_gate.py check-before-upload
+          --version "${GITHUB_REF_NAME#v}"
+          --upload-dir upload
 
       - name: Publish to PyPI
+        if: steps.pre_upload.outputs.upload == 'true'
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3 (release/v1)
         with:
-          packages-dir: dist/
+          packages-dir: upload/
 
   release:
     needs: publish-pypi
@@ -407,7 +511,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v7.0.0 (v7)
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-dist
           path: dist
