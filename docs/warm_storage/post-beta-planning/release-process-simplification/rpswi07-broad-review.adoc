@@ -1,0 +1,211 @@
+= RPS-WI-07 Release-closure automation — independent broad review
+
+Independent check of the committed implementation of `RPS-WI-07` against
+link:work-items.adoc#wi-07[the Work Item] (goal, scope, acceptance, tests,
+documents, risks) and its link:work-items.adoc#common[common rules]. It also
+checks the requirements the Work Item cites (`RPS-R06`, `R18`, `R34`, `R51` to
+`R55`, `R67`, `R68` of link:requirements.adoc[the list]), the S14 to S16
+states, the halts H-17 and H-19, and
+link:target-process.adoc#closure[the post-publication closure] of the target
+process. The link:inputs/maintainer-commission-2026-12-16.adoc[maintainer's
+commission of 2026-12-16] governs where the sources differ. This record
+changes no product code, test or release-facing document.
+
+WorkItem:: `WI-RPS-WI-07`
+Run:: `RUN-712bccd2ca3b4abdb6367be055c4e809`
+Hops recorded here:: `H002` (broad review, accept, <<h002>>)
+Authority:: informative. This is a review record, not a contract. Finding
+state itself is dispositioned by the Coordinator.
+
+[[h002]]
+== Verdict — `H002`, broad review: accept
+
+Invocation:: `INV-0c984ac6e101477da53d04d577ba9f22`
+Review base HEAD:: `4383aae1b338910603dd9e36665feab8f207e0a1`
+Under review:: `a4035ce7..4383aae1`. The one commit `4383aae1` adds three
+new files, exactly the Work Item's scope:
+* `scripts/wfc_release_closure.py` (1322 lines);
+* `scripts/wfc_release_record_task.md` (52 lines);
+* `tests/unit/test_release_closure.py` (997 lines, 61 cases).
+No existing file is changed. `.github/workflows/release.yml` and chapter 4 are
+unchanged, as the common rules require ("ch04 at the switch-over").
+Findings:: none. The Run has no prior Finding.
+Trusted evidence:: `lint` pass, `docs-render` pass, `test` pass
+(Coordinator-owned). The Worker could not run pytest in `H001`, so the trusted
+run is the first real execution of the new tests, and they pass.
+
+*Accept.* Every acceptance criterion holds and each has an offline test with
+fake readers and temporary directories. Verification is read-only towards the
+world (GET through the one WI-04 fetcher), retries only for missing evidence
+inside a bounded, inclusive window, and halts at once on any difference.
+Cleanup removes only manifest entries inside the release scratch root,
+validates everything before it removes anything, and never touches an
+Evidence or release evidence repository. The generated task follows the
+`wfc-rel4-001` request and labels every fact with its class. No gate, trust
+boundary or control is weakened, and no reserved decision is touched. The
+observations below do not block.
+
+=== Acceptance criteria
+
+[cols="3,4a",options="header"]
+|===
+|Criterion |Observed
+
+|Fixture PyPI, TestPyPI and Release data with equal digests pass
+|`test_equal_digests_everywhere_pass_all_ten_checks` runs V01 to V10 against
+fixture JSON, Release assets, `SHA256SUMS.txt`, downloads, a fake audit, a
+fake `pip`/`wfc --version --json` and a fake `wfc skill status`. It ends with
+status `passed`, exit 0, and `ROOT/closure/verification.json`.
+
+|Any difference halts with the named mismatch
+|`_listing`, `v03`, `v04`, `_download` and `v08` to `v10` return `FAIL` for a
+present but different value. `verify_published` stops after the pass in
+which a `FAIL` occurs, with status `failed` and halt H-17. The 14
+parametrized cases each assert the failing check ID, the named detail, no
+sleep and one attempt. They cover a PyPI or TestPyPI digest, an extra index
+file, a draft Release, a Release asset digest, an extra asset,
+`SHA256SUMS.txt`, PyPI and Release download bytes, the audit, the tree digest,
+`source_commit`, the version and the skill state. A PyPI/TestPyPI difference
+is caught because each is compared with the record.
+
+|Propagation delay within the window passes, beyond it halts
+|The window is inclusive. The last sleep is `min(interval, window - elapsed)`,
+so the last attempt falls at exactly `window`, and `elapsed >= window` ends
+the loop as `exhausted`. The test is parametrized over five checks: the PyPI
+listing, the Release assets, the checksums, the PyPI download and
+pip install. Three missing reads then a pass at 30 s pass. Four missing reads
+halt as H-17 at 30 s. `--window` is limited to 0 to 3 h and `--interval` must
+be positive (tested). A passed check is not repeated (tested).
+
+|`cleanup` refuses a path outside the manifest
+|Cleanup only iterates manifest entries. `--only` names that are not entries
+are refused as `not_in_manifest`, and nothing is removed (tested). Files in
+the root that are not listed survive `--execute` (tested).
+
+|`cleanup` refuses any Evidence or release evidence repository
+|`_protected_paths` collects persistent entries, the kinds
+`evidence_repository` and `release_evidence_repository`, the manifest's
+`evidence_repository` key and `--protect`. An entry that is, holds or lies
+within one of these is refused. So is a directory carrying the Q1 tool's
+`.wfc-release-evidence` marker. A persistent entry named by `--only` is
+refused, and otherwise it is kept. Each path has a test. All of them assert
+that nothing else was removed.
+
+|`cleanup` refuses a path outside the release scratch root
+|An absolute entry, one with `..`, `.` and one whose parent chain resolves
+through a symbolic link outside the root are refused as `outside_root`
+(tested). A listed link is unlinked, never followed (tested). A root that is a
+Git repository, the home directory, or holds or lies inside this repository
+is refused as `root_unsuitable` (tested). The default is a dry run (tested).
+
+|The generated task contains every fact with its class
+|`test_the_task_carries_every_fact_with_its_class` asserts the class headings
+1, 2, 1/2, 3, 4 and 5 and representative facts of each source. Class 1:
+the tag, the commit and local `main`. Class 2: remote refs, runs, jobs,
+approvals, the status, both indexes and the Release. Class 1/2: each Q1 Run
+separately and every verification check. Unreadable sources become class-5
+rows (tested), the ledger's `order` is the only class-3 content (tested),
+and the full-digest table and the verbatim record with its SHA-256 are
+present (tested).
+|===
+
+=== Cited requirements
+
+* `RPS-R06`, `R54`: the three subcommands need no maintainer input in the
+  regular case. Completion stays with the Operator's ledger and the
+  inspector's S16. The tools do not claim completion.
+* `RPS-R18`, `R51`: the published bytes are verified, not assumed: the PyPI,
+  TestPyPI and Release downloads are re-hashed against the record, and the
+  `SHA256SUMS.txt` contents are checked. The dist audit runs over the PyPI
+  files. A fresh venv with a closed environment reports the S07 identity.
+  `wfc skill install`/`status` runs for both hosts in an isolated directory.
+  The flags and JSON shape match `frontdoor/skill.py`.
+* `RPS-R34`: the template states that Q1 is a consumer smoke only. The
+  record's `limitation` is carried as a class 1/2 row.
+* `RPS-R52`, `R67`: the template fixes `robust@v2` and the four-path scope
+  (the chapter, the history README and the two review artifacts), as in
+  `.wfc/governance/wfc-rel4-001/task.md`. The labels follow
+  link:../../../cold_storage/project_history/0.1.0b4/29-the-release-of-0-1-0b4.adoc#ch29-labels[ch29].
+  No person or account is named, and an absolute path is a refusal (tested).
+* `RPS-R53`, `R55`: everything closure creates (`ROOT/closure`, an output
+  inside the root) is listed before it is created. Cleanup removes exactly
+  the non-persistent entries, and the persistent repositories stay. All Q1
+  non-persistent `add_resource` calls lie inside the root, so the regular
+  case does not trip `outside_root`.
+* `RPS-R68`: the code adds no CI job. Retries are bounded, and exhaustion is
+  H-17 with the publication standing.
+
+=== Gates, controls and reserved decisions
+
+* *No outward effects.* There is no push, tag, upload, POST or external
+  setting change. Network access is GET through `wfc_release_facts.Reader`
+  only, and a static test asserts that the module imports neither `urllib` nor
+  `subprocess`. Git use is limited to `for-each-ref`, `log` and `show`
+  through `LocalGit`'s read-only list.
+* *Token.* The token is read from `--token-env` and handled by the WI-04
+  reader (sent only to the API host). It is never passed to subprocesses,
+  which get a closed environment with `HOME` under `ROOT/closure`. A test
+  asserts that the token is never printed.
+* *Order of states.* `record-task` refuses unless a passed verification of the
+  same version and the same record digest exists (S14 before S15). It also
+  refuses when the record's tagged commit differs from the local tag.
+* *Seams.* `verification.json`'s `status` and cleanup's `removed` are the
+  values that `wfc_release_state.py` reads for S14 and S16, as the seam tests
+  show. The `.wfc-release-evidence` marker name equals the Q1 tool's
+  `RELEASE_EVIDENCE_MARKER`.
+
+=== Simplicity and maintainability
+
+The module is large, but its size follows the three distinct steps the Work
+Item names. The verifier is a flat list of checks with explicit dependencies
+and one retry loop. The record task is a plain marker template, and cleanup
+is a validate-then-act plan. The readers, the Git access and the manifest
+format are reused from WI-04 and WI-02 rather than copied. Several layers
+protect Evidence repositories: kind, persistent flag, manifest key, marker
+and `--protect`. They overlap, but each maps to a way such a repository can
+appear in or near the root, and none adds a state the Operator must
+maintain. I found no materially simpler design that keeps the same
+guarantees.
+
+=== Non-blocking observations
+
+. *S15 cannot hold with the real chapter name (WI-04, outside this scope).*
+  `wfc_release_state.py` `s15` matches
+  `\d+-the-release-of-<dotted version>\.adoc`. The history uses the dashed
+  form (`29-the-release-of-0-1-0b4.adoc`, `21a-...`), and so does the path
+  `record-task` generates. Recommendation for the maintainer: correct `s15`
+  in a later Work Item (`RPS-WI-08` or a fix-up) so that it accepts the dashed
+  version and an optional letter suffix. `RPS-WI-07` is right to follow the
+  history.
+. *`register` is not named in the plan.* It lists a path inside the root
+  before the Operator creates the record and archive checkouts. Without it,
+  those checkouts could not be removed through the manifest, as the target
+  process requires. It refuses protected kinds and paths outside the root, so
+  it adds no way around cleanup's checks. It does not check that the path
+  does not yet exist. That is acceptable because everything inside the root
+  is release scratch. Keep it, and name it in chapter 4 at the switch-over
+  (`RPS-WI-06`) or in the operating documentation (`RPS-WI-08`).
+. *Local failures are reported as a mismatch.* If the venv cannot be created
+  (V09), the result is `failed`, and the text says "a mismatch was found".
+  The cause is local, not a difference in the published bytes. The halt and
+  exit status are correct (H-17, maintainer), so only the wording is off.
+. *The ledger is still written by the Operator.* The tools print reports and
+  write `verification.json`, but `closure.*` in the ledger is entered by
+  hand, as for `post-status`. `RPS-WI-08` should name this step.
+. *Test wording.* In `test_any_difference_halts_at_once_with_the_named_mismatch`
+  the `label in ...` part of the final assertion is redundant because of the
+  `or`. The effective assertion, the named detail, is sound.
+. *Evidence set.* The common rules also name `make format-check`. The trusted
+  evidence of this Run is `lint`, `docs-render` and `test`, so formatting was
+  not checked separately here.
+. *Worker disclosure.* In `H001` the Worker ran one `pip download pytest`
+  that reached the network and stored files only in the sandbox `TMPDIR`. The
+  files were never used and nothing was added to the repository. The commit
+  holds exactly the three scoped files.
+. *No local test run.* No pytest was available in the review sandbox. A
+  plain-interpreter probe of the retry window and the symlink refusal needed
+  an approval this session cannot grant, so it was not run. This review
+  therefore rests on reading the code, the tests and the seams to
+  `wfc_release_facts.py`, `wfc_release_state.py`, `wfc_release_q1.py` and
+  `frontdoor/skill.py`, and on the Coordinator's trusted `lint`,
+  `docs-render` and `test` evidence, which passed.
