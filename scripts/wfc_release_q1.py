@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Q1 preparation, execution, verification and record for the release qualification.
+"""Q1 preparation, execution, verification, record and status post of the release qualification.
 
 Q1 is the consumer smoke qualification of a release: two minimal WFC Runs, one
 per provider adapter (variants A and B), on exactly the files the tag run
@@ -53,6 +53,27 @@ Subcommands (offline except where the index or a provider is named):
            differs is never overwritten. The record is written for every
            verdict; only `passed` for both Runs is `passed` overall.
   run      launch, then record, in that order, for the whole order.
+  post-status
+           Post the qualification status on the tagged commit of the root
+           (binding O2, RPS-WI-05): context `wfc/release-qualification`, the
+           target URL the TestPyPI page of the version, and --state
+             pending  at the start of Q1;
+             success  only if the release evidence repository holds a
+                      committed record with verdict `passed` for this tag
+                      whose wheel and sdist SHA-256 equal those of the
+                      manifest and of the files under ROOT/files; the
+                      description is `w=<wheel SHA-256> s=<sdist SHA-256>`;
+             failure  only with --abandoned, after the maintainer abandoned
+                      the version; it is final for the commit.
+           It reads the statuses of the commit first and never posts
+           `success` or `pending` after a `failure` or `error`, never a second
+           `success`, and never a `pending` after a `success`; a status
+           already posted is not posted again. The token (statuses read and
+           write, MR-3) is read only from the environment variable named by
+           --token-env (default WFC_RELEASE_STATUS_TOKEN), sent only to the
+           GitHub API and never printed. --dry-run prints the call it would
+           make and posts nothing. Nothing else is written; the Operator
+           records the outcome in the release ledger.
 
 A missing result is never a pass: a Run that did not start is `not_run`, a Run
 that stopped, was not accepted or fails one check is `failed`, and the overall
@@ -64,8 +85,9 @@ created, so a refusal leaves only listed resources. The tool removes nothing.
 Every provider adapter, model and reasoning level comes from the profile
 (scripts/wfc_release_q1_profile.yaml); the tool never substitutes one.
 
-Exit status: 0 success (for launch, verify, record and run: both Runs passed),
-1 a named refusal (`refused (CODE): detail` on stderr), 2 a usage error, 3 a
+Exit status: 0 success (for launch, verify, record and run: both Runs passed;
+for post-status: posted, already posted, or the dry run printed), 1 a named
+refusal (`refused (CODE): detail` on stderr), 2 a usage error, 3 a
 halt: a Run is not `passed` (the report names the verdicts and the failed
 checks; nothing is repaired, retried or posted). Requires PyYAML (a dependency
 of WFC itself) and Git.
@@ -90,6 +112,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -103,6 +126,7 @@ ROOT = HERE.parent
 PROFILE_PATH = HERE / "wfc_release_q1_profile.yaml"
 KIT_PATH = ROOT / "examples" / "consumer-demo" / "make_workspace.py"
 TEST_INPUTS_PATH = HERE / "wfc_test_inputs.py"
+GATE_PATH = HERE / "wfc_release_gate.py"
 
 MANIFEST_NAME = "q1-manifest.json"
 FILES_DIR = "files"
@@ -138,6 +162,14 @@ LIMITATION = (
 )
 VERDICTS = ("passed", "failed", "not_run")
 HALT_EXIT_STATUS = 3
+
+# The status post (binding O2): the repository whose tagged commit carries the
+# status (the same default as scripts/wfc_release_facts.py), the API and the
+# environment variable that holds the Operator's statuses token (MR-3).
+DEFAULT_GITHUB_REPOSITORY = "StefanSchade/workflow-coordinator"
+DEFAULT_GITHUB_API = "https://api.github.com"
+DEFAULT_STATUS_TOKEN_ENV = "WFC_RELEASE_STATUS_TOKEN"
+STATUS_STATES = ("pending", "success", "failure")
 
 MAX_JSON_BYTES = 8 * 1024 * 1024
 MAX_FILE_BYTES = 256 * 1024 * 1024
@@ -229,6 +261,29 @@ def default_fetch(url: str, limit: int) -> bytes:
     return data
 
 
+class _NoRedirects(urllib.request.HTTPRedirectHandler):
+    """A request that carries a token is never redirected: a redirect is an answer."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def default_request(method: str, url: str, headers: dict, body: bytes | None = None):
+    """One request (https, or http on loopback), never redirected: ``(status, headers, body)``."""
+    _check_url(url)
+    wire = urllib.request.Request(url, data=body, method=method, headers=dict(headers))
+    opener = urllib.request.build_opener(_NoRedirects())
+    try:
+        with opener.open(wire, timeout=120) as answer:
+            return (answer.status, {k.lower(): v for k, v in answer.headers.items()},
+                    answer.read(MAX_JSON_BYTES + 1))
+    except urllib.error.HTTPError as error:
+        return (error.code, {k.lower(): v for k, v in error.headers.items()},
+                error.read(MAX_JSON_BYTES + 1))
+    except (urllib.error.URLError, OSError, ValueError) as error:
+        raise Refusal("request_failed", f"{method} {url}: {error}") from error
+
+
 def _load_module(name: str, path: Path):
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
@@ -250,9 +305,10 @@ class Context:
     """Every effect the tool has on the outside, injectable for offline tests."""
 
     def __init__(self, *, run=default_run, fetch=default_fetch, which=shutil.which,
-                 environ=None, verify_bundle=_verify_bundle):
+                 environ=None, verify_bundle=_verify_bundle, request=default_request):
         self.run = run
         self.fetch = fetch
+        self.request = request
         self.which = which
         self.environ = dict(os.environ if environ is None else environ)
         self.verify_bundle = verify_bundle
@@ -1712,6 +1768,232 @@ def _print_record(written: dict) -> None:
           f"commit {written['commit']} ({'written' if written['written'] else 'unchanged'})")
 
 
+# -------------------------------------------------------------- status post
+
+def _load_gate():
+    """The gate script of the workflow: one definition of the context, the description
+    and the status reader for both sides of the binding."""
+    return _load_module("wfc_release_q1_gate", GATE_PATH)
+
+
+def read_committed_record(repository: Path, tag: str) -> tuple[dict, str]:
+    """``(record, sha256)`` of the record of ``tag`` as committed at HEAD of the release
+    evidence repository; an uncommitted, changed or non-canonical record refuses."""
+    path = Path(repository).resolve()
+    marker = path / RELEASE_EVIDENCE_MARKER
+    if (not path.is_dir() or marker.is_symlink() or not marker.is_file()
+            or marker.read_text(encoding="utf-8") != RELEASE_EVIDENCE_MARKER_TEXT
+            or Path(_git_in(path, "rev-parse", "--show-toplevel").strip()).resolve() != path):
+        raise Refusal("release_repository_foreign", f"{path.name} is not a release evidence "
+                      "repository of this tool (no marker)")
+    relative = f"{RECORD_DIR}/{tag}/{RECORD_NAME}"
+    try:
+        raw = _git_bytes(path, "show", f"HEAD:{relative}")
+    except Refusal as error:
+        raise Refusal("record_not_committed", f"no committed qualification record {relative}; "
+                      "a `success` is posted only for a committed record") from error
+    if _git_in(path, "status", "--porcelain", "--", relative).strip():
+        raise Refusal("record_not_committed", f"{relative} has uncommitted changes")
+    try:
+        text = raw.decode("utf-8")
+        record = json.loads(text)
+    except (UnicodeDecodeError, ValueError) as error:
+        raise Refusal("record_invalid", f"{relative} is not JSON: {error}") from error
+    if not isinstance(record, dict) or text != canonical_json(record):
+        raise Refusal("record_invalid", f"{relative} is not the canonical JSON this tool writes")
+    return record, sha256_hex(raw)
+
+
+def qualified_digests(manifest: Manifest) -> dict:
+    """The SHA-256 of the wheel and the sdist Q1 ran on: the manifest's, equal to the files."""
+    files = manifest.data.get("files")
+    digests = {}
+    for kind in ("wheel", "sdist"):
+        entry = files.get(kind) if isinstance(files, dict) else None
+        if not isinstance(entry, dict) or not isinstance(entry.get("filename"), str) \
+                or Path(entry["filename"]).name != entry["filename"] \
+                or not _SHA256.fullmatch(str(entry.get("sha256"))):
+            raise Refusal("manifest_incomplete", f"the manifest names no verified {kind}")
+        path = manifest.root / FILES_DIR / entry["filename"]
+        if path.is_symlink() or not path.is_file():
+            raise Refusal("files_missing", f"{FILES_DIR}/{entry['filename']} is not in the root")
+        actual = sha256_hex(path.read_bytes())
+        if actual != entry["sha256"]:
+            raise Refusal("digest_mismatch", f"{entry['filename']}: on disk {actual}, the "
+                          f"manifest lists {entry['sha256']}")
+        digests[kind] = actual
+    return digests
+
+
+def check_record_for_success(record: dict, data: dict, digests: dict) -> None:
+    """A `success` needs a passed record of this tag and commit for exactly these bytes."""
+    if record.get("kind") != RECORD_KIND or record.get("schema_version") != 1:
+        raise Refusal("record_invalid", "not a qualification record of this tool")
+    runs = record.get("runs") if isinstance(record.get("runs"), dict) else {}
+    verdicts = {key: (runs.get(key) or {}).get("verdict") for key in VARIANT_KEYS}
+    if record.get("verdict") != "passed" or set(runs) != set(VARIANT_KEYS) \
+            or any(verdict != "passed" for verdict in verdicts.values()):
+        raise Refusal("record_not_passed", f"the record's verdict is {record.get('verdict')!r} "
+                      f"(runs: {verdicts}); a `success` is posted only for a passed "
+                      "qualification (halt H-09)")
+    for field in ("version", "tag", "tagged_commit"):
+        if record.get(field) != data.get(field):
+            raise Refusal("record_mismatch", f"the record's {field} {record.get(field)!r} is "
+                          f"not the root's {data.get(field)!r}")
+    artifacts = record.get("artifacts") if isinstance(record.get("artifacts"), dict) else {}
+    recorded = {kind: (artifacts.get(kind) or {}).get("sha256") for kind in ("wheel", "sdist")}
+    if recorded != digests:
+        raise Refusal("record_digest_mismatch", f"the record names {recorded}, the qualified "
+                      f"files are {digests} (identity mismatch)")
+
+
+def status_post_decision(gate, state: str, statuses, account: str,
+                         description: str) -> tuple[str, str, str]:
+    """``(action, code, detail)``: action ``post``, ``skip`` (already posted) or ``refuse``.
+
+    A `failure` or `error` of the context is final: after one, only the designated
+    account's own final `failure` may still be posted. One `success` per commit, never
+    after a `failure`, and a `pending` never follows a `success`.
+    """
+    ordered = gate.qualification_statuses(statuses)
+    latest = ordered[0] if ordered else None
+    own = [s for s in ordered if s.get("creator") == account]
+    if state == "failure":
+        if any(s.get("state") in gate.FAILURE_STATES for s in own):
+            return "skip", "", f"a `failure` by {account} is already posted; it is final"
+        return "post", "", ""
+    final = [s for s in ordered if s.get("state") in gate.FAILURE_STATES]
+    if final:
+        return ("refuse", "status_final", f"a `{final[0].get('state')}` by "
+                f"{final[0].get('creator')} is on the commit; it is final and is never followed "
+                f"by `{state}`")
+    is_latest_own = latest is not None and latest.get("creator") == account
+    if state == "success":
+        if any(s.get("state") == "success" for s in own):
+            if is_latest_own and latest.get("state") == "success" \
+                    and latest.get("description") == description:
+                return "skip", "", f"`success` for these digests by {account} is already posted"
+            return ("refuse", "status_conflict", f"{account} already posted a `success` that "
+                    "is not the latest status or names other digests; never a second one")
+        if any(s.get("state") != "pending" for s in own):
+            return "refuse", "status_conflict", "an unexpected status by the account is on the commit"
+        return "post", "", ""
+    if any(s.get("state") != "pending" for s in own):
+        return ("refuse", "status_conflict", f"{account} already posted a status other than "
+                "`pending`; a `pending` never follows it")
+    if is_latest_own and latest.get("state") == "pending" \
+            and latest.get("description") == description:
+        return "skip", "", f"`pending` by {account} is already the latest status"
+    return "post", "", ""
+
+
+def status_target_url(profile: dict, version: str) -> str:
+    """The project page of the version on the index Q1 fetched from (TestPyPI)."""
+    parts = urllib.parse.urlsplit(profile["index_url"])
+    return (f"{parts.scheme}://{parts.netloc}/project/{urllib.parse.quote(profile['project'])}/"
+            f"{urllib.parse.quote(version)}/")
+
+
+def post_status_command(args, ctx: Context, profile: dict) -> int:
+    gate = _load_gate()
+    if gate.account_decision(args.status_account) is not None:
+        raise Refusal("status_account_invalid", "--status-account names the designated "
+                      "account's GitHub login")
+    if not gate.REPOSITORY_NAME.fullmatch(args.github_repo):
+        raise Refusal("github_repo_invalid", f"--github-repo reads OWNER/NAME: {args.github_repo!r}")
+    _check_url(args.api_url)
+    if args.state == "failure" and not args.abandoned:
+        raise Refusal("abandonment_not_confirmed", "a `failure` is final for the version; it is "
+                      "posted only after the maintainer abandoned the version (--abandoned)")
+    if args.state != "success" and args.release_evidence_repository is not None:
+        raise Refusal("usage", "--release-evidence-repository belongs to --state success")
+    root = Path(args.root).resolve()
+    manifest = Manifest.open(root)
+    data = manifest.data
+    version, tag, commit = data.get("version"), data.get("tag"), data.get("tagged_commit")
+    if not isinstance(version, str) or not _VERSION.fullmatch(version) or tag != f"v{version}" \
+            or not isinstance(commit, str) or not _COMMIT.fullmatch(commit):
+        raise Refusal("manifest_incomplete", "the manifest names no version, tag and tagged commit")
+    if args.state == "success":
+        if args.release_evidence_repository is None:
+            raise Refusal("record_not_committed", "--state success needs "
+                          "--release-evidence-repository, the repository of the record")
+        digests = qualified_digests(manifest)
+        record, record_sha256 = read_committed_record(args.release_evidence_repository, tag)
+        check_record_for_success(record, data, digests)
+        text = None
+        print(f"qualification record of {tag}: verdict passed, sha256 {record_sha256}")
+    elif args.state == "pending":
+        text = f"Q1 running for {version}"
+    else:
+        text = f"Q1 failed for {version}; the version is abandoned"
+    try:
+        description = gate.success_description(digests) if text is None \
+            else gate.check_description(text)
+    except ValueError as error:
+        raise Refusal("description_invalid", str(error)) from error
+
+    token = ctx.environ.get(args.token_env) or None
+    if token is None and not args.dry_run:
+        raise Refusal("token_missing", f"no statuses token in ${args.token_env} (halt H-12: the "
+                      "maintainer provisions or renews it, MR-3)")
+
+    def fetch(url: str, headers: dict):
+        try:
+            return gate.Response(*ctx.request("GET", url, headers, None))
+        except Refusal as error:
+            raise gate.FetchError(error.detail) from error
+
+    def redact(text: str) -> str:
+        return text.replace(token, "***") if token else text
+
+    reader = gate.Reader(fetch, api_url=args.api_url, repository=args.github_repo, token=token)
+    statuses = reader.statuses(commit)
+    if not statuses.ok:
+        raise Refusal("statuses_unreadable", f"{statuses.detail}; nothing is posted on an "
+                      "unread state")
+    action, code, detail = status_post_decision(gate, args.state, statuses.value,
+                                                args.status_account, description)
+    if action == "refuse":
+        raise Refusal(code, detail)
+    if action == "skip":
+        print(f"post-status: nothing to post: {detail}")
+        return 0
+    url = f"{args.api_url.rstrip('/')}/repos/{args.github_repo}/statuses/{commit}"
+    body = {"context": gate.STATUS_CONTEXT, "description": description, "state": args.state,
+            "target_url": status_target_url(profile, version)}
+    if args.dry_run:
+        print(f"post-status (dry run): would POST {url}")
+        sys.stdout.write(canonical_json(body))
+        print(f"token: ${args.token_env} is {'set' if token else 'not set'}; nothing was posted")
+        return 0
+    headers = {"Accept": "application/vnd.github+json", "Authorization": f"Bearer {token}",
+               "Content-Type": "application/json", "User-Agent": "wfc-release-q1",
+               "X-GitHub-Api-Version": "2022-11-28"}
+    status, _, raw = ctx.request("POST", url, headers,
+                                 json.dumps(body, sort_keys=True).encode("utf-8"))
+    try:
+        answer = json.loads(raw.decode("utf-8")) if raw else None
+    except (UnicodeDecodeError, ValueError):
+        answer = None
+    if status != 201:
+        message = answer.get("message") if isinstance(answer, dict) else None
+        raise Refusal("status_post_failed", redact(
+            f"HTTP {status}{f': {_tail(str(message), 200)}' if message else ''} (halt H-12; "
+            "nothing was posted)"))
+    answer = answer if isinstance(answer, dict) else {}
+    creator = answer.get("creator").get("login") if isinstance(answer.get("creator"), dict) \
+        else None
+    if creator != args.status_account:
+        raise Refusal("status_creator_mismatch", f"the status was posted by {creator!r}, not by "
+                      f"the designated account {args.status_account}; the gate refuses it")
+    if any(answer.get(key) != body[key] for key in ("context", "description", "state")):
+        raise Refusal("status_post_unexpected", "GitHub answered with another status than the "
+                      "one posted")
+    print(f"post-status: posted `{args.state}` on {commit} by {creator}: {description}")
+    return 0
+
+
 # ----------------------------------------------------------------------- CLI
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1787,6 +2069,30 @@ def build_parser() -> argparse.ArgumentParser:
     prepared(record, launch=False, record=True)
     run = sub.add_parser("run", help="launch, verify and record, in that order")
     prepared(run, launch=True, record=True)
+
+    post = sub.add_parser("post-status", help="post the qualification status on the tagged "
+                          "commit (pending, success or failure)")
+    common(post, release=False)
+    post.add_argument("--root", required=True, type=Path,
+                      help="the Q1 root `prepare` created (holds q1-manifest.json)")
+    post.add_argument("--state", required=True, choices=STATUS_STATES,
+                      help="pending at the start of Q1; success for a committed passed record; "
+                           "failure only with --abandoned")
+    post.add_argument("--status-account", required=True, metavar="LOGIN",
+                      help="the designated account the gate accepts (the repository variable)")
+    post.add_argument("--release-evidence-repository", type=Path, default=None, metavar="PATH",
+                      help="the release evidence repository holding the record (--state success)")
+    post.add_argument("--abandoned", action="store_true",
+                      help="confirm that the maintainer abandoned the version (--state failure)")
+    post.add_argument("--github-repo", default=DEFAULT_GITHUB_REPOSITORY, metavar="OWNER/NAME",
+                      help="the repository of the tagged commit (default: %(default)s)")
+    post.add_argument("--api-url", default=DEFAULT_GITHUB_API,
+                      help="the GitHub API (default: %(default)s)")
+    post.add_argument("--token-env", default=DEFAULT_STATUS_TOKEN_ENV, metavar="NAME",
+                      help="the environment variable holding the statuses token; the token is "
+                           "never printed (default: %(default)s)")
+    post.add_argument("--dry-run", action="store_true",
+                      help="print the call it would make; post nothing")
     return parser
 
 
@@ -1809,6 +2115,8 @@ def main(argv=None, ctx: Context | None = None) -> int:
         if args.command in ("launch", "verify", "record", "run"):
             return _prepared_command(args, ctx)
         profile = load_profile(args.profile)
+        if args.command == "post-status":
+            return post_status_command(args, ctx, profile)
         if args.command == "probe":
             executables = {"claude_cli": args.claude, "codex_cli": args.codex}
             return _print_probe(run_probe(profile, ctx, executables=executables, wfc=args.wfc))
@@ -1830,7 +2138,8 @@ def main(argv=None, ctx: Context | None = None) -> int:
 
 def _refused(args, code: str, detail: str) -> int:
     print(f"wfc_release_q1: refused ({code}): {detail}", file=sys.stderr)
-    listed = Path(getattr(args, "root", "")) / MANIFEST_NAME if hasattr(args, "root") else None
+    creates = hasattr(args, "root") and args.command != "post-status"
+    listed = Path(getattr(args, "root", "")) / MANIFEST_NAME if creates else None
     if listed is not None and listed.is_file():
         print(f"resources created so far are listed in {listed}", file=sys.stderr)
     return 1

@@ -1,0 +1,190 @@
+= RPS-WI-05 Qualification gate logic and status publisher — independent broad review
+
+Independent check of the committed implementation of `RPS-WI-05` against
+link:work-items.adoc#wi-05[the Work Item] (goal, scope, acceptance, tests,
+documents, risks) and its link:work-items.adoc#common[common rules], the
+requirements it cites (`RPS-R05`, `R18`, `R29`, `R30`, `R42`, `R43`, `R57` of
+link:requirements.adoc[the list]), the decision table and the three
+pre-upload checks of link:qualification-binding.adoc#recommendation[the
+binding], and the link:inputs/maintainer-commission-2026-12-16.adoc[maintainer's
+commission of 2026-12-16]. This record changes no product code, test or
+release-facing document.
+
+WorkItem:: `WI-RPS-WI-05`
+Run:: `RUN-27d3df1fe3a74f0eb4205759801b193d`
+Hops recorded here:: `H002` (broad review, accept, <<h002>>)
+Authority:: informative. This is a review record, not a contract. Finding
+state itself is dispositioned by the Coordinator.
+
+[[h002]]
+== Verdict — `H002`, broad review: accept
+
+Invocation:: `INV-9460bef8de8c4b11bbc9cffe66316b4a`
+Review base HEAD:: `90ae97a7fe8c6e72bc14afbf3b51ea67b9f56ddc`
+Under review:: `7735e774..90ae97a7`. The one commit `90ae97a7` changes four
+files, all in scope:
+* `scripts/wfc_release_gate.py` (new, 646 lines);
+* `scripts/wfc_release_q1.py` (new subcommand `post-status`, plus its usage
+  text);
+* `tests/unit/test_release_gate.py` (new);
+* `tests/unit/test_release_q1_verify.py` (the existing usage-text test is
+  extended for `post-status`, and none of its assertions is removed).
+`.github/workflows/release.yml` and chapter 4 are unchanged, as the Work Item
+requires.
+Findings:: none. The Run has no prior Finding.
+Trusted evidence:: `lint` pass, `docs-render` pass, `test` pass
+(Coordinator-owned). The Worker could not run pytest in `H001`, so this
+trusted run is the first real pytest execution of the new tests, and they
+pass.
+
+*Accept.* Every acceptance criterion holds and each has an offline test. The
+gate implements the binding's decision table as a pure function behind a thin
+GET-only reader. `check-before-upload` applies the three checks in the
+binding's order. The publisher posts `success` only for a committed, passed,
+digest-equal record and never after a `failure`. No gate, trust boundary or
+control is weakened, and no reserved decision is touched. The observations
+below do not block.
+
+=== Acceptance criteria
+
+[cols="3,4a",options="header"]
+|===
+|Criterion |Observed
+
+|Every row of the binding's decision table is a test
+|`gate_decision` (`wfc_release_gate.py:178`) maps the seven rows to
+`account_unset`, `final_failure`, `foreign_writer`, `qualified`,
+`digest_mismatch`, `waiting` and `timeout`. It checks them in the table's
+order: account first, then any `failure`/`error` by the designated account
+(so a final failure wins even before a later `success`), then the creator of
+the latest status, then the digests. Tests `test_row_1` to `test_row_7` cover
+each row; the account row is parametrized over unset, blank and malformed
+values. The CLI path is tested for every failing row and for the timeout.
+Sequences the table does not name (an unknown state, `pending` after
+`success`) fail closed as `unexpected_state`. A status is "latest" by
+`created_at`, then `id`, not by the order of the answer (tested).
+
+|Every pre-upload case: approval present or absent, status changed, PyPI file
+equal or different, empty upload set
+|`pre_upload_decision` (`:254`) runs gate, then approval, then PyPI, and the
+first check that does not pass decides (tested, including the order).
+* Approval: a missing, `rejected`, `testpypi`-only or environment-less review
+  refuses, as `approval_absent`.
+* Status changed: a later `failure`, a `success` for other digests, a foreign
+  `pending`, only `pending`, and nothing at all each refuse, and each refusal
+  is named a stale record.
+* PyPI: the same digest leaves the upload set; a different digest, a file
+  that dist/ does not hold, or a file without a digest refuses.
+* Empty upload set: `nothing_to_upload` passes with `upload=false`.
+The CLI stages the upload set into a new or empty `--upload-dir`, re-hashes
+each copy and never changes dist/ (tested).
+
+|An unset creator variable fails
+|`account_decision` runs before anything is read, both in `main` and in
+`wait_for_decision`. A test asserts that no fetch happens.
+
+|The status description is at most 140 characters
+|`check_description` enforces the 140-character limit and a single line. The
+success description `w=<64> s=<64>` is 133 characters (tested). It also parses
+under `wfc_release_state.py`'s own regular expression (seam test).
+
+|`post-status` refuses `success` unless a committed record with verdict
+`passed` and equal digests exists
+|`read_committed_record` reads `HEAD:<record>` from a repository that has the
+tool's marker. It refuses an uncommitted or changed record and a
+non-canonical one. `check_record_for_success` requires kind and schema,
+verdict `passed` overall and for both Runs, and the root's version, tag and
+commit. It also requires the record's wheel and sdist digests to equal the
+manifest's digests and those of the files on disk (`qualified_digests`).
+Every refusal code has a parametrized test.
+
+|`post-status` never posts `success` after a `failure`
+|`status_post_decision` reads the commit's statuses first. A `failure` or
+`error` by any creator refuses `success` and `pending`. There is never a second
+`success` and never a `pending` after one. A repeated identical post is
+skipped, and every case is tested. A `failure` requires `--abandoned`, and
+only one is posted.
+|===
+
+=== Cited requirements
+
+* `RPS-R05`: check (2) requires an `approved` review for `pypi` from the
+  run's approvals, and the approval is never inferred.
+* `RPS-R18`: dist/ is re-hashed and must agree with `SHA256SUMS.txt` when that
+  file is present. The status digests must equal the bytes in dist/, and the
+  staged copies are re-verified.
+* `RPS-R29`, `R30`, `R43`: the gate only refuses or passes, and a pass leads to
+  the human approval. `success` requires a committed passed record, and an
+  absent, negative or mismatching status fails closed.
+* `RPS-R42`: "none or only pending" waits and then fails at the limit. Repeated
+  unreadable reads fail (five in a row). No missing result passes.
+* `RPS-R57`: each refusal is named `gate: fail (ROW): detail` or
+  `refused (CODE): detail`.
+
+=== Gates, controls and reserved decisions
+
+* *No outward effects.* The commit performs no push, tag, publication,
+  external-setting change or Runtime promotion, and no workflow change.
+* *Gate is read-only.* It uses the standard library only and makes GET
+  requests only (static test). It reads https only, or http on loopback,
+  including redirect targets. The token is attached only for the API host, is
+  stripped on a cross-host redirect and is redacted from transport errors
+  (tested).
+* *Publisher's token.* `post-status` reads the token only from the variable
+  named by `--token-env`. It sends the token only to the API, never follows a
+  redirect on the POST, and redacts it from error output. `--dry-run` prints
+  only whether the token is set. Tests assert that the token never appears on
+  stdout or stderr, even when the fake server echoes it.
+* *Creator check.* After a post, the publisher checks that GitHub recorded the
+  designated account as the creator.
+* *Usage text.* Usage text is the module docstrings, which both tools also
+  print as `--help`. Chapter 4 is left to the switch-over (`RPS-WI-06`), as the
+  Work Item says.
+* *Repository default.* `StefanSchade/workflow-coordinator` is the public
+  repository identity already used by `wfc_release_facts.py`, and a seam test
+  pins the two as equal.
+
+=== Simplicity and maintainability
+
+The context, the description format, the login and repository patterns and
+the status reader are defined once, in the gate script. The publisher loads
+that script instead of copying them, so the two sides of the binding cannot
+drift; a seam test pins both, and the inspector too.
+
+The decision functions are pure and the reader is thin, as the operator note
+requires. I found no avoidable state or duplicated responsibility that a
+materially simpler design would remove.
+
+=== Non-blocking observations
+
+. *`SHA256SUMS.txt` is optional in `read_dist`.* This fits
+  `check-before-upload`, because `publish-pypi` today verifies the file and
+  then removes it (`release.yml:361-362`) before the step would run. In the
+  `qualification-gate` job the file will be present and is then checked. The
+  binding of the status to the bytes rests on the recomputed digests either
+  way. `RPS-WI-06` should keep `sha256sum -c` in, or before, the gate job so
+  that a missing file is noticed.
+. *Login comparison is exact.* GitHub logins are case-insensitive, so a
+  repository variable spelled with different capitalization fails closed as
+  `foreign_writer`. Chapter 4 at the switch-over should say that the variable
+  holds the login exactly as GitHub spells it.
+. *A foreign `failure` does not fail the gate.* The table names only the
+  designated account. The publisher, however, refuses `success` after any
+  `failure`. This asymmetry follows the binding literally and errs toward
+  refusing.
+. *Two redirect policies.* The gate's GET follows checked redirects and drops
+  the credential on a host change. The publisher's POST never follows a
+  redirect. Both are defensible for their method.
+. *Hand-offs to `RPS-WI-06`.* Recorded by the Worker:
+** the job env must map `WFC_RELEASE_STATUS_ACCOUNT` from the repository
+   variable and `GITHUB_TOKEN`;
+** `packages-dir` must be `--upload-dir`;
+** the upload is skipped when `upload=false`.
+. *Evidence set.* The common rules also name `make format-check`. The trusted
+  evidence of this Run is `lint`, `docs-render` and `test`, so formatting was
+  not checked separately here.
+. *No local test run.* No pytest was available in the review sandbox. An
+  interpreter-based probe of the decision functions needed an approval this
+  session cannot grant. This review therefore rests on reading the code and
+  tests and on the Coordinator's trusted `lint`, `docs-render` and `test`
+  evidence, which passed.

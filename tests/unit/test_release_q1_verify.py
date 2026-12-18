@@ -738,10 +738,17 @@ def test_usage_text_names_the_new_subcommands_and_the_rules(capsys):
     for word in ("launch", "verify", "record", "run", "not_run", "passed", "never substitutes",
                  "wfc report --json", "bugfix qualification", "release evidence repository"):
         assert word in output, word
-    for command in ("launch", "verify", "record", "run"):
+    for command in ("launch", "verify", "record", "run", "post-status"):
         with pytest.raises(SystemExit):
             q1.main([command, "--help"])
         assert "--root" in capsys.readouterr().out
+    # RPS-WI-05: the status post and its rules are in the usage text
+    with pytest.raises(SystemExit):
+        q1.main(["--help"])
+    output = " ".join(capsys.readouterr().out.split())
+    for word in ("post-status", "wfc/release-qualification", "--abandoned", "never printed",
+                 "WFC_RELEASE_STATUS_TOKEN", "--dry-run"):
+        assert word in output, word
 
 
 def test_verify_json_is_canonical_and_exit_status_follows_the_verdict(tmp_path: Path, capsys):
