@@ -1,0 +1,48 @@
+= GM-S0 part B: operator probe observations (EX-7, EX-8), 2026-12-18
+:toc:
+
+Maturity:: raw operator observations, untrusted input for the results record; not reviewed.
+Authority:: informative; non-authorizing.
+Owns:: nothing. The Run that writes `gm-s0-part-b-record.adoc` reads this and must keep observed facts apart from interpretation.
+
+All probes were run by the Level-1 operator outside a Run, 2026-12-18, one run per row (n=1 unless stated), on the maintainer's subscription, from throwaway virtual environments outside the repository. The scripts are attached as `.txt` copies: `client.py.txt` (standard-library client: JSON-RPC over stdio lines, and over HTTP with `urllib`), `kit-server.py.txt` (server built with the first-party Python kit, stdio or streamable HTTP with the kit's token verifier), `many-tools-server.py.txt` (stdio server with N tools, each with a ~800-character description).
+
+== EX-8: standard-library client against first-party kits
+
+Counterparts: Python kit `mcp` 1.30.0 (class `FastMCP`) and `mcp` 2.3.0 (class `MCPServer`; `FastMCP` removed, import raises a migration message).
+
+[cols="2,4",options="header"]
+|===
+|Item |Observation
+|Client size |`client.py.txt`: 32 lines including stdio and HTTP helpers, standard library only (subprocess, json, urllib).
+|Specification versions, kit 1.30.0 |Supported protocol versions `2024-11-05`, `2025-03-26`, `2025-06-18`, `2025-11-25`; latest `2025-11-25`. A client offering `2025-06-18` was answered with `2025-06-18`.
+|Specification versions, kit 2.3.0 |Version tuple names a `modern` version `2026-07-28` only (`MODERN_PROTOCOL_VERSIONS`); the stdio server nevertheless answered `initialize` with `2025-06-18`. Server info version is empty. Behaviour of the modern version was not exercised.
+|`notifications/initialized` (SC-3) |Kit 1.30.0 stdio: `tools/list` and `tools/call` succeeded without it (n=1). Kit 2.3.0 stdio: sent, not tested without. HTTP 1.30.0: notification answered 202 with empty body.
+|Tool list |Names, description, `inputSchema`; kit 1.30.0 adds `outputSchema` for tools with a return annotation other than `dict`.
+|Call result |A tool returning a `dict` annotated `dict` gave one text content item holding the JSON text, `isError: false`, no `structuredContent` member (SC-4, n=1, for this return annotation only).
+|Error cases, stdio |Tool raising: `result.isError=true`, text `Error executing tool boom: boom`. Unknown tool: `result.isError=true`, text `Unknown tool: nope` (a result, not a JSON-RPC error). Missing required argument: `result.isError=true` with a validation text. (Same in 2.3.0.)
+|Metadata member (SC-29, CQ-2, CQ-3) |A request carrying `params._meta={"wfc/trace":"t1"}` was accepted and answered normally by both kits. Whether the server sees or returns it was not probed; no rejection.
+|HTTP response form |Kit 1.30.0 streamable HTTP, default: the response to a POST is `Content-Type: text/event-stream` (one `event: message` with the JSON-RPC object in `data:`), including for single responses; with the kit option `json_response=True` the response is `application/json`. A client for the profile must therefore handle both or require the option.
+|Session |Initialize response carries `Mcp-Session-Id`; a later request without it: HTTP 400, JSON-RPC error `-32600 "Bad Request: Missing session ID"`.
+|Token, missing (SC-17) |HTTP 401, `WWW-Authenticate: Bearer error="invalid_token", error_description="Authentication required", resource_metadata=...`; body `{"error":"invalid_token",...}`. An unknown token: identical 401.
+|Token, insufficient scope (SC-17) |HTTP 403, `WWW-Authenticate: Bearer error="insufficient_scope", error_description="Required scope: read", ...`.
+|===
+
+Not probed: the planned reference server (it does not exist yet), the specification text itself, `resources/*`, server-initiated messages.
+
+== EX-7: provider behaviour in WFC-like launch shapes
+
+Shapes follow `claude_adapter.argv` and `codex_adapter.retrieval_arguments` (`--strict-mcp-config --mcp-config=FILE`, `-c mcp_servers.NAME.*`, `required=true`); the WFC sidecar relay itself was not used. Claude: `claude-haiku-5-5`, effort low, `--tools Read`, prompt "Reply with the single word OK." Codex CLI 0.178.0, low reasoning effort, `--json`, default model. A Hop-shaped run of an agent through WFC was not made.
+
+[cols="2,2,4",options="header"]
+|===
+|Probe |Result |Detail
+|Claude, no server (baseline) |ok, n=1 |`cache_creation_input_tokens` 2546, `cache_read_input_tokens` 1670, output 4.
+|Claude, one further local stdio server, 40 tools with ~800-character descriptions |ok, n=1 |Reply OK. `cache_creation_input_tokens` 16656, `cache_read_input_tokens` 0, output 4: about 14 000 tokens more than baseline, about 350 per tool (cache state differs between the rows, so the difference is an order of magnitude only).
+|Claude, one remote HTTP entry (`type: http`, header `Authorization: Bearer good`), 2 tools |ok, n=1 |Accepted under `--strict-mcp-config`. `cache_creation_input_tokens` 4368 (about 1800 more than baseline). Whether the tools were callable was not asked of Claude in this row.
+|Codex, no server (baseline) |ok, n=1 |Asked to call a tool of the unregistered `many` server: reported that it is not available. `input_tokens` 25724 (23057 cached), output 91.
+|Codex, local stdio server `many`, 40 tools, `required=true` |ok, n=1 |Called `tool_00` (an `mcp_tool_call` item), the complete 7200-character answer reached the model: its reply was `7200`, the exact length. `input_tokens` 42404 (36185 cached): about 16 700 more than baseline, about 420 per tool.
+|Codex, remote HTTP entry (`url` plus `bearer_token_env_var`, `required=true`) |ok, n=1 |Called `echo` on the kit server with the correct token: `mcp_tool_call` completed, content text returned, `structured_content: null`. `input_tokens` 38797 (36000 cached).
+|===
+
+Not probed: a remote entry with a wrong or missing token under Codex or Claude; Claude calling a remote tool; any run under the Hop's restricted profile with Git read or retrieval relay present together with a third server; repetitions beyond n=1; answers longer than 7200 characters; the provider's per-call timeout behaviour.

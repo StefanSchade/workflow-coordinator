@@ -1,0 +1,32 @@
+import json, subprocess, sys, urllib.request, urllib.error
+def stdio(cmd):
+    p=subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True)
+    def rpc(method,params=None,notif=False,i=[0]):
+        m={"jsonrpc":"2.0","method":method}
+        if params is not None:m["params"]=params
+        if not notif: i[0]+=1; m["id"]=i[0]
+        p.stdin.write(json.dumps(m)+"\n"); p.stdin.flush()
+        if notif: return None
+        return json.loads(p.stdout.readline())
+    return p,rpc
+def run_stdio(cmd,skip_init_notif=False):
+    p,rpc=stdio(cmd); out={}
+    out["initialize"]=rpc("initialize",{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ex8","version":"0"}})
+    if not skip_init_notif: rpc("notifications/initialized",notif=True)
+    out["tools/list"]=rpc("tools/list")
+    out["call echo"]=rpc("tools/call",{"name":"echo","arguments":{"text":"hi"}})
+    out["call boom"]=rpc("tools/call",{"name":"boom","arguments":{}})
+    out["call unknown"]=rpc("tools/call",{"name":"nope","arguments":{}})
+    out["call badargs"]=rpc("tools/call",{"name":"echo","arguments":{}})
+    out["call _meta"]=rpc("tools/call",{"name":"echo","arguments":{"text":"x"},"_meta":{"wfc/trace":"t1"}})
+    p.terminate(); return out
+def http(url,token,body,sid=None,ver="2025-06-18"):
+    h={"Content-Type":"application/json","Accept":"application/json, text/event-stream","MCP-Protocol-Version":ver}
+    if token: h["Authorization"]="Bearer "+token
+    if sid: h["Mcp-Session-Id"]=sid
+    r=urllib.request.Request(url,json.dumps(body).encode(),h)
+    try:
+        with urllib.request.urlopen(r) as x: return x.status,dict(x.headers),x.read().decode()
+    except urllib.error.HTTPError as e: return e.code,dict(e.headers),e.read().decode()
+if __name__=="__main__":
+    for k,v in run_stdio(sys.argv[1:]).items(): print(k,"=>",json.dumps(v)[:400])
