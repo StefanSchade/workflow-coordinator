@@ -1,0 +1,231 @@
+{
+  "schema_version": 1,
+  "description": [
+    "The scripted timeline of the controlled release rehearsal (RPS-WI-09, Level R1 of",
+    "docs/warm_storage/post-beta-planning/release-process-simplification/",
+    "rehearsal-and-test-plan.adoc). `routes` names every endpoint the release tooling",
+    "reads; `states` drives them forward, one state of the target process at a time.",
+    "A body is served from the state that names it until a later state replaces it.",
+    "Placeholders are substituted by the rehearsal before a body is served: @BASE@ is",
+    "the loopback fixture server, @REPO@ the repository, @COMMIT@ the release commit,",
+    "@TAGOBJ@ the annotated tag object, @TAG@ and @VERSION@ the release, @WHEELNAME@,",
+    "@SDISTNAME@, @WHEEL@ and @SDIST@ the staged files and their SHA-256, @ACCOUNT@ the",
+    "designated status account, @MAINRUN@ and @TAGRUN@ the two workflow runs.",
+    "The shapes are those of the real APIs; that fidelity is assumption X-10 of the",
+    "rehearsal record, not something this rehearsal can prove."
+  ],
+  "routes": {
+    "advertisement": "/web/@REPO@.git/info/refs",
+    "runs": "/api/repos/@REPO@/actions/runs",
+    "jobs_main": "/api/repos/@REPO@/actions/runs/@MAINRUN@/jobs",
+    "jobs_tag": "/api/repos/@REPO@/actions/runs/@TAGRUN@/jobs",
+    "approvals": "/api/repos/@REPO@/actions/runs/@TAGRUN@/approvals",
+    "pending": "/api/repos/@REPO@/actions/runs/@TAGRUN@/pending_deployments",
+    "statuses": "/api/repos/@REPO@/commits/@COMMIT@/statuses",
+    "environment": "/api/repos/@REPO@/environments/pypi",
+    "release": "/api/repos/@REPO@/releases/tags/@TAG@",
+    "testpypi": "/testpypi/workflow-coordinator/@VERSION@/json",
+    "pypi": "/pypi/workflow-coordinator/@VERSION@/json"
+  },
+  "states": [
+    {
+      "id": "S00",
+      "name": "ordered",
+      "act": "record_order",
+      "serve": {
+        "runs": {"total_count": 0, "workflow_runs": []},
+        "approvals": [],
+        "pending": [],
+        "statuses": [],
+        "environment": {
+          "id": 1, "name": "pypi",
+          "protection_rules": [
+            {"id": 11, "type": "required_reviewers", "prevent_self_review": false,
+             "reviewers": [{"type": "User", "reviewer": {"login": "@MAINTAINER@", "type": "User"}}]}
+          ]
+        }
+      }
+    },
+    {"id": "S01", "name": "prepared", "act": "prepare", "serve": {}},
+    {"id": "S02", "name": "preflighted", "act": "preflight", "serve": {}},
+    {"id": "S03", "name": "main_pushed", "act": "push_main", "serve": {}},
+    {
+      "id": "S04",
+      "name": "main_green",
+      "act": null,
+      "serve": {
+        "runs": {
+          "total_count": 1,
+          "workflow_runs": [
+            {"id": "@MAINRUN@", "name": "release", "event": "push", "head_branch": "main",
+             "head_sha": "@COMMIT@", "status": "completed", "conclusion": "success",
+             "run_attempt": 1, "path": ".github/workflows/release.yml",
+             "html_url": "@BASE@/web/@REPO@/actions/runs/@MAINRUN@"}
+          ]
+        },
+        "jobs_main": {
+          "total_count": 3,
+          "jobs": [
+            {"id": 9001, "name": "check", "status": "completed", "conclusion": "success"},
+            {"id": 9002, "name": "python-compat (3.10)", "status": "completed", "conclusion": "success"},
+            {"id": 9003, "name": "python-compat (3.13)", "status": "completed", "conclusion": "success"}
+          ]
+        }
+      }
+    },
+    {"id": "S05", "name": "tag_pushed", "act": "push_tag", "serve": {}},
+    {
+      "id": "S06",
+      "name": "staged",
+      "act": null,
+      "serve": {
+        "runs": {
+          "total_count": 2,
+          "workflow_runs": [
+            {"id": "@MAINRUN@", "name": "release", "event": "push", "head_branch": "main",
+             "head_sha": "@COMMIT@", "status": "completed", "conclusion": "success",
+             "run_attempt": 1, "path": ".github/workflows/release.yml",
+             "html_url": "@BASE@/web/@REPO@/actions/runs/@MAINRUN@"},
+            {"id": "@TAGRUN@", "name": "release", "event": "push", "head_branch": "@TAG@",
+             "head_sha": "@COMMIT@", "status": "in_progress", "conclusion": null,
+             "run_attempt": 1, "path": ".github/workflows/release.yml",
+             "html_url": "@BASE@/web/@REPO@/actions/runs/@TAGRUN@"}
+          ]
+        },
+        "jobs_tag": {
+          "total_count": 5,
+          "jobs": [
+            {"id": 9101, "name": "check", "status": "completed", "conclusion": "success"},
+            {"id": 9102, "name": "python-compat (3.10)", "status": "completed", "conclusion": "success"},
+            {"id": 9103, "name": "python-compat (3.13)", "status": "completed", "conclusion": "success"},
+            {"id": 9104, "name": "publish-testpypi", "status": "completed", "conclusion": "success"},
+            {"id": 9105, "name": "qualification-gate", "status": "in_progress", "conclusion": null}
+          ]
+        },
+        "testpypi": {
+          "info": {"name": "workflow-coordinator", "version": "@VERSION@"},
+          "urls": [
+            {"filename": "@WHEELNAME@", "packagetype": "bdist_wheel", "yanked": false,
+             "url": "@BASE@/files/testpypi/@WHEELNAME@",
+             "upload_time_iso_8601": "2026-12-18T09:40:11.000000Z",
+             "digests": {"sha256": "@WHEEL@"}},
+            {"filename": "@SDISTNAME@", "packagetype": "sdist", "yanked": false,
+             "url": "@BASE@/files/testpypi/@SDISTNAME@",
+             "upload_time_iso_8601": "2026-12-18T09:40:13.000000Z",
+             "digests": {"sha256": "@SDIST@"}}
+          ]
+        }
+      }
+    },
+    {"id": "S07", "name": "q1_prepared", "act": "prepare_q1", "serve": {}},
+    {"id": "S08", "name": "q1_executed", "act": "run_q1", "serve": {}},
+    {"id": "S09", "name": "q1_verified", "act": "verify_q1", "serve": {}},
+    {
+      "id": "S10",
+      "name": "qualification_posted",
+      "act": "post_status",
+      "serve": {
+        "statuses": [
+          {"id": 5001, "state": "success", "context": "wfc/release-qualification",
+           "description": "w=@WHEEL@ s=@SDIST@", "created_at": "2026-12-18T10:20:00Z",
+           "target_url": "@BASE@/project/workflow-coordinator/@VERSION@/",
+           "creator": {"login": "@ACCOUNT@", "type": "User"}}
+        ]
+      }
+    },
+    {
+      "id": "S11",
+      "name": "awaiting_approval",
+      "act": null,
+      "serve": {
+        "jobs_tag": {
+          "total_count": 6,
+          "jobs": [
+            {"id": 9101, "name": "check", "status": "completed", "conclusion": "success"},
+            {"id": 9102, "name": "python-compat (3.10)", "status": "completed", "conclusion": "success"},
+            {"id": 9103, "name": "python-compat (3.13)", "status": "completed", "conclusion": "success"},
+            {"id": 9104, "name": "publish-testpypi", "status": "completed", "conclusion": "success"},
+            {"id": 9105, "name": "qualification-gate", "status": "completed", "conclusion": "success"},
+            {"id": 9106, "name": "publish-pypi", "status": "waiting", "conclusion": null}
+          ]
+        },
+        "pending": [
+          {"environment": {"id": 1, "name": "pypi"}, "wait_timer": 0,
+           "current_user_can_approve": false, "reviewers": [
+             {"type": "User", "reviewer": {"login": "@MAINTAINER@", "type": "User"}}]}
+        ]
+      }
+    },
+    {
+      "id": "S12",
+      "name": "published",
+      "act": "approve_pypi",
+      "serve": {
+        "jobs_tag": {
+          "total_count": 6,
+          "jobs": [
+            {"id": 9101, "name": "check", "status": "completed", "conclusion": "success"},
+            {"id": 9102, "name": "python-compat (3.10)", "status": "completed", "conclusion": "success"},
+            {"id": 9103, "name": "python-compat (3.13)", "status": "completed", "conclusion": "success"},
+            {"id": 9104, "name": "publish-testpypi", "status": "completed", "conclusion": "success"},
+            {"id": 9105, "name": "qualification-gate", "status": "completed", "conclusion": "success"},
+            {"id": 9106, "name": "publish-pypi", "status": "completed", "conclusion": "success"}
+          ]
+        },
+        "approvals": [
+          {"state": "approved", "comment": "",
+           "user": {"login": "@MAINTAINER@", "type": "User"},
+           "environments": [{"id": 1, "name": "pypi"}]}
+        ],
+        "pending": [],
+        "pypi": {
+          "info": {"name": "workflow-coordinator", "version": "@VERSION@"},
+          "urls": [
+            {"filename": "@WHEELNAME@", "packagetype": "bdist_wheel", "yanked": false,
+             "url": "@BASE@/files/pypi/@WHEELNAME@",
+             "upload_time_iso_8601": "2026-12-18T11:05:02.000000Z",
+             "digests": {"sha256": "@WHEEL@"}},
+            {"filename": "@SDISTNAME@", "packagetype": "sdist", "yanked": false,
+             "url": "@BASE@/files/pypi/@SDISTNAME@",
+             "upload_time_iso_8601": "2026-12-18T11:05:04.000000Z",
+             "digests": {"sha256": "@SDIST@"}}
+          ]
+        }
+      }
+    },
+    {
+      "id": "S13",
+      "name": "released",
+      "act": null,
+      "serve": {
+        "jobs_tag": {
+          "total_count": 7,
+          "jobs": [
+            {"id": 9101, "name": "check", "status": "completed", "conclusion": "success"},
+            {"id": 9102, "name": "python-compat (3.10)", "status": "completed", "conclusion": "success"},
+            {"id": 9103, "name": "python-compat (3.13)", "status": "completed", "conclusion": "success"},
+            {"id": 9104, "name": "publish-testpypi", "status": "completed", "conclusion": "success"},
+            {"id": 9105, "name": "qualification-gate", "status": "completed", "conclusion": "success"},
+            {"id": 9106, "name": "publish-pypi", "status": "completed", "conclusion": "success"},
+            {"id": 9107, "name": "release", "status": "completed", "conclusion": "success"}
+          ]
+        },
+        "release": {
+          "tag_name": "@TAG@", "draft": false, "prerelease": true,
+          "published_at": "2026-12-18T11:07:00Z", "target_commitish": "main",
+          "assets": [
+            {"name": "@WHEELNAME@", "digest": "sha256:@WHEEL@",
+             "browser_download_url": "@BASE@/web/@REPO@/releases/download/@TAG@/@WHEELNAME@"},
+            {"name": "@SDISTNAME@", "digest": "sha256:@SDIST@",
+             "browser_download_url": "@BASE@/web/@REPO@/releases/download/@TAG@/@SDISTNAME@"},
+            {"name": "SHA256SUMS.txt", "digest": null,
+             "browser_download_url": "@BASE@/web/@REPO@/releases/download/@TAG@/SHA256SUMS.txt"}
+          ]
+        }
+      }
+    },
+    {"id": "S14", "name": "verified", "act": "verify_publication", "serve": {}},
+    {"id": "S15", "name": "recorded", "act": "record_release", "serve": {}},
+    {"id": "S16", "name": "closed", "act": "close_release", "serve": {}}
+  ]
+}
