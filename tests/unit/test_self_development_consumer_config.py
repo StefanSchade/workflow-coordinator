@@ -33,7 +33,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 _CONFIG_PATH = _REPO_ROOT / ".wfc" / "config.yaml"
 _GUIDANCE_PATH = _REPO_ROOT / ".wfc" / "governance" / "repository-policy.md"
 
-LEGACY_CONFIG_TEXT = 'schema_version: 1\nrepository_name: workflow-coordinator\ngovernance_dir: .wfc/governance\nwork_item_scope_ceiling:\n  - src\n  - tests\n  - scripts\n  - docs\n  - README.md\n  - pyproject.toml\n  - Makefile\n  - examples/consumer-demo\nmax_autonomous_hops: 32\ndefault_execution:\n  worker:\n    adapter: claude_cli\n    model: claude-sonnet-5\n    reasoning: high\n  independent_reviewer:\n    adapter: claude_cli\n    model: claude-opus-5\n    reasoning: high\nevidence:\n  repository: ../workflow-coordinator-run-evidence\n  raw: commit\n'
+LEGACY_CONFIG_TEXT = 'schema_version: 1\nrepository_name: workflow-coordinator\ngovernance_dir: .wfc/governance\nwork_item_scope_ceiling:\n  - src\n  - tests\n  - scripts\n  - docs\n  - README.md\n  - pyproject.toml\n  - Makefile\n  - examples/consumer-demo\n  - .github/workflows/release.yml\nmax_autonomous_hops: 32\ndefault_execution:\n  worker:\n    adapter: claude_cli\n    model: claude-sonnet-5\n    reasoning: high\n  independent_reviewer:\n    adapter: claude_cli\n    model: claude-opus-5\n    reasoning: high\nevidence:\n  repository: ../workflow-coordinator-run-evidence\n  raw: commit\n'
 
 # The proposed migration of the committed file, value for value: the format
 # number, one role-free default binding replacing the two role entries, and
@@ -51,6 +51,7 @@ work_item_scope_ceiling:
   - pyproject.toml
   - Makefile
   - examples/consumer-demo
+  - .github/workflows/release.yml
 max_autonomous_hops: 32
 default_execution:
   adapter: claude_cli
@@ -155,7 +156,7 @@ def test_proposed_migration_keeps_scope_ceiling_and_hop_limit():
     config = _load_config()
     assert config.work_item_scope_ceiling == (
         "src", "tests", "scripts", "docs", "README.md", "pyproject.toml", "Makefile",
-        "examples/consumer-demo",
+        "examples/consumer-demo", ".github/workflows/release.yml",
     )
     assert config.max_autonomous_hops == 32
 
