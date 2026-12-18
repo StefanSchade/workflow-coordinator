@@ -5,7 +5,7 @@ One integration test drives the whole release state machine S00 to S16 of
 target-process.adoc`` against local fixtures, with the merged tooling of
 RPS-WI-01 to RPS-WI-08, and then injects every fault of the plan's injection
 list and requires its named halt with a complete report and without a forbidden
-repetition. What the rehearsal proved, what it could not prove and the two
+repetition. What the rehearsal proved, what it could not prove and the three
 defects it found are recorded in ``rehearsal-record.adoc`` next to the plan.
 
 Nothing here publishes, tags, pushes outside its own throwaway bare repository,
@@ -101,7 +101,16 @@ SDIST_NAME = f"workflow_coordinator-{VERSION}.tar.gz"
 MAIN_RUN, TAG_RUN, SECOND_TAG_RUN = 7101001, 7101002, 7101003
 TOKEN = "a-read-token-that-is-never-printed"
 SUBJECT = f"chore(release): prepare {VERSION}"
+# The two forms of the project-history chapter name, and the seam between them (defect
+# D-3 of the rehearsal record): `wfc_release_closure.py record-task` names the chapter
+# with the version's dots replaced by dashes -- the form every chapter in
+# docs/cold_storage/project_history/ uses -- while the `s15` check of
+# wfc_release_state.py accepts only the dotted form. `CHAPTER` is therefore the only
+# name that carries the walk past S14 today (the `s15` workaround, see `record_release`);
+# `CHAPTER_OF_THE_RECORD_TASK` is asserted against the generated task and driven against
+# the matcher by `test_s15_refuses_the_chapter_the_record_task_names`.
 CHAPTER = f"30-the-release-of-{VERSION}.adoc"
+CHAPTER_OF_THE_RECORD_TASK = f"30-the-release-of-{VERSION.replace('.', '-')}.adoc"
 
 GIT_ENV = {
     "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
@@ -135,6 +144,14 @@ def capture(call) -> tuple[int, str, str]:
 
 def canonical(data) -> str:
     return json.dumps(data, sort_keys=True, indent=2, ensure_ascii=True) + "\n"
+
+
+def chapter_of(task_text: str) -> str:
+    """The chapter file name the generated release-record task names (``@@CHAPTER@@``)."""
+    named = set(re.findall(
+        rf"docs/cold_storage/project_history/{re.escape(VERSION)}/\S+?\.adoc", task_text))
+    assert len(named) == 1, sorted(named)
+    return named.pop().rsplit("/", 1)[-1]
 
 
 def job_update(name: str, **fields):
@@ -484,7 +501,11 @@ class World:
         (package / "frontdoor.py").write_text("ENTRY = 'wfc'\n", encoding="utf-8")
         history = self.repo / "docs" / "cold_storage" / "project_history"
         (history / PREVIOUS).mkdir(parents=True)
-        (history / PREVIOUS / f"29-the-release-of-{PREVIOUS}.adoc").write_text(
+        # the previous release's chapter in the form the real project history uses: the
+        # version with its dots replaced by dashes, which is also the form `record-task`
+        # reads as its model chapter and emits for this release (defect D-3)
+        previous_chapter = f"29-the-release-of-{PREVIOUS.replace('.', '-')}.adoc"
+        (history / PREVIOUS / previous_chapter).write_text(
             "= The previous release\n", encoding="utf-8")
         (history / "README.adoc").write_text("= Project history\n", encoding="utf-8")
         self._write_version_files(PREVIOUS)
@@ -977,14 +998,28 @@ class World:
         self.ledger.setdefault("closure", {})["verification"] = {"status": status}
         self.write_ledger()
 
-    def record_release(self) -> None:
+    def record_release(self, *, chapter_name: str = CHAPTER) -> None:
         self.record_task = self.tmp / "release-record-task.md"
         self.record_task_result = self.run_closure(
             "record-task", "--version", VERSION, "--record", str(self.record_path),
             "--root", str(self.q1_root), "--ledger", str(self.ledger_path),
             "--repository", str(self.repo), *self.closure_common(),
             "--output", str(self.record_task))
-        chapter = (self.repo / "docs" / "cold_storage" / "project_history" / VERSION / CHAPTER)
+        # The chapter the generated task really names, read back out of it: the seam
+        # between `record-task` and the `s15` matcher. A world whose `record-task`
+        # refused wrote no task; the happy path asserts both the exit code and the name.
+        self.task_chapter = (chapter_of(self.record_task.read_text(encoding="utf-8"))
+                             if self.record_task.is_file() else None)
+        # Defect D-3 of the rehearsal record: `record-task` names
+        # `CHAPTER_OF_THE_RECORD_TASK` (the dashed version, the form the project history
+        # uses), while the `s15` check of wfc_release_state.py accepts only `CHAPTER`
+        # (the dotted version). The walk creates the dotted name -- the `s15` workaround,
+        # without which a release stops at S14, as
+        # `test_s15_refuses_the_chapter_the_record_task_names` shows with the name the
+        # task really emits.
+        self.chapter_created = chapter_name
+        chapter = (self.repo / "docs" / "cold_storage" / "project_history" / VERSION
+                   / chapter_name)
         chapter.parent.mkdir(parents=True, exist_ok=True)
         chapter.write_text(f"= The release of {VERSION}\n", encoding="utf-8")
         git(self.repo, "add", "-A")
@@ -1370,6 +1405,14 @@ def test_the_closure_verifies_records_and_cleans_up_only_its_own_resources(rehea
     assert str(rehearsal.tmp) not in text and str(Path.home()) not in text
     assert VERSION in text and rehearsal.wheel in text
 
+    # The seam of defect D-3: the task names the chapter with the dashed version, the
+    # walk created the dotted one, and only the dotted one satisfies `s15` --
+    # `test_s15_refuses_the_chapter_the_record_task_names` drives the task's own name.
+    assert f"docs/cold_storage/project_history/{VERSION}/{CHAPTER_OF_THE_RECORD_TASK}" in text
+    assert rehearsal.task_chapter == CHAPTER_OF_THE_RECORD_TASK
+    assert rehearsal.chapter_created == CHAPTER
+    assert CHAPTER != CHAPTER_OF_THE_RECORD_TASK
+
     removed = json.loads(rehearsal.cleanup_executed[1])["removed"]
     assert rehearsal.cleanup_executed[0] == 0
     assert q1.FILES_DIR in removed and "consumers" in removed
@@ -1377,6 +1420,38 @@ def test_the_closure_verifies_records_and_cleans_up_only_its_own_resources(rehea
     assert rehearsal.q1_evidence.is_dir() and (rehearsal.q1_evidence / "archive").is_dir()
     assert rehearsal.release_evidence.is_dir() and rehearsal.record_path.is_file()
     assert rehearsal.manifest_path.is_file()
+
+
+def test_s15_refuses_the_chapter_the_record_task_names(world_at):
+    """S15 with the chapter name `record-task` really emits: defect D-3 of the record.
+
+    The release-record Commission is told to write
+    ``30-the-release-of-0-1-0b9.adoc`` (the dashed form of the version, as every chapter
+    of the project history uses), while the `s15` matcher accepts only
+    ``30-the-release-of-0.1.0b9.adoc`` (the dotted form). That
+    ``CHAPTER_OF_THE_RECORD_TASK`` really is the name ``@@CHAPTER@@`` carries is asserted
+    on the happy path, against the generated task itself
+    (`test_the_closure_verifies_records_and_cleans_up_only_its_own_resources`).
+
+    This test is the pin: the day the matcher accepts the name the tooling produces,
+    `s15` holds here, this test fails, and it goes away together with the workaround in
+    ``World.record_release``. The fix itself is outside RPS-WI-09's scope.
+    """
+    world = world_at("S14")
+    world.record_release(chapter_name=CHAPTER_OF_THE_RECORD_TASK)
+    world.apply("S15")
+    assert world.chapter_created == CHAPTER_OF_THE_RECORD_TASK != CHAPTER
+    on_main = git(world.repo, "ls-tree", "--name-only", "refs/heads/main",
+                  f"docs/cold_storage/project_history/{VERSION}/").splitlines()
+    assert [name.rsplit("/", 1)[-1] for name in on_main] == [CHAPTER_OF_THE_RECORD_TASK]
+
+    assessment = world.assess()
+    check = assessment.checks[state.STATE_INDEX["S15"]]
+    assert check.holds is False
+    assert check.missing == ["the project-history chapter of the release is not on local main"]
+    # the record Run is integrated and the chapter it names is on main, and the chain
+    # still cannot pass S15; the happy path reaches S16 only under the matcher's filename
+    assert assessment.state_index < state.STATE_INDEX["S15"], assessment.state
 
 
 def test_the_manifest_resources_are_all_gone_at_s16(rehearsal):
