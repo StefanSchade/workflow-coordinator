@@ -1,0 +1,287 @@
+= RPS-WI-06 Switch-over of `release.yml` and the release contract — independent broad review
+
+Independent check of the committed implementation of `RPS-WI-06` against
+link:work-items.adoc#wi-06[the Work Item] (goal, scope, acceptance, tests,
+documents, risks) and its link:work-items.adoc#common[common rules]. It also
+checks the requirements the Work Item cites (`RPS-R02`, `R04`, `R05`, `R08`,
+`R09`, `R12` to `R17`, `R19` to `R24`, `R26`, `R29`, `R30`, `R43`, `R44`,
+`R46`, `R58`, `R59`, `R61`, `R62`, `R65` of link:requirements.adoc[the list]),
+the rows of link:normative-impact.adoc[the normative-impact list] this Work
+Item owns, the CI side of link:qualification-binding.adoc#recommendation[the
+binding], and the release order and sequence of
+link:target-process.adoc[the target process]. The
+link:inputs/maintainer-commission-2026-12-16.adoc[maintainer's commission of
+2026-12-16] and the maintainer's
+link:../maintainer-decisions-2026-12-17.adoc[statement of 2026-12-17] govern
+where the sources differ. This record changes no product code, test or
+release-facing document.
+
+WorkItem:: `WI-RPS-WI-06`
+Run:: `RUN-a709bb7903d04c49a59b87925b3bea77`
+Hops recorded here:: `H002` (broad review, accept, <<h002>>)
+Authority:: informative. This is a review record, not a contract. Finding
+state itself is dispositioned by the Coordinator.
+
+[[h002]]
+== Verdict — `H002`, broad review: accept
+
+Invocation:: `INV-4b2e6454000749839aabb8c2ba8c9a35`
+Review base HEAD:: `a9ff9cba11a5fdc499700b414fe561b1f6553559`
+Under review:: `f54f6cba..a9ff9cba`. The one commit `a9ff9cba` changes exactly
+four files, all in the Commission scope:
+* `.github/workflows/release.yml` (+170/-57);
+* `Makefile` (+28/-3);
+* `docs/developer_guide/ch04_release_management.adoc` (503 to 927 lines);
+* `tests/unit/test_release_tooling.py` (+4, the scope amendment).
+No other file is changed. The worktree-local ceiling commit `528a4d6d` is
+untouched and stays out of the integration (`RPS-R23`).
+Findings:: none. The Run has no prior Finding.
+Trusted evidence:: `lint` pass, `docs-render` pass, `test` pass
+(Coordinator-owned). The Worker could not run `lint` or `test` in `H001`, so
+the trusted run is the first real execution of the amended order tests, and
+they pass.
+
+*Accept.* Every acceptance criterion of the Work Item holds and I reproduced
+the programmatic ones by parsing both revisions of the workflow. The new
+`qualification-gate` job can only refuse; the `pypi` approval stays the one
+authorization, and `publish-pypi` now proves that approval mechanically before
+it uploads. No gate, trust boundary, scope ceiling, reviewer requirement or
+security control is weakened, and no maintainer-reserved decision (MR-1 to
+MR-9) is taken here. Chapter 4 describes the merged pipeline and tooling
+against the real tool interfaces, and all eight superseded statements of
+link:requirements.adoc#superseded[the list] are replaced and cross-referenced.
+The observations below do not block.
+
+=== Acceptance criteria
+
+[cols="3,4a",options="header"]
+|===
+|Criterion |Observed
+
+|No secret anywhere
+|No `secrets.` reference exists in the file. The two new steps use
+`${{ github.token }}` and the repository variable
+`vars.WFC_RELEASE_STATUS_ACCOUNT` only. The ES-7 token stays outside CI and is
+used by the Operator side alone.
+
+|No new `uses:`
+|The set of distinct action references is byte-identical in both revisions
+(five entries). The new steps reuse `actions/upload-artifact` (in `check`
+only) and `actions/download-artifact` (already a publication-path action), so
+no action moves between the two <<observations,Dependabot groups>> either
+(`RPS-R14`).
+
+|The pinned SHAs unchanged
+|All five SHAs are unchanged. Only the trailing version comments were
+corrected; see observation 5.
+
+|The `needs:` graph differs exactly by the new job and `publish-pypi`'s added
+dependency
+|Reproduced by parsing both files: jobs added `['qualification-gate']`,
+removed `[]`; `check`, `python-compat`, `publish-testpypi` and `release` keep
+their `needs:` unchanged; `publish-pypi` goes from `publish-testpypi` to
+`[publish-testpypi, qualification-gate]`. `qualification-gate` needs
+`publish-testpypi`, as the binding specifies.
+
+|Permissions differ only by the two read scopes
+|Top-level `permissions: contents: read` unchanged. `publish-pypi` goes from
+`{contents: read, id-token: write}` to the same plus `statuses: read` and
+`actions: read`. `qualification-gate` holds `{contents: read, statuses:
+read}`. No job gains a write scope (`RPS-R15`). Both scopes are needed and
+used: `/commits/<sha>/statuses` and
+`/actions/runs/<run_id>/approvals` in `scripts/wfc_release_gate.py`.
+
+|`publish-testpypi` unchanged (real upload)
+|The parsed job is identical in both revisions, including the
+`pypa/gh-action-pypi-publish` step and the absence of `skip-existing`
+(`RPS-R17`). `python-compat` and `release` are identical too; `check` differs
+by exactly one appended step.
+
+|Chapter 4 describes exactly the merged pipeline and tooling
+|Six jobs with their triggers, `needs:`, permissions, environment and the
+320-minute limit match the file. The chapter's `qualification-binding`
+decision table matches `gate_decision` row for row, the pre-upload
+paragraph matches `pre_upload_decision` and `upload_decision`, the one-minute
+poll matches `DEFAULT_INTERVAL_SECONDS`, the five-hour limit matches
+`DEFAULT_TIMEOUT_SECONDS`, the status context matches `STATUS_CONTEXT`, and
+the ES-2 read check matches `wfc_release_facts.py`'s environment reader. The
+Make targets named in the standing line all exist.
+
+|Every superseded statement is replaced and cross-referenced
+|All eight rows of link:requirements.adoc#superseded[the list] appear in
+chapter 4's table (the first two merged into one row with both sources). Each
+names where the original text stands and what replaces it, and every link
+target and anchor resolves.
+
+|`docs-render` and the suite green
+|Coordinator-owned `lint`, `docs-render` and `test` all pass.
+|===
+
+=== Tests against the acceptance criteria
+
+The Work Item deliberately prescribes no test that parses the workflow (P3's
+rejection stands), and the gate logic is tested in `RPS-WI-05`. The only test
+change is the scope amendment, and it is an extension, not a weakening:
+`release-q1-probe` with marker `wfc_release_q1.py probe` is appended to
+`PREFLIGHT_GATES`, so all four order tests now cover the new final step --
+`test_release_preflight_runs_every_gate_in_the_planned_order` and
+`test_release_preflight_keeps_its_order_under_parallel_make` assert the exact
+nine-element sequence, and
+`test_release_preflight_stops_at_the_first_failing_gate` is parametrized over
+nine indices, the new one included. `_gate_markers` still requires each logged
+call to match exactly one marker, so the new marker cannot mask another gate.
+No assertion was relaxed and no case removed. I reproduced the target's order
+from the real `Makefile` with `make -n release-preflight`: the nine lines
+appear in the documented order with the probe last.
+
+=== Cited requirements
+
+* `RPS-R02`, `R04`, `R05`: `qualification-gate` has no `environment` and can
+  only fail; `publish-pypi` keeps `environment: pypi`, and the pre-upload step
+  refuses without an `approved` review for `pypi` in this run's own approvals.
+  Chapter 4 states the approval as the binding authorization with no chat
+  confirmation.
+* `RPS-R08`, `R46`: the sequence names both pushes as the maintainer's
+  authentication acts, and the release order authorizes the tag.
+* `RPS-R09`, `R22`: G1 to G6 and G9 keep their mechanisms; G7 gains a
+  mechanical refusal and G8 a mechanical re-check. Nothing is removed.
+* `RPS-R12`: `publish-testpypi`'s `needs:` still includes `python-compat`, and
+  the recovery table keeps the "re-run, never re-tag" row.
+* `RPS-R13`: OIDC only; no secret.
+* `RPS-R16`, `R17`: TestPyPI stays permanent and keeps the real upload.
+* `RPS-R19`, `R20`, `R24`, `R26`: the chapter's Q1 text now has Q1 run after
+  `publish-testpypi` on exactly the TestPyPI files as one qualification order,
+  with the P3 protocol otherwise kept.
+* `RPS-R21`: `qualification-gate` makes GET calls only and runs no provider.
+  Provider work stays in the Operator's `release-q1-probe` and Q1 steps.
+* `RPS-R23`: `release.yml` changed only in this Work Item; the file-exact
+  ceiling entry stays in the never-integrated base commit.
+* `RPS-R29`, `R30`, `R43`: G7 is a technical gate in the table with the
+  Operator and CI as owners; the gate requires a durable, digest-matched
+  record before `publish-pypi` is reached, and the pre-upload re-check closes
+  the window between the gate and the upload.
+* `RPS-R44`, `R58`: the five existing recovery rows are kept verbatim and five
+  rows are added -- failed qualification, gate refusal, pre-upload refusal,
+  partial PyPI upload and exhausted post-publication verification.
+* `RPS-R59`: the `release` job is untouched and stays idempotent.
+* `RPS-R61`, `R62`: the owning document is updated in the same Run; the
+  chapter states that it is the only contract and that the package is planning
+  material.
+* `RPS-R65`: the workflow file name and both environment names are unchanged,
+  so the Trusted Publishers need no change.
+
+=== Gates, controls and reserved decisions
+
+* *The gate can only refuse.* `qualification-gate` holds no write scope, has
+  no environment and makes GET calls only. A pass merely lets the run reach
+  the human approval.
+* *Fail-closed defaults.* An unset or malformed `WFC_RELEASE_STATUS_ACCOUNT`,
+  a missing token, a `failure` status, a foreign writer, differing digests, an
+  unexpected sequence, unreadable statuses beyond five consecutive attempts
+  and the time limit all fail. Nothing defaults to a pass.
+* *Artifact integrity.* `dist/` is no longer mutated: the former
+  `rm SHA256SUMS.txt` is gone, the upload set is staged into a new empty
+  `upload/` and each copy is re-hashed against `dist/`. `_stage_upload`
+  refuses a non-empty target and refuses `upload == dist`, and `read_dist`
+  rejects symlinks and any unexpected file. `release` still finds the
+  checksums file it attaches.
+* *Skipping the upload is bounded.* `upload=false` only arises when PyPI
+  already holds every file of `dist/` with the *same* SHA-256; a differing
+  digest or an unexpected file refuses. This is the documented partial-upload
+  recovery, not a weakening.
+* *No credential leaves its host.* `Reader._headers` attaches the token only
+  when the URL host equals the API host, so the PyPI JSON call is
+  unauthenticated, and failures are redacted.
+* *Tool provenance.* The gate script the publication-path jobs run comes from
+  the `release-tools` artifact of the tagged commit's `check` job, uses the
+  standard library only, and sits alone in its directory, so no adjacent file
+  can be imported in its place.
+* *Reserved decisions.* No push, tag, publication, provider call, external
+  setting, Runtime promotion or real release is performed or simulated. ES-7's
+  credential and repository variable are described, not created. MR-4's
+  push-mode choice stays with the maintainer: the chapter records both modes
+  with their costs and says each order names the mode it uses.
+
+=== Simplicity and maintainability
+
+The `release-tools` artifact instead of a second `actions/checkout` in the
+publication-path jobs is the plan's own construction and the only shape I can
+see that keeps `RPS-R14` ("no action moves between the two Dependabot
+groups"); adding `checkout` to `qualification-gate` and `publish-pypi` would
+move a check-only action onto the publication path. The double evaluation of
+the decision table (in the gate and again before the upload) is not
+redundancy: it is what covers the approval pause, in which a status can
+change. The chapter grew by 424 lines, but every added section is one the
+normative-impact list assigns to this Work Item, and it replaces rather than
+duplicates earlier text. I found no materially simpler design that keeps the
+same guarantees. The `RELEASE_STATE_COMMAND`/`RELEASE_STATE_ARGS` passthrough
+is the one place where a smaller surface was available (see observation 3);
+it is a preference, not a defect.
+
+[[observations]]
+=== Non-blocking observations
+
+. *`.github/dependabot.yml` is now behind chapter 4 (outside this scope).*
+  Its group comment still reads "Actions that run in publish-testpypi,
+  publish-pypi or release", without `qualification-gate`, and its header still
+  cites the pre-cold-storage path
+  `docs/backlog/beta2_release_streamlining_plan.adoc#d3`. The group
+  *patterns* are correct and no action moved, so nothing is wrong
+  mechanically. The Worker correctly reported this instead of changing the
+  file. Recommendation: a row for it in `RPS-WI-08`.
+. *The two 2026-12-17 statements are sourced but not linked.* Chapter 4 cites
+  the maintainer twice by date -- the ES-7 token "provided before real
+  operation" and the atomic push as "the preferred variant". Both are
+  verbatim in link:../maintainer-decisions-2026-12-17.adoc[the record of
+  2026-12-17] (commit `f747a063`: "Das GitHub-Token stelle ich vor dem
+  Echtbetrieb bereit." and "Der atomare Push ist die bevorzugte Variante."),
+  and "RPS MR-3 bis MR-8 wie empfohlen" adopts MR-4's recommendation, so the
+  chapter is accurate and the Worker's judgement call was right. Only the link
+  to that record is missing; every other dated decision in the chapter links
+  its owner. Recommendation: add the two links in `RPS-WI-08`.
+. *`release-state` carries a generic passthrough.* `RELEASE_STATE_COMMAND` and
+  `RELEASE_STATE_ARGS` give `make` a second, less direct way to invoke a CLI
+  the Operator can call directly. The long names are the right choice given
+  that `make` imports every environment variable, and the single Monitor entry
+  point has value. A smaller target (`inspect` only, with the script named for
+  `wait` and `notice`) would do as much. Preference only.
+. *`WFC` is the short name the same reasoning warns against.*
+  `release-q1-probe` adds `$(if $(WFC),--wfc $(WFC))`, and `WFC` is a
+  plausible environment variable in this project, so an exported `WFC` would
+  silently add `--wfc` to the probe. The effect is read-only and fail-closed
+  (the probe then also reads that build's identity and fails if the path is
+  wrong), so it cannot pass a gate that should fail. Recommendation: rename it
+  to `RELEASE_Q1_WFC`, or document the name, in a later Work Item.
+. *The action-comment correction widened the textual diff.* Four trailing
+  version comments were stale: Dependabot changed each SHA and left the
+  comment on the old number. I verified each against its merge commit --
+  `f018be94` checkout 6.1.0 to 7.0.1, `df020368` setup-python 6.3.0 to 7.1.0,
+  `b7d3cbd4` upload-artifact 6.0.0 to 7.0.2, `508fa1a3` download-artifact
+  7.0.0 to 8.0.2 -- and all four corrections, plus the rewritten pin paragraph
+  of chapter 4, are factually right with no SHA changed. The diff therefore
+  touches comment lines in `python-compat`, `publish-testpypi` and `release`.
+  This is the K-12 class of staleness the Work Item asks to correct, inside
+  the one file it may touch, and leaving a pin comment that names a version
+  its commit does not carry would be worse. Accepted as correct.
+. *The job limit sits between the gate's default and its maximum.*
+  `timeout-minutes: 320` is above `DEFAULT_TIMEOUT_SECONDS` (300 minutes), so
+  the wait ends with the gate's named reason, as the comment says. It is below
+  `MAX_TIMEOUT_SECONDS` (330 minutes), so a future change that passed
+  `--timeout` near the maximum would be cancelled instead of reporting. The
+  workflow passes no `--timeout`, so nothing is wrong today.
+. *A predecessor's recommendation is still open.* The `RPS-WI-07` review
+  suggested naming `wfc_release_closure.py register` in chapter 4 at the
+  switch-over or in `RPS-WI-08`. The chapter's *Record, archive and close*
+  paragraph names `record-task` and `cleanup` but not `register`. `RPS-WI-06`
+  was not required to do it; it remains for `RPS-WI-08`.
+. *Limited local execution.* The review sandbox has no pytest, and several
+  probes (a second `make -n` variant, a compound shell check) were refused by
+  the approval rule this session cannot answer, so I ran no test myself. What
+  I did run: `make -n release-preflight` against the real `Makefile`, and a
+  parsed comparison of both revisions of `release.yml` for the jobs,
+  `needs:`, permissions, triggers, steps and action references. The rest rests
+  on reading the diff, `scripts/wfc_release_gate.py`,
+  `scripts/wfc_release_state.py`, `scripts/wfc_release_q1.py`,
+  `scripts/wfc_release_facts.py`, the test module and the plan, together with
+  the Coordinator's trusted `lint`, `docs-render` and `test` evidence, which
+  passed.

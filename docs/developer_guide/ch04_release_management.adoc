@@ -3,11 +3,20 @@ ifndef::assembled[]
 :developer-docs: ..
 
 Standing:: Informative release guidance; it records the accepted release
-contract. `scripts/wfc_release_check.py`, `scripts/wfc_dist_audit.py` and the
-`release-check`/`dist-audit` Make targets exist and implement this contract
-(package E2). `.github/workflows/release.yml` (package E3 of
-`docs/backlog/postbeta_plan_p3_release_engineering.adoc`) now exists and
-implements the CI section below. According to the maintainer, the workflow
+contract and is the *only* release-process definition: a planning package or a
+backlog record may propose a change, but what a release must be true of is
+stated here. `scripts/wfc_release_check.py`, `scripts/wfc_dist_audit.py`,
+`scripts/wfc_release_prepare.py`, `scripts/wfc_release_q1.py`,
+`scripts/wfc_release_gate.py`, `scripts/wfc_release_facts.py`,
+`scripts/wfc_release_state.py` and `scripts/wfc_release_closure.py`, with the
+`release-check`, `dist-audit`, `release-prepare`, `release-preflight`,
+`release-q1-probe` and `release-state` Make targets, exist and implement this
+contract (package E2 and the release-process simplification of 2026-12-16,
+<<decided-history>>). `.github/workflows/release.yml` (package E3 of
+link:../cold_storage/backlog/pre-0.1.0b1/release-engineering/postbeta_plan_p3_release_engineering.adoc[the
+P3 release-engineering plan], whose record now sits in cold storage) exists and
+implements the CI section below, including the `qualification-gate` job of
+<<qualification-binding>>. According to the maintainer, the workflow
 ran on GitHub-hosted runners in seven attempts on 2026-11-23; the
 link:../cold_storage/backlog/pre-0.1.0b1/release-engineering/wfc_release_md5_investigation_record.adoc#md5-hosted-run-record[hosted-run
 record] separates that account from the primary run evidence, which is not
@@ -26,9 +35,15 @@ through a GitHub Actions pipeline, following the sibling
 `spreadsheet-handling` repository's release flow and tooling shape as
 closely as WFC's own threat model and distribution needs allow. This chapter
 records the *decided contract* -- what a release must be true of -- not only
-an implementation report. `scripts/wfc_release_check.py` and
+an implementation report, and it is the single definition of the release
+process: the release-process simplification package of 2026-12-16 derived the
+statements below from the maintainer's commission and consolidated the earlier
+sources into the requirement list `RPS-R01` to `RPS-R68`
+(<<decided-history>>), but that list is planning material; where it and this
+chapter differ, this chapter governs. `scripts/wfc_release_check.py` and
 `scripts/wfc_dist_audit.py`, run through the `release-check` and `dist-audit`
-Make targets, exist and implement this contract (E2).
+Make targets, exist and implement this contract (E2); the Operator-side tools
+of the sequence below (<<release-gates>>) implement the rest.
 `.github/workflows/release.yml` *implements this contract* (E3, <<release-ci>>
 below). MD-5
 (link:../cold_storage/backlog/pre-0.1.0b1/release-engineering/wfc_release_md5_investigation_record.adoc#md5-open[the
@@ -120,14 +135,23 @@ use *OIDC Trusted Publishing*: no long-lived token is stored as a repository
 secret anywhere in this pipeline. TestPyPI is a *real upload* -- a
 rehearsal, not `--dry-run` (G6 below) -- because only a real upload proves
 the Trusted Publisher OIDC wiring, the index's metadata acceptance and an
-installable result.
+installable result. TestPyPI stays the staging environment *permanently*
+(maintainer decision 2 of 2026-12-16, which closes D2's "revisit after two
+clean releases", <<decided-history>>); since that commission it is also where
+the qualified artifact comes from (<<release-gates>>).
 G8 -- Release authorized (maintainer):: A GitHub Environment named `pypi`
 with a *required-reviewer* rule naming the maintainer gates the
 `publish-pypi` job. This is an improvement over the reference, which
 auto-publishes on every tag push. The setting is created by the maintainer
 (external to this repository), confirmed before the first tag, and
 exercised when the maintainer approves the pending deployment. Approval is
-*never* inferred from a green job.
+*never* inferred from a green job: since 2026-12-18 `publish-pypi` reads its
+own run's approvals before the upload and refuses unless one of them is
+`approved` for `pypi` (<<qualification-binding>>). The approval is the
+*binding* authorization of the publication, so no confirmation in chat is
+requested in addition (maintainer decision 6 of 2026-12-16), and it stays the
+only authorizing act: the qualification gate added at the same time can refuse
+a publication but can never authorize one.
 
 [[release-ci]]
 === The CI workflow (E3)
@@ -135,7 +159,7 @@ exercised when the maintainer approves the pending deployment. Approval is
 `.github/workflows/release.yml` exists and implements the contract above. It
 has two triggers -- `push` to `main` and `push` of tags matching `v*` -- and a
 top-level `permissions: contents: read`; no step references a repository
-secret anywhere in the file. Five jobs:
+secret anywhere in the file. Six jobs:
 
 * `check` (both triggers, no elevated permissions beyond the top-level
   `contents: read`): checks out full history (`fetch-depth: 0`) and
@@ -164,11 +188,19 @@ secret anywhere in the file. Five jobs:
   only -- the preflight refuses a `planned` release-notes section, which is the
   normal state of an ordinary `main` push during a development cycle, so it
   runs at the tag instead of starving the artifact upload and `python-compat`
-  on every push; branch mode of the tool remains the maintainer's local
-  pre-tag check; a refused preflight on a tag stops the publication chain,
+  on every push; the tool's local modes -- pre-push before the push, branch
+  mode after it -- are the *Operator's* own gates, run through `make
+  release-preflight` (<<release-runbook>>), not a maintainer step; a refused
+  preflight on a tag stops the publication chain,
   because it precedes the upload and `publish-testpypi` needs `check`; records
-  the two artifacts' SHA-256 in the job summary and uploads `dist/` as a workflow artifact.
-  Nothing downstream rebuilds it. The summary also carries the
+  the two artifacts' SHA-256 in the job summary and uploads `dist/` as the
+  workflow artifact `release-dist`, and `scripts/wfc_release_gate.py` as the
+  small second artifact `release-tools` that `qualification-gate` and
+  `publish-pypi` run instead of checking the repository out again -- so no
+  action is added to a job on the publication path, no action moves between
+  the two <<dependabot,Dependabot groups>>, and the gate logic those jobs run
+  is the reviewed file of the tagged commit.
+  Nothing downstream rebuilds the distribution. The summary also carries the
   maintainer's full decision facts -- interpreter and seed pip version,
   `bwrap --version`, the pytest pass/skip counts, artifact names, sizes and
   SHA-256, `implementation_tree_sha256`, and the `dist-audit` result -- in
@@ -222,13 +254,37 @@ secret anywhere in the file. Five jobs:
   artifact unchanged, re-verifies its recorded SHA-256, then uploads it to
   TestPyPI through OIDC (`pypa/gh-action-pypi-publish`) -- a real upload
   (G6), not `--dry-run`.
-* `publish-pypi` (tags only, `needs: publish-testpypi`, environment `pypi`,
-  same job permissions): the `pypi` Environment's required-reviewer rule
-  (G8) is a repository setting only the maintainer can create -- external to
-  this file, confirmed before the first tag (ES-2) and exercised at approval
-  time (ES-5); it is *not* created or simulated by this workflow. The same
-  unchanged artifact is re-verified and uploaded to PyPI through OIDC the
-  same way.
+* `qualification-gate` (tags only, `needs: publish-testpypi`, no environment,
+  job permissions `contents: read` and `statuses: read`, job time limit 320
+  minutes): the CI side of <<qualification-binding>> and gate *G7* in the
+  pipeline. It downloads `release-dist` and `release-tools`, re-verifies
+  `SHA256SUMS.txt`, and then runs `wfc_release_gate.py wait`, which polls the
+  commit statuses of the tagged commit once a minute until the qualification
+  status of the Operator passes or fails the decision table of
+  <<qualification-binding>>, or until its own five-hour limit ends the wait
+  with a named timeout (below the job's limit, so the gate reports rather than
+  being cancelled). It can only *refuse*: a pass merely lets the workflow
+  reach the human approval. It writes nothing anywhere -- its only HTTP method
+  is GET -- and it uses no credential beyond the job token, which the two read
+  scopes above bound.
+* `publish-pypi` (tags only, `needs: publish-testpypi` *and*
+  `qualification-gate`, environment `pypi`, job permissions `contents: read`,
+  `id-token: write` and, read-only and for the pre-upload checks alone,
+  `statuses: read` and `actions: read`): the `pypi` Environment's
+  required-reviewer rule (G8) is a repository setting only the maintainer can
+  create -- external to this file, confirmed before the tag (ES-2) and
+  exercised at approval time (ES-5); it is *not* created or simulated by this
+  workflow. Because the gate is in this job's `needs:`, the review is
+  requested only once a matching qualification is recorded. After the
+  approval and before the upload, `wfc_release_gate.py check-before-upload`
+  runs the three checks of <<qualification-binding>> -- the gate decision once
+  more (a status changed after the gate passed is a stale record), one
+  `approved` review for `pypi` in this run's own approvals (G8 is never
+  inferred from a running job), and PyPI's JSON for the version -- and stages
+  the resulting upload set in `upload/`, leaving `dist/` untouched. The
+  unchanged artifact is then uploaded to PyPI through OIDC the same way as to
+  TestPyPI; an empty upload set (PyPI already holds every file with the same
+  SHA-256, after a re-run) skips the upload step and the job still succeeds.
 * `release` (tags only, `needs: publish-pypi`, job permissions `contents:
   write` only): downloads the same artifact and uses the preinstalled `gh`
   CLI to create the GitHub Release from the tag if none exists for it yet,
@@ -243,23 +299,26 @@ secret anywhere in the file. Five jobs:
   table>>).
 
 Every third-party action is pinned to a full commit SHA with the release
-named in a trailing comment (resolved on 2026-11-23 with `git ls-remote`
-against the upstream repositories; the pinned commit is the one the previously
-used mutable reference pointed to, so nothing was upgraded at that time):
-`actions/checkout` `d23441a` (v6.1.0), `actions/setup-python` `ece7cb0`
-(v6.3.0), `actions/upload-artifact` `b7c566a` (v6.0.0),
-`actions/download-artifact` `37930b1` (v7.0.0) and
-`pypa/gh-action-pypi-publish` `7245906` (v1.14.3, the commit of its
-`release/v1` branch). The maintainer replaced the `upload-artifact` and
+named in a trailing comment. The pins in force are `actions/checkout`
+`3d3c42e5` (v7.0.1), `actions/setup-python` `6d4fd22b` (v7.1.0),
+`actions/upload-artifact` `cf430e03` (v7.0.2), `actions/download-artifact`
+`9000827c` (v8.0.2) and `pypa/gh-action-pypi-publish` `7245906f` (v1.14.3,
+the commit of its `release/v1` branch). How they got there: the first pinning
+on 2026-11-23 resolved each mutable reference with `git ls-remote` and
+upgraded nothing; the maintainer replaced the `upload-artifact` and
 `download-artifact` pins on 2026-11-25, as a separate, narrowly bounded
-maintenance step, to leave the deprecated Node 20 runtime (the previous pins,
-v4.6.2 and v4.3.0, ran on `node20`; v6.0.0 and v7.0.0 are the first majors of
-each action to default to `node24`); the other three pins were checked at the
-same time and are already on a suitable runtime. Newer major versions of
-these actions exist and were deliberately not adopted. To change a version,
-resolve the new tag to its commit (`git ls-remote --tags <repo> <tag>
-<tag>^{}`, using the peeled commit for an annotated tag) and change SHA and
-comment together.
+maintenance step, to leave the deprecated Node 20 runtime (the pins before
+that, v4.6.2 and v4.3.0, ran on `node20`); and the four
+<<dependabot,Dependabot>> pull requests opened on 2026-11-25 and merged by
+the maintainer on 2026-11-27 and 2026-12-01 moved `checkout`,
+`setup-python`, `upload-artifact` and `download-artifact` to the majors
+listed above. Those pull requests changed each SHA but left the
+trailing comment on the superseded version number, so until the switch-over
+of 2026-12-18 both this paragraph and the workflow's comments named versions
+the pinned commits no longer carry; the comments were corrected against the
+Dependabot commits and *no SHA was changed*. To change a version, resolve the
+new tag to its commit (`git ls-remote --tags <repo> <tag> <tag>^{}`, using
+the peeled commit for an annotated tag) and change SHA and comment together.
 
 [[dependabot]]
 `.github/dependabot.yml` (maintainer decision D3, 2026-11-25) opens pull
@@ -270,9 +329,14 @@ It groups the actions that run *only* in the unprivileged `check` and
 `python-compat` jobs (today `actions/checkout`, `actions/setup-python`,
 `actions/upload-artifact`) into one named group, restricted to minor and
 patch updates, separately from a second named group covering every action
-that runs in `publish-testpypi`, `publish-pypi` or `release` (today
+that runs in `publish-testpypi`, `qualification-gate`, `publish-pypi` or
+`release` (today
 `actions/download-artifact` -- which also runs inside `python-compat`, and is
 therefore *not* in the check-only group -- and `pypa/gh-action-pypi-publish`).
+The `qualification-gate` job of 2026-12-18 added no action to that set and
+moved none between the groups: it downloads the two artifacts with the action
+the publication path already used, and it runs the gate script from
+`release-tools` instead of checking the repository out.
 The group name is the identifiable mechanism: it appears in each pull
 request's title and branch name, and a repository rule or workflow the
 maintainer owns can match on it. Grouping by itself enables nothing --
@@ -292,25 +356,119 @@ follows link:ch03_engineering_conventions.adoc#git-sync[the Git sync workflow]
 link:../cold_storage/backlog/pre-0.1.0b1/release-engineering/postbeta_plan_p3_release_engineering.adoc#ext[ES-1 through
 ES-6] (the Trusted Publisher registration, repository and Environment
 settings, the first hosted `main` run, the tag, approval and publication,
-and Q1's consumer-repository access) remain the maintainer's external
-actions; nothing in this file performs or simulates any of them. Q1 itself
+and Q1's consumer prerequisites) remain the maintainer's external
+actions in the revised form of <<external-setup>>; nothing in this file
+performs or simulates any of them. Q1 itself
 is, as of 2026-11-23 (MD-6), conducted as a consumer *smoke* qualification,
 not a bugfix qualification -- it demonstrates the installed-artifact Run
 path, the authorization boundaries, an independent review and
 evidence/archival, but makes no claim of a successful substantive bugfix
-qualification. Q1 consists of two separate minimal Runs on the same installed
-release-candidate distribution in the consumer repository, each in its own
-fresh worktree: Q1-A (Claude adapter) and Q1-B (Codex adapter), reported
-separately; it starts only after the hosted CI run is green and the
-release-candidate artifact is available. Its target files, baseline-compatible check commands (the check must pass on the clean
-tree because the pre-launch baseline probe refuses a Run otherwise), a separate read-only
-post-run verification and the limitation are fixed, and the formerly open points decided, in
+qualification. Q1 consists of two separate minimal Runs, each in its own fresh
+checkout at a fresh path: Q1-A (Claude adapter) and Q1-B (Codex adapter),
+reported separately, one never replacing the other, both under the one
+qualification order of the release order (maintainer decision 4 of
+2026-12-16). Since that commission (decision 1) both Runs use *exactly the
+files the tag run published on TestPyPI*, identified by their SHA-256, and
+they therefore run *after* `publish-testpypi`, during the approval pause
+before PyPI; they no longer run before the tag on a separately downloaded
+`check` artifact, and no member-by-member comparison carries a qualification
+from one build to another. The consumer is a disposable repository created by
+the demo kit (`examples/consumer-demo/make_workspace.py`), not a
+`spreadsheet-handling` checkout. Everything else of the protocol stays as P3
+fixed it -- two minimal Runs, one adapter each, one file-exact leaf plus the
+two reviewer-written review artifacts, `robust@v1`, a baseline-compatible
+check that must pass on the clean tree because the pre-launch baseline probe
+refuses a Run otherwise, and a separate read-only post-run verification --
+recorded in
 link:../cold_storage/backlog/pre-0.1.0b1/release-engineering/postbeta_plan_p3_release_engineering.adoc#q1[the plan's Q1] and
 link:../cold_storage/backlog/pre-0.1.0b1/release-engineering/postbeta_plan_p3_release_engineering.adoc#q1-open[its recorded
-maintainer decisions of 2026-11-23].
+maintainer decisions of 2026-11-23], whose statement that Q1 stays before the
+tag is superseded (<<decided-history>>). Preparation, execution,
+post-run verification and the record are versioned repository tooling
+(`scripts/wfc_release_q1.py`, <<release-gates>>), not scripts in an Operator
+directory.
+
+[[qualification-binding]]
+=== The qualification binding (G7 to G8)
+
+Q1 runs outside hosted CI, because provider credentials stay out of it
+(<<release-ci>>); the pipeline must nevertheless be unable to reach PyPI
+without a recorded, matching qualification. Before 2026-12-16 nothing in the
+pipeline read a G7 result at all, which is how the `0.1.0b3` evidence gap
+could arise unnoticed
+(link:../cold_storage/project_history/0.1.0b3/21a-the-release-of-0-1-0b3.adoc#ch21a-g7[chapter
+21a]). The binding closes that gap *without* moving the authorization: a
+mechanical gate may only refuse, and the `pypi` approval stays the one
+authorization of the publication (maintainer decisions 5 and 6 of
+2026-12-16).
+
+*Operator side, outside CI.* Once both Q1 Runs have passed the read-only
+post-run verification, `scripts/wfc_release_q1.py record` writes the
+qualification record -- canonical JSON naming the version, the tag and tagged
+commit, the tag-run ID, the wheel and sdist SHA-256, the TestPyPI file URLs,
+both Run IDs and archive commits, the adapters and models, the verifier result
+per Run, the verdict and the consumer-smoke limitation, with no secret and no
+absolute home-directory path -- and commits it in the *release evidence
+repository*, a persistent repository the release tooling owns, never WFC's own
+Evidence repository of the Q1 Runs, which no one edits by hand. The same facts
+always give the same bytes. `post-status` then posts one commit status on the
+tagged commit: context `wfc/release-qualification`, state `success`,
+description `w=<wheel SHA-256> s=<sdist SHA-256>`, target URL the TestPyPI
+page of the version; a `pending` status with the same context goes up when Q1
+starts. A verdict that is not `passed` posts nothing and halts; only after the
+maintainer abandons the version does the Operator post `failure`, which is
+final for that commit. The token is the fine-grained one of ES-7, read from
+the environment, never printed, and it can write nothing but commit statuses.
+
+*CI side.* `qualification-gate` applies this table to the statuses of the
+tagged commit; the account it accepts comes from the repository variable of
+ES-7, and the digests it compares are those of `dist/` in the run itself:
+
+[cols="3,1,3",options="header"]
+|===
+|Observed (statuses of `wfc/release-qualification` on the tagged commit) |Gate |Reason
+
+|The repository variable naming the designated account is unset |fail now |Configuration missing; the gate fails closed.
+|Any `failure` or `error` by the designated account |fail now |A failed qualification is final for the version.
+|The latest status is by another account |fail now |Foreign writer.
+|The latest `success` by the designated account, digests equal to `dist/` |pass |The qualification is recorded for exactly these bytes.
+|The latest `success` by the designated account, digests different |fail now |Identity mismatch or stale record.
+|None, or only `pending` |wait |Q1 is still running.
+|The time limit is reached while waiting |fail |Missing evidence.
+|===
+
+Anything the table does not name -- an unknown state, a `pending` after a
+`success` -- fails as an unexpected state, and statuses that cannot be read
+fail after a bounded number of consecutive attempts. `publish-pypi` then
+re-runs the same decision before its upload, so a status that changed after
+the gate passed refuses as a stale record; reads this run's own approvals and
+refuses unless one is `approved` for `pypi`; and reads PyPI's JSON for the
+version, where a file already present with the *same* SHA-256 leaves the
+upload set, a file present with a *different* SHA-256 or a file `dist/` does
+not hold refuses, and an empty upload set ends the step without an upload.
+
+*What this does and does not protect.* An approval cannot publish without a
+matching record, and a missing, failed, stale or foreign qualification never
+yields a publication; the recovery rules of <<recovery>> name what each
+refusal costs. That the `pypi` review is *requested* only after the gate has
+passed rests on GitHub requesting an environment review no earlier than the
+job's `needs:` are satisfied -- documented behaviour this repository cannot
+verify, and the first real release of this process is where it is observed.
+Nothing depends on it: were a review requested earlier, the pre-upload check
+would still refuse before any upload. The residual risk is a stolen ES-7 token: a forged `success`
+would let the review request appear without a real Q1, but the bytes
+published are still the checked, digest-matched ones and the human approval
+still stands between the forgery and PyPI. The token's scope (commit statuses
+of one repository) and its expiry bound it. Changing the gate itself needs a
+reviewed `release.yml` change and the maintainer's push. Without the ES-7
+credential and variable there is no channel from the Operator to CI at all:
+the gate then fails closed on every tag and nothing can be published until
+they exist. Replacing the status channel by a weaker binding -- for example an
+approval comment carrying the digests -- would change this contract and is a
+maintainer decision, not an Operator choice.
 
 [[external-setup]]
-=== External set-up the release depends on (ES-1 to ES-6)
+=== External set-up the release depends on (ES-1 to ES-7)
 
 The pipeline depends on settings outside this repository. The maintainer
 makes them through a separate chat agent, never through the Operator; no file
@@ -331,15 +489,41 @@ provenance; the part every release still depends on is carried here
 * *Repository settings (ES-2).* GitHub Actions enabled; the Environments
   `testpypi` (no protection rule) and `pypi` with the required-reviewer rule
   naming the maintainer, on which G8 depends
-  (<<decided-maintainer-points>>). The pre-tag confirmation of step 3 in
-  <<release-gates>> is made in Settings -> Environments: `pypi` exists under
-  that name with the reviewer. `publish-pypi` pausing confirms it only
-  during a tag run, too late to prevent one.
-* *Consumer repository for G7 (ES-6).* A clean `spreadsheet-handling`
-  checkout, an authenticated provider CLI for each adapter the consumer
-  qualification uses, its check command, and a Git configuration with no
-  clean or process filter (WFC refuses to commit through one, for example
-  git-lfs). The check command runs clean on that checkout before Q1 starts.
+  (<<decided-maintainer-points>>). Before the tag the Operator *reads* the
+  rule: `make release-state VERSION=<v>` reports whether the `pypi`
+  environment names a required reviewer, or reports it as unreadable -- and
+  never guesses (reading it may need the optional GitHub read token). If it is
+  unreadable, the release order's sentence that the external settings are
+  unchanged since the last release carries it, and only if neither is
+  available does the maintainer confirm it in Settings -> Environments. `publish-pypi` pausing confirms it only during a
+  tag run, too late to prevent one; the pre-upload approval check of
+  <<qualification-binding>> is the mechanical check that the pause was in fact
+  approved.
+* *Consumer prerequisites for G7 (ES-6).* An authenticated provider CLI for
+  each adapter of the committed Q1 profile, every profile model answering, the
+  Codex session prerequisites, and a Git configuration with no clean or
+  process filter (WFC refuses to commit through one, for example git-lfs).
+  `make release-q1-probe` checks all of them before the tag, so a stale
+  binding halts while nothing is spent. The consumer itself is no longer an
+  external set-up item: it is the disposable repository the demo kit creates
+  per Run (<<release-ci>>), and its baseline-compatible check must pass on
+  that clean tree.
+* *Qualification status credential and variable (ES-7).* The binding of
+  <<qualification-binding>> needs two things the maintainer provides and only
+  the maintainer can: a fine-grained token restricted to this repository with
+  *Commit statuses: read and write* and nothing else, with an expiry, held
+  outside this repository and outside CI, which the Operator reads from an
+  environment variable and never prints; and the repository variable
+  `WFC_RELEASE_STATUS_ACCOUNT`, naming the account whose qualification
+  statuses `qualification-gate` accepts. Neither is created, renewed or
+  checked by any file here. An unset variable, an expired token or a status
+  written by another account fails the gate closed, so a release cannot
+  publish past a missing or stale credential; the renewal date belongs in the
+  completion report of each release (<<release-runbook>>). The maintainer
+  stated on 2026-12-17 that the token is provided before real operation;
+  nothing in this repository can observe whether it already is. Until both
+  exist, `qualification-gate` refuses every tag run before the `pypi` review
+  is requested -- the intended fail-closed default, not a defect.
 
 ES-3 to ES-5 were the one-time actions of the `0.1.0b1` release: the first
 hosted run on `main`
@@ -348,9 +532,11 @@ hosted-run record]), the tag `v0.1.0b1` on `baab49ee`, and the approval and
 publication, whose public result -- TestPyPI, PyPI and the GitHub Release --
 is recorded in
 link:../cold_storage/project_history/0.1.0b1/01-release-and-consumer-surface.adoc[the
-release chapter of the project history]. What recurs at every release is
-steps 1, 3, 5 and 6 of <<release-gates>> and the runbook's *Tag*, *Approve*
-and *Verify* (<<release-runbook>>).
+release chapter of the project history]. What recurs at every release is the
+whole sequence of <<release-gates>> and the runbook of
+<<release-runbook>>; the only acts that are the maintainer's at every release
+are the pushes (two, or one with push mode `atomic`), the `pypi` approval and
+the disposition of any halt.
 
 [[release-gates]]
 === Release sequence and gates
@@ -360,41 +546,69 @@ enumerated gates G1-G9 below*. `python-compat` (<<release-ci>>) is gate *G9*
 (maintainer decision D6, 2026-11-25, Option A,
 link:../cold_storage/backlog/0.1.0b2/release-streamlining/beta2_release_streamlining_plan.adoc#d6[the Beta-2
 release-streamlining plan]): it blocks `publish-testpypi` the same way
-G1-G8 block their own step. Each step below names the gate(s) guarding it.
+G1-G8 block their own step. Each step below names the gate(s) guarding it and
+who performs it; after the release order (<<release-runbook>>) every step
+without "maintainer" runs without a further instruction.
 
-. Push the release commit to `main`; the `check` job (<<release-ci>>) runs --
-  *G1* preflight clean (topology, tag-equals-version, notes frozen, README
-  links absolute and tag-pinned), *G2* required suite green, *G3* both artifacts contain
-  exactly the C2 allow-list, *G4* clean-environment install and CLI identity
-  (C3), *G5* documentation renders strictly. Once `check` is green,
-  `python-compat` runs against the same artifact -- *G9* every advertised
-  3.10-3.12 interpreter installs the built wheel and passes the
-  provider-free smoke.
-. With `check` green, the maintainer gives the Q1 consumer *smoke*
-  qualification Runs (Q1-A and Q1-B) the downloaded `check` artifact unchanged (a rebuild's
-  byte-identity is unverified) and authorizes them -- *G7* consumer
-  qualification dispositioned, on completion of both.
-. Only once Q1 is accepted *and* the `pypi` environment's pre-tag
-  confirmation is in hand does the maintainer push the tag; `check` re-runs
-  in tag mode, re-proving everything against the tagged commit.
-. `publish-testpypi` runs unattended, now only once both `check` and
-  `python-compat` are green (*G1*-*G5* and *G9*) -- *G6* TestPyPI rehearsal.
-. The pipeline waits at the `pypi` environment's required-reviewer gate --
-  *G8*, above.
-. `publish-pypi`, then `release`, run after approval; the maintainer verifies
-  the PyPI index page and the GitHub Release.
+. *Operator.* Prepare the release commit and run the local gates and the Q1
+  probe (`make release-preflight`): `lint`, `format-check`, `test`,
+  `docs-render`, `doc-catalog-check`, `build`, `dist-audit`, the read-only
+  pre-push check and the Q1 prerequisites of ES-6. A red local gate or a
+  failed probe stops here, before anything is spent.
+. *Maintainer (authentication).* Push the release commit to `main`; the
+  `check` job (<<release-ci>>) runs -- *G2* required suite green, *G3* both
+  artifacts contain exactly the C2 allow-list, *G4* clean-environment install
+  and CLI identity (C3), *G5* documentation renders strictly -- and then
+  `python-compat` against the same artifact -- *G9* every advertised 3.10-3.12
+  interpreter installs the built wheel and passes the provider-free smoke. The
+  Operator monitors by state (`make release-state`), without status questions.
+. *Maintainer (authentication).* Push the annotated tag, which the release
+  order authorizes; `check` re-runs in tag mode, re-proving everything against
+  the tagged commit and additionally *G1* preflight clean (topology,
+  tag-equals-version, notes frozen, README links absolute and tag-pinned).
+  With push mode `atomic` this act and the previous one are the same single
+  push, and the tag run's `check` is then the first hosted check of the
+  release. The tag is pushed *before* the qualification: a failed
+  qualification after it spends the beta version, which maintainer decision 3
+  of 2026-12-16 accepts (<<recovery>>).
+. *CI.* `publish-testpypi` runs unattended, only once both `check` and
+  `python-compat` are green (*G1*-*G5* and *G9*) -- *G6* TestPyPI rehearsal, a
+  real upload.
+. *Operator.* Verify the TestPyPI deployment (exactly one wheel and one sdist,
+  their SHA-256 and URLs), then run the Q1 consumer *smoke* qualification on
+  exactly those files: prepare both consumers, launch Q1-A and then Q1-B as the
+  one qualification order, verify both read-only, write and commit the
+  qualification record and post the qualification status -- *G7*, a technical
+  gate, with no separate human disposition on success (maintainer decision 5
+  of 2026-12-16).
+. *CI.* `qualification-gate` reads that status and either refuses or lets the
+  run reach `publish-pypi`, which requests the `pypi` review
+  (<<qualification-binding>>).
+. *Operator, then maintainer.* The Operator sends the approval notice once --
+  version, tagged commit, the gate results, both Q1 verdicts and models, the
+  consumer-smoke limitation, the record's SHA-256, the artifact digests and
+  where to approve -- and then waits by state, without asking for a release in
+  chat. The pipeline waits at the `pypi` environment's required-reviewer gate
+  -- *G8*, the one regular human release act and the binding authorization of
+  the publication.
+. *CI.* After the approval `publish-pypi` runs its pre-upload checks
+  (<<qualification-binding>>) and uploads, then `release` attaches the same
+  three files to the GitHub Release.
+. *Operator.* Verify the publication, have the release record written, archive,
+  preserve the evidence, clean up the release's own resources and only then
+  report the release complete (<<release-runbook>>).
 
 [cols="1,3,2",options="header"]
 |===
 |Gate |What it verifies |Owner
 |G1 |Topology, tag-equals-version, notes frozen, README links absolute and tag-pinned. |Operator and CI
-|G2 |`python -m pytest -q`, zero flake, host and profile recorded. *Accepted by the maintainer for 0.1.0b1 on 2026-11-23:* the hosted `check` job's required-suite step (<<release-ci>>) is the binding mechanism; the Operator may still run it locally before tagging. |CI, confirmed by Operator
+|G2 |`python -m pytest -q`, zero flake, host and profile recorded. *Accepted by the maintainer for 0.1.0b1 on 2026-11-23:* the hosted `check` job's required-suite step (<<release-ci>>) is the binding mechanism; the Operator runs it locally too, in `make release-preflight`. |CI, confirmed by Operator
 |G3 |Both artifacts contain exactly the C2 allow-list. |CI and Operator
 |G4 |Fresh-venv install outside the checkout; `wfc --help`; `wfc --version --json` reports the tag's version. |CI and Operator
 |G5 |`asciidoctor --safe-mode=safe -a assembled -o /dev/null --failure-level=WARN` over the assembled books: exit 0, no output, with Asciidoctor 2.0.23 or newer (the `check` job pins 2.0.23; see the development chapter's `docs-render` paragraph for why older versions are not acceptable). |CI
 |G6 |`publish-testpypi` uploads the real checked artifact via OIDC. |CI and Operator
-|G7 |The Q1-A and Q1-B archives and their independent review dispositions, reported separately; a truthful stop is itself a valid outcome. |Maintainer
-|G8 |The `pypi` environment's required-reviewer approval. |Maintainer
+|G7 |*A technical qualification gate* (maintainer decision 5 of 2026-12-16): both Q1 Runs on exactly the TestPyPI files, each archived and independently reviewed, both passing the read-only post-run verification, and the result held as a committed qualification record whose digests the pipeline checks through <<qualification-binding>>. Reported separately, one never replacing the other; a truthful stop is a valid outcome and is recorded as `failed` or `not_run`, never as a pass. Its results are a basis of the G8 decision; on success no separate human G7 release is given. |Operator (evidence and record), CI (`qualification-gate`)
+|G8 |The `pypi` environment's required-reviewer approval: the one regular human release act and the binding authorization of the PyPI publication; never inferred from a green job, and mechanically re-checked in `publish-pypi` before the upload. No confirmation in chat is requested in addition. |Maintainer
 |G9 |`python-compat` installs the built wheel into each advertised 3.10-3.12
 interpreter and passes the provider-free smoke; required by
 `publish-testpypi`'s `needs:` (D6, 2026-11-25). |CI
@@ -402,6 +616,26 @@ interpreter and passes the provider-free smoke; required by
 
 [[release-runbook]]
 === Release runbook
+
+[[release-order]]
+*Order.* A release starts with one maintainer instruction, the *release
+order*, and the order covers every regular step that follows it -- including
+the status post, the release-record Run, the archiving, the evidence
+preservation and the cleanup (maintainer decisions 7 and 8 of 2026-12-16). An
+act the order already covers is not asked again; a separate approval is needed
+only on a deviation from this procedure or at a halt. Its fixed form:
+
+[cols="1,4",options="header"]
+|===
+|Field |Content
+
+|Version |`0.1.0bN`; the tag `v0.1.0bN`.
+|Push mode |`atomic` (`git push --atomic origin main v0.1.0bN` after the local gates, one authentication act instead of two) or `two-pushes` (`main` first, so the hosted checks on `main` run before the tag). The actor is the maintainer, whose key is passphrase-protected; the maintainer stated the atomic push as the preferred variant on 2026-12-17, and each order names the mode it uses. With `atomic` a repository-caused `check` failure needs a tag deletion and a re-tag, which <<recovery>> permits before any upload.
+|Q1 profile |"the committed Q1 profile at the release commit" -- the adapters, models and reasoning of `scripts/wfc_release_q1_profile.yaml`. The execution binding is the maintainer's; the tooling never substitutes a model, and a model that does not answer is recorded as unavailable.
+|Qualification status |The authorization to post the qualification commit status with the provisioned credential (ES-7).
+|Closure |"standard closure": the release record by a `robust@v2` WFC documentation Run with independent review, integration into local `main`, archiving, evidence preservation and cleanup of the release's own resources.
+|Settings |"external settings unchanged since the last release", needed only where the Operator cannot read the setting itself (ES-2).
+|===
 
 *Prepare.* `make release-prepare VERSION=<v>` (R1, `scripts/wfc_release_prepare.py`)
 sets the version everywhere it is version-bearing and freezes the
@@ -420,7 +654,7 @@ checked-out commit is reachable from `origin/main`. Both modes assert
 tag-equals-version, frozen release notes and absolute, tag-pinned README
 links.
 Branch mode needs `origin/main` to equal local `main`, so it cannot pass
-before the push that publishes the prepare commit. The maintainer's local run
+before the push that publishes the prepare commit. The Operator's local run
 before that push is *pre-push mode* (`make release-check PRE_PUSH=1`): it requires the same
 attached HEAD on `main` and a clean tree, and instead of the two sync checks
 it asserts that local `main` is `origin/main` plus exactly one commit, not a
@@ -430,34 +664,101 @@ another subject, another branch or an unclean tree are refused. After the
 push, branch mode applies as before. `make release-preflight` runs the local
 gates in one command, in this order and stopping at the first failure:
 `lint`, `format-check`, `test`, `docs-render`, `doc-catalog-check`, `build`,
-`dist-audit`, then the pre-push check.
+`dist-audit`, the pre-push check, and last -- because it is the only step that
+calls a provider -- the Q1 probe of ES-6 (`make release-q1-probe`,
+`scripts/wfc_release_q1.py probe`).
 
-*Tag.* Create `v<version>` from the qualified commit on `main` only after
-Q1 (consumer smoke qualification) is accepted and the `pypi` environment's
-pre-tag confirmation is in hand (<<release-gates>>). Do not tag an
-unqualified commit "to look at it" -- a pushed tag spends a TestPyPI
-version even if the publish then fails.
+*Monitor.* `make release-state VERSION=<v>` (`scripts/wfc_release_state.py`,
+reading through `scripts/wfc_release_facts.py`) names the state the release is
+actually in, the next action and its owner, and every halt its evidence shows;
+`RELEASE_STATE_COMMAND=wait RELEASE_STATE_ARGS="--until <state>"` waits by
+state instead of asking, and `RELEASE_STATE_COMMAND=notice` prints the
+approval notice or the consolidated gate summary. It is read-only -- no file, no Git object, no ref,
+no remote, no setting -- and after an interruption it is also how the release
+resumes: the state is read from the evidence, never from memory, and a tag, a
+TestPyPI upload, a PyPI upload, a completed Q1 Run, a `failure` status and the
+approval are never repeated once their evidence exists.
 
-*Publish.* `publish-testpypi` runs unattended on the tag (G6); `publish-pypi`
-waits for the `pypi` environment's required-reviewer approval (G8), then
-runs; `release` creates the GitHub Release from the same tag, or re-uploads
+*Tag.* Create and push the annotated `v<version>` from the release commit on
+`main` once the hosted checks on `main` are green (push mode `two-pushes`) or
+together with `main` (push mode `atomic`), and only because the release order
+authorized it. The tag now precedes the qualification: Q1 runs on the files
+`publish-testpypi` uploads (<<release-gates>>), so a pushed tag spends the
+TestPyPI version even if the qualification then fails -- maintainer decision 3
+of 2026-12-16 accepts that cost, and the recovery rules below say that the
+answer is the next version, never a re-tag. The earlier rule "do not tag an
+unqualified commit" is superseded (<<decided-history>>); what remains is that
+only a commit whose local gates and whose Q1 probe passed is tagged.
+
+*Qualify.* On `publish-testpypi` success the Operator verifies the TestPyPI
+deployment and runs `scripts/wfc_release_q1.py` over the staged files:
+`prepare` (download and digest-check both files, install the wheel into a
+fresh venv without resolving dependencies from the index, compare the
+installed identity with the tagged source, create the two disposable
+consumers), `launch` (Q1-A, then Q1-B, as the one qualification order),
+`verify` (the read-only post-run checks of both Runs) and `record` (the
+qualification record, committed in the release evidence repository), then
+`post-status`. A Run that stops, is not accepted or fails a check is recorded
+as `failed` or `not_run` and nothing is posted; a missing result is never read
+as a pass.
+
+*Publish.* `publish-testpypi` runs unattended on the tag (G6);
+`qualification-gate` then waits for the recorded qualification of exactly
+those bytes (<<qualification-binding>>); `publish-pypi`
+waits for the `pypi` environment's required-reviewer approval (G8), re-checks
+the status, the approval and PyPI's own state, and then uploads; `release`
+creates the GitHub Release from the same tag, or re-uploads
 with `--clobber` if one already exists for it, attaching the same three
 files the `check` job already built, audited and checksummed: the wheel,
 the sdist and `SHA256SUMS.txt`. No job rebuilds the artifact after `check`.
 
-*Approve.* The `pypi` environment's required-reviewer approval (G8) *is* the
-release authorization; GitHub records who approved and when. Approval is
-never inferred from a green job (<<decided-maintainer-points>>).
+*Approve.* The Operator sends the approval notice once, when the gate has
+passed and the review is pending: version and tagged commit, the gate results
+G1 to G6 and G9 of the tag run, G7 with both Run IDs, verdicts, models, the
+consumer-smoke limitation and the record's SHA-256, the two artifact digests
+and their equality on TestPyPI, that `qualification-gate` passed, where to
+approve, and that no chat reply is expected. The `pypi` environment's
+required-reviewer approval (G8) *is* the release authorization; GitHub records
+who approved and when. Approval is never inferred from a green job
+(<<decided-maintainer-points>>) and no second confirmation is requested in
+chat (maintainer decision 6 of 2026-12-16).
 
-*Verify.* After `publish-pypi`: the PyPI project page shows the new version.
-After `release`: the GitHub Release shows the same version and artifacts.
+*Verify.* After the publication the Operator verifies it, without a further
+instruction (`scripts/wfc_release_closure.py verify-published`), with bounded
+retries for index propagation and a halt once the window is exhausted: PyPI
+and TestPyPI list exactly the wheel and the sdist with the recorded SHA-256;
+the GitHub Release is published and carries both files and `SHA256SUMS.txt`
+with those digests; the files downloaded from all three hash equal to the
+record; `wfc_dist_audit.py` passes over the PyPI downloads; `pip install
+--pre workflow-coordinator==<v>` into a fresh venv reports the version, a null
+`source_commit` and the recorded `implementation_tree_sha256`; and `wfc skill
+install` for both hosts in an isolated home reports `current` at `<v>`. A
+value that is merely missing is retried; a value that is present and different
+is a mismatch and halts at once.
 
-*Archive and history.* After the tag, list the sets the release completed and
+*Record, archive and close.* The release record and the project-history
+chapter are written by a WFC documentation Run with `robust@v2` and
+independent review, by default and without asking per release (maintainer
+decision 7 of 2026-12-16): `scripts/wfc_release_closure.py record-task`
+generates its Commission input from
+`scripts/wfc_release_record_task.md`, with every fact labelled by its evidence
+class and the qualification record quoted verbatim with its SHA-256, and
+scopes it to `docs/cold_storage/project_history/<release>/NN-the-release-of-<release>.adoc`,
+the history `README.adoc` and the two review artifacts. After the tag, list
+the sets the release completed and
 archive them into `docs/cold_storage/backlog/<release>/` in bounded steps, one
-set (or two small sets) per step; write the release chapter of the project
-history into `docs/cold_storage/project_history/<release>/`
+set (or two small sets) per step
 (link:../ai_info/doc_conventions.adoc#knowledge-lifecycle[recurring
-lifecycle]).
+lifecycle]). The Q1 Evidence repository and the release evidence repository
+live at persistent paths outside every disposable directory and are never
+cleaned up; `scripts/wfc_release_closure.py cleanup` removes exactly the
+entries of the resource manifest and refuses anything else. Only when
+publication, verification, documentation and this closure are done is the
+release reported complete, in one completion report: the published identity,
+the gate summary, the Q1 verdicts, the record and archive commits, the removed
+resources, the documentation commits still awaiting the maintainer's next
+ordinary push, and the expiry date of the ES-7 credential (maintainer
+decisions 8 and 9 of 2026-12-16).
 
 [[recovery]]
 *Recovery.*
@@ -474,8 +775,36 @@ decision D6) |Re-run the failed jobs. Never re-tag.
 the failed jobs. Content change: the next version. Never delete and re-tag:
 TestPyPI refuses a second upload of the version and `publish-pypi` needs
 `publish-testpypi`, so a corrected tag cannot pass.
+|Qualification failed after the TestPyPI upload (a Q1 Run stopped, a review
+did not accept, the post-run verification failed): verdict `failed` or
+`not_run` |No status is posted and the gate keeps waiting; the record states
+the verdict. The maintainer either abandons the version -- the beta number is
+spent (maintainer decision 3 of 2026-12-16), the Operator posts the final
+`failure` status and the release continues with the next version -- or
+authorizes one fresh Q1 attempt at fresh paths. Never re-tag, never repeat a
+completed Run, never qualify anyway.
+|`qualification-gate` failed: no qualification status within its time limit, a
+`failure` status, a status by another account, or digests that do not match
+the artifact |Nothing is requested or published. Remove the cause (post the
+status, renew the ES-7 credential, set the repository variable) and re-run the
+failed jobs; the gate then re-evaluates the current statuses. A `failure`
+status is final for the version: it is never overwritten by a `success`, so
+the answer there is the next version.
+|`publish-pypi`'s pre-upload checks refused after the approval (a status
+changed after the gate passed, no `approved` review for `pypi`, a different
+file on PyPI) |Nothing was uploaded. The named check says which fact is
+wrong; the maintainer disposes. A different file of the same name on PyPI is
+"wrong content on PyPI" below.
 |PyPI upload succeeded, a later job failed |Re-run the failed jobs. Never
 re-tag.
+|Partial PyPI upload (one of the two files present) |Re-run the failed job.
+The pre-upload check drops a file PyPI already holds with the *same* SHA-256
+from the upload set and refuses a file it holds with a different one, so the
+re-run completes the upload instead of repeating it; an empty upload set ends
+the job without an upload. Never re-tag.
+|Post-publication verification still fails after the retry window, or a
+published digest differs from the record |The publication stands; the
+maintainer decides. A digest difference is "wrong content on PyPI" below.
 |Wrong content on PyPI |Yank; release the next version.
 |===
 
@@ -494,7 +823,89 @@ MD-1 to MD-6 and ES-1 to ES-6 are decided or done; see
 link:../cold_storage/backlog/pre-0.1.0b1/release-engineering/postbeta_plan_p3_release_engineering.adoc#decisions[the P3
 plan's decisions] and
 link:../cold_storage/backlog/pre-0.1.0b1/release-engineering/postbeta_plan_p3_release_engineering.adoc#ext[its external
-actions] for their content -- not restated here.
+actions] for their content -- not restated here. ES-7
+(<<external-setup>>) is the one external item this chapter adds, and it is
+outstanding until the maintainer provides it.
+
+The *maintainer commission of 2026-12-16* (release process simplification and
+operator friction reduction) decided the nine points this chapter now carries:
+Q1 after the TestPyPI deployment instead of before the tag (1); TestPyPI as a
+permanent staging environment (2); a spent beta number as the accepted cost of
+a failed qualification (3); Q1-A and Q1-B as one qualification order (4); G7
+as a technical gate whose results feed G8, with no separate human G7 release
+on success (5); the GitHub approval as the binding authorization, with no
+chat confirmation (6); the release record and project history by a `robust@v2`
+WFC Run with independent review, by default (7); archiving, evidence
+preservation and controlled cleanup as part of the release order (8); and the
+release reported complete only after all of them (9). The commission is
+preserved verbatim, with the as-is analysis, the consolidated requirement list
+`RPS-R01` to `RPS-R68`, the target process, the binding recommendation and the
+Work-Item slicing, in
+link:../warm_storage/post-beta-planning/release-process-simplification/README.adoc[the
+release-process-simplification package]; the backlog home of the
+implementation is
+link:../backlog/FTR-WFC-RELEASE-PROCESS-SIMPLIFICATION.adoc[FTR-WFC-RELEASE-PROCESS-SIMPLIFICATION].
+That package is planning material, not a second contract: what is in force is
+what this chapter states.
+
+Statements of the earlier records that this contract supersedes keep their
+original text where they stand -- a historical decision or release record is
+never rewritten -- and are replaced as follows:
+
+[cols="3,2,2",options="header"]
+|===
+|Superseded statement, kept unchanged in its record |Where it stands |Replaced by
+
+|"Q1 stays before the tag; confirmed again and finally", and D1 = Option B
+with R4 not commissioned
+|link:../cold_storage/backlog/pre-0.1.0b1/release-engineering/postbeta_plan_p3_release_engineering.adoc#q1-open[P3
+(c)];
+link:../cold_storage/backlog/0.1.0b2/release-streamlining/beta2_release_streamlining_plan.adoc#decisions-taken[the
+R-plan's decisions]
+|Decision 1: Q1 runs after `publish-testpypi` on exactly the staged files
+(<<release-gates>>, step 5), so no artifact is handed over and no
+member-by-member comparison carries a qualification between builds.
+
+|Sequence step 2: the maintainer gives Q1 the downloaded `check` artifact and
+authorizes the Runs
+|This chapter before 2026-12-18
+|Decisions 1 and 4: the staged TestPyPI files, identified by SHA-256, and one
+qualification order without separate start approvals (<<release-gates>>).
+
+|Sequence step 3 and runbook *Tag*: tag only once Q1 is accepted; do not tag
+an unqualified commit
+|This chapter before 2026-12-18
+|Decisions 1 and 3: the tag precedes the qualification and a failed
+qualification spends the version (<<release-runbook>>, <<recovery>>).
+
+|G7 owner "Maintainer", G7 "dispositioned"
+|This chapter before 2026-12-18;
+link:../cold_storage/backlog/pre-0.1.0b1/release-engineering/postbeta_plan_p3_release_engineering.adoc#g7[P3
+G7]
+|Decision 5: G7 is a technical gate, bound to G8 by
+<<qualification-binding>>, with a durable, mechanically checked record
+(<<release-gates>>).
+
+|"No automatic gate that could approve or block a publication without the
+maintainer"; the Q1 result "goes into the GitHub Release text, not into
+`docs/`"
+|link:../cold_storage/backlog/release-neutral/release-consumer-smoke-placement/FTR-WFC-RELEASE-CONSUMER-SMOKE-PLACEMENT.adoc[the
+smoke-placement record]
+|<<qualification-binding>>, a gate that can only refuse and never authorize,
+and decision 7's release record in the repository.
+
+|Runbook *Verify* by the maintainer; post-publication verification
+deliberately not automated (W9)
+|This chapter before 2026-12-18;
+link:../cold_storage/backlog/0.1.0b2/release-streamlining/beta2_release_streamlining_plan.adoc#not-done[the
+R-plan's "not done"]
+|Operator-side verification with bounded retries, outside CI, which keeps W9's
+reason: no CI job is added after the irreversible step (<<release-runbook>>).
+
+|D2's "revisit TestPyPI after two clean releases"
+|link:../cold_storage/backlog/0.1.0b2/release-streamlining/beta2_release_streamlining_plan.adoc#d2[D2]
+|Decision 2: TestPyPI stays permanently.
+|===
 
 C6/MD-5's investigation, the hosted-run record of the seven 2026-11-23
 attempts, the run-#9 primary evidence, the release-candidate artifact
