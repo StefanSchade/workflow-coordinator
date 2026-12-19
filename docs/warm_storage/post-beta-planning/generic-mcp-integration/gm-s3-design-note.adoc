@@ -1,0 +1,506 @@
+= GM-S3 design note: the generic MCP bridge core
+:toc:
+:toclevels: 2
+
+Maturity:: WFC self-development, slice record (package link:README.adoc[`generic-mcp-integration/`]), written 2026-12-19 by `WI-GM-S3`, base `1586a876`.
+Authority:: informative; non-authorizing. It records what slice
+link:implementation-slices.adoc#gm-s3[GM-S3] decided and built, and it answers
+the two questions the plan assigns to this slice's design (KS-Q-6, KS-Q-9). It
+changes no contract text, no policy and no maintainer decision; its proposals
+are marked and decide nothing.
+Owns:: The answers to KS-Q-6 and KS-Q-9; the C1/C2 choice with the client's
+size; the decisions this slice had to take where the plan left them to it; the
+proposals it hands to the contract and to the later slices; its uncertainties.
+Markers:: as in link:README.adoc#markers[the package README]: *[P]* verified in
+the source tree, *[O]* what a committed record states, *[A]* this note's
+judgement, *[N]* a proposal decided by nobody, *[D]* a maintainer decision.
+
+[[what]]
+== What the slice built
+
+*[P]* Two new modules in the product, and nothing else of the product
+changed:
+
+[cols="2,4",options="header"]
+|===
+|Module |Content
+
+|`src/workflow_coordinator/mcp_bridge_client.py`
+|The MCP client toward a declared service: the contract's profile over HTTP on
+the standard library -- session start, tool list, call and `ping`; both answer
+forms; the session and protocol-version headers; the bearer-token header; the
+mapping of everything the transport and the service say onto the four upstream
+classes; the credential holder. 639 lines, of which about 390 are code.
+
+|`src/workflow_coordinator/mcp_bridge.py`
+|The policy: the published bounds in one typed place, the start probe with its
+four outcomes, the bounded, frozen and digested tool surface, call handling
+with every bound, the error classes, the call-log lines written before each
+answer, the optional correlation identifier, and the facts of the six-fact
+policy. 990 lines, of which about 620 are code.
+|===
+
+New tests: `tests/unit/test_mcp_bridge_client.py` (30 cases) and
+`tests/unit/test_mcp_bridge.py` (52 cases), offline against the reference
+server of GM-S2 on an ephemeral loopback port; one guard added to
+`tests/architecture/test_package_boundaries.py` for the import boundary and
+the inertness. No existing test was changed, weakened or re-recorded, and the
+reference server and `mcp_sidecar_common` are used as they are.
+
+*Inert, and tested to be* (GM-R13): no adapter, operator, dispatch frame,
+Consumer Config, `wfc plan`, execution envelope, skill or launch profile knows
+either module; the architecture guard asserts that no other module of the
+package imports them. What a later slice adds on top is the declaration, the
+dispatch-frame scope, the provider-facing server and the availability
+behaviour at dispatch; the seam it mounts is `ServiceBridge.start`,
+`ServiceBridge.call`, `ServiceBridge.stop` and the frozen surface.
+
+[[c1]]
+== The client: C1 confirmed, and what it costs
+
+*[D: KS-MD-17]* The working direction is C1, the standard-library client, with
+the first-party kit (C2) as the fallback if the transport proved less simple
+than assumed. *[O]* GM-S0 part B recommended keeping C1 and left the decision
+to this slice
+(link:gm-s0-part-b-record.adoc#rec-ks-md-17[its proposal 1]).
+
+*This slice confirms C1 and does not trigger the fallback.* *[A]* The
+reasons, in the order of their weight:
+
+. *The profile is small and the client stays inside the standard library.*
+  `http.client`, `json`, `ssl`, `socket` and `urllib.parse` carry all of it;
+  the Runtime's one dependency stays PyYAML (*[P]* `pyproject.toml:25`).
+. *The transport's surprises are known and cheap.* Each of part B's
+  observations cost a few lines: both answer forms, the session header, the
+  protocol-version header, the notification answered 202 with an empty body,
+  an empty server version, a tool error where a protocol error was expected, a
+  400 or 404 read as a lost session.
+. *C2 would not remove the work that matters.* The bounds, the error classes,
+  the frozen surface, the call log and the six facts are WFC's own and are
+  about 620 lines of the 1,010; a kit would replace the ~390 that are now
+  provably exercised against a conforming server, and would add a dependency
+  tree, a version coupling and a new kind of prerequisite for one capability.
+
+*About the size.* *[O]* Part B measured the spike at 32 standard-library
+lines. *[A]* The conforming client is about twelve times that, and the
+difference is not protocol detail but *the duties the spike did not have*: a
+hard stop on a response body, a timeout per phase, two answer forms, the
+session header, a status classification that never reads a body, bounded
+records of what the service says about itself, and a credential that withholds
+itself from every representation. The figure is therefore evidence that C1 is
+sufficient, not that it was cheap: a reviewer who expects "32 lines" in the
+product will not find them.
+
+[[ks-q-6]]
+== KS-Q-6: does the bridge process run confined?
+
+*[O]* The question, owned by
+link:../../../backlog/FTR-WFC-MCP-SECURITY-AUTHORIZATION-AND-EVIDENCE.adoc#open[the
+security record]: "whether the bridge process, which holds a credential and
+parses remote input, runs in a confined view of its own (the Git read record's
+whole-sidecar isolation as a later alternative)". The planning document raises
+it where it notes that "for the first time a WFC process holds a secret in
+memory" (link:generic-mcp-integration.adoc#credentials[credentials]).
+
+*Answer of this slice: not in this slice, and not in the next one either --
+with one condition and one preparation.* *[N]*
+
+The facts it rests on:
+
+* *[P]* The agent's view is a filesystem boundary and does *not* isolate the
+  network: the generated system view carries `--unshare-pid` and `--new-session`
+  but no `--unshare-net` (`src/workflow_coordinator/execution_boundary.py:1630`),
+  and the only network-less process WFC runs today is the confined *Git*
+  process of the Git read sidecar (`src/workflow_coordinator/git_read.py:245`).
+* *[P]* A sidecar process already runs with a *composed, never inherited*
+  environment (`src/workflow_coordinator/operator.py:506-512`), on the host
+  side, outside the agent's view.
+* *[P]* The credential never becomes a file, an environment variable or a
+  record in this slice: it is one object held in memory whose every
+  representation withholds it, and it leaves only as one request header
+  (`mcp_bridge_client.Credential`).
+
+The reasoning:
+
+. *Confinement would have to let the network through.* The bridge is a client
+  of a service on the network; a view for it could not carry `--unshare-net`,
+  which is the one flag that makes the Git confinement worth its cost. What
+  would remain is a filesystem confinement of a process that *already* reads
+  no repository file and writes one append-only file descriptor the
+  Coordinator opened for it.
+. *The threat the question names is not addressed by a view.* The secret is
+  at risk from WFC's own code writing it somewhere; a bwrap view does not stop
+  a process from writing its own memory into its own log. The control that
+  does is the one this slice built and tests: the token in no record, no
+  diagnostic, no exception, no representation, and -- the part that does not
+  depend on the service behaving -- *no text of a service response ever
+  copied into a diagnostic or a record*.
+. *The cost is a new process shape.* A confined bridge needs a view built per
+  invocation with network access, a bind of the channel and of the call log
+  into it, and a second place where boundary modes are decided. That is a
+  change to the Execution Boundary, which the security record's own "not
+  authorized here" line excludes, and it would be the first WFC view with
+  network -- a precedent worth a maintainer decision rather than a slice's
+  judgement.
+
+*The condition.* *[A]* The answer holds while the bridge stays what it is
+here: no file of its own, no inherited environment, no subprocess, no code it
+did not ship with, and answers it only bounds and records. If a later slice
+ever lets a service's answer influence what the bridge *does* -- a redirect it
+follows, a path it opens, a command it runs -- the answer must be revisited
+before that slice, not after it.
+
+*The preparation.* *[N]* Two cheap things keep the option open and are
+recommended to GM-S4, which owns the process:
+
+* run the bridge process under the same composed environment as the two
+  existing sidecars, with nothing of the operator's shell in it beyond what
+  the declaration needs;
+* keep the credential's path from ever reaching the bridge: the scope admits
+  the file by its metadata and hands over the *token*, so the bridge has no
+  file to be confined away from. The core is already written that way -- it
+  reads nothing.
+
+*Recommended for the security record:* keep KS-Q-6 open as a *deferred* rather
+than an answered question, with this slice's answer as its current state, and
+revisit it when either of two things happens: a maintainer wants a WFC view
+with network for other reasons, or the bridge gains an effect beyond bounding
+and recording.
+
+[[ks-q-9]]
+== KS-Q-9: one bridge process for all services, and the log's shape
+
+*[O]* The question: one bridge process or several, with the one visible
+consequence named in the planning document -- "one log stream or several"
+(link:generic-mcp-integration.adoc#bridge-shape[shape]); one process is
+proposed there.
+
+*Answer of this slice: one process for all declared services, and one log file
+with the service named in every line.* *[N]* The core is written so that the
+process count is not its business, which is what makes the answer cheap:
+
+* `ServiceBridge` is *one declared service*. It holds its own client, its own
+  frozen surface and its own counters, and it writes every line with its own
+  `service` member. Two services are two instances; nothing in either refers
+  to the other.
+* All instances of one invocation share *one* `CallLog`, which is the object
+  that owns the file descriptor, the lock and the fail-closed rule. The
+  descriptor is opened once by the Coordinator's scope, as it is for the two
+  existing sidecars.
+
+Why one process (*[A]*):
+
+* *One log stream is what the archive and the operator want.* *[P]* The
+  archive's list of Run files is by name (`frontdoor/archive.py:153-158`), so
+  one fixed file name costs one entry whatever the number of services, and an
+  operator reads one ordered stream in which the services interleave in the
+  order the agent called them.
+* *One lifeline, one `ready`, one stop record.* The dispatch-frame lifecycle
+  is per process; one process means one start, one wait, one stop and one
+  start verification however many services are declared, instead of a
+  lifecycle whose cost grows with the configuration.
+* *Isolation between services buys little here.* The services do not share a
+  credential, a surface or a counter; what a second process would add is
+  failure isolation of WFC's own code, which is the same code for both.
+* *The cost is a shared fate:* a bridge process that dies takes every
+  declared service of that invocation with it. *[A]* That is the behaviour the
+  availability policy already describes -- the probe at the next dispatch
+  decides afresh -- and it is visible in the records, not silent.
+
+=== The log's shape, as this slice writes it
+
+One Coordinator-created file in the Run root, beside `git-read.jsonl` and
+`retrieval.jsonl`, in the same frame (one JSON object per line, written with
+one `write`, before the answer, fail closed), every line carrying the
+invocation identity and the `service`. The lines this slice writes, and the
+ones it leaves to the slice that owns the process:
+
+[cols="1,1,3",options="header"]
+|===
+|Line |Written by |Content
+
+|`start`
+|the scope (later slice)
+|Run, Hop, invocation, phase, adapter; per service: name, endpoint host, the Commission's required availability, the probe outcome.
+
+|`initialize`
+|the bridge core
+|The negotiated protocol version, the service's self-reported name and version, and the contract version it reports (SC-34), if any.
+
+|`tools_listed`
+|the bridge core
+|How many tools the service listed to the credential, and how many are exposed after the intersection with the allow-list.
+
+|`upstream`
+|the bridge core
+|The probe's outcome. For *available*: the identity, the protocol version, the exposed tool names and the digest of the frozen definitions. For the other three: the outcome, the class and WFC's own words about it. A session opened again after a loss writes one more `upstream` line with its session number.
+
+|`call`
+|the bridge core
+|Sequence, tool, the digest of the arguments (and the arguments in clear only where the operator's setting asks), outcome class, the service's own reason code where there is one, answered bytes, answer digest, duration, the correlation identifier sent and the service's own request identifier.
+
+|`budget_exhausted`
+|the bridge core
+|Once, when the per-Hop budget is spent; the later refusals are counted, as in the existing sidecars (MD-13), so a spent budget cannot grow the log without bound.
+
+|`service_stop`
+|the bridge core
+|Per service, at stop: the declared tools, the probe outcome, the exposed tools and the surface digest, the sessions opened, the call count *including zero*, the counts by class *including the classes that did not occur*, the answered bytes, the refusals after the budget, and the loss fact -- "observed" with its basis (which call observed it, with its class, and whether the session was dropped) or "not observed", with `later_success_after_loss` beside it. The call count is the number of calls that have a `call` line; the counts by class also count the refusals that have no line of their own (the budget refusals after the first, as MD-13 keeps them, and a refusal the log itself prevented), so the two figures differ exactly by those, and `refused_after_budget` names the budget's share.
+
+|`connect`, `exit`, `fatal`, `stop`
+|the scope (later slice)
+|As the two existing sidecars write them: the provider's connection, the process's end, and the Coordinator's stop record with how the bridge stopped and the start verification.
+|===
+
+*[N]* Two refinements of the planning document's log table follow from this and
+are proposals to it, not changes (the planning document is outside this
+slice's scope):
+
+* the per-service facts the revision of 2026-12-17 puts "in the `stop` line"
+  are written as one `service_stop` line *per service*, because one process
+  serves several services and the Coordinator's own `stop` line is about the
+  process. The content is exactly what that revision names.
+* the design's `connect`, `initialize`, `tools_listed` "as today, per service"
+  are split: `initialize` and `tools_listed` are the bridge's contact with the
+  *service* and are written here; `connect` is the *provider's* connection to
+  the bridge and belongs to the provider-facing half.
+
+[[decisions]]
+== What this slice had to decide, and why
+
+*[N]* Each is a point the plan left to the bridge core, with the reading it
+took. None changes a decided policy.
+
+[[decision-reconnect]]
+=== R5: one new session after an observed loss, and no retry of the call
+
+*[O]* The plan: "Whether the bridge may re-initialize a dropped session once
+before reporting a call as failed is an implementation choice of the bridge
+core (PR-9 makes it harmless); it never turns a failure into a success that
+did not happen"
+(link:generic-mcp-integration.adoc#service-lost-revisited[R5]); part B adds
+that a retry "must not hide a lost service from the availability facts".
+
+*Decision: the call that observes the loss is never retried; the next call
+opens one new session.* Bounded by `sessions_per_invocation` (four, counting
+the first). A new session must show the *same frozen surface*; a different one
+makes the service incompatible for the rest of the invocation (SC-10) rather
+than silently adopting a surface the model never saw.
+
+*[A]* Why not "no reconnect at all": a lost session would then make every later
+call of the Hop fail, so "a loss with no later success" -- the condition the
+`service_calls_failed` diagnostic rests on -- would be true by construction
+whenever a loss was observed, and the three situations GM-Q-1 R3 separates
+would collapse into one. Why not "retry the call": the agent must see the
+failure when it happens, and a replayed call could not be told apart from one
+that never failed.
+
+The loss stays recorded whatever follows: `loss` is "observed" with its basis,
+and `later_success_after_loss` says whether a call succeeded afterwards. The
+diagnostic the later slice derives needs exactly that pair.
+
+[[decision-leading-code]]
+=== The leading code of a tool error is always one of WFC's classes
+
+*[O]* The contract says both "the classes are reported to the agent as the
+tool error's leading code" and "the service's own reason codes pass through
+inside `service_error` unchanged"
+(link:shared-integration-contract.adoc#failures-client[failure semantics]).
+For a service error the two sentences point in different directions.
+
+*Decision: `service_error: <the service's text, unchanged and bounded>`.* The
+agent reads one of WFC's classes first and the service's own code directly
+behind it; the service's text, including its code, is passed through and
+never re-mapped, and the code is recorded separately in the `call` line.
+
+*[A]* The reason is a collision that is otherwise unavoidable: SC-25 lets a
+service choose its own reason codes, so a service may answer
+`service_unavailable: ...` as a tool result, which a passing-through client
+would hand the agent as something indistinguishable from WFC's own
+availability class. With the class in front, the two vocabularies cannot be
+confused, and a test asserts it for a service code that deliberately spells
+one of WFC's classes.
+
+*[N]* Proposal to the contract: state the rule once in the failure-semantics
+section -- the client's class leads, the service's reason code follows it
+unchanged.
+
+[[decision-surface-bound]]
+=== The tool-surface bounds apply to the surface the service lists
+
+SC-23 bounds "the tool surface", and the client intersects that surface with
+the operator's allow-list. *Decision: the number of tools, the characters per
+description and the bytes per schema are checked against what the service
+*lists to the credential*, before the intersection; the digest and the
+exposure are of the intersection.*
+
+*[A]* A service that offers thirty tools of which the operator allows three is
+a service whose surface is out of the agreed bounds, and SC-23's consequence
+is incompatibility of the *service* for that session, not a quiet selection.
+The alternative -- bounding only the exposed subset -- would let a service
+grow without limit as long as the operator's list stayed short, and the
+reference server's `oversized` variant exists precisely to make the other
+reading testable.
+
+[[decision-no-body-text]]
+=== No text of a service response ever becomes a diagnostic
+
+*Decision: a failure's detail is composed from the client's own words, the
+method name and the HTTP status; no part of a response body is copied into an
+exception, a diagnostic or a logged line.* Only a tool result's *text* is
+passed on, to the agent, bounded, and only the digest of it is recorded.
+
+*[A]* This is what makes MS-2 independent of the service's behaviour. SC-13
+binds a service not to echo the credential, but a client that copied a body
+into a record would depend on that promise; with this rule a service that
+breaks it can still not get the token into a WFC record. The planted-token
+test searches exactly these places.
+
+[[decision-small]]
+=== Four smaller readings
+
+* *A start timeout is `service_unavailable`, not `service_timeout`*, as the
+  classification table says; `service_timeout` is for a call that exceeded its
+  per-call time. The client therefore maps a timeout by the phase it is in.
+* *A 400 or 404 while holding a session is a lost session*, after part B's
+  observation; the same statuses without a session are `service_incompatible`
+  -- the declared endpoint is not the one the configuration assumes, which
+  waiting does not mend.
+* *`log_unavailable` is counted as a failed invocation of the
+  non-availability kind.* The design's assignment of each class to one of the
+  six facts does not name it, because it is first of all a security invariant.
+  *[N]* A one-line addition to that paragraph is proposed.
+* *Arguments are recorded as a digest by default*, in clear only where the
+  per-service setting asks (KS-MD-20 (a) makes that setting optional). The
+  core carries the setting; where it is declared is the later slice's.
+
+[[proposals]]
+== Proposals this slice hands on
+
+*[N]* Nothing here is decided, and this slice changes neither the contract nor
+the planning document.
+
+=== To the contract (its text is not changed here)
+
+[cols="1,4",options="header"]
+|===
+|Rule |Proposal
+
+|SC-1
+|Name the answer forms: one request, exactly one response message, in either the single-JSON or the single-message event-stream form. Part B observed the event stream as a kit-built server's default and recommended the same change; this slice's client implements both and tests both, so the proposal now rests on a client as well as on an observation.
+
+|<<decision-leading-code,failure semantics>>
+|State that the client's class leads a tool error's text and the service's own reason code follows it unchanged.
+
+|SC-19, SC-6, CQ-6
+|Name the counting unit of the character bounds: the UTF-16 code unit (R-3 of the GM-S0 review). The bridge counts in it, the reference server fixes it, and a test pins both against each other.
+
+|SC-22, CQ-6
+|The hard maximum of the per-call time is the one open value of CQ-6 that neither GM-S2 nor this slice owns; the bridge enforces one and the figure it carries is 120 s, as a *proposal* to the declaration slice, which owns it. A declaration above it is refused.
+
+|SC-23, SC-29, SC-30, CQ-6
+|The figures this bridge enforces are the ones GM-S2 fixed from the reference server (24 tools, 1,000 characters per description, 8,192 bytes per schema, 128 and 64 characters for the two identifiers). A test pins the two sides against each other so the proposal cannot drift apart from itself.
+
+|SC-34, CQ-3
+|One spelling for the contract-version member. The server of GM-S2 reports both (`contract` and the contract-prefixed name) because the rule and CQ-3 disagree; this client reads the prefixed one first and falls back to the plain one. The draft should choose one and say so.
+|===
+
+=== To the later slices
+
+* *Declaration (GM-S4a):* the shape the core expects is
+  `ServiceDeclaration` -- name, address, tool allow-list, per-call time,
+  argument logging, correlation, optional pinned digest. The reserved
+  credential prefix (GM-Q-5), the reserved service names, the plan-time
+  refusals and the hard maximum of the per-call time are that slice's.
+* *Dispatch (GM-S4b):* the probe outcome, the counts by class and the loss
+  fact with its basis come out of `ServiceBridge.start` and
+  `ServiceBridge.stop`; the diagnostics `service_calls_failed` and
+  `service_lost` are derived from `calls_by_class`, `loss` and
+  `later_success_after_loss`, and from nothing the agent says.
+* *Provider-facing half:* `ToolSurface.definitions()` is the list a
+  provider-facing server advertises, and `ServiceBridge.call` already answers
+  in the tool-result shape the existing sidecars answer in.
+* *Documentation close-out (GM-S5):* the package README's file table does not
+  list the slice records and reviews added since GM-S1, this note included.
+  Bringing it up to date is upkeep for a Commission that owns that file.
+
+=== Updates needed outside this slice's scope
+
+*[N]* Reported rather than made, as the backlog's upkeep rule asks:
+
+* link:../../../backlog/FTR-WFC-CAPABILITY-AVAILABILITY-POLICY.adoc#decisions-2026-12-17[the
+  availability record]: the GM-Q-3 row names "Slice GM-S3 (bridge core)" as
+  where the decision takes effect. It has: the bridge makes no closing contact
+  and records "not observed" where no call observed a loss. A dated note in
+  that row would close the loop.
+* link:generic-mcp-integration.adoc#errors[the planning document]: the two log
+  refinements of <<ks-q-9>> and the one-line addition about `log_unavailable`
+  of <<decision-small>>.
+* link:README.adoc#files[the package README]: the file table, as above.
+
+[[uncertainties]]
+== Uncertainties and recommendations
+
+*[A]* Each is recorded rather than resolved, as the slice's default
+escalation asks.
+
+. *A call-time `service_unauthorized` cannot be produced against a conforming
+  service.* A tool a credential may not use is not listed, so it is not in the
+  frozen surface and the WFC side refuses it first; the class therefore arises
+  at the probe. The classification row is tested there, and the client's own
+  test exercises the 401 and 403 mapping directly. *Recommendation:* leave it;
+  the live qualification can produce the case by changing the token's
+  permission between two Hops.
+. *The hard stop on a response body is a multiple of the answer cap* (eight),
+  not a figure of its own. It envelopes four UTF-8 bytes per code unit plus
+  JSON framing. *Recommendation:* keep the multiple rather than a second
+  absolute figure, so the two bounds cannot drift apart; name it in the
+  contract's bounds table where the row is already "a fixed multiple of
+  SC-19".
+. *Four sessions per invocation* bounds the reconnects after a loss. The
+  figure is this slice's and rests on nothing observed. *Recommendation:*
+  revisit it with GM-L, where a stopped and restarted service is a scenario.
+. *`ping` has no caller in the product.* The profile names it and a service
+  must implement it; the core makes no closing contact (GM-Q-3). It is
+  exercised by a test so that it is not an unexercised affordance, and GM-S4
+  may use it for a liveness check at dispatch.
+. *The reference server's `require_protocol_header` mode answers HTTP 200
+  with a JSON-RPC error while its missing-session case answers HTTP 400 with
+  one* (*[O]* GM-S2 broad review). This client sends the header on every
+  request after `initialize`, so neither shape is reached; no change is
+  proposed to the instrument.
+
+[[acceptance]]
+== Acceptance of the slice, point by point
+
+*[A]* Against link:implementation-slices.adoc#gm-s3[the slice's acceptance
+list]; the trusted evidence is the Coordinator's.
+
+[cols="3,2",options="header"]
+|===
+|Criterion |Where it is met
+
+|Every row of the error classification tested, each class distinct, an availability failure never an authorization failure
+|`test_mcp_bridge.py`: the classification table with one row per cause, a test that the rows cover every class, and the vocabulary tests
+
+|The six facts recorded as specified, including "no call made" and "loss not observed"
+|`test_mcp_bridge.py`: zero calls with every class at zero; counts by class; loss observed with its basis; loss not observed for failures that say nothing about availability
+
+|Each call logged before it is answered; a log that cannot be written stops all further answers
+|`test_mcp_bridge.py`: the line present with each answer, and the fail-closed test that no later call is answered or written
+
+|A planted token in no log line, diagnostic, error text or output
+|`test_mcp_bridge.py`: one planted credential, every path exercised, every output searched
+
+|The limits enforced independent of the service
+|`test_mcp_bridge.py`: oversized answer, oversized body, slow answer, oversized surface, oversized request, both budgets
+
+|No service-specific name, tool or branch (GM-R14)
+|`test_mcp_bridge.py`: the source guard over names rather than prose, and the behavioural test that every tool takes the same path
+
+|No adapter, operator or configuration change: the capability is unreachable
+|`tests/architecture/test_package_boundaries.py`: the import boundary and the inertness guard
+
+|Offline against the reference server
+|Both test files, on an ephemeral loopback port, with every failure mode selected by a request argument or a fixture
+|===

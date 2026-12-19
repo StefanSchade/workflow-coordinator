@@ -285,6 +285,43 @@ def test_git_read_server_imports_are_bounded() -> None:
         assert getattr(git_read_server, name) is getattr(mcp_sidecar_common, name)
 
 
+MCP_BRIDGE_MODULES = (
+    "workflow_coordinator.mcp_bridge",
+    "workflow_coordinator.mcp_bridge_client",
+)
+
+
+def test_mcp_bridge_core_imports_are_bounded_and_nothing_reaches_it() -> None:
+    """GM-S3 of FTR-WFC-GENERIC-EXTERNAL-MCP-SERVICE-INTEGRATION: the generic
+    bridge core and its client import the standard library, the shared sidecar
+    mechanics and -- for the core -- the client, and nothing else: no adapter,
+    operator, persistence or provider module, and no Git read or retrieval
+    code, because the bridge is service-independent and knows no capability.
+
+    And the slice is *inert*: no other module of the package imports either of
+    them, so nothing registers, starts or configures the capability and no
+    launch changes because the code exists (GM-R13). The slice that makes it
+    reachable is a separate one.
+    """
+
+    client = PACKAGE_DIRECTORY / "mcp_bridge_client.py"
+    core = PACKAGE_DIRECTORY / "mcp_bridge.py"
+    client_tree = ast.parse(client.read_text(encoding="utf-8"), filename=str(client))
+    core_tree = ast.parse(core.read_text(encoding="utf-8"), filename=str(core))
+    assert _internal_imports(client, client_tree) == {"workflow_coordinator.mcp_sidecar_common"}
+    assert _internal_imports(core, core_tree) == {
+        "workflow_coordinator.mcp_bridge_client",
+        "workflow_coordinator.mcp_sidecar_common",
+    }
+    for path in sorted(PACKAGE_DIRECTORY.rglob("*.py")):
+        if path in (client, core):
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            reached = _import_targets(path, node) & set(MCP_BRIDGE_MODULES)
+            assert not reached, f"{path} imports {sorted(reached)}; the bridge is inert"
+
+
 def test_only_cli_imports_skill_module() -> None:
     """SI-10: no module but ``frontdoor/cli.py`` imports ``frontdoor/skill.py``."""
 

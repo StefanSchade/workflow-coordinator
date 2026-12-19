@@ -1,0 +1,441 @@
+= GM-S3 -- independent broad review
+:toc:
+:toclevels: 2
+
+Maturity::  review record
+Authority:: informative; non-authorizing. The Coordinator owns the Finding
+state and allocates every Finding ID. This record accepts nothing on the
+maintainer's behalf, takes no maintainer decision, releases no slice, and
+changes no document or code under review.
+Updated::   2026-12-19
+Owns::      The independent broad review of slice GM-S3 for `WI-GM-S3` (Run
+`RUN-9188ed57e3884dd98e9c375f3e124eae`): Hop `H002` (invocation
+`INV-449ccfc177ce4a5db4debd2c587bf81c`, base `490d1d16`), with its verdict.
+
+Under review:: the whole candidate `1586a876..490d1d16`, the single candidate
+commit `490d1d16` (Hop `H001`), which adds the two product modules
+`src/workflow_coordinator/mcp_bridge_client.py` and
+`src/workflow_coordinator/mcp_bridge.py`, the two test modules
+`tests/unit/test_mcp_bridge_client.py` and `tests/unit/test_mcp_bridge.py`,
+one guard in `tests/architecture/test_package_boundaries.py`, the slice record
+link:gm-s3-design-note.adoc[`gm-s3-design-note.adoc`], and dated status
+material in link:implementation-slices.adoc[the slices] and in the two owning
+backlog records
+(link:../../../backlog/FTR-WFC-GENERIC-EXTERNAL-MCP-SERVICE-INTEGRATION.adoc[the
+generic integration record],
+link:../../../backlog/FTR-WFC-MCP-SECURITY-AUTHORIZATION-AND-EVIDENCE.adoc[the
+security record]).
+Baseline:: the Run's task and its acceptance criteria;
+link:implementation-slices.adoc#gm-s3[GM-S3] as the plan states it;
+link:generic-mcp-integration.adoc#bridge[the proposed bridge] with the sections
+it links -- link:generic-mcp-integration.adoc#limits[limits],
+link:generic-mcp-integration.adoc#errors[the error classification],
+link:generic-mcp-integration.adoc#availability-facts[the six facts],
+link:generic-mcp-integration.adoc#service-lost-revisited[GM-Q-1 R3] and
+link:generic-mcp-integration.adoc#evidence-log[the call log];
+link:shared-integration-contract.adoc[the shared integration contract] at draft
+`1.0-draft.1` as reviewed in link:gm-s0-record.adoc#contract-review[the GM-S0
+contract review]; link:gm-s0-part-b-record.adoc[the GM-S0 part B record] for
+C1 versus C2, the answer forms and the session header;
+link:../../../backlog/FTR-WFC-MCP-SECURITY-AUTHORIZATION-AND-EVIDENCE.adoc[the
+security record's] MS-1 to MS-11 and GM-R3 to GM-R16 of
+link:../../../backlog/FTR-WFC-GENERIC-EXTERNAL-MCP-SERVICE-INTEGRATION.adoc[the
+generic integration record]; the reference server of GM-S2 under
+`tests/mcp_reference_server/` and the shared sidecar mechanics of GM-S1 in
+`src/workflow_coordinator/mcp_sidecar_common.py`, both as instruments that the
+slice may not change.
+
+[[verdict]]
+== Verdict -- `H002`, broad review: accept
+
+*Accept.* At `490d1d16` the slice meets every acceptance criterion the task
+and link:implementation-slices.adoc#gm-s3[the plan] name, and it meets them
+where it matters: not only are the criteria covered by tests, each of the
+eleven invariants behind them was shown to *bite* under a deliberate
+run-time violation of the product (<<mutations>>). The error classification is
+complete and the classes are disjoint; an availability failure is never
+reported as an authorization failure, at the probe or on a call; the six facts
+include zero calls and "loss not observed"; every call is in the log when its
+answer is given and a log that cannot be written stops every further answer;
+the bounds hold against a service that does exactly what it was asked to do;
+a planted credential appears in no record, diagnostic, exception, object
+representation or output -- here verified with a credential this review
+planted itself, not only with the candidate's (<<credential>>). The code names
+no service and no tool and branches on neither, and the capability is
+unreachable: nothing in the package imports either module. `mcp_sidecar_common`
+and the reference server are untouched, no existing test was changed or
+weakened, and nothing but the two new modules was added to `src/`.
+
+No blocking finding is open or new. Eight non-blocking observations are
+recorded (<<observations>>); none asks for a change before acceptance, and two
+of them (O-1, O-6) are small factual or editorial points in the new
+documentation.
+
+[[verified]]
+== What this Hop verified itself
+
+The agent shell of this Hop has neither `pytest` nor `ruff`, so the three
+Coordinator-executed evidence commands (`make lint`, `make docs-render`,
+`make test`, all reported passing) remain the decisive evidence. Everything
+below is an *independent* check made in this Hop with the standard library
+alone, against the sources at `490d1d16`.
+
+[[suite]]
+=== The two new test modules run, and all 82 cases pass
+
+All 82 cases of the two new modules were executed through a standalone runner
+that resolves their fixtures itself (the generator fixture `service` with its
+teardown, and `tmp_path`) and substitutes the three `pytest` facilities they
+use (`fixture`, `raises`, `mark.parametrize`): *30 of 30* in
+`test_mcp_bridge_client.py` and *52 of 52* in `test_mcp_bridge.py`, with *no
+case skipped* -- the substitute turns a skip into a failure, so no case can
+pass by being absent. Three consecutive repetitions of both modules gave the
+same result (246 passes, 0 failures), which is the flakiness check the task
+asks for. The figures also confirm the design note's own count.
+
+Every failure mode the two modules need is *selected*: by a request argument
+to the reference server's tools (`always_fail`, `drop_session`,
+`change_surface`, `sized_answer`, `wait`, `fail`), by its in-process fixture
+(`configure`, `start_reference_server(read_token=...)`), by a bound the test
+itself sets, or by a plain standard-library socket that accepts and never
+answers. The two timing-shaped cases keep a factor of twenty between the
+client's bound (0.05 s) and the service's behaviour (1 s), and the start
+timeout runs against a socket that answers nothing at all, so neither depends
+on a race.
+
+[[mutations]]
+=== Each invariant was shown to bite
+
+Eleven violations were injected *at run time* (never by editing the
+candidate), each undone again afterwards, and the unmutated suite confirmed
+green before and after. All eleven were detected, each by the test that exists
+for it:
+
+[cols="3,2",options="header"]
+|===
+|Injected violation |Outcome
+
+|The fail-closed rule removed: a line that could not be written no longer stops answers
+|detected -- `test_a_log_that_cannot_be_written_stops_every_further_answer`, and the `log_unavailable` row of the classification
+
+|The answer composed and returned before its line is written
+|detected -- the same two
+
+|An availability failure raised as `service_unauthorized`
+|detected -- eight cases, among them `test_a_server_error_status_is_unavailable_and_never_unauthorized` and the loss facts
+
+|The answer bound never trips (`text_size` returns 0)
+|detected -- the oversized answer, the UTF-16 counting case and the `output_truncated` row
+
+|The hard stop on the response body removed
+|detected -- `test_a_body_beyond_the_hard_stop_is_not_an_upstream_class`
+
+|The credential stops withholding itself from its representation
+|detected -- the client's credential case *and* the planted-token search
+
+|The credential's header written into the call log
+|detected -- the planted-token search
+
+|The tool surface refreshed from the service on every call instead of frozen
+|detected -- the frozen-surface case, the not-allowed tool and the `tool_not_authorized` row
+
+|The service's own reason code leads the tool error instead of WFC's class
+|detected -- the pass-through case and the `service_error` row
+
+|The classes that did not occur dropped from the stop record
+|detected -- the zero-call case and the counts-by-class case
+
+|Every failed call treated as a loss of the service
+|detected -- four cases, among them `test_calls_failed_without_loss_are_not_a_loss`
+|===
+
+The last four matter most for this slice: they are the three readings GM-Q-1
+R3 separates ("no call made", "calls failed", "service lost") and the
+separation of WFC's vocabulary from the service's, and a test that did not
+bite on them would have left the facts unprotected.
+
+[[classification]]
+=== The classification, read against the two tables and produced again
+
+The ten classes of `ERROR_CLASSES` are exactly the design's rows plus
+`log_unavailable`, each with one cause, and `CLASS_FACTS` assigns each to
+exactly one of the six facts, as the design's addition of 2026-12-17 asks.
+`AVAILABILITY_CLASSES` and `AUTHORIZATION_CLASSES` are disjoint sets in the
+vocabulary, before any branch -- which is the cheapest possible form of GM-R7.
+
+Produced again in this Hop against a reference server of this Hop's own
+starting: a server-error status, a dropped session and a refused connection
+give `service_unavailable`; a call beyond the per-call time gives
+`service_timeout`; an unknown token at the probe gives `service_unauthorized`
+and a later call on that bridge keeps that class rather than decaying into
+availability; an oversized surface, an endpoint that is not the declared one
+and a result without text content give `service_incompatible`; a tool outside
+the frozen surface gives `tool_not_authorized` and the service never sees the
+call; the bounds give `output_truncated`, `invalid_arguments` and
+`budget_exhausted`; and a log that cannot be written gives `log_unavailable`.
+In none of them did an availability cause produce an authorization class.
+
+Two readings of the client were checked separately, because the bridge cannot
+reach them through a frozen surface: the HTTP statuses of SC-17 map to
+`service_unauthorized` (confirmed here with the reference server's scoped tool,
+which a read-only token may list but not call -- 403, `session_lost` false, no
+loss recorded), and a *start* timeout maps to `service_unavailable` rather than
+`service_timeout`, as the design's table says. The design note records the
+first of these as an honest limit: against a conforming service a call-time
+`service_unauthorized` cannot arise, because a tool a credential may not use
+is not listed, is therefore not in the frozen surface, and is refused by WFC
+first. That is the separation of SC-14's layers working, not a gap in the
+tests.
+
+[[facts]]
+=== The six facts, and what the bridge deliberately does not know
+
+`facts()` carries declared availability (name, endpoint host and port,
+declared tools), the WFC-side authorization (the exposed tools and the surface
+digest), the probe outcome at which the two meet reality, the actual
+invocation (the call count, zero included), the failed invocations (counts by
+class, including every class that did not occur) and the loss fact
+("observed" with its basis -- which call, which class, whether the session was
+dropped -- or "not observed", with `later_success_after_loss` beside it).
+*Required availability is absent*, correctly: it is the Commission's start
+precondition, owned by the later slice's dispatch, and the string `required`
+occurs nowhere in the record. Nothing in the module derives anything from a
+call count (GM-R15).
+
+Verified here: a service delivered and never called records zero calls, every
+class zero and "loss not observed"; four calls of four different classes that
+say nothing about availability record no loss; a dropped session records the
+loss with its basis and `later_success_after_loss` false; a dropped session
+followed by a call that succeeded from a new session keeps the loss recorded
+and sets `later_success_after_loss` true, with two `upstream` lines and
+`sessions` 2. The two trackers behind this (`_dropped` and `_trailing`) are
+not redundant: a dropped session is a loss whatever follows, while trailing
+availability failures stop being one as soon as a call succeeds -- which is
+exactly what the design says and what the mutation "every failed call treated
+as a loss" proved to be tested.
+
+[[log]]
+=== Log before answer, fail closed
+
+Each call -- answered, refused by WFC, or failed upstream -- has its `call`
+line in the file before the answer is returned; checked by reading the file
+after each of five calls of different kinds, and by the mutation above. The
+line holds the digest of the answer and of the arguments, never their text; the
+arguments appear in clear only where the per-service setting asks for it, and
+the answer text of a bridged tool never appears at all. A write that fails
+marks the log unavailable for good: the call that could not be recorded is
+refused with `log_unavailable`, every later call is refused the same way,
+nothing further is written, and `log_available` reports it.
+
+One deliberate exception is the existing shape, not a gap: after the per-Hop
+budget is spent, one `budget_exhausted` line is written and the later refusals
+are counted in `refused_after_budget` instead of each getting a line. That is
+MD-13 and `git_read_server.py:500-507` byte for byte in behaviour, which is
+what the design means by "the existing codes of the sidecars, unchanged in
+meaning", and the stop record names the difference between `calls` and the sum
+of `calls_by_class` so that an operator can reconcile the two.
+
+[[limits]]
+=== The limits, against a service that did what it was asked
+
+The published figures are one frozen dataclass with no configuration
+interface, as MD-13 has it, and the one declarable value (the per-call time)
+is refused above `call_seconds_maximum` and at zero. Verified against the
+reference server: an answer of exactly 32,000 characters passes and one
+character more becomes `output_truncated` with a refusal inside the 4,000
+character error bound; the same with astral characters, so the counting unit
+is the UTF-16 code unit on both sides; a megabyte answer is stopped by the
+response-body hard stop before anything is parsed; a request above 64 KiB is
+`invalid_arguments`; both per-Hop budgets refuse further calls; an oversized
+tool surface is `service_incompatible` at the probe. In every case the service
+behaved correctly and WFC's bound was the only thing that acted, which is what
+"independent of the service" means.
+
+[[credential]]
+=== The credential, with a token this review planted itself
+
+A credential of this review's own choosing was planted as the reference
+server's read token and the whole bridge exercised with it -- probe, six calls
+of different classes, a dropped session, a stop record, the client directly,
+an oversized body, and an unreachable endpoint. It then appeared in none of:
+the call log (with `log_arguments` on), every answer and refusal the agent
+would see, every `repr` and `str` of the credential, the bridge, its
+declaration, its surface, its `vars()`, the client's `vars()`, every
+`UpstreamFailure` raised, the service's own audit record, or anything written
+to standard output or standard error. `Bearer` occurs nowhere in the log.
+
+Two properties make this hold *independently of the service's behaviour*, and
+both were checked in the source: the credential is a plain object with
+`__slots__` and a withholding `__repr__`/`__str__`, so no dataclass field, no
+traceback and no diagnostic can carry it; and no part of a response body is
+ever copied into an exception, a diagnostic or a logged line -- a failure's
+detail is composed from the client's own words, the method name and the HTTP
+status alone. A refusal's body is never even parsed, because only a 2xx is
+read as a message. The token travels only as the authorization header to the
+declared endpoint; redirects are not followed (a 3xx is `service_incompatible`),
+and `https` uses the platform's default verification.
+
+[[generic]]
+=== Nothing service-specific, and nothing reachable
+
+GM-R14 is checked in the candidate from two sides -- a source guard over
+*names* (string constants, identifiers, attributes, keywords) rather than
+prose, and a behavioural case that two tools whose answers differ in every way
+a service could make them differ take the same path and produce the same shape
+of line. Reading both modules confirms it: every tool is a name in an
+operator's allow-list, every answer is text to bound and record, every reason
+code of the service is passed through and recorded beside the class, and there
+is no registry, plugin type or generic service layer.
+
+Inertness: no module of `src/workflow_coordinator` imports either new module
+(checked independently of the candidate's guard, over the whole tree), and no
+launch profile, adapter, operator, plan or envelope names them; the only
+mentions under `.wfc/` are this Commission's own governance records of its
+authorized scope, written by the commissioning commit `1586a876` and not by
+the candidate. The new architecture guard pins both the import boundary (the client
+imports only `mcp_sidecar_common`; the core only the client and
+`mcp_sidecar_common`) and the inertness for whoever touches the package next.
+The new modules also satisfy the package-wide rules the architecture suite
+already enforces: relative imports only, no `sys.path`, no `__file__`.
+
+[[scope]]
+=== Scope
+
+Nothing outside the slice's scope was changed: no adapter, operator, `.wfc`
+configuration, Consumer Config, plan, envelope or skill; no other source file;
+no existing test (the one existing test file touched gains an additive guard
+and loses nothing); no contract text -- its proposals are listed as proposals
+in the design note; the reference server and `mcp_sidecar_common` are used as
+they are. The four changes outside this slice's scope that the Commission
+found and could not make are *reported* in the design note rather than made,
+as the backlog's upkeep rule asks. The documentation changes are dated
+additions that leave every earlier sentence standing and say in place why it
+was true when written; the slice's row in the plan claims implementation
+"subject to that Run's independent review and the maintainer's acceptance" and
+claims no acceptance. The committed files hold no credential beyond the
+reference server's declared test tokens and no absolute home-directory path.
+Offline throughout: every address used by the two test modules and by this
+review's own probes is `127.0.0.1`.
+
+[[simplicity]]
+=== Simplicity, proportion and what a later slice inherits
+
+1,657 lines of product for a bridge core is a lot, and the review looked for
+the parts that could go. Most of it does not come off: the four upstream
+classes, the status reading that never trusts a body, two answer forms, the
+session and protocol headers, the bounds in one typed place, the frozen and
+digested surface, the ten classes with their fact assignment, the call-log
+line before every answer and the facts of the stop record are each required by
+a named rule of the contract, the design or the security record, and each is
+exercised by a test that bites. The division between the two modules is the
+right one -- the client says only what the transport and the service say, the
+core decides -- and it is what makes the client replaceable if C2 is ever
+wanted. Reuse rather than reimplementation is real: the transport framing, the
+text bounds and the call log are `mcp_sidecar_common`'s, and the call path is
+recognizably `git_read_server._call_tool`'s shape with another backend, which
+is what a maintainer of the two existing sidecars will expect to find.
+
+Two parts are optional and were weighed. The reconnect after an observed loss
+(`_reopen`, `sessions_per_invocation` and the state behind it) is the one
+place where the slice added a small state machine; the plan explicitly leaves
+the choice to the bridge core (R5), the reasoning in the design note is sound
+-- without it "a loss with no later success" would be true by construction and
+the three situations GM-Q-1 R3 separates would collapse -- and the behaviour
+is tested, including the refusal to adopt a surface that changed in the new
+session. It is therefore accepted, with O-7 and O-8 recorded. `ping` has no
+caller (O-2). Nothing else looked like mechanism without a question behind it,
+and no safeguard duplicates another.
+
+[[observations]]
+== Non-blocking observations
+
+None of these is a violation of an acceptance criterion, and none asks for a
+change in this slice; they are recorded for the maintainer and for whoever
+touches the bridge next.
+
+*O-1 -- two line figures in the design note are slightly wrong.* Its table
+says the client is "639 lines" and the core "990 lines"; at `490d1d16` the
+files have 644 and 1,013. The statements derived from them ("about 390 are
+code", "about 620 lines of the 1,010", "about twelve times" the spike's 32)
+are approximations and stay true; only the two precise figures are off, and
+they are the kind of number that invites a later reader to recount.
+
+*O-2 -- `ping` has no caller in the product.* The profile names the method
+(SC-3) and the design decided against any closing contact (GM-Q-3), so the
+core never calls it; it exists, is exercised by a test, and is recorded as an
+uncertainty in the design note with the recommendation that GM-S4 may use it
+for a liveness check at dispatch. Recorded here only so that the decision to
+keep an unexercised affordance in *product* code is a visible one: either
+GM-S4 uses it or it can go.
+
+*O-3 -- the two failure channels are not classified alike.* A refusal that
+arrives as a tool error is `service_error` (the service's statement, passed
+through); the same refusal delivered through the JSON-RPC error channel is
+`service_incompatible` ("the service does not answer within the agreed
+profile"). SC-24 reserves protocol errors for protocol faults, so a conforming
+service never puts the reviewer in that position, and part B's one observed
+case (an unknown tool answered as a tool error) cannot arise behind a frozen
+surface. Nothing follows for this slice; GM-L will meet a real service and may
+want the asymmetry stated in the contract.
+
+*O-4 -- a connect timeout during a call is `service_timeout`.* The design's
+table lists "connect or start timeout" under `service_unavailable`, while the
+client maps a timeout by the phase it is in, so a call whose connect does not
+complete within the per-call time is reported as `service_timeout`. The
+contract's own table says only "start timeout", so the client follows the
+contract; and because both classes are availability classes with the same
+fact, the same loss evidence and the same consequence, nothing is affected.
+Noted because the design's wording and the implementation differ in letter.
+
+*O-5 -- the response-body hard stop leaves the service writing into a closed
+connection.* Observed in this Hop: the oversized-body case makes the reference
+server's own thread raise `BrokenPipeError`, whose traceback `socketserver`
+prints. That is the correct consequence of a hard stop -- the bridge stops
+reading and closes -- and the noise belongs to the service's side, not to
+WFC's records. Worth knowing for GM-L, where a real service will log it as a
+client disconnect, and for anyone reading the suite's stderr.
+
+*O-6 -- the security record's dated notes are now out of chronological
+order.* The new note of 2026-12-19 sits in the `Status` line *before* the
+earlier note of 2026-12-18, so the line reads 2026-12-19, then 2026-12-16,
+then 2026-12-18. Each note is dated and each is correct in content; the
+placement follows the sentence it corrects rather than the clock. Editorial
+only.
+
+*O-7 -- two figures of this slice rest on nothing observed.* The bound of four
+sessions per invocation and the response-body multiple of eight are this
+slice's own, and the design note records both as uncertainties with
+recommendations (revisit the first with GM-L; keep the second a multiple so
+the two bounds cannot drift apart). This review agrees with both
+recommendations and names them here so they are not lost: the first is the one
+figure a live Hop could contradict.
+
+*O-8 -- the credential guarantee stops where content inspection would begin.*
+A service that broke SC-13 and echoed the bearer token inside a tool result
+would have that text passed to the agent, because the bridge passes answer
+text through and inspects no content -- which the security record's "not
+authorized here" line requires of it. WFC's own records stay clean in that
+case, which is what MS-2 asks for and what the tests verify. Stated so the
+guarantee is not overread: the service's promise not to echo is a service-side
+rule, and the live qualification is where it is observed.
+
+[[evidence]]
+== Evidence of this Hop
+
+* Coordinator-executed trusted evidence at `490d1d16`: `make lint` pass,
+  `make docs-render` pass, `make test` pass. These are the decisive evidence;
+  this Hop's shell has neither `pytest` nor `ruff`.
+* Agent-side independent checks, standard library only, scratch code removed
+  again and nothing in the working tree changed by them: both new test modules
+  through a fixture-resolving runner (82 passes, 0 skips) and three
+  repetitions (246 passes, 0 failures) (<<suite>>); the eleven run-time
+  mutations of <<mutations>>; and a 49-check probe of this review's own, with
+  its own planted credential, covering the classification, the facts, the log,
+  the bounds, the frozen surface and the three cases this review added (a
+  call-time 403, an endpoint that is not the declared one, and a session
+  regained after a loss).
+* Reading: the two product modules line by line, the two test modules, the
+  architecture guard, the four documentation diffs, the slice and its
+  acceptance list, the design and contract sections the slice implements, the
+  GM-S0 and part B records, `mcp_sidecar_common.py`, `git_read_server.py` for
+  the precedents claimed, and the reference server's tools and fixture seams.
