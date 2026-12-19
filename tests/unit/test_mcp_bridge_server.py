@@ -387,7 +387,9 @@ def test_a_tool_outside_the_frozen_surface_is_refused_before_the_service_sees_it
     answer = client.call('references')
     assert answer['isError'] is True
     assert answer['content'][0]['text'].startswith(f'{mcp_bridge.TOOL_NOT_AUTHORIZED}:')
-    assert service.recorded_calls() == []
+    # The service's own audit record holds the probe's ``initialize`` and no
+    # call at all: WFC refused this one, so the service never saw it.
+    assert [entry for entry in service.recorded_calls() if entry['event'] == 'call'] == []
     assert harness.stop() == 0
     [call] = harness.lines('call')
     assert call['outcome'] == mcp_bridge.TOOL_NOT_AUTHORIZED

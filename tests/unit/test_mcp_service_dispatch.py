@@ -192,8 +192,12 @@ def test_a_claude_launch_puts_the_wfc_endpoints_first_and_the_services_after_the
     tools = allowed.partition('=')[2].split(',')
     assert [name for name in tools if name.startswith('mcp__wfc_git__')]
     assert tools[-4:] == [*TOOL_NAMES, 'mcp__second__fixed_text', 'mcp__second__echo']
+    # Every endpoint is one entry of the one shared file. Its *key* order is
+    # not the registration order: `persistence.atomic_write_json` writes every
+    # Coordinator-owned JSON file with sorted keys, so the order the provider
+    # is given is the one pinned above, on the command line.
     servers = json.loads((tmp_path / 'channel' / WFC_MCP_CONFIG).read_text())['mcpServers']
-    assert list(servers) == ['wfc_git', SERVICE, 'second']
+    assert sorted(servers) == sorted(['wfc_git', SERVICE, 'second'])
 
 
 def _codex_block(server: str, relay: str, tools, startup: int, call: int) -> list[str]:

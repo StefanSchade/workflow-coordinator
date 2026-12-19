@@ -18,6 +18,7 @@ behaviour is ``test_mcp_service_dispatch.py``; the real process is
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -142,7 +143,8 @@ def setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
         def __init__(self, adapter, **kwargs):
             self.adapter = adapter
-            self.entry = SimpleNamespace(kwargs=kwargs, probed=[], wrapped=[], executed=[])
+            self.entry = SimpleNamespace(kwargs=kwargs, probed=[], wrapped=[], executed=[],
+                                         abandoned=0)
             scopes.append(self.entry)
 
         def probe(self, *, invocation_id: str, hop_id: str) -> McpServiceDispatch:
@@ -158,6 +160,12 @@ def setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         def execute(self, request):
             self.entry.executed.append(request.invocation.invocation_id)
             return self.adapter.execute(request)
+
+        def abandon(self):
+            # The frame closes the window between the probe and the provider
+            # call on every path; the real scope stops a process the provider
+            # was never given, and does nothing once it was.
+            self.entry.abandoned += 1
 
     monkeypatch.setattr(operator, "_execution_adapter", build)
     monkeypatch.setattr(operator, "_McpBridgeScope", RecordingScope)
@@ -213,6 +221,8 @@ def test_under_bubblewrap_the_authorized_phase_is_probed_wrapped_and_registered(
     channel = outcome.run_root / "provider-channel" / worker["invocation_id"]
     assert scope.probed == [(worker["invocation_id"], "H001")]
     assert scope.executed == [worker["invocation_id"]]
+    # The probe-to-provider window is closed once, after the dispatch.
+    assert scope.abandoned == 1
     assert scope.kwargs["phase"] == "prepare" and scope.kwargs["adapter_kind"] == "claude_cli"
     assert scope.kwargs["channel"] == channel and scope.kwargs["run_root"] == outcome.run_root
     assert scope.kwargs["association"] == outcome.association
@@ -233,13 +243,19 @@ def test_the_requirement_never_reaches_the_prompt(setup):
     """GM-R15: the Commission's required availability is recorded for the
     operator -- the plan display and the call log's ``start`` line -- and is
     never shown to the agent. Nothing of the key or of the word is in any
-    prompt line that mentions the service."""
+    prompt line that mentions the service.
+
+    The service is looked for as a *name* -- the contract's own prose says
+    "evidence references", and the operator's service names are not read out
+    of English words."""
+    named = re.compile(rf"\b{re.escape(SERVICE)}\b")
     outcome = _run(setup, boundary="bubblewrap", services=(_declaration(),), required=(SERVICE,))
     assert outcome.final.status is RunStatus.COMPLETED
     for entry in setup.log:
-        service_lines = [line for line in entry["prompt"].splitlines() if SERVICE in line]
+        service_lines = [line for line in entry["prompt"].splitlines() if named.search(line)]
         assert service_lines == ([CONTEXT_LINE] if entry["mcp_services"] else [])
         assert "required_service_availability" not in entry["prompt"]
+        assert CREDENTIAL not in entry["prompt"]
 
 
 @pytest.mark.parametrize(("boundary", "services"), [

@@ -1399,10 +1399,18 @@ def read_mcp_credential_token(variable: str, path: Path) -> str:
         raise McpBridgeSetupError(
             f"mcp_bridge: {MCP_CREDENTIAL_FILE_REFUSED}: {variable} names a file that is not UTF-8 text"
         ) from None
-    try:
-        mcp_bridge.Credential(token)
-    except ValueError:
-        # The complaint names no part of the value.
+    # One token and nothing else. `Credential` refuses an empty, a padded and
+    # a non-printable value; a file with an inner space or tab holds more than
+    # one token, which that check does not see -- a space is printable -- and
+    # which no authorization header can carry. The complaint names no part of
+    # the value either way.
+    one_token = token.split() == [token]
+    if one_token:
+        try:
+            mcp_bridge.Credential(token)
+        except ValueError:
+            one_token = False
+    if not one_token:
         raise McpBridgeSetupError(
             f"mcp_bridge: {MCP_CREDENTIAL_FILE_REFUSED}: {variable} names a file whose content is not one "
             "printable token") from None
@@ -1846,7 +1854,7 @@ class _McpBridgeScope(_SidecarScope):
                    if classes else "")
                 + f", loss {facts.get('loss')}"
             )
-            diagnostics.extend(self._service_diagnostics(service.name, facts, required=required))
+            diagnostics.extend(mcp_service_diagnostics(service.name, facts, required=required))
             services.append(entry)
         record = {
             "kind": "stop", **mcp_bridge.log_identity(grant), "stopped": stopped, "exit_status": status,
@@ -1855,42 +1863,6 @@ class _McpBridgeScope(_SidecarScope):
             "services": services, "diagnostics": [name for name, _ in _named(diagnostics)],
         }
         return record, (*lines, *diagnostics)
-
-    @staticmethod
-    def _service_diagnostics(
-        name: str, facts: Mapping[str, object], *, required: bool,
-    ) -> list[str]:
-        """The named diagnostics of one service, derived from its recorded
-        facts alone (GM-Q-1 R3; never a stop, and never from what the agent
-        says).
-
-        ``service_calls_failed``: a *required* service whose calls of the
-        availability kind failed with no later success. ``service_lost``: a
-        service that became unusable after a successful start, observed by the
-        bridge's own contact with it, for optional and required alike. A
-        delivered service the agent never called, and a service whose failed
-        calls say nothing about availability, carry neither.
-        """
-
-        classes = facts.get("calls_by_class") or {}
-        availability = sum(
-            int(classes.get(code, 0) or 0) for code in sorted(mcp_bridge.AVAILABILITY_CLASSES))
-        observed = facts.get("loss") == "observed"
-        later_success = bool(facts.get("later_success_after_loss"))
-        basis = facts.get("loss_basis") or {}
-        diagnostics: list[str] = []
-        if required and availability and observed and not later_success:
-            diagnostics.append(
-                f"{mcp_bridge.SERVICE_CALLS_FAILED}: {availability} call(s) of the required service {name} "
-                "failed for availability with no later success; the Hop was not stopped and the result is "
-                "for the reviewing phase to judge")
-        if observed:
-            diagnostics.append(
-                f"{mcp_bridge.SERVICE_LOST}: the service {name} became unusable during this Hop "
-                f"(call {basis.get('sequence')}, {basis.get('code')}, session dropped: "
-                f"{str(bool(basis.get('session_dropped'))).lower()}); a later call succeeded: "
-                f"{str(later_success).lower()}")
-        return diagnostics
 
     # ---- the port ----
 
@@ -1953,6 +1925,46 @@ class _McpBridgeScope(_SidecarScope):
                          "before trusted evidence",
             )
         return outcome
+
+
+def mcp_service_diagnostics(
+    name: str, facts: Mapping[str, object], *, required: bool,
+) -> list[str]:
+    """The named diagnostics of one bridged service, derived from its recorded
+    facts alone (GM-Q-1 R3; never a stop, and never from what the agent says).
+
+    ``service_calls_failed``: a *required* service whose calls of the
+    availability kind failed with no later success. ``service_lost``: a
+    service that became unusable after a successful start, observed by the
+    bridge's own contact with it, for optional and required alike. A delivered
+    service the agent never called, and a service whose failed calls say
+    nothing about availability, carry neither.
+
+    Module level, not a member of `_McpBridgeScope`: the scope derives them
+    for the Hop it ran, and `prior_mcp_service_lines` derives them again for
+    an *earlier* Hop's records, without a scope and with no process of its
+    own.
+    """
+
+    classes = facts.get("calls_by_class") or {}
+    availability = sum(
+        int(classes.get(code, 0) or 0) for code in sorted(mcp_bridge.AVAILABILITY_CLASSES))
+    observed = facts.get("loss") == "observed"
+    later_success = bool(facts.get("later_success_after_loss"))
+    basis = facts.get("loss_basis") or {}
+    diagnostics: list[str] = []
+    if required and availability and observed and not later_success:
+        diagnostics.append(
+            f"{mcp_bridge.SERVICE_CALLS_FAILED}: {availability} call(s) of the required service {name} "
+            "failed for availability with no later success; the Hop was not stopped and the result is "
+            "for the reviewing phase to judge")
+    if observed:
+        diagnostics.append(
+            f"{mcp_bridge.SERVICE_LOST}: the service {name} became unusable during this Hop "
+            f"(call {basis.get('sequence')}, {basis.get('code')}, session dropped: "
+            f"{str(bool(basis.get('session_dropped'))).lower()}); a later call succeeded: "
+            f"{str(later_success).lower()}")
+    return diagnostics
 
 
 def _with_abandoned_bridge(scope: '_McpBridgeScope | None', call: Callable[[], object]):
@@ -2050,7 +2062,7 @@ def prior_mcp_service_lines(run_root: Path, *, current_hop: str) -> list[str]:
         line += f"|loss={record.get('loss')}"
         required = requirements.get((hop, service)) == "required"
         names = [name for name, _ in _named(
-            _McpBridgeScope._service_diagnostics(service, record, required=required))]
+            mcp_service_diagnostics(service, record, required=required))]
         if names:
             line += "|diagnostics=" + ",".join(names)
         lines.append(line)

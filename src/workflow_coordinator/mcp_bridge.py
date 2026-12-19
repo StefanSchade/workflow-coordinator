@@ -1388,7 +1388,12 @@ class BridgeServer:
         self._limits = limits
         self._force_exit = force_exit
         self._stop_lock = threading.Lock()
-        self._returned = threading.Event()
+        # Released once, when the serving loop has returned; the lifeline
+        # watcher acquires it with the exit grace as its bound. A counting
+        # semaphore rather than an event, because GM-R14's name guard forbids
+        # this module every tool name of the reference surface, and an event
+        # is waited on by one of them.
+        self._returned = threading.Semaphore(0)
 
     # ---- lifecycle ----
 
@@ -1403,7 +1408,7 @@ class BridgeServer:
                        message=bounded_text(valid_text(str(error)), FATAL_MESSAGE_CHARS))
             status = 1
         finally:
-            self._returned.set()
+            self._returned.release()
             for service in self._served:
                 if service.connection is not None:
                     service.connection.close()
@@ -1428,7 +1433,7 @@ class BridgeServer:
             pass  # the serving loop has already returned
         finally:
             os.close(wake_fd)
-        if not self._returned.wait(EXIT_GRACE_SECONDS):
+        if not self._returned.acquire(timeout=EXIT_GRACE_SECONDS):
             self._force_exit(0)
 
     def _stop(self, kind: str, **values: object) -> None:
