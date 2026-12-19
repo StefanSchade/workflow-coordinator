@@ -32,9 +32,11 @@ Process interface (the seam to CX4b), as the Git read sidecar's:
   after it.
 
 The transport and MCP framing are imported from `git_read_server` as they
-are (G-2 adds only name parameters there). The server class, the tool
-schemas, the start record and the endpoint are parallel concrete code, not a
-shared sidecar layer (CS-MD-7).
+are (G-2 adds only name parameters there; since GM-S1 that module re-exports
+them from `mcp_sidecar_common`, where they now live). The server class, the
+tool schemas and the start record are parallel concrete code, not a shared
+sidecar layer (CS-MD-7); the endpoint states this sidecar's own facts in the
+one shape the adapters register (`mcp_sidecar_common.SidecarEndpoint`).
 """
 
 from __future__ import annotations
@@ -54,9 +56,9 @@ from . import git_read, git_read_server, retrieval
 from .git_read_server import (
     CLIENT_TEXT_CHARS, EXIT_GRACE_SECONDS, FATAL_MESSAGE_CHARS, INVALID_PARAMS, INVALID_REQUEST,
     LATEST_PROTOCOL_VERSION, LOG_LOCK_WAIT_SECONDS, LOG_UNAVAILABLE, MAX_CONNECTIONS, METHOD_NOT_FOUND,
-    NOT_INITIALIZED, PROTOCOL_VERSIONS, READY_LINE, RELAY_INTERPRETER, CallLog, ChannelSocket, FrameTooLong,
-    Incoming, StartLineError, bounded_text, decode_message, encode_line, error_response, read_start_line,
-    response, take_line, valid_text,
+    NOT_INITIALIZED, PROTOCOL_VERSIONS, READY_LINE, CallLog, ChannelSocket, FrameTooLong, Incoming,
+    SidecarEndpoint, StartLineError, bounded_text, decode_message, encode_line, error_response,
+    read_start_line, response, take_line, valid_text,
 )
 from .implementation_identity import VERSION
 
@@ -70,6 +72,9 @@ RELAY_NAME = 'retrieval-relay.py'
 SERVER_NAME = 'wfc_retrieval'
 RELAY_SOURCE = git_read_server.relay_source(SOCKET_NAME)
 """The Git read sidecar's relay, connecting to `SOCKET_NAME` (G-2)."""
+RELAY_INTERPRETER = git_read_server.RELAY_INTERPRETER
+"""The system interpreter that runs the relay, the Git read sidecar's; named
+here as well because this module's callers read it from here."""
 
 _RECEIVE_BYTES = 65536
 
@@ -103,11 +108,14 @@ before the provider starts, so it does not count against it."""
 
 
 @dataclass(frozen=True)
-class RetrievalEndpoint:
+class RetrievalEndpoint(SidecarEndpoint):
     """What a provider adapter needs to register this invocation's retrieval
     sidecar: the server name, the relay command, the tools the provider
     allows and the provider-side timeouts. Set by the dispatch frame for a
-    phase where retrieval is active only (CX4b)."""
+    phase where retrieval is active only (CX4b).
+
+    The shape is `mcp_sidecar_common.SidecarEndpoint`; this sidecar's own
+    facts are these defaults and its own relay."""
 
     channel: str
     server: str = SERVER_NAME
@@ -115,18 +123,7 @@ class RetrievalEndpoint:
     timeout_seconds: int = PROVIDER_CALL_TIMEOUT_SECONDS
     startup_timeout_seconds: int = PROVIDER_STARTUP_TIMEOUT_SECONDS
 
-    @property
-    def command(self) -> str:
-        return RELAY_INTERPRETER
-
-    @property
-    def args(self) -> tuple[str, ...]:
-        return tuple(relay_argv(self.channel)[1:])
-
-    def tool_names(self) -> tuple[str, ...]:
-        """The provider-side tool names (``mcp__<server>__<tool>``), the
-        allow-list of Claude; a second gate, never the enforcement."""
-        return tuple(f'mcp__{self.server}__{tool}' for tool in self.tools)
+    relay_name = RELAY_NAME
 
 
 # == The retrieval service ====================================================

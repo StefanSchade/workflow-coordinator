@@ -28,6 +28,7 @@ from .adapter import (
 )
 from .execution_boundary import EXTERNAL_SCRATCH_DESTINATION
 from .git_read_server import GitReadEndpoint
+from .mcp_sidecar_common import SidecarEndpoint
 from .retrieval_server import RetrievalEndpoint
 from .execution_launcher import (
     BUBBLEWRAP,
@@ -541,10 +542,10 @@ class CodexCliAdapter:
     def __post_init__(self) -> None:
         if self.development is not None and not isinstance(self.development, DevelopmentPlan):
             raise ValueError("Codex CLI development must be a resolved DevelopmentPlan")
-        if self.git_read is not None and not isinstance(self.git_read, GitReadEndpoint):
-            raise ValueError("Codex CLI git_read must be a GitReadEndpoint")
-        if self.retrieval is not None and not isinstance(self.retrieval, RetrievalEndpoint):
-            raise ValueError("Codex CLI retrieval must be a RetrievalEndpoint")
+        for name, endpoint, kind in (("git_read", self.git_read, GitReadEndpoint),
+                                     ("retrieval", self.retrieval, RetrievalEndpoint)):
+            if endpoint is not None and not isinstance(endpoint, kind):
+                raise ValueError(f"Codex CLI {name} must be a {kind.__name__}")
         for name, value in (
             ("model", self.model),
             ("reasoning_effort", self.reasoning_effort),
@@ -566,46 +567,25 @@ class CodexCliAdapter:
             self.executable, "--ask-for-approval", "never", "exec", "--ephemeral", "--json",
             "--color", "never", "--sandbox", native_sandbox(mode), "--model", self.model,
             "-c", f'model_reasoning_effort="{self.reasoning_effort}"',
-            "-c", "sandbox_workspace_write.network_access=true", *self.git_read_arguments(),
-            *self.retrieval_arguments(),
+            "-c", "sandbox_workspace_write.network_access=true", *self.mcp_arguments(),
             "--cd", str(request.repository.resolve()),
             "--output-schema", str(schema), "--output-last-message", str(result), "-",
         )
 
-    def git_read_arguments(self) -> tuple[str, ...]:
-        """The ``-c mcp_servers.<server>.*`` registration of the Git read
-        endpoint, empty without one: the relay as the stdio server, exactly
-        the active tools, ``required=true`` so a server that cannot start
-        fails ``codex exec`` before the model runs (observed in OP-4a), and
-        both provider timeouts. Values are TOML (`_toml_string`)."""
-        endpoint = self.git_read
-        if endpoint is None:
-            return ()
-        prefix = f"mcp_servers.{endpoint.server}"
-        settings = (
-            ("command", _toml_string(endpoint.command)),
-            ("args", _toml_array(endpoint.args)),
-            ("enabled_tools", _toml_array(endpoint.tools)),
-            ("required", "true"),
-            ("startup_timeout_sec", str(endpoint.timeout_seconds)),
-            ("tool_timeout_sec", str(endpoint.timeout_seconds)),
-        )
-        arguments: list[str] = []
-        for key, value in settings:
-            arguments += ["-c", f"{prefix}.{key}={value}"]
-        return tuple(arguments)
+    @property
+    def endpoints(self) -> tuple[SidecarEndpoint, ...]:
+        """The WFC MCP endpoints this invocation holds, Git read first: the
+        sequence the registration is written for, once (GM-S1). Empty without
+        one, and then the launch is as before."""
+        return tuple(endpoint for endpoint in (self.git_read, self.retrieval) if endpoint is not None)
 
-    def retrieval_arguments(self) -> tuple[str, ...]:
-        """The ``-c mcp_servers.<server>.*`` registration of the retrieval
-        endpoint, empty without one, in the Git read block's shape: the relay
-        as the stdio server, exactly the six tools, ``required=true`` (a
-        server that cannot start fails ``codex exec`` before the model), the
-        startup timeout (the snapshot is built before the provider starts, so
-        it does not count against it) and the per-call timeout above the
-        sidecar's 30 s compute bound. Values are TOML (`_toml_string`)."""
-        endpoint = self.retrieval
-        if endpoint is None:
-            return ()
+    @staticmethod
+    def _server_arguments(endpoint: SidecarEndpoint) -> tuple[str, ...]:
+        """The ``-c mcp_servers.<server>.*`` registration of one endpoint: the
+        relay as the stdio server, exactly the active tools, ``required=true``
+        so a server that cannot start fails ``codex exec`` before the model
+        runs (observed in OP-4a), and both provider timeouts. Values are TOML
+        (`_toml_string`)."""
         prefix = f"mcp_servers.{endpoint.server}"
         settings = (
             ("command", _toml_string(endpoint.command)),
@@ -619,6 +599,26 @@ class CodexCliAdapter:
         for key, value in settings:
             arguments += ["-c", f"{prefix}.{key}={value}"]
         return tuple(arguments)
+
+    def mcp_arguments(self) -> tuple[str, ...]:
+        """The registration blocks of the endpoints this invocation holds, in
+        their order: the Git read block unchanged and the retrieval block
+        after it (CS-MD-10). Empty without an endpoint."""
+        return tuple(item for endpoint in self.endpoints for item in self._server_arguments(endpoint))
+
+    def git_read_arguments(self) -> tuple[str, ...]:
+        """The Git read endpoint's registration, empty without one. Its
+        startup timeout is its per-call timeout: the sidecar listens before
+        the provider starts."""
+        return () if self.git_read is None else self._server_arguments(self.git_read)
+
+    def retrieval_arguments(self) -> tuple[str, ...]:
+        """The retrieval endpoint's registration, empty without one, in the
+        Git read block's shape: exactly the six tools, the startup timeout
+        (the snapshot is built before the provider starts, so it does not
+        count against it) and the per-call timeout above the sidecar's 30 s
+        compute bound."""
+        return () if self.retrieval is None else self._server_arguments(self.retrieval)
 
     def execute(self, request: AgentExecutionRequest) -> AgentExecutionOutcome:
         if request.result_contract != ROUTING_RESULT_ENVELOPE_CONTRACT:
