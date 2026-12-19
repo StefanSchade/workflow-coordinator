@@ -1953,7 +1953,7 @@ def mcp_service_diagnostics(
     later_success = bool(facts.get("later_success_after_loss"))
     basis = facts.get("loss_basis") or {}
     diagnostics: list[str] = []
-    if required and availability and observed and not later_success:
+    if required and availability and facts.get("availability_failure_unrecovered") is True:
         diagnostics.append(
             f"{mcp_bridge.SERVICE_CALLS_FAILED}: {availability} call(s) of the required service {name} "
             "failed for availability with no later success; the Hop was not stopped and the result is "

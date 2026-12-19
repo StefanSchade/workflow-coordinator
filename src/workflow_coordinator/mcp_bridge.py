@@ -1044,6 +1044,12 @@ class ServiceBridge:
             'loss': 'observed' if loss is not None else 'not observed',
             'loss_basis': dict(loss) if loss is not None else None,
             'later_success_after_loss': later_success,
+            # GM-Q-1 R3's second situation, kept apart from the loss above: a
+            # call of the availability kind failed and no call succeeded
+            # after it. `_trailing` is set by such a failure and cleared by
+            # the next success, so it is that condition exactly, whichever
+            # basis the loss record reports.
+            'availability_failure_unrecovered': self._trailing is not None,
         }
 
     def stop(self) -> dict[str, Any]:

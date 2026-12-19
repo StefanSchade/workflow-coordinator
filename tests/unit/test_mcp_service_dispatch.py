@@ -376,7 +376,8 @@ def build_scope(root: Path, *, outcomes, declared=None, required=(), environ=Non
 
 def _service_facts(name: str = SERVICE, **changes) -> dict:
     facts = {'service': name, 'calls': 0, 'calls_by_class': {'ok': 0}, 'loss': 'not observed',
-             'loss_basis': None, 'later_success_after_loss': None, 'probe_outcome': 'available'}
+             'loss_basis': None, 'later_success_after_loss': None,
+             'availability_failure_unrecovered': False, 'probe_outcome': 'available'}
     facts.update(changes)
     return facts
 
@@ -541,7 +542,7 @@ def test_a_loss_is_recorded_with_its_basis_and_diagnosed_for_either_requirement(
     facts = _service_facts(
         calls=3, calls_by_class={'ok': 1, 'service_unavailable': 2}, loss='observed',
         loss_basis={'sequence': 3, 'code': 'service_unavailable', 'session_dropped': False},
-        later_success_after_loss=False)
+        later_success_after_loss=False, availability_failure_unrecovered=True)
     scope, outcome = _run_hop(tmp_path, required=(SERVICE,) if required else (), facts=(facts,))
     named = [line.split(':', 1)[0] for line in outcome.diagnostics
              if line.startswith((mcp_bridge.SERVICE_CALLS_FAILED, mcp_bridge.SERVICE_LOST))]
@@ -565,6 +566,25 @@ def test_a_loss_with_a_later_success_is_recorded_without_the_calls_failed_diagno
              if line.startswith((mcp_bridge.SERVICE_CALLS_FAILED, mcp_bridge.SERVICE_LOST))]
     assert named == [mcp_bridge.SERVICE_LOST]
     assert any('a later call succeeded: true' in line for line in outcome.diagnostics)
+
+
+def test_calls_failed_after_a_recovered_drop_are_diagnosed_apart_from_the_loss(tmp_path):
+    """The three situations stay apart (GM-Q-1 R3): the loss basis is an early
+    session drop that recovered, so a later success stands against *that*
+    basis, and availability failures that followed the last success still carry
+    the calls-failed diagnostic for a required service."""
+    facts = _service_facts(
+        calls=4, calls_by_class={'ok': 1, 'service_unavailable': 1, 'service_timeout': 2},
+        loss='observed',
+        loss_basis={'sequence': 1, 'code': 'service_unavailable', 'session_dropped': True},
+        later_success_after_loss=True, availability_failure_unrecovered=True)
+    scope, outcome = _run_hop(tmp_path, required=(SERVICE,), facts=(facts,))
+    named = [line.split(':', 1)[0] for line in outcome.diagnostics
+             if line.startswith((mcp_bridge.SERVICE_CALLS_FAILED, mcp_bridge.SERVICE_LOST))]
+    assert named == [mcp_bridge.SERVICE_CALLS_FAILED, mcp_bridge.SERVICE_LOST]
+    [stop] = _lines(scope, 'stop')
+    assert stop['diagnostics'] == named
+    assert outcome.returncode == 0
 
 
 def test_a_delivered_service_whose_tools_the_provider_never_listed_ends_the_hop(tmp_path):
@@ -709,7 +729,7 @@ def test_the_facts_of_an_earlier_hop_are_projected_as_facts(tmp_path):
         {'kind': 'service_stop', 'run': 'R', 'hop': 'H001', 'invocation': 'I1', **_service_facts(
             calls=2, calls_by_class={'ok': 1, 'service_timeout': 1}, loss='observed',
             loss_basis={'sequence': 2, 'code': 'service_timeout', 'session_dropped': False},
-            later_success_after_loss=False)},
+            later_success_after_loss=False, availability_failure_unrecovered=True)},
     ]
     (run_root / operator.MCP_BRIDGE_LOG).write_text(
         ''.join(json.dumps(record) + '\n' for record in records), encoding='utf-8')

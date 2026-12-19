@@ -737,6 +737,71 @@ def test_a_session_regained_after_a_loss_keeps_the_loss_recorded(
     assert facts['calls_by_class'][OK] == 2
 
 
+def test_an_unrecovered_availability_failure_is_a_fact_apart_from_the_loss_basis(
+    service: ReferenceServerHandle, tmp_path: Path
+) -> None:
+    """GM-Q-1 R3 keeps "calls failed with no later success" apart from "service
+    lost". The loss record prefers a dropped session's basis, so after a drop
+    that recovered, ``later_success_after_loss`` is true even when availability
+    failures followed the last success; the bridge therefore states the second
+    situation as a fact of its own, and the derivation the operator owns reads
+    both from the bridge's own facts (GMS4B broad review, F-1)."""
+    from workflow_coordinator import operator as coordinator_operator
+
+    log = _Log(tmp_path / 'external-mcp.jsonl')
+    bridge = started(service, log)
+    bridge.call('drop_session', {'after_calls': 0})
+    assert code_of(bridge.call('fixed_text')) == SERVICE_UNAVAILABLE  # the drop
+    assert code_of(bridge.call('fixed_text')) is None  # reopened under SC-5
+    bridge.call('always_fail', {'http_status': 503})
+    assert code_of(bridge.call('fixed_text')) == SERVICE_UNAVAILABLE  # and down for good
+    facts = bridge.stop()
+    assert facts['loss_basis']['session_dropped'] is True
+    assert facts['later_success_after_loss'] is True
+    assert facts['availability_failure_unrecovered'] is True
+    recorded = log.lines('service_stop')[-1]
+    named = [
+        line.split(':', 1)[0]
+        for line in coordinator_operator.mcp_service_diagnostics('reference', recorded, required=True)
+    ]
+    assert named == [mcp_bridge.SERVICE_CALLS_FAILED, mcp_bridge.SERVICE_LOST]
+    # An optional service is a loss and never calls-failed.
+    assert [
+        line.split(':', 1)[0]
+        for line in coordinator_operator.mcp_service_diagnostics('reference', recorded, required=False)
+    ] == [mcp_bridge.SERVICE_LOST]
+
+
+def test_a_success_after_the_last_availability_failure_leaves_nothing_unrecovered(
+    service: ReferenceServerHandle, tmp_path: Path
+) -> None:
+    """The control of the test above: the drop recovered and nothing failed
+    afterwards, so the loss is recorded and no calls-failed fact stands."""
+    from workflow_coordinator import operator as coordinator_operator
+
+    log = _Log(tmp_path / 'external-mcp.jsonl')
+    bridge = started(service, log)
+    bridge.call('drop_session', {'after_calls': 0})
+    assert code_of(bridge.call('fixed_text')) == SERVICE_UNAVAILABLE
+    assert code_of(bridge.call('fixed_text')) is None
+    facts = bridge.stop()
+    assert facts['loss'] == 'observed'
+    assert facts['availability_failure_unrecovered'] is False
+    named = [
+        line.split(':', 1)[0]
+        for line in coordinator_operator.mcp_service_diagnostics(
+            'reference', log.lines('service_stop')[-1], required=True)
+    ]
+    assert named == [mcp_bridge.SERVICE_LOST]
+
+
+def test_a_service_never_called_has_no_unrecovered_availability_failure(
+    service: ReferenceServerHandle, tmp_path: Path
+) -> None:
+    bridge = started(service, _Log(tmp_path / 'external-mcp.jsonl'))
+    assert bridge.stop()['availability_failure_unrecovered'] is False
+
+
 def test_a_surface_that_changed_in_a_new_session_is_incompatible(
     service: ReferenceServerHandle, tmp_path: Path
 ) -> None:

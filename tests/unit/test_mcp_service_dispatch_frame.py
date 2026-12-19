@@ -314,6 +314,7 @@ def test_a_reviewing_hop_receives_the_facts_of_the_earlier_hop(setup):
         {"kind": "service_stop", "run": "RUN-GMS4B", "hop": "H001", "invocation": "INV-earlier",
          "service": SERVICE, "calls": 2, "calls_by_class": {"ok": 1, "service_timeout": 1},
          "loss": "observed", "later_success_after_loss": False,
+         "availability_failure_unrecovered": True,
          "loss_basis": {"sequence": 2, "code": "service_timeout", "session_dropped": False}},
     ]
     (run_root / operator.MCP_BRIDGE_LOG).write_text(
