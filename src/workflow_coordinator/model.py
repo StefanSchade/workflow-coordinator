@@ -228,6 +228,144 @@ class GitReadDeclaration:
         return {} if self.phases is None else {"phases": list(self.phases)}
 
 
+# Generic external MCP services (slice GM-S4a of
+# FTR-WFC-GENERIC-EXTERNAL-MCP-SERVICE-INTEGRATION): the *declaration* half.
+# The operator's Consumer Config key, pinned in the execution envelope, and
+# the Commission's required availability per phase. Nothing here starts,
+# registers or dispatches anything: the bridge core (``mcp_bridge``, GM-S3)
+# stays unreachable, and the dispatch half is GM-S4b.
+MCP_SERVICES_KEY = "mcp_services"
+
+# The Commission's key, in the Consumer Request and in the compiled profile.
+# Named for what it means -- "do not start this phase's Hop without the
+# service" -- so that neither an operator nor a Commission author reads it as
+# an obligation to call (GM-R15; the design's declaration section).
+MCP_REQUIRED_AVAILABILITY_KEY = "required_service_availability"
+
+# GM-Q-5, decided 2026-12-17: the credential reference is one launch-shell
+# variable name under this single reserved prefix, and nothing else. The
+# prefix is reserved in the code-owned table (``resource_plan``
+# ``RESERVED_ENVIRONMENT_NAMES``, ``WFC_MCP_*``), so no consumer declaration
+# and no operator extra-name list can pass such a variable into a provider
+# environment. Only the *name* is ever declared, pinned, shown or recorded:
+# the path it holds, the file and the token are the host's (MS-1, MS-2).
+MCP_CREDENTIAL_PREFIX = "WFC_MCP_"
+
+# The service names WFC keeps for itself, as fixed names and one family, in
+# the style of the reserved environment-name table. A declared service is
+# exposed to a model as ``mcp__<service name>__<tool>``, beside WFC's own
+# servers ``wfc_git`` (``git_read_server.SERVER_NAME``) and ``wfc_retrieval``
+# (``retrieval_server.SERVER_NAME``); the two are listed by name before their
+# family so a refusal can say which server a declaration collides with, and
+# the family keeps every later WFC-owned server out of a consumer's reach.
+# The names are spelled here rather than imported: ``model`` must not pull in
+# a sidecar process module. ``tests/unit/test_mcp_service_declaration.py``
+# pins them against the servers' own constants.
+RESERVED_SERVICE_NAMES: tuple[str, ...] = ("wfc", "wfc_git", "wfc_retrieval", "wfc_*")
+
+# Per-call time: the default and the hard maximum of contract SC-22. The
+# bridge core enforces whatever maximum it is given and left the figure to
+# this, the declaration slice (CQ-6; the GM-S3 design note's handover). It is
+# confirmed here as the proposed 120 s, equal to ``mcp_bridge.LIMITS``'
+# figures, which a test pins against each other -- production code here never
+# imports the inert bridge.
+MCP_CALL_TIMEOUT_DEFAULT_SECONDS = 30.0
+MCP_CALL_TIMEOUT_MAXIMUM_SECONDS = 120.0
+
+# Bounds of the declaration itself, defined once here as the capability's
+# other limits are (``git_read.LIMITS``, ``CONTEXT_VIEW_LIMITS``) and with no
+# configuration interface: a change is a code change with its tests. The tool
+# bound is the bridge's own surface bound (SC-23) -- an allow-list longer than
+# the surface a service may list could never be satisfied.
+MCP_SERVICES_LIMIT = 8
+MCP_SERVICE_TOOLS_LIMIT = 24
+
+# The plan-time refusals this slice names. A malformed declaration is refused
+# by the key it names (the ``git_read`` pattern); these three are refusals of
+# a *well-formed* declaration and carry a name of their own.
+MCP_SERVICE_NAME_RESERVED = "mcp_service_name_reserved"
+MCP_CREDENTIAL_REFERENCE_UNRESERVED = "mcp_credential_reference_unreserved"
+MCP_SERVICE_NOT_AUTHORIZED = "mcp_service_not_authorized"
+
+# The only transport of contract version 1: MCP over HTTP in the
+# request-and-response form (SC-1). An ``https`` address is that same
+# transport with transport encryption (SC-18, CQ-5), not a second value.
+MCP_TRANSPORTS: tuple[str, ...] = ("http",)
+
+
+def reserved_service_name(name: str) -> str | None:
+    """The entry of `RESERVED_SERVICE_NAMES` that ``name`` collides with, or
+    ``None``. A trailing ``*`` is a prefix family, as in the reserved
+    environment-name table."""
+
+    for pattern in RESERVED_SERVICE_NAMES:
+        if pattern.endswith("*"):
+            if name.startswith(pattern[:-1]):
+                return pattern
+        elif name == pattern:
+            return pattern
+    return None
+
+
+@dataclass(frozen=True)
+class McpServiceDeclaration:
+    """One normalized entry of the Consumer Config's ``mcp_services``: every
+    fact the operator states about one external MCP service, and nothing the
+    service or a Commission could add (GM-R3).
+
+    It carries the credential *reference* only -- the name of a launch-shell
+    variable under `MCP_CREDENTIAL_PREFIX` -- never a path, a file or a token
+    (MS-1, MS-2). ``phases`` is ``None`` when every executing phase is
+    authorized, else the restricting names in sorted order, exactly as
+    `GitReadDeclaration` keys its authorization. Parsed by
+    ``serialization.mcp_service_declaration_from_data``; pinned in the
+    execution envelope by ``frontdoor.config.resolve_execution``.
+
+    ``log_arguments`` and ``pinned_digest`` are declared-and-pinned facts
+    here and nothing more: the plan marks both deferrable, and the code that
+    would act on them (the call log and the frozen surface) belongs to the
+    dispatch half GM-S4b.
+    """
+
+    name: str
+    address: str
+    transport: str
+    tools: tuple[str, ...]
+    credential: str
+    phases: tuple[str, ...] | None = None
+    call_timeout_seconds: float = MCP_CALL_TIMEOUT_DEFAULT_SECONDS
+    log_arguments: bool = False
+    pinned_digest: str | None = None
+
+    def applies_to(self, phase: str) -> bool:
+        """Whether the operator authorized ``phase`` to use this service.
+        Authorization alone: a boundary mode is not read here, and neither is
+        any Commission (the six facts stay apart)."""
+
+        return self.phases is None or phase in self.phases
+
+    def to_data(self) -> dict[str, object]:
+        """The normalized mapping the execution envelope pins, in one fixed
+        key order. An omitted optional fact stays omitted, so a declaration
+        that states nothing optional pins the same bytes it always did."""
+
+        data: dict[str, object] = {
+            "address": self.address,
+            "transport": self.transport,
+            "tools": list(self.tools),
+            "credential": self.credential,
+        }
+        if self.phases is not None:
+            data["phases"] = list(self.phases)
+        if self.call_timeout_seconds != MCP_CALL_TIMEOUT_DEFAULT_SECONDS:
+            data["call_timeout_seconds"] = self.call_timeout_seconds
+        if self.log_arguments:
+            data["log_arguments"] = True
+        if self.pinned_digest is not None:
+            data["pinned_digest"] = self.pinned_digest
+        return data
+
+
 @dataclass(frozen=True)
 class RunExecutionConfiguration:
     """Pinned execution choices, keyed by executing phase (format 2).
@@ -255,6 +393,11 @@ class RunExecutionConfiguration:
     ``git_read`` is the Consumer Config's normalized Git read declaration
     (`GitReadDeclaration`, FTR-WFC-GIT-READ-MCP-SIDECAR S3, MD-4), pinned the
     same way and ``None`` when absent.
+
+    ``mcp_services`` holds the Consumer Config's declared external MCP
+    services (`McpServiceDeclaration`, GM-S4a), sorted by service name and
+    pinned the same way; empty when the envelope declares none, which keeps
+    every envelope without the key byte-identical.
     """
 
     schema_version: int
@@ -264,6 +407,7 @@ class RunExecutionConfiguration:
     boundary: str = "direct"
     development_environment: DevelopmentEnvironment | None = None
     git_read: GitReadDeclaration | None = None
+    mcp_services: tuple[McpServiceDeclaration, ...] = ()
 
     def binding_for(self, phase: str, role: WorkflowRole) -> ExecutionBinding:
         """The binding of ``phase``; ``role`` is read only for a format-1 envelope."""
@@ -516,6 +660,13 @@ class Phase:
     # entries that apply to this phase, compiled into the profile; empty for
     # every profile compiled without the key.
     context_view: tuple[ViewDeclaration, ...] = ()
+    # GM-S4a: the service names whose availability this Commission requires
+    # before this phase's Hop starts, sorted; empty for every profile
+    # compiled without the key. A start precondition and nothing more -- it
+    # never obliges the agent to call, and it is not shown to the agent
+    # (GM-R15). Each name is authorized by the Consumer Config for this
+    # phase, which `commissioning.compile_commission` refuses otherwise.
+    required_service_availability: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

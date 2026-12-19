@@ -124,6 +124,11 @@ RESERVED = {
     "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR": ReservedClass.PROVIDER_OWNED,
     "ANTHROPIC_API_KEY": ReservedClass.PROVIDER_OWNED, "ANTHROPIC_BASE_URL": ReservedClass.PROVIDER_OWNED,
     "CLAUDE_CONFIG_DIR": ReservedClass.PROVIDER_OWNED, "WFC_ANTHROPIC_API_KEY_FILE": ReservedClass.RUNTIME_CONTROL,
+    # GM-S4a of FTR-WFC-GENERIC-EXTERNAL-MCP-SERVICE-INTEGRATION: the one
+    # reserved prefix a Consumer Config's ``mcp_services`` credential
+    # reference must use (GM-Q-5), so no consumer declaration and no operator
+    # extra-name list can pass such a variable into a provider environment.
+    "WFC_MCP_KNOWLEDGE_TOKEN_FILE": ReservedClass.RUNTIME_CONTROL,
     "CODEX_HOME": ReservedClass.PROVIDER_OWNED, "CODEX_API_KEY": ReservedClass.PROVIDER_OWNED,
     "CODEX_CA_CERTIFICATE": ReservedClass.PROVIDER_OWNED,
     "LD_PRELOAD": ReservedClass.INJECTION, "LD_LIBRARY_PATH": ReservedClass.INJECTION,

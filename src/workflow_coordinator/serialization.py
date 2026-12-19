@@ -15,7 +15,8 @@ from enum import Enum
 from pathlib import Path
 from pathlib import PurePosixPath
 from types import MappingProxyType
-from typing import Any, Mapping, TypeVar
+from typing import Any, Mapping, Sequence, TypeVar
+from urllib.parse import urlsplit
 
 import yaml
 from yaml.constructor import ConstructorError
@@ -46,6 +47,19 @@ from .model import (
     EvidenceInconclusive,
     GIT_READ_KEY,
     GitReadDeclaration,
+    MCP_CALL_TIMEOUT_DEFAULT_SECONDS,
+    MCP_CALL_TIMEOUT_MAXIMUM_SECONDS,
+    MCP_CREDENTIAL_PREFIX,
+    MCP_CREDENTIAL_REFERENCE_UNRESERVED,
+    MCP_REQUIRED_AVAILABILITY_KEY,
+    MCP_SERVICE_NAME_RESERVED,
+    MCP_SERVICE_TOOLS_LIMIT,
+    MCP_SERVICES_KEY,
+    MCP_SERVICES_LIMIT,
+    MCP_TRANSPORTS,
+    McpServiceDeclaration,
+    RESERVED_SERVICE_NAMES,
+    reserved_service_name,
     ExecutionEvidenceDocument,
     ExecutionEvidenceRunIdentity,
     ExecutionBinding,
@@ -876,10 +890,13 @@ def workflow_profile_from_yaml(text: str) -> WorkflowProfile:
             optional=(
                 {
                     "normal_correction_route", "escape_route", "evidence_failure_route",
-                    "evidence_inconclusive", CONTEXT_VIEW_KEY,
+                    "evidence_inconclusive", CONTEXT_VIEW_KEY, MCP_REQUIRED_AVAILABILITY_KEY,
                 }
                 if profile_version == 3
-                else {"evidence_failure_route", "evidence_inconclusive", CONTEXT_VIEW_KEY}
+                else {
+                    "evidence_failure_route", "evidence_inconclusive", CONTEXT_VIEW_KEY,
+                    MCP_REQUIRED_AVAILABILITY_KEY,
+                }
             ),
         )
         components = _fields(
@@ -996,6 +1013,14 @@ def workflow_profile_from_yaml(text: str) -> WorkflowProfile:
             context_view=(
                 _context_view(phase_data[CONTEXT_VIEW_KEY], context=f"{phase_context}.{CONTEXT_VIEW_KEY}")
                 if CONTEXT_VIEW_KEY in phase_data else ()
+            ),
+            # GM-S4a: absent from every profile compiled without the
+            # Commission key.
+            required_service_availability=(
+                _mcp_required_availability(
+                    phase_data[MCP_REQUIRED_AVAILABILITY_KEY],
+                    context=f"{phase_context}.{MCP_REQUIRED_AVAILABILITY_KEY}")
+                if MCP_REQUIRED_AVAILABILITY_KEY in phase_data else ()
             ),
         )
     for phase_key, phase in phases.items():
@@ -1220,6 +1245,226 @@ def git_read_declaration_from_data(value: Any, *, context: str = GIT_READ_KEY) -
     return GitReadDeclaration(phases=tuple(sorted(phases)))
 
 
+#: The shape a declared service name must have to be exposed to a model as
+#: ``mcp__<service>__<tool>``; the same grammar the inert bridge core checks
+#: for the name it is handed (``mcp_bridge``). *Which* names WFC reserves is
+#: `model.RESERVED_SERVICE_NAMES`, a refusal of its own.
+_MCP_SERVICE_NAME = re.compile(r"[a-z][a-z0-9_]{0,31}\Z")
+#: Contract SC-7: lower-case ASCII, digits and ``_``, starting with a letter,
+#: at most 48 characters, so the exposed ``mcp__<service>__<tool>`` stays
+#: within what both providers accept.
+_MCP_TOOL_NAME = re.compile(r"[a-z][a-z0-9_]{0,47}\Z")
+#: One launch-shell variable name under the reserved credential prefix
+#: (GM-Q-5): the prefix, then at least one more character of the
+#: environment-name grammar.
+_MCP_CREDENTIAL = re.compile(re.escape(MCP_CREDENTIAL_PREFIX) + r"[A-Z0-9][A-Z0-9_]*\Z")
+#: A pinned tool-surface digest, as ``mcp_bridge.surface_digest`` spells it.
+_MCP_DIGEST = re.compile(r"[0-9a-f]{64}\Z")
+
+
+def _mcp_service_phases(value: Any, *, context: str) -> tuple[str, ...]:
+    if not isinstance(value, list) or not value:
+        raise ValidationError(f"{context} must be a non-empty list of executing phase names")
+    for index, phase in enumerate(value):
+        if not isinstance(phase, str) or not phase or phase.splitlines() != [phase] or phase != phase.strip():
+            raise ValidationError(f"{context}[{index}] must be a single-line phase name")
+    if len(set(value)) != len(value):
+        raise ValidationError(f"{context} names a phase more than once")
+    return tuple(sorted(value))
+
+
+def mcp_service_declaration_from_data(
+    name: Any, value: Any, *, context: str,
+) -> McpServiceDeclaration:
+    """Parse one ``mcp_services`` entry strictly (GM-S4a of
+    FTR-WFC-GENERIC-EXTERNAL-MCP-SERVICE-INTEGRATION).
+
+    Required: ``address`` (an ``http`` or ``https`` URL with a host, no
+    fragment and no credential in the authority), ``transport`` (``http``,
+    the only transport of contract version 1), ``tools`` (the operator's
+    allow-list, non-empty, each name once) and ``credential`` (the *name* of
+    a launch-shell variable under the reserved prefix -- never a path and
+    never a value). Optional: ``phases`` (absent: every executing phase is
+    authorized), ``call_timeout_seconds``, ``log_arguments`` and
+    ``pinned_digest``. Every other key, and every other shape, is a
+    `ValidationError` naming the key.
+
+    The three refusals this slice names carry a name of their own:
+    `MCP_SERVICE_NAME_RESERVED`, `MCP_CREDENTIAL_REFERENCE_UNRESERVED` and --
+    where the program is known, in ``commissioning`` --
+    `MCP_SERVICE_NOT_AUTHORIZED`. Whether ``phases`` names executing phases
+    is checked where the program is known
+    (``frontdoor.config.resolve_execution``).
+    """
+
+    if not isinstance(name, str) or _MCP_SERVICE_NAME.fullmatch(name) is None:
+        raise ValidationError(
+            f"{context} must be a service name matching {_MCP_SERVICE_NAME.pattern[:-2]} "
+            f"(it is exposed to the model as mcp__<service>__<tool>): {name!r}")
+    reserved = reserved_service_name(name)
+    if reserved is not None:
+        raise ValidationError(
+            f"{context} refused ({MCP_SERVICE_NAME_RESERVED}): WFC reserves the service name {name} "
+            f"({reserved}); its own servers are {', '.join(RESERVED_SERVICE_NAMES[1:3])}")
+    data = _fields(
+        value, context=context,
+        required={"address", "transport", "tools", "credential"},
+        optional={"phases", "call_timeout_seconds", "log_arguments", "pinned_digest"},
+    )
+    address = data["address"]
+    if not isinstance(address, str) or address.splitlines() != [address] or address != address.strip():
+        raise ValidationError(f"{context}.address must be one single-line URL")
+    parts = urlsplit(address)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ValidationError(
+            f"{context}.address must be an http or https URL with a host (the service's MCP endpoint)")
+    try:
+        # Reading the port is also how it is validated: a non-numeric or
+        # out-of-range port raises here rather than at the first contact
+        # attempt, which is a later slice's.
+        parts.port
+    except ValueError as error:
+        raise ValidationError(f"{context}.address has no valid port: {error}") from error
+    if parts.username is not None or parts.password is not None:
+        raise ValidationError(
+            f"{context}.address must not carry a credential in its authority; the credential is named "
+            f"by reference under {MCP_CREDENTIAL_PREFIX}*")
+    if parts.fragment:
+        raise ValidationError(f"{context}.address must not carry a fragment")
+    transport = data["transport"]
+    if transport not in MCP_TRANSPORTS:
+        raise ValidationError(
+            f"{context}.transport must be one of: {', '.join(MCP_TRANSPORTS)} (the only transport of "
+            "contract version 1; an https address is that transport with transport encryption)")
+    tools = data["tools"]
+    if not isinstance(tools, list) or not tools:
+        raise ValidationError(f"{context}.tools must be a non-empty list of tool names the operator allows")
+    if len(tools) > MCP_SERVICE_TOOLS_LIMIT:
+        raise ValidationError(
+            f"{context}.tools names more than the {MCP_SERVICE_TOOLS_LIMIT} tools a bridged service may offer")
+    for index, tool in enumerate(tools):
+        if not isinstance(tool, str) or _MCP_TOOL_NAME.fullmatch(tool) is None:
+            raise ValidationError(
+                f"{context}.tools[{index}] must be a tool name matching {_MCP_TOOL_NAME.pattern[:-2]}")
+    if len(set(tools)) != len(tools):
+        raise ValidationError(f"{context}.tools names a tool more than once")
+    credential = data["credential"]
+    if not isinstance(credential, str) or not credential:
+        raise ValidationError(
+            f"{context}.credential must be the name of a launch-shell variable, never a path or a value")
+    if _MCP_CREDENTIAL.fullmatch(credential) is None:
+        raise ValidationError(
+            f"{context}.credential refused ({MCP_CREDENTIAL_REFERENCE_UNRESERVED}): the credential "
+            f"reference must be one launch-shell variable name under the reserved prefix "
+            f"{MCP_CREDENTIAL_PREFIX} (GM-Q-5), not {credential!r}")
+    phases = None
+    if "phases" in data:
+        phases = _mcp_service_phases(data["phases"], context=f"{context}.phases")
+    call_timeout_seconds = MCP_CALL_TIMEOUT_DEFAULT_SECONDS
+    if "call_timeout_seconds" in data:
+        raw_timeout = data["call_timeout_seconds"]
+        if (isinstance(raw_timeout, bool) or not isinstance(raw_timeout, (int, float))
+                or not math.isfinite(raw_timeout)
+                or not 0 < raw_timeout <= MCP_CALL_TIMEOUT_MAXIMUM_SECONDS):
+            raise ValidationError(
+                f"{context}.call_timeout_seconds must be a number above 0 and at most "
+                f"{MCP_CALL_TIMEOUT_MAXIMUM_SECONDS:g} (contract SC-22)")
+        call_timeout_seconds = float(raw_timeout)
+    log_arguments = False
+    if "log_arguments" in data:
+        if not isinstance(data["log_arguments"], bool):
+            raise ValidationError(f"{context}.log_arguments must be true or false")
+        log_arguments = data["log_arguments"]
+    pinned_digest = None
+    if "pinned_digest" in data:
+        pinned_digest = data["pinned_digest"]
+        if not isinstance(pinned_digest, str) or _MCP_DIGEST.fullmatch(pinned_digest) is None:
+            raise ValidationError(
+                f"{context}.pinned_digest must be a 64-character lower-case SHA-256 digest of the "
+                "service's tool definitions")
+    return McpServiceDeclaration(
+        name=name, address=address, transport=transport, tools=tuple(tools), credential=credential,
+        phases=phases, call_timeout_seconds=call_timeout_seconds, log_arguments=log_arguments,
+        pinned_digest=pinned_digest,
+    )
+
+
+def mcp_services_from_data(
+    value: Any, *, context: str = MCP_SERVICES_KEY,
+) -> tuple[McpServiceDeclaration, ...]:
+    """Parse the whole ``mcp_services`` declaration: a non-empty mapping of
+    at most `MCP_SERVICES_LIMIT` service names to their entries, returned
+    sorted by name so two spellings of one declaration pin one digest.
+
+    An empty mapping is refused rather than treated as "no services": the way
+    to declare none is to omit the key, and only an omitted key keeps the
+    envelope byte-identical."""
+
+    data = _mapping(value, context=context)
+    if not data:
+        raise ValidationError(
+            f"{context} must name at least one service (omit the key to declare none)")
+    if len(data) > MCP_SERVICES_LIMIT:
+        raise ValidationError(
+            f"{context} declares more than the {MCP_SERVICES_LIMIT} services one invocation may bridge")
+    services = tuple(sorted(
+        (
+            mcp_service_declaration_from_data(name, entry, context=f"{context}.{name}")
+            for name, entry in data.items()
+        ),
+        key=lambda service: service.name,
+    ))
+    return services
+
+
+def mcp_services_to_data(services: Sequence[McpServiceDeclaration]) -> dict[str, object]:
+    """The normalized mapping the execution envelope pins, by service name."""
+
+    return {service.name: service.to_data() for service in services}
+
+
+def mcp_required_availability_entry_from_data(
+    value: Any, *, context: str,
+) -> tuple[str, tuple[str, ...] | None]:
+    """Parse one ``required_service_availability`` entry of a Consumer
+    Request strictly: ``service`` required, ``phases`` optional; every other
+    key is refused by name. Returns the service name and the sorted
+    ``phases`` (``None``: every executing phase)."""
+
+    data = _fields(value, context=context, required={"service"}, optional={"phases"})
+    service = data["service"]
+    if not isinstance(service, str) or _MCP_SERVICE_NAME.fullmatch(service) is None:
+        raise ValidationError(
+            f"{context}.service must be a declared service name matching "
+            f"{_MCP_SERVICE_NAME.pattern[:-2]}: {service!r}")
+    phases = None
+    if "phases" in data:
+        phases = _mcp_service_phases(data["phases"], context=f"{context}.phases")
+    return service, phases
+
+
+def _mcp_required_availability(value: Any, *, context: str) -> tuple[str, ...]:
+    """A compiled phase's ``required_service_availability``: a non-empty list
+    of distinct service names, sorted. Whether each is authorized for the
+    phase is judged where both the Commission and the Consumer Config are
+    known (`commissioning.compile_commission`)."""
+
+    if not isinstance(value, list) or not value:
+        raise ValidationError(f"{context} must be a non-empty list of declared service names")
+    if len(value) > MCP_SERVICES_LIMIT:
+        raise ValidationError(f"{context} names more than {MCP_SERVICES_LIMIT} services")
+    for index, name in enumerate(value):
+        if not isinstance(name, str) or _MCP_SERVICE_NAME.fullmatch(name) is None:
+            raise ValidationError(
+                f"{context}[{index}] must be a declared service name matching "
+                f"{_MCP_SERVICE_NAME.pattern[:-2]}")
+    if len(set(value)) != len(value):
+        raise ValidationError(f"{context} names a service more than once")
+    if list(value) != sorted(value):
+        raise ValidationError(f"{context} must be sorted by service name")
+    return tuple(value)
+
+
 def run_execution_configuration_from_yaml(text: str) -> RunExecutionConfiguration:
     """Parse a complete phase-keyed (format 2) execution envelope.
 
@@ -1237,7 +1482,9 @@ def run_execution_configuration_from_yaml(text: str) -> RunExecutionConfiguratio
     the digest of the exact text, as for every envelope. The optional
     ``git_read`` key (FTR-WFC-GIT-READ-MCP-SIDECAR S3) is pinned the same
     way, present only when the Consumer Config declares it, and parsed by
-    `git_read_declaration_from_data`.
+    `git_read_declaration_from_data`. The optional ``mcp_services`` key
+    (GM-S4a of FTR-WFC-GENERIC-EXTERNAL-MCP-SERVICE-INTEGRATION) follows it
+    under the same rule and is parsed by `mcp_services_from_data`.
 
     A format-2 phase binding may carry ``access`` and ``max_budget_usd``
     (FTR-WFC-ANTHROPIC-API-ADAPTER, S2); absent, the phase is
@@ -1252,7 +1499,10 @@ def run_execution_configuration_from_yaml(text: str) -> RunExecutionConfiguratio
     if version not in {1, 2}:
         raise ValidationError(f"{context}.schema_version has unsupported version: {version}")
     key = "phase_bindings" if version == 2 else "bindings"
-    optional = {"boundary", DEVELOPMENT_ENVIRONMENT_KEY, GIT_READ_KEY} if version == 2 else {"boundary"}
+    optional = (
+        {"boundary", DEVELOPMENT_ENVIRONMENT_KEY, GIT_READ_KEY, MCP_SERVICES_KEY}
+        if version == 2 else {"boundary"}
+    )
     _fields(data, context=context, required={"schema_version", key}, optional=optional)
     boundary = data.get("boundary", "direct")
     if boundary not in {"direct", "bubblewrap"}:
@@ -1267,6 +1517,10 @@ def run_execution_configuration_from_yaml(text: str) -> RunExecutionConfiguratio
     git_read = None
     if GIT_READ_KEY in data:
         git_read = git_read_declaration_from_data(data[GIT_READ_KEY], context=f"{context}.{GIT_READ_KEY}")
+    mcp_services: tuple[McpServiceDeclaration, ...] = ()
+    if MCP_SERVICES_KEY in data:
+        mcp_services = mcp_services_from_data(
+            data[MCP_SERVICES_KEY], context=f"{context}.{MCP_SERVICES_KEY}")
     raw_bindings = _mapping(data[key], context=f"{context}.{key}")
     bindings: dict[WorkflowRole, ExecutionBinding] = {}
     phase_bindings: dict[str, ExecutionBinding] = {}
@@ -1312,6 +1566,7 @@ def run_execution_configuration_from_yaml(text: str) -> RunExecutionConfiguratio
         boundary=boundary,
         development_environment=development_environment,
         git_read=git_read,
+        mcp_services=mcp_services,
     )
 
 

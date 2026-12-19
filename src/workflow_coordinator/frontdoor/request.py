@@ -11,10 +11,16 @@ Coordinator runs, in that order and fail-fast, as the pre-launch baseline
 probe and after every gated Hop (FTR-WFC-EVIDENCE-COMMAND-SEQUENCE).
 The closed-schema parsing helpers reused from ``commissioning`` reject any
 unexpected field, which is what actually refuses a forged binding key -- this
-module does not additionally deny-list field names. The one optional key,
-``context_view`` (CX2 of FTR-WFC-CONTEXT-SCULPTING), declares per-phase path
+module does not additionally deny-list field names. Two keys are optional.
+``context_view`` (CX2 of FTR-WFC-CONTEXT-SCULPTING) declares per-phase path
 visibility; it is parsed by ``serialization.context_view_entry_from_data``
 and compiled per phase by ``commissioning.compile_commission``.
+``required_service_availability`` (GM-S4a of
+FTR-WFC-GENERIC-EXTERNAL-MCP-SERVICE-INTEGRATION), names the declared
+external MCP services whose availability a phase's Hop needs before it
+starts; it is a start precondition only and never an obligation to call
+(GM-R15), and the Consumer Config alone decides which services exist and
+which phase may use them.
 """
 
 from __future__ import annotations
@@ -24,8 +30,19 @@ from dataclasses import dataclass
 from typing import Any, Mapping
 
 from ..commissioning import CommissionError, TaskBinding, _SHA, _mapping, _path, _text, _within, _yaml_load
-from ..model import CONTEXT_VIEW_KEY, COORDINATOR_HARD_MAX_EVIDENCE_TIMEOUT_SECONDS, ViewDeclaration
-from ..serialization import CONTEXT_VIEW_LIMITS, ValidationError, context_view_entry_from_data
+from ..model import (
+    CONTEXT_VIEW_KEY,
+    COORDINATOR_HARD_MAX_EVIDENCE_TIMEOUT_SECONDS,
+    MCP_REQUIRED_AVAILABILITY_KEY,
+    MCP_SERVICES_LIMIT,
+    ViewDeclaration,
+)
+from ..serialization import (
+    CONTEXT_VIEW_LIMITS,
+    ValidationError,
+    context_view_entry_from_data,
+    mcp_required_availability_entry_from_data,
+)
 
 _SUPPORTED_PROGRAMS = {("simple", "v1"), ("robust", "v1"), ("robust", "v2")}
 _REQUIRED_PERSONAS = {
@@ -84,6 +101,27 @@ class ContextViewEntry:
 
 
 @dataclass(frozen=True)
+class RequiredServiceAvailabilityEntry:
+    """One entry of the optional ``required_service_availability`` list
+    (GM-S4a): the declared service whose availability this Commission needs
+    before a phase's Hop starts, and the executing phases it applies to
+    (``None``: every executing phase).
+
+    It states a *start precondition*, never a use: the agent is not told of
+    it, nothing obliges a call, and a required service that is delivered and
+    never called is a normal outcome (GM-R15). It can neither create nor
+    widen an authorization -- the Consumer Config declares which services
+    exist and which phase may use them, and requiring a service outside that
+    is refused at plan time."""
+
+    service: str
+    phases: tuple[str, ...] | None = None
+
+    def applies_to(self, phase: str) -> bool:
+        return self.phases is None or phase in self.phases
+
+
+@dataclass(frozen=True)
 class ConsumerRequest:
     schema_version: int
     commission_id: str
@@ -100,6 +138,8 @@ class ConsumerRequest:
     raw_text: str
     # Empty without the optional key, which leaves every compiled byte as it was.
     context_view: tuple[ContextViewEntry, ...] = ()
+    # GM-S4a: empty without the optional key, likewise.
+    required_service_availability: tuple[RequiredServiceAvailabilityEntry, ...] = ()
 
 
 def _evidence_command_request(value: Any, *, context: str, name: str | None) -> EvidenceCommandRequest:
@@ -209,6 +249,32 @@ def _context_view(value: Any, *, context: str) -> tuple[ContextViewEntry, ...]:
     return tuple(entries)
 
 
+def _required_service_availability(
+    value: Any, *, context: str,
+) -> tuple[RequiredServiceAvailabilityEntry, ...]:
+    """The optional ``required_service_availability`` list, strictly: a
+    non-empty list of at most ``MCP_SERVICES_LIMIT`` entries with the keys
+    ``service`` and ``phases``; every other key is refused by name. Whether
+    the phases are executing phases of the program, and whether the Consumer
+    Config authorizes each service for them, is judged by the compiler, which
+    knows both (`commissioning.compile_commission`)."""
+
+    if not isinstance(value, list) or not value:
+        raise CommissionError(f"{context} must be a non-empty list of service requirements")
+    if len(value) > MCP_SERVICES_LIMIT:
+        raise CommissionError(f"{context} holds more than {MCP_SERVICES_LIMIT} requirements")
+    entries: list[RequiredServiceAvailabilityEntry] = []
+    for index, item in enumerate(value):
+        try:
+            service, phases = mcp_required_availability_entry_from_data(item, context=f"{context}[{index}]")
+        except ValidationError as error:
+            raise CommissionError(str(error)) from error
+        entries.append(RequiredServiceAvailabilityEntry(service, phases))
+    if len({entry.service for entry in entries}) != len(entries):
+        raise CommissionError(f"{context} names a service more than once")
+    return tuple(entries)
+
+
 def consumer_request_from_yaml(text: str) -> ConsumerRequest:
     """Parse exactly the deliberately small consumer-request vocabulary."""
 
@@ -220,7 +286,7 @@ def consumer_request_from_yaml(text: str) -> ConsumerRequest:
             "schema_version", "commission_id", "work_item_id", "authority_source", "program", "task",
             "scope", "personas", "evidence", "max_autonomous_hops", "durable_artifacts", "guidance",
         },
-        optional={CONTEXT_VIEW_KEY},
+        optional={CONTEXT_VIEW_KEY, MCP_REQUIRED_AVAILABILITY_KEY},
     )
     if data["schema_version"] != 1:
         raise CommissionError("Consumer Request.schema_version must be 1")
@@ -279,5 +345,11 @@ def consumer_request_from_yaml(text: str) -> ConsumerRequest:
         context_view=(
             _context_view(data[CONTEXT_VIEW_KEY], context=f"Consumer Request.{CONTEXT_VIEW_KEY}")
             if CONTEXT_VIEW_KEY in data else ()
+        ),
+        required_service_availability=(
+            _required_service_availability(
+                data[MCP_REQUIRED_AVAILABILITY_KEY],
+                context=f"Consumer Request.{MCP_REQUIRED_AVAILABILITY_KEY}")
+            if MCP_REQUIRED_AVAILABILITY_KEY in data else ()
         ),
     )
