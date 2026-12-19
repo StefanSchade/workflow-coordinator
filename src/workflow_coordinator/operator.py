@@ -21,7 +21,7 @@ import time
 import uuid
 import shutil
 from datetime import datetime, timezone
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Callable, Mapping, Sequence
 
@@ -68,10 +68,13 @@ from .evidence import (
 from .model import (
     CONTEXT_VIEW_REQUIRES_BUBBLEWRAP,
     COORDINATOR_HARD_MAX_AUTONOMOUS_HOPS,
+    MCP_CREDENTIAL_FILE_REFUSED,
+    MCP_CREDENTIAL_REFERENCE_ABSENT,
     ContextView,
     ContextViewRefusal,
     DurableArtifact,
     ExecutionBinding,
+    McpServiceDeclaration,
     RunExecutionConfiguration,
     RunStatus,
     ReviewAuthority,
@@ -123,6 +126,7 @@ from . import execution_boundary
 from . import execution_launcher
 from . import git_read
 from . import git_read_server
+from . import mcp_bridge
 from . import mcp_sidecar_common
 from . import retrieval
 from . import retrieval_server
@@ -639,14 +643,15 @@ class _SidecarDescription:
     functions of the sidecar's own module that the lifecycle calls -- its
     start line, its call-log identity and its relay.
 
-    Nothing of either capability's semantics is described here. The grant,
+    Nothing of any capability's semantics is described here. The grant,
     the tools, the backends, the limits, the call log's contents and the
-    failure policies (MD-11, CS-MD-11) stay with their capability, in
-    `_GitReadScope._grant` / `_RetrievalScope._grant`, their start records
-    and their own modules. This is a description of two concrete scopes, not
+    failure policies (MD-11, CS-MD-11, and the availability policy of the
+    bridge) stay with their capability, in `_GitReadScope._grant` /
+    `_RetrievalScope._grant` / `_McpBridgeScope.probe`, their start records
+    and their own modules. This is a description of three concrete scopes, not
     a registry, a plugin type or a declarative sidecar definition (MD-15,
-    CS-MD-7): the two values below are written here, nothing discovers or
-    declares one, and nothing in the product reads them but the two scopes."""
+    CS-MD-7): the three values below are written here, nothing discovers or
+    declares one, and nothing in the product reads them but those scopes."""
 
     name: str
     """The capability in refusals, the diagnostic line and the stop message."""
@@ -668,6 +673,9 @@ class _SidecarDescription:
     """The named error of a provider that exited 0 without a tool list."""
     setup_error: type[ExecutionNotStartedError]
     socket_name: str
+    """The socket name to remove from the channel; empty for a sidecar that
+    binds one socket per declared service and whose scope removes each by its
+    own name (`_McpBridgeScope._remove_socket`)."""
     encode_start: Callable[..., bytes]
     log_identity: Callable[..., Mapping[str, str]]
     write_relay: Callable[[str], str]
@@ -694,8 +702,11 @@ class _SidecarScope:
     up to the adapter call refuses the dispatch as not started.
 
     A subclass derives the grant (`_grant`) and the ``start`` record
-    (`_start_record`) from Coordinator state; nothing of either capability's
-    semantics lives in this class."""
+    (`_start_record`) from Coordinator state; nothing of any capability's
+    semantics lives in this class. `_McpBridgeScope` (GM-S4b) shares these
+    mechanics with one difference it documents itself: its process starts at
+    the probe, before the prompt, so it overrides `execute` and keeps
+    everything after the probe in this sequence."""
 
     sidecar: _SidecarDescription
 
@@ -1208,6 +1219,842 @@ class _RetrievalScope(_SidecarScope):
             # read call log: any WFC endpoint selects it (CS-MD-10).
             record["claude_profile"] = "git_read"
         return record
+
+
+# -- the generic MCP bridge (FTR-WFC-GENERIC-EXTERNAL-MCP-SERVICE-INTEGRATION,
+#    GM-S4b: the dispatch half) --------------------------------------------------
+
+# The Run's call log of every bridged service, beside ``git-read.jsonl`` and
+# ``retrieval.jsonl``: Coordinator-owned Run state outside every view, created
+# and framed (``start``, ``probe``, ``stop``) here and appended by the bridge
+# process in between, with the service in every line and never with answer
+# content (MS-6; the GM-S3 design note's log shape, KS-Q-9).
+MCP_BRIDGE_LOG = "mcp-bridge.jsonl"
+# The named error of a Hop whose provider exited 0 without ever listing the
+# tools of a delivered service (the path of `GIT_READ_NOT_INITIALIZED`: a
+# service was registered, so its tools were promised, and a Hop that never
+# asked for them ran without the declared capability -- GM-R12).
+MCP_BRIDGE_NOT_INITIALIZED = "mcp_bridge_not_initialized"
+# Its one host prerequisite: the relay's system interpreter inside the view.
+# No Git, no object store and no alternates are involved -- the bridge's
+# backend is an HTTP endpoint, not a repository.
+MCP_BRIDGE_PREREQUISITES = (GIT_READ_PREREQUISITES[0],)
+# The bridge probes the declared services sequentially before ``ready``, each
+# bounded by the core's own start time; the margin is the process start and
+# the socket binding.
+_MCP_BRIDGE_READY_MARGIN_SECONDS = 5.0
+_MCP_BRIDGE_STOP_SECONDS = 3.0
+# The sidecar's complete environment: composed, never inherited, as both
+# existing sidecars' (`_GIT_READ_SIDECAR_ENVIRONMENT`). Nothing of the
+# operator's shell is in it -- the credential reaches the process on its
+# standard input, never through a variable (MS-1, the GM-S3 design note's
+# KS-Q-6 preparation).
+_MCP_BRIDGE_SIDECAR_ENVIRONMENT: Mapping[str, str] = {
+    "PATH": "/usr/bin:/bin", "LC_ALL": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1",
+}
+# The bound of a credential token file WFC reads: a token is one line, and a
+# larger file is a configuration error rather than a secret to load.
+_MCP_TOKEN_FILE_BYTES = 4096
+
+
+class McpBridgeSetupError(ExecutionNotStartedError, RuntimeError):
+    """A declared MCP service of an active phase could not be delivered as the
+    availability policy requires; no provider process was started.
+
+    The *not-started refusals* of the availability matrix (a required service
+    unavailable; any service unauthorized or incompatible), the operator's own
+    credential refusals and every failure of the bridge process up to the
+    provider call end here. KS-Q-7, answered from the recovery code: such a
+    refusal is no recovery class at all. It happens before the dispatch marker
+    is written and before a Hop is charged, so the Run keeps the state it had
+    -- no reconciliation, no mechanical preemption, no quiescent interruption
+    -- and the same continuation command dispatches again once the operator's
+    configuration or the service is in order.
+    """
+
+
+@dataclass(frozen=True)
+class McpServiceContext:
+    """One declared service as this Hop's Coordinator-owned context states it:
+    the name, the state the probe found, and the tools of a *delivered*
+    service.
+
+    Factual, and deliberately incomplete: it carries no requirement and no
+    request to use the service (GM-R15, CS-MD-4). Whether the Commission
+    requires the service is the operator's to see in the plan display and the
+    call log's ``start`` line, never the agent's.
+    """
+
+    name: str
+    state: str
+    tools: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class McpServiceDispatch:
+    """What the probe at dispatch decided for this invocation: the services
+    that are delivered (registered, their tools in the prompt) and the
+    declared ones the probe found unavailable and optional, which the Hop
+    runs without."""
+
+    delivered: tuple[McpServiceDeclaration, ...] = ()
+    unavailable: tuple[str, ...] = ()
+
+    def context(self) -> tuple[McpServiceContext, ...]:
+        """The factual context lines' content, delivered services first, each
+        in declaration order."""
+        return (
+            *(McpServiceContext(service.name, "available", tuple(service.tools))
+              for service in self.delivered),
+            *(McpServiceContext(name, "unavailable") for name in self.unavailable),
+        )
+
+
+def admit_mcp_credential_file(variable: str, environ: Mapping[str, str], *,
+                              protected: Mapping[str, Path]) -> Path:
+    """The token file a service's credential reference names, admitted by
+    ``lstat`` facts alone (MS-1).
+
+    The checks are `api_access.admit_api_key_file`'s, which MS-1 names as the
+    pattern, applied to the declared ``WFC_MCP_*`` variable instead of the one
+    API key variable: the variable set and non-empty; an absolute, canonical
+    path without a symlink anywhere on it; a regular file owned by this
+    process's user; no group or other permission bit; readable by its owner;
+    outside every ``protected`` location. Refuses by name and never prints the
+    path or anything of the file (MS-2).
+    """
+
+    value = environ.get(variable, "")
+    if not value:
+        raise McpBridgeSetupError(
+            f"mcp_bridge: {MCP_CREDENTIAL_REFERENCE_ABSENT}: the declared credential reference "
+            f"{variable} is unset or empty in the shell that runs wfc; it names the token file of a "
+            "declared MCP service")
+    path = Path(value)
+
+    def refuse(detail: str) -> McpBridgeSetupError:
+        return McpBridgeSetupError(f"mcp_bridge: {MCP_CREDENTIAL_FILE_REFUSED}: {variable} {detail}")
+
+    if not path.is_absolute() or os.path.normpath(value) != value:
+        raise refuse("must name an absolute, normalized path")
+    try:
+        info = os.lstat(path)
+        canonical = os.path.realpath(path) == value
+    except OSError as error:
+        raise refuse(f"names no accessible file ({error.strerror or 'not found'})") from None
+    if stat.S_ISLNK(info.st_mode):
+        raise refuse("names a symbolic link; name the regular file itself")
+    if not canonical:
+        raise refuse("is not canonical: a directory on its path is a symbolic link")
+    if not stat.S_ISREG(info.st_mode):
+        raise refuse("does not name a regular file")
+    if info.st_uid != os.geteuid():
+        raise refuse("names a file not owned by the operator running wfc")
+    mode = stat.S_IMODE(info.st_mode)
+    if mode & 0o077:
+        raise refuse(f"names a file readable or writable by group or others (mode {mode:04o}); "
+                     "restrict it to the owner, for example chmod 600")
+    if not mode & stat.S_IRUSR:
+        raise refuse(f"names a file its owner cannot read (mode {mode:04o})")
+    for label, location in protected.items():
+        if _overlaps_location(path, Path(location)):
+            raise refuse(f"names a file inside the {label}; keep a credential file outside every "
+                         "repository, Run state and temporary area")
+    return path
+
+
+def _overlaps_location(path: Path, location: Path) -> bool:
+    """Whether ``path`` is ``location``, inside it, or an ancestor of it (the
+    comparison `api_access._overlaps` makes for the key file)."""
+
+    pure, other = PurePosixPath(str(path)), PurePosixPath(str(location))
+    return pure == other or other in pure.parents or pure in other.parents
+
+
+def read_mcp_credential_token(variable: str, path: Path) -> str:
+    """The token of an admitted file, read once into memory (MS-1).
+
+    One bounded line; nothing of the content reaches a refusal, a record or a
+    diagnostic (MS-2). The value is handed to the bridge process on its
+    standard input and lives nowhere else.
+    """
+
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            data = os.read(fd, _MCP_TOKEN_FILE_BYTES + 1)
+        finally:
+            os.close(fd)
+    except OSError as error:
+        raise McpBridgeSetupError(
+            f"mcp_bridge: {MCP_CREDENTIAL_FILE_REFUSED}: {variable} names a file that cannot be read "
+            f"({error.strerror or 'unreadable'})") from None
+    if len(data) > _MCP_TOKEN_FILE_BYTES:
+        raise McpBridgeSetupError(
+            f"mcp_bridge: {MCP_CREDENTIAL_FILE_REFUSED}: {variable} names a file larger than "
+            f"{_MCP_TOKEN_FILE_BYTES} bytes; a credential token is one line")
+    try:
+        token = data.decode("utf-8").strip()
+    except UnicodeDecodeError:
+        raise McpBridgeSetupError(
+            f"mcp_bridge: {MCP_CREDENTIAL_FILE_REFUSED}: {variable} names a file that is not UTF-8 text"
+        ) from None
+    try:
+        mcp_bridge.Credential(token)
+    except ValueError:
+        # The complaint names no part of the value.
+        raise McpBridgeSetupError(
+            f"mcp_bridge: {MCP_CREDENTIAL_FILE_REFUSED}: {variable} names a file whose content is not one "
+            "printable token") from None
+    return token
+
+
+@dataclass
+class _BridgeRecords:
+    """This invocation's lines of the bridge's call log, read back by the
+    Coordinator from the file it owns.
+
+    ``counts`` is the shared lifecycle's shape, with the *provider-facing*
+    kinds mapped onto it: a bridged service's ``initialize`` and
+    ``tools_listed`` lines are the bridge's contact with the service, and the
+    provider's own are ``provider_initialize`` and ``provider_tools_listed``
+    (the GM-S3 design note's log table). ``probe`` is each service's probe
+    outcome, ``listed`` the services whose tools the provider asked for, and
+    ``facts`` each service's recorded facts at stop.
+    """
+
+    counts: dict[str, int] = field(default_factory=lambda: {
+        "connect": 0, "initialize": 0, "tools_listed": 0, "call": 0})
+    ended: tuple[str, ...] = ()
+    fatal: str = ""
+    probe: dict[str, str] = field(default_factory=dict)
+    listed: set[str] = field(default_factory=set)
+    facts: dict[str, Mapping[str, object]] = field(default_factory=dict)
+
+
+_MCP_BRIDGE_SIDECAR = _SidecarDescription(
+    name="mcp_bridge",
+    tools="bridged service",
+    capability="the MCP bridge capability",
+    log_name=MCP_BRIDGE_LOG,
+    module="workflow_coordinator.mcp_bridge",
+    environment=lambda: _MCP_BRIDGE_SIDECAR_ENVIRONMENT,
+    # Replaced per invocation with the probe budget of its own services and
+    # with the relay writer of its own delivered ones (`_McpBridgeScope`).
+    ready_seconds=mcp_bridge.LIMITS.start_seconds + _MCP_BRIDGE_READY_MARGIN_SECONDS,
+    stop_seconds=_MCP_BRIDGE_STOP_SECONDS,
+    not_initialized=MCP_BRIDGE_NOT_INITIALIZED,
+    setup_error=McpBridgeSetupError,
+    # One socket per delivered service, not one for the sidecar:
+    # `_McpBridgeScope._remove_socket` removes each by its own name.
+    socket_name="",
+    encode_start=mcp_bridge.encode_start,
+    log_identity=mcp_bridge.log_identity,
+    write_relay=mcp_bridge.write_relay,
+)
+
+
+class _McpBridgeScope(_SidecarScope):
+    """The Coordinator-owned lifecycle of one invocation's MCP bridge around
+    the provider adapter (slice GM-S4b of
+    FTR-WFC-GENERIC-EXTERNAL-MCP-SERVICE-INTEGRATION; the design is
+    ``generic-mcp-integration.adoc``, "The proposed bridge" and "Availability
+    and failure policy"). A concrete class beside `_GitReadScope` and
+    `_RetrievalScope`, sharing their lifecycle (`_SidecarScope`, GM-S1) and
+    parameterized by `_MCP_BRIDGE_SIDECAR`; what is its own is the grant with
+    the credentials, the probe at dispatch, the availability matrix and the
+    diagnostics. It is built only for a phase with a declared service the
+    operator authorized for it, under ``bubblewrap``; under ``direct`` the
+    declaration is inert (MS-11).
+
+    *The one difference from the two existing scopes, and why.* Their sidecar
+    starts inside ``execute``, around the provider call. This one starts at
+    `probe`, which the dispatch frame calls *before* the prompt is assembled,
+    because the probe's outcome decides what the frame may register and what
+    the context may state: an unavailable optional service is registered
+    nowhere and its tools are in no prompt (the availability matrix, GM-R12).
+    Everything after the probe is the shared sequence: write the relays into
+    the channel, call the adapter, and afterwards -- also when the adapter
+    raised -- close the lifeline, wait, kill the process group, remove the
+    sockets, read this invocation's lines back, append the ``stop`` line and
+    add the facts and the named diagnostics to the outcome's diagnostics, all
+    before the trusted commit and any evidence.
+
+    ``probe``: derives the grant from Coordinator state alone -- the Run, the
+    phase, the pinned declarations and the Commission's required availability
+    -- admits each declared credential file by its metadata and reads its
+    token once (MS-1); creates ``mcp-bridge.jsonl`` if absent and appends this
+    invocation's ``start`` line (per service: name, endpoint host, the
+    requirement, the declared facts, the credential *reference*, never a path
+    or a token); starts the process (this interpreter, ``-B``, a composed
+    environment, a new session, standard error to ``/dev/null``), hands it the
+    grant as the first standard-input line, keeps standard input open as the
+    lifeline and waits for its single ``ready`` line; reads each service's
+    probe outcome back from the log and appends the ``probe`` line. Then the
+    matrix decides: *available* is delivered; *unavailable* is a Hop without
+    that service when it is optional and a not-started refusal when the
+    Commission requires it; *unauthorized* and *incompatible* are not-started
+    refusals whether or not the service is required, because neither heals by
+    waiting (the availability record's rows). Every refusal stops the process
+    and records it first.
+
+    After a successful start nothing stops the Hop (GM-Q-1 R3): a call that
+    fails is a tool error the agent sees at once and a counted fact, a loss is
+    a recorded fact with its basis, and the two named diagnostics
+    (``service_calls_failed``, ``service_lost``) are derived from the recorded
+    lines alone, never from what the agent says. A delivered service the agent
+    never called is a normal outcome with no diagnostic (GM-R15).
+    """
+
+    sidecar = _MCP_BRIDGE_SIDECAR
+
+    def __init__(
+        self, adapter, *, adapter_kind: str, phase: str, run, association, state_root: Path,
+        repository: Path, run_root: Path, channel: Path,
+        services: Sequence[McpServiceDeclaration], required: Sequence[str],
+        environ: Mapping[str, str] | None = None,
+    ):
+        super().__init__(
+            adapter, adapter_kind=adapter_kind, phase=phase, run=run, association=association,
+            state_root=state_root, repository=repository, run_root=run_root, channel=channel,
+        )
+        if not services:
+            raise McpBridgeSetupError("mcp_bridge: the scope needs at least one declared service")
+        self.services = tuple(services)
+        self.required = frozenset(required)
+        self.environ = os.environ if environ is None else environ
+        self.sidecar = replace(
+            self.sidecar,
+            # Each service is probed in turn, each bounded by the core's own
+            # start time; the margin is the process start and the binding.
+            ready_seconds=(mcp_bridge.LIMITS.start_seconds * len(self.services)
+                           + _MCP_BRIDGE_READY_MARGIN_SECONDS),
+            write_relay=self._write_relays,
+        )
+        self.dispatch = McpServiceDispatch()
+        self._grant_record: mcp_bridge.BridgeGrant | None = None
+        self._offset = 0
+        self._process: subprocess.Popen | None = None
+
+    # ---- the probe at dispatch ----
+
+    def probe(self, *, invocation_id: str, hop_id: str) -> McpServiceDispatch:
+        """Start the bridge, read every declared service's probe outcome and
+        apply the availability matrix; return what this invocation delivers."""
+
+        if self._process is not None:
+            raise McpBridgeSetupError("mcp_bridge: this invocation was probed already")
+        refusal = _relay_interpreter_refusal()
+        if refusal is not None:
+            raise McpBridgeSetupError(f"mcp_bridge: {refusal}")
+        grant = self._bridge_grant(invocation_id=invocation_id, hop_id=hop_id)
+        try:
+            offset = self._append(self._start_record(grant, ""), create=True)
+        except OSError as error:
+            raise McpBridgeSetupError(
+                f"mcp_bridge: the call log {MCP_BRIDGE_LOG} cannot be created or its start line "
+                f"written: {error}") from error
+        process = self._start_sidecar(grant, offset)
+        records = self._records(grant, offset)
+        delivered: list[McpServiceDeclaration] = []
+        unavailable: list[str] = []
+        refusals: list[str] = []
+        outcomes: dict[str, str] = {}
+        for service in self.services:
+            outcome = records.probe.get(service.name)
+            required = service.name in self.required
+            outcomes[service.name] = outcome or "not_recorded"
+            if outcome == mcp_bridge.StartOutcome.AVAILABLE:
+                delivered.append(service)
+            elif outcome == mcp_bridge.StartOutcome.UNAVAILABLE and not required:
+                # The Hop runs without it: no registration, no tool name in
+                # the prompt, one factual context line, and the records above.
+                unavailable.append(service.name)
+            else:
+                refusals.append(self._refusal(service.name, outcome, required=required))
+        with contextlib.suppress(OSError):
+            self._append({
+                "kind": "probe", **mcp_bridge.log_identity(grant), "phase": self.phase,
+                "outcomes": outcomes,
+                "delivered": [service.name for service in delivered],
+                "without": list(unavailable),
+                "refused": bool(refusals),
+            })
+        if refusals:
+            record, _ = self._finish(grant, offset, process, lambda counts: "not_started")
+            with contextlib.suppress(OSError):
+                self._append(record)
+            raise McpBridgeSetupError(
+                "mcp_bridge: the dispatch is not started: " + "; ".join(refusals)
+                + ". No Hop was charged and the Run is unchanged: the same continuation command "
+                "dispatches again once the declaration and the service agree")
+        self._grant_record, self._offset, self._process = grant, offset, process
+        self.dispatch = McpServiceDispatch(tuple(delivered), tuple(unavailable))
+        return self.dispatch
+
+    def _refusal(self, name: str, outcome: str | None, *, required: bool) -> str:
+        """One not-started refusal of the matrix, by the probe outcome's own
+        availability class."""
+
+        if outcome == mcp_bridge.StartOutcome.UNAVAILABLE:
+            return (f"{mcp_bridge.SERVICE_UNAVAILABLE}: this Commission requires the service {name} to be "
+                    f"available before the Hop of phase {self.phase} starts, and the probe did not reach it")
+        if outcome == mcp_bridge.StartOutcome.UNAUTHORIZED:
+            return (f"{mcp_bridge.SERVICE_UNAUTHORIZED}: the service {name} rejected this bridge credential; "
+                    "the operator configuration has to be corrected (an optional service is refused too, "
+                    "because a broken credential is not an availability question)")
+        if outcome == mcp_bridge.StartOutcome.INCOMPATIBLE:
+            return (f"{mcp_bridge.SERVICE_INCOMPATIBLE}: the service {name} does not match its pinned "
+                    "declaration (a declared tool it does not offer, a surface beyond its bounds or a "
+                    "digest that differs); waiting does not mend it")
+        return (f"{mcp_bridge.SERVICE_UNAVAILABLE}: the bridge recorded no probe outcome for the service "
+                f"{name}, so nothing is known about it; no Hop runs on an unknown state")
+
+    def abandon(self) -> None:
+        """Stop a probed bridge whose provider call never happened.
+
+        The probe starts the process before the prompt exists, so a dispatch
+        that ends between the two -- an unassemblable prompt, a refused
+        pre-dispatch check -- would otherwise leave it running on its
+        lifeline. Idempotent, and silent: the dispatch's own refusal is the
+        one the operator reads, and the ``stop`` line records that no
+        provider was called.
+        """
+
+        if self._process is None or self._grant_record is None:
+            return
+        grant, offset, process = self._grant_record, self._offset, self._process
+        self._process = None
+        record, _ = self._finish(grant, offset, process, lambda counts: "provider_not_called")
+        with contextlib.suppress(OSError):
+            self._append(record)
+
+    def around(self, adapter) -> '_McpBridgeScope':
+        """Wrap ``adapter`` after the probe and return this scope: the frame
+        builds every other scope from the probe's outcome, so this one
+        receives the adapter it is to call once that stack is complete."""
+
+        self.adapter = adapter
+        return self
+
+    # ---- setup ----
+
+    def _bridge_grant(self, *, invocation_id: str, hop_id: str) -> mcp_bridge.BridgeGrant:
+        """The grant of this invocation: the identity, the call log and one
+        `mcp_bridge.ServiceStart` per declared service, each with the token of
+        its admitted credential file (MS-1)."""
+
+        protected: dict[str, Path] = {
+            "repository": self.repository.resolve(),
+            "Run state": self.state_root.resolve(),
+            "provider channel": self.channel.resolve(),
+        }
+        services = []
+        for service in self.services:
+            path = admit_mcp_credential_file(service.credential, self.environ, protected=protected)
+            token = read_mcp_credential_token(service.credential, path)
+            services.append(mcp_bridge.ServiceStart(
+                mcp_bridge.ServiceDeclaration(
+                    name=service.name,
+                    address=service.address,
+                    tools=tuple(service.tools),
+                    call_seconds=service.call_timeout_seconds,
+                    log_arguments=service.log_arguments,
+                    pinned_digest=service.pinned_digest,
+                ),
+                token,
+            ))
+        return mcp_bridge.BridgeGrant(
+            run_id=self.run.run_id, hop_id=hop_id, invocation_id=invocation_id, phase=self.phase,
+            call_log=str(self.log_path), services=tuple(services),
+        )
+
+    def _grant(self, request: AgentExecutionRequest):
+        """Not this scope's path: the bridge derives its grant in `probe`,
+        before the prompt is assembled, because the probe's outcome decides
+        the registration and the context. `execute` never derives one."""
+
+        raise McpBridgeSetupError("mcp_bridge: the grant is derived at the probe, not at the dispatch")
+
+    def _start_record(self, grant: mcp_bridge.BridgeGrant, git_version: str = "") -> dict[str, object]:
+        """This invocation's ``start`` line: the identity, the phase, the
+        adapter and, per service, the operator's declared facts, the
+        credential *reference* and the Commission's required availability.
+
+        The requirement is recorded here, for the operator and the Run's
+        records, and is never shown to the agent (GM-R15). No path, file,
+        token or header is in it (MS-2).
+        """
+
+        services = []
+        for service, started in zip(self.services, grant.services):
+            services.append({
+                "service": service.name,
+                "endpoint_host": started.declaration.endpoint_host,
+                "endpoint_port": started.declaration.endpoint_port,
+                "transport": service.transport,
+                "tools": list(service.tools),
+                "call_timeout_seconds": service.call_timeout_seconds,
+                "log_arguments": service.log_arguments,
+                "pinned_digest": service.pinned_digest,
+                "credential_reference": service.credential,
+                "requirement": "required" if service.name in self.required else "optional",
+            })
+        record: dict[str, object] = {
+            "kind": "start", **mcp_bridge.log_identity(grant), "phase": grant.phase,
+            "adapter": self.adapter_kind, "services": services,
+        }
+        if self.adapter_kind == "claude_cli":
+            # The one MD-10 (a) launch-profile variant, named as in the two
+            # existing call logs: any WFC endpoint selects it.
+            record["claude_profile"] = "git_read"
+        return record
+
+    def _write_relays(self, channel: str) -> str:
+        """One relay per delivered service, written into the channel before
+        the provider starts; the undelivered ones get none."""
+
+        written = [mcp_bridge.write_service_relay(channel, service.name)
+                   for service in self.dispatch.delivered]
+        return written[-1] if written else ""
+
+    # ---- teardown ----
+
+    def _remove_socket(self) -> None:
+        """Unlink each declared service's socket name if a socket is still
+        there; the channel is per invocation and never reused, so anything
+        else is left alone.
+
+        Every declared service, not only the delivered ones: a refused
+        dispatch stops the process before the matrix was applied, and the
+        probe may have bound a socket for a service that was available beside
+        the one that refused."""
+
+        try:
+            channel_fd = os.open(self.channel, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        except OSError:
+            return
+        try:
+            for service in self.services:
+                name = mcp_bridge.socket_name(service.name)
+                try:
+                    info = os.stat(name, dir_fd=channel_fd, follow_symlinks=False)
+                    if stat.S_ISSOCK(info.st_mode):
+                        os.unlink(name, dir_fd=channel_fd)
+                except OSError:
+                    continue
+        finally:
+            os.close(channel_fd)
+
+    def _records(self, grant: mcp_bridge.BridgeGrant, offset: int) -> _BridgeRecords:
+        """This invocation's complete lines from ``offset`` on, as the
+        operator and the archive would read them: the shared lifecycle's
+        counts with the provider-facing kinds mapped onto them, each service's
+        probe outcome, the services whose tools the provider listed, and each
+        service's recorded facts. A file the Coordinator owns, bounded by the
+        budgets; an incomplete last line is not read."""
+
+        records = _BridgeRecords()
+        ended: list[str] = []
+        try:
+            fd = os.open(self.log_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+            with os.fdopen(fd, "rb") as handle:
+                handle.seek(offset)
+                data = handle.read()
+        except OSError:
+            records.ended = ("unreadable",)
+            return records
+        for raw in data.split(b"\n")[:-1]:
+            try:
+                record = json.loads(raw)
+            except ValueError:
+                continue
+            if not isinstance(record, dict) or record.get("invocation") != grant.invocation_id:
+                continue
+            kind, service = record.get("kind"), record.get("service")
+            if kind == "connect":
+                records.counts["connect"] += 1
+            elif kind == "provider_initialize":
+                records.counts["initialize"] += 1
+            elif kind == "provider_tools_listed":
+                records.counts["tools_listed"] += 1
+                if isinstance(service, str):
+                    records.listed.add(service)
+            elif kind == "call":
+                records.counts["call"] += 1
+            elif kind == "upstream":
+                outcome = record.get("outcome")
+                # The probe's own line is the first per service; a session
+                # opened again after a loss writes one more, which never
+                # changes what the probe found at dispatch.
+                if isinstance(service, str) and service not in records.probe and isinstance(outcome, str):
+                    records.probe[service] = outcome
+            elif kind == "service_stop":
+                if isinstance(service, str):
+                    records.facts[service] = record
+            elif kind in ("exit", "fatal", "budget_exhausted"):
+                ended.append(kind)
+                if kind == "fatal":
+                    records.fatal = f"{record.get('exception')}: {record.get('message')}"
+        records.ended = tuple(ended)
+        return records
+
+    def _read_back(self, grant, offset: int) -> tuple[dict[str, int], tuple[str, ...], str]:
+        """The shared lifecycle's read-back, in its own shape."""
+
+        records = self._records(grant, offset)
+        return records.counts, records.ended, records.fatal
+
+    def _finish(self, grant, offset: int, process, verify) -> tuple[dict[str, object], tuple[str, ...]]:
+        """Stop the bridge, read back, and build the ``stop`` record and the
+        diagnostic lines: the process's own summary, one factual line per
+        probed service, and the named diagnostics the facts imply."""
+
+        stopped, status = self._stop(process)
+        records = self._records(grant, offset)
+        counts = records.counts
+        verification = verify(counts)
+        diagnostics: list[str] = []
+        services: list[dict[str, object]] = []
+        lines: list[str] = [
+            f"mcp_bridge sidecar {stopped} (exit status {status}): {counts['connect']} connect, "
+            f"{counts['initialize']} initialize, {counts['tools_listed']} tools_listed, {counts['call']} call "
+            f"line(s); start verification: {verification}"
+            + (f"; sidecar record: {', '.join(records.ended)}" if records.ended else "")
+        ]
+        for service in self.services:
+            facts = records.facts.get(service.name)
+            required = service.name in self.required
+            entry: dict[str, object] = {
+                "service": service.name, "requirement": "required" if required else "optional",
+                "probe_outcome": records.probe.get(service.name),
+            }
+            if facts is None:
+                lines.append(f"mcp_service {service.name}: no facts were recorded for this invocation")
+                services.append(entry)
+                continue
+            classes = {name: count for name, count in (facts.get("calls_by_class") or {}).items() if count}
+            entry.update({
+                "calls": facts.get("calls"), "calls_by_class": classes,
+                "loss": facts.get("loss"), "loss_basis": facts.get("loss_basis"),
+                "later_success_after_loss": facts.get("later_success_after_loss"),
+            })
+            lines.append(
+                f"mcp_service {service.name}: probe {records.probe.get(service.name)}, "
+                f"{facts.get('calls')} call(s)"
+                + (f" ({', '.join(f'{name}={count}' for name, count in sorted(classes.items()))})"
+                   if classes else "")
+                + f", loss {facts.get('loss')}"
+            )
+            diagnostics.extend(self._service_diagnostics(service.name, facts, required=required))
+            services.append(entry)
+        record = {
+            "kind": "stop", **mcp_bridge.log_identity(grant), "stopped": stopped, "exit_status": status,
+            "connect": counts["connect"], "initialize": counts["initialize"],
+            "tools_listed": counts["tools_listed"], "calls": counts["call"], "verification": verification,
+            "services": services, "diagnostics": [name for name, _ in _named(diagnostics)],
+        }
+        return record, (*lines, *diagnostics)
+
+    @staticmethod
+    def _service_diagnostics(
+        name: str, facts: Mapping[str, object], *, required: bool,
+    ) -> list[str]:
+        """The named diagnostics of one service, derived from its recorded
+        facts alone (GM-Q-1 R3; never a stop, and never from what the agent
+        says).
+
+        ``service_calls_failed``: a *required* service whose calls of the
+        availability kind failed with no later success. ``service_lost``: a
+        service that became unusable after a successful start, observed by the
+        bridge's own contact with it, for optional and required alike. A
+        delivered service the agent never called, and a service whose failed
+        calls say nothing about availability, carry neither.
+        """
+
+        classes = facts.get("calls_by_class") or {}
+        availability = sum(
+            int(classes.get(code, 0) or 0) for code in sorted(mcp_bridge.AVAILABILITY_CLASSES))
+        observed = facts.get("loss") == "observed"
+        later_success = bool(facts.get("later_success_after_loss"))
+        basis = facts.get("loss_basis") or {}
+        diagnostics: list[str] = []
+        if required and availability and observed and not later_success:
+            diagnostics.append(
+                f"{mcp_bridge.SERVICE_CALLS_FAILED}: {availability} call(s) of the required service {name} "
+                "failed for availability with no later success; the Hop was not stopped and the result is "
+                "for the reviewing phase to judge")
+        if observed:
+            diagnostics.append(
+                f"{mcp_bridge.SERVICE_LOST}: the service {name} became unusable during this Hop "
+                f"(call {basis.get('sequence')}, {basis.get('code')}, session dropped: "
+                f"{str(bool(basis.get('session_dropped'))).lower()}); a later call succeeded: "
+                f"{str(later_success).lower()}")
+        return diagnostics
+
+    # ---- the port ----
+
+    def execute(self, request: AgentExecutionRequest) -> AgentExecutionOutcome:
+        if self._process is None or self._grant_record is None:
+            raise McpBridgeSetupError("mcp_bridge: the dispatch frame did not probe this invocation")
+        self._check_request(request)
+        grant, offset, process = self._grant_record, self._offset, self._process
+        if request.invocation.invocation_id != grant.invocation_id:
+            raise McpBridgeSetupError("mcp_bridge: the probed invocation is not the dispatched one")
+        # From here this call owns the process: every path below stops and
+        # records it, so `abandon` has nothing left to do.
+        self._process = None
+        try:
+            self.sidecar.write_relay(str(self.channel))
+        except OSError as error:
+            record, _ = self._finish(grant, offset, process, lambda counts: "not_started")
+            with contextlib.suppress(OSError):
+                self._append(record)
+            raise McpBridgeSetupError(
+                f"mcp_bridge: a relay could not be written into the channel: {error}") from error
+        try:
+            outcome = self.adapter.execute(request)
+        except BaseException:
+            # The adapter's own exception decides, a not-started one included;
+            # the bridge is stopped and recorded first.
+            record, _ = self._finish(grant, offset, process, lambda counts: "adapter_raised")
+            with contextlib.suppress(OSError):
+                self._append(record)
+            raise
+        clean = not (outcome.returncode not in (None, 0) or outcome.timed_out)
+        delivered = {service.name for service in self.dispatch.delivered}
+
+        def verify(counts: Mapping[str, int]) -> str:
+            if not delivered:
+                # Nothing was registered, so there is nothing a provider could
+                # have listed: the Hop ran without any bridged service, which
+                # the matrix allows for an optional one and the records show.
+                return "no_service_delivered"
+            listed = self._records(grant, offset).listed
+            if delivered <= listed:
+                return "confirmed"
+            return self.sidecar.not_initialized if clean else "not_confirmed"
+
+        record, lines = self._finish(grant, offset, process, verify)
+        outcome = replace(outcome, diagnostics=(*outcome.diagnostics, *lines))
+        try:
+            self._append(record)
+        except OSError as error:
+            raise ExecutionResultValidationError(
+                outcome, f"mcp_bridge failure, stopped before trusted evidence: its stop line could not be "
+                         f"written to {MCP_BRIDGE_LOG}: {error}",
+            ) from error
+        if record["verification"] == self.sidecar.not_initialized:
+            missing = sorted(delivered - self._records(grant, offset).listed)
+            raise ExecutionResultValidationError(
+                outcome, f"{MCP_BRIDGE_NOT_INITIALIZED}: the provider exited 0 without having listed the "
+                         f"tools of the delivered service(s) {', '.join(missing)} (no provider_tools_listed "
+                         "line in the call log), so the Hop ran without the declared capability; stopped "
+                         "before trusted evidence",
+            )
+        return outcome
+
+
+def _with_abandoned_bridge(scope: '_McpBridgeScope | None', call: Callable[[], object]):
+    """Run ``call`` and, should it end without having called the provider,
+    stop the bridge the probe started (`_McpBridgeScope.abandon`).
+
+    The two existing sidecars need no such guard: they start inside their own
+    ``execute``, which always stops them. The bridge starts earlier, because
+    the probe decides the registration and the context, so the frame owns the
+    one window in which a process could outlive a dispatch that never
+    happened."""
+
+    try:
+        return call()
+    finally:
+        if scope is not None:
+            scope.abandon()
+
+
+def _named(diagnostics: Sequence[str]) -> list[tuple[str, str]]:
+    """Each diagnostic line as (name, text): the stable name a diagnostic
+    begins with, then its words."""
+
+    return [(line.split(":", 1)[0], line) for line in diagnostics]
+
+
+def mcp_service_context_lines(services: Sequence[McpServiceContext]) -> list[str]:
+    """The factual context lines of this Hop's declared services (GM-R15).
+
+    One line per service: its name, the state the probe found and, for a
+    delivered service, its tools. Nothing about the Commission's requirement
+    and no request to use or avoid a service -- the lines state what is there,
+    as the Git read and retrieval lines do. A model reaches a delivered
+    service's tools as ``mcp__<service>__<tool>``, the form of every WFC
+    server.
+    """
+
+    lines = []
+    for service in services:
+        line = f"mcp_service={service.name}|state={service.state}"
+        if service.tools:
+            line += "|tools=" + ",".join(service.tools)
+        lines.append(line)
+    return lines
+
+
+def prior_mcp_service_lines(run_root: Path, *, current_hop: str) -> list[str]:
+    """The bridged-service facts of this Run's most recent earlier Hop, as
+    factual lines for a later reviewing Hop's Coordinator-owned context
+    (GM-Q-2, decided 2026-12-17 as *yes*).
+
+    Read back from the Coordinator's own call log, never from anything an
+    agent said: per service the calls by class, whether a loss was observed,
+    and the named diagnostics those facts imply. No requirement, no request
+    and no judgement (CS-MD-4); whether the result needed the answers a failed
+    call would have given is the reviewing phase's own question.
+    """
+
+    path = run_root / MCP_BRIDGE_LOG
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return []
+    by_hop: dict[str, list[Mapping[str, object]]] = {}
+    order: list[str] = []
+    requirements: dict[tuple[str, str], str] = {}
+    for raw in data.split(b"\n")[:-1]:
+        try:
+            record = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(record, dict):
+            continue
+        hop = record.get("hop")
+        if not isinstance(hop, str) or hop == current_hop:
+            continue
+        if record.get("kind") == "start":
+            for entry in record.get("services") or ():
+                if isinstance(entry, dict) and isinstance(entry.get("service"), str):
+                    requirements[(hop, entry["service"])] = str(entry.get("requirement"))
+        elif record.get("kind") == "service_stop" and isinstance(record.get("service"), str):
+            if hop not in by_hop:
+                order.append(hop)
+            by_hop.setdefault(hop, []).append(record)
+    if not order:
+        return []
+    hop = order[-1]
+    lines = []
+    for record in by_hop[hop]:
+        service = str(record.get("service"))
+        classes = {name: count for name, count in (record.get("calls_by_class") or {}).items() if count}
+        line = f"prior_mcp_service={service}|hop={hop}|calls={record.get('calls')}"
+        if classes:
+            line += "|" + ",".join(f"{name}={count}" for name, count in sorted(classes.items()))
+        line += f"|loss={record.get('loss')}"
+        required = requirements.get((hop, service)) == "required"
+        names = [name for name, _ in _named(
+            _McpBridgeScope._service_diagnostics(service, record, required=required))]
+        if names:
+            line += "|diagnostics=" + ",".join(names)
+        lines.append(line)
+    return lines
 
 
 def _execution_adapter(
@@ -1991,6 +2838,8 @@ def _reconstructed_context(
     *,
     git_read_tools: tuple[str, ...] = (),
     retrieval_tools: tuple[str, ...] = (),
+    mcp_services: Sequence[McpServiceContext] = (),
+    prior_mcp_services: Sequence[str] = (),
 ) -> tuple[ContextItem, ...]:
     """Project bounded fresh context while preserving origin labels.
 
@@ -2003,7 +2852,17 @@ def _reconstructed_context(
     ``retrieval_tools`` names the tools of an active retrieval capability
     (CX4 of FTR-WFC-CONTEXT-SCULPTING): then three factual lines follow --
     active, the server, the tools; no path, reason or request about reading
-    (CS-MD-4). Empty, the context is byte-identical to before."""
+    (CS-MD-4). Empty, the context is byte-identical to before.
+
+    ``mcp_services`` holds this Hop's declared external MCP services as the
+    probe at dispatch found them (GM-S4b): one factual line per service with
+    its name, its state and, for a delivered one, its tools -- never the
+    Commission's requirement and never a request to use or avoid a service
+    (GM-R15). ``prior_mcp_services`` holds the already-rendered facts of an
+    earlier Hop's bridged services for a reviewing phase (GM-Q-2), read back
+    from the Coordinator's call log by `prior_mcp_service_lines`. Both empty
+    -- every Hop without a declared service -- the context is byte-identical
+    to before."""
 
     def agent_literal(value: object) -> str:
         """Keep agent-originated values on one unambiguous context line."""
@@ -2030,6 +2889,8 @@ def _reconstructed_context(
             f"retrieval_server={retrieval_server.SERVER_NAME}",
             f"retrieval_tools={','.join(retrieval_tools)}",
         ))
+    lines.extend(mcp_service_context_lines(mcp_services))
+    lines.extend(prior_mcp_services)
     if phase.durable_artifact.value == "required":
         paths = ", ".join(durable_artifacts)
         if phase.review is not None and phase.review.authority.value == "advisory":
@@ -2592,6 +3453,24 @@ def run_serial_hops(
         # CX4: whether this dispatch's effective view has a retrievable root
         # (the view exists only under bubblewrap); decided below with the view.
         retrieval_active = False
+        # GM-S4b of FTR-WFC-GENERIC-EXTERNAL-MCP-SERVICE-INTEGRATION: the
+        # declared external MCP services this phase may be given (the pinned
+        # envelope and the operator's authorization alone, under bubblewrap;
+        # MS-11), and the Commission's required availability for the phase.
+        # Which of them this invocation actually delivers is the probe's
+        # answer below; without a declaration nothing is started, registered
+        # or stated and every launch, prompt and record is as before (GM-R13).
+        mcp_services = (
+            execution_configuration.mcp_services_for(phase_key)
+            if adapter is None and execution_configuration is not None else ())
+        mcp_required = profile.phases[phase_key].required_service_availability
+        mcp_bridge_scope: _McpBridgeScope | None = None
+        mcp_dispatch = McpServiceDispatch()
+        # Read before the probe below, although it is used only in the
+        # projected context further down: the bridge process runs from the
+        # probe on, and a journal read that refuses by name must not happen
+        # while it does (`_McpBridgeScope.abandon` names that window).
+        prior_observations = _restart_stable_failed_gate_context(run, run_root)
         if adapter is None:
             if execution_configuration is None:
                 raise OperatorPreflightError(
@@ -2788,6 +3667,39 @@ def run_serial_hops(
                     "adapter": resolved_binding.adapter, "boundary": grant.mode,
                     **development_record(development, development_identities),
                 })
+            if mcp_services:
+                # GM-S4b: the probe at dispatch. It decides the registration
+                # and the context lines, which are both built before the
+                # prompt is assembled, so it cannot wait for the scope's own
+                # ``execute`` -- an unavailable optional service is registered
+                # nowhere and its tools are in no prompt, and a required one
+                # that is not delivered, like any unauthorized or incompatible
+                # service, refuses the dispatch as not started before a Hop is
+                # charged (the availability matrix). It is the *last* step
+                # before the provider adapter is wrapped, so that as little as
+                # possible can refuse between the probe and the provider call
+                # (`_McpBridgeScope.abandon` covers what remains). The Hop
+                # identity is derived as `slice4.run_real_one_hop` and
+                # `vertical.run_one_hop` derive it, from the same Run state
+                # and for the same invocation.
+                mcp_bridge_scope = _McpBridgeScope(
+                    None, adapter_kind=resolved_binding.adapter, phase=phase_key, run=run,
+                    association=association, state_root=state_root, repository=repository,
+                    run_root=run_root, channel=channel_dir, services=mcp_services,
+                    required=mcp_required,
+                )
+                mcp_dispatch = mcp_bridge_scope.probe(
+                    invocation_id=invocation_id, hop_id=f"H{run.hop_used + 1:03d}")
+                if mcp_dispatch.delivered:
+                    # The adapter's one switch for the registration of every
+                    # delivered service, beside the existing endpoints: one
+                    # stdio server per service, its tools as
+                    # ``mcp__<service>__<tool>``.
+                    execution_adapter = replace(execution_adapter, mcp_services=tuple(
+                        mcp_bridge.BridgeEndpoint.of(str(channel_dir), mcp_bridge.ServiceDeclaration(
+                            name=service.name, address=service.address, tools=tuple(service.tools),
+                            call_seconds=service.call_timeout_seconds))
+                        for service in mcp_dispatch.delivered))
             if needs_area or needs_state:
                 authentication = _boundary_authentication_path()
                 execution_adapter = _WorkAreaScope(
@@ -2818,14 +3730,20 @@ def run_serial_hops(
                     run_root=run_root, channel=channel_dir, view=context_view,
                 )
             if git_read_active:
-                # The outermost wrapper: the sidecar runs exactly around the
-                # provider call, work areas included, and is stopped and
-                # recorded before the trusted commit and evidence (GR-9).
+                # The outermost of the two existing sidecars: it runs exactly
+                # around the provider call, work areas included, and is
+                # stopped and recorded before the trusted commit and evidence
+                # (GR-9).
                 execution_adapter = _GitReadScope(
                     execution_adapter, adapter_kind=resolved_binding.adapter, phase=phase_key, run=run,
                     association=association, state_root=state_root, repository=repository,
                     run_root=run_root, channel=channel_dir,
                 )
+            if mcp_bridge_scope is not None:
+                # Outside them all, because its process started at the probe
+                # above and is stopped last -- still before the trusted commit
+                # and any evidence, as every sidecar is (GM-S4b).
+                execution_adapter = mcp_bridge_scope.around(execution_adapter)
             binding = _binding_evidence(resolved_binding, executable=executable, boundary=grant.mode)
         else:
             if phase_declarations:
@@ -2845,10 +3763,16 @@ def run_serial_hops(
             }
         current_qualification_index = qualification_index(run)
         reconstructed = _reconstructed_context(
-            run, profile, repository, phase_artifacts,
-            _restart_stable_failed_gate_context(run, run_root),
+            run, profile, repository, phase_artifacts, prior_observations,
             git_read_tools=git_read.TOOLS if git_read_active else (),
             retrieval_tools=retrieval.TOOLS if retrieval_active else (),
+            mcp_services=mcp_dispatch.context(),
+            # GM-Q-2, decided 2026-12-17 as yes: a reviewing phase's Hop also
+            # receives the bridged-service facts of the Run's most recent
+            # earlier Hop, read back from the Coordinator's own call log.
+            prior_mcp_services=tuple(
+                prior_mcp_service_lines(run_root, current_hop=f"H{run.hop_used + 1:03d}")
+                if adapter is None and profile.phases[phase_key].review is not None else ()),
         )
         convergence_context = convergence_prompt_context(
             run, profile, current_qualification_index
@@ -2859,7 +3783,7 @@ def run_serial_hops(
             else (*reconstructed, convergence_context)
         )
         try:
-            hop_run = run_real_one_hop(
+            hop_run = _with_abandoned_bridge(mcp_bridge_scope, lambda: run_real_one_hop(
                 run, profile, repository, components,
                 agent_operating_contract=agent_operating_contract,
                 state_root=state_root, association=association,
@@ -2880,7 +3804,7 @@ def run_serial_hops(
                 # marker branch), and therefore owes this frame an evidence
                 # row for a Hop no provider ran in this process.
                 publish_completion_evidence=publish_completion_evidence,
-            )
+            ))
         except EvidenceLivenessRefused as error:
             # N1, WI-WFC-EVIDENCE-RECOVERY-FIXES-002: a process an earlier
             # evidence command left behind still holds this Run's liveness

@@ -291,17 +291,30 @@ MCP_BRIDGE_MODULES = (
 )
 
 
-def test_mcp_bridge_core_imports_are_bounded_and_nothing_reaches_it() -> None:
-    """GM-S3 of FTR-WFC-GENERIC-EXTERNAL-MCP-SERVICE-INTEGRATION: the generic
-    bridge core and its client import the standard library, the shared sidecar
-    mechanics and -- for the core -- the client, and nothing else: no adapter,
-    operator, persistence or provider module, and no Git read or retrieval
-    code, because the bridge is service-independent and knows no capability.
+#: The three modules the bridge is reachable from since GM-S4b, and nothing
+#: else: the dispatch frame, which probes, registers, records and diagnoses,
+#: and the two provider adapters, which hold the endpoint shape of a delivered
+#: service. ``mcp_bridge_client`` stays reachable from the core alone.
+MCP_BRIDGE_CONSUMERS = {
+    "operator.py",
+    "claude_adapter.py",
+    "codex_adapter.py",
+}
 
-    And the slice is *inert*: no other module of the package imports either of
-    them, so nothing registers, starts or configures the capability and no
-    launch changes because the code exists (GM-R13). The slice that makes it
-    reachable is a separate one.
+
+def test_mcp_bridge_imports_are_bounded_and_only_the_dispatch_half_reaches_it() -> None:
+    """GM-S3 and GM-S4b of FTR-WFC-GENERIC-EXTERNAL-MCP-SERVICE-INTEGRATION:
+    the generic bridge and its client import the standard library, the shared
+    sidecar mechanics, the package version and -- for the core -- the client,
+    and nothing else: no adapter, operator, persistence or provider module,
+    and no Git read or retrieval code, because the bridge is
+    service-independent and knows no capability.
+
+    GM-S3 was *inert*: nothing imported either module. GM-S4b makes exactly
+    the dispatch half reach the core -- the dispatch frame and the two
+    provider adapters, for the endpoint shape -- and nothing else; the client
+    stays reachable from the core alone. A launch without a declared service
+    still changes nothing (GM-R13), which the launch goldens pin.
     """
 
     client = PACKAGE_DIRECTORY / "mcp_bridge_client.py"
@@ -310,16 +323,22 @@ def test_mcp_bridge_core_imports_are_bounded_and_nothing_reaches_it() -> None:
     core_tree = ast.parse(core.read_text(encoding="utf-8"), filename=str(core))
     assert _internal_imports(client, client_tree) == {"workflow_coordinator.mcp_sidecar_common"}
     assert _internal_imports(core, core_tree) == {
+        "workflow_coordinator.implementation_identity",
         "workflow_coordinator.mcp_bridge_client",
         "workflow_coordinator.mcp_sidecar_common",
     }
+    reaching: dict[str, set[str]] = {}
     for path in sorted(PACKAGE_DIRECTORY.rglob("*.py")):
         if path in (client, core):
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in ast.walk(tree):
             reached = _import_targets(path, node) & set(MCP_BRIDGE_MODULES)
-            assert not reached, f"{path} imports {sorted(reached)}; the bridge is inert"
+            if reached:
+                reaching.setdefault(path.relative_to(PACKAGE_DIRECTORY).as_posix(), set()).update(reached)
+    assert set(reaching) == MCP_BRIDGE_CONSUMERS
+    for consumer, reached in reaching.items():
+        assert reached == {"workflow_coordinator.mcp_bridge"}, consumer
 
 
 def test_only_cli_imports_skill_module() -> None:

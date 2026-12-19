@@ -52,8 +52,13 @@ from workflow_coordinator.retrieval_server import RetrievalEndpoint
 
 pytestmark = pytest.mark.ftr('FTR-WFC-MCP-SHARED-SIDECAR-REFACTORING')
 
-# The two parameterizations that exist; a third one is not this slice's (the
-# bridge is GM-S3, and nothing here is a registry or a plugin type).
+# The two parameterizations whose lifecycle is the shared one step for step.
+# Since GM-S4b there is a third, the generic MCP bridge
+# (``operator._McpBridgeScope``): it shares these mechanics but starts its
+# process at the *probe*, before the prompt exists, and therefore owns its
+# ``execute``, read-back, stop record and socket removal. What it does with
+# them is pinned in ``test_mcp_service_dispatch.py``; nothing here is a
+# registry or a plugin type either way.
 SIDECARS = ('git_read', 'retrieval')
 
 HOP_BASE = 'a' * 40

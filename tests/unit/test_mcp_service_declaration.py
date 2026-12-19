@@ -13,16 +13,23 @@ network or a real ``bwrap``:
   compilation per phase and the plan-time refusal of a requirement outside an
   authorization (`MCP_SERVICE_NOT_AUTHORIZED`);
 * TD-3 -- the plan display: declared facts per phase, the credential by
-  reference only, never a secret, and the statement that nothing is started;
-* TD-4 -- inertness: no production module reads the declaration beyond the
-  declaration path itself, the inert bridge core stays unimported, and an
-  adapter's launch is byte-identical with and without a declared service;
-* TD-5 -- the figures and names this slice owns, pinned against the inert
-  bridge core and against WFC's own servers so the two sides cannot drift.
+  reference only, never a secret, and what the display says happens at
+  dispatch;
+* TD-4 -- the declaration's reach: which production modules read the
+  declaration at all, that the declaration path itself reaches no bridge
+  code, and that an adapter holds a service only when the dispatch frame sets
+  one;
+* TD-5 -- the figures and names this slice owns, pinned against the bridge
+  core and against WFC's own servers so the two sides cannot drift.
 
-The dispatch half (the probe, the availability matrix at dispatch, provider
-registration, context lines, diagnostics, the archive entry) is GM-S4b and is
-deliberately absent here.
+_Updated by GM-S4b (the dispatch half), in the three places where a pin of
+this file states what GM-S4a did not yet do: the plan display's closing lines
+(TD-3), the list of modules that may read the declaration and the adapters'
+fields (TD-4). Each pin is narrowed to the new truth, never removed; what
+GM-S4b itself adds -- the probe, the availability matrix, the registration,
+the context lines, the diagnostics, the archive entry -- is pinned in
+``test_mcp_service_dispatch.py``, ``test_mcp_bridge_server.py`` and
+``test_mcp_service_dispatch_frame.py``._
 """
 from __future__ import annotations
 
@@ -55,6 +62,7 @@ from workflow_coordinator.model import (
     McpServiceDeclaration,
     reserved_service_name,
 )
+from workflow_coordinator.operator import MCP_BRIDGE_PREREQUISITES
 from workflow_coordinator.resource_plan import RESERVED_ENVIRONMENT_NAMES, ReservedClass
 from workflow_coordinator.retrieval_server import SERVER_NAME as RETRIEVAL_SERVER_NAME
 from workflow_coordinator.serialization import (
@@ -537,16 +545,23 @@ def test_the_plan_shows_the_declaration_per_phase_with_the_credential_by_referen
             f"arguments: digest only, credential by reference from ${CREDENTIAL} (the name only -- no "
             "path, file or token is stored, shown or recorded)") in lines
     assert "  implement: knowledge: tools: find_documents, get_document" in lines
+    # GM-S4b: what happens at dispatch, which this display cannot anticipate.
+    assert lines[-2].startswith(f"{MCP_SERVICES_KEY}: at dispatch each authorized service is probed once")
+    assert "refuses the dispatch as not started without charging a Hop" in lines[-2]
     assert lines[-1] == (
-        f"{MCP_SERVICES_KEY}: declared and pinned only -- this Runtime starts, registers and dispatches "
-        "no bridged service, and no Hop receives one (GM-S4a, the declaration half)")
+        f"{MCP_SERVICES_KEY} prerequisites (of the activated capability, not of WFC; checked for its "
+        "authorized phases): " + ", ".join(MCP_BRIDGE_PREREQUISITES))
 
 
 def test_the_plan_shows_the_declaration_as_inert_under_direct():
-    """MS-11: under ``direct`` the declaration is inert and shown as such."""
+    """MS-11: under ``direct`` the declaration is inert and shown as such --
+    per phase, and in the closing line, which states it for the Run."""
     lines = plan_module.render_mcp_service_lines(_envelope({"knowledge": KNOWLEDGE}, boundary=None))
     assert [line for line in lines if line.endswith("declared, inactive under direct")] == [
         f"  {phase}: knowledge: declared, inactive under direct" for phase in sorted(PHASES)]
+    assert lines[-1] == (
+        f"{MCP_SERVICES_KEY}: declared and pinned only -- under direct no bridged service is started, "
+        "registered or dispatched, and no Hop receives one (MS-11)")
 
 
 def test_the_plan_shows_the_optional_facts_only_when_declared():
@@ -599,7 +614,8 @@ def test_wfc_plan_shows_a_declared_service_and_nothing_without_one(repository: P
     assert code == 0, err
     assert f"{MCP_SERVICES_KEY} by phase (Consumer Config; pinned in the execution envelope):" in out
     assert f"credential by reference from ${CREDENTIAL}" in out
-    assert "starts, registers and dispatches no bridged service" in out
+    # The preview's boundary is ``direct``, where the declaration is inert.
+    assert "no bridged service is started, registered or dispatched" in out
 
     def _stable(text: str) -> list[str]:
         """Every preview line a declaration must not move: the digests change
@@ -614,7 +630,7 @@ def test_wfc_plan_shows_a_declared_service_and_nothing_without_one(repository: P
     assert _stable(plain) == _stable(out)
 
 
-# -- TD-4: inertness -----------------------------------------------------------
+# -- TD-4: the declaration's reach ----------------------------------------------
 
 PACKAGE = Path(plan_module.__file__).resolve().parents[1]
 #: The modules of the declaration path itself: the value and its names, its
@@ -625,16 +641,22 @@ DECLARATION_MODULES = {
     "model.py", "serialization.py", "commissioning.py", "resource_plan.py",
     "frontdoor/config.py", "frontdoor/request.py", "frontdoor/plan.py", "frontdoor/lifecycle.py",
 }
+#: The modules the *dispatch* half adds (GM-S4b): the dispatch frame, whose
+#: scope probes, registers, records and diagnoses, and the two provider
+#: adapters, whose field of that name holds the *delivered endpoints* the
+#: frame sets -- never a declaration, an envelope or a Consumer Config, which
+#: `test_an_adapter_holds_delivered_endpoints_and_reads_no_declaration` pins.
+DISPATCH_MODULES = {"operator.py", "claude_adapter.py", "codex_adapter.py"}
 
 
-def test_nothing_outside_the_declaration_path_reads_the_declaration():
-    """GM-S4a declares and pins; it starts, registers and dispatches nothing.
-    No adapter, launcher, dispatch frame, archive or prompt module mentions
-    the declaration at all, so no launch, prompt or record can change because
-    the key exists."""
+def test_only_the_declaration_path_and_the_dispatch_frame_read_the_declaration():
+    """The declaration reaches exactly two places: the path that parses, pins
+    and shows it, and the dispatch frame that acts on it (GM-S4b). No
+    launcher, boundary, prompt, persistence or reducer module mentions it, so
+    nothing else can make a declared service appear."""
     for path in sorted(PACKAGE.rglob("*.py")):
         relative = path.relative_to(PACKAGE).as_posix()
-        if relative in DECLARATION_MODULES:
+        if relative in DECLARATION_MODULES | DISPATCH_MODULES:
             continue
         text = path.read_text(encoding="utf-8")
         assert MCP_SERVICES_KEY not in text, relative
@@ -651,24 +673,36 @@ def test_the_declaration_path_does_not_reach_the_inert_bridge_core():
         assert "import mcp_bridge" not in text and "from .mcp_bridge" not in text, relative
 
 
-def test_no_adapter_can_see_a_declared_service():
-    """The one thing an operator can observe of a declared service is the
-    plan display. Neither adapter has a field for one, and nothing maps the
-    envelope's declaration onto either, so their argument vectors and MCP
-    registrations stay exactly what the unchanged launch goldens pin -- the
-    package-wide absence above is what actually establishes that."""
+def test_an_adapter_holds_delivered_endpoints_and_reads_no_declaration():
+    """An adapter never sees a declaration. Its one field of this name holds
+    `mcp_bridge.BridgeEndpoint` values, which the dispatch frame sets from the
+    *probe's* outcome; an adapter constructed without them launches exactly as
+    the unchanged launch goldens pin (``test_mcp_service_dispatch.py``)."""
     from workflow_coordinator.claude_adapter import ClaudeCliAdapter
     from workflow_coordinator.codex_adapter import CodexCliAdapter
 
+    declared = _envelope({"knowledge": KNOWLEDGE}).configuration.mcp_services
     for adapter in (ClaudeCliAdapter, CodexCliAdapter):
         fields = {field for field in adapter.__dataclass_fields__}
-        assert not any("mcp_service" in field or "service" in field for field in fields), adapter
+        assert "mcp_services" in fields
+        assert not any("declaration" in field or "envelope" in field or "config" in field
+                       for field in fields), adapter
+        # A declaration is not an endpoint: it cannot be handed to an adapter.
+        with pytest.raises(ValueError, match="BridgeEndpoint"):
+            adapter(Path("/r"), model="m", reasoning_effort="high", mcp_services=tuple(declared))
+
+
+def test_the_envelope_exposes_exactly_one_activation_rule_for_a_service():
+    """As `git_read_active` is the one rule the plan display, the pre-launch
+    check and the dispatch frame share, `mcp_services_for` is that rule here
+    (GM-S4b): declared, authorized for the phase, and under ``bubblewrap``."""
     configuration = _envelope({"knowledge": KNOWLEDGE}).configuration
-    # No "active" predicate exists for a service, deliberately: nothing is
-    # activated in this slice, and a predicate nothing honours would be a
-    # false promise (contrast `git_read_active`).
     assert configuration.mcp_services
-    assert not [name for name in dir(configuration) if "mcp" in name and name != "mcp_services"]
+    assert sorted(name for name in dir(configuration) if "mcp" in name) == [
+        "mcp_services", "mcp_services_for"]
+    assert configuration.mcp_services_for("implement") == configuration.mcp_services
+    inert = _envelope({"knowledge": KNOWLEDGE}, boundary=None).configuration
+    assert inert.mcp_services and inert.mcp_services_for("implement") == ()
 
 
 # -- TD-5: the figures and names this slice owns -------------------------------
