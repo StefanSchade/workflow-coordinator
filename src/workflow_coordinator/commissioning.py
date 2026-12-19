@@ -24,7 +24,15 @@ import yaml
 from yaml.constructor import ConstructorError
 
 from .implementation_identity import RESOURCE_DIGESTS as _PACKAGE_RESOURCE_DIGESTS, VERSION as _PACKAGE_VERSION
-from .model import CONTEXT_VIEW_KEY, DUPLICATE_VIEW_PATH, ViewDeclaration, WorkflowRole
+from .model import (
+    CONTEXT_VIEW_KEY,
+    DUPLICATE_VIEW_PATH,
+    MCP_REQUIRED_AVAILABILITY_KEY,
+    MCP_SERVICE_NOT_AUTHORIZED,
+    MCP_SERVICES_KEY,
+    ViewDeclaration,
+    WorkflowRole,
+)
 from .serialization import (
     ValidationError,
     a1_path_shape,
@@ -346,6 +354,53 @@ def _context_view_by_phase(
     return result
 
 
+def _required_service_availability_by_phase(
+    entries: Any, phases: tuple[str, ...], *, program: str, config: Any,
+) -> dict[str, tuple[str, ...]]:
+    """The Consumer Request's ``required_service_availability`` per executing
+    phase (GM-S4a), each phase's names sorted.
+
+    Two refusals, both at plan time, before anything is written or launched:
+    a ``phases`` name that is not an executing phase of the program, as
+    ``git_read.phases`` and ``context_view`` are refused; and -- by name,
+    `MCP_SERVICE_NOT_AUTHORIZED` -- a required service that the Consumer
+    Config does not declare at all, or declares without authorizing it for
+    that phase. Requiring is valid only within an authorization: a Commission
+    can raise a service from optional to required, never create or widen the
+    operator's authorization (GM-R4, the availability record's two
+    properties). The boundary mode is deliberately not read here --
+    authorization is an operator fact, independent of it.
+    """
+
+    declared = {service.name: service for service in getattr(config, "mcp_services", ())}
+    by_phase: dict[str, list[str]] = {phase: [] for phase in phases}
+    for index, entry in enumerate(entries):
+        context = f"Consumer Request.{MCP_REQUIRED_AVAILABILITY_KEY}[{index}]"
+        unknown = sorted(set(entry.phases or ()) - set(phases))
+        if unknown:
+            raise CommissionError(
+                f"{context}.phases names a phase that is not an executing phase of {program}: "
+                f"{', '.join(unknown)} (executing phases: {', '.join(sorted(phases))})")
+        service = declared.get(entry.service)
+        if service is None:
+            raise CommissionError(
+                f"{context} refused ({MCP_SERVICE_NOT_AUTHORIZED}): the Consumer Config declares no "
+                f"MCP service named {entry.service}"
+                + (f" (declared: {', '.join(sorted(declared))})" if declared else "")
+                + "; a Commission can require availability only within an authorization, never create one")
+        for phase in phases:
+            if not entry.applies_to(phase):
+                continue
+            if not service.applies_to(phase):
+                raise CommissionError(
+                    f"{context} refused ({MCP_SERVICE_NOT_AUTHORIZED}): the Consumer Config does not "
+                    f"authorize the service {entry.service} for phase {phase} "
+                    f"({MCP_SERVICES_KEY}.{entry.service}.phases: "
+                    f"{', '.join(service.phases or ())}); a Commission cannot widen an authorization")
+            by_phase[phase].append(entry.service)
+    return {phase: tuple(sorted(by_phase[phase])) for phase in phases}
+
+
 @dataclass(frozen=True)
 class CompiledCommission:
     """The deterministic, still-untrusted consumer-neutral projection."""
@@ -455,6 +510,10 @@ def compile_commission(
     context_view = _context_view_by_phase(
         getattr(request, "context_view", ()), tuple(profile_phases), program=f"{program_id}@{program_revision}",
     )
+    required_services = _required_service_availability_by_phase(
+        getattr(request, "required_service_availability", ()), tuple(profile_phases),
+        program=f"{program_id}@{program_revision}", config=config,
+    )
     for phase_key, phase in profile_phases.items():
         scope_slot = phase.pop("scope")
         artifact_key = phase.pop("artifact_key", None)
@@ -466,6 +525,8 @@ def compile_commission(
             phase["evidence"] = list(evidence_names)
         if context_view.get(phase_key):
             phase[CONTEXT_VIEW_KEY] = [declaration.to_data() for declaration in context_view[phase_key]]
+        if required_services.get(phase_key):
+            phase[MCP_REQUIRED_AVAILABILITY_KEY] = list(required_services[phase_key])
     profile_data = {
         "schema_version": 2, "profile_id": f"{request.commission_id}-{program_id}-{program_revision}",
         "revision": "1", "phases": profile_phases,

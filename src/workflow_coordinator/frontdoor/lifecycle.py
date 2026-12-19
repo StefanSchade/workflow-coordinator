@@ -107,6 +107,7 @@ from ..resource_plan import ResourcePlanError, resolve_development_environment
 from .plan import (
     boundary_scope_report, context_view_report, git_read_prerequisite_refusal, render_context_view_lines,
     render_development_environment_lines, render_effective_execution_lines, render_git_read_lines,
+    render_mcp_service_lines, required_service_availability_by_phase,
 )
 from .journal import (
     CanonicalCheckout,
@@ -470,6 +471,13 @@ def _authorize(inputs: RunInputs, checkout_dir: Path, journal: Journal) -> tuple
     for line in render_development_environment_lines(envelope):
         inputs.announce(line)
     for line in render_git_read_lines(envelope):
+        inputs.announce(line)
+    # GM-S4a: the declared external MCP services per phase, with the
+    # Commission's required availability, exactly as `wfc plan` shows them --
+    # credential by reference only. Nothing of the capability is started,
+    # registered or dispatched, so there is nothing to check here beyond the
+    # plan-time refusals `_compile` already raised.
+    for line in render_mcp_service_lines(envelope, required_service_availability_by_phase(compiled)):
         inputs.announce(line)
     # CX2 of FTR-WFC-CONTEXT-SCULPTING: the Commission's context_view per
     # phase at this checkout, as `wfc plan` shows it; a refusal (a `direct`

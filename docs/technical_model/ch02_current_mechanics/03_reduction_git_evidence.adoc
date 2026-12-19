@@ -1110,6 +1110,111 @@ view with the root removed, gate integrity with a creation inside the
 retrievable directory, no answer content in the log, the archive, the
 plan-time snapshot through the real runner).
 
+[[mcp-service-declaration]]
+== Generic external MCP services: the declaration (GM-S4a)
+
+_Added 2026-12-19._ Slice GM-S4a of
+link:{tech-docs}/backlog/FTR-WFC-GENERIC-EXTERNAL-MCP-SERVICE-INTEGRATION.adoc[the
+generic MCP integration] adds the *declaration* of an external MCP service and
+nothing else. The inert bridge core (`mcp_bridge.py`, `mcp_bridge_client.py`,
+GM-S3) stays unimported by every module of the package, as its own guard in
+`tests/architecture/test_package_boundaries.py` requires; no adapter,
+launcher, dispatch frame, prompt or archive module mentions the declaration at
+all, so no launch, prompt or record changes because the key exists. The
+dispatch half -- probe, availability behaviour, registration, call log,
+context lines, diagnostics, archive entry -- is GM-S4b and is not implemented.
+
+*The value and its parser.* `model.McpServiceDeclaration` holds one service's
+operator-stated facts: `name`, `address`, `transport`, `tools` (the
+allow-list), `credential` (a launch-shell *variable name*), and the optional
+`phases` (`None` for every executing phase, else the sorted names),
+`call_timeout_seconds`, `log_arguments` and `pinned_digest`. It is parsed by
+`serialization.mcp_service_declaration_from_data` under a closed schema:
+every unknown key, every malformed address (not `http`/`https`, no host, a
+credential in the authority, a fragment, more than one line), a transport
+other than `http`, an empty, over-long or duplicated tool list, a tool name
+outside `[a-z][a-z0-9_]{0,47}`, a per-call time outside `0 < t <= 120`, a
+non-boolean `log_arguments` and a malformed digest is a `ValidationError`
+naming the key. `mcp_services_from_data` parses the whole mapping -- at most
+`MCP_SERVICES_LIMIT` (8) services, sorted by name, an empty mapping refused
+so that only an omitted key means "no services".
+
+*The three named refusals.* `MCP_SERVICE_NAME_RESERVED`: the names WFC keeps
+for itself, `RESERVED_SERVICE_NAMES` -- `wfc`, the two server names
+`wfc_git` and `wfc_retrieval` listed before their family, and `wfc_*` -- are
+refused, because a declared service's tools would be exposed as
+`mcp__<service>__<tool>` beside WFC's own servers.
+`MCP_CREDENTIAL_REFERENCE_UNRESERVED` (GM-Q-5, decided 2026-12-17): the
+credential reference must be one variable name under the single reserved
+prefix `WFC_MCP_`, which `resource_plan.RESERVED_ENVIRONMENT_NAMES` carries
+as Runtime control, so neither a consumer declaration nor
+`WFC_CLAUDE_EXTRA_ENV_NAMES` can pass such a variable into a provider
+process. `MCP_SERVICE_NOT_AUTHORIZED`: see the Commission side below. Only
+the credential's *name* is ever parsed, pinned, shown or recorded; no path,
+file or token enters the product at all in this slice (MS-1, MS-2).
+
+*Config and envelope.* `frontdoor.config` reads the optional Consumer Config
+key `mcp_services` with that parser; `resolve_execution` refuses a `phases`
+name that is not an executing phase and pins `mcp_services_to_data` after
+`git_read`, only when present, in one fixed key order with every unstated
+optional fact omitted -- so an undeclared envelope keeps its exact bytes and
+digest (GM-R13), two spellings of one declaration pin one digest, and a
+changed declaration is envelope drift for `wfc resume`.
+`run_execution_configuration_from_yaml` admits the key in format 2 only.
+`McpServiceDeclaration.applies_to(phase)` is the one authorization rule the
+plan display and the Commission compiler share, and it reads no boundary
+mode: authorization is an operator fact, and what `direct` changes is only
+that the declaration is inert. There is deliberately no `..._active(phase)`
+predicate beside `git_read_active`: nothing is activated in this slice, and a
+predicate nothing honours would be a false promise.
+
+*The Commission's required availability.* A Consumer Request may carry
+`required_service_availability`, a list of `{service, phases}` entries
+(`frontdoor.request.RequiredServiceAvailabilityEntry`, parsed by
+`serialization.mcp_required_availability_entry_from_data`).
+`commissioning._required_service_availability_by_phase` resolves it per
+executing phase, refuses a non-executing phase name as `context_view` does,
+and refuses as `MCP_SERVICE_NOT_AUTHORIZED` a requirement for a service the
+Consumer Config does not declare or does not authorize for that phase -- a
+Commission raises a service from optional to required and can neither create
+nor widen an authorization. The resolved names become the profile phase key
+`required_service_availability`, which `workflow_profile_from_yaml` re-parses
+strictly (non-empty, distinct, sorted, within the limit) wherever a Run reads
+it; `model.Phase.required_service_availability` is empty for every profile
+compiled without the key, so those Commission bytes are unchanged. It is a
+start precondition only: it is not projected into any prompt and obliges no
+call (GM-R15).
+
+*Plan and authorization ritual.* `frontdoor.plan.render_mcp_service_lines`
+shows, per phase and service, `declared, authorized for this phase` (plus the
+Commission's requirement where it applies), `declared, inactive under direct`
+or `none`, then the address, transport, per-call time, the argument-logging
+setting and the credential as `$<VARIABLE>`, then the tools, and -- once --
+that nothing is started, registered or dispatched.
+`required_service_availability_by_phase` reads the requirement back from the
+compiled profile, not from the request object, so the display and a Run agree.
+The lines are part of `render_commission_preview_lines` (`wfc plan`, `wfc
+request`) and are announced by `frontdoor.lifecycle._authorize`.
+
+*Deferrable facts.* The plan marks the optional pinned digest and the
+per-service argument-logging setting deferrable; both are implemented here as
+*declared and pinned facts* only -- validated, pinned, displayed -- because
+the code that would act on them (the frozen surface and the call log) is the
+dispatch half's.
+
+Tests: `tests/unit/test_mcp_service_declaration.py` -- the byte-identical
+undeclared envelope, the pinned normalized declaration and its digest, every
+malformed-declaration refusal, the reserved service names and the reserved
+credential prefix, `wfc resume`'s drift refusal, the Commission key with its
+compilation and its authorization refusal, the strict profile re-parse, the
+plan display in all three states with the credential by reference only, the
+inertness guards (no production module outside the declaration path mentions
+the key -- which is what makes every launch, prompt and archive unchanged, so
+the launch goldens need no new entry; the declaration path imports no bridge
+module; neither adapter has a field for a service), and the figures pinned
+against `mcp_bridge.LIMITS` and against the two servers' own `SERVER_NAME`
+constants.
+
 == Evidence processing
 
 Evidence authority is admitted once, at preparation, and never re-derived from a

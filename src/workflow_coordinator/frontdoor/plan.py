@@ -33,7 +33,16 @@ roots at ``HEAD`` is built in memory through the confined Git runner, so an
 unmet prerequisite or an over-large view is refused before authorization. The
 plan flags declare no ``context_view``: the key is written in the Consumer
 Request YAML that ``wfc run --request`` reads, so a preview built from flags
-carries none and prints no such line.
+carries none and prints no such line. The Commission's
+``required_service_availability`` (GM-S4a) is written in the same place and
+read back from the compiled profile here, so a flag-built preview carries
+none of it either.
+
+The Consumer Config's optional ``mcp_services`` declaration (GM-S4a of
+FTR-WFC-GENERIC-EXTERNAL-MCP-SERVICE-INTEGRATION) is shown per phase by
+``render_mcp_service_lines`` with the credential by reference only. It is a
+declaration and nothing else: this slice starts, registers and dispatches no
+service, and the display says so.
 
 ``wfc request`` (``frontdoor/emit_request.py``, D1 Option B) shares every
 argument definition and the request-construction/compile path with ``wfc
@@ -52,7 +61,7 @@ import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 import yaml
 
@@ -66,6 +75,7 @@ from .. import git_read
 from .. import retrieval
 from ..model import (
     COORDINATOR_HARD_MAX_EVIDENCE_TIMEOUT_SECONDS,
+    MCP_SERVICES_KEY,
     ContextView,
     ContextViewRefusal,
     ViewDeclaration,
@@ -556,6 +566,7 @@ def render_commission_preview_lines(
     lines.extend(render_effective_execution_lines(envelope))
     lines.extend(render_development_environment_lines(envelope))
     lines.extend(render_git_read_lines(envelope))
+    lines.extend(render_mcp_service_lines(envelope, required_service_availability_by_phase(compiled)))
     lines.append(f"execution envelope digest: sha256:{envelope.digest}")
     lines.append("")
     lines.append(
@@ -678,6 +689,74 @@ def render_git_read_lines(envelope: ExecutionEnvelope) -> list[str]:
         lines.append(
             "git_read prerequisites (of the activated capability, not of WFC; checked for its active "
             "phases): " + ", ".join(GIT_READ_PREREQUISITES))
+    return lines
+
+
+def required_service_availability_by_phase(compiled: CompiledCommission) -> dict[str, tuple[str, ...]]:
+    """The Commission's required availability per executing phase, read back
+    from the compiled profile -- the same bytes a Run is authorized on, not
+    the request object. Empty for a Commission without the key."""
+
+    profile = workflow_profile_from_yaml(compiled.texts[compiled.paths["profile"]])
+    return {
+        phase_key: phase.required_service_availability
+        for phase_key, phase in profile.phases.items()
+        if phase.required_service_availability
+    }
+
+
+def render_mcp_service_lines(
+    envelope: ExecutionEnvelope, required: Mapping[str, tuple[str, ...]] | None = None,
+) -> list[str]:
+    """Per executing phase, every declared external MCP service (GM-S4a): the
+    operator's facts, the tools the service may contribute, and whether this
+    Commission requires the service to be available before the phase's Hop
+    starts.
+
+    The credential appears by *reference* only -- the launch-shell variable
+    name -- and never its path, its file or its token (MS-2); the address is
+    shown as declared, so whether a service lies outside the operator's own
+    network is visible (MS-10). Empty when the envelope carries no
+    declaration, so an undeclared preview is unchanged. Shared by ``wfc
+    plan``/``wfc request`` and the ``wfc run`` authorization ritual.
+
+    Nothing here claims a service is running: this slice declares and pins,
+    and starts, registers and dispatches nothing. The closing line says so,
+    and under ``direct`` the declaration is inert in any case (MS-11).
+    """
+
+    configuration = envelope.configuration
+    if not configuration.mcp_services:
+        return []
+    required = required or {}
+    lines = [f"{MCP_SERVICES_KEY} by phase (Consumer Config; pinned in the execution envelope):"]
+    for phase in sorted(configuration.phase_bindings):
+        for service in configuration.mcp_services:
+            label = f"  {phase}: {service.name}:"
+            if not service.applies_to(phase):
+                lines.append(f"{label} none (not named in {MCP_SERVICES_KEY}.{service.name}.phases)")
+                continue
+            state = (
+                "declared, authorized for this phase" if configuration.boundary == "bubblewrap"
+                else f"declared, inactive under {configuration.boundary}"
+            )
+            if service.name in required.get(phase, ()):
+                state += "; the Commission requires it available before this phase's Hop starts"
+            lines.append(f"{label} {state}")
+            lines.append(
+                f"{label} address {service.address}, transport {service.transport}, per-call timeout "
+                f"{service.call_timeout_seconds:g}s, arguments: "
+                + ("logged in clear beside their digest" if service.log_arguments else "digest only")
+                + f", credential by reference from ${service.credential} (the name only -- no path, file "
+                "or token is stored, shown or recorded)"
+            )
+            lines.append(f"{label} tools: {', '.join(service.tools)}")
+            if service.pinned_digest is not None:
+                lines.append(f"{label} pinned tool-surface digest: sha256:{service.pinned_digest}")
+    lines.append(
+        f"{MCP_SERVICES_KEY}: declared and pinned only -- this Runtime starts, registers and dispatches "
+        "no bridged service, and no Hop receives one (GM-S4a, the declaration half)"
+    )
     return lines
 
 

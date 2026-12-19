@@ -673,7 +673,13 @@ _INJECTION = ReservedClass.INJECTION
 # which billing path a Run is charged to, so they are provider-owned and
 # neither a consumer nor the operator's extra names may pass them
 # (`credential_selector_entry`); `WFC_ANTHROPIC_*` is Runtime control for the
-# API-access slices of FTR-WFC-ANTHROPIC-API-ADAPTER. Matching is
+# API-access slices of FTR-WFC-ANTHROPIC-API-ADAPTER, and `WFC_MCP_*` is the
+# one reserved prefix a Consumer Config's `mcp_services` credential reference
+# must use (GM-Q-5, decided 2026-12-17; GM-S4a of
+# FTR-WFC-GENERIC-EXTERNAL-MCP-SERVICE-INTEGRATION): the variable holds the
+# path of a token file on the operator's host, so reserving the family is
+# what keeps a consumer declaration or an operator extra-name list from
+# passing such a variable into a provider environment. Matching is
 # case-sensitive, as is the environment on Linux: `anthropic_api_key` is not a
 # selector the CLI reads. The two names of `CLAUDE_GIT_READ_PROFILE` are
 # listed by name before their family: the Claude adapter assigns them itself
@@ -693,6 +699,7 @@ RESERVED_ENVIRONMENT_NAMES: tuple[ReservedName, ...] = (
     ReservedName("WFC_PREPARE_*", _CONTROL),
     ReservedName("WFC_WORK_AREA_*", _CONTROL),
     ReservedName("WFC_ANTHROPIC_*", _CONTROL),
+    ReservedName("WFC_MCP_*", _CONTROL),
     ReservedName("CLAUDE_CODE_DISABLE_CLAUDE_MDS", ReservedClass.PROVIDER_OWNED, CLAUDE_CLI),
     ReservedName("CLAUDE_CODE_DISABLE_AUTO_MEMORY", ReservedClass.PROVIDER_OWNED, CLAUDE_CLI),
     ReservedName("CLAUDE_CODE_*", ReservedClass.PROVIDER_OWNED, CLAUDE_CLI),

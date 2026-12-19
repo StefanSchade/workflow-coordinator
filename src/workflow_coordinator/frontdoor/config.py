@@ -36,7 +36,14 @@ from ..api_access import (
     max_budget_usd_value,
 )
 from ..commissioning import CommissionError, _mapping, _path, _text, _yaml_load
-from ..model import GIT_READ_KEY, GitReadDeclaration, RunExecutionConfiguration, WorkflowRole
+from ..model import (
+    GIT_READ_KEY,
+    MCP_SERVICES_KEY,
+    GitReadDeclaration,
+    McpServiceDeclaration,
+    RunExecutionConfiguration,
+    WorkflowRole,
+)
 from ..resource_plan import (
     DEVELOPMENT_ENVIRONMENT_KEY,
     DevelopmentEnvironment,
@@ -48,6 +55,8 @@ from ..serialization import (
     ValidationError,
     execution_binding_value,
     git_read_declaration_from_data,
+    mcp_services_from_data,
+    mcp_services_to_data,
     run_execution_configuration_from_yaml,
 )
 
@@ -148,6 +157,14 @@ class ConsumerConfig:
     # maintainer authority through the committed config, no per-Commission
     # switch; pinned in the execution envelope only when present.
     git_read: GitReadDeclaration | None = None
+    # Optional declaration of external MCP services (GM-S4a of
+    # FTR-WFC-GENERIC-EXTERNAL-MCP-SERVICE-INTEGRATION): the operator's
+    # facts per service -- address, transport, tool allow-list, authorized
+    # phases, per-call time, the credential by reference and whether
+    # arguments may be logged -- strictly parsed by
+    # ``serialization.mcp_services_from_data`` and pinned in the execution
+    # envelope only when present. Empty without the key.
+    mcp_services: tuple[McpServiceDeclaration, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -349,6 +366,7 @@ def consumer_config_from_yaml(text: str) -> ConsumerConfig:
         optional={
             "evidence", "phase_execution", "boundary", "hop_timeout_seconds",
             "checkout_preparation_hook", DEVELOPMENT_ENVIRONMENT_KEY, GIT_READ_KEY,
+            MCP_SERVICES_KEY,
         },
     )
     _check_schema_version(data["schema_version"])
@@ -411,6 +429,13 @@ def consumer_config_from_yaml(text: str) -> ConsumerConfig:
             git_read = git_read_declaration_from_data(data[GIT_READ_KEY], context=f"Consumer Config.{GIT_READ_KEY}")
         except ValidationError as error:
             raise CommissionError(str(error)) from error
+    mcp_services: tuple[McpServiceDeclaration, ...] = ()
+    if MCP_SERVICES_KEY in data:
+        try:
+            mcp_services = mcp_services_from_data(
+                data[MCP_SERVICES_KEY], context=f"Consumer Config.{MCP_SERVICES_KEY}")
+        except ValidationError as error:
+            raise CommissionError(str(error)) from error
     return ConsumerConfig(
         schema_version=CONSUMER_CONFIG_SCHEMA_VERSION,
         repository_name=_text(data["repository_name"], context="Consumer Config.repository_name"),
@@ -426,6 +451,7 @@ def consumer_config_from_yaml(text: str) -> ConsumerConfig:
         checkout_preparation_hook=checkout_preparation_hook,
         development_environment=development_environment,
         git_read=git_read,
+        mcp_services=mcp_services,
     )
 
 
@@ -481,6 +507,12 @@ def resolve_execution(
     it is active for a phase is the envelope's own rule
     (``RunExecutionConfiguration.git_read_active``).
 
+    An ``mcp_services`` declaration (GM-S4a) follows after ``git_read``,
+    again pinned in its normalized form only when present and with each
+    service's ``phases`` naming executing phases. Nothing of it is started,
+    registered or dispatched here or anywhere else in this slice: it is a
+    pinned declaration and a plan display.
+
     ``access`` and ``max_budget_usd`` (S2 of FTR-WFC-ANTHROPIC-API-ADAPTER)
     follow the same layers; ``access`` unnamed by every layer is
     ``subscription``, absent from ``sources`` and shown with the source
@@ -512,6 +544,13 @@ def resolve_execution(
         unknown_git_read = sorted(set(git_read.phases) - set(phases))
         if unknown_git_read:
             raise _unknown_phase_refusal(f"{GIT_READ_KEY}.phases names", unknown_git_read, phases)
+    for service in config.mcp_services:
+        if service.phases is None:
+            continue
+        unknown_service_phases = sorted(set(service.phases) - set(phases))
+        if unknown_service_phases:
+            raise _unknown_phase_refusal(
+                f"{MCP_SERVICES_KEY}.{service.name}.phases names", unknown_service_phases, phases)
 
     bindings: dict[str, dict[str, str]] = {}
     sources: dict[str, dict[str, str]] = {}
@@ -571,6 +610,8 @@ def resolve_execution(
         envelope[DEVELOPMENT_ENVIRONMENT_KEY] = development.to_data()
     if git_read is not None:
         envelope[GIT_READ_KEY] = git_read.to_data()
+    if config.mcp_services:
+        envelope[MCP_SERVICES_KEY] = mcp_services_to_data(config.mcp_services)
     text = yaml.safe_dump(envelope, sort_keys=False, allow_unicode=True)
     configuration = run_execution_configuration_from_yaml(text)
     return ExecutionEnvelope(

@@ -1192,6 +1192,158 @@ and used at most 5 calls per Hop and answers of at most 15,315 bytes
 * *Q-C is two Commissions*: it does not show a larger task, a longer Run, a
   consumer with a very large history, or that the Workers needed the tools.
 
+[[mcp-services]]
+=== Declaring an external MCP service: `mcp_services`
+
+_Added 2026-12-19 (slice GM-S4a of
+link:{operator-docs}/backlog/FTR-WFC-GENERIC-EXTERNAL-MCP-SERVICE-INTEGRATION.adoc[the
+generic MCP integration]). Read the status paragraph at the end first: this
+key is a **declaration and nothing more**. No Hop receives a service, and
+nothing is started, registered or called._
+
+`git_read` and the retrieval sidecar are capabilities WFC implements itself.
+An *external MCP service* is a long-lived service on the operator's own host
+or network -- a knowledge service, a quality service -- that a later slice
+will reach from a Hop through one Coordinator-started bridge. What exists
+today is the operator's declaration of such a service, validated and pinned
+in the execution envelope, and shown by `wfc plan` and `wfc run`.
+
+It is one more optional key in `schema_version: 2` (no version bump; a
+Runtime that predates it refuses the config by name):
+
+[source,yaml]
+----
+schema_version: 2
+# ... existing keys unchanged ...
+boundary: bubblewrap
+mcp_services:
+  knowledge:
+    address: http://knowledge.homelab:8080/mcp
+    transport: http
+    tools: [find_documents, get_document, read_section]
+    credential: WFC_MCP_KNOWLEDGE_TOKEN_FILE
+    phases: [implement, broad_review]     # optional
+    call_timeout_seconds: 45              # optional, default 30, at most 120
+    log_arguments: false                  # optional, default false
+    # pinned_digest: <64 hex characters>  # optional
+----
+
+[cols="2,5",options="header"]
+|===
+|Key |Meaning
+
+|the service name
+|The mapping key, matching `[a-z][a-z0-9_]{0,31}`. A later slice exposes the
+service's tools to the agent as `mcp__<service name>__<tool>`, so the name
+must not collide with WFC's own servers: `wfc`, `wfc_git`, `wfc_retrieval`
+and every other `wfc_*` name are reserved and refused by name. At most eight
+services.
+
+|`address`
+|The service's MCP endpoint: one `http` or `https` URL with a host. It must
+carry no credential in its authority and no fragment. The address is shown by
+`wfc plan` and recorded, so whether a service lies outside your own network is
+visible.
+
+|`transport`
+|`http` -- MCP over HTTP in the request-and-response form, the only transport
+of contract version 1. An `https` address is that same transport with
+transport encryption, not a second value.
+
+|`tools`
+|The allow-list: the tools this service may contribute, at most 24, each name
+matching `[a-z][a-z0-9_]{0,47}` and named once. The operator decides what a
+service may offer; nothing a service returns can widen this.
+
+|`credential`
+|The *name* of a launch-shell variable that holds the path of the service's
+token file -- never a path, and never a token. It must begin with the
+reserved prefix `WFC_MCP_`; any other name is refused by name. The prefix is
+reserved Runtime control, so no consumer declaration and no
+`WFC_CLAUDE_EXTRA_ENV_NAMES` entry can pass such a variable into a provider
+process.
+
+|`phases`
+|Optional non-empty list of executing phases that may use the service; absent,
+every executing phase of the Commission's program may. A name that is not an
+executing phase of the selected program is refused by name, as is a repeated
+one. This is the *authorization*, and only the operator states it.
+
+|`call_timeout_seconds`
+|Optional per-call time, above 0 and at most 120 seconds; the default is 30.
+
+|`log_arguments`
+|Optional. `false` (the default) means a later call log records the digest of
+a call's arguments; `true` means it may record them in clear beside the
+digest. A data-handling choice, per service.
+
+|`pinned_digest`
+|Optional 64-character lower-case SHA-256 digest of the service's tool
+definitions. Declared and pinned today; a later slice refuses a service whose
+surface does not match it.
+|===
+
+Every other key, and every other shape, is refused by name. As with
+`git_read`, the declaration is maintainer authority through the committed
+config: there is no per-Commission switch, CLI option or environment
+variable, and it is pinned in the execution envelope only when present, so a
+config without it produces exactly the envelope and digest it did before, and
+a changed declaration makes `wfc resume` refuse like any envelope drift.
+
+*What a Commission may add.* A Consumer Request may declare, per phase, that
+a service must be *available before the phase's Hop starts*:
+
+[source,yaml]
+----
+required_service_availability:
+  - service: knowledge
+    phases: [implement]        # optional; absent means every executing phase
+----
+
+This is a start precondition and nothing else. It never obliges the agent to
+call the service, the agent is not told of it, and a required service that is
+delivered and never called is a normal outcome. A Commission can raise a
+service from optional to required; it can neither create nor widen an
+authorization: requiring a service the Consumer Config does not declare, or
+does not authorize for that phase, is refused at plan time under the name
+`mcp_service_not_authorized`. The key is written in the Consumer Request YAML
+that `wfc run --request` reads; the `wfc plan` flags do not declare it.
+
+*What `wfc plan` and `wfc run` show,* per phase and per service:
+
+[source,text]
+----
+mcp_services by phase (Consumer Config; pinned in the execution envelope):
+  broad_review: knowledge: declared, authorized for this phase
+  broad_review: knowledge: address http://knowledge.homelab:8080/mcp, transport http, per-call timeout 30s, arguments: digest only, credential by reference from $WFC_MCP_KNOWLEDGE_TOKEN_FILE (the name only -- no path, file or token is stored, shown or recorded)
+  broad_review: knowledge: tools: find_documents, get_document, read_section
+  correct: knowledge: none (not named in mcp_services.knowledge.phases)
+  ...
+mcp_services: declared and pinned only -- this Runtime starts, registers and dispatches no bridged service, and no Hop receives one (GM-S4a, the declaration half)
+----
+
+Under `boundary: direct` the state line reads `declared, inactive under
+direct`: there the declaration is inert by design, as `git_read` is. Where a
+Commission requires a service, its state line adds `the Commission requires
+it available before this phase's Hop starts`. The credential never appears as
+anything but the variable name, in the display, in the envelope and in the
+Run's records.
+
+[[mcp-services-status]]
+*Status.* Only the declaration exists. This Runtime starts no bridge process,
+registers no MCP server with either provider, makes no network contact, reads
+no token file and adds nothing to a prompt, a launch or an archive: a Hop with
+a declared service runs byte for byte as it does without one. What makes that
+true is that no module which builds a launch, a prompt, a dispatch or an
+archive reads the declaration at all -- a test asserts this over the whole
+package -- and the launch goldens are therefore unchanged. Declaring a service
+therefore buys nothing
+today beyond stating and pinning the facts and seeing them in the plan. The
+dispatch half -- the probe at start, the availability behaviour, provider
+registration, the call log, the context lines and the diagnostics -- is the
+next slice (GM-S4b) and is not implemented. Nothing of this is integrated
+into `main`, accepted or promoted.
+
 [[config-format-migration]]
 === Migrating a committed Consumer Config to format 2
 
