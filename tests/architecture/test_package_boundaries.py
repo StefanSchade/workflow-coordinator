@@ -192,7 +192,7 @@ def test_git_read_core_imports_are_bounded() -> None:
     assert internal == {"workflow_coordinator.execution_boundary"}
 
 
-GIT_READ_SERVER_TRANSPORT = (
+SHARED_SIDECAR_TRANSPORT = (
     "bounded_text",
     "valid_text",
     "encode_line",
@@ -213,15 +213,22 @@ GIT_READ_SERVER_TRANSPORT = (
 )
 
 
-def test_git_read_server_imports_are_bounded() -> None:
-    """S2 of FTR-WFC-GIT-READ-MCP-SIDECAR: the sidecar imports only the
-    standard library, the Git read core and the package version -- no
-    adapter, operator or provider module -- and its transport and MCP
-    framing definitions do not touch the Git read core, so a later
-    extraction is a move (MD-15: no registry or plugin type either)."""
+def _top_level_definitions(tree: ast.Module) -> dict[str, ast.AST]:
+    definitions: dict[str, ast.AST] = {}
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+            definitions[node.name] = node
+        elif isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    definitions[target.id] = node
+    return definitions
 
-    path = PACKAGE_DIRECTORY / "git_read_server.py"
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+
+def _internal_imports(path: Path, tree: ast.Module) -> set[str]:
+    """The package modules ``path`` imports; every other import must name the
+    standard library."""
+
     internal: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and node.level:
@@ -233,24 +240,49 @@ def test_git_read_server_imports_are_bounded() -> None:
                 else [node.module or ""]
             )
             for name in names:
-                assert name.split(".")[0] in sys.stdlib_module_names, (
-                    f"git_read_server.py imports {name}"
-                )
-    assert internal == {
-        "workflow_coordinator.git_read",
-        "workflow_coordinator.implementation_identity",
-    }
-    defined: dict[str, ast.AST] = {}
-    for node in tree.body:
-        if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
-            defined[node.name] = node
-        elif isinstance(node, ast.Assign):
-            for target in node.targets:
-                if isinstance(target, ast.Name):
-                    defined[target.id] = node
-    for name in GIT_READ_SERVER_TRANSPORT:
+                assert name.split(".")[0] in sys.stdlib_module_names, f"{path.name} imports {name}"
+    return internal
+
+
+def test_shared_sidecar_transport_imports_are_bounded() -> None:
+    """GM-S1 of FTR-WFC-MCP-SHARED-SIDECAR-REFACTORING: the module the MCP
+    sidecars share holds their transport and MCP framing and imports the
+    standard library alone -- not the Git read core, not the package
+    version, and no adapter, operator or provider module -- so the
+    extraction out of ``git_read_server.py`` stayed a move and the framing
+    touches no capability (MD-15, CS-MD-7: no registry or plugin type
+    either)."""
+
+    path = PACKAGE_DIRECTORY / "mcp_sidecar_common.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    assert _internal_imports(path, tree) == set()
+    defined = _top_level_definitions(tree)
+    for name in SHARED_SIDECAR_TRANSPORT:
         names = {item.id for item in ast.walk(defined[name]) if isinstance(item, ast.Name)}
         assert not names & {"git_read", "VERSION"}, f"{name} uses the Git read core"
+
+
+def test_git_read_server_imports_are_bounded() -> None:
+    """S2 of FTR-WFC-GIT-READ-MCP-SIDECAR: the sidecar imports only the
+    standard library, the Git read core, the package version and the shared
+    sidecar transport -- no adapter, operator or provider module. Since GM-S1
+    the transport and MCP framing live in ``mcp_sidecar_common.py``; the
+    sidecar re-exports them under the names its callers know, and they are
+    the very objects that module defines."""
+
+    from workflow_coordinator import git_read_server, mcp_sidecar_common
+
+    path = PACKAGE_DIRECTORY / "git_read_server.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    assert _internal_imports(path, tree) == {
+        "workflow_coordinator.git_read",
+        "workflow_coordinator.implementation_identity",
+        "workflow_coordinator.mcp_sidecar_common",
+    }
+    defined = _top_level_definitions(tree)
+    for name in SHARED_SIDECAR_TRANSPORT:
+        assert name not in defined, f"{name} is defined again instead of re-exported"
+        assert getattr(git_read_server, name) is getattr(mcp_sidecar_common, name)
 
 
 def test_only_cli_imports_skill_module() -> None:
