@@ -1,0 +1,202 @@
+= The reference MCP server and the contract's conformance cases
+
+Maturity:: test-support code of the WFC self-development slice GM-S2
+(link:../../docs/warm_storage/post-beta-planning/generic-mcp-integration/implementation-slices.adoc[implementation
+slices], `#gm-s2`), owned by
+link:../../docs/backlog/FTR-WFC-MCP-REFERENCE-SERVER-AND-LIVE-QUALIFICATION.adoc[FTR-WFC-MCP-REFERENCE-SERVER-AND-LIVE-QUALIFICATION].
+Written 2026-12-19 by `WI-GM-S2`.
+Owns:: the reference MCP server, the small harness client the cases need,
+and the conformance cases CC-1 to CC-10 of
+link:../../docs/warm_storage/post-beta-planning/generic-mcp-integration/shared-integration-contract.adoc[the
+shared integration contract] at draft `1.0-draft.1`. It owns no rule: where
+this directory and the contract differ, the contract is right and this
+directory has a defect.
+
+== What this is, and what it is not
+
+* *Test support, never a product.* It lives under `tests/`, is in no
+  package of the distribution (`pyproject.toml` packages
+  `src/workflow_coordinator` only), is started by no WFC code path, and is
+  contacted by nothing outside this test run and the operator live
+  qualification GM-L. `test_reference_server.py` asserts that no product
+  module even names it.
+* *Standard library only.* No runtime and no development dependency is
+  added; `test_the_directory_adds_no_dependency` pins the permitted
+  imports.
+* *Loopback only, inbound only.* The server binds `127.0.0.1` on an
+  ephemeral port and refuses any other address; it contains no client of
+  any kind and opens no outbound connection.
+* *Not WFC's bridge.* The client in `mcp_client.py` is the few lines the
+  cases need in order to speak to a server at all. The bridge -- the
+  bounds, the error classes, the call log, the credential handling and the
+  six availability facts -- is slice GM-S3 and belongs in the product.
+
+== The files
+
+[cols="1,3",options="header"]
+|===
+|File |Content
+
+|`reference_contract.py`
+|The fixed values: the identity, the protocol versions, the contract's
+metadata members and the bounds this slice fixes for CQ-6. It imports
+nothing but `re`.
+
+|`reference_tools.py`
+|The tools: what each one answers, which credential may call it and what its
+schema says. It knows nothing of HTTP and imports only the fixed values.
+
+|`reference_server.py`
+|The state and the transport: the MCP profile over HTTP, the sessions, the
+selectable failure modes, and starting and stopping. Its module docstring is
+the design's running commentary. The three modules import in one direction
+only -- values, then tools, then transport.
+
+|`mcp_client.py`
+|The harness client: both answer forms, the session header, the protocol
+version header, the raw status, headers and body of every exchange.
+
+|`conformance_target.py`
+|What the cases need to know about the service under test: which of its own
+tools plays each part and which optional members it provides.
+
+|`conftest.py`
+|The fixtures. One server instance per test on an ephemeral port, stopped
+in the teardown; the `ConformanceTarget` of the reference server.
+
+|`test_conformance_cases.py`
+|CC-1 to CC-10, one test per case, portable (see below).
+
+|`test_reference_server.py`
+|What the instrument itself has to be: loopback only, no outbound
+connection, no dependency, nothing left running, and the deterministic
+cases GM-S3, GM-S4 and GM-L need from it.
+|===
+
+== Running the cases in another repository (SC-38)
+
+A service qualifies against the same cases in its own repository, without
+WFC. Copy `test_conformance_cases.py`, `mcp_client.py` and
+`conformance_target.py`, write one `ConformanceTarget` for the service in
+the copying repository's own `conftest.py`, and run the cases. Those three
+files import the standard library, `pytest` and each other -- nothing of
+WFC, nothing of the reference server, and no marker of this repository's
+suite. `test_reference_server.py` and the fixtures of `conftest.py` are
+WFC's own and are not part of what a service copies.
+
+A case for a member or a tool the service does not offer skips itself: the
+target says what the service provides.
+
+== The tools
+
+All deterministic. Every failure mode is selected by a request argument, by
+the in-process fixture (`ReferenceServerHandle.configure`) or by the
+loopback control endpoint -- never by timing chance.
+
+[cols="1,3",options="header"]
+|===
+|Tool |What it does
+
+|`fixed_text` |Returns a fixed text with the instance's planted value.
+|`echo` |Returns its argument.
+|`sized_answer` |An answer of a requested size in UTF-16 code units; pages on request; exceeds the client's bound only when asked; fills with a non-BMP character on request, so the counting unit is visible.
+|`wait` |Waits a requested time, up to this service's documented execution limit of 2 s, far below the client's per-call time; a longer request is refused with `limit_exceeded` rather than delayed.
+|`fail` |Fails this one call with a requested reason code.
+|`restricted_text` |Only a credential with the scoped permission sees it listed and may call it; the read-only credential is refused with the status for insufficient authorization.
+|`change_surface` |Changes which surface the server lists, from the next session on (SC-10). `default`, `narrowed`, `widened`, `oversized`.
+|`drop_session` |Drops the session after a requested number of further calls and, on request, refuses later connections -- the loss during a Hop.
+|`always_fail` |Answers every later call with a requested reason code, or with a requested server-error status, while the server stays connected -- calls failed without loss.
+|`correlation_probe` |Reports the correlation identifier this call carried and the request identifier the server assigned.
+|`references` |Reference strings of evidence level E2 in the structured result, bounded.
+|`non_text_content` |Image content only: the answer form the client does not carry, as a counterexample.
+|`versions` |The contract version, the server version and the negotiated protocol version, which are three independent things.
+|===
+
+A credential's permission decides what it sees: the read-only token sees
+every tool but `restricted_text`, the scoped token sees all of them, and
+the control token reaches only the control endpoint and no tool at all.
+
+== The HTTP shape, and why it is this one
+
+The shape follows what GM-S0 part B observed of real first-party-kit
+servers
+(link:../../docs/warm_storage/post-beta-planning/generic-mcp-integration/gm-s0-part-b-record.adoc[the
+part B record]), so that GM-S3's client meets the same shape offline that
+it will meet live. These are counterexamples for the client, not contract
+rules:
+
+* one endpoint, `POST /mcp`; the answer in either the single-JSON or the
+  single-message `text/event-stream` form, negotiated by `Accept` or forced
+  per instance;
+* `Mcp-Session-Id` issued at `initialize` and required afterwards: missing
+  gives HTTP 400 with `Bad Request: Missing session ID`, unknown or dropped
+  gives HTTP 404;
+* `notifications/initialized` answered HTTP 202 with an empty body, and
+  never required;
+* HTTP 401 for a missing or unknown token, HTTP 403 for a valid token
+  without the permission, each with the `WWW-Authenticate` header a
+  kit-built server sends;
+* an unknown tool answered as a tool error, not through the protocol error
+  channel; the protocol error channel reserved for an unknown method;
+* no server-initiated stream: a `GET` is refused.
+
+`GET /control` and `POST /control` are the fixture seam for a server run as
+its own process (GM-L). They need the separate control credential, are
+loopback like everything else, and are declared to no agent. `GET /control`
+also returns the server's own bounded audit record -- sequence, tool,
+session, correlation identifier, request identifier; no answer content and
+no token -- which is what the correlation scenario GL-13 reads.
+
+== The open contract values this slice fixes (CQ-6)
+
+The contract's values marked *(value open)* are fixed here as the slice
+assigns them; they are *proposals to the contract*, which this slice may not
+change. They are recorded as such in
+link:../../docs/backlog/FTR-WFC-MCP-REFERENCE-SERVER-AND-LIVE-QUALIFICATION.adoc#gm-s2-proposals[the
+owning record]. The constants live in `reference_server.py` and the cases
+read them from the target, so a service may check itself against its own
+figures.
+
+[cols="2,1,3",options="header"]
+|===
+|Value |Figure |Rule
+
+|Counting unit of every character bound |UTF-16 code unit |SC-6, SC-19, SC-28 (GM-S0 review R-3)
+|Tool-name length |48 |SC-6
+|Tools per surface |24 |SC-23
+|Characters per description |1,000 |SC-23
+|Bytes per input schema |8,192 |SC-23
+|Reference strings, and characters each |50, 200 |SC-28
+|Service identifier length |128 |SC-29
+|Correlation identifier length |64 |SC-30
+|This service's own execution limit |2 s |SC-22
+|===
+
+The hard maximum of the client's per-call time, the last item of CQ-6, is
+not this server's: it is assigned to GM-S4a with the declaration.
+
+== Where a case cannot be checked as the contract is written
+
+Each is implemented as far as the text allows, with the proposal recorded
+in the owning record; none of them stopped the slice.
+
+* *CC-2, CC-9:* the bounds of SC-23, SC-28, SC-29 and SC-30 are open, so
+  the cases check against the figures above rather than against the text.
+* *CC-3:* SC-17 names the statuses by description. The cases assert 401 and
+  403, the numbers part B observed, which the text neither states nor
+  contradicts.
+* *CC-6:* SC-19 bounds "characters" without naming the unit.
+* *CC-9:* the *places* are open (CQ-2, CQ-3). SC-34 names a member
+  `contract` while CQ-3 asks for contract-prefixed names; the server reports
+  both spellings and the case accepts either.
+* *CC-7:* the contract asks a service to document its execution limit but
+  does not say where a client finds it. The case reads the tool's
+  description, which is where this server documents it.
+* *CC-10:* that a service never relies on a server-initiated message cannot
+  be proved by a test. The case checks what can be: every method the client
+  does not use is refused rather than served, every answer is exactly one
+  message, and every ordinary tool answers with text.
+* *CQ-1,* the *(spec)* statements, stays as the GM-S0 review left it: a
+  reading of the specification text, which no test in this directory
+  replaces. The cases pin the behaviour of *this* server and of any service
+  that runs them, not the protocol's wording.
