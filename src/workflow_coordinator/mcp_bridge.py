@@ -1,24 +1,30 @@
-"""The generic MCP bridge's core: the start probe, the frozen tool surface,
-the bounds, the error classes and the call log of one declared external MCP
-service.
+"""The generic MCP bridge: the start probe, the frozen tool surface, the
+bounds, the error classes and the call log of one declared external MCP
+service, and the sidecar process that serves the delivered services to a
+provider.
 
 Slice GM-S3 of FTR-WFC-GENERIC-EXTERNAL-MCP-SERVICE-INTEGRATION (design:
 ``docs/warm_storage/post-beta-planning/generic-mcp-integration/
 generic-mcp-integration.adoc``, sections "The proposed bridge", "Limits",
 "Timeouts and error classification", "Six facts and their owners" and "Call log
 and Run evidence"; the slice is ``implementation-slices.adoc#gm-s3`` and its
-design note ``gm-s3-design-note.adoc``). Its security, authorization and
-evidence requirements (MS-1 to MS-11) are owned by
+design note ``gm-s3-design-note.adoc``) wrote the core. Slice GM-S4b
+(``implementation-slices.adoc#gm-s4``, "GM-S4b, dispatch") added the
+provider-facing half below: the endpoint a provider adapter registers, the
+start record of the process, the server that answers one provider connection
+per delivered service, and the process entry point. Its security,
+authorization and evidence requirements (MS-1 to MS-11) are owned by
 FTR-WFC-MCP-SECURITY-AUTHORIZATION-AND-EVIDENCE; the availability policy it
 records facts for is owned by FTR-WFC-CAPABILITY-AVAILABILITY-POLICY and was
 decided on 2026-12-17 as GM-Q-1 R3.
 
-*Inert.* Nothing imports this module: no adapter, no operator, no dispatch
-frame, no Consumer Config, no plan and no execution envelope knows it, and no
-launch changes because it exists (GM-R13). The declaration, the dispatch-frame
-scope, the provider-side registration and the availability behaviour at
-dispatch are a later, separately authorized slice; a launch without a bridged
-service stays byte for byte what it is.
+*Reachable since GM-S4b, and only there* (GM-R13): the dispatch-frame scope
+``operator._McpBridgeScope`` starts this module as
+``python -B -m workflow_coordinator.mcp_bridge`` for a phase with a declared,
+authorized service under ``bubblewrap``, and the two provider adapters hold
+`BridgeEndpoint` values of this invocation. Nothing else in the package
+imports it; without a declared service no launch, prompt, record or log
+changes, byte for byte.
 
 What is here, and where the line runs:
 
@@ -28,6 +34,12 @@ What is here, and where the line runs:
   the call-log lines written *before* each answer, and the facts the six-fact
   policy needs. It answers with an MCP tool result and decides nothing beyond
   its own bounds.
+* `BridgeServer` is the provider-facing half: one socket in the provider
+  channel per *delivered* service, the minimal MCP subset the existing
+  sidecars speak, the frozen surface as the tool list, and every
+  ``tools/call`` handed to that service's `ServiceBridge`. It decides nothing
+  either: which services are delivered was decided by the probe, and what
+  follows from an undelivered one is the Coordinator's availability policy.
 * The client toward the service is `mcp_bridge_client`; the transport, framing
   and the call-log writer are the sidecars' shared `mcp_sidecar_common`, used
   unchanged. There is no registry, plugin type or generic service layer
@@ -45,22 +57,31 @@ included), *failed invocation* (the counts by class) and *loss during the Hop*
 contact is made to look for one, GM-Q-3). It records *declared availability*
 and the WFC-side *authorization* as it received them, and the probe outcome at
 which they meet reality. It never learns the Commission's *required
-availability*: that is a start precondition of the later slice's dispatch, it
-is never shown to the agent, and no rule here derives anything from a call
-count (GM-R15).
+availability*: that is a start precondition the dispatch-frame scope checks,
+it is never shown to the agent, and no rule here derives anything from a call
+count (GM-R15). The diagnostics the Coordinator derives from these facts
+(``service_calls_failed``, ``service_lost``) are derived in the scope, from
+the recorded lines and from nothing the agent says.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 import json
+import math
+import os
 import re
 import secrets
+import selectors
+import signal
+import socket
+import threading
 import time
 from typing import Any, Callable, Mapping, Sequence
 from urllib.parse import urlsplit
 
+from .implementation_identity import VERSION
 from .mcp_bridge_client import (
     SERVICE_INCOMPATIBLE,
     SERVICE_TIMEOUT,
@@ -74,10 +95,36 @@ from .mcp_bridge_client import (
     UpstreamTool,
 )
 from .mcp_sidecar_common import (
+    CLIENT_TEXT_CHARS,
+    EXIT_GRACE_SECONDS,
+    FATAL_MESSAGE_CHARS,
+    INVALID_PARAMS,
+    INVALID_REQUEST,
+    LATEST_PROTOCOL_VERSION,
+    LOG_LOCK_WAIT_SECONDS,
     LOG_UNAVAILABLE,
+    MAX_CONNECTIONS,
+    METHOD_NOT_FOUND,
+    NOT_INITIALIZED,
+    PROTOCOL_VERSIONS,
+    READY_LINE,
     CallLog,
+    ChannelSocket,
+    FrameTooLong,
+    Incoming,
+    SidecarEndpoint,
+    StartLineError,
+    bind_channel_socket,
     bounded_text,
+    decode_message,
+    encode_line,
+    error_response,
+    read_start_line,
+    relay_source,
+    response,
+    take_line,
     valid_text,
+    write_relay,
 )
 
 # `Credential` is imported, not reimplemented: the token belongs where the
@@ -210,6 +257,19 @@ evidence from which a loss during the Hop is derived."""
 AUTHORIZATION_CLASSES: frozenset[str] = frozenset({SERVICE_UNAUTHORIZED, TOOL_NOT_AUTHORIZED})
 """The service-side and the WFC-side authorization refusal. An availability
 failure is never reported as one of these (GM-R7, brief B)."""
+
+SERVICE_CALLS_FAILED = 'service_calls_failed'
+"""The named diagnostic of a *required* service whose calls of the
+availability kind failed with no later success (GM-Q-1 R3). A recorded fact
+beside the counts and never a stop: the agent saw every failure when it
+happened, and whether the result is sound without the missing answers is the
+reviewing phase's question. Derived by the dispatch-frame scope from the
+recorded facts, never from anything the agent says."""
+SERVICE_LOST = 'service_lost'
+"""The named diagnostic of a service that became unusable after a successful
+start, for optional and required services alike (GM-Q-1 R3: the name of a
+recorded fact, no longer of a stop). The basis is the call that observed it;
+the next Hop's probe decides afresh."""
 
 CLASS_FACTS: Mapping[str, str] = {
     SERVICE_UNAVAILABLE: 'failed_invocation_availability',
@@ -984,6 +1044,12 @@ class ServiceBridge:
             'loss': 'observed' if loss is not None else 'not observed',
             'loss_basis': dict(loss) if loss is not None else None,
             'later_success_after_loss': later_success,
+            # GM-Q-1 R3's second situation, kept apart from the loss above: a
+            # call of the availability kind failed and no call succeeded
+            # after it. `_trailing` is set by such a failure and cleared by
+            # the next success, so it is that condition exactly, whichever
+            # basis the loss record reports.
+            'availability_failure_unrecovered': self._trailing is not None,
         }
 
     def stop(self) -> dict[str, Any]:
@@ -1011,3 +1077,634 @@ class ServiceBridge:
     def log_available(self) -> bool:
         """False once a line could not be written: nothing more is answered."""
         return not self._log_unavailable
+
+
+# ============================================================================
+# The provider-facing half and the sidecar process (slice GM-S4b)
+# ============================================================================
+#
+# Everything above is one declared service toward the service. Everything
+# below is the same service toward the *provider*: the registration shape, the
+# start record of the process, the server that answers one provider
+# connection per delivered service, and the process entry point. It adds no
+# decision: which services are delivered is the probe's answer
+# (`ServiceBridge.start`), what follows from an undelivered one is the
+# Coordinator's availability policy, and the bounds, the classes and the
+# records are the core's above.
+
+
+# -- the provider registration ------------------------------------------------
+
+PROVIDER_TIMEOUT_MARGIN_SECONDS = 10
+"""How far the providers' own per-call timeout lies above the bridge's: the
+provider's timeout must not fire before WFC's own, so that a slow service is
+``service_timeout`` with its record rather than a provider-side error without
+one (the Git read sidecar's 20 s above 15 s, the retrieval sidecar's 40 s
+above its 30 s compute bound)."""
+
+
+def provider_timeout_seconds(call_seconds: float) -> int:
+    """The providers' per-call and startup timeout for one bridged service:
+    its declared per-call time plus the fixed margin, in whole seconds."""
+    return int(math.ceil(call_seconds)) + PROVIDER_TIMEOUT_MARGIN_SECONDS
+
+
+def socket_name(service: str) -> str:
+    """The service's socket in the provider channel. One socket per service,
+    bound and connected by this relative name, so the 108-byte ``sun_path``
+    limit never applies (the shared mechanics' rule)."""
+    return f'mcp-{service}.sock'
+
+
+def relay_name(service: str) -> str:
+    """The service's relay in the provider channel: one per service, because
+    each delivered service is one stdio server entry of the provider."""
+    return f'mcp-{service}-relay.py'
+
+
+def write_service_relay(channel: str, service: str) -> str:
+    """Write one service's relay into ``channel`` (mode ``0600``, a new file,
+    never through a symlink) and return its path. The relay is the shared one,
+    generated for this service's socket name; it parses nothing and holds no
+    authority."""
+    return write_relay(channel, relay_name(service), relay_source(socket_name(service)))
+
+
+class BridgeEndpoint(SidecarEndpoint):
+    """What a provider adapter needs to register one *delivered* service of
+    this invocation: the service's name as the server name, the relay command,
+    the tools the provider allows and the two provider timeouts.
+
+    The shape is `mcp_sidecar_common.SidecarEndpoint`, as
+    `git_read_server.GitReadEndpoint` and `retrieval_server.RetrievalEndpoint`
+    are; what is its own is the per-service relay (`relay_name`), because one
+    process serves several services through one socket each. The tools appear
+    to the model as ``mcp__<service>__<tool>`` (`SidecarEndpoint.tool_names`),
+    the form WFC already uses for its own servers.
+
+    An endpoint exists for a service the probe found *available* only: an
+    undelivered service is registered nowhere, so no tool of it is in the
+    prompt (GM-R12, the availability matrix).
+    """
+
+    @property
+    def relay_name(self) -> str:  # type: ignore[override]
+        """This service's relay in the channel. The base's class-level name
+        belongs to the first sidecar, which has exactly one relay."""
+        return relay_name(self.server)
+
+    @classmethod
+    def of(cls, channel: str, declaration: 'ServiceDeclaration') -> 'BridgeEndpoint':
+        """The endpoint of one delivered service: its declared name, its
+        declared allow-list -- which is exactly the frozen surface, since a
+        declared tool the service does not list makes it incompatible -- and
+        the provider timeouts derived from its declared per-call time."""
+        timeout = provider_timeout_seconds(declaration.call_seconds)
+        return cls(
+            channel=channel,
+            server=declaration.name,
+            tools=tuple(declaration.tools),
+            timeout_seconds=timeout,
+            startup_timeout_seconds=timeout,
+        )
+
+
+# -- the start record: what the Coordinator hands the process -----------------
+
+TOKEN_CHARACTERS = 4096
+"""The bound of a start line's credential token. The token never reaches a
+record, a diagnostic or an exception; the bound exists so that a malformed
+start line cannot grow without limit."""
+
+
+@dataclass(frozen=True)
+class ServiceStart:
+    """One declared service as the dispatch-frame scope hands it over: the
+    declaration the core works from, and the credential's *token*.
+
+    The token travels on the process's standard input and nowhere else
+    (MS-1): the scope admitted the token file by its metadata and read it
+    once, so this process never learns the variable, the path or the file and
+    has nothing to be confined away from (the GM-S3 design note's KS-Q-6
+    preparation). `credential` builds the withholding `Credential` the client
+    sends; neither it nor this value appears in any record, diagnostic or
+    representation (MS-2), which is what `__repr__` keeps true.
+    """
+
+    declaration: ServiceDeclaration
+    token: str
+
+    def credential(self) -> Credential:
+        return Credential(self.token)
+
+    def __repr__(self) -> str:
+        return f'ServiceStart(declaration={self.declaration!r}, token={Credential.WITHHELD})'
+
+
+@dataclass(frozen=True)
+class BridgeGrant:
+    """The invocation's bridge grant: its identity, the call log the
+    Coordinator created and framed, and the services to probe, in declaration
+    order."""
+
+    run_id: str
+    hop_id: str
+    invocation_id: str
+    phase: str
+    call_log: str
+    services: tuple[ServiceStart, ...]
+
+
+def log_identity(grant: BridgeGrant) -> dict[str, str]:
+    """The invocation identity every call-log line of the bridge carries, as
+    the two existing sidecars write it."""
+    return {'run': grant.run_id, 'hop': grant.hop_id, 'invocation': grant.invocation_id}
+
+
+@dataclass(frozen=True)
+class BridgeStart:
+    """The first standard-input line, parsed."""
+
+    grant: BridgeGrant
+    channel: str
+
+
+_DECLARATION_MEMBERS = (
+    'name', 'address', 'tools', 'call_seconds', 'log_arguments', 'correlation', 'pinned_digest',
+)
+_GRANT_MEMBERS = ('run_id', 'hop_id', 'invocation_id', 'phase', 'call_log', 'services')
+
+
+def encode_start(grant: BridgeGrant, channel: str) -> bytes:
+    """The start line the dispatch-frame scope writes; `parse_start` reads it.
+
+    It carries each service's credential token, so it exists in the
+    Coordinator's memory and in the pipe to this process and nowhere else: it
+    is never written to a file, a record or a diagnostic (MS-2).
+    """
+    services = []
+    for service in grant.services:
+        declaration = service.declaration
+        services.append({
+            **{name: getattr(declaration, name) for name in _DECLARATION_MEMBERS},
+            'tools': list(declaration.tools),
+            'token': service.token,
+        })
+    return encode_line({
+        'grant': {
+            'run_id': grant.run_id, 'hop_id': grant.hop_id, 'invocation_id': grant.invocation_id,
+            'phase': grant.phase, 'call_log': grant.call_log, 'services': services,
+        },
+        'channel': channel,
+    })
+
+
+def parse_start(line: bytes) -> BridgeStart:
+    """The start record, completely validated; `StartLineError` otherwise.
+
+    Strict in the shape of `git_read_server.parse_start`: exactly the members,
+    exactly the types, an absolute normalized channel. A malformed line is a
+    defect of the Coordinator that wrote it, never a service's doing, and no
+    refusal here names any part of a credential.
+    """
+    try:
+        record = json.loads(line.decode('utf-8'))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        raise StartLineError('the start line is not one JSON value in UTF-8') from None
+    if not isinstance(record, dict) or set(record) != {'grant', 'channel'}:
+        raise StartLineError('the start line must hold exactly grant and channel')
+    values, channel = record['grant'], record['channel']
+    if not isinstance(values, dict) or set(values) != set(_GRANT_MEMBERS):
+        raise StartLineError('the grant must hold exactly the BridgeGrant members')
+    for name in _GRANT_MEMBERS[:-1]:
+        if not isinstance(values[name], str) or not values[name]:
+            raise StartLineError(f'the grant member {name} must be a non-empty string')
+    if (not isinstance(channel, str) or not channel.startswith('/') or channel == '/' or '\0' in channel
+            or '\n' in channel or os.path.normpath(channel) != channel):
+        raise StartLineError('the channel must be a normalized absolute path')
+    if not isinstance(values['services'], list) or not values['services']:
+        raise StartLineError('the grant must name at least one service')
+    services: list[ServiceStart] = []
+    for entry in values['services']:
+        if not isinstance(entry, dict) or set(entry) != {*_DECLARATION_MEMBERS, 'token'}:
+            raise StartLineError('a service entry must hold exactly the declaration members and a token')
+        token = entry['token']
+        if not isinstance(token, str) or not token or len(token) > TOKEN_CHARACTERS:
+            # The complaint names no part of the value (MS-2).
+            raise StartLineError('a service entry must hold one bounded, non-empty credential token')
+        if not isinstance(entry['tools'], list) or not all(isinstance(tool, str) for tool in entry['tools']):
+            raise StartLineError('a service entry must hold its tool allow-list as strings')
+        try:
+            declaration = ServiceDeclaration(
+                name=entry['name'], address=entry['address'], tools=tuple(entry['tools']),
+                call_seconds=entry['call_seconds'], log_arguments=entry['log_arguments'],
+                correlation=entry['correlation'], pinned_digest=entry['pinned_digest'],
+            )
+        except (TypeError, ValueError) as error:
+            raise StartLineError(f'a service entry is not a valid declaration: {error}') from None
+        services.append(ServiceStart(declaration, token))
+    names = [service.declaration.name for service in services]
+    if len(set(names)) != len(names):
+        raise StartLineError('the grant names a service twice')
+    grant = BridgeGrant(
+        run_id=values['run_id'], hop_id=values['hop_id'], invocation_id=values['invocation_id'],
+        phase=values['phase'], call_log=values['call_log'], services=tuple(services),
+    )
+    return BridgeStart(grant, channel)
+
+
+# -- the provider-facing server -------------------------------------------------
+
+_RECEIVE_BYTES = 65536
+
+_LOG_UNAVAILABLE_TEXT = (
+    LOG_UNAVAILABLE + ': the call log cannot be written, so no further call is answered '
+    'in this invocation'
+)
+
+
+class _RequestError(Exception):
+    """A JSON-RPC error answer rather than a tool result, as the existing
+    sidecars raise it."""
+
+    def __init__(self, code: int, message: str) -> None:
+        super().__init__(code, message)
+        self.code = code
+        self.message = message
+
+
+@dataclass
+class _ProviderSession:
+    """What one provider connection to one service has done; a new connection
+    starts afresh, exactly as in the existing sidecars."""
+
+    initialized: bool = False
+    notified: bool = False
+    listed: bool = False
+    buffer: bytearray = field(default_factory=bytearray)
+
+
+class _ServedService:
+    """One delivered service as the provider-facing server holds it: its
+    bridge, its listening socket in the channel and its one connection."""
+
+    def __init__(self, bridge: ServiceBridge, channel_socket: ChannelSocket) -> None:
+        self.bridge = bridge
+        self.socket = channel_socket
+        self.connection: socket.socket | None = None
+        self.session = _ProviderSession()
+        self.accepted = 0
+        self.refused_connections = 0
+
+    @property
+    def name(self) -> str:
+        return self.bridge.declaration.name
+
+
+class BridgeServer:
+    """Serves the delivered services of one invocation to the provider: one
+    socket per service in the provider channel, one connection at a time on
+    each, every request answered sequentially.
+
+    One process for all declared services (KS-Q-9, answered in the GM-S3
+    design note): the services share this process, this log and this lifeline,
+    and nothing in one refers to another -- each holds its own bridge, its own
+    frozen surface, its own counters and its own socket.
+
+    `run` returns the exit status: 0 after the lifeline ended, 1 after an
+    unexpected exception (recorded as one ``fatal`` line). At its end every
+    *probed* service's facts are recorded as one ``service_stop`` line --
+    including a service the probe did not deliver, whose facts are its probe
+    outcome and zero calls -- and no closing contact is made with any service
+    (GM-Q-3).
+    """
+
+    def __init__(
+        self,
+        served: Sequence[_ServedService],
+        probed: Sequence[ServiceBridge],
+        log: CallLog,
+        *,
+        limits: BridgeLimits = LIMITS,
+        force_exit: Callable[[int], object] = os._exit,
+    ) -> None:
+        self._served = list(served)
+        self._probed = list(probed)
+        self._log = log
+        self._limits = limits
+        self._force_exit = force_exit
+        self._stop_lock = threading.Lock()
+        # Released once, when the serving loop has returned; the lifeline
+        # watcher acquires it with the exit grace as its bound. A counting
+        # semaphore rather than an event, because GM-R14's name guard forbids
+        # this module every tool name of the reference surface, and an event
+        # is waited on by one of them.
+        self._returned = threading.Semaphore(0)
+
+    # ---- lifecycle ----
+
+    def run(self, lifeline_fd: int) -> int:
+        wake_read, wake_write = os.pipe()
+        threading.Thread(target=self._watch_lifeline, args=(lifeline_fd, wake_write), daemon=True).start()
+        try:
+            self._serve(wake_read)
+            status = 0
+        except Exception as error:  # every unexpected failure ends as one bounded fatal line
+            self._stop('fatal', exception=type(error).__name__,
+                       message=bounded_text(valid_text(str(error)), FATAL_MESSAGE_CHARS))
+            status = 1
+        finally:
+            self._returned.release()
+            for service in self._served:
+                if service.connection is not None:
+                    service.connection.close()
+                service.socket.listener.close()
+            os.close(wake_read)
+        return status
+
+    def _watch_lifeline(self, lifeline_fd: int, wake_fd: int) -> None:
+        """Wait for the lifeline's end of file, record the facts and the
+        ``exit`` line, wake the serving loop and, should it be inside a call,
+        end the process after `EXIT_GRACE_SECONDS`."""
+        while True:
+            try:
+                if not os.read(lifeline_fd, 4096):
+                    break
+            except OSError:
+                break
+        self._stop('exit')
+        try:
+            os.write(wake_fd, b'x')
+        except OSError:
+            pass  # the serving loop has already returned
+        finally:
+            os.close(wake_fd)
+        if not self._returned.acquire(timeout=EXIT_GRACE_SECONDS):
+            self._force_exit(0)
+
+    def _stop(self, kind: str, **values: object) -> None:
+        """Record every service's facts, then the one terminal line, close the
+        log and remove the socket names; the first caller wins.
+
+        The per-service ``service_stop`` lines are written before the log is
+        closed and outside its lock, because each takes the lock itself; the
+        terminal line's counts are then exact under the lock."""
+        if not self._stop_lock.acquire(blocking=False):
+            return
+        for bridge in self._probed:
+            bridge.stop()
+        acquired = self._log.lock.acquire(timeout=LOG_LOCK_WAIT_SECONDS)
+        try:
+            if acquired:
+                if kind == 'exit':
+                    values = {
+                        'services': len(self._probed), 'delivered': len(self._served),
+                        'calls': sum(bridge.facts()['calls'] for bridge in self._probed),
+                        'refused_connections': sum(service.refused_connections for service in self._served),
+                    }
+                self._log.write_locked(kind, **values)
+            self._log.closed = True
+        finally:
+            if acquired:
+                self._log.lock.release()
+        for service in self._served:
+            service.socket.remove()
+
+    # ---- connections ----
+
+    def _serve(self, wake_fd: int) -> None:
+        # Within one wake-up the open connections go first, as in the existing
+        # sidecars: a client that closed and reconnected has its end of file
+        # handled before its new connection is accepted.
+        order = {'wake': 0, 'connection': 1, 'listener': 2}
+        with selectors.DefaultSelector() as selector:
+            selector.register(wake_fd, selectors.EVENT_READ, ('wake', None))
+            for service in self._served:
+                selector.register(service.socket.listener, selectors.EVENT_READ, ('listener', service))
+            while True:
+                for key, _ in sorted(selector.select(), key=lambda item: order[item[0].data[0]]):
+                    kind, service = key.data
+                    if kind == 'wake':
+                        return
+                    if kind == 'listener':
+                        self._accept(selector, service)
+                    elif service.connection is not None:
+                        self._receive(selector, service)
+
+    def _accept(self, selector: selectors.BaseSelector, service: _ServedService) -> None:
+        try:
+            connection, _ = service.socket.listener.accept()
+        except (BlockingIOError, InterruptedError, ConnectionAbortedError):
+            return
+        if service.connection is not None or service.accepted >= MAX_CONNECTIONS:
+            connection.close()
+            service.refused_connections += 1
+            return
+        connection.setblocking(True)
+        service.accepted += 1
+        service.connection = connection
+        service.session = _ProviderSession()
+        self._log.write('connect', service=service.name)
+        selector.register(connection, selectors.EVENT_READ, ('connection', service))
+
+    def _close(self, selector: selectors.BaseSelector, service: _ServedService) -> None:
+        connection, service.connection = service.connection, None
+        if connection is not None:
+            selector.unregister(connection)
+            connection.close()
+
+    def _send(self, selector: selectors.BaseSelector, service: _ServedService, data: bytes) -> bool:
+        try:
+            service.connection.sendall(data)
+            return True
+        except OSError:
+            self._close(selector, service)
+            return False
+
+    def _receive(self, selector: selectors.BaseSelector, service: _ServedService) -> None:
+        try:
+            data = service.connection.recv(_RECEIVE_BYTES)
+        except OSError:
+            data = b''
+        if not data:
+            self._close(selector, service)
+            return
+        session = service.session
+        session.buffer += data
+        while service.connection is not None:
+            try:
+                line = take_line(session.buffer, self._limits.request_bytes)
+            except FrameTooLong:
+                self._send(selector, service, error_response(
+                    None, INVALID_REQUEST,
+                    f'a request line exceeds {self._limits.request_bytes} bytes; the connection is closed'))
+                self._close(selector, service)
+                return
+            if line is None:
+                return
+            answer = self._handle(service, decode_message(line))
+            if answer is not None and not self._send(selector, service, answer):
+                return
+
+    # ---- the MCP subset ----
+
+    def _handle(self, service: _ServedService, incoming: Incoming) -> bytes | None:
+        if incoming.kind == 'ignored':
+            return None
+        if incoming.kind == 'invalid':
+            return error_response(incoming.id, *incoming.error)
+        if incoming.kind == 'notification':
+            if incoming.method == 'notifications/initialized' and service.session.initialized:
+                service.session.notified = True
+            return None  # any other notification is ignored
+        try:
+            if incoming.method == 'initialize':
+                result = self._initialize(service, incoming.params)
+            elif incoming.method == 'ping':
+                result = {}
+            elif incoming.method == 'tools/list':
+                result = self._list_tools(service, incoming.params)
+            elif incoming.method == 'tools/call':
+                result = self._call_tool(service, incoming.params)
+            else:
+                raise _RequestError(METHOD_NOT_FOUND, 'method not found')
+        except _RequestError as error:
+            return error_response(incoming.id, error.code, error.message)
+        return response(incoming.id, result)
+
+    def _initialize(self, service: _ServedService, params: object) -> dict[str, Any]:
+        if service.session.initialized:
+            raise _RequestError(INVALID_REQUEST, 'initialize was already answered on this connection')
+        if not isinstance(params, dict) or not isinstance(params.get('protocolVersion'), str):
+            raise _RequestError(INVALID_PARAMS, 'initialize needs params with a string protocolVersion')
+        offered = params['protocolVersion']
+        answered = offered if offered in PROTOCOL_VERSIONS else LATEST_PROTOCOL_VERSION
+        client = params.get('clientInfo')
+        client = client if isinstance(client, dict) else {}
+
+        def client_text(name: str) -> str | None:
+            value = client.get(name)
+            return bounded_text(valid_text(value), CLIENT_TEXT_CHARS) if isinstance(value, str) else None
+
+        # The provider's own initialize, kept apart from the bridge's
+        # ``initialize`` toward the service: one log, two directions, never
+        # one kind for both (the GM-S3 design note's log table).
+        self._log.write('provider_initialize', service=service.name,
+                        offered_version=bounded_text(valid_text(offered), CLIENT_TEXT_CHARS),
+                        answered_version=answered, client_name=client_text('name'),
+                        client_version=client_text('version'))
+        service.session.initialized = True
+        return {'protocolVersion': answered, 'capabilities': {'tools': {}},
+                'serverInfo': {'name': service.name, 'version': VERSION}}
+
+    def _list_tools(self, service: _ServedService, params: object) -> dict[str, Any]:
+        if not service.session.initialized:
+            raise _RequestError(NOT_INITIALIZED, 'the server has not answered initialize on this connection')
+        if params is not None and not isinstance(params, dict):
+            raise _RequestError(INVALID_PARAMS, 'tools/list params must be an object')
+        surface = service.bridge.surface
+        # The frozen surface and nothing else: taken once at the probe,
+        # bounded, digested and never refreshed while the invocation runs
+        # (SC-10). The descriptions are the service's text, carried as data.
+        tools = [] if surface is None else surface.definitions()
+        if not service.session.listed:
+            service.session.listed = True
+            self._log.write('provider_tools_listed', service=service.name, tools=len(tools),
+                            initialized_notification=service.session.notified)
+        return {'tools': tools}
+
+    def _call_tool(self, service: _ServedService, params: object) -> dict[str, Any]:
+        if not service.session.initialized:
+            raise _RequestError(NOT_INITIALIZED, 'the server has not answered initialize on this connection')
+        if not isinstance(params, dict) or not isinstance(params.get('name'), str):
+            raise _RequestError(INVALID_PARAMS, 'tools/call needs params with a string name')
+        if not self._log.available or self._log.closed:
+            return tool_result(_LOG_UNAVAILABLE_TEXT, True)
+        # The core answers: it checks the frozen surface and the budgets,
+        # forwards with the per-call time, bounds and classifies the answer,
+        # writes the ``call`` line and only then answers.
+        return service.bridge.call(params['name'], params.get('arguments'))
+
+
+# -- the entry point --------------------------------------------------------------
+
+def _to_devnull(fd: int) -> None:
+    devnull = os.open(os.devnull, os.O_WRONLY | os.O_CLOEXEC)
+    os.dup2(devnull, fd)
+    os.close(devnull)
+
+
+def probe_services(
+    grant: BridgeGrant, channel: str, log: CallLog, *, limits: BridgeLimits = LIMITS,
+    bridge_factory: Callable[..., ServiceBridge] | None = None,
+) -> tuple[list[_ServedService], list[ServiceBridge]]:
+    """Probe every declared service once and bind a socket for each available
+    one; return the delivered services and every probed bridge.
+
+    The probe is the design's start sequence (connect, initialize, list,
+    bound, freeze, digest, record) and its outcome is one of the four of
+    `StartOutcome`. *Nothing is decided here*: a service that is not available
+    gets no socket and no relay, and whether the dispatch is then refused as
+    not started or the Hop runs without that service is the Coordinator's
+    availability policy, which reads the recorded outcome.
+    """
+    factory = bridge_factory or ServiceBridge
+    served: list[_ServedService] = []
+    probed: list[ServiceBridge] = []
+    try:
+        for service in grant.services:
+            bridge = factory(service.declaration, service.credential(), log, limits=limits)
+            probed.append(bridge)
+            if bridge.start().available:
+                served.append(_ServedService(
+                    bridge, bind_channel_socket(channel, socket_name(service.declaration.name))))
+    except BaseException:
+        # A socket this probe bound before it failed leaves no name behind:
+        # the caller has no served list yet to clean up for it.
+        for item in served:
+            item.socket.listener.close()
+            item.socket.remove()
+        raise
+    return served, probed
+
+
+def main() -> int:
+    """Probe, serve until the lifeline ends, and return the exit status: 0
+    graceful, 1 when the start failed or an unexpected exception ended the
+    process (with a ``fatal`` line whenever the call log could be opened).
+
+    The sequence is the two existing sidecars': the start record on standard
+    input, the work before ``ready`` -- here the probe of every declared
+    service, as the retrieval sidecar builds its snapshot before ``ready`` --,
+    exactly one ``ready`` line, and then no pipe is written again.
+    """
+    # A file-size limit makes a log write fail with EFBIG instead of killing
+    # the process, so it is refused log_unavailable like any failed write.
+    signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+    _to_devnull(2)
+    try:
+        start = parse_start(read_start_line(0))
+        log = CallLog(CallLog.open(start.grant.call_log), log_identity(start.grant))
+    except Exception:
+        return 1  # nothing to record into
+    served: list[_ServedService] = []
+    try:
+        served, probed = probe_services(start.grant, start.channel, log)
+        try:
+            os.write(1, READY_LINE)
+            _to_devnull(1)
+        except BaseException:
+            for service in served:
+                service.socket.remove()
+            raise
+    except Exception as error:
+        log.write('fatal', exception=type(error).__name__,
+                  message=bounded_text(valid_text(str(error)), FATAL_MESSAGE_CHARS))
+        for service in served:
+            service.socket.remove()
+        return 1
+    return BridgeServer(served, probed, log).run(0)
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

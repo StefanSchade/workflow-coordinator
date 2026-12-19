@@ -1,0 +1,239 @@
+= GM-S4b -- focused review of the correction
+:toc:
+:toclevels: 2
+
+Maturity::  review record
+Authority:: informative; non-authorizing. The Coordinator owns the Finding
+state. This record accepts nothing on the maintainer's behalf, takes no
+maintainer decision, releases no slice, and changes no code or document under
+review.
+Updated::   2026-12-19
+Owns::      The focused review of the correction of Finding `F001` for
+`WI-GM-S4B` (Run `RUN-ef5f86d8a69c484fab6a60f3c6bc4650`), Hop `H004`
+(invocation `INV-c0aa5e50c5ab4dcf869b438bf1c9360e`, base `c223e1a8`), and its
+verdict.
+
+Under review:: `2498425b..c223e1a8`, the single correction commit `c223e1a8`
+(Hop `H003`): one new member of the bridge's `service_stop` facts in
+`src/workflow_coordinator/mcp_bridge.py`, one changed gate in
+`src/workflow_coordinator/operator.py` (`mcp_service_diagnostics`), three test
+modules (`test_mcp_bridge.py`, `test_mcp_service_dispatch.py`,
+`test_mcp_service_dispatch_frame.py`), and dated sentences in the Operator
+Manual (ch07), the technical model, the release notes and
+link:implementation-slices.adoc#gm-s4[the GM-S4 correction note]. The rest of
+the candidate is the one the broad review read; the correction was read
+against the whole of it, not alone.
+Baseline:: the Finding in link:gms4b-broad-review.adoc#f-1[the broad review of
+`H002`] (`F001`); GM-Q-1 R3 as decided in
+link:../../../backlog/FTR-WFC-CAPABILITY-AVAILABILITY-POLICY.adoc#decisions-2026-12-17[the
+availability record] ("The three situations stay apart"); the design's
+link:generic-mcp-integration.adoc#service-lost-revisited[revisited
+`service_lost`]; the slice's Acceptance in
+link:implementation-slices.adoc#gm-s4[GM-S4]; the Run's task.
+
+[[h004]]
+== Verdict -- `H004`, focused review: accept
+
+*Accept.* `F001` is corrected as the broad review proposed and as the decision
+reads. The decided condition for `service_calls_failed` -- an availability-class
+call failed and no call succeeded after it -- is now a fact of its own in the
+bridge's `service_stop` record, and the derivation gates the diagnostic on
+`required` and that fact alone. The loss record, its basis and `service_lost`
+are untouched, so the two diagnostics are independent and the three situations
+stay apart. The correction is smaller than the coupling it replaces, adds no
+mechanism, and weakens or deletes no test. The proposed Finding state is
+*resolved*. No new blocking issue was found; the observations of the broad
+review stay as recorded there.
+
+[[f001]]
+== `F001` -- disposition: resolved
+
+*The invariant.* For a required service whose calls of the availability kind
+failed with no later success, the Hop outcome carries `service_calls_failed`;
+the situations "no call made", "calls failed" and "service lost" stay apart
+(GM-Q-1 R3; GM-S4 Acceptance, "calls failed and service lost give the decided
+records and diagnostics").
+
+*The fact.* In `ServiceBridge.facts`, `availability_failure_unrecovered` is
+`self._trailing is not None`. Read against `ServiceBridge.call` and `_observe`:
+`_trailing` is set by the first availability-class failure after the last
+success (`_observe` returns early for every other class, so a refused request,
+an oversized answer or a spent budget never sets it) and is cleared by the next
+call that answers `ok`. A call whose line could not be written returns before
+either happens. So the member is the decided condition exactly and no longer
+depends on which basis the loss record reports. It is written into the
+`service_stop` line through `stop()`, which spreads every fact but `service`.
+
+*The gate.* `mcp_service_diagnostics` now reads
+`required and availability and facts.get("availability_failure_unrecovered") is True`.
+`observed` and `later_success` are used by the `service_lost` branch only, whose
+text is unchanged. The test is strict on `True`, so a record without the member
+(none exists in a Run of this candidate) yields no calls-failed line rather than
+a guess. `prior_mcp_service_lines` derives through the same function, so the
+projection into a later reviewing Hop (GM-Q-2) is corrected by the same line.
+
+*The sequences, traced by reading the code* (all calls of one *required*
+service; `drop` is a dropped session reopened under SC-5):
+
+[cols="4,3,3,3",options="header"]
+|===
+|Sequence |Unrecovered fact |Emitted now |Decided
+
+|`ok`, timeout
+|true
+|`service_calls_failed`, `service_lost`
+|both
+
+|timeout, `ok`
+|false (cleared)
+|none
+|none
+
+|`ok`, drop
+|true
+|`service_calls_failed`, `service_lost`
+|both
+
+|drop, reopen, `ok`
+|false
+|`service_lost` only
+|`service_lost` only
+
+|*drop, reopen, `ok`, timeout*
+|*true*
+|*`service_calls_failed`, `service_lost`*
+|*both* (was `service_lost` only)
+
+|*drop, reopen, `ok`, timeout, timeout*
+|*true*
+|*`service_calls_failed`, `service_lost`*
+|*both* (was `service_lost` only)
+
+|service delivered, never called
+|false (nothing set)
+|none, outcome normal
+|none
+
+|any of the above, *optional* service
+|as above
+|`service_lost` where a loss was observed, never `service_calls_failed`
+|as decided
+|===
+
+The never-called row also holds on the other side of the gate: the count of
+availability-class calls is zero, so nothing is derived from a call count
+(GM-R15). A non-availability failure class (`service_error` and the like) sets
+nothing and carries no diagnostic.
+
+*The tests.* They are the seam test the broad review asked for (its O-6), and
+they cross the seam in the right place:
+
+* `test_an_unrecovered_availability_failure_is_a_fact_apart_from_the_loss_basis`
+  drives the real `ServiceBridge` against the reference server through drop,
+  SC-5 reopen, success and a trailing availability failure, takes the bridge's
+  *own* `service_stop` record from the call log and passes it to the real
+  `mcp_service_diagnostics`. It asserts the loss basis is the early drop
+  (`session_dropped`), `later_success_after_loss` is true, the new fact is true,
+  and the diagnostics are `[service_calls_failed, service_lost]` for a required
+  service and `[service_lost]` for an optional one. Without the correction the
+  required case yields `[service_lost]` and the test fails, so it can detect the
+  regression.
+* `test_a_success_after_the_last_availability_failure_leaves_nothing_unrecovered`
+  is its control: a drop that recovered and nothing after it gives the loss and
+  no calls-failed fact.
+* `test_a_service_never_called_has_no_unrecovered_availability_failure` pins the
+  zero-call case at the bridge.
+* In `test_mcp_service_dispatch.py`, `test_calls_failed_after_a_recovered_drop_are_diagnosed_apart_from_the_loss`
+  carries the divergent fact shape through the dispatch frame and checks the
+  `stop` line names both.
+
+*The existing tests that changed* are the ones that hand-write a `service_stop`
+fact set and now have to carry the new member: the `_service_facts` helper
+default (`false`), the required-service calls-failed case and the earlier-Hop
+projection case in `test_mcp_service_dispatch.py`, and the earlier-Hop record in
+`test_mcp_service_dispatch_frame.py` (`true` in the three that stand for a
+failure with no later success). Each is a data change that keeps its assertion;
+`test_a_loss_with_a_later_success_is_recorded_without_the_calls_failed_diagnostic`
+and the never-called case are unchanged and still assert what they asserted.
+Nothing was weakened or deleted, and no Git read or retrieval test file is in
+the commit.
+
+[[whole]]
+== The whole product against its baseline
+
+The correction was read against the acceptance points the persona and the task
+list, not only against the finding.
+
+* *Availability matrix, optional and required; probe outcomes; refusals.* No
+  line of the correction touches the probe, the matrix, the not-started
+  refusals or their recovery-class answer; the broad review's reading stands.
+* *Required, delivered, never called.* A normal outcome with no diagnostic:
+  availability count zero and the new fact false (table above); the dispatch
+  test that pins an empty `diagnostics` list is unchanged.
+* *Calls failed and service lost: records and diagnostics, never a stop.* Now
+  met for the one condition that was not. The new member is a boolean in a
+  record; the gate appends a line and raises nothing; the case asserts
+  `returncode == 0`.
+* *Context lines name no requirement.* Untouched.
+* *Launches without a service byte-identical, both providers; Git read and
+  retrieval tests unchanged.* The correction does not reach the adapters,
+  the registration or any Git read or retrieval source or test.
+* *No secret in any log or output.* The added member is a boolean; no token,
+  path or argument value enters any line.
+* *Documentation.* The four owning places state the corrected rule, are dated
+  (2026-12-19, `WI-GM-S4B` H003) and mark the correction as a correction
+  rather than rewriting history. The ch07 sentence now says that the two lines
+  are derived independently and that a recovered drop followed by a trailing
+  availability failure carries both, with `service_lost` naming the earlier
+  drop as its basis; that is the behaviour read above. The GM-S4 correction note
+  records that the broad review's O-1 is left unchanged, which is the state of
+  `operator.py`.
+
+[[simplicity]]
+== Simplicity and proportion
+
+The correction is six lines of product code: one fact the bridge already held
+and one gate that no longer reconstructs the condition from two facts that mean
+something else. It removes the dependence of a diagnostic on the loss basis
+instead of adding a safeguard. The alternatives -- adding a later-success
+measure per failure, or changing the loss record's basis rule -- would have
+changed a reviewed record and added state; neither is better. No simpler
+solution reaches the same guarantee.
+
+[[observations]]
+== Non-blocking observations
+
+* *O-1 of the broad review stays open and non-blocking.* The guard
+  `_with_abandoned_bridge` still wraps `run_real_one_hop` alone, and the
+  correction note says so. It is a deterministic-core defect path with no
+  expected trigger, the process ends with its lifeline, and no acceptance
+  criterion names it. The broad review marked it "worth doing", not required;
+  it stays a candidate for a later maintenance Run.
+* *The `stop` line of the scope does not carry the new member.* The scope's
+  per-service summary in the Coordinator's `stop` line lists the counts, the
+  loss and the later-success fact, and the new member is recorded only in the
+  bridge's own `service_stop` line. The documentation says exactly that
+  (ch07 and the technical model name the `service_stop` line), the derived
+  diagnostics are named in the `stop` line, and nothing consumes the member
+  from the summary, so this is a recorded choice, not a gap.
+
+[[evidence]]
+== Evidence of this Hop
+
+* Coordinator-executed trusted evidence at `c223e1a8`: `make lint` pass,
+  `make docs-render` pass, `make test` pass (each exit 0). They are the
+  decisive evidence, and they cover the three new bridge tests, the new
+  dispatch test and the changed fact sets.
+* Agent-side: this Hop's shell has neither `pytest` nor `ruff`, and a script
+  that would have driven the bridge against the reference server outside
+  `pytest` was not permitted to run in this session, so no case was executed
+  here. The verdict rests on a reading of the full correction diff against
+  `ServiceBridge.call`, `_observe`, `facts`, `stop` and
+  `mcp_service_diagnostics`, on the sequence trace above, and on the trusted
+  evidence. This is an agent-local limitation, not a defect of the product.
+* Reading: the commit in full; the three test modules at the changed places and
+  the new tests' call sequences against the reference tools they use
+  (`drop_session`, `always_fail`, `fixed_text`); the four documentation
+  changes against the code; every use of `later_success_after_loss`,
+  `availability_failure_unrecovered` and `service_calls_failed` in the package
+  and the tests; the changed paths against the WorkItem scope.

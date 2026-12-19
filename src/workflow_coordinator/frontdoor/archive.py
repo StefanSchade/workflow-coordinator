@@ -142,6 +142,18 @@ RUN_ROOT_ALLOW = [
 # some phase had a retrievable path. The sidecar's socket and relay and the
 # shared MCP configuration in the provider channel are not on
 # ``CHANNEL_ALLOW`` and are never archived.
+#
+# ``mcp-bridge.jsonl`` (FTR-WFC-GENERIC-EXTERNAL-MCP-SERVICE-INTEGRATION
+# GM-S4b, MS-6) is the Run's call log of every bridged external MCP service,
+# as the two above and with the service named in every line: framed by the
+# Coordinator (``start``, ``probe``, ``stop``) and appended by the bridge
+# process, with the endpoint host, the probe outcome, argument and answer
+# digests, the outcome classes and the six facts' records -- never answer
+# content, and never a credential path, file or token (MS-2). One fixed file
+# name whatever the number of services, so this list needs the one entry
+# (the GM-S3 design note, KS-Q-9); present only for a Run in which some phase
+# was given a declared service. The per-service sockets and relays in the
+# provider channel are not on ``CHANNEL_ALLOW`` and are never archived.
 CHECKOUT_ALLOW = [
     "checkpoint.json",
     "result-message.json",
@@ -156,6 +168,7 @@ CHECKOUT_ALLOW = [
     "git-read.jsonl",
     "context-view.json",
     "retrieval.jsonl",
+    "mcp-bridge.jsonl",
 ]
 
 # The per-invocation provider channel directory (<<channel>>): the three

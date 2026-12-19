@@ -28,6 +28,7 @@ from .adapter import (
 )
 from .execution_boundary import EXTERNAL_SCRATCH_DESTINATION
 from .git_read_server import GitReadEndpoint
+from .mcp_bridge import BridgeEndpoint
 from .mcp_sidecar_common import SidecarEndpoint
 from .retrieval_server import RetrievalEndpoint
 from .execution_launcher import (
@@ -538,6 +539,13 @@ class CodexCliAdapter:
     # appended after the unchanged `git_read_arguments` (CS-MD-10). None (the
     # default) launches as before.
     retrieval: RetrievalEndpoint | None = None
+    # GM-S4b of FTR-WFC-GENERIC-EXTERNAL-MCP-SERVICE-INTEGRATION: the
+    # invocation's *delivered* external MCP services, set by the dispatch
+    # frame from the probe's outcome only. Each is one more
+    # `-c mcp_servers.<service>.*` block of the same shape, appended after the
+    # unchanged Git read and retrieval blocks, in declaration order. Empty
+    # (the default) launches as before.
+    mcp_services: tuple[BridgeEndpoint, ...] = ()
 
     def __post_init__(self) -> None:
         if self.development is not None and not isinstance(self.development, DevelopmentPlan):
@@ -546,6 +554,12 @@ class CodexCliAdapter:
                                      ("retrieval", self.retrieval, RetrievalEndpoint)):
             if endpoint is not None and not isinstance(endpoint, kind):
                 raise ValueError(f"Codex CLI {name} must be a {kind.__name__}")
+        if not isinstance(self.mcp_services, tuple) or not all(
+                isinstance(endpoint, BridgeEndpoint) for endpoint in self.mcp_services):
+            raise ValueError("Codex CLI mcp_services must be a tuple of BridgeEndpoint")
+        servers = [endpoint.server for endpoint in self.mcp_services]
+        if len(set(servers)) != len(servers):
+            raise ValueError("Codex CLI mcp_services must name each service once")
         for name, value in (
             ("model", self.model),
             ("reasoning_effort", self.reasoning_effort),
@@ -574,10 +588,14 @@ class CodexCliAdapter:
 
     @property
     def endpoints(self) -> tuple[SidecarEndpoint, ...]:
-        """The WFC MCP endpoints this invocation holds, Git read first: the
-        sequence the registration is written for, once (GM-S1). Empty without
-        one, and then the launch is as before."""
-        return tuple(endpoint for endpoint in (self.git_read, self.retrieval) if endpoint is not None)
+        """The MCP endpoints this invocation holds, Git read first, then
+        retrieval, then every delivered bridged service in declaration order:
+        the sequence the registration is written for, once (GM-S1). Empty
+        without one, and then the launch is as before."""
+        return (
+            *(endpoint for endpoint in (self.git_read, self.retrieval) if endpoint is not None),
+            *self.mcp_services,
+        )
 
     @staticmethod
     def _server_arguments(endpoint: SidecarEndpoint) -> tuple[str, ...]:
@@ -602,9 +620,20 @@ class CodexCliAdapter:
 
     def mcp_arguments(self) -> tuple[str, ...]:
         """The registration blocks of the endpoints this invocation holds, in
-        their order: the Git read block unchanged and the retrieval block
-        after it (CS-MD-10). Empty without an endpoint."""
+        their order: the Git read block unchanged, the retrieval block after
+        it (CS-MD-10) and one block per delivered bridged service after those
+        (GM-S4b). Empty without an endpoint."""
         return tuple(item for endpoint in self.endpoints for item in self._server_arguments(endpoint))
+
+    def mcp_service_arguments(self) -> tuple[str, ...]:
+        """The registration blocks of this invocation's delivered bridged
+        services, empty without one, in the Git read block's shape: the
+        service's own relay as the stdio server, exactly its declared tools,
+        ``required=true`` as for every WFC server -- WFC decided at the probe
+        that the service is delivered, so optionality is never a provider
+        default -- and both provider timeouts above its declared per-call
+        time."""
+        return tuple(item for endpoint in self.mcp_services for item in self._server_arguments(endpoint))
 
     def git_read_arguments(self) -> tuple[str, ...]:
         """The Git read endpoint's registration, empty without one. Its

@@ -84,8 +84,8 @@ from ..model import (
 from ..serialization import workflow_profile_from_yaml
 from ..git_facts import GitPreflightError, repository_head, repository_identity
 from ..operator import (
-    GIT_READ_PREREQUISITES, RETRIEVAL_PREREQUISITES, GitReadPrerequisiteError, OperatorPreflightError,
-    check_git_read_prerequisites, git_read_common_dir, retrieval_snapshot_refusal,
+    GIT_READ_PREREQUISITES, MCP_BRIDGE_PREREQUISITES, RETRIEVAL_PREREQUISITES, GitReadPrerequisiteError,
+    OperatorPreflightError, check_git_read_prerequisites, git_read_common_dir, retrieval_snapshot_refusal,
 )
 from ..resource_plan import DevelopmentEnvironment
 from .config import (
@@ -720,9 +720,12 @@ def render_mcp_service_lines(
     declaration, so an undeclared preview is unchanged. Shared by ``wfc
     plan``/``wfc request`` and the ``wfc run`` authorization ritual.
 
-    Nothing here claims a service is running: this slice declares and pins,
-    and starts, registers and dispatches nothing. The closing line says so,
-    and under ``direct`` the declaration is inert in any case (MS-11).
+    Nothing here claims a service is *running*: whether an authorized service
+    is delivered is decided by the probe at dispatch, which this display
+    cannot anticipate (GM-S4b). The closing lines say what happens then --
+    the dispatch-frame facts, the refusals of the availability matrix and the
+    one host prerequisite of the activated capability -- and under ``direct``
+    the declaration stays inert (MS-11).
     """
 
     configuration = envelope.configuration
@@ -753,10 +756,23 @@ def render_mcp_service_lines(
             lines.append(f"{label} tools: {', '.join(service.tools)}")
             if service.pinned_digest is not None:
                 lines.append(f"{label} pinned tool-surface digest: sha256:{service.pinned_digest}")
-    lines.append(
-        f"{MCP_SERVICES_KEY}: declared and pinned only -- this Runtime starts, registers and dispatches "
-        "no bridged service, and no Hop receives one (GM-S4a, the declaration half)"
-    )
+    if configuration.boundary == "bubblewrap":
+        lines.append(
+            f"{MCP_SERVICES_KEY}: at dispatch each authorized service is probed once; an available one is "
+            "registered for that Hop and its tools appear as mcp__<service>__<tool>, an unavailable "
+            "optional one is stated as a fact and the Hop runs without it, and a required unavailable, "
+            "an unauthorized or an incompatible service refuses the dispatch as not started without "
+            "charging a Hop (GM-S4b, the availability matrix)"
+        )
+        lines.append(
+            f"{MCP_SERVICES_KEY} prerequisites (of the activated capability, not of WFC; checked for its "
+            "authorized phases): " + ", ".join(MCP_BRIDGE_PREREQUISITES)
+        )
+    else:
+        lines.append(
+            f"{MCP_SERVICES_KEY}: declared and pinned only -- under {configuration.boundary} no bridged "
+            "service is started, registered or dispatched, and no Hop receives one (MS-11)"
+        )
     return lines
 
 

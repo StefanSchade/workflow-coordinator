@@ -137,10 +137,13 @@ def test_no_configuration_surface_carries_a_sandbox_choice():
     cap, which carry no sandbox choice either. S3 of FTR-WFC-GIT-READ-MCP-SIDECAR
     added the optional ``git_read`` endpoint, which names a read-only Git sidecar
     socket and carries no sandbox choice either; CX4 of
-    FTR-WFC-CONTEXT-SCULPTING the optional ``retrieval`` endpoint, likewise."""
+    FTR-WFC-CONTEXT-SCULPTING the optional ``retrieval`` endpoint, likewise; and
+    GM-S4b of FTR-WFC-GENERIC-EXTERNAL-MCP-SERVICE-INTEGRATION the delivered
+    bridged services, which name one socket and one relay each and carry no
+    sandbox choice either."""
     assert {field.name for field in dataclasses.fields(CodexCliAdapter)} == {
         "result_directory", "model", "reasoning_effort", "executable", "boundary", "development",
-        "git_read", "retrieval"}
+        "git_read", "retrieval", "mcp_services"}
     assert {field.name for field in dataclasses.fields(ExecutionBinding)} == {
         "adapter", "model", "reasoning", "access", "max_budget_usd"}
     assert not any("sandbox" in field.name for field in dataclasses.fields(BoundaryGrant))

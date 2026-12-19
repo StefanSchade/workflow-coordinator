@@ -733,9 +733,10 @@ missing an input.
 [[mcp-service-declaration-refusals]]
 === `mcp_services` and `required_service_availability` refusals
 
-_Added 2026-12-19 (slice GM-S4a; the declaration half only -- nothing is
-started, registered or dispatched, so none of these refusals can appear
-during a Hop)._
+_Added 2026-12-19 (slice GM-S4a). These are the *plan-time* refusals of a
+malformed or unauthorized declaration; the refusals and diagnostics of the
+dispatch itself are <<mcp-bridge-dispatch-refusals>> and
+<<mcp-service-diagnostics>> (slice GM-S4b)._
 
 *Symptom.* `wfc plan`, `wfc request` and `wfc run` refuse while the Consumer
 Config or the Consumer Request is parsed or the Commission is compiled --
@@ -766,8 +767,8 @@ services; an empty `mcp_services` mapping (omit the key instead).
 |`mcp_service_name_reserved`
 |The service name is one WFC keeps for its own servers: `wfc`, `wfc_git`,
 `wfc_retrieval` or any other `wfc_*` name.
-|Rename the service. The name becomes part of the tool names a later slice
-exposes to the agent, so it must not collide with WFC's own.
+|Rename the service. The name is part of the tool names the agent sees
+(`mcp__<service>__<tool>`), so it must not collide with WFC's own.
 
 |`mcp_credential_reference_unreserved`
 |`credential` is not one launch-shell variable name under the reserved
@@ -793,6 +794,136 @@ refusal exists for a requirement's own `phases`.
 A changed declaration after authorization is not in this family: it is
 ordinary envelope drift, and `wfc resume` refuses it as
 `refused_drift` with `execution envelope digest changed since authorization`.
+
+[[mcp-bridge-dispatch-refusals]]
+=== `mcp_bridge`: a dispatch refused as not started
+
+_Added 2026-12-19 (slice GM-S4b, the dispatch half)._
+
+*Symptom.* A dispatch of a phase with an authorized MCP service is refused
+before its provider starts, with `OPERATOR ERROR: mcp_bridge: ...`. Nothing
+of the provider ran.
+
+*Cause and action, per family.* The reference is
+link:{operator-docs}/operator_manual/ch03_running/01_preparation.adoc#mcp-services-dispatch[what
+happens at dispatch].
+
+[cols="2,3,3",options="header"]
+|===
+|Refusal |Cause |Action
+
+|`service_unavailable` (required)
+|The Commission requires the service for this phase and the probe did not
+reach it: connection refused or reset, an unresolvable name, a server-error
+status, or the start time ran out.
+|Start the service, or correct its address, and run the same continuation
+command again. The Run is unchanged.
+
+|`service_unauthorized`
+|The service rejected the bridge credential (an HTTP status for missing or
+insufficient authorization). Refused for an optional service too: a broken
+credential is an operator configuration problem, not an availability
+question.
+|Check which token the variable's file holds and what the service permits for
+it. WFC never retries it and never prints it.
+
+|`service_incompatible`
+|The service does not match its pinned declaration: a declared tool it does
+not list, a tool surface beyond its bounds (24 tools, 1,000 characters per
+description, 8,192 bytes per schema), no common protocol version, or a
+frozen surface that differs from `pinned_digest`.
+|Reconcile the declaration with the service's current surface. Waiting does
+not mend it.
+
+|`mcp_credential_reference_absent`
+|The declared `WFC_MCP_*` variable is unset or empty in the shell that runs
+`wfc`.
+|Export it, naming the token file's path. The variable travels no further
+than this process.
+
+|`mcp_credential_file_refused`
+|The file the variable names is not admissible by its metadata: not an
+absolute canonical path, a symbolic link, not a regular file, not owned by
+you, readable or writable by group or others, unreadable by you, inside the
+repository, the Run state or the provider channel, larger than 4,096 bytes,
+not UTF-8, or not one printable token.
+|Correct the file (`chmod 600`, one line, outside every WFC-managed
+directory). The refusal deliberately names neither the path nor the content.
+
+|`python3_unavailable`
+|The relay's interpreter is missing from the view (`/usr/bin/python3`), the
+capability's one host prerequisite.
+|Install it on the host; `wfc plan` names the prerequisite for the authorized
+phases.
+
+|`the sidecar did not become ready within ...`
+|The bridge process did not come up: its own `fatal` line in
+`mcp-bridge.jsonl` names why (a socket it could not bind in the channel, or
+an unparsable start record).
+|Read the `fatal` line. A deterministic defect repeats in every later Hop of
+the phase.
+|===
+
+*The recovery class of such a refusal: none.* It happens before the dispatch
+marker is written and before a Hop is charged, so the Run keeps exactly the
+state it had -- no `reconcile_required`, no mechanical preemption, no
+quiescent interruption. There is nothing to reconcile and nothing to salvage;
+correct the cause and dispatch again with the same command.
+
+*An unavailable optional service is not a refusal at all.* The Hop runs
+without it, one factual context line says so, and the records show it.
+
+[[mcp-service-diagnostics]]
+=== `service_calls_failed` and `service_lost`: recorded facts, never a stop
+
+_Added 2026-12-19 (slice GM-S4b; the policy is decided in
+link:{operator-docs}/backlog/FTR-WFC-CAPABILITY-AVAILABILITY-POLICY.adoc#decisions-2026-12-17[the
+availability record], GM-Q-1 R3)._
+
+*Symptom.* A Hop completed normally and its diagnostics carry one or both of:
+
+[source,text]
+----
+service_calls_failed: 2 call(s) of the required service knowledge failed for availability with no later success; the Hop was not stopped and the result is for the reviewing phase to judge
+service_lost: the service knowledge became unusable during this Hop (call 3, service_timeout, session dropped: false); a later call succeeded: false
+----
+
+*Cause.* After a successful start, calls of the availability kind
+(`service_unavailable`, `service_timeout`) failed with no later success, or
+the session dropped. The agent received every failure as a tool error when it
+happened; the facts come from the Coordinator's call log, never from what the
+agent says. The two lines are derived independently: a required service that
+dropped, came back and then failed again to the end of the Hop carries both,
+although `service_lost` then names the earlier drop as its basis and says a
+later call succeeded. The call log's `service_stop` line records the
+condition behind `service_calls_failed` as `availability_failure_unrecovered`.
+
+*Action.* Nothing is broken in WFC. Decide whether the result is sound
+without the answers those calls would have given -- that is the reviewing
+phase's question, and the diagnostics exist so it is not missed -- and look
+at the service's own availability. The next Hop's probe decides afresh
+whether the service is delivered. A *required service that was delivered and
+never called* carries no diagnostic and needs no action: a requirement is a
+start precondition, never an obligation to call.
+
+[[mcp-bridge-not-initialized]]
+=== `mcp_bridge_not_initialized`: the provider never listed a service's tools
+
+*Symptom.* A Hop with a delivered service ends as an uncertain dispatch
+before the trusted commit and any evidence, with
+`mcp_bridge_not_initialized: the provider exited 0 without having listed the
+tools of the delivered service(s) <names>`.
+
+*Cause and action.* As for
+<<git-read-not-initialized,`git_read_not_initialized`>> and
+<<retrieval-not-initialized,`retrieval_not_initialized`>>: the provider
+exited normally and the call log holds no `provider_tools_listed` line for
+that service, so its tools were registered but never requested and the Hop
+ran without the declared capability. Read the invocation's
+`mcp-bridge.jsonl` lines (`connect`, `provider_initialize`, `fatal`); a Codex
+Hop normally exits non-zero first, because each service's block carries
+`required=true`. A Hop in which *no* service was delivered is verified as
+`no_service_delivered` instead and is not this case.
 
 [[retrieval-not-initialized]]
 === `retrieval_not_initialized`: the provider never listed the retrieval tools

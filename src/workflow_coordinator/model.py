@@ -287,6 +287,14 @@ MCP_SERVICE_NAME_RESERVED = "mcp_service_name_reserved"
 MCP_CREDENTIAL_REFERENCE_UNRESERVED = "mcp_credential_reference_unreserved"
 MCP_SERVICE_NOT_AUTHORIZED = "mcp_service_not_authorized"
 
+# The two refusals the *dispatch* half adds (GM-S4b), both of the operator's
+# own configuration and both fail-closed before any provider process exists:
+# the declared credential reference is not set in the shell that runs wfc, and
+# the file it names is not admissible by its metadata or does not hold one
+# token (MS-1). Neither refusal ever names a path, a file or a value (MS-2).
+MCP_CREDENTIAL_REFERENCE_ABSENT = "mcp_credential_reference_absent"
+MCP_CREDENTIAL_FILE_REFUSED = "mcp_credential_file_refused"
+
 # The only transport of contract version 1: MCP over HTTP in the
 # request-and-response form (SC-1). An ``https`` address is that same
 # transport with transport encryption (SC-18, CQ-5), not a second value.
@@ -424,6 +432,24 @@ class RunExecutionConfiguration:
 
         return (self.git_read is not None and self.boundary == "bubblewrap"
                 and self.git_read.applies_to(phase))
+
+    def mcp_services_for(self, phase: str) -> tuple[McpServiceDeclaration, ...]:
+        """The declared external MCP services ``phase`` may be given, in
+        declaration order (GM-S4b): declared for the Run, authorized for this
+        phase and the Run under ``bubblewrap`` (MS-11: under ``direct`` the
+        declaration is inert and shown as such). The one activation rule the
+        plan display, the dispatch frame and the scope share, as
+        `git_read_active` is for the Git read capability.
+
+        Being given a service means being offered it: whether it is *delivered*
+        is the probe's answer at dispatch, and whether this Commission
+        *requires* it is the profile's per-phase fact -- neither is read
+        here, because the six facts stay apart.
+        """
+
+        if self.boundary != "bubblewrap":
+            return ()
+        return tuple(service for service in self.mcp_services if service.applies_to(phase))
 
 
 # Context Sculpting (slice CX2 of FTR-WFC-CONTEXT-SCULPTING): the

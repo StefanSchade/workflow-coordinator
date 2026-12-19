@@ -36,6 +36,7 @@ from .adapter import (
 )
 from .execution_boundary import EXTERNAL_SCRATCH_DESTINATION
 from .git_read_server import GitReadEndpoint
+from .mcp_bridge import BridgeEndpoint
 from .mcp_sidecar_common import SidecarEndpoint
 from .retrieval_server import RetrievalEndpoint
 from .execution_launcher import (
@@ -402,6 +403,16 @@ class ClaudeCliAdapter:
     # allow list carry the union of their tools. None (the default) leaves
     # every launch -- the Git-only one included -- byte for byte as before.
     retrieval: RetrievalEndpoint | None = None
+    # GM-S4b of FTR-WFC-GENERIC-EXTERNAL-MCP-SERVICE-INTEGRATION: the
+    # invocation's *delivered* external MCP services, set by the dispatch
+    # frame from the probe's outcome only -- one endpoint per service the
+    # probe found available, in declaration order, after the two WFC
+    # endpoints. Each is one more entry of the shared MCP configuration file
+    # and its tools join `--allowedTools` and the settings' allow list; any
+    # WFC endpoint selects the one MD-10 (a) variant, so a bridged service
+    # introduces no new one. Empty (the default) leaves every launch -- the
+    # Git-only and the retrieval one included -- byte for byte as before.
+    mcp_services: tuple[BridgeEndpoint, ...] = ()
 
     def __post_init__(self) -> None:
         validate_claude_extra_environment_names(self.extra_environment_names)
@@ -412,6 +423,12 @@ class ClaudeCliAdapter:
                                      ("retrieval", self.retrieval, RetrievalEndpoint)):
             if endpoint is not None and not isinstance(endpoint, kind):
                 raise ValueError(f"Claude CLI {name} must be a {kind.__name__}")
+        if not isinstance(self.mcp_services, tuple) or not all(
+                isinstance(endpoint, BridgeEndpoint) for endpoint in self.mcp_services):
+            raise ValueError("Claude CLI mcp_services must be a tuple of BridgeEndpoint")
+        servers = [endpoint.server for endpoint in self.mcp_services]
+        if len(set(servers)) != len(servers):
+            raise ValueError("Claude CLI mcp_services must name each service once")
         for name, value in (("model", self.model), ("reasoning_effort", self.reasoning_effort)):
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"Claude CLI {name} must be explicit and non-empty")
@@ -456,10 +473,14 @@ class ClaudeCliAdapter:
 
     @property
     def endpoints(self) -> tuple[SidecarEndpoint, ...]:
-        """The WFC MCP endpoints this invocation holds, Git read first: the
-        sequence every registration is written for, once (GM-S1). Empty
+        """The MCP endpoints this invocation holds, Git read first, then
+        retrieval, then every delivered bridged service in declaration order:
+        the sequence every registration is written for, once (GM-S1). Empty
         without one, and then the launch is the qualified profile."""
-        return tuple(endpoint for endpoint in (self.git_read, self.retrieval) if endpoint is not None)
+        return (
+            *(endpoint for endpoint in (self.git_read, self.retrieval) if endpoint is not None),
+            *self.mcp_services,
+        )
 
     @staticmethod
     def _mcp_server(endpoint: SidecarEndpoint) -> dict[str, object]:
@@ -480,10 +501,11 @@ class ClaudeCliAdapter:
         return {"mcpServers": {self.git_read.server: self._mcp_server(self.git_read)}}
 
     def mcp_configuration_name(self) -> str:
-        """The MCP configuration file of an invocation with a WFC endpoint:
+        """The MCP configuration file of an invocation with an endpoint:
         today's `GIT_READ_MCP_CONFIG` for Git read alone, the shared
-        `WFC_MCP_CONFIG` whenever the retrieval endpoint is held."""
-        return GIT_READ_MCP_CONFIG if self.retrieval is None else WFC_MCP_CONFIG
+        `WFC_MCP_CONFIG` whenever the retrieval endpoint or a bridged service
+        is held."""
+        return GIT_READ_MCP_CONFIG if self.retrieval is None and not self.mcp_services else WFC_MCP_CONFIG
 
     def mcp_tool_names(self) -> tuple[str, ...]:
         """The union of the active WFC servers' provider-side tool names,
@@ -492,11 +514,12 @@ class ClaudeCliAdapter:
 
     def mcp_configuration(self) -> dict[str, object]:
         """The MCP configuration file's content: `git_read_mcp_configuration`
-        for Git read alone, byte for byte; with the retrieval endpoint one
-        stdio server -- the relay -- per active server, Git read first, each
-        with its provider per-call timeout in milliseconds (the retrieval
-        server's 40 s lies above its 30 s compute bound per request)."""
-        if self.retrieval is None:
+        for Git read alone, byte for byte; otherwise one stdio server -- the
+        relay -- per active server, Git read first, each with its provider
+        per-call timeout in milliseconds (the retrieval server's 40 s lies
+        above its 30 s compute bound per request; a bridged service's lies
+        above its own declared per-call time)."""
+        if self.retrieval is None and not self.mcp_services:
             return self.git_read_mcp_configuration()
         return {"mcpServers": {endpoint.server: self._mcp_server(endpoint) for endpoint in self.endpoints}}
 

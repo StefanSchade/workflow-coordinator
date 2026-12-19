@@ -616,7 +616,7 @@ and the maximum separately. No other timeout changes. The new cap takes effect
 only in an installed Runtime built from this change.
 
 [[b4-mcp-service-declaration]]
-=== Declaring an external MCP service: `mcp_services` (declaration only; not integrated in `main`; not released)
+=== Declaring an external MCP service: `mcp_services` (not integrated in `main`; not released)
 
 _Added 2026-12-19 (slice GM-S4a)._ A Consumer Config may now declare
 long-lived *external MCP services* -- a knowledge or quality service on the
@@ -641,20 +641,66 @@ refuse like any envelope drift. `wfc plan` and `wfc run` show it per phase and
 service, with the credential as a variable name only -- no path, file or token
 is read, stored, shown or recorded anywhere.
 
-*This is the declaration and nothing else.* No bridge process is started, no
-MCP server is registered with either provider, no network contact is made, no
-token file is read, and no Hop receives a service: a launch, prompt and
-archive with a declared service are byte-identical to one without, because no
-module that builds any of them reads the declaration -- a test asserts that
-over the whole package, and the launch goldens are unchanged. Under
-`boundary: direct` the
-declaration is inert in any case. The dispatch half -- the probe at start, the
-availability behaviour, provider registration, the call log, the context lines
-and the diagnostics -- is the next slice and is not implemented. See
+_Updated 2026-12-19 (slice GM-S4b): the sentence that followed read "This is
+the declaration and nothing else", which was true when it was written. The
+dispatch half of the same day is <<b4-mcp-service-dispatch>>; what stays true
+is that a launch, prompt and archive **without** a declared service are byte
+for byte what they were, and that under `boundary: direct` the declaration is
+inert._ See
 link:../operator_manual/ch03_running/01_preparation.adoc#mcp-services[declaring
 an external MCP service] and
 link:../backlog/FTR-WFC-GENERIC-EXTERNAL-MCP-SERVICE-INTEGRATION.adoc[the
 feature record].
+
+[[b4-mcp-service-dispatch]]
+=== Reaching a declared MCP service from a Hop (dispatch; not integrated in `main`; not released)
+
+_Added 2026-12-19 (slice GM-S4b)._ A declared and authorized external MCP
+service is now *delivered to a Hop* under `boundary: bubblewrap`. At every
+dispatch of an authorized phase WFC admits the service's token file by its
+metadata, reads the token once into memory, starts one bridge process for the
+invocation and *probes* each service once -- connect, initialize, list the
+tools, intersect them with the operator's allow-list, bound and freeze the
+surface, digest it -- and then applies the availability matrix the
+link:../backlog/FTR-WFC-CAPABILITY-AVAILABILITY-POLICY.adoc#decisions-2026-12-17[availability
+record] decided (GM-Q-1 R3):
+
+* *available*: the service is delivered. Each provider gets one more stdio MCP
+  server, the agent sees its tools as `mcp__<service>__<tool>`, and one
+  factual context line states the service, its state and its tools -- never
+  that a Commission requires it, and never a request to use it.
+* *unavailable and optional*: the Hop runs without the service, one factual
+  line says so, and the records show it.
+* *unavailable and required*, *unauthorized*, *incompatible*: the dispatch is
+  refused as *not started* under that name. No Hop is charged, the Run is
+  unchanged, and the same continuation command dispatches again once the
+  cause is gone -- such a refusal is no recovery case at all.
+
+After a successful start *nothing stops the Hop*: every call is logged before
+it is answered, a failed call is a tool error the agent sees at once, and the
+Hop's diagnostics carry the facts -- the call count including zero, the counts
+by outcome class, and a loss with the call that observed it. Two named
+diagnostics are derived from those records and from nothing the agent says:
+`service_calls_failed` for a required service whose availability-class calls
+failed with no later success, and `service_lost` for a service that became
+unusable during the Hop, for optional and required alike. The two are derived
+independently, so a service that dropped, came back and then failed again to
+the end of the Hop carries both. A required service
+that was *delivered and never called* is a normal outcome with no diagnostic.
+A later reviewing Hop receives the earlier Hop's facts as facts (GM-Q-2). The
+Run keeps one new call log, `mcp-bridge.jsonl`, beside `git-read.jsonl` and
+`retrieval.jsonl` -- the service in every line, argument and answer digests
+only, never answer content and never a credential -- and `wfc archive` keeps
+it.
+
+*What this is not.* No live qualification against a real service has been run
+(that is slice GM-L), the integration's shared contract is still a draft, and
+nothing is integrated into `main`, accepted or promoted. A launch *without* a
+declared service is unchanged, byte for byte, which the unchanged launch
+goldens pin; under `boundary: direct` nothing is started, registered or
+dispatched. The offline evidence is the reference MCP server of slice GM-S2,
+with the real bridge process, the real relay and both providers' launch
+vectors.
 
 [[b4-not-included]]
 === Not included
@@ -671,8 +717,10 @@ its development declaration; the tested reference is
 adopting it is the maintainer's decision.
 
 No generic MCP sidecar framework and no Level-1 implementation: `git_read`
-and `wfc_retrieval` are the only WFC-owned sidecars, and the Level-1 record
-above is a concept.
+and `wfc_retrieval` are the only WFC-*owned* sidecars -- the bridge of
+<<b4-mcp-service-dispatch>> is one more concrete sidecar whose backend is an
+external endpoint, not a registry, a plugin type or a declarative sidecar
+definition -- and the Level-1 record above is a concept.
 
 [[b4-upgrade]]
 === Upgrade notes for consumers

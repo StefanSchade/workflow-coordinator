@@ -1197,16 +1197,20 @@ and used at most 5 calls per Hop and answers of at most 15,315 bytes
 
 _Added 2026-12-19 (slice GM-S4a of
 link:{operator-docs}/backlog/FTR-WFC-GENERIC-EXTERNAL-MCP-SERVICE-INTEGRATION.adoc[the
-generic MCP integration]). Read the status paragraph at the end first: this
-key is a **declaration and nothing more**. No Hop receives a service, and
-nothing is started, registered or called._
+generic MCP integration]); the dispatch half GM-S4b followed on the same day
+and is described from <<mcp-services-dispatch>> on. Read the status paragraph
+at the end before you declare a service in a Run that matters: the capability
+is implemented and tested offline, and it has not been qualified against a
+live service._
 
 `git_read` and the retrieval sidecar are capabilities WFC implements itself.
 An *external MCP service* is a long-lived service on the operator's own host
-or network -- a knowledge service, a quality service -- that a later slice
-will reach from a Hop through one Coordinator-started bridge. What exists
-today is the operator's declaration of such a service, validated and pinned
-in the execution envelope, and shown by `wfc plan` and `wfc run`.
+or network -- a knowledge service, a quality service -- that a Hop reaches
+through one Coordinator-started bridge. The operator declares such a service,
+WFC validates and pins the declaration in the execution envelope, `wfc plan`
+and `wfc run` show it, and at every dispatch of an authorized phase WFC
+probes the service once and delivers it to that Hop or states, as a fact,
+that it did not.
 
 It is one more optional key in `schema_version: 2` (no version bump; a
 Runtime that predates it refuses the config by name):
@@ -1273,14 +1277,16 @@ one. This is the *authorization*, and only the operator states it.
 |Optional per-call time, above 0 and at most 120 seconds; the default is 30.
 
 |`log_arguments`
-|Optional. `false` (the default) means a later call log records the digest of
-a call's arguments; `true` means it may record them in clear beside the
-digest. A data-handling choice, per service.
+|Optional. `false` (the default) means the call log records the digest of a
+call's arguments; `true` means it records them in clear beside the digest. A
+data-handling choice, per service.
 
 |`pinned_digest`
 |Optional 64-character lower-case SHA-256 digest of the service's tool
-definitions. Declared and pinned today; a later slice refuses a service whose
-surface does not match it.
+definitions. A service whose frozen surface does not match it is
+*incompatible* and refuses the dispatch (<<mcp-services-dispatch>>). Take the
+digest from the `upstream` line of a successful Hop's call log
+(`surface_sha256`).
 |===
 
 Every other key, and every other shape, is refused by name. As with
@@ -1319,30 +1325,136 @@ mcp_services by phase (Consumer Config; pinned in the execution envelope):
   broad_review: knowledge: tools: find_documents, get_document, read_section
   correct: knowledge: none (not named in mcp_services.knowledge.phases)
   ...
-mcp_services: declared and pinned only -- this Runtime starts, registers and dispatches no bridged service, and no Hop receives one (GM-S4a, the declaration half)
+mcp_services: at dispatch each authorized service is probed once; an available one is registered for that Hop and its tools appear as mcp__<service>__<tool>, an unavailable optional one is stated as a fact and the Hop runs without it, and a required unavailable, an unauthorized or an incompatible service refuses the dispatch as not started without charging a Hop (GM-S4b, the availability matrix)
+mcp_services prerequisites (of the activated capability, not of WFC; checked for its authorized phases): a system python3 at /usr/bin/python3 in the view
 ----
 
 Under `boundary: direct` the state line reads `declared, inactive under
-direct`: there the declaration is inert by design, as `git_read` is. Where a
-Commission requires a service, its state line adds `the Commission requires
+direct` and the closing line says that nothing is started, registered or
+dispatched: there the declaration is inert by design, as `git_read` is. Where
+a Commission requires a service, its state line adds `the Commission requires
 it available before this phase's Hop starts`. The credential never appears as
 anything but the variable name, in the display, in the envelope and in the
 Run's records.
 
+[[mcp-services-dispatch]]
+=== What happens at dispatch
+
+_Added 2026-12-19 (slice GM-S4b, the dispatch half)._ For every Hop of a
+phase the Consumer Config authorizes, under `bubblewrap`:
+
+. WFC admits each declared service's token file *by its metadata* -- the
+  variable set, an absolute canonical path, a regular file owned by you,
+  mode `0600` or `0400`, outside the repository, the Run state and the
+  provider channel -- and reads the token once into memory. The path and the
+  token reach no record, no diagnostic and no refusal.
+. It creates `mcp-bridge.jsonl` in the Run state if absent and writes this
+  invocation's `start` line: per service the name, the endpoint host, the
+  declared facts, the credential *reference* and whether this Commission
+  requires the service.
+. It starts *one bridge process* for the invocation, which probes each
+  service in turn -- connect, initialize, list the tools, intersect them with
+  your allow-list, bound and freeze the surface, digest it -- and binds one
+  socket in the provider channel for each service the probe found available.
+. It reads each probe outcome back from the call log and applies the
+  availability matrix:
++
+[cols="2,3,3",options="header"]
+|===
+|Probe outcome |Service optional |Required by the Commission
+
+|available
+|Delivered: one MCP server per service for the provider, its tools as
+`mcp__<service>__<tool>`, one factual context line.
+|The same -- exactly the same; the agent is not told that a service is
+required.
+
+|unavailable
+|The Hop runs *without* the service: nothing registered, no tool name in the
+prompt, one factual line that the service is declared and currently
+unavailable, and the records.
+|The dispatch is refused as *not started* under `service_unavailable`. No Hop
+is charged and the Run is unchanged.
+
+|unauthorized
+|Refused as not started under `service_unauthorized`: a rejected credential
+is an operator configuration problem that "optional" must not mask.
+|The same.
+
+|incompatible
+|Refused as not started under `service_incompatible`: the pinned
+configuration no longer matches reality (a declared tool the service does not
+offer, a surface beyond its bounds, a digest that differs).
+|The same.
+|===
+
+. The Hop then runs. Every call is logged before it is answered; a call that
+  fails returns a tool error with its class and the agent sees it at once.
+  Nothing after a successful start stops the Hop.
+. When the provider has finished, before the trusted commit and any evidence,
+  WFC stops the bridge, removes the sockets, records each service's facts and
+  adds them to the Hop's diagnostics: the call count (zero included), the
+  counts by outcome class, and whether a loss was observed, with the call
+  that observed it.
+
+*The two named diagnostics,* derived from those records and from nothing the
+agent says:
+
+* `service_calls_failed` -- a *required* service whose calls of the
+  availability kind failed with no later success. It is a diagnostic beside
+  the counts, never a stop: the agent saw every failure when it happened, and
+  whether the result is sound without the missing answers is the reviewing
+  phase's judgement.
+* `service_lost` -- a service that became unusable after a successful start
+  (a dropped session, or availability failures with no later success), for
+  optional and required services alike. The next Hop's probe decides afresh.
+
+A *required service that was delivered and never called* is a normal outcome
+with no diagnostic: no rule derives anything from a call count.
+
+*What the agent is told,* in the Coordinator-owned context, and nothing more:
+
+[source,text]
+----
+mcp_service=knowledge|state=available|tools=find_documents,get_document,read_section
+mcp_service=quality|state=unavailable
+----
+
+No requirement, and no request to use or to avoid a service. A later
+*reviewing* Hop additionally receives the earlier Hop's facts as facts, again
+without any request:
+
+[source,text]
+----
+prior_mcp_service=knowledge|hop=H001|calls=2|ok=1,service_timeout=1|loss=observed|diagnostics=service_calls_failed,service_lost
+----
+
+*What a refusal looks like.* A not-started refusal prints
+`OPERATOR ERROR: mcp_bridge: the dispatch is not started: <class>: <what was
+observed>` and changes nothing: no dispatch marker, no charged Hop, no
+reconciliation. It is therefore not a recovery case at all -- there is
+nothing to recover. Correct the configuration or wait for the service and run
+the same continuation command again (`wfc run --continue-existing`, or
+`wfc resume` where that is what you were using).
+
+*What is recorded, and where.* `mcp-bridge.jsonl` in the Run state, beside
+`git-read.jsonl` and `retrieval.jsonl`, with the service named in every line
+and no answer content: the Coordinator's `start`, `probe` and `stop` lines,
+and the bridge's `initialize`, `tools_listed`, `upstream`, `connect`,
+`provider_initialize`, `provider_tools_listed`, `call`, `service_stop` and
+`exit` lines. `wfc archive` keeps it as it keeps the other two call logs; the
+per-service sockets and relays in the provider channel are never archived.
+
 [[mcp-services-status]]
-*Status.* Only the declaration exists. This Runtime starts no bridge process,
-registers no MCP server with either provider, makes no network contact, reads
-no token file and adds nothing to a prompt, a launch or an archive: a Hop with
-a declared service runs byte for byte as it does without one. What makes that
-true is that no module which builds a launch, a prompt, a dispatch or an
-archive reads the declaration at all -- a test asserts this over the whole
-package -- and the launch goldens are therefore unchanged. Declaring a service
-therefore buys nothing
-today beyond stating and pinning the facts and seeing them in the plan. The
-dispatch half -- the probe at start, the availability behaviour, provider
-registration, the call log, the context lines and the diagnostics -- is the
-next slice (GM-S4b) and is not implemented. Nothing of this is integrated
-into `main`, accepted or promoted.
+*Status.* The declaration (GM-S4a) and the dispatch (GM-S4b) are implemented
+and tested offline -- against the reference MCP server of GM-S2, with the
+real bridge process, the real relay and both providers' launch vectors. What
+that does *not* include: no live qualification against a real service has
+been run (that is slice GM-L), the shared integration contract is still at
+`1.0-draft.1`, and nothing of this is integrated into `main`, accepted or
+promoted. A launch *without* a declared service is byte for byte what it was,
+which the unchanged launch goldens pin. Under `boundary: direct` the
+declaration stays inert.
 
 [[config-format-migration]]
 === Migrating a committed Consumer Config to format 2

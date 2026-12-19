@@ -1115,14 +1115,12 @@ plan-time snapshot through the real runner).
 
 _Added 2026-12-19._ Slice GM-S4a of
 link:{tech-docs}/backlog/FTR-WFC-GENERIC-EXTERNAL-MCP-SERVICE-INTEGRATION.adoc[the
-generic MCP integration] adds the *declaration* of an external MCP service and
-nothing else. The inert bridge core (`mcp_bridge.py`, `mcp_bridge_client.py`,
-GM-S3) stays unimported by every module of the package, as its own guard in
-`tests/architecture/test_package_boundaries.py` requires; no adapter,
-launcher, dispatch frame, prompt or archive module mentions the declaration at
-all, so no launch, prompt or record changes because the key exists. The
-dispatch half -- probe, availability behaviour, registration, call log,
-context lines, diagnostics, archive entry -- is GM-S4b and is not implemented.
+generic MCP integration] adds the *declaration* of an external MCP service:
+the value, its parser, the envelope pinning, the plan display and the
+plan-time refusals. What acts on the declaration is the dispatch half,
+<<mcp-service-dispatch>> (GM-S4b, added the same day); the declaration path
+itself still reaches no bridge code and no launcher, prompt, persistence or
+reducer module mentions the declaration at all.
 
 *The value and its parser.* `model.McpServiceDeclaration` holds one service's
 operator-stated facts: `name`, `address`, `transport`, `tools` (the
@@ -1164,9 +1162,11 @@ changed declaration is envelope drift for `wfc resume`.
 `McpServiceDeclaration.applies_to(phase)` is the one authorization rule the
 plan display and the Commission compiler share, and it reads no boundary
 mode: authorization is an operator fact, and what `direct` changes is only
-that the declaration is inert. There is deliberately no `..._active(phase)`
-predicate beside `git_read_active`: nothing is activated in this slice, and a
-predicate nothing honours would be a false promise.
+that the declaration is inert. Since GM-S4b,
+`RunExecutionConfiguration.mcp_services_for(phase)` is the one *activation*
+rule beside `git_read_active` -- declared, authorized for the phase, and the
+Run under `bubblewrap` -- shared by the plan display's closing lines and the
+dispatch frame.
 
 *The Commission's required availability.* A Consumer Request may carry
 `required_service_availability`, a list of `{service, phases}` entries
@@ -1190,7 +1190,8 @@ shows, per phase and service, `declared, authorized for this phase` (plus the
 Commission's requirement where it applies), `declared, inactive under direct`
 or `none`, then the address, transport, per-call time, the argument-logging
 setting and the credential as `$<VARIABLE>`, then the tools, and -- once --
-that nothing is started, registered or dispatched.
+what the dispatch does under `bubblewrap` with the capability's one host
+prerequisite, or that nothing is started under `direct` (GM-S4b).
 `required_service_availability_by_phase` reads the requirement back from the
 compiled profile, not from the request object, so the display and a Run agree.
 The lines are part of `render_commission_preview_lines` (`wfc plan`, `wfc
@@ -1208,12 +1209,136 @@ malformed-declaration refusal, the reserved service names and the reserved
 credential prefix, `wfc resume`'s drift refusal, the Commission key with its
 compilation and its authorization refusal, the strict profile re-parse, the
 plan display in all three states with the credential by reference only, the
-inertness guards (no production module outside the declaration path mentions
-the key -- which is what makes every launch, prompt and archive unchanged, so
-the launch goldens need no new entry; the declaration path imports no bridge
-module; neither adapter has a field for a service), and the figures pinned
+reach guards (only the declaration path and the dispatch frame name the key;
+an adapter holds endpoints and refuses a declaration), and the figures pinned
 against `mcp_bridge.LIMITS` and against the two servers' own `SERVER_NAME`
 constants.
+
+[[mcp-service-dispatch]]
+== Generic external MCP services: the dispatch (GM-S4b)
+
+_Added 2026-12-19._ Slice GM-S4b acts on the declaration above: it probes each
+authorized service at dispatch, delivers it to the Hop or states that it did
+not, registers it with either provider, records the six availability facts and
+derives the two decided diagnostics. The policy is the availability record's
+(GM-Q-1 R3, GM-Q-2, GM-Q-5 as decided 2026-12-17); the bridge is GM-S3's core
+plus the provider-facing half added here.
+
+*The provider-facing half* (`mcp_bridge.py`, below its core). `BridgeEndpoint`
+is `mcp_sidecar_common.SidecarEndpoint` with the service name as the server
+name and a *per-service* relay, so one process can serve several services
+through one socket each (`mcp-<service>.sock`, `mcp-<service>-relay.py`); its
+two provider timeouts are the declared per-call time plus a fixed margin, so
+the provider's timeout never fires before WFC's own. `BridgeGrant`,
+`ServiceStart`, `encode_start` and `parse_start` are the process's start
+record: the identity, the call log, each declaration and each credential's
+*token*, which travels on standard input and in no file, record or
+representation (`ServiceStart.__repr__` withholds it). `BridgeServer` serves
+the delivered services: one connection at a time per socket, the same minimal
+MCP subset the two existing sidecars speak (`initialize`, `ping`,
+`tools/list` from the *frozen* surface, `tools/call` through the core), the
+provider's own lines recorded as `connect`, `provider_initialize` and
+`provider_tools_listed` so that the bridge's `initialize` and `tools_listed`
+toward the *service* stay distinct, and at stop one `service_stop` line per
+probed service and one `exit` line, with no closing contact (GM-Q-3).
+`probe_services` and `main` are the entry point: probe each service, bind a
+socket for each available one, write exactly one `ready` line, serve until the
+lifeline ends.
+
+*The dispatch-frame scope* (`operator._McpBridgeScope`). A third
+parameterization of the shared sidecar lifecycle (`_SidecarScope`, GM-S1)
+beside `_GitReadScope` and `_RetrievalScope`, built for a phase with a
+declared service the operator authorized, under `bubblewrap` only (MS-11).
+*One difference, and its reason:* the two existing sidecars start inside
+`execute`, around the provider call; this one starts at `probe`, which the
+dispatch frame calls *before the prompt is assembled*, because the probe's
+outcome decides what may be registered and what the context may state -- an
+unavailable optional service is registered nowhere and its tools are in no
+prompt (GM-R12). Everything after the probe is the shared sequence: the
+relays into the channel, the adapter, and afterwards the lifeline closed, the
+process group killed if needed, the sockets removed, the lines read back, the
+`stop` line appended and the facts and diagnostics added to the outcome's
+diagnostics -- all before the trusted commit and any evidence. The frame
+guards the one new window (`_with_abandoned_bridge`): a dispatch that ends
+between the probe and the provider call stops and records the bridge as
+`provider_not_called`.
+
+*The credential* (MS-1). `admit_mcp_credential_file` admits the token file the
+declared `WFC_MCP_*` variable names by `lstat` facts alone -- the checks
+`api_access.admit_api_key_file` makes for the API key file, applied to the
+declared variable -- and `read_mcp_credential_token` reads one bounded token
+once into memory: printable, unpadded and without inner spacing, because a
+file holding two words holds no bearer token. Neither names a path or a value
+in any refusal; the token reaches the bridge process on its standard input and
+nowhere else, so the process never learns the variable, the path or the file.
+
+*The availability matrix.* `probe` reads each service's probe outcome back
+from the `upstream` lines of the log it owns and applies the decided rows:
+*available* is delivered; *unavailable* runs the Hop without an optional
+service and refuses a required one as not started; *unauthorized* and
+*incompatible* refuse either way; a missing outcome refuses too, because no
+Hop runs on an unknown state. Every refusal is `McpBridgeSetupError`, an
+`ExecutionNotStartedError`: it is raised before the dispatch marker is
+written and before a Hop is charged, so the Run is unchanged and no recovery
+class is involved at all -- which is the answer to KS-Q-7, read from the
+recovery code rather than decided here.
+
+*Registration.* The frame sets `mcp_services` on the bound adapter from the
+probe's outcome: one `BridgeEndpoint` per delivered service, after the Git
+read and retrieval endpoints in the one `endpoints` sequence both adapters
+iterate. Claude gets one more entry of the shared `wfc-mcp.json` and its
+tools in `--allowedTools` and the settings' allow list; Codex one more
+`-c mcp_servers.<service>.*` block in the Git read block's shape, with
+`required=true` as every WFC server has -- WFC decided at the probe that the
+service is delivered, so optionality is never a provider default. Any WFC
+endpoint selects the one MD-10 (a) launch-profile variant, so a bridged
+service introduces no new one, and an invocation without a delivered service
+launches byte for byte as before (GM-R13).
+
+*Context and projection.* `mcp_service_context_lines` renders one factual line
+per service -- name, state, and the tools of a delivered one -- with no
+requirement and no request (GM-R15, CS-MD-4). For a phase that declares a
+review, `prior_mcp_service_lines` reads the most recent earlier Hop's
+`service_stop` lines back from the call log and projects them as facts (GM-Q-2,
+decided *yes*): calls by class, the loss, and the names of the diagnostics
+those facts imply.
+
+*Diagnostics* (`mcp_service_diagnostics`). Derived from the recorded facts alone:
+`service_calls_failed` for a *required* service whose availability-class calls
+failed with no later success, and `service_lost` wherever a loss was observed,
+for optional and required alike, with its basis. The two are independent
+facts of the `service_stop` line: the loss, with the basis that prefers a
+dropped session, and `availability_failure_unrecovered`, an availability-class
+failure with no success after it, which alone gates `service_calls_failed`
+(corrected 2026-12-19, `WI-GM-S4B` H003). Never a stop (GM-Q-1 R3), and
+never from what the agent says. A delivered service that was never called
+yields a normal outcome with no diagnostic.
+
+*The call log.* `mcp-bridge.jsonl` in the Run root, Coordinator-created and
+framed (`start`, `probe`, `stop`), appended by the bridge process in between,
+with the service in every line, no answer content and no credential
+(MS-2, MS-6). One fixed file name whatever the number of services, so
+`frontdoor.archive.CHECKOUT_ALLOW` needs the one entry. The `start` line
+carries the Commission's requirement for the operator; the agent never sees
+it.
+
+*The start verification.* A delivered service's tools were promised to the
+model, so a provider that exits 0 without a `provider_tools_listed` line for
+each delivered service ends the Hop as `mcp_bridge_not_initialized`, the path
+of `git_read_not_initialized`. An invocation that delivered nothing is
+verified as `no_service_delivered`, which is a normal outcome for an optional
+service.
+
+Tests: `tests/unit/test_mcp_service_dispatch.py` (the matrix row by row for
+optional and required, the launch vectors for both providers against the
+unchanged goldens, the context lines, the diagnostics and the records, the
+credential refusals, the GM-Q-2 projection, the archive entry, the secret
+search), `tests/unit/test_mcp_bridge_server.py` (the provider-facing half on
+real channel sockets against the reference server of GM-S2),
+`tests/unit/test_mcp_service_dispatch_frame.py` (the frame's wiring: which
+invocation is probed and wrapped, and what reaches its provider and its
+prompt) and `tests/integration/test_mcp_bridge_process.py` (the real process,
+the real relay and a fake provider end to end).
 
 == Evidence processing
 
