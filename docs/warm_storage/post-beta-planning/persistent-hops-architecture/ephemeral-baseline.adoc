@@ -1,0 +1,382 @@
+= Use cases A and B, and the ephemeral baseline as the source has it
+:toc: left
+:toclevels: 3
+:sectnums:
+
+Authority:: informative. This document authorizes nothing. It records what the
+two use cases are, kept apart, and what the present exclusively ephemeral
+execution actually is, read in `src/workflow_coordinator/` and `tests/` at base
+commit `24d3812b`.
+
+Labels:: `[V]` verified in this checkout's source or in a named committed
+record; `[M]` measured, recomputed here from a staged evidence file (see
+link:measurements.adoc[the measurement record]); `[H]` hypothesis, to be
+probed, with the probe named; `[R]` prospective requirement, something a design
+would have to establish and which no current contract states.
+
+[[use-cases]]
+== The two use cases, separately
+
+The maintainer brief asks for A and B to be treated apart because they differ
+in precondition, prize and risk. They are not two settings of one mechanism.
+They are two mechanisms that happen to share a provider feature.
+
+[[uc-a]]
+=== A -- continuing an interrupted logical Hop
+
+*What it is.* One logical Hop is dispatched, runs for a while, and is cut off
+before it returns an accepted result -- typically by a temporary provider usage
+limit. The ambition is that the *same* logical Hop later continues from the
+model context it had reached, instead of being charged, abandoned and replaced
+by a fresh Hop or a successor Commission.
+
+*Preconditions it needs, which B does not.*
+
+. A provider session that outlives the WFC process that launched it, and that a
+  later, differently-parented process can re-enter.
+. A WFC disposition that lets an already-charged, already-dispatched Hop be
+  *re-entered* rather than replaced. `[V]` There is none today, and the
+  opposite is stated: `persistence.recover_uncertain_dispatch` "conservatively
+  charge[s] an uncertain marked invocation and never replay[s] it", and drives
+  the Run to `reconcile_required` with the interruption reason.
+. A durable area that survives the invocation. `[V]`
+  `execution_launcher.work_area_name` and `provider_state_area_name` key both
+  per-invocation areas on `sha256(run_id/hop_id/invocation_id)[:16]`, and
+  `release_work_area` measures and deletes the area at the end of the
+  invocation, raising `WorkAreaCleanupError` when it cannot -- an error whose
+  own docstring states it is "Never ignored: the caller stops before trusted
+  evidence, and the lock file is kept so that a later sweep retries". The ephemerality of the provider's writable state is not a flag; it
+  is the lifecycle of a directory named after the invocation.
+. Identity. `[V]` `adapter.validated_result` refuses any envelope whose
+  `(run_id, hop_id, invocation_id)` triple does not equal the dispatch's. A
+  continuation either keeps the invocation id -- whose area no longer exists --
+  or takes a new one, in which case it is a different invocation by every
+  definition the product currently uses.
+
+*The prize, measured.* `[M]` Across the whole measured history of both
+consumers -- 257 archived Hops, 2,521,474,692 context tokens, 12,467,924 output
+tokens -- the Hops that were stopped by an interruption *and had produced work
+worth continuing* are *5*: 27,974,977 context tokens (*1.109%*) and 151,036
+output tokens (*1.211%*). Adding the one deliberate API-credit-exhaustion
+experiment gives *6* Hops, 1.643% of context and 2.045% of output.
+
+`[M]` In the same evidence, *6* interruption-stopped Hops ran one to three
+turns and produced 378 output tokens together: `ks-w13-001` H003,
+`ks-w16-001` H004-H007 and `ks-f3b-001` H006 (`interrupted_after_dispatch_marker`),
+and `wfc-rpswi09-002` H003. Each was charged and counted against the Hop
+ceiling. *A continuation cannot reach these*: there is no context to continue,
+because the Hop never got going. This is the larger half of the interruption
+problem by count, and it is a dispatch-admission problem, not a
+context-continuity problem (see
+link:architecture-and-recommendation.adoc#alt-a3[alternative A3]).
+
+*The waits, measured.* `[M]` The reset wait after the 2026-12-18T02:22Z
+subscription limit was 69 minutes (02:22Z to 03:31Z). `[M]` The weekly limit
+of the same subscription paused the Knowledge Service consumer from
+2026-12-18T21:59Z to 2026-12-22T16:21Z: *90.38 hours* in one window, with 1
+lifecycle and 2 Hops in it. `[M]` Both consumers shared one subscription, so
+the limit events are shared-quota events, not per-consumer ones.
+
+`[M]` Both of those waits exceed the only cache lifetime WFC's launches
+actually use: across all 18 Hops of the two staged Run archives,
+`cache_creation_5m_tokens` is *0* and `cache_creation_1h_tokens` is
+*4,368,435* -- every token WFC has cached in those Runs was written with the
+one-hour time to live. A continuation after a 69-minute wait therefore begins
+with a cold cache and must re-write the inherited prefix at creation price
+before it does any new work, and then re-read the larger prefix on every
+following turn. *This is an adverse effect of A in exactly its motivating
+scenario, and it is measured, not assumed.*
+
+[[uc-b]]
+=== B -- reusing a provider context across several logical Hops
+
+*What it is.* Two or more logical Hops of the same Run, each with its own
+authorization, prompt, result, CommitIntent, evidence and deterministic
+transition, run against one provider conversation, so that the later Hop does
+not rebuild the orientation its predecessor already built.
+
+*Preconditions it needs, which A does not.*
+
+. Nothing need survive an abnormal end. B's handle is created and consumed
+  inside a healthy Run; A's must survive the failure that motivated it.
+. A declared, closed statement of *which* phases may share a context, and of
+  where every context is discarded. `[V]` The product has the first half of
+  the place for it already: `model.ReviewDescriptor` carries a `context` field,
+  and `serialization._review` refuses any value other than `fresh`
+  ("`...context` must be fresh in Slice 1"). Every profile compiled today is
+  therefore fail-closed on review context. `[V]` A worker phase has no such
+  field at all: `model.Phase` declares none.
+. Role separation. `[V]` The maintainer's constraint that roles keep separate
+  contexts is not expressible today and is also not violated today, because no
+  context is kept at all.
+
+*The prize, measured, and why the boundary is the whole question.* `[M]` The
+reach of a reuse regime -- how many Hops it could apply to, and what share of
+context volume sits in them -- is almost entirely a function of where contexts
+are discarded. link:measurements.adoc#reach[The measurement record] gives the
+full table; the two ends of it are:
+
+[cols="4,2,2,2",options="header"]
+|===
+|Boundary |WFC, 95 Hops |KS, 143 Hops |KS, 162 Hops
+
+|B0 -- no boundary: any Hop with a predecessor
+|50 / 15.94%
+|104 / 27.65%
+|123 / 32.21%
+
+|B2 -- the maintainer's candidate: correction worker and focused reviewer reuse
+ their own context within a correction cycle, every context discarded before a
+ renewed broad review
+|*0 / 0.00%*
+|10 / 0.77%
+|18 / 1.06%
+|===
+
+`[M]` *The maintainer's own candidate boundary reaches zero Hops in WFC's own
+measured work and about one per cent of context volume in the consumer with the
+highest correction rate.* The structural reason is in the program literal:
+`[V]` in `commissioning._robust_v2_template`, `correct` routes only to
+`focused_review` (or self-loops through `evidence_repair`), and
+`focused_review` routes to `correction` or `renew_broad_review`. A correction
+cycle therefore normally contains exactly *one* correction-worker Hop and
+*one* focused-review Hop, and `[M]` 19 of 25 Knowledge Service cycles are
+exactly that shape. Within one cycle, each of the two named roles has nothing
+of its own to reuse; and across cycles the proposed discard boundary removes
+everything, because every cycle ends at a renewed broad review.
+
+This is the single most consequential finding of this package for B, and
+link:architecture-and-recommendation.adoc#boundaries[the architecture document]
+proposes two better-placed boundaries with larger measured reach and *less*
+independence risk.
+
+[[baseline]]
+== The ephemeral baseline, verified in the source
+
+[[baseline-launch]]
+=== How a provider session starts and ends
+
+`[V]` *Claude.* `claude_adapter.ClaudeCliAdapter.argv` builds one fixed vector:
+
+[source]
+----
+<executable> -p --output-format json --json-schema <schema> --model <model>
+  --effort <effort> --restricted (--safe-mode | --disable-slash-commands)
+  --strict-mcp-config [--mcp-config=... --allowedTools=...] --tools <TOOLS>
+  --settings <file> --permission-mode acceptEdits --permission-prompts none
+  --no-session-persistence [--max-budget-usd <cap>] <prompt>
+----
+
+The prompt is the sole positional argument; there is no `--resume`, no
+`--continue`, no `--session-id` and no `--fork-session` anywhere in the
+package. `[V]` `--no-session-persistence` is not incidental: the recorded CLI
+help (`docs/cold_storage/backlog/0.1.0b4/anthropic-api-adapter/claude-cli-help-2.1.322.txt`)
+describes it as "Disable session persistence -- sessions will not be saved to
+disk and cannot be resumed (only works with --print)", and WFC always passes
+`-p`.
+
+`[V]` *Codex.* `codex_adapter.CodexCliAdapter.argv` runs
+`codex --ask-for-approval never exec --ephemeral --json ... --output-schema
+<file> --output-last-message <file> -` with the prompt on standard input.
+`[V]` `FTR-WFC-ATOMIC-HOP-RECOVERY` records that local Codex help describes
+`codex exec resume` as resuming *recorded* sessions and that "an ephemeral
+invocation deliberately does not persist that session state", and names
+provider-session persistence and continuation among what that record does not
+authorize, adding that the project "will not introduce persistent provider
+sessions merely to address quota interruption". `[V]` That record's status is
+"proposed / backlog / architecture-convergence draft", so it is a reasoned
+owner position, not a prohibition.
+
+`[V]` Both vectors are pinned byte for byte. `tests/unit/test_launch_golden_baseline.py`
+compares the `bwrap` vectors, the generated Claude settings and both adapters'
+composed environments, in both boundary modes and in the `declared`, `api_key`
+and `wfc_self_development` sections, against the hand-maintained
+`tests/fixtures/launch_baseline/golden.json`; nothing regenerates that file.
+A deliberate change edits it by hand so the diff shows exactly what moved.
+This is the instrument of the acceptance criterion "declaring nothing changes
+nothing", and it is the reason a persistence design that is *off by default*
+can be shown to move no existing byte.
+
+[[baseline-area]]
+=== What writable state a provider gets, and for how long
+
+`[V]` `resource_plan.provider_state_required` grants a provider-state area
+"only when the adapter declares one, and only under `bubblewrap`, whose view
+otherwise offers no writable provider home. Under `direct` the provider keeps
+its own home". `[V]` Only Codex declares one (`codex_adapter.PROVIDER_STATE`,
+`CODEX_HOME`, credential placed read-only at `auth.json`); the Claude adapter
+declares none.
+
+`[V]` Under `bubblewrap`, `execution_boundary.build_argv` binds the generated
+system view, the repository with its grants, a private `/tmp` tmpfs, the
+invocation's work area at `/tmp/s`, the provider channel, each authentication
+path read-only *at its own host path*, read-only development resources, the
+provider executables, the optional provider-state area -- and then
+`--remount-ro /`. No home directory is bound. The consequence is direct and
+worth stating plainly:
+
+[IMPORTANT]
+====
+`[V]` *Under `boundary: bubblewrap` the Claude CLI has no writable home in the
+view at all.* Its credential is bound read-only at its own path, the directory
+holding it is materialised read-only, and nothing else writable exists except
+the work area and the repository grants. Even with `--no-session-persistence`
+removed, a Claude session could not be written to disk there. Any Claude
+context persistence is therefore physically confined to `boundary: direct`
+until the Claude adapter declares a provider-state area of its own -- which is a
+new, security-relevant surface, not a configuration value.
+====
+
+`[V]` The generated settings make the same point from the other side. The
+staged `claude-closed-settings.json` of `wfc-runway-002` H015 has
+`sandbox.filesystem.allowWrite` naming exactly one path, the invocation work
+area `.../wfc-claude-9b1f59f3c9f92793`, and `denyRead: ["~/"]`. Under `direct`
+the CLI process can still write its own `~/.claude`, which the *agent's* tools
+may not read; under `bubblewrap` that path does not exist in the view.
+
+[[baseline-prompt]]
+=== How a Hop's context is built
+
+`[V]` `prompt.assemble_prompt` composes "one fresh prompt" per Hop from a fixed
+sequence: an `[identity]` header carrying work item, Run, Hop, invocation,
+base HEAD, phase, workflow role, authorized scope, authorized actions,
+permitted routes, Finding authority, evidence names and output contract; then
+the one reviewed operating contract, admitted only against a pinned SHA-256
+(`prompt.REVIEWED_SHA256`); then the selected role, modifier and
+repository-policy components; then persona guidance declared
+`authority=none`; then the workflow policy; then, for a gate review, the
+profile-derived route semantics; then the task; then context items; then an
+optional inline diff; then the result output contract.
+
+`[V]` Every optional part is included or *referenced with a visible omission
+record*, under hard byte limits: `COMPONENT_LIMIT_BYTES` 65,536,
+`CONTEXT_LIMIT_BYTES` 196,608, `DIFF_LIMIT_BYTES` 65,536, `DIFF_FILE_LIMIT` 12.
+
+This bounds what the Coordinator contributes. `[M]` It is small against what a
+Hop actually consumes: the mean context volume per archived Hop is 11,082,430
+tokens for WFC's 95 Hops and 9,622,295 for the Knowledge Service's 143, and the
+mean prefix re-read per turn is 159,956 and 136,615 tokens respectively. `[M]`
+The split is 98.44% cache read, 1.54% cache creation and 0.0108% fresh input
+(WFC's 95 Hops); 98.54% / 1.46% / 0.0045% (the Knowledge Service's 143).
+
+`[H]` *What that split does not say.* The creation share is not an upper bound
+on what reuse could save, and nothing in the staged data separates the two
+terms that matter: the orientation turns a fresh Hop spends rebuilding its
+view, each re-reading the prefix built so far, sit inside the ~98.5% read
+share, not inside the ~1.5% creation share. A reuse removes some of those turns and
+adds the inherited prefix to every remaining turn. *Probe that would settle
+it:* instrument turn-level prefix length and tool-call category for a small
+set of comparable Hops, ephemeral and persistent, and compare the two integrals
+directly; `link:qualification-and-slices.adoc#measures[the qualification plan]`
+specifies it.
+
+[[baseline-record]]
+=== What the journal, recovery, reconciliation and evidence already record
+
+`[V]` *A context field exists, and it is in the execution evidence, not in the
+Run snapshot.* This distinction matters for the design and is easy to get
+wrong:
+
+* `model.Hop` -- the transient full record -- declares `context: str`, and every
+  construction today passes `"fresh"` (`vertical.run_one_hop`,
+  `persistence.recover_uncertain_dispatch`).
+* `model.Run.hops` is `tuple[HopSummary, ...]`, and `model.record_hop` states
+  its purpose exactly: "Charge one accepted invocation and retain only its
+  compact Run summary." `HopSummary` has *no* `context` field. *The persisted
+  Run snapshot therefore does not record the context policy at all*, which an
+  archived `run.json` confirms: its Hop objects carry `hop_id`, `sequence`,
+  `role`, `outcome`, heads, commits, Finding ids, evidence refs, route, stop
+  reason, summary, attribution and the result-contract fields, and nothing else.
+* The per-invocation *execution evidence* row is where `context` lives:
+  `operator`'s dispatch row writes `"context": "fresh"`, and
+  `serialization` parses it on the `StagedQualificationAttempt`.
+
+`[V]` The established compatibility pattern for adding a field is explicit in
+`serialization.run_to_json`: a value equivalent to an absent key is popped, "so
+a historical Run from before this slice -- which never had the key -- replays
+byte-identical" (`boundary`, `budget_extensions`).
+
+[CAUTION]
+====
+`[V]` *The token `resumed` is already taken, with a different meaning.*
+`slice4._publish_completion_evidence` writes `"context": "resumed"` into the
+execution-evidence row of a Hop whose completion WFC reconstructed from its own
+journal records, precisely because "no provider fact is invented". A
+persistence design must not reuse that token for a resumed *provider* session;
+the two would be indistinguishable in every archived Run.
+====
+
+`[V]` *The anchor does not cover context.* `serialization.pre_route_anchor_material`
+hashes exactly: Run identity, hop id, hop sequence, invocation id, phase,
+workflow role, outcome, base and end HEAD, actual commits, the candidate
+result digest and the required-evidence identities. `context` is absent.
+Two consequences, both load-bearing:
+
+* `[V]` Adding a persistence field to the execution-evidence row, or to the
+  transient Hop record, changes *no existing anchor* in any archived Run. That
+  is the compatibility half.
+* `[R]` It also means a persistence fact would *not* be tamper-evident in the
+  anchored evidence unless the anchor material is extended -- and extending it
+  changes every anchor computed from then on, so historical and future anchors
+  would no longer be computed from the same tuple. Which of those two the
+  maintainer wants is
+  link:architecture-and-recommendation.adoc#decisions[decision D5] and is not
+  decidable from the source.
+
+`[V]` *The journal is write-only within a Hop.* `vertical.run_one_hop` makes
+in-flight facts durable at three boundaries -- the validated result and commit
+plan before Git is mutated, the observed commit before the first evidence
+command, each Observation before the next command starts -- and states that
+"nothing below reads a record back, and no route or anomaly depends on one".
+`[V]` Reading a record back is `slice4`'s job, on the separate completion path,
+and `hop_journal.plan_hop_recovery` refuses rather than guesses.
+
+`[V]` *Reconciliation.* `recover_uncertain_dispatch` charges the Hop, requires
+`reconcile`, and the Run stops with the interruption reason until a human runs
+`wfc resume`. `[M]` In the measured window `wfc resume` was executed once in
+the same Run in WFC's own work and refused or reported "not recoverable" four
+times; the Knowledge Service recorded 8 mechanical recoveries, one of which
+(`ks-f3b-001`) consumed the recovery and then refused the phase because a
+development-environment variable was missing, leaving the Run unrecoverable.
+
+[[baseline-independence]]
+=== What keeps a logical Hop its own
+
+These are the invariants a reused context must not weaken. All are `[V]`.
+
+[cols="3,5",options="header"]
+|===
+|Invariant |Where it is enforced
+
+|A result belongs to exactly one dispatch
+|`adapter.validated_result` compares `(run_id, hop_id, invocation_id)` and the
+envelope's closed field set; a mismatch raises `ResultValidationError`, which
+`vertical.run_one_hop` turns into an uncertain dispatch.
+
+|Authority is projected per Hop, from the phase
+|`prompt._header` writes scope, actions, routes, Finding authority and evidence
+from `Phase`; `vertical.run_one_hop` passes `permitted_routes` and
+`finding_authority` from the same admitted phase facts the reducer re-derives.
+
+|Routes are the profile's, not the agent's
+|`vertical` sources the dispatched schema from `permitted_route_keys`, "so the
+dispatched provider schema can never diverge from what the reducer would
+honor".
+
+|A review's context policy is closed
+|`serialization._review` refuses any `review.context` other than `fresh`.
+
+|Evidence is the Coordinator's, never the agent's
+|Trusted observations are produced by the evidence runner after the agent;
+`vertical` withholds trusted evidence entirely when agent-written Git-ignored
+state is found inside a writable grant.
+
+|The provider's writable state dies with the invocation
+|`execution_launcher` work and provider-state areas, keyed on the invocation
+and removed with a named refusal.
+|===
+
+`[R]` A reuse design must leave the first five exactly as they are and replace
+only the sixth, for declared phases only. link:architecture-and-recommendation.adoc[The
+architecture document] is written to that constraint and states where it
+cannot fully meet it.

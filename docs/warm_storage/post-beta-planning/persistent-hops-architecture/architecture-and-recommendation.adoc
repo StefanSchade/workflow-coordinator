@@ -1,0 +1,749 @@
+= Architecture, alternatives, recommendation and regression risk
+:toc: left
+:toclevels: 3
+:sectnums:
+
+Authority:: informative. This document designs nothing into the product and
+authorizes no Commission. Labels are as in
+link:ephemeral-baseline.adoc[the baseline document]: `[V]` verified in source
+or a named committed record, `[M]` measured and recomputed here, `[H]`
+hypothesis to be probed, `[R]` prospective requirement.
+
+The brief's central question is how such an optional capability could be built
+with the least implementation effort and, above all, the least risk to the
+stabilised core. The answer this document reaches is: *by building almost none
+of it until a probe says it is possible, by putting the whole decision in one
+pure function, and by choosing a different persistence boundary than the one
+the considerations propose, because the proposed one is measurably inert.*
+
+[[alternatives]]
+== The technical alternatives
+
+[[alt-a0]]
+=== A0 -- remain exclusively ephemeral
+
+Cost zero, risk zero. `[M]` Forgoes at most 1.109% of combined context volume
+for use case A (link:ephemeral-baseline.adoc#uc-a[A's measured prize]) and,
+under the maintainer's own candidate boundary, 0.00% to 1.06% for use case B
+(link:ephemeral-baseline.adoc#uc-b[B's measured prize]). It is the honest
+default and the baseline every other option is measured against. It is *not*
+the recommendation, because it also forgoes the ability to find out whether the
+figures above are a property of the engine or of four days.
+
+[[alt-a1]]
+=== A1 -- continuation of the same logical Hop (use case A)
+
+*Shape.* On an interruption, WFC retains the provider session handle with the
+charged Hop, and a later `wfc resume` re-enters the *same* logical Hop instead
+of stopping the Run for reconciliation.
+
+*What it costs in the core, verified.* This is the expensive option, and the
+cost is not in the adapter:
+
+. `[V]` `persistence.recover_uncertain_dispatch` must gain a second
+  disposition. Its current contract -- "conservatively charge an uncertain
+  marked invocation and never replay it" -- is the sentence A1 contradicts.
+  That function is the reconciliation core.
+. `[V]` A re-entered Hop needs either its original `invocation_id`, whose work
+  area has been removed by `execution_launcher.release_work_area` (with a named
+  refusal if it could not be), or a new one -- at which point the result
+  correlation in `adapter.validated_result`, the dispatch marker, the
+  pre-route anchor and the Hop record all refer to a different invocation and
+  the "same logical Hop" claim is a convention rather than a fact.
+. `[V]` `hop_journal.plan_hop_recovery` refuses rather than guesses; A1 adds a
+  recovery class whose precondition is a provider-side fact WFC cannot verify.
+. `[V]` The charged-Hop accounting would need a rule for whether a continued
+  Hop is charged once or twice. `FTR-WFC-STOPPED-RUN-CONTINUATION-ECONOMY`
+  shipped the budget extension for the adjacent problem; A1 reopens the
+  accounting question that record settled for class (a).
+
+*What it buys, measured.* `[M]` 5 Hops, 1.109% of combined context volume,
+1.211% of output -- and `[M]` 6 further interruption-stopped Hops it cannot
+reach at all because they produced one to three turns and 378 output tokens
+together. `[M]` In its motivating scenario the wait (69 minutes measured;
+90.38 hours for the weekly limit) exceeds the one-hour cache lifetime that
+`[M]` all 18 staged Hops exclusively used, so the continuation starts cold and
+pays creation price for the inherited prefix.
+
+*Assessment.* `[V]` The runway analysis recommends against this direction and
+its grounds hold up against independent re-verification: both adapter choices
+are deliberate and golden-pinned, the owning record states the position in
+prose, the hash device cannot carry the weight, the additional handle is real,
+and the interactive-session observation does not transfer to `-p`/`exec` mode.
+This package adds three grounds the runway analysis did not have, all `[M]`:
+the cache-lifetime inversion, the majority of interruption-stopped Hops having
+nothing to continue, and the 90-hour weekly-limit stop. *Recommend against,
+for now, on cost-to-core rather than on principle*, with the reopening
+condition in link:#reopening[the reopening section].
+
+[[alt-a2]]
+=== A2 -- a context lease across logical Hops (use case B)
+
+*Shape.* A *lease*: a Coordinator-owned record on the Run that names one
+provider conversation, the facts it is bound to, and when it expires. A phase
+may declare that its Hop belongs to a named *chain*; a Hop of a chained phase
+reuses the chain's lease when every bound fact is unchanged, and otherwise
+starts fresh. Each logical Hop keeps its own invocation id, its own freshly
+composed prompt, its own authorization projection, its own result envelope,
+CommitIntent, evidence and route. Only the provider conversation prefix is
+inherited.
+
+*Why this is the cheap one.* `[V]` The execution port is already exactly the
+right width. `adapter.AgentExecutionPort` is one method,
+`execute(AgentExecutionRequest) -> AgentExecutionOutcome`, and both dataclasses
+already carry optional, defaulted fields added by earlier slices
+(`permitted_routes`, `finding_authority`, `usage`). A2 adds one optional field
+to each: a continuation request in, a produced handle out. `[V]` Nothing in
+`prompt.py`, `reducer.py`, `git_facts.py` or `evidence.py` needs to change.
+
+*Assessment.* *Recommended, as a bounded experiment, gated on probe P1*, and
+*not with the boundary the considerations propose* -- see
+link:#boundaries[boundaries].
+
+[[alt-a3]]
+=== A3 -- dispatch admission and pacing instead of continuation
+
+*Shape.* The maintainer's own §4: an externally requestable controlled pause at
+a safe Hop boundary, deterministic pacing, and recognition of the interruption
+reason. No provider session is retained.
+
+*Why it belongs in this document even though it is a different topic.* `[M]`
+It is the only option that reaches the *larger* half of the interruption
+problem. Of 11 interruption-stopped Hops in the combined evidence, 6 produced
+one to three turns and 378 output tokens together and were charged against the
+Hop ceiling; `[M]` the Knowledge Service incident catalogue records this as
+I08, "Hops without output while the subscription quota was exhausted; hop
+budget consumed", naming `ks-w13-001` H002/H003, `ks-w16-001` H004-H007 and
+`ks-f3b-001` H006. A retained session cannot help a Hop that never started. Not
+dispatching into an exhausted quota can.
+
+*Assessment.* *Out of this package's scope to design*, and *recommended as the
+higher-priority answer to use case A's motivation*. This is the clearest case
+in the brief where the maintainer's idea is, for the larger part of its own
+motivating evidence, *redundant with a cheaper capability that is not yet
+built*.
+
+[[alt-a4]]
+=== A4 -- shrink the prefix and the turn count instead
+
+Named only because it competes for the same effort. `[V]` `context_view`
+already exists (`execution_launcher.effective_context_view`,
+`model.ViewDeclaration`) and acts inside *every* Hop. `[M]` With mean context
+volume per Hop of 11.1 M (WFC's 95 Hops) and 9.6 M (the Knowledge Service's
+143), about 98.5% of it cache reads of a prefix re-read every turn, a 10%
+reduction in mean prefix acts on roughly ten times the volume the maintainer's
+candidate reuse boundary reaches. Not designed here. It is A2's opportunity
+cost and belongs in any prioritisation.
+
+[[recommendation]]
+== Recommendation
+
+[NOTE]
+====
+*Recommended.*
+
+. *Do not build A1.* Record the direction as closed-for-now with the reopening
+  trigger below, and answer use case A's motivation through A3 (dispatch
+  admission and pacing), which is cheaper and reaches the measured majority of
+  the problem.
+. *Run the capability probe S0 first.* `[H]` If probe P1 shows that a Claude
+  `-p` launch cannot resume a persisted session under WFC's restricted
+  profile, the matter ends at zero product cost. Nothing below should be
+  commissioned before S0 returns.
+. *If S0 is positive, build A2 in the smallest useful form*: a lease that is
+  `forbidden` by default at repository level, declarable only by a closed
+  program literal, confined to `boundary: direct` and to the Claude adapter,
+  and placed first at the **evidence-repair self-loop**, not at the correction
+  cycle.
+. *Do not adopt the `efficient-robust` boundary as stated.* `[M]` It reaches 0
+  Hops in WFC's own work and 1.06% of context volume in the consumer with the
+  highest correction rate, because a correction cycle normally holds exactly
+  one Hop of each named role.
+. *Keep the broad review's fresh context as a structural refusal, not a
+  convention*, independent of every other decision.
+====
+
+[[boundaries]]
+== Persistence boundaries: where to cut, measured
+
+`[M]` The reach of any reuse regime is a function of the discard boundary, and
+the function is steep. Full derivation in
+link:measurements.adoc#reach[the measurement record]; `n` is Hops a reuse could
+apply to and the percentage is their share of that consumer's context volume.
+
+[cols="3,2,2,2,3",options="header"]
+|===
+|Boundary |WFC 95 |KS 143 |KS 162 |Assessment
+
+|*B0* -- none: any Hop with a predecessor
+|50 / 15.94%
+|104 / 27.65%
+|123 / 32.21%
+|`[R]` Refuse. Carries the implementing context into the broad review. `[V]`
+Slice O9 already declined to let a review phase be entered directly, and its
+broad review
+(`docs/cold_storage/backlog/0.1.0b2/operator-efficiency/wfc_beta2_o9_broad_review.adoc`)
+states the reason this package depends on: the projected review-verdict
+envelope "contains no field naming the object of review", so "an accept at
+`H001` would carry the ordinary envelope".
+
+|*B1* -- only the broad review is fresh (the runway analysis's reach rule)
+|10 / 2.65%
+|56 / 17.85%
+|72 / 21.85%
+|`[R]` *Overstates reach.* It counts Hops whose only predecessor is a Hop of
+*another role* -- the first `correct` Hop after a broad review has no
+same-role predecessor. Under the maintainer's own "roles stay separate"
+constraint those Hops cannot inherit anything, so B1 is not an achievable
+regime; B3 is its role-separated form.
+
+|*B3* -- per-role chain across the Run, broad review always fresh
+|2 / 2.25%
+|34 / 7.09%
+|44 / 10.90%
+|The largest *achievable* reach under role separation. `[H]` Also the largest
+independence risk short of B0: a focused reviewer whose context spans several
+cycles accumulates its own earlier judgements, which is precisely what a
+focused review exists to re-examine.
+
+|*B2* -- the maintainer's candidate: within one correction cycle, correction
+ worker and focused reviewer each reuse their own context; every context
+ discarded before a renewed broad review
+|*0 / 0.00%*
+|10 / 0.77%
+|18 / 1.06%
+|`[M]` *Measurably inert.* `[V]` Structural reason in
+`commissioning._robust_v2_template`: a cycle normally holds one `correct` Hop
+and one `focused_review` Hop, and `[M]` 19 of 25 Knowledge Service cycles are
+exactly that shape, so there is nothing within a cycle for either role to
+reuse; across cycles the discard boundary removes it.
+
+|*B4* -- the `evidence_repair` self-loop only: a Hop re-entering its *own*
+ phase through the phase's reserved self-loop route
+|1 / 2.25%
+|5 / 1.95%
+|7 / 2.36%
+|*Recommended as the first slice.* Larger measured reach than B2 in every
+window, and the least independence risk of any regime: same phase, same role,
+same authorized scope and actions, same Finding authority, *no review between
+the two Hops and none bypassed*, and the successor's entire task is to repair
+the predecessor's own evidence failure.
+|===
+
+=== Why B4 first, and what it concedes
+
+`[V]` In `_robust_v2_template` both `implement` and `correct` declare
+`evidence_failure_route: evidence_repair` with a route back to themselves.
+A B4 chain is therefore bounded by construction: it exists only between a Hop
+and its own repair, both of which the *same* subsequent review still examines
+in full. No reviewer's independence changes, because no reviewer sits between
+them.
+
+`[H]` What B4 concedes is the risk the maintainer himself names -- "accumulated
+mistakes". A repair Hop that inherits its predecessor's wrong model of why the
+evidence failed may repeat it instead of re-deriving. `[M]` That is exactly
+what the experiment measures, and B4 is the cheapest place to measure it,
+because a wrong answer costs one more repair Hop and no review integrity.
+
+`[R]` B4 is a *slice*, not the destination. If it qualifies, B2' -- the
+correction-cycle regime with the discard boundary moved from "before a renewed
+broad review" to "at every broad review *entry*", which is the same thing
+stated so that it is checkable -- becomes the second slice, and B3 the third,
+each with its own measurement.
+
+=== Two boundaries that should hold whatever is decided
+
+`[R]` *Invariant: a broad review always begins with a fresh context.* `[V]` The
+place to enforce it exists: `serialization._review` already refuses any
+`review.context` other than `fresh`. `[R]` The enforcement must be a
+compile-time refusal of a profile that declares a chain on a phase whose review
+breadth is `broad`, not a convention in a document.
+
+`[R]` *Invariant: the roles' contexts are separate.* `[R]` Enforced by refusing
+a profile in which one chain name appears on phases of different
+`workflow_role`. `[M]` In practice the roles also run different models --
+`wfc-runway-002` ran `claude-opus-5`, `claude-fable-5-2` and
+`claude-sonnet-5-5` for worker, broad reviewer and focused reviewer -- so a
+model-bound lease already separates them; the refusal makes it structural
+rather than incidental.
+
+[[configuration]]
+== Repository-level configuration (brief item 1)
+
+`[R]` One new Consumer Config key, defaulting to today's behaviour:
+
+[source,yaml]
+----
+context_persistence: forbidden   # default; or: permitted
+----
+
+`[V]` The Consumer Config is already the per-consumer declaration home for
+`boundary`, `git_read`, `mcp_services` and development resources
+(`frontdoor/config.py`), and `commissioning.compile_commission` already refuses
+a Commission that declares something the config does not authorize -- `[V]` the
+GM-S4a pattern: `required_service_availability` names only services "authorized
+by the Consumer Config for this phase, which `commissioning.compile_commission`
+refuses otherwise".
+
+`[R]` The precedence rule must be *conjunctive and fail-closed*: a lease exists
+only if the config permits persistence **and** the program declares the chain
+**and** the (adapter, boundary mode) pair is capable **and** every bound fact
+matches. Any of the four missing yields a fresh launch, and the first two
+yield a *named refusal at admission* rather than a silent fresh launch -- so a
+consumer can never believe it is measuring a persistent profile while running
+an ephemeral one.
+
+`[R]` This answers the banking-versus-homelab distinction the maintainer
+raises, and it answers it without a guarantee matrix: a high-protection
+consumer sets `forbidden`, which is also the default. `[V]` A second,
+independent protection applies to any consumer that chooses
+`boundary: bubblewrap`, under which
+link:provider-capability-and-integrity.adoc#cap-asymmetry[Claude is not capable
+at all] regardless of the persistence setting. Two independent protections is
+the right shape; neither depends on the other being set correctly.
+
+[[profiles]]
+== Workflow-defined boundaries and the profile question (brief item 2)
+
+`[V]` Programs are closed literals in product code:
+`commissioning._consumer_program_template` admits exactly `simple@v1`,
+`robust@v1` and `robust@v2` and raises otherwise, and the two robust revisions
+are "kept beside, not derived from" each other because "the two revisions are
+frozen independently (D2), and a shared helper would make a future edit of one
+literal silently reach the other". A persistence-bearing program is therefore a
+*fourth literal*, written out in full.
+
+`[R]` *Recommend a new program id, not a new revision of `robust`.* The
+maintainer's provisional name `efficient-robust` is the better instinct than
+`robust@v3`: a revision implies a newer version of the same guarantee set,
+whereas this is a *different* guarantee set. `[V]` The profile identity already
+carries both (`profile_id` is `{commission_id}-{program_id}-{program_revision}`),
+so `efficient-robust@v1` is expressible without any schema change and makes
+every archived Run's guarantee set readable from its profile id.
+
+`[R]` The two new phase keys, both optional and absent from every program
+compiled today -- the same compatibility shape as `evidence_inconclusive`,
+`context_view` and `required_service_availability`, each of which `[V]`
+`model.Phase` documents as "absent from every profile compiled today":
+
+[cols="2,5",options="header"]
+|===
+|Key |Meaning
+
+|`context_chain: <name>`
+|This phase's Hop belongs to the named chain. Refused when the phase's review
+breadth is `broad`; refused when another phase of a different `workflow_role`
+declares the same name; refused when the Consumer Config forbids persistence.
+Absent means fresh, which is every profile today.
+
+|`context_discard_at: [<phase key>, ...]`
+|Declared once per program. Every lease is discarded *before* the named
+phases' Hops are dispatched. `[R]` "Before dispatch" rather than "after the
+previous Hop" is deliberate: it makes the boundary checkable against a single
+execution-evidence row rather than against a pair.
+|===
+
+`[R]` *What this deliberately does not allow.* No Commission-level and no
+Consumer-Request-level persistence key. The maintainer's reasoning here is
+sound and the evidence supports it: `[V]` `context_view` is a Consumer Request
+key precisely because it is a per-Commission judgement, whereas a persistence
+boundary changes what *independence* means and therefore belongs to the closed
+program literal, which is versioned, frozen and readable from the profile id.
+A free combination at Commission level would make every Run's guarantee set a
+function of an operator's typing.
+
+[[isolation]]
+== Isolation, and an honest account of its limits (brief item 4)
+
+The broad reviewer is asked to check whether the claimed degree of isolation is
+actually achievable. This section is written to be checked.
+
+=== What provably does not move
+
+`[V]` *The launch of every phase that declares no chain stays byte-identical*,
+and the instrument already exists:
+`tests/unit/test_launch_golden_baseline.py` compares both adapters' argvs,
+Claude's generated settings and both composed environments, in both boundary
+modes, across the `declared`, `api_key` and `wfc_self_development` sections,
+against a hand-maintained golden that nothing regenerates. `[R]` The
+acceptance criterion is the one FTR-WFC-CONTROLLED-DEVELOPMENT-EXECUTION
+already uses -- "declaring nothing changes nothing" -- and it is mechanically
+provable here, not asserted.
+
+`[V]` *The deterministic core needs no change at all*:
+
+* `prompt.assemble_prompt` -- unchanged. Every Hop's prompt stays freshly and
+  completely composed. This is the load-bearing part of the isolation claim,
+  and it is also the reason a reused context is *additive* rather than
+  substitutive: the successor is told everything it would have been told
+  anyway.
+* `reducer.py` -- unchanged. `[R]` No route, anomaly, Finding disposition or
+  evidence judgement may read the lease; a lease is an execution fact, never a
+  semantic one.
+* `serialization.pre_route_anchor_material` -- unchanged, which `[V]` leaves
+  every archived anchor exactly as computed (see
+  link:#decisions[decision D5] for the trade-off this creates).
+* `git_facts.py`, `evidence.py`, `evidence_supervisor.py` -- unchanged.
+
+=== What must change, exhaustively
+
+[cols="2,4,1",options="header"]
+|===
+|Place |Change |Slice
+
+|`frontdoor/config.py`, `frontdoor/request.py`, `frontdoor/plan.py`
+|Parse and pin `context_persistence`; refuse a program declaring a chain the
+config forbids.
+|S1
+
+|`commissioning.py`
+|The fourth program literal, plus the compile-time refusals (broad review,
+role sharing, config authorization).
+|S1
+
+|`model.py`, `serialization.py`
+|`Phase.context_chain`, the program-level discard set, `ContextLease`, and the
+Run's optional lease list, written only when non-empty so a Run without one
+replays byte-identically (`[V]` the `boundary`/`budget_extensions` pattern).
+`[V]` `HopSummary` needs *no* change: `model.record_hop` deliberately retains
+only the compact summary, and the context fact belongs in the per-invocation
+execution-evidence row, which already carries a `context` field.
+|S1
+
+|*new* `context_lease.py`
+|The whole decision, as a pure function of (Run, profile, phase, execution
+binding, boundary mode, capability table) to `ContextLease \| None`. No
+filesystem, no provider, no Git. `[R]` This is where the isolation actually
+lives: everything else either passes it through or ignores it.
+|S2
+
+|`hop_journal.py`
+|One record kind for a lease's creation, reuse and discard, written at the
+existing boundary; nothing reads it back.
+|S2
+
+|`vertical.run_one_hop`
+|One optional parameter, default `None`; when `None`, every effect and byte as
+before (`[V]` the wording that slice already uses for `hop_journal`).
+|S2
+
+|`adapter.py`
+|One optional field on `AgentExecutionRequest` and one on
+`AgentExecutionOutcome`.
+|S2
+
+|`claude_adapter.py`
+|`argv` gains the continuation arguments *only* when the request carries a
+lease; `[H]` under probe P1's answer, `--session-id <uuid>` on creation and
+`--resume <uuid> --fork-session` on reuse, with
+`--no-session-persistence` dropped for a chained launch only.
+|S3
+
+|`execution_launcher.py`, `execution_boundary.py`
+|`[R]` A chain-keyed durable area, if one is needed: a second name shape, the
+sweep pattern `[V]` `_WORK_AREA_NAME` extended, and a lifecycle bounded by the
+Run rather than the invocation. *Only needed if P1 shows the session must live
+in a WFC-owned area*; under `direct` with the CLI's own home it is not.
+|S3
+
+|`operator.py`
+|The dispatch row's `context` value and the lease's own diagnostics.
+|S3
+|===
+
+=== Where isolation is *not* achievable, stated plainly
+
+`[R]` Four admissions. A reviewer who finds a fifth has found a defect in this
+analysis, not in the design.
+
+. *The launch vector of a chained phase is new and unqualifiable offline.*
+  `[V]` Every existing argument in the Claude vector is backed by a golden and,
+  for several, by a recorded live qualification; the continuation arguments
+  would be backed by probe P1 only. The ephemeral path stays separately
+  qualifiable; the persistent path *starts* unqualified and the honest
+  statement is that it stays experimental until comparison runs exist.
+. *The agent-authored prefix is unmediated and unbounded.* `[V]`
+  `prompt.COMPONENT_LIMIT_BYTES` and `CONTEXT_LIMIT_BYTES` bound what the
+  Coordinator contributes and cannot bound what a predecessor left in the
+  conversation. There is no Coordinator-side mechanism that could, short of
+  reading and digesting provider state, which
+  link:provider-capability-and-integrity.adoc#integrity-where[the integrity
+  analysis] shows is not trustworthy where it is writable.
+. *Stale authority sits beside current authority.* `[V]` The predecessor's
+  `[identity]` header is in the reused context verbatim. The operating
+  contract's rule that the current projection governs is guidance to a
+  probabilistic reader. `[H]` Probe P2 decides whether the *enforced* surface
+  can also diverge; if it can, reuse across any grant change must be refused
+  outright.
+. *A new durable area is a new leak class.* `[V]` Today every area is named
+  after the invocation and removed with a named refusal; a chain-keyed area
+  lives longer by design, and `[V]` the existing sweep regex would not
+  recognise it.
+
+[[invariants]]
+== Deterministically checkable invariants
+
+`[R]` Each is stated so that one test can fail on it. These are the
+acceptance surface a later implementation Commission would be written against.
+
+[cols="1,5",options="header"]
+|===
+|Id |Invariant
+
+|I1
+|For any profile declaring no chain, and for any phase of any profile that
+declares no chain, both adapters' argv, the generated Claude settings and both
+composed environments equal the committed golden, byte for byte, in both
+boundary modes.
+
+|I2
+|A program literal that declares `context_chain` on a phase whose review
+breadth is `broad` is refused at compile time, by name.
+
+|I3
+|One chain name never appears on phases of two different `workflow_role`
+values; refused at compile time, by name.
+
+|I4
+|With `context_persistence: forbidden` -- the default -- the lease function
+returns `None` for every Run, profile, phase and binding. Property-checkable
+over generated inputs.
+
+|I5
+|A lease is reused only when `run_id`, `phase`, `workflow_role`, adapter,
+model, reasoning effort, access, boundary mode, the digest of the authorized
+scope, the digest of the authorized actions and the digest of the generated
+settings all equal the lease's; any difference discards and starts fresh. No
+input makes reuse happen on a mismatch.
+
+|I6
+|Every Hop, chained or not, has a distinct `invocation_id`, and its accepted
+result correlates to exactly that invocation (`[V]` the existing check in
+`adapter.validated_result`, extended with a case that *offers* the
+predecessor's envelope and asserts the uncertain-dispatch outcome).
+
+|I7
+|Every Hop's prompt is composed by `assemble_prompt` with the full, current
+projection; no code path dispatches a chained Hop with a reduced prompt.
+
+|I8
+|Every lease in `context_discard_at`'s scope is discarded before the named
+phase's Hop is dispatched, observable in that Hop's *execution-evidence row*
+(`context` says `fresh`) without inspecting the previous Hop. `[V]` The Run
+snapshot is not the place to check this: `model.record_hop` retains only
+`HopSummary`, which has no `context` field.
+
+|I9
+|No reducer input, route decision, anomaly, Finding disposition or evidence
+judgement is a function of any lease field. Checkable as an architecture test
+over the reducer's imports and signature.
+
+|I10
+|A chain-keyed durable area, if any, is matched by the work-area name pattern,
+counted by the diagnostic walk and removed by the sweep, with the existing
+named refusal on failure.
+
+|I11
+|A lease whose expiry has passed is discarded, not reused; a Run that ends
+discards every lease it holds.
+|===
+
+[[impact]]
+== Impact on journal, recovery, reconciliation, authorization and evidence
+
+*Journal.* `[R]` One new record kind, written at a boundary that already
+writes: lease created, reused or discarded, with the bound facts' digests and
+never the handle's own value if that value is a credential-like secret. `[V]`
+Nothing reads a journal record back inside `run_one_hop`, and that stays true:
+the lease travels on the Run snapshot, not through the journal.
+
+*Recovery.* `[R]` Unchanged for A2, and this is a positive property worth
+naming: an interrupted chained Hop is reconciled exactly as today -- charged,
+not replayed -- and its lease is *discarded*, because the interruption is
+precisely the case in which WFC cannot know what the session contains. `[R]`
+A2 therefore makes recovery no more complicated than it is. A1 does the
+opposite, which is the main reason to separate them.
+
+*Reconciliation.* `[R]` Unchanged. `wfc resume` neither consults nor restores a
+lease.
+
+*Authorization.* `[V]` Projected per Hop from the phase and unchanged; `[R]`
+the lease *binds* the projection's digests so that a changed projection
+discards rather than inherits. The two admissions above (stale authority in the
+prefix, possible stale enforcement under H2) are the residual and are not
+removable by design.
+
+*Evidence.* `[V]` Trusted evidence is produced by the Coordinator after the
+agent and is untouched. `[R]` The execution-evidence row gains the lease's
+state in its `context` field -- *under a new token*, because `[V]`
+`slice4._publish_completion_evidence` already writes `"resumed"` there with the
+unrelated meaning "WFC reconstructed this row from its own journal". `[R]`
+Suggested tokens: `fresh`, `chained-new`, `chained-reused`; `resumed` stays
+reserved for its existing meaning.
+
+[[compatibility]]
+== Compatibility and qualification strategy
+
+`[V]` *Snapshot compatibility* follows an established pattern: a key whose
+value is equivalent to absence is popped in `run_to_json`, "so a historical Run
+from before this slice -- which never had the key -- replays byte-identical".
+A Run holding no lease writes no lease key.
+
+`[V]` *Profile compatibility* is free: the three existing literals are frozen
+and a fourth does not touch them; `[V]` the independent-freezing rule (D2) is
+already the reason `robust@v2` is written out beside `robust@v1`.
+
+`[R]` *Qualification strategy, in three separable layers*, so that a failure in
+one does not invalidate the others:
+
+. *Offline, deterministic.* I1-I11 above, plus the golden. No provider.
+  Qualifies the isolation claim and the configuration precedence.
+. *Live capability.* Probes P1-P5. Qualifies that the provider can do what the
+  adapter asks. `[R]` An operator probe outside any Run, recorded as untrusted
+  operator-reported input, exactly as `[V]` GM-S0 part B did for the MCP
+  contract.
+. *Comparative.* The ephemeral-versus-persistent runs in
+  link:qualification-and-slices.adoc[the qualification plan]. Qualifies that
+  the capability is worth having.
+
+[[effort]]
+== Estimated effort, calibrated on this repository
+
+`[M]` Two recent, structurally similar slices of this repository give a
+calibration rather than a guess, measured in
+link:measurements.adoc#effort-calibration[the measurement record]: GM-S4a
+declared a new *inert* configuration surface end to end in 1,854 insertions
+across 20 files and was delivered in one worker Hop plus one broad review;
+GM-S4b dispatched that surface through both adapters and the operator in 4,517
+insertions across 24 files and took 5 Hops over two Commissions. `[R]` Applying
+that calibration:
+
+[cols="1,3,2,2",options="header"]
+|===
+|Slice |Content |Estimate |Risk to core
+
+|S0
+|Operator capability probe P1-P5; no product change; recorded as untrusted
+operator input
+|operator hours, 0 product lines
+|none
+
+|S1
+|Declare: config key, the fourth program literal, the two phase keys, the
+lease dataclass, serialization, compile-time refusals I2-I4. *Inert*: no
+adapter, no launch, golden untouched
+|~1,500-2,000 insertions, 2-3 Hops
+|very low -- the GM-S4a shape
+
+|S2
+|`context_lease.py` as a pure function, the journal record, the two optional
+port fields, `run_one_hop`'s optional parameter, invariants I5-I9, I11
+|~1,200-1,800 insertions, 2-3 Hops
+|low -- additive, default-off, provable by I1
+
+|S3
+|Claude adapter continuation argv under `direct` only; the golden gains a new
+section and every existing entry is proven unmoved; the durable area if P1
+requires one; I1, I10
+|~1,500-2,500 insertions, 3-5 Hops
+|*moderate* -- the only slice that touches the launch
+
+|S4
+|Comparison-run instrumentation and the qualification record
+|~600-1,000 insertions, 2 Hops
+|low
+
+|S5
+|*Only on measured benefit:* B2'/B3 boundaries, Codex, a Claude provider-state
+area for `bubblewrap`
+|not estimated
+|high -- deliberately deferred
+|===
+
+`[R]` *Total for S0-S4: roughly 9 to 13 agent Hops plus the operator probe*,
+against `[M]` a measured reach of 2.36% of one consumer's context volume at B4
+and 1.06% at the maintainer's own B2. The proportionality judgement is the
+maintainer's; this package's duty is to state both numbers next to each other,
+which it now has.
+
+[[reopening]]
+== Reopening conditions
+
+`[R]` Conditions under which a closed direction should be revisited, stated now
+so that the decision is not re-litigated from impressions:
+
+* *A1 (same-Hop continuation)*: reopen when, in a measurement period, more than
+  five interruption-stopped Hops *that had produced substantial work* occur,
+  **and** the typical limit wait is shorter than the cache lifetime in use,
+  **and** A3's dispatch admission is already in place and did not prevent them.
+  `[M]` None of the three held in the measured window.
+* *B at a wider boundary (B3)*: reopen when a consumer sustains a correction
+  rate near the Knowledge Service's `[M]` 25 correction cycles across 15 of its
+  39 Runs **and** B4 has
+  qualified without measured quality loss.
+* *Codex persistence*: reopen only after P4, and only if a consumer actually
+  runs Codex for a chained phase; `[M]` all 257 archived Hops of both consumers
+  ran a Claude model.
+
+[[decisions]]
+== Maintainer decisions made explicit
+
+[cols="1,4,2",options="header"]
+|===
+|Id |Decision |This package's recommendation
+
+|D1
+|Is use case A pursued at all, or is its motivation answered by dispatch
+admission and pacing (A3)?
+|*A3.* `[M]` A reaches 5 Hops / 1.109% of context; 6 interruption-stopped Hops
+had nothing to continue.
+
+|D2
+|Is the capability probe S0 authorized as an operator probe before any product
+Commission?
+|*Yes, and as a precondition.* A negative P1 ends the topic at zero product
+cost.
+
+|D3
+|Where is the first persistence boundary cut: the maintainer's correction-cycle
+regime (B2), or the evidence-repair self-loop (B4)?
+|*B4.* `[M]` Larger reach in every window and strictly less independence risk.
+
+|D4
+|A new program id `efficient-robust@v1`, or a new revision `robust@v3`?
+|*New program id.* It is a different guarantee set, and `[V]` the profile id
+already carries the program id into every archived Run.
+
+|D5
+|Does the pre-route anchor material gain the context fact, making persistence
+tamper-evident in the anchored evidence at the price of changing every anchor
+computed from then on?
+|*No for S1-S4*; record the gap. `[V]` Leaving the anchor alone keeps every
+archived anchor comparable; the lease's own journal record and the evidence row
+carry the fact.
+
+|D6
+|Is the experiment confined to `boundary: direct`, accepting that no
+`bubblewrap` consumer can use it?
+|*Yes.* `[V]` Claude has no writable home under `bubblewrap`; changing that is
+a new security surface and belongs to S5 at the earliest.
+
+|D7
+|Is a session-trail digest pursued as an integrity device?
+|*Not in the agent-writable form.* `[V]` The only writable path in the Claude
+view is the one the agent's tools may write. Pursue only shape 2 or 3 of
+link:provider-capability-and-integrity.adoc#integrity-where[the integrity
+table], or not at all.
+
+|D8
+|Does `context_persistence` live only in the Consumer Config, with no
+Commission-level or Consumer-Request-level key?
+|*Yes.* A persistence boundary changes what independence means; it belongs to
+the versioned, frozen program literal.
+
+|D9
+|What is the priority of A2 against the prefix- and turn-reducing levers (A4)
+that act inside every Hop?
+|*Stated, not recommended.* `[M]` A4 acts on roughly ten times the volume B2
+reaches. This package has no basis for ranking them and says so.
+|===
