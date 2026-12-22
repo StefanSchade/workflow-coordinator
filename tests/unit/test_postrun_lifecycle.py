@@ -100,7 +100,7 @@ def repository(tmp_path: Path, evidence_path: Path) -> Path:
 
     repo = _seed_repository(tmp_path)
     assert cli_main([
-        "init", "--repository", str(repo), "--scope-ceiling", "src",
+        "init", "--repository", str(repo), "--scope-ceiling", "src", "--boundary", "direct",
         "--evidence-repository", str(evidence_path),
     ]) == 0
     git(repo, "add", ".")
@@ -111,7 +111,7 @@ def repository(tmp_path: Path, evidence_path: Path) -> Path:
 def _repository_with_raw(tmp_path: Path, evidence_path: Path, raw: str, *, name: str = "consumer-repo") -> Path:
     repo = _seed_repository(tmp_path, name=name)
     args = [
-        "init", "--repository", str(repo), "--scope-ceiling", "src",
+        "init", "--repository", str(repo), "--scope-ceiling", "src", "--boundary", "direct",
         "--evidence-repository", str(evidence_path),
     ]
     if raw != "local":
@@ -381,7 +381,7 @@ def test_evidence_repository_absent_is_skipped_not_a_failure(
     repo = _seed_repository(tmp_path)
     absent_evidence = tmp_path / "never-created-evidence"
     assert cli_main([
-        "init", "--repository", str(repo), "--scope-ceiling", "src",
+        "init", "--repository", str(repo), "--scope-ceiling", "src", "--boundary", "direct",
         "--evidence-repository", str(absent_evidence), "--no-evidence-repository",
     ]) == 0
     git(repo, "add", ".")
@@ -436,7 +436,7 @@ def test_cli_run_prints_the_loud_archive_skipped_line(
     repo = _seed_repository(tmp_path)
     absent_evidence = tmp_path / "never-created-evidence"
     assert cli_main([
-        "init", "--repository", str(repo), "--scope-ceiling", "src",
+        "init", "--repository", str(repo), "--scope-ceiling", "src", "--boundary", "direct",
         "--evidence-repository", str(absent_evidence), "--no-evidence-repository",
     ]) == 0
     git(repo, "add", ".")
@@ -589,7 +589,7 @@ def test_unresolvable_default_evidence_location_is_refused_not_an_uncaught_excep
     # $HOME set, exactly as ``frontdoor.config.resolve_evidence`` documents.
     repo = _seed_repository(tmp_path)
     assert cli_main([
-        "init", "--repository", str(repo), "--scope-ceiling", "src", "--no-evidence-repository",
+        "init", "--repository", str(repo), "--scope-ceiling", "src", "--boundary", "direct", "--no-evidence-repository",
     ]) == 0
     git(repo, "add", ".")
     git(repo, "commit", "-q", "-m", "chore: commit Consumer Config")
@@ -902,7 +902,7 @@ def test_two_runs_of_the_same_consumer_share_one_evidence_repository_without_col
     repo_b_root.mkdir()
     repo_b = _seed_repository(repo_b_root, name="consumer-repo")
     assert cli_main([
-        "init", "--repository", str(repo_b), "--scope-ceiling", "src",
+        "init", "--repository", str(repo_b), "--scope-ceiling", "src", "--boundary", "direct",
         "--evidence-repository", str(evidence_path), "--repository-name", "consumer-repo",
     ]) == 0
     git(repo_b, "add", ".")

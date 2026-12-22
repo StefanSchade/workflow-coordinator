@@ -33,7 +33,9 @@ def _prepare(repository: Path, *, boundary: str) -> None:
     (repository / "src" / "private" / "notes.txt").write_text("notes\n", encoding="utf-8")
     if boundary == "bubblewrap":
         config = repository / ".wfc" / "config.yaml"
-        config.write_text(config.read_text(encoding="utf-8") + "boundary: bubblewrap\n", encoding="utf-8")
+        config.write_text(
+            config.read_text(encoding="utf-8").replace("boundary: direct\n", "boundary: bubblewrap\n"),
+            encoding="utf-8")
     git(repository, "add", ".")
     git(repository, "commit", "-q", "-m", "test: private notes and the boundary")
 
@@ -112,3 +114,62 @@ def test_without_the_key_nothing_is_announced(repository, tmp_path, state_home, 
     J.release_lock(lock)
     assert len(confirmed) == 1
     assert not any("context_view" in line for line in announced)
+
+
+# -- QW4: the authorization states the execution boundary before the bindings --
+
+_BOUNDARY_LINE = (
+    "execution boundary (one value for the whole Run; set only in the Consumer Config, "
+    "pinned in the execution envelope): "
+)
+
+
+def _authorized_lines(repository, tmp_path, view) -> list[str]:
+    announced, _, checkout_dir, journal, inputs = _authorize(
+        repository, _request(repository, tmp_path / "request.yaml", view))
+    try:
+        _, lock = L._authorize(inputs, checkout_dir, journal)
+    except L.LifecycleError:
+        return announced  # a refusal comes after the lines under test
+    J.release_lock(lock)
+    return announced
+
+
+def _index_of_boundary_line(announced: list[str]) -> int:
+    first = next(index for index, line in enumerate(announced) if line.startswith(_BOUNDARY_LINE))
+    bindings = next(index for index, line in enumerate(announced) if line.startswith("effective execution by phase"))
+    assert first < bindings
+    return first
+
+
+@pytest.mark.parametrize("boundary", ["direct", "bubblewrap"])
+def test_the_authorization_states_a_configured_mode_and_its_source_first(repository, tmp_path, state_home, boundary):
+    _prepare(repository, boundary=boundary)
+    announced = _authorized_lines(repository, tmp_path, None)
+    first = _index_of_boundary_line(announced)
+    assert announced[first] == f"{_BOUNDARY_LINE}{boundary} [config:boundary]"
+    assert not any("WARNING" in line for line in announced)
+
+
+def test_the_authorization_flags_a_config_without_the_key(repository, tmp_path, state_home):
+    """A Config as it was before ``wfc init`` wrote the key still means
+    ``direct``; the ritual now says so, and warns, before the bindings."""
+    _prepare(repository, boundary="direct")
+    config = repository / ".wfc" / "config.yaml"
+    config.write_text("".join(
+        line for line in config.read_text(encoding="utf-8").splitlines(keepends=True)
+        if not line.startswith(("boundary:", "# "))), encoding="utf-8")
+    git(repository, "commit", "-q", "-am", "chore: a Config as it was before `wfc init` wrote the key")
+    assert "boundary" not in config.read_text(encoding="utf-8")
+    announced = _authorized_lines(repository, tmp_path, None)
+    first = _index_of_boundary_line(announced)
+    assert announced[first] == f"{_BOUNDARY_LINE}direct [wfc:default]"
+    assert announced[first + 1].startswith("  WARNING: the Consumer Config states no `boundary`")
+
+
+def test_under_direct_a_declared_context_view_is_named_as_inert_and_still_refused(repository, tmp_path, state_home):
+    _prepare(repository, boundary="direct")
+    announced = _authorized_lines(repository, tmp_path, [{"path": "checks", "state": "hidden"}])
+    assert any(line.startswith("  inert under direct: context_view is declared by this Commission")
+               for line in announced)
+    assert any(line.startswith(f"  implement: REFUSED: {CONTEXT_VIEW_REQUIRES_BUBBLEWRAP}: ") for line in announced)

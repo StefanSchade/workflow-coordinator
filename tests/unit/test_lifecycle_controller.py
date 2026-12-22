@@ -76,7 +76,7 @@ def repository(tmp_path: Path) -> Path:
     git(repo, "commit", "-q", "-m", "chore: seed disposable consumer repository")
 
     assert cli_main([
-        "init", "--repository", str(repo), "--scope-ceiling", "src",
+        "init", "--repository", str(repo), "--scope-ceiling", "src", "--boundary", "direct",
         "--evidence-repository", str(repo.parent / "evidence-repo"),
     ]) == 0
     git(repo, "add", ".")
@@ -431,7 +431,8 @@ def test_prelaunch_refuses_when_engine_state_root_already_exists(repository: Pat
 
 def _bubblewrap_request(repository: Path, tmp_path: Path, scope: list[str]) -> Path:
     config = repository / ".wfc" / "config.yaml"
-    config.write_text(config.read_text(encoding="utf-8") + "boundary: bubblewrap\n", encoding="utf-8")
+    config.write_text(
+        config.read_text(encoding="utf-8").replace("boundary: direct\n", "boundary: bubblewrap\n"), encoding="utf-8")
     git(repository, "add", ".")
     git(repository, "commit", "-q", "-m", "chore: select the execution boundary")
     request_path = _write_request(repository, tmp_path / "request.yaml")

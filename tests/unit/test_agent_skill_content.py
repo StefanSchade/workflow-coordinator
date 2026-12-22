@@ -128,7 +128,16 @@ DEFAULT_REFERENCE_LINE_LIMIT = 225
 #   `refused_prelaunch` refusals that come before authorization and record no
 #   lifecycle.
 # Each remains a bound, not a target.
-REFERENCE_LINE_LIMITS = {"setup.md": 308, "commission.md": 293, "stops-and-evidence.md": 249}
+#
+# WI-QW4-IMPL-001 (the execution boundary as an explicit repository setting)
+# raises two of them, each to its measured size, for the required boundary
+# guidance (see QW4_SKILL_ALLOWANCE below):
+# * setup.md 308 -> 327: one paragraph of nineteen lines after the `wfc init`
+#   description, for the `--boundary` choice, who decides it, and what choosing
+#   `direct` means.
+# * commission.md 293 -> 296: three lines of the boundary paragraph.
+# stops-and-evidence.md and the default bound are untouched.
+REFERENCE_LINE_LIMITS = {"setup.md": 327, "commission.md": 296, "stops-and-evidence.md": 249}
 
 # One subcommand invoker per real CLI dispatch branch (``frontdoor/cli.py``),
 # so the drift guard runs each subcommand's own real argparse parser.
@@ -844,6 +853,23 @@ API_S5_TOTAL_ALLOWANCE = 264
 SKL001_SKILL_ALLOWANCE = 15
 SKL001_TOTAL_ALLOWANCE = 769
 
+# WI-QW4-IMPL-001: its own named allowances, the exact measured cost of the
+# boundary guidance the maintainer required of the skill once `wfc init` writes
+# `boundary` (default `bubblewrap`), so that an agent can explain to a human
+# what choosing `direct` means and when it is sensible. SKILL.md (+19 words):
+# the loop's onboarding step names the boundary mode as one more ask and
+# points to `references/setup.md`. references/setup.md (+198 words): who
+# decides the mode (only the committed config), `bubblewrap` as the recommended
+# normal operation, `direct` as chiefly a debugging option or a deliberate
+# special case that is not the provider's native sandbox (WFC may configure
+# provider-side sandbox restrictions differently), that a dedicated VM does not
+# replace the project-specific isolation, and what `wfc plan`/`wfc run` now
+# print about an absent key. references/commission.md (+37 words): read that
+# line before launching and report an unwanted `direct`. Total 9,756 -> 10,010
+# words (+2.6 %). No authority rule is added or weakened by any of it.
+QW4_SKILL_ALLOWANCE = 19
+QW4_TOTAL_ALLOWANCE = 254
+
 LEVEL1_CHAPTER = (
     ROOT / "docs/operator_manual/ch10_level1_orchestration/01_operating_pattern.adoc"
 )
@@ -1111,6 +1137,33 @@ def test_operator_manual_chapter_10_carries_the_same_needs():
     assert "then `wfc resume` the same checkout, which retries the pending archive" in text
 
 
+def test_skill_explains_the_boundary_choice_and_what_direct_means():
+    """WI-QW4-IMPL-001: once `wfc init` writes `boundary` (default
+    `bubblewrap`), an agent can tell a human what choosing `direct` means and
+    when it is sensible -- and states nothing beyond what the source and the
+    Operator Manual support: no guarantee for `direct`, no equivalence to the
+    provider's own sandbox, no VM as a replacement."""
+    section = _setup_section("## `wfc init` and configuration")
+    assert "`wfc init --boundary {bubblewrap,direct}` (default `bubblewrap`)" in section
+    assert "only the committed config changes it" in section
+    assert "no launch flag, environment variable, Commission or Hop selects or overrides it" in section
+    assert "`bubblewrap` is the recommended normal operation" in section
+    assert "essential part of the intended protections" in section
+    assert "chiefly a debugging option or a deliberately chosen setting for a justified special case" in section
+    assert "never switch to it to get past a refusal" in section
+    assert "so it is not equivalent to the native provider sandbox" in section
+    assert ("configure individual provider-side sandbox restrictions differently from an ordinary "
+            "native provider call") in section
+    assert "A dedicated VM reduces certain risks but does not replace the project-specific isolation" in section
+    assert "A config without the key means `direct`" in section
+    assert "`[config:boundary]` or `[wfc:default]`" in section
+    loop = _normalized(_skill_section("## The loop"))
+    assert "so is the boundary mode" in loop and "`direct` only on the human's explicit choice" in loop
+    commission = _normalized((SKILL_ROOT / "references/commission.md").read_text(encoding="utf-8"))
+    assert "`direct` is chiefly a debugging option or a deliberate special case, not the native provider sandbox" in commission
+    assert "report an unwanted `direct`, never edit the config" in commission
+
+
 def test_skill_size_stays_inside_the_slice_skq_budget():
     """The skill must not grow needlessly. The ceilings are the Commission's
     stated targets over the measured pre-SKQ baseline (see the SKQ report)."""
@@ -1122,6 +1175,7 @@ def test_skill_size_stays_inside_the_slice_skq_budget():
         + FRICTION004_SKILL_ALLOWANCE
         + CDX_S8_SKILL_ALLOWANCE
         + SKL001_SKILL_ALLOWANCE
+        + QW4_SKILL_ALLOWANCE
     ), skill_words
     assert total_words <= (
         SKQ_BASELINE_TOTAL_WORDS
@@ -1135,6 +1189,7 @@ def test_skill_size_stays_inside_the_slice_skq_budget():
         + API_S2_TOTAL_ALLOWANCE
         + API_S5_TOTAL_ALLOWANCE
         + SKL001_TOTAL_ALLOWANCE
+        + QW4_TOTAL_ALLOWANCE
     ), total_words
 
 

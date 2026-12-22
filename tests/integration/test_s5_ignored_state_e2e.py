@@ -85,7 +85,7 @@ def _seed(tmp_path: Path, marker: Path) -> Path:
     git(repo, "add", ".")
     git(repo, "commit", "-q", "-m", "chore: seed disposable consumer repository")
     args = ["init", "--repository", str(repo), "--evidence-repository", str(tmp_path / "evidence-repo"),
-            "--scope-ceiling", "src"]
+            "--scope-ceiling", "src", "--boundary", "direct"]
     assert cli_main(args) == 0
     git(repo, "add", ".")
     git(repo, "commit", "-q", "-m", "chore: commit Consumer Config")

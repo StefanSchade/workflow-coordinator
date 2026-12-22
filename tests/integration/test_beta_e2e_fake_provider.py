@@ -150,7 +150,7 @@ def _seed_repository(tmp_path: Path, *, name: str = "consumer-repo") -> Path:
 
 
 def _init_and_commit_config(repo: Path, evidence_path: Path, *, scopes: tuple[str, ...] = ("src", "docs")) -> None:
-    args = ["init", "--repository", str(repo), "--evidence-repository", str(evidence_path)]
+    args = ["init", "--repository", str(repo), "--evidence-repository", str(evidence_path), "--boundary", "direct"]
     for scope in scopes:
         args += ["--scope-ceiling", scope]
     assert cli_main(args) == 0
@@ -244,7 +244,7 @@ def test_happy_path_cli_init_plan_run_yes_status_audit_report_archives_automatic
 
     init = subprocess.run(
         [sys.executable, str(WFC_ENTRY), "init", "--repository", str(repo),
-         "--scope-ceiling", "src", "--evidence-repository", str(evidence_path)],
+         "--scope-ceiling", "src", "--evidence-repository", str(evidence_path), "--boundary", "direct"],
         text=True, capture_output=True,
     )
     assert init.returncode == 0, init.stderr

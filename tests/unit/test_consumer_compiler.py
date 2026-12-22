@@ -20,6 +20,8 @@ import yaml
 from workflow_coordinator import commissioning
 from workflow_coordinator.commissioning import CommissionError, compile_commission
 from workflow_coordinator.frontdoor.config import (
+    BOUNDARY_SOURCE_CONFIG,
+    BOUNDARY_SOURCE_DEFAULT,
     consumer_config_from_yaml,
     execution_defaults_from_flags,
     execution_overrides_from_flags,
@@ -748,6 +750,30 @@ def test_consumer_config_boundary_key_is_optional_and_propagates_to_the_envelope
 
     with pytest.raises(CommissionError, match="boundary must be direct or bubblewrap"):
         consumer_config_from_yaml(config_text() + "boundary: other\n")
+
+
+def test_an_absent_boundary_key_keeps_the_pre_existing_envelope_bytes_and_digest() -> None:
+    """QW4: the absent-key default still resolves to ``direct`` with the
+    envelope bytes and digest it always had -- exactly those of an explicit
+    ``boundary: direct`` -- and only the *carried* source tells the two apart,
+    never the envelope text."""
+
+    absent_config = consumer_config_from_yaml(config_text())
+    explicit_config = consumer_config_from_yaml(config_text() + "boundary: direct\n")
+    assert (absent_config.boundary, absent_config.boundary_source) == ("direct", BOUNDARY_SOURCE_DEFAULT)
+    assert (explicit_config.boundary, explicit_config.boundary_source) == ("direct", BOUNDARY_SOURCE_CONFIG)
+
+    absent = resolve_execution(absent_config, {}, _WORKER_PHASE)
+    explicit = resolve_execution(explicit_config, {}, _WORKER_PHASE)
+    assert absent.text == explicit.text
+    assert absent.digest == explicit.digest
+    assert "boundary" not in absent.text
+    assert (absent.boundary_source, explicit.boundary_source) == (BOUNDARY_SOURCE_DEFAULT, BOUNDARY_SOURCE_CONFIG)
+
+    stated = resolve_execution(
+        consumer_config_from_yaml(config_text() + "boundary: bubblewrap\n"), {}, _WORKER_PHASE)
+    assert stated.boundary_source == BOUNDARY_SOURCE_CONFIG
+    assert stated.text != absent.text and "boundary: bubblewrap" in stated.text
 
 
 def test_consumer_config_hop_timeout_seconds_key_is_optional() -> None:

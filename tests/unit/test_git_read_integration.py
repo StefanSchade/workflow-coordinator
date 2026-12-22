@@ -319,9 +319,10 @@ def test_an_active_phase_refuses_at_plan_and_at_wfc_run_prelaunch(monkeypatch, t
 
 
 def _bubblewrap_git_read_plan(repository: Path, declaration: str, *, adapter: str = "codex_cli") -> list[str]:  # noqa: F811 -- pytest fixture parameter
-    _run(["init", "--repository", str(repository), "--scope-ceiling", "src", "--scope-ceiling", "tests"])
+    _run(["init", "--repository", str(repository), "--scope-ceiling", "src", "--scope-ceiling", "tests",
+          "--boundary", "bubblewrap"])
     config = repository / ".wfc" / "config.yaml"
-    config.write_text(config.read_text(encoding="utf-8") + "boundary: bubblewrap\n" + declaration, encoding="utf-8")
+    config.write_text(config.read_text(encoding="utf-8") + declaration, encoding="utf-8")
     git(repository, "add", ".")
     git(repository, "commit", "-q", "-m", "chore: commit Consumer Config")
     task_path = repository / "task.md"

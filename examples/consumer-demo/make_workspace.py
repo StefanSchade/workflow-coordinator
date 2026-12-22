@@ -198,6 +198,9 @@ def _create_evidence_repository(workspace: Path) -> Path:
 
 
 def _run_wfc_init(wfc_bin: str, greeter: Path, evidence_location: str = "../greeter-evidence") -> None:
+    # `wfc init` writes `boundary: bubblewrap` unless told otherwise. The kit's
+    # rehearsals run a scripted stand-in for the provider on any host, so they
+    # state `direct` explicitly and need no `bwrap`.
     result = subprocess.run(
         [
             wfc_bin, "init",
@@ -206,6 +209,7 @@ def _run_wfc_init(wfc_bin: str, greeter: Path, evidence_location: str = "../gree
             "--scope-ceiling", "tests",
             "--scope-ceiling", "docs",
             "--max-autonomous-hops", "6",
+            "--boundary", "direct",
             "--evidence-repository", evidence_location,
         ],
         capture_output=True, text=True,

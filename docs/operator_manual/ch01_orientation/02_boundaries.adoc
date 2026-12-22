@@ -4,8 +4,8 @@ ifndef::assembled[]
 
 Maturity::  stable
 Authority:: informative
-Updated::   2026-12-08
-Owns::      Harness limits and the distinction between current execution and possible higher orchestration.
+Updated::   2026-12-22
+Owns::      Harness limits, the distinction between current execution and possible higher orchestration, and the two execution boundary modes.
 endif::[]
 
 [[harness-limits]]
@@ -44,6 +44,89 @@ outcomes and archived them; WFC did not itself select or run that series as a
 multi-Commission program. Harness v0 remains the deterministic execution
 boundary underneath external orchestration or a possible future integrated layer.
 
+[[execution-boundary-modes]]
+== Execution boundary modes
+
+Every Run executes under one *execution boundary mode*, `bubblewrap` or
+`direct`. It is a decision of the repository, stated by the `boundary` key of
+the committed Consumer Config (`.wfc/config.yaml`) and by nothing else: no
+`wfc plan`, `wfc request`, `wfc run` or `wfc resume` argument, no environment
+variable, no Commission or Consumer Request key and no per-phase or per-Hop
+setting selects or overrides it, and `tests/unit/test_boundary_is_config_only.py`
+checks that this stays so. The mode is one value for the whole Run and is
+pinned in the execution envelope when the Run is authorized; editing the
+Config afterwards changes the envelope digest, so `wfc resume` refuses an
+in-flight Run instead of switching its mode.
+
+`wfc init` writes the key explicitly (`--boundary {bubblewrap,direct}`,
+default `bubblewrap`), with a comment naming the alternative. A Consumer
+Config without the key -- one written before `wfc init` wrote it -- still
+resolves to `direct`, with exactly the execution envelope and digest it always
+had. `wfc plan`, `wfc request` and the `wfc run` authorization state the
+effective mode and whether it came from the Config key (`[config:boundary]`)
+or from this absent-key default (`[wfc:default]`), with a warning for the
+latter, so an unisolated Run is never one nobody chose; under `direct` they
+also name each declared capability that is inert because of it.
+
+`bubblewrap` -- the recommended normal operation::
+WFC builds the filesystem view each Hop's provider process runs in: only the
+declared host paths are visible, the declared resources are read-only, and
+writes are confined to the authorized scope grants and the per-invocation
+areas, all enforced by WFC itself; for Claude, the provider's own sandbox
+stays on as an additional layer. The WFC-side isolation is an essential part
+of the protections WFC intends, not an optional extra. It confines the
+filesystem dimension only and makes no network claim. It needs `bwrap` on
+the host, the provider authentication location and a reachable provider CLI
+(see
+link:{operator-docs}/operator_manual/ch09_consumer_quickstart/01_quickstart.adoc#quickstart-bwrap-and-platform[Bubblewrap
+and qualified platform]); each unmet prerequisite is a named refusal, never a silent
+fallback to `direct`. Two functional consequences: a Hop cannot run Git itself
+(the maintainer may declare `git_read` for history access), and a
+Commission's `context_view` is available only here.
+
+`direct` -- a debugging option, or a deliberately chosen setting for a justified special case::
+WFC builds no view. Whatever isolation exists is the provider's and the
+surrounding environment's responsibility and is not verified by WFC. What WFC
+itself does on the Coordinator side holds in both modes: the scope, trusted
+commit and gates checks, the fresh per-invocation areas and the composed
+provider environment. Under `direct`, `git_read` and `mcp_services` are
+inert (agents run `git` themselves, and a declared service is pinned and
+shown only), and a Commission that declares a `context_view` is refused by
+name. Choose it only on purpose -- chiefly to debug a Hop independently of
+the view, or where `bubblewrap` cannot be qualified on the host and the
+maintainer accepts that -- and record why.
+
+Two points keep `direct` from being misread:
+
+* *It is not the provider's native sandbox.* For functional reasons WFC
+  generates the provider's sandbox and permission settings for each
+  invocation and may configure individual provider-side restrictions
+  differently from an ordinary native provider call. A Run under `direct`
+  therefore does not have "the provider's own sandbox, unchanged" as its
+  protection, and what the provider enforces there is not verified by WFC.
+* *A dedicated virtual machine does not replace it.* A VM reduces certain
+  risks, for example to the rest of the host, but it knows nothing about this
+  repository: the project-specific isolation of the Hop -- what it can see and
+  write -- is what `bubblewrap` adds, and a VM does not provide it.
+
+The guarantees of each mode are tabulated in
+link:{operator-docs}/operator_manual/ch03_running/03_development_execution.adoc#development-execution-guarantees[controlled
+development execution]; choosing and setting the mode in a repository is
+described under
+link:{operator-docs}/operator_manual/ch03_running/01_preparation.adoc#execution-boundary-setting[Run
+preparation].
+
+*WFC's own self-development* runs under `direct`: its committed
+`.wfc/config.yaml` states no `boundary` key, so the absent-key default
+applies, and this was left unchanged by the change that made the choice
+explicit. Switching it is a separate maintainer decision. For information
+only, it would need (a) a qualification of `bubblewrap` on the
+self-development topology (the Run checkout, the Evidence repository outside
+it, the development resources and the gates), and (b) a look at running
+Commissions: a Commission pins its boundary at authorization, and `wfc
+resume` refuses an in-flight Run whose Config has since changed, so the
+switch belongs between Runs, not during one.
+
 [[consumer-tool-environment]]
 == Consumer tools and temporary storage
 
@@ -52,9 +135,11 @@ configure their own tools. Tools may ignore temporary-directory variables,
 hard-code paths, or alter subprocess environments, so WFC cannot guarantee
 placement for every consumer toolchain. This does not reduce WFC's documented
 execution or sandbox responsibilities. In self-development the WFC repository
-is itself a consumer of its Runtime. Separately, an opt-in Coordinator-owned
-Linux filesystem boundary now exists (`boundary: bubblewrap`), wired into
-both adapters' provider dispatch; it defaults to off, confines the
+is itself a consumer of its Runtime. Separately, a Coordinator-owned
+Linux filesystem boundary now exists (`boundary: bubblewrap`, see
+<<execution-boundary-modes>>), wired into
+both adapters' provider dispatch; `wfc init` selects it by default, a Config
+without the key still means `direct`, it confines the
 filesystem dimension only, and is distinct from the orchestration-layer
 boundaries this chapter describes -- see
 link:{operator-docs}/backlog/FTR-WFC-EXECUTION-TRUST-BOUNDARIES.adoc[the

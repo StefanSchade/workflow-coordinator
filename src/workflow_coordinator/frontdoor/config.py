@@ -84,6 +84,16 @@ CONSUMER_CONFIG_MIGRATION = (
 EVIDENCE_RAW_CHOICES = ("local", "commit", "discard")
 _DEFAULT_EVIDENCE_RAW = "local"
 
+# The execution boundary is one optional Consumer Config key, validated to
+# these two modes; it is never taken from a flag, an environment variable or
+# a Commission (``tests/unit/test_boundary_is_config_only.py``). An absent key
+# resolves to ``direct`` exactly as it always has -- the envelope bytes and
+# digest do not change -- and ``BOUNDARY_SOURCE_*`` only records which of the
+# two it was, for the ``wfc plan``/``wfc run`` display.
+BOUNDARY_CHOICES = ("bubblewrap", "direct")
+BOUNDARY_SOURCE_CONFIG = "config:boundary"
+BOUNDARY_SOURCE_DEFAULT = "wfc:default"
+
 # The managed block ``wfc init`` writes into a new Evidence repository's root
 # ``.gitignore``. Content-style globs (``**`` suffix, not a trailing-slash
 # directory match) so a per-Attempt ``commit``-mode archive can still
@@ -140,6 +150,10 @@ class ConsumerConfig:
     evidence: EvidenceConfigValue | None = None
     phase_execution: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
     boundary: str = "direct"
+    # Which of ``BOUNDARY_SOURCE_*`` stated ``boundary``: the Config's own key
+    # or the absent-key default. Carried only so ``wfc plan``/``wfc run`` can
+    # say so; it is never part of the execution envelope text or digest.
+    boundary_source: str = BOUNDARY_SOURCE_DEFAULT
     hop_timeout_seconds: float | None = None
     # Optional, one-line declaration of this repository's own Run-checkout
     # preparation hook (FTR-WFC-RUN-CHECKOUT-PREPARATION, D4 Option A): a
@@ -179,6 +193,11 @@ class ExecutionEnvelope:
     # without the source that chose it. Never part of ``text``, so it cannot
     # move ``digest``.
     sources: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
+    # Which of ``BOUNDARY_SOURCE_*`` stated the Run-wide boundary mode, for
+    # the same display; ``None`` for an envelope read back from pinned bytes,
+    # which record the mode but not where it was stated. Never part of
+    # ``text``, so it cannot move ``digest``.
+    boundary_source: str | None = None
 
 
 def _single_line_value(value: Any, *, context: str) -> str:
@@ -371,6 +390,7 @@ def consumer_config_from_yaml(text: str) -> ConsumerConfig:
     )
     _check_schema_version(data["schema_version"])
     boundary = data.get("boundary", "direct")
+    boundary_source = BOUNDARY_SOURCE_CONFIG if "boundary" in data else BOUNDARY_SOURCE_DEFAULT
     if boundary not in {"direct", "bubblewrap"}:
         raise CommissionError("Consumer Config.boundary must be direct or bubblewrap")
     governance_dir = _path(data["governance_dir"], context="Consumer Config.governance_dir")
@@ -447,6 +467,7 @@ def consumer_config_from_yaml(text: str) -> ConsumerConfig:
         evidence=evidence,
         phase_execution=phase_execution,
         boundary=boundary,
+        boundary_source=boundary_source,
         hop_timeout_seconds=hop_timeout_seconds,
         checkout_preparation_hook=checkout_preparation_hook,
         development_environment=development_environment,
@@ -616,6 +637,7 @@ def resolve_execution(
     configuration = run_execution_configuration_from_yaml(text)
     return ExecutionEnvelope(
         configuration=configuration, text=text, digest=configuration.sha256, sources=sources,
+        boundary_source=config.boundary_source,
     )
 
 

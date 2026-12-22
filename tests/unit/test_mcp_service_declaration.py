@@ -594,7 +594,8 @@ def test_no_rendered_line_can_carry_a_secret():
 
 
 def test_wfc_plan_shows_a_declared_service_and_nothing_without_one(repository: Path):  # noqa: F811
-    _run(["init", "--repository", str(repository), "--scope-ceiling", "src", "--scope-ceiling", "tests"])
+    _run(["init", "--repository", str(repository), "--scope-ceiling", "src", "--scope-ceiling", "tests",
+          "--boundary", "direct"])
     config = repository / ".wfc" / "config.yaml"
     task_path = repository / "task.md"
     task_path.write_text(_TASK_TEXT, encoding="utf-8")

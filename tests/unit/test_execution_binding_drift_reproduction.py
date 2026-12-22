@@ -104,7 +104,7 @@ def _consumer_repository(
     git(repository, "commit", "-q", "-m", "chore: seed disposable consumer repository")
 
     code, _out, err = _cli([
-        "init", "--repository", str(repository), "--scope-ceiling", "src",
+        "init", "--repository", str(repository), "--scope-ceiling", "src", "--boundary", "direct",
         "--evidence-repository", str(root / "evidence-repo"),
     ])
     assert code == 0, err

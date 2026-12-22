@@ -893,7 +893,7 @@ def consumer_repository(tmp_path: Path) -> Path:
     git(repo, "commit", "-q", "-m", "chore: seed disposable consumer repository")
 
     assert cli_main([
-        "init", "--repository", str(repo), "--scope-ceiling", "src",
+        "init", "--repository", str(repo), "--scope-ceiling", "src", "--boundary", "direct",
         "--evidence-repository", str(tmp_path / "evidence-repo"),
     ]) == 0
     git(repo, "add", ".")

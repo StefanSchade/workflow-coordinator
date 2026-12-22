@@ -248,7 +248,8 @@ def _plan_args(repository: Path, *, task_path: Path) -> list[str]:
 
 
 def test_plan_previews_without_any_mutation_and_without_running_the_project_command(repository: Path):
-    _run(["init", "--repository", str(repository), "--scope-ceiling", "src", "--scope-ceiling", "tests"])
+    _run(["init", "--repository", str(repository), "--scope-ceiling", "src", "--scope-ceiling", "tests",
+          "--boundary", "direct"])
     git(repository, "add", ".")
     git(repository, "commit", "-q", "-m", "chore: commit Consumer Config")
 
@@ -286,7 +287,8 @@ def test_plan_writes_nothing_anywhere_not_only_inside_the_repository(repository:
     still write no file at all, not even outside the repository, now that
     `wfc request` (D1 Option B) exists as the sibling command that does."""
 
-    _run(["init", "--repository", str(repository), "--scope-ceiling", "src", "--scope-ceiling", "tests"])
+    _run(["init", "--repository", str(repository), "--scope-ceiling", "src", "--scope-ceiling", "tests",
+          "--boundary", "direct"])
     git(repository, "add", ".")
     git(repository, "commit", "-q", "-m", "chore: commit Consumer Config")
 
@@ -324,7 +326,8 @@ def test_plan_never_runs_a_repository_configured_fsmonitor_helper(repository: Pa
     that *does* consult a repository-configured ``core.fsmonitor`` helper.
     """
 
-    _run(["init", "--repository", str(repository), "--scope-ceiling", "src", "--scope-ceiling", "tests"])
+    _run(["init", "--repository", str(repository), "--scope-ceiling", "src", "--scope-ceiling", "tests",
+          "--boundary", "direct"])
     git(repository, "add", ".")
     git(repository, "commit", "-q", "-m", "chore: commit Consumer Config")
 
@@ -361,7 +364,8 @@ def test_plan_shows_the_committed_default_and_the_layer_that_decided_it(reposito
     every executing phase, and the preview names the deciding layer per
     field, so a committed value is never silently in force."""
 
-    _run(["init", "--repository", str(repository), "--scope-ceiling", "src", "--scope-ceiling", "tests"])
+    _run(["init", "--repository", str(repository), "--scope-ceiling", "src", "--scope-ceiling", "tests",
+          "--boundary", "direct"])
     config_path = repository / ".wfc" / "config.yaml"
     config_path.write_text(
         config_path.read_text(encoding="utf-8").replace(
@@ -391,7 +395,8 @@ def test_plan_shows_the_committed_default_and_the_layer_that_decided_it(reposito
 
 
 def test_plan_shows_one_run_wide_default_flag_applying_to_every_phase(repository: Path):
-    _run(["init", "--repository", str(repository), "--scope-ceiling", "src", "--scope-ceiling", "tests"])
+    _run(["init", "--repository", str(repository), "--scope-ceiling", "src", "--scope-ceiling", "tests",
+          "--boundary", "direct"])
     git(repository, "add", ".")
     git(repository, "commit", "-q", "-m", "chore: commit Consumer Config")
     task_path = repository / "task.md"
@@ -419,7 +424,8 @@ def test_plan_shows_one_run_wide_default_flag_applying_to_every_phase(repository
 def test_plan_refuses_an_execution_override_naming_a_role(repository: Path):
     """The retired spelling fails closed and says what to write instead."""
 
-    _run(["init", "--repository", str(repository), "--scope-ceiling", "src", "--scope-ceiling", "tests"])
+    _run(["init", "--repository", str(repository), "--scope-ceiling", "src", "--scope-ceiling", "tests",
+          "--boundary", "direct"])
     git(repository, "add", ".")
     git(repository, "commit", "-q", "-m", "chore: commit Consumer Config")
     task_path = repository / "task.md"
@@ -437,7 +443,8 @@ def test_plan_refuses_an_execution_override_naming_a_role(repository: Path):
 
 
 def test_plan_shows_a_phase_override_as_the_highest_layer(repository: Path):
-    _run(["init", "--repository", str(repository), "--scope-ceiling", "src", "--scope-ceiling", "tests"])
+    _run(["init", "--repository", str(repository), "--scope-ceiling", "src", "--scope-ceiling", "tests",
+          "--boundary", "direct"])
     git(repository, "add", ".")
     git(repository, "commit", "-q", "-m", "chore: commit Consumer Config")
     task_path = repository / "task.md"
@@ -451,7 +458,8 @@ def test_plan_shows_a_phase_override_as_the_highest_layer(repository: Path):
 
 
 def test_plan_output_is_stable_across_repeated_calls(repository: Path):
-    _run(["init", "--repository", str(repository), "--scope-ceiling", "src", "--scope-ceiling", "tests"])
+    _run(["init", "--repository", str(repository), "--scope-ceiling", "src", "--scope-ceiling", "tests",
+          "--boundary", "direct"])
     git(repository, "add", ".")
     git(repository, "commit", "-q", "-m", "chore: commit Consumer Config")
     task_path = repository / "task.md"
@@ -499,7 +507,8 @@ def test_plan_reports_missing_config_clearly(repository: Path):
 
 
 def test_plan_reports_missing_persona_as_an_argparse_error(repository: Path, capsys):
-    _run(["init", "--repository", str(repository), "--scope-ceiling", "src", "--scope-ceiling", "tests"])
+    _run(["init", "--repository", str(repository), "--scope-ceiling", "src", "--scope-ceiling", "tests",
+          "--boundary", "direct"])
     git(repository, "add", ".")
     git(repository, "commit", "-q", "-m", "chore: commit Consumer Config")
     task_path = repository / "task.md"
@@ -521,7 +530,8 @@ def test_plan_reports_missing_persona_as_an_argparse_error(repository: Path, cap
 
 
 def test_plan_reports_missing_execution_binding_clearly(repository: Path):
-    _run(["init", "--repository", str(repository), "--scope-ceiling", "src", "--scope-ceiling", "tests"])
+    _run(["init", "--repository", str(repository), "--scope-ceiling", "src", "--scope-ceiling", "tests",
+          "--boundary", "direct"])
     git(repository, "add", ".")
     git(repository, "commit", "-q", "-m", "chore: commit Consumer Config")
     task_path = repository / "task.md"
@@ -541,7 +551,8 @@ def test_plan_reports_missing_execution_binding_clearly(repository: Path):
 
 
 def test_plan_reports_malformed_guidance_commit_clearly(repository: Path):
-    _run(["init", "--repository", str(repository), "--scope-ceiling", "src", "--scope-ceiling", "tests"])
+    _run(["init", "--repository", str(repository), "--scope-ceiling", "src", "--scope-ceiling", "tests",
+          "--boundary", "direct"])
     git(repository, "add", ".")
     git(repository, "commit", "-q", "-m", "chore: commit Consumer Config")
     task_path = repository / "task.md"
@@ -572,8 +583,9 @@ def _plan_args_with_gates(repository: Path, *, task_path: Path, gates: list[str]
     return [*args, *gates]
 
 
-def _initialized(repository: Path) -> Path:
-    _run(["init", "--repository", str(repository), "--scope-ceiling", "src", "--scope-ceiling", "tests"])
+def _initialized(repository: Path, *, boundary: str = "direct") -> Path:
+    _run(["init", "--repository", str(repository), "--scope-ceiling", "src", "--scope-ceiling", "tests",
+          "--boundary", boundary])
     git(repository, "add", ".")
     git(repository, "commit", "-q", "-m", "chore: commit Consumer Config")
     task_path = repository / "task.md"
@@ -722,7 +734,8 @@ def test_plan_matches_direct_bp2b_compile_and_resolve(repository: Path):
     from workflow_coordinator.commissioning import compile_commission
     from workflow_coordinator.frontdoor.plan import consumer_request_from_plan_inputs, task_document_from_markdown
 
-    _run(["init", "--repository", str(repository), "--scope-ceiling", "src", "--scope-ceiling", "tests"])
+    _run(["init", "--repository", str(repository), "--scope-ceiling", "src", "--scope-ceiling", "tests",
+          "--boundary", "direct"])
     git(repository, "add", ".")
     git(repository, "commit", "-q", "-m", "chore: commit Consumer Config")
     head = git(repository, "rev-parse", "HEAD")
@@ -760,10 +773,10 @@ def test_plan_matches_direct_bp2b_compile_and_resolve(repository: Path):
 
 def _bubblewrap_plan_args(repository: Path, *scope: str) -> list[str]:
     """``_plan_args`` against a committed ``boundary: bubblewrap`` Consumer
-    Config, with the given exact scope entries instead of ``src``/``tests``."""
-    _run(["init", "--repository", str(repository), "--scope-ceiling", "src", "--scope-ceiling", "tests"])
-    config = repository / ".wfc" / "config.yaml"
-    config.write_text(config.read_text(encoding="utf-8") + "boundary: bubblewrap\n", encoding="utf-8")
+    Config (written by ``wfc init --boundary bubblewrap``, which is also its
+    default), with the given exact scope entries instead of ``src``/``tests``."""
+    _run(["init", "--repository", str(repository), "--scope-ceiling", "src", "--scope-ceiling", "tests",
+          "--boundary", "bubblewrap"])
     git(repository, "add", ".")
     git(repository, "commit", "-q", "-m", "chore: commit Consumer Config")
     task_path = repository / "task.md"
@@ -814,3 +827,169 @@ def test_plan_under_direct_boundary_prints_no_boundary_scope(repository: Path):
     code, out, err = _run(_plan_args(repository, task_path=task_path))
     assert code == 0, err
     assert "execution boundary (bubblewrap)" not in out
+
+
+# -- QW4: the execution boundary as an explicit repository setting ------------
+
+_BOUNDARY_LINE = (
+    "execution boundary (one value for the whole Run; set only in the Consumer Config, "
+    "pinned in the execution envelope): "
+)
+
+
+def _without_boundary_key(text: str) -> str:
+    """A Consumer Config as it was before ``wfc init`` wrote the key: neither
+    the ``boundary`` key nor the comment above it."""
+    return "".join(
+        line for line in text.splitlines(keepends=True)
+        if not line.startswith("boundary:") and not line.startswith("# ")
+    )
+
+
+def _initialized_with(repository: Path, *, boundary: str | None, extra: str = "", drop_key: bool = False) -> Path:
+    args = ["init", "--repository", str(repository), "--scope-ceiling", "src", "--scope-ceiling", "tests"]
+    if boundary is not None:
+        args += ["--boundary", boundary]
+    code, _, err = _run(args)
+    assert code == 0, err
+    config = repository / ".wfc" / "config.yaml"
+    text = config.read_text(encoding="utf-8")
+    config.write_text((_without_boundary_key(text) if drop_key else text) + extra, encoding="utf-8")
+    git(repository, "add", ".")
+    git(repository, "commit", "-q", "-m", "chore: commit Consumer Config")
+    task_path = repository / "task.md"
+    task_path.write_text(_TASK_TEXT, encoding="utf-8")
+    return task_path
+
+
+def _envelope_digest_line(out: str) -> str:
+    return next(line for line in out.splitlines() if line.startswith("execution envelope digest: "))
+
+
+def test_init_writes_the_boundary_explicitly_and_defaults_to_bubblewrap(repository: Path):
+    code, out, err = _run([
+        "init", "--repository", str(repository), "--scope-ceiling", "src", "--scope-ceiling", "tests",
+    ])
+    assert code == 0, err
+    text = (repository / ".wfc" / "config.yaml").read_text(encoding="utf-8")
+    assert "\nboundary: bubblewrap\n" in text
+    # The key sits before the binding to fill in, and the comment names the
+    # alternative and points to the documentation.
+    assert text.index("max_autonomous_hops:") < text.index("boundary: bubblewrap") < text.index("default_execution:")
+    assert "# Execution boundary of every Hop (recommended: bubblewrap)." in text
+    assert "`direct`" in text and "Operator Manual" in text
+    config = consumer_config_from_yaml(text)
+    assert (config.boundary, config.boundary_source) == ("bubblewrap", "config:boundary")
+    assert "Execution boundary: bubblewrap (recommended), written explicitly." in out
+    assert "never a silent fallback to `direct`" in out
+
+
+def test_init_boundary_direct_is_explicit_and_says_what_it_is(repository: Path):
+    code, out, err = _run([
+        "init", "--repository", str(repository), "--scope-ceiling", "src", "--boundary", "direct",
+    ])
+    assert code == 0, err
+    text = (repository / ".wfc" / "config.yaml").read_text(encoding="utf-8")
+    assert "\nboundary: direct\n" in text
+    assert "`direct` was chosen explicitly" in text
+    assert "`bubblewrap` (recommended for normal operation)" in text
+    assert "Operator Manual" in text
+    config = consumer_config_from_yaml(text)
+    assert (config.boundary, config.boundary_source) == ("direct", "config:boundary")
+    assert "Execution boundary: direct, chosen explicitly." in out
+    assert "not equivalent to the provider's native sandbox" in out
+    assert "Recommended for normal operation: bubblewrap" in out
+
+
+def test_init_boundary_accepts_exactly_the_two_modes_and_writes_nothing_otherwise(repository: Path, capsys):
+    with pytest.raises(SystemExit) as excinfo:
+        main(["init", "--repository", str(repository), "--scope-ceiling", "src", "--boundary", "other"])
+    assert excinfo.value.code == 2
+    assert "invalid choice" in capsys.readouterr().err
+    assert not (repository / ".wfc").exists()
+
+
+def test_init_with_evidence_overrides_still_writes_a_config_the_runtime_accepts(repository: Path):
+    code, _, err = _run([
+        "init", "--repository", str(repository), "--scope-ceiling", "src", "--no-evidence-repository",
+        "--evidence-raw", "commit", "--evidence-repository", "evidence-here",
+    ])
+    assert code == 0, err
+    config = consumer_config_from_yaml((repository / ".wfc" / "config.yaml").read_text(encoding="utf-8"))
+    assert config.boundary == "bubblewrap"
+    assert config.evidence is not None and config.evidence.raw == "commit"
+
+
+def test_plan_states_the_mode_and_that_it_came_from_the_config_key(repository: Path):
+    task_path = _initialized_with(repository, boundary="bubblewrap")
+    code, out, err = _run(_plan_args(repository, task_path=task_path))
+    assert code == 0, err
+    assert f"{_BOUNDARY_LINE}bubblewrap [config:boundary]" in out
+    assert "the recommended mode for normal operation" in out
+    assert "WARNING" not in out
+    # Before the execution bindings the operator is about to authorize.
+    assert out.index(_BOUNDARY_LINE) < out.index("effective execution by phase")
+
+
+def test_plan_under_an_explicit_direct_states_it_and_what_direct_is(repository: Path):
+    task_path = _initialized_with(repository, boundary="direct")
+    code, out, err = _run(_plan_args(repository, task_path=task_path))
+    assert code == 0, err
+    assert f"{_BOUNDARY_LINE}direct [config:boundary]" in out
+    assert "WARNING" not in out
+    assert "not equivalent to the provider's native sandbox" in out
+    assert "Chiefly a debugging option or a deliberately chosen special case" in out
+    assert "recommended for normal operation: bubblewrap" in out
+
+
+def test_plan_warns_when_an_existing_config_without_the_key_means_direct(repository: Path):
+    task_path = _initialized_with(repository, boundary="direct", drop_key=True)
+    assert "boundary" not in (repository / ".wfc" / "config.yaml").read_text(encoding="utf-8")
+    code, out, err = _run(_plan_args(repository, task_path=task_path))
+    assert code == 0, err
+    assert f"{_BOUNDARY_LINE}direct [wfc:default]" in out
+    assert "WARNING: the Consumer Config states no `boundary`, so this Run is unisolated (direct)" in out
+    assert "by the absent-key default, not by a recorded choice" in out
+
+
+def test_an_absent_key_and_an_explicit_direct_plan_the_same_envelope_digest(repository: Path):
+    """Resolution is unchanged: only the displayed source differs, never the
+    envelope bytes or digest of an existing Config."""
+    task_path = _initialized_with(repository, boundary="direct")
+    code, explicit_out, err = _run(_plan_args(repository, task_path=task_path))
+    assert code == 0, err
+    config = repository / ".wfc" / "config.yaml"
+    config.write_text(_without_boundary_key(config.read_text(encoding="utf-8")), encoding="utf-8")
+    git(repository, "commit", "-q", "-am", "chore: drop the boundary key")
+    code, absent_out, err = _run(_plan_args(repository, task_path=task_path))
+    assert code == 0, err
+    assert "[config:boundary]" in explicit_out and "[wfc:default]" in absent_out
+    assert _envelope_digest_line(explicit_out) == _envelope_digest_line(absent_out)
+
+
+def test_plan_names_each_declared_capability_that_is_inert_under_direct(repository: Path):
+    task_path = _initialized_with(repository, boundary="direct", extra="git_read: {}\n")
+    code, out, err = _run(_plan_args(repository, task_path=task_path))
+    assert code == 0, err
+    assert "inert under direct: git_read is declared in this Config but needs bubblewrap" in out
+    assert "inert under direct: mcp_services" not in out
+    assert "git_read: declared, inactive under direct" in out
+
+
+def test_plan_names_no_inert_capability_when_none_is_declared(repository: Path):
+    task_path = _initialized_with(repository, boundary="direct")
+    code, out, err = _run(_plan_args(repository, task_path=task_path))
+    assert code == 0, err
+    assert "inert under direct" not in out
+
+
+def test_request_prints_the_same_boundary_lines_as_plan(repository: Path, tmp_path: Path):
+    task_path = _initialized_with(repository, boundary="direct", drop_key=True)
+    code, plan_out, err = _run(_plan_args(repository, task_path=task_path))
+    assert code == 0, err
+    request_args = _plan_args(repository, task_path=task_path)
+    request_args[0] = "request"
+    code, request_out, err = _run([*request_args, "--output", str(tmp_path / "request.yaml")])
+    assert code == 0, err
+    block = [line for line in plan_out.splitlines() if line.startswith(_BOUNDARY_LINE)]
+    assert block and all(line in request_out for line in block)

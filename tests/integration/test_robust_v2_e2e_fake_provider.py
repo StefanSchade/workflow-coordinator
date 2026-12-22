@@ -158,7 +158,7 @@ def repository(
 
     assert cli_main([
         "init", "--repository", str(repo), "--scope-ceiling", "src",
-        "--scope-ceiling", "docs", "--evidence-repository", str(evidence_path),
+        "--scope-ceiling", "docs", "--evidence-repository", str(evidence_path), "--boundary", "direct",
     ]) == 0
     git(repo, "add", ".")
     git(repo, "commit", "-q", "-m", "chore: commit Consumer Config")
