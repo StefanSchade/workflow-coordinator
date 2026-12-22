@@ -1,0 +1,288 @@
+= QW5 -- A deterministically consistent execution binding from plan to record
+
+Authority:: *informative; non-authorizing.* No Commission, requirement or
+product change is created here.
+Labels:: `[M]` measured, `[V]` verified in source/records at base
+`0c4b67ea`, `[H]` hypothesis, `[P]` prospective requirement. See
+link:README.adoc#labels[the label contract].
+
+== Finding
+
+`[V]` The mechanism, its reproduction and its trade-offs are already
+established in
+link:../../../backlog/BUG-WFC-EXECUTION-BINDING-DRIFT.adoc[BUG-WFC-EXECUTION-BINDING-DRIFT]
+(open; analysed and reproduced; no remedy selected). QW5 adds three things:
+the record's source facts re-verified at base `0c4b67ea`, the consumer
+figures recomputed, and a bounded implementation plan for the remedy the
+record leaves unselected.
+
+*The gap, in one sentence.* `[V]` `wfc request` resolves and *prints* an
+execution envelope with its digest, then persists exactly one thing --
+`output_path.write_text(inputs.request.raw_text, ...)`
+(`frontdoor/emit_request.py:135`) -- so nothing durable records which
+binding was accepted; `wfc run --request` re-resolves the envelope from its
+*own* flags (`_parse_run_args` `:2722`, `cmd_run` `:2918`, `_authorize`
+`:451` → `_compile` `:370` → `resolve_execution`
+`frontdoor/config.py:478`), and nothing compares the two.
+
+*Re-verified at this base.* `[V]` Every site the record cites still holds,
+at shifted line numbers: `EXECUTION_PRECEDENCE` (`config.py:230`, four
+layers, lowest first), `resolve_execution` (`:478`); `_compile`
+(`lifecycle.py:370`), `_pinned_envelope_text` (`:383`),
+`_pinned_configuration` (`:394`), `_authorize` (`:451`), `_make_confirm`
+(`:2708`), `_parse_run_args` (`:2722`), `cmd_run` (`:2918`);
+`render_request_summary` (`emit_request.py:71`), `main` (`:120`). The
+closing statement at `emit_request.py:85-92` still enumerates what the
+written file carries -- "scope, program, personas, max_autonomous_hops, the
+ordered evidence commands and authority_source ... merely carried here" --
+directly below the envelope preview, and still says nothing about the
+envelope *not* being carried. The reproduction is present and unchanged:
+`tests/unit/test_execution_binding_drift_reproduction.py`, four tests, three
+`xfail(strict=True)` (`:332`, `:351`, `:375`), the passing
+deliberate-override case at `:309`.
+
+*What is already deterministic, recomputed.* `[M]` Across 162 Hops of the
+consumer case, `model_matches_plan` is `1` for *every* Hop
+(`ks-forensics/.../data/hops.csv`, column recomputed with
+`collections.Counter`). That column compares the *pinned* envelope with the
+*dispatched* binding, so it confirms the record's claim that "within a Run,
+including across `wfc resume`, the binding is therefore already immutable.
+The gap is strictly *before* the Run exists." *The in-Run half of the
+brief's "deterministically consistent binding across the steps involved"
+already holds; only the plan→request→run half does not.*
+
+*The divergence, recomputed directionally.* `[M]` From
+`ks-forensics/.../data/drift-check.csv`, 39 Commissions, each with a request
+file present:
+
+[cols="4,1",options="header"]
+|===
+|Relation between the request's `authority_source` text and the Hops |Commissions
+|Text names Opus, *no* Hop ran on Opus |*27*
+|Text names Opus and a Hop ran on Opus |9
+|Text does not name Opus, a Hop ran on Opus |1 (`ks-w16b-001`)
+|Neither |2 (`ks-qp1-001`, `ks-qp2b-001`)
+|*Total* |*39*
+|===
+
+27 reproduces the consumer's own figure in KS incident I13 exactly (the
+file's `mismatch_text_opus_vs_used` column counts 28 because it is
+symmetric and includes the reverse case). `[M]` The 9 agreeing Commissions
+are `ks-b1-001` plus the eight from `ks-pl1-001` onward -- that is, from
+after the consumer's own correction of 2026-12-18
+(`ks-forensics/.../sources/consumer-docs/execution-binding-correction-2026-12-18.adoc`).
+An operator-side discipline fix works; it is simply not machine-enforced.
+
+*Limits on that number, stated.* `[H]` The authority text naming a model is
+free prose, not a declaration WFC parses, so it is a *proxy* for operator
+intent, not a record of it -- `[V]` the record states the intended side "is
+recorded nowhere, in the Run or in the archive". `[M]` The 27 is therefore a
+count of text/dispatch disagreement in one consumer's 39 Commissions,
+nothing more: *no project-wide rate follows from it*, and `[V]` the record
+leaves the effect on any review conclusion to the consumer's maintainer.
+
+*Severity and classification are the record's, not restated here.* `[V]` Its
+sections "Severity" and "Classification" hold: *both*, with the product
+owning the enforceable half; the exposure extends to billing authority since
+`886a700b` (cases C and D, the latter measured at 16.7× the accepted
+per-invocation cap), WFC stays fail-closed in the opposite direction, and
+`[M]` no unintended charge is reported. The deeper cause is that the
+contract makes *a fallible repeated CLI handoff the only way to keep an
+accepted binding*.
+
+== Delimitation from existing capability
+
+`[V]` A remedy must not duplicate or weaken four working things:
+`_authorize`'s second re-derivation of both digests (`refused_drift`); the
+pinning of `<checkout>/commission/envelope.yaml` with a journalled digest;
+the format-1 refusal in `_pinned_configuration`; and the per-invocation
+dispatched binding already projected into `execution-evidence.json`
+(`operator.py:2990`) and archived -- `[M]` the reason the *dispatched* side
+of the consumer audit was recoverable at all. The record's "Invariants any
+remedy must preserve" lists seven more; every one is honoured by the
+recommendation below and none is repeated here.
+
+== Implementation decision
+
+*Recommended: R3-narrow now, R2 as the remedy.* `[V]` The record names three
+candidates and selects none, proposing R2 with R3's output correction as "a
+separable, much smaller item that need not wait for it". Checking that
+reasoning against the source, I concur, for a structural reason: R2 is the
+only candidate that adds *no new authority-carrying artifact* -- the digest
+already exists, is already printed by both commands from one shared
+renderer, and is already what `_authorize` compares and
+`_pinned_envelope_text` protects.
+
+*E1 -- R3-narrow: say what the file does not carry `[P]`.* Extend
+`emit_request.py`'s closing statement to state that the execution envelope
+just previewed is *not* carried by the written file, and name the flags that
+must be repeated at `wfc run`. `[V]` Pure usability correction, no contract
+consequence, and the record already calls this "nearly free" and "a defect
+in its own right".
+
+*E2 -- R2: an optional expectation `wfc run` refuses against `[P]`.*
+`wfc request` prints a copy-pasteable
+`--expect-execution-envelope sha256:<digest>`; `wfc run` accepts it and,
+before the Commission commit and before any dispatch, refuses
+`refused_drift` when its own resolution does not match -- `[V]` the same
+place and classification already used for this class of difference. Three
+constraints the record imposes: `[V]` *the diagnostic must name the field,
+not only the digest* ("a digest refusal names a mismatch but not *which*
+field differs ... or the diagnostic will be worse than the current silent
+success is misleading"), so it must diff per phase and field with the
+deciding layer on both sides, using `render_effective_execution_lines`
+(`frontdoor/plan.py:581`); `[V]` *`wfc resume` gains no execution input* --
+the expectation is consumed at authorization and journalled there, as
+`overrides` and `execution_defaults` already are (`lifecycle.py:535-536`);
+`[V]` *an unsupplied expectation behaves exactly as today*, or every
+existing invocation and every `0.1.0b4` request breaks.
+
+*E3 -- the default question, for the maintainer `[P]`.* `[V]` The record's
+open question 1 is honest about E2's weakness: "an operator who forgets the
+override can equally forget the expectation". *Recommendation: make
+divergence in `access` or `max_budget_usd` refuse by default, while a model
+or reasoning difference refuses only under an explicit expectation.* `[M]`
+The measured financial exposure (cases C and D) is exactly those two fields,
+so this answers the record's open questions 1 and 4 together and makes the
+billing-authority extension the sharp edge without changing the common case.
+A *maintainer decision*: link:README.adoc#decisions[D5].
+
+*Rejected.* R1 (emit a consumed execution artifact): `[V]` it contradicts
+the Consumer Request's closed, execution-free grammar, or else adds a second
+artifact whose relation to the first must itself be pinned, and it makes the
+written bytes authority-carrying -- a real change to the Front Door's
+authority model. `[V]` It is also the only candidate that breaks the
+legitimate re-plan case by turning a command-line decision into a file edit.
+
+== Implementation-ready scope
+
+File-exact for Python.
+
+*Source, E1.* `src/workflow_coordinator/frontdoor/emit_request.py`
+(`render_request_summary` `:71`, statement `:85-92`).
+*Source, E2.* `src/workflow_coordinator/frontdoor/emit_request.py` (print the
+copy-pasteable expectation);
+`src/workflow_coordinator/frontdoor/lifecycle.py` (the `wfc run` argument,
+`_parse_run_args` `:2722`; its carriage in `RunInputs`, `cmd_run` `:2918`;
+the comparison and `refused_drift` in `_authorize` `:451`; the journalled
+record of the consumed expectation);
+`src/workflow_coordinator/frontdoor/plan.py` (the per-field,
+per-deciding-layer difference rendering the refusal uses);
+`src/workflow_coordinator/frontdoor/config.py` (only if the comparison needs
+`ExecutionEnvelope.sources` reshaped -- prefer reading it as it is).
+*Source, E3 if taken.* `src/workflow_coordinator/frontdoor/lifecycle.py`,
+`src/workflow_coordinator/api_access.py` (the access/cap predicate).
+*Explicitly unchanged:* `frontdoor/request.py` (the grammar stays closed and
+execution-free), `commissioning.py`, `operator.py`, every adapter.
+
+*Tests that pin current behaviour.*
+`tests/unit/test_execution_binding_drift_reproduction.py` -- *the acceptance
+instrument*: `:309` must keep passing, `:332`/`:351`/`:375` must turn into
+passing tests; `tests/unit/test_frontdoor_emit_request.py`
+(`TestDigestEqualityBetweenPreviewAndEmission` `:120`,
+`TestOutputPathRefusals` `:183` -- the byte-for-byte emission test pins that
+E1 changes *stdout*, never the written file);
+`tests/unit/test_lifecycle_controller.py`,
+`tests/unit/test_frontdoor_init_plan.py`,
+`tests/unit/test_consumer_compiler.py` (precedence and digest);
+`tests/unit/test_budget_extension_lifecycle.py`,
+`tests/unit/test_mechanical_recovery_lifecycle.py`,
+`tests/unit/test_quiescent_interruption_lifecycle.py` (the continuation
+callers that must gain no execution input);
+`tests/unit/test_operator_admit_parsed.py`,
+`tests/unit/test_serialization.py`,
+`tests/architecture/test_product_invariants.py`,
+`tests/integration/test_beta_e2e_fake_provider.py`,
+`tests/integration/test_consumer_demo_kit.py`.
+
+*New tests.* `tests/unit/test_execution_envelope_expectation.py`: a matching
+expectation launches; a mismatching one is refused `refused_drift` before
+any Commission write and before dispatch; the refusal names the phase, the
+field, both values and both deciding layers; an absent expectation is
+today's behaviour byte for byte; `wfc resume` accepts no such flag; a
+`0.1.0b4`-shaped request with no expectation launches unchanged.
+
+*Documentation.*
+`docs/operator_manual/ch03_running/01_preparation.adoc` ("Phase execution
+bindings" -- the prose rule becomes a machine check for the `request`/`run`
+pair),
+`docs/operator_manual/ch07_diagnostics/02_failure_modes.adoc`,
+`docs/operator_manual/ch09_consumer_quickstart/01_quickstart.adoc`,
+`docs/technical_model/ch02_current_mechanics/01_programs_and_commissions.adoc`,
+`src/workflow_coordinator/agent_skill/wfc/references/` (the `wfc request` and
+`wfc run` surfaces; the docs-sync obligation applies),
+`docs/backlog/BUG-WFC-EXECUTION-BINDING-DRIFT.adoc` (status, the selected
+remedy and the disposition of open questions 1 to 5),
+`docs/warm_storage/post-beta-planning/execution-binding-drift/README.adoc`,
+`docs/backlog/_open.adoc`, `docs/release_notes/release_notes.adoc`.
+
+== Acceptance criteria
+
+. `[P]` `wfc request` states in its closing output that the previewed
+  execution envelope is not carried by the written file, and names what must
+  be repeated at launch. The written file's bytes are unchanged
+  (the byte-for-byte emission test passes unchanged).
+. `[P]` `wfc run --request R --expect-execution-envelope sha256:D` launches
+  when its resolution digests to `D`, and refuses `refused_drift` otherwise
+  -- before the Commission commit, before pre-launch checks and before any
+  provider process.
+. `[P]` The refusal names, for each differing phase and field, both values
+  and both deciding layers; a test asserts the model, access and
+  `max_budget_usd` cases by their rendered text.
+. `[P]` `wfc run` without the flag behaves exactly as today, including under
+  `--yes`; every request emitted by `0.1.0b4` still launches.
+. `[P]` `wfc resume` takes no execution input; the consumed expectation is
+  journalled at authorization and the pinned envelope governs the Run.
+. `[P]` The three `xfail(strict=True)` reproduction cases pass with the flag
+  supplied and are converted to ordinary passing tests; case B (`:309`)
+  passes unchanged. *No test is weakened or deleted to achieve this.*
+. `[P]` If E3 is taken: a divergence in `access` or `max_budget_usd` refuses
+  with no flag supplied, while a model-only divergence does not, and both
+  are covered by tests.
+. `[P]` `tests/architecture/test_product_invariants.py` passes unchanged and
+  the Consumer Request grammar still refuses every execution field by name.
+
+== Test and qualification strategy
+
+*Offline-testable: all of it, and the instrument exists.* `[V]` The
+reproduction builds a disposable consumer repository, runs the real `wfc
+request` CLI, drives `run_lifecycle` with real `RunInputs` and intercepts at
+the authorization callback -- "no provider, no network, no credential and no
+key file", about 0.9 s for four tests. Every criterion above is reachable
+there. *Needs a live provider: nothing* `[P]` -- the remedy's whole point is
+to refuse *before* dispatch.
+
+*One fixture subtlety to preserve.* `[V]`
+`no_unrelated_api_key_file_refusal` neutralises
+`refuse_unadmissible_api_key_file_prelaunch` for case D only, because that
+check judges the operator's *environment* and a test cannot depend on
+satisfying it. Keep it, scoped to case D.
+
+*Must stay unchanged:* the Consumer Request grammar tests, the envelope
+precedence and digest tests, the pinning and resume-refusal tests, the
+continuation-caller tests, the architecture invariants.
+
+== Dependencies, effort, risk
+
+*Dependencies.* None on the other four. `[V]` E2 shares
+`frontdoor/plan.py`'s rendering with QW4's and QW1's. Recommended position:
+*third* -- E1 now, E2 under its own design authorization.
+
+*Effort and regression risk* (reasons in
+link:implementation-order.adoc#effort[the cross-item table]): E1 *small /
+very low*; E2 *medium / low-to-medium* -- additive and off by default, which
+is both its safety and its limitation, with the field-level diff rendering
+as the real work and `_authorize` plus the continuation callers as the
+hazards (criterion 5 pins the second); E3 *small / medium*, because it
+changes behaviour for an existing unattended invocation, which is why it is
+a maintainer decision rather than part of the recommended minimum.
+
+*Sizing against the brief.* *As the brief assumes, and better prepared than
+any other item:* finding established, mechanism reproduced offline,
+invariants enumerated, remedies traded off in an existing controlling
+record. `[V]` The brief's "not merely a better textual warning" is right and
+is why E1 alone is insufficient -- the record says so too: on its own R3
+"would leave the billing-authority exposure exactly as it is". *Split E1
+from E2:* E1 has no contract consequence; E2 is the remedy and `[V]` the
+record asks for it to be designed under its own authorization. Nothing here
+replaces that design Commission.

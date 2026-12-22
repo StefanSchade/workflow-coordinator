@@ -1,0 +1,282 @@
+= QW2 -- Deterministic workspace and Git-state diagnostics for a Worker
+
+Authority:: *informative; non-authorizing.* Authorizes no Commission and
+changes no product file.
+Labels and evidence handles:: see link:README.adoc#labels[the label
+contract] and link:README.adoc#evidence[the evidence base]. Source
+citations are `file:line` at base `0c4b67ea`.
+
+[[finding]]
+== Finding
+
+A Worker cannot, in either boundary mode, ask WFC whether its workspace is
+in a state the current Commission admits. The invariants are enforced
+mechanically *after* the Hop; inside the Hop they exist only as hand-written
+task prose. The resulting stops are the largest measured cost class in both
+forensic cases.
+
+`[M]` Recomputed per Commission from the staged `hops.csv` of both cases
+(that table replicates a Run's stop reason on each of its Hops, so "Hops"
+counts the Hops of the stopped Run, not occurrences):
+
+[cols="3,1,1,2,2",options="header"]
+|===
+|Run stop reason |Runs |Hops |Output tokens |Domain
+
+|`agent-written Git-ignored state inside writable repository grants`
+|3 |4 |727,830 |WFC
+|`agent-written Git-ignored state inside writable repository grants`
+|2 |7 |199,925 |KS
+|`dirty tracked state; non-ignored untracked state ...` |2 |2 |438,847 |KS
+|`dirty tracked state; post-evidence worktree is not clean ...`
+|2 |2 |109,461 |WFC
+|`dirty tracked state; non-ignored untracked state ...` |1 |1 |48,974 |WFC
+|`mechanical_preemption:human_authority:scope` |1 |1 |11,820 |WFC
+|*Total addressable by QW2* |*11* |*17* |*1,536,857* |
+|===
+
+*What this number is not.* `[M]` It is output tokens *produced in Runs that
+ended in these stops*, not waste: much was salvaged or cherry-picked. The
+self-development case classifies 673,481 output tokens as `lost` and 739,361
+as `reused` across the whole period (`statistics.json`). *No project-wide
+rate follows from these samples.*
+
+`[M]` *The three ignored-state stops the brief names, recomputed from
+`hops.csv`.* `wfc-gms4a-001` H001 186,066 output tokens (4 `.pyc` modified
+under the directory grant `src/workflow_coordinator/frontdoor`);
+`wfc-gms4a-002` H001 144,876 (after a task rule to delete `__pycache__`, 198
+ignored paths deleted); `wfc-gms4b-001` H001+H002 298,708 + 98,180 = 396,888
+(3 `.pyc` created under the directory grant `tests`; both Hops retained as
+commits and reused as the base of `wfc-gms4b-004`). `wfc-gms4a-003` then
+completed in 2 Hops with five file-exact grants. Two further occurrences in
+the consumer case (`KS-I03`: `ks-b1-001` 3 paths, `ks-w01b3c-001` 37 paths).
+
+`[M]` *The CommitIntent-agreement half.* `KS-I06` (`ks-w15-001`): the Run
+stopped after Hop 1 -- 285,971 output tokens, a 29-file candidate -- with
+`trusted_commit: unexpected dirty path tests/integration/test_entrypoint_readiness.py`,
+an edited existing file the Worker's own CommitIntent did not name; two
+successor launches then failed the baseline probe before any provider call,
+and `ks-w15d-001` completed in 2 Hops. `KS-I09` (`ks-w01b3-001`, 143,037
+output tokens over 2 Hops) is the scope variant, `commit intent path outside authorized
+scope`; the self-development case has four `scope_stop` incidents of the
+same shape.
+
+== Cause, classified
+
+*Not an enforcement defect.* `[V]` Every refusal above is correct and
+fail-closed. The cause is *asymmetric information*: the Coordinator holds
+the facts, the Worker holds the edits, nothing connects them during the Hop.
+
+. `[V]` *The ignored-state invariant is never communicated to the Hop.*
+  `src/workflow_coordinator/operator.py` contains no occurrence of
+  "ignored"; the Hop prompt projects `authorized_scope` and
+  `authorized_actions` but neither the invariant nor the grant roots. The
+  Agent Skill documents it
+  (`agent_skill/wfc/references/stops-and-evidence.md:116`) -- for the
+  *operator*, outside the Hop. The only in-Hop carrier is per-Commission
+  task prose. `[M]` `KS-I03`'s recorded remedy is exactly that: "Later task
+  texts instruct `PYTHONDONTWRITEBYTECODE=1`".
+. `[V]` *The baseline is deliberately unreadable.* The pre-dispatch
+  fingerprint snapshot is "held in Coordinator memory only, never in the
+  repository view, so the agent can neither read nor influence it"
+  (`git_facts.py:814`). That property is load-bearing and must survive.
+. `[V]` *Neither mode gives the Worker a sanctioned way to look.* Under
+  `bubblewrap` "a Hop cannot run Git: the Git administration of the Run
+  checkout is masked" (`ch03_running/01_preparation.adoc:940`). Under
+  `direct` "agents run `git` themselves" (`:985`) -- ad hoc, without the
+  authorization facts, and the Git read sidecar is inert.
+
+== Delimitation from existing capability
+
+* `[V]` *The Git read sidecar cannot be the answer, and should not be
+  extended.* Its own `context` tool declares the contract:
+  `authorized_history: 'the Hop base and every ancestor of it; no worktree
+  or index state'` (`git_read.py:907`). Every call runs "inside a fresh
+  `bwrap` view: ... the common Git directory bound read-only, *no worktree*"
+  (module docstring); there are "exactly these eight" tools (`:124`) and
+  "deliberately no configuration interface" (`:57`). Adding worktree
+  observation means binding the worktree into that view -- a trust-model
+  change to the one module that "holds every security-relevant Git
+  behaviour ... and nothing else". And `[V]` it is inert under `direct`
+  (`model.py:433`), `[M]` this repository's own effective mode. *Answer the
+  brief's sidecar-extension question with no, and say why.*
+* `[V]` *The post-Hop check stays authoritative and untouched.* QW2 adds a
+  read-only observation; it removes no refusal and reads no fingerprint.
+* `[V]` *Precedent for removing the cause instead of the check.*
+  `CLAUDE_LAUNCH_PROFILE` (`resource_plan.py:743`) already sets
+  `CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1` for every invocation because
+  without it the CLI writes `.claude/.cc-writes` into a writable grant,
+  "which can stop the Run on the ignored-state check (D4), which is
+  unchanged". E0 below is the same move for bytecode.
+* `[V]` *Partly redundant with `BUG-WFC-AGENT-WRITTEN-IGNORED-STATE`*, which
+  owns the class. QW2 is its Worker-facing half; that record is E0's home.
+
+== Implementation decision
+
+*Recommended: E0 and E1 now; E2 split out; not E3.*
+
+*E0 -- remove the dominant cause deterministically `[P]`.* `[V]`
+`PYTHONDONTWRITEBYTECODE` is not in `RESERVED_ENVIRONMENT_NAMES`
+(`resource_plan.py:691`), so a consumer may already declare it today under
+`development_environment.agent_only`, which is not subject to the
+store-selection equality check (`resource_plan.py:1475` checks `shared` and
+`path_prepend` only). `[H]` The self-development report's own open question
+asks whether "an interpreter-level `PYTHONDONTWRITEBYTECODE` in the Worker
+environment would have prevented all three"; it is untested. E0 is therefore
+*documentation plus one example*, not code -- near-zero cost, and it
+addresses `[M]` 4 of the 5 measured ignored-state Commissions.
+
+*E1 -- project the authorization facts into the Hop `[P]`.* Add to the Hop
+context: the writable grant roots as the ignored-state walk sees them, the
+declared durable-artifact paths, the Hop base, and one sentence naming the
+ignored-state invariant and the post-evidence cleanliness requirement. All
+values are already held at that point in `operator.py`. Cheapest element
+with the widest reach; identical in both modes.
+
+*E2 -- a read-only workspace diagnostic the Worker can call `[P]`.* Three
+typed, read-only answers served from outside the Hop's confinement by a
+Coordinator-started sidecar reusing `mcp_sidecar_common`:
+
+* `workspace_state` -- tracked-modified, non-ignored untracked, staged
+  paths, lock files, submodule resolution: `git_facts._observe_repository`
+  (`:672`) projected read-only.
+* `ignored_state` -- the paths *inside the writable grants* Git now reports
+  as ignored, with a created/modified/deleted/type-changed verdict against
+  the Hop start. It reports only differences the agent itself caused, never
+  a fingerprint, and never reads the Coordinator's snapshot, so
+  `git_facts.py:814`'s property survives as stated.
+* `intent_preview` -- for proposed CommitIntent paths, the verdicts
+  `trusted_commit` will compute: scope violation and duplicates
+  (`_validated_intent_paths`, `git_facts.py:599`), `unexpected dirty path`
+  (changed but unnamed) and `commit intent path has no worktree mutation`
+  (named but unchanged) -- the exact predicates of `git_facts.py:1454-1463`,
+  run read-only.
+
+`intent_preview` is the brief's "earlier check that workspace changes match
+the intended CommitIntent", and the answer to "sensible at low cost" is
+*yes*: the predicates exist, are pure given a worktree observation, and need
+no new logic. `[M]` It alone addresses `KS-I06`, `KS-I09`, `KS-I10` and the
+four self-development `scope_stop` incidents.
+
+*Critical design constraint.* E2 must be active in *both* boundary modes.
+Gating it on `bubblewrap`, as `git_read` and `context_view` are gated, would
+make it inert in WFC's own self-development, where `[M]` 3 of the 5
+ignored-state stops happened.
+
+*E3 -- rejected: extend `git_read`.* See the delimitation above.
+
+== Implementation-ready scope
+
+File-exact for Python.
+
+*Source, E0.* None.
+*Source, E1.* `src/workflow_coordinator/operator.py` (the context lines);
+`src/workflow_coordinator/prompt.py` if the lines belong with the contract
+composition rather than the dispatch frame -- read both before choosing.
+*Source, E2.* `src/workflow_coordinator/workspace_read.py` (*new*: the three
+answers, pure given an observation, no `subprocess` of its own);
+`src/workflow_coordinator/workspace_read_server.py` (*new*: the sidecar,
+modelled on `git_read_server.py`);
+`src/workflow_coordinator/mcp_sidecar_common.py` (shared serving seam);
+`src/workflow_coordinator/git_facts.py` (expose `_observe_repository`,
+`_changed_worktree_paths`, `_staged_paths`, `_validated_intent_paths` as
+read-only callables without behaviour change);
+`src/workflow_coordinator/operator.py` (start/stop in the dispatch frame,
+pass the grant); `src/workflow_coordinator/claude_adapter.py` and
+`src/workflow_coordinator/codex_adapter.py` (register the server and its
+tools, or a recorded decision that Codex gets it later);
+`src/workflow_coordinator/model.py` (declaration value and per-phase
+activation); `src/workflow_coordinator/frontdoor/config.py` (optional
+Consumer Config key); `src/workflow_coordinator/frontdoor/plan.py` (per-phase
+display).
+
+*Tests that pin current behaviour.* `tests/unit/test_s5_ignored_state.py`
+and `tests/integration/test_s5_ignored_state_e2e.py` (*must not weaken*),
+`tests/unit/test_slice4b_git_authority.py` (the trusted-commit predicates),
+`tests/unit/test_git_read_integration.py` (the sidecar seam to copy, not to
+change), `tests/unit/test_operator.py`,
+`tests/unit/test_a3_operating_contract.py`,
+`tests/unit/test_launch_golden_baseline.py`,
+`tests/unit/test_preservation_lifecycle.py` (salvage shares the predicates),
+`tests/architecture/test_product_invariants.py`.
+
+*New tests.* `tests/unit/test_workspace_read.py` (each answer against a
+constructed worktree; no fingerprint ever returned);
+`tests/unit/test_workspace_read_server.py` (protocol, limits, refusals);
+`tests/integration/test_workspace_read_dispatch.py` (active in both modes; a
+Hop that calls `intent_preview` then commits lands exactly the previewed
+paths).
+
+*Documentation.* `docs/operator_manual/ch03_running/01_preparation.adoc`
+(E0's declaration, E2's activation),
+`docs/operator_manual/ch02_commissioning/02_authoring.adoc`,
+`docs/operator_manual/ch07_diagnostics/02_failure_modes.adoc`,
+`docs/technical_model/ch01_architecture_views/01_component_view.adoc`,
+`docs/technical_model/ch02_current_mechanics/03_reduction_git_evidence.adoc`,
+`src/workflow_coordinator/agent_skill/wfc/references/stops-and-evidence.md`,
+`docs/backlog/BUG-WFC-AGENT-WRITTEN-IGNORED-STATE.adoc`,
+`docs/backlog/_open.adoc`.
+
+== Acceptance criteria `[P]`
+
+. A Worker Hop can obtain, without a Coordinator round trip and in both
+  boundary modes, the tracked-modified, untracked-non-ignored and staged
+  path sets of its checkout, equal to what `git_facts.observe_repository`
+  reports at the same instant.
+. `ignored_state` reports a created, modified, deleted or type-changed
+  ignored path inside a writable grant, and reports nothing for an ignored
+  path outside every grant -- the same bound the post-Hop walk uses.
+. No answer ever contains a fingerprint, hash, inode, `mtime_ns` or
+  `ctime_ns`; a test asserts the absence by key name.
+. For a proposed intent, `intent_preview` returns exactly the verdict
+  `trusted_commit` would raise -- a property test over generated
+  worktree/intent pairs asserting agreement with the real predicates.
+. Calling any answer mutates nothing: HEAD, index, worktree and ignored-state
+  fingerprints are identical before and after, and the post-Hop
+  ignored-state check still reports `unchanged`.
+. With the capability undeclared, the envelope, its digest, the generated
+  settings and the provider argv are byte-identical to today
+  (`test_launch_golden_baseline.py` unchanged).
+. *No scope control is weakened:* every existing refusal in
+  `test_s5_ignored_state.py`, `test_slice4b_git_authority.py` and
+  `test_s5_ignored_state_e2e.py` passes unchanged; none is deleted or
+  relaxed.
+. The Hop context names the writable grant roots and the ignored-state
+  invariant (E1), pinned by a prompt test.
+
+== Test and qualification strategy
+
+*Offline-testable: all of it.* The answers are functions of a worktree; the
+sidecar protocol is already covered offline for `git_read`; dispatch
+activation is testable with the fake provider
+(`tests/integration/test_robust_v2_e2e_fake_provider.py` is the pattern).
+*Needs a live provider: one qualification Hop per adapter*, to confirm the
+tools are actually offered to and callable by the agent -- the one thing a
+fake provider cannot establish; `[V]` the precedent is the `git_read` live
+qualification (`ch03_running/01_preparation.adoc:946`).
+*Must stay unchanged:* the ignored-state suite, the trusted-commit authority
+suite, the launch golden baseline, the preservation suite.
+
+== Dependencies, effort, risk
+
+*Dependencies.* None for E0 and E1. E2 is functionally independent, but its
+display and activation paths neighbour
+link:qw4-execution-boundary-setting.adoc[QW4]'s, so QW4 first avoids
+touching `frontdoor/plan.py` and `model.py` twice. Recommended position:
+*fourth*, E2 split out.
+
+*Effort and regression risk* (reasons in
+link:implementation-order.adoc#effort[the cross-item table]): E0 *small /
+none*; E1 *small / low* -- the Hop prompt is pinned and is a semantic
+surface, so added text must not read as new authority; E2 *large /
+medium-to-high* -- two new modules, two adapter surfaces, a Consumer Config
+key, dispatch-frame lifecycle and a live qualification per adapter, which is
+the shape of `FTR-WFC-GIT-READ-MCP-SIDECAR`, a multi-slice feature.
+
+*Sizing against the brief.* The brief's framing -- "an extension of the
+existing Git sidecar" -- is `[V]` not available: the sidecar is worktree-free
+by contract and inert under `direct`. Its second question (CommitIntent
+agreement, "low cost") is `[V]` correct and is the best part of the item.
+*Recommendation: split* -- E0 and E1 as the quick win, E2 as its own
+authorized feature; `[P]` if only part of E2 is taken, take
+`intent_preview`.

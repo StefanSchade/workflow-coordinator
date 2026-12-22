@@ -1,0 +1,256 @@
+= QW4 -- The execution boundary as a repository setting
+
+Authority:: *informative; non-authorizing.* No Commission, requirement or
+product change is created here.
+Labels:: `[M]` measured, `[V]` verified in source/records at base
+`0c4b67ea`, `[H]` hypothesis, `[P]` prospective requirement. See
+link:README.adoc#labels[the label contract].
+
+== Finding: the goal is already met except for one implicit default
+
+`[V]` The brief's requirement -- the choice between `direct` and
+`bubblewrap` comes only from `.wfc`, and no Commission, Hop or launch
+parameter may override it by accident -- *already holds*, on every path the
+Front Door offers. Verified exhaustively:
+
+* *One source.* `boundary` is one optional Consumer Config key, validated to
+  `{direct, bubblewrap}` (`frontdoor/config.py:367`, `:373-375`), carried on
+  `ConsumerConfig` (`:142`) and written into the execution envelope
+  (`:607-608`). `[V]` It is one Run-wide value "never per-role or per-phase:
+  a security property that depends on which model a phase is bound to is a
+  trap" (`model.py:391-393`).
+* *No CLI flag.* `[V]` Neither `wfc init`, `wfc plan`, `wfc request`,
+  `wfc run` nor `wfc resume` declares a boundary argument: no occurrence of
+  `boundary` in `frontdoor/cli.py`, `frontdoor/request.py`,
+  `frontdoor/emit_request.py` or `frontdoor/init.py`.
+* *No environment override.* `[V]` The only boundary environment names are
+  `WFC_BOUNDARY_AUTHENTICATION_PATH` and
+  `WFC_BOUNDARY_PROVIDER_EXECUTABLE_PATHS` (`operator.py:2151`, `:2180`),
+  which configure an *already selected* boundary; both are reserved control
+  names (`resource_plan.py:697`). None selects the mode.
+* *No Commission override.* `[V]` The Consumer Request grammar is closed
+  (`commissioning._mapping`) and has no boundary field; the one place a
+  Commission could have read the mode states that it deliberately does not:
+  "The boundary mode is deliberately not read here -- authorization is an
+  operator fact, independent of it" (`commissioning.py:370-371`).
+* *No adapter choice.* `[V]` "this adapter does not and cannot choose the
+  boundary; it reads `grant.mode` alone" (`claude_adapter.py:357-359`).
+* *Immutable once a Run exists.* `[V]` The envelope is pinned and its bytes
+  digest-protected (`frontdoor/lifecycle.py:383`, `:394`), the Run records
+  its own `boundary` (`serialization.py:3044`), and the serial driver
+  refuses a resumed Hop whose resolved boundary differs: "a resumed Hop must
+  use the same boundary mode as the Run it continues"
+  (`operator.py:3234-3239`).
+* *A deliberate switch stays possible* by editing `.wfc/config.yaml`, which
+  changes the envelope digest and so makes `wfc resume` refuse an in-flight
+  Run -- exactly the intended friction.
+
+== What remains: the absent key silently means `direct`
+
+`[V]` `boundary = data.get("boundary", "direct")` (`frontdoor/config.py:373`,
+and the same default at `model.py:415` and `serialization.py:1507`). `[V]`
+`wfc init` writes `schema_version`, `repository_name`, `governance_dir`,
+`work_item_scope_ceiling`, `max_autonomous_hops` and an empty
+`default_execution` (`frontdoor/init.py:184-194`) -- *no* `boundary` key and
+*no* `--boundary` flag. So a repository bootstrapped by the product's own
+initializer silently runs unisolated, and nothing ever asks.
+
+`[V]` The contrast with `default_execution` is instructive and is the
+precedent to follow: `wfc init` writes it *deliberately empty* rather than
+guessed, because "a model is the maintainer's decision, and an unfilled
+binding is refused by name at `wfc plan`" (`init.py:189-191`). The boundary
+is at least as much a maintainer decision, and it is defaulted instead.
+
+*Measured consequences.*
+
+. `[M]` KS incident I01 (`ks-b1-001`): all 4 Hops of the consumer's first Run
+  ran `boundary=direct` because ".wfc/config.yaml had no boundary key"; the
+  maintainer had to *ask* which mode was effective (09:36Z) and the
+  coordinator answered by reading `execution-evidence.json` and
+  `provider-access.json` after the fact. Recomputed from
+  `ks-forensics/.../data/hops.csv`: 158 of 162 Hops `bubblewrap`, 4
+  `direct`, and those 4 are exactly `ks-b1-001`. `bubblewrap` was adopted
+  only after a readiness analysis and the QP-1 qualification.
+. `[M]` `wfc-runway-001` ran `boundary: direct` for both Hops (recomputed
+  from the staged `execution-evidence.json`), and `[M]` this repository's
+  `.wfc/config.yaml` still declares no `boundary` key at base `0c4b67ea`,
+  so WFC's own self-development -- including the Run that produced this
+  package -- is unisolated. `[V]` The operator manual records that choice
+  explicitly (`ch03_running/01_preparation.adoc:819`), so it is a known
+  position, not an accident; the defect is that *an uninformed consumer gets
+  the same position without choosing it*.
+. `[V]` Two declared capabilities are silently inert in that state:
+  `git_read` (`model.py:433`) and `context_view`
+  (`CONTEXT_VIEW_REQUIRES_BUBBLEWRAP`, `model.py:1770`). `[M]` KS I02 is the
+  concrete cost: under `direct` the Worker could not read the venv's base
+  interpreter, which was resolved only by declaring a toolchain resource and
+  qualifying it *under bubblewrap*.
+
+`[H]` *One residual override path, outside the Front Door.* The engine reads
+a hand-authored, role-keyed (format-1) envelope for an archived Run
+(`model.py:382-387`), and `run_execution_configuration_from_yaml` accepts a
+`boundary` key from any envelope text (`serialization.py:1503-1509`). Every
+*launching* path goes through `_pinned_configuration`, which refuses
+format 1 by name (`lifecycle.py:394-436`), and the pinned bytes are
+digest-checked -- so I found no reachable Front Door path that sets the mode
+from anywhere but the Config. I did not exhaustively audit direct
+`operator.py` invocation outside the Front Door; that is a deliberate
+engine-level entry, not an accidental override.
+
+== Delimitation from existing capability
+
+* *Nothing to build for the main requirement.* `[V]` Single-source,
+  no-override and pin-immutability hold today. A Work Item claiming to
+  "implement" them would be redundant. *This is the item where the brief
+  most overestimates the remaining work.*
+* *Not `FTR-WFC-EXECUTION-BOUNDARY-PHASE-PROFILES`*, which concerns
+  per-phase boundary *profiles*; `[V]` the Run-wide invariant above is the
+  reason that record exists separately.
+* *Not a change of default.* Flipping the default to `bubblewrap` is a
+  different and much larger proposition -- `[V]` under `bubblewrap` a Hop
+  cannot run Git at all (`ch03_running/01_preparation.adoc:940`), which is
+  why `git_read` exists, and `[V]` that capability is itself recorded as
+  "live-qualified ... and not integrated into `main`" (`:946`). QW4 must not
+  smuggle that in.
+
+== Implementation decision
+
+*Recommended: make the choice explicit, do not change what it resolves to.*
+
+*E1 -- `wfc init` writes the key `[P]`.* Emit `boundary: direct` explicitly,
+with a one-line comment naming the alternative, and add `--boundary` to
+`wfc init` (`{direct, bubblewrap}`, default `direct`). This is an
+initializer-time decision aid, not a launch parameter: `[V]` `wfc init`
+writes the Config and authorizes nothing, so it adds no override path.
+
+*E2 -- plan and run state the effective mode and its source `[P]`.* One
+line per Run in `wfc plan` and `wfc run`, before the authorization gesture:
+the effective mode and whether it came from the Config key or from the
+absent-key default, plus -- when the mode is `direct` -- the declared
+capabilities that are inert because of it. `[V]` The renderer already
+distinguishes declaration layers for execution bindings
+(`render_effective_execution_lines`, `frontdoor/plan.py:581`), so
+the pattern exists; `[M]` KS I01 is the evidence that an operator could not
+answer the question from the output they had.
+
+*E3 -- refuse an absent key for a new Config revision `[P]`, if the
+maintainer wants it.* Require `boundary` in `schema_version: 3` while
+`schema_version: 2` keeps defaulting. `[V]` The project already treats an
+unfilled `default_execution` as a named plan-time refusal, so the mechanism
+is familiar. *Recommendation: do not take E3 now.* It needs a schema
+revision and a migration for every existing consumer, which is more than a
+quick win, and E1 plus E2 remove the silence for every repository
+initialized or planned from then on. Recorded as
+link:README.adoc#decisions[decision D4].
+
+*Rejected.* Deriving the mode from host capability (is `bwrap` present?) --
+`[V]` the boundary is a security property and the preflight already refuses
+by name when a *selected* boundary is unavailable (`operator.py:2223-2233`);
+inferring it would make a security posture depend on an installed package.
+
+== Implementation-ready scope
+
+File-exact for Python.
+
+*Source.*
+
+* `src/workflow_coordinator/frontdoor/init.py` -- the `--boundary` argument
+  and the emitted key (E1)
+* `src/workflow_coordinator/frontdoor/plan.py` -- the effective-mode line and
+  the inert-capability note (E2)
+* `src/workflow_coordinator/frontdoor/config.py` -- only if the source of a
+  resolved `boundary` has to be reported alongside the value, as
+  `ExecutionEnvelope.sources` already does for bindings (`:618`); read before
+  changing, and prefer carrying the fact rather than restructuring the parse
+
+*Not in scope and deliberately unchanged:* `execution_boundary.py`,
+`execution_launcher.py`, `claude_adapter.py`, `codex_adapter.py`,
+`operator.py`, `model.py`, `serialization.py`, `commissioning.py` --
+no resolution path, grant, preflight or pin changes.
+
+*Tests that pin current behaviour.*
+
+* `tests/unit/test_frontdoor_init_plan.py` -- the generated Config bytes and
+  the plan output; *the main site*
+* `tests/unit/test_consumer_compiler.py` -- envelope resolution and digest
+* `tests/unit/test_serialization.py` -- the `direct`-omission round-trip
+  (`serialization.py:1885-1890`, `:2504-2507`)
+* `tests/unit/test_execution_boundary_dispatch_preflight.py`
+* `tests/unit/test_launch_golden_baseline.py`
+* `tests/unit/test_git_read_integration.py`, `tests/unit/test_context_view.py`
+  -- the inert-under-`direct` behaviour E2 reports
+* `tests/architecture/test_product_invariants.py`
+* `tests/integration/test_consumer_demo_kit.py` -- `wfc init` end to end
+* `tests/integration/test_execution_boundary_dispatch.py`
+
+*New tests.* `tests/unit/test_boundary_is_config_only.py`: an executable
+statement of the invariant this Work Item verified by reading -- for each
+Front Door entry point, that no argument, environment variable or Consumer
+Request key changes the resolved mode, and that a Config change is the only
+thing that does. `[P]` This test is the most durable part of QW4: it turns
+a property currently held by careful code into one a regression cannot
+break silently.
+
+*Documentation.*
+`docs/operator_manual/ch01_orientation/02_boundaries.adoc`,
+`docs/operator_manual/ch03_running/01_preparation.adoc` (the `wfc init`
+output and the effective-mode line),
+`docs/operator_manual/ch09_consumer_quickstart/_chapter.adoc` and its first-run
+tutorial (the emitted key changes what a consumer sees first),
+`src/workflow_coordinator/agent_skill/wfc/references/` (the `wfc init`
+surface; `[V]` the Front Door docs-sync obligation applies,
+`docs/developer_guide/ch03_engineering_conventions.adoc#frontdoor-docs-sync`),
+`docs/release_notes/release_notes.adoc`, `docs/backlog/_open.adoc`.
+
+== Acceptance criteria
+
+. `[P]` `wfc init` writes an explicit `boundary` key; `wfc init --boundary
+  bubblewrap` writes `bubblewrap`; both generated Configs parse and plan.
+. `[P]` `wfc plan` and `wfc run` print the effective boundary mode and
+  whether it came from the Config key or the absent-key default, before the
+  authorization gesture, in both attended and `--yes` runs.
+. `[P]` Under an effective `direct`, the output names each declared
+  capability that is inert because of it (`git_read`, `context_view`), with
+  no change to their behaviour.
+. `[P]` An existing `.wfc/config.yaml` without the key resolves to `direct`
+  exactly as today and produces a byte-identical envelope and digest.
+. `[P]` The new invariant test passes: no Front Door argument, environment
+  variable or Consumer Request key alters the resolved boundary mode.
+. `[P]` No grant, mount, preflight, pin or resume refusal changes;
+  `test_launch_golden_baseline.py` and
+  `tests/architecture/test_product_invariants.py` pass unchanged.
+
+== Test and qualification strategy
+
+*Offline-testable: all of it.* `wfc init` writes a file; `wfc plan` is
+read-only; the invariant test is a pure argument-surface audit, and `[V]`
+the existing boundary preflight tests already run without `bwrap` by
+refusing by name. *Needs a live provider: nothing* `[P]`; a `bubblewrap`
+host is needed only for the pre-existing dispatch tests, which are
+unchanged. *Must stay unchanged:* every boundary, grant, mount and dispatch
+test; the launch golden baseline; the `direct`-omission serialization
+round-trips.
+
+== Dependencies, effort, risk
+
+*Dependencies.* None. `[V]` E2 shares `frontdoor/plan.py` with QW1's and
+QW2's displays, so QW4 first gives both a place to add their lines.
+Recommended position: *second*.
+
+*Effort and regression risk* (reasons in
+link:implementation-order.adoc#effort[the cross-item table]): *small /
+low-to-medium*, almost entirely in output and generated-file equality --
+`wfc init`'s bytes and `wfc plan`'s lines are pinned by tests and reproduced
+verbatim in the tutorials and demo kit, so the change is wide but shallow.
+No resolution, grant or dispatch logic is touched, so nothing
+security-relevant can regress. The cost sits in updating the consumer
+tutorials and the Agent Skill, because the first thing a consumer sees
+changes -- `[V]` that sync is a named obligation.
+
+*Sizing against the brief.* *Much smaller than the brief assumes.* The
+honest answer to "how far does the implementation already meet the goal" is
+"on every Front Door path, fully"; the only residue is an implicit default
+and silence about it. `[P]` The most valuable deliverable is therefore the
+invariant *test*, plus an explicit maintainer statement of which mode WFC's
+own self-development should run in (link:README.adoc#decisions[D4]) --
+`[M]` it currently runs `direct` by default, not by a recorded decision.
