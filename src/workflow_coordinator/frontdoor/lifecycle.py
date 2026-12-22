@@ -106,8 +106,8 @@ from ..operator import check_claude_credential_selectors, check_development_comp
 from ..resource_plan import ResourcePlanError, resolve_development_environment
 from .plan import (
     boundary_scope_report, context_view_report, git_read_prerequisite_refusal, render_context_view_lines,
-    render_development_environment_lines, render_effective_execution_lines, render_git_read_lines,
-    render_mcp_service_lines, required_service_availability_by_phase,
+    render_boundary_lines, render_development_environment_lines, render_effective_execution_lines,
+    render_git_read_lines, render_mcp_service_lines, required_service_availability_by_phase,
 )
 from .journal import (
     CanonicalCheckout,
@@ -466,6 +466,11 @@ def _authorize(inputs: RunInputs, checkout_dir: Path, journal: Journal) -> tuple
     # they can read, not only a digest. A development declaration (S6) is
     # repeated with its paths resolved and its store-selection checks run
     # against this launch environment; a refusal lands before authorization.
+    # The execution boundary mode and where it came from (the Config key or
+    # the absent-key default) come first, so an unisolated Run is never one
+    # the operator did not see.
+    for line in render_boundary_lines(envelope, compiled):
+        inputs.announce(line)
     for line in render_effective_execution_lines(envelope):
         inputs.announce(line)
     for line in render_development_environment_lines(envelope):

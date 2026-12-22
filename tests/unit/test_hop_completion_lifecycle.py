@@ -264,7 +264,7 @@ def repository(
     git(repo, "commit", "-q", "--allow-empty", "-m", "chore: seed review artifact directory")
 
     assert cli_main([
-        "init", "--repository", str(repo), "--scope-ceiling", "src",
+        "init", "--repository", str(repo), "--scope-ceiling", "src", "--boundary", "direct",
         "--scope-ceiling", "docs", "--evidence-repository", str(evidence_path),
     ]) == 0
     git(repo, "add", ".")

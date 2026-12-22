@@ -89,8 +89,8 @@ from ..operator import (
 )
 from ..resource_plan import DevelopmentEnvironment
 from .config import (
-    ConsumerConfig, ExecutionEnvelope, consumer_config_from_yaml, execution_defaults_from_flags,
-    execution_overrides_from_flags, resolve_execution,
+    BOUNDARY_SOURCE_DEFAULT, ConsumerConfig, ExecutionEnvelope, consumer_config_from_yaml,
+    execution_defaults_from_flags, execution_overrides_from_flags, resolve_execution,
 )
 from .request import DEGENERATE_EVIDENCE_COMMAND_NAME, ConsumerRequest, consumer_request_from_yaml
 
@@ -563,6 +563,7 @@ def render_commission_preview_lines(
     manifest_digest = hashlib.sha256(json.dumps(compiled.manifest, sort_keys=True).encode("utf-8")).hexdigest()
     lines.append(f"projected Commission manifest digest: sha256:{manifest_digest}")
     lines.append("")
+    lines.extend(render_boundary_lines(envelope, compiled))
     lines.extend(render_effective_execution_lines(envelope))
     lines.extend(render_development_environment_lines(envelope))
     lines.extend(render_git_read_lines(envelope))
@@ -612,6 +613,69 @@ def render_effective_execution_lines(envelope: ExecutionEnvelope) -> list[str]:
             f"the key file named by ${API_KEY_FILE_VARIABLE}; the cap stops one invocation on the CLI's "
             "own estimate and can be overshot, it is no Run budget; the only server-side spend control is the "
             "Console's (enforcement untested)")
+    return lines
+
+
+def _declares_context_view(compiled: CompiledCommission) -> bool:
+    """Whether any phase of the compiled profile declares a ``context_view``."""
+    profile = workflow_profile_from_yaml(compiled.texts[compiled.paths["profile"]])
+    return any(phase.context_view for phase in profile.phases.values())
+
+
+def render_boundary_lines(envelope: ExecutionEnvelope, compiled: CompiledCommission | None = None) -> list[str]:
+    """The effective execution boundary mode of the Run and where it came
+    from -- the Consumer Config's own ``boundary`` key or the absent-key
+    default (``direct``) -- and, under ``direct``, each declared capability
+    that needs ``bubblewrap`` and therefore does nothing: ``git_read`` and
+    ``mcp_services`` (Consumer Config) and, when ``compiled`` is given and a
+    phase of its profile declares one, the Commission's ``context_view``,
+    which is not silent but refused by name by its own lines
+    (``render_context_view_lines``). Nothing here changes what the
+    mode resolves to or the envelope bytes: the source is carried beside the
+    envelope, never in it. Shared by ``wfc plan``/``wfc request`` and the
+    ``wfc run`` authorization ritual, so the operator reads the same text in
+    both, before the authorization gesture."""
+
+    configuration = envelope.configuration
+    mode = configuration.boundary
+    source = envelope.boundary_source or "unknown"
+    lines = [
+        "execution boundary (one value for the whole Run; set only in the Consumer Config, "
+        f"pinned in the execution envelope): {mode} [{source}]"
+    ]
+    if mode == BUBBLEWRAP:
+        lines.append(
+            "  bubblewrap: WFC builds the filesystem view each Hop runs in -- the recommended mode for "
+            "normal operation"
+        )
+        return lines
+    if source == BOUNDARY_SOURCE_DEFAULT:
+        lines.append(
+            "  WARNING: the Consumer Config states no `boundary`, so this Run is unisolated (direct) by "
+            "the absent-key default, not by a recorded choice. State `boundary: bubblewrap` (recommended) "
+            "or `boundary: direct` in the Consumer Config"
+        )
+    lines.append(
+        "  direct: WFC builds no isolation of its own for a Hop; whatever isolation exists is the "
+        "provider's and the surrounding environment's, not verified by WFC, and not equivalent to the "
+        "provider's native sandbox. Chiefly a debugging option or a deliberately chosen special case; "
+        "recommended for normal operation: bubblewrap"
+    )
+    if configuration.git_read is not None:
+        lines.append(
+            "  inert under direct: git_read is declared in this Config but needs bubblewrap, so it does "
+            "nothing (agents run git themselves)"
+        )
+    if configuration.mcp_services:
+        lines.append(
+            f"  inert under direct: {MCP_SERVICES_KEY} is declared in this Config but needs bubblewrap, so "
+            "it is pinned and shown only"
+        )
+    if compiled is not None and _declares_context_view(compiled):
+        lines.append(
+            "  inert under direct: context_view is declared by this Commission but needs bubblewrap, so "
+            "a Run under direct is refused by name (see the context_view lines)"
+        )
     return lines
 
 

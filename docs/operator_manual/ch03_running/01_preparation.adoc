@@ -4,7 +4,7 @@ ifndef::assembled[]
 
 Maturity::  stable
 Authority:: normative
-Updated::   2026-12-08
+Updated::   2026-12-22
 Owns::      The unchanged generic deterministic Run-preparation contract across WFC-operated repositories; the product-Front-Door subsection describes its current self-development implementation.
 endif::[]
 
@@ -678,6 +678,99 @@ the engine constructs the Claude adapter for a Hop, before the provider
 starts; remove it there if you passed it yourself. Codex is not affected.
 Status and evidence:
 link:{operator-docs}/backlog/BUG-WFC-AGENT-WRITTEN-IGNORED-STATE.adoc[`BUG-WFC-AGENT-WRITTEN-IGNORED-STATE`].
+
+[[execution-boundary-setting]]
+=== The execution boundary setting: `boundary`
+
+Which isolation a Run uses is decided in one place, the committed Consumer
+Config, and by one optional key:
+
+[cols="2,5",options="header"]
+|===
+|Key |Meaning
+
+|`boundary`
+|`bubblewrap` or `direct`; anything else is refused by name. One value for the
+whole Run, never per role or per phase. What each mode is, and when `direct` is
+sensible, is in
+link:{operator-docs}/operator_manual/ch01_orientation/02_boundaries.adoc#execution-boundary-modes[Execution
+boundary modes].
+|===
+
+*`wfc init` writes it.* `wfc init --boundary {bubblewrap,direct}` (default
+`bubblewrap`, the recommended normal operation) writes the key explicitly, with
+a short comment above it that names the alternative and points here. Choosing
+`direct` is as explicit as choosing `bubblewrap`: the generated file says
+which was chosen, and `wfc init` prints a closing line to the same effect.
+`wfc init` only writes the file -- it authorizes nothing and, like every
+other command, is not a way to override the mode of an existing Run.
+
+[source,yaml]
+----
+schema_version: 2
+repository_name: my-repository
+governance_dir: .wfc/governance
+work_item_scope_ceiling:
+- src
+max_autonomous_hops: 5
+# Execution boundary of every Hop (recommended: bubblewrap). The alternative is `direct`,
+# which builds no WFC isolation (a debugging option or a justified special case).
+# See the Operator Manual, ch01 Orientation, "Execution boundary modes".
+boundary: bubblewrap
+default_execution: {}
+----
+
+*Only the Config decides.* No `wfc plan`, `wfc request`, `wfc run` or `wfc
+resume` argument, no environment variable, no Commission or Consumer Request
+key and no per-Hop setting selects or changes the mode;
+`WFC_BOUNDARY_AUTHENTICATION_PATH` and
+`WFC_BOUNDARY_PROVIDER_EXECUTABLE_PATHS` configure an already selected
+`bubblewrap`, they never select it. To change the mode, edit
+`.wfc/config.yaml` and commit it: that changes the execution envelope digest,
+so `wfc resume` refuses an in-flight Run instead of switching its mode.
+
+*An existing Config without the key* still means `direct`: it resolves exactly
+as it did before, with a byte-identical execution envelope and digest. What
+changed is that this is no longer silent. `wfc plan`, `wfc request` and the
+`wfc run` authorization print, before the execution bindings you are about to
+authorize, one line with the effective mode and where it came from -- the
+Config key (`[config:boundary]`) or the absent-key default (`[wfc:default]`):
+
+[source,text]
+----
+execution boundary (one value for the whole Run; set only in the Consumer Config, pinned in the execution envelope): bubblewrap [config:boundary]
+  bubblewrap: WFC builds the filesystem view each Hop runs in -- the recommended mode for normal operation
+----
+
+Under `direct` the lines also say what `direct` is, and an absent key adds a
+warning. A declared `git_read` or `mcp_services`, and a `context_view` that the
+Commission declares, are named as inert, since all need `bubblewrap` (a
+`context_view` is also refused by name under `direct`, by its own lines):
+
+[source,text]
+----
+execution boundary (one value for the whole Run; set only in the Consumer Config, pinned in the execution envelope): direct [wfc:default]
+  WARNING: the Consumer Config states no `boundary`, so this Run is unisolated (direct) by the absent-key default, not by a recorded choice. State `boundary: bubblewrap` (recommended) or `boundary: direct` in the Consumer Config
+  direct: WFC builds no isolation of its own for a Hop; whatever isolation exists is the provider's and the surrounding environment's, not verified by WFC, and not equivalent to the provider's native sandbox. Chiefly a debugging option or a deliberately chosen special case; recommended for normal operation: bubblewrap
+  inert under direct: git_read is declared in this Config but needs bubblewrap, so it does nothing (agents run git themselves)
+----
+
+*When `direct` is sensible.* Chiefly to debug a Hop independently of the view,
+or as a deliberately chosen setting for a justified special case that the
+maintainer records. It is not the lighter way to run: it removes the
+WFC-side isolation, which is an essential part of the intended protections.
+A dedicated virtual machine reduces certain risks but does not replace that
+project-specific isolation, and `direct` must not be read as the provider's
+native sandbox -- WFC may, for functional reasons, configure individual
+provider-side sandbox restrictions differently from an ordinary native
+provider call.
+
+*WFC's own self-development* is unchanged by this: its `.wfc/config.yaml` states
+no `boundary` key, so it still runs `direct` through the absent-key default.
+Switching it is a separate maintainer decision and, for information, would
+need `bubblewrap` to be qualified on the self-development topology and the
+Commissions already running to be considered, since a Commission pins its
+boundary at authorization and `wfc resume` refuses a changed Config.
 
 [[development-resources]]
 === Development resources: `development_environment`

@@ -153,7 +153,8 @@ decision.
 
 1. Find the real Git root. No `.wfc/config.yaml` there: onboard with `wfc init` before
    any `wfc plan` or `wfc run` (scope ceiling, Evidence repository, bindings and Hop
-   ceiling are asks). Present: check it reads under this Runtime, confirm readiness
+   ceiling are asks; so is the boundary mode: `wfc init` writes the recommended `bubblewrap`,
+   `direct` only on the human's explicit choice, `references/setup.md`). Present: check it reads under this Runtime, confirm readiness
    (clean tree, committed guidance file, every committed evidence command), prepare a
    fresh checkout. Both: `references/setup.md`.
 2. Draft the Commission: task document, scope, program, personas, the ordered evidence

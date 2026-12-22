@@ -359,7 +359,7 @@ def test_wfc_plan_and_its_projected_commission_never_meet_the_key_file(
             assert main(args) == 0, err.getvalue()
         return out.getvalue()
 
-    run(["init", "--repository", str(repository), "--scope-ceiling", "src"])
+    run(["init", "--repository", str(repository), "--scope-ceiling", "src", "--boundary", "direct"])
     _git(repository, "add", ".")
     _git(repository, "commit", "-q", "-m", "chore: commit Consumer Config")
     task = repository / "task.md"

@@ -105,7 +105,7 @@ def repository(tmp_path: Path, evidence_path: Path) -> Path:
     git(repo, "commit", "-q", "-m", "chore: seed disposable consumer repository")
 
     assert cli_main([
-        "init", "--repository", str(repo), "--scope-ceiling", "src",
+        "init", "--repository", str(repo), "--scope-ceiling", "src", "--boundary", "direct",
         "--evidence-repository", str(evidence_path),
         "--max-autonomous-hops", str(CONFIG_CEILING),
     ]) == 0

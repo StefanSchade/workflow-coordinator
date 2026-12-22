@@ -21,6 +21,7 @@ import yaml
 from ..commissioning import CommissionError
 from ..git_facts import GitPreflightError, repository_identity
 from .config import (
+    BOUNDARY_CHOICES,
     CONSUMER_CONFIG_SCHEMA_VERSION,
     EVIDENCE_RAW_CHOICES,
     consumer_config_from_yaml,
@@ -31,6 +32,29 @@ from .config import (
 DEFAULT_CONFIG_PATH = ".wfc/config.yaml"
 DEFAULT_GOVERNANCE_DIR = ".wfc/governance"
 _DEFAULT_EVIDENCE_RAW = "local"
+# ``bubblewrap`` is the recommended normal operation; ``direct`` is chosen
+# explicitly (chiefly for debugging, or a justified special case). Either way
+# ``wfc init`` writes the key, so the choice is visible in the Config and is
+# never an implicit default. This is an initializer-time choice only: nothing
+# at launch can select or override the mode (tests/unit/test_boundary_is_config_only.py).
+_DEFAULT_BOUNDARY = "bubblewrap"
+
+# The comment written above the ``boundary`` key. It names the alternative and
+# points to the documentation; the Config parser ignores comments, so it never
+# reaches the execution envelope.
+_BOUNDARY_COMMENTS = {
+    "bubblewrap": (
+        "# Execution boundary of every Hop (recommended: bubblewrap). The alternative is `direct`,\n"
+        "# which builds no WFC isolation (a debugging option or a justified special case).\n"
+        "# See the Operator Manual, ch01 Orientation, \"Execution boundary modes\".\n"
+    ),
+    "direct": (
+        "# Execution boundary of every Hop: `direct` was chosen explicitly -- WFC builds no isolation\n"
+        "# of its own (a debugging option or a justified special case). The alternative is\n"
+        "# `bubblewrap` (recommended for normal operation). See the Operator Manual,\n"
+        "# ch01 Orientation, \"Execution boundary modes\".\n"
+    ),
+}
 
 
 def _validated_config_destination(repository: Path, config_path: str) -> Path:
@@ -145,6 +169,13 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--repository-name", help="defaults to the repository directory name")
     parser.add_argument("--max-autonomous-hops", type=int, default=5)
     parser.add_argument(
+        "--boundary", choices=BOUNDARY_CHOICES, default=_DEFAULT_BOUNDARY,
+        help="execution boundary written into the Consumer Config, for every Hop of every Run "
+             f"(default: {_DEFAULT_BOUNDARY}, the recommended mode; `direct` builds no WFC isolation and is "
+             "chiefly a debugging option or a deliberate special case). Only this Config decides it: no "
+             "`wfc plan`/`request`/`run` argument, environment variable or Commission can change it",
+    )
+    parser.add_argument(
         "--config-path", default=DEFAULT_CONFIG_PATH,
         help=f"where to write the Consumer Config, relative to --repository (default: {DEFAULT_CONFIG_PATH})",
     )
@@ -187,6 +218,11 @@ def main(argv: list[str] | None = None) -> int:
         "governance_dir": args.governance_dir,
         "work_item_scope_ceiling": list(args.scope_ceiling),
         "max_autonomous_hops": args.max_autonomous_hops,
+    }
+    # Written explicitly, with a comment, in either mode: the boundary is a
+    # maintainer decision and must not be an implicit default.
+    boundary_text = _BOUNDARY_COMMENTS[args.boundary] + yaml.safe_dump({"boundary": args.boundary})
+    remaining_data: dict[str, object] = {
         # One empty, role-free default binding to fill in. Deliberately
         # empty rather than guessed: a model is the maintainer's decision,
         # and an unfilled binding is refused by name at `wfc plan`.
@@ -198,9 +234,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.evidence_raw is not None and args.evidence_raw != _DEFAULT_EVIDENCE_RAW:
         evidence_overrides["raw"] = args.evidence_raw
     if evidence_overrides:
-        config_data["evidence"] = evidence_overrides
+        remaining_data["evidence"] = evidence_overrides
 
-    text = yaml.safe_dump(config_data, sort_keys=False, allow_unicode=True)
+    text = (
+        yaml.safe_dump(config_data, sort_keys=False, allow_unicode=True)
+        + boundary_text
+        + yaml.safe_dump(remaining_data, sort_keys=False, allow_unicode=True)
+    )
     try:
         config = consumer_config_from_yaml(text)
     except CommissionError as error:
@@ -216,6 +256,20 @@ def main(argv: list[str] | None = None) -> int:
         "adapter/model/reasoning binding (and phase_execution entries where a phase "
         "differs), and commit it yourself -- `wfc init` never commits it."
     )
+    if args.boundary == "bubblewrap":
+        print(
+            "Execution boundary: bubblewrap (recommended), written explicitly. It needs `bwrap` and the "
+            "provider authentication location on the host; an unmet prerequisite is a named refusal at "
+            "`wfc run`, never a silent fallback to `direct`. See the Operator Manual, \"Execution boundary modes\"."
+        )
+    else:
+        print(
+            "Execution boundary: direct, chosen explicitly. WFC builds no isolation of its own for a Hop; "
+            "`direct` is chiefly a debugging option or a justified special case, and is not equivalent to "
+            "the provider's native sandbox. Recommended for normal operation: bubblewrap "
+            "(set `boundary: bubblewrap` in the Consumer Config). "
+            "See the Operator Manual, \"Execution boundary modes\"."
+        )
 
     if args.no_evidence_repository:
         return 0

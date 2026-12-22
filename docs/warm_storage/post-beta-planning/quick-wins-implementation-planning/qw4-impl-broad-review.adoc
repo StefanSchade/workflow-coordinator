@@ -1,0 +1,358 @@
+= QW4 implementation (`WI-QW4-IMPL-001`): broad review
+:toc:
+:toclevels: 2
+
+This record belongs to `WI-QW4-IMPL-001` and to the package in this directory.
+Independent broad-review passes are added newest first and carry their own
+status. The Work Item's planning document
+(link:qw4-execution-boundary-setting.adoc[QW4]) and its package review
+(link:qw-broad-review.adoc[the package broad review]) are informative and
+non-authorizing; so is this review. The maintainer decisions in the Commission
+task override the plan where they differ, and this review measures the
+candidate against those decisions.
+
+[[broad-review-h002]]
+== Independent broad review (H002): accept
+
+WorkItem:: `WI-QW4-IMPL-001`
+Run / Hop:: `RUN-98724f875c5d47c2ad3dd6c425f14c67` / `H002` (`broad_review`,
+independent reviewer, gate authority, blocking-only policy).
+Candidate:: `cd983cde..76ee9e47` -- the single H001 commit `76ee9e47`,
+39 files, 1,195 added and 97 removed lines, nothing outside the Commission's
+file-exact scope.
+Verdict:: *accept.* No blocking Finding. Seven non-blocking observations
+below; one of them (O3) names three documentation lines outside this Work
+Item's scope and recommends a small follow-up.
+Coordinator evidence:: `lint`, `docs-render` and `test` passed (exit 0). Those
+are the trusted results.
+Agent-side limitation:: In this review session `pytest` and `ruff` are absent
+and the package is not importable (`ModuleNotFoundError: workflow_coordinator`);
+an exploratory `python3 -B` snippet that would have recomputed the envelope
+bytes was refused by the tool-permission layer, which has no approval surface
+in this session. The review is therefore *static reading plus `git` diffing*,
+and relies on the Coordinator's trusted evidence for execution. Every claim
+below is sourced to a file and line in the candidate, not to a run of mine.
+
+=== Step 0: provenance of the starting point
+
+`[M]` Only `build/wfc/inputs/prior-candidate2/` is staged (the first
+candidate's directory is not present in this checkout); it was read, not
+modified. `git apply --check --reverse` of `prior-candidate2/candidate.patch`
+against the committed tree reports exactly three files that do *not* reverse-
+apply: `tests/unit/test_boundary_is_config_only.py`,
+`docs/operator_manual/ch09_consumer_quickstart/05_tutorial_context_view.adoc`
+and `docs/backlog/_open.adoc`. Everything else in the candidate is
+byte-identical to the predecessor's staged files. That independently
+corroborates the Worker's account of recreating the candidate and making
+exactly three corrections, and I checked all three:
+
+. *The invariant test's manifest assertion.* The predecessor asserted that
+  every projected Commission file including the manifest is byte-identical
+  across the two modes. That is false by construction: the manifest pins the
+  digest of the committed Consumer Config it was projected from
+  (`manifest_data["config"]["sha256"] = _sha(config.raw_text)`,
+  `commissioning.py:567`, `:573`), so a `boundary` edit necessarily moves it. The
+  correction narrows the comparison to the non-manifest `sha256:` lines and
+  says why (`test_boundary_is_config_only.py:254-291`). This is not a weakened
+  assertion: acceptance criterion 4 is about the *execution envelope*, which
+  is still asserted byte-identical and digest-identical
+  (`:241-251`, `test_consumer_compiler.py:755-777`), and the narrowed test
+  still asserts a non-empty, mode-independent set of Commission digest lines.
+. *Tutorial 5.* After the kit's `sed` replaces `boundary: direct`, the comment
+  `wfc init` wrote above the key would still claim `direct` was chosen; the
+  prose now tells the reader to edit or delete it
+  (`05_tutorial_context_view.adoc:166-170`, `:380-382`). Correct.
+. *`_open.adoc`.* The predecessor's entry still said other test setups need the
+  flag; they now have it, and the entry says so (`_open.adoc:706-709`).
+  Accurate.
+
+=== Acceptance criteria, each verified in source and tests
+
+[cols="1,6",options="header"]
+|===
+|Criterion |What I verified
+
+|1 -- `wfc init` writes an explicit key
+|`--boundary {bubblewrap,direct}` with `default=_DEFAULT_BOUNDARY` =
+`bubblewrap` (`init.py:40`, `:171-178`), the key written with a mode-specific
+comment naming the alternative and pointing at the manual
+(`init.py:42-58`, `:221-224`), the generated text parsed by
+`consumer_config_from_yaml` before it is written (`init.py:245`), and a
+closing line per mode (`init.py:259-272`). Pinned by
+`test_frontdoor_init_plan.py:869-920`, including the key's position between
+`max_autonomous_hops` and `default_execution`, the rejection of a third mode
+with exit 2 and no `.wfc/` written, and that an evidence-override Config still
+parses. *Maintainer decision 1 (bubblewrap, not the plan's `direct`) is
+implemented, and decision 1's "short comment naming the alternative and
+pointing to the documentation" is satisfied in both modes.*
+
+|2 -- plan and run state mode and source before the gesture
+|`render_boundary_lines` is the first renderer in
+`render_commission_preview_lines` (`plan.py:566`, so `wfc plan` and
+`wfc request`) and the first in `_authorize`, ahead of
+`render_effective_execution_lines` (`lifecycle.py:472-475`). The line carries
+the mode and `[config:boundary]`/`[wfc:default]` (`plan.py:641-646`).
+`--yes` does not suppress it: `cmd_run` wires `announce=print`
+unconditionally and `--yes` only selects `confirm`
+(`lifecycle.py:2930-2934`, `:2753`). Ordering is asserted on both surfaces
+(`test_frontdoor_init_plan.py:931`, `test_context_view_lifecycle.py:136-142`)
+and every boundary line `wfc plan` printed is asserted present in the
+`wfc request` output (`test_frontdoor_init_plan.py:986-996`).
+
+|3 -- inert capabilities named under `direct`
+|`git_read`, `mcp_services` and -- when a phase of the compiled profile
+declares one -- `context_view` (`plan.py:662-678`). The `context_view` branch
+reads the profile through the same
+`workflow_profile_from_yaml(compiled.texts[compiled.paths["profile"]])` idiom
+`plan.py` already uses three times (`:463`, `:764`) and `commissioning.py:607`
+uses itself, so no new abstraction. Pinned for `git_read` and for the absence
+of a line when nothing is declared
+(`test_frontdoor_init_plan.py:970-984`) and for `context_view`, together with
+its unchanged by-name refusal, at
+`test_context_view_lifecycle.py:169-175`. *Decision 3's explicit naming of
+`git_read` is honoured, against the package review's O1 recommendation to
+narrow the criterion -- the maintainer decision governs; see O1 below for the
+resulting duplication.*
+
+|4 -- an existing Config without the key is unchanged
+|`resolve_execution` still omits `boundary` from the envelope mapping for
+`direct` (`config.py:628-629`, unchanged), and the new fact travels *beside*
+the envelope as `ExecutionEnvelope.boundary_source`, documented as never part
+of `text` (`config.py:196-200`, `:638-641`). `ConsumerConfig.boundary_source`
+is set from `"boundary" in data`, with the resolution line
+`data.get("boundary", "direct")` untouched (`config.py:392-393`). Asserted
+three ways: at the resolver (`test_consumer_compiler.py:755-777`), inside the
+invariant test (`test_boundary_is_config_only.py:241-251`), and end to end
+through two `wfc plan` runs whose `execution envelope digest` lines must match
+(`test_frontdoor_init_plan.py:955-967`).
+
+|5 -- the invariant test
+|`tests/unit/test_boundary_is_config_only.py`, 296 lines, four sections: the
+real argparse parser of six launch commands carries no boundary option and no
+`{bubblewrap, direct}` choice set, with a guard that the capture saw the real
+parser (`:106-115`); `wfc init` is the one command that declares it, with its
+choices and default (`:118-123`); an AST sweep of every `frontdoor/*.py`
+`add_argument` confirms `init.py` is the only declarer (`:140-145`); seven
+environment names across three Config states do not move the resolution
+(`:159-165`) and the `WFC_BOUNDARY_*` name set is pinned exactly (`:168-174`);
+the execution flags, the default and phase bindings, the Consumer Request
+grammar (top level and nested) and an envelope phase binding are all closed to
+it (`:180-235`). *This is decision 2 made machine-checked, and it is the most
+durable part of the Work Item, as the plan predicted.*
+
+|6 -- nothing security-relevant changed
+|No file under the plan's "deliberately unchanged" list is touched:
+`execution_boundary.py`, `execution_launcher.py`, both adapters, `operator.py`,
+`model.py`, `serialization.py` and `commissioning.py` do not appear in
+`git show --stat 76ee9e47`. `render_effective_execution_lines` is unchanged
+(the only hunk in its vicinity is the import reflow at `lifecycle.py:108-110`),
+so the output `test_api_access.py:153` pins is untouched.
+`test_launch_golden_baseline.py` and `tests/architecture/test_product_invariants.py`
+are not in the changed-path set, and the trusted `test` evidence passed at
+exit 0.
+|===
+
+=== The maintainer decisions beyond the criteria
+
+*Decision 2 -- no override path.* Confirmed by the invariant test above and by
+reading: `boundary` occurs as an `add_argument` string only in `init.py`, and
+the only boundary environment names configure an already selected mode
+(`operator.py:2146-2170`), with each unmet `bubblewrap` prerequisite a named
+`OperatorPreflightError` (`:2217-2275`) -- so the manual's "never a silent
+fallback to `direct`" is supported by the source, not asserted. I did *not*
+exhaustively audit direct `operator.py` invocation outside the Front Door; the
+plan records that as `[H]` (`qw4-execution-boundary-setting.adoc:89-98`) and
+the package review let it stand as a hypothesis. It is unchanged by this
+candidate and outside its scope.
+
+*Decision 4 -- no schema obligation.* Confirmed: `_check_schema_version` and
+`CONSUMER_CONFIG_SCHEMA_VERSION` are untouched, and no new refusal for an
+absent key exists. E3 was not taken.
+
+*Decision 5 -- documentation and skill.* All six required content points are
+present, in each of the required places, and I checked the two load-bearing
+technical claims against the source rather than accepting them:
+
+* *`bubblewrap` is the recommended normal operation* --
+  `02_boundaries.adoc:71-85`, `01_preparation.adoc:700-703`,
+  `01_quickstart.adoc:96-105`, `setup.md:160-163`, `SKILL.md:156`.
+* *`direct` is chiefly a debugging option or a deliberately chosen setting for
+  a justified special case* -- `02_boundaries.adoc:87-99`,
+  `01_preparation.adoc:758-761`, `setup.md:166-168`, `commission.md:240-243`.
+* *A dedicated VM reduces certain risks but does not replace project-specific
+  isolation* -- `02_boundaries.adoc:107-112`, `01_preparation.adoc:762-764`,
+  `01_quickstart.adoc:106-108`, `setup.md:172-173`.
+* *`direct` is not equivalent to the native provider sandbox, because WFC may
+  for functional reasons configure individual provider-side restrictions
+  differently* -- `02_boundaries.adoc:101-106`, `01_quickstart.adoc:101-105`,
+  `setup.md:169-172`, `commission.md:240-242`. Supported: the Claude adapter
+  composes the provider's own `sandbox` settings per invocation
+  (`claude_adapter.py:609-612`) and keeps that sandbox on in both modes
+  (`:738-739`).
+* *The WFC-side isolation is an essential part of the intended protections* --
+  `02_boundaries.adoc:76-78`, `01_preparation.adoc:760-761`,
+  `setup.md:163-164`.
+* *An agent can explain the choice to a human* -- the skill text is asserted
+  phrase by phrase, including "never switch to it to get past a refusal" and
+  "report an unwanted `direct`, never edit the config"
+  (`test_agent_skill_content.py:1140-1166`).
+
+The manual's `bubblewrap` paragraph claims no more than the product does: it
+names the filesystem dimension only, makes no network claim, and points at the
+existing guarantee table rather than restating it
+(`02_boundaries.adoc:71-85`, `:114-118`). The quickstart's beta-limitation entry was
+rewritten from "opt-in and not preventive-isolation-qualified" to drop only
+the opt-in half, leaving the qualification caveat intact
+(`01_quickstart.adoc:634-643`). I found no invented guarantee.
+
+*Decision 6 -- WFC's own configuration.* `.wfc/config.yaml` is not in the
+candidate's changed-path set, and `ch03_running/01_preparation.adoc:912` still
+describes WFC's self-development as running under `boundary: direct`. What the
+switch would require is recorded as information in four places
+(`02_boundaries.adoc:119-131`, `01_preparation.adoc:768-773`,
+`release_notes.adoc:743-752`, `_open.adoc:703-707`), each naming both the
+qualification of `bubblewrap` on the self-development topology and the
+interaction with running Commissions that pin their boundary at authorization.
+No action is proposed.
+
+=== The widened scope
+
+All three widenings of the first escalation and the nine files of the second
+are handled, and I checked each diff hunk for an assertion change:
+
+* *`wfc run`* calls `render_boundary_lines(envelope, compiled)` in `_authorize`
+  before the effective-execution lines, exactly as the task directs
+  (`lifecycle.py:469-473`).
+* *Setup-only changes.* Seven files and the demo kit gained
+  `--boundary direct` on their `wfc init` call; the four that used to append
+  `boundary: bubblewrap` to an init-written Config -- which would now be a
+  duplicate key -- either pass `--boundary bubblewrap`
+  (`test_git_read_integration.py:322-324`,
+  `test_frontdoor_init_plan.py:775-780`) or `str.replace` the written line
+  (`test_lifecycle_controller.py:433-436`,
+  `test_context_view_lifecycle.py:35-39`). The nine files of the second
+  widening gained the flag on 14 `wfc init` calls. *No assertion about grants,
+  mounts, preflight, pins or resolution is weakened, relaxed or deleted
+  anywhere in the diff*; the only non-setup test edits are the new tests
+  themselves.
+* *The word budget.* `QW4_SKILL_ALLOWANCE = 19` and
+  `QW4_TOTAL_ALLOWANCE = 254` are named with a twelve-line reason stating what
+  each file spends it on, and the two `REFERENCE_LINE_LIMITS` raises
+  (`setup.md` 308->327, `commission.md` 293->296) carry their own reason
+  (`test_agent_skill_content.py:128-140`, `:856-871`). The ceiling mechanism
+  is unchanged -- both ceilings are still summed and asserted
+  (`:1170-1192`). The task cited the predecessor's estimate of 250 total; the
+  committed 254 is the measured size, which is the right number to name.
+* *Nothing further.* The trusted `test` evidence passed, so no additional test
+  fails for the bubblewrap-default reason; no further widening is needed and
+  none was taken. `tests/integration/test_consumer_demo_kit.py` is in scope and
+  correctly needed no change: it drives the kit, which now passes the flag
+  (`make_workspace.py:201-213`). I also checked
+  `scripts/wfc_release_q1.py::bind_execution`, which rewrites an init-written
+  Config: it keys off the single `default_execution: {}` line and verifies the
+  result by `safe_load` equality against the parsed original, so the new key
+  passes through untouched (`:832-862`).
+
+=== Simplicity and maintainability
+
+The change is the minimal shape the plan recommended: one string carried
+beside the envelope rather than a restructured parse, one new renderer, no new
+state, no new persistence, no new refusal. `boundary_source` is a plain
+`str` on two dataclasses and is documented at both sites as never entering the
+envelope text. The renderer reuses the profile-reading idiom already used
+three times in the same module. I looked for a materially simpler alternative
+that keeps the same guarantees and did not find one: dropping
+`boundary_source` would lose the absent-key distinction that decision 3
+requires, and deriving it at render time would mean re-reading the Config
+behind the envelope. Nothing here adds a lasting failure state.
+
+=== Non-blocking observations
+
+O1 -- the inert-capability naming is now stated twice::
+Under `direct`, `render_boundary_lines` prints `inert under direct: git_read
+...` and `inert under direct: mcp_services ...` (`plan.py:662-673`) while the
+pre-existing per-phase lines still print `git_read: declared, inactive under
+direct` (`:744`) and the matching service state (`:808`). This is the
+duplication the package review's O1 predicted, and the Worker recorded it as an
+open uncertainty. It is *not* a defect: maintainer decision 3 names `git_read`
+explicitly and asks for a Config-level naming, which no existing line gave, and
+`context_view` had no line at all. The cost is two redundant lines in one
+output. Recommendation for a later Work Item, not for this one: if the
+per-phase lines are ever reworked, fold the Config-level naming into them.
+
+O2 -- an unreachable fallback in the renderer::
+`source = envelope.boundary_source or "unknown"` (`plan.py:641`) cannot produce
+`"unknown"` for any current caller: both `render_commission_preview_lines` and
+`_authorize` receive an envelope from `resolve_execution`, which always sets
+the field (`config.py:638-641`). The `None` default exists for an envelope read
+back from pinned bytes, which no caller renders. Harmless, one line, and the
+docstring explains it; worth deleting only if a future change makes the field
+non-optional.
+
+O3 -- three documentation statements outside this Work Item's scope now read as stale::
+`[M]` `ch10_level1_orchestration/01_operating_pattern.adoc:194` still says "the
+default is `direct`" and `ch07_diagnostics/02_failure_modes.adoc:595` still
+says "A Run with the default `boundary: direct`"; after decision 1 the
+initializer default is `bubblewrap` and only a Config *without* the key means
+`direct`. Separately,
+`ch03_running/03_development_execution.adoc:130` calls a dedicated development
+VM "a legitimate model" under `direct`, which sits in mild tension with
+decision 5's wording that a VM does not replace the project-specific
+isolation. None of the three files is in the Commission's file-exact scope, and
+the Worker correctly reported them instead of editing them, which is what
+`docs/backlog/README.adoc` requires. *Recommendation: one small follow-up
+documentation Work Item covering exactly these three lines.* I judge this
+non-blocking because decision 5 enumerates the files that must carry the
+explanation and all of them do; no acceptance criterion is violated.
+
+O4 -- the first-run example's captured output is annotated, not recaptured::
+`02_first_run_example.adoc:306-325` adds the boundary lines as a separate
+block and says plainly that the captured transcript above predates the change
+and that the new lines were composed from the source and read, not re-run. That
+is the honest handling and matches the chapter's own provenance discipline
+(`05_tutorial_context_view.adoc:656-667` does the same for the two commands it
+did not re-run live). Recorded so a later live rehearsal knows to recapture.
+
+O5 -- one overlong line in `SKILL.md`::
+`SKILL.md:157` runs to about 135 characters against the file's roughly
+90-character wrap, because the insertion at `:156` pushed the rest of the
+sentence onto one line. Cosmetic only -- `lint` and the skill's own size and
+drift guards pass, and the word count is what the budget measures -- but a
+reflow would cost nothing the next time that file is touched. The two
+reference files are wrapped cleanly; this is the one place it slipped.
+
+O6 -- the Worker's uncertainty (a) is resolved in its favour::
+The projected Commission manifest *must* change when the Config changes,
+because it pins the Config's digest (`commissioning.py:567`, `:573`). Acceptance
+criterion 4 speaks of the execution envelope, which is byte-identical and
+digest-identical, and that is what the tests assert. The narrowed filter in
+`test_the_projected_commission_does_not_depend_on_the_boundary` is a
+correction, not a relaxation.
+
+O7 -- the residual non-Front-Door hypothesis is unchanged and unaudited::
+The plan's `[H]` about a hand-authored format-1 envelope read by the engine
+outside the Front Door (`model.py:382-387`,
+`serialization.py:1503-1509`) was not audited by the Worker and is not audited
+here. It is untouched by this candidate, is a deliberate engine-level entry
+rather than an accidental override, and the invariant test pins the Front Door
+surface it concerns. It stays a hypothesis for a later Work Item.
+
+=== Scope, authority and hygiene
+
+`[M]` I matched each of the candidate's 39 changed paths against the
+Commission's 38-entry scope list (`.wfc/governance/wfc-qw4-003/request.yaml`)
+by hand: every one is covered, the five touched quickstart files by the single
+directory entry `docs/operator_manual/ch09_consumer_quickstart` and every other
+path by its own file-exact entry. Three scope entries were not used, correctly:
+`tests/integration/test_consumer_demo_kit.py` needs no change, and the two
+review-artifact paths belong to the review phases. Nothing under `src/` outside
+`frontdoor/{config,init,lifecycle,plan}.py` and the three skill files is
+touched. No commit ID, acceptance or closure is
+invented anywhere in the candidate: `_open.adoc:697-700` and the release-notes
+heading both say "not integrated in `main`", "not released" and that
+independent acceptance is outstanding. No secret and no absolute
+home-directory path appears in the diff. The working tree carries no untracked
+file of the Work Item's making -- the untracked entries are the session's own
+dotfiles, and the ignored `.pytest_cache/`/`.ruff_cache/`/`__pycache__`
+directories are artefacts of the Coordinator's evidence runs, not the agent's,
+which had neither tool.

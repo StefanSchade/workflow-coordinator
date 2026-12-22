@@ -61,8 +61,8 @@ codex -c "shell_environment_policy.set.PATH=\"$PATH\""
   workspace-write, a possible human-authorized remedy is to start that session
   with `codex -c 'sandbox_workspace_write.network_access=true'`. No blanket release.
 * `boundary: bubblewrap` protects the Level-0 providers only where enabled
-  (the default is `direct`) and effective, never against the Level-1
-  operator's own actions.
+  (`wfc init` writes it; for a config without the key the default is `direct`)
+  and effective, never against the Level-1 operator's own actions.
 
 ## Bubblewrap readiness
 
@@ -153,7 +153,26 @@ the Evidence repository, a separate, remote-less Git repository.
 scope may touch; a root-level file is listed individually, never implied by a
 sibling directory. The config then needs one `default_execution` binding and a
 commit -- the maintainer's own file, never edited on your own
-initiative. Its optional `hop_timeout_seconds` key is the default per-Hop CAP,
+initiative.
+
+The execution boundary is one more such decision. `wfc init --boundary
+{bubblewrap,direct}` (default `bubblewrap`) writes it explicitly; only the committed
+config changes it -- no launch flag, environment variable, Commission or Hop selects
+or overrides it. `bubblewrap` is the recommended normal operation: WFC's own isolation
+of each Hop is an essential part of the intended protections. `direct` is chiefly a
+debugging option or a deliberately chosen setting for a justified special case: ask
+before choosing it, never switch to it to get past a refusal. Under `direct` WFC
+builds no isolation and does not verify the provider's, so it is not equivalent to
+the native provider sandbox: WFC may, for functional reasons, configure individual
+provider-side sandbox restrictions differently from an ordinary native provider call.
+A dedicated VM reduces certain risks but does not replace the project-specific
+isolation. A config without the key means `direct`: `wfc plan` and `wfc run` print
+the effective mode with its source (`[config:boundary]` or `[wfc:default]`, the
+latter with a warning) and name the declared capabilities inert under `direct`
+(`git_read`, `mcp_services`, a Commission's `context_view`, which is also refused).
+Report that, never fix it unasked.
+
+The config's optional `hop_timeout_seconds` key is the default per-Hop CAP,
 only to end a genuinely hung provider invocation; `wfc run
 --hop-timeout-seconds` overrides it once; absent both: 14400 seconds (4 hours).
 

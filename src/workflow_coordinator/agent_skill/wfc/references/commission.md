@@ -237,7 +237,10 @@ grant, and read-only development resources come only from the committed
 `development_environment` (`setup.md`). Under `bubblewrap` a Hop's writable
 paths are derived from its authorized scope alone (besides its fresh
 per-invocation areas outside the repository); under `direct` nothing is
-confined and the post-Hop scope check is what holds the work inside it.
+confined and the post-Hop scope check is what holds the work inside it. `direct`
+is chiefly a debugging option or a deliberate special case, not the native
+provider sandbox: read the boundary lines of `wfc plan` (mode and source) before
+launching, and report an unwanted `direct`, never edit the config.
 
 For a first setup, or after a material boundary or toolchain change,
 *consider proposing* -- a recommendation, never an admission step -- one

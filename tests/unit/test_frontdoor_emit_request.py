@@ -39,7 +39,7 @@ def repository(tmp_path: Path) -> Path:
     (repo / "src/app.txt").write_text("hello\n", encoding="utf-8")
     git(repo, "add", ".")
     git(repo, "commit", "-q", "-m", "chore: seed disposable non-Python consumer repository")
-    _run(["init", "--repository", str(repo), "--scope-ceiling", "src"])
+    _run(["init", "--repository", str(repo), "--scope-ceiling", "src", "--boundary", "direct"])
     git(repo, "add", ".")
     git(repo, "commit", "-q", "-m", "chore: commit Consumer Config")
     return repo
