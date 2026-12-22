@@ -1,0 +1,310 @@
+= QW3 -- The durable-artifact check under a semantic escalation
+
+Authority:: *informative; non-authorizing.* The brief says "investigate and
+correct"; this document establishes the finding and plans the correction.
+The correction needs its own Commission.
+Labels and evidence handles:: see link:README.adoc#labels[the label
+contract] and link:README.adoc#evidence[the evidence base]. Source
+citations are `file:line` at base `0c4b67ea`.
+
+== Finding: an unsatisfiable rule, with both horns evidenced
+
+`[V]` For a phase with `durable_artifact: required`, a result whose
+disposition carries `requires_human`, an `escalation` or `scope_changed`
+cannot be admitted at all. Both choices are refused.
+
+*Horn 1 -- omit the CommitIntent, as the prompt demands.* The Hop prompt
+states, verbatim: `durable_artifact_obligation=For a route-eligible
+completing disposition, create or update the declared durable artifact
+path(s) (...) and supply a CommitIntent naming them; blocked, failed,
+requires_human, escalation, and scope_changed dispositions must not supply
+one.` (`operator.py:2906-2920`, both the advisory and the gate variant).
+But `_durable_artifact_anomalies` (`vertical.py:278-295`) returns early
+*only* when `phase.durable_artifact.value != "required"` or
+`result.outcome.value not in {"completed", "changes_required"}`; it never
+examines the three dispositions. With `commit_intent is None` it returns
+`DURABLE_ARTIFACT_ANOMALY_NO_COMMIT_INTENT` (`reducer.py:71`), which becomes
+`mechanical_preemption:required durable artifact has no CommitIntent`
+(`reducer.py:2102`).
+
+*Horn 2 -- supply it.* `permitted_intent` (`vertical.py:557-568`) is false
+when `requires_human`, when `escalation is not None` or when
+`scope_changed`, so the result is refused `commit intent is not permitted
+for this result disposition` (`vertical.py:594`).
+
+`[V]` The anomaly is a *mechanical* fact, and `reducer.py:2078-2102` selects
+the controlling mechanical stop *before* the `human_authority` stop
+(`:2103-2109`) and before the `scope_changed` stop (`:2118`). The legitimate
+semantic stop is therefore preempted by a condition the agent was
+instructed to create.
+
+`[M]` *Horn 1 measured -- `RW1-H002`*, the escalated Broad Review
+(`claude-fable-5-2`, 40,164 output tokens, 49 turns), recomputed from the
+staged Run archive:
+
+* `hop-journal.jsonl` record 7: `requires_human: true`,
+  `escalation.kind: "prerequisite"`, `commit_intent: null`,
+  `requested_route: "correction"`, *three findings, each `blocking: true`,
+  `proposed_state: "open"`*, and the reviewer's own note -- "No review
+  artifact was written and the worktree is unchanged by this Hop, because an
+  escalated disposition must not supply a CommitIntent". The agent followed
+  the prompt exactly.
+* record 8: `anomalies: ["required durable artifact has no CommitIntent"]`,
+  `commit_attempted: false`, `trusted_commit_error: null`,
+  `actual_commits: []`.
+* `run.json`: `status: "awaiting_human"`, `stop_reason:
+  "mechanical_preemption:required durable artifact has no CommitIntent"`,
+  `semantic_stop` *present* with the reviewer's prerequisite question, and
+  **`findings: []`**.
+
+`[M]` *Horn 2 measured -- `FL-338`*: a Worker combined a `scope` escalation
+with a CommitIntent for its full candidate; the Run stopped
+`mechanical_preemption: ... trusted_commit: commit intent is not permitted
+for this result disposition`, the whole 24-file candidate stayed
+uncommitted, was salvaged to a local branch, and a successor Commission with
+the same scope, program and Hop budget re-derived and re-reviewed it (5
+Hops, about two hours). `KS-I10` (`ks-w11-001`) is the same horn: 152,876
+output tokens, outcome `blocked`.
+
+== Two distinct defects, not one
+
+. *The contradiction* (above), covering `requires_human`, `escalation` *and*
+  `scope_changed`. The brief names the first two; `[V]` the third follows
+  from the same two code sites and is preempted identically.
+. *The lost Findings.* `[M]` `run.json` records `findings: []` while the
+  reviewer returned three blocking Findings. `[V]` The cause is ordering,
+  not loss: the Finding delta is validated and applied only at
+  `reducer.py:2187`, after the mechanical-error loop returns. `[M]` The data
+  survives in `hop-journal.jsonl`'s `accepted_result.canonical` -- I read all
+  three from there -- so this is a *projection* defect. Uncorrected, an
+  operator reading `wfc status` sees "findings none open" after a review
+  that found three blockers.
+
+== Are other observed incidents the same class?
+
+`[M]` The anomaly string is produced by at least four distinguishable
+situations, and nothing in it or in the stop reason tells them apart --
+which is itself part of the finding.
+
+[cols="1,3,2,1",options="header"]
+|===
+|Class |Situation |Evidence |Same as QW3?
+
+|*A* |Intent *forbidden* by the admission rule; the agent complied and
+omitted it |`RW1-H002` `[M]` |*Yes -- this is QW3*
+
+|*B* |Intent *permitted*; the agent supplied none
+|`ks-f3a-001` H011 `[H]`; `FL-584` (`wfc-structured-commit-002`) `[M]`
+|*No* -- agent omission
+
+|*C* |Agent *could not write* the artifact (file-granular write grant,
+`EROFS` on the atomic-replace sibling), then escalated as well
+|`BUG-WFC-BOUNDARY-REVIEW-ARTIFACT-AND-NESTED-CLAUDE:44` `[V]`
+|*Partly* -- the escalation is class A; the root cause is a boundary mount
+defect, recorded as corrected and released in `0.1.0b2`
+
+|*D* |Agent *claimed* to write it; the file did not exist at the trusted
+commit |`BUG-WFC-CLAUDE-REVIEWER-NEW-ARTIFACT-DIRECTORY` (cold storage) `[V]`
+|*No* -- different anomaly (`required durable artifact was not changed in
+the trusted commit`), closed by maintainer decision MD-05 of 2026-12-14 and
+live-requalified 10/10
+|===
+
+*Class B's determination is a hypothesis.* `[M]` `ks-f3a-001` H011 is
+`phase: focused_review`, `outcome: completed`,
+`fate: work_done_no_commit_recorded`, `n_commits: 0`, hop stop reason the
+anomaly, after 11 Hops and 639,052 output tokens, F009 left `open`. `[V]` A
+`completed` disposition without the three flags satisfies
+`permitted_intent`, so the intent *was* admissible -- hence class B. `[H]`
+But the staged tables carry no per-Hop `requires_human` or `escalation`
+flag, so a `completed` result that *also* set `requires_human` would be
+indistinguishable and would make H011 class A; settling it needs the
+archived structured result of `RUN-d3c85396a6284cbea786e7961483a66e` H011,
+which is not staged. *The planned correction is right either way*, and class
+B must keep stopping.
+
+*Operational note for the current Run `[V]`.* The Commission that produced
+this package instructs its Broad Reviewer to write its review artifact with
+a CommitIntent "also when it raises blocking Findings", and to escalate only
+for a genuine maintainer decision. Under the present rule both instructions
+cannot be honoured if the reviewer escalates: this Commission's own reviewer
+is exposed to class A. See link:README.adoc#decisions[D3].
+
+== Delimitation from existing capability
+
+* `[V]` *The regular check stays:* the other four anomalies
+  (`reducer.py:70-82`) and class B are untouched.
+* `[V]` *Partial mitigation exists and is not enough.* The reducer already
+  captures the semantic observation before choosing the mechanical stop,
+  "so a semantic stop captured above cannot hide the dirty/evidence/policy
+  condition which preempted it" (`reducer.py:2088-2090`) -- `[M]` hence
+  `run.json`'s `semantic_stop`. The *inverse*, a rule-forced mechanical
+  condition hiding the semantic stop in the headline, is uncovered.
+* `[V]` *Narrower than `BUG-WFC-PHASE-COMPLETION-CONTRACT-OPAQUENESS`*
+  (open, documentation-only, 2026-10-05), which frames the class as contract
+  *opaqueness*. QW3 is not opacity but a contradiction between two code
+  sites, and it is correctable; that record stays open and should
+  cross-link QW3's.
+* `[V]` *Not `BUG-WFC-SELF-DEVELOPMENT-GATE-FINDING-AUTHORITY`*, a
+  Commission-authoring mismatch, not an engine defect.
+
+== Implementation decision
+
+*Recommended: C1 plus C2.*
+
+*C1 -- the anomaly yields to a disposition that forbids the intent `[P]`.*
+`_durable_artifact_anomalies` returns `()` when `result.requires_human or
+result.escalation is not None or result.scope_changed`. The Run then stops
+with its own correct reason -- `mechanical_preemption:human_authority[:kind]`
+or `mechanical_preemption:scope_changed` -- carrying the `semantic_stop` it
+already builds. One predicate in one place, and it makes the two code sites
+agree by construction: the set the anomaly skips is exactly the set
+`permitted_intent` refuses for disposition reasons.
+
+*C2 -- project the returned Findings as observation `[P]`.* Record the
+result's proposed Findings on the stopped Run the same observation-only way
+`semantic_stop` is recorded -- a `proposed_findings` field with invariant,
+blocking flag and evidence references, explicitly *not* ledger state, no
+`finding_id` allocated, no disposition authority exercised -- and show them
+in `wfc status` and the operator report.
+
+*Alternatives considered.*
+
+. *Permit a CommitIntent restricted to the durable artifact under an
+  escalation* (an escalation analogue of `review_artifact_commit`,
+  `vertical.py:558`). Solves both defects at once and would have let
+  `RW1-H002` deliver its review. *But* it changes a stated authority rule:
+  an escalated disposition currently mutates no Git. `[P]` That is a
+  *semantic-authority decision for the maintainer*
+  (link:README.adoc#decisions[D3]), not a quick win. If taken, C1 is still
+  needed for `scope_changed` and for class C.
+. *Apply the Finding delta before the mechanical stop.* Rejected: Finding
+  disposition is route- and authority-bound; applying a delta on a Hop whose
+  route is not applied would create ledger state from a result the
+  Coordinator did not admit.
+. *Only improve the diagnostic text.* Rejected: the brief asks for the
+  contradiction to be removed, and horn 2 is unaffected by better text.
+
+== Implementation-ready scope
+
+File-exact for Python.
+
+*Source.* `src/workflow_coordinator/vertical.py` (C1's predicate in
+`_durable_artifact_anomalies`, plus the comment stating why the skipped set
+equals `permitted_intent`'s disposition refusals);
+`src/workflow_coordinator/reducer.py` (C2's field and its stop-path wiring);
+`src/workflow_coordinator/model.py` (the observation value);
+`src/workflow_coordinator/serialization.py` (its Run round-trip, omitted
+when empty so existing Run bytes are unchanged);
+`src/workflow_coordinator/persistence.py` (only if the Run document's schema
+touches it -- read before changing);
+`src/workflow_coordinator/frontdoor/report.py` (the operator rendering; note
+its existing `mechanical_preemption:` handling at `:37`, `:49`, `:121`,
+`:295`). `src/workflow_coordinator/operator.py:2906-2920` stays *unchanged*
+under C1, because C1 makes the prompt's rule true; it changes only if the
+maintainer takes alternative 1.
+
+*Tests that pin current behaviour.*
+`tests/unit/test_slice3_vertical.py`
+(`test_durable_artifact_required_charges_post_acceptance_failure`, `:1004`,
+assertion `:1021` -- class B, *must keep passing unchanged*);
+`tests/unit/test_slice5b.py` (`:702`/`:749`;
+`test_changes_required_commit_is_limited_to_declared_review_artifact` `:725`;
+`test_reconstructed_context_projects_required_artifact_obligation` `:805`,
+the prompt line; `test_direct_agent_commit_cannot_satisfy_required_artifact`
+`:1129`/`:1147`;
+`test_commitintent_named_artifact_must_be_changed_in_trusted_commit` `:1151`;
+`test_commitintent_deletion_cannot_satisfy_required_artifact` `:1191`);
+`tests/unit/test_hop_completion_reducer.py`;
+`tests/unit/test_recovery_routing_reducer.py`;
+`tests/unit/test_mechanical_recovery_lifecycle.py` (`:39` uses this exact
+stop reason as its fixture -- confirm it still reaches it; class B does);
+`tests/unit/test_report.py` (`:134`, `:165`);
+`tests/unit/test_serialization.py`; `tests/fixtures/bp4/fake_engine.py`
+(`:242`); `tests/unit/test_slice4b_git_authority.py` (horn 2's refusal);
+`tests/architecture/test_product_invariants.py`.
+
+*New tests.* `tests/unit/test_durable_artifact_semantic_stop.py`: for each of
+`requires_human`, `escalation` and `scope_changed`, in a
+`durable_artifact: required` phase with `outcome` `completed` and
+`changes_required`, assert the stop reason is the semantic or scope one, the
+`semantic_stop` is set, `proposed_findings` carries the returned Findings as
+observation, the ledger `findings` is unchanged, and `anomalies` does *not*
+contain the durable-artifact string -- plus one regression test that class B
+(the same shape without any of the three flags) still stops with the anomaly.
+
+*Documentation.*
+`docs/semantic_model/ch01_current_semantics/01_vocabulary.adoc`,
+`docs/technical_model/ch02_current_mechanics/03_reduction_git_evidence.adoc`,
+`docs/operator_manual/ch06_recovery/01_outcomes.adoc`,
+`docs/operator_manual/ch07_diagnostics/02_failure_modes.adoc` (the stop, and
+`:74-78`'s horn-2 entry),
+`src/workflow_coordinator/agent_skill/wfc/references/stops-and-evidence.md`,
+`docs/backlog/BUG-WFC-PHASE-COMPLETION-CONTRACT-OPAQUENESS.adoc`
+(cross-link), `docs/backlog/_open.adoc`, and a new controlling record
+`docs/backlog/BUG-WFC-DURABLE-ARTIFACT-SEMANTIC-STOP-CONTRADICTION.adoc`.
+
+== Acceptance criteria `[P]`
+
+. A `durable_artifact: required` phase returning `completed` or
+  `changes_required` with `requires_human: true`, with an `escalation`, or
+  with `scope_changed: true`, and no CommitIntent, stops with
+  `mechanical_preemption:human_authority[:kind]` or
+  `mechanical_preemption:scope_changed`, and `anomalies` contains no
+  durable-artifact string.
+. The same result's `semantic_stop` is set, and its question is the agent's,
+  as today.
+. The Findings the result returned appear on the stopped Run as observation,
+  with their blocking flags, while the authoritative `findings` ledger is
+  byte-identical to what it was before the Hop and no `finding_id` is
+  allocated.
+. `wfc status` and the operator report for such a stop show the semantic
+  question *and* the proposed blocking Findings; neither reads "findings none
+  open".
+. Class B still stops:
+  `test_durable_artifact_required_charges_post_acceptance_failure` passes
+  unchanged, and a `completed` result with no CommitIntent and none of the
+  three flags still produces the anomaly.
+. Horn 2 is unchanged: supplying a CommitIntent with an escalation is still
+  refused `commit intent is not permitted for this result disposition`
+  (unless the maintainer takes alternative 1).
+. The other four durable-artifact anomalies are unchanged, and no evidence,
+  scope or trusted-commit check is weakened.
+. A Run document without proposed Findings serializes byte-identically to
+  today.
+
+== Test and qualification strategy
+
+*Offline-testable: all of it.* The reducer and `vertical` are the
+deterministic core; `test_slice3_vertical.py` and `test_slice5b.py` already
+drive these paths with fake adapters, and
+`tests/integration/test_robust_v2_e2e_fake_provider.py` covers the
+end-to-end shape. *No live provider is needed for any criterion.*
+*Reproduction first `[P]`:* write the failing test for `RW1-H002` -- gate
+review, durable required, escalation, three blocking Findings, no intent --
+*before* the change; it must fail at base `0c4b67ea` with the anomaly stop,
+and the staged journal record 7 is the fixture's source of truth.
+*Must stay unchanged:* the durable-artifact, Finding-authority,
+trusted-commit-authority and recovery-classification suites.
+
+== Dependencies, effort, risk
+
+*Dependencies.* None. QW3 is the only one of the five that fixes an
+*unsatisfiable rule* rather than adding a capability, which is why
+link:implementation-order.adoc[the order] puts it *first*.
+
+*Effort and regression risk* (reasons in
+link:implementation-order.adoc#effort[the cross-item table]): C1 *small /
+low*; C2 *small-to-medium / low-to-medium*, in serialization byte-equality.
+C1's one real hazard is a *recovery* path keyed on the old stop reason --
+`[V]` `test_mechanical_recovery_lifecycle.py:39` uses it as its fixture and
+`reducer.py:2095-2102` distinguishes recoverable repository anomalies, so
+the new test must confirm that the *semantic* stop's recovery
+classification is the pre-existing one (`wfc resume` refuses an open
+semantic stop).
+
+*Sizing against the brief.* Slightly *larger*: `scope_changed` belongs to
+the same defect, and the "findings none open" symptom needs C2 as a separate
+change. *Smaller* in that no redesign is needed -- one predicate makes the
+existing prompt rule true. *Keep C1 and C2 in one Commission:* C1 alone
+leaves the misreport, C2 alone has nothing to report.

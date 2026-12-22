@@ -1,0 +1,258 @@
+= QW1 -- Deterministic resource preflight before a billable provider call
+
+Authority:: *informative; non-authorizing.* Authorizes no Commission and
+changes no product file.
+Labels and evidence handles:: see link:README.adoc#labels[the label
+contract] and link:README.adoc#evidence[the evidence base]. Source
+citations are `file:line` at base `0c4b67ea`.
+
+== Finding
+
+A Hop can be dispatched, and billed, when an input the task names is *not
+reachable by that Hop's tools*. The host-side half of the check exists and
+is thorough; the *view* half does not exist at all.
+
+`[M]` *`RW1-H001/H002`.* The Worker (`claude-opus-5`, 138,339 output
+tokens, 166 turns) produced the whole planning package without the forensic
+export the task named as its primary empirical input; the Broad Review
+(`claude-fable-5-2`, 40,164 output tokens) reproduced the unreachability and
+escalated `prerequisite`. The export was named in task prose only, and the
+Commission manifest declared no resource for it. Both Hops were paid in full.
+
+`[M]` *`KS-I04`* is the same class with a *declared* resource:
+`ks-b23-001` stopped after one Hop with
+`mechanical_preemption:human_authority:prerequisite`, 18,741 output tokens,
+no commit, `wfc resume` refused, because "the tool [is] confined to the
+working directory"; the successor embedded excerpts in the task and
+completed in 2 Hops. `KS-I02` is the toolchain variant.
+
+`[M]` *The two confinement layers, measured in this Hop.* A file-tool read
+outside the checkout is refused with "`--restricted` confines the file tools
+to the working directory"; the same path is not even visible to the shell.
+`[V]` Both are unconditional in the Claude adapter in *either* boundary
+mode: `--restricted` (`claude_adapter.py:469`) and
+`permissions.blockReadsOutsideWorkingDirectories: True` (`:627`). The
+sandbox's `allowRead` is repository + scratch + declared development
+resources (`:615`). *A declared resource outside the checkout is therefore
+reachable by the shell only, never by Read/Glob/Grep.*
+
+== Cause, classified
+
+Not a defect in any check. It is a gap between what is *declared* and what
+is *verified*, and the gap differs per mechanism. `[V]`
+
+[cols="2,2,1,1",options="header"]
+|===
+|Declaration |Presence checked |Tool reachability |Active under `direct`
+
+|`development_environment.resources`
+(`resource_plan.py:1145`, `:1503`)
+|Yes -- exists, canonical, not `/`/home/`~/.local`, no provider-config
+component, no overlap with view, repository, Run state, channel, credential,
+`TMPDIR`, work area or another resource
+(`execution_boundary.py:508`, `:535`; pre-dispatch in both modes,
+`operator.py:258`, `frontdoor/lifecycle.py:671`)
+|*No*
+|Yes (shell only)
+
+|`context_view` (`frontdoor/request.py:231`)
+|Yes -- `VIEW_PATH_ABSENT`, `VIEW_PATH_NOT_SUPPORTED` (`model.py:1795`)
+|n/a (it restricts)
+|*No* (`model.py:1770`)
+
+|`git_read` (`model.py:427`)
+|n/a
+|n/a
+|*No* -- inert, and only a display line (`frontdoor/plan.py:680`)
+
+|Task prose / `authority_source`
+|*No* -- free text, not parsed
+|No
+|--
+
+|Staged `build/wfc/<topic>/` (the interim pattern of
+`FTR-WFC-CROSS-REPOSITORY-READ-ACCESS`)
+|*No* -- undeclared, Git-ignored
+|n/a (in-checkout)
+|Yes
+|===
+
+`[V]` The owning document already concedes the missing half: "Whether the
+provider's tool policy lets the agent *execute* the declared commands is
+established only by real development flows, not by visibility"
+(`docs/operator_manual/ch03_running/01_preparation.adoc:933`). `[V]`
+`FTR-WFC-CROSS-REPOSITORY-READ-ACCESS` records the cost -- "a missing input
+costs a stopped Run and a successor (observed once, BP7 C1b)"; `RW1` is the
+second recorded occurrence.
+
+== Delimitation from existing capability
+
+* *No widening.* Nothing changes `allowRead`, `--restricted`, the boundary or
+  any write grant.
+* *Not `FTR-WFC-AUTONOMY-BASELINE-PREFLIGHT-RECOVERY`*, which owns the
+  baseline probe and test-input environment. `[M]` That is the *larger* cost
+  driver -- `false_start_baseline` is 7 of the 27 self-development incidents,
+  the largest class -- and no quick win here addresses it.
+* *Not `FTR-WFC-CROSS-REPOSITORY-READ-ACCESS`*, which is the capability to
+  *give* a Run a second repository. QW1 only makes an absent declared input
+  detectable before dispatch; staging stays the workaround.
+* *Not context sculpting:* `context_view` restricts a view; QW1 asserts
+  availability.
+* *Redundant in one part:* host presence for declared development resources
+  is already checked twice. QW1 adds no filesystem logic.
+
+== Implementation decision
+
+*Recommended: three separable elements, in this order.*
+
+*E1 -- `required_inputs`, one optional Consumer Request key `[P]`.* At most
+16 entries `{path, phases?, reason?}` naming literal, normalized,
+repository-relative paths each receiving phase must be able to read *with
+its file tools*; refused `refused_prelaunch` by name
+(`REQUIRED_INPUT_ABSENT`) at authorization and re-checked before each
+dispatch when absent, not a regular file or real directory, or outside the
+checkout. Precedent to copy, not invent: `required_service_availability`
+(GM-S4a, `frontdoor/request.py:252`, `commissioning.py:355`) -- a Commission
+may *require* within an existing authorization and may never create or widen
+one. Grammar from `context_view_path_shape` (`serialization.py:466`);
+presence from the same `path_facts` machinery as `VIEW_PATH_ABSENT`.
+Deliberately accepts a Git-ignored in-checkout path, so the staged-inputs
+pattern becomes declarable.
+
+*E2 -- render the effective read view per phase `[P]`.* In `wfc plan` and
+`wfc run`, one block per executing phase: the checkout root (file tools and
+shell), each declared development resource with its reachability class
+(`shell only` under `direct`, `view-bound` under `bubblewrap`), the
+`git_read` activation, the `context_view` state, each `required_inputs`
+path with its presence. All inputs already exist in
+`RunExecutionConfiguration`.
+
+*E3 -- refuse a declared-but-inert `git_read` `[P]`.* Under `direct`, a
+`git_read` declaration naming a phase becomes a named `refused_prelaunch`
+instead of a display line, unless the Consumer Config marks it
+`optional: true`.
+
+*Alternatives rejected.* (a) *Probe the provider's tool policy pre-dispatch*
+-- needs a provider call, the thing QW1 avoids; the rule is static and
+verifiable in the adapter, and E2's rendering is the single place to correct
+if a future adapter changes it `[H]`. (b) *Make declared resources
+file-tool-reachable under `direct`* -- that widens
+`blockReadsOutsideWorkingDirectories`: a trust-boundary decision, not a quick
+win. (c) *Put the declaration in the Consumer Config* -- required inputs are
+per-Commission facts; the Config *authorizes* resources, the Request
+*requires* them, and keeping that split is what makes E1 unable to widen
+authority.
+
+== Implementation-ready scope
+
+File-exact for Python (a directory grant over a package with bytecode has
+repeatedly stopped Runs; `[M]` 5 Commissions, see
+link:qw2-workspace-diagnostics.adoc#finding[QW2]).
+
+*Source, E1.* `src/workflow_coordinator/frontdoor/request.py` (the key and
+its parser), `src/workflow_coordinator/serialization.py` (entry parser,
+compiled per-phase form, Run/manifest round-trip),
+`src/workflow_coordinator/commissioning.py` (per-phase resolution, the
+executing-phase refusal), `src/workflow_coordinator/model.py` (refusal name,
+presence-fact reuse), `src/workflow_coordinator/frontdoor/lifecycle.py`
+(pre-launch refusal), `src/workflow_coordinator/operator.py` (per-dispatch
+re-check).
+*Source, E2.* `src/workflow_coordinator/frontdoor/plan.py`.
+*Source, E3.* `src/workflow_coordinator/frontdoor/config.py`,
+`src/workflow_coordinator/frontdoor/lifecycle.py`,
+`src/workflow_coordinator/frontdoor/plan.py`.
+
+*Tests that pin current behaviour.* `tests/unit/test_consumer_compiler.py`,
+`tests/unit/test_frontdoor_init_plan.py`,
+`tests/unit/test_frontdoor_emit_request.py`,
+`tests/unit/test_serialization.py`, `tests/unit/test_context_view.py`,
+`tests/unit/test_context_view_dispatch_frame.py`,
+`tests/unit/test_mcp_service_declaration.py` (the `required_` precedent),
+`tests/unit/test_execution_launcher.py`,
+`tests/unit/test_execution_boundary_dispatch_preflight.py`,
+`tests/unit/test_launch_golden_baseline.py`,
+`tests/architecture/test_product_invariants.py`,
+`tests/integration/test_context_view_dispatch.py`.
+
+*New tests.* `tests/unit/test_required_inputs.py` (grammar, per-phase
+resolution, refusal names, the no-widening refusal);
+`tests/integration/test_required_inputs_prelaunch.py` (absent path refused
+before any dispatch; present path launches; Git-ignored in-checkout path
+accepted).
+
+*Documentation.*
+`docs/operator_manual/ch02_commissioning/02_authoring.adoc` (the key),
+`docs/operator_manual/ch03_running/01_preparation.adoc` (the effective read
+view, replacing the conceded gap at `:933`),
+`docs/operator_manual/ch07_diagnostics/02_failure_modes.adoc` (the refusal
+names),
+`docs/technical_model/ch02_current_mechanics/01_programs_and_commissions.adoc`,
+`src/workflow_coordinator/agent_skill/wfc/references/stops-and-evidence.md`
+(`[V]` the Front Door docs-sync obligation applies,
+`docs/developer_guide/ch03_engineering_conventions.adoc#frontdoor-docs-sync`),
+`docs/backlog/FTR-WFC-CROSS-REPOSITORY-READ-ACCESS.adoc` (the second
+occurrence and E1's relation to the interim pattern),
+`docs/backlog/_open.adoc`, and a controlling record -- new, or a slice on
+that FTR; the maintainer chooses (link:README.adoc#decisions[D1]).
+
+== Acceptance criteria `[P]`
+
+. A Request declaring `required_inputs` with an absent path is refused
+  `refused_prelaunch` by name, before any Commission write and before any
+  provider process; the refusal names the path and the phase.
+. The same Request with the path present authorizes and launches with an
+  envelope byte-identical to one without the key.
+. A `required_inputs` path that is Git-ignored but present inside the
+  checkout is accepted; one outside the checkout is refused by name.
+. `required_inputs` naming a phase that is not an executing phase of the
+  program is refused at plan time, as `context_view` and `git_read.phases`
+  already are.
+. `wfc plan` prints, per executing phase, each readable root with its
+  reachability class, and is byte-identical to today for a Commission
+  declaring none of the mechanisms.
+. Under `direct`, a `git_read` declaration naming an executing phase is
+  refused by name unless marked optional.
+. No existing refusal, grant, `allowRead` entry or boundary behaviour
+  changes; `test_launch_golden_baseline.py` and
+  `tests/architecture/test_product_invariants.py` pass unchanged.
+
+== Test and qualification strategy
+
+*Offline-testable: all of E1 and E3, most of E2.* Grammar, compilation,
+refusal names, per-phase resolution and the pre-launch refusal need no
+provider; `[V]` `tests/unit/test_execution_binding_drift_reproduction.py`
+already shows how to drive `run_lifecycle` to the authorization callback and
+refuse there, before any dispatch.
+
+*Needs a live provider: nothing for correctness.* `[M]` This Hop's two
+measurements are the confirmation that the rendered reachability classes
+match what a Claude Hop observes, so a live Hop is a regression guard, not a
+precondition `[H]`.
+
+*Must stay unchanged:* every `context_view`, `git_read`,
+`development_environment` and boundary test; the launch golden baseline; the
+product-invariant architecture tests.
+
+== Dependencies, effort, risk
+
+*Dependencies.* None blocking; E2 gains from
+link:qw4-execution-boundary-setting.adoc[QW4] landing first (shared
+renderer). Recommended position: *last* of the five --
+link:implementation-order.adoc[the order] gives the reason.
+
+*Effort.* E1 *medium* -- six source files; the compile/serialize/Run
+round-trip is the bulk, mechanical per step but none of it one line.
+E2 *small* (one renderer over values already held). E3 *small*.
+
+*Regression risk.* E1 *low-to-medium*, concentrated in envelope and manifest
+byte-equality for Requests that do not use the key; the omit-when-absent
+pattern (`frontdoor/config.py:607`) is the model. E2 *low* (output only, but
+pinned). E3 *medium*: a silent inert declaration becomes a refusal, so a
+consumer config carrying `git_read` under `direct` stops launching -- `[M]`
+this repository declares none; the opt-out exists for consumers who do.
+
+*Sizing against the brief.* *Larger* in one respect: taking "the real
+execution environment" seriously needs E2, a rendering surface rather than a
+check. *Smaller* in another: the host-side existence check already exists
+and is thorough, so QW1 adds no filesystem logic. *Do not combine with QW2*
+-- different seam and different consumer.
