@@ -335,7 +335,9 @@ def test_mcp_bridge_imports_are_bounded_and_only_the_dispatch_half_reaches_it() 
         for node in ast.walk(tree):
             reached = _import_targets(path, node) & set(MCP_BRIDGE_MODULES)
             if reached:
-                reaching.setdefault(path.relative_to(PACKAGE_DIRECTORY).as_posix(), set()).update(reached)
+                reaching.setdefault(path.relative_to(PACKAGE_DIRECTORY).as_posix(), set()).update(
+                    reached
+                )
     assert set(reaching) == MCP_BRIDGE_CONSUMERS
     for consumer, reached in reaching.items():
         assert reached == {"workflow_coordinator.mcp_bridge"}, consumer
