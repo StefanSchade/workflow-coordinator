@@ -137,7 +137,7 @@ census for completed Runs (`broad_review` 34, `accept` 34, `correction` 4,
 |Median cache creation per Hop
 |142,481
 |115,155
-|111,617
+|109,851
 
 |Median turns per Hop
 |56
@@ -145,12 +145,35 @@ census for completed Runs (`broad_review` 34, `accept` 34, `correction` 4,
 |50
 |===
 
-*Reproduction of the prior analysis, second check.* The runway analysis's E3/E4
-for WFC's own 95 Hops -- 98.44% read, 1.54% creation, 0.011% fresh input, cache
-read exceeding creation by a factor of 63.7 -- is reproduced here to the digit.
+The runway analysis's E3/E4 for WFC's 95 Hops (98.44% / 1.54% / 0.011%, ratio
+63.7) are reproduced to the digit. *Combined, widest windows:* 257 Hops, context
+volume *2,521,474,692*, output *12,467,924*.
 
-*Combined, both consumers, widest windows:* 257 Hops, context volume
-*2,521,474,692*, output *12,467,924*.
+[[boundary-mode]]
+== Boundary mode actually in effect (bears on decision D6)
+
+[cols="2,3,3",options="header"]
+|===
+|Consumer |Mode |Source
+
+|WFC self-development
+|`direct` (all Hops)
+|`[V]` `.wfc/config.yaml` declares no `boundary`; `frontdoor/config.py` defaults
+to `direct`. `[M]` `provider-access.json` of both staged Run archives:
+`"boundary":"direct"` for all 18 Hops. The 95-Hop `hops.csv` has no boundary
+column, so those 95 Hops rest on the configuration alone.
+
+|Knowledge Service
+|`bubblewrap`: 158 of 162 Hops; `direct`: 4
+|`[V]` the staged report ("Boundary mode"; committed `boundary: bubblewrap`).
+`[M]` `hops.csv` column `boundary`. The four `direct` Hops are `ks-b1-001`
+H001-H004, the first attempt, recorded as incident I01 "direct instead of
+bubblewrap".
+|===
+
+Under `direct` only (D6), the measured history therefore holds *two* of the
+eight repair pairs of <<growth>>: `wfc-gms4b-001` H001-H002 and `ks-b1-001`
+H001-H002 (an incident, 721,025 context tokens, 0.049% of the 162-Hop volume).
 
 [[cache-ttl]]
 == Cache lifetime (the figure that bears on use case A)
@@ -166,7 +189,7 @@ Over all 18 Hops of the two staged Run archives
 
 *Reading.* Every token WFC cached in these Runs was written with the one-hour
 time to live and none with the five-minute one. `[M]` The measured limit waits
--- 69 minutes for the 5-hour subscription limit, 90.38 hours for the weekly one
+-- 69 minutes for the 5-hour subscription limit, about 90 hours for the weekly one
 -- both exceed it, so a continuation of the same Hop after either wait starts
 with an expired cache. *Limit of this figure:* 18 Hops of two Runs of one
 consumer, all Claude. It shows which TTL the launches used, not that no launch
@@ -178,7 +201,7 @@ ever uses the other.
 Rule for each row, applied per Run after ordering Hops by id:
 
 * *B0* -- every Hop with any predecessor in the same Run.
-* *B1* -- every Hop with a predecessor whose own phase is not `broad_review`.
+* *B1* -- every Hop that has a predecessor and is not itself a `broad_review`.
   This is the runway analysis's rule; it does not require the predecessor to
   be of the *same role*, which is why
   link:architecture-and-recommendation.adoc#boundaries[the architecture
@@ -218,17 +241,16 @@ Rule for each row, applied per Run after ordering Hops by id:
 |1 / 23,694,478 / 2.25%
 |5 / 26,900,529 / 1.95%
 |7 / 34,720,617 / 2.36%
+
+|B4 under D6 (`direct` Hops only, <<boundary-mode>>)
+|1 / 23,694,478 / 2.25%
+|1 / 721,025 / 0.052%
+|1 / 721,025 / 0.049%
 |===
 
-*Reproduction of the prior analysis.* The runway analysis's E18 (WFC: 10 Hops,
-27.94 M context, 2.65%) and E19 (KS: 56 Hops, 245.57 M, 17.85%) are reproduced
-exactly by the B1 rule on the two 2026-12-20 data sets, as are its B0 figures
-(50 Hops, 15.9% for WFC) and its narrow form (8 Hops, 0.40% for WFC's
-`correct` + `focused_review`). Its KS narrow figure of 15.89% is not
-reproduced: the same-rule computation here gives 15.37% for KS's
-`correct` + `focused_review` over 46 Hops. The difference is not resolved and
-is not material to any conclusion in this package, which uses B2, B3 and B4
-rather than that figure.
+The runway analysis's E18 (10 Hops, 2.65%) and E19 (56 Hops, 17.85%) are
+reproduced exactly by the B1 rule, as are its B0 figures. Its KS narrow figure
+15.89% is not (15.37% here, over 46 Hops); unresolved and not used.
 
 *Structural reason behind B2.* `[M]` Of 25 Knowledge Service correction cycles
 (a segment between broad reviews containing at least one `correct` Hop), *19
@@ -252,8 +274,47 @@ requested `focused_review`), against *15 of the Knowledge Service's 39 Runs*,
 which hold *25 correction cycles* between them. `[M]` WFC's Run shape explains
 most of the gap: of its 45 Runs, 8 ran one Hop, 32 ran exactly two, 1 ran three
 and 4 ran five, so most of its Runs contain no Hop a reuse could apply to at
-all. The figures bound the near-term prize; they do not establish that reuse is
+all. These figures are *exposure* -- the volume a regime would change, in either
+direction (<<growth>>) -- not benefit, and they do not establish that reuse is
 worthless.
+
+[[growth]]
+== Context growth at B4: the exposure measured, and its sign
+
+`[M]` Each repair pair (a Hop whose route is `evidence_repair` and the Hop that
+follows it) has, in `hops.csv`, the context volume and turns of both Hops, hence
+each one's mean prefix re-read per turn. `[H]` A resumed successor re-reads at
+least the predecessor's *final* prefix on every turn (probe P7), which absent
+compaction is no smaller than the predecessor's mean. Hence the successor's
+volume at *unchanged* turns, and the turns at which it would equal the fresh
+successor's:
+
+[cols="3,2,2,2,1,2,1",options="header"]
+|===
+|Pair |Phase |Predecessor mean prefix |Fresh successor mean prefix |Ratio |Successor turns: observed / break-even |Fewer turns needed
+
+|`wfc-gms4b-001` H001-H002 |implement |374,632 |147,171 |2.55 |161 / 63 |61%
+|`ks-b1-001` H001-H002 |implement |90,621 |30,043 |3.02 |24 / 8 |67%
+|`ks-w01b2-001` H001-H002 |implement |159,284 |67,099 |2.37 |90 / 38 |58%
+|`ks-w13-001` H001-H002 |implement |358,742 |47,738 |7.51 |60 / 8 |87%
+|`ks-w13-001` H004-H005 |implement |56,457 |67,843 |0.83 |100 / 120 |-20%
+|`ks-w16-001` H003-H004 |correct |49,560 |36,518 |1.36 |23 / 17 |26%
+|`ks-w16-001` H008-H009 |correct |44,605 |33,412 |1.33 |31 / 23 |25%
+|`ks-fix1-001` H001-H002 |implement |298,076 |136,970 |2.18 |120 / 55 |54%
+|===
+
+`[M]` At unchanged turns the eight successors would have consumed about
+142.29 M context tokens instead of 58.42 M observed (*2.44 times*); seven of the
+eight need 25% to 87% fewer turns (median 58%) to break even, the eighth
+already has the larger prefix. The six Knowledge Service pairs other than
+`ks-b1-001` ran under `bubblewrap` (`hops.csv`) and are not reachable under D6
+(<<boundary-mode>>).
+
+*Limits.* Eight pairs, five goals; mean rather than final prefix; compaction
+unknown; the prediction ignores that a resumed Hop skips orientation turns,
+which is exactly what an experiment would measure. It is the size of the
+hurdle, not an estimate of the effect; the pairs are mostly `implement`
+predecessors, where growth is largest.
 
 [[interruptions]]
 == Use case A: what was actually interrupted
@@ -281,66 +342,29 @@ The individual Hops, so the claim is checkable:
 |===
 |Commission |Hop |Turns |Output |Context
 
-|`wfc-rpswi06-003`
-|H001
-|96
-|68,352
-|12,339,026
-
-|`ks-w13b-001`
-|H001
-|108
-|45,925
-|11,103,771
-
-|`ks-w13-001`
-|H002
-|60
-|19,113
-|2,864,279
-
-|`ks-w16-001`
-|H004
-|23
-|13,444
-|839,915
-
-|`ks-w01b3-001`
-|H001
-|30
-|4,202
-|827,986
-
-|`wfc-rpswi09-001` (credit exhaustion, deliberate)
-|H001
-|80
-|103,932
-|13,448,085
-
-|`wfc-rpswi09-002`, `ks-w13-001` H003, `ks-w16-001` H005-H007, `ks-f3b-001` H006
-|various
-|1-3
-|378 total
-|~0
+|`wfc-rpswi06-003` |H001 |96 |68,352 |12,339,026
+|`ks-w13b-001` |H001 |108 |45,925 |11,103,771
+|`ks-w13-001` |H002 |60 |19,113 |2,864,279
+|`ks-w16-001` |H004 |23 |13,444 |839,915
+|`ks-w01b3-001` |H001 |30 |4,202 |827,986
+|`wfc-rpswi09-001` (credit exhaustion, deliberate) |H001 |80 |103,932 |13,448,085
+|`wfc-rpswi09-002`, `ks-w13-001` H003, `ks-w16-001` H005-H007, `ks-f3b-001` H006 |various |1-3 |378 total |~0
 |===
 
-*Context from the incident catalogues.* `[M]` WFC records exactly two
-subscription 5-hour-limit interruptions in its period (I16 at
-2026-12-18T01:47Z, I21 at 2026-12-18T14:42Z) and one API credit exhaustion
-(I20, a deliberate recovery experiment). `[M]` The Knowledge Service records
-I08, "Hops without output while the subscription quota was exhausted; hop
-budget consumed", naming `ks-w13-001` H002/H003, `ks-w16-001` H004-H007 and
-`ks-f3b-001` H006, each "charged, recovered with `wfc resume` (8 mechanical
-recoveries in the journals) and counted toward the Hop ceiling"; and I17, in
-which a `wfc resume` called without the development-environment variable
-consumed the recovery and left the Run unrecoverable.
+`[M]` Incident catalogues: WFC records two subscription 5-hour-limit
+interruptions (I16 2026-12-18T01:47Z, I21 14:42Z) and one deliberate API
+credit exhaustion (I20). The Knowledge Service records I08 ("Hops without output
+while the subscription quota was exhausted; hop budget consumed": `ks-w13-001`
+H002/H003, `ks-w16-001` H004-H007, `ks-f3b-001` H006) and I17, a `wfc resume`
+without the development-environment variable that consumed the recovery.
 
 [[waits]]
 == Waits and autonomy windows
 
-`[M]` From `ks-forensics/.../data/autonomy-windows.csv`, the last window is
-2026-12-18T21:59:14Z to 2026-12-22T16:21:59Z: *90.38 hours*, 1 lifecycle, 1
-merge, 2 Hops, 92,842 output tokens. `[M]` The window 2026-12-18T15:46:06Z to
+`[M]` The report records the weekly-limit pause as 2026-12-18T22:21Z to
+2026-12-22T16:21Z, *90.0 hours*, ended by the maintainer's return rather than a
+measured reset; `autonomy-windows.csv`'s last window (21:59:14Z to 16:21:59Z,
+90.38 hours; 1 lifecycle, 2 Hops) contains it. `[M]` The window 2026-12-18T15:46:06Z to
 2026-12-18T18:02:04Z is 2.27 hours with *zero* lifecycles, Hops and tokens -- a
 limit pause. `[M]` The forensic report records the 2026-12-18T02:22Z limit
 resetting at 03:31Z, a 69-minute wait.
@@ -377,32 +401,17 @@ subscription / 27 api_key in the 143-Hop window.
   pinned and inert"): *1,854 insertions, 24 deletions, 20 files*, of which
   `serialization.py` +265, `model.py` +151, `frontdoor/plan.py` +83,
   `frontdoor/request.py` +82, `commissioning.py` +63 and one new test file of
-  709 lines. Delivered in one worker Hop plus one broad review in the accepted
-  attempt (`1c700b58` -> `60fca46b` -> `6988a6a1`).
+  709 lines. One worker Hop plus one broad review in the accepted attempt
+  (`1c700b58` -> `60fca46b` -> `6988a6a1`); `[M]` `hops.csv`: *4 Hops* over three
+  launched attempts (`wfc-gms4a-001` to `-003`), of 18 to 280 turns each.
 * `ac12ed97` (GM-S4b, "dispatch declared external MCP services to a Hop"):
   *4,517 insertions, 184 deletions, 24 files*, of which `operator.py` +958,
   `mcp_bridge.py` +716, `claude_adapter.py` +45, `codex_adapter.py` +41, and
   four new or heavily extended test files totalling over 2,000 lines. `[M]`
   Per `statistics.json`, goal GM-S4B took 4 attempts, 2 of which launched, for
-  7 Hops and 566,804 output tokens in total.
+  *7 Hops* (`wfc-gms4b-001` 2, `-004` 5; 16 to 381 turns each) and 566,804
+  output tokens.
 
-[[reproduction]]
-== Reproduction
-
-Every figure above follows from one of the rules in link:#reach[the reach
-section] or one of the column sums in link:#totals[the totals section], applied
-to one named CSV and nothing else. Two rules are worth restating precisely,
-because they are the only ones where a reader could reasonably choose
-differently:
-
-* *B2* is computed per Run by cutting the Hop sequence at every `broad_review`
-  Hop and, within each resulting segment, taking the second and further Hops
-  that share a `(phase, role)` pair, restricted to the phases `correct` and
-  `focused_review`. A Hop whose only predecessor of the same pair lies on the
-  other side of a cut is *not* reached.
-* *B4* is computed per Run as every Hop whose immediate predecessor's `route`
-  column is `evidence_repair`; no phase or role test is needed, because the
-  route is the phase's own reserved self-loop.
-
-`[M]` No computation in this Commission wrote a file: everything was run as
-`PYTHONDONTWRITEBYTECODE=1 python -B -c '...'`.
+`[M]` Every figure follows from a rule above applied to one named CSV; B4 needs
+no phase or role test, because `evidence_repair` is the phase's own reserved
+self-loop. No computation wrote a file (`PYTHONDONTWRITEBYTECODE=1 python -B`).

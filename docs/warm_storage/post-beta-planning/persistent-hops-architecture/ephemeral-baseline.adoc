@@ -18,7 +18,7 @@ would have to establish and which no current contract states.
 == The two use cases, separately
 
 The maintainer brief asks for A and B to be treated apart because they differ
-in precondition, prize and risk. They are not two settings of one mechanism.
+in precondition, reach and risk. They are not two settings of one mechanism.
 They are two mechanisms that happen to share a provider feature.
 
 [[uc-a]]
@@ -42,18 +42,15 @@ by a fresh Hop or a successor Commission.
 . A durable area that survives the invocation. `[V]`
   `execution_launcher.work_area_name` and `provider_state_area_name` key both
   per-invocation areas on `sha256(run_id/hop_id/invocation_id)[:16]`, and
-  `release_work_area` measures and deletes the area at the end of the
-  invocation, raising `WorkAreaCleanupError` when it cannot -- an error whose
-  own docstring states it is "Never ignored: the caller stops before trusted
-  evidence, and the lock file is kept so that a later sweep retries". The ephemerality of the provider's writable state is not a flag; it
-  is the lifecycle of a directory named after the invocation.
+  `release_work_area` deletes the area at the invocation's end, raising
+  `WorkAreaCleanupError` ("Never ignored") when it cannot. Ephemerality is the
+  lifecycle of a directory named after the invocation, not a flag.
 . Identity. `[V]` `adapter.validated_result` refuses any envelope whose
-  `(run_id, hop_id, invocation_id)` triple does not equal the dispatch's. A
-  continuation either keeps the invocation id -- whose area no longer exists --
-  or takes a new one, in which case it is a different invocation by every
-  definition the product currently uses.
+  `(run_id, hop_id, invocation_id)` triple differs from the dispatch's. A
+  continuation keeps the invocation id -- whose area is gone -- or takes a new
+  one and is then a different invocation by the product's own definition.
 
-*The prize, measured.* `[M]` Across the whole measured history of both
+*The exposure, measured.* `[M]` Across the whole measured history of both
 consumers -- 257 archived Hops, 2,521,474,692 context tokens, 12,467,924 output
 tokens -- the Hops that were stopped by an interruption *and had produced work
 worth continuing* are *5*: 27,974,977 context tokens (*1.109%*) and 151,036
@@ -62,9 +59,10 @@ experiment gives *6* Hops, 1.643% of context and 2.045% of output.
 
 `[M]` In the same evidence, *6* interruption-stopped Hops ran one to three
 turns and produced 378 output tokens together: `ks-w13-001` H003,
-`ks-w16-001` H004-H007 and `ks-f3b-001` H006 (`interrupted_after_dispatch_marker`),
+`ks-w16-001` H005-H007 and `ks-f3b-001` H006 (`interrupted_after_dispatch_marker`),
 and `wfc-rpswi09-002` H003. Each was charged and counted against the Hop
-ceiling. *A continuation cannot reach these*: there is no context to continue,
+ceiling (the Knowledge Service's catalogue I08 lists `ks-w16-001` H004-H007;
+H004 ran 23 turns and is one of the five with work). *A continuation cannot reach these*: there is no context to continue,
 because the Hop never got going. This is the larger half of the interruption
 problem by count, and it is a dispatch-admission problem, not a
 context-continuity problem (see
@@ -72,10 +70,9 @@ link:architecture-and-recommendation.adoc#alt-a3[alternative A3]).
 
 *The waits, measured.* `[M]` The reset wait after the 2026-12-18T02:22Z
 subscription limit was 69 minutes (02:22Z to 03:31Z). `[M]` The weekly limit
-of the same subscription paused the Knowledge Service consumer from
-2026-12-18T21:59Z to 2026-12-22T16:21Z: *90.38 hours* in one window, with 1
-lifecycle and 2 Hops in it. `[M]` Both consumers shared one subscription, so
-the limit events are shared-quota events, not per-consumer ones.
+paused the Knowledge Service from 2026-12-18T22:21Z to 2026-12-22T16:21Z, about
+90 hours, ended by the maintainer's return rather than a measured reset. `[M]`
+Both consumers shared one subscription, so limit events are shared-quota events.
 
 `[M]` Both of those waits exceed the only cache lifetime WFC's launches
 actually use: across all 18 Hops of the two staged Run archives,
@@ -110,10 +107,13 @@ not rebuild the orientation its predecessor already built.
   contexts is not expressible today and is also not violated today, because no
   context is kept at all.
 
-*The prize, measured, and why the boundary is the whole question.* `[M]` The
+*The exposure, measured, and why the boundary is the whole question.* `[M]` The
 reach of a reuse regime -- how many Hops it could apply to, and what share of
 context volume sits in them -- is almost entirely a function of where contexts
-are discarded. link:measurements.adoc#reach[The measurement record] gives the
+are discarded. Reach is *exposure*, the volume a regime would change in either
+direction, not benefit: in seven of eight repair pairs the predecessor's mean
+prefix per turn was 1.33 to 7.51 times the fresh successor's
+(link:measurements.adoc#growth[growth measurement]). link:measurements.adoc#reach[The measurement record] gives the
 full table; the two ends of it are:
 
 [cols="4,2,2,2",options="header"]
@@ -131,6 +131,11 @@ full table; the two ends of it are:
 |*0 / 0.00%*
 |10 / 0.77%
 |18 / 1.06%
+
+|B4 -- the `evidence_repair` self-loop, `direct` Hops only (D6)
+|1 / 2.25%
+|1 / 0.052%
+|1 / 0.049%
 |===
 
 `[M]` *The maintainer's own candidate boundary reaches zero Hops in WFC's own
@@ -147,8 +152,8 @@ everything, because every cycle ends at a renewed broad review.
 
 This is the single most consequential finding of this package for B, and
 link:architecture-and-recommendation.adoc#boundaries[the architecture document]
-proposes two better-placed boundaries with larger measured reach and *less*
-independence risk.
+proposes a better-placed boundary to *measure* at, with larger reach and *less*
+independence risk -- and states the growth hurdle that boundary carries.
 
 [[baseline]]
 == The ephemeral baseline, verified in the source
@@ -230,7 +235,12 @@ new, security-relevant surface, not a configuration value.
 `[V]` The generated settings make the same point from the other side. The
 staged `claude-closed-settings.json` of `wfc-runway-002` H015 has
 `sandbox.filesystem.allowWrite` naming exactly one path, the invocation work
-area `.../wfc-claude-9b1f59f3c9f92793`, and `denyRead: ["~/"]`. Under `direct`
+area `.../wfc-claude-9b1f59f3c9f92793`, and `denyRead: ["~/"]`. `[V]` That name
+is `work_area_token(run_id, hop_id, invocation_id)` and the area is released when
+the invocation ends, so under `direct` the generated settings differ in that
+value on *every* invocation (`[M]` 16 distinct paths in the 16 staged settings
+files of `wfc-runway-002`); under `bubblewrap` they name the fixed in-view
+`/tmp/s` (`claude_adapter._settings`, `execute`). Under `direct`
 the CLI process can still write its own `~/.claude`, which the *agent's* tools
 may not read; under `bubblewrap` that path does not exist in the view.
 
@@ -260,15 +270,12 @@ The split is 98.44% cache read, 1.54% cache creation and 0.0108% fresh input
 (WFC's 95 Hops); 98.54% / 1.46% / 0.0045% (the Knowledge Service's 143).
 
 `[H]` *What that split does not say.* The creation share is not an upper bound
-on what reuse could save, and nothing in the staged data separates the two
-terms that matter: the orientation turns a fresh Hop spends rebuilding its
-view, each re-reading the prefix built so far, sit inside the ~98.5% read
-share, not inside the ~1.5% creation share. A reuse removes some of those turns and
-adds the inherited prefix to every remaining turn. *Probe that would settle
-it:* instrument turn-level prefix length and tool-call category for a small
-set of comparable Hops, ephemeral and persistent, and compare the two integrals
-directly; `link:qualification-and-slices.adoc#measures[the qualification plan]`
-specifies it.
+on what reuse could save: the orientation turns a fresh Hop spends, each
+re-reading the prefix so far, sit inside the ~98.5% read share. A reuse removes
+some of those turns and adds the inherited prefix to every remaining one.
+*Probe:* turn-level prefix length and tool-call category for comparable Hops,
+ephemeral and persistent
+(link:qualification-and-slices.adoc#measures[the qualification plan]).
 
 [[baseline-record]]
 === What the journal, recovery, reconciliation and evidence already record
@@ -291,10 +298,9 @@ wrong:
   `operator`'s dispatch row writes `"context": "fresh"`, and
   `serialization` parses it on the `StagedQualificationAttempt`.
 
-`[V]` The established compatibility pattern for adding a field is explicit in
-`serialization.run_to_json`: a value equivalent to an absent key is popped, "so
-a historical Run from before this slice -- which never had the key -- replays
-byte-identical" (`boundary`, `budget_extensions`).
+`[V]` The compatibility pattern: `serialization.run_to_json` pops a value
+equivalent to an absent key (`boundary`, `budget_extensions`), so a historical
+Run replays byte-identical.
 
 [CAUTION]
 ====
@@ -307,37 +313,25 @@ the two would be indistinguishable in every archived Run.
 ====
 
 `[V]` *The anchor does not cover context.* `serialization.pre_route_anchor_material`
-hashes exactly: Run identity, hop id, hop sequence, invocation id, phase,
-workflow role, outcome, base and end HEAD, actual commits, the candidate
-result digest and the required-evidence identities. `context` is absent.
-Two consequences, both load-bearing:
-
-* `[V]` Adding a persistence field to the execution-evidence row, or to the
-  transient Hop record, changes *no existing anchor* in any archived Run. That
-  is the compatibility half.
-* `[R]` It also means a persistence fact would *not* be tamper-evident in the
-  anchored evidence unless the anchor material is extended -- and extending it
-  changes every anchor computed from then on, so historical and future anchors
-  would no longer be computed from the same tuple. Which of those two the
-  maintainer wants is
-  link:architecture-and-recommendation.adoc#decisions[decision D5] and is not
-  decidable from the source.
+hashes Run identity, hop id and sequence, invocation id, phase, workflow role,
+outcome, base and end HEAD, actual commits, the candidate result digest and the
+required-evidence identities; `context` is absent. Adding a persistence field to
+the execution-evidence row or the transient Hop changes *no existing anchor*
+(compatibility); `[R]` it is also *not* tamper-evident in the anchor unless the
+material is extended, which changes the tuple of every later anchor: decision
+D5, not decidable from the source.
 
 `[V]` *The journal is write-only within a Hop.* `vertical.run_one_hop` makes
-in-flight facts durable at three boundaries -- the validated result and commit
-plan before Git is mutated, the observed commit before the first evidence
-command, each Observation before the next command starts -- and states that
-"nothing below reads a record back, and no route or anomaly depends on one".
-`[V]` Reading a record back is `slice4`'s job, on the separate completion path,
-and `hop_journal.plan_hop_recovery` refuses rather than guesses.
+in-flight facts durable at three boundaries and states that "nothing below
+reads a record back, and no route or anomaly depends on one". Reading back is
+`slice4`'s job, on the separate completion path; `hop_journal.plan_hop_recovery`
+refuses rather than guesses.
 
 `[V]` *Reconciliation.* `recover_uncertain_dispatch` charges the Hop, requires
-`reconcile`, and the Run stops with the interruption reason until a human runs
-`wfc resume`. `[M]` In the measured window `wfc resume` was executed once in
-the same Run in WFC's own work and refused or reported "not recoverable" four
-times; the Knowledge Service recorded 8 mechanical recoveries, one of which
-(`ks-f3b-001`) consumed the recovery and then refused the phase because a
-development-environment variable was missing, leaving the Run unrecoverable.
+`reconcile`, and the Run stops until a human runs `wfc resume`. `[M]` In the
+measured window `wfc resume` was executed once in the same Run in WFC's work and
+refused four times; the Knowledge Service recorded 8 mechanical recoveries, one
+(`ks-f3b-001`) of which left the Run unrecoverable.
 
 [[baseline-independence]]
 === What keeps a logical Hop its own

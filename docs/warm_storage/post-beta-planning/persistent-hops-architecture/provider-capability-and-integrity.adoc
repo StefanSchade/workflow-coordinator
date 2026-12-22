@@ -78,8 +78,8 @@ conforming result from a previously persisted session, under WFC's
 profile. The CLI help states `--resume` without restricting it to interactive
 use, and states `--no-session-persistence` works only with `--print`, which
 weakly implies persistence is a `--print` concern too; neither settles it.
-*Probe P1:* two consecutive `-p` launches in a scratch repository outside any
-Run, the first with `--session-id <uuid>` and without
+*Probe P1 (closing):* two consecutive `-p` launches in a scratch repository
+outside any Run, the first with `--session-id <uuid>` and without
 `--no-session-persistence`, the second with `--resume <uuid>`; record both
 argvs, both exit codes, both JSON envelopes, the `usage` block of each and
 whether the second answers a question only the first could know. *Settles:*
@@ -94,14 +94,25 @@ WFC passes per launch. If the snapshot is recorded on the conversation's first
 request and replayed verbatim on every resume "even when a later launch passes
 different text", then a resumed Hop may run against the *predecessor's*
 rendering of its environment while WFC believes it passed the successor's.
-*Probe P2:* resume with a deliberately different `--settings` file (a different
-`allowWrite` set) and `--tools` list; then ask the agent, in the resumed turn,
-to report the writable paths and tool list it believes it has, and
-independently attempt a write outside the new allow list. *Settles:* whether
-enforcement and the agent's stated environment can diverge across a resume --
-which decides whether `--fork-session` or a fresh context is mandatory at any
-phase whose grants differ from its predecessor's. `[R]` Until P2 answers, any
-design must assume divergence and refuse reuse across a grant change.
+`[V]` This is not an edge case under `direct`: the write grant *always* differs,
+because the work-area path is per invocation (see
+link:ephemeral-baseline.adoc#baseline-area[the baseline]) and is removed when the
+invocation ends. The predecessor's work-area and `TMPDIR` paths no longer exist
+in the successor's view; `[H]` whether the inherited conversation names them
+(system-prompt snapshot, earlier tool calls) is the question.
+*Probe P2a (the default case, closing):* resume with a settings file identical
+but for the work-area path; record whether the resumed turn runs, which paths the
+agent states, whether a write to the *new* area succeeds and to the *old* path
+fails, and -- in the same pair of launches as P1 -- `cache_read_tokens` against
+`cache_creation_1h_tokens` of the second launch (a changed rendering may force
+the inherited conversation to be re-written at creation price even inside the
+hour). *Probe P2b (a changed grant set):* additionally a different `allowWrite`
+set and `--tools` list, same observations. *Settles:* whether enforcement and
+the agent's stated environment diverge across a resume and what a reuse costs.
+`[R]` Until P2a answers, *every* reuse is refused (below); P2a is a closing gate
+beside P1: a resume that breaks, mis-states the grant or re-writes the prefix at
+creation price ends the topic for `direct`. Until P2b answers, a change of the
+*normalised* grant shape also discards.
 
 [[cap-claude-h3]]
 *H3 -- WFC can assign the identity instead of discovering it.* `[H]` That
@@ -161,30 +172,22 @@ session management for every provider" is the right frame. Concretely:
 [[integrity-hash]]
 === The limits of a hash-only guarantee
 
-The maintainer's illustration is a complete, non-disableable session trail
-whose digest WFC binds at disconnect and re-checks before restart. The brief
-already names the four things a hash does not prove. Each is load-bearing and
-each has a concrete form here.
+The maintainer's illustration is a complete, non-disableable session trail whose
+digest WFC binds at disconnect and re-checks before restart. A hash does not
+prove four things:
 
-. *Completeness.* A digest over a trail proves the trail's bytes are unchanged.
-  It says nothing about an input that never entered the trail. `[H]` Whether
-  any provider's session record is complete in the sense required -- every
-  message, tool result and system-prompt snapshot that will be replayed -- is
-  unprobed and, for a hosted model, partly unprobeable from the client side.
-. *Provenance.* `[V]` WFC's standing rule is that keeping decisions in the
-  deterministic core with provider effects at explicit boundaries "does not
-  make provider output or diagnostic text trusted"
-  (`docs/developer_guide/ch03_engineering_conventions.adoc`). A session file is
-  provider output. Digesting it does not change what it is; it only pins which
-  provider output was read.
-. *Exclusivity.* A digest cannot show who else held the handle between the two
-  reads. `[H]` Whether a provider offers any exclusivity primitive -- a lease, a
-  single-use resume, a refusal of concurrent resume -- is unprobed.
-  `--fork-session` is the closest thing the Claude artifact names, and it
-  addresses a *different* problem (not reusing the original id forward), not
-  concurrent use.
-. *Hidden state.* Server-side conversation state, caches and snapshots are
-  outside any client-visible trail by construction.
+. *Completeness.* It proves the bytes unchanged, not that every message, tool
+  result and system-prompt snapshot to be replayed entered the trail. `[H]`
+  Unprobed and, for a hosted model, partly unprobeable from the client.
+. *Provenance.* `[V]` Provider output is not trusted
+  (`docs/developer_guide/ch03_engineering_conventions.adoc`); a session file is
+  provider output, and digesting it only pins which output was read.
+. *Exclusivity.* A digest cannot show who else held the handle between two
+  reads. `[H]` Any exclusivity primitive (single-use resume, refusal of
+  concurrent resume) is unprobed; `--fork-session` addresses a different
+  problem.
+. *Hidden state.* Server-side state, caches and snapshots are outside any
+  client-visible trail by construction.
 
 [[integrity-where]]
 === The decisive practical limit: where the trail could live
@@ -268,9 +271,19 @@ under another.
 |`[V]` Capability is a function of it (above), and `[V]` the launch vector
 differs by it (`codex_adapter.NATIVE_SANDBOX`).
 
-|the digest of the generated settings and of `--tools`
+|the digest of the *grant shape*: the generated settings with the invocation
+work-area path replaced by a fixed placeholder, and of `--tools`
 |`[V]` These are the enforcement surface; `[H]` H2 says they may not reach the
-model on resume. Binding them means a changed grant *discards* the lease.
+model on resume. `[V]` The raw settings differ on every invocation under
+`direct`, so a digest over them would discard every lease; the normalised form is
+a pure function of the request and the declared resources
+(`claude_adapter._settings` called with the placeholder), computable before the
+work area exists and passed to the lease function as an input. Binding it
+means a changed grant shape *discards* the lease; the path itself is the one
+accepted, P2a-qualified difference. `[R]` A chain-keyed work area (same path
+each time) is *rejected*: it would carry agent-written files between Hops
+outside the prompt, undo the invocation-keyed lifecycle and the sweep, and add
+a durable agent-writable leak channel to remove a difference P2a measures anyway.
 
 |the digest of `authorized_scope` and `authorized_actions`
 |`[V]` They are what the header projects and the reducer enforces. "Workspace
@@ -288,16 +301,15 @@ also bounds every exposure window below.
 HEAD is its predecessor's end HEAD by design; binding it would make every
 legitimate reuse impossible. Instead the *repository state the agent saw* is
 already re-stated in the fresh prompt of every Hop, and
-link:architecture-and-recommendation.adoc#invariants[invariant I3] keeps that
+link:architecture-and-recommendation.adoc#invariants[invariant I7] keeps that
 true.
 
 [[threat]]
 == The threat model, compared consistently
 
-The brief insists the comparison be fair: not an assumed-perfect ephemeral
-model against an arbitrarily compromised persistent one. The table separates
-what is already true from what persistence adds. Rows are ordered by how much
-persistence changes them.
+The comparison is meant to be fair: no assumed-perfect ephemeral model against an
+arbitrarily compromised persistent one. Rows are ordered by how much persistence
+changes them.
 
 [cols="2,3,3,1",options="header"]
 |===
@@ -323,50 +335,48 @@ bound rather than a defence.
 identity correlation, Coordinator-run evidence, refusal of agent-written
 Git-ignored state, per-invocation work area destroyed afterwards.
 |*New: the agent's own earlier output becomes the next Hop's input, without
-passing through the Coordinator.* This is the one genuinely new class, and it
-is not a confidentiality risk but a *correctness* risk: in the ephemeral model
-every byte that reaches a Hop came through `prompt.assemble_prompt` or a tool
-the Coordinator configured. Under reuse, a prefix of arbitrary agent-authored
-text reaches the successor with no Coordinator mediation and no byte limit.
-`[V]` The byte limits in `prompt` bound the Coordinator's contribution and
-cannot bound this.
+passing through the Coordinator* -- a *correctness* risk, not a confidentiality
+one. In the ephemeral model every byte reaching a Hop came through
+`prompt.assemble_prompt` or a Coordinator-configured tool; under reuse an
+arbitrary agent-authored prefix arrives unmediated, and `[V]` the byte limits in
+`prompt` cannot bound it.
 |`[V]`
 
 |An agent emitting the *previous* Hop's result envelope
 |Not possible: nothing shows a Hop another Hop's identity.
-|*New, and it fails closed.* `[V]` A reused context contains the predecessor's
-`[identity]` header verbatim, so the agent can see and could echo the previous
-`invocation_id`; `adapter.validated_result` refuses it and
-`vertical.run_one_hop` charges an uncertain dispatch. The cost is a charged
-Hop and an operator stop, not a wrong acceptance. `[R]` A qualification case
-must prove this, because it is the cheapest way to get an incorrect result and
-the only thing stopping it is one equality check.
+|*New, and it fails closed.* `[V]` The reused context holds the predecessor's
+`[identity]` header, so the agent could echo the previous `invocation_id`;
+`adapter.validated_result` refuses it and `vertical.run_one_hop` charges an
+uncertain dispatch -- a charged Hop and a stop, not a wrong acceptance. `[R]` A
+qualification case must prove this: one equality check is all that stops it.
 |`[V]` / `[R]`
 
 |Stale authority reaching the model
 |Not possible: one fresh prompt per Hop, one phase's projection in it.
-|*New and unquantified.* `[H]` H2: the recorded system-prompt snapshot may be
-replayed verbatim across a resume. `[V]` Even if H2 resolves favourably, the
-*predecessor's* `[identity]` block -- its scope, actions, routes and Finding
-authority -- is in the context, next to the successor's. The operating contract
-says the current projection governs, which is guidance to a probabilistic
-reader, not an enforced boundary.
+|*New and unquantified.* `[V]` The predecessor's work-area and `TMPDIR` paths
+are gone by construction under `direct`. `[H]` H2: the system-prompt snapshot
+may be replayed verbatim. `[V]` Even if H2 resolves favourably, the
+*predecessor's* `[identity]` block (scope, actions, routes, Finding authority)
+sits beside the successor's; that the current projection governs is guidance to
+a probabilistic reader, not an enforced boundary.
 |`[H]` / `[V]`
 
 |Another actor using the retained handle
 |Not possible: no handle exists.
-|*New, and unverifiable.* `[V]` This is the runway analysis's objection and it
-survives scrutiny: "a durable handle that outlives the Hop, held by the
-provider rather than by WFC, whose exclusivity WFC cannot verify and whose
-content WFC cannot enumerate." `[H]` P5 could reduce "cannot enumerate";
-nothing identified here reduces "cannot verify exclusivity".
+|*New, and unverifiable.* `[V]` The runway analysis's objection survives: a
+durable, provider-held handle whose exclusivity WFC cannot verify and whose
+content it cannot enumerate. `[H]` P5 could reduce the second; nothing
+identified reduces the first.
 |`[V]` / `[H]`
 
 |Durable residue of a Hop's content on disk
 |Bounded. `[V]` The per-invocation areas are removed with a named refusal when
 removal fails; `[V]` under `bubblewrap` Claude writes no session at all.
 |*New.* A session store holds the Hop's full conversation after the Hop ends,
-in a location WFC does not today own or sweep. `[V]` The existing sweep
+in a location WFC does not today own or sweep. `[R]` Under `direct` with the
+CLI's own home, "discard" is the Coordinator forgetting a handle: nothing removes
+the transcript, and it exists for *every* worker Hop launched persistent, not
+only the repaired ones. `[V]` The existing sweep
 recognises only `(?:wfc-claude\|wfc-codex)(?:-state)?-[0-9a-f]{16}`
 (`execution_launcher._WORK_AREA_NAME`), so a chain-keyed area would leak
 silently unless the pattern and the sweep are extended with it.
@@ -384,20 +394,16 @@ belongs in an architecture test, not a review note.
 [[threat-summary]]
 === What the comparison yields
 
-Stated plainly, so that it is not read as either endorsement or refusal:
-
-* *The confidentiality story barely changes.* Nothing persistence adds helps an
-  attacker who does not already have the account, except by lengthening one
-  exposure window that an expiry bounds.
-* *The correctness story changes materially.* Two of the new rows -- unmediated
-  agent-authored prefix, and stale authority beside current authority -- attack
-  exactly the property the whole program rests on: that a logical Hop's inputs
-  are the Coordinator's. They are not catastrophic and they are not nothing.
-* *The integrity device the maintainer illustrates cannot be built in the
-  obvious place*, because the obvious place is agent-writable. That is the most
-  useful negative result in this document.
-* `[R]` *Feasibility is not established and sufficiency is not assumed.* Six
-  probes (P1-P5 above and P6 in
+* *The confidentiality story barely changes*: persistence helps no attacker who
+  lacks the account, beyond lengthening one exposure window an expiry bounds.
+* *The correctness story changes materially.* The unmediated prefix and stale
+  authority attack the property the program rests on -- that a logical Hop's
+  inputs are the Coordinator's. Not catastrophic, not nothing.
+* *The illustrated integrity device cannot be built in the obvious place*,
+  because it is agent-writable: the most useful negative result here.
+* `[R]` *Feasibility is not established and sufficiency is not assumed.* Seven
+  probes (P1-P5 above, P6 and P7 in
   link:qualification-and-slices.adoc#slice-0[the slice plan]) stand between
   this analysis and a claim that any of it works. The architecture is written
-  so that a negative answer to P1 ends the matter at zero implementation cost.
+  so that a negative answer to P1 or P2a ends the matter at zero implementation
+  cost.
