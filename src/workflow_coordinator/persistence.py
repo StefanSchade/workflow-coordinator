@@ -561,6 +561,23 @@ def checkpoint_projection(
             "anomalies": list(run.anomalies),
             "child_run_id": run.child_run_id,
             "suspension_head": run.suspension_head,
+            # QW3 (C2): observation only, never ledger state (see
+            # ``findings`` below); present only when the stopped Run carries
+            # a proposal, so every other checkpoint keeps its exact bytes.
+            **(
+                {
+                    "proposed_findings": [
+                        {
+                            "invariant": item.invariant,
+                            "blocking": item.blocking,
+                            "evidence_refs": list(item.evidence_refs),
+                        }
+                        for item in run.proposed_findings
+                    ]
+                }
+                if run.proposed_findings
+                else {}
+            ),
         },
         # O8: ``limit`` is the *effective* ceiling and ``extended_by`` the
         # total a recorded maintainer extension added to the admitted one, so

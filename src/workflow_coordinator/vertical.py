@@ -292,6 +292,23 @@ def _durable_artifact_anomalies(
     if not durable_artifacts:
         return (DURABLE_ARTIFACT_ANOMALY_NO_DECLARED_PATH,)
     if result.commit_intent is None:
+        # QW3 (C1).  A disposition that asks for human authority or reports a
+        # scope change *must not* carry a CommitIntent: ``permitted_intent`` in
+        # ``run_one_hop`` refuses one for exactly these three reasons
+        # (``requires_human``, a non-null ``escalation``, ``scope_changed``),
+        # and the Hop prompt instructs the agent accordingly.  Demanding the
+        # intent here as well made the rule unsatisfiable and let a mechanical
+        # anomaly preempt the semantic stop the agent legitimately raised.
+        # So the missing-intent anomaly yields to precisely that set, and the
+        # Run stops with its own ``human_authority`` / ``scope_changed``
+        # reason.  The set is deliberately not wider than ``permitted_intent``'s
+        # disposition refusals: an omission under any other disposition (an
+        # intent that *was* admissible) still stops with the anomaly.  The
+        # outcome conjunct of ``permitted_intent`` needs no counterpart here:
+        # this function already returned for every outcome but ``completed``
+        # and ``changes_required``.
+        if result.requires_human or result.escalation is not None or result.scope_changed:
+            return ()
         return (DURABLE_ARTIFACT_ANOMALY_NO_COMMIT_INTENT,)
     if any(path not in result.commit_intent.paths for path in durable_artifacts):
         return (DURABLE_ARTIFACT_ANOMALY_NOT_NAMED_BY_INTENT,)

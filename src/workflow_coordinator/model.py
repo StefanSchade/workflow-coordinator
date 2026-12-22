@@ -743,6 +743,23 @@ class SemanticStop:
 
 
 @dataclass(frozen=True)
+class ProposedFinding:
+    """Observation of a Finding a stopped Hop's result proposed (QW3, C2).
+
+    It is recorded on a Run that stopped for human authority or a scope change
+    -- a stop the Coordinator does not route -- so that the Findings the agent
+    returned are not invisible there.  It is *not* ledger state: it carries no
+    ``finding_id``, is never read by any Finding rule, and exercises no
+    disposition authority.  The authoritative Finding ledger (``Run.findings``)
+    is neither read from nor written through it.
+    """
+
+    invariant: str
+    blocking: bool
+    evidence_refs: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class SuccessorProvenance:
     """Backward-only linkage written when a fresh successor Run is created."""
 
@@ -1176,6 +1193,13 @@ class Run:
     # from the persisted document in that case, so an unextended Run's
     # ``run.json`` bytes are unchanged by this field's existence.
     budget_extensions: tuple[BudgetExtension, ...] = ()
+    # QW3 (C2): the new Findings the result of the Hop that stopped this Run
+    # for human authority or a scope change proposed, as observation only
+    # (see ``ProposedFinding``).  Empty for every Run that stopped otherwise
+    # (which is every Run from before this field), and the key is omitted from
+    # the persisted document in that case, so such a Run's ``run.json`` bytes
+    # are unchanged by this field's existence.
+    proposed_findings: tuple[ProposedFinding, ...] = ()
 
     @property
     def hop_remaining(self) -> int:

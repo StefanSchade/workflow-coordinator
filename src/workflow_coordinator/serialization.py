@@ -99,6 +99,7 @@ from .model import (
     Run,
     RunExecutionConfiguration,
     RunStatus,
+    ProposedFinding,
     SemanticStop,
     SuccessorProvenance,
     StagedQualificationAttempt,
@@ -1893,6 +1894,12 @@ def run_to_json(run: Run) -> str:
         # absent, so a Run from before this slice -- which never had the key
         # -- replays byte-identically; only an actually-extended Run writes it.
         data.pop("budget_extensions", None)
+    if not data.get("proposed_findings"):
+        # QW3 (C2): a Run that proposed no Findings while stopped is
+        # equivalent to the key being absent, so a Run from before this field
+        # replays byte-identically; only a stopped Run that carries a
+        # proposal writes it.
+        data.pop("proposed_findings", None)
     if run.schema_version == 1:
         data.pop("semantic_stop", None)
         data.pop("successor_provenance", None)
@@ -2081,6 +2088,21 @@ def _semantic_stop(value: Any, *, context: str) -> SemanticStop | None:
         kind=kind,
         question=_string(data["question"], context=f"{context}.question"),
         source_hop_id=_string(data["source_hop_id"], context=f"{context}.source_hop_id"),
+    )
+
+
+def _proposed_finding(value: Any, *, context: str) -> ProposedFinding:
+    """One observation-only proposed Finding, under a closed schema.
+
+    The closed key set is the point: it carries no ``finding_id`` and no
+    state, so a document cannot smuggle ledger state in through it.
+    """
+
+    data = _fields(value, context=context, required={"invariant", "blocking", "evidence_refs"})
+    return ProposedFinding(
+        invariant=_string(data["invariant"], context=f"{context}.invariant"),
+        blocking=_boolean(data["blocking"], context=f"{context}.blocking"),
+        evidence_refs=_strings(data["evidence_refs"], context=f"{context}.evidence_refs"),
     )
 
 
@@ -3029,7 +3051,7 @@ def run_from_json(text: str) -> Run:
     # O8: ``budget_extensions`` is optional at every version and absent from
     # the document of a Run that was never extended, so every Run written
     # before this slice loads and replays byte-identically.
-    optional_fields = {"boundary", "budget_extensions"}
+    optional_fields = {"boundary", "budget_extensions", "proposed_findings"}
     v2_fields = {field.name for field in fields(Run)} - optional_fields
     v1_fields = v2_fields - {"semantic_stop", "successor_provenance"}
     if version == 1:
@@ -3044,6 +3066,12 @@ def run_from_json(text: str) -> Run:
     boundary = data.get("boundary", "direct")
     if boundary not in {"direct", "bubblewrap"}:
         raise ValidationError(f"Run.boundary has unsupported value: {boundary!r}")
+    raw_proposed = data.get("proposed_findings", [])
+    if not isinstance(raw_proposed, list):
+        raise ValidationError("Run.proposed_findings must be a list")
+    if raw_proposed and version == 1:
+        # A version-1 Run predates the semantic stop this observation belongs to.
+        raise ValidationError("Run.proposed_findings is not part of a version-1 Run")
     raw_hops = data["hops"]
     raw_findings = data["findings"]
     if not isinstance(raw_hops, list) or not isinstance(raw_findings, list):
@@ -3090,6 +3118,10 @@ def run_from_json(text: str) -> Run:
         budget_extensions=tuple(
             _budget_extension(item, context=f"Run.budget_extensions[{index}]")
             for index, item in enumerate(raw_extensions)
+        ),
+        proposed_findings=tuple(
+            _proposed_finding(item, context=f"Run.proposed_findings[{index}]")
+            for index, item in enumerate(raw_proposed)
         ),
     )
     if run.hop_used != len(run.hops):

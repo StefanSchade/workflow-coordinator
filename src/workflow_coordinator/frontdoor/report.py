@@ -161,6 +161,38 @@ class ReportError(RuntimeError):
     """A refusal to build or render a report from malformed audit input."""
 
 
+def _proposed_findings_entries(recorded: Any) -> list[dict]:
+    """QW3 (C2): the Findings a stopped Hop proposed, by explicit key.
+
+    They are observation only -- a Run that stopped for human authority or a
+    scope change never applied them to its ledger -- so they are carried
+    beside, never inside, ``findings_open_blocking``. Default-deny: only a
+    well-formed entry is carried, and only its invariant, blocking flag and
+    evidence references.
+    """
+
+    if not isinstance(recorded, list):
+        return []
+    entries = []
+    for item in recorded:
+        if not isinstance(item, Mapping) or not isinstance(item.get("invariant"), str):
+            continue
+        refs = item.get("evidence_refs")
+        entries.append({
+            "invariant": item["invariant"],
+            "blocking": item.get("blocking") is True,
+            "evidence_refs": [ref for ref in refs if isinstance(ref, str)] if isinstance(refs, list) else [],
+        })
+    return entries
+
+
+def _one_line(text: str, limit: int = 240) -> str:
+    """Agent-authored text on one terminal line: no control character survives."""
+
+    flat = " ".join("".join(c if c.isprintable() else " " for c in text).split())
+    return flat if len(flat) <= limit else flat[: limit - 3] + "..."
+
+
 def build_report(audit: Mapping[str, Any], *, archive_ref: str | None = None) -> dict:
     """Project ``wfc.report/1`` from an already-built ``wfc.audit/1`` mapping."""
 
@@ -185,6 +217,8 @@ def build_report(audit: Mapping[str, Any], *, archive_ref: str | None = None) ->
         for finding in findings
         if finding.get("blocking") and finding.get("state") == "open"
     ]
+
+    proposed = _proposed_findings_entries(audit.get("proposed_findings"))
 
     hops = audit.get("hops") or []
     commits = [commit for hop in hops for commit in (hop.get("commits") or [])]
@@ -323,6 +357,10 @@ def build_report(audit: Mapping[str, Any], *, archive_ref: str | None = None) ->
         "not_done": not_done,
         "usage": usage_report,
     }
+    if proposed:
+        # QW3 (C2): present only when the stopped Run recorded a proposal, so
+        # every other report keeps its exact keys.
+        report["findings_proposed"] = proposed
     if access_report is not None:
         report["access"] = access_report
     if unmeasured:
@@ -419,8 +457,23 @@ def render_report_text(report: Mapping[str, Any]) -> str:
 
     if report.get("findings_open_blocking"):
         lines.append("findings    open blocking: " + ", ".join(report["findings_open_blocking"]))
+    elif report.get("findings_proposed"):
+        # The ledger is empty of open Findings, but the stopped Hop proposed
+        # some it never applied: "none open" would read as "none found".
+        lines.append("findings    ledger: no open Finding")
     else:
         lines.append("findings    none open")
+    proposed = report.get("findings_proposed") or []
+    if proposed:
+        blocking = sum(1 for item in proposed if item["blocking"])
+        lines.append(
+            "findings    proposed (observation only, not ledger state): "
+            f"{len(proposed)}, {blocking} blocking"
+        )
+        for item in proposed:
+            kind = "blocking" if item["blocking"] else "non-blocking"
+            refs = f"  [{', '.join(_one_line(ref, 80) for ref in item['evidence_refs'])}]" if item["evidence_refs"] else ""
+            lines.append(f"            {kind}: {_one_line(item['invariant'])}{refs}")
 
     if report.get("usage"):
         usage = report["usage"]
