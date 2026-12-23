@@ -1,0 +1,335 @@
+= Single gate list, Slice 2 (`WI-GATES-S2-001`): broad review
+:toc:
+:toclevels: 2
+
+This record belongs to `WI-GATES-S2-001` and to the package in this directory.
+Independent broad-review passes are added newest first and carry their own
+status. This review is informative and non-authorizing: it measures the
+candidate against the Commission task and the governing scope, and the
+maintainer decisions in the task override any plan where they differ. The
+design record `docs/backlog/FTR-WFC-SINGLE-GATE-LIST.adoc` (Slice 2 and Q6 as
+accepted) is the baseline this pass measures against; Slice 1 is its
+precondition and was accepted in `gates4-broad-review.adoc`.
+
+[[broad-review-h002]]
+== Independent broad review (H002): accept
+
+WorkItem:: `WI-GATES-S2-001`
+Run / Hop:: `RUN-2b3c78cefa544288877cc4663a4582ca` / `H002` (`broad_review`,
+independent reviewer, gate authority, blocking-only policy). First broad
+review of this Run; the candidate is the whole Slice 2 product, not a
+correction.
+Candidate:: `f243ca7e..ebd8617e`, the single `H001` commit `ebd8617e`, five
+files: `scripts/wfc_release_state.py` (the derivation, the docstring and the
+new exit status), `scripts/wfc_gates.py` (`required_gates`,
+`required_gates_value`, a rewritten `check_release_state`, a lazy `import yaml`
+that fails closed), `tests/unit/test_release_state.py` (two imports and a new
+section from line 1197), `tests/architecture/test_gate_coverage.py` (the
+derivation perturbation cases and two derivation tests) and the
+`Status`/`Next action` fields of `docs/backlog/FTR-WFC-SINGLE-GATE-LIST.adoc`.
+`scripts/gates.yaml` and `tests/integration/test_release_rehearsal.py` were in
+scope and were not touched, which is correct: the slice needed no manifest
+field and no change on the consuming side.
+Verdict:: *accept.* No blocking Finding. Every acceptance criterion of Slice 2,
+including the mandatory fail-closed criterion, was reproduced independently in
+this session. Six non-blocking observations below; `O1` names a now-imprecise
+sentence in `ch01_development.adoc` that lies outside this Work Item's scope
+and is maintainer upkeep.
+Coordinator evidence:: `lint`, `format-check`, `docs-render` and `test` passed
+(exit 0). Those are the trusted results. Every run recorded below is my own
+exploratory probing and is not Coordinator evidence.
+
+=== Agent-side limitations of this pass
+
+Git is not inspectable in this session: the checkout's `.git` entry is a
+character device under the review sandbox, so every `git` invocation fails with
+"not a git repository". No diff, no log and no `git status` was available, so
+the scope claim in `A8` rests on the Coordinator's projected
+`prior_changed_paths` plus the independent modification-time corroboration
+recorded there, and the "additive only" claim in `A2` rests on structural
+evidence rather than on a diff. Compound Bash commands, and commands containing
+a brace with a quote, were refused by the tool-permission layer, which has no
+approval surface here; every probe was therefore a single command. `python3`,
+`pytest`, `ruff` and PyYAML were available and were used. Agent-side
+`pytest` exits 1 through this repository's own `tests/conftest.py` guard
+("REQUIRED REAL TESTS NOT SELECTED AND PASSED") whenever a subset of modules is
+selected; that is the expected consequence of selecting modules and not a
+failure of the selected tests.
+
+=== What the candidate does
+
+`REQUIRED_GATES` is no longer typed in `scripts/wfc_release_state.py`. The
+module assigns `REQUIRED_GATES = _derive_required_gates()` at import time
+(`:262`), which loads `scripts/wfc_gates.py` through the same `importlib.util`
+pattern the module already uses for `wfc_release_facts.py` and calls
+`wfc_gates.required_gates()`, the `release_state` projection of
+`scripts/gates.yaml`. The projector stays the only reader of the manifest, so
+the inspector imports no YAML library and no second serialized copy of the list
+exists. Any failure to load the projector, to read or validate the manifest, or
+any answer that is not a non-empty tuple of names, raises `GateListError` with
+the reason, so the module does not load at all; on the command line it exits 1
+with the reason and no traceback. `wfc_gates.check_release_state` stopped
+comparing a literal and now guards the derivation itself
+(`release_state.unreadable`, `release_state.pinned`, `release_state.empty`),
+which is exactly what the design record prescribes for the state after Slice 2
+(`FTR-WFC-SINGLE-GATE-LIST.adoc:186-189`).
+
+=== Acceptance, criterion by criterion
+
+*A1 (binding) -- the tuple's value is unchanged at the implementation commit.*
+Reproduced twice, independently of the suite.
+`python3 scripts/wfc_gates.py names --context release_state` prints `lint`,
+`format-check`, `test`, `docs-render`, `doc-catalog-check`, `build`,
+`dist-audit` in that order, and loading the inspector in my own interpreter
+gives the same tuple:
+
+[source,text]
+----
+derived: ('lint', 'format-check', 'test', 'docs-render',
+          'doc-catalog-check', 'build', 'dist-audit')
+equals the pre-slice literal: True
+equals wfc_gates.required_gates():  True
+----
+
+Order and type are part of the comparison (`isinstance(..., tuple)` is
+asserted at `test_release_state.py:1254`), so no recorded preflight ledger
+changes meaning.
+
+*A2 -- the two test modules that build ledgers from the tuple pass unchanged.*
+`tests/integration/test_release_rehearsal.py` is untouched (it is not in the
+modified group of the modification-time evidence) and its two consumers
+(`:737` builds the ledger from `state.REQUIRED_GATES`, `:1258` compares the
+recorded gate set against it) pass as they stand.
+`tests/unit/test_release_state.py` was edited, which the slice's own test
+strategy requires. Without a diff I verified additivity structurally: the new
+material is one contiguous section from `:1197` to the end of the file, the two
+imports it needs (`ast`, `yaml`) are used nowhere before `:1197`, the
+ledger-building site at `:227` still reads `state.REQUIRED_GATES`, and the
+module contains no `skip`, `skipif` or `xfail` marker at all. Both modules
+pass: 126 tests in `test_release_state.py`, and the rehearsal module green in
+the same run.
+
+*A3 -- removing a gate from the manifest changes the inspector's `missing`
+diagnostic accordingly.* Reproduced in a throwaway copy of the four scripts,
+never in the repository: dropping only the `release_state` entry of `build`
+from the copied manifest gives
+
+[source,text]
+----
+REQUIRED_GATES after dropping build: ('lint', 'format-check', 'test',
+    'docs-render', 'doc-catalog-check', 'dist-audit')
+'build' still present: False
+----
+
+and the suite carries the end-to-end consequence:
+`test_removing_a_gate_from_the_manifest_changes_the_missing_diagnostic`
+(`:1345`) turns `gates not recorded: build, dist-audit` into
+`gates not recorded: dist-audit`, and
+`test_a_gate_that_left_the_manifest_is_no_longer_judged_in_the_ledger`
+(`:1361`) shows a red `build` ceasing to raise `H-02`. The second direction
+matters as much as the first and I am glad it is asserted.
+
+*A4 -- one test that the projection equals the manifest.* Two, on both sides of
+the seam: `test_required_gates_are_the_release_state_projection_of_the_manifest`
+(`test_release_state.py:1248`) compares the module's tuple with
+`names(manifest, "release_state")`, with `required_gates()` and with the
+pre-slice value, and
+`test_required_gates_equal_the_release_state_projection_of_the_manifest`
+(`test_gate_coverage.py:511`) makes the same comparison from the architecture
+side. `test_the_derived_tuple_follows_the_manifest_and_an_emptied_context_is_refused`
+(`:527`) adds the direction the first two cannot show against the real tree:
+in a copy, dropping `lint` from the context makes the derived tuple follow.
+
+*A5 (mandatory) -- an unreadable or invalid manifest FAILS CLOSED with a named
+reason rather than an empty gate list.* This is the criterion I probed hardest,
+because an empty tuple accepts any ledger. The suite has eleven cases (nine
+parametrised plus a missing PyYAML and the command line). I reproduced eight of
+them myself in copied script trees, each with the unperturbed control first:
+
+[source,text]
+----
+control (untouched copy) exit=0  stdout non-empty, no traceback
+manifest removed         exit=1  "... ManifestError: cannot read .../gates.yaml"
+manifest not YAML        exit=1  "... is not valid YAML: while parsing a flow sequence"
+manifest empty file      exit=1  "... the manifest is not a mapping"
+manifest gates: []       exit=1  "... gates must be a non-empty list"
+projector removed        exit=1  "... FileNotFoundError: .../wfc_gates.py"
+projector syntax error   exit=1  "... SyntaxError: invalid syntax"
+projector returns ()     exit=1  "... answered (), not a non-empty tuple of gate names"
+----
+
+Every broken case: exit 1, empty stdout, no traceback, and a message that names
+both the artifact and the reason. The control proves the failure is caused by
+the perturbation and not by the copy. The failure happens at import time, before
+any subcommand runs, which is the right place: `--help` works on the control and
+is refused on every broken copy, so no code path can ever observe an empty
+`REQUIRED_GATES`. I also confirmed the one case the module cannot defend
+against by itself is defended: with the projector replaced by a function
+returning `()`, the inspector's own guard (`:124-129`) rejects the answer.
+
+*A6 -- the script stays standard-library-only.* Its import block is `argparse`,
+`hashlib`, `importlib.util`, `json`, `os`, `re`, `sys`, `time`, `dataclasses`,
+`pathlib`, `typing`. `test_the_inspector_stays_standard_library_only_and_holds_no_gate_list_of_its_own`
+(`:1257`) asserts the parsed import set against `sys.stdlib_module_names`,
+which is stronger than a hand-written deny list, and in the same test that the
+assignment carries no string constant. The YAML read stays behind the
+projector; `import yaml` moved into `wfc_gates.load_manifest` so that a missing
+PyYAML becomes a named `ManifestError` instead of an import error. See `O2`
+for the one real consequence of Q6.
+
+*A7 -- each new assertion is shown to fail under a deliberate perturbation.*
+The architecture module keeps four `REQUIRED_GATES` cases, as Slice 1 had, with
+the comparison target moved from the value to the derivation: a returned
+literal copy, a literal copy in another order, a gate appended to the
+derivation, and a missing assignment. I did not take the cases on trust but
+called `check_release_state` directly on perturbed text:
+
+[source,text]
+----
+real script                      -> []
+re-pinned literal tuple          -> release_state.pinned: ... carries a gate list of its own
+assignment removed               -> release_state.unreadable: no REQUIRED_GATES assignment
+manifest without release_state   -> release_state.empty: ... names no gate
+----
+
+All three diagnostic codes fire, and `gates.check(ROOT)` on the real tree
+returns `[]`, so no case can pass on an unrelated failure. The unit module's
+eleven fail-closed cases are themselves perturbation tests with a named control
+(`test_a_copy_of_the_scripts_derives_the_same_tuple`), reproduced under `A5`.
+Perturbations are made only in temporary copies; I confirmed that `_tree` and
+`_scripts_copy` copy out of the repository and write only under `tmp_path`.
+
+*A8 -- nothing outside the listed paths changed.* With Git unavailable, the
+modification times in the checkout separate exactly five files
+(`scripts/wfc_gates.py`, `scripts/wfc_release_state.py`,
+`tests/unit/test_release_state.py`, `tests/architecture/test_gate_coverage.py`,
+`docs/backlog/FTR-WFC-SINGLE-GATE-LIST.adoc`) from every other tracked file,
+and that set is exactly the Coordinator's `prior_changed_paths`. `Makefile`,
+`.github/workflows/release.yml`, `scripts/gates.yaml`,
+`tests/integration/test_release_rehearsal.py`, `pyproject.toml`, `README.md`,
+`.wfc/config.yaml`, `src/` and the shipped skill are all in the untouched
+group. No gate, target, workflow step or Commission was changed. The only
+untracked or ignored material in the checkout is Git-ignored scratch
+(`__pycache__/`, `.pytest_cache/`, `.ruff_cache/`, `/tmp/`), part of which my
+own `pytest` runs refreshed; nothing was added outside those.
+
+*A9 -- the pre-scan the task made mandatory.* I repeated it independently.
+Nothing outside the authorized scope pins or reproduces `REQUIRED_GATES` or the
+inspector's diagnostics: `src/workflow_coordinator/agent_skill/` contains no
+occurrence of `REQUIRED_GATES`, `dist-audit` or `doc-catalog-check` at all; the
+diagnostic string `gates not recorded` appears only in the inspector and in the
+in-scope unit test; the remaining hits in `docs/` are dated provenance or prose
+that names the symbol without pinning its value (`BUG-WFC-GATE-COVERAGE-DRIFT.adoc:189`
+and the earlier review artifacts cite it at the line numbers of `63ff7027`;
+`beta4-readiness/readiness-summary.adoc:71` is an operator account of gate runs
+on named commits). The four `documents` spans the manifest guards still agree
+with it (`wfc_gates.py check` exits 0). The worker's conclusion that no
+escalation was due is correct; `O1` is the one place I would put on the
+maintainer's upkeep list.
+
+*A10 -- trusted evidence.* `lint`, `format-check`, `docs-render`, `test`: all
+exit 0 as projected by the Coordinator. Informatively, `ruff check` on the four
+changed Python files passes. `ruff format --check` would reformat
+`scripts/wfc_release_state.py`, but that is the known repository-wide baseline
+Slice 6 exists for: the file is not in the five-file list of `make
+format-check` (`Makefile:25-28`), it was already unformatted before this slice,
+and the new code follows the surrounding house style. Not a defect of this
+candidate.
+
+=== Simplicity and maintainability
+
+The change is small and local: one assignment, two short helpers and an
+exception class in the inspector; one projection function, one `ast` reader and
+a rewritten guard in the projector. It removes a duplicated list instead of
+adding a mechanism, which is the whole point of the slice, and it adds no
+state, no cache and no configuration. Two details I weighed and accept:
+
+* The module-level derivation makes a broken manifest an import-time failure
+  for every importer of `wfc_release_state.py`, not only for its command line.
+  That is the fail-closed behaviour the record demands, and it is simpler than a
+  lazy accessor with memoisation; the script has no other importer in the
+  repository (`wfc_release_closure.py` only names it in a docstring).
+* `if __name__ == "__main__"` inside `_derive_required_gates` to turn the error
+  into a clean `SystemExit` looks like a trick, but the assignment runs before
+  any `main()` could catch anything, so the alternative would be a lazier
+  derivation. Documented in place and correct.
+
+I found no cheaper way to reach the same guarantees and no safeguard I would
+remove, except as noted in `O5`.
+
+=== Non-blocking observations
+
+[[o1]]
+*O1 -- `ch01_development.adoc:114-119` is now imprecise (outside this Work
+Item's scope).* The developer guide says the consistency test "fails when the
+`Makefile`, the workflow, `REQUIRED_GATES` or a document that enumerates gates
+disagrees with the manifest", and closes with "Change a gate list in the
+manifest and in the place it names in one commit". After Slice 2 the
+release-state value can no longer disagree, because there is no longer a second
+place to change: what `check` now detects is a removed derivation or a
+reintroduced literal. The sentence is therefore still true in substance (a
+wrong `REQUIRED_GATES` still reddens the test) but no longer describes the
+mechanism, and the closing instruction no longer applies to the `release_state`
+context. `docs/developer_guide/ch01_development.adoc` is not in Slice 2's
+scope, so not editing it was the correct call; the span is not one of the four
+the manifest's `documents` check guards, so nothing enforces it either.
+*Recommendation:* maintainer upkeep, naturally together with Slice 7, which
+rewrites that section anyway.
+
+[[o2]]
+*O2 -- the inspector now needs PyYAML at import time, transitively.* This is Q6
+as accepted and no action is proposed, but it is a real change to a release-path
+script that was deliberately standard-library-only: a bare `python3` outside the
+project environment can no longer inspect a release state at all. The cost is
+bounded: PyYAML is a core dependency (`pyproject.toml:25`), `make release-state`
+uses the same `$(PYTHON)` as `make test` and `make lint`, and the failure is
+loud and named ("PyYAML is required to read the gate manifest"), with a test
+for it (`test_release_state.py:1312`). Recorded so that it is a known property
+rather than a surprise during a release.
+
+[[o3]]
+*O3 -- the gate list is now pinned in two test modules.* `GATE_NAMES`
+(`test_release_state.py:1203`) duplicates `RELEASE_STATE_NAMES`
+(`test_gate_coverage.py:76`). Both pins are deliberate and useful today: they
+are what proves the migration preserved the value and what ties the manifest to
+the gap table of `BUG-WFC-GATE-COVERAGE-DRIFT.adoc`. The cost appears later: a
+legitimate change to the release-state gate list will have to be made in the
+manifest and in two test literals. *Recommendation:* keep both while Slice 2 is
+fresh, and fold them into one when Slice 3 next touches the list.
+
+[[o4]]
+*O4 -- the `release_state.pinned` guard is "any string constant in the assigned
+expression".* Cheap, readable and effective against the failure it exists for
+(a literal copy coming back). It also rejects a legitimate derivation that names
+something as a string, for instance `REQUIRED_GATES = _derive("release_state")`.
+No cost today, since the derivation takes no argument; named so that a future
+refactor is not surprised by the diagnostic.
+
+[[o5]]
+*O5 -- the empty projection is guarded twice.* `wfc_gates.required_gates`
+raises when the context names no gate, and `_project_required_gates` separately
+rejects an answer that is not a non-empty tuple of non-empty names. The second
+guard is not redundant: it is the cross-module guard against a replaced or
+mismatched projector, and the `projector-answers-nothing` case exercises it. For
+the one dangerous failure mode of this slice I consider the five lines well
+spent, but two guards for one property deserve the note.
+
+[[o6]]
+*O6 -- stale line citations and one self-reported process deviation.*
+`BUG-WFC-GATE-COVERAGE-DRIFT.adoc:189` cites
+`scripts/wfc_release_state.py:213-214` for `REQUIRED_GATES`, which now lives at
+`:262`; `gates-broad-review.adoc` and `gates4-broad-review.adoc` cite the same
+lines. All three are explicitly dated at `63ff7027`, so they are provenance and
+not false statements; leaving them is right and correcting them is maintainer
+upkeep. Separately, the `H001` handoff reports that one Bash call changed
+directory into a scratch copy, against the task's "never change directory in a
+Bash call" rule. I could not reproduce the call, and it has no repository
+effect: the modification-time evidence of `A8` shows only the five scoped paths
+changed and no scratch material remains in the checkout. Recorded as a process
+deviation, disclosed by the worker itself, not as a defect of the candidate.
+
+=== Findings
+
+No blocking Finding. No Finding of this Run was open for me to dispose, and I
+open none: every point above is either a reproduced acceptance criterion or a
+non-blocking observation recorded here. Route requested: `accept`.

@@ -15,6 +15,8 @@ evidence of every earlier state holds with it.
 
 from __future__ import annotations
 
+import ast
+import dataclasses
 import hashlib
 import importlib.util
 import io
@@ -26,6 +28,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = ROOT / "tests" / "fixtures" / "release_state"
@@ -1189,3 +1192,181 @@ def test_the_source_modules_state_their_read_only_contract():
     state_source = (ROOT / "scripts" / "wfc_release_state.py").read_text(encoding="utf-8")
     for forbidden in (".write_text(", ".write_bytes(", "os.remove", "shutil.", "subprocess"):
         assert forbidden not in state_source
+
+
+# ------------------------------------------- REQUIRED_GATES derived from the manifest
+# Slice 2 of docs/backlog/FTR-WFC-SINGLE-GATE-LIST.adoc: the tuple is the manifest's
+# `release_state` projection, read through scripts/wfc_gates.py, and an unreadable
+# manifest must stop the inspector instead of yielding an empty list that would
+# accept any ledger.
+
+GATE_NAMES = ("lint", "format-check", "test", "docs-render", "doc-catalog-check", "build",
+              "dist-audit")
+SCRIPT_FILES = ("wfc_release_state.py", "wfc_release_facts.py", "wfc_gates.py", "gates.yaml")
+
+
+def _scripts_copy(tmp_path: Path) -> Path:
+    """A throwaway ``scripts`` directory: the inspector, its two siblings and the manifest."""
+    directory = tmp_path / "copy" / "scripts"
+    directory.mkdir(parents=True)
+    for name in SCRIPT_FILES:
+        shutil.copy(ROOT / "scripts" / name, directory / name)
+    return directory
+
+
+def _load_copy(directory: Path, monkeypatch):
+    name = "wfc_release_state_copy"
+    spec = importlib.util.spec_from_file_location(name, directory / "wfc_release_state.py")
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, name, module)  # a dataclass needs its module; undone after
+    spec.loader.exec_module(module)
+    return module
+
+
+def _edit_manifest(directory: Path, change) -> None:
+    data = yaml.safe_load((directory / "gates.yaml").read_text(encoding="utf-8"))
+    change(data)
+    (directory / "gates.yaml").write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+
+
+def _leave_release_state(name: str):
+    def change(data):
+        next(g for g in data["gates"] if g["name"] == name)["contexts"].pop("release_state")
+    return change
+
+
+def _no_release_state_gate(data) -> None:
+    for gate in data["gates"]:
+        gate["contexts"].pop("release_state", None)
+
+
+def _write(directory: Path, name: str, text: str) -> None:
+    (directory / name).write_text(text, encoding="utf-8")
+
+
+def test_required_gates_are_the_release_state_projection_of_the_manifest():
+    projector = _load("wfc_gates_for_state_test", ROOT / "scripts" / "wfc_gates.py")
+    manifest = projector.load_manifest(ROOT / "scripts" / "gates.yaml")
+    projected = tuple(projector.names(manifest, "release_state"))
+    assert state.REQUIRED_GATES == projected == projector.required_gates()
+    # the value the tuple had before it was derived, so no recorded ledger changes meaning
+    assert state.REQUIRED_GATES == GATE_NAMES
+    assert isinstance(state.REQUIRED_GATES, tuple)
+
+
+def test_the_inspector_stays_standard_library_only_and_holds_no_gate_list_of_its_own():
+    tree = ast.parse((ROOT / "scripts" / "wfc_release_state.py").read_text(encoding="utf-8"))
+    imported = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported |= {alias.name.split(".")[0] for alias in node.names}
+        elif isinstance(node, ast.ImportFrom) and not node.level:
+            imported.add(node.module.split(".")[0])
+    assert imported <= set(sys.stdlib_module_names), imported - set(sys.stdlib_module_names)
+    literal = [n for n in tree.body if isinstance(n, ast.Assign)
+               and any(isinstance(t, ast.Name) and t.id == "REQUIRED_GATES" for t in n.targets)
+               and any(isinstance(c, ast.Constant) and isinstance(c.value, str)
+                       for c in ast.walk(n.value))]
+    assert literal == []
+
+
+def test_a_copy_of_the_scripts_derives_the_same_tuple(tmp_path, monkeypatch):
+    """The control of the fail-closed cases below: the unperturbed copy loads."""
+    copy = _load_copy(_scripts_copy(tmp_path), monkeypatch)
+    assert copy.REQUIRED_GATES == GATE_NAMES
+
+
+FAIL_CLOSED_CASES = [
+    pytest.param(lambda d: (d / "gates.yaml").unlink(), "cannot read", id="manifest-missing"),
+    pytest.param(lambda d: _write(d, "gates.yaml", "gates: [unclosed\n"),
+                 "not valid YAML", id="manifest-not-yaml"),
+    pytest.param(lambda d: _write(d, "gates.yaml", ""), "not a mapping",
+                 id="manifest-empty-file"),
+    pytest.param(lambda d: _write(d, "gates.yaml", "schema_version: 1\ngates: []\n"),
+                 "non-empty list", id="manifest-without-gates"),
+    pytest.param(lambda d: _edit_manifest(d, lambda data: data.update(schema_version=2)),
+                 "schema_version must be", id="manifest-invalid"),
+    pytest.param(lambda d: _edit_manifest(d, _no_release_state_gate),
+                 "names no gate", id="manifest-without-release-state-gates"),
+    pytest.param(lambda d: (d / "wfc_gates.py").unlink(), "FileNotFoundError",
+                 id="projector-missing"),
+    pytest.param(lambda d: _write(d, "wfc_gates.py", "def required_gates(:\n"),
+                 "SyntaxError", id="projector-broken"),
+    pytest.param(lambda d: _write(d, "wfc_gates.py", "def required_gates():\n    return ()\n"),
+                 "not a non-empty tuple", id="projector-answers-nothing"),
+]
+
+
+@pytest.mark.parametrize("break_it,reason", FAIL_CLOSED_CASES)
+def test_an_unreadable_or_invalid_manifest_fails_closed_with_a_named_reason(
+        tmp_path, monkeypatch, break_it, reason):
+    directory = _scripts_copy(tmp_path)
+    break_it(directory)
+    pattern = "(?s)REQUIRED_GATES cannot be derived.*" + reason
+    with pytest.raises(RuntimeError, match=pattern) as caught:
+        _load_copy(directory, monkeypatch)
+    assert type(caught.value).__name__ == "GateListError"
+
+
+def test_a_missing_yaml_library_fails_closed_instead_of_projecting_nothing(tmp_path, monkeypatch):
+    directory = _scripts_copy(tmp_path)
+    monkeypatch.setitem(sys.modules, "yaml", None)  # `import yaml` now raises ImportError
+    with pytest.raises(RuntimeError, match="(?s)REQUIRED_GATES cannot be derived.*PyYAML"):
+        _load_copy(directory, monkeypatch)
+
+
+def test_on_the_command_line_an_unreadable_manifest_names_the_reason_and_inspects_nothing(
+        tmp_path):
+    directory = _scripts_copy(tmp_path)
+    script = str(directory / "wfc_release_state.py")
+    intact = subprocess.run([sys.executable, script, "--help"], capture_output=True, text=True)
+    assert intact.returncode == 0 and "inspect" in intact.stdout
+    (directory / "gates.yaml").unlink()
+    broken = subprocess.run([sys.executable, script, "inspect", "--version", VERSION],
+                            capture_output=True, text=True)
+    assert broken.returncode == 1
+    assert broken.stdout == ""
+    assert "REQUIRED_GATES cannot be derived" in broken.stderr and "cannot read" in broken.stderr
+    assert "Traceback" not in broken.stderr
+
+
+def _record_gates(world: World, **exit_codes: int) -> None:
+    """The preflight ledger of ``world`` without ``build`` and ``dist-audit``, plus ``exit_codes``."""
+    gates = world.ledger["preflight"]["gates"]
+    for name in ("build", "dist-audit"):
+        gates.pop(name, None)
+    gates.update({name.replace("_", "-"): code for name, code in exit_codes.items()})
+    world.write_ledger()
+
+
+def _preflight_check(module, world: World):
+    config = module.Config(**dataclasses.asdict(world.config()))
+    return module.assess(config, world.reader(), world.runner()).checks[2]
+
+
+def test_removing_a_gate_from_the_manifest_changes_the_missing_diagnostic(tmp_path, monkeypatch):
+    world = world_in(tmp_path, "world", 2)
+    _record_gates(world)  # `build` and `dist-audit` are not recorded
+    assert "gates not recorded: build, dist-audit" in _preflight_check(state, world).missing
+
+    directory = _scripts_copy(tmp_path)
+    _edit_manifest(directory, _leave_release_state("build"))
+    shorter = _load_copy(directory, monkeypatch)
+    assert shorter.REQUIRED_GATES == tuple(n for n in GATE_NAMES if n != "build")
+    check = _preflight_check(shorter, world)
+    assert "gates not recorded: dist-audit" in check.missing
+    assert not any("build" in item for item in check.missing)
+
+
+def test_a_gate_that_left_the_manifest_is_no_longer_judged_in_the_ledger(tmp_path, monkeypatch):
+    world = world_in(tmp_path, "world", 2)
+    _record_gates(world, build=1, dist_audit=0)  # a red `build`
+    red = _preflight_check(state, world)
+    assert red.holds is False and [f.halt for f in red.findings] == ["H-02"]
+
+    directory = _scripts_copy(tmp_path)
+    _edit_manifest(directory, _leave_release_state("build"))
+    shorter = _load_copy(directory, monkeypatch)
+    check = _preflight_check(shorter, world)
+    assert check.holds is True and check.findings == [] and check.missing == []
+    assert "build" not in check.evidence[0]

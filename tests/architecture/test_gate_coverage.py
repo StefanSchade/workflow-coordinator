@@ -16,6 +16,7 @@ from __future__ import annotations
 import importlib.util
 import shlex
 import shutil
+import sys
 from pathlib import Path
 
 import pytest
@@ -465,36 +466,80 @@ def test_a_probe_cannot_run_in_the_hosted_pipeline_or_a_commission(tmp_path):
         _assert_fails(root, "manifest.invalid", "probe")
 
 
+# Slice 2: REQUIRED_GATES is derived from the manifest, so the script is no longer
+# compared with a literal; the guard is that no literal copy comes back.
+DERIVATION = "REQUIRED_GATES = _derive_required_gates()"
 REQUIRED_GATES_CASES = [
     pytest.param(
-        '("lint", "format-check", "test", "docs-render"',
-        '("lint", "format-check", "docs-render", "test"',
-        "release_state.mismatch",
-        id="order",
-    ),
-    pytest.param(
+        DERIVATION,
+        'REQUIRED_GATES = ("lint", "format-check", "test", "docs-render", "doc-catalog-check",\n'
         '                  "build", "dist-audit")',
-        '                  "build")',
-        "release_state.mismatch",
-        id="gate-dropped",
+        "release_state.pinned",
+        id="literal-copy-returns",
     ),
     pytest.param(
-        "REQUIRED_GATES = (", "REQUIRED = (", "release_state.unreadable", id="tuple-not-found"
+        DERIVATION,
+        'REQUIRED_GATES = ("lint", "format-check", "docs-render", "test", "doc-catalog-check",\n'
+        '                  "build", "dist-audit")',
+        "release_state.pinned",
+        id="literal-copy-with-another-order",
+    ),
+    pytest.param(
+        DERIVATION,
+        'REQUIRED_GATES = _derive_required_gates() + ("dist-audit",)',
+        "release_state.pinned",
+        id="literal-gate-added-to-the-derivation",
+    ),
+    pytest.param(
+        DERIVATION,
+        "REQUIRED = _derive_required_gates()",
+        "release_state.unreadable",
+        id="assignment-not-found",
     ),
 ]
 
 
 @pytest.mark.parametrize(("old", "new", "code"), REQUIRED_GATES_CASES)
-def test_each_required_gates_assertion_fails_when_the_tuple_is_perturbed(tmp_path, old, new, code):
+def test_each_required_gates_assertion_fails_when_the_derivation_is_perturbed(
+    tmp_path, old, new, code
+):
     root = _tree(tmp_path)
+    assert gates.check(root) == []
     _edit(root, "scripts/wfc_release_state.py", old, new)
     _assert_fails(root, code)
 
 
-def test_the_required_gates_assertion_fails_when_the_manifest_changes(tmp_path):
+def test_required_gates_equal_the_release_state_projection_of_the_manifest():
+    """The one assertion that compares the derived value with the manifest."""
+
+    spec = importlib.util.spec_from_file_location(
+        "wfc_release_state_under_gate_test", ROOT / "scripts" / "wfc_release_state.py"
+    )
+    inspector = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = inspector  # its dataclasses need the module registered
+    try:
+        spec.loader.exec_module(inspector)
+    finally:
+        del sys.modules[spec.name]
+    expected = tuple(gates.names(_manifest(), "release_state"))
+    assert inspector.REQUIRED_GATES == expected == tuple(RELEASE_STATE_NAMES)
+
+
+def test_the_derived_tuple_follows_the_manifest_and_an_emptied_context_is_refused(tmp_path):
     root = _tree(tmp_path)
+    assert gates.required_gates(root / gates.MANIFEST) == tuple(RELEASE_STATE_NAMES)
     _edit_manifest(root, lambda d: _gate(d, "lint")["contexts"].pop("release_state"))
-    _assert_fails(root, "release_state.mismatch")
+    assert gates.required_gates(root / gates.MANIFEST) == tuple(RELEASE_STATE_NAMES[1:])
+    assert gates.check(root) == []  # the derivation still holds; the value follows the manifest
+
+    def drop_all(data):
+        for gate in data["gates"]:
+            gate["contexts"].pop("release_state", None)
+
+    _edit_manifest(root, drop_all)
+    with pytest.raises(gates.ManifestError, match="names no gate"):
+        gates.required_gates(root / gates.MANIFEST)
+    _assert_fails(root, "release_state.empty")
 
 
 DOCUMENT_CASES = [
@@ -696,7 +741,7 @@ def test_an_unreadable_manifest_fails_closed_instead_of_projecting_nothing(tmp_p
 def test_the_check_command_reports_every_disagreement_and_exits_one(tmp_path, capsys):
     root = _tree(tmp_path)
     _edit(root, "Makefile", "\t$(MAKE) build\n", "")
-    _edit(root, "scripts/wfc_release_state.py", "REQUIRED_GATES = (", "REQUIRED = (")
+    _edit(root, "scripts/wfc_release_state.py", DERIVATION, "REQUIRED = _derive_required_gates()")
     assert gates.main(["check", "--root", str(root)]) == 1
     error = capsys.readouterr().err
     assert "makefile.preflight_mismatch" in error and "release_state.unreadable" in error
