@@ -2987,6 +2987,65 @@ def _reconstructed_context(
     )
 
 
+#: One sentence naming the ignored-state invariant and the post-evidence
+#: cleanliness requirement for the Hop (QW2 E1). It describes refusals the
+#: Coordinator already makes (D4 and the post-evidence worktree check), so it
+#: carries no grant and no permission wording.
+IGNORED_STATE_INVARIANT = (
+    "The Coordinator refuses a Hop after which a Git-ignored path under writable_grant_roots "
+    "was created, modified, deleted or type-changed since this Hop started, or after which the "
+    "worktree is not clean once evidence has run, and this line restates those existing checks "
+    "without adding any grant."
+)
+
+
+def _authorization_facts_context(
+    run, profile, repository: Path, durable_artifacts: tuple[str, ...],
+) -> tuple[ContextItem, ...]:
+    """QW2 E1: the authorization facts the Coordinator already holds at
+    dispatch, as one factual context item of their own.
+
+    ``writable_grant_roots`` is exactly what the D4 ignored-state walk is
+    given (`execution_launcher.writable_repository_grant_roots`, the same call
+    `vertical._ignored_state_before_dispatch` makes with the same
+    arguments), so the Worker reads the roots the check will use rather than
+    re-deriving them from ``authorized_scope``. The item holds only values
+    the Coordinator derived; it never reads the pre-dispatch fingerprint
+    snapshot, which stays in Coordinator memory. It is the same in both
+    boundary modes because nothing in it depends on the mode.
+
+    The item is separate from `_reconstructed_context`'s (the restart-stable
+    reconstruction, whose lines other capabilities extend and whose bytes
+    stay as they were) and uses names no existing line uses. A phase with no
+    writable repository grant -- which the ignored-state check computes
+    nothing for -- gets no item, so such a Hop's context is byte-identical
+    to before. A scope the boundary cannot normalize also gets none: the
+    dispatch refuses it by name itself.
+    """
+
+    phase = profile.phases[run.phase]
+    try:
+        roots = execution_launcher.writable_repository_grant_roots(
+            repository, phase.authorized_scope, durable_artifacts
+        )
+    except execution_boundary.BoundaryConfigurationError:
+        return ()
+    if not roots:
+        return ()
+    return (
+        ContextItem(
+            reference=f"Coordinator authorization facts for {run.run_id}/{run.phase}",
+            content="\n".join((
+                "hop_authorization_facts=coordinator_derived",
+                f"hop_base={run.current_head}",
+                f"writable_grant_roots={','.join(roots)}",
+                f"declared_artifact_paths={','.join(durable_artifacts)}",
+                f"ignored_state_invariant={IGNORED_STATE_INVARIANT}",
+            )),
+        ),
+    )
+
+
 def _binding_evidence(binding: ExecutionBinding, *, executable: str, boundary: str) -> dict[str, object]:
     """Project the same admitted value used to construct the production adapter.
 
@@ -3788,6 +3847,10 @@ def run_serial_hops(
         )
         convergence_context = convergence_prompt_context(
             run, profile, current_qualification_index
+        )
+        reconstructed = (
+            *reconstructed,
+            *_authorization_facts_context(run, profile, repository, phase_artifacts),
         )
         projected_context = (
             reconstructed

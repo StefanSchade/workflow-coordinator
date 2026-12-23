@@ -76,6 +76,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import types
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
@@ -95,9 +96,9 @@ from workflow_coordinator.execution_launcher import (
 )
 from workflow_coordinator.frontdoor.config import consumer_config_from_yaml
 from workflow_coordinator.resource_plan import (
-    BASE_ENVIRONMENT_NAMES, CLAUDE_LAUNCH_PROFILE, Access, EnvironmentPlan, ResourceClass,
-    compose_environment, development_environment_from_data, resolve_development_environment,
-    resolve_resource_plan,
+    BASE_ENVIRONMENT_NAMES, CLAUDE_LAUNCH_PROFILE, Access, DevelopmentEnvironmentError, EnvironmentPlan,
+    ResourceClass, compose_environment, development_environment_from_data, is_reserved,
+    resolve_development_environment, resolve_resource_plan,
 )
 from workflow_coordinator.structured_result_schema import structured_result_envelope_schema
 
@@ -1031,3 +1032,84 @@ def test_nothing_the_probe_writes_into_a_staged_view_is_carried_back(tmp_path: P
                      check_authentication=True).execute(_request(paths["repo"]))
     assert (paths["repo"] / "README.md").read_text() == "readme\n"
     assert list(paths["coordinator_tmp"].glob(execution_boundary.STAGING_PREFIX + "*")) == []
+
+
+# -- QW2 E0: an ``agent_only`` prevention variable reaches the agent ------------
+#
+# The consumer-level prevention of agent-written ignored state declares, under
+# ``development_environment.agent_only``, the variables that keep the agent's
+# own tools from writing bytecode and cache files into a writable grant. The
+# product holds no such default; these tests show only the path of a declared
+# variable: resolved, composed into the provider's environment in both
+# boundary modes for both adapters, and exempt from the store-selection
+# equality check. The golden file is not touched.
+
+PREVENTION_DECLARATION = {
+    "agent_only": {"PYTHONDONTWRITEBYTECODE": "1", "PYTEST_ADDOPTS": "-p no:cacheprovider"},
+}
+
+
+def _prevention_plan(_paths: dict[str, Path], _monkeypatch: pytest.MonkeyPatch):
+    return resolve_development_environment(
+        development_environment_from_data(PREVENTION_DECLARATION), phase="implement",
+        launch_environment=os.environ)
+
+
+@pytest.mark.parametrize("case", ADAPTER_CASES)
+def test_a_declared_agent_only_prevention_variable_reaches_the_provider_environment(
+        case: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Under both boundary modes, for both adapters: the declared names are
+    in the environment the provider process is started with, with their
+    declared values, and nothing else is added. The `bwrap` argument vector
+    neither clears nor rewrites the environment, so the provider inherits it
+    as the launcher hands it over."""
+    plain = capture_adapter(case, tmp_path / "plain", monkeypatch)
+    declared = capture_adapter(case, tmp_path / "declared", monkeypatch, plan_for=_prevention_plan)
+    environment = declared["environment"]
+    assert environment["PYTHONDONTWRITEBYTECODE"] == "1"
+    assert environment["PYTEST_ADDOPTS"] == "-p no:cacheprovider"
+    assert [name for name in environment if name not in plain["environment"]] == [
+        "PYTEST_ADDOPTS", "PYTHONDONTWRITEBYTECODE"]
+    assert not any(arg in ("--clearenv", "--unsetenv", "--setenv") for arg in declared["argv"])
+
+
+@pytest.mark.parametrize("launch", [{}, {"PYTHONDONTWRITEBYTECODE": "0"}, {"PYTHONDONTWRITEBYTECODE": "1"}])
+def test_an_agent_only_variable_is_not_subject_to_the_store_selection_equality_check(launch: dict):
+    """Neither a missing nor a differing launch value refuses an ``agent_only``
+    declaration; the same name declared ``shared`` is held to the check."""
+    plan = resolve_development_environment(
+        development_environment_from_data(PREVENTION_DECLARATION), phase="implement", launch_environment=launch)
+    assert plan.checks == ()
+    assert dict(plan.agent_only) == {"PYTHONDONTWRITEBYTECODE": "1", "PYTEST_ADDOPTS": "-p no:cacheprovider"}
+    shared = development_environment_from_data({"shared": {"PYTHONDONTWRITEBYTECODE": "1"}})
+    if launch.get("PYTHONDONTWRITEBYTECODE") == "1":
+        assert resolve_development_environment(shared, phase="implement", launch_environment=launch).checks
+    else:
+        with pytest.raises(DevelopmentEnvironmentError, match="shared PYTHONDONTWRITEBYTECODE: "):
+            resolve_development_environment(shared, phase="implement", launch_environment=launch)
+
+
+def test_the_prevention_names_are_not_reserved():
+    """QW2 review O3: a reserved `PYTHON*` family would refuse the
+    declaration by name. Adding one must fail here first."""
+    for name in PREVENTION_DECLARATION["agent_only"]:
+        assert not is_reserved(name), name
+
+
+def test_the_declared_variable_makes_the_interpreter_write_no_bytecode(tmp_path: Path):
+    """The effect the declaration is for, with a real interpreter and no
+    provider: an import writes no ``__pycache__`` with the variable and one
+    without it. What this does not show is that a provider forwards its
+    environment to the tools it starts; that needs a live Hop."""
+    (tmp_path / "prevention_module.py").write_text("VALUE = 1\n")
+    base = {name: value for name, value in os.environ.items()
+            if name not in ("PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX", "PYTHONPATH")}
+
+    def import_module(environment: dict[str, str]) -> None:
+        subprocess.run((sys.executable, "-c", "import prevention_module"), cwd=tmp_path, env=environment,
+                       check=True)
+
+    import_module({**base, "PYTHONDONTWRITEBYTECODE": "1"})
+    assert not (tmp_path / "__pycache__").exists()
+    import_module(base)
+    assert (tmp_path / "__pycache__").is_dir()

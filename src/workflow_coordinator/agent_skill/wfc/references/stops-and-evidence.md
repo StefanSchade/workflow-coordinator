@@ -117,7 +117,10 @@ Git-ignored state inside writable repository grants ...`) is refused by
 resume: no evidence ran, nothing was deleted. Report the named paths. If they
 are plainly tool caches and the delegation covers a successor at unchanged
 scope, program and Hop budget, prepare it on a fresh checkout once the caches
-leave the grants; planted-looking paths and salvage are the human's call.
+leave the grants; planted-looking paths and salvage are the human's call. The usual
+cause is prevented by the consumer, never by you: propose to the maintainer the
+`agent_only` variable (`setup.md`) that keeps the toolchain's caches out of the checkout
+(`PYTHONDONTWRITEBYTECODE: "1"` for Python); each Hop's context names its writable grant roots.
 
 **A sidecar the provider never listed.** `git_read_not_initialized` or `retrieval_not_initialized`
 (the provider exited 0 without listing that sidecar's tools) ends the Hop before commit and

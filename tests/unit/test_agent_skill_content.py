@@ -137,7 +137,13 @@ DEFAULT_REFERENCE_LINE_LIMIT = 225
 #   `direct` means.
 # * commission.md 293 -> 296: three lines of the boundary paragraph.
 # stops-and-evidence.md and the default bound are untouched.
-REFERENCE_LINE_LIMITS = {"setup.md": 327, "commission.md": 296, "stops-and-evidence.md": 249}
+#
+# WI-QW2-E0E1-001 (QW2 E0) raises one of them, to its measured size, for the
+# consumer-level prevention of agent-written ignored state (see
+# QW2_E0_TOTAL_ALLOWANCE below):
+# * stops-and-evidence.md 248 -> 251: three lines in the ignored-state
+#   paragraph.
+REFERENCE_LINE_LIMITS = {"setup.md": 327, "commission.md": 296, "stops-and-evidence.md": 251}
 
 # One subcommand invoker per real CLI dispatch branch (``frontdoor/cli.py``),
 # so the drift guard runs each subcommand's own real argparse parser.
@@ -870,6 +876,15 @@ SKL001_TOTAL_ALLOWANCE = 769
 QW4_SKILL_ALLOWANCE = 19
 QW4_TOTAL_ALLOWANCE = 254
 
+# WI-QW2-E0E1-001: its own named allowance, the exact measured cost of one
+# sentence in references/stops-and-evidence.md (+40 words, SKILL.md untouched):
+# the usual cause of agent-written ignored state is prevented by the consumer
+# through an `agent_only` declaration the maintainer decides, with the Python
+# spelling as the one example, and each Hop's context names its writable grant
+# roots. Total 10,010 -> 10,050 words (+0.4 %). No authority rule is added or
+# weakened by it.
+QW2_E0_TOTAL_ALLOWANCE = 40
+
 LEVEL1_CHAPTER = (
     ROOT / "docs/operator_manual/ch10_level1_orchestration/01_operating_pattern.adoc"
 )
@@ -1190,6 +1205,7 @@ def test_skill_size_stays_inside_the_slice_skq_budget():
         + API_S5_TOTAL_ALLOWANCE
         + SKL001_TOTAL_ALLOWANCE
         + QW4_TOTAL_ALLOWANCE
+        + QW2_E0_TOTAL_ALLOWANCE
     ), total_words
 
 
@@ -1234,6 +1250,17 @@ def test_skill_carries_the_controlled_development_execution_guidance():
     loop = _normalized(_skill_section("## The loop"))
     assert "`not_launched` is not progress" in loop
     assert "check the process itself and read its output" in loop
+
+
+def test_skill_states_the_consumer_level_prevention_of_agent_written_ignored_state():
+    """WI-QW2-E0E1-001 (QW2 E0): the prevention is the consumer's declaration,
+    proposed to the maintainer and never added by the agent; the Python
+    spelling is the one named example (the stack-token guard over every skill
+    file stays as it was)."""
+    stops = _normalized((SKILL_ROOT / "references/stops-and-evidence.md").read_text(encoding="utf-8"))
+    assert "The usual cause is prevented by the consumer, never by you: propose to the maintainer" in stops
+    assert '`PYTHONDONTWRITEBYTECODE: "1"` for Python' in stops
+    assert "each Hop's context names its writable grant roots" in stops
 
 
 # ==========================================================================
