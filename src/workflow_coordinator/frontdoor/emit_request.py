@@ -89,7 +89,12 @@ def render_request_summary(*, inputs: ResolvedPlanInputs, output_path: Path) -> 
         "the closed BP2b schema and re-digests it before anything is authorized or committed. "
         "scope, program, personas, max_autonomous_hops, the ordered evidence commands and "
         "authority_source are this operator's own judgement, merely carried here -- never "
-        "supplied, validated or authorized by this command."
+        "supplied, validated or authorized by this command. "
+        "The execution envelope previewed above is NOT carried by the written file, which holds "
+        "the Consumer Request only: `wfc run --request ...` resolves its own envelope from its own "
+        "flags, so repeat every `--execution-override PHASE.FIELD=VALUE` and "
+        "`--execution-default FIELD=VALUE` given here, identically, at `wfc run`. A launched "
+        "execution binding that differs from the one previewed above is a different Commission."
     )
     return "\n".join(lines) + "\n"
 

@@ -179,6 +179,43 @@ class TestDigestEqualityBetweenPreviewAndEmission:
         ):
             assert field in out
 
+    def test_request_states_the_execution_envelope_is_not_carried_and_names_the_flags_to_repeat(
+        self, repository: Path, tmp_path: Path,
+    ):
+        """QW5 E1: the closing statement says, after the previewed envelope,
+        that the written file does not carry it, which flags to repeat at
+        ``wfc run`` and that a different launched binding is a different
+        Commission."""
+
+        task_path = _write_task(repository)
+        output_path = tmp_path / "scratch" / "request.yaml"
+        code, out, err = _run(
+            ["request", *_shared_args(repository, task_path=task_path), "--output", str(output_path)]
+        )
+        assert code == 0, err
+
+        statement = out[out.index("NEXT EXPLICIT ACTION:"):]
+        assert out.index("execution envelope digest:") < out.index("NEXT EXPLICIT ACTION:")
+        assert "execution envelope previewed above is NOT carried by the written file" in statement
+        assert "`--execution-override PHASE.FIELD=VALUE`" in statement
+        assert "`--execution-default FIELD=VALUE`" in statement
+        assert "identically, at `wfc run`" in statement
+        assert "differs from the one previewed above is a different Commission" in statement
+
+    def test_the_closing_statement_leaves_the_written_file_untouched(self, repository: Path, tmp_path: Path):
+        """The statement is stdout only: the emitted bytes carry none of it."""
+
+        task_path = _write_task(repository)
+        output_path = tmp_path / "scratch" / "request.yaml"
+        code, out, err = _run(
+            ["request", *_shared_args(repository, task_path=task_path), "--output", str(output_path)]
+        )
+        assert code == 0, err
+        written = output_path.read_text(encoding="utf-8")
+        assert "NOT carried" not in written
+        assert "--execution-override" not in written
+        assert "execution envelope" not in written
+
 
 class TestOutputPathRefusals:
     def test_refuses_to_overwrite_an_existing_output_without_force(self, repository: Path, tmp_path: Path):
