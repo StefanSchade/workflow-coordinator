@@ -1,0 +1,247 @@
+= Architecture alternatives, trade-offs and recommendation
+:toc:
+:toclevels: 2
+
+Authority:: informative; non-authorizing. Part of the
+link:README.adoc[knowledge-infrastructure concept package] (`WI-KINF-001`).
+Owns:: The five architecture alternatives, their trade-offs, the
+recommendation, and the reasoning for the two that are counter-recommended.
+Updated:: 2026-12-23, base `9e86291e`
+
+Markers are defined in link:README.adoc#labels[the entry document]. Figures come
+from link:01-what-exists-today.adoc[the inventory]; rules R1 to R5 are in
+link:02-target-model.adoc#rules[the target model].
+
+[[criteria]]
+== Criteria
+
+*[H]* Six, derived from the brief and the maintainer's considerations of
+2026-12-20 rather than invented here.
+
+. *No parallel truth.* Does it add an information base a human must maintain,
+  or that can disagree with its source? (brief a; R3)
+. *Usable inside a Hop.* Does it work with `.git` masked and no network?
+  *[V]* `provenance` already fails this test, and a capability a Worker cannot
+  reach helps the operator only.
+. *Convention neutrality.* Does it hard-code WFC's own documentation
+  organisation? (AP13; the 2026-12-20 direction)
+. *Authority hygiene.* Does it keep declared claims, structural position and
+  authority binding apart, and stay out of admission and disposition? (R2, R5)
+. *Cost* to build and to keep, including regeneration and implied convention
+  changes.
+. *Immediate benefit.* Does any part help today's probabilistic Level-1
+  coordinator, or only a future one? (brief d)
+
+[[alt-a1]]
+== A1 -- Practice only, nothing mechanical
+
+*[H]* Keep everything as it is and address the measured drift editorially: add
+the missing eleven rows, mention the two absent records, refresh the concerns.
+
+Strengths:: Zero build cost, zero new parallel truth, nothing to keep. All
+thirteen measured drift instances are one-line editorial fixes that should
+happen regardless of which alternative is chosen.
+Weaknesses:: *[V]* It does not touch the structural gap -- 242 invisible
+`WorkItem::` declarations, 538 unresolved artifact declarations and 396
+unindexed governance files are not editorial problems. And it has no detection:
+the eleven missing rows accumulated unnoticed, so the same drift returns on the
+same schedule. *[H]* Its answer to brief point d) is "nothing new" -- a
+legitimate answer, but not the one the measurements support.
+Verdict:: *[H]* Necessary but not sufficient. Its editorial part is a
+precondition of every other alternative, not a competitor.
+
+[[alt-a2]]
+== A2 -- Extend the existing catalog in place (recommended)
+
+*[H]* Three bounded extensions to `scripts/wfc_doc_catalog.py`, each
+independently usable, each keeping the existing properties -- deterministic,
+Git-free, idempotent, uncommitted, non-authoritative: section-scoped declaration
+records (link:02-target-model.adoc#granularity[granularity]); governance
+`work-item.yaml` as a second input, with the three-state artifact resolution; and
+a coverage and freshness diagnostic in `check`. Details and sequencing are in
+link:07-first-slices-and-risks.adoc[document 07].
+
+Strengths::
+* *[V]* *No parallel truth by construction.* Every field has a committed source;
+  output stays under ignored `build/`; `check` already exists as the drift
+  detector and is already documented as informational.
+* *[V]* *Works inside a Hop.* All three read committed files only -- the
+  criterion that eliminates the Git-history alternatives, measured rather than
+  assumed.
+* *[V]* *Convention-neutral at the right seam.* Directory meanings, identity
+  patterns and the field set become configuration
+  (link:04-generic-core-and-consumer-conventions.adoc[document 04]); the
+  governance join uses `work-item.yaml`, which is WFC product structure and not a
+  documentation convention at all.
+* *[V]* *It is what the maintainer asked to try first*: "Investigate how far the
+  existing catalog can be extended or used before introducing new mechanisms"
+  (2026-12-20).
+* *[H]* *Smallest credible increment.* The parser already tracks headings and the
+  header boundary; the governance YAML is flat enough for the existing
+  stdlib-only constraint without a new dependency.
+Weaknesses::
+* *[H]* *A record-shape break* -- cheap now, more expensive later: an argument
+  for sequencing, not against the alternative.
+* *[H]* *The script grows*, from 995 lines and four subcommands toward the point
+  where `provenance` arguably belongs in its own module.
+* *[H]* *Diagnostics can be ignored.* A report nobody reads changes nothing --
+  the honest risk, and why the slices are ordered by whether anybody would look
+  at the output.
+* *[V]* *Staleness remains.* `generate` is explicit and the output can lag;
+  binding regeneration to the trusted commit or preparation lifecycle, as the
+  2026-12-20 note suggests, touches the Coordinator and is outside what this
+  alternative should promise.
+Verdict:: *[H]* Recommended; see <<recommendation>>.
+
+[[alt-a3]]
+== A3 -- A committed index artifact
+
+*[H]* Generate as before but commit the index -- tracked under `docs/`, `.wfc/`
+or `project_memory/` -- so every reader, including a Hop that did not generate
+it and a reviewer reading a diff, sees the index at the reviewed revision.
+
+Strengths:: *[H]* The index becomes reviewable: a diff shows what a change did
+to the project's structure, which is genuinely attractive for review and for
+the audit-trail ambition `DEC-WFC-023` names. It needs no generate step and it
+pins the index to a revision, satisfying the 2026-12-20 wish to "retain source
+references and revision identity".
+Weaknesses::
+* *[V]* *Already decided against.* K1's approved decision D1: "Output is local
+  `build/wfc/document_catalog.jsonl`, ignored by Git and never committed,
+  including in `project_memory/canonical/`." The provenance pilot repeats it.
+  Reversing that needs a reason stronger than convenience.
+* *[H]* *A parallel truth with a merge conflict attached.* A committed derived
+  file is stale between edit and regeneration, conflicts on every concurrent
+  branch, and invites exactly the confusion R2 forbids.
+* *[H]* *It changes the commit surface of every documentation Run*, which must
+  regenerate and commit or accept a known-stale tracked file. At 1,120 records
+  and 1.11 MiB the diff noise is substantial.
+Verdict:: *[H]* Rejected. If revision pinning is the real want, the cheaper
+answer is for the *report* to state the revision it was computed at -- which
+`provenance` already does -- rather than committing the data.
+
+[[alt-a4]]
+== A4 -- A queryable service or knowledge graph
+
+*[H]* Load artifacts and relations into a store -- a graph database, or the
+Knowledge Service's PostgreSQL instance -- and query through an API or MCP.
+
+Strengths:: *[H]* Expressive multi-hop queries become cheap, and it reuses a
+stack already decided for the Knowledge Service (*[V]* Python and PostgreSQL
+with built-in full-text search, KS-MD-2 to KS-MD-4). It is the only alternative
+that scales past the point where a single-file projection stops being
+convenient.
+Weaknesses::
+* *[V]* *It fails the in-Hop criterion* unless a service is reachable from the
+  boundary, which means the generic MCP integration -- four backlog records,
+  "proposed 2026-12-17; no slice authorized". Depending on an unbuilt capability
+  for a problem solvable with a text file is poor sequencing.
+* *[V]* *It contradicts the maintainer's direction twice*: the Knowledge
+  Service's own non-goals exclude "no comprehensive knowledge-graph
+  infrastructure without a concretely justified need", and the 2026-12-20 note
+  says not to "make remote retrieval a prerequisite for resolving a fact that
+  is already cheaply and reliably available in the checkout".
+* *[H]* *The scale argument does not apply.* 1,120 artifacts and roughly 2,000
+  relation edges is a text file, not a database. The measured bottleneck is
+  that declarations are not *extracted*, not that they are slow to query.
+* *[H]* *Wrong product boundary.* Project state belongs to the repository; a
+  service holding it creates a second home for project truth with its own
+  backup, availability and consistency problems.
+Verdict:: *[H]* Rejected for project-state access, and specifically as a use of
+the Knowledge Service; the distinction is argued in
+link:06-knowledge-service-and-task-lifecycles.adoc[document 06].
+
+[[alt-a5]]
+== A5 -- Mandatory metadata headers with schema validation
+
+*[H]* Require every document to declare a bounded header set -- type, status
+from a vocabulary, authority, lifecycle state, owning work item, supersession --
+and validate it. This is the obvious design and the one to argue against
+explicitly, because an index that cannot answer "what is current" will keep
+attracting it.
+
+Strengths:: *[H]* It would make status genuinely machine-readable, enable real
+lifecycle checks, and let the index answer the questions readers actually ask.
+Weaknesses::
+* *[V]* *It reverses a maintainer decision.* `doc_conventions.adoc` states its
+  rules "replace the earlier mandatory metadata model and its central
+  classification maintenance", that no uniform metadata block is required, and
+  that "existing headers need no bulk migration"; its `knowledge-lifecycle`
+  section, carrying out the 2026-12-14 decisions, "adds no metadata, lifecycle
+  state or status registry"; K1's scope says "Do not require metadata headers,
+  manually classify documents, migrate historical material, invent lifecycle
+  states".
+* *[V]* *It would not produce the intended result.* All 93 active backlog
+  records already carry `Status::`; the 82 distinct values are narrative, some
+  multi-line, at least two German, and they carry the qualification -- who
+  accepted what, when, under which condition -- that a vocabulary discards. A
+  mandatory category beside the prose yields two status fields that can
+  disagree, which is worse than one honest prose field.
+* *[V]* *The migration is large and mostly pointless*: 1,120 documents, 537 of
+  them cold-storage provenance that by convention must not be rewritten.
+* *[H]* *It makes a mechanism mandatory*, which H15's own strongest objection
+  identifies as the failure mode: "a mechanism that is mandatory is one more
+  instruction to forget".
+Verdict:: *[H]* Counter-recommended. If the maintainer nonetheless wants
+machine-readable status, the cost should be accepted deliberately and the
+recommendation changes -- hence
+link:README.adoc#decisions[decision D5] rather than a silent assumption.
+*[H]* A middle path is worth naming: leave prose status alone and let the
+*declared relations* carry what a reader needs -- whether an open record links
+the artifact, whether `_open.adoc` mentions it, whether its set sits in a
+release segment. That is what A2 does, and it is why A2 answers the status
+question rather than evading it.
+
+[[comparison]]
+== Comparison
+
+*[H]* Judgement on the criteria of <<criteria>>. "In Hop" is the only row that
+is measured rather than judged.
+
+[cols="2,1,1,1,1,1,1",options="header"]
+|===
+|Alternative |No parallel truth |In Hop |Convention-neutral |Authority hygiene |Cost |Benefit today
+
+|A1 practice only |yes |n/a |yes |yes |none |none
+|*A2 extend in place* |*yes* |*yes* |*yes, with configuration* |*yes* |*small per slice* |*yes*
+|A3 committed index |*no* |yes |yes |*weakened* |moderate, recurring |small
+|A4 service or graph |partly |*no, without MCP* |yes |yes |*large* |none for a long time
+|A5 mandatory metadata |*no, two status fields* |yes |*no* |*weakened* |*large migration* |some, late
+|===
+
+[[recommendation]]
+== Recommendation
+
+*[H]* Adopt *A2*, carry out *A1's editorial part regardless*, and treat A4 as a
+possible far-future complement for *semantic* retrieval only, never for project
+state.
+
+The reasoning in four sentences. The measured deficiency is extraction, not
+storage or query: 71 per cent of the identity declarations documents already
+carry are invisible to the index, and 396 complete committed governance
+declarations are not read at all. Everything needed to fix that is already
+committed and parseable without Git, which is the only way a Worker inside a Hop
+can reach it. The hand-maintained layers should be *measured* rather than
+replaced, because all thirteen measured drift instances are omissions rather
+than wrong judgements, and the judgements are the part no derivation can
+produce. And status should stay prose, because the 82 narrative values carry
+the qualification that makes them true.
+
+*[R]* Conditions that should hold for any slice built under A2:
+
+. The output stays ignored, regenerable and declared non-authoritative.
+. No Coordinator, profile, policy, evidence or gate reads it (R5).
+. Every new field names its canonical source and needs no human upkeep (R3).
+. Declared claims stay verbatim and separate from structural position and
+  authority binding (R2).
+. Directory meanings, identity patterns and the field set are configuration,
+  not code constants
+  (link:04-generic-core-and-consumer-conventions.adoc[document 04]).
+. A diagnostic reports; it does not fail a Run
+  (link:README.adoc#decisions[decision D4]).
+
+*[H]* And one thing this package wants to be wrong about: if the first slice
+ships and nobody queries it, that is evidence against the whole direction, not
+a reason for a second slice. The slices in
+link:07-first-slices-and-risks.adoc[document 07] are therefore ordered so the
+cheapest one that would visibly change behaviour comes first.
