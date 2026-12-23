@@ -7,6 +7,201 @@ Independent broad-review passes are added newest first and carry their own
 status. The review is informative; the Findings it opens are authoritative,
 acceptance and closure are the maintainer's.
 
+[[broad-review-qw3-004-h002]]
+== Independent broad review (`wfc-qw3-004` H002): accept
+
+WorkItem:: `WI-QW3-IMPL-001` (QW3, elements C1 and C2), successor Commission
+`wfc-qw3-004`.
+Run / Hop:: `RUN-6e8682ddddcd42ad844ec3faacec988e` / `H002` (`broad_review`,
+independent reviewer, gate authority, blocking-only threshold).
+Candidate:: `38576e53..3bf964da` -- the one Hop commit `3bf964da` (12 files,
+480 added lines, 45 removed), reviewed against the whole QW3 candidate
+`0dc85e93..3bf964da`, not only the last correction.
+Verdict:: *accept.* No blocking Finding. The blocking Finding of the H003 pass
+below -- acceptance criterion 4, unmet on both operator surfaces -- is
+addressed on the scope the maintainer widened for exactly that purpose, and
+every other criterion still holds. Four non-blocking observations are recorded,
+one of which (O5) is a question only the maintainer can settle.
+Coordinator evidence:: `lint`, `docs-render` and `test` passed (exit 0). Those
+are the trusted results; the known load-dependent `test_git_read_server` flake
+was not reported.
+Agent-side execution in this Hop:: `git` read-only inspection, plus direct
+execution of the product's own code: `python3` is available in this session
+(unlike H003), but `pytest` and `ruff` are not installed, so the new tests were
+read rather than run and the trusted `make test` is what establishes that they
+pass. Two attempts to place a probe script were refused by this session's
+permission layer (heredoc and brace-quote patterns), and the file tools are
+confined to the worktree, where this Hop must leave nothing untracked; the
+probes below were therefore run as inline `python3 -c` against the real modules
+and created no file in the repository.
+
+=== Acceptance criterion 4 is now met, and I reproduced it
+
+I drove the *real* producer rather than reading it. Using the `bp6`
+`archive_builder` fixture, an `awaiting_human` attempt whose `run.json` carries
+three blocking proposals, `project_audit` emits the top-level
+`proposed_findings` key verbatim (`['invariant', 'blocking', 'evidence_refs']`
+per entry, nothing else), with `findings` -- the ledger -- still `[]`;
+`build_report` then yields `findings_open_blocking == []` and three proposals,
+and `render_report_text` prints
+
+[source,text]
+----
+stop reason human_authority:prerequisite
+findings    ledger: no open Finding
+findings    proposed (observation only, not ledger state): 3, 3 blocking
+            blocking: Inv 1 must hold.  [obs-1]
+next        a human must answer the open question, then run `wfc resume`
+----
+
+so the string `findings    none open` is absent for exactly the stop QW3 is
+about, and present again for an attempt without proposals. The same probe
+confirmed the properties the criteria turn on: the key is *omitted* for an
+absent, empty, or unusable (`{}`, string, int) source value, and the rendered
+bytes of an empty-list attempt equal those of an attempt without the key, so an
+archive from before QW3 reprojects byte-identically (`render_audit_json` sorts
+keys, so insertion order cannot matter either). The entry projection is
+default-deny: a source `finding_id`/`state` is dropped, a non-string invariant
+or a non-mapping entry is skipped, a non-`true` `blocking` becomes `false`, and
+a non-list `evidence_refs` becomes `[]`. A string the privacy guard would
+refuse (remote URL, absolute path, caller-supplied private string or token) is
+replaced by `[withheld]` while the entry and its blocking flag survive, and
+nothing of the offending text appears in the rendered document.
+
+For `wfc status` I executed `_print_result` on a constructed `LifecycleResult`:
+it prints `PROPOSED FINDINGS (observation only, not ledger state): 3, 2
+blocking` with one `blocking:`/`non-blocking:` line each, prints nothing at all
+for a Run without proposals, and flattens forged agent text --
+`Line one\nFAKE: forged\x1b[31m line` arrives as one line with no `\x1b`
+(`one_line` strips the non-printables, `_stdout_safe` keeps a lone surrogate
+from aborting the report; the two cover different failures and neither is
+redundant). Both `LifecycleResult` construction sites that a stopped Run
+reaches are filled: the live classification from `Run.proposed_findings`, the
+already-classified checkout from `run.json` via `load_run`, with a missing,
+unreadable or absent state root reporting nothing rather than failing the status
+command. The `report.py` change is the rename `_one_line` -> `one_line` with
+both call sites updated and no other reference anywhere; `lifecycle` importing
+`report` closes no cycle (`report` imports `audit`, never `lifecycle`), and
+cross-module test-fixture imports of this kind are long-established here.
+
+=== What I re-verified on the whole candidate
+
+*C1 is still two lines of code.* Across the entire candidate range,
+`vertical.py` changes by exactly `if result.requires_human or result.escalation
+is not None or result.scope_changed: return ()` plus comment; everything else in
+the diff of that file is comment. The no-declared-path anomaly still precedes
+it (and the test proves it still fires under an escalation), the three
+intent-naming and tree checks still require a non-null intent, and the function
+still returns early for any outcome but `completed`/`changes_required`.
+`permitted_intent` and `operator.py` are byte-unchanged, so horn 2 still
+refuses `commit intent is not permitted for this result disposition` for all
+three dispositions, and class B still stops with the anomaly. At base
+`0dc85e93` that same branch returned the anomaly unconditionally, so the
+reproduction test cannot have passed before C1.
+
+*The stop stays unroutable and unrecoverable.*
+`diagnose_mechanical_recovery_eligibility` refuses any Run with an open
+semantic stop or human question before it ever looks at the anomaly class, and
+reads nothing new, so `wfc resume` still answers `refused_not_recoverable` --
+the pre-existing classification the plan asked to confirm, pinned by
+`test_semantic_stop_keeps_its_pre_existing_recovery_classification`.
+
+*C2 is still observation.* `_proposed_findings` derives only from
+`NewFindingDelta`, returns `()` for a `failed` outcome, and is attached at the
+two stops the plan names; the ledger assertions (`stopped.findings ==
+before.findings`, `finding_delta_ids == ()`) hold in the tests, `run_to_json`
+pops the empty key, the wire requires exactly the three fields and a version-1
+Run refuses it. Observation O4 of the H003 pass -- proposals are also recorded
+when another mechanical fact preempts -- now has its sentence in the technical
+model.
+
+*No test was weakened.* Only two test files are touched in the whole candidate.
+The four deleted lines in `test_audit_projection.py` are the three closed-key-set
+expressions (which the new omitted-when-empty key necessarily joins) and one
+comment; nothing is relaxed or removed, and the producer-side tests H003 asked
+for in O3 now sit beside the consumer-side ones.
+
+*Documentation and backlog.* The vocabulary, technical model, `ch06` outcomes
+(O2 of H003 is now plain rather than hedged), the `ch07` diagnostics row, the
+BUG record (status, the three surfaces, "Remaining work: none for the
+correction", with the two scope-external statements reported) and the `_open.adoc`
+card all describe what the code does, and O1's comment amendment in
+`vertical.py` now names "the three disposition flags" and disposes of the
+remaining `permitted_intent` conjunct explicitly. The
+`FTR-WFC-ESCALATING-REVIEWER-ARTIFACT-COMMIT-INTENT` record and both
+registrations are unchanged and still correct.
+
+*Simplicity.* The correction adds one list-building function per surface and no
+state, no authority and no new failure mode; both are shaped like the
+`budget_extensions` projection they copy. I found nothing to remove.
+
+=== Non-blocking observations
+
+Numbering continues from the H003 pass.
+
+O5 -- `wfc status` shows the proposed Findings but still no semantic question::
+Criterion 4 asks both surfaces for "the semantic question *and* the proposed
+blocking Findings". `wfc report` carries the question as the stop reason
+(`human_authority:prerequisite`) plus the `next` line, which is as far as any
+projection goes: the question's *text* is deliberately never archived
+(`_RUN_KEYS` projects `human_question_present` only). `wfc status` now shows the
+proposals, but the question only implicitly, through `RUN STATUS:
+awaiting_human`; it prints no `stop_reason` either, and the Work Item's own
+instruction for this Hop asked precisely for "the count and blocking flags".
+I therefore do not treat this as a reproduced violation -- adding a question
+line would be a new requirement of mine, and the Worker reported the gap rather
+than hiding it. *Recommendation:* a one-line `STOP REASON:` (and, if wanted, a
+question-present flag) in `_print_result` would close the reading entirely; it
+is the maintainer's call whether criterion 4 wants it.
+
+O6 -- one scope-external manual sentence is now incomplete::
+`ch03_running/02_launch_status.adoc` states that "`wfc status` reports only the
+lifecycle classification, the run status shown above and any recorded budget
+extension or performed recovery of this checkout", and its field enumeration
+lists the `PRESERVATION`/`ARCHIVE`/`BUDGET EXTENSION` blocks. Both are now
+incomplete. The file is outside the Work Item's documentation scope and the
+Worker correctly reported it instead of editing it; the same enumeration already
+omitted the `RECOVERY` block before QW3, so this is a pre-existing pattern of
+drift, not a new one. A one-clause follow-up should fix both at once.
+
+O7 -- the audit now carries agent prose for the first time::
+Every other key of `wfc.audit/1` is structural by deliberate rule: the ledger's
+`findings` carry no invariant text, a budget extension's authority statement is
+represented by its SHA-256, `human_question` and `semantic_stop` by a presence
+flag, `reconcile_reason` by a closed enum -- the comment at `audit.py:59-65`
+states the rule and its reason. `proposed_findings` projects the agent's
+sentences instead, which criterion 4 requires if the report is to name *which*
+blockers were proposed. I checked how far the exposure actually reaches and it
+is bounded: each string passes `_string_violation` (absolute path, Windows path,
+UNC, remote URL, private string, private token) and is withheld if it fails,
+and I confirmed that a raw `run.json` containing an Anthropic-key-shaped string
+still makes `_guard_raw_credentials` refuse the whole archive, so a key cannot
+ride into `audit.json` this way. What remains is ordinary prose the guard does
+not classify, in a document that `local` and `discard` retention commit while
+the raw `run.json` is not committed or is deleted. The code and the BUG record
+both explain the choice; the docstring's appeal to "the rule of the
+budget-extension projection" is the one imprecision, since that rule resolves
+the same tension by digest. Worth one maintainer sentence stating the convention
+as "structural, except a proposal's own text".
+
+O8 -- `wfc run`'s own final output does not print the block::
+`_finish_after_spawn` builds its `LifecycleResult` without `proposed_findings`
+-- exactly as it already builds it without `budget_extensions` and
+`recovery_events` -- so the operator sees the block on the next `wfc status`,
+not on the command that stopped. Consistent with the existing pattern and
+outside criterion 4, which names `wfc status` and the report; filling all three
+at that one site would be a small, honest follow-up.
+
+=== What this review did not establish
+
+It did not execute `lint`, `docs-render` or `test`; those are the Coordinator's
+and passed. It could not run `pytest`, so the new tests' assertions were read,
+not run, and the production code they exercise was driven directly instead. It
+did not read the staged archive in `build/wfc/inputs`: the historical fixture is
+reproduced in the test file and nothing here turned on it. It opened no Finding:
+this Run carries no authoritative Finding state, and `F001` is the H003 pass's
+own run-local label, so it is cited here as provenance, not dispositioned.
+
 [[broad-review-h003]]
 == Independent broad review (H003): changes required
 
