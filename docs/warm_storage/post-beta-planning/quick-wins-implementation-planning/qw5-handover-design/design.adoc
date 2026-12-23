@@ -1,0 +1,350 @@
+= QW5 handover design -- alternatives, mechanism and diagnostics
+
+Authority:: *informative; non-authorizing*; link:README.adoc[the package
+README] carries the decision, questions Q1 to Q7, labels, base and evidence.
+
+== What actually has to be handed over
+
+`[V]` Only five fields have a command-line layer at all: `adapter`, `model`,
+`reasoning`, `access`, `max_budget_usd` (`config.py:213-221`,
+`EXECUTION_PRECEDENCE` `:230`). The rest -- `boundary`, `development_environment`,
+`git_read`, `mcp_services` -- comes from the committed config alone
+(`config.py:606-614`) and cannot be lost by omitting a flag.
+The handover problem is exactly *the effective per-phase value of five
+fields, and the layer that decided each*. And `[V]` that layer is not part of
+the envelope's identity: `ExecutionEnvelope.sources` is "never part of
+``text``, so it cannot move ``digest``" (`config.py:177-181`). A digest is
+therefore a complete identity of the *values* and none at all of *why* they
+hold -- the structural reason a digest-only expectation cannot give the
+field-exact diagnosis the maintainer asks for.
+
+== Alternatives
+
+A1 -- documentation, a launch recipe, a corrected closing statement (R3)::
+*Rejected as the remedy.* `[V]` Enforces nothing, as the record says itself;
+the output correction (E1) is a defect in its own right, released separately.
+A2 -- an optional `--expect-execution-envelope sha256:D` (R2, the plan's E2)::
+*Rejected as the mechanism, retained as a fallback input:* forgettable exactly
+like the overrides, and digest-only. See <<degraded>>.
+A3 -- a sibling expectation artifact the launch discovers from `--request` and compares against::
+*Selected*; see <<mechanism>>.
+A4 -- the same expectation as an optional key inside the request file::
+*Rejected.* `[V]` The grammar is closed by `commissioning._mapping`
+(`request.py:286`) and the bytes are Commission material: `_materials_digest`
+(`lifecycle.py:363`) digests `request.raw_text` into the commission digest and
+`_authorize` writes the file to `commission/request.yaml` (`:527`), so an
+execution statement would end up inside the Commission's immutable bytes.
+A5 -- `wfc request` writes the accepted bindings into the committed config's `phase_execution`::
+*Rejected*, though it alone needs neither artifact nor flag -- the launch
+already looks there. `[V]` It mutates the consumer repository and dirties
+exactly the clean tree `wfc run` requires (why `--output` inside the worktree
+is refused by default, `emit_request.py:62-67`), changes `config.yaml`, itself
+Commission material (`:528`), and turns a per-Run choice into a committed
+default for every later Run.
+A6 -- the launch *consumes* the artifact as its binding (R1)::
+*Rejected:* authority-carrying -- a tampered file would change the dispatched
+model, access mode or cap. A3 differs from A6 by exactly one rule
+(<<one-way>>), and that rule is the whole argument.
+
+[[mechanism]]
+== The selected mechanism
+
+=== The artifact
+
+`[P]` One file, `<request>.execution.yaml`, beside the request; the name is
+derived by one function both commands call, so the ends cannot drift (a
+trailing `.yaml`/`.yml` is replaced by `.execution.yaml`, otherwise appended).
+
+[source,yaml]
+----
+schema_version: 1
+commission_id: ks-qp2b-001
+work_item_id: WI-KS-QP2-001
+envelope_digest: sha256:6786362152d3e798...
+phase_bindings:            # one entry per executing phase
+  broad_review: {adapter: claude_cli, model: claude-opus-5-5, reasoning: high,
+                 access: api_key, max_budget_usd: '0.30'}
+decided_by:                # the layer that decided each field, for diagnosis
+  broad_review: {adapter: config:default_execution, model: cli:--execution-override,
+                 reasoning: config:default_execution, access: cli:--execution-override,
+                 max_budget_usd: cli:--execution-override}
+----
+
+`[P]` Why that content: *the five fields only*, because a config change
+elsewhere -- a new `mcp_services` entry, a changed `boundary` -- moves the
+envelope digest without moving a binding and must not refuse a launch, so the
+gate is `phase_bindings` and `envelope_digest` is carried for identity and
+diagnosis; *deterministic*, with no timestamp, host fact or path, since `[V]`
+identical inputs already produce an identical request byte for byte
+(`tests/unit/test_frontdoor_emit_request.py:142`) and the sibling keeps that,
+so it can be pinned in a test and diffed by an operator; *nothing secret and
+nothing absolute*, since `access` is a mode word and `[V]` the key file is
+named only by `$WFC_ANTHROPIC_API_KEY_FILE` at launch and never opened
+(`api_access.admit_api_key_file`, `:103`); and *`decided_by` for diagnosis
+only*, never a gate, because a value that stops coming from the CLI because
+the operator committed it is a convergence, not a drift.
+
+=== Writer and consumer
+
+`[P]` *Writer:* `wfc request`, whenever it writes the request, with no flag to
+ask for it -- an opt-in carrier would be forgettable again. Both destinations
+are resolved and refused before any write under the identical existing rules
+(`emit_request.py:51-68`): an existing file without `--force`, a destination
+inside the worktree without `--allow-inside-repository`. The request is
+written first, so a failed sibling write degrades to today's behaviour rather
+than to a wrong one. `[V]` `wfc plan` stays read-only and produces nothing.
+
+`[P]` *Consumer:* `wfc run --request R` derives the sibling name from `R` and,
+when the file exists, parses it through the closed-schema helpers and
+compares. `[V]` The comparison belongs after `_compile` (`lifecycle.py:460`)
+and after the shared announcement of the effective bindings (`:469-474`) -- so
+the operator reads both sides in the text `wfc request` printed -- and before
+`context_view_report` (`:489`), the three pre-launch refusals (`:494-497`),
+the confirm gesture (`:501`), the lock (`:519`) and the Commission write
+(`:527-529`). That position matters twice: `[V]` it puts the binding refusal
+ahead of `refuse_unadmissible_api_key_file_prelaunch`, which judges the
+operator's *environment* and is why the reproduction needs its
+`no_unrelated_api_key_file_refusal` fixture for case D
+(`test_execution_binding_drift_reproduction.py:282-306`), and `[V]` ahead of
+`confirm`, which under `--yes` prints both digests and returns `True` without
+reading input (`:2712-2713`) -- the unattended path the consumer was on. A
+refusal before the gesture is exactly the second admissible form the
+reproduction's own assertion accepts (`:251-269`).
+
+[[one-way]]
+=== Trust level: compare, never consume
+
+`[P]` The artifact never enters resolution: `resolve_execution` keeps
+receiving the committed config and the launch's own `--execution-default` and
+`--execution-override`, and nothing else. It is read as untrusted comparison
+data -- strictly parsed, refused by name on any unexpected key, used only to
+decide between launch and refusal. The resulting property, plainly: *the
+artifact can subtract launches and can never add a binding.* Whoever can
+write it can at worst stop the operator's own launch; to change what is
+dispatched they would have to write the committed config or the command line,
+where that authority has always lived, and rewriting it to *match* a drifted
+launch merely restores today's behaviour. The mechanism is monotone: every
+state it introduces is at least as refusing as today's.
+
+=== Staleness, reuse, absence
+
+`[P]` *Bound to identity, not to bytes:* the pairing is checked on
+`commission_id` and `work_item_id` `[V]` (`request.py:127-128`), which is
+source-driven -- `[V]` the skill reference documents appending a
+`context_view` key *by hand* to the emitted file
+(`agent_skill/wfc/references/commission.md:86-89`), so a byte binding would
+refuse a documented workflow. Nothing is lost: `[V]` the phase set comes from
+`compiled.phase_roles` (`lifecycle.py:377`), so a changed `program` yields a
+different phase set and the comparison itself reports phases present on one
+side only. A changed Consumer Config is not staleness but a genuine
+difference, refused as such with `config:default_execution` or
+`config:phase_execution` named on the launch side.
+
+`[P]` *Reusable, non-consuming:* nothing marks the artifact used -- a launch
+refused for an unrelated reason must be retryable, and a second Run from the
+same request in a new checkout must behave identically. After authorization it
+plays no role at all; `[V]` the pinned `commission/envelope.yaml` and its
+journalled digest govern the Run (`:529-534`, `_pinned_envelope_text` `:383`).
+`[P]` *Absent:* today's behaviour, byte for byte, no new output line -- what
+keeps `[V]` every `0.1.0b4`-emitted and hand-authored request launching, and
+the honest limit of the design (<<residual>>).
+
+[[deliberate]]
+== Deliberate change versus accidental drift
+
+`[P]` Three ways to state intent, in the order to reach for them:
+
+. *Re-plan:* `wfc request --force` with the new flags rewrites both files
+  together and the launch matches -- the primary path, and no new flag. The
+  record's usability objection to R1 does not apply, because the artifact is
+  not what the launch binds to.
+. *Change it at the launch:* `--accept-execution-change` states that the
+  difference is intended -- per Q4 wholesale for `model`/`reasoning`, per
+  field for `access`/`max_budget_usd`
+  (`--accept-execution-change broad_review.access`); announced and journalled,
+  so an audit sees an explicit act.
+. *Ignore it:* `--no-execution-expectation`, for a script that cannot re-emit;
+  also journalled -- the design's deliberate hole, named in the record rather
+  than inferred from an absence.
+
+`[P]` *Refused by default:* any difference in a field's effective value for
+any phase, and any phase present on one side only. A changed runtime default
+needs no special case -- `[V]` the only WFC default is `access`, shown as
+`wfc:default` (`plan.py:604`), and changing it changes the effective value,
+which is what is compared. *Not covered, by decision:* a config change moving
+the envelope digest without moving a binding.
+
+== Diagnostics
+
+`[P]` The refusal is the product: one line per differing field -- phase,
+field, both values, both deciding layers -- from the `sources` map the shared
+renderer already uses.
+
+[source,text]
+----
+wfc run: the execution binding accepted for this request is not the one this
+launch resolved (3 differences, expectation request.execution.yaml):
+  broad_review.model  accepted claude-opus-5-5 [cli:--execution-override]  resolved claude-sonnet-5 [config:default_execution]
+  broad_review.access  accepted api_key [cli:--execution-override]  resolved subscription [wfc:default]
+  broad_review.max_budget_usd  accepted 0.30 [cli:--execution-override]  resolved (not set)
+Repeat the accepted flags, re-emit with `wfc request --force`, or state the
+change with --accept-execution-change.
+----
+
+`[P]` On a match, one line -- `accepted execution expectation: matched N phase
+bindings (sha256:... from request.execution.yaml)` -- because silence would
+leave the operator unable to tell a checked launch from an unprotected one.
+
+[[degraded]]
+=== When only a digest, or nothing, is available
+
+`[P]` Three grades, each naming its own grade. *The artifact:* a field-exact
+gate per phase, every differing field with both values and both layers. *A
+digest only* (`--expect-execution-envelope`, A2 retained): a digest-equality
+gate whose diagnosis says the resolved envelope is not the accepted one,
+prints the resolved side in full with its layers, and states that the accepted
+side is unavailable for a field-level diff -- no guessing. *Neither:* today's
+announcement, no gate. The digest grade answers the case where the original is
+gone but its digest survives in a task or a report -- why A2 is retained as an
+input while losing as the mechanism.
+
+*After the fact,* `[M]` the archive establishes the dispatched and the pinned
+side, never the accepted one: an archived checkout carries `run.json`, `usage.json`,
+`provider-access.json`, `execution-evidence.json`, `hop-journal.jsonl` and
+`checkpoint.json`, and the pinned per-phase bindings reach it through the Run
+root's `operator-plan.json` -- `[M]` where the staged forensics'
+`model_matches_plan` column takes its intended side from
+(`analysis/build_tables.py.txt:71,78,84`). `[V]` `journal.jsonl`, where the
+consumed expectation is recorded, is not in `archive.CHECKOUT_ALLOW`
+(`:157-172`), so the design journals for local forensics and leaves the
+archive question to Q5 rather than quietly extending Run Evidence.
+
+== Consequences of the defect class, and the sharp edge
+
+Case A, the model:: An authority loss, not a cost: the phase a per-phase
+override is most used for is the independent review. `[M]` In the staged
+consumer case 27 of 39 Commissions have an authority text naming Opus with no
+Hop on Opus, and 23 of 162 Hops ran `claude-opus-5-5` against 138
+`claude-sonnet-5` -- `[M]` a proxy for intent, not a record of it, and no
+project-wide rate follows.
+Case B, repeated correctly:: No loss; `[V]` the passing test at
+`test_execution_binding_drift_reproduction.py:309` keeps passing.
+Case C, `api_key` demoted to `subscription`:: No charge, still a defect: a
+deliberate API qualification silently becomes subscription-billed, invalidating
+the qualification rather than the budget. `[M]` 27 of 162 Hops ran under
+`access: api_key`, so the mode is in routine use.
+Case D, a committed cap restored:: The financial sharp edge. `[V]` The record
+measured 16.7x the accepted per-invocation cap. `[M]` With a median 27,016
+output and 2,774,360 cache-read tokens per Hop, that cap is the only
+pre-dispatch spend statement in force -- and `[V]` an estimate-based stop which
+can be overshot and is no Run budget (`plan.py:610-614`).
+
+*The sharp edges are `access` and `max_budget_usd`*: a bounded spending
+authorization and the account it is drawn on, where `model` and `reasoning`
+carry a maintainer judgement about review strength. All four are detected
+identically; only acceptance differentiates (Q4). `[V]` The opposite direction
+stays unreachable: `check_access_selection` (`api_access.py:71-92`) refuses a
+cap under `subscription` and an `api_key` phase without a cap, so an omitted
+flag can never conjure API billing.
+
+== Interplay with the rest of the lifecycle
+
+*`wfc resume` gains nothing:* `[V]` `_parse_resume_args` (`:2941`) declares
+`--repository` and `--preview` only, and `resume_lifecycle` (`:2663`) calls
+`_advance` with `authorize=None`; the expectation is consumed once, in
+`_authorize`, and the pinned envelope governs from there. *The continuation
+callers gain nothing:* `[V]` `resolve_execution` has two callers -- `_compile`
+(`:377`) in the launch path and the read-only `resolve_plan_inputs`
+(`plan.py:936`) that `wfc plan` and `wfc request` share -- and `_compile` two,
+both inside `_authorize` (`:460`, `:510`), so budget extension, mechanical
+recovery and Hop-completion recovery, which reach the binding only through
+`_pinned_configuration`/`_continuation_engine_argv`, cannot acquire an
+execution input. *`--yes` is unaffected, and that is the point:* the
+comparison precedes the gesture, so an unattended launch cannot wave a drift
+through. *The existing drift guard is untouched:* `[V]` the second
+re-derivation of both digests (`:504-517`) compares two resolutions of
+the *same* launch inputs and keeps doing that, while the new comparison asks a
+different question and reuses `refused_drift`, `[V]` already this class's
+classification (`:388`, `:390`, `:434`, `:516`), exit code 21 (`:181`). *The
+journal gains one optional key* in the `authorized` record beside the
+`overrides` and `execution_defaults` already there (`:535-536`) -- the
+expectation's source, digest, outcome and any accepted differences; `[V]`
+record data is a free-form mapping (`hop_journal.Journal.append`, `:414`), so
+the addition is additive and consumers read by key.
+
+== Invariants, and the one that breaks
+
+Of the record's eight invariants, seven hold and one breaks in half. *Held:*
+execution selection stays phase-only (the artifact is phase-keyed throughout,
+no role appears in it); the Consumer Request grammar stays closed and
+execution-free (`request.py` untouched, request bytes unchanged -- A4 was
+rejected for this reason); the envelope stays outside the Commission's
+immutable bytes (nothing is written into `commission/`); the pinned envelope
+stays immutable across `wfc resume`, which gains no execution input; `wfc
+plan` stays read-only; an existing flag-complete `wfc run --request` keeps
+working, including every `0.1.0b4` request; and no new per-Run human
+confirmation is added. *Broken in its first half:* "`wfc request` keeps
+writing exactly one file and authorizing nothing" -- two files now, still no
+authorization, by the one-way rule. That is Q1.
+
+=== Byte compatibility and regression surface
+
+`[V]` *Request bytes unchanged*, so
+`test_emitted_file_matches_the_direct_bp2b_construction_byte_for_byte`
+(`:142`) passes untouched. `[V]` *Envelope text and digest unchanged*, since
+nothing in `resolve_execution` moves, so every precedence and digest
+expectation holds. `[V]` *The repository footprint is unchanged* for an out-of-worktree
+`--output`: `test_writes_nothing_but_the_one_output_file` (`:237`) keeps its
+HEAD, repository-tree and output-exists assertions (`:247-249`). `[V]` *Its
+fourth assertion necessarily changes*: `:250`
+(`list(output_path.parent.iterdir()) == [output_path]`) pins the output
+directory to one entry, and the mechanism writes `<request>.execution.yaml`
+there. That is Q1 made observable, and the only such assertion for `wfc
+request`; S2 prescribes the update. `[V]` *`RunInputs` gains one optional field
+with a default*, exactly as `execution_defaults` and `announce` have (`:317`,
+`:321`), so every existing construction in unit and integration tests compiles
+unchanged. Finally, *new stdout lines* appear in `wfc request` and in the `wfc
+run` announcement; `[V]` the existing assertions are substring-based
+(`:175-180`), not whole-output equality.
+
+[[residual]]
+== What remains open after this design
+
+A hand-authored request has no expectation and is unprotected -- `[V]` the
+Front Door deliberately accepts such a file on an equal footing
+(`emit_request.py:9-13`), and nothing can be inferred from an absence. A
+request moved without its sibling degrades to absence: mitigated by emitting
+both into one directory and saying so, not enforced.
+`--no-execution-expectation`, habitually scripted, defeats the mechanism by
+construction; journalling it is the most a design can do. Tampering is bounded
+to a false refusal (<<one-way>>). Envelope sections without a CLI layer are
+outside the gate, by decision. The accepted side still does not reach the
+archive (Q5). None of these is the failure mode the incident turned on: an
+operator who prepared a Commission with `wfc request` and launched it without
+repeating the flags is covered, unattended, by default.
+
+== The record's open questions
+
+. *Can a divergence refusal ever be the default, and for whom?* `[P]` Yes --
+  for every request emitted by a `wfc request` carrying this change and for
+  nobody else, because the default is keyed to the *presence of an accepted
+  artifact*, not to a remembered flag; no existing invocation changes. The
+  record's middle positions (default-on only for an API-billed phase, or only
+  where the config alone is insufficient) become unnecessary once the
+  expectation is discovered rather than supplied.
+. *Should an accepted preview have a durable identity?* `[P]` Yes, as a
+  non-authority-carrying expectation. The worry that this changes the "grants
+  no authority" property is answered by <<one-way>>: an artifact that can only
+  refuse grants nothing. The record's softer variant -- record only the digest
+  -- survives as the degraded grade, not as the mechanism.
+. *Is the per-invocation cap the right unit of billing authority?* Not
+  answered here; Q6. The design protects the unit that exists.
+. *Should `access` and `max_budget_usd` be stricter than `model` and
+  `reasoning`?* `[P]` Re-formed: equal in detection, stricter in acceptance --
+  Q4, including why the plan's D5 presupposes this design rather than the flag
+  it was written for.
+. *What should `wfc request` print about an envelope it does not persist?*
+  `[P]` With this design the envelope *is* carried, as an expectation, so the
+  line states rather than omits: which file carries what, that the launch
+  compares them and refuses a difference, and that the pair belongs together.
+  E1 owns the sentence; this design extends it.

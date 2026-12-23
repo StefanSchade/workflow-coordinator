@@ -1,0 +1,276 @@
+= QW5 handover design -- implementation slices, acceptance and order
+
+Authority:: *informative; non-authorizing*; link:README.adoc[the package
+README] carries the decision, questions Q1 to Q7, labels, base and evidence.
+Precondition:: Q1 and Q2 are maintainer decisions. S2 and S3 must not be
+implemented before Q1 is answered; S1 is independent of it.
+
+== Scope at a glance
+
+*New (two files).* `src/workflow_coordinator/frontdoor/execution_expectation.py`
+-- the deterministic core of the mechanism; and
+`tests/unit/test_execution_expectation_handover.py`.
+
+*Changed (three source files).* `frontdoor/emit_request.py` (write the
+sibling, state what each file carries), `frontdoor/lifecycle.py` (discover,
+compare, refuse, journal; three new `wfc run` arguments),
+`frontdoor/plan.py` (render a difference the way `wfc plan` renders a
+binding).
+
+*Explicitly unchanged.* `frontdoor/request.py` (the grammar stays closed and
+execution-free), `frontdoor/config.py` (`resolve_execution` and the envelope
+text keep their exact behaviour and digest; `sources` is read as it is),
+`commissioning.py`, `operator.py`, `frontdoor/archive.py`, every adapter, and
+the resume and continuation paths.
+
+[[s1]]
+== S1 -- the deterministic core
+
+*Files.* `src/workflow_coordinator/frontdoor/execution_expectation.py` (new);
+`tests/unit/test_execution_expectation_handover.py` (new, the S1 part).
+
+`[P]` Pure, filesystem-free, provider-free:
+
+* `expectation_path_for(request_path)` -- the one name derivation both
+  commands call (trailing `.yaml`/`.yml` replaced by `.execution.yaml`,
+  otherwise appended).
+* `expectation_text(request, envelope)` -- the artifact's bytes from a
+  `ConsumerRequest` and an `ExecutionEnvelope`, deterministic for identical
+  inputs, sorted keys, no timestamp, no path, no host fact.
+* `expectation_from_yaml(text)` -- strict parsing through the closed-schema
+  helpers (`commissioning._mapping`), refusing every unexpected key by name,
+  an unknown `schema_version`, and a `phase_bindings` entry that is not a
+  mapping of the five known fields.
+* `compare(expected, envelope)` -> an ordered tuple of differences, each
+  carrying phase, field, both values and both deciding layers, plus the
+  phase-set differences. Values only decide; `decided_by` is carried for the
+  message (link:design.adoc[design.adoc], "Writer and consumer").
+
+*Acceptance.* A1 to A4 below. *Effort:* small. *Regression risk:* none -- the
+module is not yet called from anywhere.
+
+[[s2]]
+== S2 -- `wfc request` writes the accepted expectation
+
+*Files.* `src/workflow_coordinator/frontdoor/emit_request.py`
+(`resolve_output_path` `:51`, `render_request_summary` `:71`, the closing
+statement `:85-93`, `main` `:120-138`).
+
+`[P]` Resolve *both* destinations before any write, under the identical
+existing refusals (`--force`, `--allow-inside-repository`); write the request
+first, then the sibling; print the sibling's path and extend the closing
+statement to name what each file carries, that the launch will compare the
+bindings and refuse a difference, and that the pair belongs together.
+
+*Interaction with E1.* E1 owns that sentence and is released separately. If E1
+lands first, S2 edits E1's wording; if it does not, S2 subsumes it. Either
+way the statement must end up saying both things -- what the request file does
+*not* carry, and what the sibling does.
+
+*Acceptance.* A5 to A7. *Effort:* small. *Regression risk:* low; the only
+behaviour an existing caller can see is a second file beside an `--output`
+they chose. `[V]` One existing assertion changes with it, by design and only
+after the maintainer's Q1 answer:
+`tests/unit/test_frontdoor_emit_request.py:250`
+(`list(output_path.parent.iterdir()) == [output_path]` in
+`test_writes_nothing_but_the_one_output_file`) must expect the emitted pair,
+`{request, request.execution.yaml}`. This is the sanctioned update of an
+expectation whose subject Q1 changes, not a weakening: the other three
+assertions of that test (HEAD, repository tree, output file existence, `:247-249`)
+stay as they are and stay green, and the S2 test set adds the two-file
+footprint under `--allow-inside-repository` (A5, the in-worktree variant of
+`:226`). The test's name (`..._the_one_output_file`) no longer fits and is
+renamed with the update. `[V]` No other assertion in the file inspects the
+output directory, and the directory listings elsewhere in `tests/` concern
+`wfc plan`, the demo kit and the release tooling, not `wfc request`.
+
+[[s3]]
+== S3 -- `wfc run` discovers, compares and refuses
+
+*Files.* `src/workflow_coordinator/frontdoor/lifecycle.py` --
+`_parse_run_args` (`:2722`: `--accept-execution-change`,
+`--no-execution-expectation`, `--expect-execution-envelope`), `cmd_run`
+(`:2918`: parse and carry), `RunInputs` (`:302`: one optional field with a
+default, as `execution_defaults` `:317` and `announce` `:321` already have),
+`_authorize` (`:451`: the read, the comparison, the `refused_drift` raise and
+the journalled fact, placed after `:469-474` and before `:489`);
+`src/workflow_coordinator/frontdoor/plan.py` -- the difference rendering, next
+to `render_effective_execution_lines` (`:581`) and sharing its vocabulary.
+
+`[P]` Behaviour, exactly:
+
+. No expectation and no flag: nothing is read, nothing is printed, nothing
+  changes.
+. Expectation present, bindings equal: one announced line, one journalled
+  fact, launch proceeds.
+. Expectation present, bindings differ: `LifecycleError(..., classification=
+  "refused_drift")` with the field-exact message, before every pre-launch
+  check, before `confirm`, before the lock and before any Commission write.
+. `--accept-execution-change`: the difference is announced and journalled as
+  an operator statement and the launch proceeds -- per Q4, only its per-field
+  form admits `access` or `max_budget_usd`.
+. `--no-execution-expectation`: the artifact is not read; the fact is
+  journalled.
+. `--expect-execution-envelope sha256:D` with no artifact: digest-equality
+  gate and the degraded diagnosis.
+. Identity mismatch (`commission_id`/`work_item_id`): refused by name as a
+  mispaired expectation, not silently ignored.
+
+*Acceptance.* A8 to A13. *Effort:* medium -- the difference rendering is the
+real work. *Regression risk:* medium, because `_authorize` is on every
+launch's path; mitigated by case 1 being a no-op, which is the case every
+existing test exercises, and by criterion A13.
+
+[[s4]]
+== S4 -- documentation and the record
+
+*Files.* `docs/operator_manual/ch03_running/01_preparation.adoc` (the "Phase
+execution bindings" rule at `:513-524` becomes a machine check for the
+`request`/`run` pair), `ch03_running/04_api_billing.adoc` (the `access`/cap
+acceptance rule of Q4), `ch07_diagnostics/02_failure_modes.adoc` (the new
+`refused_drift` reason beside the existing envelope-drift entry at `:794-796`),
+`ch09_consumer_quickstart/01_quickstart.adoc` and
+`ch08_examples/02_command_flow.adoc` (the emitted pair),
+`src/workflow_coordinator/agent_skill/wfc/references/commission.md` (the `wfc
+request` surface at `:59-89`, including the documented `context_view` append
+and why it stays legal) and `references/stops-and-evidence.md` (the
+`refused_drift` row at `:44`, `:75`),
+`docs/backlog/BUG-WFC-EXECUTION-BINDING-DRIFT.adoc` (status, selected remedy,
+the disposition of open questions 1 to 5, and the invariant Q1 changes),
+`docs/warm_storage/post-beta-planning/execution-binding-drift/README.adoc`,
+`docs/backlog/_open.adoc`, `docs/release_notes/release_notes.adoc`.
+
+*Acceptance.* A14. *Effort:* small to medium. *Regression risk:* low; `[V]`
+the docs-sync obligation applies to the skill references, and `make
+docs-render` renders every `.adoc` at `--failure-level=WARN`
+(`scripts/wfc_docs_render.py:19-26`).
+
+== Acceptance criteria
+
+`[P]` Each is observable: a rendered line, a refusal, a classification or a
+byte equality.
+
+. *A1* `expectation_path_for` maps `R.yaml` to `R.execution.yaml`, `R.yml` to
+  `R.execution.yaml` and `R` to `R.execution.yaml`, and both commands call it.
+. *A2* `expectation_text` is byte-identical for identical inputs across
+  processes, and carries no timestamp, no absolute path and no credential.
+. *A3* `expectation_from_yaml` refuses, by name: an unexpected key, an
+  unknown `schema_version`, a non-mapping `phase_bindings`, an unknown field
+  inside a binding.
+. *A4* `compare` reports, for each differing field, phase, field, both values
+  and both deciding layers, and reports a phase present on one side only; it
+  reports *no* difference when the values agree and only the deciding layers
+  differ.
+. *A5* `wfc request` writes the request *and* the sibling, and the request's
+  bytes are unchanged -- the byte-for-byte emission test
+  (`test_frontdoor_emit_request.py:142`) passes unmodified. The output
+  directory then holds exactly the pair (the updated `:250`), and under
+  `--allow-inside-repository` the worktree gains exactly those two untracked
+  files and nothing else.
+. *A6* Neither file is written when either destination is refused: an
+  existing sibling without `--force` refuses before any write and leaves both
+  paths untouched; `--allow-inside-repository` is required for either file
+  inside the worktree.
+. *A7* The closing statement names both files and what each carries, and says
+  that the launch compares the bindings and refuses a difference.
+. *A8* `wfc run --request R` with a matching expectation launches and
+  announces one matched line; the Run is byte-identical in every other
+  respect to the same launch without an expectation.
+. *A9* A differing expectation refuses `refused_drift` (exit 21) *before* the
+  Commission commit, before the pre-launch checks and before any provider
+  process -- asserted by the absence of the Run-state root, as
+  `test_execution_binding_drift_reproduction.py:329` already asserts it.
+. *A10* The refusal names, for the `model`, the `access` and the
+  `max_budget_usd` case, the phase, the field, both values and both deciding
+  layers, asserted by rendered text.
+. *A11* The three `xfail(strict=True)` cases of
+  `tests/unit/test_execution_binding_drift_reproduction.py` (`:332`, `:351`,
+  `:375`) pass *without any edit to their bodies*, and are then converted to
+  ordinary tests; the deliberate-override case (`:309`) passes unchanged. No
+  test is weakened, relaxed or deleted.
+. *A12* `--accept-execution-change` launches with the difference announced and
+  journalled; in the form the maintainer chooses under Q4 an `access` or
+  `max_budget_usd` difference still refuses.
+. *A13* `wfc run` with no expectation and no new flag behaves exactly as
+  today, including under `--yes`; a `0.1.0b4`-shaped request with no sibling
+  launches unchanged; `wfc resume` accepts no new flag; the budget-extension
+  and both recovery paths accept no execution input.
+. *A14* `tests/architecture/test_product_invariants.py` and
+  `tests/architecture/test_package_boundaries.py` pass unchanged, the Consumer
+  Request grammar still refuses every execution field by name, and `make
+  lint`, `make docs-render` and `make test` are green.
+
+== Test and qualification strategy
+
+*Everything is offline-testable, and the instrument already exists.* `[V]`
+`tests/unit/test_execution_binding_drift_reproduction.py` builds a disposable
+non-WFC consumer repository, runs the real `wfc request` CLI and drives
+`run_lifecycle` with real `RunInputs`, intercepting at the authorization
+callback -- no provider, no network, no credential, no key file. *Needs a live
+provider: nothing*, because the remedy refuses before dispatch.
+
+*The acceptance instrument, and why it is decisive.* `[V]` The three xfail
+cases launch with `_launch(repository, accepted, [])` -- no execution flag
+(`:346`, `:370`, `:392`). A11 therefore *is* the test of the maintainer's
+reservation: a mechanism that needs the operator to remember something cannot
+satisfy it without editing the test.
+
+*Fixtures to preserve.* `[V]` Keep `no_unrelated_api_key_file_refusal`
+(`:282-306`) scoped to case D, even though the comparison now refuses earlier
+than the check it neutralises; removing it would change what a non-arrival at
+the authorization gesture means.
+
+*New tests* (`tests/unit/test_execution_expectation_handover.py`): the S1 unit
+cases A1 to A4; the emission cases A5 to A7; a matching launch (A8); each of
+the three differing launches with its rendered text (A9, A10); the two intent
+flags (A12); the absent-expectation, legacy-request, resume and
+continuation-caller cases (A13); the mispaired-identity refusal; and the
+digest-only degraded grade.
+
+*Tests that must pass unchanged* -- the pinning set:
+`tests/unit/test_frontdoor_emit_request.py`
+(`TestDigestEqualityBetweenPreviewAndEmission` `:120`; from
+`TestOutputPathRefusals` `:183` the four cases `:184`, `:198`, `:210` and
+`:226` -- the fifth, `test_writes_nothing_but_the_one_output_file` `:237`,
+changes at `:250` only, see S2),
+`tests/unit/test_lifecycle_controller.py`,
+`tests/unit/test_frontdoor_init_plan.py`, `tests/unit/test_consumer_compiler.py`,
+`tests/unit/test_api_access.py`, `tests/unit/test_serialization.py`,
+`tests/unit/test_operator_admit_parsed.py`,
+`tests/unit/test_budget_extension_lifecycle.py`,
+`tests/unit/test_mechanical_recovery_lifecycle.py`,
+`tests/unit/test_quiescent_interruption_lifecycle.py`,
+`tests/architecture/test_product_invariants.py`,
+`tests/architecture/test_package_boundaries.py`,
+`tests/integration/test_beta_e2e_fake_provider.py`,
+`tests/integration/test_robust_v2_e2e_fake_provider.py`,
+`tests/integration/test_consumer_demo_kit.py`.
+
+*Qualification beyond the suite.* One manual pass of the documented operator
+sequence on a disposable consumer repository -- emit, launch matching, launch
+after deleting one override, launch after `--force` re-emission -- reading the
+printed text rather than only the exit codes, since the diagnostic *is* the
+deliverable. No provider call is required for any of it.
+
+== Order, dependencies and effort
+
+`[P]` *Order:* S1, then S2, then S3, then S4. S1 is safe to land alone. S2
+without S3 writes a file nobody reads -- harmless, but not shippable value, so
+S2 and S3 belong in one Commission unless the maintainer wants Q1 confirmed by
+a visible artifact first. S4 lands with S3 and must not lag it: `[V]` the
+documented rule in `ch03_running/01_preparation.adoc:513-524` becomes wrong
+the moment S3 exists.
+
+*Dependencies.* None on QW1 to QW4. `[V]` S3 shares `plan.py`'s rendering
+area with QW4's and QW1's planned changes; nothing in it changes
+`render_effective_execution_lines` itself. E1 is the only overlap, and only in
+one sentence (<<s2>>).
+
+*Effort and regression risk.* S1 small / none; S2 small / low; S3 medium /
+medium (`_authorize` is on every launch path, and the inert default is the
+mitigation); S4 small to medium / low.
+
+*Not in scope, by decision:* any change to `resolve_execution`, to the
+envelope text or its digest, to the Consumer Request grammar, to the archive
+allow-list (Q5), to `wfc resume`, to the continuation callers, or to the cap's
+semantics (Q6).
