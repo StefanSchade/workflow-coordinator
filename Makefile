@@ -109,6 +109,7 @@ release-preflight:
 	$(MAKE) format-check
 	$(MAKE) test
 	$(MAKE) docs-render
+	$(MAKE) doc-catalog
 	$(MAKE) doc-catalog-check
 	$(MAKE) build
 	$(MAKE) dist-audit

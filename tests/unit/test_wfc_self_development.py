@@ -101,6 +101,7 @@ def test_the_reference_parses_with_the_real_consumer_config_parser():
     assert declaration.shared == (("WFC_TEST_INPUTS", "{resource:test-inputs}"), ("WFC_TEST_PROFILE", PROFILE))
     assert declaration.agent_only == (
         ("PYTEST_ADDOPTS", "-p no:cacheprovider --basetemp={work}/pytest"),
+        ("PYTHONDONTWRITEBYTECODE", "1"),
         ("PYTHONPYCACHEPREFIX", "{work}/pycache"),
         ("RUFF_CACHE_DIR", "{work}/ruff-cache"))
     assert declaration.phases is None  # every executing phase
@@ -114,7 +115,7 @@ def test_wfc_plan_lists_the_declaration_for_every_executing_phase():
                 "venv (toolchain, path from $DEV_VENV, read-only)") in lines
         assert f"  {phase}: path_prepend (the launch PATH must begin with these): {{resource:venv}}/bin" in lines
         assert f"  {phase}: shared (must equal the launch environment): WFC_TEST_INPUTS, WFC_TEST_PROFILE" in lines
-        assert f"  {phase}: agent_only: PYTEST_ADDOPTS, PYTHONPYCACHEPREFIX, RUFF_CACHE_DIR" in lines
+        assert f"  {phase}: agent_only: PYTEST_ADDOPTS, PYTHONDONTWRITEBYTECODE, PYTHONPYCACHEPREFIX, RUFF_CACHE_DIR" in lines
     assert not any("not named in development_environment.phases" in line for line in lines)
 
 
@@ -392,6 +393,9 @@ def test_the_declared_environment_writes_no_cache_outside_the_work_area(tmp_path
     work = root / "work"
     environment = {**_base_environment(root, work), **_consumer_environment(root, work)}
     assert environment["PYTHONPYCACHEPREFIX"] == f"{work}/pycache"
+    # PYTHONDONTWRITEBYTECODE=1 is the primary prevention (no bytecode file at all);
+    # this test exercises the prefix, its fallback, so it takes the variable away.
+    assert environment.pop("PYTHONDONTWRITEBYTECODE") == "1"
     # `{work}` inside a longer value is substituted in place.
     assert environment["PYTEST_ADDOPTS"] == f"-p no:cacheprovider --basetemp={work}/pytest"
     before = _entries(checkout)

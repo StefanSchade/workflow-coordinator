@@ -425,6 +425,7 @@ PREFLIGHT_GATES = (
     ("format-check", "ruff format"),
     ("test", "pytest"),
     ("docs-render", "wfc_docs_render.py"),
+    ("doc-catalog", "wfc_doc_catalog.py generate"),  # 2026-12-23: a fresh checkout has no catalog to check
     ("doc-catalog-check", "wfc_doc_catalog.py check"),
     ("build", "-m build"),
     ("dist-audit", "wfc_dist_audit.py"),

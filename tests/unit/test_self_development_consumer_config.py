@@ -134,7 +134,10 @@ def test_committed_config_matches_authorized_migration():
         "adapter": "claude_cli", "model": "claude-sonnet-5", "reasoning": "high",
     }
     assert "phase_execution" not in committed
-    assert {k: v for k, v in committed.items() if k not in _EXECUTION_KEYS} == {
+    # 2026-12-23: the maintainer added `boundary` and `development_environment`
+    # after the migration; they are not part of what the migration re-expressed.
+    _later = _EXECUTION_KEYS | {"boundary", "development_environment"}
+    assert {k: v for k, v in committed.items() if k not in _later} == {
         k: v for k, v in legacy.items() if k not in _EXECUTION_KEYS
     }
     consumer_config_from_yaml(_CONFIG_PATH.read_text(encoding="utf-8"))
