@@ -1,0 +1,278 @@
+= Implementation identity versus source-commit provenance (`WI-IDENT-001`): broad review
+:toc:
+:toclevels: 2
+
+This record belongs to `WI-IDENT-001` -- the fix for
+link:../../../backlog/BUG-WFC-SAME-RUN-RESUME-REFUSED-BY-MOVING-SOURCE-COMMIT-IN-SELF-DEVELOPMENT.adoc[BUG-WFC-SAME-RUN-RESUME-REFUSED-BY-MOVING-SOURCE-COMMIT-IN-SELF-DEVELOPMENT]
+(candidate fix 2 of that record) -- and to the package in this directory.
+Independent broad-review passes are added newest first and carry their own
+status. This review is informative and non-authorizing: the Commission task is
+what the candidate is measured against, the Findings a review opens are
+authoritative, and acceptance and closure are the maintainer's.
+
+[[broad-review-ident-001-h002]]
+== Independent broad review (`wfc-ident-001` H002): accept
+
+WorkItem:: `WI-IDENT-001`.
+Run / Hop:: `RUN-1eb126cd873a434ca89dbaacd876b00f` / `H002` (`broad_review`,
+independent reviewer, gate authority, blocking-only threshold).
+Candidate:: `a692376c..08283edd` -- the single H001 commit `08283edd`, eight
+paths: two source files (`implementation_identity.py`,
+`frontdoor/lifecycle.py`), one new test module
+(`tests/unit/test_implementation_identity_provenance.py`), the two lifecycle
+test modules the task names (`test_lifecycle_controller.py`,
+`test_mechanical_recovery_lifecycle.py`), the bug record, the `_open.adoc` card
+and the release notes.
+Verdict:: *accept.* No blocking Finding. All six task points and the
+acceptance statement hold; each was checked against the source and, where the
+sandbox allowed it, by execution rather than against the handoff alone. Four
+non-blocking observations are recorded below; none needs an action before
+acceptance.
+Coordinator evidence:: `lint`, `format-check`, `docs-render` and `test` passed
+(exit 0). Those are the trusted results.
+Agent-side execution in this Hop:: `pytest` 9.2.0 and `ruff` are available in
+the checkout's scratch toolchain, so the candidate was exercised: the new
+provenance module (22 tests), the five identity cases of
+`test_lifecycle_controller.py`, all of `test_mechanical_recovery_lifecycle.py`
+(34), `test_hop_completion_lifecycle.py`,
+`test_quiescent_interruption_lifecycle.py`,
+`tests/architecture/test_bp1_identity.py`, `test_wfc_doc_catalog.py` and
+`test_wfc_docs_render.py` all passed, and `ruff check` reported no finding on
+the five changed Python files. These are exploratory results; the trusted
+`make test` is what establishes the suite. Three agent-local environment
+limitations are recorded in <<environment>>; none is a product defect. Nothing
+was written outside this one artifact path.
+
+=== What the change is
+
+*The comparison (`implementation_identity.py`).* `implementation_identity()`
+is untouched: it still returns the same four keys and still derives
+`source_commit` through `_source_commit` under the same preconditions (package
+root under `src/`, clean checkout, committed bytes equal). Added are the
+constant `AUTHORIZATION_IDENTITY_FIELDS = ('version',
+'implementation_tree_sha256', 'resources')` and the one pure function
+`same_authorized_implementation(recorded, current)` (lines 26-41): it reads
+only those three fields, ignores every other key, and returns `False` for
+anything that is not a `dict` or that lacks one of the fields on either side.
+Fourteen lines including the docstring, no state, no I/O, no exception path.
+
+*The lifecycle (`frontdoor/lifecycle.py`).* `_verify_identities_unchanged`
+(780-799) replaces the whole-record equality with the new function and leaves
+the provider-executable half -- the `OSError` -> `refused_prelaunch` branch and
+the digest -> `refused_identity_changed` branch -- byte-for-byte as it was. One
+new helper, `_recovery_identity_refusal` (1414-1432), returns the first
+identity refusal a same-Run recovery would hit, in the one order
+Commission/envelope identity -> pinned envelope format -> package identity and
+provider executable, or `None`. It is called at the two real-resume sites that
+previously held this sequence inline (`_attempt_mechanical_recovery`:1696,
+`_attempt_hop_completion_recovery`:1880) and once from `_preview_recovery`
+(2256), whose outcome reaches the printed block through
+`_recovery_identity_lines` (2009-2024) and the result message (2272).
+
+=== The task points, each reproduced
+
+*1 -- provenance kept, one clearly named comparison.* `source_commit` is still
+in the record (asserted live by
+`test_the_identity_record_still_carries_source_commit_as_provenance`) and still
+in `wfc --version --json`, whose shape `tests/architecture/test_bp1_identity.py`
+pins unchanged (`version == '0.1.0b4'`, `source_commit is None` for a
+non-checkout install) and which passes. `same_authorized_implementation` is the
+only comparison: searching `src/` and `scripts/` for every importer of the
+module shows `operator.py:4902` *records* the identity in the plan and never
+compares it, `cli.py` prints it, and the remaining importers take only
+`VERSION` or `RESOURCE_DIGESTS`. `lifecycle.py:785` is therefore the one place
+in the product where an identity record is compared at all, which is what makes
+the "one function" requirement real rather than nominal.
+
+*2 -- a moved `source_commit` no longer refuses; everything else still does.*
+Reproduced at the function level for `source_commit` moved to another SHA, to
+`null` and absent, and at the lifecycle level against a real
+`prelaunch_passed` record
+(`test_a_moved_source_commit_alone_does_not_refuse_the_identity_check`). The
+three refusing cases keep both the classification and the message verbatim:
+`test_a_changed_authorization_relevant_identity_still_refuses_even_with_a_moved_source_commit`
+asserts `refused_identity_changed` *and* `str(error) == "package
+implementation identity changed since authorization"` for version, tree digest
+and resource digest, each also in combination with a moved `source_commit`, so
+the move cannot mask a change. `resources` is compared as a whole mapping, so a
+changed, added or removed resource digest all refuse -- checked for the removal
+case too. The executable half has its own test
+(`test_the_executable_identity_is_still_checked_after_a_moved_source_commit`)
+and the pre-existing symlink/retarget test (`:868-874`) is unmodified and
+green, which is the evidence that the second half really did not move.
+
+*3 -- the preview makes the identical check.* It is the same function over the
+same two journal records, so "identical" is structural rather than asserted:
+there is one implementation of the sequence and three callers. Order inside the
+check is identical by construction, and
+`test_preview_and_resume_check_identity_in_the_same_order` demonstrates it from
+outside by changing the Commission *and* the version and showing that preview
+and resume both name the Commission refusal. The preview's own message is the
+resume's message behind one prefix (`preview only; recovery would refuse: ...`)
+and the block prints `would refuse      <the resume's message>` followed by
+"would then do nothing at all". Read-only is preserved and pinned, not
+asserted: every function the helper reaches reads
+(`_pinned_envelope_text` reads and digests, `compile_commission` builds in
+memory -- I checked its body for any write, `mkdir` or `shutil` call and there
+is none, `implementation_identity()` hashes files and runs read-only `git`
+plumbing), and the new preview tests compare `run.json` bytes and the journal
+record count before and after. The check is made only where the preview would
+otherwise promise the recovery (`would_proceed`, 2247-2250), which matches the
+resume's own ordering: where `_diagnose_recovery` or the hop-completion plan
+already refuses, the resume never reaches the identity either. Where a refusal
+is found, both preview branches return before printing any "would then do"
+promise (2053-2054, 2161) -- so the specific defect in the bug record, a
+preview that promises a recovery the resume refuses, is closed on both
+recovery classes.
+
+*4 -- old records stay readable and comparable.* The record shape did not
+change, so nothing needs migration; the question is only whether an older
+record still compares, and that is tested three ways: the pre-separation shape
+round-tripped through `json.dumps`/`loads`, the oldest shape with
+`source_commit` absent, and a record carrying an unknown future key. The
+lifecycle-level test parametrizes the *recorded* identity over all three shapes
+by patching `implementation_identity` during authorization, so a genuine
+prelaunch record of the old shape is written and then compared -- the right
+instrument, because it exercises the journal round trip and not just the
+function. Missing *authorization* fields fail closed in the safe direction
+(refuse), which is also pinned.
+
+*5 -- the tests.* The new module is 113 lines for 22 cases, all pure. The
+lifecycle modules carry the behavioural half: a moved `source_commit` with
+preview and resume both proceeding to `completed`; changed version, tree digest
+and resource digest with both refusing alike (`refused_not_recoverable` plus
+the identity message on the resume, the prefixed same message on the preview,
+each also with the `source_commit` moved as well); predicate order; and the
+preview's unchanged-identity line. The negative half is asserted where it
+matters -- `"would proceed" not in message`, `"would then do     retire" not in
+text`, and unchanged `run.json` bytes and journal length on both sides of every
+refusal. No test was weakened: there is no `skip` or `xfail` in any of the
+three modules, the pre-existing recovery refusal tests (`:468`, `:484`) still
+assert their classification and message, and `test_hop_completion_lifecycle.py`
+and `test_quiescent_interruption_lifecycle.py` -- which assert `would proceed
+for class ...` on previews that now run the identity check for real -- pass
+untouched, which is the regression guard that the new check does not refuse
+ordinary previews.
+
+*6 -- the record.* The bug record carries the status, a "What changed"
+section naming the function, the helper and the compatibility statement, and a
+"What remains" section that states the unchanged prepare hook and, correctly,
+that consequence (3) of its own cause section still refuses a self-development
+resume after a Hop that edits `src/workflow_coordinator/` -- so the record does
+not overstate the fix. `scripts/wfc_prepare_checkout_env.sh` is untouched, as
+the withheld authority requires. The `_open.adoc` card and one release-notes
+entry say the same thing without contradicting it.
+
+=== Scope, authority and the pinned surface
+
+Every changed path lies inside the granted scope, and nothing in the withheld
+list was touched: no push or tag, no Runtime or configuration change, no skill
+change (`agent_skill/wfc/references/stops-and-evidence.md` is unchanged, which
+also matters because it sits under the package root and would move the
+implementation tree digest), no change to the prepare hook.
+
+I repeated the pre-scan independently over `tests/`, `docs/`, `governance/`,
+`.claude/`, `scripts/` and the packaged skill for `source_commit`,
+`package_identity`, `refused_identity_changed`, `_verify_identities_unchanged`,
+the preview block's own wording and the `--version --json` shape, and the
+handoff's conclusion holds: nothing outside the scope pins a moved
+`source_commit` refusing. In detail -- `tests/architecture/test_bp1_identity.py`
+tests `_source_commit`'s preconditions, which did not change; the release
+tooling's `identity_source_commit` refusal
+(`test_release_q1_prepare.py:382`, `:641`, `test_release_closure.py:505`)
+asserts that a *released wheel* reports `source_commit: null`, which is
+artifact verification, not Run authorization, and must keep its own rule --
+correctly not routed through the new function; every other `source_commit`
+occurrence in `tests/` is the unrelated `guidance.source_commit` request field.
+The two operator-manual tables and the skill reference that name
+`refused_identity_changed` describe it generically and stay true. No document
+quotes the previous preview block; `ch06_recovery/01_outcomes.adoc:97` ("what
+the preview says 'would proceed' is what the resume then does") and
+`ch03_running/02_launch_status.adoc:41-47` become *more* accurate, and
+`ch09_consumer_quickstart/01_quickstart.adoc:196-199` still describes
+`source_commit` exactly as the code still computes it. `docs-render` and the
+catalog test pass.
+
+=== Simplicity and maintainability
+
+Proportionate, and on balance a reduction. The product gains one constant and
+one pure predicate; the authorization rule now lives in one place with the
+reason written next to it, instead of in an equality whose meaning depended on
+what `implementation_identity()` happened to return. `_recovery_identity_refusal`
+is the one piece of new mechanism, and it removes a duplicated three-step
+sequence from two call sites rather than adding a layer over one: that the
+pre-existing role-keyed-envelope test (`:484`) still passes through the helper
+is the evidence the consolidation is behaviour-preserving. Returning the
+refusal as a string loses the `LifecycleError` classification, but both real
+callers already converted it to `refused_not_recoverable` through
+`_refused_recovery`, so nothing was flattened that was distinguished before,
+and a string is what the preview needs. No new state, no new persisted field,
+no migration, no new failure mode. The strong invariant the maintainer cares
+about -- a changed implementation refuses -- is intact and is now stated
+positively rather than inferred.
+
+=== Non-blocking observations
+
+*O1 -- a tampered reviewed resource still raises instead of refusing, in both
+commands.* `implementation_identity()` raises `RuntimeError` when a bundled
+resource digest mismatches, and `_recovery_identity_refusal` catches only
+`LifecycleError`, so such an install produces a traceback rather than a named
+refusal. `cmd_resume` does not catch `RuntimeError` either. For `wfc resume`
+this is unchanged pre-existing behaviour; for `wfc resume --preview` it is
+newly reachable, which is a small tension with the manual's "always exits `0`"
+(`ch03_running/02_launch_status.adoc:45`). It is also the only state in which
+the preview and the resume could be said to diverge from "refuses by name", and
+they diverge identically, which is what the task asked for. A broken install is
+not a Run state and catching it here would be new mechanism for a case no
+criterion names; recorded so a later Commission can decide whether the front
+door should name it.
+
+*O2 -- one preview branch of the hop-completion class is reasoned, not
+executed.* The early return in `_hop_completion_preview_lines` when
+`identity_refusal is not None` (2053-2054) has no test of its own; the
+preview/resume agreement cases all run on the mechanical class, and the
+hop-completion previews that do run exercise only the `None` path. The branch
+is two lines over the shared `_recovery_identity_lines`, so the risk is low and
+the task's enumeration is satisfied, but a single hop-completion case with a
+changed tree digest would close it cheaply. (I could not probe it directly in
+this Hop; see <<environment>>.)
+
+*O3 -- one unreachable asymmetry in the missing-record fallback.* When
+`prelaunch_passed` is absent the preview reports "would refuse: lifecycle
+authorization or launch provenance is incomplete" (2254). That is the resume's
+own message on the mechanical path (`:1677`), but the hop-completion path
+returns `None` there (`:1863-1864`) and reports the recorded classification
+instead. Reaching it needs a journal with `authorized` but no
+`prelaunch_passed` *and* a dispatch marker with an accepted Hop, which the
+lifecycle cannot produce. The preview errs toward refusing rather than
+promising, which is the safe direction.
+
+*O4 -- the preview still shows HEAD, worktree and Hop budget as facts, not
+refusals.* So the first refusal the preview *names* can differ from the first
+the resume would hit, when a live Git fact has also moved. This is stated in
+the bug record's "What remains" and is outside this task, whose point 3 is about
+the identity check's own predicate order; the preview never promises a recovery
+in these cases either, because the live lines say `DIFFERS` / `NOT clean`.
+Recorded so the known limit stays visible.
+
+[[environment]]
+=== Agent-local environment limitations
+
+None is a product defect and none affects the verdict.
+
+. *`.git` is not readable in this session.* The worktree's `.git` entry is
+  masked to a character device by the sandbox, so no `git` inspection was
+  possible: the commit range and the changed-path list above are taken from the
+  Hop's projected facts rather than re-derived, and "no assertion was weakened"
+  was established by reading the full identity regions of both test modules,
+  by the absence of any `skip`/`xfail`, and by running the modules -- not by a
+  byte diff.
+. *Ad-hoc `python -c` and scratch scripts were not permitted.* The session's
+  permission surface denied both a `python -c` probe and writing a scratch file
+  outside the repository, so O2's branch could not be exercised directly and
+  was assessed by reading.
+. *The repository's test guard reports "REQUIRED REAL TESTS NOT SELECTED AND
+  PASSED" on every partial selection.* `test_offline_distribution.py` and
+  `test_neutral_consumer_evidence.py` are not part of a targeted run, so each
+  exploratory invocation exits 1 after all selected tests pass. The trusted
+  `test` ran the whole suite and passed.
