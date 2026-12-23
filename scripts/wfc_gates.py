@@ -18,8 +18,10 @@ Usage::
 ``--evidence-command/--evidence-argv/--evidence-timeout`` flags of the
 ``commission`` context, ready to paste into a Commission; ``--documentation``
 adds the gates a documentation Commission also needs. ``check`` compares the
-manifest with the Makefile, the hosted workflow, ``REQUIRED_GATES`` and the
-documents that restate a sequence, and exits 1 naming every disagreement.
+manifest with the Makefile, the hosted workflow and the documents that restate
+a sequence, checks that ``REQUIRED_GATES`` is derived from the manifest
+(``required_gates``) and not typed beside it, and exits 1 naming every
+disagreement.
 
 The manifest is read with PyYAML, a product dependency available in the
 development environment.
@@ -495,37 +497,60 @@ def check_workflow(manifest: dict, text: str) -> list[str]:
     return problems
 
 
-def required_gates_of(text: str) -> tuple[str, ...] | None:
-    """The ``REQUIRED_GATES`` tuple of a script, read without executing it."""
+def required_gates(path: Path | None = None) -> tuple[str, ...]:
+    """The gate names a recorded preflight ledger must carry: the ``release_state`` context.
+
+    ``scripts/wfc_release_state.py`` derives its ``REQUIRED_GATES`` from this
+    function. It fails closed: an unreadable or invalid manifest raises
+    ``ManifestError``, and so does a manifest whose ``release_state`` context
+    names no gate, because an empty tuple would accept any ledger.
+    """
+
+    manifest = load_manifest(REPOSITORY_ROOT / MANIFEST if path is None else Path(path))
+    required = tuple(names(manifest, "release_state"))
+    if not required:
+        raise ManifestError(
+            ["the release_state context names no gate; an empty list would accept any ledger"]
+        )
+    return required
+
+
+def required_gates_value(text: str) -> ast.expr | None:
+    """The expression a script assigns to ``REQUIRED_GATES``, read without executing it."""
 
     try:
         tree = ast.parse(text)
     except SyntaxError:
         return None
     for node in tree.body:
-        if (
-            isinstance(node, ast.Assign)
-            and any(isinstance(t, ast.Name) and t.id == "REQUIRED_GATES" for t in node.targets)
-            and isinstance(node.value, (ast.Tuple, ast.List))
-            and all(
-                isinstance(e, ast.Constant) and isinstance(e.value, str) for e in node.value.elts
-            )
+        if isinstance(node, ast.Assign) and any(
+            isinstance(t, ast.Name) and t.id == "REQUIRED_GATES" for t in node.targets
         ):
-            return tuple(element.value for element in node.value.elts)
+            return node.value
     return None
 
 
 def check_release_state(manifest: dict, text: str) -> list[str]:
-    actual = required_gates_of(text)
-    if actual is None:
-        return ["release_state.unreadable: no REQUIRED_GATES tuple of strings in the script"]
-    expected = tuple(names(manifest, "release_state"))
-    if actual != expected:
-        return [
-            f"release_state.mismatch: REQUIRED_GATES is {actual} but the manifest's "
-            f"release_state context is {expected}"
-        ]
-    return []
+    """``REQUIRED_GATES`` must be derived from the manifest, never typed beside it.
+
+    The value follows the manifest by construction (``required_gates``), so what
+    is checked here is the derivation: the script assigns an expression that
+    contains no gate name of its own, and the ``release_state`` context names at
+    least one gate. The derived value itself is compared by the test.
+    """
+
+    value = required_gates_value(text)
+    if value is None:
+        return ["release_state.unreadable: no REQUIRED_GATES assignment in the script"]
+    problems = []
+    if any(isinstance(n, ast.Constant) and isinstance(n.value, str) for n in ast.walk(value)):
+        problems.append(
+            "release_state.pinned: REQUIRED_GATES carries a gate list of its own; derive it "
+            "from the manifest's release_state context (wfc_gates.required_gates)"
+        )
+    if not names(manifest, "release_state"):
+        problems.append("release_state.empty: the manifest's release_state context names no gate")
+    return problems
 
 
 _GATE_TOKEN = re.compile(r"(?:--evidence-command\s+|\bmake\s+|`)([A-Za-z][A-Za-z0-9-]*)")

@@ -57,8 +57,14 @@ Environment: the optional GitHub read token is taken from the variable named by
 --token-env (default WFC_RELEASE_GITHUB_READ_TOKEN); it is sent only to the
 GitHub API and never printed.
 
-Exit status: 0 success, 2 usage error, 3 a halt (or a forbidden action), 4 a
-timeout of ``wait``.
+Gates: the gate names a recorded preflight must carry (``REQUIRED_GATES``) are
+the ``release_state`` context of scripts/gates.yaml, read through the projector
+scripts/wfc_gates.py, which is the only reader of the manifest (this script
+imports no YAML library). If the manifest cannot be read, is invalid or names no
+gate, nothing is inspected: the script exits 1 naming the reason.
+
+Exit status: 0 success, 1 the gate list cannot be derived, 2 usage error, 3 a
+halt (or a forbidden action), 4 a timeout of ``wait``.
 """
 
 from __future__ import annotations
@@ -91,6 +97,46 @@ def _load_facts():
 
 
 F = _load_facts()
+
+
+class GateListError(RuntimeError):
+    """``REQUIRED_GATES`` cannot be derived from the gate manifest (the reason is the message)."""
+
+
+def _project_required_gates() -> tuple:
+    """The ``release_state`` gate names of ``scripts/gates.yaml``, through ``wfc_gates.py``.
+
+    The projector is the only reader of the manifest, so this script stays
+    standard-library-only. Any failure to load it or to read the manifest, and
+    any answer that is not a non-empty tuple of names, raises ``GateListError``:
+    an empty or guessed list would accept any ledger.
+    """
+    path = HERE / "wfc_gates.py"
+    try:
+        spec = importlib.util.spec_from_file_location("wfc_gates", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        required = module.required_gates()
+    except Exception as exc:  # fail closed: whatever went wrong, no list is invented
+        raise GateListError(
+            f"REQUIRED_GATES cannot be derived from scripts/gates.yaml through {path.name}: "
+            f"{type(exc).__name__}: {exc}") from exc
+    if (not isinstance(required, tuple) or not required
+            or not all(isinstance(name, str) and name for name in required)):
+        raise GateListError(
+            f"REQUIRED_GATES cannot be derived from scripts/gates.yaml: {path.name} answered "
+            f"{required!r}, not a non-empty tuple of gate names")
+    return required
+
+
+def _derive_required_gates() -> tuple:
+    try:
+        return _project_required_gates()
+    except GateListError as exc:
+        if __name__ == "__main__":  # on the command line the reason, not a traceback
+            raise SystemExit(f"wfc_release_state: {exc}") from None
+        raise
+
 
 STATES = (
     ("S00", "ordered"), ("S01", "prepared"), ("S02", "preflighted"), ("S03", "main_pushed"),
@@ -210,8 +256,10 @@ _GUARD_ALTERNATIVE = {
                "never launch a second lifecycle"),
 }
 
-REQUIRED_GATES = ("lint", "format-check", "test", "docs-render", "doc-catalog-check",
-                  "build", "dist-audit")
+# The gates a recorded preflight must carry: the `release_state` context of
+# scripts/gates.yaml, read at import. Not a copy: if the manifest cannot be read
+# the module does not load (GateListError), it never falls back to another list.
+REQUIRED_GATES = _derive_required_gates()
 STOP_CLASSIFICATIONS = frozenset({
     "awaiting_human", "awaiting_human_budget", "reconcile_required", "stopped", "interrupted",
     "engine_exited_before_state", "uncertain_launch", "inconsistent", "launch_failed_no_engine",
