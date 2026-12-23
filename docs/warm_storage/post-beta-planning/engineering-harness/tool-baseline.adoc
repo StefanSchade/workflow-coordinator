@@ -1,0 +1,328 @@
+= The present tool baseline of a Hop, verified in source
+
+Authority:: informative; non-authorizing. It states what exists at the base
+named below and nothing about what should exist.
+Owns:: The engineering-relevant tool surface a Hop has today, what is already
+delivered for analysis-tool hygiene, and the gap list G1 to G8 the rest of the
+package weighs. Markers as in link:README.adoc#markers[the package README].
+Updated:: base `393551b4`; the corrections after the first broad review were
+re-read at `c9285834`. Source paths are relative to `src/workflow_coordinator/`
+unless stated otherwise.
+
+*[A]* The baseline settles part of the Commission's question before it is
+asked: delivery of tools exists, the hygiene declaration for the first
+consumer exists, one delivery route is closed by a verified constraint, and the
+cost of a tool surface is measured and bounded.
+
+[[provider]]
+== What the provider gives the agent
+
+[cols="2,3",options="header"]
+|===
+|Fact |Verification
+
+|*Claude's tool set is a fixed, closed list:* `Read`, `Glob`, `Grep`, `Edit`,
+`Write`, `Bash`, `WebFetch`, `WebSearch`, passed as one `--tools` value.
+|*[V]* `claude_adapter.py:96`, used at `:469`.
+
+|The launch is `--restricted`, `--permission-mode acceptEdits`,
+`--permission-prompts none`, `--no-session-persistence`, `--output-format json`
+and always `--strict-mcp-config`: no consumer-declared MCP server reaches a Hop
+except through WFC's own registration.
+|*[V]* `claude_adapter.py:466-472`.
+
+|The generated settings enable the provider's own sandbox; reads are denied under
+the home directory and allowed at the repository, the scratch area and the
+read-only development resources; writes are the scratch area alone;
+`blockReadsOutsideWorkingDirectories` is set; the allow-list carries `Edit`,
+`Write`, `WebFetch(domain:*)`, `WebSearch`, `Bash(curl:*)`.
+|*[V]* `claude_adapter.py:609-628`.
+
+|*Codex has no WFC-side tool allow-list:* native sandbox mode from the boundary
+mode, `network_access=true`.
+|*[V]* `codex_adapter.py:580-587`.
+|===
+
+*[A]* A Hop already has a shell, an editor and lexical search over the
+worktree. The gap is not *access* to the repository or to programs but the
+absence of a tool that answers a *semantic* question -- what a name resolves
+to, what calls it, what its type is -- without the agent reconstructing the
+answer from text it read itself.
+
+[[mcp]]
+== The three MCP server families a Hop can hold
+
+All three are *active only under `boundary: bubblewrap`*; under `direct` a
+declaration is inert and shown. *[V]* `model.py:427-434` (Git read),
+`:436-452` (bridged services), `:479` with `:1793-1796` and `:586-591`.
+
+*[V]* For a bridged service this is a *decided security requirement*: MS-11 of
+link:../../../backlog/FTR-WFC-MCP-SECURITY-AUTHORIZATION-AND-EVIDENCE.adoc[the
+security record] states "active under `bubblewrap` only; inert and shown under
+`direct`", because under `direct` the statement "the credential stays outside
+the agent's reach" is false (link:../knowledge-service/maintainer-decisions.adoc#ks-md-18[KS-MD-18]).
+*[A]* It applies unchanged to an engineering tool server, which also holds a
+credential. It is a rule *per capability*: QW2's proposed workspace diagnostic
+"must be active in *both* boundary modes" (*[V]*
+link:../quick-wins-implementation-planning/qw2-workspace-diagnostics.adoc[QW2],
+E2), so a credential-less sidecar can serve both modes and a credential-bearing
+bridged service cannot.
+
+[cols="2,3,3",options="header"]
+|===
+|Server |Tools |Bounds and answer discipline
+
+|`wfc_git`
+|Eight: `context`, `diff`, `log`, `show_commit`, `read_file`, `list_tree`,
+`blame`, `list_tags`. *[V]* `git_read.py:122-124`;
+`git_read_server.py:145-172`.
+|Only the Hop base and its ancestors, never the worktree or the index. 32,000
+characters per answer, 1,000 calls and 16 MiB per Hop, 15 s per Git process.
+*[V]* `git_read_server.py:167-172`; `git_read.py:94-113`.
+
+|`wfc_retrieval`
+|Six: `context`, `list`, `find`, `search`, `outline`, `read`. *[V]*
+`retrieval.py:129`; `retrieval_server.py:131-164`.
+|Committed content *outside* the Hop's view at the Hop base; literal metadata
+and full-text search, no regular expressions, no ranking, no semantics. *[V]*
+`retrieval_server.py:141-149`.
+
+|A bridged external service
+|The operator's allow-list, as `mcp__<service>__<tool>`. *[V]*
+`mcp_bridge.py` docstring; `operator.py:1993-2011`.
+|Frozen, digested surface; call timeout 30 s default, 120 s maximum; call log
+written before each answer; stable error classes. *[V]* `mcp_bridge.py:193-208`.
+|===
+
+[[declaration]]
+=== What the operator may declare for a bridged service
+
+[cols="2,4",options="header"]
+|===
+|Declared fact |Verification and consequence
+
+|`address` -- an `http`/`https` URL, no credential in the authority: a *fixed,
+pinned address*; the declaration carries no path or root.
+|*[V]* `serialization.py:1310-1334`.
+
+|`transport` -- `http` and nothing else.
+|*[V]* `model.py:298-301`; `serialization.py:1335-1338`. A stdio-only server
+cannot be declared; launching one is "Not planned"
+(link:../generic-mcp-integration/generic-mcp-integration.adoc[planning
+document]).
+
+|`tools` -- the operator's non-empty allow-list, each name once, at most 24.
+|*[V]* `serialization.py:1340-1351`.
+
+|`credential` -- *required*: the name of a launch-shell variable under
+`WFC_MCP_`, whose value is the host path of a token file; only the name is
+declared or recorded.
+|*[V]* `model.py:243-252`, `:290-296`; `serialization.py:1352-1360`. No
+credential-less declaration exists.
+
+|`phases`, `call_timeout_seconds`, `log_arguments`, `pinned_digest` -- optional;
+at most 8 services.
+|*[V]* `serialization.py:1310-1313`, `:1408-1410`; `model.py:280-281`.
+|===
+
+*[V]* No `mcp_services` entry exists in the self-development consumer's
+`.wfc/config.yaml`: at the base no repository-reading service is declared
+anywhere.
+
+[[surface-cost]]
+=== The cost of a tool surface: measured, bounded, recorded
+
+*[V]* The operator probe EX-7 of 2026-12-18
+(link:../generic-mcp-integration/gm-s0-part-b-record.adoc[GM-S0 part B record])
+measured the context cost of registering tools with the providers' own numbers:
+a local stdio server with 40 tools of about 800-character descriptions cost
+Claude about 14,000 reported tokens (about 350 per tool) and Codex about 16,700
+(about 420); a remote HTTP entry with 2 tools cost Claude about 1,800. The
+record's own limits: one run per row; different cache states between the
+Claude rows ("an order of magnitude only"); `claude-haiku-5-5` with `--tools
+Read`, not a Hop's profile; *no WFC sidecar relay and no Hop-shaped run*.
+
+*[V]* The bridge's surface bounds: 24 tools, 1,000 characters per description,
+8,192 bytes per schema (`mcp_bridge.py:203-205`). *[A]* The maximum is up to 24 KB
+of descriptions and 192 KB of schemas -- an order of 50,000 tokens -- for every
+Hop holding the service, used or not. The bounds stop a hostile service; they do
+not keep a useful one affordable.
+
+*[V]* The instrument exists: each adapter parses the provider's usage report
+into a `UsageRecord` (`claude_adapter.py:187-203`, `model.py:1451-1475`), and the
+figures are projected *per invocation* into the checkout's `usage.json`
+(`serialization.py:3151-3162`). Claude's record also carries `turns`
+(`claude_adapter.py:337`); `codex_adapter.py` records none. Tool calls are
+recorded only for *bridged* services, in the call log; built-in calls and in-view
+program runs leave no record (`--output-format json`, `--no-session-persistence`,
+`claude_adapter.py:467-471`). *[A]* Nothing enforces a token figure -- the Run
+ceiling counts Hops (`operator.py:3438`) -- so a surface budget is a discipline
+of the proposal, not a mechanism.
+
+*[V]* What reaches the model is the operator's allow-list, not the listed
+surface: a tool the service lists and the operator did not allow "is simply not
+exposed"; an allowed tool the service does not list makes the service
+incompatible; a service listing more than 24 tools is refused
+(`mcp_bridge.py:490-494`, `:511-524`). The declared `tools` list is therefore
+the one lever on the registered surface (used in
+link:experimental-qualification.adoc#ex-eh-3[EX-EH-3]).
+
+[[cdx]]
+== Controlled development execution: the delivery mechanism that exists
+
+*[V]* The Consumer Config key `development_environment`
+(`resource_plan.py:1104-1137`) lets a consumer declare, per phase, resources of
+class `toolchain` and `dependency_store` only (other classes refused by name,
+`:1111-1119`) with their host path supplied by a launch-shell variable
+(`:1144-1153`); up to 16 `path_prepend` entries; `shared` variables equal to
+the launch environment; `agent_only` variables whose values may carry a `+{work}+`
+placeholder for the invocation's work area; a work-area budget; and `phases`
+(`:1127-1136`, `:1155-1177`). Both classes are read-only (`:152-163`).
+
+*[V]* The release notes state the behaviour as built ("integrated in `main`; not
+released"): each resource bound read-only under `bubblewrap` and allowed for
+reading in Claude's settings under `direct`, a fresh work area per invocation,
+the declaration in the execution envelope digest, and "whatever an agent runs
+remains an untrusted observation" (link:../../../release_notes/release_notes.adoc[release
+notes], "Controlled development execution"). *[A]* An established tool needs no
+new WFC mechanism: a `toolchain` resource, a `PATH` entry and, if it writes, an
+`agent_only` variable into the work area; WFC never learns what the toolchain
+contains.
+
+[[system-view]]
+*[V]* The host `/usr` is bound read-only and `/bin`, `/sbin`, `/lib`, `/lib64`
+recreated (`execution_boundary.py:291`, `:1626-1640`, `:1686`): anything installed
+there is reachable from `Bash` with no declaration. *[A]* Such a program leaves no
+trace in the envelope; the declaration is what pins it and shows it in `wfc plan`.
+
+[[delivered]]
+=== Already delivered at the base: analysis-tool output hygiene and the reachability report
+
+*[V]* Both the declaration pattern and its owning documentation exist.
+
+* `.wfc/config.yaml:22-42` -- the self-development consumer declares its venv
+  as a `toolchain`, the offline wheel bundle as a `dependency_store`, and under
+  `agent_only` routes `PYTHONDONTWRITEBYTECODE`, `PYTHONPYCACHEPREFIX`,
+  `PYTEST_ADDOPTS` (`-p no:cacheprovider --basetemp={work}/pytest`) and
+  `RUFF_CACHE_DIR` into the work area. Its tested reference is
+  `tests/fixtures/development_environment/wfc_self_development.yaml`.
+* `docs/operator_manual/ch03_running/01_preparation.adoc:1133-1182`
+  ("Preventing agent-written ignored state"): the pattern, a worked example and
+  what was verified offline for both boundary modes and both adapters.
+  `03_development_execution.adoc:349-400` gives the adoption pattern for a
+  Python and a Cargo consumer. Added by `WI-QW2-E0E1-001`
+  (`release_notes.adoc:797-800`, "not integrated in `main`; not released").
+* *Outstanding, as that note says:* "a live Hop is still needed to show a
+  provider forwards it to its tools".
+* QW1's E2 is implemented: `wfc plan` and `wfc run` print per phase the
+  declared resources with reachability class (`shell only` under `direct`,
+  `view-bound` under `bubblewrap`), the `git_read` activation and the
+  `context_view` state (`frontdoor/plan.py:716`; `release_notes.adoc:802-805`,
+  "Independent acceptance is outstanding"). It also states that WFC's view does
+  not hide untracked or Git-ignored paths and labels file-tool listing "not
+  guaranteed".
+
+*[A]* So the hygiene half of the question is answered for the Python tools the
+first consumer uses. What remains is (a) the live check, and (b) a survey of
+output locations only for an analysis tool *not yet declared* -- a type
+checker, coverage data, an index builder (link:experimental-qualification.adoc#ex-eh-4[EX-EH-4]).
+
+[[reachability]]
+=== Where a tool's output lands decides which tools can read it
+
+*[V]* QW1 established that a declared development resource outside the checkout
+"is therefore reachable by the shell only, never by `Read`/`Glob`/`Grep`":
+`--restricted` confines the file tools to the working directory
+(`claude_adapter.py:469`), `blockReadsOutsideWorkingDirectories` is set (`:627`),
+`allowRead` is repository plus scratch plus declared resources (`:615`)
+(link:../quick-wins-implementation-planning/qw1-resource-preflight.adoc[QW1]).
+The work area *is* that scratch and the one `allowWrite` entry
+(`claude_adapter.py:598-600`, `:616`, `:643-647`, `:722-734`).
+
+*[H]* Whether a report written into the work area can be read by `Read`/`Grep`
+or by `Bash` only is not settled. One untrusted observation points to "shell
+only": a reviewer's `Read` and `Grep` refused a work-area file naming
+`--restricted` and the working directory, while `Bash` read it
+(link:harness-broad-review.adoc[the broad review], O2; one Hop, Claude,
+`.git` masked). *Probe:* `Read` a work-area file per boundary mode and record the
+refusal. *[A]* If "shell only", a harness tool must be able to *print* a bounded
+answer: an agent that cannot grep a report will `cat` it into its context.
+
+[[network]]
+=== The boundary is a filesystem boundary, not a network boundary
+
+*[V]* The provider's view has no network namespace (`execution_boundary.py:1630-1639`:
+`--dev`, `--proc`, `--unshare-pid`, `--new-session`, no `--unshare-net`); Claude
+allows `WebFetch`, `WebSearch` and `Bash(curl:*)` (`claude_adapter.py:625`);
+Codex runs with `network_access=true` (`codex_adapter.py:584`). Only the Git
+read sidecar's own Git process is network-less -- the sole `--unshare-net`
+(`git_read.py:245`). *[A]* A bridged server on the host's loopback is also
+reachable from the view by `curl`; exclusivity rests on the bearer token only
+the bridge holds.
+
+[[staging]]
+=== What the host sees of a Hop's edits: staged file grants
+
+*[V]* Under `bubblewrap` the repository is bound read-only
+(`execution_boundary.py:1688`). A writable *directory* grant is bound in
+place; an existing writable *file* and a *creation grant* are shown as a staged
+copy in a private view whose real directory "is never bound writable", and the
+authorized file reaches the repository only in `carry_back()` after exit
+(`execution_boundary.py:7-25`, `:1689-1699`, `:1744-1747`). The Git
+administration is masked in every view (`:1736-1740`). *[A]* A host-side
+process -- a bridged service -- reads the real checkout: for directory grants it
+sees the Hop's edits live, for file-exact and creation grants only the state
+before the Hop. The view sees all of its own edits.
+
+[[evidence]]
+== Diagnostics and evidence today
+
+*[V]* Evidence commands run under a fixed environment and cwd policy
+(`evidence.py:35-36`). A failed observation keeps a bounded, explicitly
+untrusted stdout/stderr tail of 16,384 bytes, "never trusted A2 evidence",
+present "only to give a correction Hop a recoverable diagnostic signal"
+(`model.py:1331-1344`; `evidence.py:32`). *[A]* A correction Hop receives up to
+16 KB of plain text and nothing machine-readable from the mechanism that
+judges its work; every richer diagnostic it obtains it gets by running the
+tool itself, an untrusted observation.
+
+[[deterministic-exploration]]
+== Deterministic repository exploration that already exists
+
+* *[V]* `wfc_git` and `wfc_retrieval` (above): history, committed tree and
+  committed text at the Hop base, with provenance (blob IDs,
+  `retrieval_server.py:157-163`); a function of a commit.
+* *[V]* `scripts/wfc_doc_catalog.py`: a derived, non-authoritative document
+  projection (`generate`, `check`, `query` incl. `--refs-to`, `provenance`;
+  `scripts/wfc_doc_catalog.py:1-45`, `docs/ai_info/_ai_info.adoc:21-42`).
+* *[V]* `tests/architecture/test_package_boundaries.py`: boundary guards from
+  the import graph with `ast` (`:118-139`, `:228-245`) -- dependency analysis as
+  a test that fails, not a question an agent can ask.
+
+*[A]* History, committed text and documents are well served. What has no
+counterpart is a deterministic projection of *code structure* -- symbols,
+references, call edges.
+
+[[gap]]
+== The baseline as a gap list
+
+[cols="1,3,3",options="header"]
+|===
+|# |What a Hop cannot ask today |Nearest thing it has
+
+|G1 |Where is the definition of this symbol? |`Grep`, then read and judge.
+|G2 |Which places reference this symbol, as a symbol rather than a string?
+|`Grep`, with same-named strings and comments mixed in.
+|G3 |Who calls this function, and what does it call, to depth _n_? |Repeated
+`Grep` and reading.
+|G4 |What is the type of this expression; does this call match the signature?
+|A type checker run over the project under CDX.
+|G5 |Which module depends on which; does this change cross an architectural
+boundary? |A guard *test* for one rule; otherwise reading imports.
+|G6 |Which tests cover the lines I am changing? |Full runs, or judgement.
+|G7 |What did the check complain about, in a form I can act on without
+re-running? |A 16 KB untrusted text tail (<<evidence>>).
+|G8 |Structure of this document set; what refers to this statement?
+|`wfc_retrieval` `outline`/`find` and the catalog `--refs-to` -- already well
+covered.
+|===
