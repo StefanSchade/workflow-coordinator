@@ -271,7 +271,12 @@ class TestOutputPathRefusals:
         assert code == 0, err
         assert output_path.exists()
 
-    def test_writes_nothing_but_the_one_output_file(self, repository: Path, tmp_path: Path):
+    def test_writes_nothing_but_the_emitted_request_and_its_execution_expectation(
+        self, repository: Path, tmp_path: Path,
+    ):
+        # QW5 S2 (Q1): the one sanctioned change of this test's expectation --
+        # the output directory now holds the emitted pair. The HEAD, the
+        # repository tree and the output-file assertions are unchanged.
         task_path = _write_task(repository)
         output_path = tmp_path / "scratch" / "request.yaml"
         tree_before = _tree_snapshot(repository)
@@ -284,4 +289,6 @@ class TestOutputPathRefusals:
         assert git(repository, "rev-parse", "HEAD") == head_before
         assert _tree_snapshot(repository) == tree_before
         assert output_path.is_file()
-        assert list(output_path.parent.iterdir()) == [output_path]
+        assert sorted(output_path.parent.iterdir()) == sorted(
+            [output_path, output_path.with_name("request.execution.yaml")]
+        )
