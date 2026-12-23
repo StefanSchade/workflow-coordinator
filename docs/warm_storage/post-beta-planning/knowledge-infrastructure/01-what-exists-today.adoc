@@ -1,0 +1,356 @@
+= What exists today: verified inventory and measurements
+:toc:
+:toclevels: 2
+
+Authority:: informative; non-authorizing. Part of the
+link:README.adoc[knowledge-infrastructure concept package].
+Owns:: The verified inventory of this repository's knowledge mechanisms and every
+figure the rest of the package rests on. Figures quoted elsewhere are cited from here.
+Updated:: 2026-12-23, figures recomputed in this checkout at `7e549caf`
+
+Markers *[V]*, *[I]*, *[H]*, *[R]* are defined in
+link:README.adoc#labels[the entry document].
+
+[[method]]
+== Method and limits
+
+*[V]* Every figure was recomputed in this checkout with read-only `python3 -B -I -c`
+one-liners importing `scripts/wfc_doc_catalog.py` to reuse its own `project()`; `generate`
+was not run, because its output is a Git-ignored file this Commission would leave behind.
+`.git` is masked in a Hop's view (`git log` answers `fatal: not a git repository`), so no
+history, commit, date or rename was read, and claims needing history are marked *[H]*.
+Two figure families include this package's own material and move as it grows, so they are
+stated as recomputed at this base rather than as constants: figures over `docs/` count this
+package's documents and its review record, and the governance figures count the declarations
+of the Commissions `wfc-kinf-004` and `wfc-kinf-005` that produced it (the predecessor draft,
+measured two Commissions earlier, read 462 declarations where this base reads 464). Recompute
+them rather than quoting them.
+
+[[catalog]]
+== The document catalog
+
+*[V]* `scripts/wfc_doc_catalog.py` (994 lines, standard library only) has four
+subcommands -- `generate`, `check`, `query`, `provenance` -- the first two wrapped by
+`make doc-catalog` and `make doc-catalog-check`; its docstring states that `generate`,
+`check` and `query` "never read Git history, the network or the clock". `project(root)`
+walks `docs/**` and emits one record per `*.adoc`/`*.md` file with `path`, `title`,
+`section_title`, `home`, `group`, `name_tags`, `date_in_name`, `ids`,
+`source_declarations`, `links`. Output is JSON Lines at the Git-ignored
+`build/wfc/document_catalog.jsonl`, preceded by a metadata object declaring `generated:
+true`, `derived: true`, `authoritative: false` and "unverified source declarations"; the
+write is an atomic replace and identical bytes do not rewrite. `query --live` projects in
+memory; `check` and stored `query` exit 2 ("catalog missing") without the stored file.
+
+*[V]* Recomputed: *1,129 records*, a projection of 1,177,294 bytes (1.12 MiB) against the
+implemented `LIMIT` of 2 MiB, *5,718 link edges*; `docs/` holds 1,113 `.adoc` and 16 `.md`
+files. 636 records carry a supported declaration, 344 an identifier, 716 a resolvable
+local link; 44 have no title. By `home`: `cold_storage` 537, `warm_storage` 396,
+`backlog` 95, `operator_manual` 40, `technical_model` 17, then nine homes with 9 or fewer.
+*[H]* Warm and cold are 83 per cent of the corpus -- the most useful single fact about the
+retrieval problem.
+
+*[V]* The limit bounds every extension proposed here: the maintainer raised it from 1 MiB
+to 2 MiB on 2026-12-17, implemented under `WI-WFC-CATALOG-LIMIT-001` and accepted by
+link:../knowledge-service-revision/catcap-broad-review.adoc[an independent broad review]
+the same day. link:../../../backlog/FTR-WFC-KNOWLEDGE-CATALOG-PILOT.adoc[The catalog pilot
+record] still states 1 MiB twice; the review records that the Run deliberately changed no
+documentation (link:07-first-slices-and-risks.adoc#open[open question 7]).
+
+[[granularity-measured]]
+=== The record-granularity gap
+
+*[V]* The largest measured deficiency is a granularity problem, not a parser bug:
+`project()` collects a declaration only while `in_header` is true, which ends at the first
+section heading.
+
+[cols="4,1",options="header"]
+|===
+|Measure |Count
+
+|Documents with at least one `WorkItem::` line, any position |340
+|Documents whose `WorkItem` the catalog projects (header region) |97
+|Declaring but not projected -- 71.5 per cent |243
+|Projected without a raw line (false positives) |0
+|Total `WorkItem::` lines; of these, projected |435 / 97
+|Raw declaration lines over all nine supported fields; projected values |2,316 / 1,437
+|Documents with more than one `WorkItem::` (44 have 2; 19 have 3; 3 have 4; 1 has 5) |67
+|Documents with more than one `Verdict::` or `Disposition::` |74
+|===
+
+*[V]* Per field, projected against documents carrying the line anywhere: `Authority`
+334/420, `Status` 255/333, `Maturity` 251/252, `Updated` 225/228, `Type` 124/135,
+`WorkItem` 97/340, `Run` 61/142, `Candidate` 48/104, `Hop` 42/111. `Verdict` (120
+documents) and `Disposition` (113) are not in the supported set and never projected.
+
+*[V]* The cause is visible in any multi-pass review, such as
+`docs/cold_storage/backlog/0.1.0b2/claude-reviewer-new-artifact-directory/wfc_beta2_rad_broad_review.adoc`:
+the header carries `Maturity::`, `Authority::`, `Owns::`, and each pass then opens its own
+section holding `Disposition::`, `WorkItem::`, `Run / Hop::`, `Candidate::`. *[H]* A review
+legitimately carries one identity tuple per Hop, and moving declarations into the header
+would destroy information: the *unit* of the projection is wrong, not the documents.
+
+[[prose-terms]]
+=== A counter-example the section-scoped change must respect
+
+*[V]* `project()` treats *any* definition-list term as a declaration start and keeps only
+those in the supported set; that filter is load-bearing. Reviews carry definition-list
+terms that are whole sentences, and `docs/backlog/FTR-WFC-ATOMIC-HOP-RECOVERY.adoc`
+carries a `Run::` line at line 591 -- a body glossary definition, not an identity
+declaration. *[H]* Extending the projection past the header must keep the bounded field
+set; harvesting every term would turn prose into declared identity, the one failure mode
+that would make the index assert relations nobody declared.
+
+*[V]* The projection reports 82 unresolved links, all "missing target": 73 archive-move
+breakages in ten cold files, seven warm dangling citations and two literal examples.
+`check` also reports 4 of 17 Project Memory `source_path` values absent from the docs-only
+catalog (all existing `src/` modules).
+
+[[provenance]]
+== History access: `provenance` and `git_read`
+
+*[V]* `provenance` is a read-only, query-time report (`--work-item`, `--review`,
+`--coverage`) joining Git history, the Commission directories and the live projection; six
+commit-subject forms are recognised, and observed facts are separated from candidates. It
+was delivered by link:../../../backlog/FTR-WFC-OPERATIONAL-PROVENANCE-PILOT.adoc[the
+provenance pilot]. It shells out to the `git` binary (`git()` in the script), so it exits 2
+in a Hop ("`git rev-parse failed: fatal: not a git repository`"), while the Git-free
+subcommands work (`query --live --title` answered here).
+
+[[git-read]]
+*[V]* *The product has a separate, documented answer for history inside a Hop:
+`git_read`.* One optional Consumer Config key
+(link:../../../operator_manual/ch03_running/01_preparation.adoc#git-read[operator manual];
+the optional key set of `consumer_config_from_yaml` in
+`src/workflow_coordinator/frontdoor/config.py`) "gives the Workers and Reviewers of the
+phases that declare it eight read-only tools over the committed history" -- `context`,
+`diff`, `log`, `show_commit`, `read_file`, `list_tree`, `blame`, `list_tags` -- served by a
+Coordinator-started sidecar from outside the Hop's view. Limits that matter here: it is
+active only under `boundary: bubblewrap` and inert under `direct`; it needs Git 2.45 or
+later, a system `python3` and a repository without alternates; only the Hop's base commit
+and its ancestors are readable; it reads no worktree state; and the agent must call a tool
+per question. The backlog record states the capability was integrated into `main` by
+`3f0b3caf` and released in `0.1.0b4` with product closure not recorded; the manual's status
+paragraph still reads "not integrated into `main`" (older text, outside this package).
+*[V]* This repository's `.wfc/config.yaml` declares `governance_dir` and `boundary:
+bubblewrap` but no `git_read` key, which is why this package's author and reviewer saw no
+history.
+
+*[H]* The accurate statement is therefore not "history is unreachable inside a Hop" but:
+*commit-level relationships are not reachable from a Hop in this repository's present
+configuration, and not through `provenance` in any configuration, because `provenance`
+needs the Git CLI while `git_read` offers MCP tools.* The Level-1 coordinator itself works
+on the host and has Git. Why this package still derives from committed files is a
+preference with reasons, argued in link:03-architecture-alternatives.adoc#criteria[document
+03]; the questions where history answers better are named where they arise
+(link:07-first-slices-and-risks.adoc#open[open questions 2 and 6]).
+
+[[governance]]
+== Governance declarations: the under-used canonical source
+
+*[V]* WorkItem declarations sit in *three* locations, in two file shapes:
+`.wfc/governance/<commission>/work-item.yaml` (296 -- the location `.wfc/config.yaml`
+declares as `governance_dir`); `governance/commissions/<commission>/work-item.yaml` (104 --
+the earlier location, and the one the script hard-codes); and the legacy flat
+`governance/work-items/<name>.yaml` (64, each with a `-task.txt` sibling).
+
+*[V]* All 464 declare `schema_version: 2`, a `work_item_id`, an `authority_source`, a
+`profile_ref`, an `initial_phase`, `max_autonomous_hops`, `personas`, a non-empty `scope`
+and a `durable_artifacts` key. Together they declare *460 distinct WorkItem identifiers* and
+*1,733 distinct scope paths*, of which 841 still resolve. Over the 400 `work-item.yaml` files
+alone: 396 identifiers, 1,669 scope paths (91 directories, 740 files, 838 resolving to
+nothing) and 670 declared artifact paths.
+
+*[V]* `durable_artifacts` is narrower than its name: 351 of the 400 declare artifacts, all
+under exactly the two phase keys `broad_review` and `focused_review`, 49 declare none, and
+*all 670 paths are review documents* (654 warm, 14 under the dissolved `docs/reviews/`, 2
+cold). *[H]* "Declared artifact" here means "review artifact"; a reconciliation over it is
+not a general artifact ledger.
+
+*[V]* Four WorkItem identifiers appear in two Commission directories each (`WI-GM-S4B`,
+`WI-QW3-IMPL-001`, `WI-QW5-DESIGN-001`, `WI-RPS-WI-09`), all inside `.wfc/governance/`;
+WorkItem to Commission is one-to-many (link:02-target-model.adoc#r1[rule R1]) -- 396 distinct
+identifiers over 400 `work-item.yaml` files. 77 of the 93 active backlog records are named
+exactly as a scope path by at least one WorkItem.
+
+[[existing-reader]]
+=== A `work-item.yaml` reader already exists -- reachable only through `provenance`
+
+*[V]* The script contains `yaml_scalar()`, `yaml_items()` and `commission_dirs()`, reading
+exactly `work_item_id`, `schema_version`, `profile_labels`, `scope` and
+`durable_artifacts`. Two limits hide it from this package's problem. *It is hard-coded to
+one location* (`COMMISSIONS = "governance/commissions"`), so it sees *104 of 464*
+declarations -- 438 of 1,669 scope paths, 186 of 670 artifact paths -- while
+`governance_dir: .wfc/governance` holds 296 more and the 64 legacy files are a third shape.
+And *it is reachable only from `provenance`*, which needs Git. *[H]* The governance join is
+an existing reader to relocate -- parameterise the location, decide the legacy shape, expose
+it from a Git-free subcommand -- the strongest single argument for extending in place.
+*[V]* A Hop can read these files (the paths "stay visible until a qualification has shown
+that no phase needs them", per `doc_conventions.adoc`), and this Hop read all 464. The
+reader is a line-oriented subset parser; it cannot read nested configuration.
+
+[[artifact-drift]]
+=== Declared artifacts against the tree
+
+*[V]* Of the 670 declared paths, *133 exist and 537 do not*. Resolving the 537 by file name
+across `docs/`: *289 resolve to exactly one file elsewhere*, *none ambiguously*, and *248
+have no basename match*. The legacy location adds 41 declared paths, none existing, 28 with a
+unique basename elsewhere. *[V]* One path changed class while this package was written: the
+broad review of its predecessor Commission was a declared, unresolved path and is now present
+-- the reconciliation working on this package's own records.
+
+*[H]* The 289 are almost certainly archive moves, as
+`doc_conventions.adoc#knowledge-lifecycle` prescribes; because resolution is unambiguous, a
+derived reconciliation is feasible without Git. The 248 are mixed and must not be read as
+missing: a `durable_artifacts` entry declares the path a phase *would* write. *[V]* Spot
+check: `docs/reviews/wfc-postb2-hist4-001-focused.md` has no match anywhere, while
+`wfc-postb2-hist4-001-broad.md` exists under cold storage -- the broad review happened, the
+focused one did not. Renamed or never written cannot be decided from files, so a derived
+index must report this class as *unresolved*, never *missing*.
+
+[[moved-paths]]
+=== The moved-path tables cannot be consumed as they are written
+
+*[V]* `doc_conventions.adoc#knowledge-lifecycle` requires a set to move whole into a release
+segment "with an entry and a moved-path table in the segment README". The convention is
+live: *36 tables in 12 cold-storage READMEs, 323 old-to-new rows* (4 more tables with 29
+rows in the warm `beta4-archive/archive-plan.adoc`). Of the 646 path cells, only *87 are
+repository-relative* -- 82 old-path cells and *5* new-path cells; the other *559 (86.5 per
+cent) are relative to a base stated in surrounding prose*. *[H]* So preferring the table
+over basename resolution needs a convention change, not a mechanism
+(link:07-first-slices-and-risks.adoc#convention[the one recommended convention change]).
+
+[[project-memory]]
+== Project Memory as it exists here
+
+*[V]* `project_memory/canonical/` holds four tables: `concerns.json` (9),
+`concern_events.json` (47), `concern_event_xrefs.json` (86), `decisions.json` (23).
+link:../../../../project_memory/README.adoc[Its README] calls this "intentionally a lean
+subset of Core's model" -- no findings, reviews, FTR, dependency or release tables, no
+generated context report, no health report, no JSON Schema -- and adds another table "only
+when concrete evidence shows these four cannot represent the required memory". The only
+mechanical write path is a validated ODS import (`project_memory/pipelines/`) whose result
+is "an ordinary reviewable working-tree change". *[I]* The digest's Core figures (126
+events, 214 cross-references, 275 FTR rows, 244 findings, a generated `current_context.adoc`,
+a health report, a heatmap) describe a much larger instance.
+
+*[V]* *Integrity is perfect*: zero cross-references with an unknown `event_id` or
+`concern_id`, zero duplicate pairs, zero events or concerns without a cross-reference, all
+23 decision `source_path` values resolving, 43 of 47 events carrying `commit_refs`, seven of
+eight documented `event_role` values exercised.
+
+[[staleness]]
+*[V]* *Freshness is not.* All nine concerns carry `last_assessed_date: 2026-11-03` and
+`last_assessed_commit: 860bb17`; the newest event is 2026-11-19 and decisions run 2026-09-19
+to 2026-10-27 -- 50, 34 and 57 days before this base. Seven maintainer decision and
+commission documents of 2026-12-14 to 2026-12-20 (three decision records, the Knowledge
+Service decision record, two commissions, the 2026-12-20 considerations) sit in warm storage
+unrepresented, and `0.1.0b4` was released on 2026-12-16 (tag `v0.1.0b4` on `16c33576`, per
+link:../../../backlog/FTR-WFC-BETA4-CONSOLIDATION-PROGRAM.adoc[the programme record]).
+
+*[V]* *Vocabulary is free-form where it matters.* Concern `status` has two values (`active`
+5, `watching` 4) and `priority` two (`high` 5, `medium` 4), but `posture` has *nine distinct
+values for nine concerns* -- prose, not a vocabulary -- and all nine carry a `next_action`.
+All 23 decisions are `status: active`; `target_type` uses `concept` 10, `contract` 5,
+`architecture` 4, `model` 3, `governance` 1, and *no* decision targets a backlog record. All
+47 events are `source_type: activity`. Five decisions share one source document, so the
+curated layer already addresses several records inside one file.
+
+*[V]* *Decisions and concerns are joined by prose, not by a typed relation.* No event has
+`source_type: decision`, so the typed path -- *[I]* in Core, a decision reaches a concern only
+through such an event -- is realised zero times. The identity tokens are nevertheless written
+into the curated rows: *8 of the 9 concerns* name at least one `DEC-WFC-` identifier in
+`notes`, `next_action` or `current_summary`, covering *14 of the 23 decisions*; *15 of the 47
+events* name 16 distinct decisions in `summary` or `notes`; together *19 of 23 decisions* are
+named by a concern or event, and every named identifier resolves (`DEC-WFC-001`, `-003`,
+`-005`, `-006` are named by none). Four cross-reference notes and the rationale of
+`DEC-WFC-014` (naming `CONC-WFC-ATOMIC-HOP-RECOVERY-WIRING`) do the same. *[H]* The link
+exists as *a mention in a free-text field*: harvestable exactly by the declared-token rule
+(link:02-target-model.adoc#r1[R1]), qualified as a prose mention, but unchecked -- nothing
+notices a decision no concern names, and the relation's kind (driver, consequence,
+mitigation) is not stated. The gap behind brief point c) is therefore *freshness plus an
+unqualified, unchecked link*, not an absent one.
+
+[[hand-maintained]]
+== The hand-maintained layers and their measured drift
+
+*[V]* `docs/warm_storage/README.adoc` lists each workstream and package with a link to its
+owning record -- "navigation, a row added or removed when a package is created or archived,
+no status and no dates". Under `docs/warm_storage/` there are 9 workstream directories and 31
+package directories, 40 in all: *29 are named and 11 are not*, every one of the 11 a package
+(`consumer-governance-assurance/`, `efficiency-and-architectural-runway/`,
+`execution-binding-drift/`, `gate-timing/`, `knowledge-infrastructure/` -- this package --,
+`knowledge-service-revision/`, `pause-pacing-limits/`, `persistent-hops-architecture/`,
+`post-b4-history/`, `quick-wins-implementation-planning/`,
+`release-process-simplification/`); zero of its link targets are absent.
+
+*[V]* `docs/backlog/_open.adoc` (150,492 bytes, 1,854 lines) links 90 of the 93 active
+records; `BUG-WFC-EXECUTION-BINDING-DRIFT.adoc`, `FTR-WFC-CORRECTION-CONVERGENCE-ESCAPE.adoc`
+and the latter's `..._design_revision_001.adoc` are not linked and not mentioned even as
+plain text; zero links point at an absent file. `docs/backlog/README.adoc` names `_open.adoc`
+"the sole authority for current priority, ordering, readiness and dependencies";
+`docs/README.adoc` "does not maintain a second copy of document metadata or feature status" --
+a restriction a derived index must respect.
+
+*[H]* The pattern is the one a derived index is good at: *additions are missed, existing rows
+stay correct*. A report "directory without a row", "record without an overview mention" would
+have caught all fourteen instances and changes no convention.
+
+[[backlog]]
+== Backlog records and the status question
+
+*[V]* `docs/backlog/` holds 95 `.adoc` files: 65 `FTR-`, 25 `BUG-`, 2 `FRICTION-`, 1
+`TECH-DEBT-`, plus `README.adoc` and `_open.adoc`. Of the 93 records every one declares
+`Status::`, 89 `Type::`, 4 `Authority::`, 1 `Updated::`, and none `WorkItem::`, `Run::`,
+`Hop::`, `Candidate::` or `Maturity::` in the header. The 93 `Status::` values hold *82
+distinct strings*, narrative rather than categorical: mean projected length 506 characters
+(the first physical line averages less), longest 5,680, two a single bare word, 32 with more
+than one sentence, 3 in German. Several carry dated amendments to themselves:
+`FTR-WFC-GENERIC-EXTERNAL-MCP-SERVICE-INTEGRATION.adoc` records that "the sentence
+\"nothing is implemented\" was true when it was written on 2026-12-18 and is overtaken for
+three slices".
+
+*[H]* This is the decisive measurement for brief point a): status here is a *judgement with
+its evidence and revision history attached*. Normalising it into a vocabulary would lose the
+qualification and gain a field that is wrong exactly when the qualification matters. Hence
+the package derives *relations and coverage* and treats status as an opaque declared claim
+(link:02-target-model.adoc#r2[rule R2]).
+
+[[conventions]]
+== The conventions already decided
+
+*[V]* `docs/ai_info/doc_conventions.adoc` binds this subject in three ways. *No uniform
+metadata block*: its rules "replace the ... earlier mandatory metadata model", and "existing
+headers need no bulk migration". *The catalog's standing is written down*: it "can lag",
+"grants no authority", header values are "unverified source declarations, not current status
+or classification", and identity search covers "filenames, titles and existing identity
+headers, not body mentions". *The knowledge lifecycle is decided* (2026-12-14): one package
+directory per owning record; a three-way archive criterion (an open requirement is "first
+carried explicitly into an open backlog record, or a new one, linked both ways with the
+original"); whole sets into release segments with a moved-path table -- adding "no metadata,
+lifecycle state or status registry". *[H]* These are most of the brief's answer already
+written down; what is missing is a machine-readable *relation* layer.
+
+[[rq12]]
+== The requirement this concept serves
+
+*[V]* link:../level1-orchestration-capabilities/requirements-and-use-cases.adoc#rq12[RQ12]
+(maintainer decision of 2026-12-13) asks that Level 1 "in perspective, support the
+bookkeeping of the knowledge artifacts that arise during a development undertaking". Four
+clauses bind this package: content relevance "stays a semantic task of the orchestrating
+agent or the maintainer", while "the mechanical bookkeeping and the check for *incomplete
+lifecycle steps* are candidates for deterministic Level-1 support"; consumer conventions "are
+not fixed as universal product requirements (AP13)"; its empirical basis is weak (friction
+item F11, operating knowledge lost between sessions in an ignored `tmp/` file); and
+hypothesis H15 is "Plausible only as a thin layer", with the objection that
+"'Convention-neutral' may shrink to an empty shell, because what counts as complete is the
+convention". Its four open questions are answered in
+link:02-target-model.adoc#rq12-answers[the target model].
+
+*[V]* The maintainer's considerations of 2026-12-20, section 7, are binding on content:
+investigate "how far the existing catalog can be extended or used before introducing new
+mechanisms"; avoid "a second independently maintained information base"; "distinguish the
+text's claims about its status from independently established authority, and retain source
+references and revision identity"; weigh "the trust implications of executable user exits";
+never make remote retrieval "a prerequisite for resolving a fact that is already cheaply and
+reliably available in the checkout"; and "Do not indiscriminately replace necessary context
+with short summaries whose quality or provenance is uncertain."
