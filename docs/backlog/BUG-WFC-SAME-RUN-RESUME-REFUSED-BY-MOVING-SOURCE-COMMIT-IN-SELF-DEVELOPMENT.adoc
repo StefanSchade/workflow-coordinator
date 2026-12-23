@@ -1,10 +1,10 @@
 = BUG-WFC-SAME-RUN-RESUME-REFUSED-BY-MOVING-SOURCE-COMMIT-IN-SELF-DEVELOPMENT -- Same-Run Recovery Cannot Succeed in a Self-Development Checkout After a Hop Commit
 
-Type:: bug candidate -- recovery refusal, cause verified from source and one observation
-Status:: *recorded 2026-12-23; open; not accepted; no implementation authorized.*
+Type:: bug -- recovery refusal, cause verified from source and one observation
+Status:: *recorded 2026-12-23; the `source_commit` comparison and the preview defect are implemented by WI-IDENT-001 (candidate fix 2 below) and await independent acceptance; the editable-venv shadowing remains open.* No acceptance or closure is recorded here.
 Current controlling source:: This record; see link:_open.adoc[the active-work manifest] for its card.
-Next action:: A maintainer decision on the intended meaning of `source_commit` inside the package identity; then a bounded fix Commission.
-Not authorized here:: Any change to `src/` or `tests/`; any Run.
+Next action:: Independent acceptance of the WI-IDENT-001 change; a separate maintainer decision on the prepare hook (candidate fix 1) and on the launch-time refusal (candidate fix 3).
+Not authorized here:: Any change to `scripts/wfc_prepare_checkout_env.sh`; any Run.
 Priority:: not established; high for WFC self-development, where it makes `wfc resume` unusable after the first Hop commit.
 Date:: 2026-12-23.
 
@@ -30,9 +30,26 @@ The coupling is unintended in the sense that the venv is declared as a *toolchai
 . Compare `implementation_tree_sha256`, resources and version in `_verify_identities_unchanged` and record `source_commit` as provenance only; make `wfc resume --preview` run the same check.
 . A launch-time refusal when the engine's package root lies inside the repository it is about to govern, unless a self-development opt-in says so.
 
-== Open decision
+== What changed (WI-IDENT-001)
 
-Whether `source_commit` is part of the authorized identity (then Hop commits must not move it, or the comparison must tolerate descendant commits of the same Run) or informational only. Candidate fix: compare tree digest, resources and version, and record `source_commit` without comparing it; plus make `wfc resume --preview` run the same identity check.
+The authorization-relevant identity is the version, the implementation tree digest and the reviewed resource digests. `source_commit` is still recorded in the identity record and in `wfc --version --json`, as provenance, and is no longer compared.
+
+* `implementation_identity.same_authorized_implementation(recorded, current)` is the one pure comparison. It reads only those three fields, ignores every other key, and fails closed on a missing field or a record that is not a mapping.
+* `_verify_identities_unchanged` (`frontdoor/lifecycle.py`) uses it, so a moved `source_commit` alone no longer refuses, while a changed tree digest, resource digest or version still refuses with `refused_identity_changed` and the existing message. The provider-executable check is unchanged.
+* `wfc resume --preview` now makes the identical identity check through one shared helper, `_recovery_identity_refusal`, which both recovery classes of the real resume also call: Commission/envelope identity, then the pinned envelope's format, then the package implementation identity and the provider executable. A refusal is stated in the preview (`would refuse`, and the preview's message) in the words the resume uses. The preview stays read-only.
+* Records written before the change keep their shape (`source_commit` included, or `null`, or absent) and compare by the new function alone; no migration is needed.
+
+Tests: `tests/unit/test_implementation_identity_provenance.py` (the comparison and old-format records), `tests/unit/test_lifecycle_controller.py` (`_verify_identities_unchanged`), `tests/unit/test_mechanical_recovery_lifecycle.py` (preview and resume agree for a moved `source_commit`, a changed version, tree digest and resource digest, and in predicate order).
+
+== What remains
+
+* The prepare hook still lets the editable scratch venv shadow the selected Runtime's `wfc` (candidate fix 1; the cause section above). That is a separate open decision and `scripts/wfc_prepare_checkout_env.sh` is unchanged. Until it is decided, a Hop that edits `src/workflow_coordinator/` changes the tree digest of the editable engine, and `wfc resume` of that Run still refuses by name (consequence 3 above); this change removes only the `source_commit` cause.
+* The preview still shows the live HEAD, worktree and Hop budget as facts and does not turn a difference into a refusal; the real resume refuses on them first.
+* The launch-time refusal (candidate fix 3) is not implemented.
+
+== Meaning applied
+
+The WI-IDENT-001 Commission defined `source_commit` as informational only: provenance of where the bytes came from, not part of the authorized identity. The identity is what the bytes are (version, tree digest, resource digests).
 
 == Operational workaround used
 

@@ -874,6 +874,93 @@ def test_resolved_executable_through_a_symlink_entry_pins_the_dereferenced_targe
     assert excinfo.value.classification == "refused_identity_changed"
 
 
+def _authorized_prelaunch(repository: Path, tmp_path: Path) -> J.JournalRecord:
+    """A real ``prelaunch_passed`` record, as authorization wrote it."""
+    request_path = _write_request(repository, tmp_path / "request.yaml")
+    inputs = _inputs(repository, request_path)
+    os.environ["WFC_FAKE_ENGINE_MODE"] = "exit_immediately"
+    L._ENGINE_COMMAND = (sys.executable, str(FAKE_ENGINE))
+    checkout = J.canonical_checkout(repository)
+    checkout_dir = J.checkout_directory(checkout)
+    journal = J.Journal(checkout_dir / "journal.jsonl")
+    record, lock = L._authorize(inputs, checkout_dir, journal)
+    J.release_lock(lock)
+    return L._do_prelaunch(repository, checkout_dir, journal, record)
+
+
+def test_a_moved_source_commit_alone_does_not_refuse_the_identity_check(
+    repository: Path, tmp_path: Path, state_home: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    """``source_commit`` is recorded provenance, not authorized identity: in a
+    self-development checkout it is the checkout's HEAD, which every Hop commit
+    moves. Moving it while the version, the tree digest and the resource digests
+    stay equal must not refuse (BUG-WFC-SAME-RUN-RESUME-REFUSED-BY-MOVING-
+    SOURCE-COMMIT-IN-SELF-DEVELOPMENT)."""
+    prelaunch = _authorized_prelaunch(repository, tmp_path)
+    recorded = prelaunch.data["package_identity"]
+    assert "source_commit" in recorded  # still recorded as provenance
+
+    for moved in ("f" * 40, None, "0" * 40):
+        monkeypatch.setattr(L, "implementation_identity", lambda moved=moved: {**recorded, "source_commit": moved})
+        L._verify_identities_unchanged(prelaunch)  # must not raise
+
+
+@pytest.mark.parametrize("changed", ["version", "implementation_tree_sha256", "resources"])
+def test_a_changed_authorization_relevant_identity_still_refuses_even_with_a_moved_source_commit(
+    repository: Path, tmp_path: Path, state_home: Path, monkeypatch: pytest.MonkeyPatch, changed: str,
+):
+    prelaunch = _authorized_prelaunch(repository, tmp_path)
+    recorded = prelaunch.data["package_identity"]
+    replacement = {
+        "version": "9.9.9", "implementation_tree_sha256": "e" * 64,
+        "resources": {**recorded["resources"], "roles/worker.txt": "d" * 64},
+    }[changed]
+
+    # The changed field alone ...
+    monkeypatch.setattr(L, "implementation_identity", lambda: {**recorded, changed: replacement})
+    with pytest.raises(L.LifecycleError) as excinfo:
+        L._verify_identities_unchanged(prelaunch)
+    assert excinfo.value.classification == "refused_identity_changed"
+    assert str(excinfo.value) == "package implementation identity changed since authorization"
+
+    # ... and together with a moved source_commit: the move masks nothing.
+    monkeypatch.setattr(
+        L, "implementation_identity",
+        lambda: {**recorded, changed: replacement, "source_commit": "f" * 40},
+    )
+    with pytest.raises(L.LifecycleError) as excinfo:
+        L._verify_identities_unchanged(prelaunch)
+    assert excinfo.value.classification == "refused_identity_changed"
+
+
+def test_the_executable_identity_is_still_checked_after_a_moved_source_commit(
+    repository: Path, tmp_path: Path, state_home: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    """The provider-executable half of the check is independent of the
+    package-identity comparison and is unchanged."""
+    private_executable = tmp_path / "private-fake-provider.py"
+    private_executable.write_text(FAKE_PROVIDER.read_text(encoding="utf-8"), encoding="utf-8")
+    private_executable.chmod(0o755)
+    request_path = _write_request(repository, tmp_path / "request.yaml")
+    inputs = _inputs(repository, request_path, executable=str(private_executable))
+    os.environ["WFC_FAKE_ENGINE_MODE"] = "exit_immediately"
+    L._ENGINE_COMMAND = (sys.executable, str(FAKE_ENGINE))
+    checkout_dir = J.checkout_directory(J.canonical_checkout(repository))
+    journal = J.Journal(checkout_dir / "journal.jsonl")
+    record, lock = L._authorize(inputs, checkout_dir, journal)
+    J.release_lock(lock)
+    prelaunch = L._do_prelaunch(repository, checkout_dir, journal, record)
+    recorded = prelaunch.data["package_identity"]
+    monkeypatch.setattr(L, "implementation_identity", lambda: {**recorded, "source_commit": "f" * 40})
+
+    L._verify_identities_unchanged(prelaunch)
+    private_executable.write_text("#!/usr/bin/env python3\nraise SystemExit(0)\n", encoding="utf-8")
+    with pytest.raises(L.LifecycleError) as excinfo:
+        L._verify_identities_unchanged(prelaunch)
+    assert excinfo.value.classification == "refused_identity_changed"
+    assert "provider executable changed since authorization" in str(excinfo.value)
+
+
 # --------------------------------------------------------------------------
 # Commission commit: fresh commit and adoption of a matching prior commit.
 # --------------------------------------------------------------------------

@@ -62,7 +62,7 @@ from ..hop_journal import (
     plan_hop_recovery,
     read_hop_journal,
 )
-from ..implementation_identity import implementation_identity
+from ..implementation_identity import implementation_identity, same_authorized_implementation
 from ..model import DispatchMarker, FindingState, Run, RunStatus
 from ..persistence import (
     atomic_write_json,
@@ -778,8 +778,11 @@ def _do_prelaunch(repository: Path, checkout_dir: Path, journal: Journal, author
 
 
 def _verify_identities_unchanged(prelaunch: JournalRecord) -> None:
+    # Only the authorization-relevant identity (version, tree digest, resource
+    # digests) is compared; a moved ``source_commit`` is provenance, not a change
+    # of the authorized implementation.
     current_identity = implementation_identity()
-    if prelaunch.data["package_identity"] != current_identity:
+    if not same_authorized_implementation(prelaunch.data["package_identity"], current_identity):
         raise LifecycleError(
             "package implementation identity changed since authorization", classification="refused_identity_changed",
         )
@@ -1405,6 +1408,30 @@ def _recovery_commission_identity_ok(repository: Path, checkout_dir: Path, autho
     return digest == authorized.data["commission_digest"]
 
 
+_COMMISSION_IDENTITY_REFUSAL = "Commission or execution envelope identity changed since authorization"
+
+
+def _recovery_identity_refusal(
+    repository: Path, checkout_dir: Path, authorized: JournalRecord, prelaunch: JournalRecord,
+) -> str | None:
+    """The first identity refusal a same-Run recovery would hit, else ``None``.
+
+    The one check shared by ``wfc resume`` (both recovery classes) and
+    ``wfc resume --preview``, in the one order: Commission/envelope identity,
+    the pinned envelope's own format, then the package implementation identity
+    and the provider executable (``_verify_identities_unchanged``). Read-only.
+    """
+
+    if not _recovery_commission_identity_ok(repository, checkout_dir, authorized):
+        return _COMMISSION_IDENTITY_REFUSAL
+    try:
+        _pinned_configuration(checkout_dir, authorized)
+        _verify_identities_unchanged(prelaunch)
+    except LifecycleError as error:
+        return str(error)
+    return None
+
+
 def _do_continuation_launch(
     repository: Path, checkout_dir: Path, journal: Journal, lock, authorized: JournalRecord,
     prelaunch: JournalRecord, *, current_head: str,
@@ -1656,22 +1683,19 @@ def _attempt_mechanical_recovery(
         return _refused_recovery(run, "worktree is not clean with resolved submodules")
     if run.hop_used >= run.hop_limit:
         return _refused_recovery(run, "no autonomous Hop budget remains for a continuation")
-    if not _recovery_commission_identity_ok(repository, checkout_dir, authorized):
-        return _refused_recovery(run, "Commission or execution envelope identity changed since authorization")
-    try:
-        # The pinned envelope's own format refusal, stated in its own words,
-        # pre-mutation: a checkout authorized with a role-keyed (format 1)
-        # envelope is not launchable here either, and saying so is clearer
-        # than letting the backstop in ``_continuation_engine_argv`` fire
-        # after the Run has been rewritten and rolled back again.
-        _pinned_configuration(checkout_dir, authorized)
-        # Re-verify the provider executable is still present and unchanged
-        # *before* any mutation below, so the one ordinary cause of a launch
-        # failure here (a since-removed/changed executable) is a refusal
-        # with no side effect, not a mutated Run with no process to drive it.
-        _verify_identities_unchanged(prelaunch)
-    except LifecycleError as error:
-        return _refused_recovery(run, str(error))
+    # Pre-mutation, in this order (``_recovery_identity_refusal``, shared with
+    # ``wfc resume --preview``): the Commission/envelope identity; the pinned
+    # envelope's own format refusal, stated in its own words (a checkout
+    # authorized with a role-keyed envelope is not launchable here either, and
+    # saying so is clearer than letting the backstop in
+    # ``_continuation_engine_argv`` fire after the Run has been rewritten and
+    # rolled back again); then the package implementation identity and the
+    # provider executable, so the one ordinary cause of a launch failure here
+    # (a since-removed/changed executable) is a refusal with no side effect,
+    # not a mutated Run with no process to drive it.
+    identity_refusal = _recovery_identity_refusal(repository, checkout_dir, authorized, prelaunch)
+    if identity_refusal is not None:
+        return _refused_recovery(run, identity_refusal)
 
     try:
         _, compiled = _cached_commission(repository, checkout_dir, authorized)
@@ -1853,15 +1877,9 @@ def _attempt_hop_completion_recovery(
     # unchanged implementation identity, evidence-process liveness where a
     # new attempt would run, the engine's own availability, and finally the
     # checkout's ownership lock.
-    if not _recovery_commission_identity_ok(repository, checkout_dir, authorized):
-        return _refused_recovery(
-            run, "Commission or execution envelope identity changed since authorization"
-        )
-    try:
-        _pinned_configuration(checkout_dir, authorized)
-        _verify_identities_unchanged(prelaunch)
-    except LifecycleError as error:
-        return _refused_recovery(run, str(error))
+    identity_refusal = _recovery_identity_refusal(repository, checkout_dir, authorized, prelaunch)
+    if identity_refusal is not None:
+        return _refused_recovery(run, identity_refusal)
     if plan.reusable_attempt is None and not evidence_processes_provably_absent(
         evidence_liveness_path(checkout_state_root)
     ):
@@ -1964,9 +1982,10 @@ _RECOVERY_PREVIEW_HEADING = "RECOVERY PREVIEW (nothing was changed)"
 def _recovery_preview_live_facts(repository: Path, run: Run) -> list[str]:
     """The two cheap live Git facts, observed read-only, so a preview that
     says "would proceed" is not contradicted by the first refusal the real
-    resume would hit. Every remaining live element (Commission and
-    implementation identity, engine availability, the checkout lock) is
-    named as still unchecked rather than guessed at."""
+    resume would hit. The identity check is made separately
+    (``_recovery_identity_lines``); the remaining live elements (engine
+    availability, the checkout lock) are named as still unchecked rather
+    than guessed at."""
 
     try:
         facts = observe_repository(repository)
@@ -1980,9 +1999,35 @@ def _recovery_preview_live_facts(repository: Path, run: Run) -> list[str]:
     ]
 
 
+_PREVIEW_IDENTITY_UNCHANGED = (
+    "  identity check    the Commission/envelope identity, the pinned envelope's format, "
+    "the package implementation identity and the provider executable are unchanged since "
+    "authorization"
+)
+
+
+def _recovery_identity_lines(identity_refusal: str | None) -> list[str]:
+    """The preview's outcome of the identity check ``wfc resume`` makes.
+
+    ``identity_refusal`` is what ``_recovery_identity_refusal`` returned for
+    this checkout -- the same function, over the same journal records, in the
+    same order as the real resume -- so a refusal the real resume would make
+    is stated here by name instead of being promised away.
+    """
+
+    if identity_refusal is None:
+        return [_PREVIEW_IDENTITY_UNCHANGED]
+    return [
+        f"  would refuse      {identity_refusal}",
+        "  would then do     nothing at all; the Run keeps its state, its marker, "
+        "its journal and every charged Hop byte for byte",
+    ]
+
+
 def _hop_completion_preview_lines(
     repository: Path, run: Run, plan: HopRecoveryPlan, *,
     checkout_state_root: Path | None, profile=None,
+    identity_refusal: str | None = None,
 ) -> list[str]:
     """R-3's own preview lines: the decision, the residue and the re-runs.
 
@@ -2004,6 +2049,9 @@ def _hop_completion_preview_lines(
     lines.append(f"  accepted hop      {plan.hop_id}")
     lines.append(f"  completing head   {plan.completing_head}")
     lines.extend(_recovery_preview_live_facts(repository, run))
+    lines.extend(_recovery_identity_lines(identity_refusal))
+    if identity_refusal is not None:
+        return lines
     if plan.reusable_attempt is not None:
         lines.append(
             f"  evidence          attempt {plan.reusable_attempt} is complete and "
@@ -2060,9 +2108,8 @@ def _hop_completion_preview_lines(
         "marker"
     )
     lines.append(
-        "  not yet checked   the Commission and implementation identity, the engine's "
-        "availability and the checkout's ownership lock, each of which can still "
-        "refuse by name"
+        "  not yet checked   the engine's availability and the checkout's ownership "
+        "lock, each of which can still refuse by name"
     )
     return lines
 
@@ -2072,6 +2119,7 @@ def _recovery_preview_block(
     plan: HopRecoveryPlan | None = None,
     checkout_state_root: Path | None = None,
     profile=None,
+    identity_refusal: str | None = None,
 ) -> str:
     """The one visible preview block, printed before any decision is acted on."""
 
@@ -2095,7 +2143,7 @@ def _recovery_preview_block(
             lines
             + _hop_completion_preview_lines(
                 repository, run, plan, checkout_state_root=checkout_state_root,
-                profile=profile,
+                profile=profile, identity_refusal=identity_refusal,
             )
         ) + "\n"
     lines.append(
@@ -2109,12 +2157,13 @@ def _recovery_preview_block(
     elif diagnosis.proven is not None:
         lines.append(f"  proven            {diagnosis.proven}")
         lines.extend(_recovery_preview_live_facts(repository, run))
-        lines.append(f"  would then do     {_RECOVERY_PREVIEW_WOULD_DO}")
-        lines.append(
-            "  not yet checked   the Commission and implementation identity, the engine's "
-            "availability and the checkout's ownership lock, each of which can still "
-            "refuse by name"
-        )
+        lines.extend(_recovery_identity_lines(identity_refusal))
+        if identity_refusal is None:
+            lines.append(f"  would then do     {_RECOVERY_PREVIEW_WOULD_DO}")
+            lines.append(
+                "  not yet checked   the engine's availability and the checkout's "
+                "ownership lock, each of which can still refuse by name"
+            )
     else:
         lines.append(
             "  would then do     nothing recovery-related; `wfc resume` reports this "
@@ -2191,6 +2240,22 @@ def _preview_recovery(
                 repository, run,
                 checkout_state_root=Path(state_root_value), profile=profile,
             )
+    # The identity check `wfc resume` makes -- the same function over the same
+    # journal records -- made only where the preview would otherwise promise
+    # the recovery, so it can no longer promise one the real resume refuses.
+    identity_refusal: str | None = None
+    would_proceed = diagnosis.proven is not None or (
+        plan is not None and plan.plan == PLAN_COMPLETE_ACCEPTED
+    )
+    if would_proceed:
+        authorized_record = journal.latest(("authorized",))
+        prelaunch_record = journal.latest(("prelaunch_passed",))
+        if authorized_record is None or prelaunch_record is None:
+            identity_refusal = "lifecycle authorization or launch provenance is incomplete"
+        else:
+            identity_refusal = _recovery_identity_refusal(
+                repository, checkout_dir, authorized_record, prelaunch_record,
+            )
     out.write(
         _recovery_preview_block(
             repository, run, diagnosis, classification=classification, plan=plan,
@@ -2199,11 +2264,13 @@ def _preview_recovery(
                 if classified.data.get("checkout_state_root")
                 else None
             ),
-            profile=profile,
+            profile=profile, identity_refusal=identity_refusal,
         )
     )
     if diagnosis.refusal is not None:
         message = f"preview only; recovery would refuse: {diagnosis.refusal}"
+    elif identity_refusal is not None:
+        message = f"preview only; recovery would refuse: {identity_refusal}"
     elif diagnosis.proven is not None:
         message = (
             f"preview only; recovery would proceed for class {diagnosis.recovery_class} "

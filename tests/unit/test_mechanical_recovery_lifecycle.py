@@ -15,6 +15,7 @@ pattern as ``test_lifecycle_crash_matrix.py``/``test_postrun_lifecycle.py``.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import subprocess
@@ -695,3 +696,151 @@ def test_completed_classification_is_unaffected(repository: Path, tmp_path: Path
     second = L.resume_lifecycle(repository)
     assert second.classification == "completed"
     assert second.message == "lifecycle already classified (no-op)"
+
+
+# --------------------------------------------------------------------------
+# BUG-WFC-SAME-RUN-RESUME-REFUSED-BY-MOVING-SOURCE-COMMIT-IN-SELF-DEVELOPMENT:
+# the authorized identity is version + implementation tree digest + resource
+# digests; ``source_commit`` is recorded provenance. `wfc resume --preview`
+# makes the identical identity check as `wfc resume`, in the same order.
+# --------------------------------------------------------------------------
+
+_IDENTITY_REFUSAL = "package implementation identity changed since authorization"
+
+
+def _run_authorized_under(
+    repository: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recorded_identity,
+) -> L.LifecycleResult:
+    """Authorize and run a mechanical stop while ``recorded_identity`` is the
+    package identity the prelaunch record captures (an "older" record)."""
+
+    monkeypatch.setattr(L, "implementation_identity", recorded_identity)
+    return _run_with_fake_engine(repository, tmp_path, "mechanical_awaiting_human")
+
+
+def _preview(repository: Path) -> tuple[L.LifecycleResult, str]:
+    out = io.StringIO()
+    return L.resume_lifecycle(repository, preview=True, out=out), out.getvalue()
+
+
+@pytest.mark.parametrize("recorded_source_commit", ["a" * 40, None, "__absent__"])
+def test_moved_source_commit_alone_neither_refuses_the_preview_nor_the_resume(
+    repository: Path, tmp_path: Path, state_home: Path, monkeypatch: pytest.MonkeyPatch,
+    recorded_source_commit: str | None,
+):
+    """The recorded identity is the pre-change shape (``source_commit`` the
+    checkout HEAD at authorization, or ``null``, or -- oldest -- absent); the
+    live one reports a moved ``source_commit``. Same version, tree digest and
+    resources: preview and resume both proceed."""
+
+    real = L.implementation_identity
+
+    def recorded():
+        identity = dict(real())
+        if recorded_source_commit == "__absent__":
+            identity.pop("source_commit")
+        else:
+            identity["source_commit"] = recorded_source_commit
+        return identity
+
+    result = _run_authorized_under(repository, tmp_path, monkeypatch, recorded)
+    _, journal = _checkout_dir_and_journal(repository)
+    prelaunch = journal.latest(("prelaunch_passed",))
+    assert prelaunch.data["package_identity"].get("source_commit") == (
+        None if recorded_source_commit == "__absent__" else recorded_source_commit
+    )
+    monkeypatch.setattr(L, "implementation_identity", lambda: {**real(), "source_commit": "b" * 40})
+    run_bytes = _run_json_path(result).read_bytes()
+    records_before = len(journal.read_all())
+
+    previewed, text = _preview(repository)
+    assert "would proceed for class" in previewed.message
+    assert "identity check" in text and "would refuse" not in text
+    assert _run_json_path(result).read_bytes() == run_bytes
+    assert len(journal.read_all()) == records_before
+
+    os.environ["WFC_FAKE_ENGINE_CONTINUE_MODE"] = "completed_consistent"
+    recovered = L.resume_lifecycle(repository)
+    assert recovered.classification == "completed", recovered.message
+
+
+def _changed(field: str):
+    def change(identity: dict) -> dict:
+        replacement = {
+            "version": "9.9.9", "implementation_tree_sha256": "e" * 64,
+            "resources": {**identity["resources"], "roles/worker.txt": "d" * 64},
+        }[field]
+        return {**identity, field: replacement}
+    return change
+
+
+@pytest.mark.parametrize("field", ["version", "implementation_tree_sha256", "resources"])
+@pytest.mark.parametrize("also_moved", [False, True])
+def test_preview_and_resume_refuse_alike_on_a_changed_authorization_relevant_identity(
+    repository: Path, tmp_path: Path, state_home: Path, monkeypatch: pytest.MonkeyPatch,
+    field: str, also_moved: bool,
+):
+    real = L.implementation_identity
+    result = _run_with_fake_engine(repository, tmp_path, "mechanical_awaiting_human")
+    _, journal = _checkout_dir_and_journal(repository)
+    change = _changed(field)
+
+    def live():
+        identity = change(real())
+        return {**identity, "source_commit": "b" * 40} if also_moved else identity
+
+    monkeypatch.setattr(L, "implementation_identity", live)
+    run_bytes = _run_json_path(result).read_bytes()
+    records_before = len(journal.read_all())
+
+    previewed, text = _preview(repository)
+    assert previewed.message == f"preview only; recovery would refuse: {_IDENTITY_REFUSAL}"
+    assert f"would refuse      {_IDENTITY_REFUSAL}" in text
+    assert "would proceed" not in previewed.message and "would then do     retire" not in text
+    assert _run_json_path(result).read_bytes() == run_bytes
+    assert len(journal.read_all()) == records_before
+
+    recovered = L.resume_lifecycle(repository)
+    assert recovered.classification == "refused_not_recoverable"
+    assert recovered.message == f"mechanical recovery refused: {_IDENTITY_REFUSAL}"
+    assert _run_json_path(result).read_bytes() == run_bytes
+    assert len(journal.read_all()) == records_before
+
+
+def test_preview_and_resume_check_identity_in_the_same_order(
+    repository: Path, tmp_path: Path, state_home: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    """The Commission/envelope identity is checked before the implementation
+    identity, in the preview exactly as in the resume: with both changed, both
+    name the Commission refusal."""
+
+    real = L.implementation_identity
+    result = _run_with_fake_engine(repository, tmp_path, "mechanical_awaiting_human")
+    checkout_dir, _ = _checkout_dir_and_journal(repository)
+    request_path = checkout_dir / "commission" / "request.yaml"
+    document = yaml.safe_load(request_path.read_text(encoding="utf-8"))
+    document["task"]["title"] += " (tampered since authorization)"
+    request_path.write_text(yaml.safe_dump(document, sort_keys=True), encoding="utf-8")
+    monkeypatch.setattr(L, "implementation_identity", lambda: _changed("version")(real()))
+    run_bytes = _run_json_path(result).read_bytes()
+
+    previewed, _ = _preview(repository)
+    recovered = L.resume_lifecycle(repository)
+
+    commission_refusal = "Commission or execution envelope identity changed since authorization"
+    assert previewed.message == f"preview only; recovery would refuse: {commission_refusal}"
+    assert recovered.message == f"mechanical recovery refused: {commission_refusal}"
+    assert _run_json_path(result).read_bytes() == run_bytes
+
+
+def test_preview_states_an_unchanged_identity_check_outcome(
+    repository: Path, tmp_path: Path, state_home: Path,
+):
+    _run_with_fake_engine(repository, tmp_path, "mechanical_awaiting_human")
+
+    previewed, text = _preview(repository)
+
+    assert "would proceed for class" in previewed.message
+    assert "  identity check    " in text and "unchanged since authorization" in text
+    assert "not yet checked   the engine's availability and the checkout's ownership lock" in text
+    assert "implementation identity, the engine" not in text  # no longer left unchecked
