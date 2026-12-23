@@ -6,17 +6,17 @@ Owns:: The engineering-relevant tool surface a Hop has today: the
 provider-side tools, the three MCP server families and their tool sets, the
 controlled development execution declaration, the evidence and diagnostic
 path, the boundary facts that decide what a tool can reach, the measured cost
-of a tool surface, and the gap list. Markers as in link:README.adoc#markers[the
-package README].
-Updated:: base `fa9639a6`; every `file:line` below was read at that base.
+of a tool surface, where a tool's output is reachable from, and the gap list.
+Markers as in link:README.adoc#markers[the package README].
+Updated:: base `0e4442ad`; every `file:line` below was read at that base.
 
 [[why]]
 == Why this document comes first
 
-The Commission's question cannot be answered before the baseline is stated
-precisely: three candidate capabilities turn out to exist already, and two
-obvious delivery routes turn out to be closed by a verified constraint.
-Everything else in this package rests on the facts below.
+Stated precisely, the baseline settles part of the Commission's question
+before it is asked: three candidate capabilities exist already, and one
+obvious delivery route is closed by a verified constraint. Everything else in
+this package rests on the facts below.
 
 [[provider]]
 == What the provider gives the agent
@@ -75,8 +75,28 @@ how much a better search tool would add, not any recommendation here.
 
 All three are *active only under `boundary: bubblewrap`*; under `direct` a
 declaration is inert and shown. *[V]* `model.py:429-433` (Git read),
-`:439-450` (bridged services), `:479` and `:1793-1796` (a restricted view, and
-with it the retrieval capability, exists only under `bubblewrap`).
+`:439-450` (bridged services), `:479` with `:1793-1796` and `:586-591` (a
+restricted view exists only under `bubblewrap`, and the retrieval capability
+only with a retrievable root in such a view).
+
+*[V]* For a bridged service that is a *decided security requirement*, not an
+incidental limit: MS-11 of
+link:../../../backlog/FTR-WFC-MCP-SECURITY-AUTHORIZATION-AND-EVIDENCE.adoc[the
+security record] states "active under `bubblewrap` only; inert and shown under
+`direct`", on the ground recorded against option (c) of KS-MD-18 -- running it
+under `direct` "would let the capability run where the statement 'the
+credential stays outside the agent's reach' is false"
+(link:../knowledge-service/maintainer-decisions.adoc#ks-md-18[the decision]).
+*[A]* The reason applies unchanged to an engineering tool server, which also
+holds a credential; a harness proposal may not argue it away. But it is a rule
+*per capability*, not a property of the sidecar mechanism: QW2's proposed
+workspace diagnostic states as a *critical design constraint* that it "must be
+active in *both* boundary modes", since gating it as `git_read` and
+`context_view` are gated would make it inert in WFC's own self-development
+(*[V]*
+link:../quick-wins-implementation-planning/qw2-workspace-diagnostics.adoc[QW2],
+E2). So a credential-less WFC-owned sidecar can serve both modes; a
+credential-bearing bridged service cannot.
 
 [cols="2,3,3",options="header"]
 |===
@@ -130,8 +150,8 @@ declared, and launching one is explicitly outside the integration's plan
 (link:../generic-mcp-integration/generic-mcp-integration.adoc[planning
 document], "Not planned", first bullet).
 
-|`tools` -- the operator's non-empty allow-list, each name once.
-|*[V]* `serialization.py:1310-1313`.
+|`tools` -- the operator's non-empty allow-list, each name once, at most 24.
+|*[V]* `serialization.py:1340-1351`.
 
 |`credential` -- *required*: the name of a launch-shell variable under the
 reserved prefix `WFC_MCP_`, never a path and never a value.
@@ -140,8 +160,9 @@ is no credential-less declaration; a loopback tool server must still verify a
 bearer token, which is a property the server has to have.
 
 |`phases`, `call_timeout_seconds`, `log_arguments`, `pinned_digest` --
-optional; at most 8 services per Consumer Config, 24 tools per service.
-|*[V]* `serialization.py:1313`; `model.py:280-281`, `:338-346`.
+optional; at most 8 services per Consumer Config.
+|*[V]* `serialization.py:1310-1313` (the optional keys), `:1408-1410` (the
+service bound); `model.py:280-281`, `:338-346`.
 |===
 
 [[surface-cost]]
@@ -184,7 +205,8 @@ variables whose values must equal the launch environment the gates inherit;
 invocation's work area; a work-area budget (`:1127-1136`, `:1155-1177`); and
 `phases` (`:1174-1176`). Both resource classes are read-only (`:152-163`).
 
-*[V]* The release notes for `0.1.0b4` state the behaviour as built: resolved
+*[V]* The `0.1.0b4` release notes state the behaviour as built -- the
+subsection is headed "integrated in `main`; not released": resolved
 against the launch environment before every dispatch; each resource bound
 read-only at its own path under `bubblewrap` and allowed for reading in
 Claude's generated settings under `direct`; a fresh Coordinator-owned work
@@ -205,8 +227,8 @@ learns what the toolchain contains.
 
 *[V]* The boundary binds the whole host `/usr` read-only and recreates or binds
 `/bin`, `/sbin`, `/lib` and `/lib64` (`execution_boundary.py:291`,
-`:1628-1639`, `:1688`). Anything installed there is reachable from a Hop's
-`Bash` with no declaration at all.
+`:1626-1640`, used at `:1686`). Anything installed there is reachable from a
+Hop's `Bash` with no declaration at all.
 
 *[A]* A capability and a problem at once: a probe of a new tool costs nothing
 to arrange, but WFC cannot say which tools a Hop had, because an undeclared
@@ -214,6 +236,35 @@ host program leaves no trace in the envelope or the Evidence. The declaration
 is what turns "the tool happened to be installed" into "the tool was declared,
 pinned in the envelope digest and shown by `wfc plan`" -- a difference that
 matters for reproducing a Run, not for making it work.
+
+[[reachability]]
+=== Where a tool's output lands decides which tools can read it
+
+*[V]* QW1 established, from the same adapter facts, that a declared
+development resource outside the checkout "is therefore reachable by the shell
+only, never by `Read`/`Glob`/`Grep`": `--restricted` confines the file tools to
+the working directory (`claude_adapter.py:469`) and
+`blockReadsOutsideWorkingDirectories` is set (`:627`), while the sandbox's
+`allowRead` is repository plus scratch plus the declared resources (`:615`)
+(link:../quick-wins-implementation-planning/qw1-resource-preflight.adoc[QW1],
+finding and cause). QW1's element E2 would render that reachability class per
+phase -- `shell only` under `direct`, `view-bound` under `bubblewrap`.
+
+*[V]* The invocation's work area *is* that scratch: the adapter names the real
+host directory under `direct` and the fixed in-view destination under
+`bubblewrap` (`claude_adapter.py:598-600`, `:643-647`, `:722-734`), and it is
+the one `allowWrite` entry (`:616`).
+
+*[H]* It is therefore not settled whether an index or report an analysis tool
+writes into the work area can be read with `Read` and `Grep`, or only through
+`Bash`: the sandbox allows reading it, and the two confinement layers are
+about the *working directory*. *Probe:* in one Hop per boundary mode, `Read` a
+file in the work area and record the refusal text, if any; QW1's E2 is where
+the answer belongs. *[A]* Either answer leaves EH-R7 (output into the work
+area) right for hygiene, but if the answer is "shell only" then a harness tool
+should also be able to *print* its answer, because an agent that cannot grep a
+report will read it with `cat` into its context in full -- the opposite of
+what the harness is for.
 
 [[network]]
 === The boundary is a filesystem boundary, not a network boundary
