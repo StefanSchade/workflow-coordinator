@@ -1,0 +1,316 @@
+= Benefit, experimental qualification, slice order and withdrawal
+:toc: left
+:toclevels: 3
+:sectnums:
+
+Authority:: informative. No probe, Run, comparison or implementation is
+authorized here. Labels are as in link:ephemeral-baseline.adoc[the baseline
+document]: `[V]`, `[M]`, `[H]`, `[R]`.
+
+No reliable token-saving prediction is expected. This document designs the
+experiment and states what the staged data already settles, so that the
+experiment is not asked to re-answer it.
+
+[[what-is-settled]]
+== What the existing data settles, and what it cannot
+
+`[M]` *Settled: the exposure.* How many Hops a reuse regime could apply to, and
+what share of context volume sits in them, is a count over archived Hops and
+needs no experiment. link:measurements.adoc#reach[The reach table] gives it for
+five boundaries and three windows (the maintainer's candidate 0.00% to 1.06%;
+B4 1.95% to 2.36%, and 0.05% to 2.25% under `direct`; B3 2.25% to 10.90%). It
+is volume that would *change*, in either direction.
+
+`[M]` *Settled in direction, not in size: context growth at the repair
+boundary.* link:measurements.adoc#growth[The growth table]: in seven of eight
+repair pairs the predecessor's mean prefix per turn was 1.33 to 7.51 times the
+fresh successor's, so at unchanged turns the eight successors would have read
+2.44 times what they did, and seven need 25% to 87% fewer turns (median 58%) to
+break even. This is the hurdle, not the effect; P7 and the comparison measure
+whether turns fall that far.
+
+`[M]` *Settled: which cache lifetime is in use.* All 18 staged Hops wrote
+one-hour-TTL cache and none five-minute. This decides the economics of use case
+A without an experiment.
+
+`[H]` *Not settled, and not settleable from archives: the saving inside a
+reached Hop.* The per-Hop aggregates do not separate the orientation turns a
+fresh Hop spends from the work turns, and both sit inside the same cache-read
+figure. *No archive-based estimate of the saving is offered in this package.*
+The runway analysis is right that cache creation is not an upper bound on it;
+this package adds that cache read is not a usable one either, because it
+contains both terms.
+
+`[H]` *Not settled: whether inheriting a context degrades the result.* The
+maintainer's phrasing -- benefits "large, negligible, or outweighed by
+accumulated mistakes, reduced independence or context growth" -- names three
+failure modes. The archives measure the exposure to *context growth* (above);
+they contain neither accumulated mistakes nor reduced independence in any
+measurable form, because no archived Hop resumed a context.
+
+[[measures]]
+== Measures
+
+`[R]` What a comparison run must capture, with the source it comes from, so
+that no measure depends on an agent's self-report.
+
+[cols="2,3,3",options="header"]
+|===
+|Measure |Source |Why, and its known limit
+
+|Tokens by category: `input_tokens`, `cache_read_tokens`,
+`cache_creation_1h_tokens`, `cache_creation_5m_tokens`, `output_tokens`,
+`reasoning_output_tokens`, per Hop and per model
+|`[V]` `usage.json`, already written per Run by `persistence.write_usage_record`
+and already carrying every one of these fields
+|The primary measure and *already available without any new instrumentation*.
+Limit: `[V]` `input_includes_cache_read` exists because Claude and Codex report
+the input side differently, so cross-adapter comparison needs care.
+
+|Turns per Hop
+|`[V]` `usage.json`
+|The multiplicand of the prefix. A reuse that cuts turns and lengthens the
+prefix may be neutral; only the product decides.
+
+|*Turn-level prefix length and tool-call category*
+|`[R]` New. Not in `usage.json`; derivable from the provider's own streaming
+output or from the session transcript
+|*The only genuinely new instrumentation the experiment needs*, and the only
+thing that separates orientation turns from work turns. `[R]` If it cannot be
+obtained, the comparison measures the net effect only and must say so rather
+than attribute it.
+
+|Elapsed wall time per Hop, and the Run's total
+|`[V]` The lifecycle journal's launch and classification records, and the
+execution-evidence rows; `[M]` the forensic tables derive `run_seconds` from
+them. *Not* `run.json`'s Hop objects: `[V]` `model.record_hop` retains only
+`HopSummary`, which carries no timestamps
+|`[M]` The forensic evidence says elapsed time was affected more than token
+cost, so this is not a secondary measure. Limit: elapsed time contains waits
+and is not effort.
+
+|Repeated work
+|`[V]` Hop count per goal, attempts per goal, Hops whose commits never reached
+`main`, and the recorded `fate` column of the forensic tables
+|`[M]` The existing fate vocabulary already distinguishes productive, reused
+and not-integrated Hops; the same derivation applies to a comparison run.
+
+|Result quality
+|`[R]` Three proxies, none sufficient alone: (a) number of blocking Findings
+raised per candidate by the broad review; (b) number of correction cycles to
+acceptance; (c) Findings raised by the *renewed* broad review that the focused
+review had already passed
+|`[R]` (c) is the one that bears on independence and it is the one no existing
+field records. `[V]` The review-verdict contract has no field naming what was
+reviewed, which slice O9 already identified as the reason a review phase
+cannot be entered directly. *The same gap limits what any quality measure can
+prove here, and the experiment must not claim otherwise.*
+
+|Review independence
+|`[R]` Experimental design rather than measurement: the broad review is fresh
+in *every* arm, so the arms differ only below it
+|See link:#independence[independence] below.
+|===
+
+`[R]` Every figure but the third row is already recorded per Run today. That row
+alone needs new instrumentation, and it turns a net result into an explanation.
+
+[[slices]]
+== Slice order
+
+Effort estimates and the slices' content are in
+link:architecture-and-recommendation.adoc#effort[the architecture document];
+this section states the order and the gate between each pair.
+
+[[slice-0]]
+=== S0 -- the capability probe, before anything else
+
+`[R]` An operator probe, outside any Run, recorded in this package's `inputs/`
+as untrusted operator-reported input -- `[V]` exactly the shape GM-S0 part B
+used for the MCP contract, where the probe observations were committed as
+untrusted input and a later Commission corrected the record against them.
+
+Probes P1-P5 (with P2 split into P2a and P2b) are specified in
+link:provider-capability-and-integrity.adoc#capability[the capability
+document]. Two more belong here:
+
+*P6 -- the cost of a cold resume.* `[H]` Resume a session after more than one
+hour and compare the `cache_creation_1h_tokens` of the resumed launch with the
+same conversation resumed within the hour. `[M]` This decides whether use case
+A's motivating scenario is economically negative; the staged data already shows
+the TTL in use, P6 shows the magnitude.
+
+*P7 -- the replay, the cheapest measurement of the primary endpoint.* `[R]` An
+out-of-Run operator replay: take one prepared repair scenario (a candidate whose
+trusted evidence fails), run the repair prompt once fresh and once resumed from
+the predecessor's session, in two scratch copies of the same state, and record
+turns, per-turn prefix, `cache_read_tokens`, `cache_creation_1h_tokens` and
+whether the repair holds, as P1/P2a's observations on the same launches. It
+yields the primary endpoint and the cache behaviour *before* S1 and S2 add 2,700
+to 3,800 lasting lines. One pair is an anecdote; it is a *gate*, not a result:
+`[R]` proceed only if the resumed repair needs about the break-even turns of
+the growth table (median 58% fewer) or fewer.
+
+*Gate.* `[R]` If P1 or P2a is negative, or P7 misses the break-even, the topic
+closes here with zero product change and the probe record as its evidence
+(P1 negative for both providers closes it outright). *Nothing below should be
+commissioned before S0 returns, and not before D6 is decided.*
+
+=== S1 to S4 -- content and gate
+
+`[R]` Each slice's content is in
+link:architecture-and-recommendation.adoc#isolation[the "what must change"
+table] and its cost in
+link:architecture-and-recommendation.adoc#effort[the effort table]. What
+belongs here is the gate that must hold before the next slice is commissioned:
+
+[cols="1,4",options="header"]
+|===
+|Slice |Gate
+
+|S1 -- declare, inert
+|Invariant I1 -- `[V]` the committed launch golden, unmoved in every existing
+entry -- and I2-I4. *If the golden moves, the slice is wrong.*
+
+|S2 -- the lease core, still inert
+|I5-I9 and I11, plus the architecture test that no reducer decision is a
+function of a lease field. Still no provider contact: `[V]` the existing
+`FakeAdapter` is enough to prove the seam.
+
+|S3 -- the Claude adapter under `direct`, at boundary B4 only
+|I1 and I10, plus a *live* smoke on one real Commission with the
+`evidence_repair` self-loop forced, before any comparison run.
+
+|S4 -- comparison runs and the qualification record
+|A qualification record stating the measured effect, the confidence it does not
+have, and a recommendation to extend, hold or withdraw.
+|===
+
+=== S5 -- extension, only on measured benefit
+
+`[R]` Boundary B2'/B3, the Codex adapter, a Claude provider-state area for
+`bubblewrap`. Each is its own decision with its own evidence; none is implied
+by S4 succeeding.
+
+[[comparison]]
+== The comparison design
+
+[[comparison-problem]]
+=== The problem the design has to solve
+
+`[R]` Runs are not repeatable: the repository moves, the task and sampling
+differ, and `[M]` the roles run different models. "The same Commission twice"
+is not a controlled experiment. The runway analysis made the same objection;
+this package accepts it and proposes a smaller design that survives it.
+
+[[comparison-design]]
+=== Design: paired arms at the repair boundary
+
+`[R]` The smallest design that yields a usable signal:
+
+. *Unit of comparison: the repair pair, not the Run.* A Hop that fails its
+  evidence and its `evidence_repair` successor. `[M]` These occurred 1 time in
+  WFC's 95 Hops (`direct`) and 7 times in the Knowledge Service's 162 -- of
+  which 6 under `bubblewrap` -- so the unit exists in real work, but under the
+  confinement to `direct` (D6) only 2 of the 8 are reachable.
+. *Arms.* Arm E: the repair Hop starts fresh (today). Arm P: the repair Hop
+  inherits its predecessor's context.
+. *Assignment.* `[R]` Alternate by Commission, declared in the Commission's
+  program selection, not switched mid-Run. The profile id records which arm
+  each Run was (`[V]` `profile_id` carries the program id), so no separate
+  bookkeeping is needed and no archived Run is ambiguous.
+. *Minimum n before any conclusion.* `[R]` *Ten pairs per arm.* `[M]` At the
+  observed rates, twenty pairs is about 1,900 Hops in WFC alone (1 pair in 95;
+  about two months at the observed 31 Hops a day, `[H]` if that pace holds), or
+  about 640 Hops if the Knowledge Service also runs `direct` (8 in 257, a
+  protection reduction), and unreachable for the Knowledge Service under
+  `bubblewrap` without the provider-state area. *This is the honest cost and
+  the maintainer must see it before S1, not after: it is why D6 is a decision
+  and not a detail.*
+. *Primary endpoint.* Total context volume of the repair Hop plus the
+  probability that the repair succeeded on the first attempt.
+. *Secondary endpoints.* Elapsed time of the repair Hop; output tokens; whether
+  the following review raised a Finding the predecessor's review had not.
+
+`[R]` *Not attempted:* a four-regime comparison on comparable workloads --
+real Commissions run twice, with quality criteria no result-contract field
+records, over an exposure of at most 10.90%. Not on the near path.
+
+[[independence]]
+== Effect on review independence and quality
+
+`[R]` *Structurally, at B4: none.* The repair pair sits entirely below the
+review. No reviewer's context changes, no reviewer is skipped, and the same
+broad review examines the repaired candidate in full. This is the reason B4 is the
+first place to measure: it buys a measurement of context inheritance *without*
+spending any review independence to get it.
+
+`[H]` *At B2' and B3, materially.* A focused reviewer carrying its own earlier
+context across cycles re-examines a correction while holding its previous
+judgement of the same subject. The runway analysis's hazard -- the focused
+review exists to avoid the corrector's context -- survives re-verification with
+one refinement: under role separation the reviewer carries *its own* context, a
+weaker hazard, not an absent one.
+
+`[R]` *Holds in every arm:* a broad review begins fresh, a compile-time refusal
+(link:architecture-and-recommendation.adoc#invariants[I2]); `[V]`
+`serialization._review` already refuses any `review.context` but `fresh`, so
+this is a preservation.
+
+`[R]` *No measure here can prove* that a judgement was not shaped by an
+inherited context: `[V]` the review-verdict contract has no field naming what
+was reviewed. Endpoint (c) is a weak proxy. This is the strongest argument for
+keeping B4's structural guarantee over measurement at wider boundaries.
+
+[[withdrawal]]
+== Extension and withdrawal
+
+`[R]` The capability must be withdrawable without an archaeology project, and
+the design makes that cheap in a specific way:
+
+* *At configuration.* `context_persistence: forbidden` (the default) makes
+  every lease decision `None`
+  (link:architecture-and-recommendation.adoc#invariants[I4]); no Run in flight
+  is affected, a lease being per Run.
+* *At the program.* Ceasing to select `efficient-robust@v1` leaves `robust@v2`
+  as it is (`[V]` literals frozen independently, D2).
+* *At the code.* `[R]` One pure function and two optional port fields make
+  removal a deletion, not an unwind; a clean-diff revert of S1-S3 is an
+  acceptance criterion.
+* *Not withdrawable:* archived Runs that used it carry the fact in their
+  evidence rows and journal; `[R]` read the profile id for comparability, since
+  `[V]` the Run snapshot's Hop summaries carry no context field.
+
+`[R]` *Extension.* In the order S5 lists, each on its own evidence. `[M]` The
+extension with the largest measured reach (B3, up to 10.90%) is also the one
+with the largest independence hazard, so the order is not "by exposure".
+
+[[honest]]
+== What this package does not know
+
+Stated here rather than scattered, because the brief asks for uncertainties to
+be recorded with a recommendation and the work to continue.
+
+. `[H]` Whether any supported provider can resume a session in WFC's launch
+  mode. *Recommendation:* probe P1 before anything else; a negative answer
+  closes the topic cheaply.
+. `[H]` Whether a resumed repair needs the break-even turns of the growth table.
+  *Recommendation:* the P7 replay, before any build.
+. `[H]` Whether the enforced sandbox surface and the agent's believed
+  environment can diverge across a resume, and whether the prefix is re-written
+  at creation price when the work-area path changes. *Recommendation:* probe
+  P2a (closing) and P2b; until they answer, refuse every reuse.
+. `[H]` The saving inside a reached Hop. *Recommendation:* do not estimate it;
+  instrument turn-level prefix length in S4 or report the net effect only and
+  say so.
+. `[H]` Whether an inherited context degrades result quality. *Recommendation:*
+  measure at B4 where a wrong answer costs one repair Hop, not at B3 where it
+  costs review independence.
+. `[M]` Whether the measured correction rates are a property of the engine or
+  of one week of two consumers. *Recommendation:* recompute the reach table at
+  the next measurement period; it is five rules over one file and costs nothing.
+. `[H]` Whether a later provider version changes any of the above. `[V]` The
+  only committed CLI help is for version 2.1.322 and nothing in this repository
+  states the installed version. *Recommendation:* capture the installed
+  version's help into this package's `inputs/` as part of S0, so the next
+  analysis does not start from cold storage.
