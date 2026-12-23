@@ -71,13 +71,13 @@ wfc request task.md --repository . ... --output ../wfc-scratch/request.yaml
 Refuses, before any write: an already-existing `--output` file (pass `--force` to overwrite), and
 an `--output` path inside this repository's own worktree (pass `--allow-inside-repository` to allow
 it) -- an emitted, uncommitted file inside the tree would dirty exactly the clean tree `wfc
-run` requires, so keeping it in a sibling scratch directory (as above) needs no flag at all. It
-authorizes nothing: no Git mutation, no provider call, and its closing line restates that scope,
-program, personas, Hop budget, the ordered evidence commands and `authority_source` are this
-operator's own judgement, merely carried, never validated by it. `wfc run --request PATH` re-reads
-the file from a plain filesystem path -- so it need not live inside the repository -- re-parses it
-under the closed schema and re-digests it exactly as it would a hand-authored one; the emitted file
-grants no authority of its own.
+run` requires, so keeping it in a sibling scratch directory needs no flag. It authorizes nothing:
+no Git mutation, no provider call, and its closing line restates that scope, program, personas, Hop
+budget, the ordered evidence commands and `authority_source` are this operator's own judgement,
+merely carried, never validated by it. The previewed execution envelope is not in the file: repeat
+`--execution-override` and `--execution-default` identically at `wfc run`; a differing binding is a
+different Commission. `wfc run --request PATH` re-reads the file from a plain filesystem path,
+re-parses it under the closed schema and re-digests it as it would a hand-authored one.
 
 ## What each phase sees: `context_view`
 
