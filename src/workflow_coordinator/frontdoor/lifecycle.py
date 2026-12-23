@@ -29,6 +29,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -105,10 +106,15 @@ from ..execution_boundary import BoundaryConfigurationError
 from ..execution_launcher import check_development_resources, development_resource_locations
 from ..operator import check_claude_credential_selectors, check_development_composition
 from ..resource_plan import ResourcePlanError, resolve_development_environment
+from .execution_expectation import (
+    BINDING_FIELDS, NO_EXPECTATION_STATEMENT, ExecutionDifference, compare, expectation_from_yaml,
+    expectation_path_for,
+)
 from .plan import (
     boundary_scope_report, context_view_report, git_read_prerequisite_refusal, render_context_view_lines,
     render_boundary_lines, render_development_environment_lines, render_effective_execution_lines,
-    render_git_read_lines, render_mcp_service_lines, required_service_availability_by_phase,
+    render_execution_difference_lines, render_git_read_lines, render_mcp_service_lines,
+    required_service_availability_by_phase,
 )
 from .journal import (
     CanonicalCheckout,
@@ -325,6 +331,232 @@ class RunInputs:
     # bindings goes. The CLI passes ``print``; the default discards it, so
     # this controller writes to no stream of its own.
     announce: Callable[[str], None] = lambda _line: None
+    # QW5 S3: what the operator said at ``wfc run`` about the execution
+    # expectation ``wfc request`` wrote beside the request. Empty by default:
+    # the launch then discovers and compares, which is the whole safeguard.
+    expectation: ExpectationStatements = field(default_factory=lambda: ExpectationStatements())
+
+
+# --------------------------------------------------------------------------
+# QW5 S3: the execution expectation -- compared, never consumed.
+# --------------------------------------------------------------------------
+
+# The bare ``--accept-execution-change``: every ``model`` and ``reasoning``
+# difference (Q4). It never admits ``adapter``, ``access``, ``max_budget_usd``
+# or a phase present on one side only; those are admitted only by name.
+ACCEPT_WHOLESALE = "*"
+_WHOLESALE_FIELDS = frozenset({"model", "reasoning"})
+_EXPECTED_DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
+
+
+@dataclass(frozen=True)
+class ExpectationStatements:
+    """The operator's own statements about the execution expectation.
+
+    ``accept_changes`` -- ``--accept-execution-change``: ``ACCEPT_WHOLESALE``
+    and/or ``PHASE.FIELD`` (or ``PHASE`` for a phase present on one side only).
+    It states that a difference is intended and is journalled; it replaces no
+    authorization. ``ignore`` -- ``--no-execution-expectation``: the artifact
+    is not read. ``expected_digest`` -- ``--expect-execution-envelope``: the
+    digest-only grade, a gate that never loosens another.
+    """
+
+    accept_changes: tuple[str, ...] = ()
+    ignore: bool = False
+    expected_digest: str | None = None
+
+
+def accept_changes_from_flags(values: list[str]) -> tuple[str, ...]:
+    """Parse ``--accept-execution-change [PHASE.FIELD]`` values, refusing by name
+    a statement that could never name a difference."""
+
+    accepted: list[str] = []
+    for value in values:
+        if value == ACCEPT_WHOLESALE:
+            accepted.append(value)
+            continue
+        phase, dot, field_name = value.partition(".")
+        if not phase or (dot and field_name not in BINDING_FIELDS):
+            raise LifecycleError(
+                "--accept-execution-change takes no value, or PHASE.FIELD with FIELD one of "
+                f"{', '.join(BINDING_FIELDS)}, or a PHASE; got: {value}",
+                classification="refused_prelaunch",
+            )
+        accepted.append(value)
+    return tuple(dict.fromkeys(accepted))
+
+
+def expected_digest_from_flag(value: str | None) -> str | None:
+    if value is not None and _EXPECTED_DIGEST.fullmatch(value) is None:
+        raise LifecycleError(
+            f"--expect-execution-envelope must be sha256: followed by 64 lowercase hex digits, got: {value}",
+            classification="refused_prelaunch",
+        )
+    return value
+
+
+def _refuse_expectation(message: str) -> LifecycleError:
+    return LifecycleError(message, classification="refused_drift")
+
+
+def _read_expectation(path: Path) -> str | None:
+    """The sibling's text, ``None`` when there is none. A sibling that exists
+    but cannot be read as text is refused, never treated as absent: a damaged
+    safeguard must not look like one that was never written."""
+
+    try:
+        return path.read_bytes().decode("utf-8")
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeError) as error:
+        raise _refuse_expectation(
+            f"the execution expectation {path.name} exists but cannot be read ({error.__class__.__name__}); "
+            "re-emit it with `wfc request --force`, or pass --no-execution-expectation to launch without it"
+        ) from error
+
+
+def _admit_differences(
+    differences: tuple[ExecutionDifference, ...], accept_changes: tuple[str, ...],
+) -> tuple[list[ExecutionDifference], list[ExecutionDifference]]:
+    """Split the differences into those the operator stated are intended and
+    the rest. The bare statement admits ``model`` and ``reasoning`` only."""
+
+    named = {item for item in accept_changes if item != ACCEPT_WHOLESALE}
+    wholesale = ACCEPT_WHOLESALE in accept_changes
+    admitted, remaining = [], []
+    for difference in differences:
+        if difference.key in named or (wholesale and difference.field in _WHOLESALE_FIELDS):
+            admitted.append(difference)
+        else:
+            remaining.append(difference)
+    return admitted, remaining
+
+
+def _difference_record(difference: ExecutionDifference) -> dict[str, Any]:
+    return {
+        "key": difference.key, "accepted": difference.accepted, "resolved": difference.resolved,
+        "accepted_by": difference.accepted_by, "resolved_by": difference.resolved_by,
+    }
+
+
+def _refusal_for_differences(name: str, remaining: list[ExecutionDifference], admitted: int) -> LifecycleError:
+    named_only = [d.key for d in remaining if d.field not in _WHOLESALE_FIELDS]
+    count = f"{len(remaining)} difference{'s' if len(remaining) != 1 else ''}"
+    if admitted:
+        count += f"; {admitted} more accepted by --accept-execution-change"
+    lines = [
+        "the execution binding accepted for this request is not the one this launch resolved "
+        f"({count}, expectation {name}):",
+        *render_execution_difference_lines(remaining),
+        "Repeat the accepted flags, re-emit with `wfc request --force`, or state the change with "
+        "--accept-execution-change.",
+    ]
+    if named_only:
+        lines.append(
+            "The bare flag admits only model and reasoning differences; accept the others by name: "
+            + " ".join(f"--accept-execution-change {key}" for key in named_only) + "."
+        )
+    lines.append("Accepting a difference is an operator statement; the launch still needs its own authorization.")
+    return _refuse_expectation("\n".join(lines))
+
+
+def _execution_expectation_gate(inputs: RunInputs, request: Any, envelope: ExecutionEnvelope) -> dict[str, Any]:
+    """Discover, compare and, on a difference, refuse -- before every
+    pre-launch check, the confirmation, the lock and any Commission write.
+
+    The expectation is read as untrusted comparison data and never reaches
+    ``resolve_execution``: it can stop this launch and cannot supply a
+    binding. Returns the journalled fact for the ``authorized`` record.
+    """
+
+    statements = inputs.expectation
+    path = expectation_path_for(inputs.request_path)
+    name = path.name
+    record: dict[str, Any] = {"source": None, "digest": None, "outcome": "absent"}
+    if statements.accept_changes:
+        record["accept_statements"] = list(statements.accept_changes)
+    announced_unused = list(statements.accept_changes)
+
+    if statements.ignore:
+        record["outcome"] = "ignored"
+        inputs.announce(
+            "execution expectation ignored by --no-execution-expectation: the launched bindings are "
+            "not compared with any accepted bindings"
+        )
+    else:
+        text = _read_expectation(path)
+        if text is not None:
+            try:
+                expected = expectation_from_yaml(text)
+            except CommissionError as error:
+                raise _refuse_expectation(
+                    f"the execution expectation {name} is not valid: {error}; re-emit it with "
+                    "`wfc request --force`, or pass --no-execution-expectation to launch without it"
+                ) from error
+            if (expected.commission_id, expected.work_item_id) != (request.commission_id, request.work_item_id):
+                raise _refuse_expectation(
+                    f"the execution expectation {name} belongs to commission {expected.commission_id} / "
+                    f"work item {expected.work_item_id}, not to this request's commission "
+                    f"{request.commission_id} / work item {request.work_item_id}: it is a mispaired file; "
+                    "re-emit the pair with `wfc request --force`"
+                )
+            record.update(source=name, digest=expected.envelope_digest)
+            differences = compare(expected, envelope)
+            if not differences:
+                record["outcome"] = "matched"
+                inputs.announce(
+                    f"accepted execution expectation: matched {len(expected.phase_bindings)} phase bindings "
+                    f"({expected.envelope_digest} from {name})"
+                )
+            else:
+                admitted, remaining = _admit_differences(differences, statements.accept_changes)
+                if remaining:
+                    raise _refusal_for_differences(name, remaining, len(admitted))
+                record["outcome"] = "accepted_difference"
+                record["accepted_differences"] = [_difference_record(d) for d in admitted]
+                used = {d.key for d in admitted}
+                wholesale_used = any(d.field in _WHOLESALE_FIELDS for d in admitted)
+                announced_unused = [
+                    item for item in statements.accept_changes
+                    if (not wholesale_used if item == ACCEPT_WHOLESALE else item not in used)
+                ]
+                inputs.announce(
+                    f"execution difference accepted by the operator (--accept-execution-change; it replaces no "
+                    f"authorization), {len(admitted)} against {name}:"
+                )
+                for line in render_execution_difference_lines(admitted):
+                    inputs.announce(line)
+
+    if statements.expected_digest is not None:
+        record["expected_envelope_digest"] = statements.expected_digest
+        resolved_digest = f"sha256:{envelope.digest}"
+        if resolved_digest != statements.expected_digest:
+            diagnosis = [
+                f"the execution envelope this launch resolved ({resolved_digest}) is not the expected one "
+                f"({statements.expected_digest}). "
+                + (
+                    "No expectation file was read, so the accepted side is unavailable for a field-level "
+                    "comparison; the resolved side is:"
+                    if record["source"] is None else
+                    "The resolved side is:"
+                ),
+                *render_effective_execution_lines(envelope),
+                "Repeat the accepted flags, or pass the digest of the envelope you mean to launch.",
+            ]
+            raise _refuse_expectation("\n".join(diagnosis))
+        if record["outcome"] == "absent":
+            record["outcome"] = "digest_matched"
+        inputs.announce(f"execution envelope matched the expected digest {resolved_digest}")
+    elif record["outcome"] == "absent":
+        inputs.announce(NO_EXPECTATION_STATEMENT)
+
+    for item in announced_unused:
+        inputs.announce(
+            "--accept-execution-change "
+            + ("(bare)" if item == ACCEPT_WHOLESALE else item)
+            + " matched no difference"
+        )
+    return record
 
 
 def _fsync_write_text(path: Path, text: str) -> None:
@@ -463,7 +695,7 @@ def _authorize(inputs: RunInputs, checkout_dir: Path, journal: Journal) -> tuple
     _path(inputs.config_path, context="--config")
     request_text = inputs.request_path.read_text(encoding="utf-8")
     config_text = (inputs.repository / inputs.config_path).read_text(encoding="utf-8")
-    _, _, compiled, envelope, request_file_path, commission_digest = _compile(
+    request_1, _, compiled, envelope, request_file_path, commission_digest = _compile(
         inputs.repository, config_text, request_text, target_dir=inputs.target_dir,
         overrides=inputs.overrides, defaults=inputs.execution_defaults,
     )
@@ -490,6 +722,12 @@ def _authorize(inputs: RunInputs, checkout_dir: Path, journal: Journal) -> tuple
     # plan-time refusals `_compile` already raised.
     for line in render_mcp_service_lines(envelope, required_service_availability_by_phase(compiled)):
         inputs.announce(line)
+    # QW5 S3: the accepted execution expectation beside the request, if any,
+    # is compared with the bindings just announced -- never consumed -- and a
+    # difference refuses here: after the operator could read both sides, and
+    # before every environment check below, the confirmation, the lock and
+    # the Commission write. ``--yes`` therefore cannot wave a drift through.
+    expectation_fact = _execution_expectation_gate(inputs, request_1, envelope)
     # CX2 of FTR-WFC-CONTEXT-SCULPTING: the Commission's context_view per
     # phase at this checkout, as `wfc plan` shows it; a refusal (a `direct`
     # Run, `hidden` with active `git_read`, an absent or unsupported path, a
@@ -545,6 +783,7 @@ def _authorize(inputs: RunInputs, checkout_dir: Path, journal: Journal) -> tuple
             "commission_digest": commission_digest_2, "envelope_digest": envelope_2.digest,
             "target_dir": compiled_2.target_dir, "overrides": dict(inputs.overrides),
             "execution_defaults": dict(inputs.execution_defaults),
+            "execution_expectation": expectation_fact,
             "request_file_path": request_file_path_2, "config_path": inputs.config_path,
             "commission_id": request.commission_id, "work_item_id": request.work_item_id,
             "executable_argument": inputs.executable, "hop_timeout_seconds": inputs.hop_timeout_seconds,
@@ -2841,6 +3080,24 @@ def _parse_run_args(argv: list[str]) -> argparse.Namespace:
         help="one execution field for one executing phase; the highest precedence layer "
              "(repeatable). PHASE is a program phase, never a workflow role",
     )
+    parser.add_argument(
+        "--accept-execution-change", action="append", default=[], nargs="?", const=ACCEPT_WHOLESALE,
+        metavar="PHASE.FIELD",
+        help="state that a difference from the execution expectation `wfc request` wrote beside the "
+             "request is intended (journalled; it replaces no authorization). Bare: every model and "
+             "reasoning difference. adapter, access, max_budget_usd and a phase present on one side only "
+             "are accepted by name only: PHASE.FIELD, or PHASE (repeatable)",
+    )
+    parser.add_argument(
+        "--no-execution-expectation", action="store_true",
+        help="do not read the execution expectation beside the request; the launched bindings are then "
+             "not compared with any accepted bindings (journalled)",
+    )
+    parser.add_argument(
+        "--expect-execution-envelope", default=None, metavar="sha256:DIGEST",
+        help="refuse unless this launch resolves exactly this execution envelope digest -- a digest-only "
+             "gate for a request that has no expectation file; it never loosens the file comparison",
+    )
     parser.add_argument("--executable", default=DEFAULT_EXECUTABLE)
     parser.add_argument(
         "--hop-timeout-seconds", type=float, default=None,
@@ -3053,6 +3310,11 @@ def cmd_run(argv: list[str]) -> int:
             target_dir=args.target_dir, overrides=overrides, executable=args.executable,
             hop_timeout_seconds=hop_timeout_seconds, confirm=_make_confirm(yes=args.yes),
             execution_defaults=defaults, announce=print,
+            expectation=ExpectationStatements(
+                accept_changes=accept_changes_from_flags(args.accept_execution_change),
+                ignore=args.no_execution_expectation,
+                expected_digest=expected_digest_from_flag(args.expect_execution_envelope),
+            ),
         )
         result = run_lifecycle(inputs)
     except (LifecycleError, CommissionError, GitPreflightError, JournalError, OSError) as error:

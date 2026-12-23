@@ -1,9 +1,9 @@
 = BUG-WFC-EXECUTION-BINDING-DRIFT -- An Execution Override Accepted At `wfc request` Is Not Carried To `wfc run`
 
 Type:: bug -- Front Door plan-to-launch contract; execution binding, including billing authority
-Status:: open / analysed and reproduced; R3's `wfc request` output correction (QW5 E1) implemented, awaiting independent acceptance; the remedy for the drift is the accepted-execution expectation of the QW5 handover design (maintainer accepted its questions Q1 to Q7 as recommended), of which slices S1 (the expectation core) and S2 (`wfc request` writes the sibling) are implemented and await independent acceptance -- S3 (`wfc run` discovery and refusal) and S4 are not implemented, so the drift is not yet closed
+Status:: open / analysed, reproduced and remedied in code, awaiting independent acceptance; R3's `wfc request` output correction (QW5 E1) implemented, awaiting independent acceptance; the remedy is the accepted-execution expectation of the QW5 handover design (maintainer accepted its questions Q1 to Q7 as recommended), all four slices of which are implemented: S1 (the expectation core) and S2 (`wfc request` writes the sibling) by `WI-QW5-I1-001`, S3 (`wfc run` discovers, compares and refuses) and S4 (documentation and this record) by `WI-QW5-I3-001` -- the three drift cases of the reproduction now pass without any execution flag at the launch. Not integrated in `main`, not released, not accepted: acceptance and closure are the maintainer's
 Current controlling source:: This record; see link:_open.adoc[the active-work manifest] and link:../warm_storage/post-beta-planning/execution-binding-drift/README.adoc[the intake package].
-Next action:: The separately authorized successor Commission for S3 and S4 of the link:../warm_storage/post-beta-planning/quick-wins-implementation-planning/qw5-handover-design/README.adoc[handover design] (`wfc run` discovers, compares and refuses; documentation and this record). Nothing beyond S1 and S2 is implemented.
+Next action:: Independent acceptance of `WI-QW5-I3-001` (S3 and S4) and, with it, of the slices S1 and S2 it builds on, then the maintainer's integration and closure decisions; S2 must not be released without S3. The consumer's own audit of the affected population (below) is separate and outside this repository.
 Not authorized here:: Any change under `src/` beyond what a Commission names, a configuration, skill or governance change, a Runtime promotion, or a fix Commission; this record authorizes none of them.
 Date:: 2026-12-18
 Origin:: External WFC consumer Knowledge Service, forensic case `KS-WFC-EXECUTION-BINDING-20261218-01`
@@ -254,13 +254,16 @@ cap left standing under `access: subscription`. See "Where the report is
 imprecise" above.
 |===
 
-The three drift cases are marked `xfail(strict=True)`, so the suite stays
-green and any of them turns into a failing `XPASS` the moment the defect is
-fixed. Each asserts the *desired* property in both its admissible forms:
-either the launch resolves the accepted envelope, or it refuses before the
-authorization gesture and therefore before any provider dispatch. Case B is
-an ordinary passing test and must keep passing under any remedy -- it is the
-deliberate-override path.
+The table above is the observation *before* QW5 S3. The three drift cases
+were marked `xfail(strict=True)`, so the suite stayed green and each turned
+into a failing `XPASS` the moment the defect was fixed; each asserts the
+*desired* property in both its admissible forms: either the launch resolves
+the accepted envelope, or it refuses before the authorization gesture and
+therefore before any provider dispatch. With S3 they pass, with their bodies
+unedited and no execution flag at the launch -- the launch refuses
+`refused_drift` before the gesture -- and the markers are removed; they are
+ordinary tests. Case B is an ordinary passing test and kept passing -- it is
+the deliberate-override path.
 
 One test fixture, `no_unrelated_api_key_file_refusal`, neutralises
 `refuse_unadmissible_api_key_file_prelaunch` for case D only -- the one case
@@ -351,8 +354,10 @@ aim is fewer repeated operator decisions and a machine-checkable handoff.
 == Candidate remedies and their trade-offs
 
 These are the consumer's three candidates, assessed against the invariants
-this repository actually holds. *No remedy is selected here* and none is
-designed; the trade-offs are the deliverable.
+this repository actually holds. *At analysis time no remedy was selected here*
+and none was designed; the trade-offs were the deliverable. The selection the
+maintainer has since made is recorded in
+<<selected-remedy,Selected remedy>> below.
 
 === R1 -- Emit a verifiable execution artifact with the request; let launch consume it
 
@@ -440,7 +445,9 @@ Carried here so a later design cannot lose them:
 * The Consumer Request grammar stays closed and execution-free.
 * The envelope stays outside the Commission's immutable bytes.
 * A Run's pinned envelope stays immutable across `wfc resume`, and `wfc
-  resume` gains no execution input.
+  resume` gains no execution input; nor do `wfc extend-budget` and the two
+  recovery paths (QW5 S3 keeps this: the expectation is discovered once, in
+  `_authorize`).
 * `wfc plan` stays entirely read-only, and `wfc request` authorizes nothing.
   Decided by the maintainer (Q1 of the QW5 handover design) and replacing the
   earlier wording "keeps writing exactly one file": `wfc request` writes a
@@ -489,6 +496,62 @@ Carried here so a later design cannot lose them:
 . What should `wfc request` print about an envelope it does not persist, in
   the one line it has for it?
 
+[[selected-remedy]]
+== Selected remedy and the disposition of the open questions
+
+*Selected:* an accepted-execution expectation that the launch discovers and
+compares against -- never consumes -- designed in
+link:../warm_storage/post-beta-planning/quick-wins-implementation-planning/qw5-handover-design/README.adoc[the
+QW5 handover design]; the maintainer accepted its questions Q1 to Q7 as
+recommended and gave two refinements, both carried into the invariants above.
+Implemented by `WI-QW5-I1-001` (S1, S2) and `WI-QW5-I3-001` (S3, S4); not
+integrated, not released, not accepted.
+
+* `wfc request` writes `<request>.execution.yaml` beside the request: the five
+  fields that have a command-line layer for every executing phase, the layer
+  that decided each, the envelope digest and the request's identity.
+* `wfc run --request R` derives that name, resolves its own envelope exactly as
+  before and *compares*. A difference refuses `refused_drift` (exit 21),
+  naming each phase and field with both values and both deciding layers,
+  before every pre-launch check, the confirmation (so under `--yes` too), the
+  lock and any Commission write. A match prints one line. No sibling: the
+  launch is unchanged and prints that the bindings are not protected against
+  drift.
+* A deliberate difference is stated by re-emitting with `wfc request --force`,
+  by `--accept-execution-change` (journalled; bare it admits only `model` and
+  `reasoning`; `adapter`, `access`, `max_budget_usd` and a phase present on one
+  side only by name) or, as the deliberate hole, `--no-execution-expectation`
+  (journalled). `--expect-execution-envelope sha256:D` is the digest-only
+  grade. `wfc resume`, `wfc extend-budget` and the recovery paths gain none of
+  these. The journal's `authorized` record gains one optional key,
+  `execution_expectation`.
+
+*Open questions, disposed:*
+
+. *Can a divergence refusal be the default, and for whom?* Yes, for every
+  request emitted by a `wfc request` carrying this change and for nobody else:
+  the default is keyed to the presence of the accepted artifact, not to a
+  remembered flag, so no existing invocation changes. Hand-authored requests
+  and those emitted by 0.1.0b4 remain unprotected, and say so at launch.
+. *Should an accepted preview have a durable identity?* Yes, as a
+  non-authority-carrying expectation (compare, never consume). The digest-only
+  variant survives as the degraded grade.
+. *Is the per-invocation cap the right unit of billing authority?* Not
+  answered, deliberately (Q6): the remedy protects the unit that exists, and
+  the launch's own `API billing:` line keeps stating its limits.
+. *Should `access` and `max_budget_usd` be stricter?* Equal in detection,
+  stricter in acceptance: the bare `--accept-execution-change` never admits
+  them (Q4).
+. *What should `wfc request` print?* E1's sentences, extended by S2 to say
+  which file carries what, that the launch compares and refuses a difference,
+  and that the pair belongs together.
+
+*What stays open.* A hand-authored request or one emitted by 0.1.0b4 has no
+expectation; `--no-execution-expectation`, habitually scripted, defeats the
+mechanism by construction; the accepted side is journalled but does not reach
+the Run Evidence archive (Q5); envelope sections without a command-line layer
+are outside the gate by decision.
+
 == What remains unverified
 
 * *The historical population of affected Runs.* Only the consumer's own
@@ -518,7 +581,9 @@ Carried here so a later design cannot lose them:
 
 == Proposed next action
 
-A bounded, separately authorized *design* Commission for the request-to-launch
+_As proposed at analysis time; carried out since by the QW5 handover design and
+its implementation (<<selected-remedy,Selected remedy>>)._ A bounded, separately
+authorized *design* Commission for the request-to-launch
 handoff, taking R2 as the leading candidate and R3's `wfc request` output
 correction as a separable, much smaller item that need not wait for it. The
 design should answer open questions 1, 2 and 4 explicitly, and must state how
@@ -561,14 +626,17 @@ altering archived Run Evidence.
   reports one changed file, `plan.py`, with eight insertions and two
   deletions.
 * Reproduction: `tests/unit/test_execution_binding_drift_reproduction.py`
-  (four tests, three `xfail(strict=True)`), offline, provider-free, about 0.9
-  seconds.
+  (four tests; the three drift cases were `xfail(strict=True)` until QW5 S3
+  and are ordinary tests now), offline, provider-free, about 0.9 seconds. The
+  launch-side behaviour of S3 is tested in
+  `tests/unit/test_execution_expectation_launch.py`.
 * The documented rule: `docs/operator_manual/ch03_running/01_preparation.adoc`,
   section "Phase execution bindings".
 
 == Lifecycle
 
-Open; analysis, reproduction and documentation only. No remedy is selected,
-no implementation or Runtime change is authorized, no Run is launched, and no
-Commission for a fix is authorized by this record. The consumer's archived
-Run Evidence is unchanged and was never read.
+Open. Analysis and reproduction at the head; the remedy selected by the
+maintainer (QW5 handover design, Q1 to Q7) is implemented in four slices
+awaiting independent acceptance. This record authorizes no further
+implementation, no Runtime change or promotion, no release and no Run. The
+consumer's archived Run Evidence is unchanged and was never read.

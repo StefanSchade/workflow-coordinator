@@ -69,15 +69,15 @@ wfc request task.md --repository . ... --output ../wfc-scratch/request.yaml
 ```
 
 Refuses, before any write, either file: an existing destination (pass `--force`) and one inside this
-repository's worktree (pass `--allow-inside-repository`) -- an emitted, uncommitted file would dirty the
-clean tree `wfc run` requires, so a scratch directory needs no flag. It authorizes nothing: no Git
-mutation, no provider call, and its closing line restates that scope, program, personas, Hop budget, the
-ordered evidence commands and `authority_source` are this operator's own judgement, merely carried,
-never validated. The previewed envelope is not in the request: repeat `--execution-override` and
-`--execution-default` identically at `wfc run`; a differing binding is a different Commission. Beside
-it, `request.execution.yaml` holds the accepted bindings: `wfc run` compares it, never consumes it, and
-refuses a difference. `wfc run --request PATH` re-reads the request from a plain filesystem path,
-re-parses it under the closed schema and re-digests it as it would a hand-authored one.
+repository's worktree (pass `--allow-inside-repository`) -- an uncommitted file would dirty the
+clean tree `wfc run` requires. It authorizes nothing; its closing line restates that scope, program,
+personas, Hop budget, evidence commands and `authority_source` are this operator's own judgement,
+merely carried. The previewed envelope is not in the request: beside it, `request.execution.yaml` holds
+the accepted bindings; `wfc run` compares them, never consumes them, and refuses a difference
+(`refused_drift`) -- repeat the flags or re-emit with `--force`. `--accept-execution-change` and
+`--no-execution-expectation` are the maintainer's, never yours unasked; without the file nothing is
+compared, and a hand-appended `context_view` leaves it valid. `wfc run --request PATH` re-reads the
+request, re-parses it under the closed schema and re-digests it as it would a hand-authored one.
 
 ## What each phase sees: `context_view`
 
