@@ -85,11 +85,12 @@ against accidental damage, not a security perimeter. A provider's own
 sandbox/permission request (Codex `--sandbox workspace-write`, the Claude
 adapter's closed profile) is a transitional operational safeguard -- useful,
 not discarded without reason, but provider-owned and not Coordinator-verified
-(`DEC-WFC-009`). An opt-in, Coordinator-owned Linux filesystem boundary
+(`DEC-WFC-009`). A Coordinator-owned Linux filesystem boundary
 (`src/workflow_coordinator/execution_boundary.py`) is now wired into both
 provider adapters' dispatch through one provider-neutral launcher seam
-(`src/workflow_coordinator/execution_launcher.py`); it defaults to off, and
-selecting it is a Run-wide configuration choice, never a default. It is
+(`src/workflow_coordinator/execution_launcher.py`); the mode is a Run-wide
+configuration choice (`wfc init` writes `bubblewrap` by default, a Config
+without the key still means `direct`), never a per-Hop setting. It is
 designed so that, for an invocation that selects it and for which it is
 successfully established, writes outside the authorized grant and access to
 `.git`, the gitdir and the common Git directory are refused at the OS level
@@ -101,7 +102,8 @@ and Layer 2 has not been performed. The boundary shares the provider's
 network namespace, hides no repository content from an agent, and claims
 nothing about hostile-code or kernel-level containment. Until the
 qualification exit criteria are met, and always for an invocation that does
-not select the boundary (still every Run by default), the Coordinator's own
+not select the boundary (a Run whose Config states `direct` or no `boundary`
+key), the Coordinator's own
 post-Hop Git/scope observation remains the sole authoritative enforcement of
 a phase's `authorized_scope` for candidate acceptance; this does not prevent
 or undo writes. Confidentiality, per-phase visibility profiles, elevated
