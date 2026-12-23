@@ -1,0 +1,625 @@
+= FTR-WFC-SINGLE-GATE-LIST -- One Authoritative, Machine-Readable List Of Deterministic Gates For Every Context That Runs Them
+
+Type:: future technical record -- repository engineering; design only
+(category A for Slices 1, 2 and 7: no product code, no contract, no schema.
+Category B for Slice 5, which reaches the Consumer Config schema and the Front
+Door.)
+Status:: proposed / designed, nothing implemented. This document is an
+accepted-design candidate, not an implementation mandate and not proof of
+implementation.
+Current controlling source:: This record for the target and its slices;
+link:BUG-WFC-GATE-COVERAGE-DRIFT.adoc[BUG-WFC-GATE-COVERAGE-DRIFT] for the
+cause, the evidence and the eleven places as they stand. See
+link:_open.adoc[the active-work manifest] for the card.
+Next action:: The maintainer's answers to <<questions,the seven questions>>
+(only Q1 blocks Slice 1), then Slice 1 as one Commission.
+Not authorized here:: Any implementation; any change to `Makefile`,
+`.github/workflows/release.yml`, `scripts/`, `src/`, `tests/`,
+`.wfc/config.yaml`, the shipped Agent Skill or the developer guide; any
+reformatting; any CI change; any Run.
+Date:: 2026-12-23
+Authority:: accepted-design candidate. Every statement of *current* fact is
+cited and was verified at `63ff7027`; every statement about the target is a
+proposal.
+
+== What the target has to achieve
+
+One list of deterministic gates exists at one place. Every context that runs
+gates either *derives* its list from it or is *checked* against it by a test
+that fails when the two disagree. Concretely, the six obligations:
+
+. *One list.* Gate name, the exact command, its order among the cheap-first
+  gates, the toolchain it needs, and which of the four contexts require it.
+. *Four contexts, named in the list itself:* `commission` (a Commission's
+  declared evidence sequence -- the baseline probe and every Hop's task-check),
+  `pre_push` (the operator's local run before a push, today
+  `make release-preflight`), `pipeline` (the hosted `check` job) and
+  `release_state` (the gate names `REQUIRED_GATES` validates in the recorded
+  preflight ledger).
+. *Derivation where derivation is possible* -- the release-state names, the
+  Commission evidence flags, the documentation table.
+. *A consistency test where derivation is not possible* -- the Makefile
+  recipes and the hosted workflow steps, which must stay explicit and readable
+  for reasons given in <<alternatives,the alternatives>>.
+. *Divergences are named, not implied.* Where a context deliberately does not
+  run a listed gate, the list carries that exemption with its reason and owner,
+  and the test fails if an exemption is stale.
+. *No gate runs twice.* The `commission` context may contain only atomic gates,
+  never an aggregate target that contains another gate -- because the `test`
+  gate dominates every Run's wall clock (<<runtime>>).
+
+What the target explicitly does *not* attempt: a new gate, a stronger gate, a
+different gate mechanism, a release-process change, or any change to WFC's
+evidence contract. The gates stay exactly what they are today; only their
+enumeration gets an owner.
+
+[[artifact]]
+== The authoritative artifact
+
+A small YAML manifest, read by one read-only projector script and by one test.
+Shape (illustrative, not a schema):
+
+[source,yaml]
+----
+schema_version: 1
+gates:
+  - name: format-check
+    make: format-check            # the invocation stays `make <name>`
+    argv: [make, format-check]    # what a Commission declares verbatim
+    order: 20                     # cheap-first position
+    toolchain: python             # `python` | `ruby`
+    typical_seconds: MEASURED     # filled from a measurement, never guessed
+    contexts:
+      commission: required
+      pre_push: required
+      pipeline: required
+      release_state: required
+  - name: docs-render
+    make: docs-render
+    argv: [make, docs-render]
+    order: 40
+    toolchain: ruby
+    typical_seconds: MEASURED     # filled from a measurement, never guessed
+    contexts:
+      commission: when_documentation
+      pre_push: required
+      pipeline: required
+      release_state: required
+exemptions:
+  - gate: doc-catalog-check
+    context: pipeline
+    reason: >-
+      No hosted step exists; the gate needs `make doc-catalog` first and its
+      hosted cost is unmeasured.
+    owner: maintainer
+    record: BUG-WFC-GATE-COVERAGE-DRIFT.adoc
+----
+
+Three properties of this shape carry the design:
+
+*`make <name>` stays the only invocation.* The manifest names gates and
+contexts; the `Makefile` keeps the recipes, its comments and its rationale. No
+context learns a new way to run a gate, and a gate's definition stays where
+every developer already looks for it (`docs/ai_info/doc_conventions.adoc`
+names the Makefile as a home of development checks).
+
+*`contexts` is a mapping, not a list,* because `docs-render` is required of a
+documentation Commission and not of others -- exactly what friction entry 18 of
+link:FTR-WFC-LEVEL1-OPERATOR-GUIDANCE.adoc[the operator-guidance record] already
+says. `when_documentation` encodes that instead of leaving it to prose.
+
+*`exemptions` is part of the authoritative file,* so a divergence costs a
+reviewed line naming its reason and owner. Without it, Slice 1 would be
+unimplementable without a CI change (today's pipeline really does lack
+`doc-catalog-check`), which would make the first slice depend on a maintainer
+decision it does not need.
+
+A fourth property is needed for `release-preflight`, whose last two lines are
+not gates in the same sense: `release-check PRE_PUSH=1` is a read-only
+repository-topology check and `release-q1-probe` is the one line that calls a
+provider and must stay last (`Makefile:100-106`, `:115-116`). The manifest
+therefore carries a `kind` -- `gate`, `check` or `probe` -- so the
+`release-preflight` comparison covers all nine of its lines and their order,
+while the `commission` projection emits only `kind: gate`. A `probe` may never
+appear in the `commission` or `pipeline` contexts; the hosted pipeline runs no
+provider by design, and the consistency test should assert that rather than
+leave it to the workflow file's comment.
+
+=== Where it lives -- a verified constraint
+
+The manifest must lie inside this repository's WorkItem scope ceiling, which is
+`src`, `tests`, `scripts`, `docs`, `README.md`, `pyproject.toml`, `Makefile`,
+`examples/consumer-demo` (`.wfc/config.yaml`). A root-level `gates.yaml` is
+*outside* it, so no Commission could create or edit it without a Consumer
+Config change -- and a Config change is maintainer-reserved. *Recommended:
+`scripts/gates.yaml`, beside its projector `scripts/wfc_gates.py`.* This is
+question <<q1,Q1>> and the only question that blocks Slice 1.
+
+=== The projector
+
+`scripts/wfc_gates.py`, read-only, writing nothing, by the pattern of the
+existing `scripts/wfc_docs_render.py` and `scripts/wfc_gate_timing.py`:
+
+* `names --context <c> [--documentation]` -- the ordered gate names.
+* `argv --context <c>` -- the exact command lines, for a script or a runbook.
+* `evidence-flags [--documentation]` -- the `wfc plan`
+  `--evidence-command/--evidence-argv/--evidence-timeout` flags for the
+  `commission` context, ready to paste into a Commission. This is the artifact
+  that removes the per-Commission retyping which caused the incident.
+* `adoc` -- the gate table as AsciiDoc, for the single documentation home
+  (Slice 7).
+* `check` -- the consistency check, so it can also run as a gate.
+
+=== The consistency test
+
+`tests/architecture/test_gate_coverage.py` (the directory already holds
+repository-level invariants). It reads the manifest and compares it against:
+
+[cols="2,3,2",options="header"]
+|===
+|Place |How it is compared |Precedent
+
+|`Makefile` `check` and `release-preflight`
+|Parse the recipe lines; the `pre_push` gate names and their order must equal
+the `release-preflight` lines, and no `commission` gate may have another
+manifest gate as a prerequisite.
+|`tests/unit/test_wfc_presentations.py:962` already reads the `Makefile` as
+text.
+
+|`.github/workflows/release.yml`
+|`yaml.safe_load`; every `pipeline` gate needs a step whose `run` is
+`make <name>`, and every gate-shaped step needs a manifest gate.
+|`tests/integration/test_release_rehearsal.py:205` already drives the workflow
+as data.
+
+|`scripts/wfc_release_state.py`
+|`REQUIRED_GATES` must equal the `release_state` names (Slice 2 derives it
+instead, after which the test only guards the derivation).
+|`tests/unit/test_release_state.py:224` already builds ledgers from the tuple.
+
+|`README.md`, `ch01_development.adoc`, `ch04_release_management.adoc`,
+friction entry 18, the operator-manual example
+|Until Slice 7: assert that each document's enumeration contains exactly the
+manifest's names for the context it describes. After Slice 7: assert the
+generated table is current.
+|The `doc-catalog` freshness check is the same pattern.
+
+|`exemptions`
+|Each exemption must still be a real divergence; a resolved one fails the test
+until the line is deleted.
+|New.
+|===
+
+Two invariants the test adds that no place holds today: *no aggregate in the
+`commission` context* (so the 17-minute `test` gate can never be declared
+twice), and *no `ruby` gate as a prerequisite of `check`* (the property
+`Makefile:32-35` states in a comment and nothing enforces).
+
+[[alternatives]]
+== Alternatives weighed
+
+=== A -- a Makefile aggregate target that everything calls (`make gates`)
+
+*For:* no new file, no new script, no new test; `make` is already available in
+every context; one place to change.
+
+*Against, decisively:* (1) It re-conflates what slice O7 deliberately separated.
+One aggregate reports one exit code, cannot fail fast at the cheap gate and
+cannot name the failing gate -- the explicit reason the interim "declare `make
+check`" rule was *replaced, not appended to*
+(`FTR-WFC-EVIDENCE-COMMAND-SEQUENCE.adoc:425-435`). (2) Four contexts need four
+different subsets, so it becomes `gates-commission`, `gates-pre-push`,
+`gates-ci`, and those four lists are again hand-maintained prerequisite lines in
+the Makefile: the drift moves, it does not end. (3) The hosted job loses
+per-step naming and timing, which is how runs #45 and #46 were diagnosed at a
+glance. (4) `make` cannot express the `when_documentation` condition or an
+exemption with a reason.
+
+*Verdict:* rejected as the list. Kept as the *invocation* convention -- every
+context still runs `make <gate>`, which is what makes the manifest cheap.
+
+=== B -- a small manifest read by scripts, plus a consistency test (recommended)
+
+*For:* one list; the three mechanical consumers (release-state names, Commission
+flags, documentation table) truly derive from it; the two consumers that must
+stay explicit are checked; divergences become reviewed lines; the invariants in
+<<artifact>> become testable; nothing in the product changes; no maintainer
+decision is needed to start (given Q1).
+
+*Against:* one new file, one new script and one new test to maintain; the hosted
+pipeline is checked rather than derived; a wrong manifest is a new way to be
+wrong (mitigated: the manifest is the thing the test compares *everything* to,
+so a wrong entry fails loudly in several places at once, not silently in one).
+
+*Verdict:* recommended, as Slices 1-4.
+
+=== C -- evidence-command defaults in the committed `.wfc/config.yaml`
+
+This is where the incident actually happened, and long-term it is the right
+home: a default in the Consumer Config binds *every* Commission of *every*
+consumer, not just this repository's, and removes the retyping entirely.
+
+*Verified obstacle:* it is not available today and is not a configuration
+change. `frontdoor/config.py:216` admits only `repository` and `raw` under
+`evidence`; `:386` lists `evidence` among the optional top-level keys. A
+default evidence sequence is therefore a *product schema change* -- a new
+optional key, a schema-version decision, the compiler, the request projection,
+`wfc plan`'s preview, the result/digest consequences, tests, the Operator
+Manual and the shipped skill -- followed by a Runtime promotion before any
+Commission sees it. Editing `.wfc/config.yaml` is additionally
+maintainer-reserved.
+
+*Verdict:* recommended, but *after* B, as Slice 5 and as its own category-B
+Work Item. It is the enforcement half (`wfc plan` can then refuse a sequence
+that omits a defaulted gate); B is the single-list half. They compose: this
+repository's manifest would project into the Config default.
+
+=== D -- generate `.github/workflows/release.yml` from the manifest
+
+*Rejected.* The workflow's third-party actions are pinned to full commit SHAs
+with per-action rationale comments and a documented upgrade procedure
+(`release.yml:22-30`); generating the file would put that reviewed security
+surface behind a generator. Checking the file as data costs nothing and keeps
+the reviewed artifact reviewed.
+
+[[format-scope]]
+== The `format-check` file list versus the whole repository
+
+*The incident does not decide this.* The file that failed,
+`tests/architecture/test_package_boundaries.py`, *is* the fifth entry of the
+five-file list (`Makefile:25-28`). A whole-repository gate would not have
+changed the outcome; running the existing gate would have. Widening the scope
+is an independent hygiene decision and must not be sold as the fix.
+
+*The case for widening:* one hand-maintained list disappears, and with it a
+second drift surface of exactly the kind this record exists to remove. The
+narrow list is explicitly provisional -- `pyproject.toml:77-79` says style
+cleanup "is intentionally bounded to the developer-ergonomics implementation
+until the existing baseline is formatted in a dedicated change".
+
+*Migration cost.* 259 `.py` files are tracked; the operator reports that
+`ruff format --check .` flags 231 of them. Neither figure could be reproduced in
+the verifying environment (`ruff` is not installed there), so treat 231 as
+operator-reported and 259 as the verified upper bound.
+
+*Churn and ordering, which are the real cost:*
+
+* One commit, formatting only, no behaviour change, with the Makefile switched
+  to `ruff format --check .` *in the same commit* -- otherwise the gate is red
+  for everyone between the two commits.
+* It must land on a quiet tree, immediately after an integration into `main`
+  and before the next epic branch, or every in-flight branch rebases across a
+  231-file reformat.
+* `.git-blame-ignore-revs` must be added with it, or `git blame` loses a year
+  of authorship on the formatted lines.
+* Every open review artifact and plan that cites a file by line number ages at
+  once; this repository cites line numbers heavily, including in this record.
+
+*Recommendation:* yes, but as Slice 6, decoupled from Slices 1-4, scheduled by
+the maintainer on a quiet tree (<<q3,Q3>>). Until then the five-file list stays
+and the manifest records it as what it is -- a bounded gate with a named reason.
+
+[[runtime]]
+== Run-time budget: adding gates must not duplicate the test gate
+
+The evidence sequence runs as the mandatory baseline probe once per Run *and*
+as the task-check after every Worker Hop
+(`src/workflow_coordinator/agent_skill/wfc/references/commission.md:252-276`;
+`docs/operator_manual/ch03_running/01_preparation.adoc:217-219`, `:264`), with
+`max_autonomous_hops` between 8 and 32 in recent Commissions. A gate's cost is
+therefore multiplied by one plus the number of Hops, which is the whole reason
+the sequence is ordered cheapest-first.
+
+[cols="2,2,3",options="header"]
+|===
+|Gate |Cost per execution |Effect of adding it to `commission`
+
+|`format-check` (5 files)
+|Estimated sub-second; not measured here, `ruff` is absent from the verifying
+environment
+|Negligible; well under 0.1% of a Run with a 17-minute `test` gate. Slice 1
+replaces the estimate with a measurement.
+
+|`format-check` (whole repository, after Slice 6)
+|Estimated a few seconds over 259 files
+|Still negligible.
+
+|`gates-check` (the consistency gate)
+|Well under a second; it reads four files
+|Negligible, and it is the cheapest gate, so it goes first.
+
+|`docs-render`
+|Minutes; it renders every `.adoc` file under `docs/`, 1061 of them with these
+two records added
+|Already declared by documentation Commissions. Keep it
+`when_documentation`; do not make it unconditional.
+
+|`doc-catalog-check`
+|Unmeasured; it projects every document and needs `make doc-catalog` first
+|*Do not add to `commission` before measuring.* Keep it `pre_push` and
+`pipeline`.
+
+|`test`
+|Operator-reported ~17 minutes (unverified here; the declared timeout is
+1500 s)
+|Already present and dominant.
+|===
+
+*The hazard is not adding cheap gates; it is conflation.* Declaring `make check`
+(= `lint format-check test`, `Makefile:30`) or `make check-docs` (`:39`)
+*beside* `test` runs the 17-minute suite twice per probe and twice per Hop --
+on a 16-Hop Run that is roughly five hours of pure duplication. This is why the
+manifest's `commission` context admits only atomic gates and why the test
+asserts that no `commission` gate has another manifest gate as a prerequisite.
+
+[[slices]]
+== Slices
+
+Ordering: Slice 1 first and alone; then 2 and 3 in either order; 4 after 1; 5
+after 4; 6 and 7 independent of the rest. Hop figures are estimates in this
+repository's usual sense, not commitments.
+
+=== Slice 1 -- the manifest, the projector and the consistency test (the minimal first slice)
+
+*Scope:* `scripts/gates.yaml` (new), `scripts/wfc_gates.py` (new),
+`tests/architecture/test_gate_coverage.py` (new),
+`docs/developer_guide/ch01_development.adoc` (a short section naming the
+manifest as the single list), this record's status line. *No* change to any
+gate, to the `Makefile`, to the workflow, to `REQUIRED_GATES` or to any
+Commission.
+
+*Content:* transcribe today's eleven places into one manifest; record every
+divergence found in
+link:BUG-WFC-GATE-COVERAGE-DRIFT.adoc#gaps[the gap table] as a named exemption;
+implement the projector's `names`, `argv`, `evidence-flags` and `check`; make
+the test green against the tree as it stands.
+
+*Acceptance:* the manifest names every gate of the gap table with its contexts;
+`wfc_gates.py evidence-flags` reproduces this Commission's own four-gate
+evidence sequence byte for byte; the test is green at the implementation commit
+*and* each of its assertions is shown to fail under a deliberate perturbation;
+each exemption names a reason, an owner and a record; nothing outside the four
+paths changed.
+
+*Test strategy:* one failing-assertion test per compared place (five), each
+driven by a perturbed copy of the real artifact in a temporary tree, by the
+pattern `tests/unit/test_wfc_docs_render.py` already uses (it builds throwaway
+checkouts containing only the `Makefile` and the files under test); one test
+that a stale exemption fails; one test for each invariant (aggregate-free
+`commission`, Ruby-free `check`).
+
+*Qualification:* none needed. Deterministic, provider-free, no product surface,
+no release path. Trusted evidence `lint`, `format-check`, `docs-render`, `test`
+establishes it.
+
+*Effort:* ~8 Hops, one Commission. *Regression risk: low* -- the only runtime
+effect is a new test; no existing gate, target or step is touched. The residual
+risk is a mis-transcribed manifest, which the perturbation tests and the review
+address.
+
+=== Slice 2 -- `REQUIRED_GATES` derived instead of duplicated
+
+*Scope:* `scripts/wfc_release_state.py`, `tests/unit/test_release_state.py`,
+`tests/integration/test_release_rehearsal.py`, `scripts/wfc_gates.py`.
+
+*Content:* `REQUIRED_GATES` becomes the manifest's `release_state` projection.
+`wfc_release_state.py` is deliberately standard-library-only today; it already
+loads a sibling module through `importlib.util` (`:86-87`, for
+`wfc_release_facts.py`), so the projector is loaded the same way and no
+dependency is added and no second file format is needed (<<q6,Q6>>).
+
+*Acceptance:* the tuple's value is unchanged at the implementation commit; the
+two test modules that build ledgers from it pass unchanged; removing a gate from
+the manifest changes the inspector's `missing` diagnostic accordingly.
+
+*Test strategy:* the existing release-state and rehearsal tests are the
+regression net on the consuming side; add one test that the projection equals
+the manifest and one that an unreadable manifest fails closed with a named
+reason rather than an empty gate list -- an empty tuple would silently accept
+any ledger, which is the one dangerous failure mode of this slice.
+
+*Qualification:* none. The inspector is read-only and provider-free; the release
+rehearsal already covers it.
+
+*Effort:* ~4 Hops. *Regression risk: medium-low* -- it touches a release-state
+path. The fail-closed test above is the mitigation and is mandatory.
+
+=== Slice 3 -- Makefile and hosted-pipeline alignment (maintainer decisions inside)
+
+*Scope:* `Makefile`, `.github/workflows/release.yml`,
+`docs/developer_guide/ch04_release_management.adoc`,
+`tests/integration/test_release_rehearsal.py`, `scripts/gates.yaml`.
+
+*Content:* (a) add `make doc-catalog` before `doc-catalog-check` in
+`release-preflight`, which today cannot pass on a fresh checkout
+(link:BUG-WFC-GATE-COVERAGE-DRIFT.adoc#second-defect[the verified second
+defect]); (b) add the `doc-catalog`/`doc-catalog-check` steps to the hosted
+`check` job and delete that exemption; (c) decide the documentation-render step
+-- `make docs-render` (1061 files) versus the inline nine-document asciidoctor
+call (`release.yml:174`) -- and either align it or keep the exemption with a
+measured reason; (d) optionally align the *Required test suite* and *Build
+distributions* steps with `make test`/`make build`, noting that both steps
+deliberately wrap their command in the offline-bundle runner, which the manifest
+must then record as the pipeline's invocation.
+
+*Acceptance:* `make release-preflight` passes on a fresh clone; every
+non-exempt `pipeline` gate has a step; each remaining exemption carries a
+measurement, not an assumption; ch04's two enumerations match the manifest.
+
+*Test strategy:* extend the rehearsal's workflow-as-data assertions; a fresh
+`git clone` into a temporary directory followed by `make doc-catalog-check` is
+the direct check for (a).
+
+*Qualification:* (b), (c) and (d) change CI and can only be established by a
+hosted run on `main`, which is the maintainer's act. The slice must therefore
+end with an explicit "awaiting hosted confirmation" state, not a completion
+claim.
+
+*Effort:* ~4 Hops plus one hosted run. *Regression risk: medium* -- a wrong step
+reddens `main` and blocks the release path; (a) alone is one line and near-zero
+risk, which is why <<q5,Q5>> proposes pulling it forward.
+
+=== Slice 4 -- Commission authoring derives its evidence sequence
+
+*Scope:* `src/workflow_coordinator/agent_skill/wfc/references/commission.md`,
+`docs/operator_manual/ch03_running/01_preparation.adoc` (the worked example),
+`docs/backlog/FTR-WFC-LEVEL1-OPERATOR-GUIDANCE.adoc` (friction entry 18 and its
+stale `Makefile:20-33` citation), `tests/unit/test_agent_skill_content.py`,
+`scripts/wfc_gates.py`.
+
+*Content:* the skill's correct sentence "The repository names them; this skill
+does not" finally becomes actionable -- the repository names them in
+`scripts/gates.yaml` and `wfc_gates.py evidence-flags` prints the flags. The
+worked example stops enumerating gates by hand and shows the projector call;
+friction entry 18 points at the manifest instead of restating four names.
+
+*Acceptance:* no operator-facing text enumerates gate names except the
+generated table; the example and the rule no longer disagree (today the example
+omits `docs-render`); the skill-content test asserts the agreement.
+
+*Test strategy:* `tests/unit/test_agent_skill_content.py` already pins shipped
+skill text; extend it. The consistency test's documentation assertions from
+Slice 1 cover the rest.
+
+*Qualification:* the skill is a shipped product surface: the changed text
+reaches a consumer only through a Runtime promotion and `wfc skill install`,
+both maintainer acts. The slice delivers the text; it does not deliver the
+reach.
+
+*Effort:* ~6 Hops. *Regression risk: low* for the repository, *medium* for the
+shipped surface -- skill text is read by every consumer's commissioning agent,
+so a wrong instruction propagates. The reviewer should read the changed skill
+text as a consumer with no access to this repository.
+
+=== Slice 5 -- evidence-command defaults in the Consumer Config (product, separate record)
+
+*Scope:* a category-B product Work Item of its own, cross-linked from here:
+`frontdoor/config.py`, the compiler, request projection, `wfc plan`, tests, the
+Operator Manual, the Technical Model, the skill.
+
+*Content:* an optional `evidence.commands` default in the Consumer Config, and
+a `wfc plan`/`wfc request` check that names a declared sequence omitting a
+defaulted gate. This is the only slice that makes the incident structurally
+impossible rather than merely visible.
+
+*Acceptance, test and qualification* belong to that record's own design, which
+must resolve at minimum: the schema-version question, the effect on the
+Commission digest and on archived Evidence, whether the check refuses or warns,
+and consumer neutrality -- the default must not assume `make`, Python or this
+repository's gate names.
+
+*Effort:* not estimated here. *Regression risk: high relative to the others* --
+it touches admission. It is deliberately last.
+
+=== Slice 6 -- whole-repository formatting (maintainer-scheduled, independent)
+
+*Scope:* every tracked `.py` file, `Makefile:25-28`, `.git-blame-ignore-revs`
+(new), `README.md:40-42`, `ch01_development.adoc:28-30`, `pyproject.toml:77-79`.
+
+*Content:* one formatting-only commit plus the gate switch to
+`ruff format --check .`, as analysed in <<format-scope>>.
+
+*Acceptance:* `git diff --stat` of the implementation commit shows formatting
+only; `make check` passes; `.git-blame-ignore-revs` names the commit;
+`pyproject.toml`'s "until the existing baseline is formatted" comment is
+retired; `README.md`'s now-stale description of the five-file list goes with it.
+
+*Test strategy:* the existing suite is the net -- a formatter-induced behaviour
+change would be a formatter defect, and the architecture tests that parse source
+(`tests/architecture/test_package_boundaries.py` parses the package with `ast`)
+are the sensitive ones. *Do not* let a reviewer accept this slice by reading a
+231-file diff; accept it by the mechanical property (re-running the formatter
+produces no further change) plus a green suite.
+
+*Qualification:* none beyond the gates. *Effort:* ~2 Hops plus the maintainer's
+scheduling. *Regression risk: low technically, high operationally* -- in-flight
+branches and line-number citations, both discussed above.
+
+=== Slice 7 -- one documentation home for the gate table
+
+*Scope:* a generated table in the developer guide, with `README.md`,
+`ch04_release_management.adoc`, friction entry 18 and the operator manual
+linking to it instead of enumerating.
+
+*Content:* `wfc_gates.py adoc` emits the table; a freshness check in the
+consistency test, by the pattern the `doc-catalog` check already uses. Retires
+places 5, 9, 10 and 11 of
+link:BUG-WFC-GATE-COVERAGE-DRIFT.adoc#places[the place table].
+
+*Acceptance:* exactly one document enumerates the gates; `make docs-render`
+stays green; no link is broken.
+
+*Effort:* ~6 Hops. *Regression risk: low* -- documentation only. It is listed
+last because the prose it replaces is still correct once Slices 1-4 hold.
+
+[[questions]]
+== Questions for the maintainer, each with a recommendation
+
+[[q1]]
+*Q1 (blocks Slice 1) -- Where does the manifest live?* `scripts/gates.yaml` is
+inside the WorkItem scope ceiling of `.wfc/config.yaml`; a root-level
+`gates.yaml` is not, and would require a maintainer-reserved Config change
+before any Commission could touch it. *Recommendation: `scripts/gates.yaml`,
+beside its projector.* If root placement is preferred for discoverability, the
+ceiling change must come first, as a separate maintainer act.
+
+[[q2]]
+*Q2 -- Is the Consumer Config to gain an `evidence.commands` default (Slice 5)?*
+It is the only structural fix, and it is a product schema change plus a Runtime
+promotion, not a configuration edit. *Recommendation: yes in principle, as its
+own category-B record, scheduled after Slices 1-4 have made the list single and
+checked.* Nothing in Slices 1-4 depends on the answer.
+
+[[q3]]
+*Q3 -- Is the repository to be formatted whole (Slice 6)?* *Recommendation: yes,
+as a standalone, formatting-only commit with `.git-blame-ignore-revs`, scheduled
+on a quiet tree immediately after an integration.* It is explicitly not the fix
+for this incident (<<format-scope>>), so it must not be bundled with Slice 1.
+
+[[q4]]
+*Q4 -- How far is the hosted pipeline to be aligned (Slice 3)?* Three separable
+decisions: add the `doc-catalog`/`doc-catalog-check` steps; replace the inline
+nine-document render with `make docs-render`; align the test and build steps
+with `make test`/`make build`. *Recommendation: add the catalog steps (cheap and
+it closes a required gate with no hosted execution); keep the narrower
+documentation render as a named, measured exemption until the 1061-file render
+has been timed on a hosted runner; leave the test and build steps as they are,
+because their offline-bundle wrapper is deliberate, and record that wrapper in
+the manifest.*
+
+[[q5]]
+*Q5 -- Is the one-line `release-preflight` fix pulled out of Slice 3 and done
+now?* `make release-preflight` stops at its fifth step on any fresh checkout
+(link:BUG-WFC-GATE-COVERAGE-DRIFT.adoc#second-defect[verified]).
+*Recommendation: yes -- add `$(MAKE) doc-catalog` before
+`$(MAKE) doc-catalog-check` as an immediate unblocking fix, independent of this
+design.* It is one line, it is on the release path, and it is the kind of defect
+that is found at the worst moment.
+
+[[q6]]
+*Q6 -- May `scripts/wfc_release_state.py` read the manifest?* It is
+standard-library-only today, and PyYAML is a product dependency available in the
+development environment but not a dependency this script has. *Recommendation:
+do not add an import of PyYAML and do not add a second, JSON copy of the
+manifest; load `wfc_gates.py` through the `importlib.util` pattern the script
+already uses for `wfc_release_facts.py` (`:86-87`) and let the projector be the
+only reader of the file.* A second serialized copy would recreate the drift this
+record exists to end.
+
+[[q7]]
+*Q7 -- Does the narrow Ruff lint selection belong to this work?*
+`pyproject.toml:80` selects only the `F` rules, which is the same
+hand-maintained-coverage shape as the five-file format list, on a different
+axis. *Recommendation: no change now, and no bundling.* It is named here so it
+is not rediscovered as a surprise; it deserves its own decision after Slice 6.
+
+== What this design preserves unchanged
+
+The ordered, cheapest-first, fail-fast evidence sequence and its per-gate
+diagnostic (slice O7); the 900-second per-command cap; the independence of
+`make check` from the Ruby toolchain (`Makefile:32-35`); the gate recipes
+themselves; the release gate contract `G1`-`G9` and the human release acts of
+`ch04_release_management.adoc`; the SHA-pinned, hand-reviewed workflow file;
+and WFC's consumer neutrality -- `scripts/gates.yaml` is *this repository's*
+artifact as a consumer of WFC, and nothing in the product learns about it
+until, and only if, Slice 5 adds a consumer-neutral Config default.
