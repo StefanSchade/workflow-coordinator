@@ -1,0 +1,802 @@
+= Mapping governance obligations onto existing WFC mechanisms
+:toc:
+:toclevels: 3
+
+Authority:: informative; non-authorizing. Part of
+link:README.adoc[the consumer-governance-assurance concept]; read
+link:README.adoc#labels[its label contract] first.
+Owns:: The source-verified comparison between what RQ13 asks for and what WFC
+implements: the reusable capabilities E1 to E6, the gaps G1 to G7, the carrier
+constraints K1 to K3, the extension points, and the redundancy findings R1 to
+R7. It proposes no mechanism and decides no design.
+Base:: Every `[V]` statement was read in this checkout (base `04c887de`);
+citations are `file:line` there. A citation to a refusal names the condition
+line, not the message line.
+
+Method: take each capability RQ13 names, find the shipped mechanism that would
+carry it, read that mechanism in source. *Most of RQ13 is already implemented
+by mechanisms built for other reasons, and the remainder is a record rather
+than an engine.* The one place a consumer's reach is narrower than the model
+suggests is narrow too: the *durable-artifact* mechanism can compel only a
+review phase's document, while a consumer's own evidence command can check a
+Worker's record for presence and freshness (link:#g7[G7]).
+
+[[two-paths]]
+== One distinction the rest depends on
+
+`[V]` A Commission arrives two ways, and they do not offer the same authority.
+
+* *Compiled through the Front Door.* `compile_commission`
+  (`commissioning.py:427`) compiles from a Consumer Request against a Consumer
+  Config under explicit ceilings (`commissioning.py:465`, `467`, `469`,
+  `475`). The phase topology comes from a closed template:
+  `_consumer_program_template` (`commissioning.py:299`) admits `simple@v1`,
+  `robust@v1` and `robust@v2` and refuses every other pair by name
+  (`commissioning.py:316`); `direct@v1` is *deliberately withheld from the
+  consumer compiler* (`commissioning.py:303`). This is the consumer path, and
+  the Operator Manual's quickstart uses it throughout.
+* *Hand-authored.* The files under `governance/commissions/` are written by
+  hand and admitted by the operator -- how WFC develops itself. They can
+  express phase shapes the compiler refuses to produce.
+
+`[H]` Most "a consumer can simply declare ..." claims in this area are true on
+the hand-authored path and false on the compiled one. Where they differ below,
+the compiled path governs, because that is the path a consumer has.
+
+[[inventory]]
+== The mechanisms that exist
+
+`[V]` *The Commission* is a directory of five files -- `intent.yaml`,
+`work-item.yaml`, `profile.yaml`, `policy.yaml`, `task.md`. The load-bearing
+shapes here are the `WorkItem` (`model.py:610`), the `RepositoryPolicy`
+(`model.py:631`) and the `Phase` (`model.py:665`, with `context_view` at
+`model.py:688` and `required_service_availability` at `model.py:695`).
+
+*E1 -- evidence commands.* `[V]` An `EvidenceCommand` (`model.py:625`) is an
+`argv` tuple and a `timeout_seconds`, declared by name in the policy
+(`model.py:640`; names match `[a-z][a-z0-9_-]{0,63}`, `serialization.py:363`).
+A phase names which run, in order; `operator._selected_evidence_names`
+(`operator.py:2443`) refuses a profile naming an undefined command. The
+attempt is classified by a closed five-value vocabulary -- `not_required`,
+`passed`, `failed`, `inconclusive`, `integrity_error` -- in `EvidenceOutcome`
+(`evidence.py:887`) and the pure `evidence_outcome` (`evidence.py:912`),
+reading only observed statuses, the integrity flag and the planned command
+count: "Nothing here looks at an output tail, an exit code's value, a signal
+number or a summary's text" (`evidence.py:936`). Three properties matter for
+governance and are easy to miss.
+
+* `[V]` *The argv is the consumer's, and runs against the whole checkout.* The
+  command runs with the canonical repository root as working directory and the
+  Coordinator's inherited environment (`evidence.py:35` to `36`, `611` to
+  `615`), after the Hop's trusted commit (`vertical.py:619`, then `735`), and
+  identically on the baseline before launch (`frontdoor/lifecycle.py:838` to
+  `869`). Nothing restricts what it inspects, so a check can read the tree at
+  the gated HEAD -- including whether a record exists and is current for a
+  declared path (link:#g7[G7]). The prepared-command identity pins name, argv
+  digest and timeout, not what the argv runs; `[V]` the compiler compares no
+  evidence command with any Worker scope (`commissioning.py:447` to `464`
+  reads names only), so `[H]` a consumer must keep its check scripts outside
+  every Worker scope or the Worker could weaken the check it is gated by.
+
+* `[V]` *The sequence also runs before the Run starts*, "as a mandatory
+  pre-launch baseline probe", where "a non-zero exit, an unresolvable
+  executable, a timeout, or any tree mutation ... refuses the whole Run before
+  any provider starts and names the command it came from"
+  (`ch09_consumer_quickstart/01_quickstart.adoc:788` to `799`). `[H]` A pass
+  at the end is therefore attributable to the Run rather than inherited
+  (C9 of link:semantic-deterministic-split.adoc#can[the assurable list]).
+* `[V]` *No command may run longer than 1500 s*, default 900, per command
+  (`COORDINATOR_HARD_MAX_EVIDENCE_TIMEOUT_SECONDS`, `model.py:30`; enforced at
+  `serialization.py:387`, `frontdoor/request.py:167`). `[H]` A hard
+  feasibility limit on O4: a scanner, linter or policy-as-code gate fits; a
+  full dynamic scan does not, and stays in the consumer's own pipeline,
+  outside everything this package can assure (N8).
+
+*E2 -- the context view.* `[V]` `ViewState` (`model.py:462`) is `visible`,
+`retrievable` or `hidden`, declared per path per phase (`ViewDeclaration`,
+`model.py:484`); the effective `ContextView` (`model.py:561`) is shared by the
+plan display, the pre-launch check, the boundary grant, the retrieval grant
+and the Run record, with `retrievable` roots served on demand by a sidecar
+(`RetrievableRoot`, `model.py:542`). There is no `editable` state: "write
+authority comes only from the existing grants" (`model.py:463`). A restricted
+view is refused unless the execution boundary is `bubblewrap`
+(`model.py:479`, `execution_launcher.py:781`): fail-closed, but E2 is not
+available to a consumer running without that boundary. Shipped:
+link:../../../backlog/FTR-WFC-CONTEXT-SCULPTING.adoc[FTR-WFC-CONTEXT-SCULPTING]
+records CX1 to CX4b, each ending in an independent review verdict of accept,
+merged into `main` by `47862a8f` of 2026-12-13, with no epic acceptance or
+closure recorded and live-qualification gaps open; nothing here depends on
+the difference.
+
+*E3 -- durable artifacts.* `[V]` `DurableArtifact` (`model.py:37`) is
+`required`, `optional` or `none` per phase. For `required`,
+`vertical._durable_artifact_anomalies` (`vertical.py:278`) and the closed
+anomaly vocabulary (`reducer.py:71` to `77`) make Hop acceptance conditional
+on five mechanical facts: a declared path exists, a CommitIntent exists, it
+names the artifact, the artifact was changed in the trusted commit, and it is
+a regular Git-tracked file at end HEAD. *Which phase owes it is fixed by the
+programme, not the consumer* -- link:#g7[G7].
+
+*E4 -- reviews, and the Finding ledger.* `[V]` A `ReviewDescriptor`
+(`model.py:644`) carries `purpose`, `breadth`, `authority` (`advisory` or
+`gate`, `model.py:43`), `context`, `blocking_policy`, `trigger`, `exit`, an
+explicit `finding_authority` and an optional `failed_evidence_route`. A
+`Finding` (`model.py:1028`) carries `invariant`, `blocking`, `state`, the
+introducing and changing Hop, `evidence_refs` and `disposition`;
+`FindingState` (`model.py:67`) is `open`, `resolved`, `residual` or
+`superseded`; `FindingAuthority` (`model.py:74`) is `agent`, `supervisor`,
+`gate` or `human`. In `robust@v1` and `robust@v2` both review phases are
+`authority: gate`, `context: fresh`, `blocking_policy: blocking_only`,
+`finding_authority: [resolve]`, and the only `{effect: complete}` route sits
+on `broad_review.accept` (`commissioning.py:152`, `154`, `194`, `217`). The
+catalogue's source note states that re-entering `broad_review` after a
+correction Hop is therefore "necessarily an independent fresh review, never a
+relabelled or reused focused verdict" (`robust/v1.yaml:39`), enforced by the
+closed route map.
+
+*E5 -- reassessment.* `[V]` Reopening a Finding requires new material evidence
+(`ReopenFinding`, `model.py:812`; `REOPEN_TARGET_KEYS`,
+`serialization.py:211`); `ExistingFindingDelta` (`model.py:776`) carries
+`new_material_evidence`; `supersede` with a `successor_ref` (`model.py:805`)
+expresses replacement rather than deletion, matching AP7's "history moves
+forward"; and the correction cycle, route map and escalation kinds
+(`serialization.py:216`) express "something changed upstream, look again".
+
+*E6 -- the consumer guidance file.* `[V]` Every compiled Commission binds one
+consumer-authored guidance file into the `repository_policy` slot of *every*
+phase (`commissioning.py:299` to `322`, `507`), read at a pinned commit
+(`commissioning.py:481`); a request whose scope overlaps it is refused
+(`commissioning.py:471` to `476`), so no Run can edit it. The Operator Manual
+calls it "the Worker's committed policy document, read by the Runtime at a
+pinned commit and binding inside the Run"
+(`ch09_consumer_quickstart/01_quickstart.adoc:382`). `[H]` It is the existing
+place for *standing* consumer criteria, triggers and procedures, delivered
+deterministically to the Worker and the reviewer of every Commission without
+the author restating anything. Its limits: it is prose, applied semantically;
+it leaves no record that a criterion was found applicable or not (G2); and it
+names one document per Commission request. What it adds to the analysis is
+that downward loss of *standing* obligations is not left to author discipline
+(link:#g3[G3]).
+
+*Gates (for delimitation, not reuse).* `[V]` `scripts/gates.yaml` is the
+single list of the repository's *own* deterministic gates -- ten entries from
+`lint` to `release-q1-probe`, each with a `kind` (`gate`, `prepare`, `check`,
+`probe`) and per-context `requirement`, plus an `order` for the contexts whose
+sequence is compared or projected. Its header: it "names gates and the
+contexts that run them" and "Nothing here adds, changes or strengthens a
+gate".
+
+[[adaptive]]
+== a) Risk-adaptive planning
+
+`[V]` RQ13 asks for a self-similar check process repeated at every level of
+the recursive planning model, differing in number of criteria, depth, effort
+and evidence; with size and security relevance as independent dimensions; and
+with relevance determination that limits the deeper check to applicable
+criteria, is itself traceable, and in which non-applicability must be
+justifiable "so that relevance filtering does not become silent omission"
+(`requirements-and-use-cases.adoc:945`).
+
+*E2 answers the mechanical half of RQ13's first open question.* `[V]` That
+question reads "How does a consumer-prepared check input reach the agent --
+and which part of it is loaded for which work package -- so that the full
+policy never has to enter the context (a question about use, not yet about a
+format)?" (`requirements-and-use-cases.adoc:974`). Transport and enforcement
+are implemented: a corpus of any size is declarable `retrievable` and served
+on demand per phase, or `hidden` for phases that must not see it, with the
+boundary enforcing the view rather than an instruction asking the agent to be
+disciplined. `[H]` *Which part is loaded for which work package* is not a transport
+problem: it is semantic selection, and a later architecture should restate it
+as such (R5).
+
+*Proportionality already works twice over, without a mechanism.* `[V]` The
+depth of a check is bounded by what a Commission authorizes -- `scope`,
+`authorized_actions`, `max_autonomous_hops` and the phase's evidence sequence
+are all per-Commission -- and by which of three programmes it compiles under
+(`commissioning.py:309` to `318`):
+
+* `simple@v1` -- one `implement` phase, `evidence: E`, `review: null`,
+  `durable_artifact: none`, single route `accept: {effect: complete}`
+  (`commissioning.py:233`). Deterministic gates, no review phase.
+* `robust@v1` -- the full broad/focused cycle with *ungated* Worker phases
+  (`evidence: []` on `implement` and `correct`; `commissioning.py:151`,
+  `153`).
+* `robust@v2` -- the same cycle with *gated* Worker phases (`evidence: "E"` on
+  `implement` and `correct`), a reserved `evidence_repair` self-loop and
+  `evidence_inconclusive: reconcile` (`commissioning.py:159` to `223`).
+
+`[H]` Proportionality is expressed in how work is cut, a planning act and so
+semantic by AP2 -- the main reason a *mechanism* for it is unnecessary. A small
+change need not pay for a review: `simple@v1` gives gates without one. And
+`robust@v2` suits consumer governance checks better than `robust@v1`, because
+the checks run on the Worker's own Hop, with a declared repair route. There is
+no middle rung: `direct@v1` (one Worker phase plus one gated `verification`
+phase, `direct/v1.yaml:38` to `60`) is withheld from the consumer compiler.
+
+NOTE: `[V]` The catalogue file `governance/workflow-programs/simple/v1.yaml`
+still carries a source note saying the entry "has no runtime effect" because
+the compiler recognizes "only direct@v1 and robust@v1 today". That note is
+stale -- `_consumer_program_template` admits `simple@v1` and withholds
+`direct@v1`. The drift sits in a governance catalogue file outside this
+Commission's scope: reported, not corrected.
+
+[[g1]]
+=== G1 -- obligations cannot vary with assessed relevance inside one Commission
+
+`[V]` Through the Front Door the evidence list is uniform across gated phases
+by deliberate design. `commissioning.py:447`: "The program decides WHICH
+phases are gated (``evidence: "E"`` versus ``evidence: []``); the Consumer
+Request decides WHAT the gates are, in order. Every gated phase receives the
+identical, complete list, so no Commission can give one phase a weaker gate
+than another (FTR-WFC-EVIDENCE-COMMAND-SEQUENCE, Design decision (b))."
+`commissioning.py:453` refuses a request declaring no evidence command at all,
+and the Operator Manual states it to consumers as a limitation: a Commission
+"cannot vary them per phase or per Hop"
+(`ch09_consumer_quickstart/01_quickstart.adoc:792`). `Phase.evidence` is a
+per-phase tuple (`model.py:674`), so variation is *representable in the
+model*; no shipped programme uses it, and it is unreachable by construction in
+a compiled Commission.
+
+`[H]` The *set* of evidence commands is therefore fixed before the work
+starts: nothing can add one because the Worker discovered mid-Hop that the
+change touches an authorisation path. The *effective* obligation can still
+vary, deterministically and without weakening any gate, if a declared command
+is *path-conditional* -- it passes vacuously unless a declared path differs
+from the state a record was written against (link:#g7[G7]); no generator is
+needed for that case. This concept treats the fixed set as a property to
+design around rather than a limitation to lift (D7), because per-phase
+evidence driven by an agent's own assessment would let an agent weaken its own
+gate -- what the cited design decision prevents. The honest alternative is that a change whose assessment
+needs more is a *new Commission*, reached through an escalation of kind
+`scope` or `prerequisite` (`serialization.py:216`), as for every other
+authority insufficiency.
+
+[[obligations]]
+== b) Deriving work and evidence obligations
+
+The types are O1 to O8 of link:generic-model.adoc#obligations[the generic
+model]. "Carrier" is what a *compiled* Commission can impose.
+
+[cols="1,2,4,1",options="header"]
+|===
+|# |Obligation |Carrier on the compiled path |Status
+
+|O1
+|Reference pattern conformance
+|`[V]` Task text states the pattern; a review phase checks conformance. No
+mechanism involved.
+|semantic only
+
+|O2
+|Checklist completion
+|`[H]` Presence and freshness of the checklist file by an E1 check
+(link:#g7[G7]); completion read by the reviewer under task text and E6.
+`[V]` AP13: "a checklist filled in by an LLM is not by itself a reliable
+compliance proof".
+|presence deterministic; content semantic only
+
+|O3
+|Additional explicit requirements on the work item
+|`[H]` Task text and E6 (standing ones); no work-item record survives the Run
+(G2, G3).
+|partly
+
+|O4
+|Deterministic technical checks
+|`[V]` E1 -- consumer-chosen `argv`, executed at the boundary, classified by
+the closed vocabulary, probed on the baseline before launch (C9). Bounded by
+1500 s per command.
+|*fully carried, within the time bound*
+
+|O5
+|Deeper risk analysis
+|`[H]` As O2: an E1 check can require the analysis document to exist and be
+current (G7); depth is semantic in any case.
+|presence deterministic; depth semantic only
+
+|O6
+|Independent review, author/approver separation
+|`[V]` E4 -- gate authority, fresh context, explicit `finding_authority`, the
+only completion route running through it. Structural, not procedural.
+|*fully carried*
+
+|O7
+|Documented decision
+|`[H]` As O5; the durable-artifact mechanism compels only the reviewer's own
+document (G7).
+|presence deterministic; substance semantic only
+
+|O8
+|Specialised testing, findings tracked to closure
+|`[V]` E1 plus the Finding ledger: `blocking`, four states, disposition
+restricted to `finding_authority`. Closure tracked only within the Run (G3).
+|carried within one Run
+|===
+
+`[H]` Two types are carried fully deterministically (O4, O6) and one within a
+Run (O8). For O2, O5 and O7 the *existence and currency* of the Worker's
+record is deterministic through an E1 check, with the limits stated in G7;
+their *content*, and all of O1, is semantic only. O3 is partly carried by E6
+and task text. Two gaps explain what is not carried: no durable record of the
+classification and its application (G2), and no carrier across Commissions
+(G3).
+
+[[g2]]
+=== G2 -- there is nowhere to record the classification inputs
+
+`[V]` RQ13's "assurance bookkeeping" paragraph lists what would be linked to
+work items -- "reference to the criterion and its version, relevance result,
+check result, reasoning, evidence references, open requirements, documented
+deviations, required maintainer decisions, required revalidation" -- as
+candidates for the general Level-1 bookkeeping, RQ2
+(`requirements-and-use-cases.adoc:955`). None of it exists. Neither the `Run`
+(`model.py:1159`) nor a `Hop` (`model.py:1043`) carries any assessment,
+criterion, relevance result or obligation -- and by K1 neither may. RQ2
+bookkeeping is unbuilt: the Level-1 record's `Not authorized here` line
+forbids "any data format, file layout or schema, including any `.wfc/`
+bookkeeping" (`FTR-WFC-LEVEL1-DETERMINISTIC-ORCHESTRATION-CAPABILITIES.adoc:8`).
+
+`[I]` The input resource's design consequence is that "the judgement produces
+*recorded classification inputs*; the derivation from inputs to obligations is
+deterministic and reproducible". `[H]` Without a record of the inputs there is
+nothing to derive from and nothing to re-derive against: a non-applicability
+finding cannot be reviewed (RQ13's second open question), the derivation --
+the one genuinely deterministic step in the chain -- cannot be reproduced, and
+reassessment has no baseline. The gap is therefore a *record*, not an engine,
+which is this package's single most important architectural conclusion:
+recording classification inputs needs no policy interpretation, no criteria
+evaluation, no applicability logic and no authority. It is bookkeeping in
+exactly AP3's sense.
+
+[[g3]]
+=== G3 -- per-change obligations do not survive decomposition
+
+`[V]` The Run is the unit of state and it is bounded: one Run executes one
+admitted Commission per checkout (AP1: "one Run per checkout; WFC never
+launches itself or chains Runs"). `Run.findings` (`model.py:1175`) is per-Run.
+WFC state has no cross-Run or cross-Commission carrier; the only inter-Run
+links in the model are `child_run_id` (`model.py:1176`) and
+`SuccessorProvenance` (`model.py:763`), which serve recovery and continuation,
+not obligation inheritance.
+
+`[I]` The input resource names the risk for workflow tools specifically:
+"*Evidence loss on decomposition* ...: when one change is split into
+sub-tasks, the risk assessment, accepted exceptions and review obligations may
+attach to the parent and silently not propagate to the parts, or each part
+looks low-risk in isolation while the aggregate crosses a trigger." `[V]` RQ13
+asks for the opposite property -- "Superordinate determinations and existing
+evidence are reusable while their applicability in the concrete change context
+is still considered" (`requirements-and-use-cases.adoc:948`). `[I]` The
+sharper question -- "does the assessment aggregate upward, inherit downward,
+or both?" -- is the *input resource's* fourth open question; `[V]` RQ13 does
+not pose it, its own fourth question being "Who decides that a superordinate
+change is relevant enough to require revalidation (RQ5)?"
+(`requirements-and-use-cases.adoc:982`). `[H]` The distinction matters: RQ13
+does not yet own the decomposition question, which is why this package carries
+it in explicitly (link:open-decisions-and-level1.adoc#relation[the relation
+section]).
+
+`[H]` *Assessment.* The highest-consequence gap and the clearest in shape,
+but narrower than "nothing survives". *Standing* obligations -- those that
+hold for every change in a repository -- survive decomposition through E6,
+which every Commission binds without restatement. *Per-change* obligations
+(an assessment made while planning one epic) exist only in the planning
+agent's context and whatever prose it wrote; the Commissions cut from it carry
+only their own task text and E6, and if the author forgets to restate an
+obligation, nothing notices. *Aggregate blindness*: three Commissions that
+each touch one interface look like three small changes, because nothing
+relates them.
+
+`[H]` *What a repository can do today, without a product change.* Keep the
+assessment ledger as a tracked repository file (the third carrier shape of
+K2), say in the guidance file (E6) that Commissions consult it, and add an E1
+check that fails when a declared path changed without its ledger entry
+(G7). Every later Commission in that repository then reads the same ledger,
+and the check is what notices a forgotten obligation. This is convention plus
+a consumer script: it does not cross repositories, it aggregates nothing
+upward, the ledger is edited as ordinary scoped work by whichever Commission
+has its path in scope, and nothing verifies that an entry is right. What
+remains for Level-1 bookkeeping is therefore *cross-repository inheritance,
+upward aggregation and a record that is not a convention* -- not
+"everything". Chaining Runs or sharing Finding state across
+them would break AP1 and AP8, so Level 0 is not extended for it, which is why
+this concept makes that remainder contingent on RQ2 being built for its own
+reasons rather than proposing it as a governance feature.
+
+`[H]` *Reuse and revalidation sit here too.* The *mechanics* exist (E5) and
+RQ13 is right that this needs "not a new mechanism" -- but they operate on
+Findings inside one Run, while the revalidation RQ13 describes (a superordinate
+design change invalidating an earlier check in a subordinate work package)
+crosses Commissions. E5 is real and reusable; alone it is not sufficient.
+
+[[g7]]
+=== G7 -- the durable-artifact mechanism compels only the reviewer's document
+
+`[V]` On the compiled path a consumer cannot choose which phase owes a durable
+artifact. `compile_commission` derives the required keys from the template
+(`commissioning.py:455`) and refuses any request whose `durable_artifacts`
+keys are not exactly that set (`commissioning.py:458`). In every shipped
+programme the required artifact sits only on review phases: `simple@v1` has
+`durable_artifact: none`, so a request supplying any mapping is refused
+(`commissioning.py:233`, `460`); `robust@v1` and `robust@v2` require one on
+`broad_review` and `focused_review` only (`commissioning.py:151` to `154`,
+`173` to `221`); `direct@v1` is `none` on both phases (`direct/v1.yaml:30`,
+`44`) and withheld anyway. The Operator Manual states it: `durable_artifacts`
+"names which review document belongs to which phase"
+(`ch09_consumer_quickstart/03_tutorial_program_change.adoc:157` to `158`). The
+declared paths are also that phase's *scope* (`commissioning.py:519` to `523`).
+
+`[H]` *Consequence, and its exact extent.* The durable-artifact mechanism
+(E3) can make the *reviewer* produce a document with the five attribution
+facts of C3; it cannot do so for the *assessor*. The assessment, threat
+sketch, checklist or decision record that governance cares about is a Worker
+product. That is a limit of E3. It is not a limit of what a consumer can
+impose deterministically, because E1 is a second mechanism and reaches
+further.
+
+`[H]` *The cheapest way out: a path-conditional evidence check.* A consumer
+command (E1) can require that a record exists and is current for a declared
+path. Two untested shapes: *pinned* -- the record states the tree id of the
+declared path it was written against, and the check compares it with
+`git rev-parse HEAD:<path>`; *ordered* -- the last commit touching the record
+is not older than the last commit touching the path
+(`git merge-base --is-ancestor`). Either passes vacuously when the path is
+untouched, passes on the baseline (the probe refuses the Run otherwise, C9)
+and fails at the gate until the Worker writes or updates the record. Under
+`robust@v2` it fails on the Worker's own Hop with a declared repair route;
+under `robust@v1` it bites only at the review gates, because the Worker phases
+are ungated; under `simple@v1`, where E3 compels nothing, it is the only
+deterministic requirement on a document. It varies the *effective* obligation
+with a detectable change characteristic without weakening any gate. What it
+does *not* give, and the package must keep saying:
+
+* the tree state at the gated HEAD, not the five attribution facts of C3 (no
+  CommitIntent naming, no per-Hop attribution of the file);
+* presence and currency, not that a reassessment happened: a Worker can update
+  the pin without thinking, so substance stays semantic (N3);
+* a check that is read-only (the baseline probe refuses any tree mutation), is
+  green when the Run starts -- so records for existing areas must exist first
+  -- and whose script sits outside every Worker scope (E1);
+* nothing about whether it tests the right paths: its logic is the consumer's,
+  so WFC assures that it ran and what it said (C1, C2, C9), not N5.
+
+Further ways to harden a Worker assessment, none a product change: *make the
+assessment the Commission's own deliverable*, so its absence is a failed
+Commission (cost: a separate Commission, so assessment and change become
+sequential); *point the review artifact at a governance review record*
+(legitimate, but it records the reviewer's finding about the assessment, not
+the assessment); *hand-author the Commission*, which can put
+`durable_artifact: required` on a Worker phase (not a consumer path, see
+link:#two-paths[the two paths]).
+
+NOTE: `[V]` *Escalation under a required artifact.* This concept's answer to
+"the change needs more governance than the Commission authorizes" is
+*escalate* (G1, D7). For a reviewer phase owing a required artifact that path
+is satisfiable: the missing-CommitIntent anomaly yields to `requires_human`,
+an `escalation` and `scope_changed` (`vertical.py:313`, pinned by
+`tests/unit/test_durable_artifact_semantic_stop.py`;
+link:../../../backlog/BUG-WFC-DURABLE-ARTIFACT-SEMANTIC-STOP-CONTRADICTION.adoc[the
+QW3 record] gives the status as implemented, independent acceptance
+outstanding). What remains true is that an escalating reviewer commits no
+review document, because `permitted_intent` still refuses an intent under
+those dispositions (`vertical.py:584` to `593`); whether it should is the open
+question of
+link:../../../backlog/FTR-WFC-ESCALATING-REVIEWER-ARTIFACT-COMMIT-INTENT.adoc[FTR-WFC-ESCALATING-REVIEWER-ARTIFACT-COMMIT-INTENT].
+
+[[carriers]]
+=== K1 to K3 -- what already constrains the carrier
+
+`[V]` Three existing determinations shape anything built for G2 and G3. They
+are not this package's proposals.
+
+*K1 -- the record may not live in Level-0 state.* `[V]` AP6: "Level-1 state is
+never kept in WFC's Run record, lifecycle journal, Commission inputs or
+Evidence archive". RQ2's separation clause repeats it and fixes how linking
+works instead: "It refers to Level-0 objects by identity (Commission id, Run
+id, Evidence commit) read from Level-0 outputs. A Commission's
+`authority_source` stays a human-sourced statement; a Level-1 unit id may
+appear in it only as opaque text." `[H]` So an assessment record cannot be a
+field on `Run` or `Hop`, and the link direction is fixed: the record points at
+Runs by identity; nothing points back.
+
+*K2 -- the record cannot be written from inside a Run checkout.* `[V]` RQ2's
+"Tensions to resolve before any design"
+(`requirements-and-use-cases.adoc:291` to `311`): "An untracked file inside a
+Run checkout refuses launch *[P]* (chapter 10, prerequisites). Operational
+state must therefore live outside Run checkouts"; and on commit placement,
+chapter 10 integrates by `merge --ff-only`, so "Committing bookkeeping to
+`main` while Run branches are in flight would defeat that; committing it on a
+Run branch is outside the Run's Commission scope. Who commits bookkeeping,
+where and when is an open design question, not a detail." `[H]` The most
+practical feasibility obstacle in the package: the intuitive design -- the
+Worker writes its assessment into a bookkeeping file as part of its Hop -- is
+refused from two directions at once.
+
+`[V]` The same tension list has a fourth entry naming the one shape that is
+*not* refused: a ledger "kept as a repository artifact would make its edits
+'ordinary bounded Level-0 work'", and "the current practice is that Level 1
+and the maintainer edit planning documents directly. Which is wanted for which
+class is open." `[H]` Three carrier shapes therefore survive K2: the record as a durable artifact inside one Commission's own
+scope (Variant B; does not cross Commissions); a write performed outside any
+Run by whatever Level-1 mechanism RQ2 defines (Variant D); or *a separately
+commissioned bookkeeping WorkItem whose scope is the ledger path* -- how this
+repository already maintains its own planning records, needing no new
+mechanism, sequential rather than a by-product. A design that has not chosen
+among the three has not reached feasibility.
+
+*K3 -- decomposition is its own relation and must stay one.* `[V]` AP9: "No
+fixed type hierarchy; decomposition, dependency, discovery and supersession
+are distinct relations and are not unified artificially; trees, stacks, kanban
+and timelines are views." `[H]` Consequence for L4: inheritance travels along
+the *decomposition* relation specifically. Inheriting obligations along
+dependency or supersession too, or fusing the four into one parent link for
+convenience, breaks AP9 -- and is wrong on the merits, since a dependency is
+not a scope and inheriting a protection need across one is a classification
+error.
+
+[[g5]]
+=== G5 -- `human_gates` is declared but inert
+
+`[V]` `Phase.human_gates` exists (`model.py:673`) and is parsed
+(`serialization.py:885`, `1003`). Every catalogue programme and compiler
+template declares `human_gates: []` (`commissioning.py:151`, `153`, `176`,
+`186`, `199`, `209`, `233`); no reducer or operator logic reads it;
+`tests/unit/test_a3_operating_contract.py:300` asserts it is not in the Hop
+prompt; a non-empty value round-trips (`tests/unit/test_serialization.py:124`).
+"Reserved" is therefore the accurate label rather than "vestigial".
+
+`[H]` Consequence: "a prescribed process step was performed" has no general
+carrier. What exists -- `await_human` as a route effect, `AWAITING_HUMAN`
+(`model.py:149`), `SemanticStop` (`model.py:737`) -- expresses "this Run needs
+a human decision now", not "this step is required for this class of change".
+For a human *acceptance* the honest carrier today is a gate review plus the
+maintainer's own acceptance outside the Run (D5).
+
+== c) Semantic versus deterministic responsibility
+
+Treated in full in
+link:semantic-deterministic-split.adoc[its own document], because this is
+where a wrong claim is actively harmful rather than merely unhelpful. Two
+findings belong here because they are mapping findings.
+
+[[g4]]
+=== G4 -- `evidence_refs` is unresolved free text
+
+`[V]` Every `evidence_refs` field in every result shape is validated by
+`_strings` (`serialization.py:353`) as a list whose items are strings, and
+nothing more -- no resolution, no existence check. There are fifteen such
+sites. *Thirteen are on the agent-result ingestion path*: the four Finding-delta shapes
+(`serialization.py:1588`, `1622`, `1636`, `1658`), the coverage claim
+(`1693`), the convergence assessment (`1707`), the diagnosis, strategy
+revision and strategy assessment (`1727`, `1741`, `1755`), the routing result
+(`1825`), the observation-only proposed Finding (`2105`), *and the top-level
+`evidence_refs` of the Work Result (`1862`) and the Review Verdict (`1867`)*
+-- the field every Worker and every reviewer reports. *Two are where the Coordinator reads its own record back*:
+`HopSummary` (`1973`) and `Finding` (`2070`).
+
+`[V]` The Coordinator never resolves a reference to a file, a commit, an
+evidence archive entry or anything else. Where the reducer *does* compare
+`evidence_refs` it compares strings as a set: `reducer.py:1107`, `1321`,
+`1549` append references not already present, and `reducer.py:1974` to `1989`
+computes new references against previous ones for the convergence assessment.
+Set novelty of a string is what "new material evidence" rests on mechanically.
+
+`[H]` Consequence: an `evidence_refs` entry is an agent's assertion -- a
+*pointer the Coordinator does not follow*, a human-readable audit lead and
+nothing more. Every claim phrased as "the evidence is referenced" is a claim
+about an agent's statement; the mechanically grounded claims rest on evidence
+commands (E1) and durable artifacts (E3), both of which the Coordinator
+verifies. Stating this in the product documentation is D4, and
+it is independent of RQ13.
+
+[[g6]]
+=== G6 -- nothing expires
+
+`[V]` No expiry, sunset, validity-period, risk-owner or staleness concept
+appears anywhere in the model. `FindingState.RESIDUAL` (`model.py:70`) is the
+nearest thing -- an accepted unresolved Finding -- and carries no owner and no
+date; `Finding` (`model.py:1028`) has no temporal field at all, and
+`external_work_item_ref` points outward rather than scheduling anything. A
+search of `src/workflow_coordinator/` for expiry, sunset, validity, deadline,
+staleness and risk-owner terms returns only operational handling: subprocess
+timeouts, Git read's wall-clock deadline (`git_read.py:346`), the retrieval
+sidecar's per-request deadlines (`retrieval.py:599`, `901`) and runtime
+staleness handling. None is a validity period of a governance statement.
+
+`[I]` The input resource requires an exception to be "bounded in time (sunset
+condition) or under periodic review ... and recorded in one central, findable
+place", and warns of "silent staleness". `[H]` This concept recommends leaving
+it out of WFC (D6): `[I]` deviations flow into the consumer's *existing* risk
+handling and the frame "does not run its own parallel risk or improvement
+cycle". `[H]` A sunset timer inside WFC would be that parallel cycle, and WFC
+has no standing process to fire it. What WFC could usefully contribute is the
+*re-review trigger on change* -- but that needs G2's record to know which area
+carries an exception.
+
+[[extension]]
+== d) Generic extensibility: the extension points
+
+NOTE: `[V]` AP10 forbids "any field, mechanism or extension point that no
+trial, prototype or observation asks for", and H16 lists "a generic callback,
+hook, port or other extension mechanism for consumer-specific rules" as a
+hypothesis, not a design decision. This section therefore asks a narrow
+question: *of the six extension kinds the brief names, which already have an
+attachment point?*
+
+`[H]` Four of six exist; criteria and triggers have a declaration point but
+no record of application; external systems are only partly there. In every case the attachment point is the
+Commission or its guidance file, not code. What WFC offers is not an extension
+*mechanism* but an extensible *unit of work*: the Commission is already a
+per-consumer, per-change declaration of scope, authority, evidence,
+visibility, artifacts, review and task text, plus a standing guidance file
+(E6), so a consumer extends WFC by authoring those differently rather than by
+registering anything. `[V]` That is the accepted architecture, not an accident
+(`commissioning.py:427`, under the ceilings cited in
+link:#two-paths[the two paths]). `[H]` Its limit is what no input can do:
+make the *application* of a criterion leave a record (G2).
+
+[cols="1,1,3",options="header"]
+|===
+|Extension kind |Status |Attachment point, and the one thing to know
+
+|Technical checks
+|exists
+|E1. `[H]` Any consumer scanner, policy-as-code tool or linter exiting
+non-zero within 1500 s is already a first-class WFC gate, probed on the
+baseline too.
+
+|Evidence obligations
+|exists in two forms
+|`[V]` E3: the consumer names the path, but only for the review phases the
+programme fixes. `[H]` E1: a path-conditional presence or freshness check
+reaches the Worker's record, without C3's attribution facts (G7).
+
+|Assessment procedures
+|exists
+|`[V]` Task text, E6, the per-role persona (`model.py:619`, keyed by role, not
+phase) and a reviewer's `purpose` and `breadth` (`model.py:644`). `[H]` The
+right home: a structured representation would buy nothing a procedure needs.
+
+|Policy corpus access
+|exists
+|E2. `[H]` A corpus of any size, declared per phase, enforced at the boundary.
+
+|Criteria and triggers
+|declaration exists; record of application missing
+|`[V]` E6 is the declaration point: standing criteria and triggers, in prose,
+reach every phase of every Commission. `[H]` Nothing records which criteria
+were found applicable or not, and a trigger is acted on only when the
+Commission is authored, or by a consumer check that looks at paths (G7). G1
+and G2 from the extension side.
+
+|Existing external systems
+|*partly*, not yet relied upon
+|`[V]` `mcp_services` (`McpServiceDeclaration`, `model.py:319`), a phase's
+`required_service_availability` (`model.py:695`), and plan-time refusals by
+name including `MCP_SERVICE_NOT_AUTHORIZED` (`commissioning.py:357`, `385`,
+`394`). See the status note.
+|===
+
+`[V]` *Status of the MCP point.*
+link:../../../backlog/FTR-WFC-GENERIC-EXTERNAL-MCP-SERVICE-INTEGRATION.adoc[FTR-WFC-GENERIC-EXTERNAL-MCP-SERVICE-INTEGRATION]
+records slices GM-S0 to GM-S5 and GM-L as *released on 2026-12-17*, defined
+there as "authorized to be worked on", not shipped: GM-S4a and GM-S4b are
+implemented but "await" independent review and acceptance, "nothing is
+qualified live, and nothing is promoted, integrated into `main` or released
+as a product". `[H]` Counting it as an available extension point would be the
+overstatement link:semantic-deterministic-split.adoc[the split] warns about:
+*a direction with code behind it, not a capability a consumer can rely on
+today.* `[V]` RQ13 also lists "the anticipation of a generic MCP integration"
+under `Explicitly not`.
+
+[[external]]
+=== External systems: the one place the shapes differ
+
+`[H]` An external quality system can be reached two ways, and the difference
+decides whether its result is assurance. *As a subprocess that exits non-zero*
+-- the consumer's evidence command calls the system's CLI and the result
+becomes a Coordinator-established fact (C1, C2, C9): the strong path,
+available today, bounded by 1500 s. *As an MCP service the agent queries* --
+the agent reads the result and reports it, so what reaches the record is the
+agent's account of what the service said (N1).
+
+`[V]` The model's comment on `required_service_availability` confirms the
+asymmetry is deliberate: it is "A start precondition and nothing more -- it
+never obliges the agent to call, and it is not shown to the agent"
+(`model.py:692`). AP11 points the same way for any later surface: external
+systems "keep no competing planning truth", and a writing surface "uses the
+same operations under the same authorization as the agent".
+
+`[P]` Guidance for a consumer wiring an existing quality system: *if the
+result is meant to be assurance, call it as an evidence command; if it is
+meant to inform judgement, reach it as a service.* Both are legitimate;
+conflating them is how false assurance gets built. `[H]` A documentation
+conclusion, not a mechanism.
+
+[[criteria]]
+=== Criteria and triggers: the gap's smallest shape
+
+`[H]` What is missing is not a hook for evaluating criteria, nor a place to
+declare them (E6). It is a *place to write down two things*: the classification inputs the semantic
+actor determined, with the reasoning, including for areas found *not*
+applicable; and the obligations that follow, with a reference to the criterion
+and its version. `[V]` RQ13 already lists almost exactly this among candidates
+for the *general* Level-1 bookkeeping of RQ2.
+
+`[H]` Three properties keep it from becoming the forbidden engine -- *it
+records rather than evaluates*, *it grants nothing* (AP4; `[V]` RQ13's own
+conflict check confirms assurance bookkeeping "documents checks and creates no
+authority"), and *it is not governance-shaped*. They are prospective
+requirements L1 to L3 in
+link:open-decisions-and-level1.adoc#level1[the Level-1 requirements];
+link:open-decisions-and-level1.adoc#uncertainties[U3 and U6] name what would
+refute the third; K1 to K3 fix where such a record may live and how it may
+link.
+
+`[H]` *A governance phase role is not needed and should not be added.* `[V]`
+`WorkflowRole` is a closed two-value vocabulary, `worker` and
+`independent_reviewer` (`model.py:178`, whose docstring adds that "role names
+grant no authority"), and `[H]` the governance roles of
+link:generic-model.adoc#roles[the generic model] map onto those two plus the
+maintainer without remainder, so a third would add a name, not a capability.
+The full list of mechanisms this concept does not propose is
+link:open-decisions-and-level1.adoc#level1[the non-requirements].
+
+[[redundant]]
+== Redundancy findings: what should not be built
+
+The brief asks explicitly where an idea is unsupported, redundant with an
+existing capability, or counterproductive. This is the package's single home
+for that question;
+link:alternatives-and-slices.adoc#rejected[the rejected variants] cite these
+rather than restating them.
+
+*R1 -- a governance-specific state model or compliance engine:
+counterproductive and already forbidden.* `[V]` RQ13 states "no parallel,
+competing project-state model for governance" and lists "A policy engine of
+its own" under `Explicitly not`. `[H]` All eight obligation types were
+examined and none needs structure a general work-item record could not carry;
+G1 to G3 and G7 are about *where state lives* and *who owes a document*, not
+about governance-shaped state.
+
+*R2 -- a second gate registry for governance checks: redundant and actively
+harmful.* `[V]` `scripts/gates.yaml` is by construction the single list of
+deterministic gates, and `tests/architecture/test_gate_coverage.py` compares
+it with every place that restates it. A governance gate list would be a second
+source of the same truth -- the defect
+link:../../../backlog/BUG-WFC-GATE-COVERAGE-DRIFT.adoc[BUG-WFC-GATE-COVERAGE-DRIFT]
+records. Consumer checks belong in a Commission's `evidence_commands`.
+
+*R3 -- a confidentiality/integrity/availability model in the product:
+unsupported and contrary to AP13.* `[I]` The input resource presents it as one
+possible catalogue for one dimension. `[H]` Encoding it would fix a consumer's
+criteria as a product fixture and mean nothing for architecture conformance,
+open-source policy or operability.
+
+*R4 -- a mandatory relevance-assessment Hop: counterproductive.* `[V]` The
+brief itself: "A trivial change must not necessarily need an extra Hop ...
+relevance is determined within the planning activity that happens anyway";
+AP3: no deterministic capability "is a mandatory step of a workflow". `[I]`
+The form-bureaucracy pitfall predicts the outcome.
+
+*R5 -- re-posing RQ13's first open question unchanged: redundant.* Its
+transport half is answered by E2; the remainder is semantic selection (see
+link:#adaptive[a)]).
+
+*R6 -- a generic "check requirement" shape as a consumer-facing surface
+(H16): premature, and risky in a specific way.* `[H]` As an internal analysis
+model it is useful and this package uses it; as a consumer-facing surface it
+is the "metamodel as user interface" pitfall `[I]`, and AP10 forbids an
+extension point "that no trial, prototype or observation asks for". `[V]`
+H16's own strongest objection agrees: "a generic check shape tempts a policy
+engine by degrees".
+
+*R7 -- treating an LLM-filled checklist as evidence: unsupported, and the most
+dangerous single idea in the area.* `[V]` AP13 and RQ13 both state it
+verbatim, and the requirements document lists the reliability of relevance
+determination as an open *research* question
+(`requirements-and-use-cases.adoc:1048`) -- the last of seven that "need
+investigation, not a design decision" and span several requirement areas, not
+RQ13's own list. `[H]` Counting O2 as assurance builds checklist theatre into the product, and
+a presence check (G7) makes a present checklist easy to mistake for a sound
+one.
