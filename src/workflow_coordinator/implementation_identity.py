@@ -15,6 +15,32 @@ RESOURCE_DIGESTS = {
 }
 
 
+# The fields of an identity record that authorize anything: the version, the
+# implementation tree digest and the reviewed resource digests. ``source_commit``
+# is provenance only -- where the bytes came from, not which bytes they are --
+# so a checkout whose HEAD moved but whose package bytes did not is the same
+# authorized implementation.
+AUTHORIZATION_IDENTITY_FIELDS = ('version', 'implementation_tree_sha256', 'resources')
+
+
+def same_authorized_implementation(recorded: object, current: object) -> bool:
+    """Whether two identity records name the same authorized implementation.
+
+    The one comparison used wherever an identity is compared for authorization
+    or recovery (launch re-verification, ``wfc resume`` and its preview). Pure:
+    it reads only the fields in ``AUTHORIZATION_IDENTITY_FIELDS`` and ignores
+    every other key, ``source_commit`` included, so records written before and
+    after this separation compare alike. Fails closed: anything that is not a
+    mapping, or lacks one of the fields on either side, is not the same.
+    """
+    if not isinstance(recorded, dict) or not isinstance(current, dict):
+        return False
+    return all(
+        field in recorded and field in current and recorded[field] == current[field]
+        for field in AUTHORIZATION_IDENTITY_FIELDS
+    )
+
+
 def _files(root: Path) -> list[Path]:
     return sorted(p for p in root.rglob('*') if p.is_file() and '__pycache__' not in p.parts and p.suffix not in ('.pyc', '.pyo'))
 
