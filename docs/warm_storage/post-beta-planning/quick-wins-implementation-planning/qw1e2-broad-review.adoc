@@ -1,0 +1,294 @@
+= QW1 E2 (`WI-QW1-E2-001`): broad review
+:toc:
+:toclevels: 2
+
+This record belongs to `WI-QW1-E2-001` -- element E2 of
+link:qw1-resource-preflight.adoc[QW1], the effective read view per phase in
+`wfc plan` and `wfc run` -- and to the package in this directory. Independent
+broad-review passes are added newest first and carry their own status. The
+review is informative; the Findings it opens are authoritative, acceptance and
+closure are the maintainer's. E1 (`required_inputs`) and E3 (refusing an inert
+`git_read`) are not part of this Commission and are not reviewed here.
+
+[[broad-review-qw1e2-001-h003]]
+== Independent broad review (`wfc-qw1e2-001` H003): accept
+
+WorkItem:: `WI-QW1-E2-001` (QW1, element E2), Commission `wfc-qw1e2-001`.
+Run / Hop:: `RUN-e97cfcd80fc245a2b8c6570718699711` / `H003` (`broad_review`,
+independent reviewer, gate authority, blocking-only threshold).
+Candidate:: base `16247e9d`, reviewed as the whole E2 candidate (both
+implementation Hops, not only the H002 evidence repair): five changed leaves --
+`src/workflow_coordinator/frontdoor/plan.py`,
+`tests/unit/test_effective_read_view_rendering.py` (new),
+`docs/operator_manual/ch03_running/01_preparation.adoc`,
+`docs/release_notes/release_notes.adoc`,
+`docs/backlog/FTR-WFC-CROSS-REPOSITORY-READ-ACCESS.adoc`.
+Verdict:: *accept.* No blocking Finding. Every acceptance criterion was
+reproduced against the adapter and boundary source, not against the handoff.
+Six non-blocking observations are recorded; none needs an action before
+acceptance.
+Coordinator evidence:: `lint`, `format-check`, `docs-render` and `test` passed
+(exit 0). Those are the trusted results.
+Agent-side execution in this Hop:: repository search, reading, and targeted
+`pytest`/`ruff check` runs. `git` is unusable in this session -- the checkout's
+`.git` is a worktree pointer whose gitdir lies outside the sandbox read
+allowlist (`cat .git` -> `Permission denied`), so no diff, log or
+`git status` was available and the changed-leaf set above was established from
+file modification times against the checkout baseline (see
+<<scope>>). Nothing was written outside the one artifact path in scope.
+
+=== What the change is
+
+One renderer and four small helpers in `frontdoor/plan.py`
+(`render_effective_read_view_lines`, `_checkout_exposure`, `_resource_reach`,
+`_context_view_state`, `EFFECTIVE_READ_VIEW_HEADER`, `plan.py:655-775`), hung
+into the existing `render_boundary_lines` behind `compiled is not None`
+(`:649-652`). That one function is what both surfaces already call:
+`render_commission_preview_lines` for `wfc plan`/`wfc request`
+(`plan.py:574`) and `lifecycle._authorize` for the `wfc run` authorization
+ritual (`lifecycle.py:478`). There is no second renderer and no copy, so plan
+and run cannot disagree -- the structurally strongest part of the change.
+
+The renderer takes `(envelope, compiled)` and nothing else. It reads no path:
+the only inputs are `envelope.configuration` (boundary, `phase_bindings`,
+`development_environment`, `git_read`, `git_read_active`) and the compiled
+profile text already held in `compiled.texts`. No `allowRead` entry, grant,
+refusal, mount or boundary behaviour is touched; no other source file changed.
+
+=== Acceptance criteria, each reproduced
+
+*1 -- the block exists per executing phase and matches the real configuration
+in both boundary modes.* The loop is over `configuration.phase_bindings`
+sorted (`plan.py:739`), the same key set `render_effective_execution_lines`
+treats as the executing phases. Each claim stated as fact was traced to its
+source:
+
+[cols="2,3",options="header"]
+|===
+|Rendered claim |Checked at
+
+|`bubblewrap`: private staged view, read-only except this phase's write
+grants, `.git` empty in it
+|`execution_boundary.build_argv:1688` (`--ro-bind <repo> <repo>`),
+`:1736-1740` (`.git` masked by an empty read-only file or a
+`--tmpfs` + `--remount-ro`), `:1714-1734` (staged/filtered layers),
+`:1758-1759` (resources).
+
+|Claude's file tools are confined to the checkout in *both* modes
+|`claude_adapter.py:469` (`--restricted`, unconditional in `argv`) and
+`:627` (`blockReadsOutsideWorkingDirectories: True`, unconditional in
+`_settings`); the launch baseline pins both for `claude_cli/direct` and
+`claude_cli/bubblewrap`.
+
+|`direct`, Codex: *not guaranteed*
+|`codex_adapter.py:149` (`direct` -> `workspace-write`) and the absence of any
+resource read-translation in its launch path (`:670-725` passes resources only
+as environment through `compose_environment`).
+
+|Resource `shell only` (`direct`, Claude)
+|`claude_adapter.py:615` -- resources join `sandbox.filesystem.allowRead`,
+while `:627` keeps the file tools at the working directory. The split the
+block states is exactly the split the settings make.
+
+|Resource `view-bound` (`bubblewrap`)
+|`execution_boundary.build_argv:1758-1759`, read-only at the resource's own
+path; with Claude the file-tool confinement above still applies, which the
+line says.
+
+|`git_read`: `active` / `declared but inert under direct`
+|`RunExecutionConfiguration.git_read_active`, the same predicate
+`render_git_read_lines` uses.
+
+|`context_view`: `declared, refused under direct (it needs bubblewrap)`
+|`model.py:1793-1796` -- *any* non-empty declaration under a non-`bubblewrap`
+boundary raises `CONTEXT_VIEW_REQUIRES_BUBBLEWRAP`. The block says "refused"
+even for a view that hides nothing, which is what the code does.
+|===
+
+Parametrized over both modes x both adapters by
+`test_a_commission_declaring_nothing_gets_exactly_one_three_line_block_per_phase`
+and `test_declared_mechanisms_under_direct` /
+`..._under_bubblewrap_with_claude`. The expected strings are written out
+literally in the test file and never imported from `plan.py`, so a changed
+claim is a visible diff in the test -- the right choice for a text surface
+whose wording is the product.
+
+*2 -- every claim is verified or labelled "not guaranteed".* The two unsettled
+places are labelled and tested as such: Codex under `direct` (checkout
+exposure and resource reach) and whether a provider's own file tools *list* an
+untracked or Git-ignored path.
+`test_untracked_and_ignored_paths_are_never_claimed_visible` asserts the
+negative form directly -- the line must not contain `visible to`, `can see` or
+`readable`. That is the test that answers the task's "never claim visibility
+you did not verify".
+
+On the task's open question I reproduced the decision independently and reach
+the same split:
+
+* *Verified:* WFC's own view does not hide such a path in either mode. Under
+  `bubblewrap` the whole working tree is one `--ro-bind` (`:1688`) and the
+  only repository-root omission is `.git` (`_root_skip:1122-1124` returns
+  `{'.git'}` for the repository and nothing for any other directory); the
+  staged and filtered layers omit only write-grant targets and the paths a
+  `context_view` hides. Under `direct` there is no view at all. Nothing in
+  `execution_boundary.py` consults Git status, which
+  `test_the_boundary_never_consults_git_status` pins by name
+  (`gitignore`, `check-ignore`, `ls-files`, `untracked`,
+  `status --porcelain`).
+* *Not settled:* the `[M]` observation that a `bubblewrap` Hop could not see
+  `build/wfc/inputs/` is not explained by any of that, nor by `allowRead`
+  (the checkout is allowed in both modes) nor by
+  `blockReadsOutsideWorkingDirectories` (the path is inside the checkout).
+  The line therefore reads "not guaranteed", and the open point, with a
+  recommended one-Hop qualification per mode and adapter, is recorded at
+  `FTR-WFC-CROSS-REPOSITORY-READ-ACCESS.adoc#open-point-staged-input-visibility`.
+
+This is the correct disposition of the one place where the Run observation and
+the source disagree: it states what the source settles, names what it does
+not, and widens nothing to make the observation fit.
+
+*3 -- `wfc plan` differs from today only by the new block.* Verified three
+ways, two of them independent of the candidate's own test:
+
+. The six tests the task names as pinning the plan output
+  (`test_frontdoor_init_plan`, `test_launch_golden_baseline`,
+  `test_context_view`, `test_context_view_dispatch_frame`,
+  `test_wfc_self_development`, `test_boundary_is_config_only`) are *unchanged*
+  -- all six carry the checkout baseline mtime, and none mentions the header,
+  `checkout root:` or the untracked line. No assertion was weakened, relaxed
+  or deleted anywhere; the candidate adds assertions only.
+. `test_wfc_plan_differs_from_today_only_by_the_block` drives the real CLI
+  twice and asserts that the plan minus the contiguous block is byte-identical
+  to the plan with the renderer stubbed out, that the block sits after the
+  boundary lines and immediately before `effective execution by phase`, and
+  that it is exactly `1 + 3 x 4` lines for `robust@v1`.
+. `test_a_caller_without_a_commission_gets_the_boundary_lines_unchanged`
+  pins that `render_boundary_lines(envelope)` without a Commission is
+  completely unchanged, which is what keeps the new block out of any caller
+  that has no compiled profile.
+
+The exact form for a Commission declaring none of the mechanisms is stated in
+the test (`_undeclared_block`) and reproduced in the Operator Manual: the
+header plus, per phase, the checkout line, the untracked/Git-ignored line and
+`no development resource, Git read capability or view restriction declared for
+this phase`.
+`test_no_mechanism_key_is_named_when_none_is_declared` additionally pins that
+none of `git_read`, `context_view`, `mcp_services` or
+`development_environment` is named when nothing is declared -- the property the
+existing display tests depend on.
+
+*4 -- no existing behaviour, refusal or grant changed.* `plan.py` is the only
+source file changed. The renderer is pure: no `Path` use, no I/O, no mutation.
+`test_the_block_reads_nothing_and_changes_no_envelope` pins idempotence, the
+unchanged envelope text/digest and compiled texts, and -- usefully -- that the
+function signature carries no `repository` parameter, so it *cannot* read the
+checkout. `tests/architecture/test_product_invariants.py` and
+`tests/unit/test_codex_native_sandbox.py` pass agent-side; the H002 repair
+(moving the literal `workspace-write` out of `plan.py`) is the right fix for
+that guard: it changed only the candidate's own new test string and left the
+printed meaning intact ("no confinement claim for Codex under `direct`").
+
+*5 -- pinned tests and docs consistent.* The three documentation leaves are
+consistent with the rendered text, line for line. `01_preparation.adoc`
+gains the `[[effective-read-view]]` section with the literal three-line block,
+a "Statement / Verified in / Limit" table, and -- the point the task asked for
+-- the conceded gap at the old `:933` is *reframed rather than deleted*: "whether
+the provider's tool policy lets the agent *execute* the declared commands
+remains established only by real development flows, not by visibility" now
+sits as the explicit limit next to what the view *is* verified to do. The
+boundary-lines section points forward to it (`:761`). The release-notes entry
+is one entry, states "output only", "not integrated in `main`", "independent
+acceptance is outstanding", and names the open point. `ch07_diagnostics/
+02_failure_modes.adoc` was correctly *not* touched: it pins none of the changed
+output.
+
+[[scope]]
+=== Scope and authority
+
+Exactly five leaves differ from the checkout baseline
+(`find src tests docs examples -newermt`), all five inside the file-exact
+scope. No skill text, no fixture (`tests/fixtures/launch_baseline/golden.json`
+is *read* by two new tests, not modified), no second source module, no
+`_open.adoc`. The mandatory pre-scan was re-run independently here: searching
+`tests/`, `docs/`, `examples/` and `src/workflow_coordinator/agent_skill/` for
+the plan's own strings and for importers of `frontdoor.plan` turns up nine
+further test modules that drive the plan path
+(`test_quickstart_commands`, `test_api_access`, `test_frontdoor_emit_request`,
+`test_mcp_service_declaration`, `test_agent_skill_content`,
+`test_context_view_lifecycle`, `test_development_environment`,
+`test_retrieval_integration`, `test_git_read_integration`); none pins the
+changed region and none needed an edit, so there was nothing to escalate.
+
+=== Agent-side test results, and why they are not evidence
+
+`ruff check src tests`: clean. The new file: 26 passed. The six pinned test
+modules and the nine further plan-path modules: every failure in this session
+is the same sandbox artifact and none touches plan output. This checkout's
+`TMPDIR` is `/tmp/s`, so `tmp_path` repositories live *under* `/tmp`, which
+collides with the boundary's own private `/tmp` tmpfs -- the failures are
+`overlapping destinations: /tmp/s/pytest/.../repo/...`,
+`development resource destination overlaps another mount`,
+`provider channel destination overlaps another mount`, and every one of them is
+raised inside `execution_boundary.validate`, in `bubblewrap`-parametrized cases
+only. The prior Hop reported the same picture. The Coordinator's `test` run is
+the trusted result and it passed.
+
+=== Non-blocking observations
+
+. *The adapter branch is written as "not Claude" rather than "is Codex".*
+  `_checkout_exposure` and `_resource_reach` fall through to wording that names
+  Codex explicitly (`plan.py:683-684`, `:699`). `frontdoor/config.py:63`
+  restricts adapters to a closed set of two and refuses anything else by name
+  (`:312`), so the wording is exhaustive today; a third adapter would be
+  described as Codex's sandbox until someone noticed. A `== CODEX_CLI` branch
+  with a neutral fallback would survive that. Cosmetic today.
+. *The untracked/Git-ignored line is Run-wide but printed per phase.* The
+  boundary is one value for the whole Run, so a four-phase plan repeats that
+  line verbatim four times. It follows the task's "state it in the block" with
+  a per-phase block, so this is specification-conformant; a single Run-wide
+  line would be shorter. The maintainer may prefer the repetition, since each
+  phase's block is then self-contained.
+. *The compiled profile is parsed twice per plan.*
+  `workflow_profile_from_yaml` runs in `_declares_context_view` (`:629`) and
+  again in `render_effective_read_view_lines` (`:737`). Pure CPU over a string
+  already in memory, no state and no new failure mode; worth a one-line hoist
+  only if that function grows a third caller.
+. *What criterion 3's own test proves is slightly narrower than its
+  docstring.* It compares against the same build with the renderer stubbed out,
+  which is byte-identity against "this build minus the block", not against the
+  pre-change build. The pre-change guarantee rests on observation 3's first
+  leg -- the six unmodified pinned test modules -- which does hold. Naming that
+  in the docstring would keep a later reader from over-reading the test.
+. *The block names the checkout root without printing its path.* No absolute
+  host path is printed anywhere in the plan preview body, so this is consistent
+  and avoids a home-directory path in announced output; QW1's criterion 5
+  ("each readable root with its reachability class") is satisfied by naming the
+  root and its exposure. Recorded because a reader of the criterion might
+  expect the path.
+. *`ch09_consumer_quickstart/02_first_run_example.adoc` now under-describes the
+  plan by one block.* It is outside this WorkItem's scope and nothing in it
+  became false -- its captured output is already declared to predate the
+  boundary lines, and "the boundary lines ... *before* `effective execution by
+  phase`" remains true with the block between them -- so it was correctly not a
+  scope escalation. Recommend folding the block into the next tutorial
+  refresh, where the captured output is regenerated anyway.
+
+=== Simplicity and maintainability
+
+Proportionate and, for a display surface, close to the minimum: about 115
+lines of source for a block that has no state, no I/O, no new dependency and
+no new failure mode, reached through the one renderer both surfaces already
+shared. The same objective could not be met with materially less mechanism --
+the per-mechanism renderers that already exist (`render_git_read_lines`,
+`render_development_environment_lines`) are keyed by mechanism, not by phase,
+and the task's deliverable is the per-phase read view. The resulting partial
+overlap in what `git_read` and resources are mentioned twice is therefore
+inherent in the requested output, not an avoidable duplication, and the
+duplicated text is derived from the same predicates
+(`git_read_active`, `applies_to`) rather than re-derived. No safeguard,
+abstraction or persisted state was added anywhere.
+
+=== Findings
+
+None. No blocking Finding is opened and no earlier Finding of this Run is
+disposed (this Run carries no authoritative Finding state).

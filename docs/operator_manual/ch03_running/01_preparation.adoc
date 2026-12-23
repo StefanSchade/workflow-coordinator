@@ -762,6 +762,9 @@ execution boundary (one value for the whole Run; set only in the Consumer Config
   inert under direct: git_read is declared in this Config but needs bubblewrap, so it does nothing (agents run git themselves)
 ----
 
+The boundary lines are followed by the effective read view of each executing
+phase (<<effective-read-view>>).
+
 *When `direct` is sensible.* Chiefly to debug a Hop independently of the view,
 or as a deliberately chosen setting for a justified special case that the
 maintainer records. It is not the lighter way to run: it removes the
@@ -1002,6 +1005,97 @@ Run's `development-resources.json` (names, classes, resolved paths, identity
 facts, check outcomes; never a value), which `wfc archive` keeps and the
 audit projects without any path.
 
+[[effective-read-view]]
+*The effective read view.* A declared resource is not necessarily reachable by
+every tool of a Hop, and a task that names an input the Hop cannot read is
+only found out after a billed Hop. `wfc plan`, `wfc request` and the `wfc run`
+authorization therefore print, right after the boundary lines and before
+`effective execution by phase`, one block per executing phase of what that
+phase can read at the checkout. It is shown only: it is built from values the
+Run already holds -- the boundary mode and adapter of the phase, the declared
+resources, the `git_read` activation and the Commission's `context_view` -- it
+reads nothing from the file system, and it adds no grant, `allowRead` entry or
+refusal and changes no boundary behaviour. A phase for which the Commission
+declares none of the mechanisms gets exactly these three lines (here under
+`bubblewrap` with the Claude adapter; the checkout line is the one that
+differs per mode and adapter):
+
+[source,text]
+----
+effective read view by phase (what each executing phase can read at the checkout; shown only -- it adds no grant, widens no read and changes no boundary behaviour):
+  implement: checkout root: private staged view built by WFC -- read-only except this phase's write grants, `.git` empty in it; the Claude file tools are confined to the checkout as well
+  implement: untracked and Git-ignored paths in the checkout (for example build/wfc/inputs/): not hidden by WFC's view, which binds the whole working tree but `.git` and any path a view restriction hides; whether the provider's own file tools list them: not guaranteed
+  implement: no development resource, Git read capability or view restriction declared for this phase
+----
+
+A declared mechanism replaces the third line with one line each: every
+declared development resource with its reachability class, the `git_read`
+activation (`active`, or `declared but inert under direct`) and the
+`context_view` state (a restricted view and the paths it does not show, or
+`declared, refused under direct`; the `context_view` lines that follow state
+the effective view at the current checkout, exceptions included).
+
+What each statement rests on, and what it does not claim:
+
+[cols="2,3,3",options="header"]
+|===
+|Statement |Verified in |Limit
+
+|`direct`, Claude: the file tools are confined to the checkout
+|`--restricted` and `permissions.blockReadsOutsideWorkingDirectories` in the
+generated launch (`claude_adapter.py`); the launch baseline pins both in both
+modes.
+|The provider's own tools only; nothing is said about any tool the provider
+adds or changes.
+
+|`direct`, Codex: not guaranteed
+|The launch passes `--sandbox workspace-write`; Codex's own sandbox decides.
+|WFC builds no view and verifies nothing of what Codex can read.
+
+|`bubblewrap`: a private staged view
+|`execution_boundary.build_argv` binds the whole checkout read-only, masks
+`.git` with an empty read-only directory, and shows write grants through
+staged or bound paths and a restricted `context_view` by omitting the paths it
+does not show.
+|The view is rebuilt for every dispatch; what a Hop sees is the checkout at
+that moment.
+
+|Resource, `shell only` (`direct`, Claude)
+|The generated settings allow reading each declared resource for the Claude
+sandbox; the file tools stay confined to the checkout.
+|Under `direct` Codex gets no such translation: _not guaranteed_.
+
+|Resource, `view-bound` (`bubblewrap`)
+|The view binds each resource read-only at its own path.
+|With the Claude adapter the file tools still stop at the checkout, so the
+resource is reached by the shell. Whether the provider lets a Hop _execute_ a
+declared command is not established by visibility, only by real development
+flows.
+
+|`git_read`
+|`RunExecutionConfiguration.git_read_active`: declared for the phase and
+`bubblewrap`.
+|Under `direct` a declaration does nothing: it is displayed and not refused.
+
+|Untracked and Git-ignored paths
+|Nothing in `execution_boundary.py` consults Git status: `bubblewrap` binds
+the whole working tree but `.git` and the paths a `context_view` does not
+show; `direct` builds no view. A path under `build/wfc/inputs/` is therefore
+not hidden *by WFC* in either mode.
+|*Not guaranteed to be listed by the provider's own file tools.* A recent Run
+observed that a `bubblewrap` Hop could not see `build/wfc/inputs/`; the
+source does not explain it. Under `bubblewrap` a symlink in the checkout
+resolves only to what the view binds, so a link to a target outside the
+checkout is not a way to stage an input. The open point is recorded in
+link:{operator-docs}/backlog/FTR-WFC-CROSS-REPOSITORY-READ-ACCESS.adoc[`FTR-WFC-CROSS-REPOSITORY-READ-ACCESS`].
+|===
+
+The block gives no guarantee about provider-internal tools and checks
+nothing itself: declared resources are checked by the preflight above, and
+nothing checks that an input staged under the checkout is present. A task
+that depends on an input outside the checkout cannot rely on the Hop reading
+it: embed the excerpts the Hop needs in the task text.
+
 *The consumer's obligations*, which WFC cannot see:
 
 * every `agent_only` variable is a pure location or an output switch (see
@@ -1031,9 +1125,10 @@ readability and writes are the provider's and the operator's. Claude's
 generated settings allow reading each declared resource, a resource under
 the home directory included, and add nothing writable. This is the reduced
 direct-mode translation. Codex
-under `direct` gets no such translation. Whether the provider's tool policy
-lets the agent *execute* the declared commands is established only by real
-development flows, not by visibility.
+under `direct` gets no such translation. What each phase can read is shown,
+with its limits, by <<effective-read-view>>. Whether the provider's tool
+policy lets the agent *execute* the declared commands remains established
+only by real development flows, not by visibility.
 
 [[prevent-ignored-state]]
 ==== Preventing agent-written ignored state (consumer level)

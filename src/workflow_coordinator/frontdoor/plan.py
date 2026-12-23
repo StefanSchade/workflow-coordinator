@@ -38,6 +38,14 @@ carries none and prints no such line. The Commission's
 read back from the compiled profile here, so a flag-built preview carries
 none of it either.
 
+After the boundary lines, ``render_effective_read_view_lines`` shows per
+executing phase what the phase can read at the checkout (QW1 element E2): how
+the checkout is exposed under the Run's boundary, each declared development
+resource with its reachability class, the ``git_read`` activation and the
+``context_view`` state. It is built from the envelope and the compiled
+profile alone, is output only, and states as fact only what the adapters and
+the boundary verifiably do; the rest is labelled "not guaranteed".
+
 The Consumer Config's optional ``mcp_services`` declaration (GM-S4a of
 FTR-WFC-GENERIC-EXTERNAL-MCP-SERVICE-INTEGRATION) is shown per phase by
 ``render_mcp_service_lines`` with the credential by reference only. It is a
@@ -630,11 +638,145 @@ def render_boundary_lines(envelope: ExecutionEnvelope, compiled: CompiledCommiss
     ``mcp_services`` (Consumer Config) and, when ``compiled`` is given and a
     phase of its profile declares one, the Commission's ``context_view``,
     which is not silent but refused by name by its own lines
-    (``render_context_view_lines``). Nothing here changes what the
+    (``render_context_view_lines``). When ``compiled`` is given the effective
+    read view of every executing phase follows
+    (``render_effective_read_view_lines``). Nothing here changes what the
     mode resolves to or the envelope bytes: the source is carried beside the
     envelope, never in it. Shared by ``wfc plan``/``wfc request`` and the
     ``wfc run`` authorization ritual, so the operator reads the same text in
     both, before the authorization gesture."""
+
+    lines = _boundary_mode_lines(envelope, compiled)
+    if compiled is not None:
+        lines.extend(render_effective_read_view_lines(envelope, compiled))
+    return lines
+
+
+# The adapter whose file tools WFC verifiably confines to the checkout in
+# both boundary modes (``claude_adapter.py``: ``--restricted`` in ``argv``
+# and ``permissions.blockReadsOutsideWorkingDirectories: True`` in
+# ``_settings``, neither conditional on the mode).
+_CLAUDE_ADAPTER = "claude_cli"
+
+EFFECTIVE_READ_VIEW_HEADER = (
+    "effective read view by phase (what each executing phase can read at the checkout; shown only -- it "
+    "adds no grant, widens no read and changes no boundary behaviour):"
+)
+
+
+def _checkout_exposure(mode: str, adapter: str) -> str:
+    """How one phase's checkout is exposed: from ``execution_boundary.build_argv``
+    (bubblewrap: the checkout bound read-only, ``.git`` masked by an empty
+    read-only directory or file, write grants as staged or bound paths) and from
+    the adapters (the Claude file tools are confined to the working directory
+    in both modes; Codex runs its own native sandbox under ``direct``, named
+    only in ``codex_adapter.py``)."""
+    if mode == BUBBLEWRAP:
+        exposure = ("private staged view built by WFC -- read-only except this phase's write grants, "
+                    "`.git` empty in it")
+        if adapter == _CLAUDE_ADAPTER:
+            exposure += "; the Claude file tools are confined to the checkout as well"
+        return exposure
+    if adapter == _CLAUDE_ADAPTER:
+        return ("direct, no WFC view -- the provider's own file tools are confined to the checkout "
+                "(Claude `--restricted`, `blockReadsOutsideWorkingDirectories`)")
+    return ("direct, no WFC view -- what the provider can read is decided by its own sandbox "
+            "(Codex's native sandbox), not verified by WFC: not guaranteed")
+
+
+def _resource_reach(mode: str, adapter: str) -> str:
+    """The reachability class of a declared development resource. Under
+    ``bubblewrap`` the view binds it read-only at its own path
+    (``build_argv``: ``readable_resource_paths``); the Claude file tools still
+    stop at the checkout. Under ``direct`` Claude's generated settings allow
+    reading it for the shell only; Codex gets no such translation
+    (``01_preparation.adoc``, development resources)."""
+    if mode == BUBBLEWRAP:
+        note = "; the Claude file tools still stop at the checkout" if adapter == _CLAUDE_ADAPTER else ""
+        return f"view-bound (bound read-only at its own path in the view{note})"
+    if adapter == _CLAUDE_ADAPTER:
+        return "shell only (the Claude file tools are confined to the checkout)"
+    return "not guaranteed (WFC builds no view and Codex gets no resource translation under direct)"
+
+
+def _context_view_state(mode: str, declarations: tuple[ViewDeclaration, ...]) -> str:
+    if mode != BUBBLEWRAP:
+        return "declared, refused under direct (it needs bubblewrap)"
+    hidden = [item for item in declarations if item.state in (ViewState.HIDDEN, ViewState.RETRIEVABLE)]
+    if not hidden:
+        return "declared, hides nothing"
+    exceptions = [item for item in declarations if item.state is ViewState.VISIBLE]
+    text = "restricted view -- not shown in it: " + ", ".join(
+        f"{_shown_declaration(item)} [{item.state.value}]" for item in hidden)
+    if exceptions:
+        text += "; visible exceptions: " + ", ".join(_shown_declaration(item) for item in exceptions)
+    return text + " (the context_view lines state the effective view at this checkout)"
+
+
+def render_effective_read_view_lines(envelope: ExecutionEnvelope, compiled: CompiledCommission) -> list[str]:
+    """One block per executing phase of what the phase can read at the checkout,
+    from values the Run already holds -- the boundary mode and adapter of the
+    envelope, the declared development resources, the ``git_read`` activation
+    and the Commission's ``context_view`` -- and nothing read from the file
+    system. Output only: no grant, ``allowRead`` entry or boundary behaviour
+    depends on it.
+
+    What is verified is stated as fact; what the source does not settle is
+    labelled "not guaranteed". Untracked and Git-ignored paths (for example the
+    staged ``build/wfc/inputs/``) are not hidden by WFC's own view in either
+    mode -- ``bubblewrap`` binds the whole working tree but ``.git`` and the
+    ``context_view`` paths, and nothing consults Git status -- but whether the
+    provider's own file tools list them is a provider property the source does
+    not settle, so it is not guaranteed. A phase with no development resource,
+    ``git_read`` or ``context_view`` gets exactly three lines, and none of them
+    names a mechanism key."""
+
+    configuration = envelope.configuration
+    mode = configuration.boundary
+    declaration = configuration.development_environment
+    profile = workflow_profile_from_yaml(compiled.texts[compiled.paths["profile"]])
+    lines = [EFFECTIVE_READ_VIEW_HEADER]
+    for phase in sorted(configuration.phase_bindings):
+        adapter = configuration.phase_bindings[phase].adapter
+        lines.append(f"  {phase}: checkout root: {_checkout_exposure(mode, adapter)}")
+        if mode == BUBBLEWRAP:
+            hiding = ("not hidden by WFC's view, which binds the whole working tree but `.git` and any path "
+                      "a view restriction hides")
+        else:
+            hiding = "not hidden by WFC, which builds no view"
+        lines.append(
+            f"  {phase}: untracked and Git-ignored paths in the checkout (for example build/wfc/inputs/): "
+            f"{hiding}; whether the provider's own file tools list them: not guaranteed"
+        )
+        resources = declaration.resources if declaration is not None and declaration.applies_to(phase) else ()
+        git_read_named = configuration.git_read is not None and configuration.git_read.applies_to(phase)
+        profile_phase = profile.phases.get(phase)
+        view = profile_phase.context_view if profile_phase is not None else ()
+        if not (resources or git_read_named or view):
+            # No key name here: a Commission declaring none of the mechanisms
+            # shows none of their names (tests pin that for git_read and
+            # context_view).
+            lines.append(f"  {phase}: no development resource, Git read capability or view restriction declared "
+                         "for this phase")
+            continue
+        for item in resources:
+            lines.append(
+                f"  {phase}: development resource {item.name} ({item.resource_class.value}, read-only): "
+                f"{_resource_reach(mode, adapter)}"
+            )
+        if git_read_named:
+            if configuration.git_read_active(phase):
+                lines.append(f"  {phase}: git_read: active (tools: {', '.join(git_read.TOOLS)})")
+            else:
+                lines.append(
+                    f"  {phase}: git_read: declared but inert under {mode} (agents run git themselves)")
+        if view:
+            lines.append(f"  {phase}: context_view: {_context_view_state(mode, view)}")
+    return lines
+
+
+def _boundary_mode_lines(envelope: ExecutionEnvelope, compiled: CompiledCommission | None) -> list[str]:
+    """The mode, its source and the capabilities that are inert under ``direct``."""
 
     configuration = envelope.configuration
     mode = configuration.boundary
