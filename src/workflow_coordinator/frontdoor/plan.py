@@ -669,7 +669,8 @@ def _checkout_exposure(mode: str, adapter: str) -> str:
     (bubblewrap: the checkout bound read-only, ``.git`` masked by an empty
     read-only directory or file, write grants as staged or bound paths) and from
     the adapters (the Claude file tools are confined to the working directory
-    in both modes; Codex runs ``workspace-write`` under ``direct``)."""
+    in both modes; Codex runs its own native sandbox under ``direct``, named
+    only in ``codex_adapter.py``)."""
     if mode == BUBBLEWRAP:
         exposure = ("private staged view built by WFC -- read-only except this phase's write grants, "
                     "`.git` empty in it")
@@ -680,7 +681,7 @@ def _checkout_exposure(mode: str, adapter: str) -> str:
         return ("direct, no WFC view -- the provider's own file tools are confined to the checkout "
                 "(Claude `--restricted`, `blockReadsOutsideWorkingDirectories`)")
     return ("direct, no WFC view -- what the provider can read is decided by its own sandbox "
-            "(Codex `workspace-write`), not verified by WFC: not guaranteed")
+            "(Codex's native sandbox), not verified by WFC: not guaranteed")
 
 
 def _resource_reach(mode: str, adapter: str) -> str:

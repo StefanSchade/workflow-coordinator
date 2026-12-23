@@ -60,7 +60,7 @@ DIRECT_CLAUDE = (
 )
 DIRECT_CODEX = (
     "direct, no WFC view -- what the provider can read is decided by its own sandbox "
-    "(Codex `workspace-write`), not verified by WFC: not guaranteed"
+    "(Codex's native sandbox), not verified by WFC: not guaranteed"
 )
 CHECKOUT = {
     ("bubblewrap", "claude_cli"): BUBBLEWRAP_CLAUDE, ("bubblewrap", "codex_cli"): BUBBLEWRAP_CODEX,
