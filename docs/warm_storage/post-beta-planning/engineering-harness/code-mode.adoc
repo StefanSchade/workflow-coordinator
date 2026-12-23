@@ -1,0 +1,196 @@
+= Code Mode for the engineering harness, in particular as a server-side capability
+
+Authority:: informative; non-authorizing. It changes nothing in
+link:../knowledge-service/code-mode-extension.adoc[the Knowledge Service's
+Code Mode document], which owns Code Mode for that service, and authorizes no
+runtime, sandbox or experiment.
+Owns:: Whether and where a "compose several tool calls into one program"
+capability helps an *engineering* harness; the three places such a program
+could run; what WFC would have to provide and what it must never provide; how
+the threat model differs when the data is source code; the cheaper measure;
+and the triggers that would reopen the question. Markers as in
+link:README.adoc#markers[the package README].
+
+[[pattern]]
+== The pattern, and the one number that justifies it
+
+*[X]* The pattern as this package understands it, in the terms the Knowledge
+Service document uses: instead of calling tools one by one and receiving every
+intermediate result into its context, the model writes a short program against
+an API exposing the tools; the program runs server-side in an isolated
+environment with no general network access, reaching the tools only through
+host-provided bindings; only the final output returns to the model (*[V]* that
+description is recorded at
+link:../knowledge-service/code-mode-extension.adoc[Code Mode], "Purpose and
+pattern", itself labelled unverified there). *Probe:* the originating
+description -- the Commission names Cloudflare's server-side Code Mode -- has
+not been read by this package and is needed by no conclusion below.
+
+*[A]* The pattern's whole economic case is: *a result that crosses into the
+model's context costs context; a result that does not, does not.* Code Mode is
+therefore worth exactly as much as the intermediate results it keeps out, and
+nothing at all where those results never entered. That single observation
+decides most of this document.
+
+[[three-places]]
+== Three places the program could run
+
+[cols="2,4,2",options="header"]
+|===
+|Place |Assessment |Verdict
+
+|*Inside the Hop's view* -- the agent writes a script and runs it with `Bash`
+against the declared toolchain, writing intermediates into the work area and
+reading back only what it wants.
+|*[A]* This *already exists and needs nothing*: `Bash` is in the fixed tool
+set (*[V]* `claude_adapter.py:96`), Codex has shell access by construction
+(*[V]* `codex_adapter.py:580-587`), a toolchain and an `agent_only` output
+location are declarable (*[V]* link:tool-baseline.adoc#cdx[CDX facts]), and
+the host's `/usr` is in the view anyway. An agent that wants to run twelve
+queries and return one table can do so today, in one shell command, with no
+intermediate result entering its context beyond what it chooses to print.
+|*Redundant.* A proposal to build a Code Mode runtime for in-view tools
+duplicates a capability the product already ships.
+
+|*On the WFC host side* -- WFC accepts a program from the agent and runs it
+outside the view with WFC's own rights.
+|*[A]* This would have WFC execute agent-written code outside the boundary
+whose purpose is to contain agent-written code.
+|*Excluded* as a category error, not a trade-off. No further analysis is
+warranted and none is given.
+
+|*On the tool server, behind the bridge* -- the server offers one further
+operation taking a program and returning its result.
+|*[A]* The only place where the pattern adds anything, because it is the only
+place where each individual tool result *must* cross into the model's context
+to be used at all (*[V]* the bridge forwards name and arguments and returns a
+bounded text answer; it does not interpret, rewrite, summarize or cache --
+`mcp_bridge.py` module docstring).
+|*The real question*, treated below.
+|===
+
+[[wfc-side]]
+== What WFC would have to provide: nothing
+
+*[V]* The generic integration settled this deliberately and in advance: a
+service's code-execution tool "is one more tool in the service's surface,
+filtered, bounded and logged like any other; the bridge neither parses nor
+executes the code it carries as an argument"
+(link:../generic-mcp-integration/generic-mcp-integration.adoc[planning
+document], "Shape"); its table of needs records `run_program` as covered
+generically with no specific logic required; and the Knowledge Service's
+document derives the same from its side (*[V]*
+link:../knowledge-service/code-mode-extension.adoc[Code Mode], "Independence
+of the generic WFC bridge").
+
+*[A]* Three consequences specific to an engineering harness:
+
+* The program text is *an argument of one ordinary tool call*. The call log's
+  argument digest covers it with no new mechanism, and a reviewer can
+  correlate WFC's outer call line with the server's inner execution record by
+  digest or by the optional correlation identifier -- already designed.
+* The server's wall-clock limit per execution must stay *below* the bridge's
+  per-call timeout, default 30 s and hard maximum 120 s (*[V]*
+  `mcp_bridge.py:201-202`, `model.py:272-273`). A program that indexes a large
+  tree will not fit -- a real constraint on what such an operation may
+  attempt, not a reason to raise the limit.
+* The 32,000-character answer cap applies to a program's result like any other
+  answer (*[V]* `mcp_bridge.py:194`), which is also the discipline that makes
+  the pattern useful: a program returning everything has saved nothing.
+
+*[R]* EH-R11: no WFC-side work for Code Mode is proposed and none should be
+accepted. A proposal asking WFC to understand a program, a program API or an
+execution runtime is refused by this requirement.
+
+[[threat]]
+== Why source code is a harder case than a document corpus
+
+*[A]* The Knowledge Service's invariants CM-1 to CM-10 were written for a
+corpus of documents (*[V]*
+link:../knowledge-service/code-mode-extension.adoc[Code Mode], "Security
+invariants"). They transfer, but three things get worse when the data is the
+consumer's own source tree, and a later design must not assume the earlier
+analysis covers them:
+
+* *The data is the thing being protected.* A document corpus is usually
+  licensed material whose loss is a licensing problem; a private source tree
+  is the consumer's intellectual property and may hold credentials, keys and
+  customer data in test fixtures. Exfiltration (CM-3, no network) stops being
+  a secondary concern and becomes *the* concern, and such a server is a far
+  more attractive target than one over books.
+* *The program is written by a model that has just read the source,* which may
+  itself contain text crafted to steer it -- including, uniquely here, text
+  committed by an earlier Hop of the same Run. The "program written as if by
+  an adversary" assumption is not a worst case here; it is the normal case.
+* *The server holds a copy of, or a path to, the whole tree,* including paths
+  a phase's `context_view` hides. This is
+  link:capability-landscape.adoc#requirements[EH-R9] sharpened: a program
+  surface lets a program *enumerate* what the server can see, not merely query
+  it. A view-consistency rule that is advisable for a query surface is
+  mandatory for a program surface.
+
+*[A]* None of this makes server-side Code Mode wrong. It makes it a capability
+whose adversarial qualification must be done for *this* data class, on the
+instance that will hold it, before it is offered -- which is the standard the
+Knowledge Service document already sets for itself, and a strong argument for
+not treating the two as one decision.
+
+[[cheaper]]
+== The cheaper measure that covers most of the benefit
+
+*[A]* The input names the right unit -- "the answer to an engineering question
+rather than an unfiltered sequence of tool responses" -- and *that unit needs
+no program runtime*. It needs operations whose parameters do the filtering the
+program would have done: `references(symbol, exclude=[...], group_by=module)`
+instead of a program that drops hits in tests; `callers(symbol, depth=2,
+project=modules)` instead of a program that walks two levels and returns
+distinct modules; `affected_tests(paths)`; `diagnostics(paths, severity)`.
+
+*[A]* This is not a watered-down Code Mode but the same insight one layer
+earlier, with four advantages: no sandbox, mediator or adversarial
+qualification; schema-bounded answers that can be budgeted (*[R]* EH-R4); one
+frozen-surface entry per operation with a known context cost; and it is what a
+*question-shaped* surface means anyway
+(link:capability-landscape.adoc#f3-shape[F3]). Its limit is real and should be
+stated: a question nobody anticipated needs a program, and a parameter list
+long enough to anticipate everything becomes its own schema cost.
+
+[[maintainer-points]]
+== The related points of the input, answered
+
+* *"Contextual tool selection"* -- *[A]* it exists. Both the retrieval
+  capability and a bridged service are declared *per phase* (*[V]*
+  `model.py:348-353`; `resource_plan.py:1174-1176`), so review and
+  implementation phases can hold different surfaces. The open part is not a
+  mechanism but the *practice* of deciding which phase needs which question,
+  which is a Commission-authoring matter.
+* *"Compact typed outputs"* -- *[A]* covered by EH-R1 and EH-R4; the measure
+  is measured context cost, not an impression of compactness.
+* *"Controlled execution"* -- *[A]* on the WFC side it exists and is bounded
+  (frozen surface, per-call timeout, answer cap, call log before answer, stable
+  error classes; *[V]* `mcp_bridge.py:193-208`). On the service side it is the
+  service's burden and not WFC work.
+* *"The existing generic MCP experiments may offer relevant evidence"* --
+  *[V]* they do, and it is the most useful number in this package: about 350
+  to 420 reported tokens per registered tool
+  (link:tool-baseline.adoc#surface-cost[EX-7]). It argues *for* small
+  question-shaped surfaces and *against* protocol-shaped ones, and it is why a
+  Code Mode operation -- one tool -- is attractive in surface terms even while
+  unattractive in security terms.
+
+[[when]]
+== When server-side Code Mode would become the right answer
+
+*[A]* Stated as triggers so the deferral is reviewable rather than permanent:
+
+. A question-shaped server exists and is in use, and its call logs show
+  *repeated multi-call patterns* its parameters cannot express.
+. The measured context cost of those patterns is a significant share of a
+  Hop's input, not a rounding error.
+. The server's owner is willing to carry an adversarial qualification for a
+  source-code data class on the instance that will hold it.
+. The view-consistency rule (EH-R9) is decided and implemented, because a
+  program surface cannot be offered without it.
+
+Until all four hold: *parameterized operations, no program runtime, and no WFC
+work of any kind.*

@@ -1,0 +1,427 @@
+= The capability landscape: tool families, candidate tools, connection routes
+
+Authority:: informative; non-authorizing. No tool named here is selected and
+no integration is approved.
+Owns:: The six tool families, the engineering question each answers, the
+candidate established tools with the probe that would settle each, the route
+by which each could reach a Hop or Level 1, the benefit per role, and the
+prospective requirements a later design must meet. Markers as in
+link:README.adoc#markers[the package README]; its basis is
+link:tool-baseline.adoc[the verified baseline].
+
+[[frame]]
+== Frame
+
+*[A]* Two baseline facts reorder the question. Delivering a program into a
+Hop needs no new mechanism -- the `development_environment` declaration does
+it in both boundary modes and the host's `/usr` is in the view anyway -- so a
+proposal whose content is a new delivery mechanism is redundant. And what a
+tool *returns* decides whether it helps: a tool that prints a thousand
+diagnostic lines into a transcript has moved the mechanical work, not removed
+it. The families below are therefore classified by answer shape and
+determinism, not by vendor.
+
+[[routes]]
+== The four connection routes
+
+[cols="1,2,4",options="header"]
+|===
+|Route |What it is |What it costs and controls
+
+|*R-CDX*
+|The tool runs *inside the view* as a declared `toolchain` program with a
+`PATH` entry and an `agent_only` output location; the agent invokes it with
+`Bash`.
+|Both boundary modes. *No per-tool context cost*: nothing is registered with
+the model. But: output is an untrusted observation, unbounded by WFC; the
+tool's incidental writes are the agent's problem (*[V]* the ignored-state cost
+class of link:../quick-wins-implementation-planning/qw2-workspace-diagnostics.adoc[QW2]);
+no call log, no WFC bound, no provenance.
+
+|*R-MCP*
+|The tool runs *outside the view* as an HTTP MCP server on the operator's
+host, declared under `mcp_services`, reached as `mcp__<service>__<tool>`.
+|*Bubblewrap only* (*[V]* `model.py:439-450`). Needs an HTTP endpoint and a
+bearer token. Buys the frozen allow-list, WFC answer and time bounds, stable
+error classes and the call log written before each answer. Pays of the order
+of 350 to 420 tokens per tool in every Hop that holds it (*[V]*
+link:tool-baseline.adoc#surface-cost[EX-7]).
+
+|*R-WFC*
+|WFC builds a further sidecar answering over the Hop base.
+|The only route giving reproducible answers with provenance and no host
+prerequisite -- and the only one that makes WFC own a language tool, which
+the Commission rules out for anything language-specific.
+
+|*R-L1*
+|The Level-1 session uses the tool on the host, outside any Hop.
+|No WFC involvement; the generic integration already states this for external
+services. Costs nothing, controls nothing; right where the consumer of the
+answer is the orchestrating agent.
+|===
+
+*[A]* R-MCP is not a better R-CDX. R-CDX buys reach at zero context cost and
+zero control; R-MCP buys control and a bounded answer at a cost charged
+whether or not the tool is used. The choice is per family, and for several
+families it is R-CDX.
+
+[[f1]]
+== F1 Code navigation and reference search
+
+Question:: Where is this symbol defined? Which places reference it *as that
+symbol*? What are the symbols of this module? (Gaps
+link:tool-baseline.adoc#gap[G1, G2].)
+
+*[H]* Candidates, none verifiable from this repository:
+
+[cols="2,3,3",options="header"]
+|===
+|Candidate |Understood to provide |Probe
+
+|Universal Ctags
+|A definition index over many languages, as a tag file or JSON; no reference
+search and no symbol resolution.
+|`ctags --version`, `--list-languages`, and a run over this repository: JSON
+output? how long? which languages in the host build?
+
+|tree-sitter grammars with their CLI, or `ast-grep`
+|Structural pattern search over a parse tree per language; approximates
+references syntactically without resolving them.
+|One structural query for calls of a named function; compare precision and
+recall against `Grep` on the same name.
+
+|A static index in the SCIP or LSIF family (for example `scip-python`,
+`scip-typescript`)
+|Resolved definitions and references computed once over a tree, so the answer
+is *a function of a commit*.
+|Does an indexer exist for the languages in question; what does a build cost
+over this repository; is there a CLI that answers queries from the index
+without a server?
+
+|A language server
+|Resolved definitions and references over the *live* files. See <<f3>>.
+|See <<f3>>.
+|===
+
+Route:: *[A]* R-CDX for the index builders -- a tag or SCIP index is a file
+the agent builds into its work area and queries with the same tool. R-MCP only
+if a question-shaped server is introduced for F3 anyway.
+Benefit:: *[A]* Implementation moderate: `Grep` plus reading already answers
+G1 in a small, well-named tree, and the saving grows with size and name
+reuse. *Review high*, and this is the strongest single argument in the
+landscape: the repository's own conventions *oblige* a reviewer to "pay
+particular attention to producer/consumer handoffs", to ask what each side
+assumes about "identity, shape, ordering and ownership" and to test "across
+the seam" (*[V]* `docs/developer_guide/ch03_engineering_conventions.adoc:25-29`).
+Establishing both sides of a seam *is* a reference query. Functional planning
+little; technical planning moderate, through F2.
+
+[[f2]]
+== F2 Call hierarchies and dependency analysis
+
+Question:: Who calls this, transitively? What does it call? Which module
+depends on which, and does a change cross an architectural boundary? (Gaps
+link:tool-baseline.adoc#gap[G3, G5].)
+
+*[V]* Part of this exists here already, in the right place: package-boundary
+and relocatability guards computed from the import graph with `ast`
+(`tests/architecture/test_package_boundaries.py:1-32`). *[A]* A guard test is
+the correct home for a *rule*; it is not an answer to a *question*, and an
+agent cannot ask it what a change would break.
+
+*[H]* Candidates: an import-contract checker (`import-linter`), an
+import-graph extractor (`pydeps`), the language's own reporter (`go mod
+graph`, `cargo tree`, `jdeps`, `madge`), or a call hierarchy from a language
+server or SCIP index. *Probe:* for the one stack that matters first, whether
+any produces a machine-readable graph in seconds over this repository, and
+whether a language server's call hierarchy is complete enough to answer "who
+calls this" without false negatives from dynamic dispatch.
+
+Route:: *[A]* R-CDX for graph extractors; R-MCP only inside a question-shaped
+server.
+Benefit:: *[A]* Implementation moderate; review high (same argument as F1);
+*technical planning high* -- "what depends on this seam" is the first
+question a consolidation or refactoring concept asks, and is today answered by
+reading; functional planning little.
+Counter-indication:: *[A]* A transitive call hierarchy is sound only where
+calls resolve statically. Presented as "the callers", an incomplete graph is
+worse than `Grep`, which claims nothing. *[R]* EH-R5 requires the tool to
+state its method and blind spots in the answer, not only in its documentation.
+
+[[f3]]
+== F3 The Language Server Protocol
+
+*[X]* LSP is an open protocol, published by Microsoft, by which an editor
+asks a language-specific server about a document; implementations exist for
+most mainstream languages. No current WFC source says anything about it; the
+only mention anywhere under `docs/` is an incidental line of archived
+provenance, that a provider's bare mode skips its own LSP
+(link:../../../cold_storage/backlog/0.1.0b4/git-read-mcp-sidecar/exploration-dossier.adoc[Git
+read exploration dossier], line 546 -- cold storage, cited as provenance, not
+as current guidance). *Probe for every protocol detail below:* read the
+specification of the version a candidate server implements. No conclusion of
+this package rests on an unprobed detail.
+
+[[f3-shape]]
+=== Wrapping LSP method-for-method is the wrong design
+
+*[H]*, with a probe: LSP requests are *positional* -- `textDocument/definition`
+and its relatives take a document URI and a zero-based line and character
+offset, because the client is an editor and therefore has a cursor.
+
+*[A]* An agent has no cursor. To ask "where is `compose_environment`
+defined", a positional client must first find an occurrence and its exact
+column -- the very navigation being sought -- costing a `Grep` and a `Read`
+before the call. A protocol-shaped surface would therefore cost two or three
+model turns per answer instead of one, present concepts (URIs, zero-based
+positions, capability negotiation) that carry no engineering meaning, and
+spend the per-tool budget of link:tool-baseline.adoc#surface-cost[EX-7] on
+twenty or more tools of which an agent uses four.
+
+*[A]* The useful shape is the opposite: a small set of *question-shaped*
+operations -- `definition(symbol)`, `references(symbol)`,
+`callers(symbol, depth)`, `symbols(query)`, `type_at(path, line)` --
+implemented *over* a language server by an adapter that owns the position
+arithmetic. Whether such an adapter exists off the shelf is the single most
+decision-relevant external fact in this package (*[H]*; probe
+link:experimental-qualification.adoc#ex-eh-1[EX-EH-1]). If it does, the work
+is configuration; if not, writing one is a small program whose *ownership* is
+a real question (<<ownership>>).
+
+[[f3-determinism]]
+=== The determinism difference
+
+*[V]* `wfc_git` and `wfc_retrieval` answer *at the Hop base*, never from the
+worktree or the index. *[A]* A language server answers about the worktree,
+which the same Hop is editing. Three consequences, none a defect:
+
+. The answer is not reproducible from the Run record; two identical questions
+  in one Hop may legitimately differ. That is what a developer wants and what
+  evidence must never be.
+. It therefore belongs to the class of anything the agent runs under CDX: an
+  *untrusted observation* (*[V]* the release-notes statement cited in
+  link:tool-baseline.adoc#cdx[the baseline]). *[R]* EH-R5.
+. A *static index* sits on the other side of that line: computed over a tree,
+  it could be computed over the Hop base and carry the commit in its
+  provenance -- reproducible, but stale with respect to the agent's own
+  edits.
+
+*[A]* Hence a finding in its own right: *review wants the base, implementation
+wants the worktree, and no single tool serves both well.* A design that
+notices this gives each phase the right one through the existing per-phase
+declaration, at no extra cost.
+
+[[f4]]
+== F4 Structured diagnostics
+
+Question:: What exactly did the check complain about, where, with which rule,
+in a form I can act on without re-running it? (Gap
+link:tool-baseline.adoc#gap[G7].)
+
+*[A]* The cheapest real improvement in the landscape, in two halves with
+different owners.
+
+*The agent's own checks inside the Hop* are already possible: under CDX the
+agent runs the project's linter, type checker or test runner and chooses the
+output format. What is missing is the *practice* of asking for a machine
+format and writing it into the work area rather than the transcript -- a
+documentation and declaration matter, not a mechanism. *[H]* Most established
+checkers offer such a format; *probe*: for the first consumer's actual
+toolchain, which formats the pinned versions support
+(link:experimental-qualification.adoc#ex-eh-5[EX-EH-5]).
+
+*The Coordinator's own evidence commands* give a failed observation a 16 KB
+untrusted text tail and nothing else (*[V]*
+link:tool-baseline.adoc#evidence[evidence facts]). *[A]* A correction Hop
+therefore reads a truncated tail of a run it cannot see. The proportionate
+improvement is *not* to parse tool output in the Coordinator -- which would
+make WFC tool-aware and give diagnostic text a standing it must never have --
+but to let the evidence declaration name a *bounded artifact path* the command
+writes and the Coordinator carries forward with the same untrusted standing as
+the tail. *[R]* EH-R6.
+
+*[X]* SARIF is the one cross-stack diagnostic interchange format with a
+published standard (OASIS); using it would keep such an artifact
+stack-agnostic. *Probe:* the current standard version and whether the first
+consumer's tools emit it. Nothing here depends on the answer, which only
+chooses a format.
+
+Benefit:: *[A]* Implementation high and immediate -- a correction Hop that
+can read the actual findings does not re-run the gate to guess them. Review
+moderate. Planning none.
+
+[[f5]]
+== F5 Debugging and targeted runtime analysis
+
+Question:: Why does this fail at run time? Which tests cover these lines?
+Which tests does this change affect? (Gap
+link:tool-baseline.adoc#gap[G6].)
+
+*[A]* The capability largely exists and the friction is elsewhere. A Hop can
+already run the suite, a profiler and a coverage run under CDX. What has cost
+Runs is the *incidental writes* such tools make: the largest measured stop
+class in both forensic cases is agent-written Git-ignored state inside
+writable repository grants (*[V]*
+link:../quick-wins-implementation-planning/qw2-workspace-diagnostics.adoc[QW2],
+the recomputed table). *[R]* EH-R7: a harness that adds tools without fixing
+their output locations makes the largest existing cost class larger.
+
+*[A]* *Interactive debugging is not recommended*, and this is where the
+input's list should be trimmed. A breakpoint session is stateful and
+turn-expensive: each step is a model turn carrying a stack frame, and the
+agent must hold the session's state across them. Nearly every question a
+debugger answers for an agent -- what was this value, which branch was taken,
+why did this assertion fail -- is answered more cheaply and more reproducibly
+by a failing test with targeted output, which is the artifact the engineering
+conventions want anyway. *[X]* The stack-agnostic analogue of LSP for
+debuggers is the Debug Adapter Protocol; probe only if the option is to be
+kept open.
+
+*[H]* *Affected-test selection is the sub-family worth probing.* Candidates: a
+coverage run with per-test contexts yielding a line-to-test map; a
+test-impact plugin selecting by changed files; or `--collect-only` plus the F1
+index. *Probe:* whether a per-test coverage map can be produced in one
+gate-length run and queried for a changed path set.
+
+Benefit:: *[A]* Implementation moderate, concentrated in large suites; review
+moderate -- "is this seam tested on both sides" is answerable from a coverage
+map; planning none.
+
+[[f6]]
+== F6 Deterministic repository exploration
+
+Question:: What is in this repository, at this commit, with provenance?
+
+*[A]* link:tool-baseline.adoc#deterministic-exploration[The baseline] shows
+history, committed text and document structure well served by `wfc_git`,
+`wfc_retrieval` and the document catalog, each with provenance or an explicit
+non-authoritative label. Adding "deterministic repository exploration" as a
+new family is therefore *redundant as stated*. The one genuine gap is a
+deterministic projection of *code structure at the Hop base*.
+
+Route:: *[A]* R-WFC is the only route that would make such a projection a
+first-class answer with provenance -- and it is the route this package does
+*not* recommend first: it would make WFC own a language-specific indexer
+against stack-agnosticism and the standing restraint; the per-language
+indexers are exactly the established tools the Commission wants used rather
+than rebuilt; and no observation yet shows the fresher worktree answer
+insufficient. *[R]* EH-R8: if such a projection is ever built in WFC, it
+computes nothing itself -- it runs a declared external indexer over the Hop
+base and serves its output.
+Benefit:: *[A]* Review high, because a reviewer reasons about the base;
+implementation low, because the base is stale by construction; planning
+moderate.
+
+[[ownership]]
+== Whose software is the adapter?
+
+*[A]* Three families need a small program that does not exist here and may not
+exist off the shelf: a question-shaped facade over a language server, a
+per-test coverage query, a structural index query. The Commission forbids WFC
+building its own IDE or analysis tools, rightly; but a 300-line adapter over
+an established tool is not an analysis tool, and pretending the question does
+not arise would leave the concept unimplementable. Four options, decided by
+nobody (decision link:README.adoc#decisions[EH-D5]):
+
+. *The consumer writes it* -- fits AP13 (consumer conventions and tools are
+  inputs, not product fixtures) and keeps WFC stack-agnostic; for the
+  self-development consumer that means the maintainer's own repository.
+. *A separate small product beside WFC,* as the Knowledge Service is: own
+  repository, own qualification, reached through the same shared integration
+  contract. Highest architectural fidelity, highest fixed cost.
+. *An established third party, configured only* -- cheapest if one exists
+  (EX-EH-1), with the usual third-party trust question sharpened by its
+  repository-wide read access.
+. *WFC ships it as test or tooling code.* Precedent exists -- the reference
+  MCP server "is test code; it is never shipped as a service" (*[V]*
+  link:../generic-mcp-integration/generic-mcp-integration.adoc[the planning
+  document], reference server) -- and it is probably the wrong home for
+  anything an operator runs in earnest.
+
+[[requirements]]
+== Prospective requirements
+
+*[R]* Each is a requirement a later design would have to meet, decided by
+nobody, stated so that a later proposal can be checked against something.
+
+[cols="1,5",options="header"]
+|===
+|ID |Requirement
+
+|EH-R1
+|*Question-shaped, not protocol-shaped.* A tool answers an engineering
+question in one call; no positional protocol, capability negotiation or
+session state reaches the model.
+
+|EH-R2
+|*Presence never obliges use.* No Coordinator text asks an agent to use a
+tool, and no rule derives a stop, refusal or outcome from whether or how often
+it was used -- the existing no-steering rule and the existing separation of
+required availability from required use, applied unchanged (*[V]* CS-MD-4 and
+GM-R15 as recorded in
+link:../generic-mcp-integration/generic-mcp-integration.adoc[the planning
+document]).
+
+|EH-R3
+|*Stack-agnostic by declaration.* No WFC code, schema, prompt text or reason
+code names a language, tool, file extension or framework; what a declared
+toolchain or service contains stays unknown to WFC, as today.
+
+|EH-R4
+|*The surface pays for itself, measured.* A surface is declared with a budget
+-- few tools, short descriptions, small schemas -- and its actual context cost
+is measured against a no-tool baseline before the capability is accepted. The
+EX-7 figures and the bridge's own bounds are the starting point, not the
+budget.
+
+|EH-R5
+|*Answers state their standing.* A worktree-reading answer is an untrusted
+observation: never Evidence, never digested, never routed on. A base-reading
+answer carries its commit. A tool whose method is incomplete says so in the
+answer.
+
+|EH-R6
+|*A richer diagnostic keeps the standing of the tail it extends* -- bounded
+and explicitly untrusted, exactly as the present 16 KB tail is.
+
+|EH-R7
+|*Tool output goes to the work area* through an `agent_only` location, never
+inside a writable repository grant.
+
+|EH-R8
+|*WFC computes nothing about a language.* If WFC ever serves a structural
+answer, it serves a declared external tool's output.
+
+|EH-R9
+|*View consistency.* A capability that reads repository content must not
+answer about paths the phase's context view hides. WFC already enforces this
+for one capability by refusing at plan time when `git_read` is active and a
+path is declared `hidden` (*[V]* reason code
+`hidden_path_readable_through_git_read`, `model.py:480`, `:1803-1807`). An
+engineering tool server that indexes the tree reintroduces exactly that leak;
+the generic integration's statement that the refusal "has no counterpart" for
+an external service holds only because a knowledge service holds no repository
+content.
+
+|EH-R10
+|*No Level-1 engineering-tool capability inside WFC* (<<level1>>).
+|===
+
+[[level1]]
+== What of this belongs to Level 1
+
+*[A]* Level 1 needs F1, F2 and F6 for its own reading of the product -- it
+plans against the same tree -- and needs none of them *through WFC*: a host
+session runs any of these tools directly, the generic integration already
+states that a Level-1 session uses its own client with WFC not involved, and
+the Level-1 record's placement hypothesis puts capabilities that hold Level-1
+state outside the trusted Runtime (*[V]*
+link:../../../backlog/FTR-WFC-LEVEL1-DETERMINISTIC-ORCHESTRATION-CAPABILITIES.adoc[Level-1
+record], H6). That record's "not authorized" list already excludes an
+anticipated generic tool-integration mechanism.
+
+*[A]* The one thing Level 1 gains here is *reuse of the same declaration*: if
+a consumer declares an engineering tool for its Hops, the Level-1 session can
+run the identical tool at the identical version, because the declaration names
+the launch-shell variable that supplies the path. A documentation point, not a
+capability.
