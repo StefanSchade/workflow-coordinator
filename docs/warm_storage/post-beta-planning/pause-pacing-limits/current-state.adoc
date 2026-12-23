@@ -1,0 +1,489 @@
+= Current mechanics: what WFC does today at a dispatch boundary, and the gaps
+:toc: left
+:toclevels: 3
+:sectnums:
+
+Authority:: Informative. Nothing here authorizes an implementation, a
+configuration change, a probe or a Run. Every statement carries a label.
+
+*Labels.* `[V]` verified in this checkout's source or in a named committed
+record, with `path:line`. `[M]` measured -- a figure reproduced from a named
+*committed* record of an earlier Commission, not recomputed here (see
+<<evidence-limit>>). `[H]` hypothesis, with the probe that would settle it.
+`[R]` prospective requirement: something a design would have to establish and
+which no current contract states.
+
+[[evidence-limit]]
+== The evidence limit of this Commission, stated first
+
+`[V]` The Work Item names real evidence "staged read-only under
+`build/wfc/inputs/` (forensic collections and run archives; `PROVENANCE.txt`,
+`SHA256SUMS`)". *No such directory exists in this Hop's filesystem*: there is
+no `build/` under the repository root at base commit `d31982a8`, and no
+`PROVENANCE.txt` or `SHA256SUMS` anywhere in or beside the checkout. The
+forensic collections (`hops.csv`, `autonomy-windows.csv`,
+`runway-run-archives/.../usage.json`, the incident catalogues) are therefore
+*not readable in this Commission*.
+
+What this package does instead, and what it costs:
+
+* Every per-Hop, per-Run and per-incident figure below and in
+  link:provider-signals.adoc[the provider-signals document] is labelled `[M]`
+  and cited to
+  link:../persistent-hops-architecture/measurements.adoc[the measurement record
+  of the landed persistent-hops analysis], which *is* committed in this
+  repository and which recomputed those figures from exactly those staged
+  files. A `[M]` claim here therefore proves what that committed record states,
+  not what the collections say; it is one citation removed from the primary
+  data.
+* Nothing is upgraded from `[M]` to `[V]`, and no figure is invented,
+  interpolated or rounded differently from its source.
+* The questions the collections could have settled but the committed record
+  does not answer -- above all *the verbatim text and exit code each adapter
+  printed in each observed limit case* -- are **not guessed**. They are carried
+  as `[H]` with a named qualification step in
+  link:provider-signals.adoc#unobservable[the provider-signals document] and in
+  the three records' qualification sections.
+
+This is an agent-local environmental limitation of this Hop, not a product
+defect and not a blocker: the design questions the maintainer asked can be
+answered from source plus the committed records, and the residue is exactly the
+live-provider residue that had to become a qualification step in any case.
+
+[[dispatch-boundary]]
+== The one dispatch boundary
+
+`[V]` A Run's Hops are dispatched by one serial loop in the engine process,
+`operator.run_serial_hops` (`src/workflow_coordinator/operator.py:3275-3979`).
+Its head is:
+
+....
+while run.status is RunStatus.READY:          # operator.py:3437
+    if run.hop_used >= run.hop_limit:        # operator.py:3438
+        break
+    if run.hop_used:                         # operator.py:3440
+        ... validate_checkout / preflight_hop         # :3443-3448
+        ... _governing_inputs_unchanged               # :3454
+    invocation_id = f"INV-{uuid.uuid4().hex}"         # :3458
+....
+
+`[V]` Between the end of one Hop's reduction and the start of the next
+invocation there is *no* elapsed-time check, no external-signal read, no sleep
+and no other admission step of any kind: `operator.py:3437` to `:3458` is the
+complete list, and `:3458` is where the next invocation's identity is minted.
+*This is the single place all three requested capabilities would act*, and the
+only one: the engine is the only process that dispatches.
+
+`[V]` The loop exits as soon as the Run leaves `READY`, so every disposition
+the reducer reaches (`awaiting_human`, `awaiting_human_budget`,
+`awaiting_supervisor`, `reconcile_required`, `completed`, `stopped`) already
+ends the engine process; the engine never waits for anything.
+
+[[process-model]]
+=== The process model, and where a request could be deposited
+
+`[V]` `wfc run` (the Front Door controller, `frontdoor/lifecycle.py`) spawns
+the engine as a *separate process* with the ownership-lock descriptor passed
+through (`frontdoor/lifecycle.py:1099-1115`, `subprocess.Popen(argv,
+pass_fds=(lock.fd,), ...)` at `:1110`). An externally requested hold must
+therefore be observed *by the engine*, in its own loop; the controller cannot
+interpose between two Hops, because it is not running between them.
+
+`[V]` The engine's Run state root is required to be *disjoint from the agent
+workspace in both nesting directions*
+(`slice4._require_external_state_root`, `slice4.py:165-170`, "trusted state
+root must be disjoint from agent workspace"), is located under
+`$XDG_STATE_HOME/wfc` (`frontdoor/journal.py:67-70`), and is named as a
+*protected* location that no work area may overlap
+(`operator.py:3784-3789`, `"Run state": state_root.resolve()`). `[V]` The
+per-Run directory is `slice4.checkout_state_root` =
+`<state-root>/checkouts/<checkout-id>` (`slice4.py:213-214`).
+
+`[V]` No boundary grant binds the Run state root writable: the writable set is
+derived from the phase's authorized repository scope plus the declared artifact
+paths plus the per-invocation provider channel
+(`operator.py:3636-3654`, `execution_launcher.derive_boundary_grant`). `[R]` A
+hold request deposited in the Run state root is therefore outside every grant
+*under `bubblewrap`*; under `boundary: direct` -- `[V]` the default
+(`frontdoor/config.py:152`, `boundary: str = "direct"`), and `[M]` the mode of
+all 18 staged Hops of both runway Run archives
+(link:../persistent-hops-architecture/measurements.adoc#boundary-mode[the
+boundary-mode table]) -- confinement rests on the provider's own sandbox alone,
+which is the same admitted limit the ignored-state class already has.
+
+[[timeout]]
+== The per-Hop timeout
+
+`[V]` One timeout value is resolved once per `wfc run` and passed to the engine
+on the command line, then to every invocation of the Run:
+
+[cols="2,3",options="header"]
+|===
+|Fact |Source
+
+|Built-in default 14,400 s (4 hours)
+|`frontdoor/lifecycle.py:132`, `DEFAULT_HOP_TIMEOUT_SECONDS = 14400.0`
+
+|Precedence: `--hop-timeout-seconds`, then the Consumer Config key
+`hop_timeout_seconds`, then the default
+|`frontdoor/lifecycle.py:2964-2974`; the flag's own help text states the same
+chain at `:2778-2787`
+
+|Config key: optional, positive and finite
+|`frontdoor/config.py:157` (field), `:210-213` (`_hop_timeout_seconds`),
+`:428-431` (parse), `:471` (construction); the key is in the optional set at
+`:386`
+
+|Handed to the engine as `--timeout-seconds`
+|`frontdoor/lifecycle.py:1058` (first launch) and `:1093` (continuation);
+parsed at `operator.py:2514`
+
+|Applied per provider call, not per Run
+|`operator.py:3866` passes it to `run_real_one_hop`; the adapters wait on it in
+`child.communicate(timeout=request.timeout_seconds)`
+(`claude_adapter.py:809`, `codex_adapter.py:739`) and kill the process group on
+expiry (`claude_adapter.py:813-818`, `codex_adapter.py:743-748`)
+|===
+
+`[V]` It is a cap on a hung invocation, not a budget: the help text says so in
+the shipped surface (`frontdoor/lifecycle.py:2781-2782`, "a CAP meant only to
+end a genuinely hung provider invocation, never a budget"). *Gap:* nothing
+bounds the wall-clock span of a Run, and nothing relates the timeout to a
+provider limit window.
+
+[[budget]]
+== The Hop budget and `awaiting_human_budget`
+
+`[V]` The Run's effective ceiling is `Run.hop_limit` and its charge is
+`Run.hop_used` (`model.py:1172-1173`); `Run.hop_remaining` is their difference
+(`model.py:1204-1206`). Exhaustion has two sites, both in the reducer, and both
+reached only when a further invocation is actually needed:
+
+* `reducer.py:2340-2354` -- `invocation_needed = route.supervisor or route.effect
+  is RouteEffect.GOTO`; if `hop_used >= hop_limit`, the Run becomes
+  `AWAITING_HUMAN_BUDGET` with `stop_reason="autonomous_hop_budget_exhausted"`.
+* `reducer.py:2419-2429` -- the same decision on the supervisor-confirmation
+  path.
+
+`[V]` The ceiling can be raised in place by a recorded maintainer grant
+(`model.BudgetExtension`, `model.py:1127-1156`; `wfc extend-budget`,
+`frontdoor/lifecycle.py:2311`), and *used Hops are never reset or refunded* --
+`WFC-AUTO-05`, enforced as a closed-wire validation invariant through
+`hop_used_at_grant` (`model.py:1139-1142`).
+
+*Gap:* a Hop the provider refused for a usage limit is charged like any other
+(see <<uncertain>>), so a limit window consumes budget that bought no work.
+`[M]` Six of eleven interruption-stopped Hops of the staged period ran one to
+three turns and produced *378 output tokens in total*, with nothing to
+continue, and were charged
+(link:../persistent-hops-architecture/measurements.adoc#interruptions[the
+interruption table]).
+
+[[uncertain]]
+== What happens today when a provider refuses
+
+`[V]` The path, end to end, for a non-zero exit, a timeout or a missing
+candidate:
+
+. The adapter returns an `AgentExecutionOutcome` carrying `returncode`,
+  `timed_out`, bounded `stdout`/`stderr`, a `diagnostics` tuple and the parsed
+  token usage (`adapter.py:72-90`).
+. `vertical.run_one_hop` rejects it before any semantic step:
+  `if outcome.returncode not in (None, 0) or outcome.timed_out: raise
+  ExecutionResultValidationError(outcome, "agent execution provider transport
+  did not complete cleanly")` (`vertical.py:507-511`); a clean exit with no
+  candidate raises the same error with "agent execution produced no candidate
+  structured result" (`vertical.py:512-513`).
+. `slice4.run_real_one_hop` catches it and calls `recover_uncertain`
+  (`slice4.py:1095-1096`), which observes the repository and calls
+  `persistence.recover_uncertain_dispatch` (`slice4.py:997-999`).
+. `recover_uncertain_dispatch` -- docstring: "Conservatively charge an uncertain
+  marked invocation and never replay it" (`persistence.py:267`) -- records a Hop
+  with `role="uncertain_dispatch"`, `outcome="uncertain"`,
+  `invocation_status="acceptance_not_disproved"`,
+  `stop_reason="interrupted_after_dispatch_marker"`, `started_at="unknown"` and
+  `ended_at=None` (`persistence.py:282-305`), then puts the Run into
+  `RECONCILE_REQUIRED` with `reconcile_reason="interruption"` and
+  `stop_reason="reconcile_requires_explicit_resume"`
+  (`persistence.py:312-314`; `reducer.py:95-100`).
+. The serial loop's `while` condition is no longer true, so the engine exits.
+
+`[V]` Consequence: *a provider limit refusal already stops a Run at a Hop
+boundary, recoverably, and charges one Hop.* What is missing is not the stop --
+it is the *reason*. The Run's own stop text is
+`reconcile_requires_explicit_resume` and its human question is "Validate
+current reality and explicitly authorize resume."
+(`reducer.py:99-100`) -- identical for a 429, a crashed client, an
+out-of-memory kill and a lost connection.
+
+[[classification]]
+=== The one classifier that exists, and where it does not reach
+
+`[V]` `api_access.billing_stop_diagnostic` (`api_access.py:372-414`) is a pure
+function that reads the Claude CLI's structured error result -- `subtype`,
+`terminal_reason`, `api_error_status`, and the first 2,000 characters of
+`result` and of up to eight `errors` entries (`api_access.py:350`, `:382-398`)
+-- and returns *one fixed sentence* naming the stop. Its vocabulary, verbatim
+from the source:
+
+[cols="2,4",options="header"]
+|===
+|Condition read |Class it names
+
+|`subtype == "error_max_budget_usd"` or `terminal_reason == "budget_exhausted"`
+|the per-invocation cap was reached, with the configured cap and the CLI's own
+overshoot estimate (`api_access.py:385-389`, `_budget_overshoot` at `:354-369`)
+
+|text contains `credit balance` and `too low`
+|credit exhausted (`api_access.py:399-401`)
+
+|text contains `enforced_spend_limit_reached`, `spend limit` or
+`api usage limits`
+|a spend limit or tier cap was reached (`api_access.py:402-405`)
+
+|text contains `apikeyhelper script is failing`
+|the API key helper failed (`api_access.py:406-408`)
+
+|`api_error_status == 401`, or `invalid x-api-key` / `invalid api key`
+|the API key was rejected (`api_access.py:409-410`)
+
+|`api_error_status` in (429, 529), or `overloaded` / `rate limit` in the text
+|rate limit or overload after the CLI's own retries (`api_access.py:411-413`)
+
+|anything else
+|`None` -- no class is asserted (`api_access.py:414`)
+|===
+
+Three `[V]` limits make this *not* the capability the maintainer asked for:
+
+. *It is diagnostics only.* The adapter's own docstring:
+  "diagnostics only, the outcome and the recovery are unchanged"
+  (`claude_adapter.py:875-876`). The sentence is appended to
+  `AgentExecutionOutcome.diagnostics` (`claude_adapter.py:860-862`) and nothing
+  reads it back: no route, no stop reason, no Run field and no recovery
+  predicate depends on it. The Operator Manual states the same
+  (`docs/operator_manual/ch07_diagnostics/02_failure_modes.adoc:1059-1063`,
+  "There is no new failure class").
+. *It is reached only on the API-billed path.* The call site is guarded by
+  `if self.access == ACCESS_API_KEY` (`claude_adapter.py:860`). A
+  *subscription* Hop -- `[V]` the default access and `[M]` the access of every
+  staged Hop -- reaches it never. The subscription five-hour and weekly limits,
+  which are the maintainer's actual operating problem, are therefore
+  unclassified by construction.
+. *It is Claude-only and inside the adapter.* There is no provider-neutral
+  class, no enum, and nothing in `model.py` or the reducer names any of these
+  conditions.
+
+`[V]` Nothing equivalent exists for Codex: `codex_adapter.py:775-777` builds
+the whole diagnostics tuple as `("Codex CLI timed out",)` or
+`(f"Codex CLI exited {child.returncode}",)` and parses the CLI's output only
+for token usage (`_usage_from_stdout`, `codex_adapter.py:774`). See
+link:provider-signals.adoc[the provider-signals document].
+
+[[recorded]]
+=== What is recorded about a refused invocation
+
+`[V]` Per invocation, in the Run state root:
+
+[cols="2,3,2",options="header"]
+|===
+|Artifact |Content |Archived
+
+|`invocation-diagnostics/<invocation-id>.json`
+|`returncode`, `timed_out`, `candidate_result_present`, the `diagnostics`
+list and bounded `stdout`/`stderr` tails with Anthropic-key shapes redacted
+(`operator.py:3176-3219`); written best-effort, every exception swallowed
+(`:3217-3218`)
+|*No* -- it is on no archive allow-list; the manual says "The standard
+mechanical archive may exclude it"
+(`ch07_diagnostics/02_failure_modes.adoc:1041-1042`)
+
+|`usage.json`
+|provider-neutral token usage per invocation, including the case where nothing
+was parsable (`operator.py:3222-3250`; `NO_USAGE_REPORTED`)
+|Yes -- `frontdoor/archive.py:164`
+
+|`execution-evidence.json`
+|one row per Hop: identity, binding, timeout, observations, required evidence,
+outcome error, diagnostics pointer (`operator.py:3954-3978`)
+|Yes -- `frontdoor/archive.py:163`
+
+|`run.json`, `checkpoint.json`, `hop-journal.jsonl`, `provider-access.json`
+|Run state, the operator projection, the per-Hop in-flight journal, the Claude
+authentication check
+|Yes -- `frontdoor/archive.py:158-167`
+|===
+
+`[R]` Any new Coordinator-written leaf -- a hold record, a pacing record, a
+classification record -- is invisible in Evidence unless it joins
+`CHECKOUT_ALLOW` (`frontdoor/archive.py:157-172`). That list is an explicit
+allow-list with a justification comment per added entry
+(`frontdoor/archive.py:104-156`); it is the designated extension point and it
+must be extended deliberately.
+
+[[clock]]
+== There is no Hop clock in the Run record
+
+This is the single most consequential finding for pacing.
+
+`[V]` `Hop.started_at` and `Hop.ended_at` exist as fields (`model.py:1049-1050`)
+but carry *the literal strings* `"local"` and `"local"` for every accepted Hop:
+`vertical.py:861-884` constructs the accepted `Hop` positionally and passes
+`"local"` for both (`vertical.py:869-870`). An uncertain dispatch gets
+`started_at="unknown"`, `ended_at=None` (`persistence.py:290-291`). No code
+path writes a timestamp into either field.
+
+`[V]` Real wall-clock timing does exist, but only for *evidence commands*:
+`evidence._ProcessTiming` (`evidence.py:354-368`) takes the UTC wall clock at
+the start (`datetime.now(timezone.utc)`, `:364`) and the elapsed time as a
+*monotonic* difference (`time.monotonic()`, `:365`, `:368`), explicitly "so a
+wall-clock step during the command cannot make it negative" (`:357-358`), and
+these reach `Observation.started_at` / `duration_seconds`
+(`evidence.py:349-350`, `model.py:1381`, validated as a UTC ISO-8601 instant at
+`serialization.py:2351-2382`).
+
+Two consequences:
+
+* `[R]` Deterministic pacing needs its own recorded instant; it cannot read one
+  from `Run`. `evidence._ProcessTiming` is the committed precedent for *how* to
+  take it (UTC for the point, monotonic for the span).
+* `[V]` The maintainer's question "whether time already spent in tests or other
+  gates should count toward that interval" has a factual answer available
+  today: gate time *is* measured, per command, in
+  `Observation.duration_seconds`, which is archived with the Run. A pacing rule
+  can therefore account for it from recorded facts rather than from an estimate.
+
+[[states]]
+== The state vocabulary, and the two existing "not running now" states
+
+`[V]` `RunStatus` (`model.py:149-158`) is a closed enum of nine values:
+`ready`, `running`, `awaiting_supervisor`, `awaiting_human`,
+`awaiting_human_budget`, `suspended`, `reconcile_required`, `completed`,
+`stopped`. `[V]` `RouteEffect` (`model.py:141-146`) is `goto`, `complete`,
+`await_human`, `suspend_for_prerequisite`, `stop`.
+
+`[V]` Two states already mean "this Run is not dispatching and is not finished":
+
+* `suspended` -- only reachable by an *explicit human authorization* of a
+  prerequisite from an awaiting-human stop, pinning `suspension_head` and a
+  child Run (`reducer.authorize_prerequisite`, `reducer.py:2433-2449`; the
+  Semantic Model restates that a `suspend_for_prerequisite` route alone does
+  not reach it, `docs/semantic_model/ch01_current_semantics/02_states.adoc:42-46`).
+  It is about a *dependency*, not about time or capacity.
+* `awaiting_human_budget` -- the ceiling is spent and a human must grant more.
+
+`[V]` Neither is a pause: both describe a condition that only a human decision
+clears, and `suspended` additionally carries a child Run. `[R]` A controlled
+pause is a third thing -- dispatch withheld at a safe boundary on a request
+that can also be withdrawn -- and reusing either state would overload a
+meaning the wire format, the classifier and the manual already pin.
+
+[[recovery]]
+== The recovery and resume surface a pause would reuse
+
+`[V]` `wfc resume` resolves to `frontdoor/lifecycle.resume_lifecycle`
+(`:2702-2735`), which -- outside the read-only `--preview` path
+(`:2704-2711`) -- attempts *same-Run mechanical recovery* before falling
+through to the no-op advance (`:2712-2732`).
+
+`[V]` Eligibility is decided by `_diagnose_recovery`
+(`frontdoor/lifecycle.py:1352-1390`), and its own docstring names the extension
+point this work needs:
+
+[quote, 'frontdoor/lifecycle.py:1355-1361']
+____
+The two pure predicates are consulted in order and are mutually exclusive by
+construction [...] A third class would be a third pure predicate and one more
+branch here -- deliberately not a registry (the Design section rejects a
+framework for two classes).
+____
+
+`[V]` The two classes today are the recoverable durable-artifact anomaly
+(`diagnose_mechanical_recovery_eligibility`) and the quiescent post-dispatch
+interruption (`diagnose_quiescent_interruption_recovery_eligibility`); a
+successful diagnosis relaunches the engine through
+`_do_continuation_launch` (`:1408`), whose argv is `_continuation_engine_argv`
+(`:1063-1096`) -- identical to the first launch except for `--expected-head`
+and `--continue-existing`.
+
+`[V]` `FTR-WFC-ATOMIC-HOP-RECOVERY` records that of the six stop classes the
+operator met, one ships and five "keep refusing or no-opping by name", among
+them "an operational `awaiting_human` stop"
+(`docs/backlog/_open.adoc:1033-1045`). *Gap:* a Run stopped for a pause
+request would, without its own predicate, land in exactly that refused class
+and need a fresh Commission -- the opposite of the intent.
+
+[[level]]
+== Where the authority line runs today
+
+`[V]` "WFC still executes exactly one Commission per Run and chains nothing
+itself" (`docs/operator_manual/ch10_level1_orchestration/01_operating_pattern.adoc:650-651`).
+`[V]` Running several Commissions in sequence is named as Level-1's *ordinary*
+mode in the same section (`:642-654`).
+
+`[V]` The Level-1 principles the maintainer names:
+
+* *AP4* -- "Bookkeeping documents authority, it never creates it [...] a limit
+  may only refuse or warn, never authorize"
+  (`docs/backlog/FTR-WFC-LEVEL1-DETERMINISTIC-ORCHESTRATION-CAPABILITIES.adoc:183-190`).
+* *AP8* -- "No intervention in a live Run. Replanning acts between Runs; a Run
+  in flight is never changed from Level 1." (same file, `:215-218`).
+
+`[R]` The distinction the design must make explicit, because AP8 as worded does
+not make it: *withholding the dispatch of the next Hop* is not *changing a Run
+in flight*. The second is forbidden; the first is a property of the boundary
+between two Hops, where nothing is in flight at all.
+
+[[gaps]]
+== The gaps, collected
+
+[cols="1,4,2",options="header"]
+|===
+|# |Gap |Label
+
+|G1
+|No external request of any kind is read between two Hops; `operator.py:3437`
+to `:3458` contains no such step.
+|`[V]`
+
+|G2
+|No elapsed-time condition exists between two dispatches, and the Run record
+carries no Hop wall-clock to compute one from (`vertical.py:869-870`).
+|`[V]`
+
+|G3
+|A provider limit refusal is indistinguishable, in Run state, from a crash, a
+timeout and a lost connection: all become
+`reconcile_requires_explicit_resume` (`persistence.py:312-314`).
+|`[V]`
+
+|G4
+|The one deterministic limit classifier is Claude-only, API-key-only and
+diagnostics-only (`claude_adapter.py:860`, `:875-876`).
+|`[V]`
+
+|G5
+|Codex exposes no parsed error surface at all (`codex_adapter.py:775-777`), and
+no committed artifact records what it prints on a limit.
+|`[V]` for the code, `[H]` for the output
+
+|G6
+|A limit-refused Hop is charged against the ceiling; `[M]` six staged Hops were
+charged for 378 output tokens in total.
+|`[V]` + `[M]`
+
+|G7
+|A pause-induced stop has no recovery predicate, so it would fall into the
+"operational `awaiting_human`" class that `wfc resume` refuses by name.
+|`[V]`
+
+|G8
+|A new Coordinator-written record is not archived unless `CHECKOUT_ALLOW` is
+extended (`frontdoor/archive.py:157-172`).
+|`[V]`
+
+|G9
+|AP8 does not distinguish withholding a dispatch from changing an in-flight
+Hop, so the permission for the first is not stated anywhere.
+|`[V]`
+|===

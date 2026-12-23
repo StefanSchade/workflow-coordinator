@@ -1,0 +1,465 @@
+= Provider signals per adapter: what is observed, what is parsed, what is not observable
+:toc: left
+:toclevels: 3
+:sectnums:
+
+Authority:: Informative. Nothing here authorizes a probe, a Run, a
+configuration change or an implementation. No provider was run from this
+Commission.
+
+*Labels* are those of link:current-state.adoc[the current-state document]:
+`[V]` verified in this checkout's source or a named committed record with
+`path:line`; `[M]` reproduced from a named committed record of an earlier
+Commission (see link:current-state.adoc#evidence-limit[the evidence limit]);
+`[H]` hypothesis with the probe that would settle it; `[R]` prospective
+requirement.
+
+*The rule this document keeps mechanically.* A provider cannot be run from this
+Commission, and the staged forensic collections that held the verbatim provider
+output of each observed limit case are
+link:current-state.adoc#evidence-limit[not readable in this Hop]. Therefore:
+every statement about *what WFC's code does with a provider's output* is `[V]`;
+every statement about *what a provider actually prints* is either `[M]` --
+quoted from a committed record that observed it -- or `[H]` with its probe.
+Nothing in between is asserted.
+
+[[channel]]
+== The channel: what reaches WFC at all
+
+`[V]` One `AgentExecutionOutcome` per invocation carries everything the
+Coordinator will ever know about a provider call (`adapter.py:72-90`):
+
+[cols="2,4",options="header"]
+|===
+|Field |What it is
+
+|`candidate_result`
+|the structured result, or `None`
+
+|`returncode`
+|the child process's exit code, or `None`
+
+|`timed_out`
+|whether *WFC's own* per-Hop cap fired (`claude_adapter.py:811-818`,
+`codex_adapter.py:741-748`)
+
+|`stdout`, `stderr`
+|bounded tails, through `_bounded`
+
+|`diagnostics`
+|a tuple of Coordinator-authored sentences
+
+|`usage`
+|parsed token usage; always a record, `NO_USAGE_REPORTED` when nothing parsed
+|===
+
+`[V]` `vertical.run_one_hop` reads only `returncode`, `timed_out` and
+`candidate_result` to decide acceptance (`vertical.py:507-513`). `stdout`,
+`stderr` and `diagnostics` reach no decision anywhere; they reach the
+best-effort invocation-diagnostics artifact (`operator.py:3198-3215`) and
+nothing else.
+
+`[V]` Provider output is untrusted by contract: the diagnostics artifact is
+stamped with a fixed trust label (`operator.py:3204`,
+`_INVOCATION_DIAGNOSTIC_TRUST`), the model carries an explicit
+`UntrustedDiagnosticCapture` type (`model.py:1331`), and the Operator Manual
+says the artifact "is untrusted, can contain sensitive data and may be absent"
+(`ch07_diagnostics/02_failure_modes.adoc:1040-1041`).
+
+[[claude]]
+== Adapter `claude_cli`
+
+[[claude-launch]]
+=== How it is launched, and what that determines
+
+`[V]` One non-interactive launch per Hop
+(`claude_adapter.argv`, `claude_adapter.py:444-472`):
+
+....
+claude -p --output-format json --json-schema <schema> --model <m> --effort <e>
+       --restricted --safe-mode --strict-mcp-config --tools <tools>
+       --settings <generated> --permission-mode acceptEdits
+       --permission-prompts none --no-session-persistence [--max-budget-usd <cap>]
+       <prompt>
+....
+
+`[V]` `--output-format json` means stdout is *one JSON wrapper object* for the
+whole invocation, success or failure. `[V]` `--max-budget-usd` is passed only
+on an `access: api_key` phase (`claude_adapter.py:450`).
+
+[[claude-parsed]]
+=== What WFC already parses from that wrapper
+
+This is the decisive asymmetry, and it is `[V]` in two adjacent lines:
+
+[cols="3,2,3",options="header"]
+|===
+|Parser |Gated on access? |What it does
+
+|`_usage_from_wrapper_stdout` (`claude_adapter.py:297-335`), called at
+`claude_adapter.py:856`
+|*No* -- called on every access mode
+|Parses the wrapper "whenever the wrapper itself parses as a JSON object,
+never gated on `type`/`subtype`/`is_error`", because "the invocation's cost
+already occurred even when the wrapper reports failure"
+(`claude_adapter.py:300-304`)
+
+|`_billing_stop` -> `api_access.billing_stop_diagnostic`
+(`claude_adapter.py:873-885`, `api_access.py:372-414`), called at
+`claude_adapter.py:861`
+|*Yes* -- `if self.access == ACCESS_API_KEY` (`claude_adapter.py:860`)
+|Names the billing-relevant stop from `subtype`, `terminal_reason`,
+`api_error_status` and the bounded `result`/`errors` text
+
+|`_candidate_from_wrapper` (`claude_adapter.py:649-665`)
+|No
+|Returns the structured output *only* for `type == "result"`, `subtype ==
+"success"`, `is_error is False`; any error wrapper yields `None`
+(`:658-664`)
+|===
+
+`[V]` *So on a subscription Hop WFC already receives, and already successfully
+parses, the error wrapper's JSON* -- the usage parser proves it, since usage is
+read out of exactly that object -- and then discards every error-descriptive
+field of it, because the one function that would read those fields is guarded
+by an access-mode check. The gap is not a missing signal. It is a guard.
+
+[[claude-observed]]
+=== What has actually been observed
+
+[cols="1,3,3,1",options="header"]
+|===
+|# |Observation |Source |Label
+
+|C-1
+|Claude Code returned an *HTTP 429 usage-limit error and exited nonzero*; the
+adapter recorded a provider-transport diagnostic without a valid structured
+result; the Coordinator charged the Hop as uncertain without replay and stopped
+`reconcile_required`. Named as "observed Claude behavior, not a contract for
+every provider", in two dated Runs (2026-11-18 and 2026-11-09).
+|`docs/operator_manual/ch07_diagnostics/02_failure_modes.adoc:1024-1034`
+(section `claude-usage-limit`)
+|`[V]` as a committed record of an observation
+
+|C-2
+|Two subscription *five-hour-limit* interruptions in WFC's own incident
+catalogue (I16 at 2026-12-18T01:47Z, I21 at 14:42Z) and one *deliberate API
+credit exhaustion* (I20).
+|link:../persistent-hops-architecture/measurements.adoc#interruptions[measurements,
+incident catalogues]
+|`[M]`
+
+|C-3
+|Knowledge Service catalogue I08: "Hops without output while the subscription
+quota was exhausted; hop budget consumed", naming `ks-w13-001` H002/H003,
+`ks-w16-001` H004-H007 and `ks-f3b-001` H006.
+|same
+|`[M]`
+
+|C-4
+|One limit reset measured end to end: the 2026-12-18T02:22Z limit reset at
+03:31Z -- a *69-minute* wait.
+|link:../persistent-hops-architecture/measurements.adoc#waits[measurements,
+waits]
+|`[M]`
+
+|C-5
+|A *weekly* limit pause from 2026-12-18T22:21Z to 2026-12-22T16:21Z --
+*90.0 hours* -- "ended by the maintainer's return rather than a measured
+reset"; and a separate 2.27-hour window with zero lifecycles, Hops and tokens.
+|same
+|`[M]`
+
+|C-6
+|Both consumers shared *one* Claude subscription; "both limit pauses of 12-18
+and the 90 h pause are shared-quota events". Counted across both consumers,
+the same window holds *at least four five-hour-limit pauses and one weekly
+limit*.
+|same
+|`[M]`
+
+|C-7
+|The operator-side recovery actually used: "Recovered with `wfc resume` where
+the Run was provably quiescent, and by a fresh Run where an uncommitted
+artifact blocked recovery."
+|`docs/warm_storage/post-beta-planning/wfc_level1_operator_friction_log.adoc:712-715`
+(friction entry 82)
+|`[V]` as a committed operator statement
+
+|C-8
+|A persistent *interactive* Claude Code Level-1 session was observed to
+continue automatically after its limit refreshed; "discrete WFC Hops did not
+necessarily have equivalent behavior".
+|`docs/warm_storage/post-beta-planning/efficiency-and-architectural-runway/inputs/maintainer-considerations-2026-12-20.adoc:94`
+|`[V]` as the maintainer's recorded observation
+|===
+
+[[claude-unknown]]
+=== What is not established for Claude
+
+[cols="1,3,3",options="header"]
+|===
+|# |Open question |Probe that settles it
+
+|CH-1
+|On a *subscription* limit refusal, does stdout carry a parsable wrapper with
+`is_error: true` and an `api_error_status` of 429? C-1 establishes exit status
+and HTTP code *as reported in prose*; it does not quote the wrapper, and the
+collection that held it is unreadable here. `[V]` If the wrapper parses at all,
+`billing_stop_diagnostic`'s existing 429 branch (`api_access.py:411-413`)
+already matches it.
+|*Q-CLAUDE-SUB* -- one `-p` launch under the shipped restricted profile against
+an exhausted subscription window; capture argv, exit code, the complete stdout
+wrapper and stderr. Non-destructive and zero-cost: the window is already
+exhausted when it runs.
+
+|CH-2
+|Does the wrapper distinguish the *five-hour* window from the *weekly* one, and
+does it carry a reset instant? `[M]` C-4 shows a reset *existed* and was
+observed externally (the operator's own clock), not that the CLI reported it.
+|*Q-CLAUDE-SUB*, same capture: look for a reset field and for distinct
+subtypes or messages between the two window classes. A weekly-limit capture
+needs a weekly exhaustion and is therefore *opportunistic*, not schedulable.
+
+|CH-3
+|Does a limit refusal arrive *before any turn* (zero output tokens) or
+mid-work? This decides whether a refused Hop could ever be shown to have
+produced nothing. `[V]` The usage parser already reports the figures on an
+error wrapper, so the evidence is present in the Run record once captured.
+|*Q-CLAUDE-SUB* plus a read of `usage.json` for the refused Hop. `[M]` C-3's
+six Hops are the population: 378 output tokens across all six.
+
+|CH-4
+|What does the CLI print when the *per-invocation cap* `--max-budget-usd`
+fires, as opposed to a tier limit? `[V]` The code's own comment calls this an
+assumption needing live qualification ("Assumption, needs live qualification
+(L2): how the CLI stops on reaching it", `claude_adapter.py:448-449`).
+|*Q-CLAUDE-CAP* -- one `access: api_key` invocation with a deliberately tiny
+cap. *Spends money*, bounded by the cap plus the documented overshoot; needs
+explicit maintainer release.
+
+|CH-5
+|The installed CLI version. `[V]` "nothing in this repository states the
+version installed today"; the only committed help artifact is for 2.1.322, in
+cold storage
+(link:../persistent-hops-architecture/provider-capability-and-integrity.adoc#cap-claude[provider
+capability]). Every text-matching branch is version-sensitive.
+|*Q-VERSION* -- record `claude --version` and `codex --version` with every
+capture, and store them beside it. Free; should be a precondition of every
+other probe here.
+|===
+
+[[codex]]
+== Adapter `codex_cli`
+
+[[codex-launch]]
+=== How it is launched
+
+`[V]` `codex_adapter.argv` (`codex_adapter.py:573-587`):
+
+....
+codex --ask-for-approval never exec --ephemeral --json --color never
+      --sandbox <mode> --model <m> -c model_reasoning_effort="<e>"
+      -c sandbox_workspace_write.network_access=true [mcp args]
+      --cd <repository> --output-schema <schema>
+      --output-last-message <result> -
+....
+
+`[V]` `--json` means stdout is a *stream of JSON event lines*, not one object,
+and the result is written to a file rather than to stdout: the candidate is
+`result.read_text(encoding="utf-8") or None` (`codex_adapter.py:773`), so a
+refused invocation simply leaves that file empty.
+
+[[codex-parsed]]
+=== What WFC parses from it
+
+`[V]` Exactly one thing: `_usage_from_stdout` (`codex_adapter.py:217-262`)
+iterates *every* line of stdout, `json.loads` each, and keeps only events whose
+`type == "turn.completed"`, for their `usage` object
+(`codex_adapter.py:234-243`).
+
+`[V]` Everything else is discarded. The whole diagnostics vocabulary of this
+adapter is two fixed strings (`codex_adapter.py:775-777`):
+
+....
+("Codex CLI timed out",)  or  (f"Codex CLI exited {child.returncode}",)
+....
+
+`[V]` There is *no* error classification, no status code extraction, no text
+matching and no equivalent of `billing_stop_diagnostic` anywhere on the Codex
+path. `[V]` The structural capability, however, is already there: the loop at
+`codex_adapter.py:234-243` already parses every JSON event of the stream and
+would only need a second predicate beside `turn.completed`.
+
+[[codex-unknown]]
+=== What is not established for Codex -- which is nearly everything
+
+`[V]` *No committed artifact in this repository records what the Codex CLI
+prints on a usage, rate, credit or session limit.* Searched: the cold-storage
+backlog, the project history, the warm-storage planning packages and the
+Operator Manual; the one committed CLI help artifact is Claude's
+(`docs/cold_storage/backlog/0.1.0b4/anthropic-api-adapter/claude-cli-help-2.1.322.txt`).
+`[M]` Every staged Hop of both runway Run archives ran Claude
+(link:../persistent-hops-architecture/measurements.adoc#models[models per
+role]), so even the unreadable collections would most likely not have held a
+Codex limit case.
+
+[cols="1,3,3",options="header"]
+|===
+|# |Open question |Probe that settles it
+
+|CX-1
+|What exit code does `codex exec` return on a usage or rate limit, and does the
+`--json` event stream carry a typed error event (and with what `type`)? `[V]`
+*This question is already recorded*, almost word for word, as a remaining
+evidence question of `FTR-WFC-ATOMIC-HOP-RECOVERY`: "Does Codex JSONL or exit
+status provide a stable structured transient/quota fact without
+diagnostic-prose matching?"
+(`docs/backlog/FTR-WFC-ATOMIC-HOP-RECOVERY.adoc:978-979`). It is still
+unanswered, and the phrase "without diagnostic-prose matching" is the sharper
+form: a structured fact would need no text rules at all.
+|*Q-CODEX-LIMIT* -- one `codex exec --json` launch under the shipped argv
+against an exhausted window; capture exit code, the complete event stream and
+stderr. Needs an exhausted Codex quota, so it is *opportunistic*; a deliberate
+exhaustion is a separate, cost-bearing maintainer decision.
+
+|CX-2
+|Does a refused invocation emit any `turn.completed` event at all -- that is,
+does `usage.json` carry figures for it, or `NO_USAGE_REPORTED`?
+|*Q-CODEX-LIMIT*, same capture, read back from `usage.json`.
+
+|CX-3
+|Does Codex distinguish a *session* limit (a dropped or expired session) from a
+*usage* limit? `[V]` A Codex provider-state start failure is already a known,
+separately recorded class
+(`docs/backlog/BUG-WFC-CODEX-PROVIDER-STATE-UNDER-BOUNDARY.adoc`, cited in
+`docs/backlog/_open.adoc:990-993`, with "token refresh untested"), which means
+a credential-expiry refusal and a quota refusal may look alike.
+|*Q-CODEX-SESSION* -- capture a launch with a deliberately expired or absent
+provider-state credential and compare it, field by field, with CX-1's capture.
+Free and repeatable.
+|===
+
+[[api]]
+== The API-billed Claude path (`access: api_key`)
+
+`[V]` This is the only path with a classifier today, and
+link:current-state.adoc#classification[the current-state document] tabulates
+its six branches. What matters here is the *evidence quality* of each branch,
+because they were written from a documented exploration, not all from
+observation:
+
+[cols="2,2,3",options="header"]
+|===
+|Branch |Read from |Evidence
+
+|per-invocation cap (`error_max_budget_usd`, `budget_exhausted`)
+|structured fields
+|`[V]` the branch exists; `[H]` CH-4 -- the code itself marks the stop
+behaviour as an assumption needing live qualification
+(`claude_adapter.py:448-449`)
+
+|credit exhausted (`credit balance` + `too low`)
+|free text
+|`[M]` one *deliberate* credit-exhaustion experiment was run (incident I20,
+`wfc-rpswi09-001` H001: 80 turns, 103,932 output tokens, 13,448,085 context
+tokens;
+link:../persistent-hops-architecture/measurements.adoc#interruptions[the
+interruption table]). `[H]` Whether the matched text is what that experiment
+printed is not established by any committed record readable here.
+
+|spend limit / tier cap
+|free text
+|`[H]` no observation recorded in this repository
+
+|`apiKeyHelper` failure
+|free text
+|`[H]` no observation recorded in this repository
+
+|key rejected (401)
+|status + free text
+|`[H]` no observation recorded in this repository
+
+|rate limit or overload (429, 529)
+|status + free text
+|`[M]` C-1/C-2 observed 429 on the *subscription* path; `[H]` on the API path
+|===
+
+`[R]` Four of six branches rest on documentation rather than on an observation
+recorded here. That is not an argument against them -- a fixed sentence that
+matches nothing simply returns `None` -- but it *is* an argument for the
+invariant in link:design.adoc#trust[the design]: a classification derived from
+untrusted text may annotate and may narrow, and must never authorize an action
+that the unclassified case would not permit.
+
+[[unobservable]]
+== What must remain unknown
+
+These are not gaps to close. They are properties of the channel, and a design
+that pretends otherwise is wrong.
+
+[cols="1,4",options="header"]
+|===
+|# |Statement
+
+|U-1
+|*Whether work was accepted.* `[V]` A non-zero exit with no candidate leaves
+acceptance "not disproved", which is why the Hop is charged and never replayed
+(`persistence.py:267`, `:295`). No provider signal changes that: a limit
+refusal arriving after a commit is indistinguishable, from the transport, from
+one arriving before.
+
+|U-2
+|*When a limit will reset.* `[M]` The one measured reset (C-4, 69 minutes) and
+the 90-hour weekly pause (C-5) were both established from the *operator's*
+clock, and C-5 explicitly "ended by the maintainer's return rather than a
+measured reset". `[R]` Even a reported reset instant is provider-asserted and
+must never become an automatic resume -- the maintainer's own constraint ("a
+guessed retry time must not become a general instruction to repeat an operation
+whose effects are uncertain",
+`maintainer-considerations-2026-12-20.adoc:108`).
+
+|U-3
+|*How much of a shared quota is left.* `[M]` C-6: two consumers shared one
+subscription, so any quota figure WFC could see would be a fact about a pool it
+does not own and cannot reserve. `[R]` Reading live budget data to adapt the
+pacing interval is therefore excluded by construction, not merely deferred.
+
+|U-4
+|*Whether the refusal came from the provider, the CLI or the network.* `[V]`
+WFC sees an exit code and bounded text. The started-signal descriptor
+(`claude_adapter.py:819-826`, `codex_adapter.py:749-756`) proves only whether
+the *boundary* started the provider, never why the provider stopped.
+
+|U-5
+|*Whether a resumed window is the same window.* `[M]` C-6's shared quota means
+a window that reset for one consumer may already be spent by the other before
+the first dispatch.
+
+|U-6
+|*Anything about a provider version other than the installed one.* `[V]` CH-5:
+the installed version is unrecorded, and every text match is version-sensitive.
+|===
+
+[[summary]]
+== Summary for the design
+
+. `[V]` *Claude subscription is one guard away from classified.* The error
+  wrapper is already received and already parsed for usage on that path; only
+  `claude_adapter.py:860` keeps the classifier from seeing it. This is the
+  cheapest real improvement available anywhere in this package.
+. `[V]` *Codex is structurally ready and factually blank.* Its event loop
+  already parses every JSON line; nothing is known about what a limit event
+  looks like, and no committed artifact can tell us.
+. `[V]` *Classification must be provider-neutral and in the core.* Today the
+  only classifier is a Claude adapter method returning English prose. A class
+  the reducer, the stop reason or the operator surface can use has to be a
+  value, not a sentence.
+. `[R]` *No class may authorize.* Every disposition derived from provider text
+  must be reachable without it; the class changes what the operator is *told*,
+  and at most which named stop the Run carries -- never whether an action is
+  permitted.
+. `[H]` *Three probes carry everything that is left*: Q-CLAUDE-SUB (free, high
+  value, runs during an exhaustion that happens anyway), Q-CODEX-LIMIT
+  (opportunistic), Q-CODEX-SESSION (free) -- all gated on Q-VERSION, and
+  Q-CLAUDE-CAP only on an explicit maintainer release because it spends money.
