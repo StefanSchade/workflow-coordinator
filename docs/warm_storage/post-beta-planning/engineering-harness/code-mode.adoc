@@ -4,182 +4,138 @@ Authority:: informative; non-authorizing. It changes nothing in
 link:../knowledge-service/code-mode-extension.adoc[the Knowledge Service's Code
 Mode document], which owns Code Mode for that service, and authorizes no
 runtime, sandbox or experiment.
-Owns:: Whether and where a "compose several tool calls into one program"
-capability helps an *engineering* harness: the three places such a program
-could run, what WFC must provide and must never provide, the threat model for
-source code, the cheaper measure, and the triggers that would reopen the
-question. Markers as in link:README.adoc#markers[the package README].
+Owns:: Whether and where "compose several tool calls into one program" helps an
+*engineering* harness: where such a program could run, what WFC must and must
+never provide, the threat model for source code, the cheaper measure, and the
+triggers that would reopen the question. Markers as in
+link:README.adoc#markers[the package README].
 
 [[pattern]]
-== The pattern, and the one observation that decides most of this
+== The pattern, and the observation that decides most of this
 
-*[V]* The pattern as this repository records it: instead of calling tools one
-by one and receiving every intermediate result into its context, the model
-writes a short program against an API exposing the tools; the program runs
-server-side in an isolated environment with no general network access, reaching
-the tools only through host-provided bindings; only the final output returns to
-the model (link:../knowledge-service/code-mode-extension.adoc[Code Mode],
-"Purpose and pattern" -- itself labelled `*[U: UK-35]*`, unverified, there).
-*[X]* The originating external description was not read by this package, which
-had no network access; no conclusion below depends on it. *Probe:* read the
-originating vendor description and check whether the recorded summary is
-faithful.
+*[V]* As this repository records it: instead of calling tools one by one and
+receiving every intermediate result, the model writes a short program against
+an API exposing the tools; it runs server-side in an isolated environment with
+no general network access, reaching the tools through host-provided bindings;
+only the final output returns
+(link:../knowledge-service/code-mode-extension.adoc[Code Mode], "Purpose and
+pattern" -- itself labelled `*[U: UK-35]*`, unverified, there). *[X]* The
+originating external description was not read (no network access); no
+conclusion depends on it. *Probe:* read it and check the recorded summary.
 
-*[A]* The pattern's whole economic case is that *a result which crosses into
-the model's context costs context, and one that does not, does not.* Code Mode
-is therefore worth exactly as much as the intermediate results it keeps out,
-and nothing at all where those results never entered.
+*[A]* The economic case is that *a result which crosses into the model's
+context costs context, and one that does not, does not.* Code Mode is worth
+exactly the intermediate results it keeps out.
 
 [[three-places]]
 == Three places the program could run
 
 *Inside the Hop's view* -- *redundant.* *[A]* The agent writes a script and
-runs it with `Bash` against the declared toolchain, writing intermediates into
-the work area and reading back only what it wants. This already exists and
-needs nothing: `Bash` is in the fixed tool set (*[V]*
-`claude_adapter.py:96`), Codex has shell access by construction (*[V]*
-`codex_adapter.py:580-587`), a toolchain and an `agent_only` output location
-are declarable (*[V]* link:tool-baseline.adoc#cdx[CDX facts]), and the host's
-`/usr` is in the view anyway. An agent that wants to run twelve queries and
-return one table can do so today, in one shell command. A Code Mode runtime for
-in-view tools duplicates a capability the product already ships.
+runs it with `Bash` against the declared toolchain, writing intermediates to the
+work area and reading back only what it wants. `Bash` is in the fixed tool set
+(*[V]* `claude_adapter.py:96`), Codex has shell access
+(*[V]* `codex_adapter.py:580-587`), and a toolchain and `agent_only` location are
+declarable (link:tool-baseline.adoc#cdx[CDX facts]). Twelve queries into one
+table is one shell command today; a runtime for in-view tools duplicates a
+shipped capability. This is also why the in-view question adapter
+(link:architecture-alternatives.adoc#a3b[A3b]) already gets most of the
+pattern's benefit.
 
-*On the WFC host side* -- *excluded.* *[A]* It would have WFC execute
-agent-written code outside the boundary whose purpose is to contain
-agent-written code. A category error, not a trade-off; no further analysis is
-warranted and none is given.
+*On the WFC host side* -- *excluded.* *[A]* WFC would execute agent-written code
+outside the boundary whose purpose is to contain agent-written code. A category
+error; no further analysis.
 
 *On the tool server, behind the bridge* -- *the real question.* *[A]* The only
-place where the pattern adds anything, because it is the only place where each
-individual tool result *must* cross into the model's context to be used at all:
-the bridge passes a call to the service and bounds and records the answer,
-"decides nothing beyond its own bounds" and holds nothing service-specific --
-"every answer is text to bound and record" (*[V]* `mcp_bridge.py` module
-docstring, lines 31-51). There is no WFC-side place to combine two answers
-without the model seeing both.
+place where the pattern adds anything, because each tool result must cross into
+the context to be used. The bridge passes a call, bounds and records the answer,
+"decides nothing beyond its own bounds" and holds nothing service-specific
+(*[V]* `mcp_bridge.py` docstring, lines 31-51); there is no WFC-side place to
+combine two answers without the model seeing both.
 
 [[wfc-side]]
 == What WFC would have to provide: nothing
 
-*[V]* The generic integration settled this deliberately and in advance: a
-service's code-execution tool "is one more tool in the service's surface,
-filtered, bounded and logged like any other; the bridge neither parses nor
-executes the code it carries as an argument"
-(link:../generic-mcp-integration/generic-mcp-integration.adoc[planning
+*[V]* The generic integration settled this in advance: a service's
+code-execution tool "is one more tool in the service's surface, filtered,
+bounded and logged like any other; the bridge neither parses nor executes the
+code it carries as an argument" (link:../generic-mcp-integration/generic-mcp-integration.adoc[planning
 document], the 2026-12-17 addition to "Shape"); its table of needs records Code
-Mode's `run_program` as bounded by the per-call timeout and the answer cap,
-with "no" service-specific logic required; and the Knowledge Service's document
-derives the same from its side
-(link:../knowledge-service/code-mode-extension.adoc[Code Mode], "Independence
-of the generic WFC bridge").
+Mode's `run_program` as bounded by the per-call timeout and the answer cap with
+no service-specific logic, and the Knowledge Service's document derives the same
+(link:../knowledge-service/code-mode-extension.adoc[Code Mode], "Independence of
+the generic WFC bridge"). *[A]* Consequences here:
 
-*[A]* Three consequences specific to an engineering harness:
-
-* The program text is *an argument of one ordinary tool call*. The call log's
-  argument digest covers it with no new mechanism, and a reviewer can correlate
-  WFC's outer call line with the server's inner execution record by digest or by
-  the optional correlation identifier -- already designed.
+* The program text is *an argument of one ordinary call*; the call log's
+  argument digest covers it, and a reviewer can correlate WFC's outer line with
+  the server's inner record by digest or the optional correlation identifier.
 * The server's wall-clock limit per execution must stay *below* the bridge's
-  per-call timeout, default 30 s and hard maximum 120 s (*[V]*
-  `mcp_bridge.py:201-202`, `model.py:272-273`). A program that indexes a large
-  tree will not fit -- a real constraint on what such an operation may attempt,
-  not a reason to raise the limit.
-* The 32,000-character answer cap applies to a program's result like any other
-  answer (*[V]* `mcp_bridge.py:194`), which is also the discipline that makes
-  the pattern useful: a program returning everything has saved nothing.
+  per-call timeout (30 s default, 120 s maximum; *[V]* `mcp_bridge.py:201-202`,
+  `model.py:272-273`): a program that indexes a large tree will not fit -- a
+  constraint on the operation, not a reason to raise the limit.
+* The 32,000-character cap applies to a program's result (*[V]*
+  `mcp_bridge.py:194`) -- also what makes the pattern useful.
 
 *[R]* EH-R11: no WFC-side work for Code Mode is proposed and none should be
-accepted. A proposal asking WFC to understand a program, a program API or an
-execution runtime is refused by this requirement.
+accepted; a proposal asking WFC to understand a program, a program API or an
+execution runtime is refused.
 
 [[threat]]
 == Why source code is a harder case than a document corpus
 
 *[V]* The Knowledge Service's invariants CM-1 to CM-10 were written for a
-corpus of documents (link:../knowledge-service/code-mode-extension.adoc[Code
-Mode], "Security invariants"). *[A]* They transfer, but three things get worse
-when the data is the consumer's own source tree, and a later design must not
-assume the earlier analysis covers them:
+document corpus. *[A]* They transfer, but three things worsen for the
+consumer's own source tree:
 
-* *The data is the thing being protected.* A private source tree is the
-  consumer's intellectual property and may hold credentials, keys and customer
-  data in test fixtures. Exfiltration (CM-3, no network) becomes *the* concern
-  rather than a secondary one, and such a server is a far more attractive
-  target than one over books.
+* *The data is the thing being protected:* a private tree is intellectual
+  property and may hold credentials and customer data in fixtures; exfiltration
+  (CM-3, no network) becomes *the* concern.
 * *The program is written by a model that has just read the source,* which may
-  itself contain text crafted to steer it -- including, uniquely here, text
-  committed by an earlier Hop of the same Run. "Program written as if by an
-  adversary" is not a worst case here; it is the normal case.
-* *The server holds a copy of, or a path to, the whole tree,* including paths a
-  phase's `context_view` hides -- link:capability-landscape.adoc#requirements[EH-R9]
-  sharpened, because a program surface lets a program *enumerate* what the
-  server can see rather than merely query it. A view-consistency rule that is
-  advisable for a query surface is mandatory for a program surface. And the
-  *answer* bound becomes the only remaining control: a program that reads
-  everything and returns 32,000 characters of its own choosing has defeated
-  every per-tool bound the surface carries.
+  contain text crafted to steer it -- including text committed by an earlier Hop
+  of the same Run. "Written as if by an adversary" is the normal case.
+* *The server's reach is wider than the view* (EH-R9): a program surface lets a
+  program *enumerate* what the server can see, and the *answer* bound becomes the
+  only remaining control -- a program that reads everything and returns 32,000
+  characters of its own choosing defeats every per-tool bound. Confinement is
+  mandatory for a program surface where it is merely advisable for a query
+  surface.
 
-*[A]* None of this makes server-side Code Mode wrong. It makes it a capability
-whose adversarial qualification must be done for *this* data class, on the
-instance that will hold it, before it is offered -- which is the standard the
-Knowledge Service document already sets for itself, and a strong argument for
-not treating the two as one decision.
+*[A]* None of this makes server-side Code Mode wrong; its adversarial
+qualification must be done for *this* data class on the instance that will hold
+it -- a strong argument against treating the two services as one decision.
 
 [[cheaper]]
 == The cheaper measure that covers most of the benefit
 
 *[A]* The input names the right unit -- "the answer to an engineering question
-rather than an unfiltered sequence of tool responses" -- and *that unit needs no
-program runtime*. It needs operations whose parameters do the filtering the
-program would have done: `references(symbol, exclude=[...], group_by=module)`
-instead of a program that drops hits in tests; `callers(symbol, depth=2,
-project=modules)` instead of a program that walks two levels and returns
-distinct modules; `affected_tests(paths)`; `diagnostics(paths, severity)`.
-
-*[A]* This is not a watered-down Code Mode but the same insight one layer
-earlier, with four advantages: no sandbox, mediator or adversarial
-qualification; schema-bounded answers that can be budgeted (*[R]* EH-R4); one
-frozen-surface entry per operation with a known context cost; and it is what a
-*question-shaped* surface means anyway
-(link:capability-landscape.adoc#f3-shape[F3]). Its limit is real and should be
-stated: a question nobody anticipated needs a program, and a parameter list
+rather than an unfiltered sequence of tool responses" -- and it needs no program
+runtime: operations whose parameters do the filtering the program would have
+done, e.g. `references(symbol, exclude=[...], group_by=module)`,
+`callers(symbol, depth=2, project=modules)`, `affected_tests(paths)`,
+`diagnostics(paths, severity)`. Four advantages: no sandbox or adversarial
+qualification; schema-bounded answers that can be budgeted (EH-R4); one frozen
+entry per operation with a known cost; and it is what *question-shaped* means.
+Its limit: a question nobody anticipated needs a program, and a parameter list
 long enough to anticipate everything becomes its own schema cost.
 
-[[maintainer-points]]
-== The three related points of the input, answered here
-
-*[A]* The input's other Code Mode asides are answered in
-link:risks-and-open-questions.adoc#unsupported[the counter-indication table];
-these three belong with the pattern itself.
-
-* *"Contextual tool selection"* -- it exists: a bridged service and the
-  development environment are both declared *per phase* (*[V]*
-  `model.py:348-353`; `resource_plan.py:1174-1176`), so review and
-  implementation phases can hold different surfaces. What is missing is the
-  *practice* of deciding which phase needs which question -- a
-  Commission-authoring matter.
-* *"Controlled execution"* -- on the WFC side it exists and is bounded (frozen
-  surface, per-call timeout, answer cap, call log before answer, stable error
-  classes; *[V]* `mcp_bridge.py:193-208`). On the service side it is the
-  service's burden, not WFC work.
-* *Surface economics cut both ways.* The measured per-tool charge
-  (link:tool-baseline.adoc#surface-cost[the baseline]) is why a Code Mode
-  operation -- one tool, one description -- is attractive in *surface* terms
-  even while unattractive in security terms. That tension, not the token
-  figure, is the honest summary of the pattern for this subject.
+Three related points of the input: *"contextual tool selection"* exists -- both
+the development environment and a bridged service are declared per phase (*[V]*
+`model.py:348-353`; `resource_plan.py:1174-1176`) -- and what is missing is the
+authoring practice; *"controlled execution"* exists on the WFC side (frozen
+surface, timeout, answer cap, call log before answer, error classes; *[V]*
+`mcp_bridge.py:193-208`) and is the service's burden otherwise; and *surface
+economics cut both ways*: one Code Mode tool is attractive in surface terms and
+unattractive in security terms.
 
 [[when]]
 == When server-side Code Mode would become the right answer
 
-*[A]* Stated as triggers so the deferral is reviewable rather than permanent.
-Until all four hold: *parameterized operations, no program runtime, and no WFC
-work of any kind.*
+*[A]* Until all four hold: *parameterized operations, no program runtime, no WFC
+work.*
 
-. A question-shaped server exists and is in use, and its call logs show
-  *repeated multi-call patterns* its parameters cannot express.
+. A question-shaped server exists and is used, and its call logs show *repeated
+  multi-call patterns* its parameters cannot express.
 . The measured context cost of those patterns is a significant share of a Hop's
-  input, not a rounding error.
-. The server's owner is willing to carry an adversarial qualification for a
-  source-code data class on the instance that will hold it.
-. The view-consistency rule (EH-R9) is decided and implemented, because a
-  program surface cannot be offered without it.
+  input.
+. The server's owner will carry an adversarial qualification for a source-code
+  data class on the instance that will hold it.
+. Confinement to the view (EH-R9) is decided and implemented.
