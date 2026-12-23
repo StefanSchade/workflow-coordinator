@@ -186,7 +186,7 @@ def _proposed_findings_entries(recorded: Any) -> list[dict]:
     return entries
 
 
-def _one_line(text: str, limit: int = 240) -> str:
+def one_line(text: str, limit: int = 240) -> str:
     """Agent-authored text on one terminal line: no control character survives."""
 
     flat = " ".join("".join(c if c.isprintable() else " " for c in text).split())
@@ -472,8 +472,8 @@ def render_report_text(report: Mapping[str, Any]) -> str:
         )
         for item in proposed:
             kind = "blocking" if item["blocking"] else "non-blocking"
-            refs = f"  [{', '.join(_one_line(ref, 80) for ref in item['evidence_refs'])}]" if item["evidence_refs"] else ""
-            lines.append(f"            {kind}: {_one_line(item['invariant'])}{refs}")
+            refs = f"  [{', '.join(one_line(ref, 80) for ref in item['evidence_refs'])}]" if item["evidence_refs"] else ""
+            lines.append(f"            {kind}: {one_line(item['invariant'])}{refs}")
 
     if report.get("usage"):
         usage = report["usage"]

@@ -30,19 +30,26 @@ from pathlib import Path
 import pytest
 
 from workflow_coordinator.adapter import AgentExecutionOutcome
+from workflow_coordinator.frontdoor import audit as audit_module
+from workflow_coordinator.frontdoor import lifecycle as lifecycle_module
 from workflow_coordinator.frontdoor.report import build_report, render_report_text
 from workflow_coordinator.model import (
     DurableArtifact,
     Finding,
     FindingState,
+    ProposedFinding,
     RunStatus,
 )
 from workflow_coordinator import model
-from workflow_coordinator.persistence import checkpoint_projection
+from workflow_coordinator.persistence import checkpoint_projection, write_run_snapshot
 from workflow_coordinator.prompt import PromptComponent, load_agent_operating_contract
-from workflow_coordinator.serialization import ValidationError, run_from_json, run_to_json
+from workflow_coordinator.serialization import ValidationError, load_run, run_from_json, run_to_json
 from workflow_coordinator.vertical import run_one_hop
+from tests.fixtures.bp6 import archive_builder
 from tests.support import phase, profile, route, run_for
+# The recorded-checkout harness of the mechanical-recovery lifecycle suite,
+# reused for ``wfc status`` (fixtures are looked up by name).
+from tests.unit.test_mechanical_recovery_lifecycle import _clear_fake_engine_env, _restore_engine_command, _run_json_path, _run_with_fake_engine, evidence_path, repository as consumer_repository, state_home  # noqa: F401
 
 pytestmark = pytest.mark.ftr("FTR-AGENT-WORKFLOW-COORDINATOR-P5")
 
@@ -451,3 +458,176 @@ def test_the_operator_report_is_unchanged_without_proposed_findings(repository):
     text = render_report_text(report)
     assert "findings    none open" in text
     assert "proposed" not in text
+
+
+# ---------------------------------------------------------------------------
+# F001 of the broad review: the producer side of the report and status seam.
+#
+# ``build_report`` reads the top-level ``proposed_findings`` key of the closed
+# ``wfc.audit/1`` projection; the two report tests above hand-build an audit
+# that carries it. The tests below drive the *real* producer, ``project_audit``,
+# from a Run document the reducer wrote, and ``wfc status`` from a real
+# checkout, so the seam is pinned on both sides.
+# ---------------------------------------------------------------------------
+
+
+def attempt_carrying(tmp_path: Path, document: dict) -> Path:
+    """An archived attempt whose ``run.json`` also carries the Run's proposals."""
+
+    attempt_dir = archive_builder.build_attempt(
+        tmp_path, status="awaiting_human", stop_reason=document["stop_reason"],
+        human_question=document["human_question"], semantic_stop=document["semantic_stop"],
+    )
+    [run_path] = attempt_dir.glob("run/checkouts/*/run.json")
+    run_document = json.loads(run_path.read_text(encoding="utf-8"))
+    if "proposed_findings" in document:
+        run_document["proposed_findings"] = document["proposed_findings"]
+    run_path.write_text(json.dumps(run_document), encoding="utf-8")
+    return attempt_dir
+
+
+def stopped_document(repository: Path, *, findings=HISTORICAL_FINDINGS) -> dict:
+    _, vertical = run_hop(repository, ResultAdapter(result_value(
+        requires_human=True, escalation=ESCALATION, findings=findings,
+    )))
+    return json.loads(run_to_json(vertical.reduction.run))
+
+
+def test_the_audit_projection_carries_the_proposed_findings_by_explicit_key(repository, tmp_path):
+    document = stopped_document(repository)
+    audit = audit_module.project_audit(attempt_carrying(tmp_path, document))
+
+    assert audit["proposed_findings"] == [
+        {"invariant": item["invariant"], "blocking": True, "evidence_refs": item["evidence_refs"]}
+        for item in HISTORICAL_FINDINGS
+    ]
+    # Observation only: no ledger identity or state crosses into the audit.
+    assert all(
+        set(entry) == {"invariant", "blocking", "evidence_refs"} for entry in audit["proposed_findings"]
+    )
+    assert audit["findings"] == []
+    assert "proposed_findings" in audit_module._TOP_KEYS
+
+
+def test_the_real_audit_makes_the_report_and_never_reads_none_open(repository, tmp_path):
+    """The seam end to end: Run document -> project_audit -> build_report -> text."""
+
+    document = stopped_document(repository)
+    audit = audit_module.project_audit(attempt_carrying(tmp_path, document))
+
+    report = build_report(audit)
+    assert report["findings_open_blocking"] == []
+    assert [item["blocking"] for item in report["findings_proposed"]] == [True, True, True]
+    text = render_report_text(report)
+    assert "findings    none open" not in text
+    assert "proposed (observation only, not ledger state): 3, 3 blocking" in text
+    assert "blocking: Historical invariant number 2 must hold." in text
+
+
+def test_an_audit_without_proposed_findings_has_no_such_key_and_is_byte_identical(repository, tmp_path):
+    document = stopped_document(repository, findings=())
+    assert "proposed_findings" not in document
+
+    absent = audit_module.project_audit(attempt_carrying(tmp_path / "absent", document))
+    assert "proposed_findings" not in absent
+
+    # An explicitly empty list in the source document projects to the same bytes.
+    explicit = audit_module.project_audit(
+        attempt_carrying(tmp_path / "empty", dict(document, proposed_findings=[]))
+    )
+    assert audit_module.render_audit_json(explicit) == audit_module.render_audit_json(absent)
+
+
+def test_the_projection_is_default_deny_on_malformed_proposals(repository, tmp_path):
+    document = stopped_document(repository)
+    document["proposed_findings"] = [
+        {"invariant": "Kept.", "blocking": True, "evidence_refs": ["ref", 7],
+         "finding_id": "F099", "state": "open"},
+        {"invariant": 3, "blocking": True, "evidence_refs": []},
+        "not a mapping",
+        {"invariant": "Not a bool.", "blocking": "yes", "evidence_refs": []},
+    ]
+    audit = audit_module.project_audit(attempt_carrying(tmp_path, document))
+
+    assert audit["proposed_findings"] == [
+        {"invariant": "Kept.", "blocking": True, "evidence_refs": ["ref"]},
+        {"invariant": "Not a bool.", "blocking": False, "evidence_refs": []},
+    ]
+
+
+def test_free_text_the_privacy_guard_would_refuse_is_withheld_not_an_archive_refusal(repository, tmp_path):
+    """An agent's sentence must never decide whether a Run can be archived."""
+
+    document = stopped_document(repository)
+    document["proposed_findings"] = [{
+        "invariant": "See https://example.invalid/private/thing for the claim.",
+        "blocking": True,
+        "evidence_refs": ["git@example.invalid:owner/repo.git", "docs/ok.adoc:3"],
+    }]
+    audit = audit_module.project_audit(attempt_carrying(tmp_path / "remote", document))
+
+    [entry] = audit["proposed_findings"]
+    assert entry["blocking"] is True
+    assert "example.invalid" not in json.dumps(audit)
+    assert entry["evidence_refs"][-1] == "docs/ok.adoc:3"
+
+    # A caller-supplied private string is withheld the same way.
+    document["proposed_findings"] = [
+        {"invariant": "Secret-token-xyz leaked.", "blocking": False, "evidence_refs": []},
+    ]
+    audit = audit_module.project_audit(
+        attempt_carrying(tmp_path / "private", document), private_strings=("Secret-token-xyz",),
+    )
+    assert "Secret-token-xyz" not in json.dumps(audit)
+    assert audit["proposed_findings"][0]["blocking"] is False
+
+
+# --- ``wfc status`` ---------------------------------------------------------
+
+
+@pytest.fixture
+def stopped_checkout(consumer_repository, tmp_path, state_home):  # noqa: F811 -- pytest fixture parameters
+    """A classified checkout whose Run stopped and recorded the given proposals."""
+
+    def build(proposals: tuple[ProposedFinding, ...]):
+        result = _run_with_fake_engine(consumer_repository, tmp_path, "mechanical_awaiting_human")
+        run_path = _run_json_path(result)
+        write_run_snapshot(run_path, replace(load_run(run_path), proposed_findings=proposals))
+        return consumer_repository
+
+    return build
+
+
+def status_output(repository: Path, capsys) -> str:
+    capsys.readouterr()
+    assert lifecycle_module.cmd_status(["--repository", str(repository)]) == 0
+    return capsys.readouterr().out
+
+
+def test_wfc_status_prints_the_proposed_findings_count_and_blocking_flags(stopped_checkout, capsys):
+    repository = stopped_checkout((
+        ProposedFinding("First blocker must hold.", True, ("ref-1",)),
+        ProposedFinding("A note, not blocking.", False, ()),
+        ProposedFinding("Second blocker must hold.", True, ("ref-2", "ref-3")),
+    ))
+    out = status_output(repository, capsys)
+
+    assert "PROPOSED FINDINGS (observation only, not ledger state): 3, 2 blocking" in out
+    assert "blocking: First blocker must hold." in out
+    assert "non-blocking: A note, not blocking." in out
+    assert "blocking: Second blocker must hold." in out
+
+
+def test_wfc_status_is_unchanged_for_a_run_without_proposed_findings(stopped_checkout, capsys):
+    out = status_output(stopped_checkout(()), capsys)
+    assert "PROPOSED FINDINGS" not in out
+    assert "proposed" not in out.lower()
+
+
+def test_wfc_status_never_prints_a_control_character_from_agent_text(stopped_checkout, capsys):
+    repository = stopped_checkout((ProposedFinding("Line one\nFAKE: forged\x1b[31m line", True, ()),))
+    out = status_output(repository, capsys)
+
+    assert "\x1b" not in out
+    assert "\nFAKE: forged" not in out
+    assert "Line one FAKE: forged" in out

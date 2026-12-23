@@ -145,7 +145,18 @@ _RAW_KEYS = frozenset({"retention", "manifest_sha256", "files"})
 _TOP_KEYS = frozenset({
     "schema", "attempt_id", "run", "governance", "hops", "findings",
     "anomaly_count", "lifecycle", "raw", "limits", "usage", "development", "access",
+    # QW3 (C2): present only for a Run that stopped for human authority or a
+    # scope change *and* whose stopped Hop proposed Findings.
+    "proposed_findings",
 })
+# QW3 (C2): one Finding a stopped Hop proposed, projected as observation only.
+# It is not ledger state and carries no ``finding_id`` or state, so the closed
+# set has exactly the three fields ``Run.proposed_findings`` records.
+_PROPOSED_FINDING_KEYS = frozenset({"invariant", "blocking", "evidence_refs"})
+# What a proposed Finding's agent-authored text becomes when the privacy guard
+# would refuse it: the archive stays projectable, the entry and its blocking
+# flag stay visible, only the offending text is withheld.
+_WITHHELD_TEXT = "[withheld]"
 # S2 of FTR-WFC-ANTHROPIC-API-ADAPTER: one Claude invocation's intended access
 # and its checked effective authentication, from ``provider-access.json``.
 # Enum values and the cap only; the record never holds a path or a key.
@@ -335,6 +346,47 @@ def _budget_extension_entries(run_doc: dict) -> list:
             "authority_sha256": extension.get("authority_sha256"),
         }
         _assert_keys(entry, _BUDGET_EXTENSION_KEYS, context="budget extension entry")
+        entries.append(entry)
+    return entries
+
+
+def _proposed_finding_entries(
+    run_doc: dict, private_strings: Sequence[str], private_tokens: Sequence[str],
+) -> list:
+    """QW3 (C2): the Findings a stopped Hop proposed, by explicit key.
+
+    Observation only -- a Run that stopped for human authority or a scope
+    change never applied them to its ledger -- so they are carried beside, never
+    inside, ``findings``. Default-deny: only a well-formed entry is projected,
+    and only its invariant, blocking flag and evidence references. Their text is
+    the agent's own, and an agent's sentence must never decide whether a Run can
+    be archived (the rule of the budget-extension projection above), so a string
+    the privacy guard below would refuse is replaced by ``_WITHHELD_TEXT``
+    instead of failing the whole projection; the guard itself still runs over
+    the finished document. Empty for every Run that proposed nothing, which is
+    every Run archived before QW3: the key is absent from their ``run.json``.
+    """
+
+    recorded = run_doc.get("proposed_findings")
+    if not isinstance(recorded, list):
+        return []
+
+    def admitted(text: str) -> str:
+        return _WITHHELD_TEXT if _string_violation(text, private_strings, private_tokens) else text
+
+    entries = []
+    for item in recorded:
+        if not isinstance(item, dict) or not isinstance(item.get("invariant"), str):
+            continue
+        refs = item.get("evidence_refs")
+        entry = {
+            "invariant": admitted(item["invariant"]),
+            "blocking": item.get("blocking") is True,
+            "evidence_refs": (
+                [admitted(ref) for ref in refs if isinstance(ref, str)] if isinstance(refs, list) else []
+            ),
+        }
+        _assert_keys(entry, _PROPOSED_FINDING_KEYS, context="proposed finding entry")
         entries.append(entry)
     return entries
 
@@ -1094,6 +1146,11 @@ def project_audit(
     access_section = _build_access_section(access_doc)
     if access_section is not None:
         audit["access"] = access_section
+    proposed_section = _proposed_finding_entries(
+        run_doc, tuple(s for s in private_strings if s), tuple(t for t in private_tokens if t),
+    )
+    if proposed_section:
+        audit["proposed_findings"] = proposed_section
     _assert_keys(audit, _TOP_KEYS, context="audit document")
 
     _guard_privacy(
