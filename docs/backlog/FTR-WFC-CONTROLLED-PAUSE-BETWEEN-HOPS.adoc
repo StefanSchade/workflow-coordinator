@@ -1,0 +1,612 @@
+= FTR-WFC-CONTROLLED-PAUSE-BETWEEN-HOPS -- A Run Cannot Be Asked To Stop At The Next Safe Boundary
+
+Type:: future technical record -- the dispatch boundary, Run state, the
+recovery surface and one new operator command. Category B: it adds a state a
+Run can be put into from outside, and therefore touches the
+no-intervention-in-a-live-Run principle (AP8) at its wording.
+Status:: *proposed; nothing implemented, nothing authorized.* Written
+2026-12-23 by Commission `wfc-pause-001` (`WI-PAUSE-001`) against base commit
+`d31982a8`, from
+link:../warm_storage/post-beta-planning/pause-pacing-limits/README.adoc[the
+pause, pacing and limits analysis]. No decision in it is taken; no Commission
+is authorized.
+Current controlling source:: This record, with
+link:../warm_storage/post-beta-planning/pause-pacing-limits/design.adoc[the
+design] for the cross-capability principles and
+link:../warm_storage/post-beta-planning/pause-pacing-limits/current-state.adoc[the
+current-state document] for the verified mechanics.
+Next action:: The maintainer's decisions D1, D2 and D3
+(link:../warm_storage/post-beta-planning/pause-pacing-limits/README.adoc#questions[the
+question table]). Recommended as the *second* slice of the package, after the
+classifier that makes limit events countable.
+Related:: link:FTR-WFC-PROVIDER-LIMIT-DETECTION.adoc[provider-limit detection]
+(a class is a reason to place a hold; its slice L4 reuses this record's
+recovery predicate) and link:FTR-WFC-DETERMINISTIC-PACING.adoc[deterministic
+pacing] (which shares the boundary and nothing else).
+link:FTR-WFC-ATOMIC-HOP-RECOVERY.adoc[Same-Run reconcile/resume] owns the
+recovery-class mechanism this record extends by one predicate;
+`FTR-WFC-LEVEL1-DETERMINISTIC-ORCHESTRATION-CAPABILITIES` owns AP4 and AP8.
+Labels:: `[V]` verified in source or a named committed record with
+`path:line`; `[M]` reproduced from a named committed record; `[H]` hypothesis
+with its probe; `[R]` prospective requirement.
+
+[[problem]]
+== Problem
+
+`[V]` Between two Hops of one Run there is no admission step of any kind. The
+serial loop's head is its complete list: the budget check
+(`operator.py:3438`), the checkout, HEAD and governing-input checks
+(`operator.py:3440-3457`), then the next invocation's identity
+(`operator.py:3458`). Nothing reads an external request, nothing consults a
+clock, nothing can be asked to stop.
+
+`[V]` The engine runs as a separate process spawned by `wfc run`
+(`frontdoor/lifecycle.py:1099-1115`), so the controller is not even present
+between two Hops: there is no place from which to interpose.
+
+The operational consequence, with the evidence:
+
+* `[M]` The staged window holds at least four five-hour-limit pauses and one
+  weekly limit across *one shared* subscription, with waits of 69 minutes and
+  about 90 hours
+  (link:../warm_storage/post-beta-planning/persistent-hops-architecture/measurements.adoc#waits[the
+  waits section]).
+* `[M]` Six of eleven interruption-stopped Hops ran one to three turns,
+  produced *378 output tokens in total*, had nothing to continue, and were
+  charged (catalogue I08;
+  link:../warm_storage/post-beta-planning/persistent-hops-architecture/measurements.adoc#interruptions[the
+  interruption table]). `[V]` Each of those is a Hop a hold placed before the
+  window would have prevented.
+* `[V]` The operator's own recorded remedy today is to let the Hop be dispatched
+  and then recover: "Recovered with `wfc resume` where the Run was provably
+  quiescent, and by a fresh Run where an uncommitted artifact blocked
+  recovery."
+  (`../warm_storage/post-beta-planning/wfc_level1_operator_friction_log.adoc:712-715`,
+  friction entry 82.)
+
+`[V]` The maintainer asks for exactly this: "A useful candidate is an
+externally requestable controlled pause at a safe Hop boundary. Level 1, an
+operator or a future budget watcher could request that no further Hop be
+dispatched until the appropriate condition is met. This should not amount to
+modifying the authorized task or manipulating a running agent's inputs."
+(`../warm_storage/post-beta-planning/efficiency-and-architectural-runway/inputs/maintainer-considerations-2026-12-20.adoc:98`.)
+
+`[M]` The landed persistent-hops analysis reaches the same conclusion from the
+other side and hands this over: use case A is, "for the larger half of its
+evidence, *redundant with* dispatch admission and pacing", which it names "the
+higher-priority answer"
+(link:../warm_storage/post-beta-planning/persistent-hops-architecture/architecture-and-recommendation.adoc#alt-a3[its
+alternative A3]). That analysis is not reopened here.
+
+[[invariants]]
+== Invariants
+
+[cols="1,4",options="header"]
+|===
+|# |Invariant
+
+|CP-1
+|*A hold is observed only where no Hop exists.* Between the previous Hop's
+durable reduction and the minting of the next invocation identity
+(`operator.py:3454-3458`). It is never a kill, never a signal to a provider,
+never a change to an in-flight evidence command.
+
+|CP-2
+|*A hold changes nothing but the disposition.* `[R]` Every field of the Run
+record except `status`, `stop_reason`, `human_question` and the hold record
+itself is byte-identical before and after a hold stop. This is the mechanically
+checkable form of AP8's intent and is asserted directly, not reviewed.
+
+|CP-3
+|*A hold authorizes nothing.* It can only withhold. `[V]` AP4: "a limit may
+only refuse or warn, never authorize"
+(`FTR-WFC-LEVEL1-DETERMINISTIC-ORCHESTRATION-CAPABILITIES.adoc:183-190`).
+Releasing a hold grants nothing either: the Run's authority is what it was.
+
+|CP-4
+|*A held Run is resumable through the one existing entrypoint.* `wfc resume`,
+with a third pure recovery predicate -- never a manual state edit and never a
+fresh Commission.
+
+|CP-5
+|*The request surface is not inside any boundary grant.* `[V]` The Run state
+root is required to be disjoint from the agent workspace
+(`slice4.py:165-170`) and is named protected against every work area
+(`operator.py:3784-3789`). The `direct`-mode limit is stated, not glossed
+(<<design-request>>).
+
+|CP-6
+|*A held Run consumes no budget and calls no provider.* The hold is checked
+before the invocation identity exists, so no Hop is charged for it.
+
+|CP-7
+|*The hold is a Coordinator-owned record with provenance.* The operator's
+`--reason` text is recorded as operator-supplied text, never as an authority
+(CP-3).
+
+|CP-8
+|*A request that cannot be read fails closed.* `[R]` A malformed, truncated or
+foreign-identity hold record refuses the dispatch with a named operator stop.
+The cost of a wrong stop is one `wfc resume`; the cost of a wrong dispatch is a
+provider call and a charged Hop.
+|===
+
+[[design]]
+== Design
+
+[[design-shape]]
+=== Shape
+
+A *dispatch hold*: a durable, withdrawable request that no further Hop of a
+named Run be dispatched. Observed at step 3 of the fixed boundary order
+(link:../warm_storage/post-beta-planning/pause-pacing-limits/design.adoc#p-boundary[the
+order]), before any pacing wait and before any limit-derived withholding. When
+held, the engine writes a durable stop naming the hold and exits; `wfc resume`
+continues the Run at its unchanged phase, HEAD and Hop budget.
+
+[[design-stop]]
+=== Stop and exit, not sleep
+
+`[R]` *Recommended, maintainer decision D1:* the engine stops and exits.
+`[V]` A waiting engine would hold:
+
+* the ownership-lock descriptor it was launched with
+  (`frontdoor/lifecycle.py:1110`, `pass_fds=(lock.fd,)`), so no other lifecycle
+  command can take the checkout;
+* the Run's evidence-liveness lock for the whole Hop
+  (`slice4.py:1041-1055`), whose absence is itself a named human stop
+  (`EVIDENCE_PROCESS_ALIVE_STOP_REASON`, `reducer.py:127`);
+* the checkout, where one Run per checkout is a lifecycle invariant;
+
+and nothing would bound it: `[V]` the per-Hop timeout caps *one provider call*
+(`claude_adapter.py:809`), not the engine. `[M]` The waits are 69 minutes to
+about 90 hours.
+
+`[R]` The honest cost, stated rather than hidden: a stopped Run does *not*
+restart itself when a limit resets. `[V]` That is precisely the difference the
+maintainer observed between an interactive session, which "was observed to
+continue automatically after its limit refreshed", and discrete WFC Hops
+(`maintainer-considerations-2026-12-20.adoc:94`). This design leaves the
+restart to Level 1, where a standing instruction can hold it, and does not
+pretend to close that gap.
+
+[[design-request]]
+=== Where the request lives
+
+`[R]` One JSON file,
+`<state-root>/checkouts/<checkout-id>/dispatch-hold.json`, written by a new
+Front Door command and read by the engine at the boundary.
+
+`[V]` Why there, and nowhere else:
+
+* the Run state root is *required* to be disjoint from the agent workspace in
+  both nesting directions (`slice4._require_external_state_root`,
+  `slice4.py:165-170`, "trusted state root must be disjoint from agent
+  workspace");
+* it is *named as protected* against every work area
+  (`operator.py:3784-3789`);
+* no boundary grant binds it writable
+  (`operator.py:3636-3654`, `execution_launcher.derive_boundary_grant`);
+* the engine already owns and writes that exact directory every Hop
+  (`slice4.checkout_state_root`, `slice4.py:213-214`).
+
+`[V]` *Admitted limit.* Under `boundary: direct` -- the default
+(`frontdoor/config.py:152`) and `[M]` the mode of all 18 staged Hops
+(link:../warm_storage/post-beta-planning/persistent-hops-architecture/measurements.adoc#boundary-mode[the
+boundary-mode table]) -- the agent is confined by the provider's own sandbox,
+not by a kernel boundary. "Not agent-writable" is therefore a property of that
+sandbox, the same admitted limit
+link:BUG-WFC-AGENT-WRITTEN-IGNORED-STATE.adoc[the ignored-state class] already
+carries. Under `bubblewrap` the location is outside every bind.
+
+*Rejected alternatives.* (a) A file in the repository: `[V]` inside a writable
+grant for most phases, so agent-forgeable under either mode. (b) A signal to
+the engine: not durable, lost across a restart, racy against the boundary, and
+`[V]` signal semantics there are already load-bearing (the adapters kill the
+provider's process group with `SIGTERM`, `claude_adapter.py:813`). (c) A field
+in the Consumer Request or Commission: `[V]` digest-pinned at authorization
+(`frontdoor/lifecycle.py:369-376`), so the hold would have to be decided before
+the Run started -- a different feature.
+
+[[design-state]]
+=== The state a held Run carries
+
+`[R]` *Recommended, maintainer decision D2:* `RunStatus.AWAITING_HUMAN` with
+`stop_reason="dispatch_hold_requested"` and a human question naming the hold
+and how to withdraw it, *plus* a third pure recovery predicate.
+
+`[V]` Why not a tenth `RunStatus`: the enum is closed on the wire
+(`model.py:149-158`) and is read by the serializer
+(`serialization.py:3106`), the lifecycle classifier
+(`frontdoor/lifecycle.py:1136-1140`), the report projection
+(`frontdoor/report.py:264`), the audit projection and the Semantic Model's
+state table (`../semantic_model/ch01_current_semantics/02_states.adoc`). `[V]`
+The opposite precedent is established: `stop_reason` is *already* the
+discriminator that separates recovery classes within one status -- the
+durable-artifact class keys on a `mechanical_preemption:` reason and the
+interruption class on `reconcile_requires_explicit_resume`
+(`frontdoor/lifecycle.py:1355-1361`).
+
+`[V]` Why the predicate is not optional: `FTR-WFC-ATOMIC-HOP-RECOVERY` records
+that "an operational `awaiting_human` stop" is one of five classes `wfc resume`
+refuses by name (`_open.adoc:1033-1045`). Without its own predicate a held Run
+would be *unresumable* -- the opposite of the intent -- and would need a fresh
+Commission. `[V]` The extension point is named in the source itself: "A third
+class would be a third pure predicate and one more branch here -- deliberately
+not a registry" (`frontdoor/lifecycle.py:1358-1361`).
+
+`[R]` `diagnose_hold_recovery_eligibility(run, *, hold_present)` admits a Run
+only when *all* hold: status `AWAITING_HUMAN`; `stop_reason` exactly
+`dispatch_hold_requested`; no dispatch marker present; no recorded anomaly; the
+last Hop reduced normally; and *the hold record is absent now*. The last
+conjunct makes `wfc resume` on a still-held Run refuse by name instead of
+re-stopping immediately.
+
+*Rejected alternatives.* `RunStatus.PAUSED` -- clearest, widest blast radius
+(D2). Reusing `SUSPENDED` -- `[V]` it means an authorized prerequisite with a
+child Run and a pinned `suspension_head` (`reducer.py:2433-2449`), and
+overloading it would make the Semantic Model's own statement
+(`02_states.adoc:42-46`) false. Reusing `RECONCILE_REQUIRED` -- `[V]` it means
+observed reality no longer matches persisted expectation
+(`reducer.py:2452-2526`), which is untrue of a hold and would need a fourth
+`reconcile_reason` with its own allowed-status matrix.
+
+[[design-commands]]
+=== The operator surface
+
+[cols="2,4",options="header"]
+|===
+|Command |Effect
+
+|`wfc hold --reason "<text>"`
+|Writes the hold record. Refuses by name when there is no Run for the checkout,
+when the Run is already terminal, and when a hold is already recorded. Writes
+nothing into the repository and performs no Git operation.
+
+|`wfc hold --release`
+|Removes the hold record. *Does not resume* (maintainer decision D3), so a
+release can never start a provider.
+
+|`wfc resume`
+|Unchanged command, new recovery class. Refuses by name while a hold is still
+recorded.
+
+|`wfc status`
+|Shows the hold, its reason and when it was observed.
+|===
+
+`[V]` `wfc` dispatches subcommands in one place (`frontdoor/cli.py:19-49`), and
+`wfc extend-budget` is the committed precedent for a small maintainer-facing
+lifecycle command whose authority argument is recorded
+(`frontdoor/lifecycle.py:2311`, `:2797-2800`; deliberately without `--yes`).
+
+*Deliberately absent:* `--until <time>` (a scheduler), `--resume-when` (a
+watcher), and any flag that both releases and resumes.
+
+[[design-level]]
+=== Level 0 and Level 1
+
+[cols="2,4",options="header"]
+|===
+|Level 0 owns |Level 1 owns
+
+|Observing the hold at the one boundary; the deterministic decision; the
+durable stop and its record; the recovery predicate; the named refusal of a
+malformed or conflicting request; keeping the Run record otherwise unchanged
+(CP-2).
+|*Every* question of when and why: watching a limit window, deciding a Run
+should wait, writing and withdrawing the hold, holding several Runs, and any
+waiting *across* Runs. `[V]` Level 0 "executes exactly one Commission per Run
+and chains nothing itself"
+(`../operator_manual/ch10_level1_orchestration/01_operating_pattern.adoc:650-651`),
+so a hold spanning Runs is Level-1 practice and belongs in Operator Manual
+chapter 10, not in the engine.
+|===
+
+[[design-ap8]]
+=== The AP8 question, answered
+
+`[V]` AP8 reads "No intervention in a live Run. Replanning acts between Runs; a
+Run in flight is never changed from Level 1."
+(`FTR-WFC-LEVEL1-DETERMINISTIC-ORCHESTRATION-CAPABILITIES.adoc:215-218`).
+
+`[R]` A hold never changes the Commission, the task payload, the authorized
+scope, the projected authority, the prompt, the permitted routes, the Finding
+authority, the Hop ceiling, the evidence binding or the pinned profile; never
+reaches a provider process, a running Hop or an in-flight evidence command; and
+is observed only where no Hop exists (CP-1). The tension is with AP8's
+*wording*, not with its intent, and CP-2 states the boundary as an assertion
+rather than as reassurance. `[R]` The slice updates chapter 10 and the
+principle's own record text to say so explicitly, because an unstated
+permission is a permission the next reviewer has to re-derive.
+
+[[design-nongoals]]
+=== Non-goals
+
+`[R]` No scheduled or timed release; no watcher or daemon; no automatic hold
+derived by Level 0 from anything (`[R]` the one narrow exception is
+link:FTR-WFC-PROVIDER-LIMIT-DETECTION.adoc#slice-l4[that record's slice L4],
+under maintainer decision D8); no killing or signalling of a running Hop; no
+change to the task, the scope or the authority of the Run; no new `RunStatus`
+under the recommendation; no change to charging, admission, routing or Finding
+authority.
+
+[[scope]]
+== File-exact scope
+
+[[scope-p1]]
+=== P1 -- the dispatch hold
+
+[cols="3,3",options="header"]
+|===
+|Path |Change
+
+|`src/workflow_coordinator/dispatch_hold.py`
+|*new.* The hold record value, its canonical serialization, the pure decision
+`hold_withholds_dispatch(record, *, run)` and the named refusals of a
+malformed, terminal or foreign request.
+
+|`src/workflow_coordinator/operator.py`
+|read the hold at the one boundary (`:3454-3458`) and return the named stop
+through the existing `stop_continuation` helper (`:3364-3382`), which already
+writes `run.json` and `checkpoint.json` and returns from the loop.
+
+|`src/workflow_coordinator/reducer.py`
+|the new stop-reason constant and question beside the existing ones
+(`:95-130`), and `diagnose_hold_recovery_eligibility` beside the two existing
+pure eligibility predicates.
+
+|`src/workflow_coordinator/persistence.py`
+|`checkpoint_projection` carries the hold.
+
+|`src/workflow_coordinator/serialization.py`
+|strict parse and validation of the hold record.
+
+|`src/workflow_coordinator/frontdoor/hold.py`
+|*new.* `wfc hold` -- write and release, with its refusals. No Git operation,
+no repository write.
+
+|`src/workflow_coordinator/frontdoor/cli.py`
+|one dispatch branch (`:19-49`).
+
+|`src/workflow_coordinator/frontdoor/lifecycle.py`
+|the third branch in `_diagnose_recovery` (`:1352-1390`) and its
+`_RecoveryDiagnosis` class constant; the continuation launch
+(`_do_continuation_launch`, `:1408`) is reused unchanged.
+
+|`src/workflow_coordinator/frontdoor/archive.py`
+|one `CHECKOUT_ALLOW` entry for `dispatch-hold.json` (`:157-172`) with its
+justification comment in the style of `:104-156`.
+
+|`tests/unit/test_dispatch_hold.py`
+|*new.* The pure decision, every refusal, the recovery predicate's six
+conjuncts, and CP-2 as a direct byte-comparison assertion.
+
+|`tests/unit/test_operator.py`
+|*(extended, no assertion weakened)* the boundary check with an injected
+adapter: held before Hop 2, the Hop is not dispatched and not charged.
+
+|`tests/unit/test_quiescent_interruption_lifecycle.py`
+|*(extended)* the two existing recovery classes still diagnose exactly as
+before with a hold record present and absent.
+
+|`tests/unit/test_archive_port.py`
+|*(extended)* the leaf reaches the archive.
+
+|`docs/operator_manual/ch03_running/02_launch_status.adoc`
+|`wfc hold` in the command surface.
+
+|`docs/operator_manual/ch06_recovery/01_outcomes.adoc`
+|the hold stop as a recovery outcome and the `wfc resume` path for it.
+
+|`docs/operator_manual/ch07_diagnostics/02_failure_modes.adoc`
+|the named stop, the refusals and what a malformed hold does.
+
+|`docs/semantic_model/ch01_current_semantics/02_states.adoc`
+|the new stop reason beside the existing ones, with the explicit statement that
+no new status exists.
+|===
+
+[[scope-p2]]
+=== P2 -- the hold on the operator surface
+
+[cols="3,3",options="header"]
+|===
+|Path |Change
+
+|`src/workflow_coordinator/frontdoor/lifecycle.py` *(again)*
+|the hold in the `_preview_recovery` block (`:2126-2243`) and in the printed
+result.
+
+|`src/workflow_coordinator/frontdoor/report.py`
+|the hold in the reported stop (`:264`).
+
+|`src/workflow_coordinator/frontdoor/audit.py`
+|the hold in the archived-audit projection.
+
+|`tests/unit/test_report.py`, `tests/unit/test_audit_projection.py`
+|*(extended)* the projections.
+
+|`docs/operator_manual/ch10_level1_orchestration/01_operating_pattern.adoc`
+|the Level-1 operating pattern for a hold, and the explicit AP8 statement
+(<<design-ap8>>).
+
+|`docs/backlog/FTR-WFC-LEVEL1-DETERMINISTIC-ORCHESTRATION-CAPABILITIES.adoc`
+|AP8's entry gains the clarifying sentence that withholding a dispatch at a
+boundary is not changing a Run in flight. *Needs the maintainer's agreement
+that a principle's wording may be clarified by a slice* -- otherwise this line
+is dropped and the statement lives only in chapter 10.
+|===
+
+[[slices]]
+== Slices
+
+[[slice-p1]]
+=== P1 -- the dispatch hold
+
+Scope:: <<scope-p1>>. Decisions needed: *D1, D2, D3.*
+Acceptance::
+* AC-P1-1 `[R]` With a hold recorded before Hop N, Hop N is *not* dispatched,
+  `hop_used` is unchanged, no invocation identity is minted, no provider
+  channel directory is created, and the Run carries
+  `stop_reason="dispatch_hold_requested"`.
+* AC-P1-2 `[R]` CP-2 directly: every field of `run.json` except `status`,
+  `stop_reason` and `human_question` is byte-identical before and after the
+  hold stop.
+* AC-P1-3 `[R]` A hold written *while* Hop N is in flight does not affect Hop
+  N: it completes, commits and reduces normally, and the hold takes effect at
+  the next boundary.
+* AC-P1-4 `[R]` `wfc resume` on a *released* hold continues the Run at its
+  unchanged phase, HEAD and Hop budget, through the existing continuation
+  launch.
+* AC-P1-5 `[R]` `wfc resume` on a *still-held* Run refuses by name and changes
+  nothing.
+* AC-P1-6 `[R]` A malformed, truncated or foreign-identity hold record refuses
+  the dispatch with a named operator stop (CP-8) and never silently dispatches.
+* AC-P1-7 `[R]` `wfc hold` refuses by name with no Run, with a terminal Run and
+  with a hold already recorded; it writes nothing into the repository and
+  performs no Git operation.
+* AC-P1-8 `[R]` The two existing recovery predicates diagnose exactly as before
+  with a hold record present and with one absent.
+* AC-P1-9 `[R]` `dispatch-hold.json` is archived and carries no provider text,
+  path or credential.
+Test strategy::
+* Unit tests for the pure decision and every refusal; no filesystem beyond a
+  temporary directory, no provider, no sleep.
+* Engine-level tests with an injected adapter (`[V]` the established pattern --
+  `run_serial_hops` accepts `adapter=` and `tests/unit/test_operator.py`
+  already drives it) for AC-P1-1, AC-P1-3 and AC-P1-6.
+* Lifecycle tests reusing the existing recovery harness
+  (`tests/unit/test_quiescent_interruption_lifecycle.py`) for AC-P1-4,
+  AC-P1-5 and AC-P1-8.
+* AC-P1-2 as a byte comparison of the serialized Run, not as a field list, so a
+  future field cannot silently escape it.
+* `[R]` No existing assertion is weakened. The one text that necessarily
+  changes is the enumeration of recovery classes wherever a test pins it; the
+  slice states which test and why.
+Qualification::
+* `[R]` One live Run of at least three Hops in which the operator holds after
+  Hop 1, observes `wfc status`, releases, and resumes -- the only way to
+  establish that the stop, the lock release, the archive and the continuation
+  agree. No probe is needed: nothing here depends on provider behaviour.
+* `[R]` One live Run in which the hold is written *during* a Hop, to establish
+  AC-P1-3 against a real provider rather than an injected adapter.
+Effort:: `[R]` 4-6 agent Hops; roughly 1,200-1,800 insertions across about 17
+files. The largest of the three capabilities. Calibrated on `[M]` GM-S4a
+(1,854 insertions, 20 files, 4 Hops spent) and GM-S4b (4,517, 24, 7).
+Regression risk:: *Medium-high*, concentrated in two places:
+. `[V]` `_diagnose_recovery`'s branches are "mutually exclusive by
+  construction" (`frontdoor/lifecycle.py:1355-1361`). A third predicate must
+  preserve that, and AC-P1-8 is its guard.
+. `[V]` The boundary code path runs for *every* Hop of *every* Run. A fault
+  there is a fault in all execution, which is why the decision is a pure
+  function and the engine only applies it.
+`[R]` Low risk elsewhere: no charging, admission, routing, Finding, commit or
+result-contract change.
+
+[[slice-p2]]
+=== P2 -- the hold on the operator surface
+
+Scope:: <<scope-p2>>. Decisions needed: none further, except the maintainer's
+agreement on clarifying AP8's own text (<<scope-p2>>).
+Acceptance::
+* AC-P2-1 `[R]` `wfc status`, `wfc resume --preview` and `wfc report` each name
+  the hold, its operator-supplied reason and when it was observed.
+* AC-P2-2 `[R]` The archived-audit projection carries the hold without carrying
+  the reason text into a sanitized surface that is not meant to hold free text
+  -- the slice decides and states which surface does.
+* AC-P2-3 `[R]` Operator Manual chapter 10 states the Level-1 pattern and the
+  AP8 boundary.
+Test strategy:: Projection tests extending the existing report and audit
+modules; a documentation render pass. No new runtime behaviour.
+Qualification:: `[R]` None beyond P1's live Run, re-read through
+`wfc status`, `wfc report` and `wfc audit`.
+Effort:: `[R]` 2-3 agent Hops; roughly 400-700 insertions across about 7 files.
+Regression risk:: *Low.* Projections only; `[V]` the audit projection is
+sanitized by contract, so AC-P2-2 is the one real question.
+
+[[dependencies]]
+== Dependencies
+
+[cols="2,4",options="header"]
+|===
+|On |Nature
+
+|Maintainer decisions D1, D2, D3
+|D1 decides stop-versus-wait, D2 the state, D3 whether release resumes. None
+can be deferred past P1.
+
+|link:FTR-WFC-ATOMIC-HOP-RECOVERY.adoc[Same-Run reconcile/resume]
+|Owns `_diagnose_recovery` and the recovery-class mechanism. P1 adds the third
+predicate the source itself describes; that record is not revised, and its five
+refused classes keep refusing.
+
+|`FTR-WFC-LEVEL1-DETERMINISTIC-ORCHESTRATION-CAPABILITIES`
+|Owns AP4 and AP8. P2 proposes one clarifying sentence in AP8's entry, which is
+a maintainer call.
+
+|link:FTR-WFC-PROVIDER-LIMIT-DETECTION.adoc[provider-limit detection]
+|*Not a prerequisite in either direction.* Its slice L4 reuses this record's
+recovery predicate and boundary slot; this record works without it.
+
+|link:FTR-WFC-DETERMINISTIC-PACING.adoc[deterministic pacing]
+|Shares the fixed boundary order and nothing else. Either may ship first; the
+one that ships second adds its step to the order.
+
+|`FTR-WFC-RUN-CHECKOUT-PREPARATION`
+|Not a dependency, but the operational answer to a held Run occupying a
+checkout: `wfc prepare-checkout` makes a fresh worktree cheap.
+|===
+
+[[open]]
+== Open questions
+
+[cols="1,4",options="header"]
+|===
+|# |Question
+
+|OQ-1
+|*Is a per-checkout hold the right granularity, or should it be per Run id?*
+`[V]` One Run per checkout makes them equivalent today, and the checkout is
+what the state root is keyed by (`frontdoor/journal.py:89`). Recommended:
+per checkout, with the Run id recorded in the file and verified on read, so a
+stale record from a previous Run refuses by name (CP-8).
+
+|OQ-2
+|*Should `wfc hold` require `--yes` or a recorded authority, as
+`wfc extend-budget` does?* `[V]` `extend-budget` deliberately has no `--yes`
+because its `--authority` argument *is* the authorization
+(`frontdoor/lifecycle.py:2797-2800`). A hold authorizes nothing (CP-3), so
+recommended: `--reason` only, recorded as operator text, no `--yes`. The
+maintainer may disagree.
+
+|OQ-3
+|*May a hold be placed before the Run starts?* Recommended: no for P1 -- a
+Run that has not started is simply not launched, and a pre-launch hold would
+need a second mechanism in `wfc run`. Reopened if the operator meets the case.
+
+|OQ-4
+|*Does the audit projection carry the operator's reason text?* AC-P2-2. The
+projection is sanitized by contract; free operator text may belong in the Run
+record and the report only.
+
+|OQ-5
+|*Should AP8's own text be clarified by a slice, or only chapter 10?*
+<<scope-p2>>. A principle's wording is maintainer-owned; the slice must not
+assume the answer.
+
+|OQ-6
+|*How is a hold ended on a Run the maintainer decides not to continue?* `[V]`
+Today a stopped Run is simply left stopped and its work salvaged through the
+existing outcomes (`../operator_manual/ch06_recovery/01_outcomes.adoc`). No new
+disposal path is proposed; the record names the question so it is not
+discovered later.
+|===
+
+[[lifecycle]]
+== Lifecycle
+
+Nothing here is implemented, accepted or closed. `[V]` Independent acceptance
+and product closure are the maintainer's to record
+(link:README.adoc#_upkeep_at_actual_milestones[the backlog upkeep
+convention]); this record carries no commit id, no acceptance and no closure.

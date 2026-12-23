@@ -1,0 +1,677 @@
+= FTR-WFC-PROVIDER-LIMIT-DETECTION -- A Provider Limit Refusal Is Indistinguishable From A Crash
+
+Type:: future technical record -- adapter diagnostics, Run state and the
+operator surface. Category A for slices L1 and L3 (no trust or authority
+boundary moves); category B for L2 and L4, which touch a stop reason and a
+withheld dispatch.
+Status:: *proposed; nothing implemented, nothing authorized.* Written
+2026-12-23 by Commission `wfc-pause-001` (`WI-PAUSE-001`) against base commit
+`d31982a8`, from
+link:../warm_storage/post-beta-planning/pause-pacing-limits/README.adoc[the
+pause, pacing and limits analysis]. No decision in it is taken; no Commission
+is authorized.
+Current controlling source:: This record, with
+link:../warm_storage/post-beta-planning/pause-pacing-limits/design.adoc[the
+design] for the cross-capability principles and
+link:../warm_storage/post-beta-planning/pause-pacing-limits/provider-signals.adoc[the
+provider-signals document] for what each adapter actually exposes.
+Next action:: The maintainer's decisions D7 and D9
+(link:../warm_storage/post-beta-planning/pause-pacing-limits/README.adoc#questions[the
+question table]). Slice L1 needs *only* D9 and is the smallest valuable first
+slice of the whole package.
+Related:: link:FTR-WFC-CONTROLLED-PAUSE-BETWEEN-HOPS.adoc[the controlled
+pause] (a class is a reason to place a hold; L4 is the only Level-0 derivation)
+and link:FTR-WFC-DETERMINISTIC-PACING.adoc[deterministic pacing] (which must
+never read a class). `FTR-WFC-ANTHROPIC-API-ADAPTER` owns the existing
+`access: api_key` classifier this record generalises;
+`FTR-WFC-STOPPED-RUN-CONTINUATION-ECONOMY` owns the budget-extension answer to
+the charging question.
+Labels:: `[V]` verified in source or a named committed record with
+`path:line`; `[M]` reproduced from a named committed record; `[H]` hypothesis
+with its probe; `[R]` prospective requirement.
+
+[[problem]]
+== Problem
+
+`[V]` Every provider failure ends the same way. A non-zero exit, a WFC timeout
+or a missing candidate becomes `ExecutionResultValidationError`
+(`vertical.py:507-513`), which `slice4.recover_uncertain` converts into a
+charged `uncertain_dispatch` Hop and a Run in `RECONCILE_REQUIRED` with
+`stop_reason="reconcile_requires_explicit_resume"` and the question "Validate
+current reality and explicitly authorize resume."
+(`persistence.py:282-314`, `reducer.py:99-100`).
+
+`[V]` A subscription five-hour limit, a weekly limit, exhausted API credit, a
+rejected key, WFC's own per-Hop timeout, a crashed client, an out-of-memory
+kill and a lost connection are therefore *one state* with *one text*. The
+maintainer's brief names them as different situations whose "practical response
+may differ significantly"
+(`docs/warm_storage/post-beta-planning/efficiency-and-architectural-runway/inputs/maintainer-considerations-2026-12-20.adoc:106`).
+
+`[M]` The cost is measured, not hypothetical:
+
+* at least four five-hour-limit pauses and one weekly limit across the shared
+  subscription in the staged window, both twelfth-of-December pauses and the
+  90-hour pause being shared-quota events
+  (link:../warm_storage/post-beta-planning/persistent-hops-architecture/measurements.adoc#waits[the
+  waits section]);
+* six of eleven interruption-stopped Hops ran one to three turns, produced
+  *378 output tokens in total*, had nothing to continue, and were charged
+  against the Hop ceiling (catalogue I08, naming `ks-w13-001` H002/H003,
+  `ks-w16-001` H004-H007 and `ks-f3b-001` H006;
+  link:../warm_storage/post-beta-planning/persistent-hops-architecture/measurements.adoc#interruptions[the
+  interruption table]).
+
+`[V]` A deterministic classifier already exists but cannot reach the cases that
+matter: `api_access.billing_stop_diagnostic` (`api_access.py:372-414`) is pure
+and covers six conditions, but it returns English prose, it is reached only
+when `self.access == ACCESS_API_KEY` (`claude_adapter.py:860`), and it is
+"diagnostics only, the outcome and the recovery are unchanged"
+(`claude_adapter.py:875-876`). `[V]` The Operator Manual states the same:
+"There is no new failure class"
+(`../operator_manual/ch07_diagnostics/02_failure_modes.adoc:1059`).
+
+`[V]` Nothing equivalent exists for Codex: its entire diagnostics vocabulary is
+`("Codex CLI timed out",)` or `(f"Codex CLI exited {child.returncode}",)`
+(`codex_adapter.py:775-777`).
+
+[[invariants]]
+== Invariants
+
+`[R]` The design holds these, and each is mechanically checkable.
+
+[cols="1,4",options="header"]
+|===
+|# |Invariant
+
+|PL-1
+|*Untrusted input may narrow, never widen.* The set of dispositions reachable
+*with* a classification is a subset of those reachable without one. `[V]`
+Provider output is untrusted by contract (`model.UntrustedDiagnosticCapture`,
+`model.py:1331`; `_INVOCATION_DIAGNOSTIC_TRUST`, `operator.py:3159-3162`).
+
+|PL-2
+|*No class triggers a retry, a replay or a re-dispatch.* `[V]` Preserves
+`recover_uncertain_dispatch`'s "never replay" (`persistence.py:267`) and the
+manual's "Do not infer a completed candidate from the provider error or quota
+reset" (`../operator_manual/ch07_diagnostics/02_failure_modes.adoc:1043`).
+
+|PL-3
+|*`unknown` is the default and stays reachable.* Text that matches no rule is
+never promoted to a class. A classifier that always finds something can be
+steered.
+
+|PL-4
+|*No provider text is ever echoed.* A class is a value and a fixed sentence.
+`[V]` The existing rule: "it never repeats provider text, a credential or a
+path" (`api_access.py:378-380`). A recorded derivation names a *rule
+identifier*, never the matched string.
+
+|PL-5
+|*Classification changes no charge.* `[V]` `WFC-AUTO-05` -- used Hops are never
+reset or refunded -- stays a closed-wire validation invariant
+(`model.py:1139-1142`). See <<charging>>.
+
+|PL-6
+|*Classification is provider-neutral in the core and adapter-specific only in
+its input shape.* No phase name, role, program literal or authorization fact
+takes part.
+
+|PL-7
+|*Classification never reaches pacing.* `[R]` An interval that reacted to an
+observed limit is the adaptive guesswork the brief excludes.
+
+|PL-8
+|*A reported reset instant is recorded, never acted on.* `[V]` The maintainer's
+constraint: "a guessed retry time must not become a general instruction to
+repeat an operation whose effects are uncertain"
+(`maintainer-considerations-2026-12-20.adoc:108`).
+|===
+
+[[design]]
+== Design
+
+[[design-shape]]
+=== Shape
+
+A new core module, `src/workflow_coordinator/provider_limits.py`, holding:
+
+* a closed class vocabulary as a `CoordinatorValue` enum beside the existing
+  ones -- `[V]` the established pattern (`model.py:33-191`);
+* one pure function per *adapter output shape*, not per adapter name:
+  `classify_claude_wrapper(wrapper, *, timed_out, returncode, max_budget_usd)`
+  and, after its probe, `classify_codex_events(events, *, timed_out,
+  returncode)`;
+* one pure `Classification` value carrying the class, the rule identifier that
+  matched, the status code if one was read, and nothing else.
+
+`[R]` The matching rules move, they are not rewritten:
+`api_access.billing_stop_diagnostic`'s six branches (`api_access.py:385-413`)
+become the Claude shape's rules, keeping their text patterns and their fixed
+sentences verbatim, so the committed knowledge is preserved and the API-path
+behaviour is byte-identical.
+
+[[design-vocabulary]]
+=== The vocabulary
+
+[cols="2,3,2",options="header"]
+|===
+|Class |Established by |Evidence
+
+|`rate_limited_window`
+|HTTP 429 or the window text, *on either access mode*
+|`[M]` observed: HTTP 429 and a nonzero exit in two dated Runs
+(`../operator_manual/ch07_diagnostics/02_failure_modes.adoc:1024-1034`);
+incidents I16, I21, I08
+
+|`overloaded`
+|HTTP 529 or `overloaded`
+|`[H]`
+
+|`credit_exhausted`
+|`credit balance` and `too low`
+|`[M]` one deliberate experiment (incident I20, `wfc-rpswi09-001` H001)
+
+|`spend_limit_reached`
+|`enforced_spend_limit_reached`, `spend limit`, `api usage limits`
+|`[H]`
+
+|`per_invocation_budget_reached`
+|`error_max_budget_usd` or `budget_exhausted`
+|`[H]`, and `[V]` the code's own "Assumption, needs live qualification"
+(`claude_adapter.py:448-449`)
+
+|`credential_rejected`
+|HTTP 401, invalid key, or `apikeyhelper script is failing`
+|`[H]`
+
+|`hop_timeout`
+|`timed_out is True` -- WFC's own cap, never the provider's
+|`[V]` `claude_adapter.py:811`, `codex_adapter.py:741`
+
+|`unknown`
+|anything else, and the default
+|`[V]` PL-3
+|===
+
+[[design-reach]]
+=== Reaching the subscription path
+
+`[V]` This is the whole of slice L1's substance, and it is one guard:
+
+* `_usage_from_wrapper_stdout` is called on *every* access mode
+  (`claude_adapter.py:856`) and parses the wrapper "whenever the wrapper itself
+  parses as a JSON object, never gated on `type`/`subtype`/`is_error`", because
+  "the invocation's cost already occurred even when the wrapper reports
+  failure" (`claude_adapter.py:300-304`). The error wrapper is therefore
+  already received and already parsed on the subscription path.
+* `_billing_stop` is called only inside `if self.access == ACCESS_API_KEY`
+  (`claude_adapter.py:860-862`).
+* `_candidate_from_wrapper` returns `None` for any non-success wrapper
+  (`claude_adapter.py:658-664`), which is why the error wrapper reaches no
+  semantic step.
+
+`[R]` L1 parses the wrapper once, classifies it on both access modes, and keeps
+the cap-dependent sentence (`_budget_overshoot`, `api_access.py:354-369`)
+reachable only where a cap exists -- a subscription Hop has no
+`max_budget_usd`, so that branch passes `None` and yields the generic sentence,
+exactly as today's `None`-cap path does (`api_access.py:386`).
+
+[[design-channel]]
+=== Where the class is recorded
+
+[cols="2,3,2",options="header"]
+|===
+|Slice |Channel |Archived
+
+|L1
+|appended to `AgentExecutionOutcome.diagnostics`, which reaches
+`execution-evidence.json`'s `"diagnostics"` key for a schema-2 Run
+(`operator.py:3141`) and the invocation-diagnostics artifact
+(`operator.py:3211`)
+|`[V]` Yes for a schema-2 Run (`frontdoor/archive.py:163`); *no* for a
+schema-3 Run, because `StagedQualificationAttempt` has no diagnostics field
+(`model.py:1598-1631`)
+
+|L2
+|a new depth-one leaf `provider-limits.json` in the Run root, plus the class in
+`checkpoint.json`'s projection and a per-class `stop_reason`
+|`[R]` Yes, through a new justified entry in `CHECKOUT_ALLOW`
+(`frontdoor/archive.py:157-172`)
+|===
+
+`[R]` The leaf records, per classified invocation: run id, hop id, invocation
+id, adapter, access mode, boundary, the class, the matched *rule identifier*,
+the status code if read, and a provider-asserted reset instant if one is
+present -- labelled as provider-asserted (PL-8). Never the matched text, never
+a path, never a credential (PL-4).
+
+[[charging]]
+=== The charging question, and why this record does not change it
+
+`[M]` Six staged Hops were charged for 378 output tokens in total. `[R]` This
+record *recommends leaving charging unchanged* (maintainer decision D7), on
+four grounds:
+
+. `[V]` The charge exists because acceptance is *not disproved*
+  (`persistence.py:295`, `invocation_status="acceptance_not_disproved"`) -- a
+  statement about possible *repository* effects, not about tokens. A refusal
+  arriving after a commit is indistinguishable, from the transport, from one
+  arriving before.
+. `[V]` `WFC-AUTO-05` is enforced as a closed-wire invariant through
+  `hop_used_at_grant` (`model.py:1139-1142`), not as a convention.
+. Making a charge depend on untrusted provider text violates PL-1 directly: a
+  provider could reduce its own charge by emitting text.
+. `[V]` The in-place answer exists and was decided for this problem class:
+  `wfc extend-budget` raises the ceiling with a recorded maintainer authority
+  (`frontdoor/lifecycle.py:2311`; `FTR-WFC-STOPPED-RUN-CONTINUATION-ECONOMY`
+  decision D7a).
+
+What this record *does* claim: `[V]` today the operator cannot count the cost
+at all, because every interruption carries the same stop reason. L1 and L2 make
+it countable, which is the precondition of any later decision about it.
+
+[[design-nongoals]]
+=== Non-goals
+
+`[R]` No automatic retry or replay (PL-2); no adaptive pacing (PL-7); no
+reading of live provider budget or quota APIs; no acting on a reported reset
+(PL-8); no change to charging, admission, routing, Finding authority, the
+trusted-commit boundary or any result contract; no new `RunStatus`; no
+scheduler, daemon or watcher.
+
+[[scope]]
+== File-exact scope
+
+Per slice. A path appears in exactly one slice unless marked *(again)*.
+
+[[scope-l1]]
+=== L1 -- the provider-neutral classifier
+
+[cols="3,3",options="header"]
+|===
+|Path |Change
+
+|`src/workflow_coordinator/provider_limits.py`
+|*new.* The class enum, the `Classification` value, the Claude wrapper rules
+moved from `api_access.billing_stop_diagnostic`, and the fixed sentence per
+class.
+
+|`src/workflow_coordinator/api_access.py`
+|`billing_stop_diagnostic` delegates to the new module and keeps its exact
+signature and returned sentences, so `FTR-WFC-ANTHROPIC-API-ADAPTER`'s
+behaviour is byte-identical.
+
+|`src/workflow_coordinator/claude_adapter.py`
+|`execute` parses the wrapper once and classifies on both access modes; the
+cap-dependent sentence stays cap-gated. `_billing_stop` keeps its name and
+behaviour for the API path.
+
+|`tests/unit/test_provider_limits.py`
+|*new.* One case per class, per adapter shape, from fixtures; the `unknown`
+default; the no-echo property (PL-4) asserted over every branch.
+
+|`tests/unit/test_claude_api_usage_execute_s4.py`
+|*(extended, no assertion weakened)* the existing API-path expectations stay;
+new cases assert the subscription path now classifies.
+
+|`tests/unit/test_api_access.py`
+|*(extended)* delegation keeps every existing sentence byte-identical.
+
+|`docs/operator_manual/ch07_diagnostics/02_failure_modes.adoc`
+|the `API billing stops` section (`:1050-1063`) and the
+`Claude Code usage-limit transport failure` section (`:1024-1034`) state that
+the subscription path is now named too, and that there is still no new failure
+class.
+
+|`docs/technical_model/ch02_current_mechanics/04_persistence_adapters.adoc`
+|the adapter mechanics section that already names `billing_stop` gains the
+provider-neutral class.
+|===
+
+[[scope-l2]]
+=== L2 -- the durable classification
+
+[cols="3,3",options="header"]
+|===
+|Path |Change
+
+|`src/workflow_coordinator/provider_limits.py` *(again)*
+|the record shape and its canonical serialization.
+
+|`src/workflow_coordinator/operator.py`
+|write `provider-limits.json` beside the existing per-invocation records, in
+the frame that already writes `usage.json` and the diagnostics artifact
+(`:3176-3250`).
+
+|`src/workflow_coordinator/persistence.py`
+|`checkpoint_projection` carries the last classification. *Under the
+recommended option (a) of <<open,OQ-3>> the Run's `stop_reason` is left
+unchanged*, so `recover_uncertain_dispatch` (`:260-314`) is read but not
+modified; options (b) and (c) touch `:300` or `:312-314` and are the slice's
+to decide and justify.
+
+|`src/workflow_coordinator/serialization.py`
+|strict parse and validation of the new leaf.
+
+|`src/workflow_coordinator/frontdoor/archive.py`
+|one `CHECKOUT_ALLOW` entry (`:157-172`) with its justification comment in the
+style of `:104-156`.
+
+|`src/workflow_coordinator/frontdoor/report.py`
+|the class in the reported stop.
+
+|`tests/unit/test_provider_limits.py` *(again)*,
+`tests/unit/test_archive_port.py`, `tests/unit/test_archive_safety.py`,
+`tests/unit/test_report.py`
+|the leaf, its allow-list entry, its privacy guard, the projection and the
+reported stop.
+
+|`docs/semantic_model/ch01_current_semantics/02_states.adoc`
+|the new stop reasons beside the existing ones.
+
+|`docs/operator_manual/ch07_diagnostics/02_failure_modes.adoc` *(again)*,
+`docs/operator_manual/ch06_recovery/01_outcomes.adoc`
+|the named stops and what each means for recovery.
+|===
+
+[[scope-l3]]
+=== L3 -- the Codex classifier
+
+[cols="3,3",options="header"]
+|===
+|Path |Change
+
+|`src/workflow_coordinator/provider_limits.py` *(again)*
+|`classify_codex_events`, written from the Q-CODEX-LIMIT capture.
+
+|`src/workflow_coordinator/codex_adapter.py`
+|the existing event loop (`:234-243`) gains a second predicate beside
+`turn.completed`; the diagnostics tuple (`:775-777`) gains the class sentence.
+
+|`tests/unit/test_provider_limits.py` *(again)*,
+`tests/unit/test_codex_adapter_usage.py`
+|fixtures taken verbatim from the capture; the existing usage expectations are
+extended, never weakened.
+
+|`docs/operator_manual/ch07_diagnostics/02_failure_modes.adoc` *(again)*
+|the Codex classes.
+|===
+
+[[scope-l4]]
+=== L4 -- the limit-derived stop (only if D8 is decided for it)
+
+[cols="3,3",options="header"]
+|===
+|Path |Change
+
+|`src/workflow_coordinator/provider_limits.py` *(again)*
+|the pure predicate "this class withholds the next dispatch".
+
+|`src/workflow_coordinator/operator.py` *(again)*
+|step 4 of the boundary order
+(link:../warm_storage/post-beta-planning/pause-pacing-limits/design.adoc#p-boundary[the
+fixed order]), between the hold check and the pacing wait.
+
+|`src/workflow_coordinator/frontdoor/config.py`
+|one optional key naming the classes that withhold; empty by default.
+
+|`tests/unit/test_provider_limits.py` *(again)*,
+`tests/unit/test_consumer_compiler.py`
+|the predicate, the key, and the off-by-default behaviour.
+
+|`docs/operator_manual/ch07_diagnostics/02_failure_modes.adoc` *(again)*
+|what the configured withholding does and does not do.
+|===
+
+[[slices]]
+== Slices
+
+[[slice-l1]]
+=== L1 -- the provider-neutral classifier
+
+Scope:: <<scope-l1>>. Decisions needed: *D9 only.*
+Acceptance::
+* AC-L1-1 `[R]` A Claude *subscription* invocation whose wrapper reports HTTP
+  429 is classified `rate_limited_window`, and its fixed sentence appears in
+  `execution-evidence.json`'s `diagnostics` for a schema-2 Run.
+* AC-L1-2 `[R]` Every sentence and every returned value of
+  `billing_stop_diagnostic` is byte-identical to the pre-change behaviour for
+  every existing API-path case.
+* AC-L1-3 `[R]` A wrapper matching no rule classifies `unknown` and produces no
+  sentence (PL-3).
+* AC-L1-4 `[R]` No branch of the module returns, logs or records any substring
+  of its input (PL-4), asserted as a property over all branches.
+* AC-L1-5 `[R]` No Run state, wire field, configuration key, route, charge or
+  recovery predicate changes; `run.json` bytes for an unaffected Run are
+  unchanged.
+Test strategy::
+* Unit, fixture-driven: one wrapper per class per adapter shape; no provider,
+  no network, no sleep.
+* A property test for PL-4: for a generated input containing a marker string,
+  no output of any branch contains the marker.
+* A characterization test over the existing API-path sentences, written
+  *before* the delegation, so a changed sentence fails.
+* `[V]` Both existing test modules are extended, never weakened
+  (`tests/unit/test_api_access.py`, `tests/unit/test_claude_api_usage_execute_s4.py`).
+Qualification::
+* *Q-VERSION* (free, precondition): record `claude --version` and
+  `codex --version` with every capture. `[V]` Needed because the installed
+  version is unrecorded anywhere and every text rule is version-sensitive.
+* *Q-CLAUDE-SUB* (free, high value): during an exhaustion that happens anyway,
+  one `-p` launch under the shipped restricted profile; capture argv, exit
+  code, the complete stdout wrapper and stderr. Settles CH-1, CH-2 and CH-3
+  (link:../warm_storage/post-beta-planning/pause-pacing-limits/provider-signals.adoc#claude-unknown[the
+  probe table]).
+* `[R]` The slice is buildable *without* Q-CLAUDE-SUB: an unmatched wrapper is
+  `unknown`, which is today's behaviour. The probe turns the 429 branch from
+  `[H]` into observed.
+Effort:: `[R]` 2-3 agent Hops; roughly 400-700 insertions across about 8 files.
+Calibrated on `[M]` GM-S4a (1,854 insertions, 20 files, 4 Hops) and GM-S4b
+(4,517, 24, 7).
+Regression risk:: *Low.* The one real risk is a changed sentence on the API
+path, which AC-L1-2 and the characterization test catch. `[V]` No state
+machine, no wire format, no digest and no authorization surface is touched.
+
+[[slice-l2]]
+=== L2 -- the durable classification
+
+Scope:: <<scope-l2>>. Decisions needed: *D7.*
+Acceptance::
+* AC-L2-1 `[R]` A classified invocation writes one `provider-limits.json`
+  entry carrying the class, the rule identifier and the status code, and never
+  a substring of provider text, a path or a credential.
+* AC-L2-2 `[R]` The leaf is archived, verified by the archive's own
+  digest-verified copy, and its allow-list entry carries a justification
+  comment.
+* AC-L2-3 `[R]` After a `rate_limited_window` refusal, `wfc status` and
+  `wfc report` name the class. Which field carries it into the stop is
+  <<open,OQ-3>>'s question; whichever option the slice takes, the operator sees
+  the class without reading a provider tail.
+* AC-L2-4 `[R]` `hop_used` is unchanged by the class, for every class
+  (PL-5), asserted directly.
+* AC-L2-5 `[R]` A Run that classified nothing writes no leaf, and its
+  `run.json` and `checkpoint.json` bytes are unchanged.
+* AC-L2-6 `[R]` Both existing recovery predicates
+  (`frontdoor/lifecycle.py:1352-1390`) diagnose exactly as before, for a
+  classified and an unclassified refusal alike -- asserted directly, because
+  this is where OQ-3's options differ.
+Test strategy::
+* Unit tests for the leaf, its parse, its allow-list entry and the projection.
+* A reducer-level test that the charge is identical with and without a class.
+* An archive test that the leaf reaches the archive and that a leaf containing
+  a key-shaped string is refused.
+* `[V]` The archive already has a privacy guard to extend, not to invent
+  (`api_access.settings_name_a_key_file`, `api_access.py:200-210`).
+Qualification:: `[R]` One live Run that is deliberately dispatched into an
+exhausted window (which costs nothing: the window is already exhausted), then
+`wfc status`, `wfc archive` and `wfc report` read back. Settles that the stop,
+the leaf and the projection agree.
+Effort:: `[R]` 3-4 agent Hops; roughly 500-900 insertions across about 10
+files.
+Regression risk:: *Medium*, concentrated in one place: `[V]` the interruption
+recovery predicate keys on the exact string
+`reconcile_requires_explicit_resume` (`frontdoor/lifecycle.py:1355-1361`),
+which is the stop reason a provider refusal already produces
+(`persistence.py:312-314`). Any option that changes that string changes the
+recoverability of *every* interrupted Run, which is why option (a) of OQ-3 is
+recommended and AC-L2-6 is a direct assertion rather than a review
+observation. `[R]` Low risk elsewhere: a new leaf, an allow-list entry and two
+projections.
+
+[[slice-l3]]
+=== L3 -- the Codex classifier
+
+Scope:: <<scope-l3>>. Decisions needed: *D9.*
+*Blocked* until Q-CODEX-LIMIT has run: `[V]` no committed artifact in this
+repository records what Codex prints on a limit, and `[M]` every staged Hop ran
+Claude, so the unreadable collections would most likely not have held a case
+either.
+Acceptance::
+* AC-L3-1 `[R]` Every class the capture supports is produced from a fixture
+  taken verbatim from that capture.
+* AC-L3-2 `[R]` A class the capture does not support is *not* implemented;
+  `unknown` covers it.
+* AC-L3-3 `[R]` The existing `turn.completed` usage parsing is unchanged, for
+  every existing fixture.
+Test strategy:: Fixture-driven unit tests whose fixtures are the capture's own
+bytes, stored under `tests/fixtures/`; no inferred event shapes.
+Qualification::
+* *Q-CODEX-LIMIT* (opportunistic): one `codex exec --json` launch under the
+  shipped argv against an exhausted window; capture exit code, the complete
+  event stream and stderr. A *deliberate* exhaustion is a separate,
+  cost-bearing maintainer decision.
+* *Q-CODEX-SESSION* (free, schedulable): a launch with an absent or expired
+  provider-state credential, compared field by field with the above. `[V]`
+  Needed because a credential-expiry refusal and a quota refusal may look
+  alike -- `BUG-WFC-CODEX-PROVIDER-STATE-UNDER-BOUNDARY` records "token refresh
+  untested".
+Effort:: `[R]` 2-3 agent Hops; roughly 300-500 insertions across about 6
+files, *after* the probe.
+Regression risk:: *Low-medium.* The event loop is touched, and it is the only
+source of Codex token usage; AC-L3-3 pins that.
+
+[[slice-l4]]
+=== L4 -- the limit-derived stop
+
+Scope:: <<scope-l4>>. Decisions needed: *D8.* Last slice by recommendation.
+Acceptance::
+* AC-L4-1 `[R]` With the key absent -- the default -- behaviour is identical to
+  L2 in every case.
+* AC-L4-2 `[R]` With a class configured, the next dispatch is withheld with its
+  own named stop, and the Run is resumable through the same predicate as a
+  hold.
+* AC-L4-3 `[R]` The withheld dispatch is evaluated *after* the hold check and
+  *before* the pacing wait (the fixed boundary order).
+* AC-L4-4 `[R]` No class, configured or not, enables anything: the reachable
+  disposition set is unchanged (PL-1), asserted directly.
+Test strategy:: Engine-level tests over the boundary order with an injected
+adapter; a test that the default configuration changes nothing.
+Qualification:: `[R]` One live Run with the key set, dispatched into an
+exhausted window; the Run must stop at the *next* boundary, not kill the
+current Hop.
+Effort:: `[R]` 2-3 agent Hops; roughly 400-700 insertions across about 8 files.
+Regression risk:: *Medium.* It is the one place where provider-derived text
+withholds a dispatch; AC-L4-4 is the guard and must be a direct assertion, not
+a review observation.
+
+[[dependencies]]
+== Dependencies
+
+[cols="2,4",options="header"]
+|===
+|On |Nature
+
+|Maintainer decisions D7, D8, D9
+|D9 gates L1's qualification; D7 gates L2's stop-reason shape; D8 gates whether
+L4 exists.
+
+|Q-VERSION, Q-CLAUDE-SUB
+|Preconditions of L1's qualification, not of its implementation.
+
+|Q-CODEX-LIMIT
+|*Hard* precondition of L3. Opportunistic, so L3 has no schedulable start.
+
+|link:FTR-WFC-CONTROLLED-PAUSE-BETWEEN-HOPS.adoc[the controlled pause]
+|L4 reuses the hold's recovery predicate and its boundary slot. L1 to L3 are
+independent of it.
+
+|link:FTR-WFC-DETERMINISTIC-PACING.adoc[deterministic pacing]
+|None in either direction, by invariant PL-7. L4 and the pacing wait share the
+fixed boundary order and nothing else.
+
+|`FTR-WFC-ANTHROPIC-API-ADAPTER`
+|Owns `billing_stop_diagnostic`. L1 generalises it and must keep its behaviour
+byte-identical (AC-L1-2); that record is not revised here.
+
+|`FTR-WFC-STOPPED-RUN-CONTINUATION-ECONOMY`
+|Owns `wfc extend-budget`, which is this record's recommended answer to the
+charging cost. Not revised here.
+|===
+
+[[open]]
+== Open questions
+
+[cols="1,4",options="header"]
+|===
+|# |Question
+
+|OQ-1
+|*Does the subscription wrapper distinguish the five-hour window from the
+weekly one, and does it carry a reset instant?* `[H]` CH-2. Q-CLAUDE-SUB
+settles the first; a weekly capture is opportunistic. If it does not, the
+vocabulary keeps one `rate_limited_window` class and the operator supplies the
+window from its own clock.
+
+|OQ-2
+|*Does a limit refusal arrive before any turn?* `[H]` CH-3. Decides whether a
+future decision on D7 could ever rest on provable zero output. `[V]` The
+evidence is already recorded once captured: the usage parser reports figures on
+an error wrapper.
+
+|OQ-3
+|*Where does the class become visible in the stop, without breaking the
+existing interruption recovery?* `[V]` A provider refusal reaches
+`require_reconcile(reason="interruption")`, which sets
+`stop_reason = EXPLICIT_RESUME_STOP_REASON`
+(`persistence.py:312-314`, `reducer.py:95-99`), and
+`diagnose_quiescent_interruption_recovery_eligibility` keys on *that exact
+string* (`frontdoor/lifecycle.py:1355-1361`). Three options, none assumed:
+(a) keep `reconcile_requires_explicit_resume` unchanged and carry the class in
+`provider-limits.json` and the checkpoint projection only -- *least risk, and
+recommended for L2*; (b) prefix it (`reconcile_requires_explicit_resume:rate_limited_window`)
+and change the predicate to a prefix test -- one more branch, one more way to
+be wrong; (c) carry the class in the *Hop's* own `stop_reason`, which is
+`interrupted_after_dispatch_marker` today (`persistence.py:300`,
+`reducer.py:103`) and which no recovery predicate reads. The slice must choose
+in code and state why; AC-L2-6 is the assertion that guards whichever it
+chooses.
+
+|OQ-4
+|*Is a Codex session limit distinguishable from a Codex usage limit?* `[H]`
+CX-3, Q-CODEX-SESSION. If not, L3 ships one class covering both and says so.
+
+|OQ-4b
+|*Does Codex expose a structured quota fact at all, making text rules
+unnecessary for it?* `[V]` This is an already-recorded, still-unanswered
+evidence question of link:FTR-WFC-ATOMIC-HOP-RECOVERY.adoc[the same-Run
+recovery record]: "Does Codex JSONL or exit status provide a stable structured
+transient/quota fact without diagnostic-prose matching?" (`:978-979`).
+Q-CODEX-LIMIT answers both at once. If the answer is yes, L3 is smaller and
+stronger than L1 and needs no text matching; this record does not assume
+either.
+
+|OQ-5
+|*Should the four `[H]` branches inherited from the API classifier be kept
+without an observation?* They are harmless (an unmatched wrapper is `unknown`)
+but partly aspirational. Recommended: keep, and mark each in the module with
+the evidence it rests on.
+|===
+
+[[lifecycle]]
+== Lifecycle
+
+Nothing here is implemented, accepted or closed. `[V]` Independent acceptance
+and product closure are the maintainer's to record
+(link:README.adoc#_upkeep_at_actual_milestones[the backlog upkeep
+convention]); this record carries no commit id, no acceptance and no closure.

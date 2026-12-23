@@ -1,0 +1,970 @@
+= Design: controlled pause, deterministic pacing and provider-limit detection
+:toc: left
+:toclevels: 3
+:sectnums:
+
+Authority:: Informative and non-authorizing. This document proposes a design
+for the maintainer to decide. It implements nothing, changes no source, test,
+configuration or skill, and authorizes no probe, Run or Commission. Where it
+states a decision it states the *recommended* one, with the alternative it
+rejects and the reason.
+
+Owns:: How the three capabilities would work together, what they must never do,
+and what each costs. The per-capability scope, slices, acceptance and effort
+live in the three records:
+link:../../../backlog/FTR-WFC-CONTROLLED-PAUSE-BETWEEN-HOPS.adoc[controlled
+pause],
+link:../../../backlog/FTR-WFC-DETERMINISTIC-PACING.adoc[deterministic pacing]
+and
+link:../../../backlog/FTR-WFC-PROVIDER-LIMIT-DETECTION.adoc[provider-limit
+detection].
+
+Labels:: as in link:current-state.adoc[the current-state document].
+
+[[principles]]
+== Four principles the whole design follows
+
+[[p-boundary]]
+=== Principle 1 -- One boundary, one order
+
+`[V]` All three capabilities act at the single place the engine decides to
+dispatch: `operator.run_serial_hops`, between the governing-input check and the
+minting of the invocation identity (`operator.py:3454` to `:3458`;
+link:current-state.adoc#dispatch-boundary[the boundary]). Nothing acts anywhere
+else, and nothing acts twice.
+
+`[R]` The order at that boundary is *fixed and stated*, because two of the
+steps can both want to stop and one can want to wait:
+
+[cols="1,3,4",options="header"]
+|===
+|Step |Check |Why here
+
+|1
+|Hop budget (existing, `operator.py:3438`)
+|Unchanged. A spent ceiling needs no further check.
+
+|2
+|Checkout, HEAD and governing inputs (existing, `operator.py:3440-3457`)
+|Unchanged. A Run whose reality moved must stop before anything else is
+considered.
+
+|3
+|*Hold requested?* (controlled pause)
+|Before any wait: a Run that is held must not first spend ten minutes waiting
+for a pacing interval it will never use.
+
+|4
+|*Previous Hop classified as a limit, and policy says stop?* (limit detection,
+later slice)
+|After the hold, because an explicit hold outranks a derived one; before the
+wait, for the same reason as step 3.
+
+|5
+|*Pacing residual elapsed?* (deterministic pacing) -- wait if not
+|Last, because it is the only step that may consume time rather than decide.
+
+|6
+|Dispatch
+|
+|===
+
+`[R]` Steps 3 to 5 are each a *pure function of recorded facts plus one clock
+reading*, evaluated in the deterministic core and applied at this one
+boundary. The engine performs the effect (stop, or wait); it never decides.
+
+[[p-stop]]
+=== Principle 2 -- Stop by default, wait only when the wait is bounded and known
+
+`[R]` An *unbounded* condition (a hold whose withdrawal is someone else's act,
+a limit whose reset is unknowable -- link:provider-signals.adoc#unobservable[U-2])
+is answered by a durable, recoverable *stop*; the engine exits. A *bounded,
+configured* condition (a pacing interval) is answered by an in-process *wait*.
+
+Why a hold must not be an in-process sleep, with the facts:
+
+* `[V]` A waiting engine keeps the ownership-lock descriptor it was launched
+  with (`frontdoor/lifecycle.py:1110`, `pass_fds=(lock.fd,)`), so no other
+  lifecycle command can take the checkout.
+* `[V]` It keeps the Run's evidence-liveness lock across the whole Hop
+  (`slice4.py:1041-1055`), whose absence is itself a named human stop
+  (`EVIDENCE_PROCESS_ALIVE_STOP_REASON`, `reducer.py:127`).
+* `[V]` It keeps the checkout, and one Run per checkout is a lifecycle
+  invariant.
+* `[V]` Nothing bounds it: the per-Hop timeout is a cap on *one provider call*
+  (`claude_adapter.py:809`), not on the engine.
+* `[M]` The waits are long: 69 minutes for a five-hour window, about 90 hours
+  for a weekly one
+  (link:../persistent-hops-architecture/measurements.adoc#waits[waits]). A
+  90-hour process holding three locks is not a pause; it is an outage.
+
+*Rejected alternative:* an engine that sleeps until the hold is withdrawn.
+Rejected for the five facts above. *Cost of the recommendation:* resuming a
+held Run is an explicit act (`wfc resume`), so a hold is not free to the
+operator. link:#d1[Decision D1] puts the choice to the maintainer.
+
+[[p-ap8]]
+=== Principle 3 -- Withholding a dispatch is not intervening in a live Run
+
+`[V]` AP8 reads "No intervention in a live Run. Replanning acts between Runs; a
+Run in flight is never changed from Level 1."
+(`docs/backlog/FTR-WFC-LEVEL1-DETERMINISTIC-ORCHESTRATION-CAPABILITIES.adoc:215-218`).
+`[V]` The maintainer asks for exactly this tension to be examined, "particularly
+the difference between suspending dispatch and changing an in-flight authorized
+operation" (`maintainer-considerations-2026-12-20.adoc:102`).
+
+`[R]` The design's answer, stated as a checkable boundary rather than as
+reassurance. A hold:
+
+* *never* changes the Commission, the task payload, the authorized scope, the
+  projected authority, the prompt, the permitted routes, the Finding authority,
+  the Hop ceiling, the evidence binding or the pinned profile;
+* *never* reaches a provider process, a running Hop or an in-flight evidence
+  command;
+* is observed *only* at a boundary at which no Hop exists -- the previous Hop's
+  reduction is durable and the next invocation's identity has not been minted
+  (`operator.py:3454-3458`);
+* *cannot* authorize anything; it can only withhold. This is AP4 verbatim: "a
+  limit may only refuse or warn, never authorize"
+  (same file, `:183-190`).
+
+`[R]` A one-line conformance test states it: *every field of the Run record
+except status, stop reason and the hold record itself is byte-identical before
+and after a hold stop.* That is the invariant, and it is mechanically
+checkable.
+
+[[p-trust]]
+=== Principle 4 -- Untrusted input may narrow, never widen
+
+`[V]` Provider output is untrusted by contract
+(link:provider-signals.adoc#channel[the channel]). `[R]` Therefore a
+classification derived from it may:
+
+* change what the operator is *told*;
+* change *which named stop* the Run carries, among stops that are all
+  reachable without it;
+* be recorded as a fact with its provenance.
+
+`[R]` And may never:
+
+* trigger a retry, a replay or a re-dispatch;
+* extend a budget, widen a scope, grant an authority or relax a refusal;
+* set or shorten a pacing interval;
+* be echoed verbatim -- `[V]` the existing rule, "The returned sentence is fixed
+  text [...] it never repeats provider text, a credential or a path"
+  (`api_access.py:378-380`).
+
+`[R]` The test of Principle 4: *the set of dispositions reachable with a classification
+is a subset of those reachable without one.* A design that fails this test lets
+a provider -- or anything able to influence a provider's output -- steer the
+Coordinator by emitting text.
+
+[[c1]]
+== Capability 1: controlled pause between Hops
+
+[[c1-shape]]
+=== Shape
+
+A *dispatch hold*: a durable, withdrawable request that no further Hop of a
+named Run be dispatched. Observed at step 3 of Principle 1. When held, the engine writes
+a durable stop naming the hold and exits; `wfc resume` continues the Run at its
+unchanged phase, HEAD and Hop budget.
+
+[[c1-request]]
+=== Where the request lives, and why there
+
+`[R]` One JSON file in the Run's own state directory,
+`<state-root>/checkouts/<checkout-id>/dispatch-hold.json`, written by a new
+Front Door command and read by the engine.
+
+`[V]` That location is the only one with the needed properties:
+
+* it is *required* to be disjoint from the agent workspace in both nesting
+  directions (`slice4._require_external_state_root`, `slice4.py:165-170`);
+* it is *named as protected* against every work area
+  (`operator.py:3784-3789`);
+* no boundary grant binds it writable
+  (`operator.py:3636-3654`);
+* the engine already owns and writes that directory every Hop
+  (`slice4.checkout_state_root`, `slice4.py:213-214`).
+
+`[V]` *Admitted limit:* under `boundary: direct` -- the default
+(`frontdoor/config.py:152`) and `[M]` the mode of every staged Hop -- the
+agent's confinement is the provider's own sandbox, not a kernel boundary, so
+"not agent-writable" is a property of that sandbox rather than of WFC. This is
+the same admitted limit the ignored-state class already carries
+(`docs/backlog/BUG-WFC-AGENT-WRITTEN-IGNORED-STATE.adoc`), and the design does
+not pretend otherwise.
+
+*Rejected alternatives.* (a) A file in the repository: `[V]` it would be inside
+a writable grant for most phases and therefore agent-forgeable under either
+boundary mode. (b) A signal to the engine process: not durable, lost across a
+restart, racy against the Hop boundary, and `[V]` the engine already handles
+`SIGTERM` to the provider's process group (`claude_adapter.py:813`), so signal
+semantics there are already load-bearing. (c) A field in the Consumer Request
+or the Commission: `[V]` those are digest-pinned at authorization
+(`frontdoor/lifecycle.py:369-376`), so a hold would have to be decided before
+the Run started -- which is a different feature.
+
+[[c1-state]]
+=== Which Run state a held Run carries
+
+`[R]` *Recommended:* `RunStatus.AWAITING_HUMAN` with a new, specific
+`stop_reason` (`dispatch_hold_requested`) and a human question naming the hold
+and how to withdraw it -- *plus* a third pure recovery predicate so that
+`wfc resume` continues it.
+
+Why not a new `RunStatus`: `[V]` `RunStatus` is a closed enum on the wire
+(`model.py:149-158`) read by the serializer (`serialization.py:3106`), the
+lifecycle classifier (`frontdoor/lifecycle.py:1136-1140`), the report
+projection (`frontdoor/report.py:264`), the audit projection and the Semantic
+Model's state table
+(`docs/semantic_model/ch01_current_semantics/02_states.adoc`). A tenth value
+touches every one of them and makes every older archive's vocabulary
+incomplete. `[V]` The precedent is the opposite way round: `stop_reason` is
+already the discriminator that distinguishes recovery classes within one
+status -- `_diagnose_recovery` keys the durable-artifact class on a
+`mechanical_preemption:` stop reason and the interruption class on
+`reconcile_requires_explicit_resume` (`frontdoor/lifecycle.py:1355-1361`).
+
+Why the third predicate is *not optional*: `[V]` `FTR-WFC-ATOMIC-HOP-RECOVERY`
+records that "an operational `awaiting_human` stop" is one of the five classes
+`wfc resume` refuses by name (`docs/backlog/_open.adoc:1033-1045`). Without its
+own predicate a held Run would be unresumable -- the exact opposite of the
+intent -- and would need a fresh Commission. `[V]` The extension point is named
+in the source itself: "A third class would be a third pure predicate and one
+more branch here" (`frontdoor/lifecycle.py:1358-1361`).
+
+`[R]` The predicate -- `diagnose_hold_recovery_eligibility` -- admits a Run
+only when *all* of: status `AWAITING_HUMAN`; stop reason exactly
+`dispatch_hold_requested`; no dispatch marker present; no recorded anomaly; the
+last Hop's own disposition reduced normally; and the hold file is *absent now*
+(withdrawn). The last conjunct is what makes `wfc resume` on a still-held Run
+refuse by name instead of immediately re-stopping.
+
+*Rejected alternatives,* with their costs: a new `RunStatus.PAUSED` (clearest to
+read, widest blast radius -- link:#d2[D2] puts it to the maintainer); reusing
+`SUSPENDED` (`[V]` it means an authorized prerequisite with a child Run and a
+pinned `suspension_head`, `reducer.py:2433-2449` -- overloading it would make
+the Semantic Model's own statement false); reusing `RECONCILE_REQUIRED`
+(`[V]` it means observed reality no longer matches persisted expectation,
+`reducer.py:2452-2526`, which is untrue of a hold and would require a fourth
+`reconcile_reason` with its own allowed-status matrix).
+
+[[c1-commands]]
+=== The operator surface
+
+`[R]` Three acts, and deliberately not more:
+
+[cols="2,4",options="header"]
+|===
+|Command |Effect
+
+|`wfc hold --reason "<text>"`
+|Writes the hold record. Refuses when there is no Run, when the Run is already
+terminal, and when a hold is already recorded. Writes *nothing* into the
+repository and performs no Git operation.
+
+|`wfc hold --release`
+|Removes the hold record. Does not resume: releasing and resuming are separate
+acts, so a release cannot silently start a provider.
+
+|`wfc resume`
+|Unchanged command, new recovery class. Refuses by name while a hold is still
+recorded.
+|===
+
+`[V]` `wfc` dispatches subcommands in one place (`frontdoor/cli.py:19-49`), and
+`wfc extend-budget` is the committed precedent for a small, maintainer-facing
+lifecycle command with a recorded authority argument
+(`frontdoor/lifecycle.py:2311`, `:2797`). `[R]` `--reason` is recorded as
+operator-supplied text with its provenance, never as an authority: a hold
+authorizes nothing (Principle 3).
+
+*Deliberately absent:* `--until <time>` (that is a scheduler), `--resume-when`
+(that is a watcher), and any flag that both releases and resumes.
+
+[[c1-level]]
+=== Level 0 and Level 1
+
+[cols="2,4",options="header"]
+|===
+|Level 0 owns |Level 1 owns
+
+|Observing the hold at the one boundary; the deterministic decision; the
+durable stop and its record; the recovery predicate; the refusal of a malformed
+or conflicting request; keeping the Run record otherwise byte-identical (Principle 3).
+|*Every* question of when and why to hold: watching a limit window, deciding
+that a Run should wait, writing and withdrawing the hold, coordinating holds
+across Runs or projects, and any waiting *across* Runs. `[V]` Level 0 "executes
+exactly one Commission per Run and chains nothing itself"
+(`ch10_level1_orchestration/01_operating_pattern.adoc:650-651`), so a hold that
+spans Runs is Level-1 practice and belongs in the Operator Manual, not in the
+engine.
+|===
+
+[[c2]]
+== Capability 2: deterministic pacing
+
+[[c2-shape]]
+=== Shape
+
+One configured *minimum interval between two provider dispatches of the same
+Run*. At step 5 of Principle 1 the engine computes the residual and waits for it; if it
+has already elapsed, nothing happens and nothing is recorded as a wait.
+
+[[c2-measured]]
+=== What the interval is measured between -- and the gate-time question
+
+`[R]` *Recommended:* *dispatch start to dispatch start*. The interval is the
+minimum time from the instant the previous provider call began to the instant
+the next one may begin.
+
+This answers the maintainer's question -- "whether time already spent in tests
+or other gates should count toward that interval"
+(`maintainer-considerations-2026-12-20.adoc:100`) -- *by construction, with
+yes*: the previous Hop's provider call, its trusted commit and all of its
+evidence commands lie *inside* the interval, so every second of gate time
+counts, and a Hop that already took longer than the interval waits zero
+seconds. Nothing has to be added to a gate, and the maintainer's objection --
+"Building an artificial sleep into a test gate is a workaround, not a good
+long-term abstraction: it obscures the purpose of the gate and distorts
+measurements" (same line) -- is met because no gate is touched at all.
+
+`[V]` It is also the quantity that matches how the observed limits behave:
+`[M]` the five-hour and weekly windows are rolling windows over *dispatches*,
+not over idle time (C-2, C-4, C-5 in
+link:provider-signals.adoc#claude-observed[the observations]).
+
+*Rejected alternatives.* (a) *An explicit inter-Hop delay* (a flat wait after
+each Hop): simplest to implement, but it adds unconditional latency a long Hop
+has already paid, and it makes the Run's wall-clock a function of Hop count
+rather than of rate. link:#d4[D4] puts it to the maintainer, because it is what
+the considerations name first. (b) *Previous provider-call end to next start*
+(a cooldown): also makes gate time count, but it bounds *recovery* rather than
+*rate*, so two fast Hops in a row still burst. (c) *Counting only provider
+time*, excluding gates: rejected -- it would require the gate-time figures to
+be subtracted and would reintroduce exactly the gate coupling the maintainer
+objects to.
+
+[[c2-clock]]
+=== The clock, stated precisely
+
+This is the part where a sloppy design becomes non-deterministic.
+
+`[V]` The Run record has *no* Hop wall-clock: `Hop.started_at` and
+`Hop.ended_at` are the literal strings `"local"` (`vertical.py:869-870`), and
+an uncertain dispatch records `"unknown"`/`None` (`persistence.py:290-291`).
+Pacing must therefore record its own instant.
+
+`[R]` The rule, with the precedent it copies:
+
+. *Within one engine process*, the residual is computed from
+  `time.monotonic()`. `[V]` This is exactly `evidence._ProcessTiming`'s rule --
+  UTC for the point, monotonic for the span, "so a wall-clock step during the
+  command cannot make it negative" (`evidence.py:354-368`).
+. *Across a process restart* (a resumed or recovered Run), only the recorded
+  UTC instant of the previous dispatch is available, from a Coordinator-written
+  `pacing.json` in the Run root.
+. *A difference that is negative, or absurdly large* (recommended bound: more
+  than 30 days) is treated as *"the interval has elapsed"* -- the design
+  **fails open** on a broken clock.
+
+`[R]` Point 3 is a deliberate decision and link:#d5[D5] states its alternative.
+Failing *closed* -- waiting the full interval when the clock cannot be trusted
+-- would let a clock fault convert a Run into an unbounded wait, which is the
+one outcome Principle 2 exists to prevent. Failing open costs at most one unspaced
+dispatch, which is what happens today in every case.
+
+`[R]` The decision function takes the clock reading as a parameter. It is
+therefore testable without sleeping, and the only impure step in the whole
+capability is one call per boundary.
+
+[[c2-bounds]]
+=== Bounds, and what the operator is told before spending the time
+
+`[R]` A configured interval is refused at admission above a cap (recommended
+3,600 s), and `wfc plan` states the implied worst case: *interval x (ceiling -
+1)* as an upper bound on the added wall clock, printed beside the Hop ceiling.
+`[V]` `wfc plan` already shows resolved bindings with the precedence layer that
+chose each (`frontdoor/config.py:191-195`), so this is an addition to an
+existing display, not a new surface.
+
+`[R]` *Pacing never adapts.* The interval is a configured constant for the
+whole Run. It is not derived from a classification (Principle 4), not from observed
+token usage, not from a provider's own rate headers and not from live budget
+data -- `[M]` which would in any case be a figure about a *shared* pool
+(link:provider-signals.adoc#unobservable[U-3]).
+
+[[c2-config]]
+=== Where the number is declared
+
+`[R]` Exactly the `hop_timeout_seconds` shape, because it is the committed
+precedent for a non-authorizing, Run-wide operational number:
+
+* an optional Consumer Config key `min_dispatch_interval_seconds` -- `[V]` the
+  field at `frontdoor/config.py:157`, the validator at `:210-213`, the optional
+  key set at `:386`, the parse at `:428-431`, the construction at `:471`;
+* an optional `wfc run --min-dispatch-interval-seconds` flag above it --
+  `[V]` the precedence chain at `frontdoor/lifecycle.py:2964-2974` and its own
+  shipped help text at `:2778-2787`;
+* handed to the engine on the command line -- `[V]`
+  `frontdoor/lifecycle.py:1058` and `:1093`, parsed at `operator.py:2514`;
+* *not* part of the execution envelope or its digest -- `[V]` as
+  `hop_timeout_seconds` is not, and `boundary_source` explicitly is not
+  ("Never part of `text`, so it cannot move `digest`",
+  `frontdoor/config.py:198-200`, and the same sentence for `sources` at
+  `:193-194`). A pacing interval is an operational choice of
+  one launch, not a property of the authorized work.
+
+[[c2-level]]
+=== Level 0 and Level 1
+
+[cols="2,4",options="header"]
+|===
+|Level 0 owns |Level 1 owns
+
+|Enforcing one configured constant spacing between the dispatches of *one* Run;
+recording each wait; refusing an inadmissible interval; the fail-open clock
+rule.
+|Choosing the number; changing it between Runs; spacing *Runs* against each
+other; anything that reacts to an observed limit. `[V]` Level 0 chains nothing
+(`ch10_level1_orchestration/01_operating_pattern.adoc:650-651`), so
+cross-Run spacing has no Level-0 home at all.
+|===
+
+[[c3]]
+== Capability 3: provider-limit detection
+
+[[c3-shape]]
+=== Shape
+
+A pure, provider-neutral classification of a *failed* invocation into a closed
+vocabulary, computed from the transport facts the adapter already captures,
+recorded as a value, and surfaced in the stop the Run already takes.
+
+[[c3-where]]
+=== Where it lives
+
+`[R]` A new core module (proposed: `provider_limits.py`) holding a closed class
+enum and one pure function per adapter shape. The adapters keep producing
+facts; the core classifies.
+
+`[V]` Today the only classifier is `api_access.billing_stop_diagnostic`
+(`api_access.py:372-414`): a pure function, but it returns *English prose*, it
+lives on the Claude API path, and it is reached only when
+`self.access == ACCESS_API_KEY` (`claude_adapter.py:860`). `[V]` Its own
+contract is "diagnostics only, the outcome and the recovery are unchanged"
+(`claude_adapter.py:875-876`).
+
+`[R]` The move is therefore: keep the matching rules (they are the accumulated
+knowledge), return a *class* beside the sentence, and let the Claude
+subscription path reach the same function. `[V]` The last part is one guard:
+link:provider-signals.adoc#claude-parsed[the subscription path already
+receives and already parses the error wrapper] -- the usage parser proves it,
+because usage is read out of exactly that object, "never gated on
+`type`/`subtype`/`is_error`" (`claude_adapter.py:300-304`).
+
+[[c3-vocabulary]]
+=== The closed vocabulary, and the disposition of each class
+
+`[R]` Proposed classes, each with the evidence that establishes it and what it
+changes. *Every* row's disposition is reachable today without the class; the
+class changes only the name and the message (Principle 4).
+
+[cols="2,3,2,2",options="header"]
+|===
+|Class |Established by |Disposition |Label
+
+|`rate_limited_window`
+|HTTP 429, or the window text, on either access mode
+|stop, named; charged as today
+|`[M]` observed (C-1, C-2, C-3)
+
+|`overloaded`
+|HTTP 529 or `overloaded`
+|stop, named; charged as today
+|`[H]`
+
+|`credit_exhausted`
+|`credit balance` + `too low`
+|stop, named; charged as today
+|`[M]` one deliberate experiment (I20)
+
+|`spend_limit_reached`
+|`enforced_spend_limit_reached`, `spend limit`, `api usage limits`
+|stop, named; charged as today
+|`[H]`
+
+|`per_invocation_budget_reached`
+|`error_max_budget_usd` or `budget_exhausted`
+|stop, named; charged as today
+|`[H]`, CH-4
+
+|`credential_rejected`
+|HTTP 401, invalid key, helper failure
+|stop, named; charged as today
+|`[H]`
+
+|`hop_timeout`
+|`timed_out is True` -- WFC's own cap, not the provider's
+|stop, named; charged as today
+|`[V]` `claude_adapter.py:811`
+
+|`unknown`
+|anything else, and *the default*
+|exactly today's behaviour
+|`[V]`
+|===
+
+`[R]` `unknown` is load-bearing. Untrusted text that matches nothing is never
+promoted to a class; a classifier that always finds something is a classifier
+that can be steered.
+
+[[c3-charging]]
+=== The charging question, answered honestly
+
+`[M]` There is a real, measured cost: six of eleven interruption-stopped Hops
+ran one to three turns, produced *378 output tokens in total*, had nothing to
+continue, and were charged against the ceiling
+(link:../persistent-hops-architecture/measurements.adoc#interruptions[the
+interruption table]; Knowledge Service catalogue I08 names them by Run and
+Hop). It is tempting to make a classified `rate_limited_window` not charge.
+
+`[R]` *Recommended: do not change charging in any slice of this work.* The
+reasons are not conservatism for its own sake:
+
+* `[V]` The charge exists because acceptance is *not disproved*
+  (`persistence.py:295`, `invocation_status="acceptance_not_disproved"`), which
+  is a statement about possible *repository* effects, not about tokens. A limit
+  refusal arriving after a commit is indistinguishable, from the transport,
+  from one arriving before
+  (link:provider-signals.adoc#unobservable[U-1]).
+* `[V]` `WFC-AUTO-05` ("used Hops are never reset or refunded") is a closed-wire
+  persistence invariant, not a convention: validation refuses a Run whose
+  `hop_used` is below any recorded grant's charge (`model.py:1139-1142`).
+* `[V]` Making charging depend on a class derived from untrusted text would
+  violate Principle 4 directly -- a provider could reduce its own charge by emitting
+  text.
+* `[V]` The in-place answer already exists: `wfc extend-budget` raises the
+  ceiling with a recorded maintainer authority
+  (`frontdoor/lifecycle.py:2311`), which is exactly the shape
+  `FTR-WFC-STOPPED-RUN-CONTINUATION-ECONOMY` decided for this problem class
+  (D7a).
+
+`[R]` What the classification *does* buy here: it makes the cost *visible*.
+`[V]` Today a limit-refused Hop is `reconcile_requires_explicit_resume` like
+every other interruption (`persistence.py:312-314`), so the operator cannot
+even count them without reading provider tails by hand. link:#d7[D7] puts the
+charging question to the maintainer with its alternative.
+
+[[c3-reset]]
+=== Reset times
+
+`[R]` If a provider reports a reset instant (`[H]` CH-2 -- unknown whether it
+does), WFC may *record and display* it, labelled as provider-asserted, and must
+never act on it. `[V]` This is the maintainer's own constraint: "a guessed
+retry time must not become a general instruction to repeat an operation whose
+effects are uncertain" (`maintainer-considerations-2026-12-20.adoc:108`).
+`[M]` The one measured reset was established from the operator's clock, and the
+90-hour pause was "ended by the maintainer's return rather than a measured
+reset" (link:provider-signals.adoc#unobservable[U-2]).
+
+[[c3-level]]
+=== Level 0 and Level 1
+
+[cols="2,4",options="header"]
+|===
+|Level 0 owns |Level 1 owns
+
+|Classifying deterministically per adapter from captured facts; recording the
+class with its provenance; naming the stop; defaulting to `unknown`.
+|Deciding what to do with a class: whether to wait, how long, whether to hold
+another Run, whether to re-commission. Any wake-up, scheduling or cross-project
+capacity decision. `[V]` A future multi-project mechanism "should not be
+presumed necessary for the first useful pause or pacing feature"
+(`maintainer-considerations-2026-12-20.adoc:110`).
+|===
+
+[[interaction]]
+== How the three interact
+
+[cols="2,4",options="header"]
+|===
+|Pair |Relation
+
+|pause and pacing
+|*Mutually exclusive at a boundary*: the engine either stops or waits, never
+both, and the hold is checked first (Principle 1 steps 3 and 5). A held Run records no
+pacing wait.
+
+|limit detection and pause
+|*One-directional, and only through a human or Level 1.* A class is a *reason*
+someone would place a hold; Level 0 never places one for itself. The optional
+later slice (Principle 1 step 4) is the narrow exception and is deliberately a separate,
+last slice: it lets the maintainer configure "stop, do not dispatch again, when
+the previous Hop was classified `rate_limited_window`" -- which is a *stop*, not
+a wait, and therefore adds no new kind of behaviour.
+
+|limit detection and pacing
+|*None, by design.* Pacing never reads a class (Principle 4, <<c2-bounds>>). An interval
+that reacted to an observed limit is the adaptive guesswork the brief excludes.
+
+|all three and recovery
+|All three leave the Run at a *dispatch boundary* with no in-flight Hop, which
+is the state the existing recovery and `wfc resume` already handle; the only
+addition is one pure predicate (<<c1-state>>).
+
+|all three and the archive
+|Each new Coordinator-written leaf must join `CHECKOUT_ALLOW`
+(`frontdoor/archive.py:157-172`) or it never reaches Evidence
+(<<evidence>>).
+|===
+
+[[state-machine]]
+== State-machine consequences
+
+`[R]` With the recommended decisions:
+
+* *No new `RunStatus` value* and no new `RouteEffect`. `[V]` Both enums stay as
+  they are (`model.py:141-158`), so every serializer, classifier, projection and
+  archive keeps its complete vocabulary.
+* *One new `stop_reason` value*, `dispatch_hold_requested`, for the hold.
+  `[V]` `stop_reason` is a free string on the wire
+  (`serialization.py:3106`) and is already the discriminator for recovery
+  classes (`frontdoor/lifecycle.py:1355-1361`).
+* *The limit classification changes no `stop_reason` under the recommendation.*
+  `[V]` A provider refusal already produces
+  `reconcile_requires_explicit_resume` (`persistence.py:312-314`), and the
+  interruption recovery predicate keys on that exact string, so changing it
+  would change the recoverability of every interrupted Run. The class is
+  therefore carried in the Run's own records and the operator surface; the
+  three options and their risks are
+  link:../../../backlog/FTR-WFC-PROVIDER-LIMIT-DETECTION.adoc#open[that
+  record's OQ-3].
+* *L4, if it is built at all*, adds its own stop reason for a *withheld*
+  dispatch, which is a different event from a refused one and touches no
+  existing predicate.
+* *One new recovery predicate* and one more branch in `_diagnose_recovery`
+  (`frontdoor/lifecycle.py:1352-1390`) -- `[V]` the extension the source itself
+  describes.
+* *No change* to Hop charging, to `record_hop`, to admission, to the reducer's
+  two budget-stop sites, to the trusted-commit boundary, to Finding authority,
+  to route selection or to the result contracts.
+* *Pacing changes no state at all*: a wait is not a state. The Run stays
+  `READY` across it, exactly as it is between the reduction and the next
+  dispatch today.
+
+`[R]` The Semantic Model's state table
+(`docs/semantic_model/ch01_current_semantics/02_states.adoc`) and the Operator
+Manual's recovery outcomes (`ch06_recovery/01_outcomes.adoc`) and diagnostics
+(`ch07_diagnostics/02_failure_modes.adoc`) each gain the new stop reasons and
+the new recovery class. That documentation is owned by its chapters and is part
+of each slice's scope, not an afterthought.
+
+[[evidence]]
+== Evidence and archive consequences
+
+`[R]` Three new Coordinator-written leaves, each in the Run root beside
+`run.json`, each depth-one so the existing glob-one-file rule and
+digest-verified copy apply unchanged (`frontdoor/archive.py:104-112` describes
+exactly that pattern for `hop-journal.jsonl`):
+
+[cols="2,3,3",options="header"]
+|===
+|Leaf |Content |Capability
+
+|`dispatch-hold.json`
+|the hold as requested and as observed: when requested, by which command, the
+operator's `--reason` text with its provenance, when observed, which Hop
+boundary, and when released
+|C1
+
+|`pacing.json`
+|per dispatch: the configured interval, the recorded UTC instant of the
+previous dispatch, the computed residual, the actual wait and the clock rule
+that applied (including a fail-open event)
+|C2
+
+|`provider-limits.json`
+|per classified invocation: the class, the facts it was derived from (status
+code, matched rule identifier -- never the matched text), the adapter and the
+access mode
+|C3
+|===
+
+`[R]` Each needs its own justified entry in `CHECKOUT_ALLOW`
+(`frontdoor/archive.py:157-172`) with a comment in the style of the existing
+ones (`:104-156`), and `checkpoint.json`'s projection
+(`persistence.checkpoint_projection`) should carry the hold and the last
+classification so `wfc status` shows them without reading a second file.
+
+`[R]` *Privacy.* `[V]` The archive already refuses to copy a settings document
+that still names a key file (`api_access.settings_name_a_key_file`,
+`api_access.py:200-210`) and redacts Anthropic key shapes from every persisted
+tail (`operator.py:3198-3200`). None of the three leaves may carry provider
+text, a path or a credential: `provider-limits.json` records a *rule
+identifier*, never the matched string, and `dispatch-hold.json` carries only
+the operator's own text, which the operator chose.
+
+[[failures]]
+== Failure modes
+
+[cols="1,3,4",options="header"]
+|===
+|# |Failure |Design answer
+
+|F1
+|Clock steps (NTP correction, suspend/resume) during a pacing wait
+|Monotonic within the process; the recorded UTC instant only across a restart;
+a negative or absurd difference means "elapsed" (fail open, <<c2-clock>>, D5).
+
+|F2
+|A hold is written while a Hop is in flight
+|It is observed at the *next* boundary. The in-flight Hop runs to its own
+disposition, is committed and reduced normally (Principle 3). A hold is never a kill.
+
+|F3
+|A hold is released between the engine's read and the write of the stop
+|The stop stands. Re-holding is one command; the opposite race -- dispatching
+against a hold that was just written -- is the one worth avoiding.
+
+|F4
+|A hold is never released
+|The Run sits in a terminal, visible state consuming no budget and no provider
+call. That is the intended outcome, not a hang: `wfc status` shows it and the
+Run can be ended like any other stopped Run.
+
+|F5
+|The hold file is malformed, truncated or carries a foreign Run id
+|*Fail closed*: the dispatch is refused and the Run stops with a named operator
+error. A hold record that cannot be read may be a genuine hold, and the cost of
+a wrong stop (one `wfc resume`) is far below the cost of a wrong dispatch (a
+provider call and a charged Hop).
+
+|F6
+|The engine is killed during a pacing wait
+|`pacing.json` is written *before* the wait begins, so the state is
+diagnosable. The Run is at a dispatch boundary with no marker -- `[V]` exactly
+the shape existing recovery handles (`slice4.py:929-930`, `dispatch_eligible`).
+
+|F7
+|The configured interval multiplied by the remaining Hops exceeds any
+reasonable attendance
+|Refused at admission above the cap, and `wfc plan` states the worst-case added
+wall clock before the Run starts (<<c2-bounds>>).
+
+|F8
+|A classification is simply wrong
+|It is a label. `[V]` No disposition depends on it that is not reachable
+without it (Principle 4), so a wrong class misinforms and costs nothing else.
+
+|F9
+|A provider emits text designed to be classified a particular way
+|Principle 4 is the whole answer: the reachable-disposition set does not grow with a
+class, so the best such text can achieve is a misleading message.
+
+|F10
+|A paced Run holds the checkout far longer than before
+|`[V]` One Run per checkout is a lifecycle invariant, so a second Run needs a
+fresh worktree -- `[V]` `wfc prepare-checkout` exists for exactly that
+(`FTR-WFC-RUN-CHECKOUT-PREPARATION`). Stated as an operational cost, not
+solved here.
+
+|F11
+|Two engines for one checkout, one holding, one dispatching
+|`[V]` Prevented today by the ownership lock
+(`frontdoor/lifecycle.py:1110`) and by the engine-state-root pre-existence
+refusal (`:1104-1105`); unchanged by this work.
+|===
+
+[[security]]
+== Security and billing considerations
+
+[cols="1,4",options="header"]
+|===
+|# |Consideration
+
+|S1
+|*A hold is an availability control, never an authorization control.* It can
+only withhold. `[V]` AP4: "a limit may only refuse or warn, never authorize"
+(`FTR-WFC-LEVEL1-DETERMINISTIC-ORCHESTRATION-CAPABILITIES.adoc:183-190`).
+Conversely, *releasing* a hold grants nothing either: the Run's authority is
+what it already was.
+
+|S2
+|*The request surface must not be agent-writable.* Chosen accordingly
+(<<c1-request>>), with the honest `direct`-mode limit stated there rather than
+glossed.
+
+|S3
+|*Untrusted text must not steer the Coordinator.* Principle 4, and the explicit
+rejection of class-dependent charging (<<c3-charging>>).
+
+|S4
+|*No new secret surface.* None of the three leaves may carry provider text, a
+path or a credential (<<evidence>>); the existing redaction and archive
+privacy guards apply unchanged.
+
+|S5
+|*Pacing does not reduce token spend* -- it spreads the same calls over more
+wall clock. The spend saving comes from the *hold* (Hops not dispatched) and
+from the *classification* only indirectly (fewer Hops dispatched into a
+window that will refuse them).
+
+|S6
+|*Longer wall clock has its own billing risk*: a credential or session can
+expire mid-Run, and `[M]` a *shared* quota can be spent by the other consumer
+during a wait (link:provider-signals.adoc#unobservable[U-5], C-6). Pacing can
+therefore convert a fast failure into a slow one.
+
+|S7
+|*The maintainer's own cheapest lever is named and not implemented here:* "It
+may be less expensive to avoid starting a long Hop just before a foreseeable
+limit than to recover from it"
+(`maintainer-considerations-2026-12-20.adoc:108`). `[R]` Avoiding a dispatch
+before a *foreseeable* limit needs a forecast, and `[M]` a forecast needs live
+budget data about a shared pool
+(link:provider-signals.adoc#unobservable[U-3]). It is therefore Level-1
+practice -- a human or Level 1 placing a hold before a known window -- and is
+exactly what capability 1 makes possible. This is recorded as the design's
+answer to that sentence, not as a built feature.
+|===
+
+[[out]]
+== What stays out
+
+[cols="1,4",options="header"]
+|===
+|# |Excluded, and why
+
+|X1
+|*Any automatic retry, replay or re-dispatch.* `[V]` Contradicts
+`recover_uncertain_dispatch`'s "never replay" (`persistence.py:267`) and the
+manual's "Do not infer a completed candidate from the provider error or quota
+reset" (`ch07_diagnostics/02_failure_modes.adoc:1043`).
+
+|X2
+|*Any adaptive, learned or provider-reported pacing.* Excluded by the brief
+("never adaptive guesswork") and by `[M]` U-3.
+
+|X3
+|*Reading live provider budget or quota APIs.* U-3; also a new credential and a
+new network dependency in the Coordinator, which has neither today.
+
+|X4
+|*A scheduler, a daemon, a budget watcher or event-driven wake-up as a product
+component.* `[V]` The maintainer places a future multi-project mechanism
+outside the first feature (`maintainer-considerations-2026-12-20.adoc:110`).
+
+|X5
+|*Cross-Run and cross-project coordination, and controlled parallelism.*
+`[V]` Level 0 chains nothing
+(`ch10_level1_orchestration/01_operating_pattern.adoc:650-651`).
+
+|X6
+|*Changing anything about an in-flight Hop.* AP8, Principle 3.
+
+|X7
+|*Changing Hop charging, `WFC-AUTO-05`, admission, the trusted-commit boundary,
+Finding authority or the result contracts.* <<c3-charging>>.
+
+|X8
+|*Provider session persistence as an answer to limits.* `[V]` Closed by the
+landed analysis, which recommends "Do not build A1" and names dispatch
+admission and pacing as the answer to its use case A
+(link:../persistent-hops-architecture/architecture-and-recommendation.adoc#alt-a3[A3]).
+That analysis is not reopened here.
+
+|X9
+|*A pause that changes the authorized task.* `[V]` The maintainer's own bound:
+a pause "should not amount to modifying the authorized task or manipulating a
+running agent's inputs" (`maintainer-considerations-2026-12-20.adoc:98`).
+
+|X10
+|*A registry or framework for boundary checks.* Three checks in a fixed order
+(Principle 1); `[V]` the repository has already rejected a registry for two recovery
+classes (`frontdoor/lifecycle.py:1358-1361`).
+|===
+
+[[decisions]]
+== Decisions requested of the maintainer
+
+Each with its alternatives and this design's recommendation.
+link:README.adoc#questions[The README] carries the same table with the
+consequence of each choice.
+
+[[d1]]
+*D1 -- Does a held Run stop and exit, or does the engine wait in place?*
+Alternatives: (a) stop and exit, resumed with `wfc resume`; (b) wait in
+process until the hold is withdrawn; (c) wait up to a configured maximum, then
+stop. *Recommended: (a)*, on the five facts in <<p-stop>>. Consequence of (a):
+resuming is an explicit act, so an unattended Run does not restart itself when
+the limit resets -- which is `[V]` precisely the difference the maintainer
+observed between an interactive session and discrete Hops
+(link:provider-signals.adoc#claude-observed[C-8]). Consequence of (b): locks and
+the checkout are held for `[M]` up to about 90 hours.
+
+[[d2]]
+*D2 -- New `RunStatus`, or a new `stop_reason` within `awaiting_human`?*
+Alternatives: (a) `stop_reason` plus a third recovery predicate;
+(b) `RunStatus.PAUSED`. *Recommended: (a).* Consequence of (a): a hold reads as
+an awaiting-human stop in older tooling, and the distinction lives in the stop
+reason, as it already does for two recovery classes. Consequence of (b): the
+clearest possible surface, at the cost of touching the serializer, the
+lifecycle classifier, the report and audit projections, the Semantic Model and
+every archive's vocabulary.
+
+[[d3]]
+*D3 -- Does `wfc hold --release` also resume?* Alternatives: (a) no, two acts;
+(b) yes, one act. *Recommended: (a).* Consequence: an operator who releases at
+the end of a limit window must also resume, which is one more command but makes
+it impossible to start a provider by withdrawing a hold.
+
+[[d4]]
+*D4 -- Pacing as a dispatch-to-dispatch minimum interval, or as a flat
+inter-Hop delay?* Alternatives: (a) start-to-start minimum interval;
+(b) a flat post-Hop delay; (c) a previous-end-to-next-start cooldown.
+*Recommended: (a)*, which makes gate time count by construction and leaves
+every gate untouched (<<c2-measured>>). Consequence of (b): simpler, but a
+Run's wall clock becomes a function of its Hop count rather than of its rate,
+and a long Hop pays twice.
+
+[[d5]]
+*D5 -- On an untrustworthy clock, fail open or fail closed?* Alternatives:
+(a) treat the interval as elapsed; (b) wait the full interval.
+*Recommended: (a).* Consequence of (a): a clock fault costs at most one
+unspaced dispatch -- today's behaviour in every case. Consequence of (b): a
+clock fault can convert a Run into a long, unexplained wait.
+
+[[d6]]
+*D6 -- Is the pacing interval part of the execution envelope digest?*
+Alternatives: (a) no, an operational launch choice like `hop_timeout_seconds`;
+(b) yes, a pinned property of the authorized work. *Recommended: (a).*
+Consequence of (a): two launches of the same Commission may be paced
+differently and are still the same authorized work. Consequence of (b): the
+pacing of a Run becomes reproducible from its digest, at the price of a new
+authorization-relevant field.
+
+[[d7]]
+*D7 -- Does a classified limit refusal still charge a Hop?* Alternatives:
+(a) yes, unchanged, with `wfc extend-budget` as the answer; (b) no, a
+`rate_limited_window` with provably zero output tokens is not charged.
+*Recommended: (a)*, on the four grounds in <<c3-charging>>; `[M]` the measured
+cost of (a) is six Hops for 378 output tokens in the staged period.
+Consequence of (b): `WFC-AUTO-05` and Principle 4 both have to be amended, and a
+provider's own output would influence a budget.
+
+[[d8]]
+*D8 -- Is the limit-derived stop (Principle 1 step 4) in scope at all?* Alternatives:
+(a) yes, as the last slice, configured and off by default; (b) no, leave the
+derivation entirely to Level 1. *Recommended: (a) as the last slice*, so that
+the question is decided on the evidence the earlier slices produce rather than
+now.
+
+[[d9]]
+*D9 -- Which probes are released, and when?* `[H]` Q-CLAUDE-SUB and
+Q-CODEX-SESSION are free; Q-CODEX-LIMIT is opportunistic; Q-CLAUDE-CAP spends
+money. *Recommended:* release Q-VERSION and Q-CLAUDE-SUB now as a precondition
+of the first classification slice; leave Q-CLAUDE-CAP to a separate release.
+See link:provider-signals.adoc#claude-unknown[the probe table].

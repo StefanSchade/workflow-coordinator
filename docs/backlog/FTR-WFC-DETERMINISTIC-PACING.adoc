@@ -1,0 +1,530 @@
+= FTR-WFC-DETERMINISTIC-PACING -- Hops Are Dispatched Back To Back With No Rule About Spacing
+
+Type:: future technical record -- the dispatch boundary, the Consumer Config
+and one new recorded Run-state leaf. Category A: no trust or authority boundary
+moves, nothing becomes authorizable that was not, and no provider-derived input
+takes part.
+Status:: *proposed; nothing implemented, nothing authorized.* Written
+2026-12-23 by Commission `wfc-pause-001` (`WI-PAUSE-001`) against base commit
+`d31982a8`, from
+link:../warm_storage/post-beta-planning/pause-pacing-limits/README.adoc[the
+pause, pacing and limits analysis]. No decision in it is taken; no Commission
+is authorized.
+Current controlling source:: This record, with
+link:../warm_storage/post-beta-planning/pause-pacing-limits/design.adoc[the
+design] for the cross-capability principles and
+link:../warm_storage/post-beta-planning/pause-pacing-limits/current-state.adoc[the
+current-state document] for the verified mechanics.
+Next action:: The maintainer's decisions D4, D5 and D6
+(link:../warm_storage/post-beta-planning/pause-pacing-limits/README.adoc#questions[the
+question table]). Recommended as the *third* slice of the package; it is
+independent of the controlled pause and the two may be swapped.
+Related:: link:FTR-WFC-CONTROLLED-PAUSE-BETWEEN-HOPS.adoc[the controlled pause]
+(shares the boundary and nothing else) and
+link:FTR-WFC-PROVIDER-LIMIT-DETECTION.adoc[provider-limit detection] (which
+pacing must *never* read -- invariant DP-5).
+`FTR-WFC-EVIDENCE-COMMAND-SEQUENCE` owns the evidence sequence whose recorded
+durations answer the maintainer's gate-time question.
+Labels:: `[V]` verified in source or a named committed record with
+`path:line`; `[M]` reproduced from a named committed record; `[H]` hypothesis
+with its probe; `[R]` prospective requirement.
+
+[[problem]]
+== Problem
+
+`[V]` There is no elapsed-time condition anywhere between two dispatches of one
+Run. The serial loop goes from the governing-input check straight to the next
+invocation identity (`operator.py:3454` to `:3458`), and the only time-based
+mechanism in the engine is the per-Hop timeout, which `[V]` caps a single
+provider call (`claude_adapter.py:809`, `codex_adapter.py:739`) and is
+documented as "a CAP meant only to end a genuinely hung provider invocation,
+never a budget" (`frontdoor/lifecycle.py:2781-2782`).
+
+`[V]` Worse for any rule one might want to write: *the Run record carries no
+Hop wall-clock at all.* `Hop.started_at` and `Hop.ended_at` exist as fields
+(`model.py:1049-1050`) but are set to the literal strings `"local"` for every
+accepted Hop (`vertical.py:869-870`), and to `"unknown"`/`None` for an
+uncertain dispatch (`persistence.py:290-291`). No code path writes a timestamp
+into either.
+
+`[M]` Why spacing would help at all: at least four five-hour-limit pauses and
+one weekly limit across *one shared* subscription in the staged window, with
+both twelfth-of-December pauses and the 90-hour pause recorded as shared-quota
+events
+(link:../warm_storage/post-beta-planning/persistent-hops-architecture/measurements.adoc#waits[the
+waits section]). `[M]` And six of eleven interruption-stopped Hops ran one to
+three turns for 378 output tokens in total and were charged
+(link:../warm_storage/post-beta-planning/persistent-hops-architecture/measurements.adoc#interruptions[the
+interruption table]) -- Hops a slower cadence might not have spent at all.
+
+`[V]` The maintainer's framing: "A separate, potentially simple feature is
+deterministic pacing, such as a minimum elapsed interval between dispatches or
+an explicit inter-Hop delay. Consider whether time already spent in tests or
+other gates should count toward that interval. Building an artificial sleep
+into a test gate is a workaround, not a good long-term abstraction: it obscures
+the purpose of the gate and distorts measurements."
+(`../warm_storage/post-beta-planning/efficiency-and-architectural-runway/inputs/maintainer-considerations-2026-12-20.adoc:100`.)
+
+`[R]` This record's correction to the word "simple": the *rule* is simple; the
+*mechanism* is not, because there is no clock to read and the clock it must
+record has to behave correctly across a process restart. That is most of the
+cost.
+
+[[invariants]]
+== Invariants
+
+[cols="1,4",options="header"]
+|===
+|# |Invariant
+
+|DP-1
+|*The interval is a configured constant for the whole Run.* It is never
+derived, learned, adapted or negotiated.
+
+|DP-2
+|*The decision is a pure function of recorded facts plus one clock reading.*
+The reading is taken once per boundary and passed in as a parameter, so the
+decision is testable without sleeping.
+
+|DP-3
+|*Gate time counts, and no gate is touched.* `[V]` The maintainer's objection
+to "an artificial sleep in a test gate" is met by never adding one: the
+previous Hop's gates lie inside the interval (<<design-measured>>).
+
+|DP-4
+|*A wait is not a state.* The Run stays `READY` across it, exactly as it is
+between a reduction and the next dispatch today. `RunStatus` and `RouteEffect`
+are unchanged.
+
+|DP-5
+|*Pacing never reads a provider-limit classification, a token figure, a
+provider rate header or any live budget data.* `[M]` Any such figure would in
+any case concern a *shared* pool
+(link:../warm_storage/post-beta-planning/pause-pacing-limits/provider-signals.adoc#unobservable[U-3]).
+
+|DP-6
+|*A broken clock fails open.* A negative or absurd time difference means "the
+interval has elapsed" (maintainer decision D5). The cost is at most one
+unspaced dispatch -- today's behaviour in every case; the alternative lets a
+clock fault become an unbounded wait.
+
+|DP-7
+|*The wait is bounded and refused above a cap.* An inadmissible interval is
+refused at admission, by name, before the Run starts.
+
+|DP-8
+|*Pacing changes no authorization.* `[R]` Under maintainer decision D6 the
+interval is not part of the execution envelope or its digest, so two launches
+of the same Commission may be paced differently and are the same authorized
+work.
+|===
+
+[[design]]
+== Design
+
+[[design-shape]]
+=== Shape
+
+One configured *minimum interval between two provider dispatches of the same
+Run*. At step 5 of the fixed boundary order
+(link:../warm_storage/post-beta-planning/pause-pacing-limits/design.adoc#p-boundary[the
+order]) -- after the hold check and after any limit-derived withholding -- the
+engine computes the residual and waits for it. If the interval has already
+elapsed, nothing happens and nothing is recorded as a wait.
+
+[[design-measured]]
+=== What the interval is measured between
+
+`[R]` *Recommended, maintainer decision D4:* *dispatch start to dispatch
+start*. The interval is the minimum time from the instant the previous provider
+call began to the instant the next one may begin.
+
+This answers the gate-time question *by construction, with yes*: the previous
+Hop's provider call, its trusted commit and every one of its evidence commands
+lie *inside* the interval, so a Hop that already took longer than the interval
+waits zero seconds, and nothing is added to any gate. `[V]` It is also the
+quantity that matches the observed limits, which are rolling windows over
+dispatches rather than over idle time (`[M]` C-2, C-4 and C-5 in
+link:../warm_storage/post-beta-planning/pause-pacing-limits/provider-signals.adoc#claude-observed[the
+observations]).
+
+*Rejected alternatives.* (a) *A flat inter-Hop delay*: simplest, and what the
+considerations name first, but it adds unconditional latency a long Hop has
+already paid and makes total wall clock a function of Hop count rather than of
+rate. (b) *A cooldown from the previous call's end to the next start*: also
+makes gate time count, but bounds *recovery* rather than *rate*, so two fast
+Hops still burst. (c) *Counting provider time only, excluding gates*: rejected
+-- it would require gate durations to be subtracted and reintroduces exactly
+the gate coupling the maintainer objects to.
+
+[[design-clock]]
+=== The clock rule, stated precisely
+
+`[R]` This is where a sloppy design becomes non-deterministic, so the rule is
+three lines and no more:
+
+. *Within one engine process*, the residual is computed from
+  `time.monotonic()`.
+. *Across a process restart* -- a resumed, recovered or budget-extended Run --
+  only the recorded UTC instant of the previous dispatch is available, read
+  from `pacing.json` in the Run root.
+. *A difference that is negative, or larger than a fixed absurdity bound*
+  (recommended: 30 days) means "the interval has elapsed" (DP-6).
+
+`[V]` Points 1 and 2 copy a committed precedent exactly:
+`evidence._ProcessTiming` (`evidence.py:354-368`) takes the UTC wall clock at
+the start (`:364`) and the elapsed time as a monotonic difference (`:365`,
+`:368`), "so a wall-clock step during the command cannot make it negative"
+(`:357-358`). `[V]` Those instants are already validated as UTC ISO-8601 on
+the wire (`serialization.py:2351-2382`), so the format needs no invention.
+
+[[design-config]]
+=== Where the number is declared
+
+`[R]` Exactly the `hop_timeout_seconds` shape, because it is the committed
+precedent for a non-authorizing, Run-wide operational number:
+
+[cols="2,3",options="header"]
+|===
+|Layer |Verified precedent
+
+|Optional Consumer Config key `min_dispatch_interval_seconds`
+|`[V]` `frontdoor/config.py:157` (the `hop_timeout_seconds` field), `:210-213`
+(its validator), `:386` (the optional-key set), `:428-431` (the parse), `:471`
+(the construction)
+
+|Optional `wfc run --min-dispatch-interval-seconds` above it
+|`[V]` `frontdoor/lifecycle.py:2778-2787` (the flag with its own precedence
+help text) and `:2964-2974` (`_resolve_hop_timeout_seconds`, the flag-then-
+config-then-default chain)
+
+|Handed to the engine on the command line
+|`[V]` `frontdoor/lifecycle.py:1058` and `:1093` (`--timeout-seconds` on both
+launch paths), parsed at `operator.py:2514`
+
+|*Not* part of the execution envelope or its digest
+|`[V]` `hop_timeout_seconds` is not; `boundary_source` is explicitly excluded
+with "Never part of `text`, so it cannot move `digest`"
+(`frontdoor/config.py:198-200`)
+|===
+
+`[R]` Default: *absent*, meaning no pacing and byte-identical behaviour to
+today. A Run that declares nothing records no `pacing.json` and waits nowhere.
+
+[[design-bounds]]
+=== What the operator is told before spending the time
+
+`[R]` `wfc plan` states the implied worst case -- *interval multiplied by
+(ceiling minus one)* as an upper bound on added wall clock -- beside the Hop
+ceiling. `[V]` `wfc plan` already presents resolved values with the precedence
+layer that chose each ("no binding is ever presented without the source that
+chose it", `frontdoor/config.py:191-193`), so this is an addition to an
+existing display rather than a new surface.
+
+`[R]` Slice C2 additionally states the gate-time accounting from recorded
+facts: `[V]` `Observation.started_at` and `duration_seconds`
+(`evidence.py:349-350`, `model.py:1381`) already carry each evidence command's
+real wall-clock duration and are archived with the Run, so `wfc report` can say
+how much of each interval was gate time without any new measurement.
+
+[[design-level]]
+=== Level 0 and Level 1
+
+[cols="2,4",options="header"]
+|===
+|Level 0 owns |Level 1 owns
+
+|Enforcing one configured constant spacing between the dispatches of *one* Run;
+recording each decision and each wait; refusing an inadmissible interval; the
+fail-open clock rule.
+|Choosing the number; changing it between Runs; spacing *Runs* against one
+another; anything that reacts to an observed limit. `[V]` Level 0 "executes
+exactly one Commission per Run and chains nothing itself"
+(`../operator_manual/ch10_level1_orchestration/01_operating_pattern.adoc:650-651`),
+so cross-Run spacing has no Level-0 home at all and belongs in Operator Manual
+chapter 10.
+|===
+
+[[design-nongoals]]
+=== Non-goals
+
+`[R]` No adaptive, learned or provider-reported interval (DP-5); no reading of
+live budget or quota data; no per-phase or per-role interval (one Run-wide
+number, as `hop_timeout_seconds` is); no sleep inside a gate (DP-3); no new
+`RunStatus` (DP-4); no cross-Run spacing; no scheduler, daemon or watcher; no
+change to charging, admission, routing, Finding authority or any result
+contract.
+
+[[scope]]
+== File-exact scope
+
+[[scope-c1]]
+=== C1 -- the pacing interval
+
+[cols="3,3",options="header"]
+|===
+|Path |Change
+
+|`src/workflow_coordinator/pacing.py`
+|*new.* The pure decision `dispatch_residual_seconds(*, interval, previous,
+now_monotonic, now_utc)`, the recorded instant's value type, its canonical
+serialization, the absurdity bound and the fail-open rule (DP-6).
+
+|`src/workflow_coordinator/operator.py`
+|read the recorded instant, call the pure decision at the one boundary
+(`:3454-3458`), write `pacing.json` *before* any wait, then wait; accept the
+interval as a new parsed argument beside `--timeout-seconds` (`:2514`) and pass
+it into `run_serial_hops` (`:3275-3287`).
+
+|`src/workflow_coordinator/serialization.py`
+|strict parse and validation of the pacing record, reusing the existing UTC
+ISO-8601 instant validation (`:2351-2382`).
+
+|`src/workflow_coordinator/frontdoor/config.py`
+|the optional `min_dispatch_interval_seconds` key: the field, its validator
+(mirroring `_hop_timeout_seconds`, `:210-213`), its entry in the optional set
+(`:386`), its parse (`:428-431`) and its construction (`:471`). *Not* added to
+the execution envelope text or digest (D6).
+
+|`src/workflow_coordinator/frontdoor/lifecycle.py`
+|the `--min-dispatch-interval-seconds` flag with its own precedence help text,
+a resolver mirroring `_resolve_hop_timeout_seconds` (`:2964-2974`), the
+admission refusal above the cap (DP-7), and the value on both engine argvs
+(`:1058`, `:1093`).
+
+|`src/workflow_coordinator/frontdoor/archive.py`
+|one `CHECKOUT_ALLOW` entry for `pacing.json` (`:157-172`) with its
+justification comment in the style of `:104-156`.
+
+|`tests/unit/test_pacing.py`
+|*new.* The pure decision across the whole grid: interval elapsed, not
+elapsed, exactly elapsed, absent, negative difference, absurd difference, and
+first dispatch of a Run. No `sleep` anywhere -- the clock is a parameter.
+
+|`tests/unit/test_consumer_compiler.py`
+|*(extended, no assertion weakened)* the optional key, mirroring the existing
+`hop_timeout_seconds` cases (`:779-793`), and that the envelope digest is
+unchanged by it.
+
+|`tests/unit/test_operator.py`
+|*(extended)* that the boundary calls the decision, records before waiting, and
+that an absent interval changes nothing.
+
+|`tests/unit/test_archive_port.py`
+|*(extended)* the leaf reaches the archive.
+
+|`docs/operator_manual/ch03_running/02_launch_status.adoc`
+|the flag, its precedence and that it is a cadence, not a budget.
+
+|`docs/operator_manual/ch07_diagnostics/02_failure_modes.adoc`
+|the admission refusal above the cap and the fail-open clock event.
+
+|`src/workflow_coordinator/agent_skill/wfc/references/setup.md`
+|the config key beside `hop_timeout_seconds` (`:175`). *Word-budget note:*
+`[V]` the shipped skill texts' word counts are pinned as *ceilings with
+per-Work-Item allowances* in `tests/unit/test_agent_skill_content.py:726-739`
+("These are ceilings, not targets: a later slice that needs more has to raise
+them here, deliberately and with a reason"). This slice therefore either keeps
+the edit word-neutral or adds its own named allowance with the exact measured
+cost and its reason, in the established style -- never by relaxing an existing
+budget.
+|===
+
+[[scope-c2]]
+=== C2 -- pacing made predictable before it is paid
+
+[cols="3,3",options="header"]
+|===
+|Path |Change
+
+|`src/workflow_coordinator/frontdoor/plan.py`
+|the worst-case added wall clock beside the Hop ceiling, from the resolved
+interval.
+
+|`src/workflow_coordinator/frontdoor/report.py`
+|the realised waits and the gate-time share, from `pacing.json` and the
+archived `Observation.duration_seconds`.
+
+|`tests/unit/test_frontdoor_init_plan.py`, `tests/unit/test_report.py`
+|*(extended)* the displays.
+
+|`docs/operator_manual/ch03_running/01_preparation.adoc`
+|how to choose an interval, and that the number is an operating choice with no
+evidence behind it until limit events are countable.
+
+|`docs/operator_manual/ch10_level1_orchestration/01_operating_pattern.adoc`
+|the Level-1 pattern: choosing and changing the interval between Runs, and why
+cross-Run spacing has no Level-0 home.
+|===
+
+[[slices]]
+== Slices
+
+[[slice-c1]]
+=== C1 -- the pacing interval
+
+Scope:: <<scope-c1>>. Decisions needed: *D4, D5, D6.*
+Acceptance::
+* AC-C1-1 `[R]` With no interval configured, behaviour is byte-identical to
+  today: no `pacing.json`, no wait, and `run.json` and the execution envelope
+  unchanged.
+* AC-C1-2 `[R]` With an interval configured, the second and later dispatches of
+  a Run begin no earlier than the interval after the previous dispatch began,
+  measured as DP-2 defines it.
+* AC-C1-3 `[R]` A Hop whose own duration already exceeded the interval causes
+  *no* wait, and the recorded residual is zero.
+* AC-C1-4 `[R]` A negative or absurd time difference records a fail-open event
+  and dispatches immediately (DP-6).
+* AC-C1-5 `[R]` `pacing.json` is written *before* the wait begins, so an engine
+  killed during a wait leaves a diagnosable record.
+* AC-C1-6 `[R]` An interval above the cap, or non-positive or non-finite, is
+  refused by name at admission, before anything is created or charged.
+* AC-C1-7 `[R]` The interval appears in no execution envelope text and moves no
+  digest (D6), asserted directly.
+* AC-C1-8 `[R]` No provider-limit class, token figure or provider output takes
+  part in the decision (DP-5), asserted as a signature-level property: the pure
+  function's parameters admit none of them.
+* AC-C1-9 `[R]` The Run stays `READY` across a wait and no new `RunStatus`
+  exists (DP-4).
+Test strategy::
+* Unit tests over the full decision grid with the clock as a parameter; `[R]`
+  *no test in this slice calls `sleep`*, and the slice states that as a rule so
+  a later test cannot quietly add one.
+* An engine-level test with an injected adapter and an injected clock for
+  AC-C1-2, AC-C1-3 and AC-C1-5.
+* A compiler test that the envelope digest is unchanged by the key, mirroring
+  the existing `hop_timeout_seconds` cases.
+* `[R]` No existing assertion is weakened. `[V]` The one pinned text that may
+  need updating is the Agent Skill's `setup.md`, whose word count is bounded by
+  a ceiling in `tests/unit/test_agent_skill_content.py:726-739`; the slice
+  either keeps the edit word-neutral or adds its own named allowance with the
+  exact measured cost and its reason, as six earlier Work Items did.
+Qualification::
+* `[R]` One live Run of at least three Hops with a short interval (for example
+  120 s), verifying from `pacing.json` and the lifecycle journal that the
+  realised spacing matches the rule and that gate time counted.
+* `[R]` One resumed Run, to establish the across-restart branch of the clock
+  rule against a real restart rather than an injected clock.
+* `[R]` *No provider probe is needed:* nothing in this capability depends on
+  provider behaviour. This is the one of the three capabilities that is fully
+  qualifiable without a provider limit occurring.
+Effort:: `[R]` 3-5 agent Hops; roughly 900-1,400 insertions across about 13
+files. Calibrated on `[M]` GM-S4a (1,854 insertions, 20 files, 4 Hops spent)
+and GM-S4b (4,517, 24, 7).
+Regression risk:: *Medium.* Three places carry it:
+. `[V]` The boundary runs for every Hop of every Run; AC-C1-1 is the guard that
+  an unconfigured Run is untouched.
+. The clock rule is the only part that cannot be fully covered by unit tests,
+  because the across-restart branch depends on a real restart; the qualification
+  step exists for exactly that.
+. `[V]` The Consumer Config is compiled and digest-pinned
+  (`frontdoor/lifecycle.py:369-376`); AC-C1-7 pins that the new key stays
+  outside the digest.
+`[R]` Low risk elsewhere: no state machine, no charging, no routing, no
+Finding, no commit and no result-contract change.
+
+[[slice-c2]]
+=== C2 -- pacing made predictable before it is paid
+
+Scope:: <<scope-c2>>. Decisions needed: none further.
+Acceptance::
+* AC-C2-1 `[R]` `wfc plan` states the worst-case added wall clock beside the
+  Hop ceiling whenever an interval resolves, and says nothing when none does.
+* AC-C2-2 `[R]` `wfc report` states the realised waits and how much of each
+  interval was gate time, computed from archived
+  `Observation.duration_seconds` and `pacing.json` -- never from a new
+  measurement.
+* AC-C2-3 `[R]` Both displays are absent and unchanged for a Run without an
+  interval.
+Test strategy:: Display tests extending the existing plan and report modules; a
+documentation render pass. No new runtime behaviour and no new recorded fact.
+Qualification:: `[R]` None beyond C1's live Runs, re-read through `wfc plan`
+and `wfc report`.
+Effort:: `[R]` 2 agent Hops; roughly 300-500 insertions across about 6 files.
+Regression risk:: *Low.* Displays only.
+
+[[dependencies]]
+== Dependencies
+
+[cols="2,4",options="header"]
+|===
+|On |Nature
+
+|Maintainer decisions D4, D5, D6
+|D4 decides what the interval measures, D5 the clock failure mode, D6 whether
+it is digest-pinned. None can be deferred past C1.
+
+|link:FTR-WFC-PROVIDER-LIMIT-DETECTION.adoc[provider-limit detection]
+|*None technically* (DP-5 forbids any coupling). *Practically ordered after
+its slice L1*, because until limit events are countable, any chosen interval is
+a number with no evidence behind it -- a point this record makes rather than
+hides.
+
+|link:FTR-WFC-CONTROLLED-PAUSE-BETWEEN-HOPS.adoc[the controlled pause]
+|Shares the fixed boundary order and nothing else. Either may ship first; the
+one that ships second adds its step to the order.
+
+|`FTR-WFC-EVIDENCE-COMMAND-SEQUENCE`
+|Owns the evidence sequence whose `Observation.duration_seconds` C2 reads. Not
+revised here.
+
+|Agent Skill word budgets
+|`[V]` `tests/unit/test_agent_skill_content.py:726-739` bounds the shipped
+texts' word counts as ceilings with named per-Work-Item allowances; the
+`setup.md` edit is word-neutral or adds its own named allowance with a reason.
+|===
+
+[[open]]
+== Open questions
+
+[cols="1,4",options="header"]
+|===
+|# |Question
+
+|OQ-1
+|*What interval is actually useful?* `[M]` Unanswerable from the committed
+evidence: the quota is shared between two consumers, so no interval can be
+derived from one consumer's cadence. Recommended: ship with no default, let the
+operator choose, and revisit once slice L1 of the classification record makes
+the limit events countable.
+
+|OQ-2
+|*What is the right cap?* Recommended 3,600 s, on the ground that `[M]` the
+measured five-hour reset was 69 minutes, so an interval above an hour is
+already a hold in disguise and should use the hold instead. The number is a
+maintainer call.
+
+|OQ-3
+|*Should the first dispatch of a Run be paced against the previous Run on the
+same checkout?* Recommended: no -- `[V]` that is cross-Run spacing, which has
+no Level-0 home, and the Run state root for a fresh checkout holds no previous
+instant anyway.
+
+|OQ-4
+|*Does a Hop-budget extension or a recovery relaunch reset the interval?*
+Recommended: no -- the recorded instant survives in `pacing.json`, so a
+relaunch is just the across-restart branch of the clock rule. The record names
+it because the opposite is an easy accident.
+
+|OQ-5
+|*Should the realised wait be visible in `wfc status` while it is happening?*
+`[V]` The engine is a separate process and `wfc status` reads persisted state
+only (`frontdoor/lifecycle.py:2738-2740`), so a wait in progress is visible
+only because `pacing.json` was written before it (AC-C1-5). Whether that is
+enough is an operator-experience question for C2.
+
+|OQ-6
+|*Is one Run-wide interval enough, or will a per-phase interval be wanted?*
+Recommended: one Run-wide number, as `hop_timeout_seconds` is. Reopened only by
+a recorded case; `[V]` the repository's own restraint rule excludes "any field,
+mechanism or extension point that no trial, prototype or observation asks for"
+(AP10, `FTR-WFC-LEVEL1-DETERMINISTIC-ORCHESTRATION-CAPABILITIES.adoc:227-238`).
+|===
+
+[[lifecycle]]
+== Lifecycle
+
+Nothing here is implemented, accepted or closed. `[V]` Independent acceptance
+and product closure are the maintainer's to record
+(link:README.adoc#_upkeep_at_actual_milestones[the backlog upkeep
+convention]); this record carries no commit id, no acceptance and no closure.
