@@ -16,6 +16,20 @@ Three self-development Runs (`wfc-harness-002`, `wfc-gov-001`, `wfc-kinf-001`) s
 
 `implementation_identity()` (`src/workflow_coordinator/implementation_identity.py`) returns `source_commit` = the checkout's `HEAD` whenever the package is imported from a clean checkout whose files equal that commit. In a self-development checkout the Runtime venv imports the package from the checkout itself, so the value is the checkout `HEAD` at the moment of the call. The prelaunch record stored the base commit. After the first Hop commit `HEAD` has moved, the identities differ only in `source_commit` (tree digest, resources and version equal), and `_verify_identities_unchanged` (`frontdoor/lifecycle.py`) refuses. Same-Run recovery after any Hop commit is therefore impossible in such a checkout; the preview does not run this check and so promises a recovery that the real resume then refuses.
 
+== Why the engine's identity depends on the checkout at all (verified 2026-12-23)
+
+`[V]` The engine of these Runs was not the versioned Runtime. `scripts/wfc_prepare_checkout_env.sh` creates `<scratch>/venv` with an *editable* install of the checkout (`pip install -e '.[dev]'`) and the generated `launch-env.sh` prepends `<scratch>/venv/bin` to `PATH` (this is also what the self-development `path_prepend: {resource:venv}/bin` contract requires of the launch `PATH`). That venv's console script `wfc` therefore shadows the Runtime's `wfc`. Observed: `which wfc` after sourcing `launch-env.sh` is the scratch venv's; the running `wfc run` processes execute `<scratch>/venv/bin/python`; `wfc --version --json` reports implementation tree `9d26c6f0...` (the checkout's `src/`), not the Runtime's `00218a88...`; `workflow_coordinator.__file__` resolves into the checkout's `src/`.
+
+Consequences, in order of certainty: `[V]` (1) the promoted Runtime does not execute self-development Runs launched through `launch-env.sh`; the payload executes itself; (2) `[V]` `source_commit` follows the checkout `HEAD`, which is the refusal above; (3) `[D]` derived from the tree digest covering every file under the package root: a Hop that edits `src/workflow_coordinator/` changes the tree digest of the editable engine as well, so recovery would be refused even if `source_commit` were not compared; (4) `[D]` a Hop's committed change to engine code is imported by later processes of the same Run (resume, status), not only by the next Run.
+
+The coupling is unintended in the sense that the venv is declared as a *toolchain* resource (pytest, ruff, the package importable for tests), not as the engine; the entry point `wfc` is a by-product of the editable install.
+
+== Candidate fixes (none selected)
+
+. The prepare hook removes the console scripts (`wfc`, `wfc-*`) from `<scratch>/venv/bin` after the install, so `PATH` order keeps the venv first for the toolchain while `wfc` resolves to the selected Runtime. The editable package stays importable for tests.
+. Compare `implementation_tree_sha256`, resources and version in `_verify_identities_unchanged` and record `source_commit` as provenance only; make `wfc resume --preview` run the same check.
+. A launch-time refusal when the engine's package root lies inside the repository it is about to govern, unless a self-development opt-in says so.
+
 == Open decision
 
 Whether `source_commit` is part of the authorized identity (then Hop commits must not move it, or the comparison must tolerate descendant commits of the same Run) or informational only. Candidate fix: compare tree digest, resources and version, and record `source_commit` without comparing it; plus make `wfc resume --preview` run the same identity check.
