@@ -4,7 +4,7 @@ ifndef::assembled[]
 
 Maturity::  stable
 Authority:: normative
-Updated::   2026-12-22
+Updated::   2026-12-23
 Owns::      The unchanged generic deterministic Run-preparation contract across WFC-operated repositories; the product-Front-Door subsection describes its current self-development implementation.
 endif::[]
 
@@ -1000,8 +1000,9 @@ audit projects without any path.
 
 *The consumer's obligations*, which WFC cannot see:
 
-* every `agent_only` variable is a pure location: no tool also reads
-  configuration from it;
+* every `agent_only` variable is a pure location or an output switch (see
+  <<prevent-ignored-state>>): no tool reads store-selecting configuration
+  from it;
 * no tool reads store-selecting configuration from an ancestor directory of
   the checkout that the view does not show -- Cargo probes
   `.cargo/config.toml` in every ancestor of the working directory, which for
@@ -1029,6 +1030,99 @@ direct-mode translation, which serves WFC's self-development case. Codex
 under `direct` gets no such translation. Whether the provider's tool policy
 lets the agent *execute* the declared commands is established only by real
 development flows, not by visibility.
+
+[[prevent-ignored-state]]
+==== Preventing agent-written ignored state (consumer level)
+
+The most frequent cause of
+link:{operator-docs}/operator_manual/ch06_recovery/01_outcomes.adoc#ignored-state-stop[the
+ignored-state stop] is the Worker's own tools writing caches into a writable
+grant: interpreter bytecode, a test runner's cache directory, a linter cache.
+WFC removes the cause only where it owns the tool (the Claude Bash working
+directory above); for a consumer's toolchain the prevention is a declaration
+under `development_environment.agent_only`, the consumer's own and the
+maintainer's decision. It is not a WFC default, WFC checks no stack, and the
+core names no variable of any language. For a Python consumer, the variable
+that stops bytecode from being written is `PYTHONDONTWRITEBYTECODE`; it is
+the environment form of `python -B`. Its pytest counterpart is
+`-p no:cacheprovider`, which stops the `.pytest_cache` directory, and
+`PYTEST_ADDOPTS` carries it into every pytest run the agent starts:
+
+[source,yaml]
+----
+development_environment:
+  agent_only:
+    PYTHONDONTWRITEBYTECODE: "1"
+    PYTEST_ADDOPTS: "-p no:cacheprovider"
+----
+
+A declaration of only `agent_only` names is complete (no resource is
+required). `wfc plan` then lists `agent_only: PYTEST_ADDOPTS,
+PYTHONDONTWRITEBYTECODE` for each executing phase. Where bytecode is wanted
+but not in the checkout, `PYTHONPYCACHEPREFIX: "{work}/pycache"` (WFC's
+self-development reference above) moves it into the invocation's work area
+instead, and a cache location that a tool lets you set (`RUFF_CACHE_DIR`,
+`CARGO_TARGET_DIR`) is pointed at `{work}` the same way. `PYTHONDONTWRITEBYTECODE`
+is an output switch: it selects no store, so it belongs in `agent_only` and
+never in `shared`.
+
+*What is verified, and what is not.* Offline and deterministic
+(`tests/unit/test_launch_golden_baseline.py`, with the resource plan and the
+launch of both adapters):
+
+* a variable declared in `agent_only` is resolved, composed into the
+  environment the provider process is started with, and present with its
+  declared value under `direct` and under `bubblewrap`, for Claude and for
+  Codex; nothing else is added, and the `bwrap` argument vector neither
+  clears nor rewrites the environment;
+* it is not subject to the store-selection equality check: a launch
+  environment that does not set the name, or sets another value, does not
+  refuse it, whereas the same name declared under `shared` is refused by name;
+* the name is not reserved, so the declaration is admitted;
+* a real interpreter given the variable writes no `__pycache__` on import,
+  and one without it does.
+
+Not shown offline: that the provider hands its own environment on to the
+tools it starts (the Claude Bash tool, a Codex shell) without filtering it --
+a provider's tool policy decides that, and only a live Hop establishes it for
+a given provider version; and the real `bwrap` view, which
+`tests/integration/test_development_resources_bwrap.py` covers for an
+`agent_only` variable on a host that has `bwrap` (skipped elsewhere). The
+declaration never reaches an evidence command: gates run with their own
+environment and may still write ignored files, which the next Hop then
+starts from as its baseline.
+
+The declaration is shown here as an example for consumers. WFC's own
+`.wfc/config.yaml` declares none; adopting one for WFC's self-development is
+the maintainer's decision, recorded as a proposal in
+link:{operator-docs}/backlog/BUG-WFC-AGENT-WRITTEN-IGNORED-STATE.adoc[`BUG-WFC-AGENT-WRITTEN-IGNORED-STATE`].
+
+[[hop-authorization-facts]]
+=== The authorization facts in the Hop context
+
+Every Hop of a phase that grants a writable repository path receives one more
+`[context]` item of its own, with five lines the Coordinator already holds:
+
+[source,text]
+----
+hop_authorization_facts=coordinator_derived
+hop_base=<the Hop's base commit>
+writable_grant_roots=PROOF.md,src
+declared_artifact_paths=
+ignored_state_invariant=The Coordinator refuses a Hop after which a Git-ignored path under writable_grant_roots was created, modified, deleted or type-changed since this Hop started, or after which the worktree is not clean once evidence has run, and this line restates those existing checks without adding any grant.
+----
+
+`writable_grant_roots` is exactly what the ignored-state check receives (the
+phase's directory and file grants and its creation grants, an absent declared
+durable artifact as its granted ancestor directory), so a Worker reads the
+roots the check will use instead of deriving them from `authorized_scope`.
+`declared_artifact_paths` are the phase's declared durable-artifact paths.
+The item is the same under `direct` and `bubblewrap`, grants nothing and
+changes no scope: it states checks that run anyway, and it never carries the
+pre-dispatch fingerprints, which stay in the Coordinator's memory. A phase
+without a writable repository grant gets no item, and the Coordinator
+reconstruction item beside it is unchanged. The Git read and retrieval lines,
+the service lines and the Finding lines keep their place and form.
 
 [[git-read]]
 === Git history inside a bubblewrap Hop: `git_read`
