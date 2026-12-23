@@ -1,0 +1,485 @@
+= Gate coverage (`WI-GATES-DESIGN-001`): broad review
+:toc:
+:toclevels: 2
+
+This record belongs to `WI-GATES-DESIGN-001` and to the package in this
+directory. Independent broad-review passes are added newest first and carry
+their own status. This review is informative and non-authorizing: it measures
+the candidate against the Commission task and the governing scope, and the
+maintainer decisions in the task override any plan where they differ.
+
+[[broad-review-h005]]
+== Independent broad review (H005): accept
+
+WorkItem:: `WI-GATES-DESIGN-001`
+Run / Hop:: `RUN-e4fa81b86782417d8c21365f86bf1b11` / `H005` (`broad_review`,
+independent reviewer, gate authority, blocking-only policy). This is the
+renewed broad review of the whole candidate after the `H003` correction and
+the `H004` focused review, not a review of the correction alone.
+Candidate:: `63ff7027..84d30b2b` -- four commits, four files, 1,469 added and
+one removed line: the two new backlog records
+(`docs/backlog/BUG-WFC-GATE-COVERAGE-DRIFT.adoc`, 446 lines;
+`docs/backlog/FTR-WFC-SINGLE-GATE-LIST.adoc`, 627 lines), the 20-line card in
+`docs/backlog/_open.adoc`, and the two review artifacts in this directory.
+Nothing outside `docs/`; no `Makefile`, `.github/workflows/`, `scripts/`,
+`src/`, `tests/` or `.wfc/config.yaml` change, as the task requires.
+Verdict:: *accept.* No blocking Finding. The one blocking Finding of this Run
+(`F001`, the stale 900-second evidence cap) was corrected in `aacc6089` and is
+already resolved in the Run's Finding state; I re-verified the correction
+against source and add no disposition. The eight non-blocking observations of
+the `H002` pass below are unaddressed, which a blocking-only policy permits,
+and they remain open for the maintainer.
+Coordinator evidence:: `lint`, `format-check`, `docs-render` and `test` passed
+(exit 0). Those are the trusted results.
+Agent-side limitation:: unchanged from `H002`. `ruff` is not importable in this
+review session and the tool-permission layer, which has no approval surface
+here, refused every Bash command containing a shell variable as well as
+`python3 scripts/wfc_doc_catalog.py check`. This pass is therefore *static
+reading plus read-only `git` inspection*; each claim below is sourced to a file
+and line or to a commit, not to a run of mine.
+
+=== What this pass re-verified, independently of the H002 pass
+
+I re-read the cited sources in the tree at `84d30b2b` rather than relying on
+the earlier pass. The following hold exactly as the records state:
+
+* The whole `Makefile` surface the records cite: `:22-23` (`lint` =
+  `ruff check .`), `:25-28` (`format-check` over five named files, the fifth
+  being `tests/architecture/test_package_boundaries.py`), `:30` (`check`),
+  `:32-35` (the Ruby-independence comment), `:39` (`check-docs`), `:82-86`
+  (`doc-catalog`, `doc-catalog-check`), `:100-106` and `:107-116`
+  (`release-preflight`: nine ordered recipe lines in the stated order, with
+  `doc-catalog-check` fifth at `:112` and no `doc-catalog` line).
+* `release.yml`: `:33-37` triggers (`push` to `main`, `v*` tags), `:94` Lint
+  (`make lint`), `:97` Format check (`make format-check`), `:112` Required test
+  suite (a direct `python3 -m pytest -q` through `wfc_test_inputs.py exec`, not
+  `make test`), `:136` Build distributions (direct `python3 -m build`), `:142`
+  dist-audit, `:147` clean-venv smoke, `:174` an inline `asciidoctor` call over
+  exactly nine named documents (I counted them), `:191` the tag-only release
+  preflight. I listed every `- name:` step of the file: there is no
+  `doc-catalog` step anywhere in it. The starred gap-table cell is correct.
+* `scripts/wfc_release_state.py:213-214`: `REQUIRED_GATES` is exactly the seven
+  claimed names; it is consumed only to validate the recorded preflight ledger
+  and runs nothing; `:86-87` is the `importlib.util` sibling-module pattern Q6
+  proposes to reuse.
+* The second defect, by source: `scripts/wfc_doc_catalog.py:20` puts the
+  catalog at `build/wfc/document_catalog.jsonl`, `.gitignore:5` excludes
+  `build/`, `read_catalog` raises `catalog missing; run python3
+  scripts/wfc_doc_catalog.py generate` at `:180` and `main` returns `2` at
+  `:990`. This worktree contains no `build/` directory at all,
+  so `make release-preflight` stops at its fifth line here by construction. I
+  could not execute the check, so the conclusion rests on the source path, not
+  on a run.
+* `frontdoor/config.py:216` admits only `repository` and `raw` under
+  `evidence` and `:386` lists `evidence` among the optional top-level keys, so
+  alternative C really is a product schema change and not a configuration edit.
+* The counts: 276 Commission directories under `.wfc/governance/`, 27
+  `request.yaml` files carrying a `name: format-check` evidence entry, hence
+  249 without. `wfc-gms3-001` declares exactly `make lint`, `make docs-render`,
+  `make test`; this Commission declares all four gates.
+* `pyproject.toml:80` (`select = ["F"]`) and the "until the existing baseline is
+  formatted" comment at `:77-79`. Friction entry 18 at
+  `FTR-WFC-LEVEL1-OPERATOR-GUIDANCE.adoc:284-299`, naming four gates and citing
+  `Makefile:20-33`, a range that no longer contains `test` (`:11-12`) or
+  `docs-render` (`:36-37`). The shipped skill at `commission.md:252-270` and its
+  baseline-probe paragraph at `:271-276`.
+* Every test precedent the design leans on:
+  `tests/unit/test_wfc_presentations.py:962` reads the `Makefile` as text,
+  `tests/integration/test_release_rehearsal.py:205` `yaml.safe_load`s the
+  workflow, `tests/unit/test_release_state.py:224` builds a ledger from
+  `REQUIRED_GATES`, and `tests/architecture/` does hold repository-level
+  invariants, so the proposed `test_gate_coverage.py` lands beside its kind.
+* The registration in `docs/backlog/_open.adoc` is present under
+  *Self-development infrastructure and low-impact hygiene*, links both records,
+  and states that no implementation, CI change, configuration change or
+  reformatting is authorized.
+
+=== The corrected fact (Run Finding F001)
+
+`FTR-WFC-SINGLE-GATE-LIST.adoc:619-620` now reads "the 1500-second per-command
+cap" and cites `src/workflow_coordinator/model.py:30`. That is the source:
+`COORDINATOR_HARD_MAX_EVIDENCE_TIMEOUT_SECONDS = 1500`, enforced at
+`frontdoor/request.py:166-170`, and the shipped skill says the same
+(`commission.md:255`, "at most 1500 seconds (a per-command cap)"). A search of
+both records for `900` and `1500` returns one further hit only -- the run-time
+table at `:344`, which already said 1500 -- so the document no longer
+contradicts itself or the product. `F001` was resolved before this Hop; this
+pass records the re-verification and makes no disposition.
+
+=== No new blocking Finding
+
+Measured against the task's acceptance criteria:
+
+* *Facts verified or corrected with source citations.* Every fact I re-checked
+  holds, and the two corrections the records make to the trigger analysis
+  (`format-check` present in 27 Commissions rather than absent; `f0f3f7b7`
+  rather than `f0b6a3c4`) are right. Figures that cannot be reproduced here
+  (hosted runs #45/#46, the 231-file `ruff` figure, the ~17-minute `test` gate)
+  are labelled operator-reported in both records, which is the correct
+  treatment, not a defect.
+* *Record and design exist and are registered.* Yes, with the house header
+  shape and the `BUG-WFC-*` / `FTR-WFC-*` naming; every internal anchor used
+  across the two records resolves, and the trusted `docs-render` confirms it.
+* *First slice implementable as one Commission.* Slice 1's four paths
+  (`scripts/`, `tests/`, `docs/`) are inside the `work_item_scope_ceiling`, it
+  changes no gate, its acceptance is mechanically checkable, and its
+  perturbation strategy has a working precedent. It needs Q1 answered, which
+  the design says plainly and recommends an answer for.
+* *Maintainer questions precise.* Q1-Q7 each name a decision and a
+  recommendation. Q5 rests on a defect I confirmed by source.
+* *Nothing outside the scope changed.* Confirmed below.
+
+The design also answers the question it was set: disagreement between places
+becomes *detected* for the Makefile, the workflow, `REQUIRED_GATES` and the
+documentation, and *impossible* for the three derived consumers. It does not
+become either for the `commission` context before Slice 5, which is observation
+O2 and which the design states openly rather than hiding.
+
+=== Observations carried forward and added
+
+The eight observations of the `H002` pass (O1 the missing `timeout_seconds` in
+the illustrative shape -- confirmed again here, since this Commission's declared
+sequence is 900/900/900/1500 and `evidence-flags` must reproduce it "byte for
+byte"; O2 the `commission` context being neither derived nor checked before
+Slice 5; O3 the unweighed Python-literal artifact; O4 the missing cross-link to
+`BUG-WFC-EVIDENCE-COMMAND-CONSUMER-NEUTRALITY.adoc`; O5 the `wfc_gate_timing`
+citation; O6 "two Commissions" versus three; O7 `f0b6a3c4` being a real commit;
+O8 the long exemption list Slice 1 will need) all still apply to the tree at
+`84d30b2b`; `aacc6089` touched one line and none of them. I re-verified O5 and
+O6 at source and confirm both. None reaches the blocking threshold, and under a
+blocking-only policy the maintainer decides which to act on.
+
+Two further non-blocking notes from this pass:
+
+*O9 -- Slice 7 is the only slice without its own test-strategy and
+qualification lines.* `FTR:538-553` gives scope, content, acceptance, effort
+and risk, and names the freshness check inside *Content*; Slices 1, 2, 3, 4 and
+6 carry the labelled lines the task asks for. The substance is there; the shape
+is not uniform. Slice 5 deliberately defers all three to its own record and
+says so.
+
+*O10 -- two citation ranges are off by one line at an edge, and neither is
+worth a correction.* `BUG:424-425` cites `release.yml:33-39` for the triggers,
+which end at `:37` (`:39` is `permissions:`), and `BUG:191` cites
+`wfc_release_state.py:654-680` for the `REQUIRED_GATES` consumption, which
+begins at `:653`. Both point the reader at the right construct.
+
+=== Scope and hygiene
+
+The candidate changed only `docs/backlog/` (three files) and this directory's
+two review artifacts. The untracked paths in this worktree are the checkout
+preparation's own environment seeding (shell dotfiles, `.claude/`, `.mcp.json`,
+editor directories) and the ignored paths are tool caches, `__pycache__`, the
+egg-info and `tmp/`; none is an artifact of this Hop or of `H001`-`H004`, and
+no file was left behind inside the tracked tree. Nothing withheld by the
+Commission -- push, tag, release, publication, external settings, configuration,
+Runtime promotion, integration, implementation -- was exercised. Independent
+acceptance and product closure remain the maintainer's.
+
+[[broad-review-h002]]
+== Independent broad review (H002): changes required
+
+WorkItem:: `WI-GATES-DESIGN-001`
+Run / Hop:: `RUN-e4fa81b86782417d8c21365f86bf1b11` / `H002` (`broad_review`,
+independent reviewer, gate authority, blocking-only policy).
+Candidate:: `63ff7027..47123864` -- the single H001 commit `47123864`, three
+files, 1,091 added and 0 removed lines:
+`docs/backlog/BUG-WFC-GATE-COVERAGE-DRIFT.adoc` (new, 446 lines),
+`docs/backlog/FTR-WFC-SINGLE-GATE-LIST.adoc` (new, 625 lines) and a 20-line
+card in `docs/backlog/_open.adoc`. Nothing outside `docs/backlog/`; no
+`Makefile`, workflow, `scripts/`, `src/`, `tests/` or `.wfc/config.yaml`
+change, as the task requires.
+Verdict:: *changes required.* One blocking Finding (F-1, a false statement of
+current product fact in the design record). Eight non-blocking observations.
+The substance of both records -- the cause chain, the eleven places, the gap
+table, the two corrections to the trigger analysis, the second verified defect,
+the alternatives and the slice split -- holds up against source and is, with
+the one exception below, accurate where I could check it.
+Coordinator evidence:: `lint`, `format-check`, `docs-render` and `test` passed
+(exit 0). Those are the trusted results.
+Agent-side limitation:: `ruff` and an importable `workflow_coordinator` are
+absent from this review session, and several exploratory shell invocations
+(including `python3 scripts/wfc_doc_catalog.py check` and any command with a
+shell variable) were refused by the tool-permission layer, which has no
+approval surface in this session. This review is therefore *static reading
+plus `git` inspection*; every claim below is sourced to a file and line or to
+a commit in the candidate's history, not to a run of mine. Where the records
+themselves rely on an execution result, I say so.
+
+== What I verified, and against what
+
+The task asks the records to verify rather than trust the operator's trigger
+facts, so this review re-verified each cited fact independently in the tree at
+`47123864`. The following *all hold exactly as cited*:
+
+* `Makefile:22-23` (`lint` = `$(PYTHON) -m ruff check .`), `:25-28`
+  (`format-check` over five named files, the fifth of which *is*
+  `tests/architecture/test_package_boundaries.py`), `:30` (`check`), `:39`
+  (`check-docs`), `:32-35` (the comment on Ruby independence), `:100-106` and
+  `:107-116` (`release-preflight`, nine ordered recipe lines in the stated
+  order, no `doc-catalog` line).
+* `release.yml`: `:33-37` triggers (`push` to `main`, `v*` tags), `:94` Lint,
+  `:97` Format check, `:112` Required test suite (a direct `python3 -m pytest
+  -q` through `wfc_test_inputs.py exec`, not `make test`), `:136` Build
+  distributions (direct `python3 -m build`), `:142` dist-audit, `:147`
+  clean-venv smoke, `:174` an inline `asciidoctor` call over exactly nine named
+  documents, `:191` the tag-only release preflight. *`doc-catalog` appears
+  nowhere under `.github/workflows/`* -- I searched the directory, not only
+  this file. The gap table's starred cell is correct.
+* `scripts/wfc_release_state.py:213-214`: `REQUIRED_GATES` is exactly the seven
+  names claimed; `:654-680` uses it only to validate the recorded preflight
+  ledger and runs nothing; `:86-87` is the `importlib.util` sibling-module
+  pattern Q6 proposes to reuse.
+* `frontdoor/config.py:216` admits only `repository` and `raw` under
+  `evidence`; `:386` lists `evidence` among the optional top-level keys. The
+  committed `.wfc/config.yaml` carries `evidence: {repository, raw}` and no
+  command default, and its `work_item_scope_ceiling` is exactly the eight
+  entries Q1 relies on -- so Q1's claim that a root-level `gates.yaml` is
+  outside the ceiling is correct, and `scripts/` is inside it.
+* The three Commissions that introduced the failing line
+  (`wfc-gms3-001`, `wfc-gms4b-001`, `wfc-gms4b-004`) each declare exactly
+  `lint`, `docs-render`, `test`; `format-check` is in none of them. This
+  Commission (`wfc-gates-003`) declares all four. 276 Commission directories
+  exist under `.wfc/governance/`; 27 `request.yaml` files contain a
+  `name: format-check` evidence entry; 276 - 27 = 249.
+* The three repairs of the same file and their order:
+  `f0f3f7b7` (2026-11-24, inside `H003` of the agent-skill slice),
+  `5e5186c7` (2026-12-11, 37 insertions / 8 deletions -- the record's "rewrote
+  37 lines" is the insertion count) and `8c150891` (2026-12-22). I read
+  `8c150891`'s diff: it is exactly the `reaching.setdefault(...).update(reached)`
+  line wrap at `test_package_boundaries.py:338`, and the commit message itself
+  says the cause is recorded separately. `490d1d16` and `ac12ed97` carry the
+  `WI-GM-S3` and `WI-GM-S4B` trailers the record attributes to them.
+* `062e1baa` is `WI-RPS-WI-01` (release-preflight) and `ce842059` is
+  `WI-RPS-WI-04` (the release-state inspector) -- two different Work Items, as
+  the provenance section says.
+* Friction entry 18 at `FTR-WFC-LEVEL1-OPERATOR-GUIDANCE.adoc:284-299`, naming
+  four gates and citing `Makefile:20-33` -- and that range indeed no longer
+  contains `test` (`:11-12`) or `docs-render` (`:36-37`). The shipped skill at
+  `commission.md:252-270` and its baseline-probe paragraph at `:271-276`. The
+  worked `wfc plan` example at `01_preparation.adoc:455-458`, which really does
+  name `lint`, `format-check`, `task-check` and omit `docs-render`.
+  `ch01_development.adoc:28-30` and `:49-55`;
+  `ch04_release_management.adoc:554-557` and `:665-668` (both enumerate the
+  seven preflight gates); `README.md:36` and `:40-42`, whose description of the
+  five-file list is stale exactly as the record says; `pyproject.toml:76-80`
+  (`select = ["F"]`) and its "until the existing baseline is formatted"
+  comment. `FTR-WFC-EVIDENCE-COMMAND-SEQUENCE.adoc:107-123` and `:425-435`,
+  including the "replaced, not appended to" sentence the design leans on.
+* The test precedents the design cites for its consistency test all exist and
+  do what is claimed: `test_wfc_presentations.py:962` reads the `Makefile` as
+  text, `test_release_rehearsal.py:205` `yaml.safe_load`s the workflow,
+  `test_release_state.py:224` builds a ledger from `REQUIRED_GATES`, and
+  `test_wfc_docs_render.py:3`, `:35-38` builds throwaway checkouts containing
+  only the `Makefile` and the files under test.
+* The second defect, by source rather than by execution:
+  `scripts/wfc_doc_catalog.py:20` puts the catalog at
+  `build/wfc/document_catalog.jsonl`, `.gitignore:5` excludes `build/`, `:181`
+  raises `catalog missing; run python3 scripts/wfc_doc_catalog.py generate`
+  and `:988-990` returns `2`. `Makefile:82` has a `doc-catalog` target and
+  `release-preflight` does not call it. This worktree has no `build/`
+  directory at all, so the failure is reproducible by construction. I could not
+  execute the check (permission layer), but the source path is unambiguous.
+  `docs/ai_info/_ai_info.adoc:21` documents the generate-then-check order.
+* 259 tracked `.py` files and 1061 tracked `.adoc` files under `docs/`, both as
+  stated; `.wfc/governance/repository-policy.md` names no gate (I searched for
+  lint, format, gate and docs-render, case-insensitively: no match);
+  `scripts/wfc_gate_timing.py:7` shows `lint test docs-render` in its usage.
+
+The registration in `docs/backlog/_open.adoc` is present under
+*Self-development infrastructure and low-impact hygiene*, links both records,
+summarizes the cause, both further gaps and the first slice, and states that
+no implementation, CI change, configuration change or reformatting is
+authorized. Both records follow the house header shape (`Type`, `Status`,
+`Current controlling source`, `Next action`, `Not authorized here`, `Date`,
+`Authority`) and the `BUG-WFC-*` / `FTR-WFC-*` naming. All internal anchors
+used across the two records (`#cause`, `#recurrence`, `#places`, `#gaps`,
+`#second-defect`, `#provenance`, `#artifact`, `#alternatives`,
+`#format-scope`, `#runtime`, `#slices`, `#questions`, `q1`-`q7`) are defined
+where they are referenced, and the trusted `docs-render` run confirms the
+render.
+
+== Blocking Finding
+
+[[f-1]]
+=== F-1 -- `FTR-WFC-SINGLE-GATE-LIST.adoc:619` states a per-command evidence cap of 900 seconds; the cap is 1500
+
+`FTR-WFC-SINGLE-GATE-LIST.adoc:616-625`, "What this design preserves
+unchanged", lists "the 900-second per-command cap" among the invariants the
+design keeps. That is not the current cap:
+
+* `src/workflow_coordinator/model.py:30` --
+  `COORDINATOR_HARD_MAX_EVIDENCE_TIMEOUT_SECONDS = 1500`, enforced at
+  `frontdoor/request.py:167-169`.
+* The cap was deliberately raised from 900 to 1500 in `c2e6ec2f`
+  (2026-12-17, `WI-WFC-EVIDENCE-TIMEOUT-CAP-001/H001`), six days before this
+  record was written.
+* The shipped skill the design itself cites says so: `commission.md:255` --
+  "each with its own timeout of at most 1500 seconds (a per-command cap)".
+* The same design document contradicts itself: its run-time table at `:344`
+  correctly says "the declared timeout is 1500 s" for the `test` gate, and
+  this Commission's own `request.yaml` declares `timeout_seconds: 1500`.
+* The 900 figure traces to `FTR-WFC-EVIDENCE-COMMAND-SEQUENCE.adoc:114-116`,
+  which cites `model.py:27` for it and is itself stale. The statement is
+  carried forward uncited.
+
+Why this blocks, given a blocking-only policy:
+
+. The task's first acceptance criterion is "facts verified or corrected with
+  source citations", and the record's own `Authority` line promises that
+  "every statement of *current* fact is cited and was verified at
+  `63ff7027`". This one is neither cited nor true. The records' entire
+  deliverable is a fact base; a false product fact in it is a defect of the
+  deliverable, not a presentational nit.
+. It is the same defect class the record exists to end: a prose statement of a
+  product fact, in a document that will be cited as a controlling source,
+  superseded by an accepted change and not maintained. Carrying it forward
+  from a stale predecessor record without checking the source is exactly the
+  drift the record names.
+. It has a concrete downstream path. Slice 4 rewrites `commission.md` and
+  friction entry 18 -- both of which state the cap -- and a Worker following
+  this design's "preserved invariant" could propagate 900 into shipped skill
+  text. The design's own run-time budget also depends on the cap: whether a
+  gate fits beside `test` in one sequence is a function of the per-command
+  ceiling.
+
+*Correction:* replace "the 900-second per-command cap" with the 1500-second
+cap and cite `model.py:30` (and, if useful, `c2e6ec2f`). One line. A note that
+`FTR-WFC-EVIDENCE-COMMAND-SEQUENCE.adoc:114-121` is stale on both the cap and
+its `Makefile:23-26` citation would be a useful addition to the BUG's place
+table or to Slice 7, but that record is outside this Work Item's scope and
+must not be edited here.
+
+== Non-blocking observations
+
+*O1 -- the manifest shape has no timeout field, but Slice 1's acceptance
+requires one.* `FTR:62-96` shows `typical_seconds` ("filled from a
+measurement, never guessed") and no `timeout_seconds`, while the projector at
+`:145-147` must emit `--evidence-timeout` and Slice 1's acceptance at `:380`
+requires `evidence-flags` to reproduce this Commission's sequence "byte for
+byte" -- which includes `900`, `900`, `900`, `1500`. A measured duration and a
+declared timeout are different quantities and must not be conflated (a
+timeout derived from a measurement would make the gate flaky). The shape is
+explicitly "illustrative, not a schema", so this is an implementation detail,
+but naming the field in the design would prevent the implementer from guessing.
+*Recommendation:* add `timeout_seconds` beside `typical_seconds` in the
+illustrative shape, with the cap from F-1 as its upper bound.
+
+*O2 -- place 6, the place the incident went through, is neither derived nor
+checked until Slice 5.* The design's obligation 3/4 (`:29`, `:39-43`) is that
+every context "either derives its list from it or is checked against it by a
+test". For `commission`, Slices 1-4 deliver a projector that makes correct
+authoring *easy* (`evidence-flags`) and guidance that *tells* the author to
+use it, but nothing derives and nothing fails. The consistency-test table
+(`:158-191`) simply omits `.wfc/governance/*/request.yaml`. The design is
+honest about this -- Slice 5 "is the only slice that makes the incident
+structurally impossible rather than merely visible" (`:502-503`) -- but Slice 5
+is last, highest-risk, product-schema-and-promotion work behind Q2, so the
+exact failure mode stays undetected the longest. The BUG names the cheap
+interim remedy ("a repository test over `.wfc/governance/*/request.yaml`",
+`BUG:420-422`) and no slice carries it, and the FTR never weighs it. Note that
+such a test would be *inside* `tests/`, needs no product change and no
+maintainer decision, and would fail at a non-conforming Commission's first
+task-check -- early and cheap -- but it would need grandfathering for the 249
+historical Commissions, which is the real cost and should be stated.
+*Recommendation:* either weigh and reject it explicitly among the design's
+alternatives, or carry it as a small Slice 4b with the grandfathering cost
+named. Not
+blocking: the task's own enumeration of consumers asks for the
+"Commission-authoring guidance" to consume the list, which Slice 4 does.
+
+*O3 -- a materially simpler artifact was not weighed: the gate table as a
+Python literal inside the projector.* Alternatives A, B, C and D are weighed
+well and sourced, but the option of putting the data *in* `scripts/wfc_gates.py`
+as a module-level structure -- no second file, no YAML parse, standard-library
+only -- is absent. It would dissolve both Q1 (there is no file to place) and
+Q6 (no PyYAML question for `wfc_release_state.py`, whose `importlib` loading
+of the projector the design already proposes), and remove one of the three new
+artifacts. Against it: a YAML file is editable by a maintainer who does not
+want to read Python, and `exemptions` with multi-line reasons read better in
+YAML. I do not think this reaches the blocking threshold -- it is a format
+choice the maintainer can make under Q1 and the design's cost is modest -- but
+Q1 currently offers only two placements of a YAML file, which is a narrower
+question than the one actually open. *Recommendation:* add this as a third
+option under Q1 with the trade-off above.
+
+*O4 -- Slice 5 does not cross-link the open record on the same surface.*
+`BUG-WFC-EVIDENCE-COMMAND-CONSUMER-NEUTRALITY.adoc` is open for "the remaining
+self-development policy-basis path" and is about evidence commands,
+consumer neutrality and the `evidence_commands` the policy basis authors --
+precisely Slice 5's and Q2's subject. A maintainer answering Q2 needs to know
+that record exists. *Recommendation:* cross-link it from Slice 5 and Q2.
+
+*O5 -- one citation does not support the specific wording it carries.*
+`BUG:250-253` says `scripts/wfc_gate_timing.py` "takes gate names as arguments
+(its usage example and
+`docs/technical_model/ch02_current_mechanics/03_reduction_git_evidence.adoc:1503-1504`
+show `lint test docs-render`, which is a third spelling)". The script's usage
+string (`:7`) does show that spelling; the technical-model lines show the
+generic `GATE...` form and not the three names. The underlying point (a third
+place spells a gate subset) stands on the script alone.
+
+*O6 -- "two Commissions" versus the three cited.* `BUG:208-209` (place table,
+row 6) says "The two Commissions that introduced the failure declare `lint`,
+`docs-render`, `test`", while the cause chain at `:51-53` cites three
+Commission directories. Two Work Items (`WI-GM-S3`, `WI-GM-S4B`), three
+Commissions. Both statements are individually true; together they read as an
+inconsistency.
+
+*O7 -- `f0b6a3c4` is a real commit, which the correction does not mention.*
+`BUG:100-101` corrects the trigger's `f0b6a3c4` to `f0f3f7b7`, correctly. A
+reader resolving `f0b6a3c4` will find a commit, not an unknown revision:
+`docs(planning): plan five quick wins for the existing WFC core
+[WI-QW-PLAN-001/H001]`, 2026-12-22, unrelated to the repair. Saying so would
+make the correction self-contained; the trigger's wording ("`f0b6a3c4`-era")
+suggests an approximate pointer rather than a wrong SHA.
+
+*O8 -- Slice 1 will need a long exemption list, which its acceptance does not
+anticipate.* "Make the test green against the tree as it stands" (`:376`)
+together with "every `pipeline` gate needs a step whose `run` is `make
+<name>`" (`:171-173`) implies exemptions for at least the pipeline's `test`,
+`build`, `docs-render` and `doc-catalog-check` steps, since none of them is
+`make <name>` today. The design does say every gap-table divergence becomes a
+named exemption, so this is consistent -- but a reviewer of Slice 1 should
+expect roughly half the pipeline context to be exemptions on day one, and the
+"divergences are named, not implied" guarantee (`:44-46`) is only as strong as
+the maintainer's willingness to retire them in Slice 3.
+
+== Judgements I did not make
+
+* *Simplicity.* Three new artifacts (manifest, projector, test) for an
+  enumeration that is today eleven hand-maintained lists is proportionate, and
+  the rejection of `make gates` as *the list* while keeping `make <gate>` as
+  *the invocation* is the right cut: it leaves the recipes, comments and
+  rationale where developers already look and adds no new way to run a gate.
+  The `kind` field (`gate`/`check`/`probe`) earns its place -- without it the
+  `release-preflight` comparison cannot cover its last two lines -- and
+  `exemptions` is what keeps Slice 1 free of a maintainer decision. I found no
+  redundant safeguard worth removing.
+* *Run time.* The analysis is correct where it matters: the hazard named at
+  `:348-353` (declaring `make check` or `make check-docs` beside `test`
+  duplicates the dominant suite once per probe and once per Hop) is a real
+  multiplication, and the "atomic gates only in `commission`" rule plus the
+  no-prerequisite assertion is the minimal mechanism that prevents it. The
+  per-gate figures are honestly marked as estimates or as operator-reported;
+  the `test` gate's ~17 minutes and the 231-file `ruff` figure remain
+  unverified here and are labelled as such in both records, which is the
+  correct treatment.
+* *Maintainer decisions.* Q1-Q7 each carry a recommendation and are, with the
+  O3 caveat, precise and decidable. Q5 (the one-line `doc-catalog` fix pulled
+  forward) is well-founded on a defect I verified by source. Nothing withheld
+  by the Commission -- push, tag, release, publication, external settings,
+  configuration, Runtime promotion, integration, implementation -- was
+  exercised: the candidate touches three documentation files.
+* *First slice as one Commission.* Slice 1's four paths are all inside the
+  `work_item_scope_ceiling` (`scripts`, `tests`, `docs`), it changes no gate,
+  its acceptance is mechanically checkable, and its perturbation-test strategy
+  has a working precedent in the tree. It is implementable as one Commission
+  once Q1 is answered, as the record says.
+
+== Scope and hygiene
+
+The candidate changed only `docs/backlog/`. The untracked paths in this
+worktree are the checkout preparation's own environment seeding (shell
+dotfiles, `.claude/`, `.mcp.json`, editor directories); none is an artifact of
+this Hop, and no file was left behind inside the repository's tracked tree.
