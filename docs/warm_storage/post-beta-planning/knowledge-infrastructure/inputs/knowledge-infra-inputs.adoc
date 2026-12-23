@@ -1,0 +1,159 @@
+= Input Digest: ASE Task Plans and Core Project Memory
+:toc:
+
+Neutral fact digest. Every statement carries a source tag in brackets.
+`[ASE:path]` is relative to `/home/stefan/repos/spreadsheet-handling/ase`;
+`[CORE:path]` is relative to `/home/stefan/repos/spreadsheet-handling/core`.
+Nothing here is interpretation beyond the table in section 3.
+
+== 1. ASE task plan model and lifecycle
+
+=== 1.1 What ASE is
+
+* ASE = Agentic Software Engineering; consists of an agent-tool plugin (hooks, skills, sub-agents, meta files), a CLI, and a per-project background service bridged as an MCP server. [ASE:AGENTS.md]
+* Primary target is Claude Code CLI; Copilot CLI and Codex CLI are secondary (`ASE_TOOL`, `--tool`). [ASE:AGENTS.md]
+* Licence file present (`LICENSE.txt`); building blocks named: Plugin, Tool, Artifacts, Templates. [ASE:docs/building-blocks.md]
+* Install/update via `ase setup install|update|uninstall`; Node.js required. [ASE:docs/setup.md]
+* No test target is defined in any directory of the repo. [ASE:AGENTS.md]
+
+=== 1.2 Identities
+
+* Project id `prjId`, matching `[A-Za-z0-9_-]+`; taken from config `project.id` (required, basename deliberately not used). Unregistered prjId gives 404. [ASE:docs/task-api.md]
+* Task id `taskId`, matching `[A-Za-z0-9#][A-Za-z0-9#_-]*`, unique within its project. [ASE:docs/task-api.md]
+* The project's id scheme is registered with the project but not enforced: client generates ids and only warns on non-conforming ones. [ASE:docs/task-api.md]
+* Id schemes: `slug[:words]` (default, e.g. `json-export`), `seq[:template]` (e.g. `FOO-%03d`, `#%d`), `flex[:template]` (number plus slug), `any`. Switching scheme does not rewrite existing ids. [ASE:tool/man/ase-task-idscheme.md]
+* `seq` is required by the GitHub/GitLab/Gitea stores because ids are issue numbers. [ASE:tool/man/ase-task-idscheme.md]
+* Active task id is a session concern of the client, not part of the API. [ASE:docs/task-api.md]
+
+=== 1.3 Task plan structure
+
+* A plan has three parts: `header` (flat key/value), `body` (Markdown), `attachment` (array). [ASE:docs/task-api.md]
+* Header keys: `Type` (always `text/vnd.ase.task`), `Id`, `Created`, `Modified`, `Group` (epic), `Phase`, `After` (ids this task runs after), `Status`, `Assignee`, `Kind` (SPECIFYING, CRAFTING, REFACTORING, RESOLVING), `Effort`, `Tags`, `Source`, `Changeset`, `Target`. Only `Type` and `Id` are mandatory; unknown keys pass through. [ASE:docs/task-api.md]
+* `Effort` is a T-shirt size plus a hash of the body; the service drops it when the body changes (stale) and stamps a hash on save. [ASE:docs/task-api.md]
+* `Modified` tracks body changes only; status and assignee changes leave it alone. [ASE:docs/task-api.md], [ASE:tool/man/ase-task-status.md]
+* Title is derived from the first body line `# TASK: <title>`, not a header key. [ASE:docs/task-api.md]
+* Attachments: MIME `Type` plus exactly one of `Data` or `File`; usage accounting lives in an attachment of type `application/yaml; kind="usage"` owned by the store; files are attachments with `kind="file"` (4 MiB per file, 8 MiB per task). [ASE:docs/task-api.md]
+* Size limits: plan 16 MiB, request body 32 MiB. [ASE:docs/task-api.md]
+
+=== 1.4 Lifecycle models and states
+
+* Three models, chosen per project (`project.task.lifecycle`, default `solo`); a plan without `Status` reads as the model's initial state; states are case-insensitive on input, upper-case on output. [ASE:docs/task-api.md], [ASE:tool/man/ase-task.md]
+* `solo`: OPEN (initial), SHELVED, CLOSED (finished), CANCELLED (finished). No activity states. [ASE:tool/man/ase-task.md]
+* `team`: PLANNING (initial), SHELVED, IMPLEMENTING (activity), STALLED, IMPLEMENTED (finished), CANCELLED (finished). [ASE:tool/man/ase-task.md]
+* `enterprise`: DRAFTED (initial), SHELVED, PLANNING (activity), PLANNED, STALLED, IMPLEMENTING (activity), IMPLEMENTED, DECLINED, QUALIFYING (activity), QUALIFIED, DEFERRED, INTEGRATING (activity), INTEGRATED (finished), CANCELLED (finished). Described as four phases (planning, implementation, qualification, integration), "driven headless by the agents". [ASE:tool/man/ase-task.md]
+* Example transitions, `solo`: OPEN to SHELVED/CLOSED/CANCELLED; SHELVED to OPEN/CANCELLED. `team`: IMPLEMENTING to PLANNING/STALLED/IMPLEMENTED/CANCELLED. `enterprise`: IMPLEMENTED to DECLINED/QUALIFYING/CANCELLED; QUALIFYING to DRAFTED/PLANNED/IMPLEMENTED/DECLINED/QUALIFIED/CANCELLED. Full lists in source. [ASE:tool/man/ase-task.md]
+* No transition leaves a finished state. In activity states the plan "must not be changed concurrently". [ASE:tool/man/ase-task.md]
+* Task-state diagrams exist only as images (`task-states.svg/.pdf/.graffle`), not read. [ASE:docs/]
+
+=== 1.5 Transition rules and who may change status
+
+* A new status must be a model state and reachable from the previous one by one or more transitions (multi-stage jumps allowed); otherwise 422. Unchanged status is accepted; a previous status foreign to the model may change to any state. [ASE:docs/task-api.md]
+* Status can be written by `PUT` of the plan (checked), by `PATCH {status}` or by `ase task status <id> <status>`. The API has no per-operation or per-project authorization: one bearer token grants full access to all projects. [ASE:docs/task-api.md], [ASE:tool/man/ase-task-status.md]
+* The docs name no role-based rule on which actor (human, agent, reviewer) may make which transition; the model checks reachability only. [ASE:docs/task-api.md] (absence statement, from the docs read)
+* Agents in `enterprise` mode claim tasks via the agent relay, observing "incoming" tasks per phase; detail in `tool/man/ase-agent-relay.md` section TASK CLAIMING (only skimmed). [ASE:tool/man/ase-agent-relay.md]
+* Assignment is a separate header key `Assignee` (`ase task assign`; `me`, `none`); unknown assignee is warned, still assigned. With a session, assignment opens or closes an AI-usage window and books tokens/time/cost into the usage attachment. [ASE:tool/man/ase-task-assign.md]
+* Switching the project's lifecycle model remaps all existing statuses (keep if state exists, else first candidate, else initial/first-finished); e.g. solo to team: OPEN becomes PLANNING, CLOSED becomes IMPLEMENTED. [ASE:tool/man/ase-task-lifecycle.md]
+
+=== 1.6 Persistence and concurrency
+
+* Stateless REST server per user (not per project), separate from `ase service`; bearer token; optional CORS, TLS. In-process alternative `ase:<path>` (default `./.ase/task`) runs the same API on the built-in store in `solo` mode without a server. [ASE:docs/task-api.md]
+* Storage is a plugin: built-in `ase` plugin stores `TASK-<taskId>.md` per project below `<basedir>/<prjId>/` with `PROJECT.yaml` (lifecycle, id scheme, sequence high-water mark); plugins for GitHub, GitLab, Gitea map plans to issues; others may be databases. [ASE:docs/task-api.md]
+* Optimistic concurrency: `ETag`, `If-Match` on `PUT` (412 on conflict), `If-None-Match: *` for creation; client merges 412 conflicts per header key, body section and attachment, failing only if both sides changed the same part. [ASE:docs/task-api.md]
+* Client duties: serialization, legacy normalization, effective status fallback, attachment elision for LLM loads, conditional save, merge. [ASE:docs/task-api.md]
+* Task plan text format is defined in `ase-format-task.md` (not read; referenced). [ASE:docs/task-api.md]
+
+=== 1.7 API shape
+
+* Project endpoints: `GET /projects`, `GET|PUT|DELETE /projects/{prjId}` (PUT registers a project and sets/switches lifecycle and id scheme). [ASE:docs/task-api.md]
+* Task endpoints: `GET /projects/{prjId}/tasks` (filter, optional header), `DELETE` (purge by age), `GET|PUT|PATCH|DELETE .../tasks/{taskId}`; `POST .../newid`. PATCH changes status and/or renames; rename rewrites `After` references and explicit-epic `Group`. [ASE:docs/task-api.md]
+* Part endpoints: `{task}/header[/key/{key}]`, `{task}/body`, `{task}/attachment[/{index}]`. [ASE:docs/task-api.md]
+* Events: `WebSocket /projects/{prjId}/events` pushes one JSON frame per modifying request with `added`, `updated` (with changed `parts`), `deleted`, `lifecycle`, `idscheme`; storage plugins may also report out-of-band changes (`watch`). [ASE:docs/task-api.md]
+* Errors are RFC 9457 problem details: 400, 401, 404, 409, 412, 422, 500. [ASE:docs/task-api.md]
+* Client surfaces: `ase task ...` CLI and `ase_task_*` MCP tools. [ASE:docs/task-api.md]
+
+== 2. Core project memory
+
+=== 2.1 Purpose and stated intent
+
+* Repo-local "curated reasoning trail": answers why a concept exists, which discussion/review triggered it, which alternative was rejected. Explicitly "not a full project-management system" and "not a Git-history mirror". [CORE:docs/ai_info/project_memory_workflow.adoc]
+* Described as an experimental dogfood consumer of the spreadsheet library: canonical flat JSON, editable via an ODS workbook (`project_memory.ods`). [CORE:project_memory/README.adoc]
+
+=== 2.2 Record kinds (canonical tables) and counts (as of local data)
+
+[cols="2,1,3",options="header"]
+|===
+| Table (`project_memory/canonical/`) | Rows | Meaning
+| `concerns.json` | 10 | Long-lived steering fields; "not a task"
+| `concern_events.json` | 126 | Dated steering/evidence events
+| `concern_event_xrefs.json` | 214 | Flat many-to-many event to concern edges
+| `decisions.json` | 13 | Lightweight ADR-like anchors
+| `ftrs.json` | 275 | FTR work-item header index
+| `ftr_dependencies.json` | 5 | FTR to FTR edges
+| `reviews.json` / `review_sets.json` | 62 / 15 | Review records / review-wave groupings
+| `findings.json` | 244 | Review findings with status and relevance
+| `releases.json` | 1 | Release/package pin state
+| `assessment_scale_mappings.json` | 17 | Severity to `impact_0_5` scale
+| `ext_*_candidates.json` | generated | Staged extraction candidates, not truth
+|===
+
+Sources: row counts by direct count of `project_memory/canonical/*.json`; meanings from [CORE:project_memory/contracts/*.adoc] and [CORE:project_memory/README.adoc].
+
+=== 2.3 Identity scheme and fields
+
+* Concern ids `CONC-*`; event ids `SIG-CONC-*`, `SIG-REVIEW-*`, `SIG-ACT-*`; decision ids `DEC-*` plus a stable `key`; review sets `REVSET-*`; reviews `REV-*`; FTR dependency `FTRDEP-*`; FTR ids follow backlog names (`FTR-...`, also `BUG-...` in data). [CORE:project_memory/contracts/*.adoc], [CORE:docs/ai_info/project_memory_workflow.adoc]
+* Concern fields: id, title, area, status (`active`/`watching`/`closed`), posture (free project vocabulary), priority, current_summary, next_action, last_assessed_date, last_assessed_commit, notes. [CORE:project_memory/contracts/concerns.adoc]
+* Event fields: id, event_date, source_type (`review_set`, `review` (deprecated), `finding`, `decision`, `activity`, `manual_note`, `release`), source_id, commit_refs (anchors only), weight (`high`/`medium` in data), summary, notes. [CORE:project_memory/contracts/concern_events.adoc]
+* Xref fields: id (row id), event_id, concern_id, event_role (`driver`, `trigger`, `evidence`, `historical_context`, `watch_item`, `mitigation`, `implementation_evidence`, `regression_evidence`), notes; semantic identity is `(event_id, concern_id)`. [CORE:project_memory/contracts/concern_event_xrefs.adoc], [CORE:project_memory/README.adoc]
+* Decision fields: id, key, title, date, status (`active`/`superseded`/`retired`), owner, target_type (`ftr`, `release`, `table`, `model`, `contract`), target_id, rationale, source_path. Non-goal: no detailed ADR replacement. [CORE:project_memory/contracts/decisions.adoc]
+* FTR fields include status (free text in data: e.g. `done`, `new`, `open`, `implemented (...)`), phase, priority, current_relevance, commit/date history fields. [CORE:project_memory/contracts/ftrs.adoc], [CORE:project_memory/canonical/ftrs.json]
+* Finding fields include severity, status (`open`, `accepted`, `resolved`, `superseded`, `wontfix`, `historical`), `current_relevance` (`current`, `partial`, `historical`, `unknown`), `resolved_by_ftr_id`, `tracking_ftr_ids`, `current_assessment` with as-of commit/date. [CORE:project_memory/README.adoc], [CORE:project_memory/contracts/findings.adoc]
+
+=== 2.4 Relationships
+
+* Concern <- xref -> event: only via `concern_event_xrefs`; list-valued JSON fields are forbidden for links. [CORE:project_memory/README.adoc]
+* Event -> source: by `source_type` plus `source_id` (review set, finding, decision, release, activity, note). Concern-to-finding link exists "only through the concern_events table". [CORE:project_memory/contracts/concern_events.adoc], [CORE:docs/ai_info/project_memory_workflow.adoc]
+* Decision -> work: `target_type`/`target_id` (e.g. an FTR or contract). Decision to concern is indirect through an event with `source_type=decision`; in local data 1 of 126 events is a decision event. [CORE:project_memory/contracts/decisions.adoc], [CORE:project_memory/canonical/concern_events.json]
+* Finding -> work: `resolved_by_ftr_id` (set on 47 of 244 findings), `tracking_ftr_ids`. FTR -> FTR: `ftr_dependencies` (`depends_on`). Event -> FTR: derived join on shared commit references. [CORE:project_memory/canonical/findings.json], [CORE:docs/ai_info/project_memory_workflow.adoc]
+* Findings "are evidence and heatmap signals", not a task list; concrete work belongs in FTRs. Concerns do not replace findings or FTRs. [CORE:project_memory/README.adoc]
+* Review hierarchy: Concern/Event, Review Set, Reviews, review documents (`evidence_path`); review sets mirror directories under `docs/cold_storage/reviews/`. [CORE:docs/ai_info/project_memory_workflow.adoc]
+
+=== 2.5 Derivation of views
+
+* Layers: `canonical/` (curated truth), `extracted/` (raw candidates from ADOC and git), `canonical/ext_*` (staged candidates, gitignored), `derived/` (query outputs, gitignored), `docs_generated/project_memory/` (reports, gitignored). [CORE:docs/ai_info/project_memory_workflow.adoc]
+* Pipeline: `make memory-extract` then `make memory-query` (derived JSON: current_findings, ftr_blockers, ftr_dependency_edges, event_ftr_links, concern_heatmap, finding_concern_mapping_gaps, release_note_candidates) then `make memory-context` renders `current_context.adoc` through Jinja2 templates; Python (`project_memory/plugins/render_context.py`) does loading, joins, grouping, sorting, diagnostics. [CORE:project_memory/README.adoc], [CORE:Makefile], [CORE:project_memory/plugins/render_context.py]
+* `current_context.adoc` sections: concerns (with recent linked events), current findings, active FTRs and blockers, review sets and reviews, event-FTR link summary, decisions, diagnostics. [CORE:docs/ai_info/project_memory_workflow.adoc], [CORE:docs_generated/project_memory/current_context.adoc]
+* Default-context filtering: inactive FTRs excluded by lifecycle word; only current/partial reviews listed; at most 12 events per concern (`_MAX_CONCERN_EVENTS`); resolved/historical findings filtered. [CORE:docs/ai_info/project_memory_workflow.adoc], [CORE:project_memory/plugins/render_context.py]
+* Heatmap: finding severity mapped to `impact_0_5`, multiplied by relevance factor (current 1.0, partial 0.6, historical 0.2, unknown 0.5), aggregated per concern through curated events; "a deterministic attention aid, not a mathematical risk rank". [CORE:docs/ai_info/project_memory_workflow.adoc]
+* Spreadsheet round trip: `memory-export` to ODS, `memory-import` to `staging/`, `memory-check` diff, `memory-promote` copies staging to canonical. A `concern_event_matrix` sheet is an editable projection expanded back into xrefs. [CORE:Makefile], [CORE:project_memory/README.adoc]
+
+=== 2.6 Intended agent use
+
+* Before broad project-memory work run `make memory-context` and read `docs_generated/project_memory/current_context.adoc` as "best first-entry project-state document"; follow `source_id` back to canonical JSON, cold storage, FTRs. [CORE:docs/ai_info/project_memory_workflow.adoc]
+* Generated files are read-only; edit canonical JSON or sources "only when explicitly asked"; regenerate after changes. [CORE:docs/ai_info/project_memory_workflow.adoc]
+* Maintenance is a bounded, periodic cycle after a work slice: extract, inspect health report, curate selectively, commit separately, return to feature work. No automatic promotion, no automatic event creation from commits ("every concern event must have a human-assigned meaning"). [CORE:docs/ai_info/project_memory_workflow.adoc]
+* Growth rules: coarse records per completed FTR family; routine acceptance reviews need no canonical record; every new record must state its steering purpose; watch size of the generated context. [CORE:docs/ai_info/project_memory_workflow.adoc]
+* Referenced from the AI entry doc and developer guide. [CORE:docs/ai_info/_ai_info.adoc], [CORE:docs/developer_guide/ch05_ai_friendly_development/01_ai_friendly_development.adoc]
+
+=== 2.7 Weaknesses stated in its own docs
+
+* Health report "shows likely drift"; it "does not fix drift". Reports unknown IDs, ambiguous commit links, unlinked commits, events without commit_refs, FTRs without commit evidence. [CORE:docs/ai_info/project_memory_workflow.adoc]
+* No automatic promote/merge from candidates to canonical exists. Heatmap covers only curated signals; unmapped findings are a diagnostic, not necessarily errors. [CORE:project_memory/README.adoc], [CORE:docs/ai_info/project_memory_workflow.adoc]
+* Commit refs on events are anchors, "not a complete provenance model"; no urgency normalization (impact only). [CORE:project_memory/contracts/index.adoc], [CORE:docs/ai_info/project_memory_workflow.adoc]
+* Contracts are AsciiDoc-first; "JSON Schema validation can be added later". [CORE:project_memory/contracts/index.adoc]
+* Inventory of 2026-09-18 records consistency defects: a review directory with no review-set record, a stale index status, a stale finding source path, no September reviews in `reviews.json`/`findings.json`, one concern stale after later evidence, and FTR absent from canonical `ftrs`; baseline verified because no canonical update followed 2026-09-11. [CORE:tmp/project_memory_storage_curation_inventory_2026-09-18.adoc]
+* Current generated diagnostics report an unresolved FTR dependency source. [CORE:docs_generated/project_memory/current_context.adoc]
+* Data observation: FTR `status` and concern `posture` are free-form in practice (many distinct values). [CORE:project_memory/canonical/ftrs.json], [CORE:project_memory/canonical/concerns.json]
+
+== 3. Mechanism comparison
+
+[cols="2,3,3",options="header"]
+|===
+| Mechanism | What it solves | What it does not solve
+| ASE task plan with lifecycle model | One addressable work item with ordered states, reachability-checked status, dependency (`After`), grouping, assignee, attachments, event stream, optimistic concurrency, pluggable storage [ASE:docs/task-api.md] | Actor-specific transition permissions; per-project authorization; rationale or decision history beyond the plan text; cross-task steering view [ASE:docs/task-api.md]
+| ASE id schemes | Predictable ids per project; collision-free sequence for issue stores [ASE:tool/man/ase-task-idscheme.md] | Enforcement (advisory only) [ASE:docs/task-api.md]
+| Core concern/event/xref tables | Steering posture over many slices, dated evidence trail, many-to-many links [CORE:project_memory/README.adoc] | Task execution state; automated freshness (curation is manual) [CORE:docs/ai_info/project_memory_workflow.adoc]
+| Core decisions table | Stable decision anchors with target and rationale [CORE:project_memory/contracts/decisions.adoc] | Full ADR text; automatic link to concerns (needs a decision event) [CORE:project_memory/contracts/decisions.adoc]
+| Core FTR/finding/dependency tables | Index of work items, review evidence, blockers [CORE:project_memory/contracts/ftrs.adoc] | Replace the backlog; reliable status vocabulary [CORE:project_memory/contracts/ftrs.adoc]
+| Generated `current_context.adoc` | Single filtered agent entry document rebuilt from canonical data [CORE:docs/ai_info/project_memory_workflow.adoc] | Staleness of canonical input; history older than the default window (pointer only) [CORE:docs/ai_info/project_memory_workflow.adoc]
+| Health report / diagnostics | Detects drift and unresolved references [CORE:docs/ai_info/project_memory_workflow.adoc] | Fixing drift or promoting data [CORE:docs/ai_info/project_memory_workflow.adoc]
+|===
