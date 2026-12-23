@@ -1,0 +1,306 @@
+= Single gate list, Slice 1 (`WI-GATES-S1-001`): broad review
+:toc:
+:toclevels: 2
+
+This record belongs to `WI-GATES-S1-001` and to the package in this directory.
+Independent broad-review passes are added newest first and carry their own
+status. This review is informative and non-authorizing: it measures the
+candidate against the Commission task and the governing scope, and the
+maintainer decisions in the task override any plan where they differ. The
+design record `docs/backlog/FTR-WFC-SINGLE-GATE-LIST.adoc` (Slice 1) and the
+cause record `docs/backlog/BUG-WFC-GATE-COVERAGE-DRIFT.adoc` (the gap table)
+are the baselines this pass measures against.
+
+[[broad-review-h002]]
+== Independent broad review (H002): accept
+
+WorkItem:: `WI-GATES-S1-001`
+Run / Hop:: `RUN-fb80a5f371534ef0bc327599565a578d` / `H002` (`broad_review`,
+independent reviewer, gate authority, blocking-only policy). First broad
+review of this Run; the candidate is the whole Slice 1 product, not a
+correction.
+Candidate:: `ee2bd10e..014b63cb` -- the single `H001` commit `014b63cb`, five
+files: `scripts/gates.yaml` (new, 277 lines), `scripts/wfc_gates.py` (new, 654
+lines), `tests/architecture/test_gate_coverage.py` (new, 732 lines), a new
+`[[gate-list]]` section in `docs/developer_guide/ch01_development.adoc`
+(lines 92-121) and the `Status`/`Next action` fields of
+`docs/backlog/FTR-WFC-SINGLE-GATE-LIST.adoc` (lines 7-22). Exactly the five
+paths of Slice 1.
+Verdict:: *accept.* No blocking Finding. Every acceptance criterion of Slice 1
+reproduced in this session. Nine non-blocking observations below; `O1` is a
+reproduced false negative in one invariant with a one-line fix, `O5` names
+five documentation places outside this Work Item's scope for maintainer
+upkeep.
+Coordinator evidence:: `lint`, `format-check`, `docs-render` and `test` passed
+(exit 0). Those are the trusted results. My own runs below are exploratory.
+Agent-side limitation:: Git is not inspectable in this session: the checkout's
+`.git` entry is a character device under the review sandbox, so every `git`
+invocation fails with "not a git repository". No diff, no log and no
+`git status` was available to me. The scope claim in `O0` therefore rests on
+the Coordinator's projected `prior_changed_paths` plus the independent
+modification-time corroboration recorded there, not on a diff of mine.
+`python3`, `pytest`, `ruff` and PyYAML were available and were used.
+Compound Bash commands and commands containing a shell variable were refused
+by the tool-permission layer, which has no approval surface here; every probe
+below was therefore run as a single command with literal paths.
+
+=== What I ran
+
+[source,text]
+----
+python3 scripts/wfc_gates.py evidence-flags --documentation   -> the four-gate sequence
+python3 scripts/wfc_gates.py check                            -> agrees (exit 0)
+python3 -m pytest tests/architecture/test_gate_coverage.py -q  -> 74 passed
+python3 -m ruff check --no-cache  <the two new .py files>      -> all checks passed
+python3 -m ruff format --check --no-cache <the two new .py>    -> 2 files already formatted
+----
+
+The `pytest` run reported exit 1 solely through the repository's own
+`tests/conftest.py` guard ("REQUIRED REAL TESTS NOT SELECTED AND PASSED",
+naming `test_offline_distribution.py` and `test_neutral_consumer_evidence.py`),
+which is the expected consequence of selecting one module; all 74 tests of the
+module passed. The two `ruff` invocations are informative only: neither new
+file is in `format-check`'s five-file list, so the gate does not cover them --
+they are formatted and clean anyway.
+
+=== Acceptance, criterion by criterion
+
+[[o0]]
+*A1 -- the manifest names every gate of the gap table with its contexts.*
+Verified by reading the gap table
+(`BUG-WFC-GATE-COVERAGE-DRIFT.adoc:262-328`) against `scripts/gates.yaml` and
+against each place independently:
+
+* The gap table's nine gates (`lint`, `format-check`, `test`, `docs-render`,
+  `doc-catalog-check`, `build`, `dist-audit`, `release-check`,
+  `release-q1-probe`) are all present, plus `doc-catalog` for the maintainer's
+  new preflight line. `tests/architecture/test_gate_coverage.py:33-44` pins the
+  same table; I read that literal against the record, not only against the
+  manifest, so the pin is not self-confirming.
+* `pre_push`: the manifest's orders 10 to 100 reproduce the ten recipe lines of
+  `Makefile:107-117` in order, including `release-check PRE_PUSH=1` as `args`.
+  The maintainer's `$(MAKE) doc-catalog` line (`Makefile:112`) is transcribed,
+  and the manifest header says the fix is done (`gates.yaml:45-47`).
+* `pipeline`: the hosted `check` job runs `make lint` (`release.yml:95`),
+  `make format-check` (`:98`), `make dist-audit` (`:145`) and, tag-only,
+  `make release-check` (`:192-195`). Those are the only four `make` gate
+  invocations in the file, and they are exactly the four non-exempt `pipeline`
+  gates; `release-check` carries `tag_only`.
+* `release_state`: `REQUIRED_GATES` at `scripts/wfc_release_state.py:213-214`
+  is `lint, format-check, test, docs-render, doc-catalog-check, build,
+  dist-audit` and equals the manifest's `release_state` projection in order.
+* `commission`: the manifest declares `format-check` *required*. That is the
+  point of the exercise -- the gap table's "- (27 of 276)" records the defect,
+  and the manifest states the obligation -- so this is a correct, deliberate
+  divergence from observed practice, not a mis-transcription.
+
+The gap table's fifth column, `make check`, is not a context. The design names
+four contexts (`FTR-WFC-SINGLE-GATE-LIST.adoc:40-45`), so omitting it is
+correct; the aggregate is instead constrained by the two Makefile invariants.
+
+*A2 -- `evidence-flags` reproduces this Commission's four-gate sequence byte
+for byte.* Reproduced. `scripts/wfc_gates.py evidence-flags --documentation`
+prints `lint`, `format-check`, `docs-render`, `test` with
+`--evidence-argv make --evidence-argv <name>` and timeouts 900, 900, 900, 1500.
+I compared that against `.wfc/governance/wfc-gates-005/request.yaml`'s
+`evidence:` block directly: same names, same `argv`, same `timeout_seconds`, same
+order. `test_evidence_flags_equal_the_declared_sequence_of_the_commission_request`
+makes the same comparison inside the suite, and it ran (it was not skipped --
+the Commission directory is present). Without `--documentation` the projection
+is `lint`, `format-check`, `test`.
+
+*A3 -- the test is green and each assertion fails under a deliberate
+perturbation, built in a temporary tree.* Green: 74 passed. The perturbation
+design is sound and I confirmed its baseline independently -- a temporary copy
+built the way `_tree` builds it reports no problem at all before any edit, so a
+reported problem is attributable to the perturbation. Coverage against the
+record's own test strategy (`FTR-WFC-SINGLE-GATE-LIST.adoc:391-396`): all five
+compared places have perturbation cases (`Makefile` 10, workflow 8,
+`REQUIRED_GATES` 4, documents 8, exemptions 7), the stale exemption has three
+(presence resolved, invocation resolved, exempt step renamed), and both named
+invariants have cases -- the Ruby-free `check` both directly and transitively.
+A further 13 cases perturb the manifest's own rules and 4 perturb the flags
+projection. `_assert_fails` requires a problem whose code prefix and text
+match, so no case can pass on an unrelated failure.
+
+*A4 -- each exemption names a reason, an owner and a record.* Five exemptions,
+all with `reason`, `owner` and `record`; both records named
+(`BUG-WFC-GATE-COVERAGE-DRIFT.adoc`, `FTR-WFC-SINGLE-GATE-LIST.adoc`) exist
+under `docs/backlog/`, which `check` verifies at run time. Each is a real
+divergence I confirmed in the workflow: two `presence` (no hosted step for
+`doc-catalog`, `doc-catalog-check`) and three `invocation` naming the actual
+step (`Required test suite`, `Build distributions`,
+`Documentation renders strictly (G5)`). The validator refuses an exemption
+missing any of the three, an `invocation` exemption without a step and a
+`presence` exemption that names one.
+
+*A5 -- nothing outside the listed paths changed; no gate behaviour changed.*
+I could not diff (see the limitation above). Independent corroboration:
+modification times in the checkout separate exactly the five Slice 1 paths
+(all `08:17:26`, the candidate checkout) from everything else (`07:44:31`), and
+`Makefile`, `.github/workflows/release.yml`, `scripts/wfc_release_state.py`,
+`pyproject.toml` and `README.md` are all in the untouched group. That agrees
+with the Coordinator's `prior_changed_paths`. No Makefile target, workflow
+step, `REQUIRED_GATES` entry or Commission was touched; the only runtime effect
+is one new test module. No `.wfc/config.yaml` change, no skill change, no
+reformatting.
+
+=== Non-blocking observations
+
+[[o1]]
+*O1 -- the aggregate-free-`commission` invariant misses a transitive
+prerequisite (reproduced).* `check_makefile` inspects only the *direct*
+prerequisites of a commission gate's target
+(`scripts/wfc_gates.py:425-435`), while the Ruby invariant on the same object
+uses the transitive `_closure` (`:382-390`, `:439`). The design states the
+invariant without that restriction: "no `commission` gate may have another
+manifest gate as a prerequisite"
+(`FTR-WFC-SINGLE-GATE-LIST.adoc:170-172`, `:356-360`). Probed in a temporary
+copy, adding `lint: lintdeps` with `lintdeps: format-check`:
+
+[source,text]
+----
+indirect aggregate lint -> lintdeps -> format-check:
+    CLEAN - no problem reported
+----
+
+For comparison, the test suite does cover the indirect case for the Ruby
+invariant (`check-needs-ruby-indirectly`), so the asymmetry is in the
+implementation, not in the test design. *Why it is not blocking:* this is an
+invariant from the design body, not an item of Slice 1's acceptance list, and
+no acceptance criterion is violated; the direct case -- declaring `make check`
+or a target that names another gate -- is the realised hazard the record
+describes, and it is caught. *Recommendation (one line):* in the aggregate
+loop, test membership against `_closure(rules, gate["name"])` instead of the
+direct prerequisite list, and add one perturbation case mirroring
+`check-needs-ruby-indirectly`. Cheap enough to fold into Slice 2 or 3 rather
+than reopening this Commission.
+
+*O2 -- the `documents` spans are a second, prose-shaped drift surface.* Five
+`begin`/`end` anchors are verbatim prose fragments across four documents
+(`gates.yaml:240-277`). Any reword of those sentences -- including a reword
+that has nothing to do with gates -- turns `make test` red with
+`document.span_missing`, which the suite itself demonstrates
+(`ch01-span-reworded`). The failure is loud and named, which is the behaviour
+the record asks for, and no in-scope alternative existed: tagged regions would
+require editing documents Slice 1 may not touch. Worth stating plainly so the
+cost is owned: Slice 7's generated table retires all five anchors, and until
+then an editor of those paragraphs must change the anchor with the prose.
+
+*O3 -- `kind: prepare` is a fourth kind the record does not name, and it
+excludes `doc-catalog` from the prose comparison.* The record names `gate`,
+`check` and `probe` (`:124-133`); that text predates the maintainer's
+`doc-catalog` line. The Worker added `prepare` and excluded it from the
+`commission` and `release_state` projections and from the document
+comparison. Consequence to see clearly: `ch04_release_management.adoc:554-557`
+and `:665-668` still enumerate the preflight without the new `doc-catalog`
+line and stay green, because a `prepare` line is not expected in a prose gate
+list. That is defensible -- the prose says "the local *gates*", and
+`doc-catalog` generates input rather than checking anything -- and the
+alternative (classifying it as a `gate`) would have forced an out-of-scope
+ch04 edit or a sixth exemption. *Recommendation: keep it,* and let Slice 3
+decide whether ch04 should mention the preparation line.
+
+*O4 -- the operator-manual example is declared `documentation: false`, which
+makes a divergence the BUG record names pass as consistent.* Place 10 of the
+cause record (`BUG-WFC-GATE-COVERAGE-DRIFT.adoc:232-236`) records that the
+worked `wfc plan` example omits `docs-render` and therefore disagrees with
+friction entry 18. The manifest resolves this by reading the example as a
+non-documentation Commission (`gates.yaml:271-277`) while friction entry 18
+and ch01 are `documentation: true`. This is a reasonable reading of a generic
+template and it is the only way Slice 1 could be green without editing the
+example, which Slice 4 owns (`FTR-WFC-SINGLE-GATE-LIST.adoc:483-485`). It is
+nonetheless a judgment that silences a recorded divergence, and the manifest
+does not say so. *Recommendation:* add one comment line to the `documents`
+block naming the example as a code-Commission example and pointing at Slice 4.
+
+*O5 -- documentation outside this Work Item's scope that the candidate makes
+stale, for maintainer upkeep.* Correctly not edited, per
+`docs/backlog/README.adoc`. The Worker reported the same list; I verified each
+line:
+
+* `docs/backlog/_open.adoc:930` ("nothing implemented") and `:945-947` ("No
+  implementation, CI change, configuration change or reformatting is
+  authorized") -- both now contradicted by the committed Slice 1.
+* `docs/backlog/BUG-WFC-GATE-COVERAGE-DRIFT.adoc:351-353` -- "`release-preflight`
+  contains no `doc-catalog` line, so the target stops at its fifth of nine
+  steps" is stale since the maintainer's fix; the target now has ten lines.
+  Its `Next action` (`:13-16`) and `Not authorized here` (`:17-19`) are also
+  overtaken.
+* `docs/developer_guide/ch04_release_management.adoc:554-557` and `:665-668` --
+  the two preflight enumerations omit the new `doc-catalog` line (see `O3`;
+  Slice 3).
+* `docs/backlog/FTR-WFC-LEVEL1-OPERATOR-GUIDANCE.adoc:292` -- the friction-entry
+  citation `Makefile:20-33` still does not contain `test` or `docs-render`
+  (Slice 4).
+* `README.md:41-42` -- `format-check` described as covering "the snapshot
+  implementation and its architecture and unit tests", verified stale by the
+  cause record (Slice 6/7). `README.md` is deliberately not in the manifest's
+  `documents` list because it enumerates available targets, not a context's
+  sequence; that is the right call, and it means the test will not catch this.
+
+*O6 -- the manifest guarantees gate names and contexts, never gate strength.*
+Probed: narrowing `lint`'s recipe from `ruff check .` to `ruff check src` in a
+temporary copy leaves `check` clean, because the recipes stay in the Makefile
+by design (`FTR-WFC-SINGLE-GATE-LIST.adoc:107-111`). Correct and intended, but
+worth one sentence somewhere so no reader takes the single list as a guarantee
+about what a gate covers. The `format-check` note at `gates.yaml:49-52` is the
+closest the manifest comes, and it covers only that one gate.
+
+*O7 -- the central defect is still undetected by this slice, as designed.*
+Nothing compares an arbitrary Commission's declared `evidence:` block with the
+manifest; `gates.yaml:41-43` says so. The one real comparison is against this
+Commission's own request, which is a single data point. The slice delivers the
+derivation that makes the retyping unnecessary; Slices 4 and 5 deliver the
+enforcement. Recorded so acceptance is not read as closure of
+`BUG-WFC-GATE-COVERAGE-DRIFT`.
+
+*O8 -- `typical_seconds` carries two single local measurements.* `lint` 0.2 s
+and `format-check` 0.1 s, everything else `null`
+(`gates.yaml:35-37`, `:63`, `:76`). The record asked for a measurement rather
+than a guess, and the honest `null` elsewhere plus the "informational, not a
+budget" caveat satisfies that. The validator enforces `null` or a positive
+number, so a guessed zero is refused.
+
+*O9 -- the record's `Status` and `Not authorized here` fields now read against
+each other.* `FTR-WFC-SINGLE-GATE-LIST.adoc:7-15` records Slice 1 as
+implemented, while `:23-26` still says "Not authorized here:: Any
+implementation; any change to ... `scripts/`, `src/`, `tests/` ... or the
+developer guide". The field is about the record's own authority, not a claim
+that nothing was implemented, and the sibling BUG record uses it the same way,
+so this is a convention a reader may stumble over rather than a defect. The
+`Status` edit itself is accurate and careful: it claims no acceptance and
+invents no commit ID. *Recommendation:* the maintainer aligns the field when
+recording acceptance.
+
+=== Simplicity and maintainability
+
+Proportionate. One manifest, one read-only projector, one test is exactly the
+shape the record recommends, and nothing in the product learns about any of it.
+I looked specifically for machinery that could be removed without losing a
+named guarantee:
+
+* The schema validation (about 180 of the projector's 654 lines) is more than
+  the record asks for, but it buys the thing the record itself names as this
+  option's main risk -- "a wrong manifest is a new way to be wrong"
+  (`:236-239`). A hand-edited YAML file with a typo'd key (`context:` for
+  `contexts:`) would otherwise drop a whole context *silently*; unknown-key
+  rejection turns that into a named failure. It adds no state and no
+  operational surface, and `ManifestError` gives Slice 2 the fail-closed
+  behaviour its acceptance will require. Keep it.
+* Per-context `order` rather than one field is necessary, not redundant: the
+  `commission` sequence is cheap-first (`docs-render` before `test`) while the
+  preflight and `REQUIRED_GATES` keep `test` first. The manifest states the
+  difference instead of hiding it (`gates.yaml:19-23`), which is the right
+  treatment.
+* The comparison logic is shared by `check` and the test rather than
+  duplicated, so there is one definition of "disagrees".
+
+The one piece I would not have built this way is the prose-span mechanism
+(`O2`), and no simpler in-scope alternative exists.
+
+=== Findings
+
+No Finding is opened or disposed in this Hop. The Run carries no authoritative
+Finding, and every observation above is non-blocking under the blocking-only
+policy. Nothing here requires a correction Hop.

@@ -1,0 +1,277 @@
+# The single list of this repository's deterministic gates.
+#
+# Design: docs/backlog/FTR-WFC-SINGLE-GATE-LIST.adoc (Slice 1). Cause and the
+# gap table: docs/backlog/BUG-WFC-GATE-COVERAGE-DRIFT.adoc. Read by
+# `scripts/wfc_gates.py` (names, argv, evidence-flags, check) and compared with
+# every place that restates it by tests/architecture/test_gate_coverage.py.
+#
+# What this file is and is not:
+#   * It names gates and the contexts that run them. The recipes stay in the
+#     Makefile; `make <name>` stays the only invocation. Nothing here adds,
+#     changes or strengthens a gate.
+#   * `commission` is the Commission evidence sequence (the baseline probe and
+#     every Hop's task-check), `pre_push` is `make release-preflight`,
+#     `pipeline` is the hosted `check` job of .github/workflows/release.yml and
+#     `release_state` is REQUIRED_GATES of scripts/wfc_release_state.py.
+#   * A context entry carries `requirement` (`required`; `when_documentation`
+#     for a Commission that changes documentation; `tag_only` for a hosted step
+#     that runs for release tags only) and, for the three contexts whose
+#     sequence is compared or projected in order, `order`. `order` is per
+#     context on purpose: the Commission context is cheap-first, so
+#     `docs-render` precedes `test`; the local preflight and REQUIRED_GATES keep
+#     the order of `make release-preflight`, where `test` precedes
+#     `docs-render`. The two orders are a stated difference, not an accident.
+#   * `args` (pre_push only) are the arguments the preflight line passes.
+#   * `kind` is `gate` (a deterministic check), `check` (the read-only
+#     repository-topology check), `probe` (the one line that calls a provider;
+#     it may never appear in `commission` or `pipeline`) or `prepare` (a line
+#     that creates what a later gate reads). Only `gate` may be a Commission
+#     gate, and a Commission gate may never have another gate as a prerequisite:
+#     `make check` (lint format-check test) and `make check-docs` are aggregates
+#     and are deliberately not gates here, because declaring one beside `test`
+#     would run the long test gate twice per probe and per Hop.
+#   * `timeout_seconds` is the per-command cap a Commission declares (required
+#     for a Commission gate; the Coordinator's hard maximum is 1500).
+#   * `typical_seconds` is null where nothing has been measured. The two values
+#     given are single local wall-clock measurements of 2026-12-23 and are
+#     informational, not a budget.
+#   * Not listed, because no Makefile target exists and this change adds none:
+#     a `gates-check` gate for `wfc_gates.py check`. The consistency check runs
+#     as a test today.
+#   * The Commission context is not compared with any place in this slice:
+#     Commissions are hand-authored per Commission. Only the projection and the
+#     documents below restate it.
+#
+# `make release-preflight` already runs `make doc-catalog` before
+# `make doc-catalog-check` (the fix of the second defect in the BUG record is
+# done, by the maintainer's instruction); the ten lines below are its recipe.
+#
+# `format-check` is a bounded gate: its recipe covers five named files, which
+# pyproject.toml documents as provisional until the baseline is formatted in a
+# dedicated change. Whole-repository formatting is a separate mechanical change
+# and is not part of this manifest.
+
+schema_version: 1
+
+gates:
+  - name: lint
+    make: lint
+    kind: gate
+    argv: [make, lint]
+    toolchain: python
+    timeout_seconds: 900
+    typical_seconds: 0.2
+    contexts:
+      commission: {requirement: required, order: 10}
+      pre_push: {requirement: required, order: 10}
+      pipeline: {requirement: required}
+      release_state: {requirement: required, order: 10}
+
+  - name: format-check
+    make: format-check
+    kind: gate
+    argv: [make, format-check]
+    toolchain: python
+    timeout_seconds: 900
+    typical_seconds: 0.1
+    contexts:
+      commission: {requirement: required, order: 20}
+      pre_push: {requirement: required, order: 20}
+      pipeline: {requirement: required}
+      release_state: {requirement: required, order: 20}
+
+  - name: test
+    make: test
+    kind: gate
+    argv: [make, test]
+    toolchain: python
+    timeout_seconds: 1500
+    typical_seconds: null
+    contexts:
+      commission: {requirement: required, order: 40}
+      pre_push: {requirement: required, order: 30}
+      pipeline: {requirement: required}
+      release_state: {requirement: required, order: 30}
+
+  - name: docs-render
+    make: docs-render
+    kind: gate
+    argv: [make, docs-render]
+    toolchain: ruby
+    timeout_seconds: 900
+    typical_seconds: null
+    contexts:
+      commission: {requirement: when_documentation, order: 30}
+      pre_push: {requirement: required, order: 40}
+      pipeline: {requirement: required}
+      release_state: {requirement: required, order: 40}
+
+  - name: doc-catalog
+    make: doc-catalog
+    kind: prepare
+    argv: [make, doc-catalog]
+    toolchain: python
+    typical_seconds: null
+    contexts:
+      pre_push: {requirement: required, order: 50}
+      pipeline: {requirement: required}
+
+  - name: doc-catalog-check
+    make: doc-catalog-check
+    kind: gate
+    argv: [make, doc-catalog-check]
+    toolchain: python
+    typical_seconds: null
+    contexts:
+      pre_push: {requirement: required, order: 60}
+      pipeline: {requirement: required}
+      release_state: {requirement: required, order: 50}
+
+  - name: build
+    make: build
+    kind: gate
+    argv: [make, build]
+    toolchain: python
+    typical_seconds: null
+    contexts:
+      pre_push: {requirement: required, order: 70}
+      pipeline: {requirement: required}
+      release_state: {requirement: required, order: 60}
+
+  - name: dist-audit
+    make: dist-audit
+    kind: gate
+    argv: [make, dist-audit]
+    toolchain: python
+    typical_seconds: null
+    contexts:
+      pre_push: {requirement: required, order: 80}
+      pipeline: {requirement: required}
+      release_state: {requirement: required, order: 70}
+
+  # Read-only pre-push check of the prepared release commit. REQUIRED_GATES does
+  # not name it: the recorded preflight ledger carries its outcome instead.
+  - name: release-check
+    make: release-check
+    kind: check
+    argv: [make, release-check]
+    toolchain: python
+    typical_seconds: null
+    contexts:
+      pre_push: {requirement: required, order: 90, args: [PRE_PUSH=1]}
+      pipeline: {requirement: tag_only}
+
+  # The only line that calls a provider, so it runs last. Hosted CI holds no
+  # provider credentials by design; REQUIRED_GATES records it as `probe`.
+  - name: release-q1-probe
+    make: release-q1-probe
+    kind: probe
+    argv: [make, release-q1-probe]
+    toolchain: python
+    typical_seconds: null
+    contexts:
+      pre_push: {requirement: required, order: 100}
+
+# A divergence between this list and a compared place costs one reviewed entry
+# naming its reason, its owner and the record that owns the correction. The test
+# fails when an entry is stale: the place now agrees, or the step it names is
+# gone. `aspect: presence` means the place has no step for the gate;
+# `aspect: invocation` means the place runs the gate by another command, in the
+# named `step`. Only the hosted `pipeline` is comparable this way today.
+exemptions:
+  - gate: doc-catalog
+    context: pipeline
+    aspect: presence
+    reason: >-
+      No hosted step exists. The catalog is generated under the ignored build/
+      directory, and the hosted cost of generating it is unmeasured.
+    owner: maintainer
+    record: FTR-WFC-SINGLE-GATE-LIST.adoc
+
+  - gate: doc-catalog-check
+    context: pipeline
+    aspect: presence
+    reason: >-
+      No hosted step exists although the gate is required by the preflight and
+      by REQUIRED_GATES; it needs `make doc-catalog` first and its hosted cost
+      is unmeasured.
+    owner: maintainer
+    record: BUG-WFC-GATE-COVERAGE-DRIFT.adoc
+
+  - gate: test
+    context: pipeline
+    aspect: invocation
+    step: Required test suite
+    reason: >-
+      The hosted step runs `pytest -q` directly through the offline test-input
+      bundle runner, with the step's own Git configuration, instead of
+      `make test`. The wrapper is deliberate.
+    owner: maintainer
+    record: FTR-WFC-SINGLE-GATE-LIST.adoc
+
+  - gate: build
+    context: pipeline
+    aspect: invocation
+    step: Build distributions
+    reason: >-
+      The hosted step runs `python -m build` directly through the offline
+      test-input bundle runner instead of `make build`. The wrapper is
+      deliberate.
+    owner: maintainer
+    record: FTR-WFC-SINGLE-GATE-LIST.adoc
+
+  - gate: docs-render
+    context: pipeline
+    aspect: invocation
+    step: Documentation renders strictly (G5)
+    reason: >-
+      The hosted step renders nine named documents with an inline asciidoctor
+      call; `make docs-render` renders every .adoc file under docs/, and its
+      hosted duration is unmeasured.
+    owner: maintainer
+    record: BUG-WFC-GATE-COVERAGE-DRIFT.adoc
+
+# Prose that restates a gate sequence. Until one generated table replaces them
+# (Slice 7), each enumeration must name exactly the gates the manifest projects
+# for the stated context. The span runs from `begin` to `end` (whitespace
+# normalised); gate names are read from backticked names, `make <name>` and
+# `--evidence-command <name>`; `aliases` maps a document's own name for a gate
+# (`task-check` for `test`); `ordered: false` compares as a set.
+documents:
+  - path: docs/developer_guide/ch01_development.adoc
+    context: commission
+    documentation: true
+    ordered: false
+    begin: prefer declaring the gates separately and in order
+    end: since a Commission declares
+    aliases: {task-check: test}
+
+  - path: docs/developer_guide/ch04_release_management.adoc
+    context: pre_push
+    documentation: false
+    ordered: false
+    begin: "probe (`make release-preflight`):"
+    end: the read-only pre-push check and the Q1 prerequisites
+
+  - path: docs/developer_guide/ch04_release_management.adoc
+    context: pre_push
+    documentation: false
+    ordered: true
+    begin: "gates in one command, in this order and stopping at the first failure:"
+    end: the pre-push check, and last
+
+  - path: docs/backlog/FTR-WFC-LEVEL1-OPERATOR-GUIDANCE.adoc
+    context: commission
+    documentation: true
+    ordered: false
+    begin: Declare the repository's own deterministic gates
+    end: so a lint-only defect
+    aliases: {task-check: test}
+
+  - path: docs/operator_manual/ch03_running/01_preparation.adoc
+    context: commission
+    documentation: false
+    ordered: true
+    begin: "--evidence-command lint"
+    end: "--durable-artifact"
+    aliases: {task-check: test}
