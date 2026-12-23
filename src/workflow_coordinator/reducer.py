@@ -27,6 +27,7 @@ from .model import (
     NewFindingDelta,
     FindingTransition,
     Outcome,
+    ProposedFinding,
     Reduction,
     ReviewAuthority,
     ReopenFinding,
@@ -849,6 +850,34 @@ def _stop_for_recoverable_mechanical(run: Run, reason: str) -> Reduction:
         route_key=None,
         autonomous_route=False,
         supervisor_required=False,
+    )
+
+
+def _proposed_findings(result) -> tuple[ProposedFinding, ...]:
+    """QW3 (C2): the new Findings a stopping result proposed, as observation.
+
+    A Run that stops for human authority or a scope change returns before the
+    Finding delta is validated and applied, so the ledger never learns of the
+    Findings the agent returned.  Applying the delta there would create ledger
+    state from a result the Coordinator did not admit for routing, which is
+    why this records the proposals instead: invariant, blocking flag and
+    evidence references only, with no ``finding_id`` and no state, and with
+    no effect on any Finding rule.  Only proposals of *new* Findings are
+    recorded; a citation of or transition for an existing Finding is already
+    visible in the ledger it names.  A ``failed`` outcome discards every
+    proposal (see the ``result_failed`` stop), so it records none.
+    """
+
+    if result.outcome is Outcome.FAILED:
+        return ()
+    return tuple(
+        ProposedFinding(
+            invariant=delta.invariant,
+            blocking=delta.blocking,
+            evidence_refs=delta.evidence_refs,
+        )
+        for delta in result.findings
+        if isinstance(delta, NewFindingDelta)
     )
 
 
@@ -2074,6 +2103,7 @@ def reduce_result(
         observed_run = replace(
             run,
             semantic_stop=SemanticStop(kind=kind, question=question, source_hop_id=hop_id),
+            proposed_findings=_proposed_findings(result),
         )
     mechanical_errors = (
         ("profile_error", profile_error),
@@ -2115,7 +2145,12 @@ def reduce_result(
         return finish(_stop_for_human(run, "result_failed"))
 
     if result.scope_changed:
-        return finish(_stop_for_human(run, "mechanical_preemption:scope_changed"))
+        return finish(
+            _stop_for_human(
+                replace(run, proposed_findings=_proposed_findings(result)),
+                "mechanical_preemption:scope_changed",
+            )
+        )
 
     assert phase is not None
     if (

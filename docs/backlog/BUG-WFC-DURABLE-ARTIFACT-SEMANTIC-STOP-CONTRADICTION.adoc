@@ -1,0 +1,168 @@
+= BUG-WFC-DURABLE-ARTIFACT-SEMANTIC-STOP-CONTRADICTION -- A Required Durable Artifact Cannot Be Combined With A Semantic Stop, And The Stop's Findings Are Not Shown
+
+Type:: bug -- an unsatisfiable rule between two code sites, plus a projection gap; durable-artifact check, semantic stop, Finding observation
+Status:: implemented as `WI-QW3-IMPL-001` (QW3, elements C1 and C2), including the audit and `wfc status` projection of the proposed Findings that the first independent review found missing (Finding F001 of that review, corrected in the successor Commission `wfc-qw3-004`); *independent acceptance outstanding*; no maintainer acceptance, integration, release or closure recorded.
+Current controlling source:: This record; see link:_open.adoc[the active-work manifest] for its card.
+Next action:: Independent review of the corrected implementation, then the maintainer's acceptance.
+Not authorized here:: Permitting a CommitIntent under an escalation (see link:FTR-WFC-ESCALATING-REVIEWER-ARTIFACT-COMMIT-INTENT.adoc[the open architecture question]), any change to the Finding ledger's semantics, push, tag, release or Runtime promotion.
+Date:: 2026-12-22
+Selected remedy:: *C1 plus C2* of link:../warm_storage/post-beta-planning/quick-wins-implementation-planning/qw3-durable-artifact-semantic-stop.adoc[the QW3 plan], accepted by link:../warm_storage/post-beta-planning/quick-wins-implementation-planning/qw-broad-review.adoc[its independent broad review].
+
+== The defect
+
+For a phase with `durable_artifact: required`, a result whose disposition
+carried `requires_human`, an `escalation` or `scope_changed` could not be
+admitted at all; both choices were refused.
+
+* *Omitting the CommitIntent*, as the Hop prompt instructs for these
+  dispositions, stopped the Run with
+  `mechanical_preemption:required durable artifact has no CommitIntent`:
+  `vertical._durable_artifact_anomalies` returned that anomaly for every
+  `completed` or `changes_required` result without an intent, and the reducer
+  selects the mechanical stop *before* the `human_authority` and
+  `scope_changed` stops.
+* *Supplying it* was refused by `permitted_intent` in `vertical.run_one_hop`
+  (`commit intent is not permitted for this result disposition`).
+
+A second, independent symptom followed from the ordering: the Finding delta is
+validated and applied only after the mechanical-error loop returns, so the
+Findings the escalating reviewer had returned never reached the Run, and
+`run.json` recorded `findings: []`. An operator reading the report saw
+"findings none open" after a review that proposed blocking Findings.
+
+Observed first-hand (measured, `RW1-H002`): an escalated Broad Review followed
+the prompt, returned `requires_human: true`, a `prerequisite` escalation, no
+CommitIntent and three blocking Findings, and the Run stopped with the
+anomaly, `semantic_stop` present only as a side field and `findings: []`. The
+other horn is `FL-338` and `KS-I10`: a Worker combined a `scope` escalation
+with a CommitIntent and the whole candidate stayed uncommitted.
+
+== The correction implemented
+
+*C1 -- the anomaly yields to a disposition that forbids the intent.*
+`_durable_artifact_anomalies` no longer returns the missing-CommitIntent
+anomaly when the result carries `requires_human`, an `escalation` or
+`scope_changed`. The skipped set is exactly the set of disposition refusals of
+`permitted_intent`, so the two code sites now agree by construction; the
+comment at the predicate states why. The Run stops with its own
+`mechanical_preemption:human_authority[:kind]` or
+`mechanical_preemption:scope_changed` reason, carrying the `semantic_stop` the
+reducer already builds, and the durable-artifact string is not in `anomalies`.
+The Hop prompt (`operator.py`) is unchanged: C1 makes its rule true.
+
+*C2 -- the stop's proposed Findings are projected as observation.*
+`Run.proposed_findings` records the *new* Findings the stopping result
+proposed -- invariant, blocking flag, evidence references -- on a Run that
+stopped for human authority or a scope change. It is observation only: no
+`finding_id` is allocated, the authoritative `findings` ledger is not touched,
+no Finding delta is recorded for the Hop, and no disposition authority is
+exercised. A `failed` outcome, which discards every proposal, records none. The
+field is omitted from `run.json` when empty, so every existing Run document
+keeps its bytes; the wire is closed (exactly `invariant`, `blocking`,
+`evidence_refs`) and a version-1 Run refuses it. The checkpoint's `state`
+carries it under the same omit-when-empty rule. Both operator surfaces show it
+beside -- never inside -- the ledger's open-blocking line, so a stop no longer
+reads "findings none open" while blocking Findings were proposed:
+
+* *The audit* (`frontdoor/audit.py`) projects it as the top-level
+  `proposed_findings` key of `wfc.audit/1`, by explicit allow-list (invariant,
+  blocking flag, evidence references; a `finding_id` or state in the source is
+  dropped), omitted when empty like `budget_extensions`, so an audit without
+  proposals keeps its exact keys and bytes. The text is the agent's own, and an
+  agent's sentence must not decide whether a Run can be archived: a string the
+  privacy guard would refuse (an absolute path, a remote URL, a caller-supplied
+  private string or token) is replaced by `[withheld]` in that entry, and the
+  guard still runs over the finished document.
+* *`wfc report`* (`frontdoor/report.py`) reads that key and renders the count,
+  the blocking count and each entry; it prints `ledger: no open Finding`, not
+  `none open`, when proposals exist.
+* *`wfc status`* (`frontdoor/lifecycle.py`) prints
+  `PROPOSED FINDINGS (observation only, not ledger state): N, M blocking` and
+  one line per proposal, read from the Run document, for every classified
+  checkout; it prints nothing for a Run without proposals.
+
+== What is deliberately unchanged
+
+* *Horn 2.* A CommitIntent together with an escalation, `requires_human` or
+  `scope_changed` is still refused `commit intent is not permitted for this
+  result disposition`. An escalated disposition still mutates no Git.
+* *Class B.* A `completed` or `changes_required` result with none of the three
+  flags and no CommitIntent -- an intent that was admissible and omitted --
+  still stops with `required durable artifact has no CommitIntent`.
+* The other durable-artifact anomalies (no declared path, not named by the
+  intent, not changed in the trusted commit, not a regular tracked file), the
+  scope, evidence and trusted-commit checks, and the recovery classification
+  (a stop with a `semantic_stop` is refused by `wfc resume` as before).
+* The Finding ledger and its rules: only an independent reviewer with the
+  projected authority opens or resolves a Finding.
+
+== Distinction from neighbouring records
+
+* `BUG-WFC-CLAUDE-REVIEWER-NEW-ARTIFACT-DIRECTORY` (closed by maintainer
+  decision MD-05 of 2026-12-14; archived in
+  link:../cold_storage/backlog/0.1.0b2/claude-reviewer-new-artifact-directory/BUG-WFC-CLAUDE-REVIEWER-NEW-ARTIFACT-DIRECTORY.adoc[the `0.1.0b2` segment])
+  is a *different anomaly*: the agent *claimed* to write the artifact and it
+  was absent from the trusted commit (`required durable artifact was not
+  changed in the trusted commit`). That anomaly is untouched by this remedy.
+  This record is the case where the intent is *forbidden* by the disposition
+  and the agent complied.
+* link:BUG-WFC-BOUNDARY-REVIEW-ARTIFACT-AND-NESTED-CLAUDE.adoc[`BUG-WFC-BOUNDARY-REVIEW-ARTIFACT-AND-NESTED-CLAUDE`]
+  (class C of the plan): the root cause there, a file-granular write grant
+  under the boundary, is a different, separately corrected defect; only its
+  escalation is this record's situation.
+* link:BUG-WFC-PHASE-COMPLETION-CONTRACT-OPAQUENESS.adoc[`BUG-WFC-PHASE-COMPLETION-CONTRACT-OPAQUENESS`]
+  frames the class as contract opaqueness. This record is not opacity but a
+  contradiction between two code sites, and it is correctable; that record
+  stays open and cross-links this one.
+* link:BUG-WFC-SELF-DEVELOPMENT-GATE-FINDING-AUTHORITY.adoc[`BUG-WFC-SELF-DEVELOPMENT-GATE-FINDING-AUTHORITY`]
+  is a Commission-authoring mismatch, not an engine defect.
+
+== Evidence
+
+* Tests: `tests/unit/test_durable_artifact_semantic_stop.py`. The historical
+  case (gate review, `durable_artifact: required`, escalation and
+  `requires_human`, three blocking Findings, no CommitIntent) was written
+  first and fails at the base `0dc85e93` with the anomaly stop; the parametrised
+  matrix covers each of the three dispositions for `completed` and
+  `changes_required`; class B, horn 2, the other anomalies, byte-equality of a
+  Run without proposed Findings, the closed wire, the checkpoint and the report
+  are pinned. The existing durable-artifact, trusted-commit and recovery
+  suites are unchanged. The producer side of the report and status seam is
+  pinned too (F001): `project_audit` is driven from a Run document the reducer
+  wrote and its output rendered by `build_report`, and `wfc status` is driven
+  from a real classified checkout -- the first implementation's report tests
+  fed the renderer an audit that `project_audit` could not emit, which is how
+  the gap stayed invisible. `tests/unit/test_audit_projection.py` pins the
+  closed key set, the default-deny entry, the omit-when-empty byte equality and
+  the withheld text.
+* The Coordinator's `lint`, `docs-render` and `test` results for the
+  implementation Run are the trusted evidence; the agent's own runs are
+  exploratory.
+* Plan and review: the QW3 plan and its broad review (see the header). Its
+  `[M]` figures come from the staged forensic data of `RW1`.
+
+== Remaining work
+
+None for the correction. The first implementation left the audit projection and
+`wfc status` without the proposed Findings -- the plan had not listed
+`frontdoor/audit.py` and `frontdoor/lifecycle.py` -- and its independent review
+raised that as the blocking Finding F001; the maintainer widened the scope by
+exactly those two files and the successor Commission resolved it as described
+above. Whether the Finding is dispositioned is the reviewer's, not this
+record's.
+
+Two statements elsewhere are not part of this correction's scope and are
+reported rather than edited: `ch03_running/02_launch_status.adoc` still says
+`wfc status` reports only the classification and the run status, which is now
+incomplete for a Run with proposed Findings; and `wfc status` still prints the
+semantic stop's question nowhere (only the report names the stop reason).
+
+*Open architecture question.* Whether an escalating reviewer may commit its
+review artifact is a maintainer decision and is not a prerequisite of this
+remedy: see link:FTR-WFC-ESCALATING-REVIEWER-ARTIFACT-COMMIT-INTENT.adoc[the
+feature record].
+
+== Lifecycle
+
+This BUG is *open*: implemented, awaiting independent acceptance and the
+follow-up above. Acceptance and closure are recorded by the maintainer.

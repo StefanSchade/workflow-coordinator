@@ -99,6 +99,7 @@ from .config import (
     resolve_execution,
 )
 from . import postrun, preservation
+from .report import one_line
 from ..api_access import ACCESS_API_KEY, ApiAccessError, admit_api_key_file
 from ..execution_boundary import BoundaryConfigurationError
 from ..execution_launcher import check_development_resources, development_resource_locations
@@ -291,6 +292,11 @@ class LifecycleResult:
     # checkout that was never recovered, so no existing construction of this
     # dataclass changes.
     recovery_events: tuple[Mapping[str, Any], ...] = ()
+    # QW3 (C2): the Findings the stopped Hop proposed, read from the Run's own
+    # ``proposed_findings`` for the report-only ``wfc status`` surface. They are
+    # observation, not ledger state. Empty for every Run that proposed nothing
+    # while stopped, so no existing construction of this dataclass changes.
+    proposed_findings: tuple[Mapping[str, Any], ...] = ()
 
     @property
     def exit_code(self) -> int:
@@ -1181,6 +1187,7 @@ def _evaluate(repository: Path, checkout_dir: Path, journal: Journal) -> Lifecyc
             run_id=data.get("run_id"), run_status=data.get("run_status"), end_head=data.get("end_head"),
             state_root=data.get("state_root"), checkout_state_root=data.get("checkout_state_root"),
             budget_extensions=extensions, recovery_events=recoveries,
+            proposed_findings=_recorded_proposed_findings(data.get("checkout_state_root")),
         )
 
     authorized = journal.latest(("authorized",))
@@ -1224,7 +1231,34 @@ def _evaluate(repository: Path, checkout_dir: Path, journal: Journal) -> Lifecyc
         run_id=run.run_id, run_status=run.status.value, end_head=run.current_head,
         state_root=str(engine_state_root), checkout_state_root=str(run_root),
         budget_extensions=extensions, recovery_events=recoveries,
+        proposed_findings=_proposed_finding_facts(run),
     )
+
+
+def _proposed_finding_facts(run: Run) -> tuple[Mapping[str, Any], ...]:
+    """QW3 (C2): the Run's recorded proposals as plain, report-only facts."""
+
+    return tuple(
+        {"invariant": item.invariant, "blocking": item.blocking, "evidence_refs": item.evidence_refs}
+        for item in run.proposed_findings
+    )
+
+
+def _recorded_proposed_findings(checkout_state_root: Any) -> tuple[Mapping[str, Any], ...]:
+    """Read-only: the proposals in a classified checkout's ``run.json``.
+
+    ``wfc status`` of a classified checkout reports from the journal, not from
+    the Run, so it reads the Run here for this one fact. A missing or unreadable
+    Run reports nothing rather than failing the status report.
+    """
+
+    if not isinstance(checkout_state_root, str) or not checkout_state_root:
+        return ()
+    try:
+        run = load_run(Path(checkout_state_root) / "run.json")
+    except Exception:
+        return ()
+    return _proposed_finding_facts(run)
 
 
 def _record_classification_if_new(journal: Journal, result: LifecycleResult) -> LifecycleResult:
@@ -2820,6 +2854,26 @@ def _print_result(result: LifecycleResult) -> None:
         print(f"CHECKOUT STATE ROOT: {result.checkout_state_root}")
     _print_budget_extensions(result)
     _print_recovery_events(result)
+    _print_proposed_findings(result)
+
+
+def _print_proposed_findings(result: LifecycleResult) -> None:
+    """QW3 (C2): report-only; the Findings a stopped Hop proposed.
+
+    They are observation, not ledger state: a stop for human authority or a
+    scope change never applies a Finding delta, so without this line the stop
+    reads as if nothing had been found. Agent text is printed on one line with
+    no control character.
+    """
+
+    proposed = result.proposed_findings
+    if not proposed:
+        return
+    blocking = sum(1 for item in proposed if item.get("blocking") is True)
+    print(f"PROPOSED FINDINGS (observation only, not ledger state): {len(proposed)}, {blocking} blocking")
+    for item in proposed:
+        kind = "blocking" if item.get("blocking") is True else "non-blocking"
+        print(f"  {kind}: {_stdout_safe(one_line(str(item.get('invariant'))))}")
 
 
 def _print_recovery_events(result: LifecycleResult) -> None:

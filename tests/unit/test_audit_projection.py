@@ -453,8 +453,9 @@ class TestUsageProjection:
         assert "usage" in audit
         # "development" (S6) is present only for a Run that recorded
         # development resources, "access" (API S2) only for one that
-        # recorded a Claude dispatch; this one did neither.
-        assert set(audit.keys()) == au._TOP_KEYS - {"development", "access"}
+        # recorded a Claude dispatch; this one did neither. "proposed_findings"
+        # (QW3) is likewise present only for a Run that stopped with proposals.
+        assert set(audit.keys()) == au._TOP_KEYS - {"development", "access", "proposed_findings"}
 
     def test_coverage_counts_and_limit_transitions(self, tmp_path):
         complete = ab.usage_record(coverage="complete", input_tokens=10, output_tokens=5)
@@ -689,7 +690,7 @@ class TestDefaultDenyAllowList:
         # is what keeps a pre-this-change archive reprojecting byte-identically.
         attempt_dir = ab.build_attempt(tmp_path)
         audit = au.project_audit(attempt_dir)
-        assert set(audit.keys()) == au._TOP_KEYS - {"usage", "development", "access"}
+        assert set(audit.keys()) == au._TOP_KEYS - {"usage", "development", "access", "proposed_findings"}
 
 
 class TestDevelopmentResourcesProjection:
@@ -731,7 +732,7 @@ class TestDevelopmentResourcesProjection:
                                  private_strings=(ab.DEFAULT_HOME,), private_tokens=(ab.DEFAULT_USER,))
         # The default fixture records no usage and no provider access, so
         # only "usage" and "access" are omitted.
-        assert set(audit.keys()) == au._TOP_KEYS - {"usage", "access"}
+        assert set(audit.keys()) == au._TOP_KEYS - {"usage", "access", "proposed_findings"}
         assert audit["development"] == [{
             "invocation_id": "INV-1", "phase": "implement", "adapter": "claude_cli", "boundary": "bubblewrap",
             "resources": [{"name": "cargo-home", "class": "dependency_store", "path_from": "CARGO_HOME",
@@ -745,3 +746,93 @@ class TestDevelopmentResourcesProjection:
 
     def test_an_archive_without_the_record_projects_no_development_key(self, tmp_path):
         assert "development" not in au.project_audit(ab.build_attempt(tmp_path))
+
+
+class TestProposedFindingsProjection:
+    """QW3 (C2), F001: the Findings a stopped Hop proposed, as observation.
+
+    The key is projected by explicit allow-list, omitted when empty (so every
+    archive without proposals reprojects byte-identically), carries no ledger
+    identity or state, and its agent-authored text never decides whether a Run
+    can be archived.
+    """
+
+    @staticmethod
+    def _attempt(tmp_path, proposed, **kwargs):
+        attempt_dir = ab.build_attempt(tmp_path, status="awaiting_human", **kwargs)
+        [run_path] = attempt_dir.glob("run/checkouts/*/run.json")
+        run_doc = json.loads(run_path.read_text(encoding="utf-8"))
+        if proposed is not None:
+            run_doc["proposed_findings"] = proposed
+        run_path.write_text(json.dumps(run_doc), encoding="utf-8")
+        return attempt_dir
+
+    def test_the_key_is_part_of_the_closed_top_level_set_and_not_of_the_run_section(self):
+        assert "proposed_findings" in au._TOP_KEYS
+        assert "proposed_findings" not in au._RUN_KEYS
+        assert au._PROPOSED_FINDING_KEYS == {"invariant", "blocking", "evidence_refs"}
+
+    def test_proposals_are_projected_verbatim_by_explicit_key(self, tmp_path):
+        proposed = [
+            {"invariant": "A must hold.", "blocking": True, "evidence_refs": ["a.py:1", "b.py:2"]},
+            {"invariant": "B should hold.", "blocking": False, "evidence_refs": []},
+        ]
+        audit = au.project_audit(self._attempt(tmp_path, proposed))
+        assert audit["proposed_findings"] == proposed
+        # Observation only: the ledger section is the archived ledger, untouched.
+        assert audit["findings"] == []
+
+    def test_mutating_a_source_field_changes_the_projected_field(self, tmp_path):
+        audit = au.project_audit(self._attempt(
+            tmp_path, [{"invariant": "Mutated.", "blocking": False, "evidence_refs": ["x"]}],
+        ))
+        assert audit["proposed_findings"] == [
+            {"invariant": "Mutated.", "blocking": False, "evidence_refs": ["x"]},
+        ]
+
+    @pytest.mark.parametrize("recorded", [None, [], {}, "text", 3])
+    def test_the_key_is_omitted_for_no_or_unusable_proposals(self, tmp_path, recorded):
+        audit = au.project_audit(self._attempt(tmp_path, recorded))
+        assert "proposed_findings" not in audit
+        baseline = au.project_audit(self._attempt(tmp_path / "baseline", None))
+        assert au.render_audit_json(audit) == au.render_audit_json(baseline)
+
+    def test_an_entry_is_default_deny(self, tmp_path):
+        audit = au.project_audit(self._attempt(tmp_path, [
+            {"invariant": "Kept.", "blocking": True, "evidence_refs": ["ref", 7],
+             "finding_id": "F099", "state": "open", "extra": "dropped"},
+            {"invariant": 3, "blocking": True, "evidence_refs": []},
+            "not a mapping",
+            {"blocking": True, "evidence_refs": []},
+            {"invariant": "Flag is not a bool.", "blocking": "yes", "evidence_refs": "not a list"},
+        ]))
+        assert audit["proposed_findings"] == [
+            {"invariant": "Kept.", "blocking": True, "evidence_refs": ["ref"]},
+            {"invariant": "Flag is not a bool.", "blocking": False, "evidence_refs": []},
+        ]
+
+    def test_text_the_privacy_guard_refuses_is_withheld_and_the_archive_stays_projectable(self, tmp_path):
+        audit = au.project_audit(self._attempt(tmp_path, [{
+            "invariant": "See https://example.invalid/private for the claim.",
+            "blocking": True,
+            "evidence_refs": ["git@example.invalid:owner/repo.git", "/abs/path.py", "docs/ok.adoc:3"],
+        }]))
+        [entry] = audit["proposed_findings"]
+        assert entry == {
+            "invariant": au._WITHHELD_TEXT, "blocking": True,
+            "evidence_refs": [au._WITHHELD_TEXT, au._WITHHELD_TEXT, "docs/ok.adoc:3"],
+        }
+        assert "example.invalid" not in au.render_audit_json(audit)
+
+    def test_a_caller_supplied_private_string_or_token_is_withheld_the_same_way(self, tmp_path):
+        proposed = [{"invariant": "Leaks Secret-xyz here.", "blocking": False,
+                     "evidence_refs": ["by tokenuser alone"]}]
+        audit = au.project_audit(
+            self._attempt(tmp_path, proposed),
+            private_strings=("Secret-xyz",), private_tokens=("tokenuser",),
+        )
+        rendered = au.render_audit_json(audit)
+        assert "Secret-xyz" not in rendered and "tokenuser" not in rendered
+        assert audit["proposed_findings"] == [{
+            "invariant": au._WITHHELD_TEXT, "blocking": False, "evidence_refs": [au._WITHHELD_TEXT],
+        }]
