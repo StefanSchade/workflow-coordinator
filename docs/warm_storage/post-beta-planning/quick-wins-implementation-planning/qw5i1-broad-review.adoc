@@ -1,0 +1,354 @@
+= QW5 implementation S1/S2 (`WI-QW5-I1-001`): broad review
+:toc:
+:toclevels: 2
+
+This record belongs to `WI-QW5-I1-001` -- slices S1 (the expectation core) and
+S2 (`wfc request` writes the pair) of the accepted QW5 handover design for
+link:../../../backlog/BUG-WFC-EXECUTION-BINDING-DRIFT.adoc[BUG-WFC-EXECUTION-BINDING-DRIFT]
+-- and to the package in this directory. Independent broad-review passes are
+added newest first and carry their own status. The design package
+(link:qw5-handover-design/README.adoc[README],
+link:qw5-handover-design/design.adoc[design],
+link:qw5-handover-design/implementation-slices.adoc[slices]) is informative and
+non-authorizing; so is this review. The maintainer's decisions in the
+Commission task -- Q1 to Q7 accepted as recommended, plus the two refinements
+-- override the design text where they differ, and this review measures the
+candidate against those decisions. The Findings a review opens are
+authoritative; acceptance and closure are the maintainer's.
+
+[[broad-review-qw5i1-001-h002]]
+== Independent broad review (`wfc-qw5i1-001` H002): accept
+
+WorkItem:: `WI-QW5-I1-001` (QW5, slices S1 and S2).
+Run / Hop:: `RUN-f07a20982cc14389946138ad1941d013` / `H002` (`broad_review`,
+independent reviewer, gate authority, blocking-only threshold).
+Candidate:: `760df6ed..0c743601` -- the single H001 commit `0c743601`, twelve
+paths: two new files (`frontdoor/execution_expectation.py`,
+`tests/unit/test_execution_expectation_handover.py`), one changed source file
+(`frontdoor/emit_request.py`), the one sanctioned test change
+(`tests/unit/test_frontdoor_emit_request.py`), three reproducing operator
+documents, the packaged skill reference, the release notes, the backlog record
+and two documents of the design package.
+Verdict:: *accept.* No blocking Finding. Every acceptance criterion A1 to A7
+holds and was checked against the source and by execution, not only against
+the handoff. Six non-blocking observations are recorded below; none needs an
+action before acceptance, and two of them (O1, O2) carry a recommendation for
+the successor Commission.
+Coordinator evidence:: `lint`, `format-check`, `docs-render` and `test` passed
+(exit 0). Those are the trusted results.
+Agent-side execution in this Hop:: `pytest` 9.2.0 and `ruff` are available, so
+the candidate was exercised, not only read: the two QW5 test files (64 tests),
+`tests/architecture/`, `test_agent_skill_content.py`,
+`test_quickstart_commands.py`, `test_execution_binding_drift_reproduction.py`,
+the documentation tests and the nine-file pinning set named in the slices were
+run, and `ruff check` was run over the four changed Python files. These are
+exploratory results; the trusted `make test` is what establishes the suite.
+Two agent-local environment limitations are recorded in <<environment>> and
+neither is a product defect. Nothing was written outside this one artifact
+path.
+
+=== What the change is
+
+*S1 -- `frontdoor/execution_expectation.py` (new, 272 lines).* A pure core:
+`expectation_path_for`, `expectation_text`, `expectation_from_yaml`, `compare`,
+the two frozen dataclasses `ExecutionExpectation` and `ExecutionDifference`,
+`format_phase_binding`, and the constant `NO_EXPECTATION_STATEMENT`. The
+writer and the comparison share one projection of the resolved envelope,
+`_projected_bindings`, so what is written and what is compared cannot drift
+apart -- the right structural choice, and the reason `access` is stated on both
+sides with the same `wfc:default` fallback the shared renderer uses
+(`plan.py:605`). The module imports `ExecutionEnvelope` and `ConsumerRequest`
+for typing and the closed-schema helpers from `commissioning`, exactly as
+`config.py:38` and `request.py:32` already do; it imports nothing that
+resolves, reads or writes.
+
+*S2 -- `frontdoor/emit_request.py`.* `resolve_output_paths` resolves the
+request destination and the derived sibling and applies `_refuse_destination`
+to both before either is written; `main` writes the request first, then the
+sibling, prints the sibling's path and extends the closing statement. The E1
+sentences are kept verbatim.
+
+=== Acceptance criteria, each reproduced
+
+*A1 -- the one name derivation.* `expectation_path_for` replaces a trailing
+`.yaml`/`.yml` and otherwise appends (`execution_expectation.py:68-75`).
+Checked for `R.yaml`, `R.yml`, `R`, and additionally for the cases the
+criterion does not name but an operator will meet: `q1a.request.yaml`,
+`request.YAML` (case-sensitive, so appended), `request.json` and a
+double-derivation. The derivation is pure -- the parametrized test uses a
+non-existent `/scratch/package` and a second test asserts that neither the
+request's parent nor the derived path is created. S2 calls it
+(`emit_request.py:90`), and `wfc run` is S3, correctly not wired here.
+
+*A2 -- the artifact's bytes.* `expectation_text` sorts keys
+(`yaml.safe_dump(..., sort_keys=True)`) over a document whose two per-phase
+mappings are themselves rebuilt in sorted phase order, and carries no
+timestamp, path or host fact. Byte identity *across processes* is asserted by
+running the real construction in two subprocesses under different
+`PYTHONHASHSEED` values and comparing both with the in-process result -- the
+right instrument for this criterion, since sorted-key dumping is what makes
+`PYTHONHASHSEED` irrelevant and only a cross-process run can show it. "No
+credential" is checked three ways: no date or clock pattern, no `/` outside
+the digest prefix, and neither `$WFC_ANTHROPIC_API_KEY_FILE` nor a key-shaped
+string. Confirmed against the source: `access` is a mode word and
+`max_budget_usd` is the operator's own decimal *text*
+(`api_access.max_budget_usd_value` returns `str`), so no float ever reaches
+the dump and the round trip cannot lose a spelling.
+
+*A3 -- the closed schema.* `expectation_from_yaml` checks `schema_version`
+*before* `_mapping`, so an unknown version is named ahead of the keys of a
+future schema rather than drowned in a forbidden-field list -- a deliberate
+ordering, pinned by its own test, and the parse is through
+`commissioning._yaml_load`, so a duplicate key is refused too. Refusals
+reproduced by name: an unexpected top-level key; `schema_version` `2`, `0`,
+`"1"`, `True`, `1.5` and `None` (the `bool` guard matters, since `True == 1`
+in Python and would otherwise pass); `phase_bindings` as a list, a string, an
+integer, `None` and an empty mapping; a non-mapping binding; an unknown field
+inside a binding; a missing required field; a non-string value; a
+`decided_by` whose phase set or field set does not match `phase_bindings`; and
+a malformed digest. The `decided_by` cross-check is not required by A3 and is
+a genuine strengthening: it makes the diagnostic half of the artifact as
+closed as the gate half.
+
+*A4 -- the comparison.* Reproduced for all five shapes the criterion names.
+A forgotten override yields three differences in `BINDING_FIELDS` order, each
+with phase, field, both values and both deciding layers, and the cap's
+resolved side is `None` with a `None` layer, which is the honest reading of "a
+subscription phase states no cap". A phase on one side only is one difference
+with `field is None` and the present side rendered as one `field=value` line.
+Ordering is phase-then-field. The criterion's negative half -- *no* difference
+when only the deciding layer moved -- is pinned by a test that first asserts
+the two layers really do differ (`cli:--execution-override` against
+`config:phase_execution`) and only then that `compare` returns `()`; without
+that first assertion the test would pass vacuously, and the author wrote it.
+A separate test pins that the envelope digest is not a gate, by moving
+`boundary` and showing the digest moves while the comparison stays empty. That
+is the design's own reasoning (`design.adoc:72-78`) turned into an executable
+assertion.
+
+*A5 -- the pair, with the request's bytes unchanged.*
+`test_emitted_file_matches_the_direct_bp2b_construction_byte_for_byte`
+(`test_frontdoor_emit_request.py:142`) is unmodified and green. A new test
+re-derives the request through `resolve_plan_inputs` from the same argv and
+compares the written file with `inputs.request.raw_text`, and asserts that no
+execution key reached the request's own mapping. The output directory holds
+exactly the pair, the derivation used by the writer is the one the core
+exposes, and under `--allow-inside-repository` `git status
+--porcelain --untracked-files=all` shows exactly `?? request.yaml` and
+`?? request.execution.yaml` with HEAD unmoved. The strongest of the S2 tests
+closes the writer/consumer seam: it parses the *written* file, asserts that
+the digest the command *printed* is the digest it *wrote*, and then resolves
+the envelope independently from the committed config and the same flags and
+asserts `compare(written, resolved) == ()`. That is the property S3 will
+depend on, asserted before S3 exists.
+
+*A6 -- neither file is written when either destination is refused.* One
+resolution step over both destinations, before any write
+(`emit_request.py:82-92`); `main` returns 2 on `OutputPathError` before
+`expectation_text` is even called. Reproduced for an existing sibling (the
+request does not appear and the sibling's bytes are untouched), an existing
+request (no sibling appears), `--force` (both rewritten), and the in-worktree
+refusal (neither path exists and `git status` is byte-identical to before).
+`resolve_output_paths` is additionally tested directly, which is what shows the
+sibling is judged on its own and not merely inherited.
+
+*A7 -- the closing statement.* Verified in the source
+(`emit_request.py:110-128`) and by the rendered text: it names both files on
+their own lines, says what the sibling carries (the five fields by name and the
+envelope digest), says that `wfc run --request` compares the bindings it
+resolves and refuses a difference, says it never reads a binding out of it,
+and says the pair belongs together. The E1 sentences are byte-identical, so
+all five assertions of
+`test_request_states_the_execution_envelope_is_not_carried_and_names_the_flags_to_repeat`
+stand untouched, and the ordering assertion (`execution envelope digest:`
+before `NEXT EXPLICIT ACTION:`) still holds. See O1 on what this statement
+promises before S3 lands.
+
+=== The two maintainer refinements
+
+*Refinement 1 -- an absent expectation is visible.* `NO_EXPECTATION_STATEMENT`
+holds the sentence verbatim, in one constant, on one line. A test pins the
+exact string, that it contains no newline, and that the phrase "not protected
+against drift" occurs exactly once in the module -- so a second, divergent
+wording cannot be introduced without the test noticing. Confirmed by search
+that nothing in `lifecycle.py` or `plan.py` references the module: it is not
+wired into `wfc run`, as the Commission requires.
+
+*Refinement 2 -- an accepted difference replaces no authorization.* The core's
+vocabulary says "difference" and "accepted difference". A test asserts that
+the word "authorized" does not occur in the module source at all and that no
+exported name contains `authoriz`. The decision sentence is recorded in the
+package README's "Decisions of the maintainer", at S1 and at S3 item 4 of the
+slices, and as an invariant of the backlog record. See O3.
+
+=== Compare, never consume (Q2)
+
+The rule is carried in three places that each do different work: the module
+docstring states it and forbids a later change from relaxing it; the backlog
+record's invariant list states it as a product invariant, in the Q2 wording
+the maintainer accepted; and two tests *enforce* it. The first parses the
+module with `ast` and asserts that `resolve_execution` is not imported, that
+no I/O or process module is imported, and that no filesystem call name is
+invoked anywhere in it. The second asserts that `compare` leaves the resolved
+envelope's text, digest and sources untouched. An AST assertion of this kind
+is coarse, but here it is the right instrument: the invariant is "this module
+never grows an input path", which is a property of the file, not of one
+execution, and the alternative -- a package-boundary rule -- would be a larger
+mechanism for one module. I checked the claim independently by reading the
+import list and every call site, and it holds.
+
+=== Scope, authority and the pinned surface
+
+Every changed path lies inside the granted scope. I repeated the pre-scan
+independently, searching `tests/`, `docs/`, `examples/`, `scripts/`,
+`governance/` and the packaged skill for `resolve_output_path`,
+`render_request_summary`, `expectation_path_for`, `execution.yaml`,
+`NO_EXPECTATION_STATEMENT` and `execution_expectation`. The result matches the
+handoff: no test outside the two QW5 test files inspects a `wfc request`
+output directory or its closing statement; `test_quickstart_commands.py` reads
+only fenced `[source,shell]` blocks and checks flag *names* against the real
+parsers, and no flag was added or renamed; the release tooling
+(`scripts/wfc_release_q1.py:1088`) emits into `workspace/requests/`, which is
+outside the greeter checkout whose cleanliness it asserts, and neither of its
+two `os.listdir` checks concerns that directory.
+
+No assertion was weakened or deleted. The one sanctioned change is the
+renamed `test_writes_nothing_but_the_emitted_request_and_its_execution_expectation`
+(`test_frontdoor_emit_request.py:274`): its HEAD, repository-tree and
+output-file assertions are unchanged, and only the directory listing now
+expects the pair -- the expectation whose subject Q1 changes. The rename is
+required, since the old name asserted "the one output file". The packaged
+skill is line-exact at its pinned ceiling (296 lines,
+`REFERENCE_LINE_LIMITS["commission.md"]`) and word-neutral at 2,741 words,
+the same figure E1's review measured, so every named word allowance in
+`test_agent_skill_content.py` stands untouched; the test file passes.
+
+Nothing touches `frontdoor/request.py`, `frontdoor/config.py`,
+`resolve_execution`, the envelope text or its digest, `lifecycle.py`,
+`plan.py`, the archive allow-list, `.wfc/config.yaml` or any governance input.
+The three `xfail(strict=True)` cases of the reproduction remain `xfail`, which
+is correct: A11 belongs to S3.
+
+=== Simplicity and maintainability
+
+The candidate is proportionate. Two small observations, neither blocking.
+`resolve_output_path` is now called from exactly one place,
+`resolve_output_paths`, and from no test; keeping both is a thin layer, but the
+split is what lets `_refuse_destination` be applied to each destination by the
+same rule, and the one-line wrapper is cheaper than a reader wondering whether
+the two destinations are refused alike. `ExecutionDifference.key` has no
+caller outside the tests yet; it exists for S3's per-field
+`--accept-execution-change broad_review.access` form (Q4) and is three lines,
+which is a defensible forward placement rather than speculative machinery. The
+`"unknown"` layer fallback in `_projected_bindings` is unreachable for an
+envelope produced by `resolve_execution` -- `adapter`, `model` and `reasoning`
+always come from a layer and `max_budget_usd` exists only when a layer set it
+-- but it mirrors the shared renderer's own fallback and keeps the two
+projections saying the same thing, so it should stay.
+
+=== Non-blocking observations
+
+*O1 -- the statement is ahead of the behaviour until S3 lands, and the
+candidate says so.* A7 requires the printed statement to say that `wfc run`
+compares the bindings and refuses a difference. Until S3 exists no launch does
+either, so for the length of one Commission the command promises a safeguard
+that is not yet there, and repeating every execution flag remains the only
+protection. This is the Commission's own instruction followed exactly, not a
+defect, and the candidate is honest about it in the three places that matter:
+the release-notes entry is titled "slices S1 and S2 of QW5 only; not integrated
+in `main`; not released" and states in its own paragraph that `wfc run` does
+not read the expectation, that the printed statement describes the comparison
+S3 delivers, and that the two slices are not to be released apart; the package
+README's implementation-status section says S2 must not be released without
+S3; and the slices' "Order" section already said it. *Recommendation: keep
+S2 unreleased until S3 is accepted*, which is what the record now says in three
+places.
+
+*O2 -- one operator passage outside this Work Item's scope became incomplete.*
+`docs/operator_manual/ch02_commissioning/02_authoring.adoc:134-147` tells the
+operator to emit with `wfc request` and then shows a shell block that stages
+only the request:
+`git add governance/work-items/$COMMISSION-request.yaml`. Under this
+convention the request is written inside the worktree with
+`--allow-inside-repository`, so the sibling would stay untracked and dirty
+exactly the clean tree `wfc run` requires. The in-scope passage,
+`ch03_running/01_preparation.adoc:486-492`, is correct -- it now says to commit
+both -- and `ch09` and the skill both name the pair, so the product
+documentation is not wrong anywhere it was authorized to change; this one
+chapter is simply behind. It was correctly not edited: the Commission limits
+the documentation to the files the E1 correction touched, and this is not one
+of them, nor does it reproduce any string this change alters, so the pre-scan
+rule did not trigger either. *Recommendation: add
+`ch02_commissioning/02_authoring.adoc` to S4's file list* -- the current list
+(link:qw5-handover-design/implementation-slices.adoc#s4[S4]) names
+`ch08_examples/02_command_flow.adoc:40-46` but not this one, and S4 must not
+lag S3.
+
+*O3 -- the refinements are recorded in the package README and the slices, not
+in `design.adoc`.* The Commission asks for refinement 2 in "the design record
+and the README of the package". `design.adoc` is unchanged; it is a
+point-in-time analysis with a pinned base commit, and the package README is
+the document that declares itself the carrier of the decision
+("`Owns:: ... the alternatives and the decision`"). The refinement therefore
+sits in the README's "Decisions of the maintainer", at S1 and S3 of the
+slices, and in the backlog invariants, and the README states that a refinement
+governs where it differs from `design.adoc` or the slices. Checked what
+`design.adoc` would now contradict: only `:148` ("no new output line" for the
+absent case), which the README names explicitly as replaced. Its
+`--accept-execution-change` paragraph (`:161-165`) says "states that the
+difference is intended ... announced and journalled" and never says
+"authorized", so refinement 2 sharpens it rather than contradicting it. This
+is an adequate record; noting it so the next upkeep of the package can fold
+the two refinements into `design.adoc` itself if the maintainer prefers the
+narrative in one place.
+
+*O4 -- the artifact carries a two-line comment header the design sample does
+not show.* `_HEADER` states what the file is and that `wfc run` never reads a
+binding out of it. YAML ignores it, the parser tolerates it, and it is the
+first thing an operator diffing the file sees, which is worth two lines. It
+does mean the written bytes are the design's sample *plus* a header; no test
+or document pins the sample as exact bytes, so nothing is inconsistent.
+
+*O5 -- the degraded second-write message recommends `--force`, which would not
+always help.* When the sibling's path is occupied by a *directory*, as the
+test arranges, re-running with `--force` passes the existence rule and fails
+the write again. The sentence is accurate for the ordinary cause (a leftover
+file, a transient failure) and the operator is told precisely what was and was
+not written, so the guidance is sound in the common case and merely
+unhelpful in the uncommon one. Not worth a code change on its own; worth
+remembering if S3 touches this path.
+
+*O6 -- the new test file is long but earns it.* 609 lines for 64 tests, with
+every test named for the criterion it discharges and a real `git` consumer
+repository built per test. The cost is test runtime, not product complexity,
+and the cross-process and seam tests could not be written more cheaply. No
+reduction is recommended.
+
+[[environment]]
+=== Agent-local environment limitations
+
+Neither is a product defect and neither affects the verdict.
+
+. *`.git` is not readable in this session.* The worktree's `.git` entry is
+  masked to a character device by the sandbox, so no `git` inspection of the
+  candidate was possible and the commit range above is taken from the Hop's
+  projected facts rather than re-derived. For the same reason
+  `tests/architecture/test_offline_distribution.py::test_clean_isolated_distribution_and_wheel_install`
+  fails locally with `git archive HEAD` exit 128. The trusted `test` ran where
+  Git is readable and passed.
+. *Four `test_api_access.py` cases fail locally on a path collision.*
+  `test_the_view_refuses_a_key_file_overlapping_another_mount_by_name` expects
+  "provider authentication path overlaps ..." and gets "provider channel
+  destination overlaps another mount: /tmp/s/pytest/...". The cause is this
+  session's sandboxed `TMPDIR` layout, under which the test's channel directory
+  already overlaps another mount before the case's own overlap is reached.
+  Nothing in the candidate touches `api_access.py` or the boundary view, and
+  the trusted `test` passed.
+
+Everything else that was run passed: the two QW5 test files (64 tests), all of
+`tests/architecture/` except the Git-dependent case above,
+`test_agent_skill_content.py`, `test_quickstart_commands.py`,
+`test_execution_binding_drift_reproduction.py` (three `xfail` as expected),
+`test_wfc_doc_catalog.py`, `test_wfc_docs_render.py` and eight of the nine
+pinning-set files; `ruff check` reported no finding on the four changed Python
+files.
