@@ -1,0 +1,28 @@
+# Documentation: ADR for persistent hops, and correction of the stale boundary statements
+
+Two documentation changes, no code.
+
+## Task
+1. *ADR: persistent Hops are not pursued for now.* Add `docs/technical_model/ch04_target_and_alternatives/04_adr_persistent_hops_not_pursued.adoc` in the style of `03_adr_closed_versioned_workflow_programs.adoc` (anchor, short decision box, Decided / Inputs / Verified-against fields, Decision, Alternatives considered, Consequences, What stays open) and include it in `_chapter.adoc`. Content, from the accepted analysis package `docs/warm_storage/post-beta-planning/persistent-hops-architecture/` (read README.adoc, architecture-and-recommendation.adoc, measurements.adoc, provider-capability-and-integrity.adoc, qualification-and-slices.adoc and the two review artifacts): decided 2026-12-23 by the maintainer after discussing the analysis, which was accepted; the persistent-Hop feature (including the recommended A1 variants) is NOT pursued for now; the analysis is kept as landed, non-authorizing input; what the analysis recommended instead (the cheaper answer to the motivation: dispatch admission and pacing, controlled pause, provider-limit detection) is carried by the records `docs/backlog/FTR-WFC-CONTROLLED-PAUSE-BETWEEN-HOPS.adoc`, `FTR-WFC-DETERMINISTIC-PACING.adoc`, `FTR-WFC-PROVIDER-LIMIT-DETECTION.adoc` and the package `docs/warm_storage/post-beta-planning/pause-pacing-limits/` (link, do not summarize at length); a re-opening needs a new maintainer decision and the measurement basis of the package. Do not invent measurements; cite the package.
+2. *Correct the stale boundary statements* so they match the facts now in force: `wfc init` writes `bubblewrap` by default (`direct` only if chosen); a Config without the key still means `direct` and the plan shows that choice visibly; WFC's own self-development now runs under `boundary: bubblewrap` (explicit in `.wfc/config.yaml`, with the self-development `development_environment` adopted, so pytest and ruff run inside agent Hops); a dedicated VM does not replace the project-specific isolation. Fix exactly: `docs/operator_manual/ch01_orientation/02_boundaries.adoc` (the paragraph around line 119 stating WFC's own self-development runs under `direct`, and anything else on the page that says so), `docs/operator_manual/ch10_level1_orchestration/01_operating_pattern.adoc` (around line 194, "the default is `direct`"), `docs/operator_manual/ch07_diagnostics/02_failure_modes.adoc` (around line 595, "the default `boundary: direct`"), `docs/operator_manual/ch03_running/03_development_execution.adoc` (around line 130, the dedicated VM as "a legitimate model" under `direct`), and `docs/operator_manual/ch03_running/01_preparation.adoc` where it says the self-development declaration is "not in `.wfc/config.yaml`" or that self-development uses `boundary: direct`. Change only what is stale; keep each page's structure and tone; add no new claims.
+
+## Scope widening already decided (after a first scope stop)
+The pre-scan of the predecessor Commission found more stale statements; they are now in scope, and ONLY these lines: `docs/release_notes/release_notes.adoc` lines about 755-762 (the b4-boundary-setting note saying WFC's own config states no `boundary` key and still runs `direct`) and about 781-783 (the b4-not-included note saying the self-development declaration is not carried): rewrite them to the facts now in force, as a dated addition, without touching other release-note sections or the older dated section near line 1457; `docs/presentations/wfc-introduction/wfc-introduction.adoc:336` (speaker note "Der Default ist `direct`": the initializer default is now `bubblewrap`; keep the German); `docs/functional_model/ch01_purpose_and_goals/02_vision_and_goals.adoc:91`, `docs/technical_model/ch02_current_mechanics/04_persistence_adapters.adoc:833` and `docs/architecture.md:88` (wording that calls the boundary opt-in/off by default: minimal factual correction only). The failure-modes sentence is now near line 627. Everything else the predecessor listed as not stale or historical stays untouched, and `docs/developer_guide/ch01_development.adoc` stays excluded.
+
+## Pre-scan (mandatory)
+First search `docs/`, `README.md`, `tests/` and `src/workflow_coordinator/agent_skill/` for every other statement that says WFC's self-development runs under `direct`, or that a missing key/the default is `direct` in a way that is now wrong, and for every test pinning the text you change. If any lies outside the scope below, do NOT edit anything: escalate at once with kind `scope`, listing all with line numbers in ONE message, with NO CommitIntent and no file change. Known and deliberately NOT in this scope: `docs/developer_guide/ch01_development.adoc` (another Commission edits it; mention what is stale there in your handoff instead).
+
+## Rules
+Commit only through the CommitIntent mechanism; no Git write commands; never change directory in a Bash call; leave no untracked or ignored file. Trusted evidence is what the Coordinator runs. Do not weaken or delete any assertion.
+
+## Acceptance
+
+The ADR exists, is included, and cites its inputs; every listed stale statement now matches the facts; no other statement changed; trusted evidence passes.
+
+## Withheld authority
+
+No push, tag, release, publication, configuration change, Runtime promotion, skill installation, integration into main, or authorization of another Work Item.
+
+## Default escalation
+
+Record an uncertainty in the handoff with a recommendation and continue; stop only if the Work Item cannot be completed inside scope and say precisely why. A durable review artifact is always written, also when escalating.
