@@ -75,12 +75,15 @@ from .model import (
     DurableArtifact,
     ExecutionBinding,
     McpServiceDeclaration,
+    RequiredInput,
+    RequiredInputRefusal,
     RunExecutionConfiguration,
     RunStatus,
     ReviewAuthority,
     ExecutionEvidenceDocument,
     SuccessorProvenance,
     WorkflowRole,
+    check_required_inputs,
     is_closed_terminal_worker_shape,
     new_run,
 )
@@ -1081,6 +1084,30 @@ _RETRIEVAL_SIDECAR_ENVIRONMENT: Mapping[str, str] = {
 class RetrievalSetupError(ExecutionNotStartedError, RuntimeError):
     """The retrieval capability of an active phase could not be provided; no
     provider process was started (CS-MD-11)."""
+
+
+def required_inputs_refusal(
+    repository: Path, required_by_phase: Mapping[str, Sequence[RequiredInput]],
+) -> str | None:
+    """QW1 E1: the named refusal (``required_input_absent``, naming the path
+    and the phase) of the first phase, in phase-name order, one of whose
+    required inputs is absent, is not a regular file or a real directory, or
+    reaches outside the checkout; ``None`` when every one is readable there.
+    Reads the checkout with ``lstat`` only and writes nothing; Git tracking
+    is not asked, so an ignored in-checkout path passes. The one judgement
+    ``wfc run``'s authorization and every dispatch share, so neither can
+    drift from the other."""
+    for phase in sorted(required_by_phase):
+        inputs = tuple(required_by_phase[phase])
+        if not inputs:
+            continue
+        try:
+            check_required_inputs(
+                phase, inputs,
+                path_facts=execution_launcher.view_path_facts(repository, [item.path for item in inputs]))
+        except RequiredInputRefusal as error:
+            return f"required_inputs refused: {error}"
+    return None
 
 
 def served_roots(view: ContextView) -> tuple[retrieval.ServedRoot, ...]:
@@ -3464,6 +3491,14 @@ def run_serial_hops(
             raise OperatorPreflightError(
                 f"no admitted persona for workflow role: {workflow_role.value}"
             ) from error
+        # QW1 E1: the pinned profile's required inputs of this phase, judged
+        # against the checkout as it is now, before anything is created or
+        # charged; an input an earlier Hop removed refuses here although it
+        # was present at authorization. Nothing is read without the key.
+        refusal = required_inputs_refusal(
+            repository, {phase_key: profile.phases[phase_key].required_inputs})
+        if refusal is not None:
+            raise OperatorPreflightError(refusal)
         phase_artifacts = (
             durable_artifacts
             if run.hop_used == 0 and durable_artifacts

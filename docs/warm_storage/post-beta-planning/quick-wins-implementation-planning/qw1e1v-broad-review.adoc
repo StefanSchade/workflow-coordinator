@@ -1,0 +1,354 @@
+= QW1 E1 (`WI-QW1-E1V-001`): broad review
+:toc:
+:toclevels: 2
+
+This record belongs to `WI-QW1-E1V-001`, the closing independent verification of
+element E1 of link:qw1-resource-preflight.adoc[QW1] -- the optional Consumer
+Request key `required_inputs` -- and to the package in this directory. It
+reviews the *whole* preserved E1 candidate (the implementation of
+`wfc-qw1e1-001` and `wfc-qw1e1b-001`, merged into this checkout) together with
+this Commission's verification Hop and its one source correction, not only the
+last change. Independent review passes are added newest first and carry their
+own verdict. The review is informative; the Findings it opens are
+authoritative, acceptance and closure are the maintainer's. E2 (the effective
+read view) and E3 (refusing an inert `git_read`) are not part of this
+Commission, so acceptance criteria 5 and 6 are out of scope. The earlier review
+artifacts (link:qw1e1b-broad-review.adoc[broad],
+link:qw1e1b-focused-review.adoc[focused]) were read as history and not relied
+on; nothing below rests on an earlier review's conclusion.
+
+[[pass-qw1e1v-001-h002]]
+== Pass 1 (`wfc-qw1e1v-001` H002, `broad_review`): *accept*, no Finding
+
+WorkItem:: `WI-QW1-E1V-001`, Run `RUN-89bdab770f4644a6a65e99d05e77de4f`, Hop
+`H002` (`broad_review`, independent reviewer). Base head `005d602d`; the
+reviewed range includes the whole preserved candidate, not just `H001`
+(`9fc58d96..005d602d`: `ch02_commissioning/02_authoring.adoc`,
+`ch07_diagnostics/02_failure_modes.adoc`, `serialization.py`,
+`tests/unit/test_required_inputs.py`, `qw1e1v-verification.adoc`).
+Verdict:: *accept.* Acceptance criteria 1-4 and 7 and every binding design
+point of the QW1 record hold, each established by code I read and by a test I
+ran in this checkout. No blocking issue; no Finding opened, none resolved
+(this Run carries no authoritative Finding). Four non-blocking observations
+below.
+Trusted evidence:: Coordinator-owned and reported `pass` for this head:
+`lint`, `format-check`, `docs-render`, `test`. Everything in the
+<<exploratory,exploratory>> section is my own and is not trusted evidence.
+
+=== Criterion by criterion
+
+Code references are `file:line` at this head. Every row was re-derived here:
+"read" names the source I read, "ran" the test module I executed myself (see
+<<exploratory>> for how, and for what the local environment could not run).
+
+[cols="3,4,4,2",options="header"]
+|===
+|Criterion or design point |Code |Test |Result
+
+|*1* An absent path is refused `refused_prelaunch` by name, before any
+Commission write and before any provider process; the refusal names the path
+and the phase.
+|`frontdoor/lifecycle.py:747-750` gates on `request_1.required_inputs` and
+raises `classification="refused_prelaunch"`. I read the ordering off the same
+function: the refusal precedes `inputs.confirm` (`:758`), `try_acquire_lock`
+(`:776`), the first `_fsync_write_text` into `commission/` (`:784`) and the
+`authorized` journal record (`:790`). `_refuse_absent_required_inputs`
+(`:875-891`) repeats it from `_do_prelaunch` (`:1033`) off the pinned
+`request.yaml`. One judgement, `operator.required_inputs_refusal:1089`, over
+`model.check_required_inputs:568`; the message (`model.py:565`) carries name,
+path and phase.
+|Ran `tests/integration/test_required_inputs_prelaunch.py`
+(`..._before_any_commit_or_provider` asserts no `confirm` call, no state home,
+unchanged HEAD, a clean worktree including untracked files, no `.wfc/governance`
+and an engine-marker file that the fake engine command would have written had it
+started; `..._refused_again_at_prelaunch`) and
+`tests/unit/test_required_inputs.py`
+(`test_an_absent_path_is_refused_naming_the_path_and_the_phase` pins the
+verbatim message).
+|holds
+
+|*1* (design) re-checked before each dispatch.
+|`operator.py:3494-3501`, inside `run_serial_hops`' `while run.status is
+RunStatus.READY` loop (`:3464`), after the persona lookup and before
+`phase_artifacts`, the provider channel and the boundary; it reads the pinned
+`profile.phases[phase_key].required_inputs`, so it is per dispatch, not per Run.
+|Ran the four dispatch-frame tests, including
+`test_a_present_required_input_does_not_change_the_dispatch` (with and without
+the key both proceed to the next refusal, the missing `bwrap`) and
+`test_a_direct_run_re_checks_too_and_so_does_an_injected_adapter` (an injected
+adapter that raises on any attribute access is never touched).
+|holds
+
+|*2* The same Request with the path present authorizes and launches with an
+envelope byte-identical to one without the key.
+|The key is written only under a non-empty per-phase value
+(`commissioning.py:574-575`) and parsed only when present
+(`serialization.py:1127-1133`); `WorkflowPhase.required_inputs` defaults to `()`
+(`model.py:765`). No Run field carries it: I searched `src/` and found
+`required_inputs` in exactly six modules (`frontdoor/request.py`,
+`serialization.py`, `commissioning.py`, `model.py`, `frontdoor/lifecycle.py`,
+`operator.py`) and in no Run serializer, `prompt.py`, `persistence.py`,
+`frontdoor/plan.py`, `execution_launcher.py`, `execution_boundary.py` or
+adapter. There is no profile serializer, so no round-trip can drop it.
+|Ran `test_the_key_changes_only_the_profile_the_request_and_their_digests` (the
+changed text set is exactly `{profile, manifest}`, the per-phase profile diff is
+exactly the added key, the manifest diff exactly `{request, digests}`, and the
+resolved envelope is equal in text *and* digest) and the integration test
+`..._launches_with_the_envelope_it_has_without_the_key`, which compares the
+pinned `commission/envelope.yaml` of a real lifecycle against the plain
+Request's envelope.
+|holds
+
+|*3* A Git-ignored but present in-checkout path is accepted; one outside the
+checkout is refused by name.
+|Presence comes only from `execution_launcher.view_path_facts:441-479`, an
+`lstat` walk; neither it nor `model.check_required_inputs` consults Git. Outside
+the checkout is refused twice over: literally at parse time
+(`serialization.py:588-594`, named `REQUIRED_INPUT_ABSENT`, "outside the
+checkout"), and through a symlink at check time
+(`view_path_facts:464-466` -> `model.py:588-591`). A parse-time
+`CommissionError` from `wfc run` is classified `refused_prelaunch` by the CLI's
+default (`frontdoor/lifecycle.py:3348-3349`), which I read to confirm the
+documented classification.
+|Ran `test_a_git_ignored_path_inside_the_checkout_is_accepted` (asserts `git
+check-ignore` first, then reaches `awaiting_human`),
+`test_a_git_ignored_in_checkout_path_is_accepted`, the two outside-the-checkout
+tests (`/etc/passwd`, `/etc/hostname`, `../sibling/file`,
+`docs/../../elsewhere`, `/`) and the three symlink tests, including a symlink
+that stays inside the checkout.
+|holds
+
+|*4* A `required_inputs` phase that is not an executing phase is refused at plan
+time.
+|`commissioning._required_inputs_by_phase:406-441` is called from
+`compile_commission` (`:557-560`) with `tuple(profile_phases)`, the same value
+`_context_view_by_phase` (`:550`) and `_required_service_availability_by_phase`
+(`:553`) receive, and raises the same message shape, naming the offending phases
+and the executing set.
+|Ran
+`test_a_phase_that_is_not_an_executing_phase_of_the_program_is_refused_at_plan_time`
+(simple@v1 and robust@v1) and the lifecycle-level
+`test_a_phase_that_is_not_an_executing_phase_is_refused_at_plan_time` (nothing
+confirmed, journaled or committed).
+|holds
+
+|*7* No existing refusal, grant, `allowRead` entry or boundary behaviour
+changes; the launch golden baseline and the product invariants pass unchanged.
+|The six modules above are the only ones naming the key; no launcher, boundary
+or adapter branch reads it, and `RequiredInput` (`model.py:542-555`) has no
+grant field of any kind.
+|Ran `tests/architecture/test_product_invariants.py` (5/5 pass) and
+`tests/unit/test_agent_skill_content.py` (114/114 pass). Of
+`tests/unit/test_launch_golden_baseline.py` 37 of 63 pass here and 26 fail, each
+one on `bwrap is missing or not executable` -- an absent binary in this sandbox,
+not a product fact (see <<exploratory>>); the Coordinator's `test` covers them.
+Also ran `test_an_unknown_key_cannot_carry_a_grant_the_grammar_has_no_such_key`
+(`writable`, `state`, `grant`, `scope`, `root`, `readable` each refused by
+name).
+|holds
+
+|*Binding* at most 16 entries `{path, phases?, reason?}`; literal, normalized,
+repository-relative paths.
+|`serialization.REQUIRED_INPUTS_LIMITS:541-551` (16 entries, 200 reason
+characters), `required_input_path_shape:554-569`,
+`required_input_entry_from_data:572-616`; the Request list parser
+`frontdoor/request.py:304-323` with the key admitted as optional at `:337`; the
+compiled phase is re-parsed strictly by `serialization._required_inputs:619-635`
+(no `phases`, at most 16, no repeated path).
+|Ran `test_sixteen_entries_are_admitted_and_seventeen_are_not`,
+`test_every_malformed_entry_is_a_named_refusal` (22 cases) and
+`test_a_compiled_profile_entry_is_re_parsed_strictly`.
+|holds
+
+|*Binding* a Commission may require within an existing authorization and may
+never create or widen one.
+|The entry type has no grant field; the compiled value reaches exactly one
+consumer, an `lstat` walk that returns a fact and raises; the Consumer Config
+still authorizes and the Request only requires, as for
+`required_service_availability`.
+|Ran `test_the_key_changes_only_the_profile_the_request_and_their_digests` and
+the unknown-key test above.
+|holds
+
+|*Binding* omit-when-absent: Requests that do not use the key keep
+byte-identical envelopes, manifests and Run serialization.
+|As criterion 2. The Run never carries the key, so Run serialization is not
+merely byte-identical but untouched.
+|Ran `test_a_request_without_the_key_compiles_a_profile_without_it`,
+`test_a_request_without_the_key_is_not_judged_at_all` (a full lifecycle; the
+profile text does not contain the key) and
+`test_the_shared_judgement_is_none_without_inputs_and_reads_nothing` (a
+non-existent repository path is never touched without the key).
+|holds, with the reservation in <<observations>> 1
+
+|*Binding* effective-read-view rendering (E2): a path shown with its presence
+only if minimal and additive; otherwise `plan.py` stays out and the handoff says
+so.
+|`plan.py` is out: it does not name the key. I checked the justification rather
+than taking it over -- `render_effective_read_view_lines` (`plan.py:749-808`) is
+documented and pinned to read *nothing* from the file system and to give a phase
+with no declared mechanism exactly three lines, so a presence line would add a
+checkout read to a pure renderer and change that count. Not minimal, not
+additive.
+|`tests/unit/test_effective_read_view_rendering.py` pins the existing renderer
+and passes unchanged (ran).
+|*correctly out,* and stated in `ch02`, `ch03`, the technical model, the FTR
+("Not done, and open") and the release notes
+
+|*Documentation and skill.* `ch02_commissioning/02_authoring.adoc:329-378`,
+`ch03_running/01_preparation.adoc:1176-1186` and `:1218-1222`,
+`ch07_diagnostics/02_failure_modes.adoc:765-805`,
+`technical_model/ch02.../01_programs_and_commissions.adoc:79-101`,
+`FTR-WFC-CROSS-REPOSITORY-READ-ACCESS.adoc`, `_open.adoc:1025-1033`,
+`release_notes.adoc:833-835`, `agent_skill/.../stops-and-evidence.md:75`.
+|I checked each claim against the code: the grammar and both bounds, "requires
+and never grants", the three check points, the symlink rule, that Git status is
+not asked, parse-time versus plan-time refusal, and that `wfc plan` does not
+judge presence. All true. The skill names the refusal once, in the
+`refused_prelaunch` row.
+|Ran `tests/unit/test_wfc_docs_render.py` and
+`tests/architecture/test_manual_standalone_links.py` (7/7 pass; the verification
+artifact names the second module without its directory), and
+`tests/unit/test_agent_skill_content.py` (pass). The reference measures 251
+lines against `REFERENCE_LINE_LIMITS["stops-and-evidence.md"] == 251`
+(`wc -l`: 251), and the word-budget tests pass, so the budget is met and not
+merely unmeasured.
+|holds
+|===
+
+=== This Commission's correction, checked independently
+
+`H001` tightened `serialization.required_input_path_shape` so that a path
+containing NUL or a lone surrogate is refused by the existing shape message
+instead of escaping as an uncaught `ValueError`. I verified the premise and the
+fix separately rather than accepting the record:
+
+* *The premise is real.* `a1_path_shape` (`serialization.py:412-427`) tests for
+  whitespace, pattern characters and separators and therefore accepts both. A
+  double-quoted YAML scalar carries them, and `wfc run` catches only
+  `LifecycleError`, `CommissionError`, `GitPreflightError`, `JournalError` and
+  `OSError` (`frontdoor/lifecycle.py:3348`) -- `os.lstat`'s `ValueError` for an
+  embedded NUL and the `UnicodeEncodeError` of the plan-time
+  `path.encode("utf-8")` sort key (`commissioning.py:434`,
+  `model.py:581`) are none of them.
+* *The fix holds.* I called the predicate directly:
+  `required_input_path_shape` is `False` for `'docs/a\x00b'` and
+  `'docs/a\ud800b'` and `True` for `'docs/ok.adoc'` and `'docs/ä.adoc'`, while
+  `context_view_path_shape` is unchanged (`True` for the first two). Both the
+  Request parser and the compiled-profile re-parse call it, and
+  `RequiredInput` is constructed in exactly one place
+  (`serialization.py:616`), so no path can reach `check_required_inputs`
+  without passing it.
+* *Nothing was weakened.* I read both test modules in full. The two added
+  `REQUEST_REFUSALS` cases (`test_required_inputs.py:162-163`) are additive; no
+  assertion was loosened, no test skipped (`mkfifo` is the only `skipif`, and it
+  is platform capability, not this change), and the parametrization still covers
+  22 cases. The two doc sentences extended (`ch02` path grammar, the `ch07`
+  malformed-entry row) are the texts the change necessarily alters, and no test
+  reads either as an exact string.
+
+=== The `H001` verification artifact
+
+link:qw1e1v-verification.adoc[`qw1e1v-verification.adoc`] is the Commission's
+required deliverable and is accurate. I spot-checked every `file:line` it cites
+(about twenty) and found no wrong reference, and its limits section states
+honestly that the Hop ran nothing and that the correction was unexecuted when it
+was written. Three of those limits no longer stand: this Hop ran the tests, the
+golden baseline and the architecture tests, and measured the skill budget, and
+the Coordinator's `test` has since passed on this head, so the correction and
+the two new cases are executed. The artifact's claim about E2's integration
+status in `main` remains unresolved (<<observations>> 4).
+
+[[exploratory]]
+=== Exploratory evidence (mine, not trusted)
+
+Run with `PYTHONDONTWRITEBYTECODE=1` and `-p no:cacheprovider` from the scratch
+venv, without a working Git (this checkout's `.git` is masked, so no diff or log
+was possible and "what changed" rests on the Coordinator's projected path list
+and on reading).
+
+* `tests/unit/test_required_inputs.py` 53/53 and
+  `tests/integration/test_required_inputs_prelaunch.py` 9/9 *pass*.
+* `tests/architecture/test_product_invariants.py` 5/5,
+  `tests/unit/test_agent_skill_content.py` 114/114,
+  `tests/unit/test_wfc_docs_render.py`,
+  `tests/architecture/test_manual_standalone_links.py`,
+  `test_consumer_compiler.py`, `test_frontdoor_init_plan.py`,
+  `test_frontdoor_emit_request.py`, `test_serialization.py`,
+  `test_mcp_service_declaration.py`, `test_effective_read_view_rendering.py`,
+  `test_context_view_dispatch_frame.py` *pass*.
+* `ruff check src tests`: all checks passed. `asciidoctor --failure-level=WARN`
+  renders this artifact clean.
+* *Agent-local environment failures only, none touching `required_inputs`:* 43
+  in all, in two classes. (a) *No `bwrap` in this sandbox:* 26 of 63 in
+  `test_launch_golden_baseline.py`, each on `bwrap is missing or not
+  executable`. (b) *`TMPDIR` under `/tmp`, which the boundary itself binds as a
+  scratch mount,* so every fixture repository overlaps it: 2 in
+  `test_context_view.py`, 7 in `test_execution_launcher.py`, 2 in
+  `test_execution_boundary_dispatch_preflight.py`, 1 in
+  `tests/integration/test_context_view_dispatch.py` (`overlapping destinations`,
+  `creation grant overlaps another mount`, `provider executable destination
+  overlaps another mount`, one `Read-only file system` on a `/tmp` symlink).
+  Plus 5 in `test_lifecycle_controller.py`, all `RuntimeError: the installed
+  'wfc' console script could not be located` (the venv is an editable install
+  without entry points). All are limitations of this sandbox, not product
+  facts, and the Coordinator's `test` passed on the same head.
+
+*Scratch left behind.* My test runs created the Git-ignored temp generation
+`tmp/pytest/pytest-of-stefan/pytest-1` (the same shape the Coordinator's own
+`test` run left as `pytest-0`), repointed `pytest-current` at it and rewrote
+`.pytest_cache/v/cache/nodeids`. Both roots are in `.gitignore`, outside this
+Hop's grant root, and invisible to `git status`. I tried to remove the
+generation and could not: the sandbox refuses writes under the nested fixture's
+`.git` ("Read-only file system"), and removing the rest would leave a dangling
+symlink and a partial tree. Nothing was removed, so the state is the one the
+runs produced. Reported rather than hidden.
+
+[[observations]]
+=== Non-blocking observations
+
+. *"Byte-identical" is established as a with/without comparison, not against a
+  pre-feature golden.* `test_the_key_changes_only_the_profile_the_request_and_their_digests`
+  compares two compilations in the same build, and the structural argument (the
+  key is written only under a non-empty value and parsed only when present) is
+  sound and tested from both sides. What no test pins is the compiled manifest
+  against bytes frozen before E1 existed; there is no commission-manifest
+  golden, and with no usable Git here I could not produce those bytes. I regard
+  the criterion as met -- a key absent from the text cannot move it -- and
+  record the shape of the evidence so nobody later reads more into it.
+. *`context_view` keeps the gap the correction closes for `required_inputs`.* I
+  confirmed it directly: `context_view_path_shape('docs/a\x00b')` is `True`, and
+  `view_path_facts` catches only `FileNotFoundError` and `OSError`, so a
+  `context_view` path with NUL or a lone surrogate still reaches `os.lstat` and
+  leaves `wfc run` as a traceback rather than a named refusal. This is
+  pre-existing, is not touched by this candidate, and cannot be fixed inside this
+  Commission's scope (`execution_launcher.py` is not granted, and
+  `context_view_path_shape` is shared). The genuinely simpler end state is one
+  tightening of `a1_path_shape`, or one `except ValueError` in `view_path_facts`,
+  for all callers at once -- a follow-up with its own tests, not a reason to
+  block E1. Until then `required_input_path_shape` is a deliberate, documented
+  divergence from the predicate it otherwise reuses; its docstring says why, so
+  the cost is one comment to keep honest.
+. *Three check points for one pure judgement.* Authorization, pre-launch and
+  dispatch all call `required_inputs_refusal`, which is pure and `lstat`-only,
+  so they cannot drift. Two are required by the design point; the pre-launch one
+  covers a lifecycle resumed after authorization and is tested. That is the
+  right number, and it is the maximum: a fourth would be mechanism without a
+  case. `_refuse_absent_required_inputs` re-parses the pinned `request.yaml`
+  only to return early, which `compiled_required_inputs` would also do (it
+  yields `{}`, and the shared judgement then reads nothing); the extra parse buys
+  skipping a commission compile when the key is unused and costs one file read.
+  Fine as it is.
+. *E2's integration status in `main` is still unsettled.* The E2 renderer and
+  its test exist in this checkout while
+  `FTR-WFC-CROSS-REPOSITORY-READ-ACCESS.adoc:4` and `release_notes.adoc:828`
+  still read "not integrated in `main`". `H001` left both as found, correctly:
+  integration status is the maintainer's to record and no agent here can observe
+  `main`. It is not an E1 defect; I note it so it is not lost at acceptance.
+
+=== Findings
+
+None. This Run carries no authoritative Finding; this pass opens none and
+disposes of none. The historical labels in
+link:qw1e1b-broad-review.adoc[the earlier broad review] are provenance, not
+current-Run Finding state.

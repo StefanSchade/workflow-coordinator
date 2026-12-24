@@ -38,7 +38,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from ..commissioning import CommissionError, _path, compile_commission
+from ..commissioning import CommissionError, _path, compile_commission, compiled_required_inputs
 from ..evidence import (
     UNTRUSTED_DIAGNOSTIC_CAPTURE_LIMIT_BYTES,
     evidence_liveness_path,
@@ -104,7 +104,7 @@ from .report import one_line
 from ..api_access import ACCESS_API_KEY, ApiAccessError, admit_api_key_file
 from ..execution_boundary import BoundaryConfigurationError
 from ..execution_launcher import check_development_resources, development_resource_locations
-from ..operator import check_claude_credential_selectors, check_development_composition
+from ..operator import check_claude_credential_selectors, check_development_composition, required_inputs_refusal
 from ..resource_plan import ResourcePlanError, resolve_development_environment
 from .execution_expectation import (
     BINDING_FIELDS, NO_EXPECTATION_STATEMENT, ExecutionDifference, compare, expectation_from_yaml,
@@ -740,6 +740,14 @@ def _authorize(inputs: RunInputs, checkout_dir: Path, journal: Journal) -> tuple
         inputs.announce(line)
     if context_view is not None and context_view.refusal is not None:
         raise LifecycleError(context_view.refusal, classification="refused_prelaunch")
+    # QW1 E1: a Commission's ``required_inputs`` not all readable in this
+    # checkout now is refused by name here, before the confirmation, the lock
+    # and any write -- the same one judgement (`required_inputs_refusal`) the
+    # pre-launch step and every dispatch apply. Nothing is read without the key.
+    if request_1.required_inputs:
+        required_refusal = required_inputs_refusal(inputs.repository, compiled_required_inputs(compiled))
+        if required_refusal is not None:
+            raise LifecycleError(required_refusal, classification="refused_prelaunch")
     refuse_git_read_prerequisites_prelaunch(envelope.configuration, repository=inputs.repository)
     refuse_credential_selectors_prelaunch(envelope.configuration)
     refuse_unadmissible_api_key_file_prelaunch(envelope.configuration, repository=inputs.repository,
@@ -862,6 +870,25 @@ def _refuse_unconstructible_initial_boundary(repository: Path, checkout_dir: Pat
     report = boundary_scope_report(repository, compiled, configuration.boundary)
     if report is not None and report.refusal is not None:
         raise LifecycleError(report.refusal, classification="refused_prelaunch")
+
+
+def _refuse_absent_required_inputs(repository: Path, checkout_dir: Path, authorized: JournalRecord) -> None:
+    """QW1 E1: refuse by name, before the Commission commit and the engine
+    launch, a Commission whose ``required_inputs`` are not all readable in
+    this checkout now (absent, not a regular file or a real directory, or
+    outside the checkout). `_authorize` has already judged them before the
+    confirmation; this repeats it for a lifecycle resumed after that point or
+    a staged (ignored) input removed since. Read-only; the engine re-checks
+    the executing phase's inputs before every dispatch. Nothing is read
+    without the key."""
+
+    pinned = consumer_request_from_yaml((checkout_dir / "commission" / "request.yaml").read_text(encoding="utf-8"))
+    if not pinned.required_inputs:
+        return
+    _, compiled = _cached_commission(repository, checkout_dir, authorized)
+    refusal = required_inputs_refusal(repository, compiled_required_inputs(compiled))
+    if refusal is not None:
+        raise LifecycleError(refusal, classification="refused_prelaunch")
 
 
 def refuse_git_read_prerequisites_prelaunch(configuration, *, repository: Path) -> None:
@@ -1003,6 +1030,7 @@ def _do_prelaunch(repository: Path, checkout_dir: Path, journal: Journal, author
     if engine_state_root.exists():
         raise LifecycleError("engine state root already exists", classification="refused_prelaunch")
     _refuse_unconstructible_initial_boundary(repository, checkout_dir, authorized)
+    _refuse_absent_required_inputs(repository, checkout_dir, authorized)
     refuse_git_read_prerequisites_prelaunch(_pinned_configuration(checkout_dir, authorized), repository=repository)
     refuse_credential_selectors_prelaunch(_pinned_configuration(checkout_dir, authorized))
     refuse_unadmissible_api_key_file_prelaunch(_pinned_configuration(checkout_dir, authorized),

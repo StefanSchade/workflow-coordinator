@@ -11,7 +11,7 @@ Coordinator runs, in that order and fail-fast, as the pre-launch baseline
 probe and after every gated Hop (FTR-WFC-EVIDENCE-COMMAND-SEQUENCE).
 The closed-schema parsing helpers reused from ``commissioning`` reject any
 unexpected field, which is what actually refuses a forged binding key -- this
-module does not additionally deny-list field names. Two keys are optional.
+module does not additionally deny-list field names. Three keys are optional.
 ``context_view`` (CX2 of FTR-WFC-CONTEXT-SCULPTING) declares per-phase path
 visibility; it is parsed by ``serialization.context_view_entry_from_data``
 and compiled per phase by ``commissioning.compile_commission``.
@@ -21,6 +21,12 @@ external MCP services whose availability a phase's Hop needs before it
 starts; it is a start precondition only and never an obligation to call
 (GM-R15), and the Consumer Config alone decides which services exist and
 which phase may use them.
+``required_inputs`` (QW1 E1) names literal repository-relative paths each
+receiving phase must be able to read with its file tools; like the key above
+it requires within an existing authorization and never creates or widens one.
+It is parsed by ``serialization.required_input_entry_from_data``, resolved per
+phase by ``commissioning.compile_commission`` and judged at the checkout at
+authorization and at every dispatch.
 """
 
 from __future__ import annotations
@@ -35,13 +41,17 @@ from ..model import (
     COORDINATOR_HARD_MAX_EVIDENCE_TIMEOUT_SECONDS,
     MCP_REQUIRED_AVAILABILITY_KEY,
     MCP_SERVICES_LIMIT,
+    REQUIRED_INPUTS_KEY,
+    RequiredInput,
     ViewDeclaration,
 )
 from ..serialization import (
     CONTEXT_VIEW_LIMITS,
+    REQUIRED_INPUTS_LIMITS,
     ValidationError,
     context_view_entry_from_data,
     mcp_required_availability_entry_from_data,
+    required_input_entry_from_data,
 )
 
 _SUPPORTED_PROGRAMS = {("simple", "v1"), ("robust", "v1"), ("robust", "v2")}
@@ -122,6 +132,20 @@ class RequiredServiceAvailabilityEntry:
 
 
 @dataclass(frozen=True)
+class RequiredInputEntry:
+    """One entry of the optional ``required_inputs`` list (QW1 E1): the path
+    each receiving phase must be able to read, and the executing phases it
+    applies to (``None``: every executing phase). A requirement inside the
+    authorization that already exists -- the checkout -- never a grant."""
+
+    declaration: RequiredInput
+    phases: tuple[str, ...] | None = None
+
+    def applies_to(self, phase: str) -> bool:
+        return self.phases is None or phase in self.phases
+
+
+@dataclass(frozen=True)
 class ConsumerRequest:
     schema_version: int
     commission_id: str
@@ -140,6 +164,8 @@ class ConsumerRequest:
     context_view: tuple[ContextViewEntry, ...] = ()
     # GM-S4a: empty without the optional key, likewise.
     required_service_availability: tuple[RequiredServiceAvailabilityEntry, ...] = ()
+    # QW1 E1: empty without the optional key, likewise.
+    required_inputs: tuple[RequiredInputEntry, ...] = ()
 
 
 def _evidence_command_request(value: Any, *, context: str, name: str | None) -> EvidenceCommandRequest:
@@ -275,6 +301,28 @@ def _required_service_availability(
     return tuple(entries)
 
 
+def _required_inputs(value: Any, *, context: str) -> tuple[RequiredInputEntry, ...]:
+    """The optional ``required_inputs`` list, strictly: a non-empty list of at
+    most ``REQUIRED_INPUTS_LIMITS.entries`` entries with the keys ``path``,
+    ``phases`` and ``reason``; every other key is refused by name. Whether the
+    phases are executing phases of the program, and a path twice for one
+    phase, is judged by the compiler, which knows the program."""
+
+    if not isinstance(value, list) or not value:
+        raise CommissionError(f"{context} must be a non-empty list of required inputs")
+    if len(value) > REQUIRED_INPUTS_LIMITS.entries:
+        raise CommissionError(f"{context} holds more than {REQUIRED_INPUTS_LIMITS.entries} required inputs")
+    entries: list[RequiredInputEntry] = []
+    for index, item in enumerate(value):
+        try:
+            declaration, phases = required_input_entry_from_data(
+                item, context=f"{context}[{index}]", allow_phases=True)
+        except ValidationError as error:
+            raise CommissionError(str(error)) from error
+        entries.append(RequiredInputEntry(declaration, phases))
+    return tuple(entries)
+
+
 def consumer_request_from_yaml(text: str) -> ConsumerRequest:
     """Parse exactly the deliberately small consumer-request vocabulary."""
 
@@ -286,7 +334,7 @@ def consumer_request_from_yaml(text: str) -> ConsumerRequest:
             "schema_version", "commission_id", "work_item_id", "authority_source", "program", "task",
             "scope", "personas", "evidence", "max_autonomous_hops", "durable_artifacts", "guidance",
         },
-        optional={CONTEXT_VIEW_KEY, MCP_REQUIRED_AVAILABILITY_KEY},
+        optional={CONTEXT_VIEW_KEY, MCP_REQUIRED_AVAILABILITY_KEY, REQUIRED_INPUTS_KEY},
     )
     if data["schema_version"] != 1:
         raise CommissionError("Consumer Request.schema_version must be 1")
@@ -351,5 +399,9 @@ def consumer_request_from_yaml(text: str) -> ConsumerRequest:
                 data[MCP_REQUIRED_AVAILABILITY_KEY],
                 context=f"Consumer Request.{MCP_REQUIRED_AVAILABILITY_KEY}")
             if MCP_REQUIRED_AVAILABILITY_KEY in data else ()
+        ),
+        required_inputs=(
+            _required_inputs(data[REQUIRED_INPUTS_KEY], context=f"Consumer Request.{REQUIRED_INPUTS_KEY}")
+            if REQUIRED_INPUTS_KEY in data else ()
         ),
     )
