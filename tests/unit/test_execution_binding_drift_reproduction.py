@@ -15,10 +15,12 @@ envelope, and nothing compares the launched envelope with the previewed one.
 The desired product property these tests state is the one the backlog record
 proposes: *once a specific execution binding has been accepted as the basis
 for a Run, an unattended launch either uses that binding or refuses before
-provider dispatch.* The three tests that assert it for an omitted flag are
-``xfail(strict=True)``: they fail today, and either admissible remedy -- the
-launch reproducing the accepted envelope, or refusing before dispatch --
-makes them pass, which is when the marker must be removed.
+provider dispatch.* The three tests that assert it for an omitted flag were
+``xfail(strict=True)`` while the defect stood. QW5 S3 closed it -- ``wfc
+request`` writes the accepted bindings beside the request and ``wfc run``
+compares and refuses a difference -- and they pass, unedited, with no
+execution flag at the launch: the marker is gone, the bodies are exactly what
+they were.
 
 Everything here is offline and provider-free. The launch is intercepted at
 the authorization callback, which records the envelope digest the Front Door
@@ -329,11 +331,6 @@ def test_launch_repeating_the_accepted_override_reproduces_the_accepted_envelope
     assert not state_home.exists()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG-WFC-EXECUTION-BINDING-DRIFT: a launch that omits an execution override accepted "
-           "at request time resolves a different binding and nothing refuses it",
-)
 def test_launch_omitting_the_accepted_model_override_keeps_the_binding_or_refuses(
     tmp_path: Path, state_home: Path,
 ):
@@ -348,11 +345,6 @@ def test_launch_omitting_the_accepted_model_override_keeps_the_binding_or_refuse
     _assert_accepted_binding_is_honoured_or_refused(accepted, launched)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG-WFC-EXECUTION-BINDING-DRIFT: the same omission silently drops an accepted "
-           "api_key access mode and its per-invocation budget back to subscription",
-)
 def test_launch_omitting_the_accepted_api_access_keeps_the_binding_or_refuses(
     tmp_path: Path, state_home: Path,
 ):
@@ -372,11 +364,6 @@ def test_launch_omitting_the_accepted_api_access_keeps_the_binding_or_refuses(
     _assert_accepted_binding_is_honoured_or_refused(accepted, launched)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG-WFC-EXECUTION-BINDING-DRIFT: the same omission raises an accepted per-invocation "
-           "budget cap back to the committed, higher one",
-)
 def test_launch_omitting_the_accepted_lower_budget_cap_keeps_it_or_refuses(
     tmp_path: Path, state_home: Path, no_unrelated_api_key_file_refusal: None,
 ):

@@ -5,7 +5,8 @@ planning/qw5-handover-design/``. S1 is a pure, filesystem-free core
 (``frontdoor/execution_expectation.py``): the name derivation, the artifact's
 bytes, a closed-schema parser and the comparison. S2 is ``wfc request``
 writing the artifact beside the request. Nothing here launches anything: the
-discovery and refusal at ``wfc run`` is S3 and is not tested here.
+discovery and refusal at ``wfc run`` is S3 and is tested in
+``test_execution_expectation_launch.py``.
 
 Acceptance criteria A1 to A7 of ``implementation-slices.adoc`` are named at
 their tests.

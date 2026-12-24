@@ -523,12 +523,16 @@ each the command line beats the committed config. Use the same flags for
 `wfc plan` and `wfc run`; both preserve the value exactly, including
 surrounding spaces, and both print the effective binding of every phase with
 the layer that decided each field, so no value is ever in force silently. The
-file `wfc request` writes does not carry the execution envelope it previews,
-so the same flags must be repeated, identically, at `wfc run`; a launched
-binding that differs from the previewed one is a different Commission. `wfc
-request` also writes the execution expectation `<request>.execution.yaml`
-beside the request: the accepted per-phase bindings, which `wfc run --request`
-compares and never consumes (it grants no authority either).
+file `wfc request` writes does not carry the execution envelope it previews;
+`wfc run` resolves its own from its own flags and the committed config, and a
+launched binding that differs from the previewed one is a different
+Commission. Since the emitted pair, that is a machine check and not a thing to
+remember: `wfc request` also writes the execution expectation
+`<request>.execution.yaml` beside the request -- the accepted per-phase
+bindings -- and `wfc run --request` compares its own resolution with it and
+refuses a difference, before it checks or writes anything
+(<<execution-expectation,below>>). Repeating the flags identically at `wfc run`
+is still how a launch resolves the accepted binding.
 
 This fragment configures `robust@v1`. Replace the sample model names with
 your approved provider model IDs. Both reviews still use the
@@ -590,6 +594,85 @@ envelope only for an `api_key` phase, so an envelope whose phases are all
 existed. See
 link:{operator-docs}/operator_manual/ch03_running/04_api_billing.adoc[Running
 Claude on API billing].
+
+[[execution-expectation]]
+==== The accepted bindings at `wfc run`: `<request>.execution.yaml`
+
+`wfc request` writes two files, the Consumer Request and, beside it,
+`<request>.execution.yaml` (a trailing `.yaml` or `.yml` of the request's name
+is replaced by `.execution.yaml`, otherwise it is appended). The second file
+carries, for every executing phase, the five fields that have a command-line
+layer -- `adapter`, `model`, `reasoning`, `access`, `max_budget_usd` -- the
+layer that decided each, the envelope digest and the request's `commission_id`
+and `work_item_id`. It contains no timestamp, path or credential. Keep the two
+files together and commit both when the request lives inside the repository.
+
+`wfc run --request R` looks for that sibling by the derived name and
+*compares, never consumes*: its own envelope is resolved exactly as before,
+from the committed config and the flags of this launch, and the file is read
+only to decide between launching and refusing. A tampered, stale or hostile
+file can therefore stop your own launch and can never change a model, an
+access mode or a cap. The comparison happens after `wfc run` has printed the
+effective bindings and before every pre-launch check, the confirmation (so
+`--yes` cannot wave a drift through), the lock and the Commission write:
+
+[cols="2,5",options="header"]
+|===
+|Situation |What `wfc run` does
+
+|The sibling matches
+|Prints one line, `accepted execution expectation: matched N phase bindings
+(sha256:... from request.execution.yaml)`, and goes on; the Run is otherwise
+exactly the one it would be without the file.
+
+|The sibling differs in any field of any phase, or names a phase the launch
+does not have (or the reverse)
+|Refuses `refused_drift` (exit 21) with one line per difference: the phase and
+field, both values and both deciding layers. Nothing was checked, confirmed,
+locked or written; correct the input and run again in the same checkout.
+
+|There is no sibling (a hand-authored request, one emitted by `0.1.0b4`, or one
+moved without its file)
+|Launches as before and prints `no execution expectation found: the launched
+bindings are not protected against drift`: the safeguard is missing, and
+repeating every flag is again the only protection.
+
+|The sibling cannot be read, is not valid under its closed schema, or belongs to
+another `commission_id` or `work_item_id`
+|Refuses `refused_drift` by name; it is never read as "absent".
+|===
+
+A value that stops coming from the command line because you committed it is a
+convergence, not a drift: only values are compared, never the deciding layers.
+A config change that moves the envelope digest without moving one of the five
+fields, for example a new `mcp_services` entry, does not refuse a launch.
+
+To launch a binding that differs *on purpose*, in the order to reach for them:
+
+. *Re-plan.* `wfc request --force` with the new flags rewrites both files
+  together and the launch matches. This needs no `wfc run` flag.
+. *State the change at the launch.* `--accept-execution-change` says the
+  difference is intended. Bare, it admits every `model` and `reasoning`
+  difference; `adapter`, `access`, `max_budget_usd` and a phase present on one
+  side only are admitted *by name only*:
+  `--accept-execution-change broad_review.access` (`PHASE.FIELD`, or `PHASE`
+  for a whole phase). The difference is announced and journalled in the
+  `authorized` record as an operator statement. It replaces no authorization:
+  the launch still needs `--yes` or the confirmation, unchanged.
+. *Ignore the file.* `--no-execution-expectation` does not read it; the launch
+  says so and the journal records it. This is the deliberate hole, for a script
+  that cannot re-emit.
+
+When the original file is gone but its digest survives in a task or a report,
+`--expect-execution-envelope sha256:DIGEST` is a digest-only gate: the launch
+refuses unless it resolves exactly that envelope, and its diagnosis prints the
+resolved side in full and says that the accepted side is unavailable for a
+field-level comparison. It never loosens the file comparison.
+
+`wfc resume`, `wfc extend-budget` and both recovery paths accept none of these
+flags and read no expectation: they continue the envelope pinned at
+authorization. The expectation is discovered once, at `wfc run`, and plays no
+role afterwards.
 
 [[execution-bindings-access]]
 ==== Reference: `access` and `max_budget_usd`

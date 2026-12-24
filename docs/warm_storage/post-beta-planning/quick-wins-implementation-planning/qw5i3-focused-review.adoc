@@ -1,0 +1,129 @@
+= QW5 implementation S3/S4 (`WI-QW5-I3-001`): focused review
+:toc:
+:toclevels: 2
+
+This record belongs to `WI-QW5-I3-001` -- slices S3 and S4 of the accepted QW5
+handover design for
+link:../../../backlog/BUG-WFC-EXECUTION-BINDING-DRIFT.adoc[BUG-WFC-EXECUTION-BINDING-DRIFT].
+It is the focused-review companion of
+link:qw5i3-broad-review.adoc[the broad review] and of
+link:qw5i1-broad-review.adoc[the S1/S2 review]. It is informative and
+non-authorizing; the Findings a review opens are authoritative, acceptance and
+closure are the maintainer's.
+
+[[focused-review-qw5i3-001-h004]]
+== Independent focused review (`wfc-qw5i3-001` H004): accept
+
+WorkItem:: `WI-QW5-I3-001` (QW5, slices S3 and S4).
+Run / Hop:: `RUN-4338dd05a7654873929ec4fa048a8596` / `H004` (`focused_review`,
+independent reviewer, gate authority, blocking-only threshold).
+Candidate:: unchanged since the broad review: the single H001 implementation
+commit. The correction Hop `H003` changed no file, so there is nothing new to
+review beyond the broad review's candidate.
+Verdict:: *accept.* No blocking Finding; none opened.
+Coordinator evidence:: for this Hop `lint`, `format-check`, `docs-render` and
+`test` all report `pass` (exit 0) on the unchanged tree. These are the trusted
+results.
+
+=== A discrepancy in the earlier record, stated rather than edited
+
+The broad review (`H002`) records `test` as passed with exit 0. The correction
+Hop `H003` reports that the Coordinator's own record for `H002` showed `test`
+failing with exit 2 and no diagnostic. `H003` could not reproduce it, changed
+no file, and the same tree now passes `test` with exit 0. Exit 2 is pytest's
+"interrupted" code, so the earlier result is consistent with a transient or
+environmental interruption rather than a defect in the candidate: no file
+changed between the two runs. This review does not rewrite the broad review's
+sentence (it is outside this Hop's declared artifact path); it records here
+that the current, trusted `test` result is the passing one, and that the broad
+review's evidence line should be read together with this note. If `test` fails
+again with exit 2, the Coordinator-side stdout is needed to diagnose it.
+
+=== What was checked, and how
+
+This Hop could read the tree but could not execute `pytest`: the invocation
+needed an approval that this session cannot give, and it was denied, so no
+agent-side test run is claimed. The review therefore rests on reading the
+source and the pinned tests against the design's criteria, on the broad
+review's recorded executions, and on the trusted evidence above.
+
+*The artifact grammar is closed.* The Consumer Request module
+(`frontdoor/request.py`) contains no execution field: its three occurrences of
+the word are the module docstring's statement that a request carries no
+execution binding. The grammar is unchanged by S3/S4, and the refusal of
+execution fields by name stays pinned in `test_consumer_compiler.py`. The
+expectation grammar lives only in `frontdoor/execution_expectation.py`
+(`expectation_from_yaml`), is read as untrusted text, and an invalid document
+is refused as `refused_drift` (`lifecycle.py:489-495`); it is never repaired or
+partially accepted.
+
+*The writer keeps the request bytes and the refusals.* `frontdoor/request.py`
+and `frontdoor/emit_request.py` are not touched by S3/S4; the sibling is
+written by the S2 writer, which the broad review verified unchanged. The
+operator-visible refusals of an unreadable, invalid or mispaired sibling are
+distinct, each with its own remedy, and all use the one classification
+(`_refuse_expectation`, `lifecycle.py:398`).
+
+*Compare, never consume holds.* `_execution_expectation_gate`
+(`lifecycle.py:463-559`) takes the already-resolved `ExecutionEnvelope` and the
+parsed request, and returns only a journal record. Nothing read from the
+sibling is passed on to `resolve_execution` or to any compile step; the
+sibling can stop a launch and cannot supply a binding. The gate has exactly one
+call site (`:730`) in `_authorize`, and `test_execution_expectation_launch.py`
+pins that structurally. `resume_lifecycle(repository, *, preview, out)`
+(`:3008`) and `extend_budget_lifecycle(repository, *, additional_hops,
+authority, preview, out)` (`:2617`) accept no execution input, and the recovery
+paths take none either; the CLI tests refuse each of the five execution
+arguments on `wfc resume` and `wfc extend-budget`.
+
+*Refinement 2 holds in vocabulary.* The accepted-difference announcement reads
+"it replaces no authorization"; the refusal closes with "the launch still needs
+its own authorization"; the gate never short-circuits the confirmation. The
+S1 core says "accepted difference" (`execution_expectation.py:22` states that
+the core only reports differences). The word "authorized" is not used for an
+accepted difference anywhere in the launch text.
+
+*Refinement 1 holds.* The absent case prints the one S1 constant
+`NO_EXPECTATION_STATEMENT` (`execution_expectation.py:53`), imported and
+announced once (`lifecycle.py:110`, `:551`) and journalled as `absent`; the
+launch still proceeds with unchanged behaviour and exit.
+
+*Pinned tests and documentation are consistent; no assertion was weakened.*
+`tests/unit/test_execution_binding_drift_reproduction.py` contains no `xfail`
+or `skip` marker; the single occurrence of "xfail" is the module docstring
+recording that QW5 S3 closed the defect. That is the sanctioned conversion of
+A11, and the broad review verified by line arithmetic that no case body was
+edited. The owning documents (`ch03_running/01_preparation.adoc#execution-expectation`,
+`ch07_diagnostics/02_failure_modes.adoc`, `ch03_running/02_launch_status.adoc`,
+`ch02_commissioning/02_authoring.adoc`) match the code read above. The skill
+word and line budgets are pinned by `test_agent_skill_content.py`, which the
+trusted `test` evidence covers.
+
+=== Simplicity and maintainability
+
+Proportionate, as the broad review found: one gate, one call site, one optional
+`RunInputs` field, one optional journal key, one renderer beside its sibling.
+I looked for a materially simpler way to reach the same guarantees and did not
+find one; the split into read, admit, refuse and journal each carries a
+distinct acceptance criterion (A9, A10, A12). Refusing every damaged state of
+the artifact as `refused_drift` rather than falling back to "absent" is one
+rule and one remedy, and avoids a damaged safeguard looking like one that was
+never written.
+
+=== Findings
+
+None opened; none blocking. The broad review's non-blocking observations O1 to
+O6 and its seventh stand as recorded and need no action before acceptance. In
+particular, O5 -- the maintainer should confirm or overrule the four S3 choices
+listed in the design README, notably that the bare `--accept-execution-change`
+admits `model` and `reasoning` only -- remains a maintainer decision.
+
+=== Limits of this review
+
+* No agent-side test or lint execution was possible in this Hop (the
+  invocation was denied for lack of an approval surface); trusted results are
+  the Coordinator's.
+* `.git` is not readable in this session, so a diff of the candidate against
+  its base was not available; the A11 conclusion rests on the file's contents
+  and on the broad review's arithmetic.
+* Acceptance and closure are the maintainer's and are not recorded here.

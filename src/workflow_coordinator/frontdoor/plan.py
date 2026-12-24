@@ -69,7 +69,7 @@ import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 import yaml
 
@@ -100,6 +100,7 @@ from .config import (
     BOUNDARY_SOURCE_DEFAULT, ConsumerConfig, ExecutionEnvelope, consumer_config_from_yaml,
     execution_defaults_from_flags, execution_overrides_from_flags, resolve_execution,
 )
+from .execution_expectation import ExecutionDifference
 from .request import DEGENERATE_EVIDENCE_COMMAND_NAME, ConsumerRequest, consumer_request_from_yaml
 
 DEFAULT_CONFIG_PATH = ".wfc/config.yaml"
@@ -622,6 +623,38 @@ def render_effective_execution_lines(envelope: ExecutionEnvelope) -> list[str]:
             "own estimate and can be overshot, it is no Run budget; the only server-side spend control is the "
             "Console's (enforcement untested)")
     return lines
+
+
+def render_execution_difference_lines(differences: Sequence[ExecutionDifference]) -> list[str]:
+    """One line per difference between the accepted execution expectation and
+    the resolved envelope: the phase and field (``PHASE.FIELD``), both values
+    and both deciding layers, in the vocabulary of
+    ``render_effective_execution_lines`` (``value [layer]``). A phase present
+    on one side only is one line carrying that side's whole binding. Shared
+    by the ``wfc run`` refusal and the announcement of an accepted
+    difference, so the operator reads one rendering of both."""
+
+    lines = []
+    for difference in differences:
+        if difference.field is None:
+            accepted = (
+                f"accepted {difference.accepted}" if difference.accepted is not None
+                else "accepted (phase is not in the accepted expectation)"
+            )
+            resolved = (
+                f"resolved {difference.resolved}" if difference.resolved is not None
+                else "resolved (phase is not in this launch)"
+            )
+        else:
+            accepted = f"accepted {_difference_side(difference.accepted, difference.accepted_by)}"
+            resolved = f"resolved {_difference_side(difference.resolved, difference.resolved_by)}"
+        lines.append(f"  {difference.key}  {accepted}  {resolved}")
+    return lines
+
+
+def _difference_side(value: str | None, layer: str | None) -> str:
+    shown = "(not set)" if value is None else value
+    return shown if layer is None else f"{shown} [{layer}]"
 
 
 def _declares_context_view(compiled: CompiledCommission) -> bool:

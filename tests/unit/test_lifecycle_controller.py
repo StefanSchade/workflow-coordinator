@@ -1421,3 +1421,62 @@ def test_request_emitted_file_reproduces_the_previewed_digests_and_launches_thro
     result = L.run_lifecycle(inputs)
     assert result.classification == "completed"
     assert len(confirm_calls) == 1
+
+
+def _authorized_execution_expectation(repository: Path) -> dict:
+    checkout_dir = J.checkout_directory(J.canonical_checkout(repository))
+    return J.Journal(checkout_dir / "journal.jsonl").latest(("authorized",)).data["execution_expectation"]
+
+
+def test_request_to_run_announces_the_matched_expectation_and_journals_it(
+    repository: Path, tmp_path: Path, state_home: Path, monkeypatch,
+):
+    """QW5 S3 (A8) on the O5 smoke path: the pair `wfc request` writes launches
+    through `wfc run` with the expectation compared, announced and journalled."""
+
+    task_path = tmp_path / "task.md"
+    task_path.write_text(
+        "# Bounded request-to-run smoke task\n\nEmit, then launch, a bounded task.\n\n"
+        "## Acceptance\n\nThe emitted pair launches cleanly.\n\n"
+        "## Withheld authority\n\nNo project command beyond the check.\n\n"
+        "## Default escalation\n\nStop if unclear.\n",
+        encoding="utf-8",
+    )
+    request_path = tmp_path / "request.yaml"
+    assert cli_main([
+        "request", str(task_path), "--repository", str(repository), "--scope", "src",
+        "--commission-id", "request-to-run-expectation", "--work-item-id", "WI-REQUEST-TO-RUN-EXPECTATION",
+        "--authority-source", "test authorizes this bounded lifecycle.", "--program", "simple@v1",
+        "--persona", "worker=Bounded worker persona.",
+        "--evidence-argv", "sh", "--evidence-argv", "checks/check.sh",
+        "--guidance-path", "GUIDANCE.md", *_CLI_WORKER_OVERRIDE_FLAGS, "--output", str(request_path),
+    ]) == 0
+    assert (tmp_path / "request.execution.yaml").is_file()
+
+    monkeypatch.setenv("WFC_FAKE_ENGINE_MODE", "completed_consistent")
+    monkeypatch.setattr(L, "_ENGINE_COMMAND", (sys.executable, str(FAKE_ENGINE)))
+    announced: list[str] = []
+    result = L.run_lifecycle(_inputs(repository, request_path, announce=announced.append))
+    assert result.classification == "completed"
+    matched = [line for line in announced if line.startswith("accepted execution expectation: matched")]
+    assert len(matched) == 1 and matched[0].endswith("from request.execution.yaml)")
+    fact = _authorized_execution_expectation(repository)
+    assert fact["outcome"] == "matched" and fact["source"] == "request.execution.yaml"
+
+
+def test_a_request_without_an_expectation_launches_as_before_and_says_so(
+    repository: Path, tmp_path: Path, state_home: Path, monkeypatch,
+):
+    """QW5 S3 (A13), refinement 1: a hand-authored request has no expectation;
+    the launch is unchanged and states the missing safeguard once."""
+
+    from workflow_coordinator.frontdoor import execution_expectation as expectation
+
+    request_path = _write_request(repository, tmp_path / "request.yaml")
+    monkeypatch.setenv("WFC_FAKE_ENGINE_MODE", "completed_consistent")
+    monkeypatch.setattr(L, "_ENGINE_COMMAND", (sys.executable, str(FAKE_ENGINE)))
+    announced: list[str] = []
+    result = L.run_lifecycle(_inputs(repository, request_path, announce=announced.append))
+    assert result.classification == "completed"
+    assert announced.count(expectation.NO_EXPECTATION_STATEMENT) == 1
+    assert _authorized_execution_expectation(repository) == {"source": None, "digest": None, "outcome": "absent"}

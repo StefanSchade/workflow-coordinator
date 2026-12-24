@@ -1,0 +1,657 @@
+= QW5 implementation S3/S4 (`WI-QW5-I3-001`): broad review
+:toc:
+:toclevels: 2
+
+This record belongs to `WI-QW5-I3-001` -- slices S3 (`wfc run` discovers,
+compares and refuses) and S4 (documentation and the record) of the accepted QW5
+handover design for
+link:../../../backlog/BUG-WFC-EXECUTION-BINDING-DRIFT.adoc[BUG-WFC-EXECUTION-BINDING-DRIFT]
+-- and to the package in this directory. It continues
+link:qw5i1-broad-review.adoc[the S1/S2 review] of `WI-QW5-I1-001`; independent
+broad-review passes are added newest first and carry their own status. The
+design package (link:qw5-handover-design/README.adoc[README],
+link:qw5-handover-design/design.adoc[design],
+link:qw5-handover-design/implementation-slices.adoc[slices]) is informative and
+non-authorizing; so is this review. The maintainer's decisions in the
+Commission task -- Q1 to Q7 accepted as recommended, plus the two refinements
+-- override the design text where they differ, and this review measures the
+candidate against those decisions. The Findings a review opens are
+authoritative; acceptance and closure are the maintainer's.
+
+[[broad-review-qw5i3-001-h005]]
+== Independent broad review (`wfc-qw5i3-001` H005): changes required
+
+WorkItem:: `WI-QW5-I3-001` (QW5, slices S3 and S4).
+Run / Hop:: `RUN-4338dd05a7654873929ec4fa048a8596` / `H005` (`broad_review`,
+independent reviewer, gate authority, blocking-only threshold).
+Candidate:: unchanged in substance since <<broad-review-qw5i3-001-h002,H002>>:
+the single H001 implementation commit. `H003` changed no file and `H004` added
+only link:qw5i3-focused-review.adoc[the focused review]; this Hop's base is
+`8cbf4306`.
+Verdict:: *changes required.* One blocking Finding, <<f-h005-1>>: the module
+docstring of `frontdoor/execution_expectation.py` still states that the
+expectation core "is not called from ``wfc run`` yet", which S3 made false. A8
+to A14 are otherwise satisfied and were reproduced by execution in this Hop,
+not only read. Nothing else needs correcting.
+Coordinator evidence:: `lint`, `format-check`, `docs-render` and `test` all
+report `pass` (exit 0) on this tree. Those are the trusted results, and the
+blocking Finding below is invisible to all four -- no test pins the sentence
+and `ruff` does not read prose.
+Agent-side execution in this Hop:: `pytest` ran from the sibling virtual
+environment with `--wfc-partial -p no:cacheprovider` and an explicit
+`--basetemp` outside the checkout, so the candidate was exercised
+independently:
+`test_execution_binding_drift_reproduction.py` (4 passed, no `xfail`,
+`xpass` or `skip`), `test_execution_expectation_launch.py`,
+`test_execution_expectation_handover.py`, `test_frontdoor_emit_request.py`,
+`test_agent_skill_content.py`, `test_consumer_compiler.py` and
+`tests/architecture/test_product_invariants.py` and
+`test_package_boundaries.py` (329 passed together), and the rest of the
+pinning set (`test_lifecycle_controller.py`, `test_frontdoor_init_plan.py`,
+`test_api_access.py`, `test_serialization.py`,
+`test_operator_admit_parsed.py`, `test_budget_extension_lifecycle.py`,
+`test_mechanical_recovery_lifecycle.py`,
+`test_quiescent_interruption_lifecycle.py`: 479 passed, 9 failed). All nine
+failures are the agent-local environment limitations <<environment>> already
+records and each was re-diagnosed here, not assumed: five
+`test_lifecycle_controller.py` cases raise `RuntimeError: the installed `wfc`
+console script could not be located` (`lifecycle.py:162`) because the sibling
+environment installs no entry point, and four `test_api_access.py` cases fail
+because the sandboxed scratch root makes the key file overlap the provider
+channel, which fires an earlier refusal than the case expects. Neither file is
+touched by the candidate. These runs are exploratory; the trusted `make test`
+is what establishes the suite. The runs wrote nothing inside the checkout.
+
+=== What this pass checked independently
+
+A re-review is not a re-reading of the previous one. The criteria were
+reproduced from the source and by execution; where this pass repeats an H002
+conclusion it says so because it re-derived it, not because it was recorded.
+
+*A8, A9, A10, A12, A13 -- reproduced by execution.* The 35 cases of
+`test_execution_expectation_launch.py` all pass. Read against the source, the
+gate's placement is what A9 requires: `_authorize` calls
+`_execution_expectation_gate` (`lifecycle.py:730`) after the shared
+announcement block and before `context_view_report`, the four `refuse_*`
+pre-launch calls, `development_prelaunch_lines`, `confirm`, `try_acquire_lock`
+and the three `_fsync_write_text` Commission writes (`:710-782`). The `_Probe`
+fixture replaces all eight of those effects with tripwires and asserts
+`probe.reached == []` while the gesture is given an *approving* callback, so
+the refusal is shown to land before an approval could matter;
+`L.EXIT_CODES["refused_drift"] == 21` is asserted in the test rather than
+assumed, and `EXIT_CODES` indeed maps it to 21 (`:188`). The difference
+rendering is pinned shape by shape, including the two `(not set)` directions
+and both phase-present-on-one-side-only forms
+(`render_execution_difference_lines`, `plan.py:628-652`).
+
+*A11 -- the decisive instrument, re-derived.* `.git` is still unreadable in
+this session (<<environment>>), so a diff was again unavailable and the line
+arithmetic was recomputed independently rather than taken over. The slices and
+the package README cite the pre-change file at `:309` (the deliberate-override
+case), `:329` (its Run-state assertion), `:332`, `:351`, `:375` (the three
+marked cases) and `:346`, `:370`, `:392` (the three `_launch(repository,
+accepted, [])` calls). One edit pattern -- the module docstring two lines
+longer, and three five-line `xfail` decorators removed -- predicts the
+candidate exactly: `309+2 = 311`, `329+2 = 331`, `332+2 = 334`, `351-5+2 =
+348`, `375-10+2 = 367`, `346-5+2 = 343`, `370-10+2 = 362`, `392-15+2 = 379`,
+and all eight hold. The gaps *between* the coordinates close too -- 9, 14 and
+12 lines from each case's `def` to its `_launch` call on both sides -- which is
+what rules out a body edit inside a case rather than only around it. The four
+tests pass, the file holds no `xfail` or `skip` marker, the deliberate-override
+case keeps its `refused_unauthorized` assertion and `assert not
+state_home.exists()`, and `no_unrelated_api_key_file_refusal` is still scoped
+to the last case alone.
+
+*No assertion was weakened, and no budget was widened.* The pinned skill
+ceilings are met exactly, not raised: `commission.md` is 296 lines, the value
+of `REFERENCE_LINE_LIMITS["commission.md"]`, `stops-and-evidence.md` 251 and
+`setup.md` 327, and `test_agent_skill_content.py` passes. No `QW5` allowance
+constant was added to that file or to either architecture test -- the skill
+edits replace older sentences instead of buying new budget. The two cases S3
+adds to `test_lifecycle_controller.py` (`:1431`, `:1467`) are additive and
+change no existing assertion there.
+
+*Compare, never consume.* Re-checked at the seam rather than by quotation.
+`_execution_expectation_gate(inputs, request_1, envelope)` receives the
+already-resolved envelope and returns a journal record; `grep` over
+`lifecycle.py` shows the expectation reaching exactly three places -- the
+import (`:109-111`), the one gate call (`:730`) and the optional
+`execution_expectation` key of the `authorized` record (`:786`) -- and nothing
+read from the sibling is passed to `_compile` or `resolve_execution`. The
+`compare` docstring and body confirm A4: only values decide, a converged layer
+is no difference, and the envelope digest is deliberately not compared.
+`resume_lifecycle(repository, *, preview, out)` (`:3008`) and
+`extend_budget_lifecycle(repository, *, additional_hops, authority, preview,
+out)` (`:2617`) take no execution input, and the recovery helpers take none
+either. `frontdoor/request.py` mentions execution only in its docstring's
+statement that a request carries none.
+
+*The documentation.* `ch03_running/01_preparation.adoc#execution-expectation`
+was read claim by claim against the gate and matches it, including the
+four-situation table, the two literal printed lines, the convergence rule and
+the sentence that `wfc resume`, `wfc extend-budget` and the recovery paths read
+no expectation. `ch02_commissioning/02_authoring.adoc` commits the pair in both
+the flow and the `git add` block and its `context_view` note is correct;
+`ch03_running/02_launch_status.adoc` places the comparison where `_authorize`
+has it, and its older "acquires the lock, and only then runs the pre-launch
+checks" sentence stays true because it names the lifecycle's step-2 checks, not
+the refusals inside `_authorize`. `ch03_running/04_api_billing.adoc` carries
+the Q4 rule, the release-notes entry is accurate and honest about standing, and
+the backlog record carries the Q2 rule and both refinements as invariants
+(`:447-470`).
+
+*Pre-scan, repeated independently.* `scripts/wfc_release_q1.py` remains the one
+automated consumer: it writes the bindings into the committed config
+(`bind_execution`, `:832-859`) *before* emitting the request (`:1088`) and
+passes no execution flag at either end, so both sides resolve the same envelope
+and the expectation matches; its three `os.listdir` checks (`:542`, `:684`,
+`:1705`) cover the preparation root, `files/` and the release Evidence
+repository, never `workspace/requests/`, where the sibling lands. Nothing under
+`examples/`, `governance/`, `.github/` or `project_memory/` names the artifact
+or the new flags. Two operator documents name `refused_drift` without having
+been changed -- `ch07_diagnostics/01_troubleshooting.adoc:41` and
+`ch10_level1_orchestration/01_operating_pattern.adoc:562` -- and both remain
+true; see <<n-h005-2>>.
+
+[[f-h005-1]]
+=== Blocking Finding -- the expectation core still says it is not called from `wfc run`
+
+`src/workflow_coordinator/frontdoor/execution_expectation.py:7-10` reads:
+
+----
+This module is only the
+pure core of that mechanism: the name derivation, the artifact's bytes, a
+strict parser and the comparison. It reads no file, writes no file, starts no
+provider and is not called from `wfc run` yet.
+----
+
+In the delivered product `wfc run` does call it. `lifecycle.py:109-111` imports
+`BINDING_FIELDS`, `NO_EXPECTATION_STATEMENT`, `ExecutionDifference`, `compare`,
+`expectation_from_yaml` and `expectation_path_for` from this module, and
+`_execution_expectation_gate` uses four of them on every launch (`:463-559`,
+called at `:730`). The clause is not stale decoration: it is a statement about
+the module's callers in the launch path, in the one docstring that also carries
+the governing invariant ("Nothing here may be changed to let a launch read a
+binding out of it"). A maintainer who reads it before changing `compare` or
+`expectation_from_yaml` is told the comparison has no launch-side caller --
+exactly the fact that decides whether such a change is safe. The repository's
+own convention is explicit that names, errors and nearby comments state current
+behavior (`docs/developer_guide/ch03_engineering_conventions.adoc`).
+
+This is an oversight rather than a choice: the parallel sentence in the S1/S2
+*test* module was updated by the same change
+(`test_execution_expectation_handover.py:7-9` now says the discovery and
+refusal "is S3 and is tested in `test_execution_expectation_launch.py`"), and
+the Commission task allows changing the S1/S2 files "except where S3/S4
+requires", which this is. It is the only occurrence: a search for forward-
+looking wording across `execution_expectation.py`, `emit_request.py`,
+`lifecycle.py` and `plan.py` returns this line and three unrelated
+`not yet checked`/`not yet reached` strings that are correct.
+
+*Correction.* Replace the clause so the docstring states the current wiring --
+that the module reads and writes no file and starts no provider, and that
+`wfc run` calls it once, from `_authorize`, through
+`_execution_expectation_gate`. No test pins the sentence (`"not called from"`
+occurs nowhere under `tests/` or `docs/`), the change is word-neutral for every
+budget and behaviour-neutral, and `lint`, `format-check` and `docs-render` are
+unaffected.
+
+*Why blocking rather than an observation.* It is not a matter of taste or
+placement but a statement that is false of the delivered tree, introduced by
+this change, in the module the change wires in; the fix is one clause inside
+the Commission's own allowance. It is recorded as blocking only on that ground
+-- nothing about the behaviour of S3 or S4 is in question.
+
+=== Non-blocking observations of this pass
+
+The seven observations O1 to O7 of
+<<broad-review-qw5i3-001-h002,the H002 pass>> were re-checked and all still
+stand as recorded; O5 (the four "Choices of S3" bullets in the design README's
+maintainer-decisions section) is still a maintainer decision and not a defect.
+Two further small points, neither worth a change on its own:
+
+* *N1 -- a misplaced bracket in one example.*
+  `ch08_examples/02_command_flow.adoc:52` writes
+  `+<request.execution.yaml>+` where `:44` of the same file correctly writes
+  `+<request>.execution.yaml+`. The derived name is documented correctly in the
+  owning section; this is a typo in one cross-reference. *Fix at the next touch
+  of the chapter.*
+
+* [[n-h005-2]] *N2 -- the Level-1 classification table and its skill
+  counterpart now differ in detail.* `references/stops-and-evidence.md:74` adds
+  "Accepting an execution difference (`--accept-execution-change`) or ignoring
+  its expectation" to the *human decides* column of the
+  `refused_unauthorized`/`refused_drift`/`refused_journal_root` row;
+  `ch10_level1_orchestration/01_operating_pattern.adoc:562-565` leaves that
+  column empty for the same row. The chapter is not made wrong -- what it
+  permits Level 1 to do on its own, "correct the input and `wfc run` again", is
+  for an execution difference exactly the safe route of repeating the accepted
+  flags, and nothing in it invites the accepting flags -- and no test pins the
+  two tables to each other. The skill is the stricter of the two. *Recommend
+  aligning the chapter's row at the next upkeep of ch10, not here.*
+
+=== Standing
+
+Acceptance and closure remain the maintainer's. With <<f-h005-1>> corrected,
+nothing in this pass stands in the way of them: A8 to A14 hold, the grammar is
+closed, compare-never-consume survives S3, and the reproduction's three former
+`xfail(strict)` cases pass as ordinary tests with their bodies unedited.
+
+[[broad-review-qw5i3-001-h002]]
+== Independent broad review (`wfc-qw5i3-001` H002): accept
+
+WorkItem:: `WI-QW5-I3-001` (QW5, slices S3 and S4).
+Run / Hop:: `RUN-4338dd05a7654873929ec4fa048a8596` / `H002` (`broad_review`,
+independent reviewer, gate authority, blocking-only threshold).
+Candidate:: `43b6b902..5d1616ef` -- the single H001 commit `5d1616ef`,
+twenty-two paths: two source files (`frontdoor/lifecycle.py`,
+`frontdoor/plan.py`), one new test file
+(`tests/unit/test_execution_expectation_launch.py`), three changed test files
+(`test_execution_binding_drift_reproduction.py`,
+`test_execution_expectation_handover.py`, `test_lifecycle_controller.py`),
+seven operator documents, two packaged skill references, the release notes, the
+backlog record, `_open.adoc`, the warm package README of the owning record and
+two documents of the design package.
+Verdict:: *accept.* No blocking Finding. Acceptance criteria A8 to A14 hold and
+were checked against the source and by execution, not only against the handoff.
+A11 -- the decisive instrument -- is satisfied: the three former
+`xfail(strict=True)` cases pass as ordinary tests with their bodies unedited.
+Seven non-blocking observations are recorded below; none needs an action before
+acceptance.
+Coordinator evidence:: `lint`, `format-check`, `docs-render` and `test` passed
+(exit 0). Those are the trusted results.
+Agent-side execution in this Hop:: `pytest` and `ruff` are available in a
+sibling virtual environment, so the candidate was exercised, not only read:
+`test_execution_expectation_launch.py` and `test_execution_expectation_handover.py`,
+`test_execution_binding_drift_reproduction.py`, `test_frontdoor_emit_request.py`,
+`test_agent_skill_content.py`, `tests/architecture/`,
+`test_lifecycle_controller.py`, `test_budget_extension_lifecycle.py`,
+`test_mechanical_recovery_lifecycle.py`, `test_quiescent_interruption_lifecycle.py`,
+`test_consumer_compiler.py`, `test_api_access.py`, `test_quickstart_commands.py`,
+`test_wfc_doc_catalog.py`, `test_wfc_docs_render.py`, `test_frontdoor_init_plan.py`,
+`test_serialization.py`, `test_operator_admit_parsed.py` and
+`tests/integration/test_beta_e2e_fake_provider.py` were run, and `ruff check .`
+reported no finding. These are exploratory results; the trusted `make test` is
+what establishes the suite. Three agent-local environment limitations are
+recorded in <<environment>>; none is a product defect. Nothing in the worktree
+was changed by this Hop except this one artifact path.
+
+=== What the change is
+
+*S3 -- `frontdoor/lifecycle.py`.* One gate, `_execution_expectation_gate`
+(`:463-559`), called once from `_authorize` (`:730`), plus the frozen
+`ExpectationStatements` (`:352`), two flag parsers (`accept_changes_from_flags`,
+`expected_digest_from_flag`), the untrusted read `_read_expectation`, the
+admission split `_admit_differences`, the refusal builder
+`_refusal_for_differences`, three new `wfc run` arguments (`:3083-3100`) and
+their wiring in `cmd_run` (`:3313-3317`). `RunInputs` gains one optional field,
+`expectation` (`:337`), defaulting to the empty statement set, so every
+existing caller keeps the discover-and-compare behaviour without naming it. The
+journalled fact is one optional key, `execution_expectation`, of the
+`authorized` record (`:786`).
+
+*S3 -- `frontdoor/plan.py`.* `render_execution_difference_lines` (`:628-657`),
+next to `render_effective_execution_lines` and sharing its `value [layer]`
+vocabulary. `render_effective_execution_lines` itself is untouched.
+
+*S4.* Seven operator documents, two skill references, the release notes, the
+backlog record and its `_open.adoc` summary, the warm package README of the
+owning record, and the design package's README and slices. The new owning
+section is `ch03_running/01_preparation.adoc#execution-expectation`; everything
+else links to it rather than restating it.
+
+*Unchanged, as the design requires.* `frontdoor/request.py`,
+`frontdoor/config.py`, `resolve_execution`, the envelope text and its digest,
+`frontdoor/emit_request.py`, `frontdoor/execution_expectation.py`,
+`frontdoor/archive.py`, the adapters, `wfc resume`, the continuation callers
+and every governance input. The expectation core carried over from S1 is used,
+not modified.
+
+=== Acceptance criteria, each reproduced
+
+*A8 -- a matching expectation launches and announces one line.* Reproduced.
+The matched launch announces exactly
+`accepted execution expectation: matched 4 phase bindings (sha256:... from request.execution.yaml)`
+and nothing else, and the test proves the "byte-identical in every other
+respect" half the way the criterion means it: the same launch with the sibling
+moved away is compared line by line against the matched one, with only the
+matched line on one side and `NO_EXPECTATION_STATEMENT` on the other, and both
+digests handed to the authorization gesture are identical
+(`test_execution_expectation_launch.py:252-275`). A second test drives a full
+launch with the fake engine and asserts the journalled fact
+(`{source, digest, outcome: "matched"}`), that the sibling's bytes are
+unchanged after the launch, and that the pinned
+`commission/envelope.yaml` carries the launch's *own* resolution. A third shows
+the artifact is still usable after an unrelated refusal, which is what makes
+"compared, never consumed" observable rather than asserted.
+
+*A9 -- a difference refuses `refused_drift` (exit 21) before anything.*
+Reproduced, and more strictly than the criterion asks. The `_Probe` fixture
+replaces all eight effects that follow the comparison -- `context_view_report`,
+the four pre-launch refusals, `development_prelaunch_lines`, `try_acquire_lock`,
+`repository_head` and `_fsync_write_text` -- with tripwires and asserts that
+none is reached (`:228-247`, `:317-338`). The launch is additionally given an
+*approving* gesture, so the test shows the refusal lands before an approval
+could matter; the Run-state root does not exist; the consumer repository's HEAD
+and `git status --porcelain` are unchanged. The CLI path is covered separately
+with a `_make_confirm` that records every call: under `--yes` the exit is 21,
+the diagnostic is on stderr and `gestures == []`. Read against the source, the
+placement is right: `_authorize` calls the gate after the announcement block
+and before `context_view_report` (`:710-738`), and `run_lifecycle` creates no
+Run-state directory before `_authorize`, which is why "no Run-state root"
+holds.
+
+*A10 -- the refusal names phase, field, both values and both deciding layers.*
+Reproduced by rendered text for all three cases the criterion names: `model`
+(`accepted claude-opus-5-5 [cli:--execution-override] resolved claude-sonnet-5
+[config:default_execution]`), `access` (`resolved subscription [wfc:default]`)
+and `max_budget_usd`, both as `resolved (not set)` when the launch has no cap
+and as `resolved 5.00 [config:default_execution]` when the committed config
+restores a higher one. Ordering is phase-then-`BINDING_FIELDS`, pinned as an
+exact three-line slice. Where a side genuinely has no layer -- a field that
+side does not state -- the renderer prints the value alone rather than
+inventing one, which is the honest reading and consistent with S1's `compare`.
+
+*A11 -- the three `xfail(strict=True)` cases pass unedited.* Satisfied; this
+is the criterion I checked hardest, because `.git` is not readable in this
+session (<<environment>>) and a diff was therefore not available. Two
+independent lines of evidence:
+
+* *Execution.* The file runs green with four passing tests and no `xfail`,
+  `xpass` or `skip` marker anywhere in it.
+* *Line arithmetic against the pinned base coordinates.* The slices and the
+  package README cite the pre-change file at `:332`, `:351`, `:375` (the three
+  marked cases), `:309` (the deliberate-override case), `:329` (the Run-state
+  assertion) and `:346`, `:370`, `:392` (the three `_launch(repository,
+  accepted, [])` calls). In the candidate the three definitions are at `:334`,
+  `:348`, `:367`, the deliberate case at `:311`, the Run-state assertion at
+  `:331`, and the three launch calls at `:343`, `:362`, `:379`. That set of
+  shifts is explained by exactly one edit pattern -- the module docstring two
+  lines longer, and three five-line decorators removed -- and by no other: a
+  body edit anywhere between two of those coordinates would break the
+  arithmetic, which closes consistently at all eight points.
+
+The deliberate-override case (`:311`) is unchanged and green, including its
+`refused_unauthorized` classification and `assert not state_home.exists()`. The
+fixture `no_unrelated_api_key_file_refusal` the slices ask to preserve is still
+there and still scoped to case D only. Nothing in the module was weakened,
+relaxed or deleted; the module docstring now states the history, which is the
+sanctioned update the task allows and the candidate says so in the handoff and
+in the backlog record (`:257-266`).
+
+*A12 -- `--accept-execution-change`.* Reproduced in both directions. The bare
+flag admits a `model` difference, announces it with the shared rendering,
+journals `outcome: "accepted_difference"` with `accept_statements` and the
+accepted differences (both values and both layers), and the Run launches the
+binding the *launch* resolved -- asserted against the pinned envelope. The Q4
+half holds: with `model`, `access` and `max_budget_usd` differing, the bare
+flag still refuses, the refusal carries only the two financial lines, states
+`The bare flag admits only model and reasoning differences`, and spells out the
+per-field flags to use; admitting `access` alone still refuses on the cap;
+naming all three launches. `adapter` and a phase present on one side only
+behave the same way (`:474-499`, `:565-578`). Refinement 2 is pinned by its own
+test: with an accepted difference the launch still calls the gesture exactly
+once and is refused `refused_unauthorized`, and no text of the launch -- refusal
+or announcement -- contains the word "authorized" in any case
+(`:794-803`).
+
+*A13 -- no expectation and no new flag behaves as today, plus one line.*
+Reproduced four ways: a full fake-engine launch of a sibling-less request
+reaches `awaiting_human` with `NO_EXPECTATION_STATEMENT` printed exactly once
+and the fact journalled as `absent`; the omitted-override launch behaves as
+before; the CLI under `--yes` prints the statement exactly once, after the
+`effective execution by phase` block. The second half is pinned structurally
+rather than by example: `wfc resume` and `wfc extend-budget` refuse each of the
+five execution arguments with `SystemExit`, `resume_lifecycle`'s signature is
+asserted to be exactly `{repository, preview, out}`, and neither recovery path
+takes an execution parameter (`:740-759`). A further test asserts that
+`_execution_expectation_gate(` occurs exactly twice in `lifecycle.py` -- its
+definition and its one call -- and that the call sits between
+`render_mcp_service_lines` and `context_view_report` inside `_authorize`. That
+is the right instrument for "the expectation is discovered once": it pins the
+*absence* of a second reader, which no behavioural test can.
+
+*A14 -- the suite, the grammar and the gates.*
+`tests/architecture/test_product_invariants.py` and
+`test_package_boundaries.py` pass unchanged. The Consumer Request grammar is
+untouched and still refuses execution fields by name
+(`test_consumer_compiler.py:181`, `:705`, `:721`, `:844-854`, all green). The
+trusted `lint`, `format-check`, `docs-render` and `test` passed. I repeated
+`ruff check .` locally with the same result.
+
+=== The two maintainer refinements
+
+*Refinement 1 -- an absent expectation is visible.* The launch prints the S1
+constant itself, never a re-spelling: `NO_EXPECTATION_STATEMENT` is imported and
+announced (`lifecycle.py:551`), and the launch test asserts the constant's exact
+text as well as its single occurrence per launch. The absent case keeps today's
+behaviour and exit; a `0.1.0b4`-shaped request launches unchanged. The three
+other "no comparison" states are deliberately distinct lines -- `ignored` for
+the opt-out, the digest line for the digest-only grade -- so the absent-safeguard
+sentence is never printed where a safeguard was actually chosen away.
+
+*Refinement 2 -- an accepted difference replaces no authorization.* Held in the
+code, the text and the record. The gate never short-circuits `confirm`; the
+announcement says so in its own words
+(`--accept-execution-change; it replaces no authorization`); the refusal closes
+with `Accepting a difference is an operator statement; the launch still needs its
+own authorization.`; and the vocabulary test forbids the word "authorized"
+anywhere in the launch's expectation text. The decision sentence is recorded as
+asked: in the design README's "Decisions of the maintainer", as an invariant of
+the backlog record (`:467-470`), and in the owning warm package's README
+(`execution-binding-drift/README.adoc:17-24`). See O5 on where the *worker's*
+own choices sit in that README.
+
+=== Compare, never consume (Q2)
+
+The rule survives S3, which is the moment it could have been lost. Checked
+independently:
+
+* `_execution_expectation_gate` receives the already-resolved envelope and the
+  parsed request and returns only a journal record; nothing it reads is passed
+  to `_compile` or `resolve_execution`, and the envelope that reaches the
+  gesture, the pinned `commission/envelope.yaml` and the launch are the launch's
+  own resolution. Two tests assert exactly this, one of them by launching the
+  same request with `ignore=True` and with an accepted difference and showing
+  both reach the same gesture with the same digest.
+* A hostile sibling can only refuse: four malformed documents, an unreadable
+  path (a directory in its place) and a mispaired identity each produce
+  `refused_drift` with the gesture never called, while a baseline launch with
+  `--no-execution-expectation` still reaches it.
+* The structural guard: one call site, pinned by test.
+* The invariant list of the backlog record carries the Q2 wording the
+  maintainer accepted and now extends it to `wfc extend-budget` and the two
+  recovery paths (`:447-462`).
+
+The digest is deliberately not compared, and the reason is stated where an
+operator meets it: a config change that moves the envelope digest without moving
+one of the five fields does not refuse. A test commits an unrelated config key,
+shows the launch still matches, and the manual says it in one sentence.
+
+=== Scope, authority and the pinned surface
+
+Every changed path lies inside the granted scope, including the two documents
+the predecessor Run escalated and the maintainer added
+(`ch02_commissioning/02_authoring.adoc`, `ch03_running/02_launch_status.adoc`).
+I repeated the pre-scan independently over `tests/`, `docs/`, `examples/`,
+`scripts/`, `governance/` and the packaged skill for `execution.yaml`,
+`execution_expectation`, `NO_EXPECTATION_STATEMENT`, `refused_drift`,
+`accept-execution-change`, `no-execution-expectation` and
+`expect-execution-envelope`. Two findings of that scan, both benign:
+
+* `ch09_consumer_quickstart/02_first_run_example.adoc:142-146` already names the
+  pair and says `wfc run` compares and never consumes it. It was written by
+  `WI-QW5-I1-001` and is consistent with S3, so it needed no edit here.
+* `scripts/wfc_release_q1.py` emits a request (`:1088`) and launches it
+  (`:1287`), and is therefore the one automated consumer of the new comparison.
+  It passes *no* execution flag at either end (`plan_arguments` `:997-1017`
+  contains none; the bindings come from the committed config written at
+  `:858-859` before the emission), so both sides resolve the same envelope and
+  the expectation matches. Its three directory-listing checks (`:542`, `:684`,
+  `:1705`) concern the root, the `files/` directory and the release Evidence
+  repository, never `workspace/requests/`, so the new sibling trips none of
+  them. No change is needed, and none was made.
+
+No assertion was weakened or deleted. The only pinned texts that moved are the
+ones this change necessarily alters, and the candidate says so: the three
+removed `xfail` markers and the module docstring of the reproduction, and the
+docstring of the S1/S2 test file, which now points at the new launch file. The
+packaged skill stays at its pinned ceiling -- `commission.md` is 296 lines, the
+value of `REFERENCE_LINE_LIMITS["commission.md"]`, and
+`test_agent_skill_content.py` is green -- and its new sentences replace older
+ones rather than adding to the budget. Nothing touches `.wfc/config.yaml`, the
+archive allow-list, the Runtime, a release artifact or any governance input, and
+no push, tag or integration was performed.
+
+=== The documentation (S4)
+
+Read against the implementation, line by line, not only for existence:
+
+* `ch03_running/01_preparation.adoc#execution-expectation` is the owning
+  section: the derivation rule, what the file carries, compare-never-consume,
+  the exact position of the comparison in the ritual, a four-row table of the
+  four situations with the two literal lines WFC prints, the convergence rule,
+  the three deliberate-difference routes in the order to reach for them, the
+  digest-only grade, and the statement that `wfc resume`, `wfc extend-budget`
+  and the recovery paths read no expectation. Every claim in it matches the
+  code; the `#execution-bindings` rule above it, which the slices said becomes
+  wrong the moment S3 exists, is rewritten to say "machine check" and links
+  down.
+* `ch07_diagnostics/02_failure_modes.adoc` adds a `refused_drift` section with a
+  five-row cause/action table covering the field difference, the phase-level
+  difference, the invalid and unreadable sibling, the mispaired identity and the
+  failed digest gate -- the five refusal shapes the code actually produces, each
+  with its first message words quoted correctly -- and keeps the existing
+  `wfc resume` envelope-drift entry separate, with a sentence saying it is
+  unchanged.
+* `ch03_running/02_launch_status.adoc` places the comparison in the launch
+  ritual exactly where `_authorize` has it; `ch02_commissioning/02_authoring.adoc`
+  commits the pair in the flow diagram and in the `git add` block, and its
+  `context_view` note correctly explains why a hand-appended key leaves the
+  sibling valid (the pair is keyed by `commission_id`/`work_item_id` and
+  compares bindings, which the key does not touch); `ch03_running/04_api_billing.adoc`
+  carries the Q4 acceptance rule; `ch08_examples` and `ch09_consumer_quickstart`
+  name the pair.
+* The release-notes entry is honest about standing ("slices S1 to S4 of QW5; not
+  integrated in `main`; not released"), states that the four slices are one
+  change, and names what stays open. The backlog record moves to "remedied in
+  code, awaiting independent acceptance", disposes all five open questions, and
+  carries both refinements as invariants. `_open.adoc` and the owning warm
+  package README agree with it and claim no acceptance.
+
+I found no reproduced text that the change makes wrong, and no document that
+promises behaviour the code does not have.
+
+=== Simplicity and maintainability
+
+Proportionate. The mechanism is one gate function with one call site, one new
+optional `RunInputs` field, one optional journal key and one renderer beside the
+renderer it mirrors; the deterministic core it drives is unchanged. The
+inert-by-default shape is what keeps the regression surface of `_authorize`
+small, and the structural test pins it. I looked specifically for the cheaper
+solution and did not find one that keeps the same guarantees: the admission
+split, the refusal text and the journal record each carry a distinct
+requirement of A12, and merging them would cost clarity rather than buy it. Four
+smaller points are in the observations below (O3, O4, O6); none is worth a
+change on its own.
+
+One thing I weighed and would not give up: the gate refuses *every* damaged
+state of the artifact as `refused_drift` rather than falling back to "absent".
+It is one classification, one remedy list and one rule for the operator to
+learn, and it is what prevents a damaged safeguard from looking like one that
+was never written.
+
+=== Non-blocking observations
+
+*O1 -- "or `PHASE` for a whole phase" reads wider than it is.*
+`01_preparation.adoc:658` offers `PHASE` as an alternative to `PHASE.FIELD`
+"for a whole phase". In the code a bare `PHASE` matches only a difference whose
+key *is* that phase -- a phase present on one side only -- and never the field
+differences inside a phase that both sides have (`_admit_differences`, keyed on
+`ExecutionDifference.key`). An operator who reads it the wider way is corrected
+immediately and safely: the launch refuses, the refusal lists the exact
+`PHASE.FIELD` flags, and the unused statement is announced as "matched no
+difference". The CLI help and `ch07` are precise. *Recommendation: tighten that
+one parenthesis to "or `PHASE` for a phase present on one side only" at the next
+touch of the chapter.*
+
+*O2 -- the untrusted artifact's own strings reach the diagnostic unescaped.*
+`expectation_from_yaml` validates values through `commissioning._text`, which
+requires a non-blank string and permits newlines, so a hand-crafted sibling can
+place extra lines inside a value and have them appear in the stderr refusal --
+for instance a fabricated-looking difference line. The exposure is cosmetic and
+one-way: this is a refusal-only path, the resolved side is always printed from
+WFC's own resolution, and nothing read from the file can bind anything. It is
+also the same latitude the Consumer Request's own `_text` fields already have,
+so the change introduces no new weakness. *Recommendation: nothing now; if the
+comparison is ever extended, a single-line/control-character check on the
+artifact's values is the cheap defence.* (Read from the source; the sandbox
+denied the interpreter invocation that would have demonstrated it.)
+
+*O3 -- the digest pattern exists twice.* `execution_expectation._ENVELOPE_DIGEST`
+validates the artifact's `envelope_digest` and `lifecycle._EXPECTED_DIGEST` the
+`--expect-execution-envelope` value; the two regexes are identical. They
+validate different inputs at different trust levels, which is a defensible
+reason to keep them apart, and sharing one constant would be a one-line win.
+Noting it so the next change to the digest shape updates both.
+
+*O4 -- `_execution_expectation_gate` is long for one function.* About 95 lines
+with one call site, covering opt-out, read, parse, identity, comparison,
+admission, refusal, journal, digest gate and the unmatched-statement notices.
+It stays readable because the announcement order *is* the operator's reading
+order, and splitting it would scatter that order across call sites. *No change
+recommended*; stated so a later reader does not split it by reflex.
+
+*O5 -- the worker's own choices sit in the README's maintainer-decisions
+section.* `qw5-handover-design/README.adoc#decisions` ends with four bullets
+headed "Choices of S3 where this package was silent", correctly labelled as
+recommendations the maintainer may overrule. The labelling is explicit and the
+content is accurate; the placement nonetheless makes them look, at a glance,
+like decisions already taken. *Recommendation: the maintainer confirms or
+overrules the four bullets -- in particular that the bare
+`--accept-execution-change` admits `model` and `reasoning` only, so `adapter`
+and a phase-level difference need naming, which is stricter than Q4's letter.*
+The strict reading costs a typed flag and cannot admit a field nobody meant, and
+loosening it later is a one-line change to `_WHOLESALE_FIELDS`.
+
+*O6 -- an unknown phase name in an acceptance statement is not refused by
+name.* `accept_changes_from_flags` refuses an unknown `FIELD` by name but
+accepts any dotless token as a `PHASE`, because the executing phases are not
+known at parse time. A typo is then reported as "matched no difference" and the
+real difference still refuses, so no launch is widened by it. The asymmetry is
+correct; recording it because the flag's help does not mention it.
+
+*O7 -- `--expect-execution-envelope` is a third grade for a narrow case.* The
+digest-only gate exists because the design names it (S3 item 6) and it never
+loosens the file comparison. It is roughly fifteen lines and its own test, so
+the cost is small; it is nonetheless the one part of the surface whose absence
+would not have been noticed by any criterion but its own. Worth revisiting if
+the operator population never uses it.
+
+[[environment]]
+=== Agent-local environment limitations
+
+None is a product defect and none affects the verdict.
+
+. *`.git` is not readable in this session.* The worktree's `.git` entry is
+  masked to a character device, so no `git` inspection of the candidate was
+  possible: the commit range above is taken from the Hop's projected facts
+  rather than re-derived, and A11's "bodies unedited" was established by
+  execution plus the line arithmetic set out above rather than by a diff. For
+  the same reason
+  `tests/architecture/test_offline_distribution.py::test_clean_isolated_distribution_and_wheel_install`
+  fails locally.
+. *Five `test_lifecycle_controller.py` cases fail locally for a missing console
+  script.* The sibling virtual environment has the package importable but no
+  installed `wfc` entry point, so `_ENGINE_COMMAND`'s locator raises
+  `RuntimeError` with "the installed wfc console script could not be located".
+  All five failures have that one cause; the two new expectation cases in that
+  file pass.
+. *Four `test_api_access.py` cases fail locally on a path collision.* The
+  session's sandboxed `TMPDIR` layout puts the test's channel directory on
+  another mount, so an earlier refusal fires than the case expects. Nothing in
+  the candidate touches `api_access.py`.
+
+Everything else that was run passed. The exploratory runs wrote only under the
+session `TMPDIR`; no file inside the checkout was created, modified or deleted
+by this Hop other than this artifact.
