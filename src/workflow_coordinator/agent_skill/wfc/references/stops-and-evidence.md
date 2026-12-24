@@ -47,9 +47,9 @@ What each *is*; what you may do about it is the table below.
 * `refused_no_lifecycle` / `refused_active_lifecycle` -- nothing was ever
   recorded here, or a lifecycle already is (at most one ever is).
 * `refused_prelaunch` / `refused_probe` / `refused_identity_changed` /
-  `refused_launch_exhausted` -- the printed message names the fact to correct;
-  mostly raised once a lifecycle is authorized, but a context-view, Git-read or
-  provider-environment refusal can come before it, recording none (`no_lifecycle`).
+  `refused_launch_exhausted` -- the message names the fact to correct; mostly
+  raised once a lifecycle is authorized, but a context-view, required-input,
+  Git-read or provider-environment refusal can come before it, recording none (`no_lifecycle`).
 
 ## The lifecycle is Level 1's, end to end
 
@@ -72,7 +72,7 @@ table says the mandate covers the next step, take it and report what you did.
 | --- | --- | --- |
 | `completed` | Verify against the declared scope, the review verdict and every gate, and check the Evidence was archived; then integrate locally if the delegation covers it. | Integration the delegation does not cover; any push. |
 | `refused_unauthorized` / `refused_drift` / `refused_journal_root` | Correct the input and `wfc run` again in the same checkout -- the lifecycle was never consumed. | Accepting an execution difference (`--accept-execution-change`) or ignoring its expectation. |
-| `refused_prelaunch` / `refused_probe` / `refused_identity_changed` / `refused_launch_exhausted` | Diagnose the reported fact -- including preparing or correcting the declared evidence command's own environment -- and either `wfc resume` the same checkout, `wfc run` it again while `wfc status` shows `no_lifecycle`, or prepare a fresh one and retry, per the printed message; repeating a probe that just failed, once corrected, is ordinary preparation. | Widening scope, authority, program or Hop budget to make the probe pass. |
+| `refused_prelaunch` / `refused_probe` / `refused_identity_changed` / `refused_launch_exhausted` | Diagnose the reported fact (`required_input_absent`: stage the input) -- including preparing or correcting the declared evidence command's own environment -- and either `wfc resume` the same checkout, `wfc run` it again while `wfc status` shows `no_lifecycle`, or prepare a fresh one and retry, per the printed message; repeating a corrected probe is ordinary preparation. | Widening scope, authority, program or Hop budget to make the probe pass. |
 | `refused_no_lifecycle` / `refused_active_lifecycle` | Prepare a fresh checkout and launch there. | -- |
 | `awaiting_human_budget` | Prepare a successor Commission at the same scope, program and an unwidened Hop budget, and report the stop. | Raising the Hop budget -- including the in-place `wfc extend-budget`, which you run only on the maintainer's explicit instruction in the current session and then report. |
 | `reconcile_required` (any recoverable class, below) / `awaiting_human` with a `mechanical_preemption:` stop reason, except agent-written ignored state (below) or a semantic stop / `interrupted` with a durably journaled accepted Hop (`robust@v2`) | `wfc resume --preview` to see the decision, then `wfc resume` the same checkout; read the new `CLASSIFICATION`. | -- |

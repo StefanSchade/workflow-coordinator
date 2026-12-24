@@ -30,6 +30,8 @@ from .model import (
     MCP_REQUIRED_AVAILABILITY_KEY,
     MCP_SERVICE_NOT_AUTHORIZED,
     MCP_SERVICES_KEY,
+    REQUIRED_INPUTS_KEY,
+    RequiredInput,
     ViewDeclaration,
     WorkflowRole,
 )
@@ -401,6 +403,44 @@ def _required_service_availability_by_phase(
     return {phase: tuple(sorted(by_phase[phase])) for phase in phases}
 
 
+def _required_inputs_by_phase(
+    entries: Any, phases: tuple[str, ...], *, program: str,
+) -> dict[str, tuple[RequiredInput, ...]]:
+    """The Consumer Request's ``required_inputs`` per executing phase (QW1
+    E1), each phase's sorted by path bytes.
+
+    Plan-time refusals, before anything is written or launched: a ``phases``
+    name that is not an executing phase of the program, as ``git_read.phases``
+    and ``context_view`` are refused; and the same path twice for one phase.
+    Nothing else is judged here -- whether the path exists is a fact of the
+    checkout at authorization and at each dispatch, not of the Request. A
+    required input is a requirement inside the existing authorization (the
+    checkout every phase may read) and adds no grant of any kind. No entry
+    for a phase means no profile key for it."""
+
+    by_phase: dict[str, list[RequiredInput]] = {phase: [] for phase in phases}
+    for index, entry in enumerate(entries):
+        unknown = sorted(set(entry.phases or ()) - set(phases))
+        if unknown:
+            raise CommissionError(
+                f"Consumer Request.{REQUIRED_INPUTS_KEY}[{index}].phases names a phase that is not an "
+                f"executing phase of {program}: {', '.join(unknown)} "
+                f"(executing phases: {', '.join(sorted(phases))})")
+        for phase in phases:
+            if entry.applies_to(phase):
+                by_phase[phase].append(entry.declaration)
+    result: dict[str, tuple[RequiredInput, ...]] = {}
+    for phase in phases:
+        inputs = sorted(by_phase[phase], key=lambda item: item.path.encode("utf-8"))
+        for previous, current in zip(inputs, inputs[1:]):
+            if previous.path == current.path:
+                raise CommissionError(
+                    f"Consumer Request.{REQUIRED_INPUTS_KEY} names the path {current.path} more than once "
+                    f"for phase {phase}")
+        result[phase] = tuple(inputs)
+    return result
+
+
 @dataclass(frozen=True)
 class CompiledCommission:
     """The deterministic, still-untrusted consumer-neutral projection."""
@@ -514,6 +554,10 @@ def compile_commission(
         getattr(request, "required_service_availability", ()), tuple(profile_phases),
         program=f"{program_id}@{program_revision}", config=config,
     )
+    required_inputs = _required_inputs_by_phase(
+        getattr(request, "required_inputs", ()), tuple(profile_phases),
+        program=f"{program_id}@{program_revision}",
+    )
     for phase_key, phase in profile_phases.items():
         scope_slot = phase.pop("scope")
         artifact_key = phase.pop("artifact_key", None)
@@ -527,6 +571,8 @@ def compile_commission(
             phase[CONTEXT_VIEW_KEY] = [declaration.to_data() for declaration in context_view[phase_key]]
         if required_services.get(phase_key):
             phase[MCP_REQUIRED_AVAILABILITY_KEY] = list(required_services[phase_key])
+        if required_inputs.get(phase_key):
+            phase[REQUIRED_INPUTS_KEY] = [item.to_data() for item in required_inputs[phase_key]]
     profile_data = {
         "schema_version": 2, "profile_id": f"{request.commission_id}-{program_id}-{program_revision}",
         "revision": "1", "phases": profile_phases,
@@ -613,3 +659,14 @@ def compile_commission(
         request, config, target_dir, paths, texts, manifest_data,
         profile.executing_phase_roles(work_item.initial_phase),
     )
+
+
+def compiled_required_inputs(compiled: CompiledCommission) -> dict[str, tuple[RequiredInput, ...]]:
+    """The Commission's required inputs per executing phase, read back from
+    the compiled profile -- the same bytes a Run is authorized on, not the
+    request object. Empty for a Commission without the key."""
+
+    profile = workflow_profile_from_yaml(compiled.texts[compiled.paths["profile"]])
+    return {
+        phase_key: phase.required_inputs for phase_key, phase in profile.phases.items() if phase.required_inputs
+    }

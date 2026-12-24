@@ -1993,9 +1993,10 @@ def test_stops_reference_names_both_sidecar_stops_and_the_archived_call_logs():
 
 
 def test_refused_prelaunch_before_authorization_is_stated_as_recording_no_lifecycle():
-    """`frontdoor/lifecycle._authorize` raises a context-view, Git-read or
-    provider-environment `refused_prelaunch` before the `authorized` journal
-    record, so the same checkout can run again."""
+    """`frontdoor/lifecycle._authorize` raises a context-view, required-input
+    (`required_input_absent`), Git-read or provider-environment
+    `refused_prelaunch` before the `authorized` journal record, so the same
+    checkout can run again."""
     stops = _normalized((SKILL_ROOT / "references/stops-and-evidence.md").read_text(encoding="utf-8"))
     assert "can come before it, recording none (`no_lifecycle`)" in stops
     assert "`wfc run` it again while `wfc status` shows `no_lifecycle`" in stops

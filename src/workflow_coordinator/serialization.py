@@ -27,6 +27,8 @@ from .model import (
     COORDINATOR_HARD_MAX_EVIDENCE_TIMEOUT_SECONDS,
     CONTEXT_VIEW_KEY,
     DUPLICATE_VIEW_PATH,
+    REQUIRED_INPUT_ABSENT,
+    REQUIRED_INPUTS_KEY,
     BudgetExtension,
     CommitIntent,
     ConvergenceConfiguration,
@@ -85,6 +87,7 @@ from .model import (
     ResultContractKind,
     RepositoryPolicy,
     RequiredEvidenceIdentity,
+    RequiredInput,
     ReviewAuthority,
     ReviewDescriptor,
     Route,
@@ -535,6 +538,93 @@ def _context_view(value: Any, *, context: str) -> tuple[ViewDeclaration, ...]:
     return declarations
 
 
+@dataclass(frozen=True)
+class RequiredInputsLimits:
+    """The bounds of a Commission's ``required_inputs`` declaration (QW1 E1):
+    one typed value beside the parser, as `CONTEXT_VIEW_LIMITS` is. Changing
+    one is a code change."""
+
+    entries: int = 16
+    reason_chars: int = 200
+
+
+REQUIRED_INPUTS_LIMITS = RequiredInputsLimits()
+
+
+def required_input_path_shape(value: object) -> bool:
+    """One literal ``required_inputs`` path: the `context_view` path shape --
+    an A1 path (no pattern, no empty, ``.`` or ``..`` component, normalized,
+    not absolute, not the repository root) without a ``.git`` component."""
+
+    return context_view_path_shape(value)
+
+
+def required_input_entry_from_data(
+    value: Any, *, context: str, allow_phases: bool,
+) -> tuple[RequiredInput, tuple[str, ...] | None]:
+    """Parse one ``required_inputs`` entry strictly: ``path`` required,
+    ``reason`` optional and, where ``allow_phases`` (the Consumer Request),
+    ``phases`` optional; every other key is refused by name. Returns the
+    input and the sorted ``phases`` (``None``: every executing phase).
+    Whether the phases are executing phases is checked where the program is
+    known (`commissioning.compile_commission`); whether the path exists is
+    checked at the checkout (`model.check_required_inputs`)."""
+
+    data = _fields(
+        value, context=context, required={"path"},
+        optional={"phases", "reason"} if allow_phases else {"reason"},
+    )
+    path = data["path"]
+    if not required_input_path_shape(path):
+        outside = isinstance(path, str) and (
+            PurePosixPath(path).is_absolute() or ".." in PurePosixPath(path).parts)
+        if outside:
+            raise ValidationError(
+                f"{context}.path refused ({REQUIRED_INPUT_ABSENT}): the path lies outside the checkout; a "
+                f"Commission can require only a path inside it, never open one: {path!r}")
+        raise ValidationError(
+            f"{context}.path must be one literal, normalized repository-relative path (no pattern, no empty, "
+            f"'.' or '..' component, no .git component, not the repository root): {path!r}")
+    reason = None
+    if "reason" in data:
+        reason = data["reason"]
+        limit = REQUIRED_INPUTS_LIMITS.reason_chars
+        if (not isinstance(reason, str) or not reason.strip() or reason.splitlines() != [reason]
+                or len(reason) > limit):
+            raise ValidationError(f"{context}.reason must be one non-empty line of at most {limit} characters")
+    phases = None
+    if "phases" in data:
+        raw = data["phases"]
+        if not isinstance(raw, list) or not raw:
+            raise ValidationError(f"{context}.phases must be a non-empty list of executing phase names")
+        for index, phase in enumerate(raw):
+            if not isinstance(phase, str) or not phase or phase.splitlines() != [phase] or phase != phase.strip():
+                raise ValidationError(f"{context}.phases[{index}] must be a single-line phase name")
+        if len(set(raw)) != len(raw):
+            raise ValidationError(f"{context}.phases names a phase more than once")
+        phases = tuple(sorted(raw))
+    return RequiredInput(path, reason), phases
+
+
+def _required_inputs(value: Any, *, context: str) -> tuple[RequiredInput, ...]:
+    """A compiled phase's ``required_inputs``: a non-empty list of at most
+    ``REQUIRED_INPUTS_LIMITS.entries`` entries without ``phases``, each path
+    once."""
+
+    if not isinstance(value, list) or not value:
+        raise ValidationError(f"{context} must be a non-empty list of required inputs")
+    if len(value) > REQUIRED_INPUTS_LIMITS.entries:
+        raise ValidationError(f"{context} holds more than {REQUIRED_INPUTS_LIMITS.entries} required inputs")
+    inputs = tuple(
+        required_input_entry_from_data(item, context=f"{context}[{index}]", allow_phases=False)[0]
+        for index, item in enumerate(value)
+    )
+    paths = [item.path for item in inputs]
+    if len(set(paths)) != len(paths):
+        raise ValidationError(f"{context} names a path more than once")
+    return inputs
+
+
 def _durable_artifacts(value: Any, *, context: str) -> dict[str, tuple[str, ...]]:
     raw = _mapping(value, context=context)
     result: dict[str, tuple[str, ...]] = {}
@@ -892,11 +982,12 @@ def workflow_profile_from_yaml(text: str) -> WorkflowProfile:
                 {
                     "normal_correction_route", "escape_route", "evidence_failure_route",
                     "evidence_inconclusive", CONTEXT_VIEW_KEY, MCP_REQUIRED_AVAILABILITY_KEY,
+                    REQUIRED_INPUTS_KEY,
                 }
                 if profile_version == 3
                 else {
                     "evidence_failure_route", "evidence_inconclusive", CONTEXT_VIEW_KEY,
-                    MCP_REQUIRED_AVAILABILITY_KEY,
+                    MCP_REQUIRED_AVAILABILITY_KEY, REQUIRED_INPUTS_KEY,
                 }
             ),
         )
@@ -1022,6 +1113,13 @@ def workflow_profile_from_yaml(text: str) -> WorkflowProfile:
                     phase_data[MCP_REQUIRED_AVAILABILITY_KEY],
                     context=f"{phase_context}.{MCP_REQUIRED_AVAILABILITY_KEY}")
                 if MCP_REQUIRED_AVAILABILITY_KEY in phase_data else ()
+            ),
+            # QW1 E1: absent from every profile compiled without the
+            # Commission key.
+            required_inputs=(
+                _required_inputs(
+                    phase_data[REQUIRED_INPUTS_KEY], context=f"{phase_context}.{REQUIRED_INPUTS_KEY}")
+                if REQUIRED_INPUTS_KEY in phase_data else ()
             ),
         )
     for phase_key, phase in phases.items():
