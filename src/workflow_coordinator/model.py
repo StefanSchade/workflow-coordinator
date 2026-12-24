@@ -525,6 +525,72 @@ class ViewPathFact:
     detail: str = ""
 
 
+# QW1 element E1 (docs/warm_storage/post-beta-planning/quick-wins-implementation-
+# planning/qw1-resource-preflight.adoc): the Commission's ``required_inputs``.
+# A literal, repository-relative path each receiving phase must be able to
+# read with its file tools. It is an availability *requirement* within the
+# authorization that already exists -- the checkout the phase may read --
+# and never creates or widens one (as ``required_service_availability``).
+REQUIRED_INPUTS_KEY = "required_inputs"
+
+# One refusal name for the three ways a required input is not there: absent,
+# not a regular file or a real directory reached without a symlink, or
+# outside the checkout.
+REQUIRED_INPUT_ABSENT = "required_input_absent"
+
+
+@dataclass(frozen=True)
+class RequiredInput:
+    """One ``required_inputs`` entry as it applies to one phase: a literal
+    repository-relative path and the optional one-line ``reason`` (shown and
+    recorded, never projected into a prompt)."""
+
+    path: str
+    reason: str | None = None
+
+    def to_data(self) -> dict[str, str]:
+        data = {"path": self.path}
+        if self.reason is not None:
+            data["reason"] = self.reason
+        return data
+
+
+class RequiredInputRefusal(ValueError):
+    """A named refusal of a phase's required input, naming path and phase."""
+
+    def __init__(self, name: str, *, phase: str, path: str, detail: str) -> None:
+        self.name = name
+        self.phase = phase
+        self.path = path
+        super().__init__(f"{name}: required_inputs path {path} for phase {phase}: {detail}")
+
+
+def check_required_inputs(
+    phase: str, inputs: tuple[RequiredInput, ...] | list[RequiredInput], *,
+    path_facts: Mapping[str, ViewPathFact],
+) -> None:
+    """Judge one phase's required inputs against the checkout facts of their
+    paths (`execution_launcher.view_path_facts`, ``lstat`` only): the first
+    input, in path order, that does not exist or is not a regular file or a
+    real directory reached without a symlink -- a symlink may lead outside
+    the checkout -- raises `RequiredInputRefusal`
+    (``REQUIRED_INPUT_ABSENT``). Whether the path is Git-tracked or ignored
+    is deliberately not asked. Pure: the same facts give the same answer at
+    authorization and at every dispatch."""
+
+    for item in sorted(inputs, key=lambda entry: entry.path.encode("utf-8")):
+        fact = path_facts.get(item.path)
+        if fact is None:
+            raise ValueError(f"internal: no checkout fact for the required_inputs path {item.path!r}")
+        if fact.kind is ViewPathKind.ABSENT:
+            raise RequiredInputRefusal(
+                REQUIRED_INPUT_ABSENT, phase=phase, path=item.path, detail="the path does not exist in the checkout")
+        if fact.kind is ViewPathKind.UNSUPPORTED:
+            raise RequiredInputRefusal(
+                REQUIRED_INPUT_ABSENT, phase=phase, path=item.path,
+                detail=fact.detail or "the path is not a regular file or a real directory inside the checkout")
+
+
 @dataclass(frozen=True)
 class ViewWriteSet:
     """A phase's classified write set (`execution_launcher.classify_writable_scope`),
@@ -693,6 +759,10 @@ class Phase:
     # (GM-R15). Each name is authorized by the Consumer Config for this
     # phase, which `commissioning.compile_commission` refuses otherwise.
     required_service_availability: tuple[str, ...] = ()
+    # QW1 E1: the Commission's ``required_inputs`` that apply to this phase,
+    # sorted by path bytes; empty for every profile compiled without the key.
+    # A requirement only: it adds no read or write grant and no prompt text.
+    required_inputs: tuple[RequiredInput, ...] = ()
 
 
 @dataclass(frozen=True)

@@ -38,7 +38,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from ..commissioning import CommissionError, _path, compile_commission
+from ..commissioning import CommissionError, _path, compile_commission, compiled_required_inputs
 from ..evidence import (
     UNTRUSTED_DIAGNOSTIC_CAPTURE_LIMIT_BYTES,
     evidence_liveness_path,
@@ -104,7 +104,7 @@ from .report import one_line
 from ..api_access import ACCESS_API_KEY, ApiAccessError, admit_api_key_file
 from ..execution_boundary import BoundaryConfigurationError
 from ..execution_launcher import check_development_resources, development_resource_locations
-from ..operator import check_claude_credential_selectors, check_development_composition
+from ..operator import check_claude_credential_selectors, check_development_composition, required_inputs_refusal
 from ..resource_plan import ResourcePlanError, resolve_development_environment
 from .execution_expectation import (
     BINDING_FIELDS, NO_EXPECTATION_STATEMENT, ExecutionDifference, compare, expectation_from_yaml,
@@ -864,6 +864,22 @@ def _refuse_unconstructible_initial_boundary(repository: Path, checkout_dir: Pat
         raise LifecycleError(report.refusal, classification="refused_prelaunch")
 
 
+def _refuse_absent_required_inputs(repository: Path, checkout_dir: Path, authorized: JournalRecord) -> None:
+    """QW1 E1: refuse by name, before the Commission commit and the engine
+    launch, a Commission whose ``required_inputs`` are not all readable in
+    this checkout now (absent, not a regular file or a real directory, or
+    outside the checkout). Read-only; the engine re-checks the executing
+    phase's inputs before every dispatch. Nothing is read without the key."""
+
+    pinned = consumer_request_from_yaml((checkout_dir / "commission" / "request.yaml").read_text(encoding="utf-8"))
+    if not pinned.required_inputs:
+        return
+    _, compiled = _cached_commission(repository, checkout_dir, authorized)
+    refusal = required_inputs_refusal(repository, compiled_required_inputs(compiled))
+    if refusal is not None:
+        raise LifecycleError(refusal, classification="refused_prelaunch")
+
+
 def refuse_git_read_prerequisites_prelaunch(configuration, *, repository: Path) -> None:
     """When some phase has the Git read capability active
     (FTR-WFC-GIT-READ-MCP-SIDECAR S3), refuse by name before authorization
@@ -1003,6 +1019,7 @@ def _do_prelaunch(repository: Path, checkout_dir: Path, journal: Journal, author
     if engine_state_root.exists():
         raise LifecycleError("engine state root already exists", classification="refused_prelaunch")
     _refuse_unconstructible_initial_boundary(repository, checkout_dir, authorized)
+    _refuse_absent_required_inputs(repository, checkout_dir, authorized)
     refuse_git_read_prerequisites_prelaunch(_pinned_configuration(checkout_dir, authorized), repository=repository)
     refuse_credential_selectors_prelaunch(_pinned_configuration(checkout_dir, authorized))
     refuse_unadmissible_api_key_file_prelaunch(_pinned_configuration(checkout_dir, authorized),
