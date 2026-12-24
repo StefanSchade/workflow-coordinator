@@ -554,8 +554,18 @@ REQUIRED_INPUTS_LIMITS = RequiredInputsLimits()
 def required_input_path_shape(value: object) -> bool:
     """One literal ``required_inputs`` path: the `context_view` path shape --
     an A1 path (no pattern, no empty, ``.`` or ``..`` component, normalized,
-    not absolute, not the repository root) without a ``.git`` component."""
+    not absolute, not the repository root) without a ``.git`` component --
+    and, because the path is read from the checkout at authorization and
+    sorted at plan time, one the file system and UTF-8 can carry: no NUL and
+    no lone surrogate, either of which would otherwise escape as an
+    uncaught ``ValueError`` instead of a named refusal."""
 
+    if not isinstance(value, str) or "\0" in value:
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
     return context_view_path_shape(value)
 
 

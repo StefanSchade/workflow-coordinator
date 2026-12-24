@@ -157,6 +157,10 @@ REQUEST_REFUSALS = [
     ([{"path": ""}], "must be one literal, normalized repository-relative path"),
     ([{"path": 7}], "must be one literal, normalized repository-relative path"),
     ([{"path": ".git/config"}], "no .git component"),
+    # A NUL or a lone surrogate would escape ``os.lstat`` / the UTF-8 sort key
+    # as an uncaught ValueError instead of this named refusal.
+    ([{"path": "docs/a\0b"}], "must be one literal, normalized repository-relative path"),
+    ([{"path": "docs/a\ud800b"}], "must be one literal, normalized repository-relative path"),
     ([{"path": "docs/a.adoc", "reason": ""}], "reason must be one non-empty line"),
     ([{"path": "docs/a.adoc", "reason": "two\nlines"}], "reason must be one non-empty line"),
     ([{"path": "docs/a.adoc", "reason": "x" * 201}], "reason must be one non-empty line of at most 200"),
