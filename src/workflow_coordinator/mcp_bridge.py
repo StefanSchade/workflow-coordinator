@@ -1497,8 +1497,9 @@ class BridgeServer:
         except (BlockingIOError, InterruptedError, ConnectionAbortedError):
             return
         if service.connection is not None or service.accepted >= MAX_CONNECTIONS:
-            connection.close()
+            # Count first: the client's end of file must imply the counted refusal.
             service.refused_connections += 1
+            connection.close()
             return
         connection.setblocking(True)
         service.accepted += 1

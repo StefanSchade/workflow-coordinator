@@ -380,8 +380,9 @@ class GitReadServer:
         except (BlockingIOError, InterruptedError, ConnectionAbortedError):
             return
         if self._connection is not None or self._accepted >= MAX_CONNECTIONS:
-            connection.close()
+            # Count first: the client's end of file must imply the counted refusal.
             self._refused_connections += 1
+            connection.close()
             return
         connection.setblocking(True)
         self._accepted += 1
