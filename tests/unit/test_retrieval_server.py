@@ -32,6 +32,7 @@ import subprocess
 import sys
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -740,6 +741,22 @@ def test_one_client_at_a_time_reconnection_and_the_connection_cap(retriever, ser
                                                     'connect', 'initialize', 'tools_listed', 'call']
     assert [line['sequence'] for line in lines if line['kind'] == 'call'] == [1, 2, 3]
     assert lines[-1] == {**lines[-1], 'kind': 'exit', 'calls': 3, 'refused_connections': 2}
+
+
+@pytest.mark.parametrize('reason', ['a_connection_is_open', 'the_connection_cap_is_spent'])
+def test_a_refused_connection_is_counted_before_it_is_closed(reason):
+    # The same ordering pin as the Git read sidecar's: `_accept` is driven
+    # directly, so the order of count and close is observed, not raced.
+    refused = git_server_tests.RefusedConnection(lambda: server._refused_connections)
+    listener = SimpleNamespace(accept=lambda: (refused, None))
+    server = RetrievalServer(None, None, SimpleNamespace(listener=listener))  # a refusal touches neither
+    if reason == 'a_connection_is_open':
+        server._connection = object()
+    else:
+        server._accepted = MAX_CONNECTIONS
+    server._accept(None)  # a refusal never uses the selector
+    assert refused.counted_when_closed == 1
+    assert server._refused_connections == 1
 
 
 # -- the channel socket, the relay and the endpoint -----------------------------

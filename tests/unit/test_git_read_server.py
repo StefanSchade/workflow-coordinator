@@ -23,6 +23,7 @@ import socket
 import stat
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -729,6 +730,39 @@ def test_one_client_at_a_time_reconnection_and_the_connection_cap(tmp_path, monk
                                                     'connect', 'initialize', 'tools_listed', 'call']
     assert [line['sequence'] for line in lines if line['kind'] == 'call'] == [1, 2, 3]
     assert lines[-1] == {**lines[-1], 'kind': 'exit', 'calls': 3, 'refused_connections': 2}
+
+
+class RefusedConnection:
+    """The accepted socket of a connection the server must refuse. It records
+    the server's refusal count at the moment `close` is called: the client sees
+    its end of file only after that call, so a count taken here is the count
+    every observer of that end of file can rely on."""
+
+    def __init__(self, refusals) -> None:
+        self.refusals = refusals
+        self.counted_when_closed: int | None = None
+
+    def close(self) -> None:
+        self.counted_when_closed = self.refusals()
+
+
+@pytest.mark.parametrize('reason', ['a_connection_is_open', 'the_connection_cap_is_spent'])
+def test_a_refused_connection_is_counted_before_it_is_closed(reason):
+    # `_accept` is driven directly, without a thread or a client, so the order
+    # of the two steps is observed instead of raced: the end of file a client
+    # sees must imply the counted refusal (the terminal `exit` line is written
+    # as soon as the lifeline ends, and a count taken after the close can be
+    # missed by it).
+    refused = RefusedConnection(lambda: server._refused_connections)
+    listener = SimpleNamespace(accept=lambda: (refused, None))
+    server = GitReadServer(None, None, SimpleNamespace(listener=listener))  # a refusal touches neither
+    if reason == 'a_connection_is_open':
+        server._connection = object()
+    else:
+        server._accepted = MAX_CONNECTIONS
+    server._accept(None)  # a refusal never uses the selector
+    assert refused.counted_when_closed == 1
+    assert server._refused_connections == 1
 
 
 # -- the channel socket ---------------------------------------------------------

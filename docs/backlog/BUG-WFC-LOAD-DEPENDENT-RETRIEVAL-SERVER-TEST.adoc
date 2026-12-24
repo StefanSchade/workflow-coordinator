@@ -1,13 +1,13 @@
 = BUG-WFC-LOAD-DEPENDENT-RETRIEVAL-SERVER-TEST -- A Retrieval-Server Integration Test Failed Once Under Host Load
 
-Type:: bug candidate -- intermittent test failure, cause unverified
-Status:: *recorded 2026-12-23; open; not accepted; no implementation authorized.* One occurrence; the cause is a hypothesis only.
+Type:: bug -- two intermittent test failures; causes verified in the code, fixes implemented (WI-FLK-002), awaiting independent acceptance
+Status:: *recorded 2026-12-23; updated 2026-12-24; fix implemented 2026-12-24 in WI-FLK-002, awaiting independent review and acceptance; not closed.* Both causes are verified by reading the code; no failure was reproduced and the trusted `test` has not yet confirmed the fix (see "Not established after the fix").
 Current controlling source:: This record; see link:_open.adoc[the active-work manifest] for its card.
-Next action:: None scheduled. A maintainer decision selects a fix (or none) after the cause is verified.
-Not authorized here:: Any change to `src/` or `tests/`; any Run.
+Next action:: Independent review and acceptance of the WI-FLK-002 change; the maintainer closes the record only after trusted `test` evidence over several observations.
+Not authorized here:: Closing this record; any change beyond the two fixes described below.
 Priority:: not established.
 Date:: 2026-12-23.
-Classification:: possible timing race in the test (hypothesis, unverified).
+Classification:: (1) product ordering defect in the connection-refusal path, exposed by a test; (2) test-side race between a file's creation and its content (cause verified in code, see below).
 
 == Observation
 
@@ -59,3 +59,34 @@ Observed in the trusted `test` evidence of two Runs of one work package (`wfc-qw
 * Effect: the Run `wfc-qw1e1b-001` spent 16 Hops, most of them as reactions to the failing gate, with no Finding, and ended with `autonomous_hop_budget_exhausted`. The Workers could not see which test failed (see link:BUG-WFC-FAILING-TEST-NOT-VISIBLE-TO-HOPS.adoc[the visibility record]).
 
 The sibling tests with the same assertion shape are therefore exposed (answers the fourth open item above for four modules); whether load is the driver is still not established. Evidence: private forensic case `wfc-l1-correction-convergence-qw1e1b-20261224-01`.
+
+== Update 2026-12-24: verified causes and fixes (WI-FLK-002)
+
+Status change:: The two hypotheses are replaced by causes verified in the code. Both are fixed deterministically. Nothing was weakened: no assertion changed, no timeout lengthened, no retry added, no change to `.wfc/config.yaml`, gates or evidence commands.
+
+=== Flake 1: `refused_connections` read too early -- cause verified
+
+The terminal `exit` line is written by `_stop` (called from the lifeline watcher thread) under the log lock and reads the refusal counter there. In `_accept` of `git_read_server.py`, `retrieval_server.py` and `mcp_bridge.py` a refused connection (one while another is open, or any after `MAX_CONNECTIONS`) was closed *first* and counted *second*. A client that sees the end of file could therefore end the lifeline, and `_stop` could write the `exit` line between the close and the increment: the counter read 1 instead of 2. The window is a few bytecodes wide; a loaded host (preempted server thread) widens it. This is a code-level ordering defect, not only a test timing issue: the `exit` line could under-count a refusal that the client had already observed.
+
+Fix:: In all three `_accept` methods the counter is incremented before `connection.close()`, so the observable close implies the counted refusal. Behaviour, log format and the counters' meaning are unchanged.
+
+Checked for the same order:: Every `.accept(` in `src/` is one of these three `_accept` methods (all fixed). `_close` (client connections) and the `run` clean-up close counted connections and keep no counter. The budget refusal (`refused_after_budget`, in `GitReadServer._call_tool`, `RetrievalServer._call_tool` and `ServiceBridge._budget_refusal`) increments before the refusing answer is returned and sent, so it already counts first. The `calls` count is incremented under the log lock after the `call` line is written and before the answer is sent.
+
+Pin:: `test_a_refused_connection_is_counted_before_it_is_closed` in `tests/unit/test_git_read_server.py` and `tests/unit/test_retrieval_server.py` (both refusal reasons) drives `_accept` directly and records the counter at the moment `close()` is called; it uses no thread, socket or sleep. It fails (0 instead of 1) with the old order and passes with the fix.
+
+Gap:: `mcp_bridge.BridgeServer._accept` has the same fix but no ordering pin: its natural home, `tests/unit/test_mcp_bridge_server.py`, is outside this Work Item's scope. A follow-up should add the equivalent test there.
+
+=== Flake 2: sentinel read racing the writer -- cause verified
+
+`test_observe_ends_the_evidence_group_when_interrupted_during_supervisor_arming` waits for `Path.exists()` of two sentinel files and then calls `int(read_text())`. The child scripts wrote them with `Path.write_text`, which creates and truncates the file before it writes, so a reader can see an existing but empty file (`ValueError` on `int('')`). There is a second, worse variant that a reader-side wait cannot fix: this test's driver injects the interrupt as soon as both names exist, and `observe` then ends the group; a leader that is terminated between the create and the write leaves an empty sentinel for good.
+
+Fix:: The writers publish atomically: a small shared `_PUBLISH_SOURCE` (written to a `.part` name in the same directory, then `os.replace`) is prepended to every child script whose pid is later parsed, so the name's existence implies its complete content. This keeps every `exists()` wait and every `read_text()` as they were; the same fix covers the outer waits, the in-driver waits and the reads after the group was ended. Seven writers changed (the child scripts and the evidence leader of the timeout, escaped-descendant, SIGINT, supervisor-setup-failure and arming tests). Writers whose files are only waited on for existence (a readiness marker written after `SIGTERM` was set to ignored) or are read through `_wait_for_line` (which already waits for non-empty content) are unchanged. `test_a_published_sentinel_never_exists_before_its_content_is_complete` pins the publication order without timing.
+
+Same pattern in other test modules (not edited, outside scope):: `tests/unit/test_evidence_recovery_characterization_s1.py` (wait `:653`, reads `:663-664`), `tests/unit/test_hop_journal.py` (wait `:1675`, read `:1684`), `tests/unit/test_lifecycle_crash_matrix.py` (wait `:476`, read `:479`). Their writers were not inspected for `write_text`; where they use it the same empty-file window exists. `tests/unit/test_a2_evidence_commands.py:578` reads after the command ended and is not a wait. Waits that only test existence (`test_lifecycle_journal.py:223`, `test_evidence_journal_durability.py:805`, `test_pytest_temp_storage.py`, `test_git_read_dispatch.py:352`) read no content. These modules were not observed to fail; they are candidates for the same helper.
+
+=== Not established after the fix
+
+* Whether host load was the only trigger of either race: both are ordering defects that load makes likelier, but no reproduction under controlled load was made.
+* That the trusted `test` is now stable: the agent could only run the unit pins and the lifecycle module (the socket-based sidecar tests cannot create sockets in the agent sandbox). Confirmation needs the Coordinator's trusted `test` over several observations.
+* The four `test_one_client_at_a_time_reconnection_and_the_connection_cap` tests and the process tests were not changed; they now depend on the fixed ordering instead of on timing.
+* Whether other flakes exist in the same suite: the ten observed failures were the two named tests only.

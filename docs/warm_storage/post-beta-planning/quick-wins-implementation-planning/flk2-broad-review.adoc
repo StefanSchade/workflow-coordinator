@@ -1,0 +1,244 @@
+= Deterministic fix of two intermittent test failures (`WI-FLK-002`): broad review
+:toc:
+:toclevels: 2
+
+This record belongs to `WI-FLK-002` and to the package in this directory.
+Independent broad-review passes are added newest first and carry their own
+status. The review is informative; the Findings it opens are authoritative,
+acceptance and closure are the maintainer's.
+
+[[broad-review-flk2-001-h002]]
+== Independent broad review (`WI-FLK-002` H002): accept
+
+WorkItem:: `WI-FLK-002` -- fix, at the cause, the two flakes recorded in
+`docs/backlog/BUG-WFC-LOAD-DEPENDENT-RETRIEVAL-SERVER-TEST.adoc` (ten failures
+in nineteen observations of the trusted `test`): the `refused_connections`
+counter read before the refusal was counted, and a sentinel file read while
+still empty.
+Run / Hop:: `RUN-dc64ada5492840db9a0b307d1a892d4a` / `H002` (`broad_review`,
+independent reviewer, gate authority, blocking-only threshold).
+Candidate:: `9aff51ce..15fc9139` -- the one Hop commit `15fc9139`, changing
+`src/workflow_coordinator/git_read_server.py`,
+`src/workflow_coordinator/retrieval_server.py`,
+`src/workflow_coordinator/mcp_bridge.py`,
+`tests/unit/test_git_read_server.py`, `tests/unit/test_retrieval_server.py`,
+`tests/unit/test_evidence_process_lifecycle.py`,
+`docs/backlog/BUG-WFC-LOAD-DEPENDENT-RETRIEVAL-SERVER-TEST.adoc` and
+`docs/backlog/_open.adoc`.
+Verdict:: *accept.* No blocking Finding. Both causes reproduce in the code as
+the handoff describes, both fixes are ordering fixes that do not depend on
+timing, the ordering is pinned by tests that use no thread, socket or sleep,
+and no assertion, gate, timeout or evidence command was weakened. Six
+non-blocking observations are recorded; none needs an action before
+acceptance.
+Coordinator evidence:: `lint`, `format-check` and `test` passed (exit 0).
+Those are the trusted results. Everything I ran myself is exploratory and
+marked as such below.
+
+=== What the change is
+
+Product (three lines plus three comments):: In `_accept` of
+`git_read_server.py:382-386`, `retrieval_server.py:369-373` and
+`mcp_bridge.py:1499-1503` the refusal counter is now incremented *before*
+`connection.close()`. Nothing else in the product changed: no log line, no
+field, no counter meaning, no control flow.
+
+Tests:: Two ordering pins,
+`test_a_refused_connection_is_counted_before_it_is_closed`
+(`tests/unit/test_git_read_server.py:735-765`, parametrized over both refusal
+reasons, and `tests/unit/test_retrieval_server.py:746-759` reusing the same
+`RefusedConnection` stub); in `tests/unit/test_evidence_process_lifecycle.py`
+a shared `_PUBLISH_SOURCE` prelude (`:87-93`) that the seven pid-writing child
+scripts use instead of `Path.write_text`, plus the pin
+`test_a_published_sentinel_never_exists_before_its_content_is_complete`
+(`:96-114`).
+
+Records:: The backlog record gains the section "Update 2026-12-24: verified
+causes and fixes (WI-FLK-002)" with both causes, both fixes, what was checked
+and a "Not established after the fix" list; the `_open.adoc` card
+(`:990-1002`) is rewritten to match.
+
+=== Acceptance criteria, each reproduced
+
+Flake 1's cause is real and is in the product, not only in the test:: Verified.
+`_stop` writes the terminal `exit` line from the lifeline watcher thread and
+reads `self._refused_connections` there (`retrieval_server.py:326-343`,
+`git_read_server.py` and `mcp_bridge.py:1452-1469` identically). With the old
+close-then-count order the client's end of file could precede the increment,
+so an `exit` line could under-count a refusal the client had already observed.
+That is a product-visible under-count of a logged counter, not merely a test
+artefact, so fixing it in the product rather than in the test is the right
+layer.
+
+The fix makes the observation deterministic:: Verified by reading the chain.
+The increment now happens-before `close()`, `close()` happens-before the
+client's end of file, the client's end of file happens-before the test's
+`stop()`/`end_lifeline()` (`closed_by_server()` blocks on `receive()` until end
+of file: `tests/unit/test_git_read_server.py:197-198`; the integration tests
+call `sidecar.end_lifeline()` only after `ninth.closed_by_server()`,
+`tests/integration/test_git_read_server_process.py:474-475`), and the `exit`
+line is written after that. Under the GIL the plain-integer increment is
+visible to the watcher thread without further ordering. The opposite direction
+cannot over-count beyond the asserted value because exactly two refusals occur
+in each of the four tests.
+
+Every place with the same order was checked:: Reproduced independently. The
+only three `.accept(` call sites in `src/` are the three `_accept` methods
+(`retrieval_server.py:366`, `git_read_server.py:379`, `mcp_bridge.py:1496`),
+all three fixed. `_close` and the `run`/`_stop` clean-up close counted
+connections and touch no counter (`retrieval_server.py:298-304,381-385`,
+`git_read_server.py:394-398`, `mcp_bridge.py:1420-1421,1511-1515`). The budget
+refusal already counts first: `refused_after_budget` is incremented before the
+refusing answer is built and sent in `RetrievalServer._call_tool:488-495`,
+`GitReadServer._call_tool:501-508` and `ServiceBridge._budget_refusal:900-911`.
+The handoff's claim is accurate in full.
+
+The ordering is pinned without timing:: Reproduced. The pin drives `_accept`
+directly with a stub listener and a stub connection whose `close()` records
+the counter; no thread, socket, sleep or deadline is involved. I checked that
+the pin is actually sensitive rather than vacuous, without touching the
+implementation: running the same stub against a local copy of the old
+close-then-count body yields `counted_when_closed=0` where the current body
+yields `1`, i.e. the assertion at `:764` fails on the old order and passes on
+the new one, for both refusal reasons.
+
+Flake 2's cause is real:: Verified. `Path.write_text` opens with `'w'`, which
+creates and truncates before writing, so an `exists()` wait can observe an
+empty file and `int('')` raises `ValueError` -- the reported symptom. The
+handoff's second, stronger point also holds and decides the layer: the arming
+test's driver raises `KeyboardInterrupt` as soon as *both* sentinel names
+exist (`:767-772`), which ends the evidence group, so a leader killed between
+the create and the write leaves an empty sentinel permanently. A reader-side
+wait-for-non-empty would then only convert the `ValueError` into a deadline
+timeout. Publishing on the writer's side is therefore the smaller fix that
+keeps the test's meaning, not merely one of two equal options.
+
+All occurrences in the module are covered by one shared helper:: Reproduced by
+enumerating every `exists()`/`read_text()` pair in the module. The five
+parsing reads after an existence wait (`:166`, `:222`, `:554-555`, `:741`,
+`:844-845`) and the in-driver wait (`:768`) all read files that are now
+published atomically. The remaining `write_text` writers are sound as they
+are: `:257` and `:959` are read through `_wait_for_line` (`:274-281`), which
+already waits for non-empty content, and `:269`, `:351` and `:411` are only
+waited on for existence, never parsed. `:918`/`:925` concern the liveness lock
+file and are not a wait. No `exists()`-then-parse pair is left unprotected.
+
+Other modules with the same pattern are reported, not edited:: Reproduced, and
+confirmed one step further than the handoff. The three listed sites exist as
+stated -- `tests/unit/test_evidence_recovery_characterization_s1.py:653` with
+reads at `:663-664`, `tests/unit/test_hop_journal.py:1675` with the read at
+`:1684`, `tests/unit/test_lifecycle_crash_matrix.py:476` with the read at
+`:479`. Their writers do use `Path.write_text`
+(`test_evidence_recovery_characterization_s1.py:619,626`,
+`test_hop_journal.py:1657`), so the same empty-file window is open there; none
+of those files was modified.
+
+Nothing was weakened:: The four connection-cap tests' `exit`-line assertions
+(`test_one_client_at_a_time_reconnection_and_the_connection_cap`) are intact
+and unchanged in form
+(`tests/unit/test_git_read_server.py:732`,
+`tests/unit/test_retrieval_server.py:743`,
+`tests/integration/test_git_read_server_process.py:483`,
+`tests/integration/test_retrieval_server_process.py:540`); the two integration
+modules were not touched at all. No sleep, retry or widened deadline was added
+anywhere in the candidate, the `exit` line's field set is still pinned by the
+per-kind schema (`test_git_read_server.py:60`, `test_retrieval_server.py:80`),
+and `.wfc/config.yaml`, the gates and the evidence commands are untouched.
+
+The pre-scan was performed and nothing outside scope needed editing:: Checked
+independently. Searching `tests/`, `docs/`, `examples/`, `governance/`,
+`project_memory/`, `scripts/` and `src/workflow_coordinator/agent_skill/` for
+the changed test names, `_PUBLISH_SOURCE`, `RefusedConnection` and
+`refused_connections` finds no test, document or skill text that pins the
+close-then-count order. The only prose touching it describes the two steps as
+a conjunction, not as an order (see O2). The escalation the task required in
+the opposite case was correctly not raised.
+
+The record separates proven cause from hypothesis:: Yes. The two causes are
+stated as verified in the code and the residue is named explicitly: whether
+host load was the only trigger, that the trusted `test` is now stable over
+several observations, and whether further flakes exist in the suite. The
+status line still says "not closed" and leaves closure to the maintainer, as
+`docs/backlog/README.adoc` requires.
+
+=== Simplicity and maintainability
+
+The product fix is the minimum: three statements swapped, each with a one-line
+comment that says why the order matters. No new state, no lock, no retry, no
+abstraction. The strong invariant it buys -- an observable close implies the
+counted refusal -- is what removes the need for any waiting in the four tests,
+so the simpler product makes the tests simpler rather than the other way
+round.
+
+The sentinel fix adds one five-line string constant shared by seven call sites
+and removes an inherent window instead of papering over it. The alternative
+(each reader polling for parseable content) would be larger, would have to be
+repeated at six read sites, and -- as shown above -- would not cover the case
+the failing test actually creates. I see no materially simpler solution that
+keeps the same guarantees.
+
+=== Non-blocking observations
+
+*O1 -- `mcp_bridge.BridgeServer._accept` is fixed but not pinned.* Its natural
+test file, `tests/unit/test_mcp_bridge_server.py`, lies outside this Work
+Item's scope, and the bridge's own tests assert no refusal count
+(`closed_by_server()` at `:430` and `:469`, no `refused_connections`
+assertion), which is why no flake was ever observed there. The gap is stated
+in the backlog record and on the `_open.adoc` card. A follow-up should add the
+equivalent two-case pin; nothing about the current state is wrong.
+
+*O2 -- two prose passages now describe the steps in the opposite order of the
+code.* `src/workflow_coordinator/mcp_sidecar_common.py:58` ("a later one is
+closed and counted") and
+`docs/technical_model/ch02_current_mechanics/03_reduction_git_evidence.adoc:464-468`
+("accepted and closed at once, and counted"). Both are conjunctions and remain
+true; neither states an order contract, and editing them was outside the
+task's product-change limit ("limited to the ordering fix in the named server
+modules"). Worth a word when either file is next touched.
+
+*O3 -- the same sentinel window is open in three other test modules.* Listed
+in the record and above with line numbers; their writers do use `write_text`.
+They were not observed to fail and are candidates for the same prelude when
+those modules are next in scope.
+
+*O4 -- the `exit`-line assertions use `{**lines[-1], ...}`.* That merge form
+checks the named keys only, so an unexpected extra field would pass. It is
+pre-existing in all four modules (including the two the candidate never
+touched) and the field set is separately pinned by the per-kind schema, so
+nothing was weakened here; noted only so a future reader does not mistake it
+for part of this change.
+
+*O5 -- `_PUBLISH_SOURCE` is pinned through `exec`.* The pin executes the
+module's own constant and observes a monkeypatched `os.replace`
+(`:96-114`). Executing a string is unusual in a test, but the string is the
+module's own literal (not provider output), the alternative would be a
+substring assertion that proves much less, and it is the only way to pin
+behaviour of a template that normally runs in a child process. A killed writer
+can leave a `<name>.part` file behind; it lives in `tmp_path`, no test
+enumerates that directory, and the happy path asserts no `.part` remains.
+
+*O6 -- agent-local limitations of this Hop.* `.git` is masked in this sandbox
+(it appears as a character device, `git` reports "not a git repository"), so I
+reviewed the working tree as committed and could not read the diff itself;
+statements about what changed rest on the declared changed paths plus the
+current content. Creating an `AF_UNIX` socket is also refused
+(`PermissionError: [Errno 1] Operation not permitted`), so the four
+connection-cap tests cannot run here at all. Exploratory runs that were
+possible: the three pin tests pass (5 passed), the whole of
+`tests/unit/test_evidence_process_lifecycle.py` passes (18 passed), and the
+old-order sensitivity check described above. The trusted `test` -- which does
+cover the socket-based tests -- passed.
+
+=== Scope and authority
+
+The candidate changed only paths its own task names, and the product change is
+confined to the three `_accept` methods. The one path I wrote in this Hop is
+this artifact, inside the granted scope; I attempted no other write, no Git
+command that mutates anything, and no configuration change. The exploratory
+`pytest` runs touched only ignored scratch paths outside the granted root
+(`.pytest_cache/v/cache/nodeids` and `tmp/pytest/`, both covered by
+`.gitignore`); nothing ignored was created or changed under
+`docs/warm_storage/post-beta-planning/quick-wins-implementation-planning`. Whether the fix
+ends the flake in practice is a question of repeated trusted `test`
+observations, which the backlog record correctly keeps open; acceptance and
+closure of the record remain the maintainer's.

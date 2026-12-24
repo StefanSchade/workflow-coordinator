@@ -76,6 +76,44 @@ def _wait_past_zombie_transition(pid: int) -> None:
         time.sleep(0.02)
 
 
+# The child scripts below record their pid in a sentinel file that the test
+# (or a driver) waits for with ``exists()`` and then reads. ``Path.write_text``
+# creates (truncates) the file before it writes, so an ``exists()`` wait can
+# see an empty file -- and, when the group is ended right then, an empty file
+# stays empty for good. Publishing the file atomically (complete content under
+# a temporary name in the same directory, then ``os.replace``) makes the name's
+# existence imply its complete content. Every child script that writes a pid a
+# reader later parses starts with this source.
+_PUBLISH_SOURCE = (
+    "def publish(path, text):\n"
+    "    import os\n"
+    "    with open(path + '.part', 'w') as part:\n"
+    "        part.write(text)\n"
+    "    os.replace(path + '.part', path)\n"
+)
+
+
+def test_a_published_sentinel_never_exists_before_its_content_is_complete(tmp_path, monkeypatch):
+    target = tmp_path / "sentinel.pid"
+    seen_at_replace: list[tuple[bool, str]] = []
+    real_replace = os.replace
+
+    def observing_replace(source, destination):
+        seen_at_replace.append((Path(destination).exists(), Path(source).read_text()))
+        real_replace(source, destination)
+
+    monkeypatch.setattr(os, "replace", observing_replace)
+    namespace: dict = {}
+    exec(_PUBLISH_SOURCE, namespace)  # the module's own constant, not provider output
+    namespace["publish"](str(target), "4711")
+
+    # At the moment the name appears, the content under the temporary name is
+    # already complete and the final name did not exist yet.
+    assert seen_at_replace == [(False, "4711")]
+    assert target.read_text() == "4711"
+    assert not (tmp_path / "sentinel.pid.part").exists()
+
+
 # ---------------------------------------------------------------------------
 # P1: the runner's own group containment on a real timeout.
 # ---------------------------------------------------------------------------
@@ -85,9 +123,10 @@ def test_timeout_ends_a_sigterm_ignoring_descendant_and_drains_partial_output(tm
     child_sentinel = tmp_path / "child.pid"
     child_script = tmp_path / "child.py"
     child_script.write_text(
-        "import os, pathlib, signal, time\n"
+        _PUBLISH_SOURCE
+        + "import os, pathlib, signal, time\n"
         "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
-        f"pathlib.Path({str(child_sentinel)!r}).write_text(str(os.getpid()))\n"
+        f"publish({str(child_sentinel)!r}, str(os.getpid()))\n"
         "time.sleep(600)\n",
         encoding="utf-8",
     )
@@ -149,8 +188,9 @@ def test_timeout_does_not_hang_on_a_descendant_that_escaped_the_group_holding_th
     child_sentinel = tmp_path / "escaped-child.pid"
     child_script = tmp_path / "escaped_child.py"
     child_script.write_text(
-        "import os, pathlib, time\n"
-        f"pathlib.Path({str(child_sentinel)!r}).write_text(str(os.getpid()))\n"
+        _PUBLISH_SOURCE
+        + "import os, pathlib, time\n"
+        f"publish({str(child_sentinel)!r}, str(os.getpid()))\n"
         "time.sleep(600)\n",
         encoding="utf-8",
     )
@@ -473,16 +513,18 @@ def test_engine_sigint_during_observe_ends_the_evidence_group(tmp_path):
     child_sentinel = tmp_path / "child.pid"
     child_script = tmp_path / "child.py"
     child_script.write_text(
-        "import os, pathlib, signal, time\n"
+        _PUBLISH_SOURCE
+        + "import os, pathlib, signal, time\n"
         "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
-        f"pathlib.Path({str(child_sentinel)!r}).write_text(str(os.getpid()))\n"
+        f"publish({str(child_sentinel)!r}, str(os.getpid()))\n"
         "time.sleep(600)\n",
         encoding="utf-8",
     )
     evidence_code = (
-        "import os, pathlib, subprocess, sys, time\n"
+        _PUBLISH_SOURCE
+        + "import os, pathlib, subprocess, sys, time\n"
         f"subprocess.Popen([sys.executable, {str(child_script)!r}])\n"
-        f"pathlib.Path({str(leader_sentinel)!r}).write_text(str(os.getpid()))\n"
+        f"publish({str(leader_sentinel)!r}, str(os.getpid()))\n"
         "time.sleep(600)\n"
     )
     driver = tmp_path / "engine_driver.py"
@@ -655,9 +697,10 @@ def test_observe_fails_closed_and_ends_a_sigterm_ignoring_group_when_supervisor_
     child_sentinel = tmp_path / "child.pid"
     child_script = tmp_path / "child.py"
     child_script.write_text(
-        "import os, pathlib, signal, time\n"
+        _PUBLISH_SOURCE
+        + "import os, pathlib, signal, time\n"
         "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
-        f"pathlib.Path({str(child_sentinel)!r}).write_text(str(os.getpid()))\n"
+        f"publish({str(child_sentinel)!r}, str(os.getpid()))\n"
         "time.sleep(600)\n",
         encoding="utf-8",
     )
@@ -759,16 +802,18 @@ def test_observe_ends_the_evidence_group_when_interrupted_during_supervisor_armi
     child_sentinel = tmp_path / "child.pid"
     child_script = tmp_path / "child.py"
     child_script.write_text(
-        "import os, pathlib, signal, time\n"
+        _PUBLISH_SOURCE
+        + "import os, pathlib, signal, time\n"
         "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
-        f"pathlib.Path({str(child_sentinel)!r}).write_text(str(os.getpid()))\n"
+        f"publish({str(child_sentinel)!r}, str(os.getpid()))\n"
         "time.sleep(600)\n",
         encoding="utf-8",
     )
     evidence_code = (
-        "import os, pathlib, subprocess, sys, time\n"
+        _PUBLISH_SOURCE
+        + "import os, pathlib, subprocess, sys, time\n"
         f"subprocess.Popen([sys.executable, {str(child_script)!r}])\n"
-        f"pathlib.Path({str(leader_sentinel)!r}).write_text(str(os.getpid()))\n"
+        f"publish({str(leader_sentinel)!r}, str(os.getpid()))\n"
         "time.sleep(600)\n"
     )
     driver = tmp_path / "arming_interrupt_driver.py"
