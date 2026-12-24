@@ -1,7 +1,8 @@
 """``required_inputs`` through ``wfc run``'s lifecycle (QW1 element E1,
 acceptance criteria 1-4): an absent required path is refused
-``refused_prelaunch`` by name before any Commission commit and before any
-provider process; the same Request with the path present authorizes and
+``refused_prelaunch`` by name at authorization (before the confirmation,
+recording no lifecycle), again at pre-launch, before any Commission commit and
+before any provider process; the same Request with the path present authorizes and
 launches with the envelope it has without the key; a Git-ignored path inside
 the checkout is accepted and one outside it is refused by name; a phase that
 is not an executing phase of the program is refused at plan time.
@@ -70,12 +71,48 @@ def test_an_absent_required_input_is_refused_prelaunch_by_name_before_any_commit
 ):
     request_path = _request(repository, tmp_path, [{"path": "docs/design.adoc", "reason": "the design record"}])
     head_before = git(repository, "rev-parse", "HEAD")
+    confirmed: list[tuple[str, str]] = []
     with pytest.raises(L.LifecycleError) as excinfo:
-        L.run_lifecycle(_inputs(repository, request_path))
+        L.run_lifecycle(_inputs(repository, request_path, confirm=lambda a, b: confirmed.append((a, b)) or True))
     assert excinfo.value.classification == "refused_prelaunch"
     message = str(excinfo.value)
     assert f"{REQUIRED_INPUT_ABSENT}: required_inputs path docs/design.adoc for phase implement" in message
+    # At authorization: the human is never asked to confirm what cannot
+    # launch, and no lifecycle is journaled (the checkout can run again).
+    assert not confirmed
+    assert not state_home.exists()
     _assert_nothing_committed_or_started(repository, head_before, engine_marker)
+
+
+def test_an_input_removed_after_authorization_is_refused_again_at_prelaunch(
+    repository: Path, tmp_path: Path, state_home: Path, engine_marker: Path,
+):
+    """The authorization judges the inputs before the confirmation; the
+    pre-launch step judges them again, so a staged (Git-ignored) input removed
+    in between is still refused by name before the Commission commit."""
+    (repository / ".gitignore").write_text("build/\n", encoding="utf-8")
+    git(repository, "add", ".")
+    git(repository, "commit", "-q", "-m", "chore: ignore the staged inputs")
+    staged = repository / "build" / "wfc" / "inputs"
+    staged.mkdir(parents=True)
+    export = staged / "export.json"
+    export.write_text("{}\n", encoding="utf-8")
+    request_path = _request(repository, tmp_path, [{"path": "build/wfc/inputs/export.json"}])
+    checkout_dir = J.checkout_directory(J.canonical_checkout(repository))
+    journal = J.Journal(checkout_dir / "journal.jsonl")
+    authorized, lock = L._authorize(_inputs(repository, request_path), checkout_dir, journal)
+    try:
+        export.unlink()
+        with pytest.raises(L.LifecycleError) as excinfo:
+            L._do_prelaunch(repository, checkout_dir, journal, authorized)
+    finally:
+        J.release_lock(lock)
+    assert excinfo.value.classification == "refused_prelaunch"
+    assert f"{REQUIRED_INPUT_ABSENT}: required_inputs path build/wfc/inputs/export.json for phase implement" in str(
+        excinfo.value)
+    assert journal.latest(("prelaunch_passed",)) is None
+    assert git(repository, "rev-parse", "HEAD") == authorized.data["base_head"]
+    assert not engine_marker.exists()
 
 
 def test_the_same_request_with_the_path_present_launches_with_the_envelope_it_has_without_the_key(
@@ -154,6 +191,7 @@ def test_a_symlink_that_leaves_the_checkout_is_refused_prelaunch_by_name(
         L.run_lifecycle(_inputs(repository, request_path))
     assert excinfo.value.classification == "refused_prelaunch"
     assert f"{REQUIRED_INPUT_ABSENT}: required_inputs path linked/export.json for phase implement" in str(excinfo.value)
+    assert not state_home.exists()
     _assert_nothing_committed_or_started(repository, head_before, engine_marker)
 
 
