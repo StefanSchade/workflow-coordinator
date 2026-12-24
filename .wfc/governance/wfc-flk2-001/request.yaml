@@ -1,0 +1,143 @@
+authority_source: 'Maintainer instruction of 2026-12-24 (QW1 E1 strategy accepted:
+  investigate and fix the two test flakes first, no weakening of gates or evidence);
+  robust@v2, Sonnet implement/correct/focused review, Opus broad review.'
+commission_id: wfc-flk2-001
+durable_artifacts:
+  broad_review:
+  - docs/warm_storage/post-beta-planning/quick-wins-implementation-planning/flk2-broad-review.adoc
+  focused_review:
+  - docs/warm_storage/post-beta-planning/quick-wins-implementation-planning/flk2-focused-review.adoc
+evidence:
+- argv:
+  - make
+  - lint
+  name: lint
+  timeout_seconds: 900
+- argv:
+  - make
+  - format-check
+  name: format-check
+  timeout_seconds: 900
+- argv:
+  - make
+  - test
+  name: test
+  timeout_seconds: 1500
+guidance:
+  path: .wfc/governance/repository-policy.md
+  source_commit: 30d51e9adb58cf57d0b9716ab5dac6891c5e9624
+max_autonomous_hops: 10
+personas:
+  independent_reviewer: 'Independent reviewer: verify the causal claims independently
+    in the code, that the fix is deterministic and not timing-dependent, that no assertion,
+    gate or evidence requirement was weakened, byte-identical log format and counter
+    meaning; apply the blocking threshold; always write the review artifact.'
+  worker: 'Senior WFC engineer fixing intermittent test failures at their cause: verify
+    the analysis in the code, deterministic ordering, never weaken an assertion or
+    lengthen a timeout to hide a race.'
+program:
+  id: robust
+  revision: v2
+schema_version: 1
+scope:
+- src/workflow_coordinator/git_read_server.py
+- src/workflow_coordinator/retrieval_server.py
+- src/workflow_coordinator/mcp_bridge.py
+- tests/unit/test_git_read_server.py
+- tests/unit/test_retrieval_server.py
+- tests/unit/test_evidence_process_lifecycle.py
+- tests/integration/test_git_read_server_process.py
+- tests/integration/test_retrieval_server_process.py
+- docs/backlog/BUG-WFC-LOAD-DEPENDENT-RETRIEVAL-SERVER-TEST.adoc
+- docs/backlog/_open.adoc
+- docs/warm_storage/post-beta-planning/quick-wins-implementation-planning/flk2-broad-review.adoc
+- docs/warm_storage/post-beta-planning/quick-wins-implementation-planning/flk2-focused-review.adoc
+task:
+  acceptance: Both causes are verified in the code and fixed deterministically; the
+    ordering is pinned by a non-timing test; no assertion weakened; trusted evidence
+    (lint, format-check, test) passes; the record states proven cause versus remaining
+    hypotheses.
+  body: 'Two trusted-`test` flakes caused 10 failures in 19 observations in an earlier
+    work package and exhausted its Hop budget. Fix both at the cause, without weakening
+    any assertion or gate. Records: `docs/backlog/BUG-WFC-LOAD-DEPENDENT-RETRIEVAL-SERVER-TEST.adoc`
+    (read first, including the 2026-12-24 update).
+
+
+    ## Flake 1: `refused_connections` read too early
+
+    Failing assertion: `lines[-1] == {..., ''kind'': ''exit'', ''calls'': N, ''refused_connections'':
+    2}` showing 1, in the four tests named `test_one_client_at_a_time_reconnection_and_the_connection_cap`
+    in `tests/unit/test_git_read_server.py`, `tests/unit/test_retrieval_server.py`,
+    `tests/integration/test_git_read_server_process.py`, `tests/integration/test_retrieval_server_process.py`.
+
+
+    Operator analysis (verify it, do not take it on trust): in `_accept` of `src/workflow_coordinator/git_read_server.py`,
+    `src/workflow_coordinator/retrieval_server.py` and `src/workflow_coordinator/mcp_bridge.py`
+    the refused connection is closed (`connection.close()`) *before* the counter is
+    incremented. A client observes the end of file, the test proceeds to stop the
+    sidecar, and the terminal `exit` line can be written (under the log lock, in `_stop`)
+    before the increment executes. Under host load the window is hit. The deterministic
+    fix is to increment the counter *before* closing the refused connection, so that
+    the observable close implies the counted refusal. Check every place where a refusal
+    or the budget refusal (`refused_after_budget`) has the same close-then-count order,
+    fix the same way, and say what you checked. Add or adapt a test that pins the
+    ordering deterministically (for example by observing the counter at the moment
+    of close) without relying on timing; do not add sleeps.
+
+
+    ## Flake 2: sentinel read racing the writer
+
+    Failing test: `tests/unit/test_evidence_process_lifecycle.py::test_observe_ends_the_evidence_group_when_interrupted_during_supervisor_arming`;
+    it failed once with an empty sentinel read.
+
+
+    Operator analysis (verify): the test waits for `Path.exists()` of the sentinel
+    files and then `int(read_text())`; the writers use `Path.write_text`, which creates
+    (truncates) the file before writing, so a reader can see an existing but empty
+    file. Fix by making the *reader* wait for non-empty, parseable content under the
+    existing deadline, or the writer publish atomically (write to a temporary name
+    in the same directory, then `os.replace`) -- whichever is smaller and keeps the
+    test''s meaning. The same pattern occurs at other places in the same module (search
+    for `read_text()` after `exists()` waits, including the child-process driver templates);
+    fix all occurrences in this module with one small shared helper, and report whether
+    other test modules use the same pattern (do not edit modules outside the scope;
+    list them).
+
+
+    ## Rules
+
+    * No assertion is weakened, deleted or loosened; no timeout is lengthened to hide
+    the race; no retry loop around a whole test; no change to `.wfc/config.yaml`,
+    gates or evidence commands.
+
+    * Product changes are limited to the ordering fix in the named server modules
+    (and `mcp_bridge.py` if it has the same order). Behaviour, log format and counters''
+    meaning stay byte-identical.
+
+    * Commit only through the CommitIntent mechanism; no Git write commands; never
+    change directory in a Bash call; leave no untracked or ignored file (`PYTHONDONTWRITEBYTECODE`
+    is set; use `-p no:cacheprovider`). Trusted evidence is what the Coordinator runs;
+    your own pytest runs are exploratory, and the trusted `test` takes about 20 minutes.
+
+    * Update the backlog record with the verified cause and the fix, and the `_open.adoc`
+    card; state in the record what remains unverified (for example whether host load
+    was the only trigger).
+
+
+    ## Pre-scan before any edit (mandatory)
+
+    Before editing, find every test, document and skill text that pins or reproduces
+    anything you change (search the exact strings and function names in `tests/`,
+    `docs/`, `examples/`, `src/workflow_coordinator/agent_skill/`). If any lies outside
+    the granted scope, do NOT edit anything: escalate at once with kind `scope`, listing
+    every such file with line numbers in ONE message, and submit NO CommitIntent and
+    change no file.'
+  escalation_default: Record an uncertainty in the handoff with a recommendation and
+    continue; stop only if the Work Item cannot be completed inside scope and say
+    precisely why. A durable review artifact is always written, also when escalating.
+  title: Deterministic fix of two intermittent test failures (connection-cap counter,
+    sentinel read)
+  withheld_authority: No push, tag, release, publication, configuration change (`.wfc/config.yaml`),
+    Runtime promotion, skill installation, external-setting change, integration into
+    main, or authorization of another Work Item.
+work_item_id: WI-FLK-002
