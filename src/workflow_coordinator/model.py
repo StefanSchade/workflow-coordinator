@@ -542,8 +542,8 @@ REQUIRED_INPUT_ABSENT = "required_input_absent"
 @dataclass(frozen=True)
 class RequiredInput:
     """One ``required_inputs`` entry as it applies to one phase: a literal
-    repository-relative path and the optional one-line ``reason`` (shown and
-    recorded, never projected into a prompt)."""
+    repository-relative path and the optional one-line ``reason`` (recorded in
+    the profile and the manifest, never projected into a prompt)."""
 
     path: str
     reason: str | None = None
