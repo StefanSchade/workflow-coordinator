@@ -7,7 +7,8 @@ statement of the per-phase bindings that were accepted at ``wfc request``, so
 a launch can notice that it resolved something else. This module is only the
 pure core of that mechanism: the name derivation, the artifact's bytes, a
 strict parser and the comparison. It reads no file, writes no file, starts no
-provider and is not called from ``wfc run`` yet.
+provider; ``wfc run`` calls it once, from ``_authorize``, through
+``_execution_expectation_gate``.
 
 The one rule is **compare, never consume**. The expectation is untrusted
 comparison data. It is never an input to ``config.resolve_execution`` and
