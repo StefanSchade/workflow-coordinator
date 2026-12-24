@@ -34,27 +34,38 @@ preflight) before ever launching, then launches. The installed, pip-
 installable `wfc` console command is the regular entry point for every WFC-
 operated repository, including WFC self-development itself.
 
-The closed `simple@v1`, `direct@v1`, and `robust@v1` workflow programs are
-implemented. `simple@v1` has one bounded Worker invocation with an
-in-invocation self-check and no independent reviewer. `direct@v1` follows a
-Worker with deterministic verification (including `task-check` when selected)
-and a correction loop; its verification gate declares no Finding-disposition
-authority. `robust@v1` adds an independent adversarial reviewer with broad and
+The closed `simple@v1`, `robust@v1` and `robust@v2` workflow programs are
+implemented and are the only programs the consumer compiler offers
+(`commissioning.py:_consumer_program_template`). `simple@v1` has one bounded
+Worker invocation with an in-invocation self-check and no independent reviewer.
+`robust@v1` adds an independent adversarial reviewer with broad and
 focused review and correction loops, and places the only completion route on
 `broad_review.accept`, so completion always follows a fresh broad review.
-`simple@v1` and `robust@v1` have independent acceptance. `direct@v1`'s
-implementation acceptance reconciliation remains outstanding: its reported
-acceptance Hop was not observed by the Coordinator and that Run stopped
-`reconcile_required`. Beta inclusion is a separate decision. Each program's
-exact current standing is owned by the
+`robust@v2` (offered since `0.1.0b3`, see the release notes) has the same
+topology, gates every phase with the declared evidence sequence, and adds a
+Coordinator-reserved evidence-repair Hop and a resumable inconclusive-evidence
+disposition. `simple@v1` and `robust@v1` have independent acceptance.
+`direct@v1` -- a Worker followed by deterministic verification and a
+correction loop, whose verification gate declares no Finding-disposition
+authority -- is unsupported and retained as historical material (accepted
+decision AD-2, 2026-11-21, in the Technical Model's ADR on closed, versioned
+workflow programs); it is withheld from the consumer compiler. The backlog
+records its implementation acceptance reconciliation as outstanding: its
+reported acceptance Hop was not observed by the Coordinator and that Run
+stopped `reconcile_required`. Beta inclusion is a separate decision. Each program's exact current standing is owned by the
 [active-work manifest](backlog/_open.adoc).
 
-The three programs are hand-authored records under
-`governance/workflow-programs/`; a Run can never write one, because a phase's
-authorized scope may not overlap repository-policy governance paths. A
-Commission Intent fills only declared scope, artifact and evidence-profile
-slots, so ordinary Commission authoring cannot alter a program's phases,
-routes, review descriptors or guarantees.
+The authoritative definition of each offered program is its Python literal in
+`commissioning.py` (decision AD-3, 2026-11-21); the product does not read the
+hand-authored catalogue records under `governance/workflow-programs/`, which
+hold `simple@v1`, `robust@v1` and the retained `direct@v1` and have no
+`robust@v2` record. A Run can never write a catalogue record, because a
+phase's authorized scope may not overlap repository-policy governance paths. A
+Commission Intent fills only declared scope, artifact and evidence slots -- the
+evidence slots are filled with the Consumer Request's ordered evidence command
+names; the earlier evidence-profile selection was removed on 2026-11-27 -- so
+ordinary Commission authoring cannot alter a program's phases, routes, review
+descriptors or guarantees.
 
 The package-owned A3 operating contract is loaded through `importlib.resources`
 and cannot be selected or replaced by a consumer. Durable consumer evidence and
