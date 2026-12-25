@@ -1,0 +1,277 @@
+= Deterministic fix of a third family of load-dependent test failures (`WI-FLK-003`): broad review
+:toc:
+:toclevels: 2
+
+This record belongs to `WI-FLK-003` and to the package in this directory.
+Independent broad-review passes are added newest first and carry their own
+status. The review is informative; the Findings it opens are authoritative,
+acceptance and closure are the maintainer's.
+
+[[broad-review-flk3-001-h002]]
+== Independent broad review (`WI-FLK-003` H002): accept
+
+WorkItem:: `WI-FLK-003` -- fix, at the cause, the third family of flakes
+recorded in `docs/backlog/BUG-WFC-LOAD-DEPENDENT-RETRIEVAL-SERVER-TEST.adoc`:
+tiny adapter timeouts that a started fake child must beat, after the
+connection-cap and sentinel families (`WI-FLK-002`) were merged.
+Run / Hop:: `RUN-654e52133079441ab4abe065c7be7b20` / `H002` (`broad_review`,
+independent reviewer, gate authority, blocking-only threshold).
+Candidate:: `fd50c903..04eff753` -- the one Hop commit `04eff753`, changing
+`tests/unit/test_claude_adapter_conformance.py`,
+`docs/backlog/BUG-WFC-LOAD-DEPENDENT-RETRIEVAL-SERVER-TEST.adoc` and
+`docs/backlog/_open.adoc` (the changed-path set as the Coordinator projects it;
+see "What I could not verify myself" for why I could not read the diff).
+Verdict:: *accept.* No blocking Finding. The cause reproduces in the code
+exactly as the handoff and the record describe it, the adapter has no defect in
+that path, no product code was touched, every assertion of the three edited
+tests is still present and full strength, the test names and parametrization
+identifiers are unchanged, the occurrence search is materially complete and its
+classifications hold up under re-inspection, and the added wall-clock is stated
+and small. Six non-blocking observations are recorded; none needs an action
+before acceptance.
+Coordinator evidence:: `lint`, `format-check` and `test` passed (exit 0).
+Those are the trusted results, and they are the only execution of the three
+edited tests that exists: in my agent sandbox the module cannot run at all
+(reproduced below). Everything I ran myself is exploratory and marked as such.
+
+=== What the change is
+
+Tests (the only code change):: `tests/unit/test_claude_adapter_conformance.py`
+gains three named module constants with their rationale (`:26-37`):
+`COMPLETES_SECONDS = 30` for a child that must finish on its own,
+`KILLED_SECONDS = 5` for a child that must start, publish what the test reads
+and then be killed by the timeout, and `BLOCKS_SECONDS = 60` for how long such
+a child blocks. The `request` helper's default timeout is now
+`COMPLETES_SECONDS` (`:40`). The three killed-by-timeout children use
+`KILLED_SECONDS` and block for `BLOCKS_SECONDS`: the `[timeout]` case of
+`test_network_profile_never_retries_with_weaker_permissions` (`:267-274`),
+`test_nonzero_valid_looking_output_and_timeout_partial_output_are_transport_only`
+(`:313-314`) and `test_subprocess_tmpdir_is_cleaned_up_even_on_timeout`
+(`:399-401`). The `success`, `refused` and `nonzero` cases of the parametrized
+test use `COMPLETES_SECONDS` (`:273`).
+
+Product:: Nothing. `src/` is untouched, and the record states why the adapter's
+timeout path is correct rather than defective.
+
+Records:: The backlog record gains the section "Update 2026-12-25: third family
+-- tiny timeouts racing child start-up (WI-FLK-003)" (`:94-150`) with the
+observation, the verified cause, the fix, the reason an event cannot replace
+the constant, the full occurrence list with classifications, and a "Not
+established after the third fix" list. The `_open.adoc` card (`:1003-1020`)
+carries the same in short form.
+
+=== Acceptance criteria, each reproduced
+
+The cause is real and is in the test, not in the product:: Verified by reading
+the code. `ClaudeCliAdapter.execute` spawns the child at
+`src/workflow_coordinator/claude_adapter.py:794` and then calls
+`child.communicate(timeout=request.timeout_seconds)` at `:809`, so the clock
+starts at the spawn and covers the interpreter start-up of the fake `claude`
+script. On `subprocess.TimeoutExpired` (`:811-818`) the adapter sends `SIGTERM`
+to the child's process group, waits 3 s and escalates to `SIGKILL`; an
+interpreter that has not yet run its first statement dies of the `SIGTERM` at
+once. With a 50 ms bound a start-up slower than 50 ms therefore kills the child
+before it writes its observation file, and
+`test_subprocess_tmpdir_is_cleaned_up_even_on_timeout` then reads a file that
+never appeared -- which is exactly the observed `FileNotFoundError`. Measuring
+the timeout from the spawn is the documented bound of a provider run and the
+kill sequence is correct for a child that has or has not started, so there is
+no production defect to escalate under item 3 of the task. I agree with that
+conclusion.
+
+Every exposed occurrence in scope is fixed, and deterministically within what
+the adapter's semantics allow:: Verified. The whole file now contains no
+sub-second constant at all; the only remaining `timeout=0.` anywhere under
+`tests/` is `tests/unit/test_mcp_bridge_client.py:325`, which is a deliberate
+wait (next criterion). The killed-by-timeout children get 5 s against a
+start-up that failed at 50 ms (two orders of magnitude) and block for 60 s, so
+only the timeout can end them; the must-complete modes get 30 s. The task
+itself prescribes this shape for exactly this case, and the handoff's reason
+for not substituting an observable event is sound: the end of the child *is*
+the adapter's own timeout, which is the behaviour under test, so the test
+cannot wait for the child and then end it, and the timeout is fixed before the
+child is launched. An externally triggered kill would produce a signal exit,
+not `timed_out`, and would destroy the assertion. The residue -- a start-up
+lasting about as long as the timeout -- is named in the record.
+
+`tests/unit/test_mcp_bridge_client.py:325` is correctly classified as a
+deliberate wait:: Verified independently, not taken from the handoff.
+`client.call('wait', {'seconds': 1.0}, timeout=0.05)` runs against the
+`service` fixture's already-listening reference server, and no child is
+started. `ServiceClient.call` passes `timeout_code=SERVICE_TIMEOUT`
+(`src/workflow_coordinator/mcp_bridge_client.py:612`), and `_exchange`
+(`:356-400`) turns every `socket.timeout`/`TimeoutError` of the connect, send
+and read path into that one code -- `_connection` (`:347-355`) only constructs
+an `http.client.HTTPConnection`, whose connect happens lazily inside
+`connection.request(...)`, which is inside the `try`. The server's own answer
+takes 1.0 s by construction, so no host speed can produce another outcome. The
+neighbouring `test_a_start_that_times_out_is_unavailable_not_a_timeout`
+(`:304`) is the same kind in the other direction: `open_session` passes
+`timeout_code=SERVICE_UNAVAILABLE` (`:479`, `:507`) and a connect failure maps
+to `SERVICE_UNAVAILABLE` too, so both branches give what the test asserts. No
+edit was needed in that file, and none was made.
+
+No assertion was weakened:: Verified as far as my access allows, and
+corroborated. Every assertion the task and the record name is present and
+unchanged in substance: `len(launches) == 1`, the full argv, permission and
+sandbox comparisons, `launch["scratch_mode"] == 0o700`, the non-existence of
+the tmpdir and its real target, `"transport diagnostic" in outcome.stderr`,
+`outcome.timed_out is (mode == "timeout")` and the exact `diagnostics` tuple
+(`:275-306`); `outcome.timed_out and outcome.candidate_result is None and
+"partial" in outcome.stdout` (`:315`); `outcome.timed_out`, the read of the
+recorded file and the three cleanup assertions (`:402-407`). The children still
+flush stdout and stderr explicitly before they block (`:265-266`, `:313`,
+`:397-398`), which is what keeps the output assertions meaningful across a
+`SIGTERM` that does not flush. The frozen node-id list
+`tests/fixtures/offline-test-inputs/py313-linux-x86_64-collected-nodes.txt`
+names the four `test_network_profile_never_retries_with_weaker_permissions`
+cases (`success`, `refused`, `nonzero`, `timeout`),
+`test_nonzero_valid_looking_output_and_timeout_partial_output_are_transport_only`
+and `test_subprocess_tmpdir_is_cleaned_up_even_on_timeout` exactly as the file
+spells them today, so no name and no parametrization identifier moved. No retry loop, no wait loop and no production
+timeout was added or lengthened, and `.wfc/config.yaml`, the gates and the
+evidence commands are untouched.
+
+No gate or evidence requirement is weakened, and the added wall-clock is
+stated:: Verified. The added wall-clock is three waits of `KILLED_SECONDS`,
+about 15 s in total against about 0.4 s before, on a trusted `test` of about
+20 minutes; the must-complete children end at once, so raising their bound from
+2 s to 30 s costs nothing. The record and the card both state the 15 s.
+`pyproject.toml` configures no per-test or per-suite time limit (`addopts` is
+`-q`, and no `pytest-timeout` is installed), so nothing mechanical is tripped
+by the longer waits.
+
+The record states proven cause versus remaining hypotheses:: Verified. The
+record separates the verified cause from four named residues: no reproduction
+under controlled load, the agent's inability to run the edited tests, a
+start-up of about 5 s that could still fail the three kill tests (including the
+non-atomic `write_text` window), and the unverified-by-observation status of
+the occurrences listed elsewhere. The `_open.adoc` card carries the same
+distinction. The handoff makes the same claims and does not overstate them.
+
+=== The occurrence list, re-searched independently
+
+I repeated the search over the whole `tests/` tree rather than checking the
+handoff's list: `timeout=`/`timeout_seconds=` with constants below 3,
+`sleep(0.`, `settimeout(`, `join(`/`wait(`/`communicate(` bounds and
+`deadline = time.monotonic() + ...`. The result agrees with the record.
+
+Confirmed exposed and listed, not edited (each reproduced at the cited lines)::
+`tests/unit/test_slice4.py:1046-1060` (`timeout_seconds=0.1` at `:1051`; the
+child writes the descendant's pid with a plain `open(...).write` after start-up
+and `:1056` reads it inside a 2 s deadline loop -- the same family, and the
+thinnest remaining case I saw); `tests/unit/test_codex_adapter_smoke.py:201-209`
+(`timeout_seconds=0.05` at `:206`, the child writes its marker then sleeps 3 s
+and `:209` asserts the marker's content); `tests/unit/test_api_access.py:786-791`
+(the probe timeout patched to 0.5 s at `:788`, the stand-in logs its call only
+after start-up and `:791` asserts the logged call);
+`tests/unit/test_wfc_presentations.py:800` (`time.sleep(0.2)` before the first
+`touch`, against a watcher thread that takes its baseline snapshot when it
+first runs -- a thread-start race, no child).
+
+Latency bounds, correctly flagged as a different and lower-confidence class::
+`tests/unit/test_git_read_server.py:653,678` and
+`tests/unit/test_retrieval_server.py:663,688,980` assert
+`time.monotonic() - began < 2.0` around a shutdown bounded by a 1.0 s
+`EXIT_GRACE_SECONDS`. I reproduced all three shapes. These are assertions that
+shutdown is *prompt*, not windows a child must beat, so a future Work Item must
+not simply raise the bound; that would weaken a behavioural assertion rather
+than remove a race.
+
+Deliberate waits and non-applicable sites, spot-checked:: The classifications
+hold. Every `deadline` loop under `tests/` is 5 s or more except
+`test_slice4.py:1053` (inside the exposed test already listed) and the
+`+ timeout` / `+ TIMEOUT` forms, whose defaults are 10 s to 90 s
+(`test_git_read_server.py:50`, `test_retrieval_server.py:64`,
+`test_wfc_presentations.py:772`, `test_git_read_server_process.py:40,213`,
+`test_mcp_bridge_process.py:54`, `test_retrieval_server_process.py:60`,
+`test_git_read_dispatch.py:60`, `test_retrieval_dispatch.py:65`). Every
+`join`/`wait` bound I found is 5 s or more. The sub-second sleeps are poll
+intervals inside those loops, lower bounds that load can only make more true,
+or -- as at `tests/integration/test_execution_boundary_dispatch.py:607` -- a
+loop inside a fake provider that races nothing.
+
+=== Simplicity and maintainability
+
+Proportionate. Three module constants and four call sites, no helper, no
+fixture, no plugin, no abstraction and no new state; the comments state the
+mechanism (the clock starts at the spawn) rather than the history. The
+alternative the task invited -- the atomic-publish helper from `WI-FLK-002` --
+was considered and declined with a reason I find correct: the binding failure
+mode here is the file never being written at all, which atomic publication
+cannot address, and the create-then-write window it would close is reachable
+only when start-up already approaches the whole 5 s bound. Adding the helper
+would have bought a further hypothetical failure state at the price of more
+mechanism in a second module. I see no materially simpler solution that keeps
+the same guarantees, and nothing here that creates recurring operational cost.
+
+=== What I could not verify myself
+
+The diff:: This checkout's `.git` is a character device under my sandbox, so
+every `git` invocation fails with "not a git repository". I could not read the
+candidate's diff, its commit message or its tree, and I could not confirm the
+changed-path set or worktree cleanliness by observation. The change set above
+is the Coordinator's projection; the "no assertion weakened" conclusion rests
+on reading the whole current file, on the task's and the record's description
+of the previous constants, and on the frozen node-id list, not on a diff.
+
+The three edited tests:: They cannot run in my sandbox, and I reproduced why
+rather than taking it from the handoff. `_SHORT_TMP_ROOT` is
+`Path("/tmp")` (`src/workflow_coordinator/execution_launcher.py:1060`, imported
+at `claude_adapter.py:132`), and the real `/tmp` is read-only here, so the
+adapter's short-`TMPDIR` symlink cannot be created. Running
+`test_subprocess_tmpdir_is_cleaned_up_even_on_timeout` (exploratory, with
+`-p no:cacheprovider` and a `$TMPDIR` basetemp) fails with
+`OSError: [Errno 30] Read-only file system: '.../wfc-claude-<token>' ->
+'/tmp/wfc-claude-<token>'`, re-raised as
+`ClaudeCliError: local pre-acceptance executable launch failure` at
+`claude_adapter.py:804` -- before any assertion of the test is reached. The
+module does collect cleanly (34 nodes, exploratory). This is an agent-local
+environment limit of the kind `docs/developer_guide/ch01_development.adoc`
+already describes, not a product defect; the Coordinator's passing `test` is
+the execution that counts.
+
+Timing measurement:: I intended to measure this host's interpreter start-up to
+put a number on the 5 s margin. The command was refused by this session's
+permission layer and not retried, so the record's statement that the start-up
+time was not measured still stands after this review.
+
+=== Non-blocking observations
+
+. *The record's `Classification::` line is now incomplete.*
+  `BUG-WFC-LOAD-DEPENDENT-RETRIEVAL-SERVER-TEST.adoc:10` still names two
+  classifications while the record now carries three families; the header lines
+  `:3-4` were updated, this one was not. Cosmetic.
+. *One in-scope constant is not classified in the occurrence list.*
+  `tests/unit/test_claude_adapter_conformance.py:322` constructs an
+  `AgentExecutionRequest` with a hardcoded timeout of 1 inside
+  `test_local_startup_failure_and_unroutable_request_never_launch`. It is
+  genuinely not applicable -- the request is refused for "no permitted routes"
+  before any launch, and `:325` asserts the executable was never created -- but
+  the task asked for *every* occurrence to be classified, and this one is not
+  named. No change is needed.
+. *The `[timeout]` child now blocks for 60 s.* If the adapter's kill path ever
+  regressed, that child would be left behind for a minute rather than the
+  fraction of a second it was before. The kill path is `SIGTERM` to the process
+  group followed by `SIGKILL` after 3 s, so this is hypothetical; it is the
+  normal price of the chosen shape and not worth mechanism.
+. *A hung child now fails slower.* With the `request` default at 30 s, a future
+  fake child that genuinely hangs makes its test take 30 s instead of 2 s
+  before failing. Acceptable, and the alternative reintroduces the race.
+. *`test_slice4.py:1046-1060` is the most exposed of the remaining sites.* Its
+  0.1 s bound is twice as thin as the 50 ms that was actually observed to fail,
+  and its pid file is written non-atomically. If one follow-up Work Item is cut
+  from the list, that one deserves to be first.
+. *Ignored scratch left in the checkout.* `tmp/pytest`, `.pytest_cache`,
+  `.ruff_cache` and `tests/**/__pycache__` are present from earlier exploratory
+  runs. All are Git-ignored and all lie outside this Hop's writable grant root,
+  so the clean-worktree invariant is unaffected; I added nothing to them (my own
+  runs used `-p no:cacheprovider`, `PYTHONDONTWRITEBYTECODE=1` and a `$TMPDIR`
+  basetemp). Housekeeping for the operator, not for this candidate.
+
+=== Findings
+
+None. No blocking issue was reproduced, and this Run carries no authoritative
+Finding to disposition, so this Hop submits no Finding delta. The earlier
+families' concerns were closed with `WI-FLK-002`; this review adds no new
+requirement of its own.
