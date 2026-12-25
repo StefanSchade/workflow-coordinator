@@ -23,8 +23,21 @@ from workflow_coordinator.model import ResultContractKind
 
 ROUTES = ("broad_review",)
 
+# The adapter's clock starts when it spawns the fake ``claude`` script, so every
+# timeout below also covers the Python interpreter's start-up, which a loaded
+# host can stretch past any short constant (see
+# docs/backlog/BUG-WFC-LOAD-DEPENDENT-RETRIEVAL-SERVER-TEST.adoc, flake 3).
+# A child that must finish on its own gets a timeout far above any plausible
+# start-up; it costs no wall-clock time because the child ends at once.
+COMPLETES_SECONDS = 30
+# A child that must be started, must publish what the test reads, and must then
+# be killed by the timeout gets several seconds of start-up margin; the test
+# then waits this long. It blocks for far longer, so only the timeout ends it.
+KILLED_SECONDS = 5
+BLOCKS_SECONDS = 60
 
-def request(repository: Path, invocation: Invocation | None = None, timeout: float = 2, *, finding_authority: tuple[str, ...] | None = None) -> AgentExecutionRequest:
+
+def request(repository: Path, invocation: Invocation | None = None, timeout: float = COMPLETES_SECONDS, *, finding_authority: tuple[str, ...] | None = None) -> AgentExecutionRequest:
     return AgentExecutionRequest(invocation or Invocation("RUN-C", "H001", "INV-C"), "make the bounded change", repository, ROUTING_RESULT_ENVELOPE_CONTRACT, timeout, permitted_routes=ROUTES, finding_authority=finding_authority)
 
 
@@ -252,10 +265,13 @@ def test_network_profile_never_retries_with_weaker_permissions(tmp_path: Path, m
         print({json.dumps(wrapper)!r}, flush=True)
         print("transport diagnostic", file=sys.stderr, flush=True)
         if {mode!r} == "timeout":
-            time.sleep(10)
+            time.sleep({BLOCKS_SECONDS})
         sys.exit(7 if {mode!r} == "nonzero" else 0)
     ''')
-    outcome = adapter(tmp_path, executable).execute(request(tmp_path, timeout=0.3))
+    # Only the timeout mode is ended by the timeout, after the child started and
+    # recorded its launch; every other mode must finish on its own.
+    timeout = KILLED_SECONDS if mode == "timeout" else COMPLETES_SECONDS
+    outcome = adapter(tmp_path, executable).execute(request(tmp_path, timeout=timeout))
     launches = [json.loads(line) for line in observed.read_text().splitlines()]
     assert len(launches) == 1
     launch = launches[0]
@@ -294,8 +310,8 @@ def test_nonzero_valid_looking_output_and_timeout_partial_output_are_transport_o
     good = json.dumps({"type": "result", "subtype": "success", "is_error": False, "structured_output": envelope(Invocation("RUN-C", "H001", "INV-C"))})
     outcome = adapter(tmp_path, fake(tmp_path, f"import sys\nprint({good!r})\nsys.exit(9)\n")).execute(request(tmp_path))
     assert outcome.returncode == 9 and outcome.candidate_result is None
-    slow = fake(tmp_path, "import sys, time\nsys.stdout.write('{\\\"partial\\\":')\nsys.stdout.flush()\ntime.sleep(10)\n")
-    outcome = adapter(tmp_path, slow).execute(request(tmp_path, timeout=0.05))
+    slow = fake(tmp_path, f"import sys, time\nsys.stdout.write('{{\\\"partial\\\":')\nsys.stdout.flush()\ntime.sleep({BLOCKS_SECONDS})\n")
+    outcome = adapter(tmp_path, slow).execute(request(tmp_path, timeout=KILLED_SECONDS))
     assert outcome.timed_out and outcome.candidate_result is None and "partial" in outcome.stdout
 
 
@@ -380,9 +396,9 @@ def test_subprocess_tmpdir_is_cleaned_up_even_on_timeout(tmp_path: Path):
         }}))
         sys.stdout.write("partial")
         sys.stdout.flush()
-        time.sleep(10)
+        time.sleep({BLOCKS_SECONDS})
     ''')
-    outcome = adapter(tmp_path, slow).execute(request(tmp_path, timeout=0.05))
+    outcome = adapter(tmp_path, slow).execute(request(tmp_path, timeout=KILLED_SECONDS))
     assert outcome.timed_out
     recorded = json.loads(observed.read_text())
     recorded_tmpdir = Path(recorded["tmpdir"])
