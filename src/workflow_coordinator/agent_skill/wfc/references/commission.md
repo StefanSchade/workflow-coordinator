@@ -252,20 +252,20 @@ no perfect isolation, no automatic qualification of an untried stack.
 ## The evidence commands and their baseline probe
 
 A Commission declares an **ordered sequence of named trusted commands**, each
-with its own timeout of at most 1500 seconds (a per-command cap: the
-sequence's worst case is the sum). **The sequence must be the repository's
-own deterministic gates, not only its tests, cheapest first** -- typically a
-linter, then a formatting check, then the test suite, plus whatever gate
-covers the kind of artifact this Commission writes (a documentation render,
-for example). The repository names them; this skill does not. They run in the
-declared order and stop at the first failure, which the diagnostic names, so
-a lint residue costs one cheap gate instead of a test suite. A sequence that
-runs tests alone can pass ten Hops and two Broad Reviews while one lint-only
-defect (an unused import left by a removal) goes undetected, because no test
-node runs the linter; reviewer and Worker Hops are not a substitute for a
-cheap deterministic check. One conflated command (an aggregate target or a
-wrapper script) is still admitted as the degenerate one-element sequence, but
-it is no longer the rule: it reports one exit code for every gate and cannot
+with its own timeout (the sequence's worst case is the sum). **The sequence must
+be the repository's own deterministic gates, not only its tests, cheapest first**
+-- typically a linter, then a formatting check, then the test suite, plus any
+gate covering the artifacts this Commission writes (a documentation render). The
+repository names them (build files, CI configuration or committed operator notes,
+`setup.md`); this skill does not. Take the list from there, not the example
+above; paste a repository command's flag output rather than retyping it. They
+run in the declared order and stop at the first failure, which the diagnostic
+names, so a lint residue costs one cheap gate instead of a test suite. A
+tests-only sequence can pass every Hop and review while a lint-only defect (an
+unused import left by a removal) goes undetected: no test runs the linter, and
+reviewers are no substitute for a cheap deterministic check. One conflated
+command (an aggregate target or wrapper script) is still admitted as a
+one-element sequence, but it reports one exit code for every gate and cannot
 fail fast at the cheap one.
 
 The identical sequence runs as a mandatory baseline probe before any provider

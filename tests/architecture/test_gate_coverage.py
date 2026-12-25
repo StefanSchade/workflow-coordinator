@@ -14,6 +14,7 @@ perturbation alone.
 from __future__ import annotations
 
 import importlib.util
+import re
 import shlex
 import shutil
 import sys
@@ -145,6 +146,10 @@ def _gate(data: dict, name: str) -> dict:
 
 def _exemption(data: dict, gate: str) -> dict:
     return next(item for item in data["exemptions"] if item["gate"] == gate)
+
+
+def _projector_entry(data: dict) -> dict:
+    return next(item for item in data["documents"] if "projector" in item)
 
 
 def _assert_fails(root: Path, code: str, text: str = "") -> list[str]:
@@ -571,19 +576,88 @@ DOCUMENT_CASES = [
         "document.span_missing",
         id="ch01-span-reworded",
     ),
+    # Slice 4: the friction entry and the operator texts point at the projector
+    # instead of enumerating. Each has two perturbations: the call is gone, or
+    # a gate is typed by hand again.
     pytest.param(
         "docs/backlog/FTR-WFC-LEVEL1-OPERATOR-GUIDANCE.adoc",
-        "`format-check` (`make format-check`), ",
-        "",
-        "document.mismatch",
-        id="friction-entry-gate-dropped",
+        "`python3 scripts/wfc_gates.py evidence-flags --documentation`",
+        "`the projector`",
+        "document.projector_missing",
+        id="friction-entry-projector-call-removed",
+    ),
+    pytest.param(
+        "docs/backlog/FTR-WFC-LEVEL1-OPERATOR-GUIDANCE.adoc",
+        "it adds the\ndocumentation gate.",
+        "it adds the\ndocumentation gate (`docs-render`).",
+        "document.enumerated",
+        id="friction-entry-gate-typed-by-hand",
     ),
     pytest.param(
         "docs/operator_manual/ch03_running/01_preparation.adoc",
-        "--evidence-command  task-check",
-        "--evidence-command  task-checks",
+        "python3 scripts/wfc_gates.py evidence-flags --documentation",
+        "python3 scripts/wfc_gates.py names",
+        "document.projector_missing",
+        id="preparation-example-projector-call-removed",
+    ),
+    pytest.param(
+        "docs/operator_manual/ch03_running/01_preparation.adoc",
+        "--program           robust@v1 \\\n",
+        "--program           robust@v1 \\\n"
+        "  --evidence-command  lint --evidence-argv make --evidence-argv lint \\\n",
+        "document.enumerated",
+        id="preparation-example-gate-typed-by-hand",
+    ),
+    pytest.param(
+        "docs/operator_manual/ch02_commissioning/02_authoring.adoc",
+        "python3 scripts/wfc_gates.py evidence-flags --documentation",
+        "python3 scripts/wfc_gates.py names",
+        "document.projector_missing",
+        id="authoring-example-projector-call-removed",
+    ),
+    pytest.param(
+        "docs/operator_manual/ch02_commissioning/02_authoring.adoc",
+        "--program           robust@v1 \\\n",
+        "--program           robust@v1 \\\n"
+        "  --evidence-command  task-check --evidence-argv make --evidence-argv test \\\n",
+        "document.enumerated",
+        id="authoring-example-gate-typed-by-hand",
+    ),
+    pytest.param(
+        "docs/operator_manual/ch08_examples/03_commission_to_archive.adoc",
+        "python3 scripts/wfc_gates.py evidence-flags",
+        "python3 scripts/wfc_gates.py names",
+        "document.projector_missing",
+        id="archive-example-projector-call-removed",
+    ),
+    pytest.param(
+        "docs/operator_manual/ch08_examples/03_commission_to_archive.adoc",
+        "--program           simple@v1 \\\n",
+        "--program           simple@v1 \\\n"
+        "  --evidence-command  lint --evidence-argv make --evidence-argv lint \\\n",
+        "document.enumerated",
+        id="archive-example-gate-typed-by-hand",
+    ),
+    pytest.param(
+        "docs/operator-notes.md",
+        "python3 scripts/wfc_gates.py evidence-flags --documentation",
+        "python3 scripts/wfc_gates.py names",
+        "document.projector_missing",
+        id="operator-notes-projector-call-removed",
+    ),
+    pytest.param(
+        "docs/operator-notes.md",
+        "Use the second form",
+        "Use the second form (`lint`, then `test`)",
+        "document.enumerated",
+        id="operator-notes-flag-block-typed-by-hand",
+    ),
+    pytest.param(
+        "docs/operator-notes.md",
+        "`make format-check`, `make test`",
+        "`make test`",
         "document.mismatch",
-        id="operator-manual-example-gate-renamed",
+        id="operator-notes-gate-sentence-gate-dropped",
     ),
 ]
 
@@ -595,6 +669,38 @@ def test_each_document_assertion_fails_when_the_enumeration_is_perturbed(
     root = _tree(tmp_path)
     _edit(root, relative, old, new)
     _assert_fails(root, code)
+
+
+PROJECTOR_DOCUMENTS = [
+    item["path"] for item in _manifest()["documents"] if "projector" in item
+]
+
+
+def test_the_operator_texts_of_slice_4_are_all_checked_against_the_projector_call():
+    assert sorted(PROJECTOR_DOCUMENTS) == [
+        "docs/backlog/FTR-WFC-LEVEL1-OPERATOR-GUIDANCE.adoc",
+        "docs/operator-notes.md",
+        "docs/operator_manual/ch02_commissioning/02_authoring.adoc",
+        "docs/operator_manual/ch03_running/01_preparation.adoc",
+        "docs/operator_manual/ch08_examples/03_commission_to_archive.adoc",
+    ]
+
+
+def _typed_evidence_commands(text: str, known: set) -> list[str]:
+    """Gate names a text declares with a literal ``--evidence-command NAME``."""
+
+    found = re.findall(r"--evidence-command\s+([A-Za-z][A-Za-z0-9-]*)", text)
+    return [name for name in found if name in known or name == "task-check"]
+
+
+@pytest.mark.parametrize("relative", sorted(set(PROJECTOR_DOCUMENTS)))
+def test_no_projector_document_types_an_evidence_command_of_the_manifest(relative):
+    known = {gate["name"] for gate in _manifest()["gates"]}
+    text = (ROOT / relative).read_text(encoding="utf-8")
+    assert _typed_evidence_commands(text, known) == []
+    # The scan sees what it is meant to see: a hand-typed gate fails it.
+    typed = text + "\n--evidence-command lint --evidence-argv make --evidence-argv lint\n"
+    assert _typed_evidence_commands(typed, known) == ["lint"]
 
 
 def test_a_document_that_cannot_be_read_fails(tmp_path):
@@ -716,6 +822,21 @@ def test_an_exemption_naming_a_missing_record_fails(tmp_path):
             "listed more than once",
             id="duplicate-gate",
         ),
+        pytest.param(
+            lambda d: _projector_entry(d).update(projector="names"),
+            "projector must be one of",
+            id="unknown-projector",
+        ),
+        pytest.param(
+            lambda d: _projector_entry(d).update(context="pre_push"),
+            "prints the commission context",
+            id="projector-of-another-context",
+        ),
+        pytest.param(
+            lambda d: _projector_entry(d).pop("documentation"),
+            "documentation must be true or false",
+            id="projector-without-documentation",
+        ),
     ],
 )
 def test_each_manifest_rule_fails_when_the_manifest_is_perturbed(tmp_path, change, text):
@@ -775,3 +896,13 @@ def test_the_document_reader_resolves_aliases_and_ignores_other_words():
         {"task-check": "test"},
     )
     assert found == ["lint", "test", "docs-render"]
+
+
+def test_the_document_reader_sees_a_gate_named_only_by_a_backticked_make_call():
+    # `make lint` once read as the word "make" and hid the gate it names.
+    known = {"lint", "format-check", "test"}
+    assert gates.document_gates("`make lint` and `make format-check`", known, {}) == [
+        "lint",
+        "format-check",
+    ]
+    assert gates.document_gates("`make check` and `make`", known, {}) == []
