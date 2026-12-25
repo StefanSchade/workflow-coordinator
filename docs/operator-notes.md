@@ -33,16 +33,17 @@ This repository's own deterministic gates, cheapest first, are `make lint`
 (`ruff check .`), `make format-check`, `make test` (the pytest suite) and
 `make docs-render` (strict AsciiDoc render of `docs/`). `make check`
 aggregates the first three and `make check-docs` adds the render; both remain
-admitted as a degenerate one-command sequence, but prefer the ordered form:
+admitted as a degenerate one-command sequence, but prefer the ordered form.
+`scripts/gates.yaml` is the one list of these gates; print the evidence flags
+from it and paste them into `wfc plan` rather than retyping them:
 
-```text
---evidence-command lint         --evidence-argv make --evidence-argv lint
---evidence-command format-check --evidence-argv make --evidence-argv format-check
---evidence-command task-check   --evidence-argv make --evidence-argv test
---evidence-command docs-render  --evidence-argv make --evidence-argv docs-render
+```shell
+python3 scripts/wfc_gates.py evidence-flags
+python3 scripts/wfc_gates.py evidence-flags --documentation
 ```
 
-Declare `docs-render` whenever the Commission writes `.adoc`. A lint-only
+Use the second form whenever the Commission writes `.adoc`; it adds the
+documentation gate. A lint-only
 defect (an unused import left by a removal) has survived ten Hops and two
 broad reviews under a tests-only evidence command; the cheap gate is what
 catches it.

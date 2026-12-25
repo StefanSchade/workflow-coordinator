@@ -18,8 +18,9 @@ Usage::
 ``--evidence-command/--evidence-argv/--evidence-timeout`` flags of the
 ``commission`` context, ready to paste into a Commission; ``--documentation``
 adds the gates a documentation Commission also needs. ``check`` compares the
-manifest with the Makefile, the hosted workflow and the documents that restate
-a sequence, checks that ``REQUIRED_GATES`` is derived from the manifest
+manifest with the Makefile, the hosted workflow, the documents that restate
+a sequence and the documents that must show the ``evidence-flags`` call and
+enumerate no gate (a ``projector`` entry), checks that ``REQUIRED_GATES`` is derived from the manifest
 (``required_gates``) and not typed beside it, and exits 1 naming every
 disagreement.
 
@@ -59,6 +60,7 @@ MAKEFILE = Path("Makefile")
 WORKFLOW = Path(".github/workflows/release.yml")
 RELEASE_STATE = Path("scripts/wfc_release_state.py")
 RECORD_DIRECTORY = Path("docs/backlog")
+PROJECTOR_SCRIPT = "python3 scripts/wfc_gates.py"
 PREFLIGHT_TARGET = "release-preflight"
 AGGREGATE_TARGET = "check"
 
@@ -82,8 +84,10 @@ _DOCUMENT_KEYS = {
     "begin",
     "end",
     "aliases",
+    "projector",
 }
-_NAME = re.compile(r"^[a-z][a-z0-9-]*$")
+_PROJECTORS = ("evidence-flags",)
+_NAME =re.compile(r"^[a-z][a-z0-9-]*$")
 
 
 class ManifestError(ValueError):
@@ -292,7 +296,14 @@ def _validate_documents(documents: object, gate_names: set) -> list[str]:
                 errors.append(f"{where}: {key} is required")
         if item.get("context") not in CONTEXTS:
             errors.append(f"{where}: context must be one of {', '.join(CONTEXTS)}")
+        projector = item.get("projector")
+        if "projector" in item and projector not in _PROJECTORS:
+            errors.append(f"{where}: projector must be one of {', '.join(_PROJECTORS)}")
+        if projector is not None and item.get("context") != "commission":
+            errors.append(f"{where}: the evidence-flags projector prints the commission context")
         for key in ("documentation", "ordered"):
+            if key == "ordered" and projector is not None and key not in item:
+                continue  # a span that points at the projector enumerates nothing to order
             if not isinstance(item.get(key), bool):
                 errors.append(f"{where}: {key} must be true or false")
         aliases = item.get("aliases", {})
@@ -553,7 +564,9 @@ def check_release_state(manifest: dict, text: str) -> list[str]:
     return problems
 
 
-_GATE_TOKEN = re.compile(r"(?:--evidence-command\s+|\bmake\s+|`)([A-Za-z][A-Za-z0-9-]*)")
+# A backtick opens a bare name only when it is not the start of a ``make <name>`` call:
+# otherwise `` `make lint` `` would read as the word "make" and hide the gate.
+_GATE_TOKEN = re.compile(r"(?:--evidence-command\s+|\bmake\s+|`(?!make\s))([A-Za-z][A-Za-z0-9-]*)")
 
 
 def document_gates(span: str, known: set, aliases: dict) -> list[str]:
@@ -578,6 +591,8 @@ def check_document(manifest: dict, document: dict, text: str) -> list[str]:
         return [f"document.span_missing: {where}: cannot find the text from {begin!r} to {end!r}"]
     known = {gate["name"] for gate in manifest["gates"]}
     actual = document_gates(flat[start:stop], known, document.get("aliases", {}))
+    if "projector" in document:
+        return check_projector_span(document, flat[start:stop], actual, where)
     expected = [
         gate["name"]
         for gate in select(
@@ -591,6 +606,30 @@ def check_document(manifest: dict, document: dict, text: str) -> list[str]:
         f"document.mismatch: {where} enumerates {actual} but the manifest's "
         f"{document['context']} context is {expected}"
     ]
+
+
+def projector_call(document: dict) -> str:
+    """The exact call a span that points at the projector has to show."""
+
+    call = f"{PROJECTOR_SCRIPT} {document['projector']}"
+    return f"{call} --documentation" if document["documentation"] else call
+
+
+def check_projector_span(
+    document: dict, span: str, enumerated: list[str], where: str
+) -> list[str]:
+    """A span that shows the projector call and enumerates no gate by hand."""
+
+    problems = []
+    call = projector_call(document)
+    if call not in span:
+        problems.append(f"document.projector_missing: {where} does not show the call {call!r}")
+    if enumerated:
+        problems.append(
+            f"document.enumerated: {where} enumerates {enumerated} by hand; the manifest's "
+            f"{document['context']} context is printed by the projector call instead"
+        )
+    return problems
 
 
 def _read(root: Path, relative: Path, code: str, problems: list[str]) -> str | None:

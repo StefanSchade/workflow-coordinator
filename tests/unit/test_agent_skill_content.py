@@ -559,6 +559,11 @@ CONSUMER_SPECIFIC_TOKENS = (
     "make format-check",
     "make docs-render",
     "make check-docs",
+    # WI-GATES-S4-004: the gate manifest and its projector are this repository's
+    # own practice; a consumer repository has neither, so the skill must not
+    # name them (they belong in `docs/operator-notes.md`).
+    "gates.yaml",
+    "wfc_gates",
 )
 
 # Every authority rule the skill must keep stating, each as the smallest set
@@ -1207,6 +1212,98 @@ def test_skill_size_stays_inside_the_slice_skq_budget():
         + QW4_TOTAL_ALLOWANCE
         + QW2_E0_TOTAL_ALLOWANCE
     ), total_words
+
+
+# ==========================================================================
+# WI-GATES-S4-004 (slice 4 of FTR-WFC-SINGLE-GATE-LIST): the skill's rule
+# "the repository names them; this skill does not" is actionable for *this*
+# repository through its operator notes, while the shipped text stays
+# consumer-neutral. commission.md was tightened to stay inside its pinned
+# 296 lines and the 10,050-word total (it measures 10,048): no bound moved.
+# ==========================================================================
+
+GATES_SCRIPT = ROOT / "scripts/wfc_gates.py"
+GATES_MANIFEST = ROOT / "scripts/gates.yaml"
+PROJECTOR_CALL = "python3 scripts/wfc_gates.py evidence-flags"
+EVIDENCE_SECTION = "## The evidence commands and their baseline probe"
+UPPER_CASE_PLACEHOLDER = re.compile(r"^[A-Z][A-Z0-9_]*$")
+
+
+def _commission_text() -> str:
+    return (SKILL_ROOT / "references/commission.md").read_text(encoding="utf-8")
+
+
+def _load_gates_script():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("wfc_gates_for_skill_content", GATES_SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_commission_rule_sends_the_agent_to_the_repository_for_its_gate_list():
+    section = _normalized(_skill_section(EVIDENCE_SECTION, SKILL_ROOT / "references/commission.md"))
+    assert (
+        "The repository names them (build files, CI configuration or committed "
+        "operator notes, `setup.md`); this skill does not." in section
+    )
+    assert "Take the list from there, not the example above" in section
+    assert "paste a repository command's flag output rather than retyping it" in section
+    assert "**The sequence must be the repository's own deterministic gates, not only its tests, cheapest first**" in section
+
+
+def test_commission_example_carries_placeholders_never_a_repositorys_own_command():
+    """The example shows the flag shape only. It must not read as the list: every
+    argv token is an UPPER_CASE placeholder, so it cannot disagree with the rule
+    above it, and no consumer's gate command is baked into the shipped text."""
+    tokens = re.findall(r"--evidence-argv\s+([A-Za-z0-9_]+)", _commission_text())
+    assert tokens, "expected the evidence flags example to remain"
+    assert all(UPPER_CASE_PLACEHOLDER.match(token) for token in tokens), tokens
+
+
+def test_the_skill_never_names_this_repositorys_manifest_or_projector():
+    for path in ALL_SKILL_FILES:
+        text = path.read_text(encoding="utf-8")
+        for token in ("gates.yaml", "wfc_gates", "evidence-flags"):
+            assert token not in text, f"{path.name} names this repository's own {token!r}"
+
+
+def test_the_repositorys_own_notes_make_the_skills_rule_actionable_here():
+    """The counterpart of the skill's sentence, for this repository: its
+    operator notes (the convention `setup.md` documents) name the manifest and
+    the projector call, and the call prints the sequence the manifest holds --
+    including `docs-render` for a documentation Commission."""
+    notes = _normalized((ROOT / "docs/operator-notes.md").read_text(encoding="utf-8"))
+    assert "`scripts/gates.yaml` is the one list of these gates" in notes
+    assert PROJECTOR_CALL in notes
+    assert f"{PROJECTOR_CALL} --documentation" in notes
+    assert "--evidence-command" not in notes, "the notes must print the flags, not restate them"
+    gates = _load_gates_script()
+    manifest = gates.load_manifest(GATES_MANIFEST)
+    code = gates.evidence_flags(manifest)
+    documentation = gates.evidence_flags(manifest, documentation=True)
+    assert "docs-render" not in code and "docs-render" in documentation
+    for gate in gates.names(manifest, "commission", documentation=True):
+        assert f"--evidence-command {gate} " in documentation
+
+
+def test_the_operator_manual_example_shows_the_projector_call_and_no_gate_by_hand():
+    """The worked example and the rule no longer disagree: the example used to
+    omit `docs-render`, which the rule requires for documentation work."""
+    gates = _load_gates_script()
+    text = (ROOT / "docs/operator_manual/ch03_running/01_preparation.adoc").read_text(
+        encoding="utf-8"
+    )
+    assert f"{PROJECTOR_CALL} --documentation" in text
+    known = {gate["name"] for gate in gates.load_manifest(GATES_MANIFEST)["gates"]}
+    typed = re.findall(r"--evidence-command\s+([A-Za-z][A-Za-z0-9-]*)", text)
+    assert [name for name in typed if name in known or name == "task-check"] == []
+
+
+def test_the_repository_check_agrees_with_every_text_this_slice_changed():
+    gates = _load_gates_script()
+    assert gates.check(ROOT) == []
 
 
 def test_failure_paths_name_the_codex_workaround_and_a_read_only_network_check():

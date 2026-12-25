@@ -1,0 +1,33 @@
+# Single gate list, slice 4: Commission authoring derives its evidence sequence
+
+Implement Slice 4 of `docs/backlog/FTR-WFC-SINGLE-GATE-LIST.adoc` exactly as specified there (section "Slice 4"), grounded in `docs/backlog/BUG-WFC-GATE-COVERAGE-DRIFT.adoc`. Slices 1 and 2 are integrated: `scripts/gates.yaml` is the manifest and `scripts/wfc_gates.py evidence-flags` prints the evidence flags. The maintainer accepted Q1 to Q6 with the recommendations.
+
+## Scope
+Exactly the following (see the widening below): `src/workflow_coordinator/agent_skill/wfc/references/commission.md`, `docs/operator_manual/ch03_running/01_preparation.adoc` (the worked example), `docs/backlog/FTR-WFC-LEVEL1-OPERATOR-GUIDANCE.adoc` (friction entry 18 and its stale `Makefile:20-33` citation), `tests/unit/test_agent_skill_content.py`, `scripts/wfc_gates.py`, the status line of `docs/backlog/FTR-WFC-SINGLE-GATE-LIST.adoc`, plus the review artifacts. Widened after the predecessor's pre-scan escalation (`wfc-gates-007`, which changed nothing): the files that pin or reproduce the text this slice must change are part of the slice: `scripts/gates.yaml` (only its `documents` entries for friction entry 18 and the operator-manual worked example, lines about 263-277: re-anchor or replace them so that `wfc_gates.py check` agrees with the new text; the gate list, contexts and every other entry stay byte-identical), `tests/architecture/test_gate_coverage.py` (the two perturbation cases about lines 575-586 that edit the removed prose: replace them with assertions of equal strength that the projector call is present and no hand-enumerated gate list remains, and that each assertion fails under a deliberate perturbation, as Slice 1 requires), and the two further hand-enumerating operator texts `docs/operator_manual/ch02_commissioning/02_authoring.adoc` (about lines 109-110) and `docs/operator_manual/ch08_examples/03_commission_to_archive.adoc` (about lines 73-74), which would otherwise still contradict the rule. `docs/backlog/BUG-WFC-GATE-COVERAGE-DRIFT.adoc` is a historical record: leave it unchanged. Nothing else may change; no gate, Makefile, workflow or configuration. Widened again after the pre-scan escalation of `wfc-gates-009` (nothing changed): `docs/operator-notes.md`, only its section "The gates to declare as evidence" (about lines 30-48): it hand-enumerates the gate names and the four-flag evidence block that this slice's acceptance forbids outside the generated table or the projector call. Replace the hand-enumerated flag block with the `python3 scripts/wfc_gates.py evidence-flags [--documentation]` call, keep the strings that `tests/architecture/test_operator_notes_convention.py` (MOVED_FACTS: 'make lint', 'make test', 'make docs-render') and `tests/architecture/test_runnable_shell_examples.py` require, keep the timing paragraph and everything else byte-identical; optionally add a `documents` entry for it in `scripts/gates.yaml`. Neither of those two tests is in scope and neither should need an edit. The developer guide, README and similar prose remain deferred to Slice 7.
+
+
+## Content
+The skill's sentence "The repository names them; this skill does not" becomes actionable: for *this* repository the manifest names the gates and `wfc_gates.py evidence-flags` prints the flags. The worked example stops enumerating gates by hand and shows the projector call (and the omission of `docs-render` in today's example is resolved by deriving it); friction entry 18 points at the manifest instead of restating four names.
+
+## Binding constraints
+* *The shipped skill is consumer-neutral.* It is read by every consumer's commissioning agent, and a consumer repository has no `scripts/gates.yaml`. The skill text must not instruct a consumer to use WFC's own manifest as if it existed in their repository: state the rule generally (the repository's own deterministic gates, cheapest first, named by the repository) and place the WFC-specific projector call only where it is labelled as this repository's own practice (for example in the operator manual example for the WFC repository, or as a clearly marked WFC-repository note). If the acceptance cannot be met without breaking this constraint, escalate in the pre-scan with kind `scope` and explain precisely instead of editing.
+* The skill is pinned by exact word and line budgets in `tests/unit/test_agent_skill_content.py` (`commission.md` 296 lines, skill total 10050 words, other references as pinned there). Keep every edit within the pinned budgets by tightening neighbouring text, and extend the test (pinned phrases) rather than weakening any assertion; if the budgets must change, say so explicitly in the handoff and keep the change minimal and justified.
+* The installed skill is not reinstalled and the Runtime is not promoted; this slice delivers the text, not its reach.
+
+## Acceptance
+
+As stated in Slice 4 of the record: no operator-facing text enumerates gate names except the generated table or the projector call; the example and the rule no longer disagree; the skill-content test asserts the agreement; consumer neutrality of the skill holds; nothing outside the listed paths changed; trusted evidence passes. The independent reviewer reads the changed skill text as a consumer with no access to this repository.
+
+## Rules
+Commit only through the CommitIntent mechanism; no Git write commands; never change directory in a Bash call; leave no untracked or ignored file (`PYTHONDONTWRITEBYTECODE` is set; also use `-p no:cacheprovider`). Trusted evidence is what the Coordinator runs; your own `pytest`/`ruff` runs are exploratory. Do not weaken or delete an assertion; update a pinned text only where this change necessarily alters it, and say so.
+
+## Pre-scan before any edit (mandatory)
+Before editing, find every test, document and skill text that pins or reproduces anything you change (search the exact strings and function names in `tests/`, `docs/`, `examples/`, `src/workflow_coordinator/agent_skill/`). If any lies outside the granted scope, do NOT edit anything: escalate at once with kind `scope`, listing every such file with line numbers in ONE message, and submit NO CommitIntent and change no file.
+
+## Withheld authority
+
+No push, tag, release, publication, configuration change (`.wfc/config.yaml`), Runtime promotion, skill installation, external-setting change, integration into main, or authorization of another Work Item.
+
+## Default escalation
+
+Record an uncertainty in the handoff with a recommendation and continue; stop only if the Work Item cannot be completed inside scope and say precisely why. A durable review artifact is always written, also when escalating.
