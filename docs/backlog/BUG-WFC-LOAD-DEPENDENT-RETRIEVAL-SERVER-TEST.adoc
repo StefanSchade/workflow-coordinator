@@ -1,10 +1,10 @@
 = BUG-WFC-LOAD-DEPENDENT-RETRIEVAL-SERVER-TEST -- A Retrieval-Server Integration Test Failed Once Under Host Load
 
-Type:: bug -- two intermittent test failures; causes verified in the code, fixes implemented (WI-FLK-002), awaiting independent acceptance
-Status:: *recorded 2026-12-23; updated 2026-12-24; fix implemented 2026-12-24 in WI-FLK-002, awaiting independent review and acceptance; not closed.* Both causes are verified by reading the code; no failure was reproduced and the trusted `test` has not yet confirmed the fix (see "Not established after the fix").
+Type:: bug -- three families of intermittent test failures; causes verified in the code, fixes implemented (WI-FLK-002 for the first two, WI-FLK-003 for the third), awaiting independent acceptance
+Status:: *recorded 2026-12-23; updated 2026-12-24 and 2026-12-25; the first two fixes were integrated after an independent accept (WI-FLK-002); the third (WI-FLK-003, tiny timeouts racing child start-up) is implemented 2026-12-25 and awaits independent review and acceptance; not closed.* All three causes are verified by reading the code; no failure was reproduced and the trusted `test` has not yet confirmed the fixes (see "Not established after the fix" and "Not established after the third fix").
 Current controlling source:: This record; see link:_open.adoc[the active-work manifest] for its card.
-Next action:: Independent review and acceptance of the WI-FLK-002 change; the maintainer closes the record only after trusted `test` evidence over several observations.
-Not authorized here:: Closing this record; any change beyond the two fixes described below.
+Next action:: Independent review and acceptance of the WI-FLK-003 change; the maintainer closes the record only after trusted `test` evidence over several observations.
+Not authorized here:: Closing this record; any change beyond the fixes described below; editing the exposed tests listed under "Exposed elsewhere (not edited)" without a Work Item that grants their files.
 Priority:: not established.
 Date:: 2026-12-23.
 Classification:: (1) product ordering defect in the connection-refusal path, exposed by a test; (2) test-side race between a file's creation and its content (cause verified in code, see below).
@@ -90,3 +90,61 @@ Same pattern in other test modules (not edited, outside scope):: `tests/unit/tes
 * That the trusted `test` is now stable: the agent could only run the unit pins and the lifecycle module (the socket-based sidecar tests cannot create sockets in the agent sandbox). Confirmation needs the Coordinator's trusted `test` over several observations.
 * The four `test_one_client_at_a_time_reconnection_and_the_connection_cap` tests and the process tests were not changed; they now depend on the fixed ordering instead of on timing.
 * Whether other flakes exist in the same suite: the ten observed failures were the two named tests only.
+
+== Update 2026-12-25: third family -- tiny timeouts racing child start-up (WI-FLK-003)
+
+Status change:: A third failure, in a new Run's trusted baseline `test` after WI-FLK-002 was merged, shows that the suite had a third family of the same kind. Its cause is verified in the code and fixed in the two files this Work Item may edit; the same pattern in other files is listed, not edited.
+
+=== Observation
+
+`tests/unit/test_claude_adapter_conformance.py::test_subprocess_tmpdir_is_cleaned_up_even_on_timeout` failed once with `FileNotFoundError` reading the file that the fake `claude` child was to write. The test ran the child with `request(tmp_path, timeout=0.05)`.
+
+=== Cause (verified in the code)
+
+* `ClaudeCliAdapter.execute` (`src/workflow_coordinator/claude_adapter.py`, `child = subprocess.Popen(...)` then `child.communicate(timeout=request.timeout_seconds)`) starts the timeout clock when the child is spawned. The clock therefore includes the start-up of the Python interpreter that runs the fake script.
+* On `subprocess.TimeoutExpired` the adapter sends `SIGTERM` to the child's process group (`os.killpg`), waits up to 3 s, and escalates to `SIGKILL`. A Python interpreter that has not yet executed its first statement dies of `SIGTERM` at once.
+* The fake script wrote its observation file only after start-up. With a 50 ms timeout, a start-up slower than 50 ms (host load) means the child is killed before it writes; the test then reads a file that never appeared. The start-up time of an interpreter on an idle host was not measured here; the margin is thin by construction, and host load widens the start-up.
+* The same shape is in `test_nonzero_valid_looking_output_and_timeout_partial_output_are_transport_only` (50 ms; asserts `"partial"` in the child's output, which exists only if the child ran to its first write) and in the `[timeout]` case of `test_network_profile_never_retries_with_weaker_permissions` (300 ms; reads the launch log the child writes). In that parametrized test the 300 ms timeout also applied to the `success`, `nonzero` and `refused` cases, which must finish on their own: under load the timeout could fire there, giving `timed_out` where none is expected. The fixture function `request` used a 2 s default for every other fake-child test in the file, which must also finish on their own.
+* The adapter shows no defect in this path: the timeout is the documented bound of a provider run, it is measured from the spawn on purpose, and the kill sequence is correct for a child that has or has not started. Nothing in `src/` is changed.
+
+=== Fix (WI-FLK-003, `tests/unit/test_claude_adapter_conformance.py`)
+
+No assertion was changed or removed, no retry or wait loop was added, and no production timeout was lengthened. Test names and parametrization identifiers are unchanged.
+
+* Three named constants state the roles: `COMPLETES_SECONDS = 30` (a child that must finish on its own gets far more than any plausible start-up), `KILLED_SECONDS = 5` (a child that must be started, publish what the test reads and then be killed by the timeout), `BLOCKS_SECONDS = 60` (how long such a child blocks, far beyond the timeout, so only the timeout ends it).
+* The three killed-by-timeout children (`[timeout]` case, partial-output test, tmpdir-on-timeout test) now run with `KILLED_SECONDS` and block for `BLOCKS_SECONDS`.
+* The `success`, `refused` and `nonzero` cases now run with `COMPLETES_SECONDS`; the default of `request` is `COMPLETES_SECONDS` too. A child that ends by itself costs no extra wall-clock.
+* Added wall-clock: three tests now wait for the 5 s timeout (about 15 s in total, against about 0.4 s before). Nothing else got slower.
+
+Why not an event instead of a constant:: The test cannot observe the child and then end it, because the end of the child is the adapter's own timeout, which is the behaviour under test (an external kill would give a signal exit, not `timed_out`). The synchronisation that is possible is the one used here: a timeout that start-up cannot reach, and a child that blocks past it. `tests/unit/test_evidence_process_lifecycle.py`'s atomic-publish helper (WI-FLK-002) was considered for the observation files and not used: the kill is at a fixed time, not triggered by the file's name, so the only residue is a start-up that lasts about as long as the timeout (see below).
+
+=== Occurrence list (search of the whole `tests/` tree)
+
+Searched for `timeout=`/`timeout_seconds=` with small constants, `time.sleep(0.`, short `join`/`wait`/`communicate`/`settimeout`/`readline` timeouts and `deadline` loops. Classification: *exposed* = a started child or thread must beat a short constant and the result differs if it does not; *deliberate wait* = the outcome is the same however slow the host is; *not applicable* = no child or thread race.
+
+Exposed and fixed (in scope, `tests/unit/test_claude_adapter_conformance.py`):: the `request` default of 2 s (every fake-child test in the file); `test_network_profile_never_retries_with_weaker_permissions` (300 ms, all four modes); `test_nonzero_valid_looking_output_and_timeout_partial_output_are_transport_only` (50 ms); `test_subprocess_tmpdir_is_cleaned_up_even_on_timeout` (50 ms, the observed failure).
+
+Deliberate wait, in scope, no edit:: `tests/unit/test_mcp_bridge_client.py:325` (`timeout=0.05` against the reference server's `wait 1.0`). The server is already listening (`opened(service)` has completed); a timeout in the connect, send or read path all map to `SERVICE_TIMEOUT` (`_exchange` in `src/workflow_coordinator/mcp_bridge_client.py`), and the server's own answer would take 1.0 s, so no host speed can produce another outcome. No child is started. The neighbouring `test_a_start_that_times_out_is_unavailable_not_a_timeout` (`:304`, 50 ms against a server that accepts and never answers) is the same kind.
+
+Exposed elsewhere (outside this Work Item's scope; not edited):
+
+* `tests/unit/test_slice4.py:1046-1060` `test_timeout_kills_process_group_descendant`: `timeout_seconds=0.1` (`:1051`); the fake child writes the descendant's pid file with a plain `open(...).write` after start-up and the test reads it at `:1056` (`FileNotFoundError` or empty `int('')`). Same cause as this family; needs a seconds-scale timeout and an atomically published pid file.
+* `tests/unit/test_codex_adapter_smoke.py:201-209` `test_timeout_is_bounded_transport_failure_without_retry`: `timeout_seconds=0.05` (`:206`); the child writes the marker after start-up and the test reads it at `:209`.
+* `tests/unit/test_api_access.py:786-791` `test_a_probe_that_hangs_is_killed_and_refused`: the probe timeout is patched to 0.5 s (`:788`); the stand-in logs its call only after start-up (`:571-575`) and the test asserts the logged call at `:791`; a start-up over 0.5 s leaves the log empty.
+* `tests/unit/test_wfc_presentations.py:800` (in `test_watch_loop_rebuilds_what_changed_survives_failures_and_notifies`): `time.sleep(0.2)  # let the watcher take its first snapshot`. `watch_loop` (`scripts/wfc_presentations.py:1133`) takes its first snapshot when the started thread first runs; if the thread has not yet run after 0.2 s, the later `touch` is included in the baseline, no rebuild follows and `wait_for` expires. A thread-start race, no child.
+* Latency bounds on server shutdown, lower confidence (not observed to fail; the bound is 2.0 s against a 1.0 s `EXIT_GRACE_SECONDS`): `tests/unit/test_git_read_server.py:653,678`, `tests/unit/test_retrieval_server.py:663,688,980`. A host stall of over a second between the lifeline end and the log line would fail them.
+* Margin of 1 to 2 s for children that must finish on their own (a start-up of that length is unlikely but possible under heavy load; not inspected one by one beyond the call shape): `timeout_seconds=2` in `tests/unit/test_slice4.py` (many calls), `timeout_seconds=1` in `tests/unit/test_codex_adapter_smoke.py` (`:73,167,181,193,226`), `timeout_seconds=2` in `tests/unit/test_proof_harness.py` (`:58,85,104,128`).
+
+Deliberate wait or not applicable (no edit needed):
+
+* Timeout outcome the same whether or not the child started: `tests/unit/test_claude_api_usage_execute_s4.py:230` (1 s, child sleeps 30; asserts `timed_out`, empty stdout and return code -15, all true if killed before start); `tests/unit/test_a2_evidence_commands.py:696-710` (evidence timeout 1 s, asserts `error_class == "timeout"` and a duration of at least 1.0 s); `tests/unit/test_lifecycle_controller.py:666` (evidence timeout 1 s against `sleep 5`, asserts the refusal); `tests/unit/test_frontdoor_prepare_checkout.py:585` (hook timeout 1.0 s against `sleep 30`).
+* Lower bounds and negative windows that load can only make more true: `tests/unit/test_a2_evidence_commands.py:686` (`sleep(0.2)`, asserts a duration of at least 0.2 s); `tests/unit/test_evidence_journal_durability.py:334,409,460` (`sleep(0.2)` while another thread must stay blocked) and `:583` (child sleeps 0.2 s; the assertion accepts either count); `tests/unit/test_wfc_presentations.py:811` (0.15 s, asserts no further rebuild), `:678,694` (in-process stream and hub, waited with 5 to 10 s bounds); `tests/integration/test_git_read_bwrap.py:442` (`settimeout(1.0)`, `accept()` must time out).
+* Poll loops and joins with bounds of 5 s or more that follow an observable event or wait for a condition (generous; none uses a short constant against a started child): `deadline` loops of 5 to 60 s in `tests/unit/test_git_read_core.py:250`, `test_evidence_process_lifecycle.py`, `test_lifecycle_crash_matrix.py`, `test_hop_journal.py`, `test_hop_completion_lifecycle.py`, `test_lifecycle_journal.py`, `test_evidence_journal_durability.py`, `test_evidence_recovery_characterization_s1.py`, `test_pytest_temp_storage.py`, `tests/integration/test_robust_v2_e2e_fake_provider.py`, `test_work_area_bwrap.py`, `test_git_read_bwrap.py:684`, `test_git_read_dispatch.py:360` and `tests/mcp_reference_server/test_reference_server.py:182`; `join`/`wait`/`communicate` bounds of 5 to 120 s in the same modules and in the integration process tests. The 5 s bounds are the thinnest of these; no failure of them was observed.
+* The sleeps of 0.01 to 0.1 s inside those loops are poll intervals, not windows a child must beat.
+
+=== Not established after the third fix
+
+* That the trusted `test` is now stable for this family: no failure was reproduced under controlled load, and the three edited tests could not be run by the agent. In the agent's sandbox the adapter cannot create its short `TMPDIR` symlink in the read-only real `/tmp` (`OSError: [Errno 30] Read-only file system`), so each of the three tests, and the whole module, fails there before and after the edit (the limit `docs/developer_guide/ch01_development.adoc` already describes). Only `ruff check` of the edited file was run by the agent. Confirmation is the Coordinator's trusted `test`.
+* The cause of the observed failure is verified by code reading and by the failing symptom's match with it; the load level that triggered it is unknown. Only one failure of this family was observed (the tmpdir test); the other two sites are the same code shape and were not seen to fail.
+* A start-up that lasts about as long as the 5 s timeout can still fail the three killed-by-timeout tests, in the same way as before. The observation file is written by a plain `write_text`, so a kill landing between its creation and its content would leave an empty file; that needs a start-up of about the timeout as well. A 5 s margin is two orders of magnitude over the 50 ms that failed; whether it is enough on the busiest hosts is not established.
+* The exposed occurrences listed above are not fixed. Whether each fails under load is by code reading only; none was observed to fail.
