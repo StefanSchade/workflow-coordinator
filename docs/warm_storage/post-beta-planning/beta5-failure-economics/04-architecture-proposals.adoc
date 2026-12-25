@@ -1,0 +1,507 @@
+= 04 -- Architecture options, as proposals for a separate decision
+:toc: left
+
+Authority:: *informative; non-authorizing.* *No proposal in this document is
+a decision.* Each option is written so a maintainer can decide it, or decide
+to defer it, on the evidence given. Nothing here authorizes an
+investigation, a design package, a Commission, a schedule or a change to any
+product file; nothing here moves any record's status. Neither option is
+recommended for the Beta-5 release scope (see each option's recommendation).
+Examined state:: Hop base `dd5db948b253de77b666a582824053127a4d1ce7`; method
+as in link:01-stop-semantics.adoc[document 01].
+Labels:: *(empirical)*, *(hypothesis)*, *(open)* as in document 01. Claim ids
+`[C-nn]` continue the same series.
+Relation to existing records:: Option A's central question is already owned
+by
+link:../../../backlog/FTR-WFC-COMMIT-INTENT-ENUMERATION.adoc[FTR-WFC-COMMIT-INTENT-ENUMERATION],
+with the adjacent open choice in
+link:../../../backlog/BUG-WFC-COMMIT-INTENT-DIRECTORY-PATH-RECONCILIATION.adoc[BUG-WFC-COMMIT-INTENT-DIRECTORY-PATH-RECONCILIATION].
+Option B's continuation half is already designed by
+link:../../../backlog/FTR-WFC-SCOPE-ESCALATION-CONTINUATION.adoc[FTR-WFC-SCOPE-ESCALATION-CONTINUATION]
+and its preservation half delivered as described in
+link:02-existing-capabilities.adoc[document 02]. This document adds the two
+campaign-specific contributions those records do not contain and otherwise
+links them *(empirical, `[C-92]`)*.
+
+[[option-a]]
+== Option A -- Deterministic Coordinator ownership of the mechanical part of the CommitIntent
+
+=== What it would change
+
+Today one field, `CommitIntent.paths`, carries two different things at once:
+a *semantic* statement ("commit this work") and a *mechanical* enumeration
+("these exact changed leaves"). A probabilistic model is asked to reproduce
+the second exactly. Option A separates them: the mechanical part becomes
+Coordinator-derived or Coordinator-checked against a derivation, and the
+agent keeps only what requires its judgement.
+
+=== Precisely which parts require model judgement, and which are derivable
+
+This is the contribution this document owes; the existing record poses the
+question but does not answer it. Each row is a reading of the source at the
+examined state *(empirical where marked; the partition itself is a
+proposal)*.
+
+[cols="2,1,3",options="header"]
+|===
+|Element of a CommitIntent |Class |Basis
+
+|*That a commit is wanted at all* (a non-null intent versus none)
+|judgement
+|Only the agent knows whether the Hop's work is a candidate it stands behind.
+`vertical.py:577-614` turns this into a disposition check, not a derivation;
+a clean observation-only Hop legitimately omits the intent
+*(empirical, `[C-93]`)*.
+
+|*The semantic subject* (`type(scope): description`)
+|judgement
+|A description of intent. Contract v7 already assigns exactly this to the
+agent and exactly the mechanical suffix and trailers to the Coordinator
+(`resources/agent_operating_contract_v7.txt:84-89`) -- the split Option A
+proposes for `paths` is already made for `subject`
+*(empirical, `[C-94]`)*.
+
+|*Which changed leaves belong to this commit* -- when the Hop's work is a
+deliberate *subset* of what changed
+|judgement
+|See <<subset>>. Nothing mechanical can distinguish a deliberately
+unstaged experiment from a forgotten file.
+
+|*The exact spelling and normalization of each path*
+|derivable
+|`_normalized_path` (`git_facts.py:585-596`) and Git's own byte-faithful
+output. The model adds nothing but transcription risk; the already-recorded
+D3 incident is exactly this (a 328-path enumeration across five Runs)
+*(empirical, `[C-95]`)*.
+
+|*The complete set of changed leaves in scope*
+|derivable
+|`_changed_worktree_paths` (`:612-623`) already computes it, and
+`trusted_commit` already compares against it. A rename's two halves are
+derivable only with `--no-renames`, which this module already uses
+everywhere (`:626-645` states why) *(empirical, `[C-96]`)*.
+
+|*Whether a path is a leaf file, a directory, a symlink or a hardlinked file*
+|derivable
+|`lstat`. Already derived in `bounded_path_commit` (`:1863-1873`) and in
+`classify_writable_scope` (`execution_launcher.py:359-415`)
+*(empirical, `[C-97]`)*.
+
+|*Whether a path lies inside the authorized scope*
+|derivable, and already Coordinator-owned
+|`_validated_intent_paths` (`:599-609`). The agent's statement is never
+trusted for this today *(empirical, `[C-98]`)*.
+|===
+
+The partition says: *the enumeration is derivable; the selection may not
+be.* That is a sharper statement than "the changed file set is mechanically
+observable", and it is what makes the subset case the design's real content
+rather than a footnote.
+
+[[subset]]
+=== The explicit-subset case
+
+A CommitIntent may legitimately name fewer paths than Git reports as changed.
+Today that case cannot reach a commit: `unexpected` refuses any changed path
+the intent does not name (`git_facts.py:1460-1461`), so the current contract
+is in fact "intent equals the observed change set exactly", enforced in both
+directions *(empirical, `[C-99]`)*.
+
+Two consequences for any Option A design, stated so they cannot be skipped:
+
+. *A derivation must not become "commit all observed mutations".* That is
+  explicitly on the existing record's own "not recommended" list ("No
+  automatic commit of all worktree changes", FTR-WFC-COMMIT-INTENT-ENUMERATION)
+  and it would destroy the one property the current refusal provides: that a
+  human reviewing the Commission's scope and a human reading the commit see
+  the same set *(empirical, `[C-100]`)*.
+. *Therefore a derivation can only ever be a proposal the agent confirms, or
+  a check the agent's own enumeration is measured against.* The three
+  alternatives the existing record lists -- a read-only helper; a
+  Coordinator-computed manifest with explicit agent confirmation; no
+  mechanism change -- map exactly onto this, and the record states that each
+  must be compared "on what it actually changes about who can cause what to
+  be committed" *(empirical, `[C-101]`)*.
+
+A fourth shape, not in the record and offered here as input rather than a
+recommendation: keep today's exact-equality rule and make the *subset* an
+explicit, declared thing -- an intent that says "this is a deliberate
+subset, and here is what I am leaving out" -- so that the Coordinator can
+check completeness against `scope \ declared_exclusions` instead of against
+a bare list. Whether that is better or merely a third list to get wrong is
+*(open, `[C-102]`)*.
+
+=== Trust impact
+
+The derivation itself reads only what the Coordinator already reads
+(`git status`, `git diff --name-only HEAD`, `ls-files --others`, `lstat`),
+inside the trusted Git execution policy, so it adds no new trusted input
+*(empirical, `[C-103]`)*. The trust question is elsewhere and is real: *who
+decides the committed set*. Today the agent proposes and the Coordinator
+refuses anything else. A design that lets a derivation stand unconfirmed
+moves that decision to the Coordinator's observation of the agent's *side
+effects* rather than its statement -- which is not obviously worse, and is
+not obviously the same *(hypothesis, `[C-104]`)*.
+
+=== What must stay unchanged
+
+Taken from the existing record's own constraint list, which this document
+does not weaken or re-derive: scope refusal; the unchanged-index
+precondition; the requirement that the committed set equal the authorized and
+reviewed set exactly; the HEAD and cleanliness expectations; never committing
+a whole worktree regardless of intent; no loosening of the scope boundary;
+byte-faithful, non-heuristic path handling; both halves of a rename named
+explicitly; and re-checking any pre-computed enumeration against actual state
+immediately before the commit *(empirical, `[C-105]`)*.
+
+Two more from this campaign: the *ordering* of the trusted commit's checks
+(scope before type before set difference before staging), and the
+`before_mutation` write-ahead record's position as the last thing before the
+first mutating Git command (`git_facts.py:1465-1468`)
+*(empirical, `[C-106]`)*.
+
+=== Alternatives, including "skill guidance only"
+
+. *Skill and Commission guidance only.* State the leaf-exact rule in the
+  shipped skill and let Commission authors keep stating it in task text.
+  This is the status quo plus link:03-beta5-candidates.adoc#b5-c4[B5-C4],
+  and the existing record already judges it: "this reduces but, as observed,
+  does not remove the underlying cardinality problem". This campaign adds
+  one data point in the same direction: FORMAT-003 succeeded in two Hops
+  *with* a file-exact repository policy, where FORMAT-001 failed without one
+  -- which is consistent with guidance working and is not evidence that it
+  always will *(hypothesis, `[C-107]`)*.
+. *A read-only derivation the agent can call* -- QW2 element E2's
+  `intent_preview`, already planned and already owned
+  (link:../quick-wins-implementation-planning/qw2-workspace-diagnostics.adoc[QW2]).
+  It changes no authorization semantics at all. If this is built, a large
+  part of Option A's benefit arrives without touching the commit surface,
+  and the remaining question becomes narrower *(hypothesis, `[C-108]`)*.
+. *Coordinator-computed manifest with explicit agent confirmation* -- the
+  record's alternative 2; the only one that actually removes the
+  transcription task.
+. *Contract and schema statement* -- say the rule where the agent reads it
+  (contract text, schema `description`, `model.CommitIntent` docstring).
+  Deliberately excluded from link:03-beta5-candidates.adoc#not-proposed[the
+  Beta-5 candidates] because editing a numbered contract version is a
+  semantic-authority decision. It belongs here, and it is the cheapest
+  element of this whole option *(hypothesis, `[C-109]`)*.
+
+=== Open questions
+
+* Does a Coordinator-derived enumeration need agent confirmation, and what
+  exactly does the confirmation protect against? The existing record calls
+  this open and this document does not close it *(open)*.
+* What becomes of the explicit subset: refused as today, declared, or
+  silently reconciled? *(open)*
+* Does Option A subsume, conflict with, or merely neighbour the
+  directory-path BUG's Option 2 (secure directory expansion)? The existing
+  record requires that any investigation "reconcile with, not duplicate or
+  silently preempt" that choice *(open)*.
+* Which contract version carries a granularity statement, and who may edit a
+  frozen version's text? *(open)*
+
+=== Recommendation
+
+*Defer for Beta-5; do not decide it now.* Three reasons.
+
+. The cheapest useful part of it is already planned and owned by QW2 (E2),
+  and building the larger mechanism before that exists would decide the
+  question with less evidence than will shortly be available
+  *(hypothesis)*.
+. The existing record explicitly defers it past the first Beta and lists "no
+  extensive architecture change immediately before a release" among its own
+  boundaries; this campaign gives no reason to overturn that
+  *(empirical)*.
+. The two small measures that address this campaign's actual instance --
+  link:03-beta5-candidates.adoc#b5-c2[B5-C2] and
+  link:03-beta5-candidates.adoc#b5-c4[B5-C4] -- do not pre-commit the
+  decision, and B5-C2 is written so that it explicitly does not
+  *(empirical)*.
+
+What a maintainer could decide *now*, at no architectural cost, is the
+contract and schema statement (alternative 4), as a separate, named decision
+about contract-version authority rather than as part of this option.
+
+[[option-b]]
+== Option B -- Governed recovery of a preserved candidate
+
+=== What it would change
+
+A preserved candidate -- already a verifiable Git commit whose parent is the
+exact baseline -- would become an *admissible, explicitly untrusted input* to
+a separately authorized successor execution, instead of an inert ref no code
+reads. Nothing about the failed Run would change: it stays stopped, its Hops
+stay charged, its candidate stays unadopted, and no commit of the failed Run
+ever becomes trusted *(the proposal's own premise)*.
+
+The gap this addresses is the one
+link:02-existing-capabilities.adoc#capabilities[document 02] names: the
+automatic capability (preservation) and the governed channel
+(`prepare-successor`) do not meet, and for a mechanical stop the first
+produces an object the second cannot take *(empirical, `[C-71]`)*.
+
+=== Invariants the proposal binds itself to
+
+Written as constraints on any design, not as design:
+
+. *Never a retroactive conversion.* The failed Run is never resumed,
+  re-reduced, re-classified or back-patched; `WFC-AUTO-05` (used Hops are
+  never reset) is untouched
+  (link:../../../backlog/FTR-WFC-ATOMIC-HOP-RECOVERY.adoc[FTR-WFC-ATOMIC-HOP-RECOVERY])
+  *(empirical, `[C-110]`)*.
+. *Untrusted input, always.* The candidate is agent-authored content that
+  never passed review. It carries the same trust label and the same
+  prompt-injection warning `export-salvage` already carries
+  (`operator.py:4470`) *(empirical, `[C-111]`)*.
+. *Provenance and baseline verified mechanically.* A preserved commit's
+  parent must be the successor's own admitted baseline, and its tree must be
+  the one the preservation recorded. Both are checkable with the primitives
+  that already exist (`preserve_candidate` records `tree` and `commit`;
+  `prepare-successor` already verifies a published identity anchor byte for
+  byte) *(empirical, `[C-112]`)*.
+. *Scope and mutation verified independently.* The successor's own
+  authorized scope governs; a candidate path outside it is refused, exactly
+  as preservation itself already refuses out-of-scope capture
+  (`git_facts.py:1734-1736`) *(empirical, `[C-113]`)*.
+. *Fresh evidence and independent review, without exception.* The successor
+  runs its own gates and its own review; no evidence, verdict or Finding
+  disposition of the failed Run transfers. Finding authority stays with the
+  independent reviewer.
+. *One trusted commit boundary.* Any repository mutation still happens only
+  through the successor's own `trusted_commit`, with the successor's own
+  CommitIntent.
+. *No parallel lifecycle.* See <<no-parallel>>.
+
+=== Failure classes A-D, and what each actually needs
+
+The digest's hypothesis 4 names four classes. Mapped onto this repository's
+observed stop vocabulary *(class membership empirical where a source is
+named; the taxonomy is the proposal's)*:
+
+[cols="1,2,3,2",options="header"]
+|===
+|Class |What failed |Observed shape |What recovery it needs
+
+|*A -- semantic*
+|The work itself is wrong, incomplete or disputed.
+|A review verdict `changes_required`; an agent escalation freezing a
+`SemanticStop`; an open blocking Finding.
+|Nothing new. The correction/review graph and, for an escalation, the
+existing successor continuation already cover it. A candidate here is *not*
+a thing to recover -- it is a thing to correct *(empirical, `[C-114]`)*.
+
+|*B -- mechanical result representation*
+|The work may be sound; its *description* was refused.
+|`trusted_commit:unexpected dirty path`,
+`trusted_commit:commit intent path has no worktree mutation`, a malformed
+commit subject, a directory-shaped path. FORMAT-001 and FORMAT-002 are both
+here *(empirical, `[C-115]`)*.
+|The candidate plus a corrected representation. This is the only class
+Option B's recovery paths are really about.
+
+|*C -- authority or transfer*
+|The authorization or the scope was wrong, or the result could not be
+transferred.
+|`human_authority:scope`, `scope_changed`, a refused disposition, a
+result-validation failure, a sidecar the provider never listed.
+|A *new authorization*, which is by construction a human decision and
+already has a channel (a new Commission, or `prepare-successor` where a
+semantic stop exists). Recovery of the candidate is secondary and must never
+substitute for the missing authority *(empirical, `[C-116]`)*.
+
+|*D -- infrastructure*
+|The environment, not the work.
+|`refused_prelaunch`, `refused_probe`, an interrupted dispatch,
+`uncertain_launch`, agent-written ignored state, an evidence-command
+environment defect.
+|Correct the environment and retry. Where the candidate survives, the
+existing resume classes or a fresh Run at unchanged scope already apply; the
+skill already says so *(empirical, `[C-117]`)*.
+|===
+
+The point of the table is deflationary: *three of the four classes need no
+new mechanism*, and the fourth -- B -- is precisely the class this campaign
+measured. A design that tries to serve all four is larger than the evidence
+supports *(hypothesis, `[C-118]`)*.
+
+=== The four recovery paths
+
+Named as the digest names them, with what each would have to prove:
+
+no-Hop::
+The successor adopts the candidate's content with *no* provider invocation:
+the Coordinator verifies provenance, baseline, scope and the candidate's
+tree, then makes one trusted commit from it under a fresh authorization, and
+the independent review proceeds normally. *What it must prove:* that the
+content committed is byte-exactly the verified candidate tree restricted to
+the authorized scope, and that no agent influenced the selection. *Why it is
+attractive:* it is the only path that actually recovers the 170,000 output
+tokens. *Why it is hard:* it is the only path where unreviewed, untrusted
+agent content reaches a commit without an agent Hop having produced it in
+that Run -- the exact seam every current control is arranged around
+*(open, `[C-119]`)*.
+
+reconciliation Hop::
+A fresh Worker Hop whose task is only to reconcile the representation: the
+candidate is already in the worktree (or restored from the ref), and the Hop
+produces a correct CommitIntent and nothing else. *What it must prove:* that
+the Hop changed no content -- checkable, since the candidate's tree is
+recorded and the pre-Hop state is observable. *Cost:* one Hop, orders of
+magnitude below a reimplementation. For class B this is the obvious
+candidate.
+
+correction Hop::
+The existing `correct` phase of `robust@v1`/`robust@v2`, entered after a
+review found something. Already exists; needs a Run to be alive, which a
+mechanically stopped Run is not.
+
+reimplementation::
+A fresh Commission that repeats the work. This is what FORMAT-003 did:
+2 Hops, 176,564 Worker output tokens plus review, against the two stopped
+Runs' 340,693 *(the digest's measured figures, not re-measured here)*. It is
+the current default and the baseline every other path must beat
+*(empirical as a digest figure, `[C-120]`)*.
+
+[[no-parallel]]
+=== How this relates to the existing salvage and preservation infrastructure
+
+The proposal's load-bearing claim is that *no new lifecycle is needed*,
+because every element already exists separately *(empirical for each
+element, `[C-121]`)*:
+
+* the *object*: a preserved ref whose tree and commit are recorded, built
+  twice and compared, refused if out of scope or oversized
+  (`git_facts.preserve_candidate`);
+* the *untrusted-input discipline*: `export-salvage`'s trust label,
+  content-addressed objects, explicit manifest digest and explicit per-object
+  selection (`operator.py:4384-4473`, `:4548-4573`);
+* the *authorization ritual*: `prepare-successor`'s five pinned governing
+  inputs, authority-decision digest, clean exact baseline and continuation
+  descriptor (`:4513-4608`);
+* the *continuation semantics*: frozen predecessor, new WorkItem, successor
+  starting from the clean admitted baseline with its own evidence and review
+  (link:../../../backlog/FTR-WFC-SCOPE-ESCALATION-CONTINUATION.adoc[FTR-WFC-SCOPE-ESCALATION-CONTINUATION]).
+
+What is missing is two joints, not a lifecycle *(hypothesis, `[C-122]`)*:
+
+. an *entry condition* for a mechanically stopped Run --
+  `prepare-successor` demands a frozen `SemanticStop`
+  (`operator.py:4481-4482`), which a mechanical preemption never produces;
+. an *input channel* from the preserved ref to the successor --
+  `prepare-successor` accepts only an `export-salvage` manifest, and
+  `export-salvage` reads the worktree, not the ref.
+
+Both joints are about admission, which is where this repository already puts
+its decisions. Neither requires a second recovery graph, a second Finding
+model or a second review model. Whether the entry condition should be a
+second frozen-stop kind (a "mechanical stop record" analogous to the
+`SemanticStop` the scope-escalation record introduced) or a predicate over
+the existing `stop_reason` is *(open, `[C-123]`)*.
+
+=== Trust impact
+
+Honest statement of the two real exposures:
+
+* *The no-Hop path moves unreviewed content into a commit without an agent
+  Hop in that Run.* Every verification available (parent, tree, scope,
+  cleanliness, size) is about *identity*, not about *correctness*: it proves
+  the bytes are the ones preserved, never that they are right. The
+  independent review afterwards is then the only correctness control, and it
+  would be reviewing content no Worker Hop of that Run produced. Whether the
+  review model tolerates that is the central question of this option
+  *(open, `[C-124]`)*.
+* *A cheaper continuation re-opens what governing truth a continuation
+  admits*, which is `prepare-successor`'s pinning requirements' whole
+  purpose. This is the third of the three authority boundaries
+  link:../../../backlog/FTR-WFC-STOPPED-RUN-CONTINUATION-ECONOMY.adoc[the
+  continuation-economy record] names as making this "category B", and that
+  record's warning applies unchanged: "a deterministic check failing with no
+  behaviour change" is not mechanically distinguishable from "a blocking
+  Finding the Worker would rather close itself" *(empirical, `[C-125]`)*.
+
+The reconciliation-Hop path carries neither exposure: an agent Hop produces
+the result, the review is normal, and the only new thing is that the Hop
+starts from a non-empty worktree whose content is independently identified.
+That asymmetry is the strongest argument for splitting this option
+*(hypothesis, `[C-126]`)*.
+
+=== What must stay unchanged
+
+The trusted commit as the sole Coordinator Git write surface; fail-closed
+admission; one Run per checkout; the admitted Commission and its digest as
+the Run's governing truth; charged Hops never refunded; the independent
+reviewer's sole Finding authority; the preserved ref's inertness and
+`unattested` quiescence (DG-3); preservation's own refusal classes; and
+`wfc resume`'s refusal to adopt or clean an uncommitted candidate
+*(empirical for each, `[C-127]`)*.
+
+=== Alternatives, including "skill guidance only"
+
+. *Skill guidance only.* Teach Level-1 to decide, at a class-B stop, between
+  a fresh Commission and a maintainer salvage, and to report the preserved
+  ref. This is link:03-beta5-candidates.adoc#b5-c4[B5-C4] plus the existing
+  row `:80` of the stop table. It changes no cost of the recovery itself; it
+  shortens only the deciding. *It is the only alternative that is certainly
+  available for Beta-5* *(hypothesis, `[C-128]`)*.
+. *Reconciliation Hop only.* Implement the entry condition and the
+  reconciliation path, and leave the no-Hop path undesigned. Smaller, and it
+  carries neither trust exposure.
+. *Make `export-salvage` read the preserved ref.* A narrow change that would
+  at least make the two halves of today's infrastructure point at the same
+  source, without any new admission path. Not proposed as a Beta-5 candidate
+  because it is a change to a maintainer-level command's data source and
+  needs its own scope analysis; noted here as the smallest useful increment
+  *(hypothesis, `[C-129]`)*.
+. *Nothing.* Accept reimplementation as the price of a class-B stop and
+  invest only in prevention (document 03). Given that prevention is cheap and
+  this class is, on the available evidence, rare, this is a defensible
+  position and should be named as such rather than treated as the absence of
+  a decision *(hypothesis, `[C-130]`)*.
+
+=== Open questions
+
+* Does the review model tolerate reviewing content that no Worker Hop of the
+  reviewing Run produced? *(open)* -- the question that decides the no-Hop
+  path.
+* Should the entry condition be a new frozen mechanical-stop record or a
+  predicate over `stop_reason`? *(open)*
+* Is the preserved ref or an `export-salvage` bundle the right input
+  carrier? The ref is verifiable and automatic; the bundle is inspectable,
+  selectable per object and already integrated with `prepare-successor`.
+  *(open)*
+* How often does class B actually occur? This package has the digest's two
+  Runs and QW2's 11 Runs across two earlier cases, which are not the same
+  class and must not be added together *(open, `[C-131]`)*.
+* Would a reconciliation Hop have to be charged against the successor's Hop
+  budget, and does that interact with `WFC-AUTO-05`? *(open)*
+
+=== Recommendation
+
+*Decide the question, defer the mechanism; and if anything is decided for
+Beta-5, decide only alternative 1.*
+
+Concretely, the recommendation to the maintainer is:
+
+* *Not for Beta-5:* the no-Hop path and any new admission path. The central
+  trust question is unanswered, and answering it is a design package in its
+  own right *(hypothesis)*.
+* *Worth deciding now, as a question rather than a build:* whether the
+  reconciliation-Hop path is wanted in principle. It is the one path whose
+  trust impact is arguably nil, and knowing whether it is wanted would tell a
+  later design where to stop *(hypothesis)*.
+* *Available for Beta-5:* alternative 1, which is already
+  link:03-beta5-candidates.adoc#b5-c4[B5-C4].
+
+The honest economic statement behind this recommendation: on the evidence in
+this package, prevention is cheap and demonstrably targeted, while recovery
+is expensive to design and its benefit is bounded by how often class B
+recurs -- which nobody can yet state *(hypothesis, `[C-132]`)*.
+
+== What this document does not decide
+
+It does not decide Option A or Option B, does not choose between the
+directory-path BUG's Option 1 and Option 2, does not schedule or authorize
+any investigation, does not change the status of any backlog record, and does
+not extend the Beta-5 release scope. Every record linked above remains the
+controlling source for its own subject.

@@ -1,0 +1,372 @@
+= 02 -- What already exists for preserved candidates and salvage
+:toc: left
+
+Authority:: *informative; non-authorizing.* An inventory, not a design and
+not a requirement. Each capability's own backlog record keeps its
+requirement, status and design; this document links rather than restates.
+Examined state:: Hop base `dd5db948b253de77b666a582824053127a4d1ce7`; see
+link:01-stop-semantics.adoc[document 01] for the method and its one
+limitation.
+Labels:: *(empirical)*, *(hypothesis)*, *(open)* as in document 01. Claim ids
+`[C-nn]` continue the same series and are resolved in
+link:05-claim-ledger.adoc[the claim ledger].
+Reading note:: "What it would have done for the two stops" is derived from
+the source and the committed records only. Nothing was run, no Run state was
+inspected, and the private case's Run roots are not available here
+*(empirical, `[C-43]`)*.
+
+[[capabilities]]
+== The six capabilities, side by side
+
+[cols="2,3,3,2",options="header"]
+|===
+|Capability |Applies to which stop classes |For FORMAT-001 / FORMAT-002 |Hard limit
+
+|*Preserved refs* -- `refs/wfc/preserved/<run_id>/<n>`
+|Classifications `interrupted`, `awaiting_human`, `awaiting_human_budget`,
+`reconcile_required`, `stopped` (`frontdoor/preservation.py:29-31`)
+|Ran, and succeeded: both candidates exist as inert commits whose parent is
+the baseline. This is the only thing that happened automatically.
+|Inert. Nothing consumes it.
+
+|*`export-salvage`*
+|Any stopped Run with a recorded Hop and a phase in its pinned profile
+(`operator.py:4393-4394`)
+|Would have exported a bundle from the *worktree*, if the worktree was still
+dirty -- and would have refused FORMAT-001 on the 1 MiB tracked-diff object
+bound if the diff exceeded it.
+|Reads the live worktree, not the preserved ref. All-or-nothing.
+
+|*`prepare-successor`*
+|Only `awaiting_human` *with a frozen `semantic_stop`*
+(`operator.py:4481-4482`)
+|Would have refused both, by name: "predecessor lacks a frozen semantic
+stop".
+|Needs five pinned governing inputs, a clean exact successor baseline and a
+published checkpoint identity anchor.
+
+|*`wfc resume`*
+|Three closed classes only (document 01, section (e))
+|Refused both, by name, and said so in `--preview`.
+|The recoverable mechanical class is five anomaly texts.
+
+|*Scope-escalation continuation*
+|A *semantic* escalation that freezes a `SemanticStop`
+|Not applicable: neither Run escalated; both stopped mechanically.
+|Implemented but not independently accepted (R1A open).
+
+|*Level-1 skill guidance*
+|All classifications, as text
+|Directed the session to `wfc resume --preview` (correct), then left the
+disposition after a refused preview to human judgement.
+|Text only; no mechanism.
+|===
+
+== Preserved refs (`git_facts.preserve_candidate`, `frontdoor.preservation`)
+
+*What it does.* After a Run is classified, `wfc run`/`wfc resume` calls
+`preservation.run_pending_preservation` (`frontdoor/lifecycle.py:2856`,
+`:3031`, `:3063`, `:3067`), which -- for one of the five trigger
+classifications and once only, idempotently -- calls
+`git_facts.preserve_candidate` (`:1633-1813`). That function
+*(empirical, `[C-44]`)*:
+
+* refuses unless HEAD is still the classified base (`:1686-1687`) and no
+  submodule is unresolved (`:1713-1714`);
+* reads `git status --porcelain=v1 -z --untracked-files=all --no-renames`
+  through an *isolated index copy*, so the registered index is never touched
+  (`:1666-1701`);
+* returns `not_needed` when nothing changed (`:1715-1718`);
+* refuses as a whole if any changed path lies outside the authorized scope
+  (`:1734-1736`), is a special file, a symlink or escapes the checkout
+  (`:1739-1756`), or if the capture exceeds 2048 files or 64 MiB
+  (`PRESERVATION_MAX_FILES`/`PRESERVATION_MAX_TOTAL_BYTES`, `:1535-1536`,
+  checked `:1759-1762`);
+* builds the candidate tree *twice* into a private temporary index and
+  refuses if the two differ -- the worktree-stability check (`:1764-1767`);
+* creates the commit with `commit-tree <tree> -p <base_head>` and a message
+  that says what it is: "non-authoritative candidate capture ... (quiescence
+  unattested; not adoption)" (`:1789-1796`);
+* creates exactly one create-only ref `refs/wfc/preserved/<run_id>/<n>`,
+  reusing an existing ref with an identical tree rather than making a second
+  (`:1770-1813`).
+
+Branch, HEAD, the live index, the worktree, the stash and Git configuration
+are never touched (`:1502-1514`, `:1643-1651`) *(empirical, `[C-45]`)*.
+
+*For the two stops.* It ran and succeeded in both: `file_count` 45 and 42 are
+the counts of changed worktree paths, which is what this function counts
+(`:1743-1758`). `wfc status` prints the fact as `PRESERVATION: result` with
+`ref`, `commit`, `tree`, `file_count`, `bytes`, `quiescence`
+(`frontdoor/lifecycle.py:3284-3292`), and the archive's audit projection
+carries it (`frontdoor/audit.py:942-948`) *(empirical, `[C-46]`)*.
+
+*What it cannot do.* By complete enumeration of `refs/wfc/preserved` in
+`src/` -- three occurrences, all inside `git_facts.py` (`:1650` docstring,
+`:1773`, `:1801`) -- *nothing in the product reads a preserved ref*. No CLI
+lists, diffs, exports, verifies or consumes it; `export-salvage` does not
+use it; `prepare-successor` does not accept it. It is provenance for a human
+with a `git` client *(empirical, `[C-47]`)*.
+
+Its remaining uncovered cases (C2 confined staged writes, C3 surviving
+unconfined provider, C4b crash between classification and capture, C5/C7
+launch window and `inconsistent`, C6 the all-or-nothing refusal classes) are
+recorded in
+link:../../../backlog/FTR-WFC-CANDIDATE-PRESERVATION-ON-ABORT.adoc#remaining-requirement[FTR-WFC-CANDIDATE-PRESERVATION-ON-ABORT]
+on the basis of
+link:../candidate-preservation-on-abort/investigation.adoc[the S19
+investigation] *(empirical, `[C-48]`)*. Neither stop hit one of them: both
+candidates were in scope, under the caps, and captured.
+
+== `export-salvage` (`operator.py::_export_salvage`)
+
+*What it does.* A maintainer-level, non-`wfc` command
+(`python -m workflow_coordinator.operator export-salvage --state-root ...
+--output ...`). It loads the predecessor Run and its pinned profile, takes
+the stopped phase's authorized scope, and calls
+`git_facts.salvage_inventory` (`:100-132`) plus `salvage_omissions`
+(`:258-288`). The inventory produces *one* `tracked_diff` object
+(`git diff --binary` against the Hop base) and one object per untracked file,
+publishes them content-addressed under a private temporary directory with
+mode `0600`, writes a manifest with the source identity (run id, hop id,
+repository, base head, current head, `run_json_sha256`) and the trust label,
+and publishes by a no-replace rename. The success text says, verbatim,
+"WARNING: potentially sensitive untrusted bytes may contain prompt-injection
+and are not sanitized" (`operator.py:4384-4473`) *(empirical, `[C-49]`)*.
+
+*Which stop classes.* Any stopped Run whose state root is readable, whose
+`run.json` loads, and whose recorded phase is in its pinned profile
+(`:4393-4394`). Notably it requires *no* semantic stop -- so, unlike
+`prepare-successor`, it is available for a mechanical stop
+*(empirical, `[C-50]`)*.
+
+*For the two stops.* It would have been eligible, and its result would have
+depended on a fact this package cannot check: `salvage_inventory` reads the
+*live worktree* against the Hop base (`git_facts.py:150`, `:193`), not the
+preserved ref. So *(empirical for the mechanism, `[C-51]`)*:
+
+* With the worktree still as the Worker left it, it would have inventoried
+  the same change set the preservation ref holds.
+* After any cleanup of the worktree -- which a fresh `wfc run` in the same
+  checkout requires, since prelaunch refuses an unclean baseline
+  (`frontdoor/lifecycle.py:1026-1027`) -- it would have found nothing, or
+  refused with "salvage base HEAD is not a commit" only if the base were
+  gone. Whether the Level-1 session cleaned before launching FORMAT-002 is
+  *(open)*.
+* FORMAT-001's tracked diff is a *single object* bounded by
+  `max_object_bytes = 1_048_576` (`:106`, enforced `:182-183`). A tracked
+  diff over 1 MiB refuses the whole export. With 45 changed files of which 24
+  were untracked fixtures, whether the tracked half stayed under 1 MiB is
+  *(open)*; the untracked files are separate objects, bounded individually by
+  the same 1 MiB and collectively by 8 MiB and 128 objects (`:105-107`)
+  *(empirical, `[C-52]`)*.
+
+*What it cannot do.* It does not read the preserved ref; it does not verify
+the candidate against anything; it applies nothing; it is explicitly labelled
+untrusted and unsanitized; and its output is only an input a human may later
+hand to `prepare-successor` as selected objects. It grants no authority and
+is not a checkpoint *(empirical, `[C-53]`)*.
+
+== `prepare-successor` (`operator.py::_prepare_successor`)
+
+*What it does.* Validates a *new* governing bundle (work item, profile,
+policy, task, components, each pinned by path at an exact expected HEAD), a
+clean exact successor baseline in a checkout of the same repository store, an
+authority-decision file (hashed into the descriptor), and -- optionally -- a
+salvage manifest with its exact export digest and a list of selected object
+digests; then creates a continuation descriptor. The launch stays a separate
+step (`operator.py:4513-4608`) *(empirical, `[C-54]`)*.
+
+*Which stop classes.* Exactly one: `RunStatus.AWAITING_HUMAN` *with*
+`run.semantic_stop is not None`, plus a published `checkpoint.json` whose
+`identity.run_json_sha256` still matches `run.json` byte for byte
+(`_predecessor_for_successor`, `:4476-4497`) *(empirical, `[C-55]`)*.
+
+*For the two stops.* It would have refused both at `:4481-4482` with
+"predecessor lacks a frozen semantic stop". Both Runs stopped
+`awaiting_human` through the *mechanical* preemption path, which sets
+`stop_reason` and not `semantic_stop`; a `SemanticStop` is frozen only by a
+correlated agent escalation. This is the same refusal the recovery-routing
+incident recorded for a mechanical stop *(empirical, `[C-56]`)*.
+
+*What it cannot do.* It cannot take a preserved ref (only an
+`export-salvage` manifest and selected object digests); it cannot continue a
+mechanically stopped Run at all; it cannot start from anything but a clean
+admitted baseline; and it never back-patches the predecessor. Its cost is
+the five pinned inputs plus the authority decision -- which
+link:../../../backlog/FTR-WFC-STOPPED-RUN-CONTINUATION-ECONOMY.adoc[the
+continuation-economy record] calls, in its own words, "heavy for handing a
+Worker one failing node id" (class (b), that record's own problem statement)
+*(empirical, `[C-57]`)*.
+
+== `wfc resume`
+
+Covered in link:01-stop-semantics.adoc[document 01], section (e). For this
+inventory, two points matter *(empirical, `[C-58]`)*:
+
+* Its three classes are decided from the Coordinator's own records, never
+  from an agent claim, and its predicates are pure over the persisted Run;
+  the live-fact re-verification is layered on top and never folded in
+  (`reducer.py:567-574`, `:606-612`).
+* It deliberately *refuses* an interruption that left an uncommitted
+  candidate rather than adopting or cleaning it; the shipped skill states
+  this as "that candidate is salvage material and a maintainer judgement,
+  never something a resume adopts or cleans away"
+  (`agent_skill/wfc/references/stops-and-evidence.md:102-104`).
+
+So `wfc resume` is, by construction, not the channel for a preserved
+candidate -- and that is a property to keep, not a gap to close
+*(hypothesis, `[C-59]`)*.
+
+== The scope-escalation continuation
+
+link:../../../backlog/FTR-WFC-SCOPE-ESCALATION-CONTINUATION.adoc[FTR-WFC-SCOPE-ESCALATION-CONTINUATION]
+(source BUG:
+link:../../../backlog/BUG-WFC-SCOPE-ESCALATION-CONTINUATION-GAP.adoc[BUG-WFC-SCOPE-ESCALATION-CONTINUATION-GAP])
+is the record that already describes, as an accepted design, the shape a
+governed continuation takes: a semantic escalation copied into an immutable
+semantic-stop record *before* the reducer selects the controlling mechanical
+stop; a frozen predecessor; an optional, explicitly untrusted salvage export
+to a location outside the predecessor Run root and repository; a separate
+maintainer authority decision; a continuation descriptor; and a successor Run
+that starts from the clean admitted baseline, runs its own evidence and can
+obtain a repository mutation only through its own trusted commit
+*(empirical, `[C-60]`)*.
+
+Its status line records: implemented in commissioned attempts, independent
+implementation acceptance outstanding, one R1A review blocker open
+*(empirical, `[C-61]`)*.
+
+*For the two stops.* Not applicable. The whole channel is keyed on a
+*semantic* escalation; a mechanical preemption produces no `SemanticStop`
+and therefore no frozen predecessor for it to continue
+*(empirical, `[C-62]`)*. This is the precise reason why the architecture
+option in link:04-architecture-proposals.adoc#option-b[document 04, option B]
+is about *admission of a preserved candidate*, not about a second
+continuation lifecycle: the continuation half already exists and is designed;
+what is missing is an entry condition for a mechanically stopped Run and an
+input channel for the preserved ref *(hypothesis, `[C-63]`)*.
+
+== Level-1 skill references
+
+The shipped skill is four files
+(`src/workflow_coordinator/agent_skill/wfc/`: `SKILL.md` and three
+references), pinned in size by `tests/unit/test_agent_skill_content.py`
+*(empirical, `[C-64]`)*. What it says about this subject:
+
+* `stops-and-evidence.md:71-82` -- the classification table. Row `:78` sends
+  an `awaiting_human` stop with a `mechanical_preemption:` reason (excepting
+  agent-written ignored state and a semantic stop) to `wfc resume --preview`
+  and then `wfc resume`. Row `:80` allows, on the session's own authority,
+  preparing a successor Commission at the *same* already-decided scope,
+  program and Hop budget "where the preserved candidate is unambiguous and
+  in-scope", and reserves to a human the judgement "whether the candidate is
+  worth salvaging, needs only forensic preservation, or should be discarded".
+  Row `:82` is the `awaiting_human` reporting duty *(empirical, `[C-65]`)*.
+* `:151-159` -- `prepare-successor --authority-decision` as the
+  maintainer-level channel "for an `awaiting_human` stop with a frozen
+  semantic stop, which an escalation of *any* kind freezes", and
+  `export-salvage` as its sibling, with the prompt-injection warning. It also
+  says: "Report an `awaiting_human` stop fully before assuming no
+  continuation path exists" *(empirical, `[C-66]`)*.
+* `:164-180` -- the four recovery outcomes: same-Run reconcile/resume;
+  maintainer salvage plus a fresh successor Run; forensic preservation only;
+  discard. It states that a successor Commission at an unchanged
+  scope/program/Hop budget "continues an already-decided mandate" and is not
+  a withheld decision, while choosing among the other three "needs a human
+  judgment about what the work is worth" *(empirical, `[C-67]`)*.
+
+*For the two stops.* The skill's text is consistent with what the Level-1
+session did: it directed the session to the preview (which refused), and it
+permits a fresh successor Commission at unchanged scope on the session's own
+authority. It nowhere says that the `mechanical_preemption:` class the
+preview admits is a closed five-element set, and it nowhere connects the
+preserved ref the Coordinator just created to the successor it permits
+*(empirical, `[C-68]`)*. The digest's statement that the skill "leaves the
+judgement whether a preserved candidate is worth salvaging to the human"
+holds exactly (`:80`, `:178-180`) *(empirical, `[C-69]`)*.
+
+*What it cannot do.* It is text. It cannot verify a candidate, cannot carry
+provenance and cannot prevent an authoring error it does not mention.
+
+== The related records, and what each owns
+
+Linked, not restated. Each is the controlling source for its own subject.
+
+Candidate preservation and salvage::
+link:../../../backlog/FTR-WFC-CANDIDATE-PRESERVATION-ON-ABORT.adoc[FTR-WFC-CANDIDATE-PRESERVATION-ON-ABORT]
+(the requirement and its five remaining cases) and
+link:../candidate-preservation-on-abort/investigation.adoc[the S19
+investigation] (the case-by-case reading that narrowed it).
+
+Continuation of a stopped Run::
+link:../../../backlog/FTR-WFC-STOPPED-RUN-CONTINUATION-ECONOMY.adoc[FTR-WFC-STOPPED-RUN-CONTINUATION-ECONOMY]
+-- class (a), the budget extension, shipped as slice O8; class (b), the heavy
+`prepare-successor` channel for an operational stop, unchanged. Its
+"category B" argument names the three authority boundaries any lighter
+channel would touch.
+
+Same-Run recovery::
+link:../../../backlog/FTR-WFC-ATOMIC-HOP-RECOVERY.adoc[FTR-WFC-ATOMIC-HOP-RECOVERY]
+-- the recovery classes, `WFC-AUTO-05` (used Hops are never reset) and the
+five classes refused by name.
+
+Successor-Run semantic continuation::
+link:../../../backlog/FTR-WFC-SCOPE-ESCALATION-CONTINUATION.adoc[FTR-WFC-SCOPE-ESCALATION-CONTINUATION]
+and its source
+link:../../../backlog/BUG-WFC-SCOPE-ESCALATION-CONTINUATION-GAP.adoc[BUG-WFC-SCOPE-ESCALATION-CONTINUATION-GAP].
+
+The CommitIntent path contract::
+link:../../../backlog/BUG-WFC-COMMIT-INTENT-DIRECTORY-PATH-RECONCILIATION.adoc[BUG-WFC-COMMIT-INTENT-DIRECTORY-PATH-RECONCILIATION]
+(the open Option 1 / Option 2 choice) and
+link:../../../backlog/FTR-WFC-COMMIT-INTENT-ENUMERATION.adoc[FTR-WFC-COMMIT-INTENT-ENUMERATION]
+(deterministic enumeration as a deferred hardening candidate, with its three
+classes of cause, its alternatives and its regression inventory). A third,
+narrower one:
+link:../../../backlog/BUG-WFC-TRUSTED-COMMIT-RENAME-RECONCILIATION.adoc[BUG-WFC-TRUSTED-COMMIT-RENAME-RECONCILIATION].
+
+Workspace diagnostics inside the Hop::
+link:../quick-wins-implementation-planning/qw2-workspace-diagnostics.adoc[QW2]
+of the quick-wins implementation planning -- an implementation-ready,
+file-exact plan whose element *E2* includes an `intent_preview` answer
+computing, read-only, exactly the predicates of `git_facts.py:1454-1463`
+("scope violation and duplicates, `unexpected dirty path`, `commit intent
+path has no worktree mutation`"), and whose element *E1* projects the
+writable grant roots and the authorization facts into the Hop context. Its
+own measured table counts 11 Runs and 17 Hops in this class in two earlier
+forensic cases *(empirical, `[C-70]`)*. This is the owning plan for
+in-Hop prevention; link:03-beta5-candidates.adoc[document 03] does not
+re-propose it.
+
+Level-1 guidance as text::
+link:../../../backlog/FTR-WFC-LEVEL1-OPERATOR-GUIDANCE.adoc[FTR-WFC-LEVEL1-OPERATOR-GUIDANCE]
+-- the record the continuation-economy analysis assigns the "cheap half" of
+class (b) to, as text rather than mechanism.
+
+The execution boundary's file-scope creation::
+link:../../../backlog/FTR-WFC-EXECUTION-BOUNDARY-FILE-SCOPE-CREATION.adoc[FTR-WFC-EXECUTION-BOUNDARY-FILE-SCOPE-CREATION]
+-- the record that introduced the creation grant and therefore owns the
+"absent scope entry authorizes exactly one regular file" rule.
+
+== What the inventory shows
+
+Three gaps, stated as readings rather than requirements:
+
+. *The automatic capability and the governed channel do not meet.*
+  Preservation runs automatically for five classifications and produces a
+  verifiable Git object; the only governed continuation channel accepts an
+  `export-salvage` bundle and requires a semantic stop. For a mechanical stop
+  the first produces something and the second cannot take it
+  *(empirical, `[C-71]`)*.
+. *Salvage reads a different source than preservation.* `export-salvage`
+  reads the worktree, preservation reads the worktree once and then holds a
+  ref. After the worktree is cleaned -- which the next Run requires -- only
+  the ref survives, and nothing reads it *(empirical, `[C-72]`)*.
+. *The disposition after a refused preview is text-only.* `wfc resume`
+  refuses by name and says it would "do nothing at all"; what happens next is
+  a human judgement the skill describes and no mechanism supports
+  *(empirical, `[C-73]`)*.
+
+Whether any of these should be closed, and at what level, is
+link:04-architecture-proposals.adoc[document 04]'s subject -- as proposals
+for a separate decision, not as conclusions of this one.
