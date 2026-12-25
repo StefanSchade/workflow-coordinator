@@ -1,0 +1,608 @@
+= 01 -- Stop semantics of FORMAT-001 and FORMAT-002, read against the source
+:toc: left
+
+Authority:: *informative; non-authorizing.* This document decides nothing,
+authorizes no Commission and changes no product file. It records what this
+repository's source does, in which order, for the two stops of
+link:inputs/latein-format-evidence-digest.adoc[the evidence digest].
+Examined state:: Hop base `a35793aa119a3498bcdedbdb478444f8178bcae8`, the
+commit the Coordinator projected for this correction Hop; the authoring Hop
+read the product source at `dd5db948b253de77b666a582824053127a4d1ce7`. Every
+`file:line` citation below is a line of the working tree as read in the
+Hop that last re-read it (see method `M0` of the ledger). `.git` is masked
+in the authoring and correction environments (the path is a character
+device, so no `git` command runs), so neither hash could be re-derived and
+that the two states differ only in the package files is the Coordinator's
+projection, not an observation made here. See link:05-claim-ledger.adoc[the claim ledger],
+method `M0`.
+Labels:: *(empirical)* confirmed against source or a committed record at the
+examined state; *(hypothesis)* plausible, not established; *(open)* not
+determinable from what is available here. Every claim carries one. Claim ids
+`[C-nn]` are the ledger's handles.
+
+== Summary of the reading
+
+FORMAT-001 met two independent defects, each on its own sufficient to stop the
+Run, and the engine reported only the first one it reached; FORMAT-002 met one
+defect (the scope-authoring one below), which produced two recorded refusals
+in sequence -- the execution boundary's refusal to copy the file back, and
+then `no worktree mutation` for the path that therefore never reached the
+repository. These two are cause and consequence, not independent defects
+*(empirical, `[C-01]`)*:
+
+. *A scope-authoring defect.* The scope entry `docs/kurs` did not exist at
+  the baseline. Under `boundary: bubblewrap` an absent scope entry that is
+  not one of the phase's own declared durable artifacts is classified
+  `CREATE_FILE` -- a grant to create *exactly one regular file* at that path
+  -- so no file below `docs/kurs` could ever reach the repository
+  *(empirical, `[C-02]`)*.
+. *A CommitIntent representation defect*, FORMAT-001 only. The intent named
+  the directory `tests/fixtures/lessons`; `trusted_commit` compares intent
+  paths with Git's leaf-only observation by exact string, so a
+  directory-shaped entry can never match *(empirical, `[C-03]`)*.
+
+The second is a recurrence of an already recorded, still open defect:
+link:../../../backlog/BUG-WFC-COMMIT-INTENT-DIRECTORY-PATH-RECONCILIATION.adoc[BUG-WFC-COMMIT-INTENT-DIRECTORY-PATH-RECONCILIATION]
+(8 November 2026), whose observed diagnostic has the same shape as
+FORMAT-001's *(empirical, `[C-04]`)*. The first is documented behaviour of the
+execution boundary (link:../../../backlog/FTR-WFC-EXECUTION-BOUNDARY-FILE-SCOPE-CREATION.adoc[FTR-WFC-EXECUTION-BOUNDARY-FILE-SCOPE-CREATION]),
+not a defect of the boundary *(empirical, `[C-05]`)*.
+
+In both Runs the Coordinator refused fail-closed, before any staging, and
+left the worktree as the Worker left it. Nothing read here suggests any
+control behaved incorrectly *(empirical, `[C-06]`)*.
+
+== The decision order of one Worker Hop
+
+The order below is the order of the code at the examined state, for a Hop
+under `boundary: bubblewrap` with an `edit`/`commit` phase. Each step names
+the file and symbol that decides it.
+
+[cols="1,3,3",options="header"]
+|===
+|# |Decision |Source
+
+|1
+|Pre-launch: can the initial phase's writable scope be constructed at the
+authorized baseline at all? A named refusal here is `refused_prelaunch`,
+before the engine launches.
+|`frontdoor/lifecycle.py::_refuse_unconstructible_initial_boundary`
+(`:857-872`), called from the prelaunch step (`:1032`); it uses
+`frontdoor/plan.py::boundary_scope_report` (`:331-363`).
+
+|2
+|Classification of every normalized writable scope entry against the
+checkout, read-only (`lstat` only): existing file, existing directory,
+absent declared durable artifact, any other absent entry (`CREATE_FILE`), or
+a named refusal.
+|`execution_launcher.py::classify_writable_scope` (`:418-438`) and
+`::_classify_scope_entry` (`:359-415`).
+
+|3
+|Per-dispatch derivation of the grant from the same classification; a
+`CREATE_FILE` entry becomes a creation grant for exactly that file.
+|`execution_launcher.py::derive_boundary_grant` (`:727-815`, creation grants
+at `:782-791`); `operator.py` dispatch frame (`:3656`, `:3672`).
+
+|4
+|Boundary validation of each creation grant: nearest existing ancestor,
+never below `.git`, a symlink or a non-directory; never an already existing
+target.
+|`execution_boundary.py::_creatable_anchor` (`:308-339`), reached from
+`::validate` (`:583`, resolution at `:666-675`).
+
+|5
+|After the confined process exits: copy-back. A creation grant's staged
+result is created in the repository only if it is a single-link *regular*
+file; anything else is refused by name and nothing is copied. Entries created
+in the view that are not authorized files are discarded by name.
+|`execution_boundary.py::carry_back` (`:1556-1596`),
+`::_carry_back_creation` (`:1521`), `::_open_staged_creation`
+(`:1407-1442`, the non-regular refusal at `:1436-1438`), `::_discarded`
+(`:1531-1553`).
+
+|6
+|Result transport and validation; then the D4 ignored-state check, *after*
+the agent and *before* the trusted commit.
+|`vertical.py` (`:512-533`, `:542-547`).
+
+|7
+|CommitIntent authority and disposition: both `edit` and `commit` must be
+granted, and the disposition must permit an intent at all.
+|`vertical.py::run_one_hop` (`:577-614`).
+
+|8
+|The trusted commit, in this internal order: repository identity;
+clean/process filter refusal; HEAD and submodule observation; message
+composition; *path validation* (normalization, duplicates, scope
+containment); pre-existing staged state; *unexpected dirty paths*; *missing
+intent paths*; only then the first mutating Git command.
+|`git_facts.py::trusted_commit` (`:1402-1499`); `::_validated_intent_paths`
+(`:599-609`); `::_changed_worktree_paths` (`:612-623`); `unexpected` at
+`:1461`, `missing` at `:1463`, `before_mutation` at `:1465`.
+
+|9
+|When no commit was made: an independent post-Hop observation, which adds
+`dirty tracked state` and `non-ignored untracked state` as anomalies.
+|`vertical.py` (`:661-668`), `git_facts.py::_observe_hop` (`:1270-1334`,
+anomalies at `:1308-1313`).
+
+|10
+|Evidence, then the post-evidence worktree check.
+|`vertical.py` (`:735-761`, the cleanliness anomaly at `:758-761`).
+
+|11
+|Composition of the one controlling repository-anomaly text, in a fixed
+order: Hop-delta anomalies; post-acceptance anomalies; ignored-state
+anomalies; post-evidence anomalies; `trusted_commit:<error>`.
+|`vertical.py` (`:766-770`).
+
+|12
+|Reduction: a repository anomaly preempts every other disposition and stops
+the Run with `mechanical_preemption:<anomaly>`.
+|`reducer.py` (`MECHANICAL_PREEMPTION_PREFIX`, `:60`), the recoverability
+predicate (`:526-550`).
+
+|13
+|`wfc resume`: which same-Run recovery class, if any, this Run belongs to.
+|`frontdoor/lifecycle.py::_diagnose_recovery` (`:1622-1660`),
+`reducer.py::diagnose_mechanical_recovery_eligibility` (`:553-590`).
+|===
+
+== (a) A directory-valued CommitIntent path
+
+Two different path semantics meet on one surface *(empirical, `[C-07]`)*:
+
+* *Authorization* is prefix-based. `_validated_intent_paths`
+  (`git_facts.py:599-609`) normalizes each entry (`_normalized_path`,
+  `:585-596`: no backslash, no `..`, no trailing slash, canonical after
+  normalization) and then accepts it if it equals an authorized scope entry
+  or begins with `<entry>/`. A directory-shaped entry passes all of this; the
+  function has no file-system check and no type check at all
+  *(empirical, `[C-08]`)*.
+* *Reconciliation* is exact-string set comparison against Git's leaf-only
+  observation. `_changed_worktree_paths` (`:612-623`) is
+  `git diff --no-ext-diff --name-only HEAD` plus
+  `git ls-files --others --exclude-standard`; for ordinary files and
+  directories neither reports a bare directory. The two command lines are the
+  whole basis; two Git-documented exceptions are outside this reading and
+  were not exercised here -- a tracked gitlink is reported by
+  `git diff --name-only HEAD` although it is a directory in the worktree, and
+  an untracked nested repository is listed by `ls-files --others` as a
+  directory. Neither changes a conclusion for the two stops
+  *(empirical for the command lines; the two exceptions stated from Git's
+  documented behaviour, not executed, `[C-09]`)*.
+
+Consequence, deterministic rather than occasional, for an ordinary
+directory: a directory-shaped entry is *always* in `missing`, and every
+changed leaf beneath it is *always* in `unexpected`. `unexpected` is raised first (`:1461` before `:1463`), so a
+directory entry with content beneath it is reported as "unexpected dirty
+path" naming the leaves, and the directory entry itself is never named in
+the message *(empirical, `[C-10]`)*.
+
+That is exactly FORMAT-001's recorded stop text, and exactly the text the
+earlier BUG record observed for `tests/fixtures/nested_claude_bwrap_qualification`
+*(empirical, `[C-11]`)*.
+
+*What is new against the BUG record.* Its evidence pointers cite
+`git_facts.py:684`, `:717-726` and `:412-422`; at the examined state these
+are `:1402`, `:1460-1463` and `:599-609`. The mechanism is unchanged; only
+the line numbers moved *(empirical, `[C-12]`)*. Two further facts the record
+does not contain:
+
+* A *named* refusal for a directory-shaped intent path already exists in
+  this repository, in the narrower sibling commit surface:
+  `git_facts.py::bounded_path_commit` refuses with `commit intent path is a
+  directory, not a leaf file: <path>` (`:1870-1871`), and its own docstring
+  states that this keeps that primitive "on Option 1's leaf-exact side of
+  that choice" without deciding the BUG (`:1838-1843`). It is covered by
+  `tests/unit/test_bounded_path_commit.py:87-95`. `trusted_commit` has no
+  such check and no such test *(empirical, `[C-13]`)*.
+* The agent-facing contract still does not state the rule. Contract v7
+  (`src/workflow_coordinator/resources/agent_operating_contract_v7.txt:84-89`)
+  says a CommitIntent "proposes the paths actually changed" and says nothing
+  about granularity; the structured-result schema declares `paths` as a bare
+  string array with no description
+  (`structured_result_schema.py:155-156`); `model.CommitIntent`
+  (`model.py:922-930`) carries a bare docstring. The Operator Manual *does*
+  state it -- "A directory-shaped scope permits its descendants; it does not
+  expand directory-shaped intent entries into files"
+  (`docs/operator_manual/ch04_evidence/01_acceptance.adoc:148-150`) -- so the
+  rule is documented for the operator and not for the agent
+  *(empirical, `[C-14]`)*.
+
+*Hypothesis.* The per-Commission task text is where the rule actually
+reaches a Worker today: many Commission records in `governance/commissions/`
+carry an explicit "leaf-exact CommitIntent" or "never directories" clause,
+and FORMAT-003's corrected specification added exactly such a repository
+policy. A Commission that omits the clause gives the Worker no signal
+*(hypothesis, `[C-15]`)*.
+
+== (b) An authorized-new-file entry that is an absent directory
+
+`_classify_scope_entry` (`execution_launcher.py:359-415`) walks the entry
+down from the repository with `lstat`, never following a symlink, and
+decides *(empirical, `[C-16]`)*:
+
+* existing regular file -> `EXISTING_FILE`; existing directory ->
+  `EXISTING_DIRECTORY` (`:387-396`);
+* absent *and* one of the phase's own declared durable artifacts ->
+  `DURABLE_ARTIFACT_DIRECTORY`, its nearest existing ancestor bound writable,
+  or `AbsentWritableScopeEntryError` when there is no ancestor inside the
+  repository (`:401-408`);
+* absent, not a durable artifact, *and other scope entries lie below it* ->
+  `UnsupportedScopeEntryError`, with the remedy in the message: "under the
+  execution boundary an absent entry is authorized as one file to create, so
+  create it as a directory in the repository before dispatching" (`:409-414`);
+* any other absent entry -> `CREATE_FILE` (`:415`).
+
+`docs/kurs` was absent, was not a declared durable artifact, and had no other
+scope entry below it (the Commission listed the directory itself, not
+`docs/kurs/rueckmeldungen/vorlage.adoc`). It therefore took the last branch
+and became a creation grant for one regular file at `docs/kurs`
+*(empirical, `[C-17]`)*.
+
+When the Worker created `docs/kurs` as a *directory* inside the staged view,
+`_open_staged_creation` found a non-regular file and returned the refusal
+the digest quotes verbatim -- "was created as a non-regular file (for example
+a directory) inside the view; an absent scope entry authorizes exactly one
+regular file" (`execution_boundary.py:1436-1438`) -- and `carry_back` wrapped
+it as `execution boundary: authorized new file not created in the repository
+(<refusal>): <path>` (`:1589-1592`). Nothing below `docs/kurs` was copied to
+the repository *(empirical, `[C-18]`)*.
+
+The second quoted note comes from `_discarded` (`:1545-1551`): an entry the
+provider created in the view that is neither a real repository entry nor an
+authorized created file is named and not copied. `.claude` is such an entry
+*(empirical, `[C-19]`)*.
+
+*The digest's open question "is it adequately documented?" is answered in
+part.* The rule is documented in the Operator Manual, by name and with the
+remedy: `docs/operator_manual/ch07_diagnostics/02_failure_modes.adoc:342-367`
+("An absent entry authorizes one regular file, not a directory tree; to let a
+Worker fill a new directory, create the directory in the repository first and
+name it in the scope"), and `ch02_commissioning/02_authoring.adoc:251-262`.
+It is *not* in the shipped Level-1 skill: the scope paragraph of
+`src/workflow_coordinator/agent_skill/wfc/references/commission.md:43-44`
+offers "file-exact (or deliberately directory-scoped)" without saying that a
+directory-scoped entry which does not yet exist is not a directory scope at
+all, and the file's only creation-grant sentence (`:112`) concerns a durable
+artifact in a masked view *(empirical, `[C-20]`)*. For a Level-1 session whose
+primary reference is the skill, the rule was therefore reachable but not
+placed where the scope is authored *(hypothesis, `[C-21]`)*.
+
+*The digest's open question "validated before launch?" is answered: no, and
+deliberately so.* Three things are true at once *(empirical, `[C-22]`)*:
+
+* Admission is purely lexical. `commissioning.compile_commission` checks
+  containment in the Consumer Config scope ceiling, non-overlap with the
+  governance directory and durable-artifact containment
+  (`commissioning.py:505-516`); `operator._admit_a1` checks path *shape*
+  only, through `serialization.a1_path_shape` (`:412-427`). No admission
+  check reads the file system.
+* `wfc plan` *does* read the checkout and *does* print the entry. For
+  `docs/kurs` -- whose parent `docs` exists, so its missing-parent count is
+  zero and `describe()` omits that clause -- the line is
+  `docs/kurs: file to create, through a private staged view, validated
+  creation; no directory write grant` (`frontdoor/plan.py:362`, text from
+  `execution_launcher.ScopeEntry.describe`, `:346-356`, whose parents clause
+  is suppressed at `:353` when the count is zero). So the plan produced no
+  refusal -- the digest is right -- but it was not silent either: it
+  described the entry correctly. Refining the digest, the fact was *shown*
+  and not *flagged*.
+* `wfc run`'s authorization ritual does *not* show it.
+  `render_boundary_scope_lines` is defined at `frontdoor/plan.py:366` and
+  called from exactly one place, `render_plan_summary` (`:1045`); the ritual
+  (`frontdoor/lifecycle.py::_authorize`, `:689-760`) prints
+  `render_boundary_lines`, `render_effective_execution_lines`,
+  `render_development_environment_lines`, `render_git_read_lines`,
+  `render_mcp_service_lines` and `render_context_view_lines`, and none of
+  these carries the per-entry write classification
+  (`render_boundary_lines`'s own content is the boundary mode plus the
+  effective *read* view, `plan.py:666-685`, `:749-808`)
+  *(empirical, `[C-23]`)*.
+
+This asymmetry -- the classification is recomputed at prelaunch
+(`lifecycle.py:870`) purely to look for a refusal, and its lines are
+discarded -- is the cheapest identified prevention point; see
+link:03-beta5-candidates.adoc#b5-c1[Beta-5 candidate B5-C1].
+
+*Is the rule an ambiguity of the contract?* No contract text of this
+repository's own promises a directory grant for an absent entry; the
+boundary documents the opposite. The ambiguity, where there is one, is in
+the surface syntax: `src`, `docs/kurs` and `src/game/mod.rs` are
+indistinguishable as strings, and the boundary's reading of them depends
+entirely on the checkout *(hypothesis, `[C-24]`)*.
+
+== (c) `commit intent path has no worktree mutation`
+
+One line, `git_facts.py:1463`:
+`missing = sorted(set(paths) - set(actual_paths))`, raised after
+`unexpected`. It therefore fires exactly when every changed path is named
+and at least one named path is not changed *(empirical, `[C-25]`)*.
+
+For FORMAT-002 the one missing path was
+`docs/kurs/rueckmeldungen/vorlage.adoc`, which the boundary had refused to
+create (step (b)): the Worker wrote it inside the view, the view's copy-back
+discarded it, and the Worker's result nevertheless named it. The Coordinator
+did not take the agent's claim for a mutation *(empirical, `[C-26]`)*.
+
+Note that the same message is the correct, informative one for a *deleted*
+file only by accident of Git's reporting: a deleted tracked path *is*
+reported by `git diff --name-only HEAD`, so a deletion named in an intent is
+in `actual_paths` and is committed normally, even though the worktree path is
+absent *(empirical, `[C-27]`)*. This matters for any later change: an
+`lstat`-based "does not exist" check in `trusted_commit` would refuse
+legitimate deletions, which is why `bounded_path_commit`'s own absent-path
+branch (`:1868-1869`) must not be ported along with its directory branch.
+
+== (d) The `mechanical_preemption` dirty-state checks
+
+Three distinct checks produce the three clauses of FORMAT-001's stop reason
+*(empirical, `[C-28]`)*:
+
+. `dirty tracked state` and `non-ignored untracked state` --
+  `git_facts._observe_hop` (`:1308-1311`), reached through `vertical.py:661`
+  because the refused trusted commit produced no delta. The facts come from
+  `_observe_repository` (`:672-693`),
+  `git status --porcelain=v1 --untracked-files=all`.
+. `post-evidence worktree is not clean with resolved submodules` --
+  `vertical.py:758-761`, a *second*, independent observation taken after the
+  evidence commands ran.
+. `trusted_commit:<error>` -- the refusal text of step (c)/(a).
+
+They are joined, in that order, into one string by `vertical.py:766-770`,
+and `reducer.py` prefixes it with `mechanical_preemption:`. The recorded
+FORMAT-001 stop reason matches this construction clause for clause and in
+this order *(empirical, `[C-29]`)*.
+
+The same composition also decides that this Hop cannot be a pending-evidence
+Hop: `hop_completion_pending` requires `repository_anomaly is None`
+(`vertical.py:788-794`), which a non-empty anomaly text excludes
+*(empirical, `[C-30]`)*.
+
+Nothing here deletes, resets or cleans anything: after the stop the candidate
+is still in the worktree, and candidate preservation reads it without
+touching it *(empirical, `[C-31]`; see link:02-existing-capabilities.adoc[document 02])*.
+
+== (e) Why `wfc resume` refuses: the recovery class
+
+`reducer.diagnose_mechanical_recovery_eligibility` (`:553-590`) is a pure
+predicate over the persisted Run. It returns "not in scope" unless the stop
+reason carries the `mechanical_preemption:` prefix, then refuses by name on
+the first failing conjunct: no recorded Hop outcome; an open semantic stop;
+an open human question; an open blocking Finding; and finally
+
+[source,text]
+----
+if anomaly not in RECOVERABLE_DURABLE_ARTIFACT_ANOMALIES:
+    return None, f"the stop reason is not the recoverable durable-artifact anomaly class: {anomaly}"
+----
+
+`RECOVERABLE_DURABLE_ARTIFACT_ANOMALIES` (`reducer.py:71-84`) is a closed set
+of exactly five texts, all of them `vertical._durable_artifact_anomalies`
+outputs *(empirical, `[C-32]`)*:
+
+. `required durable artifact has no declared path`
+. `required durable artifact has no CommitIntent`
+. `required durable artifact is not named by the CommitIntent`
+. `required durable artifact was not changed in the trusted commit`
+. `required durable artifact is absent or not a regular Git-tracked file at end HEAD`
+
+Both stops were therefore structurally ineligible, and for two reasons at
+once: their anomaly text is not one of the five, and -- as the comment at
+`reducer.py:533-538` states explicitly -- a *concatenation* of more than one
+anomaly can never equal any single member, so membership alone proves
+"worktree clean, HEAD at this Hop's own end HEAD, no other anomaly"
+*(empirical, `[C-33]`)*.
+
+`wfc resume --preview` then printed what the digest quotes:
+`frontdoor/lifecycle.py:2417` (`recovery class`), `:2420` (`would refuse
+<the predicate's own reason>`) and `:2422` (`would then do nothing at all;
+the Run keeps its stop and every charged Hop`). The quoted strings match
+these lines *(empirical, `[C-34]`)*.
+
+The other two classes do not apply either: the quiescent-interruption class
+requires `RunStatus.RECONCILE_REQUIRED` with reconcile reason `interruption`
+(`reducer.py:633-637`), and the Hop-completion class requires the pending
+state excluded at (d) *(empirical, `[C-35]`)*.
+
+*A reporting observation, offered as a candidate rather than a defect
+claim.* `frontdoor/report.py` decides its next-action line from the
+*prefix* alone (`:265-266`, `mechanical_stop`), so a question-less
+`awaiting_human` stop with any `mechanical_preemption:` reason gets
+`_MECHANICAL_RECOVERY_NEXT_ACTION` (`:41-45`): "run `wfc resume`, which
+recovers it automatically if it is eligible, or refuses with a named reason
+if it is not". The sentence is true, and it is the *only* next-action text
+these two stops could have received *(empirical, `[C-36]`)*. The shipped
+skill's classification table row says the same
+(`agent_skill/wfc/references/stops-and-evidence.md:78`: an `awaiting_human`
+stop with a `mechanical_preemption:` reason, excepting agent-written ignored
+state and a semantic stop, is a `wfc resume --preview` then `wfc resume`
+case) *(empirical, `[C-37]`)*. Neither the report text nor row `:78` says that
+the recoverable class is a closed five-element set; the skill's paragraph
+eight lines below the row does say that the mechanical resume class is "a
+mechanical, post-acceptance durable-artifact anomaly" and that resume "covers
+exactly three recoverable classes" (`:86-89`), without the set's size or
+texts. Whether a reader can therefore tell a structurally ineligible anomaly
+from an eligible one before running the preview is a hypothesis; the Level-1
+session did run the preview, as the digest records *(hypothesis, `[C-38]`)*. See
+link:03-beta5-candidates.adoc#b5-c3[B5-C3] and
+link:03-beta5-candidates.adoc#b5-c4[B5-C4].
+
+== (f) What `wfc plan` and the admission checks validate about scope entries today
+
+[cols="2,3,2",options="header"]
+|===
+|Stage |What it checks about a scope entry |Source
+
+|Consumer Request / Commission compilation
+|Lexical only: containment in the Consumer Config `work_item_scope_ceiling`;
+no overlap with the governance directory or the guidance path; every
+durable-artifact path contained in the request scope. Nothing is read from
+the file system.
+|`commissioning.py:505-516`
+
+|A1 admission
+|Path *shape* only: non-empty, trimmed, relative, canonical, no `..`, no
+glob character, no trailing slash; plus non-overlap with the policy's
+governance paths. No existence or type check.
+|`operator.py::_admit_a1` (`:2404-2449`),
+`serialization.a1_path_shape` (`:412-427`)
+
+|`wfc plan`, `boundary: bubblewrap` only
+|The real classification at the current checkout, by phase, printed per
+entry; the *initial* phase's unconstructible scope is a refusal (exit 2),
+a later phase's is reported only.
+|`frontdoor/plan.py:331-373`
+
+|`wfc run`, authorization ritual
+|Boundary mode, effective execution, development environment, `git_read`,
+MCP services, `context_view`, required inputs -- *not* the per-entry
+writable-scope classification.
+|`frontdoor/lifecycle.py:689-760`
+
+|`wfc run`, prelaunch (after authorization)
+|The initial phase's scope must be constructible; the refusal is
+`refused_prelaunch`. The classification's descriptive lines are computed and
+discarded.
+|`frontdoor/lifecycle.py:857-872`, `:1032`
+
+|Every dispatch
+|The classification is re-derived for the executing phase, and a named
+refusal becomes an `OperatorPreflightError`.
+|`operator.py:3650-3694`
+|===
+
+Negative statement, by complete enumeration of the two refusal types'
+construction sites (`execution_launcher.py:367`, `:380`, `:384`, `:390`,
+`:395`, `:398`, `:403`, `:411` -- the whole set in `src/`): *no* check at any
+stage refuses, warns about or marks an absent scope entry that the author
+intended as a directory and that has no other scope entry below it. The
+closest existing check, `:409-414`, fires only when another entry lies
+*below* the absent one *(empirical, `[C-39]`)*.
+
+== FORMAT-001: would the Coordinator have refused for the missing `vorlage.adoc` alone?
+
+*Yes, as far as the source decides it (empirical, `[C-40]`).* The reasoning
+is entirely within `trusted_commit`:
+
+. `unexpected` and `missing` are two independent set differences over the
+  same two sets (`:1458-1459`). Repairing the directory entry
+  `tests/fixtures/lessons` into its actual changed leaves empties
+  `unexpected` and changes `missing` only by removing the directory string
+  itself.
+. The digest records *(Belegt)* that `docs/kurs/rueckmeldungen/vorlage.adoc`
+  was in FORMAT-001's intent and absent from the preserved candidate, and
+  that FORMAT-001's execution evidence carried the same "authorized new file
+  not created in the repository ... `<worktree>/docs/kurs`" note as
+  FORMAT-002. So the path was named by the intent and not changed in the
+  repository.
+. A path named and not changed is in `missing`, and `missing` is raised at
+  `:1463`. With `unexpected` empty, that refusal is reached.
+
+Two qualifications, so this is not over-read:
+
+* It is conditional on the digest's two recorded facts about FORMAT-001. The
+  private Run state is not available here, so this is a reading of the
+  source given those facts, not an observation of that Run
+  *(empirical for the mechanism, `[C-40]`; the premises are the digest's)*.
+* It is *not* the only refusal FORMAT-001 would then have met. The
+  `docs/kurs` creation grant would still have been a single-file grant, so
+  the repaired Run would have reproduced FORMAT-002 exactly. The directory
+  entry and the missing file are two defects, and repairing one does not
+  reach a commit *(empirical, `[C-41]`)*.
+
+== Which digest statements hold, are refined, or are contradicted
+
+[cols="3,1,3",options="header"]
+|===
+|Digest statement |Verdict |Reading against the source
+
+|FORMAT-001's stop reason, clause by clause and in that order
+|holds
+|Reproduced exactly by `vertical.py:766-770` over
+`git_facts.py:1308-1311`, `vertical.py:758-761` and `git_facts.py:1461`
+*(`[C-29]`)*.
+
+|A directory entry in the CommitIntent caused the `unexpected dirty path`
+refusal
+|holds, refined
+|Deterministic, not incidental; and the directory entry itself is *also*
+always in `missing`, but `unexpected` is raised first, so the recorded
+message never names it *(`[C-10]`)*.
+
+|"An absent scope entry authorizes exactly one regular file" is an existing
+Runtime rule
+|holds
+|`execution_launcher.py:415` with `execution_boundary.py:1436-1438`
+*(`[C-17]`, `[C-18]`)*.
+
+|Offen: is the rule adequately documented?
+|refined to a partial answer
+|Documented by name and with the remedy in the Operator Manual
+(`ch07_diagnostics/02_failure_modes.adoc:342-367`, the statement of the
+rule itself at `:360-363`); absent from the shipped skill's scope-authoring
+paragraph, whose only `creation grant` wording concerns a phase's own durable
+artifact (`commission.md:112`) *(`[C-20]`)*.
+
+|Offen: is it validated before launch? "the plans of both Runs produced no
+refusal or warning"
+|refined
+|No refusal: correct, and by construction (`[C-22]`). Not silent: `wfc plan`
+prints the entry as `file to create ...; no directory write grant`
+(`[C-22]`). `wfc run`'s authorization ritual prints nothing of it
+(`[C-23]`).
+
+|Offen: an ambiguity of the contract?
+|open, with a narrowed reading
+|No contract text promises a directory grant for an absent entry; the
+ambiguity is in the surface syntax, not in a stated rule *(`[C-24]`)*.
+
+|`wfc resume --preview` refused with recovery class
+`durable_artifact_anomaly` and those two quoted sentences
+|holds
+|`frontdoor/lifecycle.py:2417`, `:2420`, `:2422`;
+`reducer.py:588-589`; `RECOVERABLE_DURABLE_ARTIFACT_ANOMALIES` has five
+members *(`[C-32]`, `[C-34]`)*.
+
+|Offen: would FORMAT-001 also have stopped on the `docs/kurs` file alone?
+|answered
+|Yes, at `git_facts.py:1463`, once `unexpected` is empty -- and it would
+additionally have met the creation-grant refusal again *(`[C-40]`,
+`[C-41]`)*.
+
+|The candidates were preserved as `refs/wfc/preserved/RUN-<id>/1`
+|holds
+|`git_facts.preserve_candidate` (`:1633-1813`) creates exactly that
+create-only ref; `file_count` is the number of changed worktree paths
+*(see link:02-existing-capabilities.adoc[document 02])*.
+
+|`candidate_result_present` was true in both
+|holds, and is load-bearing
+|A present, well-formed result is the precondition for reaching the trusted
+commit at all (`vertical.py:512-522`); both Runs failed *after* the provider
+succeeded *(`[C-06]`)*.
+
+|The consumer report classified the cause as a Level-1 authoring error
+|holds for FORMAT-002's scope entry; incomplete for FORMAT-001
+|FORMAT-001 carries a second, independent cause that is a recorded open
+product defect, not an authoring error
+(link:../../../backlog/BUG-WFC-COMMIT-INTENT-DIRECTORY-PATH-RECONCILIATION.adoc[the
+directory-path BUG]) *(`[C-04]`, `[C-41]`)*.
+|===
+
+Nothing in the digest is contradicted by the source at the examined state
+*(empirical, `[C-42]`)*.
+
+== Open questions this document does not answer
+
+* Whether the `docs/kurs` entry was authored as a directory deliberately or
+  by analogy with the directory-valued CommitIntent path
+  `tests/fixtures/lessons`, whose existence at the baseline the digest does
+  not state *(open)*.
+* Whether the Level-1 session read `wfc plan`'s `file to create` line
+  *(open)*; the private session material is outside this repository.
+* Whether an equivalent stop has occurred in other consumer campaigns; this
+  package counts only what the digest and this repository's own records
+  contain *(open)*.
