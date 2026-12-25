@@ -5,8 +5,9 @@ Authority:: *informative; non-authorizing.* Each candidate is a proposal to
 the maintainer. Nothing here authorizes a Commission, moves a status or
 changes a product file, and no candidate is scheduled. Admission to the
 Beta-5 release scope is the maintainer's decision alone.
-Examined state:: Hop base `dd5db948b253de77b666a582824053127a4d1ce7`; method
-as in link:01-stop-semantics.adoc[document 01].
+Examined state:: Hop base `a35793aa119a3498bcdedbdb478444f8178bcae8` (the
+correction Hop; the authoring Hop read `dd5db948b253de77b666a582824053127a4d1ce7`);
+method as in link:01-stop-semantics.adoc[document 01].
 Labels:: *(empirical)*, *(hypothesis)*, *(open)* as in document 01. Claim ids
 `[C-nn]` continue the same series.
 
@@ -27,9 +28,10 @@ candidate's own evidence; the bar itself is this document's rule)*:
 . *Independent.* No candidate requires another; they may land in one
   Commission or in five.
 
-Four candidates meet it. Two further measures that would address the same
-classes are *excluded* for failing the bar and are named in
-<<not-proposed>>, so the exclusion is visible rather than silent.
+Four candidates meet it. Four further measures that would address the same
+classes are not proposed and are named in <<not-proposed>>, so the exclusion
+is visible rather than silent: two are already owned by QW2 (one planned, one
+already implemented), and two are *excluded* for failing the bar.
 
 [[b5-c1]]
 == B5-C1 -- Show the writable-scope classification in `wfc run`'s authorization ritual
@@ -105,9 +107,10 @@ change.
 [[b5-c2]]
 == B5-C2 -- A named diagnostic for a directory-shaped CommitIntent path in `trusted_commit`
 
-*Problem.* A directory-shaped intent entry is *always* refused -- it can
-never equal a leaf Git reports -- but the refusal is reported as
-`unexpected dirty path: <every changed leaf beneath it>`, because
+*Problem.* A directory-shaped intent entry (an ordinary directory; a
+gitlink or an untracked nested repository is outside this statement) can
+never equal a leaf Git reports, so it is refused today -- but the refusal is
+reported as `unexpected dirty path: <every changed leaf beneath it>`, because
 `unexpected` is raised before `missing` and the directory string appears in
 neither message. FORMAT-001's stop reason named 24 paths and never named
 `tests/fixtures/lessons`; the reader must infer the cause
@@ -121,27 +124,47 @@ deciding* that BUG *(empirical, `[C-13]`)*.
 FORMAT-001, and the recurrence class of
 link:../../../backlog/BUG-WFC-COMMIT-INTENT-DIRECTORY-PATH-RECONCILIATION.adoc[BUG-WFC-COMMIT-INTENT-DIRECTORY-PATH-RECONCILIATION].
 
-*The smallest change.* In `git_facts.trusted_commit`, after
-`_validated_intent_paths` and before the `unexpected`/`missing` set
-differences, `lstat` each validated path and raise the existing
-`bounded_path_commit` diagnostic text when the path *exists and is a
-directory*. Nothing else.
+*The smallest change.* In `git_facts.trusted_commit`, between the two set
+differences (`git_facts.py:1458-1459`) and the first raise (`:1460`), `lstat`
+each path that is *in `missing`* and, for a path that is a directory, raise
+the existing `bounded_path_commit` diagnostic text. Nothing else. The check is
+keyed on `missing` -- not on the validated intent paths in general -- on
+purpose *(empirical, `[C-78]`)*:
 
-Precision that makes this safe, and must be stated in the change itself
-*(empirical, `[C-78]`)*:
-
-* Only the `stat.S_ISDIR` branch is ported. `bounded_path_commit`'s
-  `FileNotFoundError` branch (`git_facts.py:1868-1869`) must *not* be: a
-  deleted tracked path is legitimately named in an intent, is reported by
-  `git diff --name-only HEAD`, and has no worktree entry. Porting the absent
-  branch would refuse every deletion.
-* The outcome is unchanged in every case. A directory entry with content
-  beneath it is refused today by `unexpected`; without content, by
-  `missing`; an existing tracked directory with no change, by `missing`. The
-  change replaces the reason text, never the decision
-  *(empirical, `[C-79]`)*.
+* *It cannot change a decision, by construction.* `trusted_commit` proceeds
+  past `:1463` only when `unexpected` and `missing` are both empty. The new
+  raise is reachable only when `missing` is non-empty, and every such input is
+  refused today, at `:1461` or at `:1463`. The set of inputs that reach a
+  commit is therefore the same before and after; only the text of a refusal
+  that already happens can change *(empirical, derived by reading, not
+  executed, `[C-79]`)*.
+* *A path Git reports as changed is never in `missing`*, so it is never
+  `lstat`-ed. A deleted tracked path (reported by `git diff --name-only HEAD`,
+  no worktree entry) and a tracked file replaced by a directory (reported as a
+  deletion of the file, with the new leaves reported by
+  `ls-files --others`) both commit today and keep committing: an intent that
+  names `P` and `P/x` has `P` in `actual_paths`, so `P` is not `missing` and
+  the directory text is never reached for it *(empirical, derived by reading,
+  `[C-78a]`)*. An earlier draft of this candidate keyed the check on every
+  validated path; that version would have refused the type-change commit, and
+  this specification exists to avoid exactly that.
+* Only the `stat.S_ISDIR` branch is ported. A path in `missing` that is
+  absent, a symlink or a non-regular entry, or whose `lstat` raises any
+  `OSError`, keeps today's `commit intent path has no worktree mutation`
+  text.
 * It stays before the first mutating Git command and before
   `before_mutation`, so the write-ahead record is unaffected.
+
+*What changes for the reader.* A directory entry with content beneath it is
+refused today by `unexpected`, naming the leaves; it will be refused by the
+directory diagnostic, naming the directory. A directory entry with nothing
+beneath, or an existing unchanged directory, is refused today by `missing`
+with the generic text; it will be refused by the directory diagnostic. When
+`missing` holds both a directory and an absent path, the directory text names
+the directory first and the absent path is reported on the next attempt --
+this is the one place where the reason text drops information, and a correction
+should decide whether to name every directory in one message
+*(open, `[C-78b]`)*.
 
 *Files likely touched.*
 
@@ -159,36 +182,49 @@ it now refuses with the directory diagnostic naming the directory, not with
 made FORMAT-001 self-explanatory. (ii) A directory entry with nothing
 beneath it refuses with the same diagnostic rather than `commit intent path
 has no worktree mutation`. (iii) *A deletion named in the intent still
-commits* -- the test that pins the one hazard of this change. (iv) A
-leaf-exact intent commits unchanged (floor). (v) An out-of-scope path is
-still refused by `_validated_intent_paths` first, so the ordering of scope
-refusal before type refusal is pinned. Required evidence: `lint` and the unit
+commits.* (iv) *A tracked file replaced by a directory, with the intent naming
+the file and the new leaf beneath it, still commits* -- the test that pins
+the hazard the independent review found in the earlier draft; it fails for
+any implementation keyed on all validated paths. (v) A leaf-exact intent
+commits unchanged (floor). (vi) An out-of-scope path is still refused by
+`_validated_intent_paths` first, so the ordering of scope refusal before type
+refusal is pinned. (vii) An absent path in `missing` keeps today's
+`no worktree mutation` text (an existing test already exercises this shape:
+`tests/unit/test_operator.py:3048`). Required evidence: `lint` and the unit
 suite.
 
-*Risks.* One real risk and one question.
+*Risks.*
 
-* *Risk:* a path that is a directory in the worktree *and* a tracked blob at
-  HEAD cannot occur in Git, but a path replaced by a directory between the
-  Worker's exit and the commit could; the new check would then refuse it
-  with the directory text instead of `unexpected`/`missing`. Both are
-  refusals, so the control is unaffected.
+* *Reason-text consumers.* The trusted-commit refusal texts are not parsed by
+  any product code: a search of `src/` for the three texts finds only their
+  raise sites (`git_facts.py:1461`, `:1463`, `:1871`, and the two in
+  `bounded_path_commit` at `:1880`, `:1882`), and the error text is only
+  concatenated into the stop reason (`vertical.py:769`, `slice4.py:607`).
+  The tests that assert on a `trusted_commit` text
+  (`tests/unit/test_slice4b_git_authority.py:134`, `:430`;
+  `tests/unit/test_operator.py:3048`) use an intent whose `missing` is empty
+  (`:134`, `:430`) or whose path is absent rather than a directory (`:3048`),
+  so none is expected to change; `tests/unit/test_bounded_path_commit.py:172`
+  exercises `bounded_path_commit`, which this candidate does not touch. A
+  correction must still run them rather than assume it *(empirical for the
+  search; hypothesis for the expectation about the tests, `[C-81a]`)*.
 * *Question, for the maintainer:* does adding a named refusal to the *main*
   commit surface pre-empt the BUG's open choice between Option 1 (require
   leaf-exact paths) and Option 2 (secure directory expansion)? The
   recommendation here is to record it exactly as `bounded_path_commit`
-  already does -- diagnostic only, outcome unchanged, option undecided, and a
+  already does -- diagnostic only, decision unchanged, option undecided, and a
   later Option 2 would replace the check rather than work around it
   *(open, `[C-80]`)*.
 
-*Why it weakens nothing.* No check is removed or relaxed; one refusal is
-added *earlier* in a path that already refuses. The scope check runs before
-it. The set-difference reconciliation, the staged-path equality check, the
-HEAD re-check and the post-commit observation are untouched. The fail-closed
-property of the trusted commit is strictly narrowed, never widened
-*(empirical, `[C-81]`)*.
+*Why it weakens nothing.* No check is removed or relaxed and no input that is
+refused today is accepted and none that is accepted today is refused: the new
+raise is guarded by a condition under which the function already raises. The
+scope check runs before it. The set-difference reconciliation, the
+staged-path equality check, the HEAD re-check and the post-commit observation
+are untouched *(empirical, derived by reading, `[C-81]`)*.
 
 *Size: small.* Roughly one loop and one docstring paragraph in one function,
-plus five tests. It touches the trusted Git write surface, which is why the
+plus seven tests. It touches the trusted Git write surface, which is why the
 test list above is longer than the change -- that asymmetry is deliberate and
 is part of the size estimate.
 
@@ -240,7 +276,7 @@ importable from the same module with no new dependency
 `mechanical_preemption:required durable artifact has no CommitIntent` keeps
 today's text exactly (floor). (ii) A stop reason containing
 `trusted_commit:commit intent path has no worktree mutation: ...` gets the
-new text. (iii) A *concatenated* anomaly whose first clause is a recoverable
+new text. (iii) A *concatenated* anomaly of which one clause is a recoverable
 member -- for example `dirty tracked state; required durable artifact has no
 CommitIntent` -- gets the new text, because the whole text is not a member;
 this is the same reasoning `reducer.py:533-538` already relies on, and the
@@ -266,48 +302,62 @@ an ineligible Run eligible, and in the uncertain direction it changes nothing
 plus text. No new state, no new record field, no schema change.
 
 [[b5-c4]]
-== B5-C4 -- Two sentences in the shipped Level-1 skill
+== B5-C4 -- One sentence in the shipped Level-1 skill, and one optional clause
 
-*Problem.* Two of this campaign's three cost drivers are things the Level-1
-session could not read in its primary reference *(empirical, `[C-20]`,
-`[C-68]`)*:
+*Problem.* One of this campaign's cost drivers is a fact the Level-1 session
+could not read where it authors a scope: the scope-authoring paragraph
+(`agent_skill/wfc/references/commission.md:43-44`) offers "file-exact (or
+deliberately directory-scoped)" and no skill file says that a scope entry
+which does not exist yet is granted as exactly one regular file, whatever the
+author intended. The only `creation grant` wording in the skill concerns a
+phase's own durable artifact (`commission.md:112`)
+*(empirical, `[C-20]`)*.
 
-* the scope-authoring paragraph
-  (`agent_skill/wfc/references/commission.md:43-44`) offers "file-exact (or
-  deliberately directory-scoped)" without saying that an entry which does not
-  exist yet is granted as exactly one regular file, whatever the author
-  intended;
-* the stop table (`references/stops-and-evidence.md:78`) sends every
-  question-less `mechanical_preemption:` stop to `wfc resume` without saying
-  that the class that resume admits is a closed five-element set, so a
-  structurally ineligible stop is indistinguishable from an eligible one
-  before the preview runs.
+The stop-side statements are *not* missing, and an earlier draft of this
+candidate was wrong to say so *(empirical, `[C-68]`)*. The skill already says
+that `wfc resume` "covers exactly three recoverable classes", of which the
+mechanical one is "a mechanical, post-acceptance durable-artifact anomaly
+(stop reason beginning with `mechanical_preemption:`)"
+(`stops-and-evidence.md:86-89`), and it already links the preserved candidate
+to the permitted successor ("where the preserved candidate is unambiguous and
+in-scope, prepare a successor Commission", `:80`; "maintainer salvage plus a
+fresh successor Run (the candidate preserved as explicitly non-authoritative
+Git history ...)", `:170-172`). What it does not give is narrower: the size
+and the texts of the recoverable anomaly set, the name `refs/wfc/preserved/...`,
+and an explicit statement that a `trusted_commit:` clause puts a stop outside
+the class. The table row `:78` is also worded more broadly than the paragraph
+eight lines below it. Whether that wording cost anything in the campaign is
+*not* shown: the Level-1 session ran the preview and it refused, as the digest
+records *(hypothesis that the wording matters, `[C-68a]`)*.
 
-*Failure class addressed.* Both: the authoring error that produced the
-creation grant, and the disposition cost after the refusal.
+*Failure class addressed.* Element 1: the authoring error that produced the
+creation grant. Element 2: a marginal part of the disposition cost after the
+refusal.
 
-*The smallest change.* One sentence in each file, stating the rule and its
-remedy in the words the Operator Manual already uses:
+*The smallest change.*
 
-* `commission.md`: an absent scope entry authorizes exactly one regular file,
-  not a directory tree; to let a Worker fill a new directory, create the
-  directory in the repository first and name it, or name the files
-  (`ch07_diagnostics/02_failure_modes.adoc:360-363`).
-* `stops-and-evidence.md`: `wfc resume`'s mechanical class is the
-  durable-artifact anomalies only; a worktree, ignored-state or
-  `trusted_commit:` anomaly is refused by name, and the preserved candidate
-  is then the human's judgement (row `:79`/`:80` already carry the
-  disposition; the missing half is that the refusal is structural, not
-  circumstantial).
+* *Element 1 (the substantive one)* -- `commission.md`: one sentence stating
+  that an absent scope entry authorizes exactly one regular file, not a
+  directory tree, and that to let a Worker fill a new directory the author
+  creates the directory in the repository first and names it, or names the
+  files (the rule and remedy of `ch07_diagnostics/02_failure_modes.adoc:360-363`).
+* *Element 2 (optional, marginal)* -- `stops-and-evidence.md`: one qualifying
+  clause inside the existing table row `:78`, so that it agrees with
+  `:86-89` (the resume class admitted for a `mechanical_preemption:` stop is
+  the durable-artifact anomaly class; a worktree, ignored-state or
+  `trusted_commit:` anomaly is refused by name and row `:79`/`:80` then
+  applies). A table row is one line, so this element does not change the
+  file's line count. It may be dropped without loss to element 1.
 
 *Files likely touched.*
 
 * `src/workflow_coordinator/agent_skill/wfc/references/commission.md`
 * `src/workflow_coordinator/agent_skill/wfc/references/stops-and-evidence.md`
+  (element 2 only)
 * `tests/unit/test_agent_skill_content.py` -- see the risk below.
 
-*Tests and evidence.* A content test asserting each new sentence is present,
-in the style of the file's existing phrase guards
+*Tests and evidence.* A content test asserting each new sentence or clause is
+present, in the style of the file's existing phrase guards
 (`test_delegated_authority_persists_phrase_present`,
 `test_skill_qualifies_discard_boundary_and_states_own_worktree_cleanup_freedom`).
 The existing structural guards -- four files, no forbidden syntax, references
@@ -316,29 +366,29 @@ the CLI drift guard -- must all still pass unchanged. Required evidence:
 `lint` and the unit suite.
 
 *Risks.* One concrete and mechanical: *all three reference files are exactly
-at their pinned line bound* -- `commission.md` 296 of 296,
-`stops-and-evidence.md` 251 of 251, `setup.md` 327 of 327
-(`tests/unit/test_agent_skill_content.py:146`, counted at the examined
-state) *(empirical, `[C-85]`)*. A new sentence must therefore either be
-absorbed by rewrapping the surrounding paragraph at the same line count, or
-raise the bound in the test with a recorded reason, which is the
-repository's own established practice here: the test file carries a written
-justification for `commission.md`'s own bound
-(`tests/unit/test_agent_skill_content.py:82-89`) and three dated ones for
-`SKILL.md`'s section bounds (`:295-312`). A correction must say which route
-it took and why. Second risk: the skill text reaches a consumer only through a
-Runtime promotion and `wfc skill install`, both maintainer actions outside
-any Commission -- so this candidate changes the shipped source, not any
-installed skill *(empirical, `[C-86]`)*.
+at their pinned line bound* --
+`commission.md` 296 of 296, `stops-and-evidence.md` 251 of 251, `setup.md` 327
+of 327 (`tests/unit/test_agent_skill_content.py:146`, counted at the examined
+state) *(empirical, `[C-85]`)*. Element 1 must therefore either be absorbed by
+rewrapping the surrounding paragraph at the same line count, or raise the
+bound in the test with a recorded reason, which is the repository's own
+established practice here: the test file carries a written justification for
+`commission.md`'s own bound (`tests/unit/test_agent_skill_content.py:82-89`)
+and three dated ones for `SKILL.md`'s section bounds (`:295-312`). A
+correction must say which route it took and why. Second risk: the skill text
+reaches a consumer only through a Runtime promotion and `wfc skill install`,
+both maintainer actions outside any Commission -- so this candidate changes
+the shipped source, not any installed skill *(empirical, `[C-86]`)*.
 
 *Why it weakens nothing.* Text only, in a file that grants no authority. It
 narrows what a Level-1 session may assume; it widens nothing. It does not
 touch the "never" section, the withheld decisions, or the Finding and review
 authority the skill reserves *(empirical, `[C-87]`)*.
 
-*Size: small*, with the caveat stated: the change is two sentences, but it
-is two sentences inside a line-bounded, test-pinned artifact, so the test
-file is part of the scope and the bound decision is part of the review.
+*Size: small*, with the caveat stated: element 1 is one sentence inside a
+line-bounded, test-pinned artifact, so the test file is part of the scope and
+the bound decision is part of the review. Element 2 is one clause and
+optional.
 
 [[not-proposed]]
 == Measures deliberately not proposed as Beta-5 candidates
@@ -358,7 +408,18 @@ plan -- and because, on its own scope (two new modules, a sidecar, adapter
 and dispatch-frame changes), it is not small *(empirical, `[C-88]`)*.
 
 Projecting the authorization facts into the Hop context::
-QW2 element E1. Same owner, same reason.
+QW2 element E1, which is *already implemented at the examined state*:
+`operator.py::_authorization_facts_context` (docstring "QW2 E1"), called from
+the Hop-context assembly, emits `hop_authorization_facts=coordinator_derived`
+with `hop_base`, `writable_grant_roots`, `declared_artifact_paths` and the
+`ignored_state_invariant` sentence (definition and function at
+`operator.py:3017-3073`, call at `:3888`); the shipped skill refers to it
+(`stops-and-evidence.md:123`) *(empirical, `[C-139]`)*. There is nothing left
+to propose for it, and the owning plan rates E1 "small / low", not large
+(`qw2-workspace-diagnostics.adoc:270-272`) *(empirical, `[C-139b]`)*. Whether
+the Runtime that ran the private campaign already carried E1, and whether the
+roots it names would have shown the one-file grant of `docs/kurs`, are not
+determinable here *(open, `[C-139a]`)*.
 
 *Excluded for failing the bar.*
 
@@ -413,14 +474,18 @@ the contract-ownership question is asked properly *(hypothesis, `[C-90]`)*.
 |Disposition after the stop (both)
 
 |<<b5-c4,B5-C4>>
-|Two sentences in the shipped Level-1 skill
-|small
-|Scope authoring and disposition (both)
+|One sentence in the shipped Level-1 skill (what an absent scope entry
+authorizes), plus one optional clause in a stop-table row
+|small, with a named line-bound caveat
+|Scope authoring (both); marginally, disposition
 |===
 
-None of these makes either Run succeed. B5-C1 and B5-C4 would have given the
-authoring session the fact it lacked; B5-C2 would have made FORMAT-001's stop
-self-explanatory in one line; B5-C3 and B5-C4 would have shortened the
-disposition. The repeated work itself is addressed, if at all, only by
+None of these makes either Run succeed. B5-C1 and B5-C4 (element 1) would
+have put the one-file rule in front of the authoring session a second time --
+`wfc plan` already printed the classification in both Runs and it was not
+acted on, so the effect is a *hypothesis* (document 01); B5-C2 would have made
+FORMAT-001's stop reason name the directory, which follows from the source
+*(empirical, derived by reading)*; B5-C3 and B5-C4 (element 2) might have
+shortened the disposition, marginally *(hypothesis)*. The repeated work itself is addressed, if at all, only by
 link:04-architecture-proposals.adoc[document 04]'s option B -- which is a
 proposal for a separate decision, not a candidate *(hypothesis, `[C-91]`)*.
