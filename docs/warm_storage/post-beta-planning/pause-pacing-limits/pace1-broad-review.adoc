@@ -1,0 +1,458 @@
+= Deterministic pacing, slice C1 -- independent broad review
+
+Independent check of the committed candidate of `WI-PACE-C1-001` -- slice C1 of
+link:../../../backlog/FTR-WFC-DETERMINISTIC-PACING.adoc[the deterministic-pacing
+record] -- against that record's invariants DP-1 to DP-8, its design, its
+file-exact C1 scope and acceptance criteria AC-C1-1 to AC-C1-9, and against the
+Commission's own scope, constraints and withheld authority. This record changes
+nothing but itself.
+
+WorkItem:: `WI-PACE-C1-001`
+Run:: `RUN-b067103b97574b21a1067323f8bcca0f`
+Hops recorded here:: `H002` (broad review, changes required, <<h002>>).
+Authority:: informative. A review record, not a contract. Finding state is
+dispositioned by the Coordinator. Nothing here records maintainer acceptance,
+product closure or an authorization, and nothing here authorizes a probe, a
+live qualification Run, a configuration change or a further Commission.
+
+Labels are the package's: `[V]` verified in source or a named committed record
+with `path:line`, `[M]` reproduced from a named committed record, `[R]`
+prospective requirement.
+
+[[h002]]
+== Verdict -- `H002`, broad review: changes required
+
+Invocation:: `INV-4c810ba4d6e342b0b77c3dddac1bc387`
+Review base HEAD:: `f4d087915db45518ffae4bc2ed12cf088e8418bd`
+Implementation range read:: `215ed6b5..f4d08791`, one commit. No Git inspection
+was possible in this sandbox (see <<evidence>>), so every statement below is
+read from the files as they stand at the review base, not from a diff.
+Under review:: the complete slice -- the pure core `pacing.py`, the boundary,
+clock seam and engine argument in `operator.py`, the strict parse in
+`serialization.py`, the optional key in `frontdoor/config.py`, the flag, its
+resolver, the admission refusal and both engine argvs in `frontdoor/lifecycle.py`,
+the allow-list entry in `frontdoor/archive.py`, the six test files, the two
+operator-manual chapters, the skill reference `setup.md` with its named word
+allowance, and the record's own status and lifecycle text.
+Findings:: one blocking Finding is proposed (<<b1>>); five non-blocking
+observations are recorded in <<observations>>.
+Trusted evidence:: `lint` pass, `format-check` pass, `docs-render` pass, `test`
+pass (Coordinator-owned, authoritative). The runs below are agent-side and
+exploratory.
+
+*Changes required -- for one broken cross-reference in a chapter this slice
+added it to, not for the mechanism.* The mechanism is what C1 asks for and
+little more: the decision is a pure, total function of four parameters that
+reads no clock and opens no file, the engine frame only applies it, the record
+is written and `fsync`-ed before any wait, an unconfigured Run reaches the
+dispatch without consulting the clock at all, and the interval is absent from
+the execution envelope and its digest. Each of AC-C1-1 to AC-C1-9 has at least
+one assertion that the implementation alone can satisfy. What is defective is
+one `link:` the slice added to `ch03_running/02_launch_status.adoc`: it uses a
+path form that resolves to a file that does not exist, in both the standalone
+and the assembled rendering, while the established form for that target is used
+nine times elsewhere in the manual. The chapter is inside C1's file-exact scope
+and the correction is one path segment.
+
+[[acceptance]]
+=== The acceptance criteria, one by one
+
+[cols="1,4",options="header"]
+|===
+|AC |Finding
+
+|AC-C1-1
+|*Met.* `[V]` The boundary step is behind one guard on the resolved interval
+(`operator.py:3657`), so an unconfigured loop reaches the invocation identity
+(`:3662`) with no read, no clock reading and no write. `[V]` The engine-level
+test hands an unconfigured Run a clock whose three callables raise, and asserts
+both Hops dispatch, that no file whose name contains `pacing` exists under the
+Run root, and that `run.json` re-serializes byte-for-byte
+(`test_operator.py:3759-3783`, the refusing clock at `:3536-3543`). `[V]` At the
+launch seam the authorization record carries no interval key and the engine argv
+is the pre-pacing argv, with the journalled argv asserted equal to the one the
+engine received (`test_pacing_lifecycle.py:186-200`); the key is added to the
+`authorized` record only when one resolved (`frontdoor/lifecycle.py:833-838`).
+`[V]` The envelope is unchanged by the key, asserted separately under AC-C1-7.
+
+|AC-C1-2
+|*Met.* `[V]` `dispatch_residual_seconds` returns `interval - elapsed` only
+while `elapsed < interval` (`pacing.py:212-216`), and the engine waits for
+exactly that residual before taking the new dispatch instant
+(`operator.py:3425-3426`). `[V]` The engine-level test measures the gap between
+the two instants the injected adapter recorded, not the residual it was asked to
+wait: 30 s of Hop 1 counted toward 120 s, 90 s were waited, and both the
+monotonic and the UTC gap between the two dispatch starts are 120 s
+(`test_operator.py:3609-3630`). Measured dispatch start to dispatch start, which
+is decision D4(a).
+
+|AC-C1-3
+|*Met.* `[V]` `elapsed >= interval` yields `DECISION_ELAPSED` with a zero
+residual (`pacing.py:212-213`); the exact-boundary and just-inside cases are
+pinned separately (`test_pacing.py:128-139`). `[V]` A Hop of 200 s under a 120 s
+interval produces no wait at all and a record with residual `0.0` and
+`elapsed_seconds` `200.0` (`test_operator.py:3633-3644`). `[V]` Nothing in the
+slice touches a gate: the evidence runner, its commands and `Observation` are
+unchanged, and the previous Hop's provider call, commit and evidence commands
+lie inside the interval by construction (DP-3).
+
+|AC-C1-4
+|*Met.* `[V]` A difference that is negative, not finite or above
+`ABSURD_DIFFERENCE_SECONDS` (30 days, `pacing.py:45`) returns `DECISION_FAIL_OPEN`
+with a zero residual and a named reason (`:198-211`). `[V]` At engine level both
+reasons are reproduced by moving the injected clock, and in both the second Hop
+dispatches with no wait and the record names the reason
+(`test_operator.py:3735-3756`). `[V]` The pure grid covers both bases, the
+non-finite readings, the exact absurdity bound as still-elapsed time, and that a
+fail-open decision waits nothing however large the interval
+(`test_pacing.py:213-258`). This is decision D5(a) and DP-6.
+
+|AC-C1-5
+|*Met.* `[V]` On `DECISION_WAIT` the record is written before `clock.wait` is
+called (`operator.py:3419-3425`), through `persistence.atomic_write_text`, which
+writes a temporary file, `fsync`-s it, renames and `fsync`-s the directory
+(`persistence.py:218-233`), so the record is durable before the process blocks.
+`[V]` A test reads the record from inside the wait and sees `state: waiting`,
+the residual, `last_dispatch_at` still the previous dispatch, a `READY` Run at
+`hop_used == 1`, no dispatch marker, one provider request and no channel for the
+Hop being waited for (`test_operator.py:3671-3710`). `[V]` A second test raises
+from inside the wait, standing for a killed engine, and finds the same record and
+a `READY` Run on disk afterwards (`:3713-3732`).
+
+|AC-C1-6
+|*Met.* `[V]` One shared admissibility function names four refusals --
+`pacing_interval_not_a_number`, `_not_finite`, `_not_positive`, `_above_cap` --
+with the cap at 3,600 s (`pacing.py:41`, `:91-109`). `[V]` It is applied at the
+Consumer Config parse (`frontdoor/config.py:223-229`), at the library entry
+before a checkout directory is prepared (`frontdoor/lifecycle.py:3355-3363`,
+`:3367`), at flag resolution (`:3683-3695`) and again at the engine's own
+preflight (`operator.py:2591-2597`). `[V]` The launch tests assert the refusal
+name in `stderr`, the `refused_prelaunch` exit code, that no engine was launched,
+that HEAD did not move and that no state directory was created
+(`test_pacing_lifecycle.py:268-334`); the engine test asserts no state root, no
+provider marker, no `run.json` and no provider channel
+(`test_operator.py:3969-3985`, `:3950-3966`); the config test pins the key, the
+name and the reason for twelve inadmissible values
+(`test_consumer_compiler.py:813-840`). This is DP-7.
+
+|AC-C1-7
+|*Met, asserted directly.* `[V]` The envelope dictionary is built from the phase
+bindings, the non-default boundary and three optional declarations, and the
+interval is not among them (`frontdoor/config.py:650-658`). `[V]` The compiler
+test asserts, for four admissible intervals, that `text`, `digest`,
+`configuration` and `sources` are identical to the unpaced envelope, that neither
+the key nor the word `interval` occurs in the text, that the result holds beside
+`hop_timeout_seconds`, and -- as a control that the assertion can fail -- that a
+key which *is* pinned (`boundary`) does move the digest
+(`test_consumer_compiler.py:843-871`). `[V]` At launch, two checkouts of one
+Commission, one paced and one not, authorize the same `envelope_digest`
+(`test_pacing_lifecycle.py:235-261`). `[V]` The one text that differs is the
+Commission manifest's hash of the committed config file's own bytes, which any
+config edit moves; that is asserted and disclosed rather than hidden
+(`:874-899`, record lifecycle `:562-565`). This is decision D6(a) and DP-8.
+
+|AC-C1-8
+|*Met as the signature-level property the criterion asks for.* `[V]` The four
+keyword-only parameters are the interval, the previous dispatch and the two clock
+readings (`pacing.py:160-166`); the test pins the parameter list, their kinds and
+their annotations, and the two fields of `PreviousDispatch`
+(`test_pacing.py:273-289`). `[V]` A second test parses the module and asserts the
+imports are six standard-library names, that no clock, `open` or write call
+appears, and that no parameter name carries the provider-limit, token, quota,
+usage or adapter vocabulary (`:292-314`). `[V]` Nothing on the pacing path reads
+a provider signal: the engine frame's inputs are the record, the clock and the
+Run (`operator.py:3383-3431`). This is DP-5.
+
+|AC-C1-9
+|*Met.* `[V]` `_pace_before_dispatch` writes one leaf and returns a number; it
+does not touch the Run, the checkpoint or the journal
+(`operator.py:3383-3431`). `[V]` The Run observed from inside a wait is `READY`
+(`test_operator.py:3706`); a paced Run's `run.json` re-serializes byte-for-byte
+and contains neither `pacing` nor `interval` (`:3792-3800`); and the nine
+`RunStatus` and five `RouteEffect` values are pinned by name
+(`:3803-3812`). This is DP-4.
+|===
+
+*The across-restart branch.* `[V]` Covered as the Commission requires and no
+further: a first `run_serial_hops` writes a real record, the Run is stopped by a
+hold, and a second call with an unrelated monotonic origin paces from the
+recorded UTC instant alone -- `basis: utc`, residual 80 s
+(`test_operator.py:3834-3862`) -- plus a hand-written earlier-process record that
+paces the first dispatch of a fresh call (`:3865-3878`). No second engine process
+runs in the unit suite, and the record says so in its status line
+(`FTR-WFC-DETERMINISTIC-PACING.adoc:17-20`) and in the chapter
+(`ch03_running/02_launch_status.adoc:269-272`). The live qualification of that
+branch stays open, as do both Qualification entries of the slice.
+
+[[b1]]
+=== Blocking Finding -- the new `ch03` cross-reference resolves to no file
+
+*Invariant.* A documentation change checks its affected relative links and
+fragments (`docs/ai_info/doc_conventions.adoc:217-218`), and a cross-file
+reference uses the `link:` form that works both standalone and in the assembly
+(`:247-250`).
+
+*Reproduced.* `[V]`
+`docs/operator_manual/ch03_running/02_launch_status.adoc:221` reads
+`+link:{operator-docs}/../backlog/FTR-WFC-DETERMINISTIC-PACING.adoc#open[...]+`.
+`[V]` The attribute is `:operator-docs: ../..` in the standalone guard
+(`:1-3`) and `:operator-docs: ..` in the assembly entry
+(`operator_manual.adoc:4`); in both cases it denotes `docs/`, so the target
+resolves to `<repository>/backlog/FTR-WFC-DETERMINISTIC-PACING.adoc`. The
+repository root has no `backlog` directory; the record is at
+`docs/backlog/FTR-WFC-DETERMINISTIC-PACING.adoc`. I resolved every `link:` in
+the chapter against the filesystem: this is the only one of nineteen that does
+not exist, and the eighteen beside it use `{operator-docs}/` with no `../` and
+all resolve. `[V]` The established form for this target is
+`+link:{operator-docs}/backlog/...+`, used six times in
+`ch07_diagnostics/02_failure_modes.adoc` (`:772`, `:776`, `:974`, `:1191`,
+`:1296`, `:1442`) and in `ch01_orientation/02_boundaries.adoc:140`,
+`ch03_running/03_development_execution.adoc:55` and
+`ch03_running/04_api_billing.adoc:809`. The `#open` fragment itself is correct
+(`FTR-WFC-DETERMINISTIC-PACING.adoc:486`).
+
+*Cost.* The link is the chapter's one pointer from the operator-facing sentence
+"the number is an operating choice" to the open question OQ-1 that explains why
+no interval can be derived from the committed evidence -- the one place a reader
+choosing an interval is sent for the reasoning. It is dead in both renderings. No
+gate catches it: `tests/architecture/test_manual_standalone_links.py` checks
+same-file `+<<anchor>>+` references only (`:42-56`, `:73-82`), and the
+`docs-render` evidence renders pages without resolving relative link targets.
+The defect was introduced by this slice; the line did not exist before it.
+
+*Feasible correction.* Delete the `/..` segment at
+`ch03_running/02_launch_status.adoc:221`, so the target reads
+`{operator-docs}/backlog/FTR-WFC-DETERMINISTIC-PACING.adoc#open`. The file is
+inside C1's file-exact scope and no mechanism, test or other text has to change.
+
+[[observations]]
+=== Non-blocking observations
+
+[[o1]]
+*O1 -- a refusal between the recorded dispatch start and the provider call
+over-spaces, never under-spaces.* `[V]` The dispatch instant is recorded at the
+end of the pacing step (`operator.py:3427-3430`), before the invocation
+identity, the required-inputs refusal (`:3675-3678`) and the prompt assembly. If
+one of those refuses, `pacing.json` names a dispatch that did not reach a
+provider, and the next boundary measures from it. The error is in the safe
+direction -- at most one interval of extra spacing, never a dispatch sooner than
+the rule allows -- and the preparation gap itself is disclosed in the record
+(`FTR-WFC-DETERMINISTIC-PACING.adoc:549-553`). *Recommended:* add the refusal
+case to that lifecycle bullet when the record is next touched, so the
+qualification Run is read with it in mind. No change now.
+
+[[o2]]
+*O2 -- the no-`sleep` guard covers the two new test files, not the slice's
+engine tests.* `[V]` `test_pacing.py:459-462` parses `test_pacing.py` and
+`test_pacing_lifecycle.py` and refuses any call named `sleep`; the pacing section
+of `test_operator.py` (`:3493-3992`) is not in that list. `[V]` No `sleep` call
+exists in it today -- the injected `wait` only appends to a list and advances two
+numbers (`:3526-3530`) -- so the Commission's hard invariant holds at this base.
+The rule is simply not mechanically defended where a later test would most
+plausibly add one. *Recommended:* extend the tuple at `:461` to name
+`test_operator.py` when that file is next in scope; the guard already takes a
+path.
+
+[[o3]]
+*O3 -- the shared fake engine rejects the new flag; the launch test works around
+it.* `[V]` `tests/fixtures/bp4/fake_engine.py:45` declares a closed argument set
+and would exit on `--min-dispatch-interval-seconds`, so the launch test wraps it
+in a recording stub that strips the flag pair before handing over
+(`test_pacing_lifecycle.py:121-140`). The fixture is outside C1's file-exact
+scope, so not editing it was right, and the real engine's own parser is covered
+separately (`test_operator.py:3988-3992`). The consequence is that no test runs a
+real engine launched by `wfc run` with an interval; that is the live
+qualification the record keeps open. *Recommended:* teach the fixture the flag
+whenever `tests/fixtures/bp4/` is next in scope.
+
+[[o4]]
+*O4 -- `_open.adoc` still presents the package as awaiting D4 to D6.* `[V]`
+`docs/backlog/_open.adoc:1817-1821` reads "Needs D4, D5 and D6" and the block
+closes with "Nothing in the package or the three records authorizes an
+implementation" (`:1834-1836`). `[V]` The neighbouring controlled-pause entry
+(`:1811-1816`) is stale in the same way although P1 is implemented, so this is
+the index's normal lag, not something this slice introduced; the upkeep
+convention puts the milestone in the controlling record
+(`docs/backlog/README.adoc:9-16`) and the index "provides navigation, not a
+second copy of headers or issue status"
+(`docs/ai_info/doc_conventions.adoc:210`). Naming it here so the maintainer
+can fold both entries into one edit at acceptance. No action by this slice.
+
+[[o5]]
+*O5 -- two admissibility checks inside one engine process.* `[V]` The interval is
+judged at `_preflight` (`operator.py:2591-2597`) and again at the top of
+`run_serial_hops` (`:3460-3463`). The second is reachable on its own -- the
+library entry is called directly by tests and by both `main` paths (`:5021`,
+`:5192`) -- so it is a guard on a public function, not a duplicate of the first.
+Judged proportionate; recorded only because it is the one place in the slice
+where the same question is asked twice.
+
+[[sound]]
+=== What was checked and found sound
+
+* *The core is pure and total.* `[V]` `pacing.py` imports six standard-library
+  names, reads no clock and opens no file (asserted at
+  `test_pacing.py:292-314`); every input combination returns a decision value or
+  raises for an interval admission already refused (`pacing.py:183-216`). The
+  residual is never negative and never above the interval, asserted over a grid
+  (`test_pacing.py:156-168`).
+* *The engine frame only applies it.* `[V]` One read, one clock pair, one pure
+  call, at most two writes and one `wait` (`operator.py:3402-3431`). The clock is
+  a three-callable seam with the system implementation beside it
+  (`:3337-3357`), which is what lets every case be tested without blocking.
+* *Placement in the boundary order.* `[V]` The step sits after the hop-limit
+  break, the inter-Hop checkout and HEAD preflight, the governing-input check and
+  the dispatch hold, and before the invocation identity
+  (`operator.py:3613-3662`). A held Run therefore never waits for an interval it
+  will not use, asserted directly (`test_operator.py:3815-3831`). Step 5 of the
+  fixed order, as the design states.
+* *The record is a closed document.* `[V]` Twelve scalar fields, no path and no
+  provider text (`pacing.py:219-241`, `:266-287`); the archive test asserts the
+  exact key set and that none of the fixture's repository, state, home or target
+  paths occurs in the archived bytes (`test_archive_port.py:402-430`).
+* *Reading is bounded and nothing read is trusted.* `[V]` The read is capped at
+  `PACING_RECORD_MAX_BYTES + 1` bytes and goes straight into the strict parser;
+  `OSError`, `UnicodeDecodeError`, `ValidationError` and `RecursionError` all
+  become "unusable", as does another Run's record
+  (`operator.py:3360-3380`). `[V]` The parser requires every field, refuses an
+  unknown one, validates both instants with the same UTC ISO-8601 check the
+  `Observation` timing pair uses, and cross-checks the fields against each other
+  (`serialization.py:3370-3444`). Four unusable shapes -- truncated, empty,
+  another document, another Run -- each fail open with
+  `fail_open_reason: unusable_record` and a fresh record
+  (`test_operator.py:3895-3928`), and a directory at that location stops the
+  engine before any dispatch (`:3931-3947`).
+* *The interval survives a relaunch without being resolved again.* `[V]` It is
+  read from the `authorized` journal record and placed on both engine argvs
+  (`frontdoor/lifecycle.py:1347-1356`, `:1380`, `:1416`), which is the seam the
+  recovery and budget-extension launches share (`:2013`). `[V]` A test builds
+  both argvs from a real journal and asserts that removing the pair yields
+  exactly the unpaced argvs (`test_pacing_lifecycle.py:341-381`), which answers
+  OQ-4 the way the record recommends.
+* *Precedence is what the help text says.* `[V]` Flag, then the config key, then
+  absent (`frontdoor/lifecycle.py:3683-3695`), with the three cases and the
+  override each asserted (`test_pacing_lifecycle.py:169-232`) and the help text
+  itself pinned, including "a cadence, not a budget" (`:177-183`).
+* *No existing assertion weakened, no budget relaxed.* `[V]` The
+  `hop_timeout_seconds` field, validator, parse and tests are untouched, and its
+  invalid-value test keeps its own message (`test_consumer_compiler.py:790-793`).
+  `[V]` The `observation_timing` refactor moves the instant check into
+  `_utc_instant` with the same refusal text (`serialization.py:2480-2493`,
+  `:2511`); `test_serialization.py` and `test_dispatch_hold.py` pass unchanged.
+  `[V]` The skill budget is raised by a named allowance with its measured cost
+  and reason (`test_agent_skill_content.py:893-901`, added at `:1224`), no
+  earlier allowance or ceiling is changed, and the measurement checks out:
+  `setup.md` is 2,729 words in 327 lines against its pinned 327-line bound
+  (`:146`), and the four shipped texts total 10,091 words, which is the recorded
+  10,048 plus 43.
+* *The skill text says the right thing in the right place.* `[V]` The key sits
+  in the `hop_timeout_seconds` paragraph with its cap, its one-launch flag, the
+  absent default and "never add either unasked"
+  (`agent_skill/wfc/references/setup.md:172-177`), asserted by paragraph
+  adjacency rather than by substring position
+  (`test_pacing_lifecycle.py:388-396`).
+* *The archive entry is justified in the established style.* `[V]`
+  `frontdoor/archive.py:170-180` states the writer, the depth, that the leaf
+  exists only for a paced Run, that it is replaced at each boundary and what it
+  does not contain; the entry itself is `:197`. A never-paced Run archives as
+  before and a directory of that name is not archived as a file
+  (`test_archive_port.py:432-448`).
+* *The status line is honest.* `[V]` C1 implemented, the live qualification of
+  the across-restart branch and the three-Hop Run open, C2 not started, no
+  acceptance, no closure and no commit id
+  (`FTR-WFC-DETERMINISTIC-PACING.adoc:7-20`, `:536-539`), with the four
+  deviations from the design listed and each pointed at the file that settles it
+  (`:541-565`). A test pins the status line's content
+  (`test_pacing_lifecycle.py:403-410`).
+* *The two chapters carry what the Commission asks of them.* `[V]` ch03 states
+  the flag, the precedence chain, "a cadence, not a budget", what is measured,
+  where the decision happens, what `pacing.json` shows, the four refusals and
+  what is not verified (`ch03_running/02_launch_status.adoc:192-272`); ch07 adds
+  the failure-mode row and a section with the four refusals in a table, the
+  fail-open event with both reasons and both bases, the unusable record, the
+  directory exception and the killed-engine record
+  (`ch07_diagnostics/02_failure_modes.adoc:616-694`). Both say plainly where no
+  evidence exists ("no live Run has been recorded for it", `:688`), which is the
+  Commission's writing rule.
+* *Simplicity.* The slice adds one module, one guarded step in the loop, one
+  optional key, one flag, one allow-list entry and one leaf; no state, no status,
+  no route effect, no scheduler and no registry. The two places with visible
+  mechanism are the two-write pattern -- which AC-C1-5 requires on the wait path
+  and which collapses to one write when nothing is waited -- and the parser's
+  cross-field checks (`serialization.py:3416-3421`). The latter is the one thing
+  a shorter solution would drop; it costs a little code and buys that an
+  inconsistent record is classified unusable rather than paced against, which
+  lands in the fail-open behaviour the slice already has. Judged proportionate.
+  `elapsed_seconds` and `dispatch_number` are diagnostic fields beyond the
+  design; both are named in ch07 as things an operator reads, so they are used,
+  not surplus.
+* *Withheld authority respected.* No push, tag, release, publication,
+  `.wfc/config.yaml` edit, Runtime promotion, skill installation or authorization
+  of another Work Item is present in the range read; `governance/` and the
+  installed skill are untouched, and the slice's own C2 surfaces (`plan.py`,
+  `report.py`) contain no pacing reference.
+
+[[scope-check]]
+=== Scope and the mandatory pre-scan
+
+`[V]` The sixteen changed leaves are inside the Commission's file-exact scope:
+the C1 table of the record, plus the three transparent completions it names
+(`test_agent_skill_content.py` for the word allowance, the new
+`test_pacing_lifecycle.py`, and the record's own status line). The two review
+artifacts are the review phases' to write; the Worker wrote neither, which is
+what the task asks.
+
+`[V]` I re-ran the pre-scan independently against the files that pin what this
+slice changes, and reached the same answer: none of them *has* to change.
+Launch-flag and argv pinning (`test_lifecycle_controller.py:370`, `:387`) asserts
+`--hop-timeout-seconds` and `--timeout-seconds` by index lookup, not the whole
+argv, so an inserted pair does not disturb it; no test enumerates the Consumer
+Config's optional-key set; the envelope digest is pinned by value and the new key
+does not reach it; `test_archive_port.py` enumerates no closed set of archived
+leaves; the skill line bounds (`test_agent_skill_content.py:146`) are unchanged
+and `setup.md` stays at 327 lines and `commission.md` at 296. The one file that
+would have had to change for a different test design is the shared fake engine
+(<<o3>>), and the slice avoided it rather than widening scope. The pre-scan rule
+therefore did not fire, and no scope escalation is raised.
+
+[[evidence]]
+=== Evidence
+
+Coordinator-owned trusted evidence for this candidate: `lint` pass,
+`format-check` pass, `docs-render` pass, `test` pass. That evidence is
+authoritative; everything below is agent-side and exploratory.
+
+Agent-side, in this sandbox, all passing: `tests/unit/test_pacing.py` (88),
+`tests/unit/test_pacing_lifecycle.py` (20), the pacing-related selection of
+`tests/unit/test_operator.py` (47), `tests/unit/test_consumer_compiler.py`,
+`tests/unit/test_archive_port.py`, `tests/unit/test_agent_skill_content.py` (286
+together), `tests/unit/test_serialization.py` and `tests/unit/test_dispatch_hold.py`
+(242 together, as the regression check on the `_utc_instant` refactor), and
+`tests/architecture/` with `test_offline_distribution.py` deselected (267).
+
+Agent-local limitations, neither a product defect:
+
+* `[V]` This checkout's `.git` is a character device, not a repository, so no
+  Git inspection, no diff of the implementation range and no Git-dependent test
+  could run here. `tests/architecture/test_offline_distribution.py` needs
+  `git archive HEAD` and was deselected for that reason; the trusted `test`
+  evidence, which passed, covers it.
+* Mutation probes could not be repeated in this Hop: this session's permission
+  policy refused every form of running pytest against an out-of-tree copy of the
+  package, and writing a probe inside the checkout would have left an untracked
+  file. The Worker reports three probes (`[M]`, the handoff: the wait removed,
+  the pre-wait write removed, `>=` changed to `>`), and this Hop's own argument
+  that each criterion fails without the implementation rests on reading the
+  assertions: each AC test asserts a fact only the new step can produce -- the
+  measured 120 s gap between two recorded dispatch starts, `waits == [90.0]`, the
+  record read from inside the wait, the named refusal with no state root, the
+  identical envelope digest beside a digest that does move -- so none of them can
+  hold with that code removed.
+
+The exploratory runs wrote only into `$TMPDIR` and the Git-ignored `tmp/pytest/`
+test-temp tree; nothing tracked was touched and no Git command that writes was
+run.
+
+The two Qualification entries of slice C1 -- a live Run of at least three Hops
+with a short interval, and one resumed Run -- remain open, as the record states
+and as this Commission withholds.
