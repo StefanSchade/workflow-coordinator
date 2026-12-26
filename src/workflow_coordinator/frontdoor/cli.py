@@ -36,6 +36,9 @@ def main(argv=None):
     if args[:1] == ['report']:
         from .report import main as report_main
         return report_main(args[1:])
+    if args[:1] == ['hold']:
+        from .hold import main as hold_main
+        return hold_main(args[1:])
     if args[:1] in (['run'], ['resume'], ['extend-budget']):
         from .lifecycle import main as lifecycle_main
         return lifecycle_main(args)

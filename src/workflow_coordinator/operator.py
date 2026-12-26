@@ -46,6 +46,7 @@ from .hop_journal import (
     read_hop_journal,
 )
 from .reducer import (
+    DISPATCH_HOLD_STOP_REASON,
     EVIDENCE_PROCESS_ALIVE_QUESTION, EVIDENCE_PROCESS_ALIVE_STOP_REASON,
     HOP_COMPLETION_RECONCILE_REASON, UNCERTAIN_DISPATCH_ROLE, hop_completion_admitted,
 )
@@ -87,12 +88,16 @@ from .model import (
     is_closed_terminal_worker_shape,
     new_run,
 )
+from .dispatch_hold import (
+    DISPATCH_HOLD_FILENAME, dispatch_hold_projection, hold_withholds_dispatch,
+)
 from .persistence import (
     atomic_write_json,
     checkpoint_projection,
     load_dispatch_marker,
     observation_to_data,
     qualification_index_for_inputs,
+    read_dispatch_hold,
     write_run_snapshot,
     write_usage_record,
 )
@@ -3388,7 +3393,7 @@ def run_serial_hops(
             execution_evidence_path, {"schema_version": 3, "attempts": evidence},
         )
 
-    def stop_continuation(reason: str, question: str):
+    def stop_continuation(reason: str, question: str, *, dispatch_hold=None):
         stopped = replace(run, status=RunStatus.AWAITING_HUMAN,
                           stop_reason=reason, human_question=question)
         write_run_snapshot(run_root / "run.json", stopped)
@@ -3404,6 +3409,7 @@ def run_serial_hops(
                 profile,
                 qualified_cycle_limit=qualified_cycle_limit(),
                 execution_evidence_json=evidence_json,
+                dispatch_hold=dispatch_hold,
             ),
         )
         return stopped, evidence
@@ -3482,6 +3488,23 @@ def run_serial_hops(
                 return stop_continuation(
                     "governing_input_changed", "Pinned governing input changed after the prior Hop."
                 )
+        # FTR-WFC-CONTROLLED-PAUSE-BETWEEN-HOPS, slice P1: the one place a
+        # dispatch hold is observed, after every existing check (a Run whose
+        # reality moved stops for that first) and before anything is created
+        # or charged -- no invocation identity, no provider channel, no
+        # marker, no Hop. The record is read here (the one effect), the
+        # decision is the pure ``hold_withholds_dispatch`` and this frame only
+        # applies it: a withheld dispatch is the existing stop helper's
+        # durable stop, so the Run record changes in status, stop reason and
+        # question alone. A record that cannot be read refuses by name.
+        hold_decision = hold_withholds_dispatch(
+            read_dispatch_hold(run_root / DISPATCH_HOLD_FILENAME), run=run,
+        )
+        if hold_decision.withheld:
+            return stop_continuation(
+                hold_decision.stop_reason, hold_decision.question,
+                dispatch_hold=dispatch_hold_projection(hold_decision, run=run),
+            )
         invocation_id = f"INV-{uuid.uuid4().hex}"
         phase_key = run.phase
         workflow_role = profile.phases[phase_key].role
@@ -4502,6 +4525,11 @@ def _next_explicit_action(run) -> str:
 
     if run.status is RunStatus.COMPLETED:
         return "No automatic follow-up action occurs."
+    if run.status is RunStatus.AWAITING_HUMAN and run.stop_reason == DISPATCH_HOLD_STOP_REASON:
+        return (
+            "A dispatch hold withheld the next Hop; nothing was charged. Withdraw it with "
+            "`wfc hold --release`, then continue the identical Run with `wfc resume`."
+        )
     if run.status is RunStatus.AWAITING_HUMAN:
         return (
             "Review the recorded semantic and mechanical stop facts; any successor "

@@ -117,6 +117,15 @@ from .model import (
     WorkResult,
     WorkStatus,
 )
+from .dispatch_hold import (
+    DISPATCH_HOLD_SCHEMA_VERSION,
+    HOLD_REASON_PROVENANCE,
+    HOLD_RECORD_MAX_BYTES,
+    HOLD_REQUESTED_BY,
+    DispatchHold,
+    hold_reason_error,
+    hold_timestamp_error,
+)
 from .resource_plan import (
     DEVELOPMENT_ENVIRONMENT_KEY,
     DevelopmentEnvironmentError,
@@ -3334,3 +3343,46 @@ def dispatch_marker_from_json(text: str) -> DispatchMarker:
 
 def load_run(path: Path) -> Run:
     return run_from_json(path.read_text(encoding="utf-8"))
+
+
+def dispatch_hold_from_json(text: str) -> DispatchHold:
+    """Parse one dispatch hold record strictly, or refuse by raising.
+
+    FTR-WFC-CONTROLLED-PAUSE-BETWEEN-HOPS, slice P1 (CP-8): the record is the
+    Front Door's own closed document, so every field is required, an unknown
+    field is refused, and the two provenance fields must carry exactly the
+    values ``wfc hold`` writes. A record that is oversized, truncated, not
+    JSON or not this document is not a hold the engine may interpret -- the
+    caller turns the refusal into a stop, never into a dispatch.
+    """
+
+    if len(text.encode("utf-8")) > HOLD_RECORD_MAX_BYTES:
+        raise ValidationError("dispatch hold record exceeds its size bound")
+    try:
+        value = json.loads(text)
+    except json.JSONDecodeError as error:
+        raise ValidationError(f"invalid dispatch hold JSON: {error}") from error
+    data = _fields(
+        value, context="dispatch hold", required={field.name for field in fields(DispatchHold)},
+    )
+    version = _integer(data["schema_version"], context="dispatch hold.schema_version")
+    if version != DISPATCH_HOLD_SCHEMA_VERSION:
+        raise ValidationError(f"dispatch hold.schema_version has unsupported version: {version}")
+    requested_at = data["requested_at"]
+    if (problem := hold_timestamp_error(requested_at)) is not None:
+        raise ValidationError(f"dispatch hold.requested_at: {problem}")
+    reason = data["reason"]
+    if (problem := hold_reason_error(reason)) is not None:
+        raise ValidationError(f"dispatch hold.reason: {problem}")
+    if data["requested_by"] != HOLD_REQUESTED_BY:
+        raise ValidationError("dispatch hold.requested_by is not the recorded command")
+    if data["reason_provenance"] != HOLD_REASON_PROVENANCE:
+        raise ValidationError("dispatch hold.reason_provenance is not operator_supplied")
+    return DispatchHold(
+        schema_version=version,
+        run_id=_string(data["run_id"], context="dispatch hold.run_id"),
+        requested_at=requested_at,
+        requested_by=HOLD_REQUESTED_BY,
+        reason=reason,
+        reason_provenance=HOLD_REASON_PROVENANCE,
+    )

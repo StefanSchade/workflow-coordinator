@@ -10,6 +10,14 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
+from .dispatch_hold import (
+    HOLD_RECORD_MAX_BYTES,
+    REFUSAL_MALFORMED,
+    REFUSAL_UNREADABLE,
+    DispatchHold,
+    HoldRefusal,
+    dispatch_hold_to_json,
+)
 from .model import (
     DispatchMarker,
     ExecutionEvidenceDocument,
@@ -36,6 +44,8 @@ from .reducer import (
     validate_convergence_route_history,
 )
 from .serialization import (
+    ValidationError,
+    dispatch_hold_from_json,
     dispatch_marker_from_json,
     dispatch_marker_to_data,
     execution_evidence_from_json,
@@ -234,6 +244,68 @@ def atomic_write_json(
 ) -> None:
     text = json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n"
     atomic_write_text(path, text, replace_file=replace_file)
+
+
+def read_dispatch_hold(path: Path) -> DispatchHold | HoldRefusal | None:
+    """Read the one dispatch hold record at ``path``; fail closed.
+
+    ``None`` means exactly one thing: nothing exists at ``path``. Anything
+    that exists and cannot be read as a hold record -- a directory, a
+    dangling link, unreadable bytes, truncated or foreign JSON -- is a
+    ``HoldRefusal``, never ``None``, so no unreadable request is silently
+    treated as no request (CP-8). The read is bounded; the bytes are not
+    trusted and are never copied into the refusal.
+    """
+
+    if not os.path.lexists(path):
+        return None
+    try:
+        with path.open("rb") as handle:
+            raw = handle.read(HOLD_RECORD_MAX_BYTES + 1)
+    except OSError:
+        return HoldRefusal(REFUSAL_UNREADABLE)
+    try:
+        return dispatch_hold_from_json(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValidationError, RecursionError):
+        return HoldRefusal(REFUSAL_MALFORMED)
+
+
+def create_dispatch_hold(path: Path, hold: DispatchHold) -> None:
+    """Publish one complete hold record at ``path``, only if nothing is there.
+
+    Raises ``FileExistsError`` when anything -- a record, a directory, a
+    dangling link -- already occupies ``path``, and never replaces it. The
+    record is written to a temporary file first and linked into place, so the
+    engine can never observe a partial record, and two concurrent requests
+    cannot both succeed. Where the filesystem cannot link, the same
+    exclusivity is kept by an existence check followed by an atomic rename.
+    """
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as temporary:
+            temporary.write(dispatch_hold_to_json(hold))
+            temporary.flush()
+            os.fsync(temporary.fileno())
+        try:
+            os.link(temporary_name, path)
+        except FileExistsError:
+            raise
+        except OSError:
+            if os.path.lexists(path):
+                raise FileExistsError(str(path)) from None
+            os.replace(temporary_name, path)
+        directory = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    finally:
+        try:
+            os.unlink(temporary_name)
+        except FileNotFoundError:
+            pass
 
 
 def write_run_snapshot(path: Path, run: Run, *, replace_file: Replace = os.replace) -> None:
@@ -511,8 +583,16 @@ def checkpoint_projection(
     qualified_cycle_limit: int | None = None,
     execution_evidence_json: str | None = None,
     dispatch_marker: DispatchMarker | None = None,
+    dispatch_hold: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Generate a compact view, optionally including replay-derived convergence facts."""
+    """Generate a compact view, optionally including replay-derived convergence facts.
+
+    ``dispatch_hold`` (FTR-WFC-CONTROLLED-PAUSE-BETWEEN-HOPS, P1) is the
+    ``dispatch_hold.dispatch_hold_projection`` of a Run the engine stopped at
+    a hold, carried under ``state`` so ``wfc status`` can show it without
+    reading a second file. Omitted when ``None``, so every other checkpoint
+    keeps its exact bytes.
+    """
 
     evidence_digest = (
         None
@@ -576,6 +656,11 @@ def checkpoint_projection(
                     ]
                 }
                 if run.proposed_findings
+                else {}
+            ),
+            **(
+                {"dispatch_hold": dict(dispatch_hold)}
+                if dispatch_hold is not None
                 else {}
             ),
         },

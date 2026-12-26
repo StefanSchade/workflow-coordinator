@@ -15,6 +15,8 @@ endif::[]
 ----
 wfc run --request path/to/request.yaml --yes
 wfc resume [--preview]
+wfc hold --reason "five-hour window closes at 14:00"
+wfc hold --release
 ----
 
 `wfc run` authorizes and launches a lifecycle against the canonical checkout
@@ -36,12 +38,17 @@ write-ahead. `wfc resume` continues an already-authorized checkout purely
 from journal and filesystem facts -- it never re-prompts and never
 recommits; use it after an interrupted controller, not to start a new
 lifecycle. It never resumes the engine's own Run/Hop/session for any other
-classification, with two narrow, regular exceptions: a `reconcile_required`
-or `awaiting_human` Run whose own recorded facts satisfy the
+classification, with regular exceptions that are each a pure predicate over the
+Run's own recorded facts: a `reconcile_required`
+or `awaiting_human` Run whose facts satisfy the
 link:{operator-docs}/operator_manual/ch06_recovery/01_outcomes.adoc#mechanical-recovery[mechanical-recovery
-predicate], and a `reconcile_required` Run whose facts satisfy the
+predicate], a `reconcile_required` Run whose facts satisfy the
 link:{operator-docs}/operator_manual/ch06_recovery/01_outcomes.adoc#quiescent-interruption[quiescent-interruption
-predicate] -- both normative in the recovery chapter.
+predicate], the pending-Hop completion of the recovery chapter, and an
+`awaiting_human` Run the engine stopped at a
+link:{operator-docs}/operator_manual/ch06_recovery/01_outcomes.adoc#dispatch-hold[dispatch
+hold] once that hold has been withdrawn (<<hold>>) -- all normative in the
+recovery chapter.
 There, `wfc resume` re-verifies the predicate against the live Run and
 checkout, and only on success moves the identical Run back to `READY` and
 continues its Hop loop; every predicate failure refuses by name
@@ -81,17 +88,76 @@ long time before returning, and print `CLASSIFICATION: <name>` followed by
 `STATE ROOT:` and `CHECKOUT STATE ROOT:`. The process exit code encodes the
 classification (`0` for `completed`, `10` for `awaiting_human`, and so on,
 through `refused_*`/`inconsistent`/`uncertain_launch` codes for mechanical
-refusals, including `refused_not_recoverable` -- one of the two regular,
+refusals, including `refused_not_recoverable` -- one of the regular,
 authorized `wfc resume` recovery predicates declined, naming which element
 failed; see the recovery chapter's
-link:{operator-docs}/operator_manual/ch06_recovery/01_outcomes.adoc#mechanical-recovery[mechanical recovery]
-and
+link:{operator-docs}/operator_manual/ch06_recovery/01_outcomes.adoc#mechanical-recovery[mechanical recovery],
 link:{operator-docs}/operator_manual/ch06_recovery/01_outcomes.adoc#quiescent-interruption[quiescent-interruption]
+and
+link:{operator-docs}/operator_manual/ch06_recovery/01_outcomes.adoc#dispatch-hold[dispatch-hold]
 sections).
 *A non-zero exit code does not by itself mean provider or engine
 failure* -- `awaiting_human` and other legitimate terminal states produce one
 too (see terminal states below). Always inspect the printed classification
 and `wfc status`, never the exit code alone.
+
+[[hold]]
+== HOLD
+
+[source,shell]
+----
+wfc hold --reason "five-hour window closes at 14:00"
+wfc hold --release
+----
+
+`wfc hold --reason TEXT` asks that no further Hop of this checkout's Run be
+dispatched; `wfc hold --release` withdraws that request. Neither starts, stops
+or signals anything. The request is one small file, `dispatch-hold.json`, in the
+Run's own state directory (the `CHECKOUT STATE ROOT` the other commands print,
+beside `run.json`) -- outside the repository and outside every boundary grant,
+so the command performs no Git operation that writes and writes nothing into
+the repository (the one Git it runs is the read-only identification of the
+checkout every `wfc` command makes). It does not touch the Run, its checkpoint,
+the journal or the ownership lock either, so it is safe from a second shell
+while a Hop runs.
+
+The engine reads the request at exactly one place: the boundary between two
+Hops, after the previous Hop's durable reduction and before the next
+invocation identity exists. So a hold written while a Hop is in flight does
+not affect that Hop -- it completes, commits and reduces normally -- and takes
+effect before the next one. At the boundary the Run stops `awaiting_human` with
+`stop_reason: dispatch_hold_requested` and the engine exits (it never waits
+in place, so no lock or checkout is held while a hold lasts). Nothing was
+dispatched, no provider was called and no Hop was charged; the Run record
+differs from the one before the stop in its `status`, `stop_reason` and
+`human_question` alone. A hold can only withhold: it never grants, widens or
+extends anything, and withdrawing it grants nothing either.
+
+`--reason` is one line of printable text of at most 500 characters. It is
+recorded with the time, the command and the Run id as operator-supplied text
+and is never an authority. `wfc hold --reason` refuses by name, and changes
+nothing, when no Run is recorded for the checkout, when the Run is already
+terminal (`completed` or `stopped`), when a hold is already recorded, and when
+the reason is unusable. `wfc hold --release` refuses by name when there is no
+Run or no hold to withdraw.
+
+*Withdrawing is not resuming.* `wfc hold --release` removes the request and
+nothing else, so it can never start a provider; the stopped Run continues only
+when you then run `wfc resume`, which refuses by name (`refused_not_recoverable`,
+nothing changed) while the request is still recorded. Releasing and resuming
+are two acts on purpose. A Run left held stays in its recorded, visible stop,
+consuming no budget and calling no provider. See the recovery chapter's
+link:{operator-docs}/operator_manual/ch06_recovery/01_outcomes.adoc#dispatch-hold[dispatch-hold
+section] for the recovery contract, and the
+link:{operator-docs}/operator_manual/ch07_diagnostics/02_failure_modes.adoc#dispatch-hold-stop[failure-modes
+entry] for what an unreadable or foreign request does.
+
+This is a Level-0 mechanism: whether and when to hold, watching a limit
+window, and restarting a Run when it is over remain a human's or a Level-1
+orchestrator's decisions. Showing the hold in `wfc status`, in `wfc resume
+--preview` and in `wfc report` is not part of this slice; until then the stop
+is visible as the classification `awaiting_human`, as its `stop_reason` in the
+archived audit and report, and in the Run's checkpoint.
 
 [[status]]
 == STATUS
