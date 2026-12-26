@@ -1,0 +1,344 @@
+= Decision briefs, round 2: D1a, AP8, P1 live qualification, rehearsal, housekeeping
+:toc: left
+
+Status:: Written 2026-12-26 by the Level-1 session in answer to the maintainer's
+second decision round. Proposals only: no contract migration, no D1a
+implementation, no AP8 edit, no promotion and no scope widening is authorized by
+this document.
+Labels:: [V] verified in source with `path:line` during this session; [R]
+recommendation; [U] not verified, with the reason.
+
+== 1. D1a -- tightening the CommitIntent and scope wording
+
+=== 1.1 Two different facts, kept apart
+
+(a) *CommitIntent paths.* A path in `CommitIntent.paths` names a regular file
+that was changed in this Hop. It does not name a directory or an unchanged file.
+Evidence for the problem: a Run stopped with the Trusted Commit refusal "has no
+worktree mutation" after a Worker listed 17 unchanged paths among 18.
+
+(b) *Absent scope entries.* A scope entry that does not exist authorizes exactly
+one new regular file at that path, never a directory or files below it.
+
+Both rules exist in the engine; neither is stated to the Worker.
+
+=== 1.2 Wording today
+
+[cols="2,4",options="header"]
+|===
+|Place |Wording or finding
+|Operating Contract v7, `src/workflow_coordinator/resources/agent_operating_contract_v7.txt:84-89` [V]
+|"A CommitIntent proposes the paths actually changed and a Conventional-Commit-compatible one-line semantic subject ...". No statement about directories, unchanged paths or absent scope entries.
+|Claude schema, `structured_result_schema.py:155` [V]
+|`paths` is a plain string array and `subject` a plain string; the file has no `description` key.
+|Codex schema, `codex_adapter.py:363-367` [V]
+|A second, separately built copy of the same shape, also without descriptions.
+|`CommitIntent` docstring, `model.py:922-930` [R: as reported by the research pass; the docstring is not sent to any Worker]
+|"An agent's bounded semantic request for one Coordinator-created commit ... names neither a Git command nor a commit that already exists." No path rule.
+|Worker role text, `resources/roles/worker.txt` [V by search]
+|No CommitIntent or path rule.
+|Operator documentation, `docs/operator_manual/ch02_commissioning/01_authority.adoc:122-124` and `ch04_evidence/01_acceptance.adoc:199-205` [V]
+|States the leaf rule ("not a directory or an unchanged file"); Workers do not read these chapters.
+|Engine enforcement [V]
+|`git_facts.py:1869-1873` ("is a directory, not a leaf file"), `:1463`/`:1882` ("has no worktree mutation"); `execution_boundary.py:1436-1438` ("an absent scope entry authorizes exactly one regular file").
+|===
+
+=== 1.3 What a Worker receives
+
+* The prompt is assembled in `prompt.py:221-345`; the contract text is inserted
+  verbatim (`prompt.py:268`). [V]
+* Claude: the schema travels as `--json-schema` (`claude_adapter.py:467`), built
+  at `:717`. Whether the Claude CLI accepts or uses a `description` keyword is
+  [U]; it needs a probe before option B is relied on.
+* Codex: the schema travels as `--output-schema` (`codex_adapter.py:573-586`).
+  Its strict-subset checker `assert_openai_strict_schema` raises on any keyword
+  outside `_STRICT_KEYS` (`codex_adapter.py:165-204`), and `description` is not
+  in that set. [V] So option B needs the key allowed first and the Codex
+  conformance tests extended (`tests/unit/test_codex_adapter_conformance.py:51`).
+* The docstring in `model.py` reaches no Worker.
+
+=== 1.4 Pinning and provenance
+
+* The Operating Contract is pinned by version and digest
+  (`prompt.py:30-31`, `implementation_identity.py:11`, the contract tests, the
+  distribution audit, and the provenance recorded in each Run's plan and
+  archive). A wording change in the contract text moves the digest and requires
+  a contract version advance (v8). [V]
+* The schemas and docstrings carry no digest of their own, and no check ties
+  them to the contract version. [V] Any edit under `src/workflow_coordinator`
+  does change `implementation_tree_sha256` (`implementation_identity.py:88-94`),
+  which matters at Runtime promotion and for resuming a Run across
+  implementations. Descriptions are therefore *not* a contract-version event
+  under the code as it stands; the backlog text calls the schema an agent-facing
+  public surface (`03-beta5-candidates.adoc:441-453`), which is a policy point
+  and not enforced. [V]
+* Tests that follow a schema change by design: the Claude conformance and launch
+  golden tests compare against the canonical schema; whether a fixture hardcodes
+  schema text is [U] and must be checked in the implementation.
+* Archived provenance of past Runs stays as written. Consumers and the installed
+  Runtime (`wfc-runtime-venv-d8eb7a3d`, a non-editable copy) are unaffected until
+  a new Runtime is built and promoted. The consumers' own pins were not
+  examined [U].
+
+=== 1.5 Options and recommendation
+
+[cols="1,3,3",options="header"]
+|===
+|Option |What changes |Consequence
+|A |One sentence for (a) and (b) in the Operating Contract, v8 |Reaches every Worker through the prompt; moves the contract digest, the provenance and about eight pinned tests; needs a contract version advance, which is maintainer-reserved.
+|*B* (recommended) |A `description` on `paths` in both schema copies, `description` allowed in the Codex strict set, a matching docstring sentence |No contract version advance; moves only the implementation tree digest; touches two schema sources and the Codex checker; depends on the CLI honouring descriptions [U].
+|C |Nothing in the engine; the rule stays in the task text of every Commission |Free, works today (already practised), but each Operator must remember it.
+|===
+
+Proposed wording [R], to be refined by review:
+
+* (a) "List in CommitIntent.paths only files you actually changed in this Hop,
+  one regular file per path. Do not list a directory or an unchanged file."
+* (b) "A scope path that does not exist authorizes exactly one new regular file
+  at that path, not a directory and not files below it."
+
+Placement under B: wording (a) on `paths` at `structured_result_schema.py:155`
+and `codex_adapter.py:366`; wording (b) is a scope rule and fits the contract's
+scope paragraph rather than a CommitIntent field, so under B it would stay an
+Operator-side text (skill and task template). That asymmetry is a design
+finding: B can only carry (a). Carrying (b) to the Worker needs A.
+
+*Recommendation.* B for (a), C (task text and skill) for (b), and record that
+(b) reaches Workers only through A later. Before implementation, a probe that
+the Claude CLI passes `description` through, and the maintainer's decision
+whether descriptions count as a contract-affecting surface.
+
+== 2. AP8 -- decision brief
+
+*Meaning and purpose* [V]. AP8 in
+`FTR-WFC-LEVEL1-DETERMINISTIC-ORCHESTRATION-CAPABILITIES.adoc:215-218` reads:
+"No intervention in a live Run. Replanning acts between Runs; a Run in flight is
+never changed from Level 1." Its purpose is that Level 1 plans and decides only
+between Runs and does not alter an authorized Run (task, scope, authority,
+prompt, routes) while it executes.
+
+*Why it came up.* The dispatch hold is written from outside, possibly while a Hop
+is in flight, and stops the Run at the next boundary. Read literally, "a Run in
+flight is never changed" could seem to forbid it
+(`pause-pacing-limits/current-state.adoc:486`). [V]
+
+*Proposed change* [V]. The only concrete proposal is the last row of the P2 table
+of `FTR-WFC-CONTROLLED-PAUSE-BETWEEN-HOPS.adoc`: AP8 gains a clarifying sentence
+that withholding a dispatch at a boundary is not changing a Run in flight. The
+sentence itself is not yet written out in any document; a draft [R]: "Withholding
+a dispatch at a Hop boundary, with the Run's authorized content, state and
+budget unchanged, is not a change to a Run in flight."
+
+*Clarification or semantic change.* My assessment [R]: a clarification. A hold
+does not change Commission, scope, authority, prompt, routes, Finding authority,
+Hop ceiling, evidence binding or profile; it reaches no provider process and no
+running Hop, and except for `status`, `stop_reason` and `human_question` the Run
+record is byte-identical across the stop (AC-P1-2). Because the edit touches a
+principle, the FTR treats it as the maintainer's (open question OQ-5).
+
+*Relation* [V]. P1 is the mechanism; P2 projects it and states the boundary in
+chapter 10 (`01_operating_pattern.adoc:693-709`, which ends with "the principle's
+own wording is the maintainer's and is unchanged here"). A hold withholds only
+and grants nothing; Level 0 still runs one Commission and chains nothing, with no
+timer, watcher or scheduler.
+
+*Effect of deciding either way.* Engine behaviour is the same. Accepting adds one
+sentence so a later reviewer does not re-derive the permission; declining leaves
+the chapter 10 boundary text as the only statement. *Recommendation:* accept the
+clarification; it is a documentation-only edit in a Commission after your word.
+
+== 3. P1 live qualification -- plan
+
+*Requirement* [V] (`FTR-WFC-CONTROLLED-PAUSE-BETWEEN-HOPS.adoc:503-509`): two live
+Runs. Run A: at least three Hops; hold after Hop 1, observe `wfc status`, release,
+then `wfc resume`. Run B: a hold written *during* a Hop, to show AC-P1-3 against a
+real provider. P2 adds no Run: it re-reads Run A through `wfc status`,
+`wfc report` and `wfc audit`.
+
+*Acceptance criteria the live Runs can show.* AC-P1-1 (Hop N not dispatched,
+`hop_used` unchanged, stop reason `dispatch_hold_requested`); AC-P1-2 (`run.json`
+byte-identical apart from the three fields); AC-P1-3 (the in-flight Hop completes,
+commits and reduces normally); AC-P1-4 (resume continues at the unchanged phase,
+HEAD and budget); AC-P1-5 (resume refuses by name while the hold is recorded);
+AC-P1-7 (`wfc hold` refuses with no Run, a terminal Run or an existing hold);
+AC-P1-9 (`dispatch-hold.json` archived without provider text, paths or
+credentials). AC-P1-6 and AC-P1-8 are covered by unit tests.
+
+*Runtime and environment.* The hold is not in the installed Runtime: `c5c5a616`
+is not an ancestor of `d8eb7a3d` [V]. The live Runs therefore need a Runtime that
+contains P1 and P2: a new Runtime build from `main`. A Level-1 launch can use a
+named venv path without moving the `stable` selector [V by report; the exact
+mechanism is [U] until tried]. A promotion of a new Runtime into `stable` is the
+maintainer's.
+
+*Scenarios.* A: a small docs-only Commission shaped to need at least three Hops
+(implement, broad review, correction); `wfc hold` is placed while Hop 1 runs or
+immediately after it, observed, released, resumed to completion. B: a second small
+Commission; the hold is written while a Hop is visibly in flight. Negative
+checks (AC-P1-7) need no Run.
+
+*Effort* [U, estimate]: three to four Hops per Run, seven to eight Hops in all,
+Sonnet worker and Sonnet review models on subscription, about one to two hours
+wall clock, mostly waiting; token use in the range of the earlier small docs
+Commissions (tens of thousands of output tokens per Hop).
+
+*Who does what.*
+
+[cols="3,2,3",options="header"]
+|===
+|Step |Actor |Time-critical
+|Build the Runtime from `main`, qualify it offline, prepare the promotion text |Level 1 |no
+|Authorize the promotion and switch the selector (a quiet window without an active Run) |Maintainer |only the switch: it needs no Run active
+|Author, launch, hold, release, resume, read status, report and audit; write the qualification record |Level 1 |no
+|Independent acceptance of P1 and P2 |Maintainer |no
+|===
+
+*Maintainer's active involvement:* roughly 15 to 30 minutes [U, estimate]: one
+authorization for the Runtime, later the acceptance. A launch against an explicitly
+named Runtime venv, without promotion, would need only the acceptance; the
+maintainer chooses whether to promote first.
+
+*Open point for you:* whether the live Runs may use a non-promoted Runtime venv
+for qualification (Level 1 runs, nothing promoted), with promotion decided after
+the result.
+
+== 4. Release rehearsal (R2) against direct release (R3) -- re-verified
+
+Current-source check (`main` at `161267ef`):
+
+[cols="1,3,2",options="header"]
+|===
+|Finding |State today |Evidence
+|D-1: the S07 check rejects the post-launch manifest status |Still present |`scripts/wfc_release_state.py:875` requires `status == "prepared"`; the launched status is `q1_launched`; a strict `xfail` in `tests/integration/test_release_rehearsal.py` records it [V for the first; the xfail line was reported, not re-read here]
+|D-2: a Run stopped by a blocking Finding is reported as H-09 instead of H-10 |Still present [reported] |`wfc_release_state.py:941-945`
+|D-3: chapter filename mismatch (dashed name emitted, dotted name accepted) |Still present |`wfc_release_closure.py:931` against `wfc_release_state.py:1304` [V]
+|===
+
+None of the three has a fixing commit in the history of those scripts [reported].
+They are offline defects: neither R2 nor R3 reveals them better than a corrective
+Work Item. They should be fixed before the first real release (D-3 would stop the
+post-publication steps S15 and S16 for the tooling's own chapter name). This is
+release-critical housekeeping and belongs to *Must*; the scope is inside the scope
+ceiling (`scripts/`, `tests/`).
+
+*What would R2 add?* A hosted GitHub-semantics probe against a disposable repository
+for the unproven assumptions X-1 to X-6 and X-9 (environment review timing,
+approvals readable, statuses with creator login, description length, job limits,
+statuses not deletable, re-run semantics). R3 fails closed before PyPI for these.
+R2 is therefore cheaper detection, not coverage of a risk R3 misses; what neither
+tests offline is X-10 (fixture response shapes). R2 does not exercise the real
+repository's wiring, OIDC publishing or provider availability on the day. The
+residual cost of skipping R2 is a burnt beta version on TestPyPI if a hosted
+assumption is wrong. *Recommendation:* R3 directly, with the three offline defects
+fixed first, as you preferred.
+
+*Gate Slice 3, as you decided.* `make docs-render` as the common entry point is
+preferred if its measured runtime is acceptable: the foreground run exceeded
+120 seconds in this session (it completed with exit 0 in the background); the
+slice records the measured duration as evidence and the hosted job time budget is
+compared with it. The test-suite and build steps are not restructured. The hosted
+confirmation stays an explicit exit condition ("awaiting hosted confirmation").
+
+== 5. Housekeeping -- two tiers
+
+Inventory facts come from a read-only pass over `main` (`161267ef`).
+
+=== 5.1 Tier A: release housekeeping (Must)
+
+[cols="3,3,2",options="header"]
+|===
+|Item |File-exact scope |Inside the ceiling?
+|Fix the three offline release-tool defects D-1 to D-3 |`scripts/wfc_release_state.py`, `scripts/wfc_release_closure.py`, `tests/integration/test_release_rehearsal.py` (strict `xfail` becomes a passing test where fixed) |yes
+|Gate Slice 3 |`Makefile`, `.github/workflows/release.yml` (file-exact, released), `docs/developer_guide/ch04_release_management.adoc`, `tests/integration/test_release_rehearsal.py`, `scripts/gates.yaml` |`.github/workflows/release.yml` is released file-exactly by your earlier decision
+|Release notes `0.1.0b5 -- planned` section |`docs/release_notes/release_notes.adoc` |yes
+|Version preparation at release time |`pyproject.toml` (version `0.1.0b4`, line 7) through `scripts/wfc_release_prepare.py` as in chapter 4 |yes, at the release step, not now
+|Skill revision including B5-C4 |`src/workflow_coordinator/agent_skill/wfc/**` and `tests/unit/test_agent_skill_content.py` (named allowance); installation stays yours |yes
+|Project Memory refresh |`project_memory/canonical/*.json`, `project_memory.ods` |*no*: outside the ceiling; needs a file-exact widening or a direct edit of yours
+|`.github/dependabot.yml` |not needed unless D3 changes |no
+|===
+
+Project Memory is five weeks old (last commit 2026-11-22; newest decision
+2026-10-27) and covers none of the four releases [V by report]. By its README the
+update is a hand curation of the four JSON files followed by `make memory-export`;
+events stay coarse and decisions are created for stable anchors only.
+
+=== 5.2 Tier B: general project housekeeping (after, or beside, the release)
+
+* *Project History.* `docs/cold_storage/project_history/` ends at chapter 30
+  (2026-12-17); the convention writes a release's chapter at the release, under a
+  Commission. A chapter for 0.1.0b5 is part of the release closure, not of this
+  tier. Scope: inside `docs`.
+* *Backlog.* `docs/backlog` has 98 records. The cold-storage rule is that delivered
+  work moves only after the tag that contains its delivering commit, so most
+  candidates cannot move before the Beta-5 tag. Candidates by status line (to be
+  checked against the tag history): `FTR-WFC-COLD-STORAGE-RETRIEVAL` (superseded
+  pointer), `FTR-WFC-ANTHROPIC-AGENT-SDK-ADAPTER` (partly superseded),
+  `FTR-WFC-CONTEXT-SCULPTING`, `FTR-WFC-EVIDENCE-COMMAND-SEQUENCE`,
+  `FTR-WFC-LEVEL1-OPERATOR-GUIDANCE`, `FTR-WFC-EXECUTION-BOUNDARY-FILE-SCOPE-CREATION`
+  and others; `BUG-WFC-SEC-03-GIT-SCOPE-COMMIT-AUTHORITY` and
+  `BUG-WFC-TRUSTED-COMMIT-RENAME-RECONCILIATION` lack a recorded maintainer
+  closure, so they need your word before they move.
+* *Warm packages.* About eight packages look finished (`beta4-archive`,
+  `beta4-qualification`, `beta4-readiness`, `beta4-readiness-reviews`,
+  `doc-curation`, `cold-storage-retrieval`, `agent-skill-distribution`,
+  `post-b4-history`), plus loose files (`maintainer-decisions-2026-12-17.adoc`,
+  `consumer-qualification-ce36e4b.adoc`, six `wfc_beta2_*_review.adoc`). Whole sets
+  move together into `docs/cold_storage/backlog/<segment>/<set>/` with a README
+  entry and a moved-path table; a segment `0.1.0b5/` exists only after the tag.
+* *Navigation.* `make doc-catalog-check` reports 84 unresolved links (75 inside
+  `docs/cold_storage`, mostly the pre-0.1.0b1 history chapters; 9 warm) and 4
+  Project Memory `source_path` misses (`evidence.py`, `model.py`, `reducer.py`,
+  `serialization.py`). The history chapters keep their own cut-off wording by
+  convention; a moved-path table or leaving them is cheaper than editing history
+  bodies. The 9 warm links and the one unresolved attribute `{model-docs}` can be
+  fixed in a small slice.
+* *Redundant candidates.* The `_design_revision_001` of
+  `FTR-WFC-CORRECTION-CONVERGENCE-ESCAPE` duplicates its parent's status; the
+  backlog README's candidate section reports facts of 2026-12-14; repository-root
+  `tmp/` and `__pycache__` directories.
+
+*Proposed closing plan.*
+
+. *Now, with running strands* (docs only, strand B when it is idle): a navigation
+  slice for the 9 warm links, the one attribute and the four `source_path`
+  entries; no cold-storage moves.
+. *At the Beta-5 tag:* one housekeeping Commission that creates the segment
+  `0.1.0b5`, moves the finished warm packages and the delivered backlog records
+  with the README entries, writes the release's history chapter, and refreshes
+  Project Memory if its ceiling is widened.
+. *Standing rule* for later packages: each Commission that closes a backlog record
+  also updates its status line, and each Beta closes with this slice, so the
+  backlog does not accumulate again.
+
+*Scope extensions requested, file- and Commission-exact* [R]: only for the Project
+Memory refresh (`project_memory/canonical/concerns.json`, `concern_events.json`,
+`concern_event_xrefs.json`, `decisions.json`, `project_memory.ods`) and only for
+the tag-time housekeeping Commission. Everything else above is inside the ceiling.
+
+== 6. What I need from you
+
+. D1a: option B for (a) with C for (b), subject to the CLI probe? (No migration or
+  implementation is started.)
+. AP8: may a slice add the clarifying sentence (documentation-only, after your
+  wording)?
+. P1 live qualification: Runtime build from `main` and launch against a named
+  venv before promotion, or promote first?
+. R3 with the three offline defects fixed first, as a Must item?
+. Housekeeping: the two tiers and the two scope extensions for Project Memory.
+
+== 7. Product defect noted during the work
+
+`wfc extend-budget` records the grant, then spawns the continuation engine. When
+the engine's own preflight refuses (for example because
+`WFC_BOUNDARY_AUTHENTICATION_PATH` is unset in the calling environment), the
+Run is left `ready` and classified `interrupted` with the grant kept, because the
+rollback applies only when the spawn itself fails; afterwards `wfc resume` returns
+the recorded classification and `wfc extend-budget` refuses a Run that is no
+longer budget-stopped. Evidence: `frontdoor/lifecycle.py` (`_classify` at
+`1415-1436`, the early return at `1481-1483`, the rollback at `3110-3135`) as
+reported by a read-only pass; run `RUN-0cf917627204442eb3b524fe59e5243b`.
+Candidate fixes: run the boundary preflight before the grant; treat an engine exit
+before any dispatch marker and charge as a rollback case; or allow `resume` to
+re-drive such a Run. Operator mitigation until then: set the boundary
+authentication path (the Operator launch scripts do) in the environment of
+`wfc extend-budget`. Not scheduled; to be ranked by you.
