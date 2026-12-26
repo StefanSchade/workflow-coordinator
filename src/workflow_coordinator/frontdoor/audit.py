@@ -5,7 +5,9 @@ run already copied and verified (``manifest.json``, ``run/operator-plan.json``,
 ``run/operator-summary.json``, ``run/checkouts/<id>/run.json``,
 ``run/checkouts/<id>/execution-evidence.json``, and, only for a Run that
 declared development resources, ``run/checkouts/<id>/development-resources.json``,
-and, only for a Run that dispatched Claude, ``run/checkouts/<id>/provider-access.json``).
+and, only for a Run that dispatched Claude, ``run/checkouts/<id>/provider-access.json``,
+and, only for a Run archived while a dispatch hold was recorded,
+``run/checkouts/<id>/dispatch-hold.json``).
 Before projecting, every copied raw file is checked for an Anthropic-key
 shape and an unredacted API key file in retained Claude settings
 (``_guard_raw_credentials``). Every field of the result is
@@ -35,6 +37,15 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from ..api_access import REDACTED_KEY_FILE, contains_key_shape, settings_name_a_key_file
+from ..dispatch_hold import (
+    DISPATCH_HOLD_FILENAME,
+    HOLD_REASON_PROVENANCE,
+    REFUSAL_FOREIGN,
+    DispatchHold,
+    HoldRefusal,
+)
+from ..persistence import read_dispatch_hold
+from ..reducer import DISPATCH_HOLD_STOP_REASON
 
 _RAW_RETENTION_CHOICES = ("local", "commit", "discard")
 # The provider-channel file an ``api_key`` launch's helper is written into.
@@ -148,6 +159,21 @@ _TOP_KEYS = frozenset({
     # QW3 (C2): present only for a Run that stopped for human authority or a
     # scope change *and* whose stopped Hop proposed Findings.
     "proposed_findings",
+    # FTR-WFC-CONTROLLED-PAUSE-BETWEEN-HOPS, P2: present only for a Run archived
+    # while a dispatch hold record existed (see ``_dispatch_hold_entry``).
+    "dispatch_hold",
+})
+# FTR-WFC-CONTROLLED-PAUSE-BETWEEN-HOPS, P2: the audit's view of a dispatch
+# hold. The operator's ``--reason`` is free text and this projection is
+# sanitized by contract, so it is deliberately absent: the entry carries only
+# the closed state (``held`` or ``refused``), the refusal's fixed name, the
+# validated UTC instant the hold was requested, the fixed marker saying the
+# reason is operator-supplied text (never its content) and the boundary at
+# which the engine stopped the Run. The reason is read by the operator
+# surfaces from the live record (``wfc status``, ``wfc resume --preview``) or
+# from the archived raw record (``wfc report``), never from this document.
+_DISPATCH_HOLD_KEYS = frozenset({
+    "state", "refusal", "requested_at", "reason_class", "observed_before_hop",
 })
 # QW3 (C2): one Finding a stopped Hop proposed, projected as observation only.
 # It is not ledger state and carries no ``finding_id`` or state, so the closed
@@ -389,6 +415,83 @@ def _proposed_finding_entries(
         _assert_keys(entry, _PROPOSED_FINDING_KEYS, context="proposed finding entry")
         entries.append(entry)
     return entries
+
+
+def _hold_relpath(checkout_id: str) -> str:
+    return f"run/checkouts/{checkout_id}/{DISPATCH_HOLD_FILENAME}"
+
+
+def read_archived_dispatch_hold(attempt_dir: Path | str) -> DispatchHold | HoldRefusal | None:
+    """The archived raw hold record of an Attempt directory, read and never trusted.
+
+    ``None`` means exactly that the manifest lists no ``dispatch-hold.json``
+    for the Run's checkout (or lists none that exists): the Run was not
+    archived while a hold was recorded, or the raw files are not here. A
+    listed record that cannot be read is a ``HoldRefusal``. Read-only; used
+    by ``wfc report``, which is the one surface that shows the operator's
+    reason from an archive -- the audit projection never carries it.
+    """
+
+    attempt_dir = Path(attempt_dir)
+    try:
+        copied = _copied_relpaths(_load_manifest(attempt_dir))
+    except AuditError:
+        return None
+    checkout = _find_checkout(copied)
+    if checkout is None:
+        return None
+    return _read_listed_dispatch_hold(attempt_dir, copied, checkout[0])
+
+
+def _read_listed_dispatch_hold(
+    attempt_dir: Path, copied: frozenset[str], checkout_id: str,
+) -> DispatchHold | HoldRefusal | None:
+    relpath = _hold_relpath(checkout_id)
+    if relpath not in copied:
+        return None
+    return read_dispatch_hold(attempt_dir / relpath)
+
+
+def _dispatch_hold_entry(
+    record: DispatchHold | HoldRefusal | None, run_doc: dict,
+) -> dict | None:
+    """P2: the audit's view of the archived hold record, by explicit key.
+
+    Default-deny and free of the operator's text: the readable record
+    contributes only its validated UTC instant, and the marker
+    ``reason_class`` is the constant that states the reason is operator-supplied
+    (it is never copied from the record, whose bytes are not trusted). A record
+    that cannot be read, or that names another Run than the archived one, is
+    projected as ``refused`` with the fixed name of the refusal and carries
+    nothing it said. ``observed_before_hop`` is the boundary at which the
+    engine stopped the Run -- the Hop it would have dispatched, as the
+    checkpoint records it -- and is ``null`` while the Run is not stopped at a
+    hold, which is a hold recorded but not yet observed.
+    """
+
+    if record is None:
+        return None
+    refusal: str | None = None
+    if isinstance(record, HoldRefusal):
+        refusal = record.name
+    elif record.run_id != run_doc.get("run_id"):
+        refusal = REFUSAL_FOREIGN
+    hops_used = run_doc.get("hop_used")
+    stopped_at_hold = (
+        run_doc.get("status") == "awaiting_human"
+        and run_doc.get("stop_reason") == DISPATCH_HOLD_STOP_REASON
+        and isinstance(hops_used, int)
+        and not isinstance(hops_used, bool)
+    )
+    entry = {
+        "state": "held" if refusal is None else "refused",
+        "refusal": refusal,
+        "requested_at": record.requested_at if refusal is None else None,
+        "reason_class": HOLD_REASON_PROVENANCE if refusal is None else None,
+        "observed_before_hop": hops_used + 1 if stopped_at_hold else None,
+    }
+    _assert_keys(entry, _DISPATCH_HOLD_KEYS, context="dispatch hold entry")
+    return entry
 
 
 def _build_governance_section(plan_doc: dict | None, run_doc: dict, limits: list[str]) -> dict | None:
@@ -1151,6 +1254,11 @@ def project_audit(
     )
     if proposed_section:
         audit["proposed_findings"] = proposed_section
+    hold_section = _dispatch_hold_entry(
+        _read_listed_dispatch_hold(attempt_dir, copied, checkout_id), run_doc,
+    )
+    if hold_section is not None:
+        audit["dispatch_hold"] = hold_section
     _assert_keys(audit, _TOP_KEYS, context="audit document")
 
     _guard_privacy(

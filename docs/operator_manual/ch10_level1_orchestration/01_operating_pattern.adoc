@@ -4,8 +4,8 @@ ifndef::assembled[]
 
 Maturity::  informative
 Authority:: informative
-Updated::   2026-12-18
-Owns::      What Level 0/Level 1 means, the supported-versus-provided boundary, prerequisites, host environment and onboarding, context handling, Commission decomposition, supplying Git history to a Hop that cannot read it, the launch/monitor/verify/integrate loop, the whole Level-1 lifecycle, stops and recovery, sequencing, the human-decision list, acceptance evidence, and cost framing for the external Level-1 pattern. Defers to the Commission, running, self-development and recovery chapters for all underlying mechanics.
+Updated::   2026-12-26
+Owns::      What Level 0/Level 1 means, the supported-versus-provided boundary, prerequisites, host environment and onboarding, context handling, Commission decomposition, supplying Git history to a Hop that cannot read it, the launch/monitor/verify/integrate loop, the whole Level-1 lifecycle, stops and recovery, holding a Run at a Hop boundary, sequencing, the human-decision list, acceptance evidence, and cost framing for the external Level-1 pattern. Defers to the Commission, running, self-development and recovery chapters for all underlying mechanics.
 endif::[]
 
 [[level1-what-is-this]]
@@ -52,7 +52,7 @@ author a Commission, choose a model, launch itself, or chain Runs together.
 |Provided by the external Level-1 agent and the human
 
 |The deterministic Front Door (`wfc init`/`plan`/`request`/
-`prepare-checkout`/`run`/`resume`/`status`/`audit`/`report`/`archive`):
+`prepare-checkout`/`run`/`resume`/`hold`/`status`/`audit`/`report`/`archive`):
 prepares a checkout, compiles, digests, authorizes, launches,
 classifies and archives exactly one bounded Commission at a time.
 |Deciding what the larger goal is, decomposing it into bounded Commissions,
@@ -623,6 +623,12 @@ four recovery outcomes]); any widened authority.
 |Report the fact.
 |Any relaunch -- never treated as safe.
 
+|`awaiting_human` with `stop_reason: dispatch_hold_requested`
+|Nothing is wrong. Read the hold from `wfc status`, apply the instruction
+that caused it (<<level1-hold>>): withdraw it with `wfc hold --release`, then
+`wfc resume` the same checkout -- two separate acts.
+|Whether to keep waiting, and any decision to stop continuing the Run.
+
 |`awaiting_human`
 |Report `stop_reason`, `human_question_present`, open Findings and the
 last recorded phase.
@@ -638,6 +644,72 @@ checkout refuses every later `wfc run`, a retry needs a *fresh* worktree,
 not a relaunch in the same one. Nothing is discarded without the human:
 salvage branches, preserved refs and stashes stay until the maintainer, or
 Level 1 acting on an explicit maintainer answer, disposes of them.
+
+[[level1-hold]]
+== Holding a Run at a Hop boundary
+
+Level 0 offers one bounded way to ask that a Run wait: a *dispatch hold*
+(`wfc hold`, see
+link:{operator-docs}/operator_manual/ch03_running/02_launch_status.adoc#hold[the
+command]). It is a durable request that no further Hop of this checkout's Run
+be dispatched; the engine reads it at exactly one place, the boundary between
+two Hops, stops the Run there (`awaiting_human`, `stop_reason:
+dispatch_hold_requested`) and exits. Everything about *when and why* is
+Level 1's practice, not the engine's: WFC has no timer, watcher or scheduler,
+and a held Run never restarts itself when a limit window ends.
+
+The pattern, as practice:
+
+. *Decide from a standing instruction.* The usual reason is an instruction the
+human already gave -- wait for a provider limit window, pause between
+packages, stop before a particular time. Where such an instruction covers it,
+Level 1 applies it; it does not invent a reason to wait, and it does not use a
+hold to put off a decision the human owes. A hold only ever withholds (it
+grants, widens and extends nothing, and withdrawing it grants nothing
+either), so placing and releasing one is not among the decisions
+<<level1-human-decisions>> reserves to the human.
+. *Place it.* `wfc hold --reason "<the instruction, quoted>"` from any shell,
+including while a Hop is in flight. The reason is operator-supplied text,
+recorded with the time and the Run id and never an authority; quote the
+instruction rather than paraphrasing it, so the stop explains itself later.
+A hold written during a Hop does not touch that Hop: it completes, commits and
+reduces normally, and the hold takes effect at the next boundary.
+. *Read it.* `wfc status` prints a `DISPATCH HOLD:` block -- *recorded, not yet
+observed* until the engine reaches the boundary, then *held* with the boundary
+before which it stopped -- and `wfc resume --preview` and `wfc report` name it
+too (the sanitized audit carries the state and instant, not the reason text).
+A held Run consumes no budget and calls no provider, so waiting costs nothing
+but time.
+. *Release and resume, as two acts.* When the condition has passed, `wfc hold
+--release` removes the request and `wfc resume` continues the identical Run at
+its unchanged phase, HEAD and Hop budget. `wfc resume` refuses by name while
+the request is still recorded, and `wfc hold --release` refuses by name when
+there is none. Level 1 reads the new `CLASSIFICATION` as for any other resume.
+. *Holding several Runs, or waiting across Runs, is Level 1's bookkeeping.*
+Level 0 knows one checkout's Run only. Keep the list of held checkouts, the
+instruction that holds each and the condition that ends it in the session's
+own record, per <<level1-sequences>>.
+
+*The Level-1 principle that a Run in flight is never changed from Level 1
+(AP8) is not crossed.* Withholding a dispatch at a boundary is not changing a
+Run in flight. A hold never changes the Commission, the task, the scope or
+authority, the prompt, the permitted routes, the Finding authority, the Hop
+ceiling, the evidence binding or the pinned profile; it never reaches a
+provider process, a running Hop or an in-flight evidence command; and it is
+observed only where no Hop exists. Every field of the Run record except
+`status`, `stop_reason` and `human_question` is byte-for-byte what it was
+before the stop (asserted directly by the tests, not left to review). The
+request itself lives in the Run's own state directory, outside the repository
+and outside every boundary grant; under `boundary: direct` the agent's
+confinement is the provider's own sandbox rather than a kernel boundary, so
+"the agent cannot write it" rests on that sandbox -- the same stated limit as
+for other Coordinator-owned state -- and a forged request could only withhold a
+dispatch, never authorize one. This chapter states the boundary; the principle's
+own wording is the maintainer's and is unchanged here.
+
+A Run that is held and will never be continued is left stopped, and its work is
+salvaged like any other stopped Run (<<level1-stops>>). No separate disposal
+path exists.
 
 [[level1-sequences]]
 == Several Commissions in sequence

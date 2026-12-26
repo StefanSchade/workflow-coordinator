@@ -2,7 +2,11 @@
 
 ``build_report`` interprets nothing the engine did not persist: every field
 it reports is read from ``wfc.audit/1`` (see ``frontdoor.audit``) by name.
-It never claims a Run was pushed, merged or otherwise acted on beyond what
+The one addition is the operator's own reason for a dispatch hold
+(FTR-WFC-CONTROLLED-PAUSE-BETWEEN-HOPS, P2): free text the sanitized audit
+deliberately does not carry, shown only when the caller hands in the archived
+raw hold record it was read from, and only if that record is the one the audit
+describes. It never claims a Run was pushed, merged or otherwise acted on beyond what
 the audit's own facts record, and it never reports an unknown or stopped
 status as success.
 """
@@ -16,11 +20,20 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, Mapping
 
-from .audit import AuditError, ProjectionError, project_audit
+from .audit import AuditError, ProjectionError, project_audit, read_archived_dispatch_hold
 from .config import consumer_config_from_yaml, resolve_evidence
 from ..commissioning import CommissionError, _path
+from ..dispatch_hold import (
+    HOLD_REASON_PROVENANCE,
+    REFUSAL_FOREIGN,
+    REFUSAL_MALFORMED,
+    REFUSAL_UNREADABLE,
+    DispatchHold,
+    HoldRefusal,
+    hold_timestamp_error,
+)
 from ..git_facts import GitPreflightError, repository_identity
-from ..reducer import MECHANICAL_PREEMPTION_PREFIX
+from ..reducer import DISPATCH_HOLD_STOP_REASON, MECHANICAL_PREEMPTION_PREFIX
 
 DEFAULT_CONFIG_PATH = ".wfc/config.yaml"
 
@@ -86,6 +99,18 @@ _HOP_COMPLETION_NEXT_ACTION = (
     "the last attempt, then `wfc resume`, which completes this same Hop exactly once "
     "-- with no further agent invocation, commit or charged Hop -- or refuses with a "
     "named reason"
+)
+
+# P2 of FTR-WFC-CONTROLLED-PAUSE-BETWEEN-HOPS: a Run the engine stopped at a
+# dispatch hold (`stop_reason: dispatch_hold_requested`). Nothing went wrong, so
+# neither "answer the open question" (the question is only how to withdraw the
+# hold) nor a failure line is true; the one path is the two explicit acts, and
+# `wfc resume` itself refuses by name while the request is still recorded.
+_HOLD_NEXT_ACTION = (
+    "nothing went wrong: an operator asked that no further Hop be dispatched, and the "
+    "engine stopped here with no Hop charged for it; withdraw the request with "
+    "`wfc hold --release`, then run `wfc resume` (`wfc resume --preview` first, if "
+    "unsure), which continues this same Run or refuses with a named reason"
 )
 
 # Fixed table: the one line naming the next human choice, keyed by the
@@ -186,6 +211,58 @@ def _proposed_findings_entries(recorded: Any) -> list[dict]:
     return entries
 
 
+_HOLD_REFUSALS = frozenset({REFUSAL_UNREADABLE, REFUSAL_MALFORMED, REFUSAL_FOREIGN})
+_HOLD_REASON_NOT_IN_AUDIT = (
+    "not carried by the audit (operator-supplied text; give `wfc report` the archived "
+    "Attempt directory, or an audit.json beside its manifest.json, to read it)"
+)
+
+
+def _dispatch_hold_report(
+    entry: Any, run: Mapping[str, Any], hold_record: DispatchHold | HoldRefusal | None,
+) -> dict | None:
+    """P2: the audit's hold entry, plus the operator's reason when it can be read.
+
+    Default-deny: only the audit's closed vocabulary is carried over (an
+    unrecognized state, refusal name or instant becomes ``None``). The reason
+    is shown only for a readable raw record that is *the* record the audit
+    describes -- the same Run and the same requested instant -- so a stray
+    sibling file can never put another hold's text beside this Run's.
+    """
+
+    if not isinstance(entry, Mapping) or entry.get("state") not in ("held", "refused"):
+        return None
+    state = entry["state"]
+    requested_at = entry.get("requested_at")
+    if not isinstance(requested_at, str) or hold_timestamp_error(requested_at) is not None:
+        requested_at = None
+    boundary = entry.get("observed_before_hop")
+    if not isinstance(boundary, int) or isinstance(boundary, bool):
+        boundary = None
+    refusal = entry.get("refusal") if entry.get("refusal") in _HOLD_REFUSALS else None
+    reason = None
+    if (
+        state == "held"
+        and isinstance(hold_record, DispatchHold)
+        and hold_record.run_id == run.get("run_id")
+        and hold_record.requested_at == requested_at
+    ):
+        reason = hold_record.reason
+    marker = HOLD_REASON_PROVENANCE if entry.get("reason_class") == HOLD_REASON_PROVENANCE else None
+    return {
+        "state": state,
+        "refusal": refusal if state == "refused" else None,
+        "requested_at": requested_at,
+        "observed_before_hop": boundary,
+        "reason_class": marker,
+        "reason": reason,
+        "reason_source": (
+            None if state != "held"
+            else "archived hold record" if reason is not None else "not carried by the audit"
+        ),
+    }
+
+
 def one_line(text: str, limit: int = 240) -> str:
     """Agent-authored text on one terminal line: no control character survives."""
 
@@ -193,8 +270,17 @@ def one_line(text: str, limit: int = 240) -> str:
     return flat if len(flat) <= limit else flat[: limit - 3] + "..."
 
 
-def build_report(audit: Mapping[str, Any], *, archive_ref: str | None = None) -> dict:
-    """Project ``wfc.report/1`` from an already-built ``wfc.audit/1`` mapping."""
+def build_report(
+    audit: Mapping[str, Any], *, archive_ref: str | None = None,
+    hold_record: DispatchHold | HoldRefusal | None = None,
+) -> dict:
+    """Project ``wfc.report/1`` from an already-built ``wfc.audit/1`` mapping.
+
+    ``hold_record`` is the archived raw dispatch-hold record
+    (``audit.read_archived_dispatch_hold``), handed in only by a caller that
+    can read the archive; it is what lets the report name the operator's
+    reason, which the audit does not carry. Without it the report says so.
+    """
 
     run = audit.get("run") or {}
     governance = audit.get("governance")
@@ -296,7 +382,13 @@ def build_report(audit: Mapping[str, Any], *, archive_ref: str | None = None) ->
 
     next_action = None
     if not success:
-        if no_question and mechanical_stop:
+        if status == "awaiting_human" and stop_reason == DISPATCH_HOLD_STOP_REASON:
+            # P2: the fourth recovery class. Checked first because the hold
+            # stop carries its own question (how to withdraw it), so the
+            # question-less branches below do not apply, and the generic
+            # "answer the open question" line would not name `wfc hold`.
+            next_action = _HOLD_NEXT_ACTION
+        elif no_question and mechanical_stop:
             # No open human question is recorded, and the stop is a
             # recoverable mechanical one: "answer the open question" would
             # name a path that does not exist (the exact incident this
@@ -357,6 +449,11 @@ def build_report(audit: Mapping[str, Any], *, archive_ref: str | None = None) ->
         "not_done": not_done,
         "usage": usage_report,
     }
+    hold = _dispatch_hold_report(audit.get("dispatch_hold"), run, hold_record)
+    if hold is not None:
+        # P2: present only for a Run archived while a hold record existed, so
+        # every other report keeps its exact keys.
+        report["dispatch_hold"] = hold
     if proposed:
         # QW3 (C2): present only when the stopped Run recorded a proposal, so
         # every other report keeps its exact keys.
@@ -420,6 +517,35 @@ def _render_usage_metrics(metrics: Mapping[str, Any]) -> str:
     return " ".join(parts) if parts else "none reported"
 
 
+def _render_dispatch_hold(hold: Mapping[str, Any] | None) -> list[str]:
+    """P2: the hold, when it was observed and the operator's reason, as report lines."""
+
+    if not hold:
+        return []
+    requested = f"  requested {hold['requested_at']}" if hold.get("requested_at") else ""
+    boundary = hold.get("observed_before_hop")
+    if hold.get("state") == "refused":
+        name = hold.get("refusal")
+        detail = HoldRefusal(name).detail if name in _HOLD_REFUSALS else "the hold record was not followed"
+        lines = [f"hold        refused ({name or 'unnamed'}): {detail}"]
+    elif boundary is not None:
+        lines = [
+            f"hold        held{requested}  observed at the boundary before Hop {boundary}; "
+            "nothing was dispatched and no Hop was charged"
+        ]
+    else:
+        lines = [f"hold        recorded{requested}  not yet observed by the engine"]
+    if hold.get("state") == "held":
+        if hold.get("reason") is not None:
+            lines.append(
+                f"hold reason {one_line(hold['reason'], 500)}  "
+                "(operator-supplied text, never an authority)"
+            )
+        else:
+            lines.append(f"hold reason {_HOLD_REASON_NOT_IN_AUDIT}")
+    return lines
+
+
 def render_report_text(report: Mapping[str, Any]) -> str:
     lines = [f"WFC RUN  {report.get('attempt_id') or ''}", ""]
 
@@ -441,6 +567,8 @@ def render_report_text(report: Mapping[str, Any]) -> str:
             f"{extension.get('granted_at')}  "
             f"authority sha256:{extension.get('authority_sha256')}"
         )
+
+    lines.extend(_render_dispatch_hold(report.get("dispatch_hold")))
 
     if report.get("commits"):
         lines.append("commits     " + "  ".join(report["commits"]))
@@ -539,6 +667,18 @@ def _load_audit_source(path: Path) -> dict:
     if not isinstance(data, dict):
         raise ReportError(f"{path} does not contain a JSON object")
     return data
+
+
+def _archived_hold_record(source: Path) -> DispatchHold | HoldRefusal | None:
+    """The raw hold record archived beside ``source``, if one can be read.
+
+    ``source`` is an Attempt directory or an ``audit.json``, whose own
+    ``manifest.json`` sits in the same directory; with neither (a bare
+    ``audit.json``, or raw files that were not retained) there is nothing to
+    read and the report says the reason is not carried by the audit.
+    """
+
+    return read_archived_dispatch_hold(source if source.is_dir() else source.parent)
 
 
 def resolve_attempt_from_repository(repository: str, config_relpath: str) -> Path:
@@ -640,7 +780,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         source = _resolve_source(args)
         audit = _load_audit_source(source)
-        report = build_report(audit)
+        report = build_report(audit, hold_record=_archived_hold_record(source))
     except ProjectionError as error:
         print(f"wfc report: {error}", file=sys.stderr)
         return 3
