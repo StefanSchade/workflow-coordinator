@@ -3488,3 +3488,505 @@ def test_the_operator_summary_names_the_withdraw_and_resume_path_for_a_hold_stop
     assert "wfc hold --release" in text and "wfc resume" in text
     other = replace(held, stop_reason="second_fixture_stop")
     assert "wfc hold" not in operator._next_explicit_action(other)
+
+
+# --------------------------------------------------------------------------
+# FTR-WFC-DETERMINISTIC-PACING, slice C1: the pacing interval at the one
+# dispatch boundary of the serial loop. Engine level, with an injected adapter
+# and an injected clock: nothing here blocks, so no test of the slice calls the
+# sleep (the clock's ``wait`` only advances a number). Each Hop's duration is
+# whatever the adapter advances the clock by.
+# --------------------------------------------------------------------------
+
+import math  # noqa: E402
+from datetime import datetime, timedelta, timezone  # noqa: E402
+
+from workflow_coordinator import pacing as P  # noqa: E402
+from workflow_coordinator.model import RouteEffect  # noqa: E402
+from workflow_coordinator.operator import PacingClock  # noqa: E402
+from workflow_coordinator.serialization import pacing_record_from_json  # noqa: E402
+
+PACING_T0 = datetime(2026, 12, 26, 10, 0, 0, tzinfo=timezone.utc)
+PACING_MONO0 = 5_000.0
+
+
+class _FakePacingClock:
+    """Monotonic and UTC time that only move when told to; ``wait`` moves both."""
+
+    def __init__(self, *, monotonic: float = PACING_MONO0, utc: datetime = PACING_T0, on_wait=None):
+        self.mono = monotonic
+        self.utc = utc
+        self.waits: list[float] = []
+        self.on_wait = on_wait
+
+    def advance(self, seconds: float) -> None:
+        self.mono += seconds
+        self.utc += timedelta(seconds=seconds)
+
+    def wait(self, seconds: float) -> None:
+        self.waits.append(seconds)
+        if self.on_wait is not None:
+            self.on_wait(seconds)
+        self.advance(seconds)
+
+    def clock(self) -> PacingClock:
+        return PacingClock(monotonic=lambda: self.mono, utc_now=lambda: self.utc, wait=self.wait)
+
+
+class _ExplodingPacingClock:
+    """What an unpaced Run must never touch."""
+
+    def _refuse(self, *_args):
+        raise AssertionError("an unpaced Run consulted the pacing clock")
+
+    def clock(self) -> PacingClock:
+        return PacingClock(monotonic=self._refuse, utc_now=self._refuse, wait=self._refuse)
+
+
+class _TimedTwoHopAdapter(_TwoHopAdapter):
+    """Records when each dispatch began and lets each Hop take a chosen time."""
+
+    def __init__(self, repository: Path, clock: _FakePacingClock, durations):
+        super().__init__(repository)
+        self.clock = clock
+        self.durations = list(durations)
+        self.starts: list[tuple[float, datetime]] = []
+
+    def execute(self, request):
+        self.starts.append((self.clock.mono, self.clock.utc))
+        outcome = super().execute(request)
+        step = self.durations[len(self.starts) - 1]
+        if callable(step):
+            step(self.clock)
+        else:
+            self.clock.advance(step)
+        return outcome
+
+
+class _EngineKilled(Exception):
+    """Stands for the engine process being killed in the middle of a wait."""
+
+
+def _paced_engine(
+    repository: Path, tmp_path: Path, adapter, clock: _FakePacingClock, *, interval,
+    progress=None, before_run=None, pacing_clock=None,
+):
+    workflow, run, state, association, components = _two_hop_serial_fixture(
+        repository, tmp_path, adapter,
+    )
+    run_root = checkout_state_root(state, association)
+    if before_run is not None:
+        before_run(run_root, run)
+
+    def go(start_run=None, *, clock_override=None):
+        return run_serial_hops(
+            run if start_run is None else start_run, workflow, repository, components,
+            state_root=state, association=association,
+            agent_operating_contract=load_agent_operating_contract(), task_payload="task",
+            governing={}, timeout_seconds=1, personas=TWO_ROLE_PERSONAS, executable="local",
+            adapter=adapter, progress=None if progress is None else progress(run_root, run),
+            min_dispatch_interval_seconds=interval,
+            pacing_clock=(
+                (pacing_clock or clock.clock()) if clock_override is None else clock_override
+            ),
+        )
+
+    return SimpleNamespace(go=go, run_root=run_root, run=run, adapter=adapter, clock=clock)
+
+
+def _pacing_record(run_root: Path) -> P.PacingRecord:
+    return pacing_record_from_json((run_root / P.PACING_FILENAME).read_text(encoding="utf-8"))
+
+
+def _paced_two_hops(repository, tmp_path, durations, *, interval=120.0, **options):
+    clock = _FakePacingClock(on_wait=options.pop("on_wait", None))
+    adapter = _TimedTwoHopAdapter(repository, clock, durations)
+    engine = _paced_engine(repository, tmp_path, adapter, clock, interval=interval, **options)
+    final, _ = engine.go()
+    return final, engine
+
+
+def test_the_second_dispatch_begins_no_earlier_than_the_interval_after_the_first_began(
+    repository: Path, tmp_path: Path,
+):
+    """AC-C1-2: measured from dispatch start to dispatch start, so the 30 s the
+    first Hop took (its provider call, commit and gates) count toward the 120 s
+    and only the remaining 90 s are waited."""
+
+    final, engine = _paced_two_hops(repository, tmp_path, [30, 10])
+
+    assert final.hop_used == 2 and len(engine.adapter.requests) == 2
+    assert engine.clock.waits == [90.0]
+    (first_mono, first_utc), (second_mono, second_utc) = engine.adapter.starts
+    assert second_mono - first_mono == 120.0
+    assert second_utc - first_utc == timedelta(seconds=120)
+    record = _pacing_record(engine.run_root)
+    assert (record.state, record.decision, record.basis) == (
+        P.STATE_DISPATCHED, P.DECISION_WAIT, P.BASIS_MONOTONIC,
+    )
+    assert (record.residual_seconds, record.elapsed_seconds, record.interval_seconds) == (90.0, 30.0, 120.0)
+    assert record.dispatch_number == 2 and record.run_id == final.run_id
+    assert record.last_dispatch_at == P.format_instant(second_utc)
+    assert record.decided_at == P.format_instant(first_utc + timedelta(seconds=30))
+
+
+def test_a_hop_that_already_took_longer_than_the_interval_causes_no_wait(
+    repository: Path, tmp_path: Path,
+):
+    """AC-C1-3: nothing is added to a Hop that already paid for the interval."""
+
+    final, engine = _paced_two_hops(repository, tmp_path, [200, 5])
+
+    assert final.hop_used == 2 and engine.clock.waits == []
+    record = _pacing_record(engine.run_root)
+    assert (record.decision, record.residual_seconds, record.elapsed_seconds) == (
+        P.DECISION_ELAPSED, 0.0, 200.0,
+    )
+
+
+def test_the_first_dispatch_of_a_run_is_not_paced_and_is_recorded_when_it_begins(
+    repository: Path, tmp_path: Path,
+):
+    seen: list[tuple[P.PacingRecord, tuple[float, datetime]]] = []
+
+    def progress(run_root, _run):
+        def observe(observed, *_rest):
+            if observed.hop_used == 1:
+                seen.append((_pacing_record(run_root), engine_holder[0].adapter.starts[0]))
+        return observe
+
+    engine_holder: list = []
+    clock = _FakePacingClock()
+    adapter = _TimedTwoHopAdapter(repository, clock, [30, 10])
+    engine = _paced_engine(repository, tmp_path, adapter, clock, interval=120.0, progress=progress)
+    engine_holder.append(engine)
+    engine.go()
+
+    [(record, (_, start_utc))] = seen
+    assert (record.decision, record.residual_seconds, record.basis) == (P.DECISION_NO_PREVIOUS, 0.0, None)
+    assert (record.state, record.dispatch_number) == (P.STATE_DISPATCHED, 1)
+    assert record.last_dispatch_at == P.format_instant(start_utc)
+
+
+def test_the_record_is_written_before_the_wait_begins_and_the_run_stays_ready_across_it(
+    repository: Path, tmp_path: Path,
+):
+    """AC-C1-5 and AC-C1-9: at the moment the wait starts, ``pacing.json`` is
+    already on disk and names the previous dispatch and the residual; the Run
+    record is the READY one Hop 1 left, and no new Hop, marker or channel
+    exists."""
+
+    observed: dict[str, object] = {}
+    holder: list = []
+
+    def on_wait(seconds):
+        run_root = holder[0].run_root
+        observed["seconds"] = seconds
+        observed["record"] = _pacing_record(run_root)
+        observed["run"] = load_run(run_root / "run.json")
+        observed["marker"] = (run_root / "dispatch.json").exists()
+        observed["requests"] = len(holder[0].adapter.requests)
+        channel = run_root / "provider-channel"
+        observed["channels"] = (
+            {path.name for path in channel.iterdir()} if channel.is_dir() else set()
+        )
+
+    clock = _FakePacingClock(on_wait=on_wait)
+    adapter = _TimedTwoHopAdapter(repository, clock, [30, 10])
+    engine = _paced_engine(repository, tmp_path, adapter, clock, interval=120.0)
+    holder.append(engine)
+    engine.go()
+
+    record = observed["record"]
+    assert observed["seconds"] == 90.0
+    assert (record.state, record.decision, record.residual_seconds) == (P.STATE_WAITING, P.DECISION_WAIT, 90.0)
+    assert record.last_dispatch_at == P.format_instant(adapter.starts[0][1]), "still the previous dispatch"
+    assert record.dispatch_number == 2
+    run_during = observed["run"]
+    assert run_during.status is RunStatus.READY and run_during.hop_used == 1
+    assert observed["marker"] is False and observed["requests"] == 1
+    assert observed["channels"] <= {adapter.requests[0].invocation.invocation_id}, (
+        "no invocation identity or channel was created for the Hop being waited for"
+    )
+
+
+def test_an_engine_killed_during_a_wait_leaves_a_diagnosable_record_and_a_ready_run(
+    repository: Path, tmp_path: Path,
+):
+    """AC-C1-5: nothing but the record says what the engine was waiting for."""
+
+    def killed(_seconds):
+        raise _EngineKilled
+
+    clock = _FakePacingClock(on_wait=killed)
+    adapter = _TimedTwoHopAdapter(repository, clock, [30, 10])
+    engine = _paced_engine(repository, tmp_path, adapter, clock, interval=120.0)
+    with pytest.raises(_EngineKilled):
+        engine.go()
+
+    record = _pacing_record(engine.run_root)
+    assert (record.state, record.decision, record.residual_seconds) == (P.STATE_WAITING, P.DECISION_WAIT, 90.0)
+    assert record.last_dispatch_at == P.format_instant(adapter.starts[0][1])
+    persisted = load_run(engine.run_root / "run.json")
+    assert persisted.status is RunStatus.READY and persisted.hop_used == 1
+    assert len(adapter.requests) == 1 and not (engine.run_root / "dispatch.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("step", "reason"),
+    [
+        (lambda clock: clock.advance(-500.0), P.FAIL_OPEN_NEGATIVE),
+        (lambda clock: clock.advance(P.ABSURD_DIFFERENCE_SECONDS + 1.0), P.FAIL_OPEN_ABSURD),
+    ],
+    ids=["negative", "absurd"],
+)
+def test_a_broken_clock_records_a_fail_open_event_and_dispatches_immediately(
+    repository: Path, tmp_path: Path, step, reason,
+):
+    """AC-C1-4, DP-6, decision D5(a)."""
+
+    final, engine = _paced_two_hops(repository, tmp_path, [step, 10])
+
+    assert final.hop_used == 2 and len(engine.adapter.requests) == 2
+    assert engine.clock.waits == []
+    record = _pacing_record(engine.run_root)
+    assert (record.decision, record.fail_open_reason, record.residual_seconds) == (
+        P.DECISION_FAIL_OPEN, reason, 0.0,
+    )
+    assert record.dispatch_number == 2
+
+
+def test_a_run_without_an_interval_reads_no_clock_writes_no_record_and_waits_nowhere(
+    repository: Path, tmp_path: Path,
+):
+    """AC-C1-1: the guard of the guards. The clock handed to the engine would
+    fail the test if it were consulted at all."""
+
+    clock = _FakePacingClock()
+    adapter = _TimedTwoHopAdapter(repository, clock, [30, 10])
+    engine = _paced_engine(
+        repository, tmp_path, adapter, clock, interval=None,
+        pacing_clock=_ExplodingPacingClock().clock(),
+    )
+    final, _ = engine.go()
+
+    assert final.hop_used == 2 and len(adapter.requests) == 2
+    files = sorted(
+        str(path.relative_to(engine.run_root)) for path in engine.run_root.rglob("*") if path.is_file()
+    )
+    assert not (engine.run_root / P.PACING_FILENAME).exists()
+    assert not any("pacing" in name for name in files), files
+    for name in ("run.json", "checkpoint.json"):
+        assert "pacing" not in (engine.run_root / name).read_text(encoding="utf-8")
+    run_text = (engine.run_root / "run.json").read_text(encoding="utf-8")
+    assert run_to_json(load_run(engine.run_root / "run.json")) == run_text
+    assert inspect_default("min_dispatch_interval_seconds") is None
+
+
+def inspect_default(name: str):
+    import inspect
+
+    return inspect.signature(run_serial_hops).parameters[name].default
+
+
+def test_pacing_adds_nothing_to_the_run_record_a_paced_run_is_a_normal_run(
+    repository: Path, tmp_path: Path,
+):
+    final, engine = _paced_two_hops(repository, tmp_path, [30, 10])
+
+    run_text = (engine.run_root / "run.json").read_text(encoding="utf-8")
+    assert run_to_json(load_run(engine.run_root / "run.json")) == run_text
+    assert "pacing" not in run_text and "interval" not in run_text
+    assert final.status is not RunStatus.RUNNING and final.hop_used == 2
+
+
+def test_no_new_run_status_and_no_new_route_effect_exist_for_a_wait():
+    """AC-C1-9 and DP-4: a wait is not a state."""
+
+    assert {status.value for status in RunStatus} == {
+        "ready", "running", "awaiting_supervisor", "awaiting_human", "awaiting_human_budget",
+        "suspended", "reconcile_required", "completed", "stopped",
+    }
+    assert {effect.value for effect in RouteEffect} == {
+        "goto", "complete", "await_human", "suspend_for_prerequisite", "stop",
+    }
+
+
+def test_a_hold_is_observed_before_any_wait_so_a_held_run_never_waits_for_an_interval(
+    repository: Path, tmp_path: Path, monkeypatch,
+):
+    """Boundary order: the hold outranks the pacing wait."""
+
+    factory, seen = _hold_after_first_hop(monkeypatch, _place_valid_hold)
+    clock = _FakePacingClock()
+    adapter = _TimedTwoHopAdapter(repository, clock, [30, 10])
+    engine = _paced_engine(repository, tmp_path, adapter, clock, interval=120.0, progress=factory)
+    final, _ = engine.go()
+
+    assert final.stop_reason == DISPATCH_HOLD_STOP_REASON and final.hop_used == 1
+    assert clock.waits == [] and len(adapter.requests) == 1
+    record = _pacing_record(engine.run_root)
+    assert (record.decision, record.dispatch_number) == (P.DECISION_NO_PREVIOUS, 1), (
+        "the held boundary did not touch the record"
+    )
+
+
+def test_a_relaunched_engine_paces_from_the_recorded_utc_instant_of_the_earlier_one(
+    repository: Path, tmp_path: Path, monkeypatch,
+):
+    """The across-restart branch of the clock rule, against the record a first
+    engine really wrote: a second ``run_serial_hops`` has no monotonic reading
+    of the first dispatch (its monotonic origin is unrelated), so only the
+    recorded UTC instant can pace it. This is not a real process restart; the
+    live qualification of that branch stays open."""
+
+    factory, _ = _hold_after_first_hop(monkeypatch, _place_valid_hold)
+    clock = _FakePacingClock()
+    adapter = _TimedTwoHopAdapter(repository, clock, [30, 10])
+    engine = _paced_engine(repository, tmp_path, adapter, clock, interval=120.0, progress=factory)
+    held, _ = engine.go()
+    first_start = adapter.starts[0][1]
+    assert held.hop_used == 1 and held.stop_reason == DISPATCH_HOLD_STOP_REASON
+
+    # The operator withdraws the hold and the Run is continued by a new engine.
+    (engine.run_root / DISPATCH_HOLD_FILENAME).unlink()
+    resumed = replace(held, status=RunStatus.READY, stop_reason=None, human_question=None)
+    later = _FakePacingClock(monotonic=7.0, utc=first_start + timedelta(seconds=40))
+    adapter.clock = later
+    final, _ = engine.go(resumed, clock_override=later.clock())
+
+    assert final.hop_used == 2 and len(adapter.requests) == 2
+    assert later.waits == [80.0]
+    record = _pacing_record(engine.run_root)
+    assert (record.basis, record.decision, record.residual_seconds) == (P.BASIS_UTC, P.DECISION_WAIT, 80.0)
+    assert record.dispatch_number == 2
+
+
+def test_an_instant_recorded_by_an_earlier_process_paces_this_processs_first_dispatch(
+    repository: Path, tmp_path: Path,
+):
+    def earlier_process_wrote(run_root: Path, run) -> None:
+        record = P.pacing_record_for(
+            P.NO_PREVIOUS, run_id=run.run_id, interval=120.0, state=P.STATE_DISPATCHED,
+            dispatch_number=1, decided_at=PACING_T0, last_dispatch_at=PACING_T0 - timedelta(seconds=30),
+        )
+        (run_root / P.PACING_FILENAME).write_text(P.pacing_record_to_json(record), encoding="utf-8")
+
+    final, engine = _paced_two_hops(repository, tmp_path, [200, 5], before_run=earlier_process_wrote)
+
+    assert engine.clock.waits[0] == 90.0
+    assert final.hop_used == 2
+
+
+def _write_pacing_text(content: str):
+    def writer(run_root: Path, _run) -> None:
+        (run_root / P.PACING_FILENAME).write_text(content, encoding="utf-8")
+    return writer
+
+
+def _write_foreign_pacing(run_root: Path, _run) -> None:
+    record = P.pacing_record_for(
+        P.NO_PREVIOUS, run_id="RUN-another-run", interval=120.0, state=P.STATE_DISPATCHED,
+        dispatch_number=1, decided_at=PACING_T0, last_dispatch_at=PACING_T0,
+    )
+    (run_root / P.PACING_FILENAME).write_text(P.pacing_record_to_json(record), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "writer",
+    [
+        _write_pacing_text("{"),
+        _write_pacing_text(""),
+        _write_pacing_text('{"schema_version":1}'),
+        _write_foreign_pacing,
+    ],
+    ids=["truncated", "empty", "not-a-record", "foreign-run"],
+)
+def test_a_pacing_record_that_cannot_be_used_fails_open_and_says_so(
+    repository: Path, tmp_path: Path, writer,
+):
+    """An unreadable record costs at most one unspaced dispatch -- today's
+    behaviour -- and the record that replaces it names the reason."""
+
+    seen: list[P.PacingRecord] = []
+
+    def progress(run_root, _run):
+        def observe(observed, *_rest):
+            if observed.hop_used == 1:
+                seen.append(_pacing_record(run_root))
+        return observe
+
+    final, engine = _paced_two_hops(
+        repository, tmp_path, [30, 10], before_run=writer, progress=progress,
+    )
+
+    assert final.hop_used == 2 and engine.clock.waits == [90.0]
+    [first] = seen
+    assert (first.decision, first.fail_open_reason, first.residual_seconds) == (
+        P.DECISION_FAIL_OPEN, P.FAIL_OPEN_UNUSABLE_RECORD, 0.0,
+    )
+    assert first.run_id == final.run_id and "RUN-another-run" not in first.run_id
+
+
+def test_a_directory_at_the_record_location_stops_the_engine_before_it_dispatches_anything(
+    repository: Path, tmp_path: Path,
+):
+    """The record cannot be written, so the engine raises at the boundary --
+    before an invocation identity exists -- rather than pacing without it."""
+
+    clock = _FakePacingClock()
+    adapter = _TimedTwoHopAdapter(repository, clock, [30, 10])
+    engine = _paced_engine(
+        repository, tmp_path, adapter, clock, interval=120.0,
+        before_run=lambda run_root, _run: (run_root / P.PACING_FILENAME).mkdir(),
+    )
+    with pytest.raises(OSError):
+        engine.go()
+
+    assert adapter.requests == [] and clock.waits == []
+    assert not (engine.run_root / "dispatch.json").exists()
+
+
+@pytest.mark.parametrize("bad", [0, -1, -0.5, math.nan, math.inf, 3600.5, 7200])
+def test_an_inadmissible_interval_is_refused_by_name_before_anything_is_created_or_charged(
+    repository: Path, tmp_path: Path, bad,
+):
+    """AC-C1-6 at the engine's own entry."""
+
+    clock = _FakePacingClock()
+    adapter = _TimedTwoHopAdapter(repository, clock, [30, 10])
+    engine = _paced_engine(repository, tmp_path, adapter, clock, interval=bad)
+    with pytest.raises(OperatorPreflightError, match="pacing_interval_"):
+        engine.go()
+
+    assert adapter.requests == [] and clock.waits == []
+    assert not (engine.run_root / P.PACING_FILENAME).exists()
+    assert not (engine.run_root / "dispatch.json").exists()
+    assert not (engine.run_root / "provider-channel").exists()
+    assert not (engine.run_root / "run.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("value", "name"),
+    [("3601", "pacing_interval_above_cap"), ("0", "pacing_interval_not_positive"),
+     ("-3", "pacing_interval_not_positive"), ("nan", "pacing_interval_not_finite"),
+     ("inf", "pacing_interval_not_finite")],
+)
+def test_the_engine_command_refuses_an_inadmissible_interval_before_a_state_root_exists(
+    repository: Path, tmp_path: Path, capsys, value, name,
+):
+    state = tmp_path / "paced-state"
+    marker = tmp_path / "provider-ran"
+    provider = fake(tmp_path, f"import pathlib\npathlib.Path({str(marker)!r}).write_text('ran')\n")
+    command = args(repository, state, str(provider)) + ["--min-dispatch-interval-seconds", value]
+
+    assert main(command) == 2
+    assert f"OPERATOR ERROR: {name}: " in capsys.readouterr().err
+    assert not state.exists() and not marker.exists()
+
+
+def test_the_engine_command_parses_the_interval_beside_the_hop_timeout(repository: Path, tmp_path: Path):
+    command = args(repository, tmp_path / "state", "codex")
+    assert operator._parse_args(command).min_dispatch_interval_seconds is None
+    parsed = operator._parse_args(command + ["--min-dispatch-interval-seconds", "120"])
+    assert parsed.min_dispatch_interval_seconds == 120.0 and parsed.timeout_seconds == 2.0

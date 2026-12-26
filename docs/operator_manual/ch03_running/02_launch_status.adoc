@@ -4,7 +4,7 @@ ifndef::assembled[]
 
 Maturity::  stable
 Authority:: informative
-Updated::   2026-11-27
+Updated::   2026-12-26
 Owns::      Current product Front Door launch/status mechanics (`wfc run`/`resume`/`status`) and interpretation of terminal states; governing inputs, code and the normative preparation contract retain authority.
 endif::[]
 
@@ -188,6 +188,88 @@ reason is not carried by the audit. The consolidated report printed after
 `wfc run` is built from the audit alone, so it names the hold's state, instant
 and boundary but never the reason; run `wfc report` on the archived Attempt to
 read it.
+
+[[pacing]]
+== PACING
+
+[source,shell]
+----
+wfc run --request path/to/request.yaml --min-dispatch-interval-seconds 120 --yes
+----
+
+`wfc run --min-dispatch-interval-seconds N` states a minimum time from the
+start of one Hop's dispatch to the start of the next dispatch of the same Run.
+Precedence: the flag, then the optional `min_dispatch_interval_seconds` key in
+`.wfc/config.yaml`, then no pacing; with neither, no `pacing.json` is written,
+the engine does not wait and the Run behaves as it did before the capability
+existed (a test pins this for the engine loop). The resolved
+value is fixed at authorization and recorded for the Run, and `wfc resume`, a
+recovery and a budget extension hand the engine that same recorded value
+instead of resolving it again. Like the per-Hop timeout above, it is not part
+of the execution envelope or its digest, so two launches of one Commission that
+differ only in their interval authorize the same envelope.
+
+*A cadence, not a budget.* The interval bounds how soon the next provider call
+may begin. It does not cap the number of Hops, the time or the cost of a Run,
+does not grant authority and does not itself charge a Hop, and it is not a
+response to a provider limit: the decision's four parameters are the interval,
+the recorded previous dispatch and one clock reading, so no provider output,
+token figure or limit classification can reach it. Use `wfc hold` for a pause of
+an operator's choosing and for a wait longer than an hour. The committed
+records state no interval that spares a Run a provider limit; the number is an
+operating choice (see
+link:{operator-docs}/../backlog/FTR-WFC-DETERMINISTIC-PACING.adoc#open[the pacing
+record's open questions]).
+
+*What is measured.* From the start of one dispatch to the start of the next, so
+the previous Hop's provider call, its trusted commit and its evidence commands
+lie inside the interval. A Hop that already took at least the interval is
+followed by no wait, and the wait adds nothing to a gate. A Hop that
+took 30 seconds under a 120-second interval is followed by a wait of the
+remaining 90.
+
+*Where and how.* The engine decides at one place, the boundary between two Hops:
+after the hold check and before the next invocation identity exists, so a held
+Run does not first wait for an interval it will not use. It takes one clock
+reading and compares it with the recorded start of the previous dispatch:
+within one engine process by `time.monotonic()`, and after a restart (a
+`wfc resume`, a recovery or a budget extension launches a new engine process) by
+the UTC instant recorded in `pacing.json`. When the interval has not elapsed it
+writes `pacing.json` before the wait begins and then waits for the remainder.
+The Run stays `ready` during the wait: there is no new status, the Run record is
+unchanged, and no dispatch marker, Hop or invocation identity exists yet for the
+Hop being waited for.
+Unlike a hold, a wait happens inside the running engine, which keeps running
+(and `wfc run` or `wfc resume` keeps running) until it has dispatched or
+stopped.
+
+*Seeing a wait.* `pacing.json` sits in the Run's own state directory (the
+`CHECKOUT STATE ROOT` the other commands print), beside `run.json`, and is
+archived with the Run when it exists. It is one small closed document: the Run
+id, the interval, the latest decision (`no_previous_dispatch`, `elapsed`,
+`wait` or `fail_open`) with its residual seconds, the clock it was measured
+with, and UTC instants. While the engine is waiting its `state` is `waiting`
+and `last_dispatch_at` is still the previous dispatch; once the wait has ended
+its `state` is `dispatched` and `last_dispatch_at` is the new start. An engine
+killed during a wait therefore leaves `state: waiting` and a `ready` Run. `wfc status`
+reads persisted state only and does not print this record, and neither
+`wfc plan` nor `wfc report` states the interval or the worst-case added time
+yet: those displays are slice C2 of the pacing record, which is not started.
+
+*Refused before anything is created.* The interval must be a finite number of
+seconds above zero and at most 3600. Anything else -- the flag, or a
+configuration key -- is refused by name before the ownership lock is taken, before
+any Commission is committed, before the engine starts and so before any Hop is
+charged:
+`pacing_interval_above_cap`, `pacing_interval_not_positive`,
+`pacing_interval_not_finite` or `pacing_interval_not_a_number`. See the
+link:{operator-docs}/operator_manual/ch07_diagnostics/02_failure_modes.adoc#pacing-refusals[failure-mode
+entry] for these refusals and for the event of a clock that cannot be trusted.
+
+*What is and is not verified.* The decision is covered by unit tests with an
+injected clock, including the branch that reads the recorded UTC instant after
+a restart; no test starts a second real engine process, so a live qualification
+of that branch is open.
 
 [[status]]
 == STATUS

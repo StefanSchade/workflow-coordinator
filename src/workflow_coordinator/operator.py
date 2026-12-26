@@ -91,8 +91,23 @@ from .model import (
 from .dispatch_hold import (
     DISPATCH_HOLD_FILENAME, dispatch_hold_projection, hold_withholds_dispatch,
 )
+from .pacing import (
+    DECISION_WAIT,
+    PACING_FILENAME,
+    PACING_RECORD_MAX_BYTES,
+    STATE_DISPATCHED,
+    STATE_WAITING,
+    UNUSABLE_RECORD,
+    PacingRecord,
+    dispatch_residual_seconds,
+    interval_refusal,
+    pacing_record_for,
+    pacing_record_to_json,
+    previous_dispatch_from_record,
+)
 from .persistence import (
     atomic_write_json,
+    atomic_write_text,
     checkpoint_projection,
     load_dispatch_marker,
     observation_to_data,
@@ -119,6 +134,7 @@ from .serialization import (
     execution_attempt_to_data,
     execution_binding_to_data,
     execution_evidence_from_json,
+    pacing_record_from_json,
     usage_record_to_data,
 )
 from .slice4 import (
@@ -2544,6 +2560,13 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--execution-bindings-sha256", help="expected digest of the pinned execution envelope")
     parser.add_argument("--durable-artifact", action="append", default=[])
     parser.add_argument("--timeout-seconds", type=float, default=900.0)
+    parser.add_argument(
+        "--min-dispatch-interval-seconds", type=float, default=None,
+        help=(
+            "pacing: the minimum time from the start of one Hop's dispatch to the start of the "
+            "next, at most 3600 seconds; a cadence, not a budget. Absent: no pacing."
+        ),
+    )
     parser.add_argument("--executable", default="codex")
     parser.add_argument("--successor-continuation", help="validated successor descriptor; it grants no authority")
     parser.add_argument("--successor-continuation-sha256", help="exact descriptor digest printed by explicit preparation")
@@ -2565,6 +2588,13 @@ def _preflight(
     allow_existing_state_root: bool = False,
 ):
     agent_operating_contract = load_agent_operating_contract()
+    # FTR-WFC-DETERMINISTIC-PACING, DP-7: an interval that is not admissible is
+    # refused by name before anything is read, created or charged.
+    pacing_interval = getattr(args, "min_dispatch_interval_seconds", None)
+    if pacing_interval is not None:
+        pacing_problem = interval_refusal(pacing_interval)
+        if pacing_problem is not None:
+            raise OperatorPreflightError(pacing_problem)
     repository = Path(args.repository).resolve()
     if not repository.is_dir():
         raise OperatorPreflightError("repository path is not a directory")
@@ -3304,6 +3334,103 @@ def _diagnostics_artifact_if_present(
         return None
 
 
+@dataclass(frozen=True)
+class PacingClock:
+    """The three clock-side effects pacing needs, so a test can inject them.
+
+    FTR-WFC-DETERMINISTIC-PACING, slice C1. ``monotonic`` is
+    ``time.monotonic``, ``utc_now`` the aware UTC wall clock and ``wait`` the
+    only place the engine ever blocks for pacing. The decision itself
+    (``pacing.dispatch_residual_seconds``) takes the two readings as plain
+    parameters and has no access to this object.
+    """
+
+    monotonic: Callable[[], float]
+    utc_now: Callable[[], datetime]
+    wait: Callable[[float], None]
+
+
+SYSTEM_PACING_CLOCK = PacingClock(
+    monotonic=time.monotonic,
+    utc_now=lambda: datetime.now(timezone.utc),
+    wait=time.sleep,
+)
+
+
+def _read_pacing_record(path: Path, *, run_id: str) -> tuple[PacingRecord | None, bool]:
+    """Read the one ``pacing.json``: ``(record, unusable)``.
+
+    ``(None, False)`` means nothing exists at ``path``. A record that exists
+    but cannot be used as the previous dispatch of this Run -- a directory,
+    unreadable or truncated bytes, another document, or another Run's record
+    -- is ``(None, True)``. The read is bounded and the bytes are not trusted;
+    nothing read is copied anywhere but into the strict parser.
+    """
+
+    if not os.path.lexists(path):
+        return None, False
+    try:
+        with path.open("rb") as handle:
+            raw = handle.read(PACING_RECORD_MAX_BYTES + 1)
+        record = pacing_record_from_json(raw.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, ValidationError, RecursionError):
+        return None, True
+    if record.run_id != run_id:
+        return None, True
+    return record, False
+
+
+def _pace_before_dispatch(
+    *, interval: float, run, run_root: Path, clock: PacingClock,
+    last_dispatch_monotonic: float | None,
+) -> float:
+    """The one place pacing acts: decide, record, wait, record the dispatch start.
+
+    Reads ``pacing.json`` (the one effect), takes one clock reading, applies
+    the pure decision, and -- when it says wait -- writes the record *before*
+    the wait begins (AC-C1-5), so an engine killed during the wait leaves a
+    record that names the previous dispatch and the residual. The Run is not
+    touched: it stays ``READY`` across the wait (DP-4). When the wait is over
+    the record is replaced with this dispatch's start, which the next boundary
+    measures from, and the start's monotonic reading is returned for the same
+    process's next boundary. A ``pacing.json`` that cannot be used fails open
+    (an unspaced dispatch, today's behaviour) and says so in the new record.
+    A record that cannot be written raises, before anything is created or
+    charged.
+    """
+
+    path = run_root / PACING_FILENAME
+    record, unusable = _read_pacing_record(path, run_id=run.run_id)
+    now_monotonic = clock.monotonic()
+    now_utc = clock.utc_now()
+    previous = (
+        None if record is None
+        else previous_dispatch_from_record(record, monotonic=last_dispatch_monotonic)
+    )
+    decision = (
+        UNUSABLE_RECORD if unusable
+        else dispatch_residual_seconds(
+            interval=interval, previous=previous,
+            now_monotonic=now_monotonic, now_utc=now_utc,
+        )
+    )
+    dispatch_number = run.hop_used + 1
+    started_monotonic, started_utc = now_monotonic, now_utc
+    if decision.decision == DECISION_WAIT:
+        atomic_write_text(path, pacing_record_to_json(pacing_record_for(
+            decision, run_id=run.run_id, interval=interval, state=STATE_WAITING,
+            dispatch_number=dispatch_number, decided_at=now_utc,
+            last_dispatch_at=previous.recorded_utc,
+        )))
+        clock.wait(decision.residual_seconds)
+        started_monotonic, started_utc = clock.monotonic(), clock.utc_now()
+    atomic_write_text(path, pacing_record_to_json(pacing_record_for(
+        decision, run_id=run.run_id, interval=interval, state=STATE_DISPATCHED,
+        dispatch_number=dispatch_number, decided_at=now_utc, last_dispatch_at=started_utc,
+    )))
+    return started_monotonic
+
+
 def run_serial_hops(
     run, profile, repository: Path, components: dict[str, PromptComponent], *, state_root: Path,
     association, agent_operating_contract: AgentOperatingContract, task_payload: str,
@@ -3316,12 +3443,24 @@ def run_serial_hops(
     evidence_commands: dict[str, PreparedEvidenceCommand] | None = None,
     progress: Callable[[object, str, object | None, str | None], None] | None = None,
     initial_context_items: tuple[ContextItem, ...] = (),
+    min_dispatch_interval_seconds: float | None = None,
+    pacing_clock: PacingClock = SYSTEM_PACING_CLOCK,
 ):
-    """Run the finite Slice-5B serial loop without reserving a future Hop."""
+    """Run the finite Slice-5B serial loop without reserving a future Hop.
+
+    ``min_dispatch_interval_seconds`` is the pacing interval of
+    FTR-WFC-DETERMINISTIC-PACING (slice C1): absent, the loop is exactly what
+    it was without the capability -- no ``pacing.json``, no clock reading and
+    no wait. ``pacing_clock`` exists so a test injects the clock.
+    """
     if run.hop_limit > COORDINATOR_HARD_MAX_AUTONOMOUS_HOPS:
         raise OperatorPreflightError(
             f"Slice-5B serial driver refuses a Hop limit above {COORDINATOR_HARD_MAX_AUTONOMOUS_HOPS}"
         )
+    if min_dispatch_interval_seconds is not None:
+        interval_problem = interval_refusal(min_dispatch_interval_seconds)
+        if interval_problem is not None:
+            raise OperatorPreflightError(interval_problem)
     if execution_configuration is not None and run.boundary != execution_configuration.boundary:
         raise OperatorPreflightError(
             "execution boundary mode mismatch: this Run was created with "
@@ -3467,6 +3606,10 @@ def run_serial_hops(
         else:
             run = completed.run
 
+    # The reading of this process's own previous dispatch start; ``None`` until
+    # this process has dispatched, so a resumed Run paces from the recorded UTC
+    # instant alone (the clock rule's across-restart branch).
+    last_dispatch_monotonic: float | None = None
     while run.status is RunStatus.READY:
         if run.hop_used >= run.hop_limit:
             break
@@ -3504,6 +3647,17 @@ def run_serial_hops(
             return stop_continuation(
                 hold_decision.stop_reason, hold_decision.question,
                 dispatch_hold=dispatch_hold_projection(hold_decision, run=run),
+            )
+        # FTR-WFC-DETERMINISTIC-PACING, slice C1: step 5 of the fixed boundary
+        # order -- after the hold, because a held Run must not first wait for
+        # an interval it will never use, and before anything is created or
+        # charged. The one step that may consume time instead of deciding. It
+        # does nothing without a configured interval, so an unpaced Run
+        # reaches the next statement exactly as before.
+        if min_dispatch_interval_seconds is not None:
+            last_dispatch_monotonic = _pace_before_dispatch(
+                interval=min_dispatch_interval_seconds, run=run, run_root=run_root,
+                clock=pacing_clock, last_dispatch_monotonic=last_dispatch_monotonic,
             )
         invocation_id = f"INV-{uuid.uuid4().hex}"
         phase_key = run.phase
@@ -4864,6 +5018,7 @@ def _continue_existing_run(args: argparse.Namespace) -> int:
             evidence_runner=active_evidence_runner,
             evidence_commands=prepared_evidence,
             progress=remember_progress,
+            min_dispatch_interval_seconds=getattr(args, "min_dispatch_interval_seconds", None),
         )
         latest_run = final_run
         checkpoint_data = json.loads(
@@ -5034,6 +5189,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             evidence_commands=prepared_evidence,
             progress=remember_progress,
             initial_context_items=successor_context,
+            min_dispatch_interval_seconds=getattr(args, "min_dispatch_interval_seconds", None),
         )
         latest_run = final_run
         checkpoint_data = json.loads(

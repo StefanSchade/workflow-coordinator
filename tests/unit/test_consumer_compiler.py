@@ -793,6 +793,115 @@ def test_consumer_config_rejects_invalid_hop_timeout_seconds(invalid: str) -> No
         consumer_config_from_yaml(config_text() + f"hop_timeout_seconds: {invalid}\n")
 
 
+def test_consumer_config_min_dispatch_interval_seconds_key_is_optional() -> None:
+    """FTR-WFC-DETERMINISTIC-PACING C1, mirroring the ``hop_timeout_seconds``
+    cases: absent means no pacing, and the admissible edges both parse."""
+
+    config = consumer_config_from_yaml(config_text())
+    assert config.min_dispatch_interval_seconds is None
+
+    config = consumer_config_from_yaml(config_text() + "min_dispatch_interval_seconds: 120\n")
+    assert config.min_dispatch_interval_seconds == 120.0
+
+    config = consumer_config_from_yaml(config_text() + "min_dispatch_interval_seconds: 0.5\n")
+    assert config.min_dispatch_interval_seconds == 0.5
+
+    config = consumer_config_from_yaml(config_text() + "min_dispatch_interval_seconds: 3600\n")
+    assert config.min_dispatch_interval_seconds == 3600.0
+
+
+@pytest.mark.parametrize(
+    ("invalid", "name"),
+    [
+        ("0", "pacing_interval_not_positive"),
+        ("-1", "pacing_interval_not_positive"),
+        ("3601", "pacing_interval_above_cap"),
+        ("3600.5", "pacing_interval_above_cap"),
+        ("86400", "pacing_interval_above_cap"),
+        ("true", "pacing_interval_not_a_number"),
+        ("false", "pacing_interval_not_a_number"),
+        ("'120'", "pacing_interval_not_a_number"),
+        ("[120]", "pacing_interval_not_a_number"),
+        (".nan", "pacing_interval_not_finite"),
+        (".inf", "pacing_interval_not_finite"),
+        ("-.inf", "pacing_interval_not_finite"),
+    ],
+)
+def test_consumer_config_refuses_an_inadmissible_min_dispatch_interval_by_name(
+    invalid: str, name: str,
+) -> None:
+    """AC-C1-6: refused when the config is parsed, which is before anything is
+    created or charged, and the refusal names the key and the reason."""
+
+    with pytest.raises(
+        CommissionError,
+        match=rf"Consumer Config\.min_dispatch_interval_seconds: {name}: ",
+    ):
+        consumer_config_from_yaml(config_text() + f"min_dispatch_interval_seconds: {invalid}\n")
+
+
+def test_the_min_dispatch_interval_never_enters_the_envelope_text_or_digest() -> None:
+    """AC-C1-7 and D6(a): two launches of one Commission that differ only in
+    their pacing are the same authorized work, so the interval is in no
+    envelope text and moves no digest."""
+
+    plain = consumer_config_from_yaml(config_text())
+    envelope = resolve_execution(plain, {}, _WORKER_PHASE)
+    for interval in ("1", "120", "3600", "0.5"):
+        paced = consumer_config_from_yaml(
+            config_text() + f"min_dispatch_interval_seconds: {interval}\n"
+        )
+        assert paced.min_dispatch_interval_seconds == float(interval)
+        paced_envelope = resolve_execution(paced, {}, _WORKER_PHASE)
+        assert paced_envelope.text == envelope.text
+        assert paced_envelope.digest == envelope.digest
+        assert "min_dispatch_interval" not in paced_envelope.text
+        assert "interval" not in paced_envelope.text
+        assert paced_envelope.configuration == envelope.configuration
+        assert paced_envelope.sources == envelope.sources
+    # The same holds beside the neighbouring Run-wide operating number, and
+    # next to a key that *is* pinned (the boundary), whose digest does move.
+    both = consumer_config_from_yaml(
+        config_text() + "hop_timeout_seconds: 600\nmin_dispatch_interval_seconds: 90\n"
+    )
+    assert resolve_execution(both, {}, _WORKER_PHASE).digest == envelope.digest
+    pinned = consumer_config_from_yaml(
+        config_text() + "boundary: bubblewrap\nmin_dispatch_interval_seconds: 90\n"
+    )
+    assert resolve_execution(pinned, {}, _WORKER_PHASE).digest != envelope.digest
+
+
+def test_the_min_dispatch_interval_moves_no_compiled_governing_text_but_the_config_hash(
+    repository: Path,
+) -> None:
+    """Every compiled governing text is the same with and without the interval.
+    The one text that differs is the manifest, and only in the hash of the
+    config file's own bytes -- which any edit of the committed config moves,
+    ``hop_timeout_seconds`` included; that predates pacing and is not the
+    execution envelope or its digest."""
+
+    import json
+
+    head = git(repository, "rev-parse", "HEAD")
+    request = consumer_request_from_yaml(simple_request_text(head))
+    plain = compile_commission(request, consumer_config_from_yaml(config_text()), repository=repository)
+    paced = compile_commission(
+        request,
+        consumer_config_from_yaml(config_text() + "min_dispatch_interval_seconds: 120\n"),
+        repository=repository,
+    )
+    assert paced.paths == plain.paths
+    manifest = next(path for path in plain.texts if path.endswith("commission-manifest.json"))
+    assert {k: v for k, v in paced.texts.items() if k != manifest} == {
+        k: v for k, v in plain.texts.items() if k != manifest
+    }
+    plain_manifest, paced_manifest = json.loads(plain.texts[manifest]), json.loads(paced.texts[manifest])
+    assert plain_manifest["config"]["sha256"] != paced_manifest["config"]["sha256"]
+    plain_manifest["config"].pop("sha256")
+    paced_manifest["config"].pop("sha256")
+    assert plain_manifest == paced_manifest
+
+
 def test_phase_bindings_follow_executing_topology_and_merge_field_by_field() -> None:
     workflow = profile({
         "draft": phase({"continue": route("goto", "revise")}),

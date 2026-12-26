@@ -44,6 +44,7 @@ from ..model import (
     RunExecutionConfiguration,
     WorkflowRole,
 )
+from ..pacing import INTERVAL_CONFIG_KEY, interval_refusal
 from ..resource_plan import (
     DEVELOPMENT_ENVIRONMENT_KEY,
     DevelopmentEnvironment,
@@ -155,6 +156,12 @@ class ConsumerConfig:
     # say so; it is never part of the execution envelope text or digest.
     boundary_source: str = BOUNDARY_SOURCE_DEFAULT
     hop_timeout_seconds: float | None = None
+    # Optional pacing interval (FTR-WFC-DETERMINISTIC-PACING, C1): the minimum
+    # time from the start of one dispatch to the start of the next, a cadence
+    # and not a budget. ``None`` means no pacing. Like ``hop_timeout_seconds``
+    # it is a Run-wide operating number that authorizes nothing, so it is never
+    # part of the execution envelope text or digest (D6).
+    min_dispatch_interval_seconds: float | None = None
     # Optional, one-line declaration of this repository's own Run-checkout
     # preparation hook (FTR-WFC-RUN-CHECKOUT-PREPARATION, D4 Option A): a
     # repository-relative path to an executable committed in the repository.
@@ -210,6 +217,15 @@ def _single_line_value(value: Any, *, context: str) -> str:
 def _hop_timeout_seconds(value: Any, *, context: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
         raise CommissionError(f"{context} must be a positive, finite number of seconds")
+    return float(value)
+
+
+def _min_dispatch_interval_seconds(value: Any, *, context: str) -> float:
+    """The pacing interval, or a refusal that names why it is inadmissible (DP-7)."""
+
+    problem = interval_refusal(value)
+    if problem is not None:
+        raise CommissionError(f"{context}: {problem}")
     return float(value)
 
 
@@ -384,6 +400,7 @@ def consumer_config_from_yaml(text: str) -> ConsumerConfig:
         },
         optional={
             "evidence", "phase_execution", "boundary", "hop_timeout_seconds",
+            INTERVAL_CONFIG_KEY,
             "checkout_preparation_hook", DEVELOPMENT_ENVIRONMENT_KEY, GIT_READ_KEY,
             MCP_SERVICES_KEY,
         },
@@ -430,6 +447,11 @@ def consumer_config_from_yaml(text: str) -> ConsumerConfig:
         hop_timeout_seconds = _hop_timeout_seconds(
             data["hop_timeout_seconds"], context="Consumer Config.hop_timeout_seconds"
         )
+    min_dispatch_interval_seconds = None
+    if INTERVAL_CONFIG_KEY in data:
+        min_dispatch_interval_seconds = _min_dispatch_interval_seconds(
+            data[INTERVAL_CONFIG_KEY], context=f"Consumer Config.{INTERVAL_CONFIG_KEY}"
+        )
     checkout_preparation_hook = None
     if "checkout_preparation_hook" in data:
         checkout_preparation_hook = _path(
@@ -469,6 +491,7 @@ def consumer_config_from_yaml(text: str) -> ConsumerConfig:
         boundary=boundary,
         boundary_source=boundary_source,
         hop_timeout_seconds=hop_timeout_seconds,
+        min_dispatch_interval_seconds=min_dispatch_interval_seconds,
         checkout_preparation_hook=checkout_preparation_hook,
         development_environment=development_environment,
         git_read=git_read,

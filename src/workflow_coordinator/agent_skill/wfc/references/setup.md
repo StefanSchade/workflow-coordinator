@@ -127,33 +127,30 @@ tool visibility (`command -v TOOL`) and executability (`TOOL --version`),
 read-only, in the actual host and launch environment -- it cannot guarantee
 dispatch inside the Execution Boundary.
 
-Prefer the repository's own bootstrap command -- a committed setup target,
-`uv sync`, Cargo or Gradle -- over a new one, and the committed
-`checkout_preparation_hook`/`WFC_PREPARE_PATH_PREPEND` (below) over a
-parallel dependency manager. Never install or change the host without
-authorization.
+Prefer the repository's own bootstrap command -- a committed setup target, `uv sync`,
+Cargo or Gradle -- over a new one, and the committed
+`checkout_preparation_hook`/`WFC_PREPARE_PATH_PREPEND` (below) over a parallel dependency
+manager. Never install or change the host without authorization.
 
 Gather what this surfaces -- an undocumented dependency or missing
 prerequisite -- into one report to the maintainer before the first Run.
 
 ## `wfc init` and configuration
 
-No `.wfc/config.yaml` at the Git root: an uninitialised consumer -- start here,
-before any `wfc plan` or `wfc run`. Scope ceiling, Evidence repository,
-execution bindings and Hop ceiling are the maintainer's decisions: ask, never
-choose.
+No `.wfc/config.yaml` at the Git root: an uninitialised consumer -- start here, before any
+`wfc plan` or `wfc run`. Scope ceiling, Evidence repository, execution bindings and Hop
+ceiling are the maintainer's decisions: ask, never choose.
 
 ```shell
 wfc init --repository . --scope-ceiling src --evidence-repository ../wfc-evidence
 ```
 
-This writes `.wfc/config.yaml` (never committing it) and creates or adopts
-the Evidence repository, a separate, remote-less Git repository.
-`--scope-ceiling` is repeatable and names every path a future Commission's
-scope may touch; a root-level file is listed individually, never implied by a
-sibling directory. The config then needs one `default_execution` binding and a
-commit -- the maintainer's own file, never edited on your own
-initiative.
+This writes `.wfc/config.yaml` (never committing it) and creates or adopts the Evidence
+repository, a separate, remote-less Git repository. `--scope-ceiling` is repeatable and
+names every path a future Commission's scope may touch; a root-level file is listed
+individually, never implied by a sibling directory. The config then needs one
+`default_execution` binding and a commit -- the maintainer's own file, never edited on
+your own initiative.
 
 The execution boundary is one more such decision. `wfc init --boundary
 {bubblewrap,direct}` (default `bubblewrap`) writes it explicitly; only the committed
@@ -172,9 +169,12 @@ latter with a warning) and name the declared capabilities inert under `direct`
 (`git_read`, `mcp_services`, a Commission's `context_view`, which is also refused).
 Report that, never fix it unasked.
 
-The config's optional `hop_timeout_seconds` key is the default per-Hop CAP,
-only to end a genuinely hung provider invocation; `wfc run
---hop-timeout-seconds` overrides it once; absent both: 14400 seconds (4 hours).
+The config's optional `hop_timeout_seconds` key is the default per-Hop CAP, only to end a
+genuinely hung provider invocation; `wfc run --hop-timeout-seconds` overrides it once;
+absent both: 14400 seconds (4 hours). The optional `min_dispatch_interval_seconds` key
+sets a minimum time, at most 3600 seconds, from one dispatch's start to the next: a
+cadence, not a budget. `wfc run --min-dispatch-interval-seconds` overrides it once; absent
+both, no pacing. Both are the human's choice: never add either unasked.
 
 ## Execution bindings and adapters
 
