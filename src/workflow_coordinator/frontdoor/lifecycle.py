@@ -63,7 +63,13 @@ from ..hop_journal import (
     plan_hop_recovery,
     read_hop_journal,
 )
-from ..dispatch_hold import DISPATCH_HOLD_FILENAME
+from ..dispatch_hold import (
+    DISPATCH_HOLD_FILENAME,
+    TERMINAL_STATUSES as HOLD_TERMINAL_STATUSES,
+    HoldRefusal,
+    dispatch_hold_projection,
+    hold_withholds_dispatch,
+)
 from ..implementation_identity import implementation_identity, same_authorized_implementation
 from ..model import DispatchMarker, FindingState, Run, RunStatus
 from ..persistence import (
@@ -71,11 +77,13 @@ from ..persistence import (
     atomic_write_text,
     checkpoint_projection,
     load_dispatch_marker,
+    read_dispatch_hold,
     write_dispatch_marker,
     write_run_snapshot,
 )
 from ..reducer import (
     BUDGET_EXTENSION_MAX_PER_CALL,
+    DISPATCH_HOLD_STOP_REASON,
     HOP_COMPLETION_RECONCILE_REASON,
     ReductionError,
     budget_extension_total_bound,
@@ -316,6 +324,12 @@ class LifecycleResult:
     # observation, not ledger state. Empty for every Run that proposed nothing
     # while stopped, so no existing construction of this dataclass changes.
     proposed_findings: tuple[Mapping[str, Any], ...] = ()
+    # FTR-WFC-CONTROLLED-PAUSE-BETWEEN-HOPS, P2: the dispatch hold of this
+    # checkout's Run (``_dispatch_hold_facts``), read from the live record for
+    # the report-only ``wfc status`` surface. ``None`` for every Run that has
+    # no hold recorded and was not stopped at one, so no existing construction
+    # of this dataclass changes.
+    dispatch_hold: Mapping[str, Any] | None = None
 
     @property
     def exit_code(self) -> int:
@@ -1471,6 +1485,7 @@ def _evaluate(repository: Path, checkout_dir: Path, journal: Journal) -> Lifecyc
             state_root=data.get("state_root"), checkout_state_root=data.get("checkout_state_root"),
             budget_extensions=extensions, recovery_events=recoveries,
             proposed_findings=_recorded_proposed_findings(data.get("checkout_state_root")),
+            dispatch_hold=_recorded_dispatch_hold(data.get("checkout_state_root")),
         )
 
     authorized = journal.latest(("authorized",))
@@ -1496,7 +1511,16 @@ def _evaluate(repository: Path, checkout_dir: Path, journal: Journal) -> Lifecyc
 
     # launch_spawned.
     if query_lock_held(checkout_dir):
-        return LifecycleResult(classification="engine_active", message="the engine (or its launcher) still holds the ownership lock")
+        # A hold written while a Hop is in flight is the case an operator most
+        # wants to see recorded, so the live record is read here too
+        # (read-only; the Run is not touched).
+        return LifecycleResult(
+            classification="engine_active",
+            message="the engine (or its launcher) still holds the ownership lock",
+            dispatch_hold=_recorded_dispatch_hold(
+                _registered_checkout_root(authorized.data.get("engine_state_root")),
+            ),
+        )
 
     engine_state_root = Path(authorized.data["engine_state_root"])
     if not engine_state_root.exists():
@@ -1515,6 +1539,7 @@ def _evaluate(repository: Path, checkout_dir: Path, journal: Journal) -> Lifecyc
         state_root=str(engine_state_root), checkout_state_root=str(run_root),
         budget_extensions=extensions, recovery_events=recoveries,
         proposed_findings=_proposed_finding_facts(run),
+        dispatch_hold=_dispatch_hold_facts(run_root, run),
     )
 
 
@@ -1542,6 +1567,193 @@ def _recorded_proposed_findings(checkout_state_root: Any) -> tuple[Mapping[str, 
     except Exception:
         return ()
     return _proposed_finding_facts(run)
+
+
+def _registered_checkout_root(engine_state_root: Any) -> Path | None:
+    """The Run's own state directory under an engine state root, if registered.
+
+    Read-only and total: an engine that has not registered its checkout yet,
+    or an association that cannot be read, has no Run directory to report on.
+    """
+
+    if not isinstance(engine_state_root, str) or not engine_state_root:
+        return None
+    try:
+        association = json.loads(
+            (Path(engine_state_root) / "checkout-association.json").read_text(encoding="utf-8")
+        )
+        checkout_id = association["checkout_id"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if not isinstance(checkout_id, str) or not checkout_id:
+        return None
+    return Path(engine_state_root) / "checkouts" / checkout_id
+
+
+def _recorded_dispatch_hold(checkout_state_root: Any) -> Mapping[str, Any] | None:
+    """Read-only: the hold of a checkout whose Run is read from its ``run.json``.
+
+    ``wfc status`` of a classified checkout reports from the journal, not from
+    the Run, so the Run is read here for the facts the hold's view needs. A
+    Run that cannot be read is reported without them rather than failing the
+    status report.
+    """
+
+    if isinstance(checkout_state_root, Path):
+        checkout_state_root = str(checkout_state_root)
+    if not isinstance(checkout_state_root, str) or not checkout_state_root:
+        return None
+    try:
+        run: Run | None = load_run(Path(checkout_state_root) / "run.json")
+    except Exception:
+        run = None
+    return _dispatch_hold_facts(checkout_state_root, run)
+
+
+def _dispatch_hold_facts(checkout_state_root: Path | str, run: Run | None) -> Mapping[str, Any] | None:
+    """The dispatch hold of this checkout's Run as plain, report-only facts.
+
+    FTR-WFC-CONTROLLED-PAUSE-BETWEEN-HOPS, P2: a projection and nothing else.
+    It reads the live record with ``persistence.read_dispatch_hold`` (which
+    only reads) and applies the engine's own pure decision
+    (``dispatch_hold.hold_withholds_dispatch``), so a record that names
+    another Run or cannot be read is shown as refused, never as a hold, and
+    never echoes what that file said. ``None`` when there is nothing to show:
+    no record and a Run that is not stopped at a hold.
+
+    ``state`` is ``held`` (a readable record of this Run), ``refused`` (one
+    that cannot be trusted; ``refusal`` names it) or ``released`` (no record
+    left, but the Run is still stopped at the hold until ``wfc resume``).
+    ``observed_before_hop`` is the boundary at which the engine stopped the
+    Run -- the Hop it would have dispatched -- and is ``None`` for a record the
+    engine has not met yet (a hold recorded while a Hop is in flight, or on a
+    Run that is not stopped at it). ``reason`` is the operator's own text and
+    is carried only for a readable record of this Run.
+    """
+
+    record = read_dispatch_hold(Path(checkout_state_root) / DISPATCH_HOLD_FILENAME)
+    stopped_at_hold = (
+        run is not None
+        and run.status is RunStatus.AWAITING_HUMAN
+        and run.stop_reason == DISPATCH_HOLD_STOP_REASON
+    )
+    boundary = run.hop_used + 1 if run is not None and stopped_at_hold else None
+    if record is None:
+        if not stopped_at_hold:
+            return None
+        return {
+            "state": "released", "refusal": None, "requested_at": None, "reason": None,
+            "observed_before_hop": boundary, "terminal": False,
+        }
+    refusal: str | None = None
+    requested_at: str | None = None
+    reason: str | None = None
+    if run is not None:
+        view = dispatch_hold_projection(hold_withholds_dispatch(record, run=run), run=run)
+        refusal = view.get("refusal")
+        requested_at = view.get("requested_at")
+        reason = view.get("reason")
+    elif isinstance(record, HoldRefusal):
+        refusal = record.name
+    else:
+        requested_at, reason = record.requested_at, record.reason
+    return {
+        "state": "refused" if refusal is not None else "held",
+        "refusal": refusal, "requested_at": requested_at, "reason": reason,
+        "observed_before_hop": boundary,
+        "terminal": run is not None and run.status in HOLD_TERMINAL_STATUSES,
+    }
+
+
+_HOLD_NEXT_OBSERVED = (
+    "`wfc hold --release`, then `wfc resume` (`wfc resume --preview` first, if unsure)"
+)
+
+
+def _dispatch_hold_description(facts: Mapping[str, Any]) -> dict[str, str | None]:
+    """Fixed wording for one hold, shared by ``wfc status`` and ``wfc resume --preview``.
+
+    Every value is fixed text, a validated UTC instant, a Hop number or the
+    operator's own reason on one terminal line; nothing read from a record
+    that could not be trusted is ever copied in.
+    """
+
+    observed_before = facts.get("observed_before_hop")
+    observed = observed_before is not None
+    state = facts["state"]
+    if state == "released":
+        text = "released; the Run stays stopped at the hold until `wfc resume`"
+        follow = "`wfc resume` (`wfc resume --preview` first, if unsure)"
+    elif state == "refused":
+        text = (
+            f"refused ({facts['refusal']}): {HoldRefusal(facts['refusal']).detail}; "
+            "it was not followed"
+        )
+        follow = _HOLD_NEXT_OBSERVED if observed else "`wfc hold --release` removes the record"
+    elif observed:
+        text, follow = "held", _HOLD_NEXT_OBSERVED
+    elif facts.get("terminal"):
+        text = "recorded, but the Run is terminal, so it withholds nothing"
+        follow = "`wfc hold --release` removes the record"
+    else:
+        text = "recorded, not yet observed by the engine"
+        follow = "`wfc hold --release` withdraws it before the engine observes it"
+    if observed:
+        when: str | None = (
+            f"the engine stopped the Run at the boundary before Hop {observed_before}; "
+            "nothing was dispatched and no Hop was charged"
+        )
+    elif facts.get("terminal"):
+        when = None
+    else:
+        when = "not yet; the engine stops the Run before the next Hop it would dispatch"
+    reason = facts.get("reason")
+    return {
+        "state": text,
+        "requested_at": facts.get("requested_at"),
+        "observed": when,
+        "reason": (
+            None if not isinstance(reason, str)
+            else f"{_stdout_safe(one_line(reason, 500))}  (operator-supplied text, never an authority)"
+        ),
+        "next": follow,
+    }
+
+
+def _dispatch_hold_preview_lines(facts: Mapping[str, Any] | None) -> list[str]:
+    """The hold's lines in the ``wfc resume --preview`` block; none without a hold."""
+
+    if facts is None:
+        return []
+    described = _dispatch_hold_description(facts)
+    lines = [f"  dispatch hold     {described['state']}"]
+    for label, key in (
+        ("hold requested", "requested_at"), ("hold observed", "observed"),
+        ("hold reason", "reason"),
+    ):
+        if described[key] is not None:
+            lines.append(f"  {label:<17} {described[key]}")
+    return lines
+
+
+def _print_dispatch_hold(result: LifecycleResult) -> None:
+    """P2: report-only; the hold, its operator-supplied reason and when it was observed.
+
+    Printed for every checkout whose Run has a hold recorded or is stopped at
+    one, so a hold is never visible only as the bare classification
+    ``awaiting_human``.
+    """
+
+    if result.dispatch_hold is None:
+        return
+    described = _dispatch_hold_description(result.dispatch_hold)
+    print(f"DISPATCH HOLD: {described['state']}")
+    for label, key in (
+        ("requested at", "requested_at"), ("observed", "observed"),
+        ("reason", "reason"), ("next", "next"),
+    ):
+        if described[key] is not None:
+            print(f"  {label}: {described[key]}")
 
 
 def _record_classification_if_new(journal: Journal, result: LifecycleResult) -> LifecycleResult:
@@ -2485,6 +2697,10 @@ def _recovery_preview_block(
         f"  hops used         {run.hop_used} of {run.hop_limit} (charged; never refunded)",
         f"  open findings     {', '.join(open_blocking) if open_blocking else 'none open and blocking'}",
     ]
+    # P2: the live hold, read-only, so the preview names what the real resume
+    # would meet before it names its own decision.
+    if checkout_state_root is not None:
+        lines.extend(_dispatch_hold_preview_lines(_dispatch_hold_facts(checkout_state_root, run)))
     if not diagnosis.in_scope and plan is not None and plan.in_scope:
         return "\n".join(
             lines
@@ -3295,6 +3511,7 @@ def _print_result(result: LifecycleResult) -> None:
         print(f"CHECKOUT STATE ROOT: {result.checkout_state_root}")
     _print_budget_extensions(result)
     _print_recovery_events(result)
+    _print_dispatch_hold(result)
     _print_proposed_findings(result)
 
 

@@ -7,6 +7,12 @@ import json
 import pytest
 
 from tests.fixtures.bp6 import archive_builder as ab
+from tests.unit.test_audit_projection import (
+    HOLD_REASON,
+    HOLD_REQUESTED_AT,
+    HOLD_STOP,
+    place_archived_hold,
+)
 from workflow_coordinator.frontdoor import audit as au, report as rp
 from workflow_coordinator.frontdoor.cli import main as cli_main
 
@@ -285,6 +291,165 @@ class TestReportInterpretsOnlyPersistedFacts:
         audit = au.project_audit(attempt_dir)
         report = rp.build_report(audit)
         assert any("trusted_evidence_not_recorded" in item for item in report["not_done"])
+
+
+class TestDispatchHoldReport:
+    """FTR-WFC-CONTROLLED-PAUSE-BETWEEN-HOPS, P2 (AC-P2-1): `wfc report` names the
+    hold, its operator-supplied reason and when it was observed. The reason is
+    read from the archived raw record, never from the audit."""
+
+    @staticmethod
+    def _held(tmp_path, **hold):
+        attempt_dir = ab.build_attempt(tmp_path, **HOLD_STOP)
+        place_archived_hold(attempt_dir, **hold)
+        return attempt_dir
+
+    def test_the_report_names_the_hold_its_reason_and_when_it_was_observed(self, tmp_path):
+        attempt_dir = self._held(tmp_path)
+        report = rp.build_report(
+            au.project_audit(attempt_dir), hold_record=au.read_archived_dispatch_hold(attempt_dir),
+        )
+        assert report["dispatch_hold"] == {
+            "state": "held", "refusal": None, "requested_at": HOLD_REQUESTED_AT,
+            "observed_before_hop": 3, "reason_class": "operator_supplied",
+            "reason": HOLD_REASON, "reason_source": "archived hold record",
+        }
+        text = rp.render_report_text(report)
+        assert (
+            f"hold        held  requested {HOLD_REQUESTED_AT}  observed at the boundary before "
+            "Hop 3; nothing was dispatched and no Hop was charged"
+        ) in text
+        assert f"hold reason {HOLD_REASON}  (operator-supplied text, never an authority)" in text
+        assert "stop reason dispatch_hold_requested" in text
+
+    def test_without_the_raw_record_the_report_says_the_audit_does_not_carry_the_reason(self, tmp_path):
+        report = rp.build_report(au.project_audit(self._held(tmp_path)))
+        assert report["dispatch_hold"]["reason"] is None
+        assert report["dispatch_hold"]["reason_source"] == "not carried by the audit"
+        text = rp.render_report_text(report)
+        assert "hold reason not carried by the audit" in text
+        assert HOLD_REASON not in text and HOLD_REASON not in json.dumps(report)
+        assert f"requested {HOLD_REQUESTED_AT}" in text and "before Hop 3" in text
+
+    def test_the_next_action_names_the_two_explicit_acts_and_not_a_question_or_a_failure(self, tmp_path):
+        report = rp.build_report(au.project_audit(self._held(tmp_path)))
+        assert report["status"] == "awaiting_human"
+        action = report["next_action"]
+        assert action == rp._HOLD_NEXT_ACTION
+        assert action.index("`wfc hold --release`") < action.index("`wfc resume`")
+        assert "nothing went wrong" in action
+        assert action != rp._NEXT_HUMAN_CHOICE["awaiting_human"]
+        assert "next        " + action in rp.render_report_text(report)
+
+    def test_only_the_hold_stop_reason_gets_the_hold_next_action(self, tmp_path):
+        other = ab.build_attempt(
+            tmp_path, status="awaiting_human", stop_reason="fixture-stop-reason",
+            human_question="Please decide.",
+        )
+        report = rp.build_report(au.project_audit(other))
+        assert report["next_action"] == rp._NEXT_HUMAN_CHOICE["awaiting_human"]
+        assert "dispatch_hold" not in report
+        assert "hold" not in rp.render_report_text(report).replace("holds", "")
+
+    def test_a_run_with_no_hold_record_keeps_its_exact_report_keys(self, tmp_path):
+        report = rp.build_report(_audit_for(tmp_path))
+        assert "dispatch_hold" not in report
+
+    def test_a_hold_not_yet_observed_is_shown_as_recorded(self, tmp_path):
+        attempt_dir = ab.build_attempt(tmp_path, status="awaiting_human", stop_reason="fixture-stop")
+        place_archived_hold(attempt_dir)
+        text = rp.render_report_text(rp.build_report(
+            au.project_audit(attempt_dir), hold_record=au.read_archived_dispatch_hold(attempt_dir),
+        ))
+        assert f"hold        recorded  requested {HOLD_REQUESTED_AT}  not yet observed by the engine" in text
+        assert f"hold reason {HOLD_REASON}" in text
+
+    @pytest.mark.parametrize(
+        ("hold", "name"),
+        [
+            ({"raw": "{"}, "dispatch_hold_malformed"),
+            ({"run_id": "RUN-someone-else", "reason": "the other Run's private reason"},
+             "dispatch_hold_foreign_run"),
+        ],
+    )
+    def test_a_hold_record_that_cannot_be_trusted_is_named_and_its_text_is_never_shown(
+        self, tmp_path, hold, name,
+    ):
+        attempt_dir = self._held(tmp_path, **hold)
+        report = rp.build_report(
+            au.project_audit(attempt_dir), hold_record=au.read_archived_dispatch_hold(attempt_dir),
+        )
+        assert report["dispatch_hold"]["state"] == "refused"
+        assert report["dispatch_hold"]["refusal"] == name
+        assert report["dispatch_hold"]["reason"] is None
+        text = rp.render_report_text(report)
+        assert f"hold        refused ({name}):" in text
+        assert "hold reason" not in text
+        assert "private reason" not in text and "someone-else" not in text
+        assert report["next_action"] == rp._HOLD_NEXT_ACTION
+
+    def test_a_raw_record_that_is_not_the_one_the_audit_describes_gives_no_reason(self, tmp_path):
+        attempt_dir = self._held(tmp_path)
+        audit = au.project_audit(attempt_dir)
+        # The same Run but another instant (a stray or stale sibling file) ...
+        stale = au.read_archived_dispatch_hold(self._held(tmp_path / "other", requested_at="2027-05-05T05:05:05Z"))
+        assert rp.build_report(audit, hold_record=stale)["dispatch_hold"]["reason"] is None
+        # ... and a record of another Run.
+        foreign = au.read_archived_dispatch_hold(
+            self._held(tmp_path / "third", run_id="RUN-someone-else", reason="foreign text"),
+        )
+        assert rp.build_report(audit, hold_record=foreign)["dispatch_hold"]["reason"] is None
+
+    def test_a_forged_audit_cannot_put_unrecognized_vocabulary_into_the_report(self, tmp_path):
+        audit = json.loads(json.dumps(au.project_audit(self._held(tmp_path))))
+        audit["dispatch_hold"].update({
+            "requested_at": "not a time", "observed_before_hop": True, "reason_class": "something else",
+        })
+        assert rp.build_report(audit)["dispatch_hold"] == {
+            "state": "held", "refusal": None, "requested_at": None, "observed_before_hop": None,
+            "reason_class": None, "reason": None, "reason_source": "not carried by the audit",
+        }
+        audit["dispatch_hold"]["state"] = "something else"
+        assert "dispatch_hold" not in rp.build_report(audit)
+
+    def test_the_cli_reads_the_reason_from_an_attempt_directory_and_from_the_audit_beside_its_manifest(
+        self, tmp_path, capsys,
+    ):
+        attempt_dir = self._held(tmp_path)
+        assert cli_main(["report", str(attempt_dir)]) == 0
+        from_directory = capsys.readouterr().out
+        assert HOLD_REASON in from_directory and "before Hop 3" in from_directory
+
+        written = au.write_audit(attempt_dir)
+        assert HOLD_REASON not in written.read_text(encoding="utf-8")
+        assert cli_main(["report", str(written)]) == 0
+        from_audit = capsys.readouterr().out
+        assert HOLD_REASON in from_audit
+
+        assert cli_main(["report", str(written), "--json"]) == 0
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["dispatch_hold"]["reason"] == HOLD_REASON
+        assert payload["dispatch_hold"]["reason_source"] == "archived hold record"
+
+    def test_the_cli_says_the_reason_is_not_carried_when_only_a_bare_audit_json_is_given(
+        self, tmp_path, capsys,
+    ):
+        attempt_dir = self._held(tmp_path)
+        written = au.write_audit(attempt_dir)
+        bare = tmp_path / "elsewhere" / "audit.json"
+        bare.parent.mkdir()
+        bare.write_bytes(written.read_bytes())
+        assert cli_main(["report", str(bare)]) == 0
+        out = capsys.readouterr().out
+        assert HOLD_REASON not in out
+        assert "hold reason not carried by the audit" in out
+        assert f"requested {HOLD_REQUESTED_AT}" in out
+
+    def test_reporting_writes_nothing(self, tmp_path, capsys):
+        attempt_dir = self._held(tmp_path)
+        before = {path: path.read_bytes() for path in attempt_dir.rglob("*") if path.is_file()}
+        assert cli_main(["report", str(attempt_dir)]) == 0
+        assert {path: path.read_bytes() for path in attempt_dir.rglob("*") if path.is_file()} == before
 
 
 class TestCliDispatchAndExitCodes:

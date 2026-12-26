@@ -154,10 +154,40 @@ entry] for what an unreadable or foreign request does.
 
 This is a Level-0 mechanism: whether and when to hold, watching a limit
 window, and restarting a Run when it is over remain a human's or a Level-1
-orchestrator's decisions. Showing the hold in `wfc status`, in `wfc resume
---preview` and in `wfc report` is not part of this slice; until then the stop
-is visible as the classification `awaiting_human`, as its `stop_reason` in the
-archived audit and report, and in the Run's checkpoint.
+orchestrator's decisions.
+
+*Seeing a hold.* Three read-only surfaces name the hold, the operator's
+reason and when the engine observed it:
+
+* `wfc status` prints a `DISPATCH HOLD:` block for a checkout whose Run has a
+  hold recorded or is stopped at one (see <<status>>), read from the live
+  record -- including while a Hop is in flight, when the hold is *recorded, not
+  yet observed*.
+* `wfc resume --preview` prints the same facts as `dispatch hold` lines in its
+  block, before it names its own decision.
+* `wfc report` prints `hold` and `hold reason` lines for an archived Attempt
+  taken while the hold was recorded, and a next action that names the two
+  explicit acts (`wfc hold --release`, then `wfc resume`).
+
+"When it was observed" is the boundary at which the engine stopped the Run
+("the boundary before Hop N"), shown beside the instant `wfc hold` recorded;
+a hold the engine has not met yet is shown as recorded, not as observed. A
+record that cannot be trusted (malformed, unreadable, or naming another Run) is
+shown by its refusal name and never by what the file said. None of the three
+writes anything.
+
+*Which surface may carry the reason.* The reason is free operator text, so the
+sanitized archived audit (`wfc audit`, `audit.json`) deliberately does not
+carry it: its `dispatch_hold` entry holds only the closed state (`held` or
+`refused`), the refusal's fixed name, the UTC instant, the fixed marker
+`reason_class: operator_supplied` and the boundary. `wfc status` and
+`wfc resume --preview` read the reason from the live record; `wfc report` reads
+it from the archived raw record when given the Attempt directory, or an
+`audit.json` that sits beside its `manifest.json`, and otherwise says that the
+reason is not carried by the audit. The consolidated report printed after
+`wfc run` is built from the audit alone, so it names the hold's state, instant
+and boundary but never the reason; run `wfc report` on the archived Attempt to
+read it.
 
 [[status]]
 == STATUS
@@ -185,7 +215,12 @@ and one `BUDGET EXTENSION <n>:` block per recorded maintainer Hop-budget
 extension of this checkout's Run (amount, ceiling before and after, Hops
 used at the grant, time, and the authority statement with its digest; see
 link:{operator-docs}/operator_manual/ch06_recovery/01_outcomes.adoc#budget-extension[the
-budget-extension contract]).
+budget-extension contract]), and, for a Run with a <<hold,dispatch hold>>
+recorded or stopped at one, a `DISPATCH HOLD:` block: its state (`held`,
+`recorded, not yet observed by the engine`, `released`, or `refused (<name>)`),
+when it was requested, the boundary at which the engine stopped the Run, the
+operator's reason (marked as operator-supplied text, never an authority) and
+the next step. A checkout with no hold prints no such block.
 
 Classifications distinguish `no_lifecycle` (nothing recorded yet),
 `authorized`/`lifecycle_active` (authorized but not yet launched or still
@@ -222,8 +257,8 @@ cannot legally continue -- the trusted reducer correctly refused rather than
 fabricate or assume authority it does not have.
 
 `wfc status` reports only the lifecycle classification, the run status shown
-above and any recorded budget extension or performed recovery of this
-checkout; `stop_reason`, `human_question_present`, `hops_used`/`hop_limit`,
+above and any recorded budget extension, performed recovery or dispatch hold
+of this checkout; `stop_reason`, `human_question_present`, `hops_used`/`hop_limit`,
 `reconcile_reason`, `anomaly_count` and the rest of the sanitized Run facts
 are projected
 separately, after archive, via `wfc audit <attempt-dir>` (or automatically by

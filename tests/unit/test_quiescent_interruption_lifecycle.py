@@ -1245,3 +1245,232 @@ def test_an_ordinary_semantic_stop_keeps_its_no_op_with_a_hold_record_present(
     assert second.classification == "awaiting_human"
     assert second.message == "lifecycle already classified (no-op)"
     assert _facts(repository, result) == before
+
+
+# --------------------------------------------------------------------------
+# P2 (AC-P2-1): the hold on the operator surface -- `wfc status` and
+# `wfc resume --preview` name the hold, its operator-supplied reason and when
+# it was observed. Projections only: every read below is asserted to write
+# nothing (`_facts` plus the record's own bytes). `wfc report` is covered in
+# ``test_report.py`` and the audit's decision in ``test_audit_projection.py``.
+# --------------------------------------------------------------------------
+
+HOLD_REASON = "five-hour window closes at 14:00"
+
+
+def _status_output(repository: Path, capsys) -> str:
+    capsys.readouterr()
+    assert cli_main(["status", "--repository", str(repository)]) == 0
+    return capsys.readouterr().out
+
+
+def _preview_output(repository: Path) -> str:
+    out = StringIO()
+    L.resume_lifecycle(repository, preview=True, out=out)
+    return out.getvalue()
+
+
+def test_status_names_the_hold_its_reason_and_when_it_was_observed(
+    repository: Path, tmp_path: Path, state_home: Path, capsys,
+):
+    result = _held_run(repository, tmp_path)
+    assert cli_main(_hold_args(repository, "--reason", HOLD_REASON)) == 0
+    requested_at = json.loads(_hold_path(result).read_text(encoding="utf-8"))["requested_at"]
+    before = _facts(repository, result)
+    record = _hold_path(result).read_bytes()
+
+    out = _status_output(repository, capsys)
+
+    assert "DISPATCH HOLD: held\n" in out
+    assert f"  requested at: {requested_at}\n" in out
+    # The Run charged one Hop; the engine stopped at the boundary before Hop 2.
+    assert (
+        "  observed: the engine stopped the Run at the boundary before Hop 2; "
+        "nothing was dispatched and no Hop was charged\n"
+    ) in out
+    assert f"  reason: {HOLD_REASON}  (operator-supplied text, never an authority)\n" in out
+    assert "  next: `wfc hold --release`, then `wfc resume`" in out
+    assert _facts(repository, result) == before
+    assert _hold_path(result).read_bytes() == record
+
+
+def test_status_shows_a_released_hold_as_still_stopped_until_resume(
+    repository: Path, tmp_path: Path, state_home: Path, capsys,
+):
+    result = _held_run(repository, tmp_path)
+    assert cli_main(_hold_args(repository, "--reason", HOLD_REASON)) == 0
+    assert cli_main(_hold_args(repository, "--release")) == 0
+    before = _facts(repository, result)
+
+    out = _status_output(repository, capsys)
+
+    assert "DISPATCH HOLD: released; the Run stays stopped at the hold until `wfc resume`" in out
+    assert "before Hop 2" in out
+    assert "  next: `wfc resume`" in out
+    assert HOLD_REASON not in out and "requested at" not in out
+    assert _facts(repository, result) == before
+
+
+def test_status_shows_a_hold_the_engine_has_not_met_yet_as_recorded(
+    repository: Path, tmp_path: Path, state_home: Path, capsys,
+):
+    """A hold placed on a Run that is stopped for another reason is recorded
+    and withholds nothing yet: status must not say the engine stopped at it."""
+
+    result = _launch(repository, tmp_path, "mechanical_awaiting_human")
+    assert cli_main(_hold_args(repository, "--reason", HOLD_REASON)) == 0
+
+    out = _status_output(repository, capsys)
+
+    assert "DISPATCH HOLD: recorded, not yet observed by the engine" in out
+    assert "  observed: not yet; the engine stops the Run before the next Hop it would dispatch" in out
+    assert f"  reason: {HOLD_REASON}" in out
+    assert "  next: `wfc hold --release` withdraws it before the engine observes it" in out
+    assert "stopped the Run at the boundary" not in out
+    assert result.run_id in out
+
+
+def test_status_names_nothing_for_a_run_without_a_hold(
+    repository: Path, tmp_path: Path, state_home: Path, capsys,
+):
+    _launch(repository, tmp_path, "mechanical_awaiting_human")
+    out = _status_output(repository, capsys)
+    assert "awaiting_human" in out
+    assert "DISPATCH HOLD" not in out and "hold" not in out.lower()
+
+
+@pytest.mark.parametrize(
+    ("label", "write", "refusal"),
+    [
+        ("malformed", lambda path, run_id: path.write_text("{", encoding="utf-8"),
+         "dispatch_hold_malformed"),
+        ("foreign",
+         lambda path, run_id: path.write_text(DH.dispatch_hold_to_json(DH.DispatchHold(
+             schema_version=1, run_id="RUN-someone-else", requested_at="2026-12-24T10:00:00Z",
+             requested_by="wfc hold", reason="the other Run's private reason",
+             reason_provenance="operator_supplied",
+         )), encoding="utf-8"),
+         "dispatch_hold_foreign_run"),
+    ],
+)
+def test_status_and_preview_name_a_refused_record_and_never_echo_what_it_said(
+    repository: Path, tmp_path: Path, state_home: Path, capsys, label, write, refusal,
+):
+    result = _held_run(repository, tmp_path)
+    write(_hold_path(result), result.run_id)
+    before = _facts(repository, result)
+
+    out = _status_output(repository, capsys)
+    assert f"DISPATCH HOLD: refused ({refusal}): " in out
+    assert "it was not followed" in out
+    assert "  next: `wfc hold --release`, then `wfc resume`" in out
+    assert "private reason" not in out and "someone-else" not in out and "reason:" not in out
+
+    preview = _preview_output(repository)
+    assert f"  dispatch hold     refused ({refusal}): " in preview
+    assert "private reason" not in preview and "someone-else" not in preview
+    assert "hold reason" not in preview
+    assert _facts(repository, result) == before
+
+
+def test_status_prints_the_reason_on_one_safe_line(
+    repository: Path, tmp_path: Path, state_home: Path, capsys,
+):
+    """The reason is operator text, and the record may have been edited since
+    `wfc hold` validated it: no control character survives onto the terminal."""
+
+    result = _held_run(repository, tmp_path)
+    assert cli_main(_hold_args(repository, "--reason", "first")) == 0
+    record = json.loads(_hold_path(result).read_text(encoding="utf-8"))
+    record["reason"] = "line one\nDISPATCH HOLD: forged\x1b[31m red"
+    # Edited by hand after the fact; the strict reader refuses it as malformed.
+    _hold_path(result).write_text(json.dumps(record), encoding="utf-8")
+    out = _status_output(repository, capsys)
+    assert "forged" not in out and "\x1b" not in out
+    assert "DISPATCH HOLD: refused (dispatch_hold_malformed)" in out
+
+
+def test_preview_names_the_hold_its_reason_and_when_it_was_observed(
+    repository: Path, tmp_path: Path, state_home: Path,
+):
+    result = _held_run(repository, tmp_path)
+    assert cli_main(_hold_args(repository, "--reason", HOLD_REASON)) == 0
+    requested_at = json.loads(_hold_path(result).read_text(encoding="utf-8"))["requested_at"]
+    before = _facts(repository, result)
+
+    text = _preview_output(repository)
+
+    assert "  dispatch hold     held\n" in text
+    assert f"  hold requested    {requested_at}\n" in text
+    assert (
+        "  hold observed     the engine stopped the Run at the boundary before Hop 2; "
+        "nothing was dispatched and no Hop was charged\n"
+    ) in text
+    assert f"  hold reason       {HOLD_REASON}  (operator-supplied text, never an authority)\n" in text
+    # The hold is named before the preview names its own decision.
+    assert text.index("dispatch hold") < text.index("recovery class")
+    assert "would refuse" in text
+    assert _facts(repository, result) == before
+
+
+def test_preview_of_a_released_hold_says_so_and_names_the_decision(
+    repository: Path, tmp_path: Path, state_home: Path,
+):
+    _held_run(repository, tmp_path)
+    assert cli_main(_hold_args(repository, "--reason", HOLD_REASON)) == 0
+    assert cli_main(_hold_args(repository, "--release")) == 0
+    text = _preview_output(repository)
+    assert "  dispatch hold     released; the Run stays stopped at the hold until `wfc resume`\n" in text
+    assert "hold reason" not in text and "hold requested" not in text
+    assert "dispatch hold withdrawn" in text
+
+
+def test_preview_of_a_run_without_a_hold_is_unchanged(
+    repository: Path, tmp_path: Path, state_home: Path,
+):
+    _launch(repository, tmp_path, "mechanical_awaiting_human")
+    assert "dispatch hold" not in _preview_output(repository)
+
+
+def test_the_hold_facts_distinguish_a_hold_in_flight_a_terminal_run_and_an_unreadable_run(
+    repository: Path, tmp_path: Path, state_home: Path,
+):
+    result = _held_run(repository, tmp_path)
+    root = Path(result.checkout_state_root)
+    run = load_run(root / "run.json")
+    assert cli_main(_hold_args(repository, "--reason", HOLD_REASON)) == 0
+
+    held = L._dispatch_hold_facts(root, run)
+    assert (held["state"], held["observed_before_hop"], held["reason"]) == ("held", 2, HOLD_REASON)
+
+    # A Hop is in flight: the record is there, the engine has not met it.
+    running = replace(run, status=RunStatus.RUNNING, stop_reason=None, human_question=None)
+    in_flight = L._dispatch_hold_facts(root, running)
+    assert (in_flight["state"], in_flight["observed_before_hop"]) == ("held", None)
+    assert in_flight["terminal"] is False
+
+    # A terminal Run: the record withholds nothing, and the wording says so.
+    done = replace(run, status=RunStatus.COMPLETED, stop_reason=None, human_question=None)
+    terminal = L._dispatch_hold_facts(root, done)
+    assert terminal["terminal"] is True
+    assert "withholds nothing" in L._dispatch_hold_description(terminal)["state"]
+
+    # No Run to compare with: the record is still reported, never dropped.
+    assert L._dispatch_hold_facts(root, None)["state"] == "held"
+    assert L._recorded_dispatch_hold(root)["state"] == "held"
+    assert L._recorded_dispatch_hold(None) is None
+    assert L._recorded_dispatch_hold(str(root / "no-such-directory")) is None
+
+    # Reading never wrote.
+    assert _hold_path(result).read_bytes() == DH.dispatch_hold_to_json(
+        DH.DispatchHold(**json.loads(_hold_path(result).read_text(encoding="utf-8")))
+    ).encode("utf-8")
+
+
+def test_the_registered_checkout_root_is_found_only_when_the_engine_registered_it(
+    repository: Path, tmp_path: Path, state_home: Path,
+):
+    result = _held_run(repository, tmp_path)
+    assert L._registered_checkout_root(result.state_root) == Path(result.checkout_state_root)
+    assert L._registered_checkout_root(None) is None
+    assert L._registered_checkout_root(str(tmp_path / "nothing-registered")) is None

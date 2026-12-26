@@ -17,6 +17,7 @@ import re
 import pytest
 
 from tests.fixtures.bp6 import archive_builder as ab
+from tests.unit.test_audit_projection import place_archived_hold
 from workflow_coordinator.frontdoor import audit as au
 from workflow_coordinator.frontdoor.cli import main as cli_main
 
@@ -76,6 +77,32 @@ class TestNoCanaryOrPrivateStringReachesTheOutput:
         rendered = json.dumps(audit)
         assert ab.DEFAULT_HOME not in rendered
         assert ab.PROVIDER_PROSE_CANARY not in rendered
+
+    def test_the_operators_hold_reason_is_free_text_and_never_reaches_the_audit(self, tmp_path):
+        """AC-P2-2 (the audit decision): the reason of a dispatch hold is
+        operator-supplied free text, so a reason made of every canary the
+        guard knows -- home path, user name, persona and provider prose, a
+        remote URL -- is absent from the projection, because the projection
+        has no field for it, not because it was scrubbed."""
+
+        reason = " ".join((
+            ab.DEFAULT_HOME, ab.DEFAULT_USER, ab.PERSONA_CANARY, ab.PROVIDER_PROSE_CANARY,
+            ab.REMOTE_URL_CANARY,
+        ))
+        attempt_dir = ab.build_attempt(
+            tmp_path, status="awaiting_human", stop_reason="dispatch_hold_requested",
+            human_question="An operator asked that no further Hop be dispatched.",
+        )
+        place_archived_hold(attempt_dir, reason=reason)
+        audit = au.project_audit(attempt_dir, private_strings=_PRIVATE_STRINGS)
+        assert audit["dispatch_hold"]["state"] == "held"
+        rendered = json.dumps(audit)
+        for leaked in (reason, ab.DEFAULT_HOME, ab.DEFAULT_USER, ab.PERSONA_CANARY,
+                       ab.PROVIDER_PROSE_CANARY, ab.REMOTE_URL_CANARY):
+            assert leaked not in rendered
+        assert not _ABSOLUTE_PATH_IN_JSON_STRING.search(rendered)
+        # Every string the entry does carry is fixed vocabulary or a validated instant.
+        assert set(audit["dispatch_hold"]) == au._DISPATCH_HOLD_KEYS
 
     def test_executable_is_projected_as_basename_only(self, tmp_path):
         attempt_dir = ab.build_attempt(tmp_path, executable_argument=f"{ab.DEFAULT_SCRATCH}/bin/codex")

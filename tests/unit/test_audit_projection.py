@@ -454,8 +454,12 @@ class TestUsageProjection:
         # "development" (S6) is present only for a Run that recorded
         # development resources, "access" (API S2) only for one that
         # recorded a Claude dispatch; this one did neither. "proposed_findings"
-        # (QW3) is likewise present only for a Run that stopped with proposals.
-        assert set(audit.keys()) == au._TOP_KEYS - {"development", "access", "proposed_findings"}
+        # (QW3) is likewise present only for a Run that stopped with proposals,
+        # and "dispatch_hold" (P2 of the controlled pause) only for a Run
+        # archived while a hold record existed.
+        assert set(audit.keys()) == au._TOP_KEYS - {
+            "development", "access", "proposed_findings", "dispatch_hold",
+        }
 
     def test_coverage_counts_and_limit_transitions(self, tmp_path):
         complete = ab.usage_record(coverage="complete", input_tokens=10, output_tokens=5)
@@ -690,7 +694,9 @@ class TestDefaultDenyAllowList:
         # is what keeps a pre-this-change archive reprojecting byte-identically.
         attempt_dir = ab.build_attempt(tmp_path)
         audit = au.project_audit(attempt_dir)
-        assert set(audit.keys()) == au._TOP_KEYS - {"usage", "development", "access", "proposed_findings"}
+        assert set(audit.keys()) == au._TOP_KEYS - {
+            "usage", "development", "access", "proposed_findings", "dispatch_hold",
+        }
 
 
 class TestDevelopmentResourcesProjection:
@@ -732,7 +738,7 @@ class TestDevelopmentResourcesProjection:
                                  private_strings=(ab.DEFAULT_HOME,), private_tokens=(ab.DEFAULT_USER,))
         # The default fixture records no usage and no provider access, so
         # only "usage" and "access" are omitted.
-        assert set(audit.keys()) == au._TOP_KEYS - {"usage", "access", "proposed_findings"}
+        assert set(audit.keys()) == au._TOP_KEYS - {"usage", "access", "proposed_findings", "dispatch_hold"}
         assert audit["development"] == [{
             "invocation_id": "INV-1", "phase": "implement", "adapter": "claude_cli", "boundary": "bubblewrap",
             "resources": [{"name": "cargo-home", "class": "dependency_store", "path_from": "CARGO_HOME",
@@ -836,3 +842,169 @@ class TestProposedFindingsProjection:
         assert audit["proposed_findings"] == [{
             "invariant": au._WITHHELD_TEXT, "blocking": False, "evidence_refs": [au._WITHHELD_TEXT],
         }]
+
+
+# --------------------------------------------------------------------------
+# FTR-WFC-CONTROLLED-PAUSE-BETWEEN-HOPS, P2 (AC-P2-2): the dispatch hold.
+#
+# The decision, stated here and in the FTR's status line: the audit never
+# carries the operator's reason text -- it is free text and this projection is
+# sanitized by contract (the same rule that keeps a budget extension's
+# authority statement out of it). It carries the closed state, a fixed refusal
+# name, the validated UTC instant, the fixed marker `operator_supplied` and the
+# boundary at which the engine stopped the Run. The reason is shown only by the
+# operator surfaces (`wfc status`, `wfc resume --preview`, and `wfc report`
+# from the archived raw record).
+# --------------------------------------------------------------------------
+
+HOLD_REASON = "five-hour window closes at 14:00"
+HOLD_REQUESTED_AT = "2026-12-24T10:00:00Z"
+HOLD_STOP = {
+    "status": "awaiting_human", "stop_reason": "dispatch_hold_requested",
+    "human_question": "An operator asked that no further Hop be dispatched.",
+}
+
+
+def place_archived_hold(
+    attempt_dir, *, run_id=None, requested_at=HOLD_REQUESTED_AT, reason=HOLD_REASON,
+    raw=None, listed=True,
+):
+    """Put a ``dispatch-hold.json`` into a synthetic archive the way ``wfc
+    archive`` copies it: beside ``run.json`` and listed in ``manifest.json``."""
+
+    from workflow_coordinator.dispatch_hold import DispatchHold, dispatch_hold_to_json
+
+    [run_path] = attempt_dir.glob("run/checkouts/*/run.json")
+    run_doc = json.loads(run_path.read_text(encoding="utf-8"))
+    relpath = f"run/checkouts/{run_path.parent.name}/dispatch-hold.json"
+    text = raw if raw is not None else dispatch_hold_to_json(DispatchHold(
+        schema_version=1, run_id=run_id or run_doc["run_id"], requested_at=requested_at,
+        requested_by="wfc hold", reason=reason, reason_provenance="operator_supplied",
+    ))
+    (attempt_dir / relpath).write_text(text, encoding="utf-8")
+    if listed:
+        manifest_path = attempt_dir / "manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        data = text.encode("utf-8")
+        manifest["copied_files"].append({
+            "path": relpath, "source": "/synthetic/state/dispatch-hold.json",
+            "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data),
+        })
+        manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return attempt_dir / relpath
+
+
+class TestDispatchHoldProjection:
+    def test_the_key_is_part_of_the_closed_top_level_set_and_not_of_the_run_section(self):
+        assert "dispatch_hold" in au._TOP_KEYS
+        assert "dispatch_hold" not in au._RUN_KEYS
+        # Closed, and with no field that could hold the operator's text.
+        assert au._DISPATCH_HOLD_KEYS == {
+            "state", "refusal", "requested_at", "reason_class", "observed_before_hop",
+        }
+
+    def test_a_held_run_projects_state_instant_marker_and_boundary_but_never_the_reason(self, tmp_path):
+        attempt_dir = ab.build_attempt(tmp_path, **HOLD_STOP)
+        place_archived_hold(attempt_dir)
+        audit = au.project_audit(attempt_dir)
+        assert audit["dispatch_hold"] == {
+            "state": "held", "refusal": None, "requested_at": HOLD_REQUESTED_AT,
+            "reason_class": "operator_supplied",
+            # The fixture charged two Hops, so the engine stopped before Hop 3.
+            "observed_before_hop": 3,
+        }
+        rendered = au.render_audit_json(audit)
+        assert HOLD_REASON not in rendered
+        assert "five-hour" not in rendered
+        assert "reason" not in audit["dispatch_hold"]
+        # The stop reason of the Run section is the hold's, as before.
+        assert audit["run"]["stop_reason"] == "dispatch_hold_requested"
+
+    def test_the_audit_is_the_same_whatever_the_reason_says(self, tmp_path):
+        first = ab.build_attempt(tmp_path / "a", **HOLD_STOP)
+        second = ab.build_attempt(tmp_path / "b", **HOLD_STOP)
+        place_archived_hold(first, reason="one reason")
+        place_archived_hold(second, reason="a completely different reason, of another length")
+        assert au.project_audit(first)["dispatch_hold"] == au.project_audit(second)["dispatch_hold"]
+
+    def test_mutating_the_source_facts_changes_the_projected_ones(self, tmp_path):
+        attempt_dir = ab.build_attempt(tmp_path, hop_used=4, **HOLD_STOP)
+        place_archived_hold(attempt_dir, requested_at="2027-01-02T03:04:05Z")
+        entry = au.project_audit(attempt_dir)["dispatch_hold"]
+        assert entry["requested_at"] == "2027-01-02T03:04:05Z"
+        assert entry["observed_before_hop"] == 5
+
+    def test_the_boundary_is_the_one_the_checkpoint_records(self, tmp_path):
+        from types import SimpleNamespace
+
+        from workflow_coordinator.dispatch_hold import HoldDecision, dispatch_hold_projection
+
+        attempt_dir = ab.build_attempt(tmp_path, hop_used=2, **HOLD_STOP)
+        place_archived_hold(attempt_dir)
+        entry = au.project_audit(attempt_dir)["dispatch_hold"]
+        # `dispatch_hold_projection` reads only the Run's `hop_used` and `phase`.
+        checkpoint_view = dispatch_hold_projection(
+            HoldDecision(withheld=True, refusal="dispatch_hold_malformed"),
+            run=SimpleNamespace(hop_used=2, phase="implement"),
+        )
+        assert entry["observed_before_hop"] == checkpoint_view["observed_before_hop"] == 3
+
+    def test_a_hold_the_engine_has_not_met_yet_is_held_with_no_boundary(self, tmp_path):
+        attempt_dir = ab.build_attempt(tmp_path, status="awaiting_human", stop_reason="fixture-stop")
+        place_archived_hold(attempt_dir)
+        entry = au.project_audit(attempt_dir)["dispatch_hold"]
+        assert entry["state"] == "held" and entry["observed_before_hop"] is None
+
+    def test_no_record_means_no_key(self, tmp_path):
+        assert "dispatch_hold" not in au.project_audit(ab.build_attempt(tmp_path, **HOLD_STOP))
+
+    def test_a_file_the_manifest_does_not_list_is_never_read(self, tmp_path):
+        attempt_dir = ab.build_attempt(tmp_path, **HOLD_STOP)
+        place_archived_hold(attempt_dir, listed=False)
+        assert "dispatch_hold" not in au.project_audit(attempt_dir)
+
+    @pytest.mark.parametrize("raw", ["{", "[]", "", '{"schema_version": 1}', "é" * 5000])
+    def test_a_record_that_cannot_be_read_is_projected_as_refused_by_fixed_name(self, tmp_path, raw):
+        attempt_dir = ab.build_attempt(tmp_path, **HOLD_STOP)
+        place_archived_hold(attempt_dir, raw=raw)
+        entry = au.project_audit(attempt_dir)["dispatch_hold"]
+        assert entry == {
+            "state": "refused", "refusal": "dispatch_hold_malformed", "requested_at": None,
+            "reason_class": None, "observed_before_hop": 3,
+        }
+
+    def test_a_record_naming_another_run_is_projected_as_foreign_and_says_nothing_it_said(self, tmp_path):
+        attempt_dir = ab.build_attempt(tmp_path, **HOLD_STOP)
+        place_archived_hold(attempt_dir, run_id="RUN-someone-else", reason="the other Run's private reason")
+        audit = au.project_audit(attempt_dir)
+        assert audit["dispatch_hold"] == {
+            "state": "refused", "refusal": "dispatch_hold_foreign_run", "requested_at": None,
+            "reason_class": None, "observed_before_hop": 3,
+        }
+        rendered = au.render_audit_json(audit)
+        assert "private reason" not in rendered and "someone-else" not in rendered
+
+    def test_an_unreadable_listed_record_is_projected_as_refused(self, tmp_path):
+        attempt_dir = ab.build_attempt(tmp_path, **HOLD_STOP)
+        record = place_archived_hold(attempt_dir)
+        record.unlink()
+        record.mkdir()  # exists, but is not a file the engine's reader can open
+        entry = au.project_audit(attempt_dir)["dispatch_hold"]
+        assert entry["state"] == "refused" and entry["refusal"] == "dispatch_hold_unreadable"
+
+    def test_the_archived_record_is_read_with_the_persistence_reader_and_read_only(self, tmp_path):
+        attempt_dir = ab.build_attempt(tmp_path, **HOLD_STOP)
+        record = place_archived_hold(attempt_dir)
+        before = {path: path.read_bytes() for path in attempt_dir.rglob("*") if path.is_file()}
+        recorded = au.read_archived_dispatch_hold(attempt_dir)
+        assert recorded.reason == HOLD_REASON
+        au.project_audit(attempt_dir)
+        assert {path: path.read_bytes() for path in attempt_dir.rglob("*") if path.is_file()} == before
+        assert record.exists()
+
+    def test_the_raw_section_names_the_leaf_by_path_digest_and_size_only(self, tmp_path):
+        attempt_dir = ab.build_attempt(tmp_path, **HOLD_STOP)
+        place_archived_hold(attempt_dir)
+        audit = au.project_audit(attempt_dir)
+        [leaf] = [item for item in audit["raw"]["files"] if item["path"].endswith("/dispatch-hold.json")]
+        assert set(leaf) == {"path", "sha256", "bytes"}
