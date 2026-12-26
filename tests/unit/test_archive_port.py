@@ -310,6 +310,71 @@ class HopJournalRetentionTests(WrapperTestCase):
         self.assertNotIn(self.JOURNAL_REL, paths)
 
 
+class DispatchHoldRetentionTests(WrapperTestCase):
+    """FTR-WFC-CONTROLLED-PAUSE-BETWEEN-HOPS P1, AC-P1-9. The dispatch hold is
+    the request that stopped a Run, so the archive taken at that stop must
+    carry it -- by the same digest-verified copy as every other depth-one
+    Coordinator-written leaf -- and a Run that was never held archives exactly
+    as before."""
+
+    HOLD_REL = f"run/checkouts/{CHECKOUT}/dispatch-hold.json"
+    HOLD_TEXT = (
+        '{"reason":"five-hour window closes soon","reason_provenance":"operator_supplied",'
+        f'"requested_at":"2026-12-26T10:00:00Z","requested_by":"wfc hold","run_id":"{RUN_ID}",'
+        '"schema_version":1}\n'
+    )
+
+    def test_the_leaf_is_on_the_allow_list(self):
+        self.assertIn("dispatch-hold.json", ar.CHECKOUT_ALLOW)
+
+    def test_the_hold_record_is_copied_verified_and_committed_with_the_run(self):
+        fx = self.build()
+        hold = fx.state / "checkouts" / CHECKOUT / "dispatch-hold.json"
+        hold.write_text(self.HOLD_TEXT)
+        self.archive_normally(fx)
+
+        dest = fx.repo / "archive" / "unclassified" / fx.attempt
+        copied = dest / self.HOLD_REL
+        self.assertTrue(copied.is_file())
+        self.assertEqual(copied.read_bytes(), hold.read_bytes())
+        entry = next(
+            item for item in self.manifest(dest)["copied_files"] if item["path"] == self.HOLD_REL
+        )
+        self.assertEqual(entry["sha256"], hashlib.sha256(hold.read_bytes()).hexdigest())
+        self.assertEqual(entry["bytes"], hold.stat().st_size)
+        self.assertIn(
+            f"archive/unclassified/{fx.attempt}/{self.HOLD_REL}", self.committed_paths(fx.repo),
+        )
+        # The record is a closed document: nothing in it is a path of this
+        # machine or text a provider produced.
+        archived = copied.read_text()
+        for private in (str(fx.base), str(fx.state), str(fx.home), TARGET_REPO):
+            self.assertNotIn(private, archived)
+        self.assertEqual(
+            sorted(json.loads(archived)),
+            ["reason", "reason_provenance", "requested_at", "requested_by", "run_id",
+             "schema_version"],
+        )
+
+    def test_a_run_that_was_never_held_archives_exactly_as_before(self):
+        fx = self.build()
+        self.archive_normally(fx)
+
+        dest = fx.repo / "archive" / "unclassified" / fx.attempt
+        paths = {item["path"] for item in self.manifest(dest)["copied_files"]}
+        self.assertNotIn(self.HOLD_REL, paths)
+        self.assertFalse((dest / self.HOLD_REL).exists())
+
+    def test_a_directory_by_that_name_is_not_archived_as_a_file(self):
+        fx = self.build()
+        (fx.state / "checkouts" / CHECKOUT / "dispatch-hold.json").mkdir()
+        self.archive_normally(fx)
+
+        dest = fx.repo / "archive" / "unclassified" / fx.attempt
+        paths = {item["path"] for item in self.manifest(dest)["copied_files"]}
+        self.assertNotIn(self.HOLD_REL, paths)
+
+
 class OpsDerivationTests(WrapperTestCase):
     def test_matching_ops_root_is_derived_from_home(self):
         fx = self.build()

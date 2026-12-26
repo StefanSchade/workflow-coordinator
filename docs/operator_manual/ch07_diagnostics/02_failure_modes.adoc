@@ -591,7 +591,87 @@ link:{operator-docs}/operator_manual/ch04_evidence/01_acceptance.adoc#evidence-c
 contract], and WFC cannot detect a command that violates it in advance. Under
 `robust@v1` and `simple@v1` the same leftover process is harmless, because no
 recovery there consults the signal.
+
+|A Run stops `awaiting_human` with `stop_reason: dispatch_hold_requested`
+|`human_question` in `run.json` names the hold and how to withdraw it; the
+Run's checkpoint carries the hold under `state.dispatch_hold` (the operator's
+text with its provenance, or the refusal's name). Nothing was dispatched, no
+provider was called and no Hop was charged; only `status`, `stop_reason` and
+`human_question` differ from the Run before the stop.
+|Nothing is wrong. Withdraw the request with `wfc hold --release` and continue
+with `wfc resume` (`wfc resume --preview` first, if unsure). Both refusals are
+by name: `wfc resume` while the request is still recorded
+(`refused_not_recoverable`), and `wfc hold --release` when there is none. See
+<<dispatch-hold-stop>>.
+|A held Run does not restart itself when a limit window ends: resuming is an
+explicit act by design (the engine stops and exits rather than waiting while
+holding the checkout's locks). `wfc status`, `wfc resume --preview` and
+`wfc report` do not yet name the hold itself; the stop reason is visible in the
+archived audit and report.
 |===
+
+[[dispatch-hold-stop]]
+=== `dispatch_hold_requested`: a hold, and what an unreadable one does
+
+*Symptom.* A Run is `awaiting_human` with `stop_reason: dispatch_hold_requested`,
+exit code `10`, and its last charged Hop (if any) reduced normally.
+
+*Cause.* Either `wfc hold --reason` recorded a request and the engine
+observed it at the boundary between two Hops, or the engine found something at
+the request's location that it could not trust and refused to dispatch.
+`human_question` tells them apart: the plain question is the first; a question
+that continues with a refusal name is the second.
+
+[cols="2,3,3",options="header"]
+|===
+|Refusal named in the question |What the engine found |What to do
+
+|`dispatch_hold_malformed`
+|A file at the request's location that is empty, truncated, oversized, not
+UTF-8, not JSON, not the closed hold document, or carries a field value
+`wfc hold` never writes.
+|Look at it (it is in the Run's state directory, `dispatch-hold.json`, beside
+`run.json`), then `wfc hold --release` to remove it, place a fresh hold if one is
+still wanted, and `wfc resume`.
+
+|`dispatch_hold_unreadable`
+|Something at that location that is not a readable regular file -- a directory,
+a dangling link, a file the engine could not open.
+|As above. `wfc hold --release` removes whatever occupies the location.
+
+|`dispatch_hold_foreign_run`
+|A valid hold record that names a different Run than the one the engine is
+driving -- typically a record left behind from an earlier Run of this checkout.
+|As above. The record's Run id is deliberately not repeated in the stop, because
+the file's bytes are not trusted.
+|===
+
+*Why it stops rather than dispatching.* A request that cannot be read may be a
+genuine hold, and the cost of a wrong stop is one `wfc resume`, while the cost
+of a wrong dispatch is a provider call and a charged Hop. The engine therefore
+never treats an unreadable request as no request, never removes one, and never
+copies its text into the Run record.
+
+*When `wfc resume` still refuses after the release.* The refusal names the
+element that failed. One case is worth knowing: a hold recorded while an
+interrupted Run is recovered by `wfc resume` does not stop that recovery (the
+interruption class does not read the hold); the continued engine then meets the
+hold at its first boundary, and the Run it leaves has the charged uncertain Hop
+of the interruption as its last Hop, which the hold class does not resume. That
+refusal is named and changes nothing; the Run's work is salvaged as for any
+other unrecoverable stop. Withdraw a hold you no longer want *before* resuming an
+interrupted Run to avoid it.
+
+*What a hold cannot reach.* It is read only at the boundary where no Hop
+exists, so it never changes a Hop in flight, never reaches a provider process
+or an evidence command, and changes no field of `run.json` beyond the three
+named above. The request's location is the Run's own state directory, which is
+required to be disjoint from the agent workspace and bound writable by no
+boundary grant. Under `boundary: direct` -- the default -- the agent's
+confinement is the provider's own sandbox rather than a kernel boundary, so
+"the agent cannot write it" is a property of that sandbox, the same stated limit
+the ignored-state class carries; under `bubblewrap` the location is outside
+every bind. A forged request can only withhold a dispatch, never authorize one.
 
 [[boundary-no-git]]
 === No Git inside a Hop under the bubblewrap boundary (accepted Beta-2 limitation)

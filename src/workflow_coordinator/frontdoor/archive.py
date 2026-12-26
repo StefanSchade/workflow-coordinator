@@ -154,6 +154,18 @@ RUN_ROOT_ALLOW = [
 # (the GM-S3 design note, KS-Q-9); present only for a Run in which some phase
 # was given a declared service. The per-service sockets and relays in the
 # provider channel are not on ``CHANNEL_ALLOW`` and are never archived.
+#
+# ``dispatch-hold.json`` (FTR-WFC-CONTROLLED-PAUSE-BETWEEN-HOPS P1, AC-P1-9) is
+# the Run's dispatch hold record: written and withdrawn by ``wfc hold`` only,
+# in the Run's own state directory and nowhere else, so it is the same kind of
+# depth-one Coordinator-written leaf as ``hop-journal.jsonl`` and needs no new
+# traversal, source or trust. It exists only while a hold is recorded -- a
+# released hold leaves no file -- which is exactly when the Run stopped at it,
+# so the archive taken at that stop carries the request that caused the stop,
+# and every Run that was never held archives exactly as before. Its content is
+# a closed document: the Run id, the UTC instant, the writing command, the
+# operator's own reason text with its provenance, and the schema version --
+# never provider text, a path or a credential.
 CHECKOUT_ALLOW = [
     "checkpoint.json",
     "result-message.json",
@@ -169,6 +181,7 @@ CHECKOUT_ALLOW = [
     "context-view.json",
     "retrieval.jsonl",
     "mcp-bridge.jsonl",
+    "dispatch-hold.json",
 ]
 
 # The per-invocation provider channel directory (<<channel>>): the three

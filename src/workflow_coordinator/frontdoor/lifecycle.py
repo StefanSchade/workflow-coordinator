@@ -63,10 +63,12 @@ from ..hop_journal import (
     plan_hop_recovery,
     read_hop_journal,
 )
+from ..dispatch_hold import DISPATCH_HOLD_FILENAME
 from ..implementation_identity import implementation_identity, same_authorized_implementation
 from ..model import DispatchMarker, FindingState, Run, RunStatus
 from ..persistence import (
     atomic_write_json,
+    atomic_write_text,
     checkpoint_projection,
     load_dispatch_marker,
     write_dispatch_marker,
@@ -79,11 +81,13 @@ from ..reducer import (
     budget_extension_total_bound,
     diagnose_budget_extension_amount,
     diagnose_budget_extension_state,
+    diagnose_hold_recovery_eligibility,
     diagnose_mechanical_recovery_eligibility,
     diagnose_quiescent_interruption_recovery_eligibility,
     extend_hop_budget,
     refuse_degenerate_authority,
     require_reconcile,
+    resume_after_dispatch_hold,
     resume_after_reconcile,
 )
 from ..serialization import (
@@ -248,6 +252,15 @@ RECOVERY_CLASS_QUIESCENT_INTERRUPTION = "quiescent_interruption"
 # ``evidence_inconclusive: reconcile`` -- S-4, WI-WFC-EVIDENCE-RECOVERY-S4-002:
 # every phase of ``robust@v2`` declares it; no other offered program does.
 RECOVERY_CLASS_HOP_COMPLETION = "hop_completion"
+
+# FTR-WFC-CONTROLLED-PAUSE-BETWEEN-HOPS, slice P1: the dispatch-hold class. A
+# Run the engine stopped at the dispatch boundary because a hold was recorded
+# (``stop_reason=dispatch_hold_requested`` inside ``awaiting_human``), resumable
+# once the hold is withdrawn. Like the durable-artifact class it returns the
+# Run to ``ready`` and retires no marker (there is none: a hold is observed
+# where no Hop exists); unlike it, the Run is moved by its own pure inverse of
+# the stop (``reducer.resume_after_dispatch_hold``), not through a reconcile.
+RECOVERY_CLASS_DISPATCH_HOLD = "dispatch_hold"
 
 # BP6c (additive; every value in EXIT_CODES above is frozen and unchanged):
 # the post-classification archive/audit/report step itself refused or
@@ -1619,16 +1632,40 @@ class _RecoveryDiagnosis:
 _NOT_IN_SCOPE = _RecoveryDiagnosis(in_scope=False)
 
 
-def _diagnose_recovery(run: Run) -> _RecoveryDiagnosis:
+def _hold_facts(checkout_state_root: Path | str) -> dict[str, bool]:
+    """The two live facts the dispatch-hold predicate takes as parameters.
+
+    One cheap, read-only look at the Run directory: whether *anything* is at
+    the hold's location (a malformed record counts -- an unreadable request
+    is not no request) and whether a dispatch marker is present.
+    """
+
+    root = Path(checkout_state_root)
+    return {
+        "hold_present": os.path.lexists(root / DISPATCH_HOLD_FILENAME),
+        "dispatch_marker_present": (root / "dispatch.json").exists(),
+    }
+
+
+def _diagnose_recovery(
+    run: Run, *, hold_present: bool = True, dispatch_marker_present: bool = True,
+) -> _RecoveryDiagnosis:
     """Decide which same-Run recovery class, if any, this Run belongs to.
 
-    The two pure predicates are consulted in order and are mutually
+    The three pure predicates are consulted in order and are mutually
     exclusive by construction: the durable-artifact one requires a
     ``mechanical_preemption:`` stop reason, the interruption one requires
     ``reconcile_reason == "interruption"`` with its own
-    ``reconcile_requires_explicit_resume`` stop reason. A third class would
-    be a third pure predicate and one more branch here -- deliberately not a
-    registry (the Design section rejects a framework for two classes).
+    ``reconcile_requires_explicit_resume`` stop reason, and the dispatch-hold
+    one requires exactly ``dispatch_hold_requested``. The third class is the
+    third pure predicate and one more branch here -- deliberately not a
+    registry (the Design section rejects a framework for a handful of
+    classes). The two live facts only the hold predicate reads default to the
+    *refusing* answer (a hold is present, a dispatch marker is present), so a
+    caller that leaves them out -- the pre-existing one-argument form -- can
+    never see a held Run as resumable; the pure predicate itself has no
+    defaults. The two older predicates never see them, which is why they
+    diagnose exactly as before whether a hold record is present or not.
     """
 
     anomaly, refusal = diagnose_mechanical_recovery_eligibility(run)
@@ -1656,6 +1693,23 @@ def _diagnose_recovery(run: Run) -> _RecoveryDiagnosis:
     if refusal is not None:
         return _RecoveryDiagnosis(
             in_scope=True, recovery_class=RECOVERY_CLASS_QUIESCENT_INTERRUPTION, refusal=refusal,
+        )
+
+    stop_reason, refusal = diagnose_hold_recovery_eligibility(
+        run, hold_present=hold_present, dispatch_marker_present=dispatch_marker_present,
+    )
+    if stop_reason is not None:
+        return _RecoveryDiagnosis(
+            in_scope=True, recovery_class=RECOVERY_CLASS_DISPATCH_HOLD,
+            proven=(
+                "dispatch hold withdrawn: the Run was stopped at a dispatch boundary with "
+                "no Hop in flight, no dispatch marker, no recorded anomaly and no other "
+                "open question, and the hold record is no longer present"
+            ),
+        )
+    if refusal is not None:
+        return _RecoveryDiagnosis(
+            in_scope=True, recovery_class=RECOVERY_CLASS_DISPATCH_HOLD, refusal=refusal,
         )
     return _NOT_IN_SCOPE
 
@@ -1924,7 +1978,7 @@ def _attempt_mechanical_recovery(
     run_path, run = candidate
     checkout_state_root_value = classified.data["checkout_state_root"]
 
-    diagnosis = _diagnose_recovery(run)
+    diagnosis = _diagnose_recovery(run, **_hold_facts(checkout_state_root_value))
     if not diagnosis.in_scope:
         # R-3: the third class, consulted only where neither existing
         # predicate was ever in play, so their behaviour is untouched. It
@@ -1980,10 +2034,16 @@ def _attempt_mechanical_recovery(
     # already been rewritten to `ready` with its mechanical diagnosis
     # erased, leaving it unresumable.
     try:
-        reconciled = run if run.status is RunStatus.RECONCILE_REQUIRED else require_reconcile(
-            run, reason="mechanical_recoverable", current_head=run.current_head,
-        )
-        resumed = resume_after_reconcile(reconciled, profile, current_head=facts.head)
+        if recovery_class == RECOVERY_CLASS_DISPATCH_HOLD:
+            # P1: the hold stop changed status, stop reason and question
+            # alone, so its own pure inverse restores exactly those -- no
+            # reconcile detour, no ``reconcile_*`` residue in the Run.
+            resumed = resume_after_dispatch_hold(run, profile, current_head=facts.head)
+        else:
+            reconciled = run if run.status is RunStatus.RECONCILE_REQUIRED else require_reconcile(
+                run, reason="mechanical_recoverable", current_head=run.current_head,
+            )
+            resumed = resume_after_reconcile(reconciled, profile, current_head=facts.head)
     except ReductionError as error:
         return _refused_recovery(run, f"recovery predicate re-verification failed: {error}")
 
@@ -2009,6 +2069,16 @@ def _attempt_mechanical_recovery(
     lock = try_acquire_lock(checkout_dir)
     if lock is None:
         return _refused_recovery(run, "active lifecycle already running for this checkout")
+    # P1: the hold stop's checkpoint carries the hold's own view, which a
+    # re-projection of the restored Run cannot rebuild, so its exact bytes
+    # are kept for the rollback below. Only this class does so; the two
+    # older classes' rollback is untouched.
+    checkpoint_path = Path(checkout_state_root_value) / "checkpoint.json"
+    checkpoint_before = (
+        checkpoint_path.read_bytes()
+        if recovery_class == RECOVERY_CLASS_DISPATCH_HOLD and checkpoint_path.is_file()
+        else None
+    )
     try:
         journal.append("mechanical_recovery_intent", {
             "run_id": run.run_id, "checkout_state_root": checkout_state_root_value,
@@ -2069,7 +2139,10 @@ def _attempt_mechanical_recovery(
         # as it found them (the checkpoint is re-projected from the restored
         # Run, as on the pre-existing path).
         write_run_snapshot(run_path, run)
-        atomic_write_json(Path(checkout_state_root_value) / "checkpoint.json", checkpoint_projection(run, profile))
+        if recovery_class == RECOVERY_CLASS_DISPATCH_HOLD and checkpoint_before is not None:
+            atomic_write_text(Path(checkout_state_root_value) / "checkpoint.json", checkpoint_before.decode("utf-8"))
+        else:
+            atomic_write_json(Path(checkout_state_root_value) / "checkpoint.json", checkpoint_projection(run, profile))
         if marker_to_retire is not None:
             write_dispatch_marker(*marker_to_retire)
         journal.append("mechanical_recovery_rolled_back", {"run_id": run.run_id, "error": str(error)})
@@ -2242,6 +2315,13 @@ _RECOVERY_PREVIEW_WOULD_DO = (
     "retire the already-reconciled predecessor dispatch marker, move this identical "
     "Run back to `ready` at its unchanged phase, charge no further Hop for the "
     "recovery itself, and continue the engine's own Hop loop at the next Hop"
+)
+# P1: the dispatch-hold class retires no marker (a hold is observed where no
+# Hop exists, so there is none), and the preview must not promise one.
+_RECOVERY_PREVIEW_WOULD_DO_HOLD = (
+    "move this identical Run back to `ready` at its unchanged phase, charge no Hop for "
+    "the resume itself, and continue the engine's own Hop loop at the next Hop -- where "
+    "a hold recorded again would stop it again"
 )
 _RECOVERY_PREVIEW_HEADING = "RECOVERY PREVIEW (nothing was changed)"
 
@@ -2426,7 +2506,14 @@ def _recovery_preview_block(
         lines.extend(_recovery_preview_live_facts(repository, run))
         lines.extend(_recovery_identity_lines(identity_refusal))
         if identity_refusal is None:
-            lines.append(f"  would then do     {_RECOVERY_PREVIEW_WOULD_DO}")
+            lines.append(
+                "  would then do     "
+                + (
+                    _RECOVERY_PREVIEW_WOULD_DO_HOLD
+                    if diagnosis.recovery_class == RECOVERY_CLASS_DISPATCH_HOLD
+                    else _RECOVERY_PREVIEW_WOULD_DO
+                )
+            )
             lines.append(
                 "  not yet checked   the engine's availability and the checkout's "
                 "ownership lock, each of which can still refuse by name"
@@ -2486,7 +2573,9 @@ def _preview_recovery(
         )
 
     _, run = candidate
-    diagnosis = _diagnose_recovery(run)
+    diagnosis = _diagnose_recovery(
+        run, **_hold_facts(classified.data["checkout_state_root"]),
+    )
     plan: HopRecoveryPlan | None = None
     profile = None
     if not diagnosis.in_scope:
@@ -3368,9 +3457,10 @@ def _parse_resume_args(argv: list[str]) -> argparse.Namespace:
         prog="wfc resume",
         description=(
             "Continue an already-authorized checkout from its journal and filesystem "
-            "facts. For a Run whose own recorded facts satisfy one of the two same-Run "
-            "recovery predicates -- a recoverable durable-artifact anomaly, or a "
-            "proven-quiescent post-dispatch interruption -- it recovers that identical "
+            "facts. For a Run whose own recorded facts satisfy one of the same-Run "
+            "recovery predicates -- a recoverable durable-artifact anomaly, a "
+            "proven-quiescent post-dispatch interruption, or a dispatch hold that has "
+            "been withdrawn with `wfc hold --release` -- it recovers that identical "
             "Run: the stopped Hop stays charged, the interrupted invocation is never "
             "replayed, and every other stop keeps refusing by name."
         ),

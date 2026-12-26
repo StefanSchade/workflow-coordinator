@@ -42,9 +42,10 @@ anomaly.
 |Same Run, same governing truth; the stopped Hop stays charged; no
 retroactive repair of it; no automatic replay; explicit maintainer action.
 This document does not implement or widen that mechanism. `wfc resume`
-drives it for the three classes <<mechanical-recovery>>,
-<<quiescent-interruption>> and <<hop-completion>> name, and `wfc resume
---preview` says which, if any, applies without changing anything.
+drives it for the four classes <<mechanical-recovery>>,
+<<quiescent-interruption>>, <<hop-completion>> and <<dispatch-hold>> name,
+and `wfc resume --preview` says which, if any, applies without changing
+anything.
 
 |2. Maintainer salvage + fresh successor Run
 |Useful bounded candidate work exists but the predecessor Hop/Run cannot or
@@ -70,26 +71,29 @@ stop, classify the state, and require explicit maintainer judgment.
 candidate. Do not impose salvage ceremony on worthless WIP.
 |===
 
-Same-Run resume is exposed by `wfc resume` for exactly *three* mechanically
+Same-Run resume is exposed by `wfc resume` for exactly *four* mechanically
 decidable classes, and is otherwise a library capability only. The reducer's
 `resume_after_reconcile` requires `reconcile_required`, a still-resolving
 phase, no anomalies, current HEAD equal to the reconciled Run HEAD, and used
 Hops no greater than the limit; it returns the same Run to `ready` without
-erasing the charged Hop. The three classes `wfc resume` drives it for are
+erasing the charged Hop. The four classes `wfc resume` drives it for are
 <<mechanical-recovery,the durable-artifact anomaly>> (`reconcile_reason`
 `mechanical_recoverable`), <<quiescent-interruption,the proven-quiescent
-post-dispatch interruption>> (`reconcile_reason` `interruption`) and
+post-dispatch interruption>> (`reconcile_reason` `interruption`),
 <<hop-completion,the pending completion of an accepted Hop>>
 (`reconcile_reason` `hop_completion_pending`, and the same shape reached from
-an `interrupted` classification). For `prerequisite_return`, and for an
+an `interrupted` classification) and <<dispatch-hold,a withdrawn dispatch
+hold>> (an `awaiting_human` Run with `stop_reason`
+`dispatch_hold_requested`; it returns the Run to `ready` by its own pure
+inverse of the stop, not through a reconcile). For `prerequisite_return`, and for an
 `interruption` that does not satisfy the quiescence predicate, it remains a
 capability without a production resume path: those Runs take one of the four
-outcomes above. Outside those three classes `wfc resume` continues an
+outcomes above. Outside those four classes `wfc resume` continues an
 already-authorized lifecycle controller from journal/filesystem facts only,
 never the engine's own Run/Hop/session.
 
 [[resume-preview]]
-`wfc resume --preview` states which of the three, if any, applies -- the
+`wfc resume --preview` states which of the four, if any, applies -- the
 class, what was proven or which element would refuse, and what the resume
 would then do, including every evidence command that would run again -- and
 changes nothing at all: no ownership lock, no Run, checkpoint or marker
@@ -385,6 +389,77 @@ in each case the way on is <<salvage,salvage>> (outcome 2 above):
   evidence_process_may_still_be_alive`
   (link:{operator-docs}/operator_manual/ch07_diagnostics/02_failure_modes.adoc[failure
   modes]); end that process, then salvage.
+
+[[dispatch-hold]]
+=== Dispatch hold (`stop_reason: dispatch_hold_requested`)
+
+The fourth bounded exception, and the only one where nothing went wrong: an
+operator asked (`wfc hold`, see
+link:{operator-docs}/operator_manual/ch03_running/02_launch_status.adoc#hold[the
+command]) that no further Hop be dispatched, and the engine, finding that
+request at the boundary between two Hops, stopped the Run there and exited.
+It is an `awaiting_human` stop distinguished by its one `stop_reason`; there is
+no new Run status (see the Semantic Model's state table). Nothing was
+dispatched, no provider was called, no invocation identity was minted and no
+Hop was charged; the Run record differs from the one before the stop in its
+`status`, `stop_reason` and `human_question` alone. The honest cost of
+stopping rather than waiting: a held Run does *not* restart itself when a
+limit window ends -- a human, or a Level-1 orchestrator's standing
+instruction, runs `wfc hold --release` and then `wfc resume`.
+
+The predicate over the persisted Run (the stop reason is its scope gate; a Run
+outside it is not refused but simply not this class): status `awaiting_human`;
+the stop reason exactly `dispatch_hold_requested`, with the hold's own question
+and no other question open; no semantic stop; no recorded anomaly; the Run's
+last Hop, if any, did not end as the charged uncertain Hop of an interrupted
+dispatch; no dispatch marker present (a hold is observed where no Hop exists);
+and the hold record is *absent now*. That last element is what makes
+`wfc resume` on a still-held Run refuse by name -- `refused_not_recoverable`,
+naming the hold and `wfc hold --release` -- instead of re-stopping at once; a
+record that is malformed counts as present, so it too must be withdrawn
+first. The three predicates are mutually exclusive by construction (each owns
+a stop reason or reconcile reason the others cannot carry), so a hold record
+beside a Run of another class changes nothing about how that class recovers.
+
+`wfc resume` then re-verifies the live facts exactly as for the classes above
+(current HEAD, a clean worktree with resolved submodules, at least one unused
+Hop, unchanged Commission/execution-envelope and package implementation
+identity, a resolvable continuation engine, the ownership lock), and on
+success returns the identical Run to `ready` at its unchanged phase, HEAD and
+Hop budget -- the Run it was before the hold -- charging nothing for itself,
+and continues the Hop loop through the same continuation launch the other
+classes use. A launch that then fails restores the Run and its checkpoint
+byte for byte and refuses by name. `wfc resume --preview` states the decision
+for this class and, unlike the interruption class, does not promise a marker
+retirement, because there is none.
+
+*Withdrawing is not resuming* (decision D3a): `wfc hold --release` removes the
+request and nothing else, so withdrawing a hold can never start a provider.
+It also removes a request the engine refused as unreadable, which is how that
+stop is cleared.
+
+*A request that cannot be trusted refuses the dispatch.* A hold record that
+is malformed, truncated, oversized, not UTF-8, not a regular readable file,
+or that names another Run is never read as "no hold": the engine stops the Run
+at the boundary under the same stop reason, with a question that names the
+refusal (`dispatch_hold_malformed`, `dispatch_hold_unreadable` or
+`dispatch_hold_foreign_run`) and never repeats what the file said. The cost of
+a wrong stop is one `wfc resume`; the cost of a wrong dispatch is a provider
+call and a charged Hop. Remove the record with `wfc hold --release`, then
+resume.
+
+What this does *not* do, by design: it never kills, signals or changes a Hop
+in flight (a hold written during a Hop takes effect at the next boundary); it
+has no timer, watcher or scheduler (`--until` and `--resume-when` do not
+exist); it grants, widens and extends nothing; and it changes no part of the
+Commission, scope, authority, Finding authority, Hop ceiling or evidence
+binding. This is a withholding at a boundary where no Hop exists, which is
+why it is not the intervention in a live Run that the Level-1 principle
+forbids. Where a limit event or a pace is the *reason* to hold, that is the
+operator's or Level 1's judgement, not Level 0's. A hold left in place is a
+recorded, visible stop that consumes no budget; if the Run will never be
+continued, it is left stopped and its work is salvaged through the outcomes
+above like any other stopped Run.
 
 [[budget-extension]]
 === Recorded maintainer Hop-budget extension (`wfc extend-budget`)

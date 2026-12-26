@@ -53,6 +53,7 @@ _INTERRUPTION_ENVIRONMENT = (
     "WFC_FAKE_ENGINE_INTERRUPTION_ANOMALIES", "WFC_FAKE_ENGINE_INTERRUPTION_NO_MARKER",
     "WFC_FAKE_ENGINE_INTERRUPTION_MARKER_HOP_ID",
     "WFC_FAKE_ENGINE_INTERRUPTION_RECONCILE_REASON",
+    "WFC_FAKE_ENGINE_MECHANICAL_STOP_REASON",
 )
 
 
@@ -668,3 +669,579 @@ def test_an_ordinary_semantic_awaiting_human_keeps_the_no_op_behaviour(
     assert second.message == "lifecycle already classified (no-op)"
     _, journal = _checkout_dir_and_journal(repository)
     assert journal.latest(("mechanical_recovery_intent",)) is None
+
+
+# ==========================================================================
+# FTR-WFC-CONTROLLED-PAUSE-BETWEEN-HOPS, slice P1: the dispatch hold.
+#
+# The Run a hold leaves behind -- ``awaiting_human`` with
+# ``stop_reason=dispatch_hold_requested`` and one reduced Hop -- is written
+# here by the lifecycle harness's fake engine plus one pure edit of the
+# question, exactly the three fields the real engine's stop sets (the engine's
+# own stop is exercised in ``test_operator.py``). Everything under test is the
+# Front Door's: ``wfc hold`` and the third recovery class of ``wfc resume``.
+# ==========================================================================
+
+import hashlib  # noqa: E402
+
+from workflow_coordinator import dispatch_hold as DH  # noqa: E402
+from workflow_coordinator.model import RunStatus  # noqa: E402
+from workflow_coordinator.reducer import (  # noqa: E402
+    DISPATCH_HOLD_QUESTION,
+    DISPATCH_HOLD_STOP_REASON,
+)
+
+HOLD_FILE = DH.DISPATCH_HOLD_FILENAME
+
+
+def _hold_args(repository: Path, *arguments: str) -> list[str]:
+    return ["hold", "--repository", str(repository), *arguments]
+
+
+def _launch(repository: Path, tmp_path: Path, mode: str, **environment: str) -> L.LifecycleResult:
+    os.environ["WFC_FAKE_ENGINE_MODE"] = mode
+    for name, value in environment.items():
+        os.environ[name] = value
+    L._ENGINE_COMMAND = (sys.executable, str(FAKE_ENGINE))
+    return L.run_lifecycle(L.RunInputs(
+        repository=repository, config_path=L.DEFAULT_CONFIG_PATH,
+        request_path=_write_request(repository, tmp_path / "request.yaml"),
+        target_dir=None, overrides=_OVERRIDES, executable=str(FAKE_PROVIDER),
+        hop_timeout_seconds=60.0, confirm=lambda a, b: True,
+    ))
+
+
+def _held_run(repository: Path, tmp_path: Path) -> L.LifecycleResult:
+    """The Run as the engine leaves it at a hold stop (one reduced Hop charged)."""
+
+    result = _launch(
+        repository, tmp_path, "mechanical_awaiting_human",
+        WFC_FAKE_ENGINE_MECHANICAL_STOP_REASON=DISPATCH_HOLD_STOP_REASON,
+    )
+    assert result.classification == "awaiting_human", result.message
+    run_path = _run_json_path(result)
+    write_run_snapshot(run_path, replace(load_run(run_path), human_question=DISPATCH_HOLD_QUESTION))
+    run = load_run(run_path)
+    assert (run.status, run.stop_reason, run.hop_used) == (
+        RunStatus.AWAITING_HUMAN, DISPATCH_HOLD_STOP_REASON, 1,
+    )
+    return result
+
+
+def _hold_path(result: L.LifecycleResult) -> Path:
+    return Path(result.checkout_state_root) / HOLD_FILE
+
+
+def _facts(repository: Path, result: L.LifecycleResult) -> dict:
+    """Everything a refusal or a release must leave exactly as it found it."""
+
+    run_root = Path(result.checkout_state_root)
+    _, journal = _checkout_dir_and_journal(repository)
+    return {
+        "files": sorted(path.name for path in run_root.iterdir()),
+        "run": (run_root / "run.json").read_bytes(),
+        "checkpoint": (
+            (run_root / "checkpoint.json").read_bytes()
+            if (run_root / "checkpoint.json").exists() else None
+        ),
+        "records": len(journal.read_all()),
+    }
+
+
+# -- wfc hold: place, refuse, release (AC-P1-7) ----------------------------
+
+def test_wfc_hold_records_one_closed_document_and_changes_nothing_else(
+    repository: Path, tmp_path: Path, state_home: Path, capsys,
+):
+    result = _held_run(repository, tmp_path)
+    before = _facts(repository, result)
+
+    assert cli_main(_hold_args(repository, "--reason", "  before the weekly window  ")) == 0
+    assert "HOLD: recorded for Run" in capsys.readouterr().out
+
+    after = _facts(repository, result)
+    assert after["files"] == sorted([*before["files"], HOLD_FILE])
+    assert (after["run"], after["checkpoint"], after["records"]) == (
+        before["run"], before["checkpoint"], before["records"],
+    ), "placing a hold touches neither the Run, its checkpoint nor the lifecycle journal"
+
+    text = _hold_path(result).read_text(encoding="utf-8")
+    record = json.loads(text)
+    assert set(record) == {
+        "schema_version", "run_id", "requested_at", "requested_by", "reason",
+        "reason_provenance",
+    }
+    assert record["run_id"] == result.run_id and record["reason"] == "before the weekly window"
+    assert record["requested_by"] == "wfc hold" and record["reason_provenance"] == "operator_supplied"
+    assert text == DH.dispatch_hold_to_json(DH.DispatchHold(**record))
+    # AC-P1-9: no path of this machine, and nothing a provider said.
+    for private in (str(repository), str(tmp_path), str(state_home), result.checkout_state_root):
+        assert private not in text
+
+
+def test_wfc_hold_refuses_by_name_while_a_hold_is_already_recorded(
+    repository: Path, tmp_path: Path, state_home: Path, capsys,
+):
+    result = _held_run(repository, tmp_path)
+    assert cli_main(_hold_args(repository, "--reason", "first")) == 0
+    capsys.readouterr()
+    recorded = _hold_path(result).read_bytes()
+    before = _facts(repository, result)
+
+    assert cli_main(_hold_args(repository, "--reason", "second")) == 2
+    assert DH.REQUEST_REFUSAL_ALREADY_HELD in capsys.readouterr().err
+    assert _hold_path(result).read_bytes() == recorded
+    assert _facts(repository, result) == before
+
+
+def test_wfc_hold_refuses_by_name_when_there_is_no_run(
+    repository: Path, tmp_path: Path, state_home: Path, capsys,
+):
+    assert cli_main(_hold_args(repository, "--reason", "nothing to hold")) == 2
+    assert DH.REQUEST_REFUSAL_NO_RUN in capsys.readouterr().err
+    assert not state_home.exists(), "a refusal writes nothing, not even the state directory"
+    assert cli_main(_hold_args(repository, "--release")) == 2
+    assert DH.REQUEST_REFUSAL_NO_RUN in capsys.readouterr().err
+    assert not state_home.exists()
+
+
+def test_wfc_hold_refuses_by_name_for_a_terminal_run(
+    repository: Path, tmp_path: Path, state_home: Path, capsys,
+):
+    result = _launch(repository, tmp_path, "completed_consistent")
+    assert result.classification == "completed"
+    before = _facts(repository, result)
+
+    assert cli_main(_hold_args(repository, "--reason", "too late")) == 2
+    assert DH.REQUEST_REFUSAL_TERMINAL in capsys.readouterr().err
+    assert not _hold_path(result).exists()
+    assert _facts(repository, result) == before
+
+
+@pytest.mark.parametrize("reason", ["", "   ", "two\nlines", "x" * 501])
+def test_wfc_hold_refuses_an_unusable_reason_and_records_nothing(
+    repository: Path, tmp_path: Path, state_home: Path, capsys, reason: str,
+):
+    result = _held_run(repository, tmp_path)
+    assert cli_main(_hold_args(repository, "--reason", reason)) == 2
+    assert "reason" in capsys.readouterr().err
+    assert not _hold_path(result).exists()
+
+
+def test_wfc_hold_needs_exactly_one_of_reason_and_release(
+    repository: Path, tmp_path: Path, state_home: Path,
+):
+    with pytest.raises(SystemExit):
+        cli_main(_hold_args(repository))
+    with pytest.raises(SystemExit):
+        cli_main(_hold_args(repository, "--reason", "x", "--release"))
+
+
+_GIT_WRITING_VERBS = frozenset({
+    "add", "am", "apply", "branch", "checkout", "cherry-pick", "clean", "clone", "commit",
+    "commit-tree", "config", "fetch", "gc", "hash-object", "init", "merge", "mv", "notes",
+    "pack-refs", "prune", "pull", "push", "rebase", "remote", "replace", "reset", "restore",
+    "revert", "rm", "stash", "submodule", "switch", "symbolic-ref", "tag", "update-index",
+    "update-ref", "worktree", "write-tree",
+})
+#: The read-only Git verbs the real command line legitimately runs. Two callers
+#: contribute, and both are read-only by construction: the Front Door's checkout
+#: identification (``git_facts.repository_identity`` and the journal's
+#: ``_git_common_dir`` run ``rev-parse``), and ``cli.main``'s
+#: ``implementation_identity()``, which -- when the installed package is a clean
+#: Git checkout, as under the trusted ``test`` evidence -- proves the source
+#: commit with ``rev-parse``, ``status --porcelain``, ``ls-tree`` and ``show``.
+#: None of them is a hold's own doing, and none writes; the assertion below is
+#: about *writing* Git, not about Git, so a verb outside both sets fails loudly
+#: and must be classified rather than silently allowed.
+_GIT_READ_ONLY_VERBS = frozenset({"rev-parse", "status", "ls-tree", "show"})
+
+
+def _git_verb(argv) -> str | None:
+    items = [str(item) for item in argv[1:]]
+    index = 0
+    while index < len(items):
+        if items[index] in ("-C", "-c", "--git-dir", "--work-tree"):
+            index += 2
+        elif items[index].startswith("-"):
+            index += 1
+        else:
+            return items[index]
+    return None
+
+
+def _tree_digest(root: Path) -> dict[str, str]:
+    """Every path under ``root`` -- the working tree and ``.git`` alike -- with
+    the digest of its bytes (a link by its target), so equality is byte-identity."""
+
+    digest: dict[str, str] = {}
+    for path in sorted(root.rglob("*")):
+        relative = path.relative_to(root).as_posix()
+        if path.is_symlink():
+            digest[relative] = "link:" + os.readlink(path)
+        elif path.is_dir():
+            digest[relative] = "dir"
+        else:
+            digest[relative] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return digest
+
+
+def test_hold_writes_nothing_into_the_repository_and_performs_no_git_mutation(
+    repository: Path, tmp_path: Path, state_home: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    """AC-P1-7: ``wfc hold`` (both acts) writes nothing into the repository and
+    performs no Git operation that writes -- refs, config, index, objects or
+    worktree.
+
+    The invariant is asserted twice, on purpose, and neither half is a
+    verb-name list alone: the repository *and* ``.git`` trees are byte-identical
+    before and after, and every Git command the command line caused is a
+    read-only verb of the real path (``rev-parse``, which every Front Door
+    command needs to find the checkout, plus the read-only source-commit proof
+    of ``implementation_identity``) and none of the verbs that *write* refs,
+    config, index, objects or worktree. A forbidden-verb set containing
+    ``status`` would contradict the read-only ``git status`` the real code
+    legitimately runs, so the forbidden set names the writing verbs only."""
+
+    result = _held_run(repository, tmp_path)
+    tree_before = _tree_digest(repository)
+
+    # ``subprocess.run`` is built on ``Popen``, so one spy sees every process
+    # either act causes, whichever way it was started.
+    spawned: list[tuple[str, ...]] = []
+    real_popen = subprocess.Popen
+
+    def spy_popen(*args, **kwargs):
+        argv = args[0] if args else kwargs.get("args")
+        spawned.append(tuple(str(item) for item in argv))
+        return real_popen(*args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(subprocess, "Popen", spy_popen)
+        assert cli_main(_hold_args(repository, "--reason", "no Git here")) == 0
+        assert cli_main(_hold_args(repository, "--release")) == 0
+
+    git_calls = [argv for argv in spawned if Path(argv[0]).name == "git"]
+    verbs = {_git_verb(call) for call in git_calls}
+    assert "rev-parse" in verbs, "the spy saw no Git command at all, so it proves nothing"
+    assert not verbs & _GIT_WRITING_VERBS, verbs
+    assert verbs <= _GIT_READ_ONLY_VERBS, verbs
+    assert spawned == git_calls, "neither act starts anything but Git: no engine, no provider"
+    assert _tree_digest(repository) == tree_before
+    assert _hold_path(result).exists() is False
+
+
+def test_release_removes_only_the_record_and_never_resumes_or_starts_anything(
+    repository: Path, tmp_path: Path, state_home: Path, capsys, monkeypatch: pytest.MonkeyPatch,
+):
+    """Decision D3a: releasing and resuming are two acts, so withdrawing a hold
+    can never start a provider."""
+
+    result = _held_run(repository, tmp_path)
+    assert cli_main(_hold_args(repository, "--reason", "pause")) == 0
+    capsys.readouterr()
+    before = _facts(repository, result)
+
+    def must_not_launch(*args, **kwargs):
+        raise AssertionError("a release started a continuation engine")
+
+    monkeypatch.setattr(L, "_do_continuation_launch", must_not_launch)
+    assert cli_main(_hold_args(repository, "--release")) == 0
+    output = capsys.readouterr().out
+    assert "Nothing was resumed" in output and "wfc resume" in output
+
+    after = _facts(repository, result)
+    assert after["files"] == [name for name in before["files"] if name != HOLD_FILE]
+    assert (after["run"], after["checkpoint"], after["records"]) == (
+        before["run"], before["checkpoint"], before["records"],
+    )
+    assert load_run(_run_json_path(result)).status is RunStatus.AWAITING_HUMAN
+
+    assert cli_main(_hold_args(repository, "--release")) == 2
+    assert DH.RELEASE_REFUSAL_NOT_HELD in capsys.readouterr().err
+
+
+# -- wfc resume: the third recovery class (AC-P1-4, AC-P1-5) ----------------
+
+def test_resume_on_a_still_held_run_refuses_by_name_and_changes_nothing(
+    repository: Path, tmp_path: Path, state_home: Path, capsys,
+):
+    """AC-P1-5."""
+
+    result = _held_run(repository, tmp_path)
+    assert cli_main(_hold_args(repository, "--reason", "still waiting")) == 0
+    before = _facts(repository, result)
+    recorded = _hold_path(result).read_bytes()
+
+    refused = L.resume_lifecycle(repository)
+    assert refused.classification == "refused_not_recoverable", refused.message
+    assert "the dispatch hold is still recorded" in refused.message
+    assert "wfc hold --release" in refused.message
+    assert _facts(repository, result) == before
+    assert _hold_path(result).read_bytes() == recorded
+
+    capsys.readouterr()
+    assert cli_main(["resume", "--repository", str(repository)]) == L.EXIT_CODES["refused_not_recoverable"]
+    assert _facts(repository, result) == before
+    _, journal = _checkout_dir_and_journal(repository)
+    assert journal.latest(("mechanical_recovery_intent",)) is None
+
+
+def test_resume_on_a_released_hold_continues_the_identical_run_at_its_unchanged_state(
+    repository: Path, tmp_path: Path, state_home: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    """AC-P1-4: same Run, same phase, same HEAD, same Hop budget -- through the
+    existing continuation launch, with the Run the engine is handed being
+    exactly the pre-hold Run (``ready``, no stop, no question)."""
+
+    result = _held_run(repository, tmp_path)
+    run_path = _run_json_path(result)
+    held = load_run(run_path)
+    assert cli_main(_hold_args(repository, "--reason", "pause")) == 0
+    assert cli_main(_hold_args(repository, "--release")) == 0
+
+    handed_to_engine: list = []
+    real_launch = L._do_continuation_launch
+
+    def observing_launch(*args, **kwargs):
+        handed_to_engine.append(load_run(run_path))
+        return real_launch(*args, **kwargs)
+
+    monkeypatch.setattr(L, "_do_continuation_launch", observing_launch)
+    os.environ["WFC_FAKE_ENGINE_CONTINUE_MODE"] = "completed_consistent"
+    recovered = L.resume_lifecycle(repository)
+
+    assert recovered.classification == "completed", recovered.message
+    assert recovered.run_id == result.run_id
+    assert "dispatch_hold" in recovered.message
+    (at_launch,) = handed_to_engine
+    assert at_launch == replace(
+        held, status=RunStatus.READY, stop_reason=None, human_question=None,
+    )
+    assert (at_launch.reconcile_reason, at_launch.reconcile_anchor) == (None, None)
+
+    after = load_run(run_path)
+    assert after.hops[0] == held.hops[0], "the charged Hop is untouched"
+    assert (after.phase, after.hop_limit, after.run_id) == (held.phase, held.hop_limit, held.run_id)
+    assert not _hold_path(result).exists()
+
+    _, journal = _checkout_dir_and_journal(repository)
+    intent = journal.latest(("mechanical_recovery_intent",))
+    assert intent is not None
+    assert intent.data["recovery_class"] == "dispatch_hold"
+    assert intent.data["from_status"] == "awaiting_human"
+    assert intent.data["anomaly"] is None and intent.data["interrupted_hop_id"] is None
+    assert intent.data["hop_used_at_resume"] == held.hop_used
+    assert intent.data["hop_limit_at_resume"] == held.hop_limit
+    assert journal.latest(("mechanical_recovery_marker_retired",)) is None
+    status = L.status_lifecycle(repository)
+    assert [event["recovery_class"] for event in status.recovery_events] == ["dispatch_hold"]
+
+
+def test_a_failed_continuation_launch_restores_the_held_run_and_its_checkpoint(
+    repository: Path, tmp_path: Path, state_home: Path,
+):
+    result = _held_run(repository, tmp_path)
+    run_path = _run_json_path(result)
+    checkpoint_path = Path(result.checkout_state_root) / "checkpoint.json"
+    checkpoint_path.write_text('{"state":{"dispatch_hold":{"state":"held"}}}\n', encoding="utf-8")
+    before_run, before_checkpoint = run_path.read_bytes(), checkpoint_path.read_bytes()
+
+    broken_engine = tmp_path / "broken-wfc-engine"
+    broken_engine.write_text("#!/nonexistent/interpreter-xyz\n", encoding="utf-8")
+    broken_engine.chmod(0o755)
+    L._ENGINE_COMMAND = (str(broken_engine),)
+    with pytest.raises(L.LifecycleError) as excinfo:
+        L.resume_lifecycle(repository)
+    assert excinfo.value.classification == "refused_not_recoverable"
+
+    assert run_path.read_bytes() == before_run
+    assert checkpoint_path.read_bytes() == before_checkpoint, "the hold's own view is restored too"
+    _, journal = _checkout_dir_and_journal(repository)
+    assert journal.latest(("mechanical_recovery_rolled_back",)) is not None
+
+    L._ENGINE_COMMAND = (sys.executable, str(FAKE_ENGINE))
+    os.environ["WFC_FAKE_ENGINE_CONTINUE_MODE"] = "completed_consistent"
+    assert L.resume_lifecycle(repository).classification == "completed"
+
+
+def test_a_malformed_record_keeps_the_run_held_until_it_is_released(
+    repository: Path, tmp_path: Path, state_home: Path,
+):
+    result = _held_run(repository, tmp_path)
+    _hold_path(result).write_text("{", encoding="utf-8")
+    before = _facts(repository, result)
+
+    refused = L.resume_lifecycle(repository)
+    assert refused.classification == "refused_not_recoverable"
+    assert "still recorded" in refused.message
+    assert _facts(repository, result) == before
+
+    assert cli_main(_hold_args(repository, "--release")) == 0
+    assert not _hold_path(result).exists()
+    os.environ["WFC_FAKE_ENGINE_CONTINUE_MODE"] = "completed_consistent"
+    assert L.resume_lifecycle(repository).classification == "completed"
+
+
+@pytest.mark.parametrize(
+    ("label", "edit", "named"),
+    [
+        ("question", lambda run: replace(run, human_question="Please decide."),
+         "human question of its own"),
+        ("anomaly", lambda run: replace(run, anomalies=("dirty tracked state",)),
+         "recorded anomalies"),
+    ],
+)
+def test_every_other_violated_conjunct_still_refuses_after_the_hold_is_released(
+    repository: Path, tmp_path: Path, state_home: Path, label, edit, named,
+):
+    result = _held_run(repository, tmp_path)
+    run_path = _run_json_path(result)
+    write_run_snapshot(run_path, edit(load_run(run_path)))
+    _refuses(repository, result, named)
+
+
+def test_a_dispatch_marker_beside_a_hold_stop_refuses_by_name(
+    repository: Path, tmp_path: Path, state_home: Path,
+):
+    result = _held_run(repository, tmp_path)
+    _marker_path(result).write_text("{}", encoding="utf-8")
+    _refuses(repository, result, "a dispatch marker is present")
+
+
+def test_a_hold_stop_whose_hop_budget_is_spent_refuses_before_any_mutation(
+    repository: Path, tmp_path: Path, state_home: Path,
+):
+    result = _held_run(repository, tmp_path)
+    run_path = _run_json_path(result)
+    run = load_run(run_path)
+    write_run_snapshot(run_path, replace(run, hop_limit=run.hop_used))
+    _refuses(repository, result, "no autonomous Hop budget remains for a continuation")
+
+
+def test_preview_states_the_hold_decision_without_promising_a_marker_retirement(
+    repository: Path, tmp_path: Path, state_home: Path,
+):
+    result = _held_run(repository, tmp_path)
+    assert cli_main(_hold_args(repository, "--reason", "pause")) == 0
+    before = _facts(repository, result)
+
+    held_out = StringIO()
+    preview = L.resume_lifecycle(repository, preview=True, out=held_out)
+    assert preview.classification == L.RECOVERY_PREVIEW_CLASSIFICATION
+    assert "would refuse" in preview.message and "still recorded" in preview.message
+    assert "recovery class    dispatch_hold" in held_out.getvalue()
+    assert _facts(repository, result) == before
+
+    assert cli_main(_hold_args(repository, "--release")) == 0
+    released_out = StringIO()
+    preview = L.resume_lifecycle(repository, preview=True, out=released_out)
+    assert "would proceed for class dispatch_hold" in preview.message
+    text = released_out.getvalue()
+    assert "dispatch hold withdrawn" in text
+    assert "move this identical Run back to `ready`" in text
+    assert "retire the already-reconciled predecessor dispatch marker" not in text
+
+
+# -- AC-P1-8: the two existing classes diagnose exactly as before ------------
+
+def _diagnoses(run, *, marker: bool):
+    return (
+        L._diagnose_recovery(run, hold_present=False, dispatch_marker_present=marker),
+        L._diagnose_recovery(run, hold_present=True, dispatch_marker_present=marker),
+    )
+
+
+def test_the_two_existing_predicates_diagnose_exactly_as_before_with_a_hold_present_or_absent(
+    repository: Path, tmp_path: Path, state_home: Path,
+):
+    interrupted = _interrupted_run(repository, tmp_path)
+    run = load_run(_run_json_path(interrupted))
+    absent, present = _diagnoses(run, marker=True)
+    assert absent == present
+    assert absent.in_scope and absent.recovery_class == L.RECOVERY_CLASS_QUIESCENT_INTERRUPTION
+    assert absent.interrupted_hop_id == "H001" and absent.refusal is None
+    assert _diagnoses(run, marker=False)[0] == _diagnoses(run, marker=False)[1] == absent
+
+    mechanical = tmp_path / "mechanical"
+    mechanical.mkdir()
+    flawed = replace(
+        run, status=RunStatus.AWAITING_HUMAN, reconcile_reason=None, reconcile_anchor=None,
+        stop_reason="mechanical_preemption:required durable artifact has no CommitIntent",
+        human_question=None,
+        hops=(replace(run.hops[0], role="independent_reviewer", outcome="completed",
+                      stop_reason=None, attribution="agent"),),
+    )
+    absent, present = _diagnoses(flawed, marker=False)
+    assert absent == present
+    assert absent.in_scope and absent.recovery_class == L.RECOVERY_CLASS_DURABLE_ARTIFACT
+    assert absent.anomaly == "required durable artifact has no CommitIntent"
+
+    semantic = replace(flawed, stop_reason="second_fixture_stop")
+    assert _diagnoses(semantic, marker=False) == (L._NOT_IN_SCOPE, L._NOT_IN_SCOPE)
+
+
+def test_the_one_argument_form_still_diagnoses_the_older_classes(
+    repository: Path, tmp_path: Path, state_home: Path,
+):
+    """``_diagnose_recovery(run)`` is a pre-existing call form
+    (``test_s5_ignored_state`` uses it) and keeps working: the two older
+    predicates never read the hold facts."""
+
+    interrupted = load_run(_run_json_path(_interrupted_run(repository, tmp_path)))
+    one_argument = L._diagnose_recovery(interrupted)
+    assert one_argument == L._diagnose_recovery(
+        interrupted, hold_present=False, dispatch_marker_present=True,
+    )
+    assert one_argument.recovery_class == L.RECOVERY_CLASS_QUIESCENT_INTERRUPTION
+    assert one_argument.interrupted_hop_id == "H001" and one_argument.refusal is None
+
+
+def test_an_omitted_hold_fact_can_never_free_a_held_run(
+    repository: Path, tmp_path: Path, state_home: Path,
+):
+    """The two hold facts default to the *refusing* answer, so a caller that
+    leaves them out sees a held Run as refused, never as resumable."""
+
+    held = load_run(_run_json_path(_held_run(repository, tmp_path)))
+    omitted = L._diagnose_recovery(held)
+    assert omitted.in_scope and omitted.proven is None
+    assert omitted.recovery_class == L.RECOVERY_CLASS_DISPATCH_HOLD
+    assert omitted.refusal is not None
+    freed = L._diagnose_recovery(held, hold_present=False, dispatch_marker_present=False)
+    assert freed.proven is not None and freed.refusal is None
+
+
+def test_a_hold_record_beside_an_interrupted_run_does_not_change_its_recovery(
+    repository: Path, tmp_path: Path, state_home: Path,
+):
+    """The interruption class recovers with a hold record present exactly as it
+    does without one -- the record is only the dispatch-hold class's concern."""
+
+    result = _interrupted_run(repository, tmp_path)
+    assert cli_main(_hold_args(repository, "--reason", "pause")) == 0
+    assert _hold_path(result).exists()
+
+    os.environ["WFC_FAKE_ENGINE_CONTINUE_MODE"] = "completed_consistent"
+    recovered = L.resume_lifecycle(repository)
+    assert recovered.classification == "completed", recovered.message
+    assert "quiescent_interruption" in recovered.message
+    _, journal = _checkout_dir_and_journal(repository)
+    intent = journal.latest(("mechanical_recovery_intent",))
+    assert intent.data["recovery_class"] == "quiescent_interruption"
+    assert intent.data["interrupted_hop_id"] == "H001" and intent.data["anomaly"] is None
+    assert journal.latest(("mechanical_recovery_marker_retired",)) is not None
+
+
+def test_an_ordinary_semantic_stop_keeps_its_no_op_with_a_hold_record_present(
+    repository: Path, tmp_path: Path, state_home: Path,
+):
+    result = _launch(repository, tmp_path, "awaiting_human")
+    assert result.classification == "awaiting_human"
+    assert cli_main(_hold_args(repository, "--reason", "pause")) == 0
+    before = _facts(repository, result)
+
+    second = L.resume_lifecycle(repository)
+    assert second.classification == "awaiting_human"
+    assert second.message == "lifecycle already classified (no-op)"
+    assert _facts(repository, result) == before

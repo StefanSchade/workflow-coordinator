@@ -133,6 +133,22 @@ EVIDENCE_PROCESS_ALIVE_QUESTION = (
     "state -- salvage is the supported way on."
 )
 
+# FTR-WFC-CONTROLLED-PAUSE-BETWEEN-HOPS, slice P1 (decision D2a): a dispatch
+# hold is an ``awaiting_human`` stop discriminated by this one ``stop_reason``,
+# never a new ``RunStatus``. The question is fixed text -- it names the hold and
+# how to withdraw it, and never repeats the operator's own reason (that text
+# stays in the hold record, as operator-supplied text, never an authority).
+# One reason covers both a readable hold and a hold record that cannot be
+# trusted (malformed, truncated, foreign): the second is stopped for the same
+# cause -- a hold may exist -- and is withdrawn and resumed the same way, so
+# the question is what names the defect (``dispatch_hold`` owns those texts).
+DISPATCH_HOLD_STOP_REASON = "dispatch_hold_requested"
+DISPATCH_HOLD_QUESTION = (
+    "A dispatch hold is recorded for this Run, so no further Hop was dispatched. "
+    "Nothing was charged and no provider was called. Withdraw it with "
+    "`wfc hold --release`, then continue with `wfc resume`."
+)
+
 #: ``Hop.invocation_status`` of an accepted invocation, and the attribution
 #: it carries -- the two values ``vertical.run_one_hop`` writes for every
 #: accepted Hop, named here so the completion path can write the identical
@@ -694,6 +710,69 @@ def diagnose_quiescent_interruption_recovery_eligibility(
             f"Hop {hop.hop_id}"
         )
     return hop.hop_id, None
+
+
+def diagnose_hold_recovery_eligibility(
+    run: Run, *, hold_present: bool, dispatch_marker_present: bool,
+) -> tuple[str | None, str | None]:
+    """Decide the dispatch-hold class's eligibility and name what fails.
+
+    The third pure recovery predicate (FTR-WFC-CONTROLLED-PAUSE-BETWEEN-HOPS,
+    slice P1), in the shape of its two neighbours: ``(stop_reason, None)``
+    when every conjunct holds, ``(None, reason)`` once a named reason is
+    known, ``(None, None)`` for the scope gate -- this Run is not stopped for
+    a dispatch hold at all, so a caller must fall back to its own behaviour
+    rather than name a refusal for a predicate that was never in play.
+
+    The scope gate is the stop reason alone, which is what keeps the three
+    classes mutually exclusive by construction: the durable-artifact class
+    needs a ``mechanical_preemption:`` reason and the interruption class a
+    ``reconcile_required`` status with its own reason, and neither can equal
+    ``DISPATCH_HOLD_STOP_REASON``.
+
+    The two facts a Run record cannot carry are parameters, never defaults, so
+    no caller can forget to decide them: whether the hold record still exists
+    (the conjunct that makes ``wfc resume`` on a still-held Run refuse by
+    name instead of re-stopping at once) and whether a dispatch marker is
+    present (a hold is observed where no Hop exists, so a marker means this
+    stop is not the one the predicate reasons about). Every other live fact
+    -- HEAD, worktree, budget, Commission identity -- is the boundary's
+    concern, as for the two neighbours.
+    """
+
+    if run.stop_reason != DISPATCH_HOLD_STOP_REASON:
+        return None, None
+
+    # In scope from here on: every exit below names its own refusal.
+    if run.status is not RunStatus.AWAITING_HUMAN:
+        return None, (
+            "the Run carries the dispatch-hold stop reason but is not awaiting a human: "
+            f"{run.status.value}"
+        )
+    if run.human_question is None or not run.human_question.startswith(DISPATCH_HOLD_QUESTION):
+        return None, "the Run has an open human question of its own"
+    if run.semantic_stop is not None:
+        return None, "the Run has an open semantic stop"
+    if run.anomalies:
+        return None, "the Run has recorded anomalies: " + "; ".join(run.anomalies)
+    if run.hops:
+        hop = run.hops[-1]
+        if hop.role == UNCERTAIN_DISPATCH_ROLE or hop.outcome == UNCERTAIN_DISPATCH_OUTCOME:
+            return None, (
+                f"the Run's last Hop {hop.hop_id} did not reduce normally: it is the "
+                "charged uncertain Hop of an interrupted dispatch"
+            )
+    if dispatch_marker_present:
+        return None, (
+            "a dispatch marker is present, so a Hop may be in flight or interrupted; "
+            "this is not a stop between Hops"
+        )
+    if hold_present:
+        return None, (
+            "the dispatch hold is still recorded; withdraw it with `wfc hold --release` "
+            "and resume afterwards"
+        )
+    return DISPATCH_HOLD_STOP_REASON, None
 
 
 def hop_completion_admitted(run: Run, profile: WorkflowProfile) -> bool:
@@ -2553,6 +2632,37 @@ def resume_after_reconcile(run: Run, profile: WorkflowProfile, *, current_head: 
         stop_reason=None,
         human_question=None,
     )
+
+
+def resume_after_dispatch_hold(
+    run: Run, profile: WorkflowProfile, *, current_head: str,
+) -> Run:
+    """Return a Run stopped by a withdrawn dispatch hold to ``READY`` (P1).
+
+    Pure and total, like its neighbours. The hold stop changed only
+    ``status``, ``stop_reason`` and ``human_question``, so undoing exactly
+    those three returns the Run it was before the hold -- same phase, same
+    HEAD, same charged Hops, same Hop budget, and no ``reconcile_*`` field
+    that the reconcile detour would have left behind. It authorizes nothing
+    and charges nothing. The two live facts the predicate takes as
+    parameters are asserted absent here: this function is only reachable for
+    a hold already withdrawn, and the caller has just checked there is no
+    marker.
+    """
+
+    stop_reason, refusal = diagnose_hold_recovery_eligibility(
+        run, hold_present=False, dispatch_marker_present=False,
+    )
+    if stop_reason is None:
+        raise ReductionError(refusal or "Run is not stopped for a dispatch hold")
+    _, error = _profile_phase(run, profile)
+    if error:
+        raise ReductionError(error)
+    if current_head != run.current_head:
+        raise ReductionError("current HEAD changed after the dispatch hold")
+    if run.hop_used > run.hop_limit:
+        raise ReductionError("Hop limit cannot be below used Hops")
+    return replace(run, status=RunStatus.READY, stop_reason=None, human_question=None)
 
 
 def resume_pending_hop(run: Run, profile: WorkflowProfile, *, current_head: str) -> Run:

@@ -3177,3 +3177,314 @@ def test_failing_boundary_probe_refuses_a_fresh_run_before_any_state_root_or_run
     assert probed == ["/usr/bin/bwrap"]
     assert not state.exists()
     assert not marker.exists()
+
+
+# --------------------------------------------------------------------------
+# FTR-WFC-CONTROLLED-PAUSE-BETWEEN-HOPS, slice P1: the dispatch hold at the
+# one dispatch boundary of the serial loop. Engine level, with an injected
+# adapter (no provider, no sleep): a hold recorded before Hop N stops the Run
+# there -- nothing dispatched, nothing charged, nothing minted -- and changes
+# no field of the Run record but its status, stop reason and question.
+# --------------------------------------------------------------------------
+
+from types import SimpleNamespace  # noqa: E402
+
+from workflow_coordinator.dispatch_hold import (  # noqa: E402
+    DISPATCH_HOLD_FILENAME,
+    REFUSAL_FOREIGN,
+    REFUSAL_MALFORMED,
+    REFUSAL_UNREADABLE,
+    DispatchHold,
+    dispatch_hold_to_json,
+)
+from workflow_coordinator.model import RunStatus  # noqa: E402
+from workflow_coordinator.persistence import create_dispatch_hold  # noqa: E402
+from workflow_coordinator.reducer import (  # noqa: E402
+    DISPATCH_HOLD_QUESTION,
+    DISPATCH_HOLD_STOP_REASON,
+)
+
+
+def _hold_for(run_id: str, reason: str = "five-hour window closes soon") -> DispatchHold:
+    return DispatchHold(
+        schema_version=1, run_id=run_id, requested_at="2026-12-26T10:00:00Z",
+        requested_by="wfc hold", reason=reason, reason_provenance="operator_supplied",
+    )
+
+
+def _drive_two_hops(repository: Path, tmp_path: Path, adapter, *, progress=None, before_run=None):
+    workflow, run, state, association, components = _two_hop_serial_fixture(
+        repository, tmp_path, adapter,
+    )
+    run_root = checkout_state_root(state, association)
+    if before_run is not None:
+        before_run(run_root, run)
+    final, _ = run_serial_hops(
+        run, workflow, repository, components, state_root=state, association=association,
+        agent_operating_contract=load_agent_operating_contract(), task_payload="task",
+        governing={}, timeout_seconds=1, personas=TWO_ROLE_PERSONAS, executable="local",
+        adapter=adapter, progress=None if progress is None else progress(run_root, run),
+    )
+    return final, run_root, run
+
+
+def _hold_after_first_hop(monkeypatch, write_hold):
+    """A ``progress`` factory: when Hop 1 has been durably reduced, snapshot what
+    the Run directory and ``run.json`` are at that instant, count the identities
+    minted so far, and place the hold -- exactly what an operator's
+    ``wfc hold`` does between two Hops."""
+
+    import uuid as uuid_module
+
+    minted: list[str] = []
+    real_uuid4 = uuid_module.uuid4
+
+    def counting_uuid4():
+        value = real_uuid4()
+        minted.append(str(value))
+        return value
+
+    monkeypatch.setattr(uuid_module, "uuid4", counting_uuid4)
+    seen = SimpleNamespace(minted_at_hold=None, minted=minted, run_text=None, files=None)
+
+    def factory(run_root: Path, run):
+        def progress(observed, _invocation_id, _outcome, _outcome_error):
+            if observed.hop_used != 1:
+                return
+            seen.run_text = (run_root / "run.json").read_text(encoding="utf-8")
+            seen.files = sorted(
+                str(path.relative_to(run_root)) for path in run_root.rglob("*") if path.is_file()
+            )
+            seen.minted_at_hold = len(minted)
+            write_hold(run_root, observed)
+        return progress
+
+    return factory, seen
+
+
+def _place_valid_hold(run_root: Path, run) -> None:
+    create_dispatch_hold(run_root / DISPATCH_HOLD_FILENAME, _hold_for(run.run_id))
+
+
+def _hold_text(run_root: Path) -> str:
+    return (run_root / DISPATCH_HOLD_FILENAME).read_text(encoding="utf-8")
+
+
+def test_a_hold_recorded_before_hop_two_stops_the_run_before_anything_is_dispatched_or_charged(
+    repository: Path, tmp_path: Path, monkeypatch,
+):
+    """AC-P1-1."""
+
+    adapter = _TwoHopAdapter(repository)
+    factory, seen = _hold_after_first_hop(monkeypatch, _place_valid_hold)
+    final, run_root, _ = _drive_two_hops(repository, tmp_path, adapter, progress=factory)
+
+    assert len(adapter.requests) == 1, "Hop 2 was dispatched"
+    assert final.hop_used == 1 and [hop.hop_id for hop in final.hops] == ["H001"]
+    assert final.status.value == "awaiting_human"
+    assert final.stop_reason == DISPATCH_HOLD_STOP_REASON == "dispatch_hold_requested"
+    assert final.human_question == DISPATCH_HOLD_QUESTION
+    persisted = load_run(run_root / "run.json")
+    assert (persisted.status, persisted.stop_reason, persisted.human_question, persisted.hop_used) == (
+        final.status, final.stop_reason, final.human_question, final.hop_used,
+    )
+    assert [hop.hop_id for hop in persisted.hops] == ["H001"]
+
+    # No invocation identity was minted after the hold was recorded ...
+    assert seen.minted_at_hold is not None and len(seen.minted) == seen.minted_at_hold
+    # ... no provider channel was created for any invocation but Hop 1's own ...
+    channel = run_root / "provider-channel"
+    created = {path.name for path in channel.iterdir()} if channel.is_dir() else set()
+    assert created <= {adapter.requests[0].invocation.invocation_id}
+    # ... no marker of an in-flight Hop was written, and the only files that
+    # appeared after the snapshot are the hold record itself and the evidence
+    # row Hop 1's own completion publishes.
+    assert not (run_root / "dispatch.json").exists()
+    appeared = {
+        str(path.relative_to(run_root)) for path in run_root.rglob("*") if path.is_file()
+    } - set(seen.files)
+    assert appeared == {DISPATCH_HOLD_FILENAME, "execution-evidence.json"}, appeared
+    # The request itself is untouched: the engine reads it, never consumes it.
+    assert _hold_text(run_root) == dispatch_hold_to_json(_hold_for(final.run_id))
+
+
+def test_a_hold_stop_changes_only_status_stop_reason_and_question_of_the_run_record(
+    repository: Path, tmp_path: Path, monkeypatch,
+):
+    """AC-P1-2 (CP-2), as a byte comparison of the serialized Run rather than a
+    field list, so a field added later cannot silently escape it."""
+
+    adapter = _TwoHopAdapter(repository)
+    factory, seen = _hold_after_first_hop(monkeypatch, _place_valid_hold)
+    final, run_root, _ = _drive_two_hops(repository, tmp_path, adapter, progress=factory)
+
+    before = run_from_json(seen.run_text)
+    assert before.status.value == "ready" and before.hop_used == 1
+    after_text = (run_root / "run.json").read_text(encoding="utf-8")
+    assert after_text == run_to_json(replace(
+        before, status=final.status, stop_reason=DISPATCH_HOLD_STOP_REASON,
+        human_question=DISPATCH_HOLD_QUESTION,
+    ))
+    changed = {
+        key for key, value in json.loads(seen.run_text).items()
+        if json.loads(after_text)[key] != value
+    }
+    assert changed == {"status", "stop_reason", "human_question"}
+
+
+def test_the_checkpoint_of_a_hold_stop_carries_the_hold_and_stays_bound_to_the_run(
+    repository: Path, tmp_path: Path, monkeypatch,
+):
+    adapter = _TwoHopAdapter(repository)
+    factory, _ = _hold_after_first_hop(monkeypatch, _place_valid_hold)
+    final, run_root, _ = _drive_two_hops(repository, tmp_path, adapter, progress=factory)
+
+    checkpoint = json.loads((run_root / "checkpoint.json").read_text(encoding="utf-8"))
+    assert checkpoint["state"]["status"] == "awaiting_human"
+    assert checkpoint["state"]["stop_reason"] == DISPATCH_HOLD_STOP_REASON
+    assert checkpoint["state"]["dispatch_hold"] == {
+        "state": "held", "requested_at": "2026-12-26T10:00:00Z", "requested_by": "wfc hold",
+        "reason": "five-hour window closes soon", "reason_provenance": "operator_supplied",
+        "observed_before_hop": 2, "phase": final.phase,
+    }
+    assert checkpoint["identity"]["run_json_sha256"] == hashlib.sha256(
+        (run_root / "run.json").read_bytes()
+    ).hexdigest()
+    assert checkpoint["budget"]["used"] == 1
+
+
+def test_a_hold_written_while_a_hop_is_in_flight_does_not_touch_that_hop(
+    repository: Path, tmp_path: Path,
+):
+    """AC-P1-3: Hop 1 completes, commits and reduces exactly as it would have;
+    the hold takes effect at the next boundary."""
+
+    class HoldDuringHopOne(_TwoHopAdapter):
+        def execute(self, request):
+            outcome = super().execute(request)
+            if request.invocation.hop_id == "H001":
+                # The operator's `wfc hold` lands while this Hop is in flight.
+                create_dispatch_hold(
+                    self.run_root / DISPATCH_HOLD_FILENAME, _hold_for(request.invocation.run_id),
+                )
+            return outcome
+
+    adapter = HoldDuringHopOne(repository)
+    baseline = git(repository, "rev-parse", "HEAD")
+
+    def arm(run_root, _run):
+        adapter.run_root = run_root
+
+    final, run_root, _ = _drive_two_hops(repository, tmp_path, adapter, before_run=arm)
+
+    assert len(adapter.requests) == 1
+    hop = final.hops[0]
+    head = git(repository, "rev-parse", "HEAD")
+    assert hop.outcome == "completed" and hop.applied_route == "verify"
+    assert hop.actual_commits == (head,) and final.current_head == head != baseline
+    assert git(repository, "show", "-s", "--format=%s", head).startswith("docs(workflow): WI-stop H001")
+    assert final.phase == "verify", "the route Hop 1 requested was applied, unchanged by the hold"
+    assert not (run_root / "dispatch.json").exists()
+    assert final.stop_reason == DISPATCH_HOLD_STOP_REASON and final.hop_used == 1
+    assert (run_root / DISPATCH_HOLD_FILENAME).exists()
+
+
+def test_a_hold_present_before_the_first_hop_is_observed_at_that_boundary_too(
+    repository: Path, tmp_path: Path,
+):
+    adapter = _TwoHopAdapter(repository)
+
+    def before_run(run_root, run):
+        create_dispatch_hold(run_root / DISPATCH_HOLD_FILENAME, _hold_for(run.run_id))
+
+    final, run_root, run = _drive_two_hops(repository, tmp_path, adapter, before_run=before_run)
+    assert adapter.requests == [] and final.hop_used == 0 and final.hops == ()
+    assert final.stop_reason == DISPATCH_HOLD_STOP_REASON
+    assert final.phase == run.phase and final.current_head == run.current_head
+    assert not (run_root / "provider-channel").exists()
+    assert not (run_root / "dispatch.json").exists()
+
+
+def _write_text(content: str):
+    def writer(run_root: Path, _run) -> None:
+        (run_root / DISPATCH_HOLD_FILENAME).write_text(content, encoding="utf-8")
+    return writer
+
+
+def _write_bytes(content: bytes):
+    def writer(run_root: Path, _run) -> None:
+        (run_root / DISPATCH_HOLD_FILENAME).write_bytes(content)
+    return writer
+
+
+def _write_directory(run_root: Path, _run) -> None:
+    (run_root / DISPATCH_HOLD_FILENAME).mkdir()
+
+
+def _write_foreign(run_root: Path, _run) -> None:
+    create_dispatch_hold(run_root / DISPATCH_HOLD_FILENAME, _hold_for("RUN-another-run"))
+
+
+_GOOD_TEXT = dispatch_hold_to_json(_hold_for("RUN-stop"))
+
+
+@pytest.mark.parametrize(
+    ("writer", "refusal"),
+    [
+        (_write_text("{"), REFUSAL_MALFORMED),
+        (_write_text(""), REFUSAL_MALFORMED),
+        (_write_text("not json at all"), REFUSAL_MALFORMED),
+        (_write_text(_GOOD_TEXT[:40]), REFUSAL_MALFORMED),
+        (_write_text(_GOOD_TEXT.replace('"wfc hold"', '"somebody"')), REFUSAL_MALFORMED),
+        (_write_text(_GOOD_TEXT.rstrip()[:-1] + ',"extra":1}'), REFUSAL_MALFORMED),
+        (_write_bytes(b"\xff\xfe\x00"), REFUSAL_MALFORMED),
+        (_write_foreign, REFUSAL_FOREIGN),
+        (_write_directory, REFUSAL_UNREADABLE),
+    ],
+    ids=["truncated", "empty", "not-json", "cut-record", "wrong-provenance", "unknown-field",
+         "not-utf8", "foreign-run-id", "directory"],
+)
+def test_a_record_that_cannot_be_read_refuses_the_dispatch_by_name(
+    repository: Path, tmp_path: Path, monkeypatch, writer, refusal,
+):
+    """AC-P1-6 (CP-8): never silently dispatches, and never trusts what it cannot read."""
+
+    adapter = _TwoHopAdapter(repository)
+    factory, seen = _hold_after_first_hop(monkeypatch, writer)
+    final, run_root, _ = _drive_two_hops(repository, tmp_path, adapter, progress=factory)
+
+    assert len(adapter.requests) == 1 and final.hop_used == 1
+    assert final.status.value == "awaiting_human"
+    assert final.stop_reason == DISPATCH_HOLD_STOP_REASON
+    assert final.human_question.startswith(DISPATCH_HOLD_QUESTION)
+    assert refusal in final.human_question
+    assert "RUN-another-run" not in final.human_question
+    assert len(seen.minted) == seen.minted_at_hold
+    checkpoint = json.loads((run_root / "checkpoint.json").read_text(encoding="utf-8"))
+    assert checkpoint["state"]["dispatch_hold"]["state"] == "refused"
+    assert checkpoint["state"]["dispatch_hold"]["refusal"] == refusal
+    assert (run_root / DISPATCH_HOLD_FILENAME).exists(), "the engine never removes the request"
+
+
+def test_a_run_without_a_hold_dispatches_exactly_as_before(repository: Path, tmp_path: Path):
+    """The guard of the guards: the same fixture without a hold still dispatches
+    Hop 2, so the stops above are caused by the hold alone."""
+
+    adapter = _TwoHopAdapter(repository)
+    final, run_root, _ = _drive_two_hops(repository, tmp_path, adapter)
+    assert len(adapter.requests) == 2 and final.hop_used == 2
+    assert final.stop_reason != DISPATCH_HOLD_STOP_REASON
+    checkpoint = json.loads((run_root / "checkpoint.json").read_text(encoding="utf-8"))
+    assert "dispatch_hold" not in checkpoint["state"]
+
+
+def test_the_operator_summary_names_the_withdraw_and_resume_path_for_a_hold_stop():
+    held = replace(
+        run_for(profile({"work": phase({"done": route("complete")})})),
+        status=RunStatus.AWAITING_HUMAN,
+        stop_reason=DISPATCH_HOLD_STOP_REASON, human_question=DISPATCH_HOLD_QUESTION,
+    )
+    text = operator._next_explicit_action(held)
+    assert "wfc hold --release" in text and "wfc resume" in text
+    other = replace(held, stop_reason="second_fixture_stop")
+    assert "wfc hold" not in operator._next_explicit_action(other)
