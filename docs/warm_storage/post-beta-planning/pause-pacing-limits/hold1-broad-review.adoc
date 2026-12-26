@@ -9,7 +9,9 @@ changes nothing but itself.
 
 WorkItem:: `WI-HOLD-P1-001`
 Run:: `RUN-b82a4e4e16e54e32b54bff1775ac0a16`
-Hops recorded here:: `H002` (broad review, changes required, <<h002>>).
+Hops recorded here:: `H002` (broad review, changes required, <<h002>>) and
+`H006` (renewed broad review, accept, <<h006>>). The focused review of the one
+blocking Finding is link:hold1-focused-review.adoc[its own record] (`H005`).
 Authority:: informative. A review record, not a contract. Finding state is
 dispositioned by the Coordinator. Nothing here records maintainer acceptance,
 product closure or an authorization, and nothing here authorizes a probe, a
@@ -316,3 +318,198 @@ So each acceptance criterion that a unit or lifecycle test can reach does fail
 without the implementation. AC-P1-3 against a real provider and the
 observe/release/resume sequence of a live Run remain the two qualification
 runs the record names and the Commission withholds.
+
+[[h006]]
+== Verdict -- `H006`, renewed broad review: accept
+
+Invocation:: `INV-42d6359795df44698e0df9eb34bed29e`
+Review base HEAD:: `7dfa2845cda6e0aa689c8f31c2525d79ed2679c8`
+Assurance baseline:: `main` at `18d1648e` (unchanged; the salvage commit
+`6b527085` stays non-authoritative, so every salvaged line was judged on its
+own again here).
+Under review:: the complete slice, not the correction alone -- the same
+seventeen leaves <<h002>> names, re-read against AC-P1-1 to AC-P1-9, the
+invariants CP-1 to CP-5 and the Commission's constraints.
+Findings:: no blocking Finding. `F001` was already resolved before this Hop;
+<<f001-confirmed>> records the independent confirmation. Observations O1 to O6
+stand unchanged, O7 of the focused review is carried forward, and one new
+non-blocking observation is added (<<o8>>).
+Trusted evidence:: `lint` pass, `format-check` pass, `docs-render` pass,
+`test` pass (Coordinator-owned, authoritative). The agent-side runs of this
+Hop are in <<h006-evidence>>.
+
+*Accept.* Re-read end to end, the slice does what P1 specifies and no more.
+The hold decision is a pure total function of three input shapes and the
+engine frame only applies it; the one effect is a bounded read in which
+absence is the single input that lets a dispatch proceed. The stop is the
+existing `stop_continuation` helper, so CP-2 holds by construction --
+`replace(run, status=..., stop_reason=..., human_question=...)` and nothing
+else (`operator.py:3396-3398`) -- and is asserted as a byte comparison of the
+serialized Run on both sides of the seam. The three recovery predicates are
+mutually exclusive by their scope gates, which I re-derived from the sources
+rather than from the record: `mechanical_preemption:` prefix
+(`reducer.py:593-594`), `RECONCILE_REQUIRED` with `reconcile_reason`
+`interruption` (`:649-653`), exactly `dispatch_hold_requested`
+(`:743-744`). `RunStatus` still has its nine values (`model.py:149-158`). No
+charging, admission, routing, Finding, commit, evidence or review path was
+touched, and the one new command writes a single leaf outside the repository.
+
+[[h006-reverified]]
+=== What this Hop re-verified from source
+
+* *The boundary.* `[V]` The hold is read inside the `while run.status is
+  READY` loop, after the budget break, the checkout/HEAD preflight and the
+  governing-input check, and before `invocation_id` is minted
+  (`operator.py:3470` the loop, `:3488-3507` the read and the stop; the mint
+  at `:3508`). AC-P1-1.
+* *CP-2.* `[V]` `stop_continuation` replaces three fields and writes the
+  snapshot; the checkpoint is the only other write, and it gains
+  `state.dispatch_hold` only when a projection is handed to it
+  (`operator.py:3396-3414`, `persistence.py:586-663`). AC-P1-2.
+* *The pure core.* `[V]` `hold_withholds_dispatch` reads no file, consults no
+  clock, and returns `NOT_HELD` for `None` alone
+  (`dispatch_hold.py:165-202`); `HoldDecision` carries no grant, route,
+  budget or scope (`:99-112`). CP-3.
+* *Fail-closed reading and parsing.* `[V]` `read_dispatch_hold` returns
+  `None` only for `os.path.lexists` false, and a `HoldRefusal` for every
+  other outcome (`persistence.py:249-270`); the bound is checked before
+  `json.loads` and the parse is closed over required and unknown fields and
+  both provenance values (`serialization.py:3348-3388`). I checked that no
+  other exception can escape the parse into the loop: `_mapping`, `_fields`,
+  `_string` and `_integer` raise `ValidationError` only
+  (`serialization.py:278-318`), and `UnicodeDecodeError`, `ValidationError`
+  and `RecursionError` are exactly what the caller catches. AC-P1-6.
+* *The predicate.* `[V]` Six conjuncts, each naming its own refusal, with the
+  two live facts as required keywords on the pure function
+  (`reducer.py:715-776`), and the pure inverse replacing exactly the three
+  fields the stop changed (`:2637-2665`). AC-P1-4, AC-P1-8.
+* *`wfc hold`.* `[V]` Three named request refusals and one release refusal
+  (`dispatch_hold.py:205-220`, `frontdoor/hold.py:116-172`); `--release`
+  unlinks the record and returns, with no continuation launch anywhere on the
+  path. AC-P1-7, decision D3(a).
+* *The archive.* `[V]` `dispatch-hold.json` is the fifteenth depth-one
+  `CHECKOUT_ALLOW` entry, with the justification comment the scope table asks
+  for (`frontdoor/archive.py:158-185`). AC-P1-9.
+* *Citations.* `[V]` Spot-checked and correct: exit code `10` for
+  `awaiting_human` (`frontdoor/lifecycle.py:181`); `journal.py:89` is indeed
+  `checkout_identity`, "the one definition of the canonical checkout digest",
+  which is what O1's argument rests on; the nine `RunStatus` values; the one
+  `cli.py` dispatch branch (`:39-41`).
+* *No weakened assertion.* `[V]` The two older predicates keep their
+  one-argument signatures; the pre-existing preview sentence is untouched and
+  a second constant is selected for the hold class instead
+  (`frontdoor/lifecycle.py:2314-2325`); `_diagnose_recovery` gained two
+  keyword parameters whose defaults are the *refusing* answers, so the
+  pre-existing one-argument call form cannot free a held Run. The
+  forbidden-verb and allowed-verb sets of the AC-P1-7 test
+  (`test_quiescent_interruption_lifecycle.py:840-857`) are referenced from
+  nowhere else in the repository, so they are this slice's own new
+  assertions, not a pre-existing set relaxed to accommodate `git status`.
+* *No P2 content landed early.* `[V]` `frontdoor/report.py` and
+  `frontdoor/audit.py` contain no hold reference, and `wfc status` does not
+  project checkpoint state generically, so AC-P2-1's content is genuinely
+  still absent and is disclosed as absent.
+* *Simplicity.* `[V]` One stop reason with three named refusals in the
+  question, one more branch in `_diagnose_recovery` rather than a registry,
+  one allow-list entry, one CLI branch, no new status and no new state
+  machine. The one place with visible mechanism is
+  `create_dispatch_hold`'s link-then-rename publication
+  (`persistence.py:273-308`); a bare `O_CREAT|O_EXCL` write would be shorter,
+  but it can leave a truncated record that the engine then refuses, turning a
+  crash during `wfc hold` into a spurious stop. The ~15 extra lines buy that
+  away and reuse the established atomic-write shape. Judged proportionate,
+  not surplus.
+
+[[f001-confirmed]]
+=== `F001`, independently confirmed (already resolved)
+
+`[V]` `docs/operator_manual/ch06_recovery/01_outcomes.adoc:44-48` now reads
+"`wfc resume` drives it for the four classes <<mechanical-recovery>>,
+<<quiescent-interruption>>, <<hop-completion>> and <<dispatch-hold>> name",
+which is the correction <<b1>> asked for and agrees with `:74-93` ("exactly
+*four* mechanically decidable classes", enumerated) and with the chapter's
+own dispatch-hold section (`:393-463`). `:420`'s "three predicates are mutually
+exclusive by construction" is still correct and still unchanged, as both
+earlier Hops said. This Hop adds only the confirmation; the Finding's state
+was already resolved and is not re-dispositioned here.
+
+[[h006-observations]]
+=== Non-blocking observations
+
+O1 to O6 of <<observations>> stand as written; O7 of the focused review
+(the ch09 "three recovery classes" residue) stands. One is added.
+
+On O1 I reach the same conclusion as `H002`, with one addition. AC-P1-7's
+literal words, "performs no Git operation", *are* not met: `wfc hold` causes
+read-only `git rev-parse` and, through `cli.main`'s
+`implementation_identity()`, `git status --porcelain`, `ls-tree` and `show`
+as well. I do not raise it as a blocking Finding, because the words are not
+satisfiable inside the design this record itself specifies -- the state root
+is keyed by the checkout digest (`journal.py:89`) and no second way to find
+it is proposed -- the operative guarantee is met and asserted more strongly
+than the criterion states (both trees byte-identical, a closed read-only verb
+set, nothing but Git started), and the narrowing is disclosed in the owning
+record (`FTR...PAUSE-BETWEEN-HOPS.adoc:641-647`). The Design table (`:267`)
+and the criterion (`:471`) keep the unqualified wording, and rightly so: they
+are the predecessor record's own text, which this slice's scope does not
+authorize it to rewrite. *Whether to align that wording is the maintainer's
+call*, and it is the one question this review hands up.
+
+[[o8]]
+*O8 -- the operator manual says "the one Git it runs", and more than one
+runs.* `[V]` `ch03_running/02_launch_status.adoc:118-120` reads "the command
+performs no Git operation that writes and writes nothing into the repository
+(the one Git it runs is the read-only identification of the checkout every
+`wfc` command makes)". The parenthesis undercounts: `cli.main` resolves
+`implementation_identity()` before any subcommand runs (`cli.py:11`), which
+on a Git checkout proves the source commit with `rev-parse`, `status
+--porcelain`, `ls-tree` and `show` -- the slice's own test says so and names
+both contributors (`test_quiescent_interruption_lifecycle.py:847-857`). Every
+one of them is read-only, so the sentence's operative claims are true and the
+reassurance is if anything understated. *Not blocking*: no operator decision
+turns on the count, the file states the correct guarantee twice over, and the
+stronger property is asserted byte for byte. A one-clause correction when
+`ch03` is next touched -- "the only Git it runs is read-only: the checkout and
+installed-package identification every `wfc` command makes" -- would make it
+exact.
+
+[[h006-evidence]]
+=== Evidence
+
+Coordinator-owned trusted evidence for this candidate: `lint` pass,
+`format-check` pass, `docs-render` pass, `test` pass. That evidence is
+authoritative; everything below is agent-side and exploratory.
+
+Agent-side, in this sandbox, all passing: `tests/unit/test_dispatch_hold.py`
+(79), `tests/unit/test_operator.py`, `tests/unit/test_archive_port.py`,
+`tests/unit/test_quiescent_interruption_lifecycle.py` (234 together), and
+`tests/architecture/`. I additionally ran the files the pre-scan identified as
+pinning an enumeration this slice touches --
+`test_agent_skill_content.py`, `test_boundary_is_config_only.py`,
+`test_reducer.py`, `test_s5_ignored_state.py`, `test_report.py`,
+`test_audit_projection.py`, `test_persistence.py` -- and they pass.
+
+Two failures occurred, both on this sandbox's `.git`, which is a character
+device rather than a repository:
+`tests/architecture/test_offline_distribution.py` (`git archive HEAD` exit
+128) and `test_reducer.py::test_live_strategy_chain_changes_required_then_latest_revision_advances_multi_trigger_generation`
+(`git rev-parse HEAD` exit 128). `[V]` Both are the stated agent-local
+limitation and neither is a product defect; the same two paths are exercised
+by the trusted `test` evidence, which passed. For the same reason no Git
+inspection and no diff of the correction Hop was possible in this Hop.
+
+Mutation probes could not be repeated here: this session's permission policy
+refused every form of launching pytest with an out-of-tree plugin
+directory, and writing a probe inside the checkout would have left an
+untracked file. The three probes <<evidence>> records therefore stand as
+`[M]`, and this Hop's own argument that each criterion fails without the
+implementation rests on reading the assertions: each AC test asserts a fact
+that only the new boundary read, the hold conjunct or the third class
+produces (`adapter.requests == 1`, the byte-equal pre-hold Run, the named
+refusal, the `dispatch_hold` recovery class), so none of them can hold with
+that code removed. The exploratory runs wrote only into `$TMPDIR` and the
+Git-ignored `tmp/pytest/` test-temp tree; nothing tracked was touched.
+
+AC-P1-3 against a real provider and the observe/release/resume sequence of a
+live Run remain the two qualification runs the record names and the
+Commission withholds.
