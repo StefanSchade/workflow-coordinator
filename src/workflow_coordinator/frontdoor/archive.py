@@ -166,6 +166,18 @@ RUN_ROOT_ALLOW = [
 # a closed document: the Run id, the UTC instant, the writing command, the
 # operator's own reason text with its provenance, and the schema version --
 # never provider text, a path or a credential.
+#
+# ``pacing.json`` (FTR-WFC-DETERMINISTIC-PACING C1, AC-C1-5) is the Run's
+# pacing record: written by ``operator`` only, in the Run's own state
+# directory, so it is the same kind of depth-one Coordinator-written leaf as
+# the two above and needs no new traversal, source or trust. It is present only
+# for a Run that was launched with a pacing interval, so every other Run
+# archives exactly as before. Unlike the hold it is replaced at every
+# boundary, so the archive carries the last decision and the last dispatch
+# start of the Run, which is what an operator needs to see whether a stop
+# happened during a wait. Its content is a closed document: the Run id, the
+# interval, UTC instants, the decision and its numbers, and the schema version
+# -- never provider text, a path or a credential.
 CHECKOUT_ALLOW = [
     "checkpoint.json",
     "result-message.json",
@@ -182,6 +194,7 @@ CHECKOUT_ALLOW = [
     "retrieval.jsonl",
     "mcp-bridge.jsonl",
     "dispatch-hold.json",
+    "pacing.json",
 ]
 
 # The per-invocation provider channel directory (<<channel>>): the three

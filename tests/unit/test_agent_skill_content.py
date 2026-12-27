@@ -890,6 +890,16 @@ QW4_TOTAL_ALLOWANCE = 254
 # weakened by it.
 QW2_E0_TOTAL_ALLOWANCE = 40
 
+# WI-PACE-C1-001 (FTR-WFC-DETERMINISTIC-PACING, slice C1): its own named
+# allowance, the exact measured cost of one paragraph in references/setup.md
+# (+43 words, 2,686 -> 2,729; total 10,048 -> 10,091; SKILL.md, commission.md
+# and stops-and-evidence.md untouched, commission.md stays at 296 lines): the
+# optional `min_dispatch_interval_seconds` key beside `hop_timeout_seconds`,
+# its 3600-second cap, that it is a cadence and not a budget, the one-launch
+# `--min-dispatch-interval-seconds` override, the absent default (no pacing),
+# and that both are the human's choice. No existing budget was raised.
+PACING_C1_TOTAL_ALLOWANCE = 43
+
 LEVEL1_CHAPTER = (
     ROOT / "docs/operator_manual/ch10_level1_orchestration/01_operating_pattern.adoc"
 )
@@ -1211,6 +1221,7 @@ def test_skill_size_stays_inside_the_slice_skq_budget():
         + SKL001_TOTAL_ALLOWANCE
         + QW4_TOTAL_ALLOWANCE
         + QW2_E0_TOTAL_ALLOWANCE
+        + PACING_C1_TOTAL_ALLOWANCE
     ), total_words
 
 

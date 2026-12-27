@@ -71,6 +71,7 @@ from ..dispatch_hold import (
     hold_withholds_dispatch,
 )
 from ..implementation_identity import implementation_identity, same_authorized_implementation
+from ..pacing import INTERVAL_FLAG, interval_refusal
 from ..model import DispatchMarker, FindingState, Run, RunStatus
 from ..persistence import (
     atomic_write_json,
@@ -362,6 +363,11 @@ class RunInputs:
     # expectation ``wfc request`` wrote beside the request. Empty by default:
     # the launch then discovers and compares, which is the whole safeguard.
     expectation: ExpectationStatements = field(default_factory=lambda: ExpectationStatements())
+    # FTR-WFC-DETERMINISTIC-PACING, C1: the resolved pacing interval, ``None``
+    # for no pacing. A Run-wide operating number like ``hop_timeout_seconds``:
+    # journalled with the authorization and handed to the engine, never part of
+    # the execution envelope or its digest.
+    min_dispatch_interval_seconds: float | None = None
 
 
 # --------------------------------------------------------------------------
@@ -824,6 +830,12 @@ def _authorize(inputs: RunInputs, checkout_dir: Path, journal: Journal) -> tuple
             "executable_argument": inputs.executable, "hop_timeout_seconds": inputs.hop_timeout_seconds,
             "base_head": base_head,
             "engine_state_root": str(checkout_dir / "engine-state"),
+            # Only when an interval resolved, so an unpaced authorization is
+            # journalled byte-for-byte as before.
+            **(
+                {} if inputs.min_dispatch_interval_seconds is None
+                else {"min_dispatch_interval_seconds": inputs.min_dispatch_interval_seconds}
+            ),
         })
     except Exception:
         release_lock(lock)
@@ -1332,6 +1344,18 @@ def _do_verify(repository: Path, checkout_dir: Path, journal: Journal, authorize
 # Step 6-8: engine launch, wait, classification.
 # --------------------------------------------------------------------------
 
+def _pacing_argv(authorized: JournalRecord) -> list[str]:
+    """The pacing interval on the engine's command line, or nothing.
+
+    Read back from the authorization record, so a relaunch of the same
+    checkout (``wfc resume``, a recovery, a budget extension) paces exactly as
+    its first launch did. Absent, the argv is what it was before pacing.
+    """
+
+    interval = authorized.data.get("min_dispatch_interval_seconds")
+    return [] if interval is None else [INTERVAL_FLAG, str(interval)]
+
+
 def _engine_argv(repository: Path, checkout_dir: Path, authorized: JournalRecord, prelaunch: JournalRecord, commit_rec: JournalRecord) -> list[str]:
     # ``_pinned_configuration``, not just the digest: the bounded no-engine
     # launch retry in ``_continue_after_launch`` reaches this builder without
@@ -1353,6 +1377,7 @@ def _engine_argv(repository: Path, checkout_dir: Path, authorized: JournalRecord
         "--execution-bindings", str(envelope_cache_path),
         "--execution-bindings-sha256", authorized.data["envelope_digest"],
         "--timeout-seconds", str(authorized.data["hop_timeout_seconds"]),
+        *_pacing_argv(authorized),
         "--executable", prelaunch.data["executable_path"],
     ]
 
@@ -1388,6 +1413,7 @@ def _continuation_engine_argv(
         "--execution-bindings", str(envelope_cache_path),
         "--execution-bindings-sha256", authorized.data["envelope_digest"],
         "--timeout-seconds", str(authorized.data["hop_timeout_seconds"]),
+        *_pacing_argv(authorized),
         "--executable", prelaunch.data["executable_path"],
         "--continue-existing",
     ]
@@ -3326,7 +3352,19 @@ def _apply_postrun(result: LifecycleResult, status: postrun.PostrunStatus) -> Li
     return replace(result, postrun_report_text=status.report_text)
 
 
+def _refuse_inadmissible_interval(interval: object) -> None:
+    """DP-7: an interval that is not admissible is refused by name, before
+    anything is created, journalled or charged. ``None`` is no pacing."""
+
+    if interval is None:
+        return
+    problem = interval_refusal(interval)
+    if problem is not None:
+        raise LifecycleError(problem, classification="refused_prelaunch")
+
+
 def run_lifecycle(inputs: RunInputs) -> LifecycleResult:
+    _refuse_inadmissible_interval(inputs.min_dispatch_interval_seconds)
     checkout, checkout_dir, journal = _prepare_checkout(inputs.repository)
 
     def authorize() -> tuple[JournalRecord, Any]:
@@ -3439,6 +3477,16 @@ def _parse_run_args(argv: list[str]) -> argparse.Namespace:
             "genuinely hung provider invocation, never a budget. Precedence: this flag, then "
             "the hop_timeout_seconds key in .wfc/config.yaml, then the built-in default of "
             f"{int(DEFAULT_HOP_TIMEOUT_SECONDS)} seconds (4 hours)."
+        ),
+    )
+    parser.add_argument(
+        "--min-dispatch-interval-seconds", type=float, default=None,
+        help=(
+            "pacing: the minimum time in seconds from the start of one Hop's dispatch to the "
+            "start of the next dispatch of this Run, at most 3600; a cadence, not a budget -- "
+            "a Hop that already took longer waits zero seconds. Precedence: this flag, then the "
+            "min_dispatch_interval_seconds key in .wfc/config.yaml, then no pacing. A value that "
+            "is not positive, not finite or above 3600 is refused before anything is created."
         ),
     )
     parser.add_argument("--yes", action="store_true")
@@ -3632,6 +3680,21 @@ def _resolve_hop_timeout_seconds(flag_value: float | None, repository: Path, con
     return DEFAULT_HOP_TIMEOUT_SECONDS
 
 
+def _resolve_min_dispatch_interval_seconds(
+    flag_value: float | None, repository: Path, config_path: str,
+) -> float | None:
+    """Precedence: the ``--min-dispatch-interval-seconds`` flag, then
+    ``.wfc/config.yaml``'s ``min_dispatch_interval_seconds``, then ``None`` (no
+    pacing). A flag value that is not admissible is refused by name here, and a
+    config value was already refused when the config was parsed (DP-7)."""
+
+    if flag_value is not None:
+        _refuse_inadmissible_interval(flag_value)
+        return float(flag_value)
+    config_text = (repository / config_path).read_text(encoding="utf-8")
+    return consumer_config_from_yaml(config_text).min_dispatch_interval_seconds
+
+
 def cmd_run(argv: list[str]) -> int:
     args = _parse_run_args(argv)
     try:
@@ -3639,11 +3702,15 @@ def cmd_run(argv: list[str]) -> int:
         overrides = execution_overrides_from_flags(args.execution_override)
         defaults = execution_defaults_from_flags(args.execution_default)
         hop_timeout_seconds = _resolve_hop_timeout_seconds(args.hop_timeout_seconds, repository, args.config)
+        min_dispatch_interval_seconds = _resolve_min_dispatch_interval_seconds(
+            args.min_dispatch_interval_seconds, repository, args.config,
+        )
         inputs = RunInputs(
             repository=repository, config_path=args.config, request_path=Path(args.request).resolve(),
             target_dir=args.target_dir, overrides=overrides, executable=args.executable,
             hop_timeout_seconds=hop_timeout_seconds, confirm=_make_confirm(yes=args.yes),
             execution_defaults=defaults, announce=print,
+            min_dispatch_interval_seconds=min_dispatch_interval_seconds,
             expectation=ExpectationStatements(
                 accept_changes=accept_changes_from_flags(args.accept_execution_change),
                 ignore=args.no_execution_expectation,

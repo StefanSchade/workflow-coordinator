@@ -375,6 +375,79 @@ class DispatchHoldRetentionTests(WrapperTestCase):
         self.assertNotIn(self.HOLD_REL, paths)
 
 
+class PacingRecordRetentionTests(WrapperTestCase):
+    """FTR-WFC-DETERMINISTIC-PACING C1: ``pacing.json`` is the Run's record of
+    its last dispatch start and last pacing decision, so the archive of a paced
+    Run must carry it -- by the same digest-verified copy as every other
+    depth-one Coordinator-written leaf -- and a Run that was never paced
+    archives exactly as before."""
+
+    PACING_REL = f"run/checkouts/{CHECKOUT}/pacing.json"
+    PACING_TEXT = (
+        '{"basis":"monotonic","decided_at":"2026-12-26T10:00:30.000000Z","decision":"wait",'
+        '"dispatch_number":2,"elapsed_seconds":30.0,"fail_open_reason":null,'
+        '"interval_seconds":120.0,"last_dispatch_at":"2026-12-26T10:02:00.000000Z",'
+        f'"residual_seconds":90.0,"run_id":"{RUN_ID}","schema_version":1,"state":"dispatched"}}\n'
+    )
+
+    def test_the_leaf_is_on_the_allow_list(self):
+        self.assertIn("pacing.json", ar.CHECKOUT_ALLOW)
+
+    def test_the_leaf_name_is_the_one_the_engine_writes(self):
+        from workflow_coordinator.pacing import PACING_FILENAME
+
+        self.assertEqual(PACING_FILENAME, "pacing.json")
+        self.assertIn(PACING_FILENAME, ar.CHECKOUT_ALLOW)
+
+    def test_the_pacing_record_is_copied_verified_and_committed_with_the_run(self):
+        fx = self.build()
+        record = fx.state / "checkouts" / CHECKOUT / "pacing.json"
+        record.write_text(self.PACING_TEXT)
+        self.archive_normally(fx)
+
+        dest = fx.repo / "archive" / "unclassified" / fx.attempt
+        copied = dest / self.PACING_REL
+        self.assertTrue(copied.is_file())
+        self.assertEqual(copied.read_bytes(), record.read_bytes())
+        entry = next(
+            item for item in self.manifest(dest)["copied_files"] if item["path"] == self.PACING_REL
+        )
+        self.assertEqual(entry["sha256"], hashlib.sha256(record.read_bytes()).hexdigest())
+        self.assertEqual(entry["bytes"], record.stat().st_size)
+        self.assertIn(
+            f"archive/unclassified/{fx.attempt}/{self.PACING_REL}", self.committed_paths(fx.repo),
+        )
+        # The record is a closed document: nothing in it is a path of this
+        # machine or text a provider produced.
+        archived = copied.read_text()
+        for private in (str(fx.base), str(fx.state), str(fx.home), TARGET_REPO):
+            self.assertNotIn(private, archived)
+        self.assertEqual(
+            sorted(json.loads(archived)),
+            ["basis", "decided_at", "decision", "dispatch_number", "elapsed_seconds",
+             "fail_open_reason", "interval_seconds", "last_dispatch_at", "residual_seconds",
+             "run_id", "schema_version", "state"],
+        )
+
+    def test_a_run_that_was_never_paced_archives_exactly_as_before(self):
+        fx = self.build()
+        self.archive_normally(fx)
+
+        dest = fx.repo / "archive" / "unclassified" / fx.attempt
+        paths = {item["path"] for item in self.manifest(dest)["copied_files"]}
+        self.assertNotIn(self.PACING_REL, paths)
+        self.assertFalse((dest / self.PACING_REL).exists())
+
+    def test_a_directory_by_that_name_is_not_archived_as_a_file(self):
+        fx = self.build()
+        (fx.state / "checkouts" / CHECKOUT / "pacing.json").mkdir()
+        self.archive_normally(fx)
+
+        dest = fx.repo / "archive" / "unclassified" / fx.attempt
+        paths = {item["path"] for item in self.manifest(dest)["copied_files"]}
+        self.assertNotIn(self.PACING_REL, paths)
+
+
 class OpsDerivationTests(WrapperTestCase):
     def test_matching_ops_root_is_derived_from_home(self):
         fx = self.build()

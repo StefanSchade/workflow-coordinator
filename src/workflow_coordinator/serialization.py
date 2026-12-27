@@ -126,6 +126,19 @@ from .dispatch_hold import (
     hold_reason_error,
     hold_timestamp_error,
 )
+from .pacing import (
+    BASES,
+    DECISION_FAIL_OPEN,
+    DECISION_WAIT,
+    FAIL_OPEN_REASONS,
+    PACING_RECORD_MAX_BYTES,
+    PACING_SCHEMA_VERSION,
+    RECORDED_DECISIONS,
+    STATE_WAITING,
+    STATES,
+    PacingRecord,
+    interval_refusal,
+)
 from .resource_plan import (
     DEVELOPMENT_ENVIRONMENT_KEY,
     DevelopmentEnvironmentError,
@@ -2464,6 +2477,22 @@ _OBSERVATION_STARTED_AT = re.compile(
 )
 
 
+def _utc_instant(value: Any, *, context: str) -> str:
+    """``value`` when it is a UTC ISO-8601 instant ending in ``Z``, else a refusal.
+
+    The one validation of a recorded instant: the Observation timing pair and
+    the pacing record (FTR-WFC-DETERMINISTIC-PACING, C1) both use it.
+    """
+
+    if not isinstance(value, str) or not _OBSERVATION_STARTED_AT.fullmatch(value):
+        raise ValidationError(f"{context} must be a UTC ISO-8601 timestamp")
+    try:
+        datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as error:
+        raise ValidationError(f"{context} must be a UTC ISO-8601 timestamp") from error
+    return value
+
+
 def observation_timing(
     started_at: Any, duration_seconds: Any, *, context: str
 ) -> tuple[str | None, float | None]:
@@ -2479,14 +2508,7 @@ def observation_timing(
         return None, None
     if started_at is None or duration_seconds is None:
         raise ValidationError(f"{context} has incomplete timing facts")
-    if not isinstance(started_at, str) or not _OBSERVATION_STARTED_AT.fullmatch(started_at):
-        raise ValidationError(f"{context}.started_at must be a UTC ISO-8601 timestamp")
-    try:
-        datetime.fromisoformat(started_at.replace("Z", "+00:00"))
-    except ValueError as error:
-        raise ValidationError(
-            f"{context}.started_at must be a UTC ISO-8601 timestamp"
-        ) from error
+    _utc_instant(started_at, context=f"{context}.started_at")
     if (
         isinstance(duration_seconds, bool)
         or not isinstance(duration_seconds, (int, float))
@@ -3343,6 +3365,83 @@ def dispatch_marker_from_json(text: str) -> DispatchMarker:
 
 def load_run(path: Path) -> Run:
     return run_from_json(path.read_text(encoding="utf-8"))
+
+
+def pacing_record_from_json(text: str) -> PacingRecord:
+    """Parse one ``pacing.json`` strictly, or refuse by raising.
+
+    FTR-WFC-DETERMINISTIC-PACING, slice C1: the record is the engine's own
+    closed document, so every field is required, an unknown field is refused,
+    the instants must be UTC ISO-8601 (the one validation the Observation
+    timing pair also uses), and the fields must agree with each other: a wait
+    has a positive residual and nothing else has one, a fail-open decision
+    names its reason and no other decision does, and a record still waiting
+    says so only for a wait. A record that is oversized, truncated, not JSON
+    or not this document is not a previous dispatch the engine may pace
+    against; the caller records that and fails open.
+    """
+
+    if len(text.encode("utf-8")) > PACING_RECORD_MAX_BYTES:
+        raise ValidationError("pacing record exceeds its size bound")
+    try:
+        value = json.loads(text)
+    except json.JSONDecodeError as error:
+        raise ValidationError(f"invalid pacing record JSON: {error}") from error
+    data = _fields(
+        value, context="pacing record", required={field.name for field in fields(PacingRecord)},
+    )
+    version = _integer(data["schema_version"], context="pacing record.schema_version")
+    if version != PACING_SCHEMA_VERSION:
+        raise ValidationError(f"pacing record.schema_version has unsupported version: {version}")
+    interval = _number(data["interval_seconds"], context="pacing record.interval_seconds")
+    if (problem := interval_refusal(interval)) is not None:
+        raise ValidationError(f"pacing record.interval_seconds: {problem}")
+    state = data["state"]
+    if state not in STATES:
+        raise ValidationError("pacing record.state is not a recorded state")
+    decision = data["decision"]
+    if decision not in RECORDED_DECISIONS:
+        raise ValidationError("pacing record.decision is not a recorded decision")
+    residual = _number(data["residual_seconds"], context="pacing record.residual_seconds")
+    if not math.isfinite(residual) or residual < 0 or residual > interval:
+        raise ValidationError(
+            "pacing record.residual_seconds must be finite, not negative and at most the interval"
+        )
+    basis = data["basis"]
+    if basis is not None and basis not in BASES:
+        raise ValidationError("pacing record.basis is not a recorded clock basis")
+    reason = data["fail_open_reason"]
+    if reason is not None and reason not in FAIL_OPEN_REASONS:
+        raise ValidationError("pacing record.fail_open_reason is not a recorded reason")
+    if (decision == DECISION_FAIL_OPEN) != (reason is not None):
+        raise ValidationError("pacing record names a fail-open reason exactly for a fail-open decision")
+    if (decision == DECISION_WAIT) != (residual > 0):
+        raise ValidationError("pacing record has a positive residual exactly for a wait")
+    if state == STATE_WAITING and decision != DECISION_WAIT:
+        raise ValidationError("pacing record is waiting although its decision is not a wait")
+    elapsed = data["elapsed_seconds"]
+    if elapsed is not None:
+        elapsed = _number(elapsed, context="pacing record.elapsed_seconds")
+        if not math.isfinite(elapsed):
+            raise ValidationError("pacing record.elapsed_seconds must be finite")
+    return PacingRecord(
+        schema_version=version,
+        run_id=_string(data["run_id"], context="pacing record.run_id"),
+        interval_seconds=interval,
+        state=state,
+        decision=decision,
+        residual_seconds=residual,
+        basis=basis,
+        fail_open_reason=reason,
+        elapsed_seconds=elapsed,
+        dispatch_number=_integer(
+            data["dispatch_number"], context="pacing record.dispatch_number", positive=True,
+        ),
+        decided_at=_utc_instant(data["decided_at"], context="pacing record.decided_at"),
+        last_dispatch_at=_utc_instant(
+            data["last_dispatch_at"], context="pacing record.last_dispatch_at",
+        ),
+    )
 
 
 def dispatch_hold_from_json(text: str) -> DispatchHold:

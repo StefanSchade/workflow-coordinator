@@ -4,7 +4,7 @@ ifndef::assembled[]
 
 Maturity::  stable
 Authority:: informative
-Updated::   2026-12-23
+Updated::   2026-12-26
 Owns::      Source-verified candidate, stop, provider, boundary and scratch diagnosis; acceptance and recovery procedures retain their canonical owners.
 endif::[]
 
@@ -612,7 +612,86 @@ names it from the archived Attempt; the archived audit carries the hold's state
 and instant but never the reason text (see
 link:{operator-docs}/operator_manual/ch03_running/02_launch_status.adoc#hold[the
 command's section]).
+
+|`wfc run` refuses to start with `pacing_interval_above_cap`,
+`pacing_interval_not_positive`, `pacing_interval_not_finite` or
+`pacing_interval_not_a_number`, or a Run's `pacing.json` shows
+`decision: fail_open`
+|The refusal text names the key `min_dispatch_interval_seconds` and the reason,
+printed by `wfc run` (or by the engine as `OPERATOR ERROR`). For a started Run,
+read `pacing.json` in the Run's state directory: `decision`, `fail_open_reason`,
+`basis`, `elapsed_seconds` and the two instants. A refusal creates no Run and
+charges no Hop.
+|Correct the flag or the configuration key and launch again; or, for a fail-open
+event, note that one dispatch was not spaced and read the entry below before
+trusting the clock. See <<pacing-refusals>>.
+|A fail-open event does not say whether the clock or the record was at fault.
 |===
+
+[[pacing-refusals]]
+=== Pacing: refused intervals and the fail-open clock event
+
+*Symptom.* Either `wfc run` stops at the start with a refusal whose text begins
+with one of the names below, or a Run was launched with an interval and its
+`pacing.json` records a dispatch that was not delayed although the previous one
+began less than the interval earlier.
+
+*Refusals at admission.* The interval is `--min-dispatch-interval-seconds` or the
+`min_dispatch_interval_seconds` key. It is judged before the engine starts, so
+no Run is created and no Hop is charged; the engine's own command line applies
+the same judgement as a second line.
+
+[cols="2,3,3",options="header"]
+|===
+|Refusal |The value was |What to do
+
+|`pacing_interval_above_cap`
+|Above 3600 seconds. The pacing record's reasoning for the cap is that an
+interval above an hour is already a pause.
+|Choose a smaller interval, or use `wfc hold` and `wfc resume` for a longer
+pause.
+
+|`pacing_interval_not_positive`
+|Zero or negative.
+|Leave the setting out for no pacing, or give a positive number of seconds.
+
+|`pacing_interval_not_finite`
+|`nan` or an infinite number.
+|Give a finite number of seconds.
+
+|`pacing_interval_not_a_number`
+|Not a number: a boolean, a string or a list in the configuration file.
+|Give a number of seconds.
+|===
+
+*The fail-open event.* The engine measures the time since the previous dispatch
+began. If that difference is negative, is not finite, or is larger than 30 days,
+it does not trust the clock and treats the interval as elapsed: the next Hop is
+dispatched at once, which is what a Run without pacing does, and `pacing.json`
+records `decision: fail_open` with `fail_open_reason` of `negative_difference`
+or `absurd_difference` and the `basis` that was used (`monotonic` inside one
+engine process, `utc` after a restart). A `pacing.json` that exists but cannot be
+read as this Run's record -- truncated, another document, or another Run's -- is
+treated the same way, with `fail_open_reason: unusable_record`, and the engine
+then writes a fresh record. (A directory at that location is an exception: the
+engine cannot replace it with a record, so it stops with an `OPERATOR ERROR`
+before dispatching anything; remove the directory and continue.) The cost of a
+fail-open event is at most one unspaced dispatch; the alternative of waiting on
+an untrusted number would let a clock fault become an unbounded wait, so it was
+not chosen.
+
+*What to check.* After a restart the engine has only the UTC instant it recorded,
+so a wall clock that was stepped backwards between two engine processes
+shows as `negative_difference` with `basis: utc`. The same event with `basis:
+monotonic` inside one process is not expected from a monotonic clock; it would
+point at the clock source, not at the interval. This entry does not say how
+often either occurs: no live Run has been recorded for it.
+
+*An engine killed during a wait.* `pacing.json` then shows `state: waiting`
+with the residual that was being waited for and the previous dispatch's instant
+in `last_dispatch_at`, and the Run record is the one the previous Hop left
+(`ready`, no dispatch marker, no Hop charged for the one waited for). How the
+lifecycle classifies the interrupted engine is not restated here.
 
 [[dispatch-hold-stop]]
 === `dispatch_hold_requested`: a hold, and what an unreadable one does
