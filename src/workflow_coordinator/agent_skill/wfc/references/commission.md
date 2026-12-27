@@ -40,13 +40,14 @@ wfc plan task.md --repository . \
   --guidance-path .wfc/governance/repository-policy.md
 ```
 
-`--scope` is repeatable: a bounded, file-exact (or deliberately
-directory-scoped) mutation boundary. `--program` is `simple@v1`, `robust@v1`
-or `robust@v2` (`direct@v1` is withheld). `--persona` is repeatable, one per
-required program role. `--durable-artifact PHASE=PATH` is `robust@v1`/`robust@v2` only.
-`--execution-default FIELD=VALUE` (Run-wide) and `--execution-override
-PHASE.FIELD=VALUE` (one phase) adjust a binding field; `setup.md` holds
-precedence and shape, with the same one-adapter/`--executable` rule at launch.
+`--scope` is repeatable: a bounded, file-exact (or deliberately directory-scoped) mutation boundary.
+Under `bubblewrap` an absent scope entry authorizes exactly one regular file, not a directory tree:
+to let a Worker fill a new directory, create the directory in the repository first and name it, or
+name the files. `--program` is `simple@v1`, `robust@v1` or `robust@v2` (`direct@v1` is withheld).
+`--persona` is repeatable, one per required program role. `--durable-artifact PHASE=PATH` is
+`robust@v1`/`robust@v2` only. `--execution-default FIELD=VALUE` (Run-wide) and `--execution-override
+PHASE.FIELD=VALUE` (one phase) adjust a binding field; `setup.md` holds precedence and shape, with
+the same one-adapter/`--executable` rule at launch.
 
 The evidence flags declare an **ordered sequence of named commands**:
 `--evidence-command NAME` opens a gate, and the `--evidence-argv TOKEN`
