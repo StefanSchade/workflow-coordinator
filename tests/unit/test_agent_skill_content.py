@@ -143,7 +143,18 @@ DEFAULT_REFERENCE_LINE_LIMIT = 225
 # QW2_E0_TOTAL_ALLOWANCE below):
 # * stops-and-evidence.md 248 -> 251: three lines in the ignored-state
 #   paragraph.
-REFERENCE_LINE_LIMITS = {"setup.md": 327, "commission.md": 296, "stops-and-evidence.md": 251}
+#
+# Beta-5 candidate B5-C4 (WI-B5C4-001) raises one of them, to its measured
+# size, for one sentence on absent scope entries (see B5_C4_TOTAL_ALLOWANCE
+# below):
+# * commission.md 296 -> 297: the `--scope` paragraph was rewrapped, not
+#   padded, at the file's own 100-column width, which absorbs all but one line
+#   of the sentence. Holding it at 296 lines would need about 110 columns,
+#   wider than any other prose line of the file, so the bound moves by that
+#   one line instead.
+# stops-and-evidence.md keeps 251 (the other B5-C4 element is a clause inside
+# an existing table row, one line before and after) and setup.md is untouched.
+REFERENCE_LINE_LIMITS = {"setup.md": 327, "commission.md": 297, "stops-and-evidence.md": 251}
 
 # One subcommand invoker per real CLI dispatch branch (``frontdoor/cli.py``),
 # so the drift guard runs each subcommand's own real argparse parser.
@@ -900,6 +911,23 @@ QW2_E0_TOTAL_ALLOWANCE = 40
 # and that both are the human's choice. No existing budget was raised.
 PACING_C1_TOTAL_ALLOWANCE = 43
 
+# Beta-5 candidate B5-C4 (WI-B5C4-001): its own named allowance, the exact
+# measured cost of the two texts the candidate adds (SKILL.md and setup.md
+# untouched; total 10,091 -> 10,148 words). references/commission.md (+37
+# words, 2,731 -> 2,768): one sentence in the `--scope` paragraph saying that,
+# under `bubblewrap`, an absent scope entry authorizes exactly one regular
+# file and not a directory tree, and that to let a Worker fill a new directory
+# the author creates it in the repository first and names it, or names the
+# files (the rule and remedy of the Operator Manual's failure-modes table and
+# of `execution_boundary.py`'s refusal text). references/stops-and-evidence.md
+# (+20, 2,506 -> 2,526): one clause inside the `wfc resume` row of the stop
+# table, so that the row agrees with the paragraph below it -- the class
+# admitted for a `mechanical_preemption:` stop is the durable-artifact anomaly
+# class, and a worktree or `trusted_commit:` anomaly is refused by name. The
+# earlier totals are not raised; the headroom the ceiling already had (two
+# words) is unchanged. No authority rule is added or weakened by either text.
+B5_C4_TOTAL_ALLOWANCE = 57
+
 LEVEL1_CHAPTER = (
     ROOT / "docs/operator_manual/ch10_level1_orchestration/01_operating_pattern.adoc"
 )
@@ -1222,6 +1250,7 @@ def test_skill_size_stays_inside_the_slice_skq_budget():
         + QW4_TOTAL_ALLOWANCE
         + QW2_E0_TOTAL_ALLOWANCE
         + PACING_C1_TOTAL_ALLOWANCE
+        + B5_C4_TOTAL_ALLOWANCE
     ), total_words
 
 
@@ -1369,6 +1398,79 @@ def test_skill_states_the_consumer_level_prevention_of_agent_written_ignored_sta
     assert "The usual cause is prevented by the consumer, never by you: propose to the maintainer" in stops
     assert '`PYTHONDONTWRITEBYTECODE: "1"` for Python' in stops
     assert "each Hop's context names its writable grant roots" in stops
+
+
+def test_commission_states_that_an_absent_scope_entry_authorizes_one_regular_file():
+    """Beta-5 candidate B5-C4, element 1: the scope-authoring paragraph says
+    what an entry that does not exist yet is granted as, and the remedy, so a
+    Level-1 session does not author a directory-intended entry as an absent
+    path. The rule is checked against its two sources in this tree, the
+    Operator Manual's failure-modes table and the boundary's own refusal text,
+    so the skill cannot drift from either."""
+    commission = _normalized((SKILL_ROOT / "references/commission.md").read_text(encoding="utf-8"))
+    assert (
+        "Under `bubblewrap` an absent scope entry authorizes exactly one regular file, "
+        "not a directory tree" in commission
+    )
+    assert (
+        "to let a Worker fill a new directory, create the directory in the repository "
+        "first and name it, or name the files" in commission
+    )
+    # It sits in the `--scope` paragraph, next to the file-exact/directory choice.
+    assert (
+        commission.index("file-exact (or deliberately directory-scoped)")
+        < commission.index("an absent scope entry authorizes exactly one regular file")
+        < commission.index("`--program` is `simple@v1`")
+    )
+    manual = _normalized(
+        (ROOT / "docs/operator_manual/ch07_diagnostics/02_failure_modes.adoc").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert (
+        "An absent entry authorizes one regular file, not a directory tree; to let a Worker "
+        "fill a new directory, create the directory in the repository first and name it in the scope"
+        in manual
+    )
+    boundary = _normalized(
+        (ROOT / "src/workflow_coordinator/execution_boundary.py").read_text(encoding="utf-8")
+    )
+    assert "an absent scope entry authorizes exactly one regular file" in boundary
+
+
+def test_stop_table_resume_row_names_the_durable_artifact_class_and_refuses_the_rest_by_name():
+    """Beta-5 candidate B5-C4, element 2: the table row for a
+    `mechanical_preemption:` stop is no broader than the paragraph below it,
+    which says `wfc resume` covers the durable-artifact anomaly class. The row
+    stays one table line, keeps the existing ignored-state exception, and the
+    class it names is checked against the reducer's own closed set."""
+    from workflow_coordinator.reducer import RECOVERABLE_DURABLE_ARTIFACT_ANOMALIES
+
+    text = (SKILL_ROOT / "references/stops-and-evidence.md").read_text(encoding="utf-8")
+    rows = [
+        line for line in text.splitlines() if "with a `mechanical_preemption:` stop reason" in line
+    ]
+    assert len(rows) == 1 and rows[0].startswith(
+        "| `reconcile_required` (any recoverable class, below)"
+    )
+    row = rows[0]
+    assert (
+        "with a `mechanical_preemption:` stop reason of the durable-artifact anomaly class "
+        "(a worktree or `trusted_commit:` anomaly is refused by name, and the rows below then apply)"
+        in row
+    )
+    assert "except agent-written ignored state (below)" in row
+    # The paragraph the row must agree with.
+    normalized = _normalized(text)
+    assert (
+        "a mechanical, post-acceptance durable-artifact anomaly (stop reason beginning with"
+        in normalized
+    )
+    # The claim holds against the code: neither named anomaly is in the class.
+    assert RECOVERABLE_DURABLE_ARTIFACT_ANOMALIES
+    for anomaly in RECOVERABLE_DURABLE_ARTIFACT_ANOMALIES:
+        assert anomaly.startswith("required durable artifact"), anomaly
+        assert not anomaly.startswith("trusted_commit:") and "worktree" not in anomaly
 
 
 # ==========================================================================
