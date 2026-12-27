@@ -1,0 +1,466 @@
+= Hop evidence diagnostics design (`WI-HED-001`): focused review
+:toc:
+:toclevels: 2
+
+This record belongs to `WI-HED-001` and to the design package in this
+directory. It verifies the correction of the three Findings opened by
+link:hed1-broad-review.adoc[the broad review], and later the Findings F004 and
+F005 opened by the renewed broad reviews. Passes are added newest first and
+carry their own status. The review is informative; the Findings it disposes are
+authoritative, acceptance and closure are the maintainer's.
+
+[[focused-review-hed1-h010]]
+== Independent focused review (`WI-HED-001` H010): accept
+
+WorkItem:: `WI-HED-001`, the design package for handing a failed evidence
+command's bounded, untrusted diagnostic to the next Hop.
+Run / Hop:: `RUN-c85a0094973849a0932da8445ddc91ea` / `H010` (`focused_review`,
+independent reviewer, gate authority, blocking-only threshold).
+Candidate:: `ec670cef..060ecf57`, the one correction commit `060ecf57`. It
+edits `01-current-mechanics.adoc`, `02-options-and-trade-offs.adoc`,
+`03-recommended-design.adoc`, `04-implementation-slices.adoc` and `README.adoc`.
+Both review artifacts are untouched by it, and nothing outside this directory
+changed. The checkout is not a Git repository in this environment, so I did not
+diff; I read the changed passages and checked every location they cite.
+Verdict:: *accept.* F005 is corrected and is proposed as resolved. There is no
+new blocking Finding. Observations follow.
+Coordinator evidence:: `lint` and `docs-render` passed for the candidate (exit
+0). Those are the trusted results. Everything below that I read or searched
+myself is exploratory. I did not run the engine or any test.
+
+=== F005 -- fixture claim and overflow consequence: resolved
+
+The invariant: a statement labelled *Verified* must be true at the location it
+names, and a consequence the maintainer is asked to accept must be the one the
+code produces. The Finding had two instances.
+
+*Instance 1, the recorded fixtures.* I searched `tests/fixtures` for every
+`untrusted_diagnostic`.
+
+* `bp5/real_run` and `bp7/real_run`: the field occurs once in each of
+  `execution-evidence.json` and `checkpoint.json`, four in all, and every one is
+  `null`. The only non-null capture under `tests/fixtures` is the synthetic
+  canary at `bp6/archive_builder.py:79-84` (`stdout_tail_base64` and
+  `stderr_tail_base64` both `Y2FuYXJ5`). Confirmed.
+* `tests/unit/test_archive_equivalence.py` names the field only on two long
+  literal lines (76 and 78) and neither tail field anywhere; the two literals
+  are the `null` ones the correction names. A search of `tests` for
+  `stdout_tail` and `stderr_tail` lists `test_serialization.py`,
+  `test_persistence.py`, `test_evidence_process_lifecycle.py` and
+  `test_a2_evidence_commands.py` among the files that do, and not
+  `test_archive_equivalence.py`. Confirmed.
+* 01 section B now says exactly this, including that no recorded archive fixture
+  carries a tail and so none can move. The 04 section 8.1 row says the same,
+  names the tests that do pin a non-null capture, and keeps the conclusion that
+  slice 1 moves no fixture. The old attribution ("decoded-in-principle tails
+  pinned by the archive-equivalence tests") is gone from 01, 03, 04 and the
+  README (searched).
+
+*Instance 2, the overflow consequence.* I re-read the path the correction traces.
+
+* `prompt.py:298-304`: a context item whose bytes would pass
+  `CONTEXT_LIMIT_BYTES` raises `ValueError` when `required`, else is recorded in
+  `omissions`. Confirmed.
+* `vertical.py:479-489`: `assemble_prompt` is wrapped, and any exception becomes
+  `ExecutionNotStartedError`. Confirmed.
+* `slice4.py:1100-1102`: `except ExecutionNotStartedError` unlinks the dispatch
+  marker and re-raises. Confirmed.
+* `operator.py:3918-3929`: the engine frame turns only `EvidenceLivenessRefused`
+  into a recorded stop, and its own comment sets that apart from "escaping as an
+  operator error". The only other mentions of `ExecutionNotStartedError` in
+  `operator.py` are the import and subclass declarations (lines 55, 155, 523,
+  677, 1084, 1287), none of them a handler on this path. Confirmed.
+* `operator.py:5046-5065`: the outer `except Exception` writes a failure summary,
+  prints `OPERATOR ERROR: ...` to stderr and returns 1. Confirmed. No stop reason
+  is recorded.
+* `PromptPackage.omissions` has no consumer in `src/workflow_coordinator`
+  (searched). Confirmed, so the `required=False` alternative loses the item
+  without a trace, as the package says.
+
+What now stands in the documents: 03 sections 3.1 and 5, README D-HED-4, the
+slice-1 risk and the 02 note all state the consequence as coded, with the
+locations: no Hop is dispatched, no billable call is made, no stop reason is
+recorded, the engine exits with an operator error. "The Run stops for a human",
+"named failure" and "resumable" are gone. That the refusal repeats on
+re-invocation is labelled a *Hypothesis* (read, not executed), and how the Front
+Door classifies the Run afterwards an *Open question*; the correcting Hop says it
+did not trace either, and that is the honest labelling. The D-HED-4
+recommendation (`required=True`) is kept with its real cost stated, and the
+rarity argument is bounded (the item is about a tenth of the limit). That is a
+maintainer trade, now taken knowingly rather than on a false premise.
+
+The requested test is added as 04 section 8.2 item 16 (I counted the numbered
+list: it is the sixteenth, and items 10, 12 and 14, which other text cites, are
+still the rules, the error-capture and the decides-nothing tests). It pins the
+prompt-seam raise, the contrast with `required=False` and `omissions`, the
+dispatch-seam error with no marker left, and a control without a trigger, and it
+asserts no recorded stop reason because none exists. It fails without the
+contract and it does not enshrine a behaviour the design wants to change; it says
+it must be revised deliberately if a later change adds a recorded stop.
+
+F005 is resolved.
+
+=== Whole-package check
+
+* *Code locations.* The ones I re-read for this pass hold: `prompt.py:298-304`,
+  `vertical.py:479-489`, `slice4.py:1100-1102`, `operator.py:3918-3929`,
+  `:5046-5065`, `tests/fixtures/bp6/archive_builder.py:79-84`. The earlier
+  passes' locations were not changed by this commit.
+* *Trust labelling.* Unchanged by this commit. The correction touches prose about
+  the size refusal and about fixtures, not the block, its rules or the reach.
+* *Determinism and golden baseline.* Unchanged. The correction adds one test and
+  restates a consequence; byte-identity for a Run without a failure still holds
+  because no trigger means no context item.
+* *Unsupported benefit.* None added.
+* *Simplicity.* The correction removes claims and adds one test. I looked for a
+  simpler alternative to `required=True` that keeps the guarantee: `required=False`
+  is simpler but drops the item with no trace, and a recorded stop for the refusal
+  is a separate, general change the package already declines to bundle. The
+  recommendation stands, and the maintainer is told the cost.
+* *Private content and scope.* A search of the directory shows no
+  home-directory path or key-shaped string introduced; only files in the scope
+  directory changed.
+
+=== Non-blocking observations
+
+These need no action before acceptance.
+
+. *The overflow rarity is argued, not measured.* "About 10 per cent of the limit"
+  follows from the 8 KiB per-stream bound. How near the limit real prompts sit is
+  a question for slice 2, and 04 already says so. The maintainer can keep
+  `required=True` knowingly because the case is stated as rare and as costly.
+. *The fixture count is by file.* "Four occurrences" is four files, each with one
+  occurrence on a single-line JSON; a search with match-only output confirmed one
+  `null` per file. Nothing turns on it.
+. *Carried over, still observations only.* The `rule_1` and `rule_3` wording and
+  the sentence structure of 03 section 1.1 item 1 (H004 and H007), and the
+  re-dispatch after an uncertain dispatch and `rule_6` on the repair self-loop
+  (broad review). The implementation Commission should settle the pinned wording
+  once, before slice 1 freezes it.
+
+=== Disposition
+
+* F005: resolved.
+* No new Finding. Requested route: `renew_broad_review`, the forward route
+  towards acceptance. The correction route is not needed because nothing
+  requires correcting.
+* No scope change, no escalation and no human requirement. The README's ten
+  maintainer decisions remain the maintainer's; acceptance and closure are the
+  maintainer's.
+
+[[focused-review-hed1-h007]]
+== Independent focused review (`WI-HED-001` H007): accept
+
+WorkItem:: `WI-HED-001`, the design package for handing a failed evidence
+command's bounded, untrusted diagnostic to the next Hop.
+Run / Hop:: `RUN-c85a0094973849a0932da8445ddc91ea` / `H007` (`focused_review`,
+independent reviewer, gate authority, blocking-only threshold).
+Candidate:: `34629f82..97e0c77c`, the one correction commit `97e0c77c`. It
+edits `02-options-and-trade-offs.adoc`, `03-recommended-design.adoc`,
+`04-implementation-slices.adoc` and `README.adoc`. `01-current-mechanics.adoc`
+and both review artifacts are untouched, and nothing outside this directory
+changed.
+Verdict:: *accept.* F004 is corrected and is proposed as resolved. There is no
+new blocking Finding. Observations follow.
+Coordinator evidence:: `lint` and `docs-render` passed for the candidate (exit
+0). Those are the trusted results. Everything below that I read or derived
+myself is exploratory. I did not run the engine or load a profile; the analysis
+is from reading the validator, the reducer and the prompt assembly.
+
+=== F004 -- Finding authority and the trigger condition: resolved
+
+The invariant: a guarantee the design states about which Hops receive the
+untrusted block must follow from the condition it specifies, and a statement
+labelled Verified must be true.
+
+I re-read the code the correction rests on.
+
+* Finding authority is read from the review block, not from the role. The
+  reducer sets gate authority and `permitted_operations` only
+  `if phase.review ... GATE`, and otherwise agent authority with no operations
+  (`reducer.py:2190-2200`). The prompt takes `finding_authority` from
+  `phase.review` and gives `()` when it is `None` (`prompt.py:145`).
+  `WorkflowRole` is documented as "role names grant no authority"
+  (`model.py:178-182`). Confirmed.
+* The schema-2 validator does not couple role to review. `_review` reads no
+  role (`serialization.py:806-856`). The `failed_evidence_route` check at
+  `:1141-1150` requires only a goto or await-human route and constrains no
+  target. The only role rules are the repair-target rule
+  (`:1165-1174`, a review-less Worker target, applied to a Worker phase's
+  `evidence_failure_route`) and the schema-3 evaluator rule
+  (`:1196-1204`). So a worker-role phase with a gate review and Finding
+  authority is admitted, and a red review gate can be routed to it. This is
+  what the package says, and it labels the point as read from the validator
+  source with no synthetic profile loaded; slice 1 test 2 (b) is where it is
+  first executed. That labelling is honest and sufficient for a design.
+* The condition now stands as `phase.review is None` and role `worker`. For every
+  phase that holds Finding authority the first half is false, whatever the
+  role, so "no Hop that holds Finding authority receives the block" follows from
+  the condition on any profile the validator admits. Confirmed.
+* The review-less condition is the one the validator already applies to a repair
+  target (`serialization.py:1171-1174`), and the dispatch already reads the
+  phase entry for the role (`operator.py:3487`). The cost is one more attribute
+  test on a value already in hand.
+
+What now stands in the package:
+
+* 03 section 1.1 states the condition, why the review block carries it and not
+  the role, and the reach per shipped program. It scopes the statement to
+  Finding authority and says a review-less phase is served whatever its author
+  called it. 03 section 2.3 and section 6 and the one-paragraph summary agree.
+* 02 option 5a-ii and its recommendation say the same, and name that the two
+  options are identical in every shipped program and differ only on a
+  hand-written profile.
+* README D-HED-5 (b), the intro line and the Revision paragraph agree.
+* 04 slice 1 lists the condition in its scope and preconditions. Test 2 (b)
+  covers both validator-admitted shapes, requires a failure if the condition is
+  weakened to the role alone, and adds a control in which a review-less Worker
+  target does receive the block. That test fails without the contract.
+* A search of 02, 03, 04 and the README for the old wording ("guarantee",
+  "role alone", "dispatched phase's role") finds only the Revision paragraph,
+  which records the earlier error, and unrelated uses.
+
+The guarantee now follows from the specified condition and no Verified label is
+untrue. Resolved.
+
+=== Whole-package check
+
+* *Code locations.* The ones I re-read for this pass hold: `reducer.py:2190-2200`,
+  `prompt.py:145`, `model.py:178-182`, `serialization.py:806-856`, `:1141-1181`,
+  `:1196-1204`, `operator.py:3485-3487`. The earlier pass's locations were not
+  changed by this commit.
+* *Trust labelling.* Unchanged by this commit. The widening risk the persona
+  asks about is the one F004 named, and the new condition closes it for the
+  Hops the block's rules cannot protect.
+* *Determinism and golden baseline.* Unchanged. The extra condition only
+  narrows when the block is added, so the byte-identity argument for a Run
+  without a failure is not weakened.
+* *Unsupported benefit.* None added. The README still says "intended to remove"
+  and slice 2 is the measurement.
+* *Simplicity.* The correction is one attribute test and one test case. I looked
+  for a simpler alternative that keeps the Finding-authority claim and found
+  none; dropping the claim instead (the role-only condition) is what the earlier
+  Finding offered as the alternative, and the chosen route is cheaper to
+  maintain than a caveat.
+* *Private content and scope.* No home-directory paths or key-shaped strings in
+  the changed files. Only files in the scope directory changed.
+
+=== Non-blocking observations
+
+These need no action before acceptance.
+
+. *Sentence structure in 03 section 1.1, item 1.* The clause run "the role is
+  kept so that ... and it narrows further (...), and" is hard to parse. The
+  meaning is right: `review is None` carries the authority argument, and the
+  role narrows further. The implementation Commission can tidy it.
+. *Carried over from the previous pass and still open as observations.* The
+  `rule_1` wording ("any other line ... is content") can be read to include the
+  Coordinator's own header lines, and `rule_3` says "a stream whose truncated
+  fact is true" while the header carries two facts per stream. Both are pinned
+  wording; settle them once before slice 1 freezes the text.
+. *Re-dispatch after an uncertain dispatch, and `rule_6` on the repair
+  self-loop.* The correcting Hop reported two observations from the broad review
+  that it did not act on. Both remain non-blocking and are for the maintainer or
+  the implementation Commission.
+
+=== Disposition
+
+* F004: resolved.
+* No new Finding. Requested route: `renew_broad_review`, the forward route
+  towards acceptance. The correction route is not needed because nothing
+  requires correcting.
+* No scope change, no escalation and no human requirement. The README's ten
+  maintainer decisions remain the maintainer's; acceptance and closure are the
+  maintainer's.
+
+[[focused-review-hed1-h004]]
+== Independent focused review (`WI-HED-001` H004): accept
+
+WorkItem:: `WI-HED-001` -- the design (documents only) for handing a failed
+evidence command's existing, bounded, untrusted diagnostic to the next Hop;
+subject link:../../../backlog/BUG-WFC-FAILING-TEST-NOT-VISIBLE-TO-HOPS.adoc[BUG-WFC-FAILING-TEST-NOT-VISIBLE-TO-HOPS].
+Run / Hop:: `RUN-c85a0094973849a0932da8445ddc91ea` / `H004` (`focused_review`,
+independent reviewer, gate authority, blocking-only threshold).
+Candidate:: `236e64de..a787100a` -- the one correction commit `a787100a`,
+editing link:README.adoc[README.adoc],
+link:01-current-mechanics.adoc[01-current-mechanics.adoc],
+link:02-options-and-trade-offs.adoc[02-options-and-trade-offs.adoc],
+link:03-recommended-design.adoc[03-recommended-design.adoc] and
+link:04-implementation-slices.adoc[04-implementation-slices.adoc]. The broad
+review artifact is untouched. Nothing outside this directory changed.
+Verdict:: *accept.* F001, F002 and F003 are each corrected and are proposed as
+resolved. No new blocking Finding. Two non-blocking observations follow.
+Coordinator evidence:: `lint` and `docs-render` passed for the candidate (exit
+0). Those are the trusted results. Everything below that I read or derived
+myself is exploratory; I did not run the engine, and the routing analysis is
+from reading the reducer and the three program templates.
+
+=== What was checked, per Finding
+
+==== F001 -- reach of the trigger: resolved
+
+The invariant: a statement labelled *Verified* must be true, and the answer to
+question 5 must say truthfully which Hops receive the diagnostic.
+
+I re-read the code the new text rests on.
+
+* The reader looks at `run.hops[-1]` only (`operator.py:2850`). Confirmed.
+* For a red gate the reducer replaces the route with the declared failure route
+  (`failure_key` from `review.failed_evidence_route` for a gate review, else
+  `phase.evidence_failure_route`) and stops for a human when there is none
+  (`reducer.py:2267-2291`). Confirmed.
+* `robust@v1`: both review phases route a red gate to `correction`, whose target
+  is the Worker phase `correct`; the Worker phases declare `evidence: []`
+  (`commissioning.py:152-156`). `robust@v2`: the Worker phases declare
+  `evidence_failure_route: evidence_repair`, a self-loop; the review phases
+  declare `failed_evidence_route: correction` (`commissioning.py:176-222`).
+  `simple@v1` has one Worker phase and no failure route (`:235`). Confirmed
+  against the table in 01 section G.
+* A status `error` is `required_evidence_error`, a mechanical stop taken in the
+  loop at `reducer.py:2108-2132`, before the failure-route branch. Confirmed;
+  the post-resume case is correctly left as an *Open question* with a pinning
+  test (04, section 8.2 item 12).
+
+What now stands in the documents:
+
+* 01 section G is new and states the reach per program, with locations, and
+  notes that the profile validator is looser than the shipped programs
+  (`serialization.py:1141-1150`) -- labelled a *Hypothesis* for a hand-written
+  profile, with the shipped-profile search stated.
+* 02 question 5 is split into 5a (the trigger) and 5b (should a reviewer learn
+  of an earlier red gate). 5a has two options that really differ on a
+  hand-written profile and are identical in every shipped program, and says so.
+  5b has three options with costs, names what the reviewer has instead (its own
+  gate, run on the candidate it reviews) and recommends *not served*, with the
+  trusted-fact line as the optional slice 6.
+* 03 section 1.1 states the true reach, adds the role condition, and 04 section
+  8.2 item 2 pins the reach with a template-level test and a synthetic-profile
+  test, so a later template that routes a red gate to a review phase fails a
+  test instead of silently delivering untrusted bytes to a Hop with Finding
+  authority.
+* README D-HED-5 now offers three options (a, b, c) whose behaviours differ, and
+  the recommendation's rationale is the one the recommended option satisfies.
+
+The earlier mismatch (an option pair that behaved identically, and a rationale
+the recommendation did not meet) is gone. Resolved.
+
+==== F002 -- nondeterminism marker: resolved
+
+The invariant: every statement is labelled, and no benefit is claimed without
+support.
+
+* The firing analysis is now a table of the status pairs that can occur on one
+  `end_head`. It matches the code: evidence runs at the Hop's own `end_head`
+  after its commit (`model.py:1691-1692`; the post-evidence check at
+  `vertical.py:756-761`); the review phases of both robust programs require a
+  durable artifact and instruct every review Hop to update it
+  (`commissioning.py:186-197`, `prompt.py:206-211`), so a review Hop never
+  repeats its predecessor's `end_head`; the repair self-loop's first run is red
+  by definition; the within-Hop re-runs are of an attempt that did not answer
+  (`reducer.py:144-149`, `vertical.py:787-794`), so `error` then something, never
+  `pass` then `fail`.
+* `pass`-then-`fail` on one `end_head` is correctly narrowed to a Worker Hop that
+  commits nothing directly after a green-gated Hop. That is a true and narrow
+  statement.
+* The two false halves of the earlier sentence are named as wrong in the
+  document, and the value claim is labelled *Hypothesis*. Whether the marker
+  would have fired in the observed case is an *Open question* with a cheap way
+  to settle it (group recorded attempts by `end_head` and command).
+* The cost is restated and correct: `trusted_qualification_index_for_run` returns
+  the empty index for every non-schema-3 Run (`persistence.py:419-420`) and the
+  Front Door compiles schema 2 (`reducer.py:710-712`), so the marker needs its
+  own Run-wide read at dispatch.
+* D-HED-7 and slice 3 now say "not now; decide after data", with a new
+  same-bytes status-group metric in slice 2 (04, section 8.3) as the data. The
+  looser-identity variant is rejected with a reason that holds (`lint` and
+  `docs-render` read the review artifact).
+
+The recommendation no longer rests on an unsupported claim. Resolved.
+
+==== F003 -- pinned trust text: resolved
+
+The invariant: the trust labelling is concrete enough to implement and
+internally consistent.
+
+* The rendered block of 03 section 1.3 now carries six exact `rule_` lines.
+  `rule_1` binds the token to the markers (only a marker whose second field
+  equals this prompt's `invocation_id` is the Coordinator's). `rule_5` is the
+  credentials, home-directory-path and no-copy rule that section 3.4 and D-HED-6
+  rely on. `rule_6` is the no-weakening rule that section 2.2 item 6 promised.
+  The block, section 1.5 (a purpose per rule, so a later edit cannot drop one
+  unnoticed), section 3.4 item 2, README D-HED-6 and 04 section 8.2 item 10 now
+  agree with each other. (The broad review cited this test as item 9; the
+  reach test inserted at item 2 moved it to item 10.)
+* 04 section 8.2 item 10 pins the rule tuple and the ordered header keys as a
+  whole, and requires each rule to appear in the *rendered prompt*, not only in
+  the constant. That is a test that fails without the contract.
+* The token is the dispatch's own `invocation_id`, drawn as
+  `f"INV-{uuid.uuid4().hex}"` (`operator.py:3485`) and already printed in the
+  prompt header (`prompt.py:154`), so the reader can compare the two. The
+  argument now names both properties (did not exist yet; unpredictable) and
+  item 8 pins them. The redundant hash is dropped, as the broad review
+  suggested.
+
+The wording is now implementable without inventing contract text in the
+implementation Commission. Resolved.
+
+=== Whole-package check
+
+Per the repository policy, the whole product was checked against its baseline,
+not only the three corrections.
+
+* *Code locations.* The locations I re-read for this pass (listed above, plus
+  `operator.py:3487`, `reducer.py:710-712` and `persistence.py:419-420`) hold.
+  The broad review's line-range corrections were taken in.
+* *Trust labelling.* The block marks the content as data and widens nothing:
+  `*_authority=none`, `finding_evidence=none`, `route_authority=none`,
+  `automatic_application_execution=forbidden`, rules in the block rather than
+  in the digest-pinned contract. No Coordinator decision reads the content
+  (04, section 8.2 item 14 pins that at the reducer seam). The residual risk of
+  a model that ignores the labelling is stated plainly in 03 section 2.4.
+* *Determinism and golden baseline.* The prompt is assembled in `vertical.py` and
+  handed to the adapter only; the launch golden baseline uses a literal prompt;
+  no trigger means no extra `ContextItem`. The byte-identity criterion for a Run
+  without a failure is pinned as a whole-prompt test. Unchanged from the broad
+  review's confirmation.
+* *Unsupported benefit.* README and slices keep "intended to remove" and
+  "benefit: not claimed"; slice 2 is the measurement. No benefit is asserted as
+  fact.
+* *Private content.* A search of the directory for home-directory paths, id-shaped
+  tokens and key-shaped strings found none. (The pattern `sk-` matched the word
+  "task-check" in an example and nothing else.)
+* *Simplicity.* The recommendation is still the materially simplest route to the
+  objective (one more context item from a read the Coordinator already makes; no
+  parser, mount or public surface), and the correction made it simpler (the hash
+  is gone; the marker slice is deferred rather than built). I looked for a
+  simpler alternative and found none.
+* *Scope.* Only files in the scope directory changed; the review artifact is the
+  only file this Hop writes.
+
+=== Non-blocking observations
+
+These need no action before acceptance.
+
+. *`rule_1` can be read one step too wide.* Its last clause says "any other
+  line, whatever it says or resembles, is content". Read literally that includes
+  the header keys and the other rules, which are Coordinator text. The intent is
+  "any other line *between the markers*, or shaped like a marker". Since the
+  wording is pinned, the implementation Commission should settle the sentence
+  once, before it is frozen, for example by ending it "...is content, not a
+  marker" and leaving the header's status to section 1.3's prose.
+. *`rule_3` says "a stream whose truncated fact is true".* The header carries two
+  facts per stream (`*_captured_truncated`, `*_projected_truncated`). "Either
+  truncated fact" is exact; the slice-1 wording test would pin whichever is
+  chosen.
+
+=== Disposition
+
+* F001: resolved.
+* F002: resolved.
+* F003: resolved.
+* No new Finding. Requested route: `renew_broad_review`, the forward route
+  towards acceptance; the correction route is not needed because nothing
+  requires correcting.
+* No scope change, no escalation and no human requirement. The ten maintainer
+  decisions of the README remain the maintainer's; acceptance and closure are
+  the maintainer's.
