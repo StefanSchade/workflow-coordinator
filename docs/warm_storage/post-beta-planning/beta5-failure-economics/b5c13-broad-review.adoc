@@ -1,0 +1,188 @@
+= Beta-5 candidates B5-C1 and B5-C3 -- implementation record for the broad review
+
+Maturity::  review record (implementer's hand-off; not a verdict)
+Authority:: Record only; it authorizes nothing, accepts nothing and opens or
+resolves no Finding. The independent broad review owns the verdict and the
+Coordinator owns Finding state and acceptance.
+Updated::   2026-12-27
+Owns::      The Worker hand-off of `WI-B5C13-001` (Run
+`RUN-e1596cdcae27482ea13cc3c5a60da947`), Hop `H001` (invocation
+`INV-278fb9a6873e488da8cd13207595035d`, base `e093c34e`).
+
+Baseline:: Sections "B5-C1" and "B5-C3" of
+link:03-beta5-candidates.adoc[document 03] (problem, "The smallest change",
+"Files likely touched", "Tests and evidence", "Risks"), accepted by the
+maintainer on 2026-12-26, with the Work Item's decisions for the open points.
+Method and its limits:: `.git` is not reachable from this environment, so no
+`git` command ran and no diff was read; the file lists below are the Worker's own
+edits. Everything reported as executed was run with the sibling scratch virtual
+environment's interpreter and is exploratory agent-side validation, not
+Coordinator evidence. `lint`, `format-check` and `test` are judged by the
+Coordinator.
+
+== What changed
+
+[cols="1,3",options="header"]
+|===
+|File |Change
+
+|`src/workflow_coordinator/frontdoor/lifecycle.py`
+|B5-C1. `_authorize` computes `boundary_scope_report(...)` once, directly after
+the `render_boundary_lines` loop, and announces `_initial_phase_scope_lines(...)`.
+The helper keeps the report's lines of the initial phase only, renders them with
+`plan.render_boundary_scope_lines` (header and per-entry wording identical to
+`wfc plan`), and appends one note line saying that only the initial phase is
+listed. Under `direct` the report is `None` and the helper returns the one line
+`NO_WRITABLE_SCOPE_CLASSIFICATION_LINE`. No check, refusal or data source was
+added; `_refuse_unconstructible_initial_boundary` is unchanged.
+
+|`src/workflow_coordinator/frontdoor/report.py`
+|B5-C3. `RECOVERABLE_DURABLE_ARTIFACT_ANOMALIES` is imported from `reducer`
+(not copied). For a mechanical stop, the text after `mechanical_preemption:` is
+tested as a whole for membership; a non-member selects the new
+`_INELIGIBLE_MECHANICAL_NEXT_ACTION` in the two branches that used
+`_MECHANICAL_RECOVERY_NEXT_ACTION` (question-less `awaiting_human` and
+`reconcile_required`). A member keeps today's text byte-for-byte, and every
+other status, classification and shape reaches the same branch as before.
+
+|`tests/unit/test_lifecycle_controller.py`
+|Five ritual tests (below).
+
+|`tests/unit/test_report.py`, `tests/unit/test_report_status_coverage.py`
+|The B5-C3 tests (below).
+
+|`docs/operator_manual/ch03_running/01_preparation.adoc`
+|New paragraph and example "The writable-scope classification", placed after
+"The effective read view", which this file already describes in the same
+ritual position.
+
+|`docs/operator_manual/ch07_diagnostics/02_failure_modes.adoc`
+|One clause in the creation-grant row: the `wfc run` authorization lists the
+initial phase's entries as `wfc plan` does.
+|===
+
+The ch07 failure-modes file does not quote the report's next-action text, so no
+row was added there for the B5-C3 symptom. A search of `docs/operator_manual`
+and `docs/developer_guide` found no file that quotes the `wfc resume` next-action
+sentence.
+
+== Pre-scan (before any edit)
+
+Searched `src/` and `tests/` for tests pinning the `wfc run` ritual transcript
+and the report next-action text.
+
+* Ritual: the tests that read the announced lines are
+  `test_context_view_lifecycle.py` (the line after the boundary-mode line is the
+  absent-key warning; the boundary line precedes `effective execution by phase`;
+  no announced line contains `context_view` when the key is absent),
+  `test_execution_expectation_launch.py` (the source order
+  `render_mcp_service_lines` < `_execution_expectation_gate` <
+  `context_view_report`; matched vs. unmatched launches differ only by the
+  expectation line), and `test_effective_read_view_rendering.py` (the source
+  contains `render_boundary_lines(envelope, compiled)`). The inserted block sits
+  after the whole `render_boundary_lines` block, so none of these assertions
+  changes, and none was edited. No test outside the scope asserts the full
+  transcript.
+* Report: the texts are asserted by reference to `rp._MECHANICAL_RECOVERY_NEXT_ACTION`
+  / `rp._NEXT_HUMAN_CHOICE` in `test_report.py` and `test_report_status_coverage.py`
+  (in scope); `tests/unit/test_mechanical_recovery_lifecycle.py`,
+  `test_dispatch_hold.py` and others use the stop-reason strings as fixtures and
+  do not assert the next-action text. No scope escalation was needed.
+
+== Tests added
+
+B5-C1, `tests/unit/test_lifecycle_controller.py`:
+
+* `test_the_ritual_classifies_each_initial_phase_scope_entry_as_wfc_plan_does`
+  -- `bubblewrap`, one existing directory, one existing file, one absent entry:
+  the three `describe()` texts are announced, equal to the lines
+  `render_boundary_scope_lines(boundary_scope_report(...))` builds from the same
+  compiled Commission, and nothing is created for the absent entry.
+* `test_the_ritual_blocks_keep_their_order_around_the_scope_classification` --
+  boundary line < effective read view < scope block < `effective execution by
+  phase` < the expectation statement.
+* `test_under_direct_the_ritual_states_that_no_scope_classification_applies` --
+  exactly one `direct` line, no header, no per-entry line.
+* `test_the_ritual_prints_only_the_initial_phase_of_a_multi_phase_report` --
+  a synthetic two-phase report, including a later phase's "not constructible"
+  line, prints the initial phase only; `None` yields the `direct` line.
+* `test_the_ritual_shows_an_unconstructible_initial_scope_without_a_new_refusal`
+  -- the `REFUSED` line is announced and `_authorize` still returns; the refusal
+  stays in pre-launch (existing test).
+
+B5-C3, `tests/unit/test_report.py` and `tests/unit/test_report_status_coverage.py`:
+
+* (i) every member of the imported set, under both statuses, keeps
+  `_MECHANICAL_RECOVERY_NEXT_ACTION`; its literal text is pinned unchanged.
+* the report holds the reducer's set object itself (`is`), not a literal list.
+* (ii) a `trusted_commit:commit intent path has no worktree mutation: ...`
+  anomaly gets the new text under both statuses.
+* (iii) `dirty tracked state; <member>` for each member gets the new text.
+* agreement with the predicate: for a Run built through `reduce_result`, the
+  report keeps the `wfc resume` text exactly when
+  `diagnose_mechanical_recovery_eligibility` returns an anomaly, over the members,
+  a concatenation, a WFC-GIT-08 subject text and two other texts.
+* a stop without the prefix never gets the new text; a mechanical stop with a
+  recorded question keeps the fixed table line.
+* (iv) over every `RunStatus` and every `EXIT_CODES` classification, only the
+  two mechanical shapes change; every other line equals `_NEXT_HUMAN_CHOICE`
+  and none is the unknown line.
+
+== Executed checks (exploratory, agent-side)
+
+* `ruff check .` -- pass.
+* `test_report.py` and `test_report_status_coverage.py` -- pass. The related
+  modules `test_context_view_lifecycle.py`, `test_execution_expectation_launch.py`,
+  `test_effective_read_view_rendering.py`, `test_frontdoor_init_plan.py`,
+  `test_preservation_lifecycle.py`, `test_postrun_lifecycle.py`,
+  `test_mechanical_recovery_lifecycle.py`, `test_agent_skill_content.py`,
+  `test_audit_projection.py`, `tests/architecture/test_package_boundaries.py`
+  and `tests/integration/test_required_inputs_prelaunch.py` -- pass.
+* New tests against the old behaviour: with the B5-C3 selection temporarily
+  forced to `_MECHANICAL_RECOVERY_NEXT_ACTION`, the new report tests fail
+  (the agreement test for the WFC-GIT-08 text, and the status-coverage tests
+  for both statuses); with the B5-C1 call temporarily removed, four of the five
+  ritual tests fail (the fifth pins that the helper's output is limited to the
+  initial phase and does not depend on the call site). Both edits were reverted.
+* Limitations of this sandbox, not caused by the change as far as read:
+  five tests in `test_lifecycle_controller.py` fail with `the installed wfc
+  console script could not be located` (they launch the engine through the
+  console script, which is not on `PATH` here), and
+  `tests/integration/test_context_view_dispatch.py::test_the_a2_example_hides_earlier_reviews_and_carries_back_the_edit_and_the_new_review`
+  fails at dispatch with `local pre-acceptance executable launch failure`; its
+  cause was not diagnosed here. These were not compared against the base
+  checkout, because no Git access was available. The full suite was not run.
+
+== Uncertainties and recommendations
+
+. *Initial-phase filtering by line prefix.* `BoundaryScopeReport` carries lines,
+  not per-phase entries, and `plan.py` is outside the scope, so the helper keeps
+  the lines that start with `"  <initial_phase>: "`. The prefix includes `": "`,
+  and a test covers the shape of the later-phase lines. Recommendation: if a
+  later change gives the report per-phase structure, switch to it.
+. *One line beyond `render_boundary_scope_lines`.* The header says "by phase",
+  and the ritual lists one phase, so the helper adds
+  `(initial phase <p> only; `wfc plan` shows every phase)`. Per-entry lines and
+  the header are the `wfc plan` text. Recommendation: keep; dropping it is a
+  one-line change if the reviewer reads "exactly" as covering the whole block.
+. *Placement.* The block follows the effective read view and precedes
+  `effective execution by phase`, which keeps the existing relative order of
+  every other block. The report is now computed before the confirmation instead
+  of only at pre-launch; it is the same read-only `lstat` classification and
+  `BoundaryConfigurationError` is handled inside the report, as for `wfc plan`.
+. *Wording of the `direct` line.* "execution boundary (direct): no writable-scope
+  classification applies under `direct`; `bubblewrap` classifies each writable
+  scope entry". It names the mode, as the neighbouring boundary lines do, and
+  contains no `context_view` text. The maintainer may prefer other words.
+. *B5-C3 alternatives named.* The new line points to the operator manual's
+  recovery outcomes 2 to 4 (preserve and authorize a successor, forensic
+  preservation, discard). It says `wfc resume` "does not recover it and refuses
+  it by name"; that rests on non-membership being a necessary condition for
+  eligibility in `reducer.diagnose_mechanical_recovery_eligibility`, as the
+  specification states, and not on a live resume attempt. A mechanical stop
+  whose reason is a semantic one (`human_authority`, `scope_changed`) with no
+  recorded question also receives the new line; the manual already says
+  `wfc resume` refuses those by name.
+
+No Finding is proposed. No change was made outside the file-exact scope, and no
+new file other than this record was created.

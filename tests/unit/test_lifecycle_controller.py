@@ -461,6 +461,114 @@ def test_prelaunch_refuses_an_initial_scope_the_bubblewrap_boundary_cannot_const
     assert not (repository / "checks" / "new.sh").exists()
 
 
+_SCOPE_HEADER = (
+    "execution boundary (bubblewrap) writable scope at the current checkout, by phase "
+    "(re-derived at every dispatch):"
+)
+
+
+def _ritual_lines(repository: Path, request_path: Path) -> list[str]:
+    """Everything `_authorize` announces for these inputs, then the lock released."""
+
+    announced: list[str] = []
+    checkout_dir = J.checkout_directory(J.canonical_checkout(repository))
+    journal = J.Journal(checkout_dir / "journal.jsonl")
+    _, lock = L._authorize(_inputs(repository, request_path, announce=announced.append), checkout_dir, journal)
+    J.release_lock(lock)
+    return announced
+
+
+def test_the_ritual_classifies_each_initial_phase_scope_entry_as_wfc_plan_does(
+    repository: Path, tmp_path: Path, state_home: Path,
+):
+    """B5-C1: one existing directory, one existing file and one absent entry
+    are each classified in the ritual, in the wording `wfc plan` prints for the
+    same checkout, so the human who authorizes reads how each entry is granted."""
+
+    (repository / "src" / "pkg").mkdir()
+    (repository / "src" / "pkg" / "mod.txt").write_text("m\n", encoding="utf-8")
+    git(repository, "add", ".")
+    git(repository, "commit", "-q", "-m", "chore: an existing directory")
+    request_path = _bubblewrap_request(repository, tmp_path, ["src/pkg", "src/app.txt", "src/kurs"])
+
+    announced = _ritual_lines(repository, request_path)
+
+    start = announced.index(_SCOPE_HEADER)
+    assert announced[start + 1:start + 5] == [
+        "  implement: src/app.txt: existing file, writable through a private staged view, validated copy-back",
+        "  implement: src/kurs: file to create, through a private staged view, validated creation; "
+        "no directory write grant",
+        "  implement: src/pkg: existing directory, bound writable",
+        "  (initial phase implement only; `wfc plan` shows every phase)",
+    ]
+    # The same text `wfc plan` builds from the same Commission and checkout.
+    config_text = (repository / L.DEFAULT_CONFIG_PATH).read_text(encoding="utf-8")
+    _, _, compiled, envelope, _, _ = L._compile(
+        repository, config_text, request_path.read_text(encoding="utf-8"), target_dir=None,
+        overrides=_OVERRIDES, defaults={},
+    )
+    planned = L.render_boundary_scope_lines(L.boundary_scope_report(repository, compiled, "bubblewrap"))
+    assert announced[start:start + 4] == planned
+    assert _SCOPE_HEADER not in announced[start + 1:]
+    # Output only: nothing was created for the absent entry.
+    assert not (repository / "src" / "kurs").exists()
+
+
+def test_the_ritual_blocks_keep_their_order_around_the_scope_classification(
+    repository: Path, tmp_path: Path, state_home: Path,
+):
+    announced = _ritual_lines(repository, _bubblewrap_request(repository, tmp_path, ["src/app.txt"]))
+    boundary = next(i for i, line in enumerate(announced) if line.startswith("execution boundary (one value"))
+    read_view = next(i for i, line in enumerate(announced) if line.startswith("effective read view by phase"))
+    scope = announced.index(_SCOPE_HEADER)
+    bindings = next(i for i, line in enumerate(announced) if line.startswith("effective execution by phase"))
+    expectation = announced.index(L.NO_EXPECTATION_STATEMENT)
+    assert boundary < read_view < scope < bindings < expectation
+
+
+def test_under_direct_the_ritual_states_that_no_scope_classification_applies(
+    repository: Path, tmp_path: Path, state_home: Path,
+):
+    announced = _ritual_lines(repository, _write_request(repository, tmp_path / "request.yaml"))
+    assert announced.count(L.NO_WRITABLE_SCOPE_CLASSIFICATION_LINE) == 1
+    assert "no writable-scope classification applies under `direct`" in L.NO_WRITABLE_SCOPE_CLASSIFICATION_LINE
+    assert _SCOPE_HEADER not in announced
+    assert not any(line.startswith("  implement: src") for line in announced)
+
+
+def test_the_ritual_prints_only_the_initial_phase_of_a_multi_phase_report():
+    report = L.BoundaryScopeReport(
+        initial_phase="implement",
+        lines=(
+            "  implement: src/a.txt: existing file, writable through a private staged view, validated copy-back",
+            "  implement: src/b: existing directory, bound writable",
+            "  review: docs/r.adoc: existing file, writable through a private staged view, validated copy-back",
+            "  review: not constructible at the current checkout (re-checked when this phase is dispatched): x",
+        ),
+    )
+    assert L._initial_phase_scope_lines(report) == [
+        _SCOPE_HEADER,
+        "  implement: src/a.txt: existing file, writable through a private staged view, validated copy-back",
+        "  implement: src/b: existing directory, bound writable",
+        "  (initial phase implement only; `wfc plan` shows every phase)",
+    ]
+    assert L._initial_phase_scope_lines(None) == [L.NO_WRITABLE_SCOPE_CLASSIFICATION_LINE]
+
+
+def test_the_ritual_shows_an_unconstructible_initial_scope_without_a_new_refusal(
+    repository: Path, tmp_path: Path, state_home: Path,
+):
+    """The refusal stays in prelaunch (see the refusal test above): the
+    authorization itself neither adds one nor stops printing the entry."""
+
+    (repository / "src" / "linked").symlink_to("../checks", target_is_directory=True)
+    request_path = _bubblewrap_request(repository, tmp_path, ["src/linked/new.sh"])
+    announced = _ritual_lines(repository, request_path)
+    start = announced.index(_SCOPE_HEADER)
+    assert announced[start + 1].startswith("  implement: REFUSED: ")
+    assert "'src/linked/new.sh' is or passes through a symlink" in announced[start + 1]
+
+
 def test_prelaunch_accepts_a_file_exact_scope_of_missing_files_under_bubblewrap(
     repository: Path, tmp_path: Path, state_home: Path,
 ):
