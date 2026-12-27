@@ -1,15 +1,17 @@
-= Beta-5 candidates B5-C1 and B5-C3 -- implementation record for the broad review
+= Beta-5 candidates B5-C1 and B5-C3 -- implementation record and broad-review verdict
 
-Maturity::  review record (implementer's hand-off; not a verdict)
-Authority:: Record only; it authorizes nothing, accepts nothing and opens or
-resolves no Finding. The independent broad review owns the verdict and the
-Coordinator owns Finding state and acceptance.
+Maturity::  implementation record (Hops H001 to H003) plus the broad review's
+verdict (Hop H004, last section)
+Authority:: Record only; it authorizes nothing and accepts nothing. The
+Coordinator owns Finding state and acceptance; the broad review's section states
+the reviewer's verdict for its own Hop.
 Updated::   2026-12-27
 Owns::      The Worker hand-off of `WI-B5C13-001` (Run
 `RUN-e1596cdcae27482ea13cc3c5a60da947`), Hop `H001` (invocation
 `INV-278fb9a6873e488da8cd13207595035d`, base `e093c34e`) and the re-entry Hop
 `H002` (base `64e96aba`; see the section on H002) and the correction Hop `H003`
-(base `f3056d62`; see the last section).
+(base `f3056d62`; see the section on H003), and the independent broad review
+`H004` (invocation `INV-b3fe0dfabe5942bb9f1a9beaea98a437`, base `806e4d31`).
 
 Baseline:: Sections "B5-C1" and "B5-C3" of
 link:03-beta5-candidates.adoc[document 03] (problem, "The smallest change",
@@ -272,3 +274,146 @@ a `bwrap`-dependent one) cannot be excluded from this sandbox.
 Uncertainty and recommendation:: If `test` still fails, read the first failing
 node in the Coordinator's output before another correction Hop. No Finding is
 proposed; the correction is reported through this record and the result fields.
+
+== Hop H004 -- independent broad review (verdict: accept)
+
+Reviewed:: The whole candidate at base `806e4d31` against sections "B5-C1" and
+"B5-C3" of link:03-beta5-candidates.adoc[document 03], the Work Item's decisions
+for the open points and its acceptance criteria -- not only the H003 correction.
+Trusted evidence for this base:: `lint` pass, `format-check` pass, `test` pass
+(Coordinator-executed). The exit-2 question of H002 and H003 is therefore
+closed by evidence, not by argument.
+Verdict:: Accept. No blocking Finding. Both change sets are output only; no
+eligibility or authorization decision moves.
+
+=== What the review checked, and how
+
+[cols="1,2",options="header"]
+|===
+|Claim |How it was checked in this Hop
+
+|B5-C1 is output only
+|`_authorize` (`lifecycle.py:770-777`) announces
+`_initial_phase_scope_lines(boundary_scope_report(...))` and nothing else: the
+helper (`:728-744`) ignores `report.refusal`, raises nothing and returns lines.
+`boundary_scope_report` is `lstat`-only and returns `None` unless the boundary
+is `bubblewrap` (`plan.py:331-363`); `BoundaryConfigurationError` is caught
+inside it for every phase.
+`_refuse_unconstructible_initial_boundary` (`lifecycle.py:929-944`) is the
+unchanged pre-launch refusal and still raises there.
+
+|B5-C1 prints the initial phase, in `wfc plan`'s wording
+|Header and per-entry lines come from `render_boundary_scope_lines` verbatim;
+the filter is an exact `"  <initial_phase>: "` prefix, so only that phase's
+lines survive. `test_the_ritual_classifies_each_initial_phase_scope_entry_as_wfc_plan_does`
+asserts equality with `render_boundary_scope_lines(boundary_scope_report(...))`
+for the same checkout, which is also what would catch a later divergence of the
+line format.
+
+|B5-C3 is output only and sound in one direction
+|`report.py:379-384` cuts the anomaly with
+`stop_reason[len(MECHANICAL_PREEMPTION_PREFIX):]`, the exact cut
+`reducer.diagnose_mechanical_recovery_eligibility` makes (`reducer.py:595`), and
+tests the whole text against the imported set. Non-membership makes that
+predicate return a named reason (`reducer.py:604-605`), and
+`lifecycle.py:1942-1951` turns a named reason into a refusal of the
+durable-artifact class before any other class is diagnosed -- so the new line's
+"does not recover it and refuses it by name" holds. Membership changes nothing.
+
+|The set is imported, not copied
+|`report.py:36-40` imports `RECOVERABLE_DURABLE_ARTIFACT_ANOMALIES` from
+`reducer`; `test_the_recoverable_anomaly_set_is_the_reducers_own_and_not_a_copy`
+asserts object identity (`is`), not a literal list.
+
+|The alternatives the new line names exist
+|`ch06_recovery/01_outcomes.adoc:25-70` -- "Four outcomes", with 2 "Maintainer
+salvage + fresh successor Run", 3 "Forensic preservation only", 4 "Discard".
+Outcome 1 is omitted on purpose: for this shape `wfc resume` refuses.
+
+|No pinning test outside the scope had to change
+|Independent pre-scan: the only readers of `_authorize`'s source text are
+`test_execution_expectation_launch.py:762-771` (the token-order pin H003 fixed,
+which holds as written) and
+`test_effective_read_view_rendering.py:320-324` (a substring check, unaffected).
+The `_MECHANICAL_RECOVERY_NEXT_ACTION` text is asserted only in the two in-scope
+report tests; `next_action` elsewhere (`test_quiescent_interruption_lifecycle.py`,
+`test_hop_completion_lifecycle.py`, `test_budget_extension_lifecycle.py`,
+`test_release_state.py`, `test_release_rehearsal.py`) concerns other stop reasons
+or an unrelated release assessment. No file under `docs/operator_manual` quotes
+the next-action sentence, which is why only the creation-grant clause was added
+to ch07.
+
+|No assertion was weakened
+|The floors are present and specific: the member anomaly keeps `wfc resume`
+(`test_report.py:138-148`, `:189-200`), a mechanical stop with a recorded
+question keeps the fixed table line (`:263-272`), a stop without the prefix never
+gets the new text (`:252-261`), and both status-coverage tests still require a
+fixed, non-unknown line for every `RunStatus` and every `EXIT_CODES`
+classification, with only the two mechanical shapes changed
+(`test_report_status_coverage.py:71-101`). Only `src/.../lifecycle.py` and
+`src/.../report.py` carry the change markers; `plan.py`, `reducer.py` and
+`git_facts.py` are untouched.
+
+|Existing ritual blocks and their order
+|`test_the_ritual_blocks_keep_their_order_around_the_scope_classification`
+pins boundary < effective read view < scope block < effective execution <
+expectation statement, and the new block is inserted after the whole
+`render_boundary_lines` loop, so no existing block moved relative to another.
+A captured `direct` transcript in this Hop shows the one `direct` line in that
+position.
+|===
+
+=== Checks executed in this Hop (exploratory, agent-side; not Coordinator evidence)
+
+* `ruff check` on both changed source files and the three changed test files --
+  pass.
+* `tests/unit/test_report.py` and `tests/unit/test_report_status_coverage.py` --
+  156 tests, all pass.
+* `tests/unit/test_lifecycle_controller.py`,
+  `test_effective_read_view_rendering.py`, `test_execution_expectation_launch.py`,
+  `test_context_view_lifecycle.py`, `test_frontdoor_init_plan.py` -- 187 tests,
+  182 pass. The five failures are the console-script ones already recorded
+  (`the installed wfc console script could not be located`); they assert
+  classification, journal state and confirmation count, not announced text.
+  The five new ritual tests pass.
+* Method limits of this sandbox: `.git` is a character device here, so no diff
+  was read and tracked state could not be inspected; reads outside the working
+  directories are blocked, so a scratch copy of the tree could not be executed
+  and *"the new tests fail against the old implementation"* was not reproduced
+  in this Hop. It was instead established by reading, which is conclusive for
+  these tests: under the old code `_SCOPE_HEADER` is never announced and
+  `_initial_phase_scope_lines` and `NO_WRITABLE_SCOPE_CLASSIFICATION_LINE` do not
+  exist, so every new B5-C1 test raises or fails; and
+  `_INELIGIBLE_MECHANICAL_NEXT_ACTION`, asserted by equality in the new B5-C3
+  tests, differs from the text the old single-branch selection returns. H001
+  additionally reports the reverted-code run.
+
+=== Non-blocking observations
+
+. *One line beyond the renderer.* The block ends with a line naming the initial
+  phase and saying that `wfc plan` shows every phase, which
+  `render_boundary_scope_lines` does not emit. The Work Item's decision
+  constrains the wording of the *per-entry* lines, and those are verbatim, so
+  this is read as inside the decision; it also answers the header's "by phase"
+  when one phase is listed. If the maintainer reads "exactly" as covering the
+  whole block, removing the line and its two test expectations is a two-file
+  edit.
+. *Prefix filtering.* Keeping the initial phase by line prefix couples
+  `lifecycle.py` to `plan.py`'s line format. The coupling is detectable (the
+  equality test above fails if the prefix stops matching) and `plan.py` is
+  outside this scope; the Worker's recommendation to switch to per-phase
+  structure if the report ever gains it is the right one.
+. *ch03 example.* The paragraph's last sentence introduces the `direct`
+  one-liner with a colon, but the example block that follows shows the
+  `bubblewrap` block; the `direct` line is described, not quoted. Cosmetic.
+. *The source-order pin.* `test_a13_the_expectation_is_read_in_authorize_only`
+  compares token positions in `_authorize`'s source text, so any comment that
+  names one of the three tokens trips it -- the H003 incident. It is outside
+  this Work Item's scope; a later Work Item could narrow it to call order.
+. *Breadth of the new report line.* A `mechanical_preemption:` stop whose
+  anomaly is a semantic one with no recorded question also receives the new
+  line. That is correct for what the line claims (`wfc resume` refuses it by
+  name) and was already recorded by the Worker.
+
+No Finding is proposed, no scope change was needed, and this review edited only
+this record.
