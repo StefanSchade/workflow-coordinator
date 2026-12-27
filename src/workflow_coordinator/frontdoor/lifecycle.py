@@ -124,10 +124,10 @@ from .execution_expectation import (
     expectation_path_for,
 )
 from .plan import (
-    boundary_scope_report, context_view_report, git_read_prerequisite_refusal, render_context_view_lines,
-    render_boundary_lines, render_development_environment_lines, render_effective_execution_lines,
-    render_execution_difference_lines, render_git_read_lines, render_mcp_service_lines,
-    required_service_availability_by_phase,
+    BoundaryScopeReport, boundary_scope_report, context_view_report, git_read_prerequisite_refusal,
+    render_boundary_lines, render_boundary_scope_lines, render_context_view_lines,
+    render_development_environment_lines, render_effective_execution_lines, render_execution_difference_lines,
+    render_git_read_lines, render_mcp_service_lines, required_service_availability_by_phase,
 )
 from .journal import (
     CanonicalCheckout,
@@ -719,6 +719,31 @@ def _cached_commission(repository: Path, checkout_dir: Path, authorized: Journal
 # Step 1: authorization (``run`` only).
 # --------------------------------------------------------------------------
 
+NO_WRITABLE_SCOPE_CLASSIFICATION_LINE = (
+    "execution boundary (direct): no writable-scope classification applies under `direct`; "
+    "`bubblewrap` classifies each writable scope entry"
+)
+
+
+def _initial_phase_scope_lines(report: BoundaryScopeReport | None) -> list[str]:
+    """B5-C1: how each entry of the *initial* phase's writable scope would be
+    granted at this checkout -- the phase ``_refuse_unconstructible_initial_boundary``
+    judges -- in the exact per-entry wording ``wfc plan`` prints
+    (``render_boundary_scope_lines``), from the report ``wfc plan`` builds.
+    Output only: it checks and refuses nothing; the refusal stays where it was.
+    Later phases are re-derived at their own dispatch and shown by ``wfc plan``.
+    Under ``direct`` there is no report, and one line says so."""
+
+    if report is None:
+        return [NO_WRITABLE_SCOPE_CLASSIFICATION_LINE]
+    prefix = f"  {report.initial_phase}: "
+    initial_only = replace(report, lines=tuple(line for line in report.lines if line.startswith(prefix)))
+    return [
+        *render_boundary_scope_lines(initial_only),
+        f"  (initial phase {report.initial_phase} only; `wfc plan` shows every phase)",
+    ]
+
+
 def _authorize(inputs: RunInputs, checkout_dir: Path, journal: Journal) -> tuple[JournalRecord, Any]:
     # O2(a): the same A1-normalized, repository-relative shape
     # ``verify_commission`` re-checks post-commit (``frontdoor/verify.py``,
@@ -741,6 +766,14 @@ def _authorize(inputs: RunInputs, checkout_dir: Path, journal: Journal) -> tuple
     # the absent-key default) come first, so an unisolated Run is never one
     # the operator did not see.
     for line in render_boundary_lines(envelope, compiled):
+        inputs.announce(line)
+    # B5-C1: how each entry of the initial phase's writable scope will be
+    # granted (the phase `_refuse_unconstructible_initial_boundary` judges),
+    # computed here with one call, as the read-view report is computed further
+    # below; shown only -- the refusal, if any, still lands at pre-launch.
+    for line in _initial_phase_scope_lines(
+        boundary_scope_report(inputs.repository, compiled, envelope.configuration.boundary),
+    ):
         inputs.announce(line)
     for line in render_effective_execution_lines(envelope):
         inputs.announce(line)

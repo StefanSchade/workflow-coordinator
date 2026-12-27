@@ -68,6 +68,38 @@ class TestNextChoiceTableCoverage:
             assert report["next_action"] == rp._NEXT_HUMAN_CHOICE[classification]
         assert report["next_action"] != rp._UNKNOWN_NEXT_ACTION
 
+    @pytest.mark.parametrize("status", sorted({s.value for s in RunStatus} - {"completed"}))
+    def test_an_ineligible_mechanical_stop_changes_only_the_two_mechanical_shapes(self, tmp_path, status):
+        """B5-C3: the ineligible-recovery line replaces the `wfc resume` text for
+        the question-less `awaiting_human` and the `reconcile_required` shapes
+        only; every other status keeps its fixed line, whatever the stop reason,
+        and no status falls to the unknown line."""
+
+        audit = _audit_for(
+            tmp_path, status=status,
+            stop_reason="mechanical_preemption:trusted_commit:commit intent path has no worktree mutation: x",
+        )
+        report = rp.build_report(audit)
+        assert report["status"] == status and report["status_known"] is True
+        if status in ("awaiting_human", "reconcile_required"):
+            assert report["next_action"] == rp._INELIGIBLE_MECHANICAL_NEXT_ACTION
+        else:
+            assert report["next_action"] == rp._NEXT_HUMAN_CHOICE[status]
+        assert report["next_action"] != rp._UNKNOWN_NEXT_ACTION
+
+    @pytest.mark.parametrize("classification", sorted(set(EXIT_CODES) - {"completed"}))
+    def test_an_ineligible_mechanical_stop_keeps_every_lifecycle_classification_line(self, tmp_path, classification):
+        attempt_dir = ab.build_attempt(
+            tmp_path,
+            stop_reason="mechanical_preemption:trusted_commit:commit intent path has no worktree mutation: x",
+        )
+        report = rp.build_report(au.project_audit(attempt_dir, lifecycle={"classification": classification}))
+        assert report["status"] == classification and report["status_known"] is True
+        if classification in ("awaiting_human", "reconcile_required"):
+            assert report["next_action"] == rp._INELIGIBLE_MECHANICAL_NEXT_ACTION
+        else:
+            assert report["next_action"] == rp._NEXT_HUMAN_CHOICE[classification]
+
     def test_a_genuinely_unknown_value_is_still_reported_as_unknown(self, tmp_path):
         audit = _audit_for(tmp_path)
         audit = dict(audit)

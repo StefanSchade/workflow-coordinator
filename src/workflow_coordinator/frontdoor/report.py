@@ -33,7 +33,11 @@ from ..dispatch_hold import (
     hold_timestamp_error,
 )
 from ..git_facts import GitPreflightError, repository_identity
-from ..reducer import DISPATCH_HOLD_STOP_REASON, MECHANICAL_PREEMPTION_PREFIX
+from ..reducer import (
+    DISPATCH_HOLD_STOP_REASON,
+    MECHANICAL_PREEMPTION_PREFIX,
+    RECOVERABLE_DURABLE_ARTIFACT_ANOMALIES,
+)
 
 DEFAULT_CONFIG_PATH = ".wfc/config.yaml"
 
@@ -55,6 +59,25 @@ _MECHANICAL_RECOVERY_NEXT_ACTION = (
     "a human must inspect the recorded mechanical stop facts; "
     "run `wfc resume`, which recovers it automatically if it is "
     "eligible, or refuses with a named reason if it is not"
+)
+
+# B5-C3: a mechanical stop whose anomaly text -- the stop reason after the
+# prefix, as a whole -- is not a member of
+# `reducer.RECOVERABLE_DURABLE_ARTIFACT_ANOMALIES`. Membership is a necessary
+# condition of `wfc resume`'s mechanical-recovery eligibility
+# (`reducer.diagnose_mechanical_recovery_eligibility`), so non-membership
+# decides ineligibility from the archive projection alone; membership decides
+# nothing (the other conjuncts are not projected), which is why a member keeps
+# `_MECHANICAL_RECOVERY_NEXT_ACTION`. The set is imported, never copied, so a
+# text added to it in `reducer.py` reaches this report without an edit here.
+# The alternatives are the maintainer outcomes of the operator manual's
+# recovery chapter (`ch06_recovery/01_outcomes.adoc`, "Four outcomes").
+_INELIGIBLE_MECHANICAL_NEXT_ACTION = (
+    "a human must inspect the recorded mechanical stop facts; this stop reason is not "
+    "one of the recoverable durable-artifact anomaly texts, so `wfc resume` does not "
+    "recover it and refuses it by name; the maintainer chooses between preserving the "
+    "candidate and authorizing a successor Run, forensic preservation only, or "
+    "discarding the candidate (operator manual, recovery outcomes 2 to 4)"
 )
 
 # A question-less "awaiting_human" stop that is also not a recoverable
@@ -351,6 +374,14 @@ def build_report(
     mechanical_stop = isinstance(stop_reason, str) and stop_reason.startswith(
         MECHANICAL_PREEMPTION_PREFIX
     )
+    # B5-C3: the whole anomaly text, exactly as the eligibility predicate cuts
+    # it, so a concatenation of anomalies is not a member either.
+    ineligible_mechanical = mechanical_stop and (
+        stop_reason[len(MECHANICAL_PREEMPTION_PREFIX):] not in RECOVERABLE_DURABLE_ARTIFACT_ANOMALIES
+    )
+    mechanical_next_action = (
+        _INELIGIBLE_MECHANICAL_NEXT_ACTION if ineligible_mechanical else _MECHANICAL_RECOVERY_NEXT_ACTION
+    )
 
     # S2 of FTR-WFC-ANTHROPIC-API-ADAPTER: the access mode per Claude Hop and
     # the checked authentication, carried over from the audit's enum-only
@@ -392,16 +423,18 @@ def build_report(
             # No open human question is recorded, and the stop is a
             # recoverable mechanical one: "answer the open question" would
             # name a path that does not exist (the exact incident this
-            # WorkItem fixes), but `wfc resume` genuinely does.
-            next_action = _MECHANICAL_RECOVERY_NEXT_ACTION
+            # WorkItem fixes), but `wfc resume` genuinely does -- unless the
+            # anomaly text proves it ineligible (B5-C3).
+            next_action = mechanical_next_action
         elif status == "reconcile_required" and mechanical_stop:
             # Part A's whole point: a recoverable mechanical stop now
             # classifies "reconcile_required" rather than terminal
             # "awaiting_human". The fixed table's "a human must reconcile
             # the Run's conflicting state before resuming" asserts a
             # conflicting state the recovery predicate guarantees is absent,
-            # and withholds the one path that actually exists for it.
-            next_action = _MECHANICAL_RECOVERY_NEXT_ACTION
+            # and withholds the one path that actually exists for it -- unless
+            # the anomaly text proves it ineligible (B5-C3).
+            next_action = mechanical_next_action
         elif status == "reconcile_required" and hop_completion_reconcile:
             # R-3: narrow on purpose, exactly like the interruption line
             # below it -- keyed on the audit's own closed-enum projection of

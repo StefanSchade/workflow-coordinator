@@ -6,6 +6,7 @@ import json
 
 import pytest
 
+from tests import support as tests_support
 from tests.fixtures.bp6 import archive_builder as ab
 from tests.unit.test_audit_projection import (
     HOLD_REASON,
@@ -13,8 +14,10 @@ from tests.unit.test_audit_projection import (
     HOLD_STOP,
     place_archived_hold,
 )
+from workflow_coordinator import reducer
 from workflow_coordinator.frontdoor import audit as au, report as rp
 from workflow_coordinator.frontdoor.cli import main as cli_main
+from workflow_coordinator.model import MechanicalFacts
 
 
 def _audit_for(tmp_path, **kwargs):
@@ -174,6 +177,99 @@ class TestStopStatusesNeverReportedAsSuccess:
         assert report["next_action"] != rp._NEXT_HUMAN_CHOICE["reconcile_required"]
         assert "reconcile the Run's conflicting state" not in report["next_action"]
         assert "wfc resume" in report["next_action"]
+
+    # -- B5-C3: an ineligible mechanical stop names the fact, not `wfc resume` --
+
+    def test_the_recoverable_anomaly_set_is_the_reducers_own_and_not_a_copy(self):
+        """A text added to the reducer's set reaches the report without an edit
+        here only if the report holds that very object."""
+
+        assert rp.RECOVERABLE_DURABLE_ARTIFACT_ANOMALIES is reducer.RECOVERABLE_DURABLE_ARTIFACT_ANOMALIES
+
+    @pytest.mark.parametrize("status", ["awaiting_human", "reconcile_required"])
+    @pytest.mark.parametrize("anomaly", sorted(reducer.RECOVERABLE_DURABLE_ARTIFACT_ANOMALIES))
+    def test_every_recoverable_anomaly_keeps_the_resume_text_unchanged(self, tmp_path, status, anomaly):
+        audit = _audit_for(tmp_path, status=status, stop_reason=f"mechanical_preemption:{anomaly}")
+        assert rp.build_report(audit)["next_action"] == rp._MECHANICAL_RECOVERY_NEXT_ACTION
+
+    def test_the_resume_text_for_a_recoverable_anomaly_is_the_text_it_always_was(self):
+        assert rp._MECHANICAL_RECOVERY_NEXT_ACTION == (
+            "a human must inspect the recorded mechanical stop facts; "
+            "run `wfc resume`, which recovers it automatically if it is "
+            "eligible, or refuses with a named reason if it is not"
+        )
+
+    @pytest.mark.parametrize("status", ["awaiting_human", "reconcile_required"])
+    def test_an_anomaly_outside_the_recoverable_class_is_named_as_ineligible(self, tmp_path, status):
+        stop_reason = "mechanical_preemption:trusted_commit:commit intent path has no worktree mutation: docs/kurs"
+        audit = _audit_for(tmp_path, status=status, stop_reason=stop_reason)
+        report = rp.build_report(audit)
+        assert report["next_action"] == rp._INELIGIBLE_MECHANICAL_NEXT_ACTION
+        assert report["next_action"] != rp._MECHANICAL_RECOVERY_NEXT_ACTION
+        assert "does not recover it and refuses it by name" in report["next_action"]
+        assert "answer the open question" not in report["next_action"]
+        assert report["stop_reason"] == stop_reason
+        assert report["next_action"] in rp.render_report_text(report)
+
+    @pytest.mark.parametrize("status", ["awaiting_human", "reconcile_required"])
+    @pytest.mark.parametrize("member", sorted(reducer.RECOVERABLE_DURABLE_ARTIFACT_ANOMALIES))
+    def test_a_concatenation_with_a_recoverable_clause_is_not_a_member(self, tmp_path, status, member):
+        """The whole text decides, as in `reducer._is_recoverable_mechanical_repository_anomaly`:
+        one recoverable clause among others is not a recoverable anomaly."""
+
+        audit = _audit_for(tmp_path, status=status, stop_reason=f"mechanical_preemption:dirty tracked state; {member}")
+        assert rp.build_report(audit)["next_action"] == rp._INELIGIBLE_MECHANICAL_NEXT_ACTION
+
+    @pytest.mark.parametrize("anomaly", [
+        *sorted(reducer.RECOVERABLE_DURABLE_ARTIFACT_ANOMALIES),
+        f"dirty tracked state; {next(iter(sorted(reducer.RECOVERABLE_DURABLE_ARTIFACT_ANOMALIES)))}",
+        "trusted_commit:commit intent path has no worktree mutation: docs/kurs",
+        "WFC-GIT-08 commit subject lacks WorkItem/Hop identity: oops",
+        "evidence command timed out",
+        "human_authority",
+    ])
+    def test_the_report_and_the_eligibility_predicate_agree_about_the_anomaly_text(self, tmp_path, anomaly):
+        """For a Run with no other blocker, the reducer's own predicate names the
+        anomaly eligible exactly when the report keeps the `wfc resume` text."""
+
+        workflow = tests_support.profile({
+            "review": tests_support.phase(
+                {"accept": tests_support.route("complete")},
+                role="independent_reviewer", review="gate",
+            ),
+        })
+        run, hop_id = tests_support.charge_hop(tests_support.run_for(workflow))
+        stopped = reducer.reduce_result(
+            run, tests_support.result("accept"), workflow, hop_id=hop_id,
+            facts=MechanicalFacts(repository_anomaly=anomaly),
+        ).run
+        eligible, _ = reducer.diagnose_mechanical_recovery_eligibility(stopped)
+        audit = _audit_for(tmp_path, status=stopped.status.value, stop_reason=stopped.stop_reason)
+        expected = rp._MECHANICAL_RECOVERY_NEXT_ACTION if eligible is not None else rp._INELIGIBLE_MECHANICAL_NEXT_ACTION
+        assert rp.build_report(audit)["next_action"] == expected
+        assert (eligible is not None) == (anomaly in reducer.RECOVERABLE_DURABLE_ARTIFACT_ANOMALIES)
+
+    @pytest.mark.parametrize("stop_reason", [
+        "completion_blocked_by_open_blocking_findings",
+        "convergence_conflict",
+        "reconcile_requires_explicit_resume",
+        "",
+    ])
+    def test_a_stop_without_the_mechanical_prefix_never_gets_the_ineligible_text(self, tmp_path, stop_reason):
+        for status in ("awaiting_human", "reconcile_required"):
+            audit = _audit_for(tmp_path / status, status=status, stop_reason=stop_reason)
+            assert rp.build_report(audit)["next_action"] != rp._INELIGIBLE_MECHANICAL_NEXT_ACTION
+
+    def test_a_mechanical_stop_with_an_open_question_keeps_the_fixed_table_line(self, tmp_path):
+        """The branch is the question-less and reconcile shapes only: a recorded
+        question keeps the answer-the-question line, whatever the anomaly text."""
+
+        audit = _audit_for(
+            tmp_path, status="awaiting_human",
+            stop_reason="mechanical_preemption:human_authority:scope",
+            human_question="Which scope is authorized?",
+        )
+        assert rp.build_report(audit)["next_action"] == rp._NEXT_HUMAN_CHOICE["awaiting_human"]
 
     def test_reconcile_required_from_a_non_mechanical_stop_keeps_the_fixed_reconciliation_text(self, tmp_path):
         """An ordinary convergence conflict (not a recoverable mechanical stop) is
