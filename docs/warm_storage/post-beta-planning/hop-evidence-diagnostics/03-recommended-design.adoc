@@ -9,13 +9,16 @@ verified mechanics and link:02-options-and-trade-offs.adoc[02-options-and-trade-
 for the alternatives this document chooses among.
 Subject:: link:../../../backlog/BUG-WFC-FAILING-TEST-NOT-VISIBLE-TO-HOPS.adoc[BUG-WFC-FAILING-TEST-NOT-VISIBLE-TO-HOPS].
 
-The labels *Verified*, *Hypothesis* and *Open question* carry the meaning
-defined in link:01-current-mechanics.adoc[01], section "Legend and base". Every
-claim of this document that is absolute, negative, quantitative, labelled
-*Verified* or relied on by the contract has a row in
-link:05-claim-ledger.adoc[05-claim-ledger.adoc] naming its source, the state it
-was read at and the method; the ledger marks this document's *prescriptions*
-as such, since they are not claims about the current product.
+The labels *Verified*, *Hypothesis* and *Open question*, and the rule that an
+absolute or negative statement about the product carries *no* label and is
+written as "in the paths examined at <state>, not found: ..." with its method,
+carry the meaning defined in link:01-current-mechanics.adoc[01], section
+"Legend and base". Most of this document is *prescription*: a statement of what
+a slice would do, which is neither true nor false of the product yet. Where it
+states a *product* fact the contract rests on, 01 or
+link:05-claim-ledger.adoc[05] names the source, the state and the method; line
+numbers of `operator.py` elsewhere than in 01 may be stale (01, "What moved
+since the earlier readings"), so re-locate by symbol.
 
 == The design in one paragraph
 
@@ -23,10 +26,10 @@ When a Hop's last completed evidence attempt holds a non-pass Observation with
 a recorded `untrusted_diagnostic`, the Coordinator projects one additional,
 clearly delimited and explicitly untrusted context block into the *next* Hop's
 prompt -- when that Hop's phase has no review block (a review-less Worker
-phase). By route that is the only kind of Hop that follows a red gate in the
-shipped programs; two same-phase re-dispatches can also place a review Hop
-after one, and the review-less condition keeps the block from it (section 1.1)
--- carrying the decoded, line-aligned, bounded tails of that command's
+phase). By route that is the only kind of Hop that follows a non-passing gate
+in the shipped programs; three same-phase re-dispatches can also place a review
+Hop after one, and the review-less condition keeps the block from it (section
+1.1) -- carrying the decoded, line-aligned, bounded tails of that command's
 stdout and stderr, together with the trusted identity of the command and the
 truncation facts. The bytes are read from the durable hop journal the
 Coordinator already reads at dispatch. Nothing is parsed, nothing is
@@ -43,24 +46,27 @@ The block is produced for a dispatch if and only if both hold:
 . the dispatched phase is *review-less and a Worker phase*:
   `profile.phases[phase_key].review is None` and its `role` is `worker`
   (the same profile entry the dispatch already reads for the role,
-  `operator.py:3487`; option 5a-ii of
+  `operator.py:3663-3664`; option 5a-ii of
   link:02-options-and-trade-offs.adoc[02] and decision D-HED-5). It is the
   absence of the review block that carries the authority argument; the role is
   kept so that the condition is the one the validator already applies to a
-  repair target (`serialization.py:1171-1174`), and
+  repair target (`serialization.py:1191-1202`, which refuses an
+  `evidence_failure_route` target that is not "a review-less Worker phase with
+  the same evidence tuple"), and
   it narrows further (a review-less reviewer-role phase is not served either),
   and
 . the Coordinator's own restart-stable read of the predecessor Hop's *last
   completed* evidence attempt yields an Observation with
   `status != "pass"` and a non-null `untrusted_diagnostic`.
 
-*Verified* consequences of the existing mechanics
-(link:01-current-mechanics.adoc[01], sections A, C and G):
+Consequences of the existing mechanics
+(link:01-current-mechanics.adoc[01], sections A, C and G), each resting on the
+reading 01 records with its method:
 
 * The sequence is fail-fast, so such an Observation is at most one per attempt
-  and is always the last one. *The block therefore describes exactly one
-  command.*
-* A `pass` never carries a capture, so a green Run never produces a block.
+  and is the last one. *The block therefore describes exactly one command.*
+* On the attachment condition read in 01, section A, a `pass` carries no
+  capture, so a green Run produces no block.
 * A resolution or spawn error carries no capture either, so those produce no
   block; they remain described by their trusted `summary` alone
   (`resolution_error:<Class>`, `spawn_error:<Class>`).
@@ -68,60 +74,75 @@ The block is produced for a dispatch if and only if both hold:
   that the dispatched phase is review-less and a Worker phase. *Verified* why
   the condition is the review block and not the role alone: Finding
   *disposition* authority (the operations `resolve`, `residual`, `supersede`
-  and `reopen`) is read from `phase.review` (`reducer.py:2190-2200`;
-  `prompt.py:145`), and
-  the vocabulary is explicit that "role names grant no authority"
-  (`model.py:178-182`). The schema-2 profile validator does not couple the two
-  (`serialization.py:806-856`, `:1141-1181`): a hand-written profile may
-  declare a `worker`-role phase with a gate review and Finding disposition
-  authority, and
-  a red gate may be routed to it (read from the validator source; no synthetic
-  profile was loaded to confirm it, and slice 1's test 2 (b) is where it is
-  first executed). The only reviewer-role rule of the validator in
-  `serialization.py` is the schema-3 evaluator rule (`:1196-1204`; ledger
-  enumeration E3, which also lists the places where `model.py` reads role and
-  review together to select a result contract). Conditioning on
+  and `reopen`) is read from `phase.review` and is selected only for a *gate*
+  review (`reducer.py:2269-2278`; `prompt.py:145`), and the vocabulary is
+  explicit that "role names grant no authority" (`model.py:178-182`). The
+  schema-2 profile validator does not couple the two: its phase validation
+  (`serialization.py:843-877`, `:1082-1133`) admits a `worker`-role phase with
+  a gate review, and its one rule that *does* require
+  `WorkflowRole.INDEPENDENT_REVIEWER` beside a gate review is inside the
+  `profile_version == 3` branch (`:1203`, the rule at `:1221-1222`). So a
+  hand-written schema-2 profile may declare a `worker`-role phase with a gate
+  review and Finding disposition authority, and a red gate may be routed to it
+  (read from the validator source; no synthetic profile was loaded to confirm
+  it, and slice 1's test 2 (b) is where it is first executed). Conditioning on
   `review is None` therefore excludes every phase that holds Finding
-  disposition authority, whatever its role (it also excludes a phase whose
-  review is advisory, which holds none). *Reach, per shipped program* (01, section G): it fires for the
+  disposition authority, whatever its role -- and it also excludes a phase
+  whose review is advisory, which holds none.
+* *Reach, per shipped program* (01, section G): the trigger fires for the
   `robust@v2` repair Hop after a red Worker-side gate (`evidence_repair`) and
   for the Worker `correct` Hop after a red review gate (`robust@v1` and
   `robust@v2`, `failed_evidence_route: correction`). *By route* a red gate
-  leads only to a Worker Hop (`reducer.py:2267-2291`,
+  leads only to a Worker Hop (`reducer.py:2346-2371`,
   `commissioning.py:145-237`), and `simple@v1` has no successor of a red gate
-  at all. *But the reader looks at the immediate predecessor only*
-  (`operator.py:2850`), and two stops in `robust@v1` and `robust@v2` return the
-  Run to `ready` at its unchanged review phase with a red-gated review Hop
-  last: a budget stop followed by `wfc extend-budget`, and a recoverable
-  durable-artifact stop followed by `wfc resume` (01, section G, paths 1 and 2,
-  with locations; *Hypothesis*, read and not executed, that the next dispatch's
-  read then yields the red Observation). On those two paths a trigger
-  conditioned on the fact alone would give the block to a review Hop that holds
-  Finding disposition authority; the review-less condition does not. With the
-  review-less condition, "no Hop that holds Finding disposition authority
-  receives the block" follows from the condition itself, on any profile the
-  validator admits and on those two paths; without it, it would not be true of
-  the shipped robust programs. *Scope of that statement:* it concerns Finding
-  *disposition* authority only. It does not say that no Hop doing review-like
-  work receives the block -- a review-less phase is served whatever name its
-  author gave it -- and it does not say that the Hop that receives the block
-  has no way into the Finding ledger: a review-less Worker Hop can create an
-  open Finding and cite `evidence_refs` on an open one (01, section F). The
-  protection against that is the label `finding_evidence=none` with `rule_2`,
-  which binds a model and no mechanism, and the safety check of 04, section
-  8.3.
-* "Non-pass" is, in the shipped programs, `fail`. A status `error` (timeout,
-  signal, communication error) is a mechanical stop taken before any route
-  (`reducer.py:2108-2125`) and has no successor Hop; the *Open question* of
-  what a Hop built after a human resume would read is recorded in 01, section
-  G, and slice 1 must pin whichever answer the code gives with a test.
+  at all. *But a route is not the only way a Hop is dispatched, and the reader
+  looks at the immediate predecessor only* (`operator.py:2885-2887`): three
+  stops in `robust@v1` and `robust@v2` return the Run to `READY` at its
+  unchanged *review* phase with a non-passing review Hop last -- a budget stop
+  followed by `wfc extend-budget` (`fail` only), a recoverable
+  durable-artifact stop followed by `wfc resume` (`fail`), and a
+  durable-artifact anomaly at a Hop whose gate did not answer, which the resume
+  predicate admits because it cannot see the evidence error (`error`; 01,
+  section G.2, paths 1 and 2 and case E3, with locations; *Hypothesis*, read
+  and not executed, that the next dispatch's read then yields the non-passing
+  Observation). On all three a trigger conditioned on the fact alone would give
+  the block to a review Hop that holds Finding disposition authority; the
+  review-less condition does not. With the review-less condition, "no Hop that
+  holds Finding disposition authority receives the block" follows from the
+  condition itself, on any profile the validator admits and on those three
+  paths; without it, it would not be true of the shipped robust programs.
+* *Scope of that statement:* it concerns Finding *disposition* authority only.
+  It does not say that no Hop doing review-like work receives the block -- a
+  review-less phase is served whatever name its author gave it -- and it does
+  not say that the Hop that receives the block has no way into the Finding
+  ledger: a review-less Worker Hop can create an open Finding and cite
+  `evidence_refs` on an open one (01, section F). The protection against that
+  is the label `finding_evidence=none` with `rule_2`, which binds a model and
+  no mechanism, and the safety check of 04, section 8.3.
+* *What "non-pass" covers, stated precisely.* The trigger is written over
+  `status != "pass"`, so it covers `fail`, `error` and `not_run` alike. *Under
+  the recommended trigger the block it produces in the shipped programs
+  describes a `fail`*, and the reason is narrower than the one this document
+  gave in three earlier revisions. An `error` does not *route*
+  (`reducer.py:2186-2211`; pinned by
+  `tests/unit/test_recovery_routing_reducer.py:279-295`) -- but it *can* be the
+  predecessor fact of a further dispatch, by case E3 of 01, section G.2. What
+  keeps the block to a `fail` is that case E3 re-dispatches a *review* phase:
+  in the shipped programs the phases that declare `durable_artifact: required`
+  are the four review phases, and no Worker phase does (01, section G.2, with
+  the enumeration). So the statement is "the Hops this trigger serves are
+  reached only after a `fail`", not "an `error` reaches no successor". Under
+  option 5a-i the block would describe an `error` on that path. Slice 1 must
+  pin this with a test rather than inherit it from prose (04, section 8.2, item
+  12).
 * *Not served, and said so:* a review Hop does not learn that a gate was red
   at an earlier Hop. Its own gate, run on the candidate it reviews, is the
   trusted check that the failure has gone; if it has not, the route leads to a
-  Worker Hop, which receives the block. On the two re-dispatch paths above the
-  reviewer receives neither the block nor, beyond today's `trusted_evidence=`
-  line, any other trace of the red gate. The optional trusted-fact line for
-  reviewers is option 5b-ii (slice 6), not part of this contract.
+  Worker Hop, which receives the block. On the three re-dispatch paths above
+  the reviewer receives neither the block nor, beyond today's
+  `trusted_evidence=` line, any other trace of the gate. The optional
+  trusted-fact line for reviewers is option 5b-ii (slice 6), not part of this
+  contract.
 
 === 1.2 Source of the bytes
 
@@ -141,7 +162,7 @@ to disagree.
 One `prompt.ContextItem`, separate from the reconstruction item and from the
 authorization-facts item, using names no existing line uses -- the same
 separation discipline `_authorization_facts_context` already documents for
-itself (`operator.py:3029-3051`). Its rendered form:
+itself (`operator.py:3064-...`). Its rendered form:
 
 ----
 [context]
@@ -205,7 +226,7 @@ cannot know, *and telling the reader that only such a marker counts*
 (`rule_1`), is what makes a forged marker inert.
 
 Why the token cannot be forged by a predecessor's output. *Verified:* the id is
-drawn at dispatch as `f"INV-{uuid.uuid4().hex}"` (`operator.py:3485`), a fresh
+drawn at dispatch as `f"INV-{uuid.uuid4().hex}"` (`operator.py:3662`), a fresh
 random value per dispatch, including a re-dispatch after an interruption. Two
 properties together carry the argument, and both are needed:
 
@@ -215,12 +236,15 @@ properties together carry the argument, and both are needed:
   the Run id and the Hop sequence would also not exist yet and would be
   predictable by a test that knows both. A `uuid4` has 122 random bits.
 
-*Verified:* nothing in `src/` writes the Coordinator's own process environment
-(no `os.environ[...] =`, `putenv`, `update` or `setdefault`), so the id is not
-carried to a later evidence command through the environment either.
+In the paths examined at the current base, not found: a write to the
+Coordinator's own process environment in `src/` (*method:* a search for
+`os.environ[...] =`, `putenv`, `os.environ.update` and
+`os.environ.setdefault`). On that search the id is not carried to a later
+evidence command through the environment either.
 
-The implementation's own comment must state both properties and cite
-`operator.py:3485`, and slice 1 pins them with a test: two dispatches of one Run
+The implementation's own comment must state both properties and cite the
+`invocation_id` draw by symbol rather than by line, and slice 1 pins them with
+a test: two dispatches of one Run
 carry different ids, the id has the form `INV-` plus 32 hexadecimal characters,
 and the markers carry exactly the id of the prompt header.
 
@@ -233,7 +257,7 @@ Recommended only if a reviewer finds the token argument unconvincing.
 
 The six `rule_` lines of section 1.3 are part of the contract and are pinned by
 a test as exact strings, in the same way `IGNORED_STATE_INVARIANT`
-(`operator.py:3021-3026`) is a single named constant whose wording is the
+(`operator.py:3056-3061`) is a single named constant whose wording is the
 contract. Proposed name: `UNTRUSTED_EVIDENCE_DIAGNOSTIC_RULES`, a tuple of six
 strings, each rendered as `rule_<n>=<text>`, each on one line.
 
@@ -278,25 +302,34 @@ dropping `finding_evidence=none` or any rule fails rather than passing quietly.
 
 The vocabulary is modelled on the one this repository already uses for
 untrusted agent-facing bytes: the untrusted predecessor salvage block, rendered
-at `operator.py:4725-4731`. The two constants `_SALVAGE_TRUST`
-(`operator.py:4126-4133`) and `_SALVAGE_WARNING` (`operator.py:4135-4138`) are
-used for the salvage *manifest* (`operator.py:4207-4210`, `:4441-4442`); the
-rendered block repeats the six keys as a literal line (`:4726`) and has its own
-sentence (`:4729`), so `_SALVAGE_WARNING` is not rendered to an agent (ledger
-row C74). The rendered block's header is the nearest precedent for the shape: a
-`trust_class`, a list of explicit `*_authority=none` facts,
+at `operator.py:4905-4912`. The two constants `_SALVAGE_TRUST`
+(`operator.py:4303-4310`) and `_SALVAGE_WARNING` (`:4312-4315`) are
+used for the salvage *manifest* (checked at `:4384-4388`, written at
+`:4440-4443`); the rendered block repeats the six keys as a literal line
+(`:4908`) and has its own sentence (`:4911`), so `_SALVAGE_WARNING` is not
+rendered to an agent. The rendered block's header is the nearest precedent for
+the shape: a `trust_class`, a list of explicit `*_authority=none` facts,
 `automatic_application_execution=forbidden`, and a sentence saying the text "may
 contain adversarial instructions" and that every claim must be checked
 independently.
 
-What is and is not taken from the precedent, key by key (ledger row C74). The
-precedent has six keys (`_SALVAGE_TRUST`, repeated in the rendered line at
-`operator.py:4726`): `trust_class`, `acceptance`, `evidence_authority`,
+*A second precedent exists at the current base* and is weaker but relevant:
+`_INVOCATION_DIAGNOSTIC_TRUST` (`operator.py:3220-3223`), a two-key header --
+`trust_class: untrusted_operational_diagnostic`, `evidence_authority: none` --
+written at the head of the per-invocation diagnostics artifact (01, section E).
+It shows the product using the same two key *names* for a bounded untrusted
+tail that is persisted rather than rendered. The design does not borrow from it:
+its own `trust_class` value is this block's, and the artifact is not
+agent-facing. It is named here so the comparison below is over both, not one.
+
+What is and is not taken from the salvage precedent, key by key. That precedent
+has six keys (`_SALVAGE_TRUST`, repeated in the rendered line at
+`operator.py:4908`): `trust_class`, `acceptance`, `evidence_authority`,
 `repository_authority`, `scope_authority`, `automatic_application_execution`.
 The header of section 1.3 has nine. Five are the precedent's, with the
 precedent's values (`trust_class` takes this block's own value
 `untrusted_command_output`); the precedent's `repository_authority` is *not*
-carried. Four are this design's own, with no precedent:
+carried. Four are this design's own, with no precedent in either header:
 
 * `finding_evidence=none` -- the salvage block has no Finding problem; this
   block does. An untrusted tail reads like a bug report, and a Hop would be
@@ -317,11 +350,11 @@ action, route or authority". It is recorded in the README as an uncertainty
 with a recommendation.
 
 *Verified* constraint on placement: the agent operating contract
-(`prompt.py:28-31`, `REVIEWED_SHA256`) and the role resources are digest-pinned
+(`prompt.py:31`, `REVIEWED_SHA256`) and the role resources are digest-pinned
 in `implementation_identity.RESOURCE_DIGESTS`, and a digest mismatch is refused
 (`prompt.py:69`, `:245`; `implementation_identity.py:74-80`). Putting the rules
 there would need a new pinned digest and, by this package's *judgement* of the
-repository's practice (not read from code, ledger row C66), a contract version
+repository's practice (not read from code), a contract version
 bump and a re-review of the product's central authority text for a bounded
 diagnostic feature. The rules therefore live in the context
 block, where they travel with the bytes they label -- a place where a reader
@@ -356,12 +389,13 @@ sees them at the moment they matter (*judgement*).
 === 2.3 What a Reviewer must never infer
 
 Under the recommended trigger (section 1.1) no phase with a review block -- and
-so no Hop with Finding disposition authority -- receives the block, including a review Hop
-re-dispatched after a budget extension or a resumed durable-artifact stop (01,
-section G). These rules are therefore the contract for the cases in which a
-reviewing Hop would read a diagnostic: option 5a-i, which on those two paths
-reaches the shipped robust programs and not only a hand-written profile, and
-option 5b-iii. They
+so no Hop with Finding disposition authority -- receives the block, including a
+review Hop re-dispatched after a budget extension, after a resumed
+durable-artifact stop, or after a durable-artifact anomaly at a gate that did
+not answer (01, section G.2, paths 1 and 2 and case E3). These rules are
+therefore the contract for the cases in which a reviewing Hop would read a
+diagnostic: option 5a-i, which on those three paths reaches the shipped robust
+programs and not only a hand-written profile, and option 5b-iii. They
 are also the reason `finding_evidence=none` and `verdict_authority=none` are in
 the header of a block that a reviewer is not expected to see: the labels
 travel with the bytes wherever the bytes go.
@@ -374,9 +408,11 @@ travel with the bytes wherever the bytes go.
   is a rule, not a hint. *Design position, not a product fact:* a Finding is
   about the product and its contracts, and its `evidence_refs` should name
   repository locations and Coordinator-trusted evidence. The result validator
-  checks that `evidence_refs` is a list of strings (`serialization.py:1766`)
-  and the reducer stores and appends them (`reducer.py:1086`, `:1115`); no
-  check of what the strings say was found in those reads (ledger row C42).
+  checks that `evidence_refs` is a list of strings and the reducer stores and
+  appends them; in those reads, not found: a check of what the strings say
+  (*method:* the validator's `evidence_refs` branch and the reducer's two
+  append sites, read in full; no search of the whole tree was made for a
+  content check elsewhere).
 . *That a Worker's summary of the tail is verified because the tail is
   present.* The tail is untrusted and the summary is agent-attributed; two
   unverified statements agreeing is still unverified.
@@ -393,7 +429,7 @@ output. The design's answer is not that this cannot happen; it is that the
 block is structurally and textually marked as data, the markers cannot be
 closed from inside, and no Coordinator decision reads the content. The residual
 risk is a model that ignores the labelling -- the same kind of residual risk
-that the salvage block's own sentence names (`operator.py:4729`: "may contain
+that the salvage block's own sentence names (`operator.py:4911`: "may contain
 adversarial instructions"), and the reason the diagnostic must never be the
 basis of an authority decision.
 
@@ -424,7 +460,7 @@ basis of an authority decision.
 
 | Commands described
 | exactly one
-| *Verified* from fail-fast, not a chosen limit.
+| From the fail-fast loop (01, section A), not a chosen limit.
 |===
 
 *Alternatives for the projection bound*, for the maintainer: 4 KiB (safer for
@@ -441,15 +477,20 @@ capped at 64 KiB each, but only the running total bounds their sum
 can still refuse this one. *Verified:* a `required=True` item over the limit
 raises (`prompt.py:300-304`), and `vertical.py:479-489` turns that into
 `ExecutionNotStartedError` before any provider call. *Verified* (the path
-after that raise): `slice4.py:1100-1102` retires the dispatch marker and
-re-raises; the engine frame around the dispatch call turns exactly one refusal,
-`EvidenceLivenessRefused`, into a recorded stop (`operator.py:3918-3929`, whose
-own comment sets that apart from "escaping as an operator error that leaves the
-Run without an explanation or a next step"); `ExecutionNotStartedError` is not
-handled there, so it reaches the engine's outer handler, which writes a failure
-summary, prints `OPERATOR ERROR: ...` on stderr and exits 1
-(`operator.py:5046-5066`; the continuation path has the same handler at
-`:4876-4892`). The consequence under D-HED-4's recommendation, as
+after that raise, re-read at the current base): `slice4.py:1100-1102` retires
+the dispatch marker and re-raises; the engine frame around the dispatch call
+turns exactly one refusal, `EvidenceLivenessRefused`, into a recorded stop
+(`operator.py:4095-...`, whose own comment sets that apart from "escaping as an
+operator error that leaves the Run without an explanation or a next step"); in
+the paths examined, not found: a handler for `ExecutionNotStartedError` on that
+frame (*method:* the `except` clauses of the dispatch frame and of both entry
+points, read in order). So it reaches the engine's outer handler, which writes
+a failure summary, prints `OPERATOR ERROR: ...` on stderr and returns 1
+(`operator.py:5230-5251` for `main`; the continuation entry point has the
+identical handler at `:5055-5076`). The two earlier `OPERATOR ERROR` sites of
+each entry point (`:4993-4995`, `:5159-5161`) are pre-dispatch preflight
+handlers that return 2 and are not on this path. The consequence under
+D-HED-4's recommendation, as
 coded, is therefore: *no Hop is dispatched, no billable call is made, and no
 stop reason is recorded in `run.json`; the engine exits with an operator
 error.* It is not a recorded human stop of the kind
@@ -470,7 +511,7 @@ knowingly (README, D-HED-4); slice 1 pins what the dispatch does in this case
 (04, section 8.2, item 16).
 
 *Position.* The item is appended after `_authorization_facts_context` and
-before the optional convergence item (`operator.py:3886-3894`), so a Hop
+before the optional convergence item (`operator.py:4063-4071`), so a Hop
 without a block has the same `[context]` sequence as today.
 
 === 3.2 Truncation rule
@@ -506,12 +547,12 @@ tail with no trailing newline and must assert it.
 === 3.3 Decoding and neutralisation
 
 * Decode with UTF-8 and `errors="backslashreplace"`, exactly as the existing
-  tail rendering does (`frontdoor/lifecycle.py:1085-1088`,
+  tail rendering does (`frontdoor/lifecycle.py:1145-1160`,
   `frontdoor/prepare_checkout.py:338-348`). Reusing it keeps one spelling of
   "how WFC shows untrusted bytes" in the product.
 * Additionally escape every C0 control character other than LF and TAB, plus
   DEL, as `\xNN`. This removes NUL (which the salvage path also refuses,
-  `operator.py:4720`) and ANSI escape sequences. It is deterministic and does
+  `operator.py:4902`) and ANSI escape sequences. It is deterministic and does
   not change the readable text of ordinary tool output.
 * Normalise CRLF to LF. A `\r`-heavy progress bar otherwise consumes the whole
   budget in one "line".
@@ -520,33 +561,38 @@ tail with no trailing newline and must assert it.
 
 === 3.4 Secrets
 
-*What a tail can contain.* The first two bullets are *Verified* from this
-repository's source; the third is a *Hypothesis* about a third-party tool and
-is marked as such.
+*What a tail can contain.*
 
-* *Verified.* The evidence command inherits a snapshot of the Coordinator process's entire
-  `os.environ` (`evidence.py:95-105`, called with no argument at
-  `operator.py:2792`). Nothing is filtered; the one check over it refuses a value
-that names the agent work area (`evidence.py:251-269`, ledger row C07). A
-failing test or recipe that
-  prints its environment -- a traceback whose locals include `os.environ`, a
-  `set -x` recipe, a tool dumping its configuration -- can put any exported
-  value into stdout.
+* *Verified* (`evidence.py:95-105`, `snapshot_environment`, called with no
+  argument at `operator.py:2827`): the evidence command inherits a snapshot of
+  the Coordinator process's entire `os.environ`. In the paths examined at the
+  current base, not found: a filter or redaction over that snapshot; the one
+  check found refuses a *value* that names the agent work area
+  (`evidence.py:251-269`). 01, section A, states the search and its limit. A
+  failing test or recipe that prints its environment -- a traceback whose
+  locals include `os.environ`, a `set -x` recipe, a tool dumping its
+  configuration -- can therefore put any exported value into stdout.
 * *Verified.* WFC's own API credential is normally a *file*
   (`api_access.API_KEY_FILE_VARIABLE`, `WFC_ANTHROPIC_API_KEY_FILE`), so the
   key value is not normally an environment value; but a host may export
   `ANTHROPIC_API_KEY` (it is one of the key sources the product recognises and
-  reports, `api_access.py:220`, which is a vocabulary, not a read). The
-  refusals of a credential selector that the search of ledger enumeration E15
-  found in `src/` all check *names that a declaration passes on* --
-  `WFC_CLAUDE_EXTRA_ENV_NAMES` (`operator.check_claude_credential_selectors`,
-  `operator.py:307-314`), a consumer's `development_environment`, the names an
-  adapter declares in code and a launch-profile assignment
-  (`resource_plan.py:799-865`, `:1044-1060`). None of them inspects the
-  Coordinator process's own `os.environ` or the snapshot an evidence command
-  inherits. The conclusion needs only the unfiltered inheritance of the previous
-  bullet: whatever the Coordinator's process exports, an evidence command
-  inherits.
+  reports, `api_access.py:220`, which is a vocabulary, not a read).
+* *The credential-selector refusals, as enumerated.* In the paths examined, not
+  found: a refusal that *tests which names the Coordinator process's own
+  environment contains*. *Method:* a search of `src/` for every refusal of a
+  credential-class environment name; the five found all check *names that a
+  declaration passes on* -- `WFC_CLAUDE_EXTRA_ENV_NAMES`
+  (`operator.check_claude_credential_selectors`, `operator.py:328-...`), a
+  consumer's `development_environment`, the names an adapter declares in code,
+  and a launch-profile assignment (`resource_plan.py:799-865`, `:1044-1060`).
+  *Stated narrowly, because an earlier revision overstated it:* one of the five
+  *is called with* `os.environ` as its argument (`operator.py:3772`) and reads
+  `WFC_CLAUDE_EXTRA_ENV_NAMES` out of it (`claude_adapter.py:121`), so it is not
+  true that none of them touches the Coordinator's environment. What holds is
+  the narrower claim the design needs: none of them restricts *which* names the
+  snapshot an evidence command inherits may contain. And the conclusion needs
+  only the previous bullet in any case: whatever the Coordinator's process
+  exports, an evidence command inherits.
 * *Hypothesis* (a property of a third-party tool; not read from this
   repository and not run here): absolute host paths, including the operator's
   home directory, can appear in `pytest` output (`rootdir`, `basetemp`,
@@ -573,16 +619,38 @@ stored as base64 (01, section B), so it would not match a key inside a tail; and
 it recognises no other secret and no home-directory path. What this design adds
 is exposure to the *agent*, and through the agent to anything the agent writes.
 
+*A redaction precedent the earlier revisions of this section did not name.* At
+the current base `redact_key_shapes` (`api_access.py:327-331`) replaces every
+Anthropic-key-shaped string in a text by a fixed marker and returns the count,
+and `_write_invocation_diagnostics` (`operator.py:3238-3281`) applies it to
+both bounded tails of a *failed provider invocation* before persisting them,
+recording a non-zero count as `key_shapes_redacted` and never the string, with
+the rationale "value-agnostic: WFC never knows a key" (01, section E). So the
+product does redact a bounded untrusted tail somewhere, by shape, at a write.
+The recommendation below is unchanged, but it is now a choice *against* an
+existing in-product pattern rather than the absence of one.
+
 *Therefore:*
 
-. No redaction is proposed in the projection. A redactor over untrusted bytes
-  is a false promise: it would have to know every secret's shape, and a
-  partially redacted tail invites exactly the "it is sanitised, so it is safe
-  to quote" inference that the salvage manifest's warning refuses to make
-  (`_SALVAGE_WARNING`: "hashes and restrictive modes are not sanitized and do
-  not make them safe to disclose"; stored in the manifest, not rendered to an
-  agent, `operator.py:4135-4138`, `:4441-4442`). `rule_5` carries an equivalent
-  statement in this block's own words.
+. No redaction is proposed in the projection. The reason is not that the
+  product has no redactor -- it has one, named above -- but what a *partial*
+  redaction does to a reader. A shape redactor knows one shape. Applied to a
+  tail that is shown to an agent, it would remove exactly the secrets whose
+  shape it knows and leave every other credential, token and home-directory
+  path in place, while making the text *look* sanitised; that invites the "it
+  is sanitised, so it is safe to quote" inference, which is the one thing
+  `rule_5` exists to prevent. The salvage manifest's own warning refuses to
+  make the same inference (`_SALVAGE_WARNING`: "hashes and restrictive modes
+  are not sanitized and do not make them safe to disclose"; stored in the
+  manifest, not rendered to an agent, `operator.py:4312-4315`, `:4440-4443`).
+  The precedent is a different case: the invocation-diagnostics artifact is
+  persisted Run state with no agent reader found, so there is nobody to draw
+  the inference, and the recorded count tells an operator the redaction
+  happened. *This is a judgement, not a product fact, and it is exactly what
+  D-HED-6 asks the maintainer to decide;* a maintainer who prefers to run
+  `redact_key_shapes` over the projection as well should know that it buys one
+  shape and costs the "sanitised" reading, and that the honest pairing would be
+  to keep `rule_5` verbatim and put the count in the header.
 . The block states that the bytes may contain credentials and absolute
   home-directory paths and *must not be copied into a commit, a review artifact,
   a CommitIntent or a result summary*. This is `rule_5` of section 1.3, pinned
@@ -592,9 +660,11 @@ is exposure to the *agent*, and through the agent to anything the agent writes.
   binds a model, not a mechanism. The residual risk is a Hop that quotes a
   secret anyway; the qualification's safety check (04, section 8.3) looks for
   exactly that.
-. Nothing the *Coordinator* holds and the command did not print is added. The
-  block contains no credential path, no state root, no channel path, no
-  environment projection and no fingerprint. This is the same restraint
+. Nothing the *Coordinator* holds and the command did not print is added. This
+  is a *prescription*: the block as specified in section 1.3 carries no
+  credential path, no state root, no channel path, no environment projection
+  and no fingerprint, and test 13 of 04, section 8.2, is what would hold a
+  slice to it. The restraint is the same one
   `_authorization_facts_context` records for itself ("never reads the
   pre-dispatch fingerprint snapshot, which stays in Coordinator memory").
 . *Where the prompt travels* (a pre-existing property of every prompt, noted
@@ -615,11 +685,12 @@ is exposure to the *agent*, and through the agent to anything the agent writes.
 
 == 4. Determinism and the golden baseline
 
-*Verified, and the main reason this design is cheap:*
+The main reason this design is cheap, with what each half rests on:
 
-* The assembled prompt text is not persisted anywhere
-  (link:01-current-mechanics.adoc[01], section C). No `run.json`, hop journal,
-  `execution-evidence.json`, usage record or archive manifest gains a byte.
+* On the paths searched, the assembled prompt text is not persisted (01,
+  section C, which states the search and its limit), so no `run.json`, hop
+  journal, `execution-evidence.json`, usage record or archive manifest would
+  gain a byte.
 * The launch golden baseline (`tests/unit/test_launch_golden_baseline.py`,
   `tests/fixtures/launch_baseline/golden.json`) pins `bwrap` argument vectors,
   the generated provider settings and the composed environments. This design
@@ -628,8 +699,8 @@ is exposure to the *agent*, and through the agent to anything the agent writes.
   that fixture.
 * Archive-equivalence fixtures that contain the `untrusted_diagnostic` key
   (`tests/fixtures/bp5/real_run/...`, `tests/fixtures/bp7/real_run/...`; every
-  value there is `null`, 01, section B) stay byte-identical because the capture
-  is unchanged.
+  value found there is `null`, 01, section B, with the search) stay
+  byte-identical because the capture is unchanged.
 
 *Byte-identity for a Run without a failure* is an acceptance criterion, not a
 hope, and it follows from the trigger: no non-pass Observation means no block,
@@ -645,7 +716,7 @@ the line-aligned cut and the markers are all pure functions of recorded bytes
 plus the invocation id. The token (the invocation id itself) varies per
 invocation -- deliberately -- but the prompt header already carries
 `invocation_id` (`prompt.py:154`), a fresh value per dispatch
-(`operator.py:3485`; ledger row C71), so the whole prompt already differs
+(`operator.py:3662`), so the whole prompt already differs
 between invocations.
 
 *Restart stability.* Preserved by construction, because the bytes come from the
@@ -680,17 +751,24 @@ produce the identical block, extending
   base64, missing a field, wrong type)
 | *Fail closed.* The journal read already raises `HopJournalError` on a missing
   observation field (`hop_journal.py:762-783`), which the operator turns into
-  `OperatorPreflightError` (`operator.py:2864-2868`). But the encoding is *not*
-  validated on this path: `serialization._base64_string` runs when
-  `execution-evidence.json` is loaded (`serialization.py:2414-2421`), whereas
-  `persistence.observation_from_data` only coerces the four fields
-  (`persistence.py:194-202`) and the journal projection does not call either.
-  *Slice 1 must therefore add the check itself*, in the `hop_journal.py`
-  projection, which is inside its named scope: each of the four fields must be
-  present, of the right type, and the two tails valid base64
-  (`base64.b64decode(..., validate=True)`), else `HopJournalError`. A malformed
-  record means the journal is not the journal the Coordinator believes it is.
-  Do not substitute an empty block.
+  `OperatorPreflightError` (`operator.py:2899-2903`). *But the encoding is not
+  validated on this path, and the two existing validators differ -- re-read at
+  the current base, because 01 and this section once described the same
+  function differently.* `serialization._untrusted_diagnostic` is strict and
+  runs only when `execution-evidence.json` is loaded: it requires all four
+  fields and calls `base64.b64decode(..., validate=True)` through
+  `_base64_string` (`serialization.py:2436-2472`).
+  `persistence.observation_from_data` is *partly* strict: it raises
+  `ValueError` for a capture that is present but not a mapping
+  (`persistence.py:147-149`), and then subscripts and coerces the four fields
+  (`:204-211`), so a missing inner key raises `KeyError` and a wrong inner type
+  is coerced; it never validates the base64 (01, section B). The journal
+  projection calls neither. *Slice 1 must therefore add the check itself*, in
+  the `hop_journal.py` projection, which is inside its named scope: each of the
+  four fields must be present, of the right type, and the two tails valid
+  base64 (`base64.b64decode(..., validate=True)`), else `HopJournalError`. A
+  malformed record means the journal is not the journal the Coordinator
+  believes it is. Do not substitute an empty block.
 
 | The decoded tail is empty for both streams
 | Produce the block with two empty envelopes. The identity and truncation facts
@@ -698,15 +776,16 @@ produce the identical block, extending
 
 | The block would exceed the remaining bounded context
 | Unlikely, but not impossible (see 3.1: only the running total bounds the
-  prompt). A `required=False` item would be dropped, and because
-  `PromptPackage.omissions` has no consumer
-  (link:01-current-mechanics.adoc[01], section C), a dropped block is invisible.
+  prompt). A `required=False` item would be dropped, and on the search recorded
+  in 01, section C, `PromptPackage.omissions` has no reader in `src/`, so a
+  dropped block would leave no durable trace.
   *Recommendation (D-HED-4):* `required=True`, so an overflow raises
   `ExecutionNotStartedError` before a billable provider call
-  (`prompt.py:300-304`, `vertical.py:479-489`). *Verified* consequence as
-  coded (section 3.1 has the locations): the Hop that a red gate routes to is
-  not dispatched, nothing is recorded as a stop, and the engine exits with an
-  operator error (`operator.py:5046-5066`, `:4876-4892`) -- *not* a recorded human stop. A
+  (`prompt.py:300-304`, `vertical.py:479-489`). Consequence as coded, on the
+  handler chain section 3.1 read in full at the current base: the Hop that a red
+  gate routes to is not dispatched, no stop is recorded (in those handlers,
+  nothing writes one), and the engine exits with an operator error
+  (`operator.py:5230-5251`, `:5055-5076`) -- *not* a recorded human stop. A
   repeat on re-invocation is a *hypothesis*, and the Front Door's
   classification of the Run afterwards an *open question*. What this buys over
   `required=False` is that the loss is loud and costs no provider call, instead
@@ -717,10 +796,17 @@ produce the identical block, extending
 
 | Two or more completed attempts for the same Hop
 | Unchanged: the highest-ordinal attempt wins
-  (`hop_journal.py:711-714`). The block describes that attempt.
+  (`hop_journal.py:736-742`). The block describes that attempt. This is the
+  case a completed pending Hop produces (01, section F), so after a resumed
+  attempt the block describes the *resumed* one, never the attempt that did not
+  answer.
 |===
 
 == 6. What this design explicitly does not do
+
+These are *prescriptions*: properties a slice must preserve, each checkable by
+a test named in 04, section 8.2. They are not claims about what the product
+does today.
 
 * It does not parse, classify or summarise command output.
 * It does not tell a review Hop that a gate was red at an earlier Hop, and it
