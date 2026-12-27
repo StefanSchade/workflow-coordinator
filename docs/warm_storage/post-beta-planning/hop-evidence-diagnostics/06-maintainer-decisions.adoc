@@ -1,0 +1,121 @@
+= Hop evidence diagnostics -- maintainer decisions of 2026-12-27
+
+Authority:: the maintainer's decisions on the open items D-HED-1 to D-HED-10 of
+link:README.adoc[the README], recorded as given. The package's own status
+(an accepted-design candidate, no implementation authorized) changes only as far
+as this document states.
+Owns:: the record of those decisions, the open D-HED-4 refinement and the
+resulting scope delta of slice 1.
+
+== Decisions
+
+[cols="1,3", options="header"]
+|===
+| Id | Decision
+
+| D-HED-1
+| Accepted. The already captured evidence tail is projected, clearly labelled as
+  untrusted context, into suitable follow-up Hops.
+
+| D-HED-2
+| Accepted. The tail is taken verbatim. No test-specific parsers while there is
+  no empirical need.
+
+| D-HED-3
+| Accepted. 8 KiB per stream as a named, tested constant. Deterministic
+  truncation and an overall bound are to be ensured.
+
+| D-HED-4
+| Mandatory context accepted in principle. The Front Door's handling of a prompt
+  overflow is to be made concrete (see below). No silent omission of the
+  context. No new lifecycle dead end that is hard to recover. No provider call
+  when an invalid prompt is recognised.
+
+| D-HED-5
+| Variant (b) accepted. Only review-less Worker phases receive the tail. No Hop
+  with Finding-disposition authority receives these untrusted bytes, resume
+  paths included.
+
+| D-HED-6
+| Recommendation accepted: no redaction of the tail. Recognising confidential
+  content is a semantic, consumer-specific question that syntactic heuristics
+  cannot solve generically. No heuristic secret detection and no generic
+  redaction mechanism is to be developed. The Operator Manual must state
+  prominently: (1) HED transmits bounded evidence output to the provider;
+  (2) trusted evidence may have data access that the Worker does not have;
+  (3) confidential information not authorized for transmission must not appear
+  in these outputs; (4) untrusted labelling is not a confidentiality measure.
+  Suitable evidence commands and their outputs are the consumer's or operator's
+  responsibility.
+
+| D-HED-7
+| Deferred. Establish the empirical need first.
+
+| D-HED-8
+| Opt-in for `wfc report` accepted.
+
+| D-HED-9
+| Integration before live qualification accepted. Qualification is to be sought
+  before the Beta 5 release, provided HED is actively shipped in it. No schedule
+  pressure.
+
+| D-HED-10
+| A controlled injection test in a disposable repository with synthetic test
+  data is authorized.
+|===
+
+*Boundary between a single fact and an absolute statement* (the maintainer's
+ruling, confirming the package's reading): facts relevant to the design must be
+correct and evidenced. Absolute and negative statements need an explicit scope
+and an adequate method of proof. Unnecessary claims of completeness are to be
+avoided, but a technically relevant uncertainty must not be hidden behind
+linguistic hedging.
+
+*Slice order accepted:* (1) baseline measurement, (2) implementation,
+(3) qualification, (4) optional report projection, (5) further extensions only on
+empirical need. The baseline measurement (the before-population of slice 2 in
+link:04-implementation-slices.adoc[04]) is released.
+
+== D-HED-4: the overflow handling, made concrete (proposal, awaiting approval)
+
+The facts (03, section 3.1): an item with `required=True` over the context limit
+raises; `vertical.py` turns that into `ExecutionNotStartedError` before any
+provider call; at the engine frame, in the paths examined, no handler records a
+stop for it, so the engine exits with an operator error and writes no stop
+reason. That is the dead end the maintainer excludes.
+
+The proposal has three parts, in this order:
+
+. *Deterministic fit before refusal.* If the projected block does not fit the
+  remaining prompt budget, the per-stream bound is lowered deterministically
+  (the same truncation rule, a smaller bound derived from the remaining
+  budget), down to a named floor. The block states in its header both the
+  configured and the applied bound, so nothing is dropped silently and the
+  reduction is visible to the Hop and in the record.
+. *Recorded stop below the floor.* If even the floor does not fit, the dispatch
+  frame records a named stop reason and the Run stops `awaiting_human` in the
+  same way as the evidence-liveness refusal, with a next step in the report.
+  No provider call is made.
+. *Recoverability.* The stop is classified as recoverable by `wfc resume` once
+  the cause has changed (a smaller context, a changed profile). Resume
+  re-evaluates the same check; it does not replay a charged Hop.
+
+Open for the implementation Commission to pin with tests: the floor value, the
+stop-reason name, and how the Front Door classifies the Run after the stop. The
+last is the package's open question and is answered from the code in slice 1.
+
+== Scope delta of slice 1
+
+Relative to 04, slice 1:
+
+* The path that 04 says slice 1 "must not change" (the overflow) *is* changed:
+  fit reduction and a recorded stop, as above. The overflow test (04, 8.2, item
+  16) pins the new behaviour instead of the operator-error exit.
+* Files added: the dispatch frame and stop vocabulary in `operator.py` (already
+  in scope), the report/status rendering of the new stop reason, and the
+  Operator Manual notice of D-HED-6. The notice belongs beside the context-item
+  description in `docs/operator_manual/ch03_running/01_preparation.adoc` and
+  must be prominent: a leading admonition, not a footnote.
+* No redaction code, no secret heuristics, no parser.
+* The report projection (D-HED-8) is not part of slice 1; it is the later
+  optional slice.
