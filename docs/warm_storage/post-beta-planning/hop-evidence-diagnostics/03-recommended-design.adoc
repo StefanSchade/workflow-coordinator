@@ -71,24 +71,30 @@ reading 01 records with its method:
   block; they remain described by their trusted `summary` alone
   (`resolution_error:<Class>`, `spawn_error:<Class>`).
 * The trigger names no phase and no route; its one structural condition is
-  that the dispatched phase is review-less and a Worker phase. *Verified* why
-  the condition is the review block and not the role alone: Finding
+  that the dispatched phase is review-less and a Worker phase. Why the
+  condition is the review block and not the role alone. *Verified*
+  (`reducer.py:2269-2279`; `prompt.py:145`; `model.py:178-182`): Finding
   *disposition* authority (the operations `resolve`, `residual`, `supersede`
-  and `reopen`) is read from `phase.review` and is selected only for a *gate*
-  review (`reducer.py:2269-2278`; `prompt.py:145`), and the vocabulary is
-  explicit that "role names grant no authority" (`model.py:178-182`). The
-  schema-2 profile validator does not couple the two: its phase validation
-  (`serialization.py:843-877`, `:1082-1133`) admits a `worker`-role phase with
-  a gate review, and its one rule that *does* require
-  `WorkflowRole.INDEPENDENT_REVIEWER` beside a gate review is inside the
-  `profile_version == 3` branch (`:1203`, the rule at `:1221-1222`). So a
-  hand-written schema-2 profile may declare a `worker`-role phase with a gate
-  review and Finding disposition authority, and a red gate may be routed to it
-  (read from the validator source; no synthetic profile was loaded to confirm
-  it, and slice 1's test 2 (b) is where it is first executed). Conditioning on
-  `review is None` therefore excludes every phase that holds Finding
-  disposition authority, whatever its role -- and it also excludes a phase
-  whose review is advisory, which holds none.
+  and `reopen`) is read from `phase.review`, the selection branch gives
+  `FindingAuthority.GATE` to a review whose authority is `GATE` and
+  `FindingAuthority.AGENT` with no permitted operation to every other case it
+  covers (01, section F), and the vocabulary is explicit that "role names grant
+  no authority" (`model.py:178-182`). *Verified* (`serialization.py:1204`,
+  `:1218-1222`): the rule that requires `WorkflowRole.INDEPENDENT_REVIEWER`
+  beside a gate review is inside the `profile_version == 3` branch and applies
+  to an evaluator phase. In the paths examined at the current base, not found:
+  a rule of the schema-2 validator that couples the role to the review block.
+  *Method:* a search of `serialization.py` for `WorkflowRole`, whose tests are
+  at `:1195` and `:1222`, and a reading of its phase validation
+  (`serialization.py:843-877`, `:1082-1133`), which admits a `worker`-role phase
+  with a gate review. On that reading a hand-written schema-2 profile may
+  declare a `worker`-role phase with a gate review and Finding disposition
+  authority, and a red gate may be routed to it (read from the validator source;
+  no synthetic profile was loaded to confirm it, and slice 1's test 2 (b) is
+  where it is first executed). Conditioning on `review is None` therefore
+  excludes every phase that holds Finding disposition authority, whatever its
+  role -- and it also excludes a phase whose review is advisory, which holds
+  none.
 * *Reach, per shipped program* (01, section G): the trigger fires for the
   `robust@v2` repair Hop after a red Worker-side gate (`evidence_repair`) and
   for the Worker `correct` Hop after a red review gate (`robust@v1` and
@@ -130,8 +136,9 @@ reading 01 records with its method:
   keeps the block to a `fail` is that case E3 re-dispatches a *review* phase:
   in the shipped programs the phases that declare `durable_artifact: required`
   are the four review phases, and no Worker phase does (01, section G.2, with
-  the enumeration). So the statement is "the Hops this trigger serves are
-  reached only after a `fail`", not "an `error` reaches no successor". Under
+  the enumeration). So the statement is "in the paths enumerated in 01,
+  section G.2, the Hops this trigger serves are reached after a `fail`", not
+  "an `error` reaches no successor". Under
   option 5a-i the block would describe an `error` on that path. Slice 1 must
   pin this with a test rather than inherit it from prose (04, section 8.2, item
   12).
@@ -479,12 +486,13 @@ raises (`prompt.py:300-304`), and `vertical.py:479-489` turns that into
 `ExecutionNotStartedError` before any provider call. *Verified* (the path
 after that raise, re-read at the current base): `slice4.py:1100-1102` retires
 the dispatch marker and re-raises; the engine frame around the dispatch call
-turns exactly one refusal, `EvidenceLivenessRefused`, into a recorded stop
-(`operator.py:4095-...`, whose own comment sets that apart from "escaping as an
-operator error that leaves the Run without an explanation or a next step"); in
-the paths examined, not found: a handler for `ExecutionNotStartedError` on that
-frame (*method:* the `except` clauses of the dispatch frame and of both entry
-points, read in order). So it reaches the engine's outer handler, which writes
+catches `EvidenceLivenessRefused` and records a stop (`operator.py:4095-...`,
+whose own comment sets that apart from "escaping as an operator error that
+leaves the Run without an explanation or a next step"). In the paths examined,
+not found: a handler for `ExecutionNotStartedError` on that frame, or any
+second refusal that the frame turns into a recorded stop (*method:* the
+`except` clauses of the dispatch frame and of both entry points, read in
+order). So on that reading it reaches the engine's outer handler, which writes
 a failure summary, prints `OPERATOR ERROR: ...` on stderr and returns 1
 (`operator.py:5230-5251` for `main`; the continuation entry point has the
 identical handler at `:5055-5076`). The two earlier `OPERATOR ERROR` sites of
@@ -505,8 +513,9 @@ after such an exit, and whether an operator action exists that unblocks it.
 The case is rare, because the bound keeps the item to about 10 per cent of the
 limit and it overflows only when the other items already sit near the limit;
 but the cost of the recommended option is a Run that cannot proceed, not a
-visible pause. That trade against a silently dropped item (no trace at all,
-`PromptPackage.omissions` has no consumer) is the maintainer's to take
+visible pause. That trade against a silently dropped item (no trace at all, in
+the paths examined: `PromptPackage.omissions` has no reader in `src/`, 01,
+section C) is the maintainer's to take
 knowingly (README, D-HED-4); slice 1 pins what the dispatch does in this case
 (04, section 8.2, item 16).
 
@@ -572,9 +581,10 @@ tail with no trailing newline and must assert it.
   failing test or recipe that prints its environment -- a traceback whose
   locals include `os.environ`, a `set -x` recipe, a tool dumping its
   configuration -- can therefore put any exported value into stdout.
-* *Verified.* WFC's own API credential is normally a *file*
-  (`api_access.API_KEY_FILE_VARIABLE`, `WFC_ANTHROPIC_API_KEY_FILE`), so the
-  key value is not normally an environment value; but a host may export
+* *Verified* (`api_access.py:32`, `:116-138`): WFC's own API credential is read
+  from a *file* named by `WFC_ANTHROPIC_API_KEY_FILE`
+  (`api_access.API_KEY_FILE_VARIABLE`), so the key value is not normally an
+  environment value; but a host may export
   `ANTHROPIC_API_KEY` (it is one of the key sources the product recognises and
   reports, `api_access.py:220`, which is a vocabulary, not a read).
 * *The credential-selector refusals, as enumerated.* In the paths examined, not
@@ -588,9 +598,10 @@ tail with no trailing newline and must assert it.
   *Stated narrowly, because an earlier revision overstated it:* one of the five
   *is called with* `os.environ` as its argument (`operator.py:3772`) and reads
   `WFC_CLAUDE_EXTRA_ENV_NAMES` out of it (`claude_adapter.py:121`), so it is not
-  true that none of them touches the Coordinator's environment. What holds is
-  the narrower claim the design needs: none of them restricts *which* names the
-  snapshot an evidence command inherits may contain. And the conclusion needs
+  true that none of them touches the Coordinator's environment. What the
+  design needs is the narrower statement: in the five read, not found: one that
+  restricts *which* names the snapshot an evidence command inherits may
+  contain. And the conclusion needs
   only the previous bullet in any case: whatever the Coordinator's process
   exports, an evidence command inherits.
 * *Hypothesis* (a property of a third-party tool; not read from this

@@ -63,10 +63,12 @@ text, delimited and labelled untrusted.
 
 Advantages:
 
-* *Verified* (01, sections B and C): the bytes are already durable in the hop
-  journal at dispatch time, so this option needs no new capture, no new limit,
-  no new record and no re-run. The "no new ..." half is a property of the
-  option as designed, not a claim about the product.
+* *Verified* (`hop_journal.py:1077-1141`, `record_evidence_command_observed`;
+  01, section B): the journal stores the observation, capture included, before
+  the next command is spawned, so the bytes are durable by the time the next
+  Hop is dispatched. From that, this option as designed needs no new capture, no
+  new limit, no new record and no re-run; the "no new ..." half is a property of
+  the option as designed, not a claim about the product.
 * Tool-neutral by construction. It works for `pytest`, for `ruff`, for a
   `make` recipe and for a command nobody has written yet.
 * It is honest about truncation, because `stdout_tail_truncated` is already a
@@ -141,9 +143,10 @@ One additional `ContextItem` built in `operator._reconstructed_context`'s
 neighbourhood, rendered by `prompt.assemble_prompt` as a further `[context]`
 block.
 
-Properties that make this the cheap option. The first is *Verified* (01,
-section C); the rest are statements about what this option, as designed, would
-and would not touch, each resting on a search 01 records:
+Properties that make this the cheap option. The first is *Verified*
+(`operator.py:2856-2903`, `hop_journal.py:762-783`; 01, section C); the rest are
+statements about what this option, as designed, would and would not touch, each
+resting on a search 01 records:
 
 * The source is already read at dispatch: `_restart_stable_failed_gate_context`
   reads the previous Hop's completed attempt from the durable journal, and the
@@ -168,7 +171,8 @@ Costs:
   not the Hop wants them. There is no "ask for it" step, and no way for the Hop
   to decline.
 * It consumes the bounded context budget, and a non-required context item over
-  the budget is dropped *silently* (`PromptPackage.omissions` has no consumer).
+  the budget is dropped *silently* (in the paths examined, `PromptPackage.omissions`
+has no reader in `src/`; 01, section C, with the search).
   The design must therefore either make the item required (the dispatch is
   refused, as an operator error with no recorded stop -- 03, section 3.1) or
   keep it small enough that it is unlikely to be the item that overflows -- see
@@ -207,9 +211,12 @@ The file variant of candidate direction 2. Four concrete places were checked:
   already bound into the view and is already written to by the Claude adapter
   (01, section D). *Hypothesis*, that the state root is outside the repository
   on every path that builds it: then there is no diff, no
-  ignored-state and no cleanliness interaction. But *verified* (01, section D):
-  the settings the Claude adapter generates for the CLI's own sandbox do
-  not list it in `allowRead`, and the code says so. Delivery there would need an
+  ignored-state and no cleanliness interaction. But *verified*
+  (`claude_adapter.py:605-630`, `_settings`, and the comment at `:750-753`, "No
+  allowRead entry for the channel"; 01, section D): the `allowRead` list the
+  Claude adapter builds for the CLI's own sandbox has the repository, the
+  scratch and the declared resources, and the channel is not among the entries
+  that function builds. Delivery there would need an
   `allowRead` entry, which would widen the read set to every file kept in that
   directory (the closed settings and the result schema among them) and would
   move the launch golden baseline. The code comment that excludes it would have
@@ -279,11 +286,15 @@ file is agent-writable, so it has no provenance, and it is a pull step.)
 
 === What the routes decide
 
-*Verified* (link:01-current-mechanics.adoc[01], section G): today's
-`trusted_evidence=` lines come from `run.hops[-1]` only, before every dispatch,
-and the reader applies no test to the status. A red (`fail`) gate does not
-route forward by the Hop's own choice: the reducer replaces the route with the
-phase's declared failure route (`reducer.py:2346-2371`). In `simple@v1` that is
+*Verified* (`operator.py:2885-2887`, `:3756`, and `hop_journal.py:736-742`;
+link:01-current-mechanics.adoc[01], sections C and G): the engine's dispatch
+function reads `run.hops[-1]` and no other Hop for the `trusted_evidence=`
+lines, and the reader's projection tests no status. (In the paths examined, one
+other caller of `run_real_one_hop` dispatches without the reader; it is the
+first Hop of a proof Run and has no predecessor; 01, section C.) A red (`fail`)
+gate does not route forward by the Hop's own choice: the reducer replaces the
+route with the phase's declared failure route (`reducer.py:2346-2371`). In
+`simple@v1` that is
 no route and a stop for a human; in `robust@v1` and `robust@v2` it is
 `correction` (target `correct`, a Worker phase) for a review gate and the
 self-loop `evidence_repair` for a `robust@v2` Worker gate
@@ -292,8 +303,10 @@ the Hop that follows a Hop whose last completed attempt is `fail` is a Worker
 Hop, or there is none.
 
 *That is a statement about routes and about nothing else*, and 01, section G.2,
-exists because a route is not the only way a Hop is dispatched. Three paths
-return the Run to `READY` at its unchanged phase with a non-passing Hop last:
+exists because a route is not the only way a Hop is dispatched. In the paths
+enumerated there (01 says its method does not show that no further path
+exists), three return the Run to `READY` at its unchanged phase with a
+non-passing Hop last:
 
 * *for a `fail`* -- a budget stop followed by `wfc extend-budget` (path 1), and
   a recoverable durable-artifact stop at a review Hop followed by `wfc resume`
@@ -433,16 +446,20 @@ should add a row rather than treat the table as having claimed completeness.
   `operator.py:3663-3664`). Identical to 5a-i for the two Worker rows;
   different for a review Hop re-dispatched at its phase on any of the three
   paths, and on the hand-written profile above: no Hop with Finding
-  disposition authority receives the block. *Verified* why the review block,
-  not the role, is the condition that carries this: Finding disposition
-  authority is read from `phase.review` (`reducer.py:2269-2278`,
-  `prompt.py:145`), "role names grant no authority" (`model.py:178-182`), and
-  the schema-2 validator does not couple the role to the review block -- its
-  one rule that *does* require `WorkflowRole.INDEPENDENT_REVIEWER` beside a
-  gate review sits inside the `profile_version == 3` branch
-  (`serialization.py:1203`, the rule at `:1221-1222`), while the schema-2 phase
-  validation (`:843-877`, `:1082-1133`) admits a `worker`-role phase with a
-  gate review. So a role-only condition would still serve such a phase.
+  disposition authority receives the block. Why the review block, not the
+  role, is the condition that carries this. *Verified* (`reducer.py:2269-2279`,
+  `prompt.py:145`, `model.py:178-182`): Finding disposition authority is read
+  from `phase.review`, and "role names grant no authority" is the comment at
+  `model.py:178-182`. *Verified* (`serialization.py:1204` and `:1218-1222`):
+  the rule that requires `WorkflowRole.INDEPENDENT_REVIEWER` beside a gate
+  review is inside the `profile_version == 3` branch and applies to an
+  evaluator phase. In the paths examined at the current base, not found: a rule
+  of the schema-2 validator that couples the role to the review block.
+  *Method:* a search of `serialization.py` for `WorkflowRole`, whose tests are
+  at `:1195` (the repair target must be a Worker) and `:1222` (the rule above),
+  and a reading of the schema-2 phase validation (`:843-877`, `:1082-1133`),
+  which admits a `worker`-role phase with a gate review. On that reading a
+  role-only condition would still serve such a phase.
   Cost: two attribute conditions on a profile entry the dispatch
   already holds, and a synthetic-profile test over both shapes (a
   reviewer-role review phase and a worker-role phase with a gate review) to
@@ -470,11 +487,12 @@ The Commission asks this so that a reviewer can check that a correction
 addressed a red gate. The design above does *not* serve it, and this section
 says so rather than hide it.
 
-*What the reviewer has today.* *Verified* (01, section C): the reconstruction
-item of every Hop after the first carries the predecessor's agent-attributed
-summary and changed paths (`operator.py:3015-3038`) and, from the one reader,
-one `trusted_evidence=` line per Observation of the immediate predecessor's
-last completed attempt (`operator.py:3040-3043`). Which lines that gives a
+*What the reviewer has today.* *Verified* (`operator.py:3015-3043`,
+`_reconstructed_context`; 01, section C): the reconstruction item carries the
+predecessor's agent-attributed summary and changed paths (`:3015-3038`) and,
+from the one reader, one `trusted_evidence=` line per Observation of the
+immediate predecessor's last completed attempt (`:3040-3043`). Which lines that
+gives a
 review Hop depends on how it was reached (01, section G):
 
 * reached *by a route* from a Worker Hop: in `robust@v2` the Worker gate was
@@ -541,14 +559,14 @@ asks the maintainer to choose among these.
 The proposal: record, per command, whether the same command passed on identical
 candidate bytes, and show that.
 
-*Verified* that the inputs already exist, in the Hop journal and not in
-`execution-evidence.json` (01, section B): each Observation carries
-`command_name` and `argv_digest`; the Hop journal keeps the Observations of
-every attempt, each written before the next command starts
-(`hop_journal.py:1077-1141`); and each Hop records its `end_head` (the legacy
-row copies `hop.end_head`, `operator.py:3206-3207`). For a schema-2 Run
-`execution-evidence.json` has one row per Hop and the row of a completed pending
-Hop replaces the earlier one (01, section B). "Same command" is
+*Verified* (`hop_journal.py:1077-1141`; `operator.py:3206-3207`; 01, section
+B) that the inputs exist in the Hop journal: each Observation carries
+`command_name` and `argv_digest`; the Hop journal stores the Observation of each
+command, each written before the next command starts; and each Hop records its
+`end_head` (the legacy row copies `hop.end_head`, `operator.py:3206-3207`). For
+a schema-2 Run `execution-evidence.json` has one row per Hop and the row of a
+completed pending Hop replaces the earlier one (01, section B), so it is not
+the source for attempts. "Same command" is
 `(command_name, argv_digest)`; "identical candidate bytes" is the same
 `end_head`.
 
@@ -734,11 +752,16 @@ for the fix of the defect.
 | Mechanism | Relation
 
 | The `robust@v2` repair Hop
-| *Verified: it does not receive the diagnostic today.* The reserved
-  `evidence_failure_route` self-loop routes a failed Worker-side gate back into
-  the same phase, and that Hop gets name, status and summary only. It is the
-  primary beneficiary. Nothing in this design changes the route, the
-  reservation, or the fact that the agent can neither see nor select it.
+| In the paths examined at the current base, not found: a way for it to
+  receive the diagnostic today. *Method:* 01, section F, "Answering question 7"
+  -- the reader and its three-string projection (`operator.py:2856-2903`,
+  `hop_journal.py:762-783`) and a search of `src/` for the `trusted_evidence=`
+  prefix. The reserved `evidence_failure_route` self-loop routes a failed
+  Worker-side gate back into the same phase, and on that reading that Hop gets
+  name, status and summary only. It is the primary beneficiary. Nothing in this
+  design changes the route or the reservation (`prompt.py:142`,
+  `reducer.py:2245-2254`, `:2949-2951`; 01, section F), by which the agent
+  neither sees nor selects it.
 
 | Decision D8 of the evidence-reducer architecture plan
 | This package is the deferred answer to it. D8 asked exactly this question and
@@ -760,10 +783,12 @@ for the fix of the defect.
   and must not be read as one.
 
 | The Finding mechanism
-| Untouched, and deliberately so. *Verified* (01, section F): Finding
-  *disposition* authority (`resolve`, `residual`, `supersede`, `reopen`) is read
-  from the phase's review block and is selected only for a *gate* review; a
-  Worker phase and an advisory review both get none. That is not the whole
+| Untouched, and deliberately so. *Verified* (`reducer.py:2269-2279`; 01,
+  section F): Finding *disposition* authority (`resolve`, `residual`,
+  `supersede`, `reopen`) is read from the phase's review block; the selection
+  branch gives `FindingAuthority.GATE` to a review whose authority is `GATE`
+  and `FindingAuthority.AGENT` with no permitted operation to an advisory
+  review and to a phase without a review, which is what a Worker phase is. That is not the whole
   Finding surface: a review-less Worker Hop, which is the Hop that receives the
   block, can still create an open Finding (a blocking one too under result
   version 1) and add `evidence_refs` to an open one. In the paths examined, the
