@@ -1,0 +1,40 @@
+= BUG-WFC-EXTEND-BUDGET-CONTINUATION-PREFLIGHT-GAP -- A Failed Continuation Preflight After `wfc extend-budget` Leaves No Regular Recovery Path
+
+Type:: bug -- Front Door lifecycle / budget extension and recovery classification
+(not a security defect; the Coordinator refused fail-closed throughout).
+Status:: open (documented only; no correction commissioned, no fix implemented).
+Current controlling source:: This record; see link:_open.adoc[the active-work manifest] for its current card.
+Not authorized here:: Any change to `src/workflow_coordinator/frontdoor/lifecycle.py` or `operator.py`, any correction Commission or Run, any Runtime promotion, any decision between the candidate fixes below.
+Date:: 2026-12-27.
+Discovery:: Run `RUN-0cf917627204442eb3b524fe59e5243b` (Commission `wfc-fe-002`, budget-stopped at 12 of 12 Hops), `wfc extend-budget --additional-hops 2` run by the Level-1 session on the maintainer's instruction.
+
+== Observed behavior
+
+* The grant was recorded (admitted ceiling 12 to 14, archived as a `-recovery-2` archive) and the continuation engine was spawned.
+* The engine's own preflight then refused, because `WFC_BOUNDARY_AUTHENTICATION_PATH` was not set in the environment of the `wfc extend-budget` call. No Hop was dispatched or charged.
+* The Run was left in lifecycle state `ready` and classified `interrupted`, with the grant kept.
+* `wfc resume` then returned the recorded classification without acting (`--preview` reported no recovery class), and `wfc extend-budget` refused because the Run was no longer budget-stopped.
+
+So the combination of "grant recorded" and "continuation did not start" had no regular exit. The candidate was preserved through the documented salvage procedure instead (operator manual chapter 6).
+
+== Source locations (read-only pass, examined state `main` of 2026-12-26)
+
+* `src/workflow_coordinator/frontdoor/lifecycle.py`: `_classify` (around lines 1415-1436) and the early return at around 1481-1483, which return the recorded classification for this state.
+* The rollback of a failed spawn around lines 3110-3135 applies when the spawn itself fails, not when the spawned engine exits after its own preflight.
+* `operator.py` (around line 2300): the refusal of `extend-budget` for a Run that is not budget-stopped.
+
+Line numbers are hints of the examined state and may have moved.
+
+== Candidate fixes (not ranked)
+
+. Run the boundary preflight of the continuation before recording the grant, so a refusal leaves the Run budget-stopped.
+. Treat an engine exit before any dispatch marker and before any charge as a rollback case, restoring the budget-stopped state.
+. Allow `wfc resume` to re-drive a Run in this state.
+
+== Operator mitigation
+
+Set `WFC_BOUNDARY_AUTHENTICATION_PATH` (as a path only) in the environment of `wfc extend-budget`, as the Operator launch scripts do for `wfc run` and `wfc resume`.
+
+== Classification
+
+Beta-5 candidate for the Operator-facing failure economics; it costs one salvage successor per occurrence, and the mitigation removes the trigger known so far.
