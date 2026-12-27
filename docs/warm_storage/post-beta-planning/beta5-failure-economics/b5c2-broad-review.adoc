@@ -1,0 +1,246 @@
+= Beta-5 candidate B5-C2 -- independent broad review
+
+Maturity::  review record
+Authority:: Review record only; it authorizes nothing. The Coordinator owns the
+Finding state and the acceptance; this record accepts nothing on the
+maintainer's behalf and changes no other document.
+Updated::   2026-12-27
+Owns::      The broad review of `WI-B5C2-001` (Run
+`RUN-4e60b7327c7a4be783f3c2817cab63f3`): Hop `H002` (invocation
+`INV-8187cbac28704611aa514b442afa53c2`, head `481750eb`) and its verdict.
+
+Under review:: Commit `481750eb` (`H001`, implement), which changes
+`src/workflow_coordinator/git_facts.py`, `tests/unit/test_git_facts.py` and
+link:../../../backlog/BUG-WFC-COMMIT-INTENT-DIRECTORY-PATH-RECONCILIATION.adoc[the
+BUG record].
+Baseline:: The Work Item's task text, section "B5-C2" of
+link:03-beta5-candidates.adoc[document 03] (problem, "The smallest change",
+"What changes for the reader", "Files likely touched", "Tests and evidence"
+(i) to (vii), "Risks"), the two review records
+link:fe1-broad-review.adoc[fe1-broad-review] and
+link:fe1-focused-review.adoc[fe1-focused-review] for the hazard the
+specification was rewritten around, the BUG record, and the source tree as read
+in this Hop.
+Method and its limits:: `.git` is masked in this environment, so no `git`
+command ran: the commit hash and the changed-path list are the Coordinator's
+projection, not an observation made here, and no diff of `H001` was read. What
+is reported below as executed was run with the sibling scratch virtual
+environment's interpreter against the reviewed worktree; those runs are
+exploratory agent-side validation, not Coordinator evidence. `lint`,
+`format-check` and `test` are Coordinator evidence and are reported pass for
+`H001`. The repository's own pytest guard reports that two required real tests
+were not selected in each of the targeted runs below, which is why they are
+subsets and not the suite.
+
+[[h002]]
+== Verdict -- `H002`, broad review: accept
+
+*Accept; requested route `accept`.* No blocking item. The change is confined to
+the text of a refusal that already happens: the check is keyed on `missing`
+only, it stands before the first mutating Git command and before
+`before_mutation`, scope refusal still precedes it, `bounded_path_commit` is
+untouched, and no assertion visible in the reviewed tree is weaker than the
+behaviour it guards. Tests (i) to (vii) of the specification all exist, and the
+two regression tests that must detect the old behaviour do detect it when the
+new check is neutralised. Four non-blocking observations are recorded at the
+end.
+
+[[invariant]]
+== The invariant: which inputs reach a commit
+
+`trusted_commit` computes `unexpected` and `missing` at `git_facts.py:1479-1480`
+and reaches `git add` -- its first mutating Git command -- at `:1497` only when
+both sets are empty (`:1486-1489`). The new check (`:1481-1485`) iterates
+`missing`, so it can fire only when `missing` is non-empty, and every such input
+is already refused at `:1487` or `:1489`. The set of intents that reach a commit
+is therefore the same before and after, by construction.
+
+Executed check of the same property: with `git_facts._is_worktree_directory`
+forced to return `False` -- which makes `directories` always empty and so
+reproduces the pre-change control flow exactly, the new hunk having no other
+effect -- the 52 cases of `tests/unit/test_git_facts.py` yield 6 failures, and
+every one of them is a directory-diagnostic text assertion. The three tests that
+assert a *successful* commit ((iii), (iv), (v)) and the two that assert a
+refusal other than the directory diagnostic ((vi), (vii)) pass identically
+before and after. Observed old texts in those 6 failures:
+`unexpected dirty path: src/newdir/a.txt, src/newdir/b.txt` for (i) and
+`commit intent path has no worktree mutation: src/emptydir` for (ii) -- the two
+texts document 03 names.
+
+[[ordering]]
+== Ordering
+
+* Scope before type. `_validated_intent_paths(intent, allowed_paths)` runs at
+  `:1475`, four statements before the new check. Test (vi)
+  (`tests/unit/test_git_facts.py:488-495`) pins it with an out-of-scope
+  directory and asserts the directory text is *absent* from the refusal.
+* Before the write-ahead record. `before_mutation` is called at `:1491-1494`,
+  after the new raise. Tests (i), (ii) and (vii) pass a list's `append` as
+  `before_mutation` and assert through `_assert_refused_untouched`
+  (`:375-378`) that it was never called, that `HEAD` is unmoved and that
+  nothing is staged.
+* Before the first mutating Git command. `git add` is at `:1497`, after both.
+
+[[tests]]
+== Tests (i) to (vii)
+
+[cols="1,4,2",options="header"]
+|===
+|Spec |Test |Lines
+
+|(i) |`test_directory_intent_path_with_changed_leaves_beneath_is_named_not_the_leaves`
+|`:381-393`
+|(ii) |`test_directory_intent_path_with_nothing_beneath_is_named_not_generic_missing`
+(two shapes: a new empty directory, an existing unchanged directory) |`:413-426`
+|(iii) |`test_a_deletion_named_in_the_intent_still_commits` |`:451-457`
+|(iv) |`test_a_tracked_file_replaced_by_a_directory_still_commits_when_the_intent_names_both`
+|`:460-471`
+|(v) |`test_a_leaf_exact_intent_commits_unchanged` |`:474-485`
+|(vi) |`test_an_out_of_scope_directory_is_refused_for_scope_before_the_directory_diagnostic`
+|`:488-495`
+|(vii) |`test_a_missing_path_that_is_not_a_directory_keeps_the_generic_refusal`
+(two shapes: an absent path, a path whose parent is a file, i.e. the `OSError`
+branch) |`:498-506`
+|===
+
+Three further cases cover the open point the task decided: every directory of
+`missing` named in sorted order (`:429-438`), a non-directory `missing` path not
+named when a directory is present (`:441-448`), and equality of the per-directory
+text with what `bounded_path_commit` raises for the same path (`:396-410`).
+
+[[regression-floor]]
+== The regression floor, and what "old implementation" means for (iv)
+
+(i) and (ii) fail against the pre-change behaviour; the observed texts are quoted
+in <<invariant>> above.
+
+(iv) is a floor, not a detector of the pre-change behaviour. The specification
+says so -- "it fails for any implementation keyed on all validated paths" -- and
+`fe1-focused-review`'s disposition of `F001` says the same. The pre-change
+implementation commits that input, so a test asserting that it still commits
+must pass before and after; it has to, or the invariant in <<invariant>> would
+be false. Executed check of the variant it does detect: with `directories`
+keyed on `sorted(paths)` instead of `missing` -- the earlier draft the fe1
+review rejected -- the same test file yields exactly one failure, (iv), refused
+with `commit intent path is a directory, not a leaf file: src/base.txt`, which
+is the hazard: a tracked file replaced by a directory, named in the intent
+together with the new leaf beneath it, would no longer commit.
+
+The acceptance text of this Work Item asks that "(i), (ii) and the type-change
+test (iv)" each fail against the old implementation. Read as "old implementation
+= the earlier draft" for (iv), the criterion is met and is demonstrated above.
+Read literally as the pre-change code for all three, the clause for (iv)
+contradicts the co-equal criterion that the change must not alter which inputs
+reach a commit: no implementation can satisfy both. The delivered test is the
+one document 03 specifies. Recorded as a non-blocking observation (O1) for the
+maintainer rather than as a defect in the candidate.
+
+[[no-weakening]]
+== What is not weakened
+
+* `bounded_path_commit` is untouched. It keeps its own per-path loop
+  (`:1889-1899`) with its own `lstat`, its `already exists at base HEAD`, `does
+  not exist in the worktree`, directory (`:1897`) and non-regular-file checks;
+  it does not call the new helper. Its cases pass unchanged (see
+  <<pre-scan>>).
+* Every other check in `trusted_commit` is in place and in its old order:
+  repository identity (`:1458-1460`), external filters (`:1461-1465`), HEAD at
+  base and submodule identity (`:1466-1470`), scope (`:1475`), pre-existing
+  staged state (`:1476-1477`), the two set differences (`:1479-1480`), the
+  staged-path equality check (`:1500-1502`), the HEAD re-check before the commit
+  (`:1503`) and the post-commit observation (`:1507-1524`).
+* The new helper `_is_worktree_directory` (`:1402-1408`) answers `True` only for
+  `stat.S_ISDIR` on an `lstat` and `False` on any `OSError`, so a symlink, a
+  non-regular entry, an absent path and an unreadable parent all keep today's
+  generic text. Test (vii)'s second shape exercises the `OSError` branch.
+* The change to `tests/unit/test_git_facts.py` reads as additive: the new
+  material is one labelled block at `:359-506` after the previously last test
+  (`:340-356`), and the imports it needs (`:18`, `:24`, `:26`) are in the sorted
+  import list with no unused name left behind. A diff was not available here
+  (see "Method and its limits"), so this is read from placement and from the
+  file passing in full, not from the commit.
+
+[[pre-scan]]
+== The pre-scan, reproduced
+
+A search of `src/` and `tests/` for the three refusal texts returns: the raise
+sites in `git_facts.py` (`:1484`, `:1487`, `:1489`, `:1897`, `:1906`, `:1908`),
+the new tests, and four out-of-scope test assertions --
+`tests/unit/test_bounded_path_commit.py:172` (the sibling surface),
+`tests/unit/test_slice4b_git_authority.py:134` and `:430` (intents whose
+`missing` is empty) and `tests/unit/test_operator.py:3048` (an absent path, not
+a directory). None had to change, which is what document 03's risk row predicted
+as a hypothesis. All three files were executed here and pass:
+`test_bounded_path_commit.py` with `test_slice4b_git_authority.py`, 58 cases,
+and `test_operator.py`, 162 cases. The neighbouring commit-surface files
+(`test_slice4.py`, `test_slice3_vertical.py`, `test_candidate_preservation.py`,
+`test_structured_commit_messages.py`) pass as well, 167 cases. The
+scope-escalation branch of the task therefore did not fire.
+
+No product code parses these texts. The refusal text is concatenated into a stop
+reason (`vertical.py:769`, `slice4.py:607`) and nothing branches on it. In
+particular
+`reducer.RECOVERABLE_DURABLE_ARTIFACT_ANOMALIES` (`reducer.py:78-84`) holds the
+five durable-artifact anomaly constants and none of the `trusted_commit` texts,
+so no recovery-eligibility decision moves when one of those texts changes.
+
+[[bug-record]]
+== The BUG record
+
+The dated note "Diagnostic note (2026-12-27)" (`:281-313`) states what changed,
+that the check is keyed on `missing` and runs before the first mutating Git
+command, that a deletion and the type-change case still commit and are pinned,
+and that the choice between Option 1 and Option 2 is still open with a later
+Option 2 replacing rather than working around the check. It also reconciles the
+two places in the record that the change makes stale: the `unexpected dirty
+path` text quoted under "Observed behavior" is now the text of the 2026-11-08
+incident only, and "Expected regression tests" item 2 still describes the
+refusal but no longer its text. That is the dated note the task asks for.
+
+[[simplicity]]
+== Simplicity
+
+The change is one four-line guard, one three-line helper and one docstring
+paragraph. `missing` is already `sorted` at `:1480`, so the "sorted order"
+decision costs nothing extra; no state, no configuration, no new seam and no new
+failure state are introduced, and the helper's `except OSError: return False`
+keeps the fallback on the existing generic text. I see no materially simpler
+way to reach the same diagnostic, and no safeguard here that excludes only
+hypothetical failures.
+
+[[observations]]
+== Non-blocking observations
+
+[horizontal]
+O1:: *(iv) and the word "old implementation".* See <<regression-floor>>. The
+acceptance clause is satisfiable only under the reading that matches document 03
+and `fe1-focused-review`'s `F001`; under the literal reading it conflicts with
+the invariant the same acceptance text requires. For the maintainer to note when
+closing; nothing to change in the candidate.
+O2:: *The diagnostic text exists twice.* `git_facts.py:1484` and `:1897` carry
+the same literal. `test_directory_intent_text_matches_the_bounded_path_commit_diagnostic`
+(`:396-410`) detects drift, which is why this is an observation and not a
+Finding. A shared module constant would make the two sites one; it would also
+touch `bounded_path_commit`, which this Work Item is told not to.
+O3:: *The information drop is slightly wider than "What changes for the
+reader" describes.* Document 03 records that an absent path in `missing`
+alongside a directory is reported only on the next attempt. Because the new
+raise precedes the `unexpected` raise, the same now holds for an unrelated
+`unexpected` dirty path when a directory is in `missing`: the refusal names the
+directory and not that path. This is the same class of drop, it keeps the
+refusal fail-closed, and the next attempt reports the remainder; a correction
+that decides the BUG's option can revisit it.
+O4:: *The BUG record's header still reads as a prohibition.* "Not authorized
+here" (`:7-10`) forbids any change to `git_facts.py` and to any test file; the
+dated note at the end says that line describes the record as written on
+2026-11-08 and does not cover this change. A reader who stops at the header
+sees only the prohibition. A pointer from the header to the dated note would
+remove that, and is a documentation change outside this Work Item's scope.
+
+[[findings]]
+== Findings
+
+None. No blocking item is opened by this review, and this Run carries no earlier
+Finding to dispose. The five Findings `F001` to `F005` named in
+link:fe1-broad-review.adoc[the fe1 broad review] belong to the planning-package
+Run and are cited here only as provenance for the hazard behind test (iv).

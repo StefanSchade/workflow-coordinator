@@ -1399,6 +1399,15 @@ def commit_plan_for_intent(
     )
 
 
+def _is_worktree_directory(repository: Path, path: str) -> bool:
+    """True only when ``path`` is an ordinary directory; any ``OSError`` is False."""
+
+    try:
+        return stat.S_ISDIR((repository / path).lstat().st_mode)
+    except OSError:
+        return False
+
+
 def trusted_commit(
     repository: Path,
     *,
@@ -1432,6 +1441,18 @@ def trusted_commit(
     that no commit exists.  It is a notification, not a second gate: it
     receives no authority, and returning from it changes nothing about the
     checks already made or the staging that follows.
+
+    An intent path that is a directory can never equal a leaf Git reports, so
+    it is refused; when such a path is among the intent paths with no
+    reported change, the refusal names every such directory with the same
+    ``commit intent path is a directory, not a leaf file`` text that
+    ``bounded_path_commit`` uses, instead of the leaves beneath it or the
+    generic "no worktree mutation" text.  That only changes the text of a
+    refusal that already happens: the check is keyed on the intent paths
+    Git does not report as changed and runs before the first mutating Git
+    command, so the set of intents that reach a commit is unchanged.  It does
+    not decide BUG-WFC-COMMIT-INTENT-DIRECTORY-PATH-RECONCILIATION's open
+    choice between its Option 1 and Option 2; it only names the refusal.
     """
 
     identity = _repository_identity(repository, git_command=_trusted_git)
@@ -1457,6 +1478,11 @@ def trusted_commit(
     actual_paths = _changed_worktree_paths(identity, git_command=_trusted_git)
     unexpected = sorted(set(actual_paths) - set(paths))
     missing = sorted(set(paths) - set(actual_paths))
+    directories = [path for path in missing if _is_worktree_directory(identity, path)]
+    if directories:
+        raise TrustedCommitError(
+            "; ".join(f"commit intent path is a directory, not a leaf file: {path}" for path in directories)
+        )
     if unexpected:
         raise TrustedCommitError(f"unexpected dirty path: {', '.join(unexpected)}")
     if missing:

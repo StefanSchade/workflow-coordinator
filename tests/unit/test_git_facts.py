@@ -15,13 +15,15 @@ from workflow_coordinator.evidence import (
 )
 from workflow_coordinator.git_facts import (
     GitPreflightError,
+    TrustedCommitError,
     observe_hop,
     observe_repository,
     preflight_hop,
     preflight_state_root,
     salvage_inventory,
+    trusted_commit,
 )
-from workflow_coordinator.model import DispatchMarker, EvidenceCommand, RunStatus
+from workflow_coordinator.model import CommitIntent, DispatchMarker, EvidenceCommand, RunStatus
 from workflow_coordinator.persistence import recover_uncertain_dispatch
 from workflow_coordinator.reducer import resume_after_reconcile
 from tests.support import phase, profile, route, run_for
@@ -352,3 +354,153 @@ def test_operator_reports_both_range_leaves(repository: Path, renames: str):
     assert set(summary["hops"][0]["changed_paths"]) == {"src/base.txt", "src/new.txt"}
     context = _reconstructed_context(run, workflow, repository, (), ())[0].content
     assert "prior_changed_paths=src/base.txt,src/new.txt" in context
+
+
+# B5-C2: a directory-shaped CommitIntent path is named in trusted_commit's refusal.
+# The check is keyed on the intent paths Git does not report as changed
+# ("missing"), so it can only change the text of a refusal that already happens.
+
+_DIRECTORY_DIAGNOSTIC = "commit intent path is a directory, not a leaf file"
+
+
+def _commit_intent(repository: Path, base: str, paths: tuple[str, ...], *, allowed=("src",), before_mutation=None):
+    return trusted_commit(
+        repository, expected_repository=repository, base_head=base, allowed_paths=allowed,
+        intent=CommitIntent(paths, "fix: WI-1 H001 intent paths"),
+        work_item_id="WI-1", hop_id="H001", phase="work", requested_route="done",
+        before_mutation=before_mutation,
+    )
+
+
+def _assert_refused_untouched(repository: Path, base: str, mutation_calls: list) -> None:
+    assert git(repository, "rev-parse", "HEAD") == base
+    assert git(repository, "diff", "--cached", "--name-only") == ""
+    assert mutation_calls == []
+
+
+def test_directory_intent_path_with_changed_leaves_beneath_is_named_not_the_leaves(repository: Path):
+    base = git(repository, "rev-parse", "HEAD")
+    (repository / "src" / "newdir").mkdir()
+    (repository / "src" / "newdir" / "a.txt").write_text("a\n", encoding="utf-8")
+    (repository / "src" / "newdir" / "b.txt").write_text("b\n", encoding="utf-8")
+    calls: list = []
+    with pytest.raises(TrustedCommitError) as refused:
+        _commit_intent(repository, base, ("src/newdir",), before_mutation=calls.append)
+    assert str(refused.value) == f"{_DIRECTORY_DIAGNOSTIC}: src/newdir"
+    assert "unexpected dirty path" not in str(refused.value)
+    assert "src/newdir/a.txt" not in str(refused.value)
+    _assert_refused_untouched(repository, base, calls)
+    assert (repository / "src" / "newdir" / "a.txt").exists()
+
+
+def test_directory_intent_text_matches_the_bounded_path_commit_diagnostic(repository: Path):
+    from workflow_coordinator.git_facts import NewPathCommitIntent, bounded_path_commit
+
+    base = git(repository, "rev-parse", "HEAD")
+    (repository / "src" / "newdir").mkdir()
+    (repository / "src" / "newdir" / "a.txt").write_text("a\n", encoding="utf-8")
+    with pytest.raises(TrustedCommitError) as bounded:
+        bounded_path_commit(
+            repository, expected_repository=repository, base_head=base, allowed_paths=("src",),
+            intent=NewPathCommitIntent(("src/newdir",), "feat: WI-1 H001 add directory"),
+            work_item_id="WI-1", hop_id="H001",
+        )
+    with pytest.raises(TrustedCommitError) as trusted:
+        _commit_intent(repository, base, ("src/newdir",))
+    assert str(trusted.value) == str(bounded.value)
+
+
+@pytest.mark.parametrize("shape", ["empty_new_directory", "existing_unchanged_directory"])
+def test_directory_intent_path_with_nothing_beneath_is_named_not_generic_missing(repository: Path, shape: str):
+    base = git(repository, "rev-parse", "HEAD")
+    if shape == "empty_new_directory":
+        (repository / "src" / "emptydir").mkdir()
+        path = "src/emptydir"
+    else:
+        path = "src"
+    calls: list = []
+    with pytest.raises(TrustedCommitError) as refused:
+        _commit_intent(repository, base, (path,), before_mutation=calls.append)
+    assert str(refused.value) == f"{_DIRECTORY_DIAGNOSTIC}: {path}"
+    assert "no worktree mutation" not in str(refused.value)
+    _assert_refused_untouched(repository, base, calls)
+
+
+def test_every_directory_among_the_missing_paths_is_named_in_sorted_order(repository: Path):
+    base = git(repository, "rev-parse", "HEAD")
+    for name in ("b_dir", "a_dir"):
+        (repository / "src" / name).mkdir()
+        (repository / "src" / name / "x.txt").write_text("x\n", encoding="utf-8")
+    with pytest.raises(TrustedCommitError) as refused:
+        _commit_intent(repository, base, ("src/b_dir", "src/a_dir"))
+    assert str(refused.value) == (
+        f"{_DIRECTORY_DIAGNOSTIC}: src/a_dir; {_DIRECTORY_DIAGNOSTIC}: src/b_dir"
+    )
+
+
+def test_a_non_directory_missing_path_is_not_named_when_a_directory_is_present(repository: Path):
+    base = git(repository, "rev-parse", "HEAD")
+    (repository / "src" / "newdir").mkdir()
+    (repository / "src" / "newdir" / "a.txt").write_text("a\n", encoding="utf-8")
+    with pytest.raises(TrustedCommitError) as refused:
+        _commit_intent(repository, base, ("src/absent.txt", "src/newdir"))
+    assert str(refused.value) == f"{_DIRECTORY_DIAGNOSTIC}: src/newdir"
+    assert git(repository, "rev-parse", "HEAD") == base
+
+
+def test_a_deletion_named_in_the_intent_still_commits(repository: Path):
+    base = git(repository, "rev-parse", "HEAD")
+    (repository / "src" / "base.txt").unlink()
+    committed = _commit_intent(repository, base, ("src/base.txt",))
+    assert committed.commit == git(repository, "rev-parse", "HEAD") != base
+    assert committed.delta.changed_paths == ("src/base.txt",)
+    assert git(repository, "status", "--porcelain") == ""
+
+
+def test_a_tracked_file_replaced_by_a_directory_still_commits_when_the_intent_names_both(repository: Path):
+    # The file is reported by Git as a deletion, so it is not "missing"; a check
+    # keyed on every validated intent path would refuse this commit.
+    base = git(repository, "rev-parse", "HEAD")
+    (repository / "src" / "base.txt").unlink()
+    (repository / "src" / "base.txt").mkdir()
+    (repository / "src" / "base.txt" / "inner.txt").write_text("inner\n", encoding="utf-8")
+    committed = _commit_intent(repository, base, ("src/base.txt", "src/base.txt/inner.txt"))
+    assert committed.commit == git(repository, "rev-parse", "HEAD") != base
+    assert set(committed.delta.changed_paths) == {"src/base.txt", "src/base.txt/inner.txt"}
+    assert git(repository, "show", "HEAD:src/base.txt/inner.txt") == "inner"
+    assert git(repository, "status", "--porcelain") == ""
+
+
+def test_a_leaf_exact_intent_commits_unchanged(repository: Path):
+    base = git(repository, "rev-parse", "HEAD")
+    (repository / "src" / "new.txt").write_text("new\n", encoding="utf-8")
+    (repository / "src" / "base.txt").write_text("changed\n", encoding="utf-8")
+    calls: list = []
+    committed = _commit_intent(
+        repository, base, ("src/base.txt", "src/new.txt"), before_mutation=calls.append,
+    )
+    assert committed.commit == git(repository, "rev-parse", "HEAD") != base
+    assert set(committed.delta.changed_paths) == {"src/base.txt", "src/new.txt"}
+    assert len(calls) == 1
+    assert git(repository, "status", "--porcelain") == ""
+
+
+def test_an_out_of_scope_directory_is_refused_for_scope_before_the_directory_diagnostic(repository: Path):
+    base = git(repository, "rev-parse", "HEAD")
+    (repository / "docs" / "newdir").mkdir(parents=True)
+    (repository / "docs" / "newdir" / "a.txt").write_text("a\n", encoding="utf-8")
+    with pytest.raises(TrustedCommitError, match="outside authorized scope: docs/newdir") as refused:
+        _commit_intent(repository, base, ("docs/newdir",), allowed=("src",))
+    assert _DIRECTORY_DIAGNOSTIC not in str(refused.value)
+    assert git(repository, "rev-parse", "HEAD") == base
+
+
+@pytest.mark.parametrize("shape", ["absent_path", "parent_is_a_file"])
+def test_a_missing_path_that_is_not_a_directory_keeps_the_generic_refusal(repository: Path, shape: str):
+    base = git(repository, "rev-parse", "HEAD")
+    path = "src/absent.txt" if shape == "absent_path" else "src/base.txt/inner.txt"
+    calls: list = []
+    with pytest.raises(TrustedCommitError) as refused:
+        _commit_intent(repository, base, (path,), before_mutation=calls.append)
+    assert str(refused.value) == f"commit intent path has no worktree mutation: {path}"
+    _assert_refused_untouched(repository, base, calls)
