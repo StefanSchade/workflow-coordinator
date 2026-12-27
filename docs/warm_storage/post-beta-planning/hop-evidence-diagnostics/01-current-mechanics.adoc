@@ -1,0 +1,674 @@
+= Hop evidence diagnostics -- how a failed evidence command reaches the next Hop today
+
+Authority:: informative. A reading of the implementation at the state named in
+link:05-claim-ledger.adoc[05], section 1 (first made at the base of Commission
+`wfc-hed-001`); it decides nothing and changes nothing.
+Owns:: the factual base of this design package. The options are in
+link:02-options-and-trade-offs.adoc[02], the recommendation in
+link:03-recommended-design.adoc[03].
+Subject:: link:../../../backlog/BUG-WFC-FAILING-TEST-NOT-VISIBLE-TO-HOPS.adoc[BUG-WFC-FAILING-TEST-NOT-VISIBLE-TO-HOPS].
+
+== Legend and base
+
+A statement below about the current product carries one of these labels, or
+says that it is a judgement or a prescription of the design:
+
+* *Verified* -- read in the implementation at the state named in
+  link:05-claim-ledger.adoc[05], section 1, with the file and line range or the
+  symbol named, and with a ledger row that shows the source, that state and the
+  method. Line numbers are of that state; a reader on a later commit should
+  re-locate by the quoted identifier, not by the number. A statement without
+  such a row is not *Verified*, whatever its wording.
+* *Hypothesis* -- a plausible reading that was not established here.
+* *Open question* -- not established, and naming what would establish it.
+
+Two terms are used in one sense throughout the package. *Finding disposition
+authority* is what a review block's `finding_authority` key names: the
+operations `resolve`, `residual`, `supersede` and `reopen`. It is the sense of
+the shorthand "Finding authority". It does *not* cover creating an open Finding
+or citing `evidence_refs` on an open one, which any phase may author (section
+F). The *Worker Hop that receives the block* is a Hop whose phase has
+`review is None` and the role `worker` (03, section 1.1).
+
+Every statement of this package that carries one of those labels, and every
+absolute, negative or quantitative statement whether labelled or not, has a row
+in link:05-claim-ledger.adoc[05-claim-ledger.adoc] naming its source, the state
+it was read at and the method that established it. The examined states are
+named in link:05-claim-ledger.adoc[05], section 1 (the latest, S4, is the
+working tree whose HEAD was `e5808dce0ab86c5d38035f6e6ad50a4fe041487a`, and the
+section states what that value rests on and which rows were read at it). A line number below was compared with the
+ledger row that cites the same code; where it and the row differed, one was
+corrected and the correction is named in link:05-claim-ledger.adoc[05], section
+5. Where a document cites a sub-range of what its row read, the row names that
+range (ledger section 6.3).
+
+No private forensic content is reproduced. The public record names the case.
+
+== A. What the Coordinator captures when an evidence command does not pass
+
+*Verified* (`src/workflow_coordinator/evidence.py:32`): the capture bound is one
+module constant, `UNTRUSTED_DIAGNOSTIC_CAPTURE_LIMIT_BYTES = 16_384`.
+
+*Verified* (`evidence.py:276-292`): `_diagnostic_tail` takes the *last* 16 KiB
+of a stream's bytes, base64-encodes them and reports whether anything was cut;
+`_untrusted_diagnostic_capture` does that for stdout and stderr and returns an
+`UntrustedDiagnosticCapture`.
+
+*Verified* (`evidence.py:309-321`, in `_observation`): the capture is attached
+to the Observation exactly when the status is not `pass` *and* at least one of
+the two streams was really captured. It is never attached to a `pass`, and
+never fabricated when no stream existed at all (a resolution or spawn error).
+This covers the clean non-zero exit, a timeout, a signal and a communication
+error, because each of those branches drains the pipes first
+(`ProductionEvidenceRunner.observe`, `evidence.py:664-731`). A timeout's
+capture exists only when the drain returned at least one stream: the last
+fallback of `_terminate_and_drain` closes the pipes without reading them and
+can return neither (`evidence.py:381-434`).
+
+*Verified* (`evidence.py:664-731`, `:988-1010`): the status
+vocabulary matters for who ever receives a capture. A clean non-zero exit is
+status `fail` (`:720-731`). A timeout (`:680-692`), a communication error
+(`:693-705`) and a signal (`:707-719`) are status `error`, with a capture attached when a stream
+was drained. `evidence_verdict` turns a `fail` into `required_evidence_failed`
+and an `error` or `not_run` into `required_evidence_error`; these are different
+facts and are routed differently (section G).
+
+* Note for link:../../../backlog/BUG-WFC-EVIDENCE-TIMEOUT-DIAGNOSTICS.adoc[BUG-WFC-EVIDENCE-TIMEOUT-DIAGNOSTICS]:
+  that record describes an older Runtime in which the timeout branch captured
+  nothing. At this base the timeout branch *does* drain and attach a tail
+  (`evidence.py:680-692`). The record's remaining question -- whether the
+  drained bytes identify what was running -- is untouched by this design.
+
+*Verified* (`evidence.py:720-731`): the trusted `summary` of a clean failure is
+exactly the string `exit <code>`. The other non-pass summaries are
+`timeout after <n>s`, `terminated by signal <n>`,
+`communication_error:<ExceptionClass>`, `spawn_error:<ExceptionClass>`,
+`resolution_error:<ExceptionClass>` and `supervisor setup failed`
+(`evidence.py:599,640,671,686,699,712`). This string, and not the tail, is what
+the next Hop sees today -- see section C.
+
+*Verified* (`evidence.py:765-808`, `observe_required_evidence`): the declared
+sequence is fail-fast. A command after the first non-`pass` is not executed and
+gets no Observation. *Therefore a completed attempt holds at most one non-pass
+Observation, and it is the last one.* This is the single most useful bound for
+this design: the hand-off never has to carry more than one command's tails.
+
+*Verified* (`evidence.py:95-105`, `snapshot_environment`, called with no
+argument at `src/workflow_coordinator/operator.py:2792`): an evidence command
+inherits a snapshot of the Coordinator process's entire `os.environ`, with only
+`PATH` defaulted. Nothing is filtered or redacted. The only check found over that
+environment is `refuse_work_area_references` (`evidence.py:251-269`; ledger row
+C07), which refuses a value naming the agent work area. The credential-selector
+refusals of `src/` apply to names that a declaration passes on, not to this
+snapshot (03, section 3.4; ledger enumeration E15). Consequence for section 3.4 of
+link:03-recommended-design.adoc[03]: whatever a failing command prints about
+its own environment can appear in the tail.
+
+== B. Where the capture is stored
+
+*Verified* (`src/workflow_coordinator/model.py:1400-1413`):
+`UntrustedDiagnosticCapture` carries four fields --
+`stdout_tail_base64`, `stdout_tail_truncated`, `stderr_tail_base64`,
+`stderr_tail_truncated`. Its docstring states the standing already decided:
+"Never trusted A2 evidence: not digested, not an identity/outcome fact, and not
+consulted by any reducer/routing decision. Present only to give a correction
+Hop a recoverable diagnostic signal it would otherwise have to re-run the
+command to obtain." The field hangs off `Observation`
+(`model.py:1443`).
+
+*Verified* (`src/workflow_coordinator/persistence.py:53-105`,
+`observation_to_data`): the capture is part of the persisted projection of an
+Observation, and `observation_from_data` (`persistence.py:108-205`) parses it
+back fail-closed. `src/workflow_coordinator/serialization.py` validates it on
+load: `_untrusted_diagnostic` (`:2424-2450`) checks the four fields, with each
+base64 string checked by `_base64_string` (`:2414-2421`), inside `_observation`
+(`:2513-2612`); the field is in the *optional* set (`serialization.py:2514`),
+so a record written before it existed still loads.
+
+*Verified* (`src/workflow_coordinator/hop_journal.py:1077-1141`,
+`record_evidence_command_observed`): the durable Hop journal stores
+`observation_to_data(observation)` whole, before the next command is spawned.
+*The journal therefore already holds the base64 tails of the failed command,
+durably, at the moment the next Hop is dispatched.* No new capture, no new
+write and no re-run is needed to show them.
+
+*Verified* (`operator.py:3128-3183`, `_legacy_execution_evidence`, appended at
+`:3989-4013`; `operator.py:3357-3389`): for a schema-2 Run -- every Commission
+the Front Door compiles (ledger row C64) -- the Run's `execution-evidence.json`
+also carries the whole `trusted_observations` list, together with the Hop's
+`base_head`, `end_head` and `actual_commits`, as *one row per Hop*. The row of
+a completed pending Hop replaces the earlier row of that Hop, so that file does
+not keep a re-run's earlier attempt; the Hop journal does. For a schema-3 Run
+the rows are `StagedQualificationAttempt` (`model.py:1668-1701`), built only
+when `run.schema_version == 3` (`vertical.py:799`); this design does not
+depend on them.
+
+*Verified* (searched under `tests/fixtures/` and `tests/unit/`): the recorded
+archive fixtures hold no tail. Every `untrusted_diagnostic` in
+`tests/fixtures/bp5/real_run/...` and `tests/fixtures/bp7/real_run/...` is
+`null` (four occurrences, in `execution-evidence.json` and `checkpoint.json` of
+each; all recorded observations there are `pass`, and a `pass` carries no
+capture), and so is the one in each of the two operator-summary literals
+embedded in `tests/unit/test_archive_equivalence.py`. That module names neither
+tail field as a code identifier. The only non-null capture under
+`tests/fixtures/` is the synthetic canary of
+`tests/fixtures/bp6/archive_builder.py:79-84`. A non-null capture is pinned by
+`tests/unit/test_a2_evidence_commands.py`, `tests/unit/test_serialization.py`,
+`tests/unit/test_persistence.py` and
+`tests/unit/test_evidence_process_lifecycle.py`. The consequence for this
+design: no recorded archive fixture carries a tail, so none can move.
+
+== C. What the next Hop is actually told
+
+This is the gap.
+
+*Verified* (`operator.py:2821-2868`, `_restart_stable_failed_gate_context`):
+before every dispatch (called at `operator.py:3579`) the Coordinator reads the
+*previous* Hop's last completed evidence attempt back from the durable journal.
+Its own docstring names the restriction: "projects it identically (D8: name,
+status and summary only, never the untrusted output tail)".
+
+*Verified* (`hop_journal.py:688-783`, `last_completed_evidence_observations`,
+projection at `:762-783`): the journal reader builds a
+`JournalEvidenceObservation` with exactly three strings -- `provider`, `status`,
+`summary`. Everything else in the stored observation, the capture included, is
+read past.
+
+*Verified* (`operator.py:3004-3008`, inside `_reconstructed_context`): each such
+observation becomes one context line of the form
+
+----
+trusted_evidence=<command name>|status=<status>|summary=<json-encoded summary>
+----
+
+so a failed `pytest` gate reaches the next Hop as, literally, a command name,
+the word `fail` and the string `exit 2`. Nothing names a test.
+
+*Verified* (`operator.py:3871-3908`): that reconstruction, the authorization
+facts (`operator.py:3029-3073`) and the optional convergence projection are the
+`ContextItem` tuple handed to prompt assembly, in that order; for the first Hop
+of a Run (`run.hop_used == 0`) the `initial_context_items` (the salvage block
+of a successor Run, when there is one) come before them
+(`operator.py:3904-3908`).
+
+*Verified* (`src/workflow_coordinator/prompt.py:216-340`, `assemble_prompt`):
+each `ContextItem` is appended to the prompt as a `[context]` block
+(`prompt.py:298-308`), after the `[task]` block. Limits:
+`COMPONENT_LIMIT_BYTES = 65_536`, `CONTEXT_LIMIT_BYTES = 196_608`
+(`prompt.py:24-27`). A non-required context item over the running total is
+*dropped* and recorded in `PromptPackage.omissions`; a `required=True` item
+raises instead (`prompt.py:300-304`; the omission record is `:305`).
+
+*Verified* (no consumer found in `src/`): nothing in the engine reads
+`PromptPackage.omissions`. A silently dropped context item leaves no durable
+trace. Only `required=True` fails closed.
+
+*Verified* (searched `persistence.py`, `serialization.py`, `hop_journal.py`,
+`vertical.py`): the assembled prompt text is never persisted. The
+`context` field of `StagedQualificationAttempt` is the review-context policy
+literal `"fresh"` (`vertical.py:838`), not the prompt. *Adding a context block
+therefore changes no stored record and no archive fixture.*
+
+== D. What a Hop can and cannot read
+
+*Verified* (`src/workflow_coordinator/execution_boundary.py:1688`): under
+`bubblewrap` the Run's checkout is bound read-only at its own path.
+`.git` is masked (`:1736-1740`), as a read-only tmpfs for a directory or the
+mask file for a worktree's `.git` file.
+
+*Verified* (`execution_boundary.py:1752-1754`, `operator.py:3612`,
+`operator.py:3678`): the invocation's *provider channel* directory
+(`<run root>/provider-channel/<invocation id>`) is bound into the view --
+read-only for the Claude adapter, writable only for `codex_cli`. The directory
+is created fresh per invocation and must not pre-exist; the comment at
+`operator.py:3599-3611` states the intent explicitly: "a Hop-N marker (or any Hop-N state) can never be
+read back by Hop N+1". The Claude adapter is given that directory as its
+`result_directory` (`operator.py:3728`) and already writes files into it,
+among them the structured-result schema and the closed settings
+(`src/workflow_coordinator/claude_adapter.py:715-716`, written at `:745` and
+`:764`; ledger row C115).
+
+*Verified* (`claude_adapter.py:594-629`, `_settings`): the Claude CLI's own command sandbox
+is configured with `blockReadsOutsideWorkingDirectories: true`, `denyRead:
+["~/"]` and `allowRead: [<repository>, <scratch>, *<declared resources>]`.
+*The provider channel is deliberately not in `allowRead`* --
+`claude_adapter.py:748-751` says so in as many words ("No allowRead entry for
+the channel"). The golden baseline pins this list
+(`tests/fixtures/launch_baseline/golden.json`, `adapters.claude_cli/*.settings`).
+So under the Claude adapter a file the Coordinator drops in the channel is
+reachable by the kernel view, and by these settings it lies outside the paths
+the provider's own sandbox is told to allow for an agent `Read` or `Bash` call.
+What the provider's sandbox then does with a read of it was read from the
+settings only and was not run here.
+
+*Verified* (`execution_boundary.py:884-891`, `execution_launcher.py:794`,
+`claude_adapter.py:683-691`): `readable_host_paths` is not a general-purpose
+read grant. The launcher builds it as the provider authentication path or as
+empty (`execution_launcher.py:794`), and the boundary insists on exactly one
+entry when a credential placement is requested (`execution_boundary.py:880-887`;
+without a placement the count is not tested there). It cannot be reused for a
+diagnostic file without changing that meaning.
+
+*Verified* (`execution_boundary.py:92`, `claude_adapter.py:697-735`,
+`src/workflow_coordinator/execution_launcher.py:1298`): the agent *work area*
+(external scratch) is bound at the fixed in-view destination `/tmp/s` and is
+both readable and writable for the agent -- it is the `scratch` entry of both
+`allowRead` and `allowWrite` in the generated settings
+(`claude_adapter.py:613-617`). It is created by the Coordinator's dispatch
+frame (`operator.py:331`, `_WorkAreaScope`) and removed when the provider call
+returns.
+
+*Verified* (`src/workflow_coordinator/git_read.py:122-128` and the module's
+confinement, the empty work tree `_VIEW_TMP` and `_ABSENT_INDEX` at `:165-168`
+and the fixed `_GIT_ENVIRONMENT` from `:172`): the Git read MCP capability answers only about
+*revisions* -- `HOP_BASE`, `RUN_BASELINE`, `tag:` -- from an empty work tree. It
+cannot serve an uncommitted file.
+
+*Verified* (`src/workflow_coordinator/retrieval.py:19-33`, `:129`): the
+retrieval capability serves "content ... only from Git objects of the Hop base"
+and "never reads a file of the checkout" (decision CS-MD-6). Also committed
+content only.
+
+*Verified* (`operator.py:3661`, `execution_configuration.git_read_active`,
+`retrieval_active` at `operator.py:3561`): both read capabilities are per-phase
+opt-in. The Git read sidecar is declared by the `git_read` key of the Consumer
+Config (`frontdoor/config.py:173`, `:446-449`); retrieval is active only for a
+phase that carries a `context_view` declaration, a Consumer Request key
+(`frontdoor/request.py:164`; `operator.py:3752`). The Commission in which this
+defect was observed (`wfc-qw1e1b-001`) declared neither: its `request.yaml` has
+no `context_view:` key, and the repository's `.wfc/config.yaml` has no
+`git_read` key; the same holds for `wfc-hed-001` and `wfc-hed-002`, and no
+`request.yaml` among the 313 under `.wfc/governance/` has a `context_view:`,
+`git_read:` or `retrieval:` key (ledger enumeration E9). *An "existing read
+route" is therefore not a route those Commissions had.* Whether a Consumer
+Config of another repository declares `git_read` is outside this checkout and
+was not examined.
+
+*Verified* (`src/workflow_coordinator/git_facts.py:676`, `:1697`): the worktree
+cleanliness observation runs `git status --porcelain=v1 --untracked-files=all`
+without `--ignored`, so a Git-ignored file does not make the worktree unclean;
+an *untracked, non-ignored* file does. The post-evidence check is at
+`src/workflow_coordinator/vertical.py:760` and
+`src/workflow_coordinator/slice4.py:597`.
+
+*Verified* (`vertical.py:348-379`, `_ignored_state_before_dispatch`): the D4
+ignored-state snapshot of the writable grants is taken *before* the provider
+runs, so anything the Coordinator put there earlier is baseline and cannot be
+refused.
+
+*Open question* -- in-checkout delivery under `bubblewrap`:
+link:../../../backlog/FRICTION-WFC-STAGED-INPUTS-INVISIBLE-UNDER-BUBBLEWRAP.adoc[FRICTION-WFC-STAGED-INPUTS-INVISIBLE-UNDER-BUBBLEWRAP]
+records that in one Run inputs staged into the checkout under `build/wfc/inputs/`
+were *absent from the Worker's filesystem* under `bubblewrap`, while the same
+pattern worked under `direct`. That record states the cause is not examined.
+*Hypothesis:* the staging went into a different working tree than the Run's own
+fresh `git worktree` (`src/workflow_coordinator/frontdoor/prepare_checkout.py:1-20`),
+in which ignored files do not exist. Not established. What would establish it:
+one live qualification Hop per mode and adapter that lists the staged directory,
+as that record itself recommends. Either way the empirical record is a reason
+*not* to build this design on an in-checkout ignored path.
+
+== E. What a human can see
+
+*Verified* (`src/workflow_coordinator/frontdoor/report.py:450-456`): `wfc
+report` prints per evidence item the command name, the status or error class and
+`exit <code>`. No tail.
+
+*Verified* (`src/workflow_coordinator/frontdoor/lifecycle.py:2300-2355`): the
+`wfc resume` recovery preview prints the recorded attempt's observed *statuses*.
+No tail. This corrects the note in the cold-storage reducer-architecture plan's
+decision table (`docs/cold_storage/backlog/0.1.0b3/evidence-recovery/reducer-plans/wfc-evidence-reducer-architecture-plan.md:1396`),
+which says the preview "shows it to the human"; at this base it does not.
+
+*Verified* (`frontdoor/lifecycle.py:1073-1090`, used at `:1126-1132`): the one
+place that renders a bounded tail of *this kind* is the prelaunch baseline
+probe's refusal message -- of the probe command's *live* output
+(`subprocess.run(..., capture_output=True)`, `:1110-1113`), not of a recorded
+Observation capture. It is the closest existing precedent for a rendering
+format:
+
+----
+stdout tail, untrusted (showing the last 16384 of 220114 bytes):
+<bytes decoded with errors="backslashreplace">
+----
+
+Its docstring records that it deliberately reuses the in-Hop limit rather than
+choosing a new one, and that nothing is written to disk.
+
+*Verified* (`src/workflow_coordinator/frontdoor/prepare_checkout.py:338-348`,
+`_untrusted_tail`): the same rendering exists a second time, for the
+checkout-preparation refusal, again of live output. So the shape is already in
+the product twice; whether each of the two sites was independently reviewed was
+not examined here.
+
+*Verified* (search `b64decode|backslashreplace|stdout_tail_base64|stderr_tail_base64`
+over `src/`, ledger enumeration E8): no code decodes a *recorded* capture for
+display. The only `b64decode` in `src/` is the validation at
+`serialization.py:2418`; the other hits in `evidence.py`, `model.py`,
+`persistence.py` and `serialization.py` store, copy or validate the base64
+string, and the only two `backslashreplace` decodes of a tail are the two
+refusal sites above.
+
+Consequence: today a *recorded* tail reaches a human only by decoding base64
+out of the Run's `execution-evidence.json` or hop journal by hand (the public
+record names decoded tails and the Run's hop journal as the sources of its
+forensic case, ledger row C119). A prelaunch refusal shows a tail, but of the
+probe's live output, not of a recorded capture.
+
+== F. The routes a failed gate takes, and what the repair Hop gets
+
+*Verified* (`src/workflow_coordinator/commissioning.py:161-225`,
+`_robust_v2_template`): in `robust@v2` the Worker phases `implement` and
+`correct` declare `evidence_failure_route: evidence_repair`, and that route is a
+self-loop (`goto` back to the same phase). The review phases declare
+`failed_evidence_route: correction` inside their `review` block
+(`:194`, `:217`).
+
+*Verified* (`src/workflow_coordinator/reducer.py:2267-2291`): on
+`required_evidence_failed` the reducer takes the review's
+`failed_evidence_route` for a gate review and the phase's
+`evidence_failure_route` for a review-less Worker phase; without an admissible
+route it stops for a human (`required_evidence_failed_without_route`).
+
+*Verified* (`reducer.py:2840-2842`): the Worker-side repair route is
+Coordinator-reserved -- excluded from the permitted routes the agent is shown
+and from the dispatched schema -- and a forged selection is preempted
+(`reducer.py:2166-2175`, `:2240-2266`).
+
+*Verified* (`reducer.py:146-149`,
+`COORDINATOR_MAX_EVIDENCE_ATTEMPTS_PER_HOP = 3`): the per-Hop evidence attempt
+allowance is three, and exhausting it ends in the unchanged mechanical stop
+rather than retrying until green.
+
+*Verified*, answering question 7 of the Commission directly: *the repair Hop
+does not receive the diagnostic.* It is the next Hop, so it receives exactly the
+projection of section C -- `trusted_evidence=<name>|status=fail|summary="exit
+2"` -- and nothing more. The restriction is deliberate and recorded: decision
+*D8* of the evidence-reducer architecture plan
+(`docs/cold_storage/backlog/0.1.0b3/evidence-recovery/reducer-plans/wfc-evidence-reducer-architecture-plan.md:1396`)
+reads "Project the bounded untrusted output tail into the repair prompt? ...
+S-3 projects name, status and summary only ... *still open*". This design
+package is the deferred answer to that open decision, scoped to the standalone
+defect and not to convergence architecture.
+
+*Verified* (`commissioning.py:153-156`, `:190-196`, `:213-218`;
+`reducer.py:2190-2200`; ledger enumeration E2a and E2c): Finding *disposition*
+authority -- the operations `resolve`, `residual`, `supersede` and `reopen` --
+exists only on a gate review phase (`finding_authority: ["resolve"]`); a Worker
+phase has `review: None` and no disposition operation. That is *not* the whole
+Finding surface of a review-less phase. Creating an *open* Finding needs no
+disposition authority (`_finding_operation(None, open)` is `None`,
+`reducer.py:945-953`), and the evidence-only citation of an existing open
+Finding is a delta any phase may author
+(`structured_result_schema.py:62-79`, `_proposed_states`). A review-less Hop is reduced with
+`FindingAuthority.AGENT` and its deltas are applied (`reducer.py:2198-2218`),
+before the failure-route branch at `:2267`. So a review-less Worker Hop *can*
+write two things to the Finding ledger: a new open Finding with its own
+`invariant` and `evidence_refs` (blocking too under result version 1, which a
+schema-2 Run uses for a Worker, `model.py:1354-1355`, `:1372-1373`; under
+versions 2 and 3 only a convergence evaluator may create an open blocking
+Finding, `reducer.py:1192-1196` and `:1416-1420`), and further `evidence_refs`
+on an existing open Finding (`reducer.py:1102-1118` for version 1, `:1319-1340`
+for version 2, `:1552-1560` for version 3). What it cannot do is dispose of one. The
+package states this from the source; it was *read, not executed* here, and the
+reducer's own unit tests create an open Finding with `FindingAuthority.AGENT`
+(`tests/unit/test_reducer.py:141-149`, `:168-178`).
+
+*Consequence for this design (a statement about the channel, not a change to
+it).* A red gate is a route: the three places in the reducer that read
+`required_evidence_failed` (`reducer.py:2241`, `:2267`, `:2300`) choose or
+refuse a route and write no Finding (ledger enumeration E2c). The Hop that receives
+the untrusted block, however, is a review-less Worker Hop, and for that Hop the
+Finding ledger is not closed: it could open a Finding, or cite text into
+`evidence_refs`, on the strength of what a tail says. What the design offers
+against that is the header's `finding_evidence=none` and `rule_2` (03, sections
+1.3 and 2.3) -- labels a model can ignore -- and the safety check of 04,
+section 8.3. It offers no mechanism, and this document does not claim one.
+
+*Verified* (`vertical.py:788-794`, `:889-894`; `reducer.py:115`, `:699-721`,
+`:724-743`, `:2558`; `frontdoor/lifecycle.py:239-250`, `:2113-2160`): a phase
+declaring `evidence_inconclusive: reconcile` whose evidence did not answer
+leaves the Hop *unreduced and pending* (`hop_completion_pending`), for a human
+to resume. The pending Hop is completed from its own recorded attempt
+(`src/workflow_coordinator/slice4.py:319`, `complete_accepted_hop`), so there is
+no successor hand-off in that path at all; the diagnostic question there is the
+human-facing one of section E.
+
+== G. Which Hop follows a gate that did not pass, per shipped program
+
+This section exists because the reach of any hand-off that is conditioned on
+the *immediate predecessor* depends entirely on which Hop the routes can place
+after a red one.
+
+*Verified* (`operator.py:2850`, `:3579`): the reader looks at one Hop only,
+`run.hops[-1]`, and is called before every dispatch. A Hop sees the last
+completed evidence attempt of its immediate predecessor and of no earlier Hop.
+
+*Verified* (`reducer.py:2267-2291`, in particular `:2290`): when
+`required_evidence_failed` is true the reducer *replaces* the route with the
+phase's declared failure route -- `review.failed_evidence_route` for a gate
+review, `evidence_failure_route` for a review-less Worker phase -- whatever
+route the Hop itself requested, and stops for a human
+(`required_evidence_failed_without_route`) when there is none. A red gate
+therefore never routes "forward" by the Hop's own choice.
+
+*Verified* (`commissioning.py:145-237`, the closed catalogue
+`_consumer_program_template`, `:301-324`, which admits exactly these three and
+refuses every other pair by name, `:317-320`):
+
+[cols="1,2,2,1", options="header"]
+|===
+| Program | Phase whose evidence can be red | A red gate (`fail`) routes to | Next Hop
+
+| `simple@v1` (`:228-237`)
+| `implement`: evidence `E`, no review, the one route `accept`
+| no route; `required_evidence_failed_without_route`, a stop for a human
+  (`reducer.py:2283-2288`; the profile is the closed terminal Worker shape,
+  `model.py:1291-1318`)
+| none -- the Run stops
+
+| `robust@v1` (`:145-158`)
+| `broad_review`, `focused_review` (gate reviews, `failed_evidence_route:
+  correction`, `:154`, `:156`). The Worker phases declare `evidence: []`.
+| `correction`, whose target is the Worker phase `correct`
+| Worker (`correct`)
+
+| `robust@v2` (`:161-225`), Worker phases
+| `implement`, `correct` (`evidence: E`, `evidence_failure_route:
+  evidence_repair`, `:178-179`, `:201-202`)
+| `evidence_repair`, a self-loop back into the same phase
+| Worker (same phase)
+
+| `robust@v2`, review phases
+| `broad_review`, `focused_review` (`failed_evidence_route: correction`,
+  `:194`, `:217`)
+| `correction`, whose target is `correct`
+| Worker (`correct`)
+|===
+
+*Verified consequence of the routes alone:* following a route, in all three
+shipped programs the Hop that follows a Hop whose last completed attempt is
+`fail` is a *Worker* Hop, or there is no Hop at all. A review Hop is reached by
+a route only from a Worker Hop that routed to it by its own choice -- which the
+reducer allows only when its gate was green (`robust@v2`) or empty
+(`robust@v1`) -- or, for `renew_broad_review`, from a review Hop whose own gate
+was, by the same replacement rule, green. The Worker-side routes are
+Coordinator-reserved (section F), so no Hop can request its way around this.
+*This is a statement about routes, not about which Hop is dispatched next*:
+two stops return the Run to `ready` at its *unchanged phase*, and the next
+dispatch is then the same phase again, with the red-gated Hop as
+`run.hops[-1]`.
+
+*Verified* (reducer source; both reducer outcomes were also reproduced by the
+reviewer on a fixture profile of the shipped shape, see
+link:hed1-broad-review.adoc[the broad review]): two same-phase re-dispatch
+paths.
+
+. *Path 1 -- a budget stop after a red gate, then `wfc extend-budget`.* The
+  failure route is a `goto` (`reducer.py:2267-2291`). A `goto` needs a further
+  Hop; when the budget is spent the Run stops `awaiting_human_budget` *before*
+  the route is applied (`reducer.py:2340-2354`), at its unchanged phase.
+  `extend_hop_budget` returns the Run "to `READY` at its unchanged phase"
+  (`reducer.py:2764-2780`); its state check names a frozen semantic stop as a
+  refusal (`reducer.py:2692-2721`) and, by its docstring, deliberately does
+  *not* refuse for an open blocking Finding. The extension
+  continues the same Run in place (`frontdoor/lifecycle.py:2645`, `:2772`,
+  `:2806`; `agent_skill/wfc/references/stops-and-evidence.md:131-134`). Under
+  `robust@v1` and `robust@v2` the stopping Hop can be a *review* Hop whose gate
+  was red, and the re-dispatched Hop is then the same review phase.
+. *Path 2 -- a recoverable durable-artifact stop at a red-gated review Hop,
+  then `wfc resume`.* A review Hop that does not satisfy its required durable
+  artifact gets a post-acceptance anomaly (`vertical.py:278-319`) joined into
+  `repository_anomaly` (`vertical.py:766-767`). Its evidence still runs and its
+  attempt is journaled: only an ignored-state anomaly withholds evidence
+  (`vertical.py:701-751`). The mechanical-error branch is taken before the
+  failure-route branch (`reducer.py:2108-2132`; the failure route is at
+  `:2267`); the eligibility test reads `policy_anomaly` and
+  `required_evidence_error`, not `required_evidence_failed`
+  (`reducer.py:526-550`). The Run stops `reconcile_required` with reason
+  `mechanical_recoverable`, at its unchanged phase, with no route
+  (`reducer.py:834-853`). `wfc resume` owns this class
+  (`frontdoor/lifecycle.py:1622-1643`, `:1937-1988`) and returns the Run to
+  `READY` at its unchanged phase (`reducer.py:2529-2555`). The class is *narrow*:
+  the Hop must not have asked for a human or scope change, and the Run must
+  carry *no open blocking Finding* before the Hop (`reducer.py:543-549`,
+  `:586-587`), so it occurs for a review Hop of a Run with no open blocking
+  Finding, for example the first review of a Run, and not for a renewed review
+  that still answers an open one. In the shipped programs only the review phases declare a
+  required artifact (`commissioning.py:154`, `:156`, `:187`, `:210`), so this
+  path is always a review Hop after a review Hop.
+
+*Hypothesis* (read, not executed): the next dispatch's reader takes
+`run.hops[-1]` unless it is an `uncertain_dispatch` charge
+(`operator.py:2850-2852`) and projects that Hop's highest-ordinal completed
+attempt whatever its status (`hop_journal.py:736-783`). Neither path was run end
+to end through the engine and the journal read. How often either path occurs is
+not measured. *Hypothesis*, by that reading: on both paths a re-dispatched
+review Hop already receives `trusted_evidence=<name>|status=fail|...` for its
+predecessor today. What is *Verified* (reducer source and the reviewer's
+reproduction) is the Run state the two stops leave: `ready`, at the review
+phase, with the red-gated review Hop last.
+
+*Consequence for this design* (the reach of a hand-off conditioned on the
+immediate predecessor's last attempt): under `robust@v1` and `robust@v2` such a
+hand-off reaches the Worker Hops after a red gate and, on paths 1 and 2 and
+subject to the hypothesis above, would also reach a *review* Hop that holds
+Finding disposition authority. A condition that excludes review Hops therefore
+changes the reach in the shipped programs, not only on hand-written profiles,
+and it is the review-less condition of 03, section 1.1, that provides it (02,
+question 5). `simple@v1` has no successor of a red gate: the Run stops
+(`reducer.py:2283-2288`).
+
+*Verified* (`serialization.py:1141-1150`, `:1151-1181`): the profile validator
+is looser than the shipped programs. A gate review's `failed_evidence_route`
+need only name a `goto` or `await_human` route -- its target may be any phase,
+a review phase included -- whereas a Worker phase's `evidence_failure_route`
+must target a review-less Worker phase with the same evidence tuple. A custom
+profile could therefore route a red review gate to another review phase; no
+shipped program does. In this checkout every `failed_evidence_route` under
+`.wfc/governance/` names `correction` and every `evidence_failure_route` names
+`evidence_repair` (a search for any other value over that directory finds
+none; ledger enumeration E5). The tree `governance/` is a second place that
+holds profiles, and it was *not* enumerated for targets: it uses the route name
+`correct` as well as `correction` for `failed_evidence_route` (for example
+`governance/self-development/standalone-development-profile.yaml:46`; ledger
+enumeration E5b), and whether every such route reaches a review-less Worker
+phase was not checked. The consumer compiler cannot produce a different shape
+(`commissioning.py:301-324`). *Hypothesis:* a hand-written profile outside this
+checkout could; none was found under `.wfc/governance/`, and `governance/` is
+unexamined.
+
+*Verified* (`reducer.py:2108-2125`, `:2267`): a status `error` (timeout,
+signal, communication error) is `required_evidence_error`, a controlling
+mechanical stop that is taken *before* the failure-route branch. It does not
+route to a successor Hop on its own. In `robust@v2`, which declares
+`evidence_inconclusive: reconcile`, a Hop whose evidence did not answer is left
+pending for `wfc resume` (`reducer.py:699-743`; section F). So the capture of
+an `error` Observation, though recorded, is in practice not handed to a
+successor in the shipped programs: "non-pass" in a trigger is, today, `fail`.
+*Open question:* what a successor Hop built after a human `wfc resume` of an
+`error` stop would read from the journal. The reader returns the highest-ordinal
+completed attempt of the last Hop (`hop_journal.py:711-714`) and does not look
+at the status, so a successor Hop would read whatever that attempt holds. Not
+traced here; establishing it needs one scripted resume against a fake provider.
+
+*Verified* (`reducer.py:146-149`, `vertical.py:793`, `slice4.py:615`): the
+extra attempts of the allowance of three are "explicitly resumed re-runs" of an
+attempt that did not answer, on the *same* Hop and so on the same `end_head`.
+Section 02 question 6 needs this when it asks which status pairs can occur on
+one `end_head`. What a re-run repeats is the *whole* declared sequence from its
+first command, as one new attempt (`hop_journal.py:1792-1796`,
+`slice4.py:575-579`). The planner does this for an attempt that has a
+completion record and is `inconclusive` and for one that has no completion
+record, whose outcome is unknown whatever it recorded
+(`hop_journal.py:1299-1316`, `:1792-1796`); it reuses, and does not re-run, an
+attempt that completed as `passed`, `failed` or `not_required`
+(`hop_journal.py:1765-1773`) and it refuses one that completed as
+`integrity_error` (`:1759-1764`). A command that passed in an attempt that did
+not answer (a passing prefix of an attempt cut short, or one whose later
+command returned `error`) therefore runs again in the next attempt on the same
+`end_head` and can fail there: `pass` then `fail`, for one command, within one
+Hop (ledger rows C54 and C116, enumeration E13). This section does not state
+which other pairs are impossible.
+
+*Verified* (`vertical.py:564`, `:577-668`, `:294-315`;
+`git_facts.py:1295`, `:1314-1315`, `:1325`, `:1402-1498`; ledger enumeration
+E11), answering which Hops can share an `end_head` with their
+predecessor: a Hop's `end_head` is the HEAD observed after it
+(`git_facts.py:1325`), and its `base_head` is `run.current_head`
+(`vertical.py:564`, `:622`, `:664`). The Coordinator moves HEAD by its trusted
+commit of an admissible CommitIntent (`vertical.py:577-655`). A Hop whose agent
+moved HEAD itself is observed as an anomaly, by reading: the observation
+without a delta runs with `max_commits=0`, so a commit above the base is
+`commit safety-cap breach` and a base that is no longer an ancestor is
+`divergent or rewritten ancestry` (`vertical.py:661-668`;
+`git_facts.py:1295`, `:1314-1315`), and `trusted_commit` refuses a HEAD that is
+not the base (`git_facts.py:1447`, `:1478`; ledger row C123, enumeration E11).
+When the Hop returns no CommitIntent, or one that is refused (a phase without
+the `edit` and `commit` actions, `:599-613`; a disposition that admits none,
+`:614`), or its trusted commit refuses before it has written the commit (the
+refusals of `git_facts.py:1402-1478` come before `git commit` at `:1479`, and
+`TrustedCommitError` then carries no delta, `vertical.py:640-642`), the delta is
+observed against the same base (`:661-668`) and the `end_head` is the
+`base_head` unless the agent moved HEAD itself. This is true of *every* phase
+kind: a Worker Hop that changes nothing, and a review Hop that returns no
+CommitIntent. A trusted commit that fails *after* the commit was written -- the
+post-commit check of `git_facts.py:1490-1498` raises `TrustedCommitError`
+carrying that delta, which `run_one_hop` keeps (`vertical.py:640-642`) -- has
+the new commit as its `end_head`, so it belongs with "the Hop commits". Whether
+the generic boundary failure of `vertical.py:654-655`, or a failing `git commit`
+(`git_facts.py:566-576`), can happen after HEAD has moved was not traced.
+For a review phase with a required durable artifact, a review Hop that returns
+no CommitIntent gets the anomaly `DURABLE_ARTIFACT_ANOMALY_NO_COMMIT_INTENT` (`vertical.py:294-315`),
+except when the Hop asked for a human, raised an escalation or reported a scope
+change (`:313-314`); the anomaly stops the Run (path 2 above), but the Hop's
+evidence has already run and is journaled on that unchanged `end_head`, unless
+an ignored-state anomaly withheld it (`vertical.py:701-751`). A Hop that does
+commit has a new `end_head`.
+
+== H. The gap in one table
+
+[cols="1,1,1", options="header"]
+|===
+| Fact | Where it exists | Who sees it
+
+| Which command failed
+| `Observation.command_name`
+| the next Hop, the human, every record
+
+| That it failed, and how
+| `Observation.status`, `summary`, `exit_code`
+| the next Hop, the human, every record
+
+| The bounded output tails
+| `Observation.untrusted_diagnostic`, durably in the hop journal and, for a
+  schema-2 Run, in the one row per Hop of `execution-evidence.json` (section B)
+| no shipped surface renders a recorded tail (section E); a human can decode the
+  base64 by hand
+
+| Whether the same command passed before on the same bytes
+| derivable from the hop journal's Observations (it keeps every attempt) and
+  each Hop's `end_head`; `execution-evidence.json` keeps one row per Hop for a
+  schema-2 Run, so it is not the source for attempts
+| no code derives it (ledger row C101)
+|===

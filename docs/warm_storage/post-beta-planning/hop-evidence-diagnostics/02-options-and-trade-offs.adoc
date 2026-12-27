@@ -1,0 +1,710 @@
+= Hop evidence diagnostics -- options and trade-offs
+
+Authority:: informative, unadopted. Options for a maintainer decision; none is
+a current contract and none is authorized for implementation.
+Depends on:: the verified mechanics in
+link:01-current-mechanics.adoc[01-current-mechanics.adoc]. A claim here that
+carries a line number of its own is sourced in its row of the claim ledger.
+Subject:: link:../../../backlog/BUG-WFC-FAILING-TEST-NOT-VISIBLE-TO-HOPS.adoc[BUG-WFC-FAILING-TEST-NOT-VISIBLE-TO-HOPS].
+
+The labels *Verified*, *Hypothesis* and *Open question* carry the meaning
+defined in link:01-current-mechanics.adoc[01], section "Legend and base". Every
+claim of this document that is absolute, negative, quantitative, labelled
+*Verified* or relied on by a recommendation has a row in
+link:05-claim-ledger.adoc[05-claim-ledger.adoc] naming its source, the state it
+was read at and the method.
+
+== Question 1 -- what is handed over
+
+=== Option 1A -- the failing identifiers only, parsed per tool
+
+The Coordinator parses the stdout tail for the command's own failure
+identifiers (for `pytest`, the `FAILED <node id>` lines) and projects only
+those.
+
+Advantages: the smallest payload; nothing but the names the correction Hop
+needs; no stray output to be mistaken for an instruction.
+
+Costs and risks:
+
+* It puts tool semantics into the Coordinator. *Verified* (ledger row C55): no
+  file under `src/workflow_coordinator` names `pytest` or `ruff` or a `make`
+  target, and the evidence outcome is derived from the statuses, not from the
+  output (`evidence.py:934-937`). A parser would be a new, permanent dependency
+  of the hand-off on a third party's output format (*judgement*).
+* The parse can be wrong and the Hop cannot tell. A `-q` summary, a `-v` run,
+  colour codes, a non-English locale, `pytest-xdist` prefixes and a test whose
+  *name* contains the word `FAILED` all change the answer. A silently empty
+  parse reproduces exactly today's defect while *looking* like an answer --
+  which is worse than today, because it suppresses the operator's suspicion.
+* It answers nothing for a command it has no parser for: a shell script, a
+  `make` recipe that aborts in a submake, any tool nobody has written a parser
+  for yet. Each such command would need a parser of its own, and a command
+  whose output carries no `FAILED <node id>`-style identifier gets nothing
+  from a parser written for `pytest`. (This Commission's own gates are two such
+  commands: `docs-render` prints the path of every file that failed to render
+  (`scripts/wfc_docs_render.py:53-55`) and `lint` is `ruff check .`
+  (`Makefile:22-23`); a parser written for one of them would not serve the
+  other, which is the *Hypothesis* of ledger row C106 about third-party
+  formats.)
+* Truncation interacts badly: if the tail cut the summary block, the parse
+  under-reports without saying so.
+
+=== Option 1B -- the bounded tail, verbatim, no parsing (recommended)
+
+The Coordinator decodes the already-captured bounded tails and projects them as
+text, delimited and labelled untrusted.
+
+Advantages:
+
+* *Verified:* no new capture, no new limit, no new record, no re-run -- the
+  bytes are already durable in the hop journal at dispatch time.
+* Tool-neutral by construction. It works for `pytest`, for `ruff`, for a
+  `make` recipe and for a command nobody has written yet.
+* It is honest about truncation, because `stdout_tail_truncated` is already a
+  recorded fact.
+* The rendering is already in this repository twice (the prelaunch probe
+  refusal and the checkout-preparation refusal, both of live command output),
+  so slice 1 reuses a shape rather than inventing one; whether each was
+  independently reviewed was not examined.
+* For `pytest` specifically it happens to answer the question, because the
+  `FAILED <node id>` lines sit in the *last* block of the output, which is
+  exactly what a tail keeps. *Hypothesis*, not a guarantee: a sufficiently
+  chatty teardown or a `-v` run can push them out of a 16 KiB window. The
+  design must say so rather than promise.
+
+Costs and risks:
+
+* The captured bytes of one failed command are up to 32 KiB (two streams of at
+  most 16 KiB), which is 16.7 per cent of `CONTEXT_LIMIT_BYTES` before any
+  rendering (ledger row C58). The rendered text can be larger than the captured
+  bytes, because neutralising a byte can expand it fourfold, so the capture
+  limit does not bound the prompt; the projection bound of
+  link:03-recommended-design.adoc[03], section 3.1, is what does. At most one
+  command, by the fail-fast rule.
+* It is raw untrusted text in the prompt: the prompt-injection surface that
+  question 3 exists for.
+* It can contain anything the command printed, credentials included. See
+  question 4.
+
+=== Option 1C -- both: identifiers extracted *and* the tail
+
+Advantages: redundancy -- a failed parse still leaves the tail.
+
+Costs: it ships both failure modes and both maintenance burdens, and it is
+strictly larger. It also invites the Hop to trust the extracted list more than
+the tail precisely because it looks curated, which is the opposite of the trust
+model.
+
+=== Option 1D -- generic extraction with a command-declared literal filter
+
+A generic last-K-lines projection (no tool knowledge), optionally extended by a
+per-command, Consumer-Request-declared literal line prefix (for example
+`FAILED `) whose matching lines are shown in addition to the tail.
+
+Advantages: tool knowledge moves to the consumer who already authored the
+command, where it belongs; the Coordinator stays generic; it degrades to 1B
+when nothing is declared.
+
+Costs: a new Consumer Request key is public surface, needs admission,
+validation, `wfc plan` rendering and its own tests, and it is a configuration
+change -- explicitly withheld from this Commission. *Judgement:* it is not
+needed for the observed failure mode if 1B works as hypothesised below.
+
+=== Recommendation for question 1
+
+*Option 1B*, with *1D* as a later, separately qualified slice if measurement
+shows the tail is too coarse. Rationale: 1B is intended to remove the observed
+failure mode (*Hypothesis* until slice 2 of
+link:04-implementation-slices.adoc[04] measures it) with no new semantics, no
+new trust surface beyond the text itself, and no dependency on any tool's
+output format; 1A buys a smaller payload with a
+permanent correctness risk that the consumer of the information cannot detect.
+Commands a parser was not written for decide it: the hand-off should still say
+something for them, and a tail carries whatever the command printed, whatever
+its format.
+
+== Question 2 -- how it reaches the Hop
+
+=== Option 2A -- inside the existing hand-off text (candidate direction 1)
+
+One additional `ContextItem` built in `operator._reconstructed_context`'s
+neighbourhood, rendered by `prompt.assemble_prompt` as a further `[context]`
+block.
+
+*Verified* properties that make this the cheap option:
+
+* The source is already read at dispatch: `_restart_stable_failed_gate_context`
+  reads the previous Hop's completed attempt from the durable journal, and the
+  journal already stores the capture. The *projection* of that reader reads
+  past it (01, section C; ledger rows C17 and C18).
+* The prompt text is not persisted anywhere, so no stored record, archive
+  fixture or golden file moves.
+* `bwrap` argument vectors, the generated provider settings and the composed
+  environments are untouched, so the launch golden baseline does not move.
+* It is restart-stable for free: the same journal read serves an uninterrupted
+  Run and one restarted between the failed Hop and its successor -- the
+  property `_restart_stable_failed_gate_context` exists to provide.
+* It needs no provider-sandbox change, no new mount, no new MCP tool and no
+  change to the digest-pinned operating contract or role resources.
+
+Costs:
+
+* The bytes are in the prompt, so they are in the model's context whether or
+  not the Hop wants them. There is no "ask for it" step, and no way for the Hop
+  to decline.
+* It consumes the bounded context budget, and a non-required context item over
+  the budget is dropped *silently* (`PromptPackage.omissions` has no consumer).
+  The design must therefore either make the item required (the dispatch is
+  refused, as an operator error with no recorded stop -- 03, section 3.1) or
+  keep it small enough that it is unlikely to be the item that overflows -- see
+  link:03-recommended-design.adoc[03].
+
+=== Option 2B -- a file under a path the Hop can already read
+
+The file variant of candidate direction 2. Four concrete places were checked:
+
+[cols="1,2,2", options="header"]
+|===
+| Place | Verdict | Why
+
+| The scope directory in the checkout
+| *Rejected*
+| It would be in the candidate diff and would need a commit, or it would be an
+  untracked non-ignored file, which fails the post-evidence worktree-clean
+  check.
+
+| A Git-ignored in-checkout path (`build/wfc/...`)
+| *Rejected*
+| In this checkout `build/` is already ignored (`.gitignore:5`), so no ignore
+  entry is needed here; whether another repository ignores such a path was not
+  examined (ledger row C117). It would put Coordinator state into the candidate
+  checkout, where an agent can edit or commit it by mistake (*judgement*); and
+  the one empirical report of this pattern under `bubblewrap` that this package
+  examined
+  (link:../../../backlog/FRICTION-WFC-STAGED-INPUTS-INVISIBLE-UNDER-BUBBLEWRAP.adoc[FRICTION-WFC-STAGED-INPUTS-INVISIBLE-UNDER-BUBBLEWRAP])
+  says it was *not visible*, with the cause unexamined. The choice rests on the
+  second and third reasons, not on the ignore entry.
+
+| The invocation's provider channel
+| *Possible, but not free*
+| Its path is built under the Run's state root and not under the checkout's own
+  path (`operator.py:3591`, `:3612`); it is created fresh per invocation, is
+  already bound into the view and is already written to by the Claude adapter
+  (01, section D). *Hypothesis*, that the state root is outside the repository
+  on every path that builds it (ledger row C26): then there is no diff, no
+  ignored-state and no cleanliness interaction. But *verified* (rows C27 and
+  C28): the settings the Claude adapter generates for the CLI's own sandbox do
+  not list it in `allowRead`, deliberately. Delivery there would need an
+  `allowRead` entry, which would widen the read set to every file kept in that
+  directory (the closed settings and the result schema among them) and would
+  move the launch golden baseline. The code comment that excludes it would have
+  to be revisited.
+
+| The agent work area (`/tmp/s`)
+| *Possible, worst provenance*
+| Already in both `allowRead` and `allowWrite`, so no sandbox or golden change
+  at all. But it is agent-*writable*: the Hop can rewrite the diagnostic and a
+  later reader cannot tell. It is also the area that an evidence environment
+  value may not name (`refuse_work_area_references`, `evidence.py:251-269`;
+  ledger row C07), and mixing a Coordinator-authored fact into the agent's own
+  scratch blurs a boundary the product draws elsewhere (*judgement*).
+|===
+
+Common cost of every file variant: the Hop must be *told the path*, which means
+an absolute host path in the prompt. For the channel and the work area that
+path contains the state root, and under a default installation the state root
+sits under the operator's home directory (ledger row C60). The repository
+policy for committed artifacts forbids absolute home-directory paths
+(`.wfc/governance/repository-policy.md:43`, row C118); the prompt is not a
+committed artifact, but a Hop that quotes the path into a review artifact makes
+it one. The work area at least has a fixed in-view destination (`/tmp/s`) and
+so can be named without a home path; the channel cannot.
+
+Common cost number two: a file the agent must choose to read is a file the
+agent may not read. The observed failure mode is a Worker that did not know
+what to look for. A pull mechanism re-introduces exactly that step.
+
+=== Option 2C -- an existing read route
+
+The MCP variant of candidate direction 2. *Rejected on verified grounds.* Both read capabilities answer about committed
+Git objects only -- the Git read sidecar serves revisions from an empty work
+tree, and retrieval serves "Git objects of the Hop base, never ... a file of
+the checkout". Neither can serve an uncommitted Coordinator file. Serving the
+diagnostic would require a *new tool* on one of them, that is a new public
+surface with its own qualification (*judgement*). And both capabilities are
+per-phase opt-in; the Commission in which the defect was observed declared
+neither (ledger row C31, enumeration E9), so the fix would not have applied to
+the case that motivated it.
+
+=== Option 2D -- show it to the human instead
+
+Extend `wfc report` (and/or the `wfc resume` preview) to render the recorded
+tail on request.
+
+This is *not* an alternative -- it does not help a Hop -- but it is a cheap,
+genuinely separable improvement. The public record names decoded tails and the
+Run's hop journal as the sources of the forensic case (ledger row C119); that a
+human had to decode them by hand is the package's reading of that record, not a
+statement the record makes.
+It also carries the full secrets question of a terminal rendering, so it is not
+free either.
+
+=== Recommendation for question 2
+
+*Option 2A*, the existing hand-off text. It needs no new mount, no sandbox
+widening, no new public surface and no change to a digest-pinned resource, and
+unlike every file or read-route variant it cannot be skipped by the Hop that
+needs it. (The work-area variant of 2B also needs no sandbox change, but its
+file is agent-writable, so it has no provenance, and it is a pull step.)
+*Option 2D* is recommended as an independent, optional slice.
+
+== Question 5 -- which Hops see it
+
+=== What the routes decide
+
+*Verified* (link:01-current-mechanics.adoc[01], section G): today's
+`trusted_evidence=` lines come from `run.hops[-1]` only, before every dispatch
+(`operator.py:2850`, `:3579`). A red (`fail`) gate never routes forward by the
+Hop's own choice: the reducer replaces the route with the phase's declared
+failure route (`reducer.py:2267-2291`). In `simple@v1` that is no route and a
+stop for a human; in `robust@v1` and `robust@v2` it is `correction` (target
+`correct`, a Worker phase) for a review gate and the self-loop
+`evidence_repair` for a `robust@v2` Worker gate (`commissioning.py:145-237`).
+*Therefore, by the routes, under every shipped program the Hop that follows a
+Hop whose last completed attempt is `fail` is a Worker Hop, or there is none.*
+That is a statement about routes. It is not a statement about which Hop is
+dispatched next: two stops return the Run to `ready` at its unchanged phase
+with the red-gated Hop last -- a budget stop followed by `wfc extend-budget`,
+and a recoverable durable-artifact stop at a review Hop followed by `wfc
+resume` (01, section G, paths 1 and 2, with locations). Under `robust@v1` and
+`robust@v2` both can leave a *review* Hop as the red-gated predecessor of a
+re-dispatch of the same review phase. By the reader's source
+(`operator.py:2850-2852`, `hop_journal.py:736-783`) that review Hop already
+receives `trusted_evidence=...|status=fail|...` today (*Hypothesis*: read, not
+executed), and a hand-off conditioned on the immediate predecessor alone would
+give it the untrusted block while it holds Finding disposition authority. A
+status `error`
+(timeout, signal) is a mechanical stop, not a route, and reaches no successor
+in the shipped programs (01, section G; the post-resume case is an *Open
+question* there).
+
+So the question is not "to whom can we deliver" but two separate ones: which
+Hops should the diagnostic be added for (5a), and should a review Hop learn
+that a gate was red *earlier* (5b)?
+
+=== 5a -- the trigger, and what it reaches
+
+[cols="1,1,2", options="header"]
+|===
+| Hop | Receives the block | Reason
+
+| The Worker repair Hop after a red Worker-side gate (`robust@v2`,
+  `evidence_repair`)
+| *Yes*
+| This is the observed failure mode: the Hop asked to correct a failure it
+  cannot name.
+
+| The Worker `correct` Hop after a red *review* gate (`failed_evidence_route`,
+  `robust@v1` and `robust@v2`)
+| *Yes*
+| Same situation, different route: the reason the route was taken was a red
+  gate, not a Finding.
+
+| A review Hop (`broad_review`, `focused_review`, a renewed broad review)
+  reached *by a route* under `simple@v1`, `robust@v1`, `robust@v2`
+| *No -- by the routes*
+| Its predecessor's last attempt is green or empty (01, section G), so no
+  trigger conditioned on the predecessor fires. See 5b for what the reviewer
+  has instead.
+
+| A review Hop *re-dispatched at its unchanged phase* after a red review gate
+  (a budget extension, or a resumed recoverable durable-artifact stop; 01,
+  section G, paths 1 and 2), `robust@v1` and `robust@v2`
+| *No under 5a-ii, yes under 5a-i* (*Hypothesis*: read, not executed)
+| Its predecessor's last attempt is `fail`, so a trigger conditioned on the
+  fact alone fires, and the Hop holds Finding disposition authority. A
+  condition that excludes review Hops excludes it; the review-less condition
+  (5a-ii) does, on every profile the validator admits. Today it already
+  receives the trusted `status=fail` line (*Hypothesis*, as above).
+
+| An ordinary forward Hop after a *green* gate
+| *No*
+| There is no capture at all for a `pass` (verified), so nothing is added. The
+  hand-off for a Run without a failure must stay byte-identical -- see
+  link:03-recommended-design.adoc[03].
+
+| The successor of a status `error` (timeout, signal, communication error)
+| *No successor in the shipped programs*
+| `required_evidence_error` is a mechanical stop taken before the failure route
+  (`reducer.py:2108-2125`). Its human-facing need is option 2D. *Open question*
+  (01, section G): what a Hop built after a human `wfc resume` would read.
+
+| A resumed pending Hop
+| *No change needed*
+| A pending Hop is completed from its own recorded attempt; there is no
+  successor hand-off. Its diagnostic need is the human one of option 2D.
+
+| The Hop dispatched after a Hop charged `uncertain_dispatch` (an interrupted
+  Hop, a correction Hop included)
+| *No -- and no `trusted_evidence=` line either*
+| The restart-stable reader returns nothing for such a predecessor without
+  consulting the journal at all (`operator.py:2851-2852`), because a Hop that
+  never reached acceptance owns no journal record. That gap is today's
+  behaviour, this design does not change it, and 03 section 5 records it as an
+  error case. Naming it here keeps the enumeration of Hop kinds complete.
+|===
+
+*Options for the trigger.*
+
+* *5a-i, the fact alone.* Condition on a non-pass Observation with a capture in
+  the immediate predecessor's last completed attempt; name no phase and no
+  role. One rule, derived from a trusted fact. In the shipped programs it
+  reaches the first two rows and, on the two re-dispatch paths, a review Hop
+  that holds Finding disposition authority (*Hypothesis*: read, not executed).
+  On a hand-written profile that routes a red review gate to another *review*
+  phase (the profile validator permits it, `serialization.py:1141-1150`) it
+  would deliver untrusted bytes to a Hop that holds Finding disposition
+  authority by route as well.
+* *5a-ii, the fact and the phase shape.* The same condition, and additionally
+  the dispatched phase is review-less and a Worker phase
+  (`profile.phases[phase_key].review is None` and `.role` is `worker`; the
+  profile entry is already read at dispatch for the role,
+  `operator.py:3487`). Identical to 5a-i for the two Worker rows; different
+  for a review Hop re-dispatched at its phase after a red review gate in
+  `robust@v1` and `robust@v2` (01, section G), and on the hand-written profile
+  above: no Hop with Finding disposition authority receives the block.
+  *Verified* why the review block, not the role, is the condition that carries
+  this: Finding disposition authority is read from `phase.review`
+  (`reducer.py:2190-2200`, `prompt.py:145`), "role names grant no authority"
+  (`model.py:178-182`), and the schema-2 validator does not couple the role to
+  the review block (`serialization.py:806-856`, `:1141-1181`), so a role-only
+  condition would still serve a `worker`-role phase that carries a gate
+  review. Cost: two attribute conditions on a profile entry the dispatch
+  already holds, and a synthetic-profile test over both shapes (a
+  reviewer-role review phase and a worker-role phase with a gate review) to
+  pin it. *Limits, stated:* the statement is about Finding *disposition*
+  authority (`resolve`, `residual`, `supersede`, `reopen`), not about names and
+  not about the whole Finding surface. A review-less phase is served whatever
+  its author called it, and the Hop it serves can still open a Finding and
+  cite `evidence_refs` on an open one (01, section F); what stands against
+  that is the label `finding_evidence=none` and `rule_2`, which bind a model
+  and no mechanism.
+
+*Recommendation: 5a-ii.* The tail's intended reader is a Hop that has been
+asked to correct something. The shipped routes do not place a review Hop
+after a red gate, but two same-phase re-dispatches do (01, section G), and a
+hand-written profile may route one there; the review-less condition turns "no
+Hop with Finding disposition authority receives untrusted bytes" into a
+property of the contract on every profile the validator admits and on those
+two paths, at the price of two conditions.
+The two options therefore differ in the shipped robust programs on those two
+paths, not only on custom profiles; the README says so.
+
+=== 5b -- should a review Hop learn that a gate was red earlier?
+
+The Commission asks this so that a reviewer can check that a correction
+addressed a red gate. The design above does *not* serve it, and this section
+says so rather than hide it.
+
+*What the reviewer has today.* *Verified* (ledger row C111): the
+reconstruction item of every Hop after the first carries the predecessor's
+agent-attributed summary and changed paths (`operator.py:2986-3003`) and, from
+the one reader, one `trusted_evidence=` line per Observation of the immediate
+predecessor's last completed attempt (`operator.py:3004-3008`). Which lines
+that gives a review Hop depends on how it was reached (01, section G):
+
+* reached *by a route* from a Worker Hop: in `robust@v2` the Worker gate was
+  green, so the lines read `status=pass`; in `robust@v1` the Worker phases
+  declare `evidence: []`, so there is *no* `trusted_evidence=` line at all;
+* reached by `renew_broad_review` from a review Hop: that Hop's own gate was
+  green, by the replacement rule, so the lines read `status=pass`;
+* *re-dispatched* at its unchanged phase on path 1 or 2: the predecessor is
+  the red-gated review Hop itself, and by the reader's source the line reads
+  `status=fail` (*Hypothesis*: read, not executed);
+* dispatched after an `uncertain_dispatch` predecessor: no line (see the table
+  of 5a).
+
+*Verified* in every case (E1, row C61): the reviewer also has its *own* gate,
+run by the Coordinator on the candidate it is reviewing (`evidence: E` on each
+of the four review phases of `robust@v1` and `robust@v2`,
+`commissioning.py:154`, `:156`, `:188`, `:211`). If the correction did not
+address the failure, the reviewer's own gate is red again, a red review gate
+routes to a Worker Hop (`failed_evidence_route`), and that Hop receives the
+block. What the reviewer cannot see, except on the two re-dispatch paths and
+there only for its immediate predecessor, is that a gate *was* red at an earlier
+Hop and has since gone green.
+
+[cols="1,2,2", options="header"]
+|===
+| Option | What it does | Cost and risk
+
+| *5b-i -- not served (recommended for slice 1)*
+| Nothing. The reviewer keeps what it has.
+| The residual gap is a failure that was retired by a green run, whether
+  because it was fixed or because it is load-dependent (the load-dependence
+  record). *Hypothesis:* the loss is small, because the reviewer's own gate is
+  the Coordinator-trusted check that the candidate is green now. Not measured.
+
+| *5b-ii -- a trusted-fact line, no tail*
+| A review Hop's hand-off gains one or more lines of Coordinator-derived
+  *facts* about earlier red gates in the Run (Hop id, command name, status,
+  summary), with no untrusted bytes.
+| Needs a read past `run.hops[-1]`: one journal read per earlier Hop in a
+  chosen window (for example, since the previous review Hop), each with its own
+  fail-closed cases (the reader raises when a Hop has no completed attempt,
+  `hop_journal.py:705-710`, `:734-738`; ledger row C120). A window rule must be chosen and justified. It changes the review
+  prompt of every Run that ever had a red gate (byte-identity then holds only
+  for Runs without one). Its value is a *Hypothesis*; it can also anchor a
+  reviewer on a failure that was already retired. It is a new, separately
+  qualifiable slice, not part of the defect.
+
+| *5b-iii -- the tail itself, to the review Hop*
+| 5b-ii with the untrusted bytes.
+| Delivers untrusted text of a failure that a later green attempt may have
+  retired into the Hop whose `evidence_refs` must stay clean, to answer a
+  question the reviewer's own gate already answers. *Not recommended.*
+|===
+
+*Recommendation: 5b-i for the defect, 5b-ii recorded as an optional follow-on
+(slice 6 of link:04-implementation-slices.adoc[04]), commissioned only if
+slice 2's measurement or the maintainer's judgement says reviewers accept
+corrections that did not address an earlier red gate.* The README's D-HED-5
+asks the maintainer to choose among these.
+
+== Question 6 -- candidate direction 3, the nondeterminism marker
+
+The proposal: record, per command, whether the same command passed on identical
+candidate bytes, and show that.
+
+*Verified* that the inputs already exist, in the Hop journal and not in
+`execution-evidence.json` (ledger rows C14 and C116): each Observation carries
+`command_name` and `argv_digest`; the Hop journal keeps the Observations of
+every attempt, each written before the next command starts
+(`hop_journal.py:1077-1141`); and each Hop records its `end_head` (the legacy
+row copies `hop.end_head`, `operator.py:3171-3172`). For a schema-2 Run
+`execution-evidence.json` has one row per Hop and the row of a completed pending
+Hop replaces the earlier one (01, section B). "Same command" is
+`(command_name, argv_digest)`; "identical candidate bytes" is the same
+`end_head`. No code derives this today (row C101).
+
+=== When can the marker fire at all?
+
+"Identical candidate bytes" means the same `end_head`: an attempt's evidence
+runs on the Hop's own `end_head`, after the Hop's commit, and the post-evidence
+check requires HEAD to be unchanged and the worktree clean
+(`model.py:1691-1692`, `vertical.py:756-761`). A Hop's `end_head` equals its
+`base_head` whenever it commits nothing, *whatever kind of phase it ran*: a
+Worker Hop with nothing to change and a review Hop that returns no CommitIntent
+alike (01, section G, the last *Verified* paragraph; ledger enumeration E11).
+So Observations of one command on one `end_head` come from two causes -- a
+re-run within one Hop, or a later Hop that committed nothing after an earlier
+Hop whose evidence ran on that `end_head` -- and the table sorts them by
+situation. The status pairs are what the code permits, not what was observed
+(*Verified* from the code named and the routes of 01, section G; enumeration
+E13 for the first row):
+
+[cols="2,2,2", options="header"]
+|===
+| Situation | Status pairs possible (a later `error` is possible in every row; only the first row lists it) | Source
+
+| Re-runs *within one Hop*: the allowance of three attempts is resumed re-runs
+  of an attempt that did not answer (`INCONCLUSIVE`) or has no completion
+  record, in the phases that declare `evidence_inconclusive: reconcile` -- all
+  four phases of `robust@v2` and no phase of `robust@v1` or `simple@v1`. A
+  re-run runs the *whole* declared sequence again from its first command.
+| For one command: `error` then `pass`, `fail` or `error`; and `pass` then
+  `pass`, `fail` or `error`, because a command that passed in an attempt that
+  did not answer (a passing prefix of a cut-short attempt, or of one whose
+  later command returned `error`) runs again. So `pass` then `fail` is possible
+  here. Not claimed: which other pairs are impossible; an attempt that
+  completed `failed` is reused and not re-run.
+| `reducer.py:146-149`, `vertical.py:783-794`, `slice4.py:549-584`,
+  `hop_journal.py:1765-1796`, `evidence.py:940-952`,
+  `commissioning.py:179`, `:189`, `:202`, `:212`,
+  `frontdoor/lifecycle.py:248-249`; ledger row C116, enumeration E13
+
+| A *Worker Hop that commits nothing*, after a Hop whose gate was *red* (the
+  repair self-loop, or `correct` after a red review gate)
+| `fail` then `fail`, or `fail` then `pass`
+| Routes of 01, section G. The base and end of a Hop that commits nothing are
+  equal.
+
+| A *Worker Hop that commits nothing*, after a Hop whose gate was *green* (for
+  example `correct` after a review that opened Findings with a green gate)
+| `pass` then `fail`, or `pass` then `pass`
+| Routes of 01, section G
+
+| A *review Hop that complies*: the review phases of `robust@v1` and
+  `robust@v2` declare a *required* durable artifact and instruct every review
+  Hop, "including a re-review with no new Finding", to update it and name it in
+  the CommitIntent
+| None on its predecessor's `end_head`: the Hop commits, so its `end_head`
+  differs
+| `commissioning.py:186-197`, `prompt.py:206-211`
+
+| A *review Hop that returns no CommitIntent* (the instruction ignored; or the
+  Hop asked for a human, escalated or reported a scope change, which also
+  return none)
+| It is not refused before its evidence runs. For a Hop that did not ask for a
+  human, escalate or report a scope change, the Coordinator accepts the result,
+  records the anomaly `DURABLE_ARTIFACT_ANOMALY_NO_COMMIT_INTENT`, *runs the gate
+  on the unchanged `end_head`*, journals it, and then stops the Run (01,
+  section G, path 2; after `wfc resume` the next dispatch is the same review
+  phase for the recoverable class only). A Hop that did ask for a human,
+  escalated or reported a scope change gets no anomaly (`vertical.py:313-314`),
+  and neither does a `blocked` or `failed` outcome (`:287-291`); its gate runs
+  all the same, unless an ignored-state anomaly withholds it
+  (`vertical.py:701-751`). Pairs are the earlier Hop's status then this Hop's: after a
+  `robust@v2` Worker Hop with a green gate on that `end_head`, `pass` then
+  `fail` or `pass` then `pass`.
+| `vertical.py:278-315`, `:577-668`, `:701-751`
+
+| A Worker Hop that *appends text to an artifact*, as the public record
+  describes for some correction Hops
+| None: the commit moves `end_head`.
+| `docs/backlog/BUG-WFC-FAILING-TEST-NOT-VISIBLE-TO-HOPS.adoc`, Observation
+|===
+
+So the marker as defined needs a Hop that committed nothing, or a re-run within
+one Hop. A compliant review Hop and an artifact-appending correction move
+`end_head` and give no pair on it. A `pass`-then-`fail` pair on one `end_head`
+can come from a re-run within one Hop, from a Worker Hop that changes nothing
+after a green-gated Hop, and from a review Hop that returns no CommitIntent
+after a green-gated Hop (by the anomaly path, or because it asked for a human);
+how often any of these happens is not measured. A review Hop that commits has
+a new `end_head`, so the marker does not apply to the normal review.
+
+*Would it have fired in the observed case?* *Open question*, not established
+by the public record. For the correction Hops that "changed nothing" the pair
+on one `end_head` is `fail`/`fail` unless a green attempt existed on that same
+`end_head`, which needs an earlier green-gated Hop on that `end_head` (not
+necessarily the immediate predecessor); `fail`/`fail` on identical bytes says
+"deterministic, or load-dependent" and does not name a
+flake. For the Hops that appended to a review artifact it would not have
+fired. The private case can settle this cheaply: group its recorded attempts by
+`end_head` and command and list the status set of each group. This should be
+done before slice 3 is commissioned, and slice 2's measurement should count the
+groups with more than one distinct status.
+
+=== Separable? Valuable alone? What would it cost?
+
+Is it separable? *Yes*, in the sense that it needs no change to what a tail
+contains, how it is rendered or who may read it.
+
+Is it valuable alone? *Hypothesis, and more limited than first stated.* The
+supposed value is to answer one expensive question -- "is there a defect to find
+at all?" -- for a Worker told "this command passed on these exact bytes at an
+earlier Hop and failed now", so that it stops looking for a defect it cannot
+find. By the table above that statement is true only for the
+`pass`-then-`fail` shape, which the table gives for a re-run within one Hop and
+for the Hops that commit nothing after a green-gated Hop. Alone it cannot say
+*what* failed, so it does not by itself remove the failure mode.
+
+What would it cost? *Verified:* `trusted_qualification_index_for_run` returns
+an empty index for every Run that is not schema 3 (`persistence.py:419-420`),
+and every Commission the Front Door compiles is schema 2 (`reducer.py:712`), so
+there is no ready index for the Runs in question (row C64). The inputs
+themselves exist (each Hop's `end_head`, and each Hop's observations in the
+journal, which keeps every attempt; see the start of this question), but the
+derivation is a *Run-wide read at every dispatch* where the hand-off today
+reads one Hop (row C44), with its own fail-closed cases and a restart-stability
+argument of its own. Plus the context lines, the
+wording tests and the owning manual section. Visible per-command facts would be
+the command name, the `argv_digest` equality, the shared `end_head`, and the
+two statuses with their Hop ids. *All four are trusted Coordinator facts* --
+this marker, unlike the tail, is not untrusted content and must not be labelled
+as if it were.
+
+A *looser identity* ("the same tree outside the review artifact", to catch the
+artifact-appending Hops) is not recommended: it is no longer "identical
+candidate bytes", and a gate that reads the artifact would pass or fail on a
+different tree for a reason that has nothing to do with nondeterminism. The one
+such gate this package shows is `docs-render`, which renders every `.adoc` file
+under its root, a review artifact included (`scripts/wfc_docs_render.py:30`;
+ledger row C121). Whether `lint` reads such a file is not claimed.
+
+Does it weaken a gate? *No, if and only if it is presented as information and
+never as a verdict.* Three rules are non-negotiable:
+
+. It must not change any route, any `required_evidence_failed` determination,
+  any attempt allowance or any verdict. The red gate stays red.
+. It must not be phrased as permission. "Passed earlier on the same bytes" is
+  not "you may ignore this", and the context block must say so in the same
+  breath, because a Worker under budget pressure will read a bare statement as
+  licence.
+. It must not suppress or replace the tail. A flake and a real, load-dependent
+  defect look identical in this marker; see
+  link:../../../backlog/BUG-WFC-LOAD-DEPENDENT-RETRIEVAL-SERVER-TEST.adoc[the
+  load-dependence record], whose subject is precisely a test that passes and
+  fails on identical bytes *for a real reason*.
+
+Recommendation: *separable, but not recommended for commissioning now; decide
+after data.* The package has not shown that the marker as defined would have
+fired in the observed case, its firing shapes are limited to Hops that commit
+nothing and to re-runs within one Hop (how common those are is not measured),
+and its cost is a Run-wide read at dispatch rather than a small derivation. Two cheap steps make
+the decision evidence-based: the operator's check of the private case (above),
+and one extra count in slice 2 (the number of Runs with two or more distinct
+statuses of one command on one `end_head`, split by the situations of the table).
+If those show the `pass`-then-`fail` shape is common, commission slice 3 after
+slice 1 with the three rules above pinned by tests; if not, drop it. Its real
+beneficiary may be the human operator rather than the Hop, which is an argument
+to pair it with option 2D, not for the Hop hand-off. It must never be mistaken
+for the fix of the defect.
+
+== Question 7 -- relation to the existing mechanisms
+
+[cols="1,2", options="header"]
+|===
+| Mechanism | Relation
+
+| The `robust@v2` repair Hop
+| *Verified: it does not receive the diagnostic today.* The reserved
+  `evidence_failure_route` self-loop routes a failed Worker-side gate back into
+  the same phase, and that Hop gets name, status and summary only. It is the
+  primary beneficiary. Nothing in this design changes the route, the
+  reservation, or the fact that the agent can neither see nor select it.
+
+| Decision D8 of the evidence-reducer architecture plan
+| This package is the deferred answer to it. D8 asked exactly this question and
+  recorded "still open"; the restriction in
+  `_restart_stable_failed_gate_context` is its current, deliberate answer "no".
+  Changing it is therefore a decision with a named predecessor, not a drift.
+
+| The inconclusive-evidence pending state and `wfc resume`
+| Untouched. A pending Hop has no successor hand-off; its preview shows
+  statuses, not tails. If the maintainer wants the tail there too, that is
+  option 2D's second half and a separate slice.
+
+| The per-Hop evidence attempt allowance (three)
+| Untouched. The diagnostic must not become a reason to grant a fourth attempt,
+  and must not be read as one.
+
+| The Finding mechanism
+| Untouched, and deliberately so. *Verified* (01, section F; ledger row C42 and
+  enumerations E2a and E2c): Finding *disposition* authority (`resolve`,
+  `residual`, `supersede`, `reopen`) exists only on gate review phases; a
+  Worker phase has none. That is not the whole Finding surface: a review-less
+  Worker Hop, which is the Hop that receives the block, can still create an
+  open Finding (a blocking one too under result version 1) and add
+  `evidence_refs` to an open one. The reducer reads a red gate only to choose
+  a route and writes no Finding for it. *Design position, not a product fact:*
+  an untrusted tail is no evidence for a Finding. The block must say this
+  explicitly (`finding_evidence=none`, `rule_2`), because an untrusted
+  diagnostic that reads like a bug report is exactly the thing a Hop would be
+  tempted to cite as a Finding's `evidence_refs` -- and for that Hop nothing
+  but the label stands in the way, which 04, section 8.3, measures.
+
+| The agent operating contract and the role resources
+| Must not change. *Verified:* all are digest-pinned
+  (`prompt.REVIEWED_SHA256`, `implementation_identity.RESOURCE_DIGESTS`) and a
+  digest mismatch is refused (`prompt.py:69`, `:245`;
+  `implementation_identity.py:74-80`), so a wording change there needs a new
+  pinned digest; that it also needs a contract version bump and a re-review is
+  this package's *judgement* of the repository's practice, not read from code
+  (ledger row C66). The trust labelling therefore belongs in
+  the Coordinator-derived context block, which is pinned by nothing but its own
+  tests. This is both the cheapest and the most honest place: the label travels
+  with the bytes it labels.
+|===

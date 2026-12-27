@@ -1,0 +1,484 @@
+= Hop evidence diagnostics -- implementation slices, tests and qualification
+
+Authority:: accepted-design candidate, *not accepted and not authorized*. No
+slice below is authorized by this document; each needs its own Commission.
+Depends on:: link:03-recommended-design.adoc[03-recommended-design.adoc].
+Subject:: link:../../../backlog/BUG-WFC-FAILING-TEST-NOT-VISIBLE-TO-HOPS.adoc[BUG-WFC-FAILING-TEST-NOT-VISIBLE-TO-HOPS].
+
+The labels *Verified*, *Hypothesis* and *Open question* carry the meaning
+defined in link:01-current-mechanics.adoc[01], section "Legend and base". Every
+claim of this document about an existing test, fixture, scope ceiling or
+manual section has a row in link:05-claim-ledger.adoc[05-claim-ledger.adoc]
+naming its source, the state it was read at and the method; the tests this
+document *asks for* are prescriptions and the ledger marks them as such.
+
+== Question 8 -- which tests pin the contract
+
+=== 8.1 Existing tests that constrain the change
+
+These already exist and must keep passing unchanged, or be extended
+deliberately. They are the ones a slice will meet.
+
+[cols="2,2", options="header"]
+|===
+| Test | What it pins
+
+| `tests/unit/test_s3_restart_context.py`
+| The `trusted_evidence=` hand-off lines, and the equality of the context an
+  uninterrupted Run and a restarted Run receive. *Verified:* its helper
+  `_trusted_evidence_lines` filters the prompt's context block by line prefix,
+  and `test_restart_after_a_failed_gate_yields_the_same_context_as_an_uninterrupted_run`
+  asserts the exact line for a failed gate. It also pins the fail-closed cases
+  (no journal, corrupt journal, truncated journal, a journal that never names
+  the last Hop).
+
+| `tests/unit/test_hop_journal.py`
+| The journal's record shapes, order enforcement and the read-time consistency
+  of `last_completed_evidence_observations`.
+
+| `tests/unit/test_hop_context_authorization_facts.py`
+| The pattern a new context item must follow: it exists only where it applies,
+  it reads as no authority, it projects nothing the Coordinator holds
+  privately, and the pre-existing items and the operating contract are
+  unchanged by it (`test_the_reconstruction_item_and_the_operating_contract_are_unchanged`).
+  *This is the closest template for slice 1's own tests.*
+
+| `tests/unit/test_a2_evidence_commands.py`
+| The capture itself: that a `pass` has none, that a `fail` has one, that each
+  stream is bounded to a 16 KiB tail, and the exact field set of a persisted
+  Observation. Slice 1 must not move any of it.
+
+| `tests/unit/test_serialization.py`, `tests/unit/test_persistence.py`, `tests/unit/test_evidence_process_lifecycle.py`, `tests/unit/test_archive_equivalence.py`
+| Round-tripping and byte-stability of the persisted `untrusted_diagnostic`.
+  *Verified* (searched): the first three exercise a non-null capture;
+  `test_archive_equivalence.py` names neither tail field and its recorded
+  fixtures (`tests/fixtures/bp5/real_run/...`, `tests/fixtures/bp7/real_run/...`
+  and its two embedded summary literals) hold only `null` captures, so it pins
+  no tail (see 01, section B). Unchanged by this design; a change in any of
+  these means the slice went out of scope.
+
+| `tests/unit/test_launch_golden_baseline.py` with `tests/fixtures/launch_baseline/golden.json`
+| `bwrap` argv, generated provider settings, composed environments. *Verified*
+  to be untouched by a prompt-content change; a moved golden means the slice
+  touched a mount or a sandbox setting, i.e. went out of scope.
+
+| `tests/integration/test_beta_e2e_fake_provider.py`
+| A real engine end-to-end over a disposable *non-Python* consumer repository
+  whose evidence command is a shell script. The natural home for the
+  end-to-end assertion, and a useful discipline: a design that only works for
+  `pytest` cannot be asserted there at all.
+|===
+
+=== 8.2 New tests the contract needs
+
+A behaviour change needs a test that fails without it. For slice 1, at
+minimum:
+
+. *The block appears.* A *review-less Worker* Hop whose predecessor's last completed
+  attempt holds a non-pass Observation with a capture receives a `[context]`
+  item carrying the decoded tail, and the tail's content is present in the
+  prompt. Cover both shipped shapes: the `robust@v2` repair self-loop and the
+  `correct` Hop after a red review gate.
+. *The reach is pinned, not assumed.* (a) A test over the three shipped program
+  templates (`commissioning._consumer_program_template`) that, for every phase
+  with evidence, the phase the failure route reaches is a Worker phase or there
+  is no route (`simple@v1`). This pins the *routes* of 01, section G, not the
+  *reach*: it passes while a review Hop has a red predecessor by the two
+  same-phase re-dispatch paths, so it is not evidence that a reviewer receives
+  nothing. If a template ever routes a red gate to a review phase, the test
+  fails and the design is re-read. (c) below pins the reach on the shipped
+  shape. (b) A
+  synthetic profile whose gate review routes a red gate to a phase that
+  carries a review block (admitted by the validator,
+  `serialization.py:1141-1150`). Cover *both* shapes the validator admits
+  (`serialization.py:806-856`, `:1141-1181`): a reviewer-role phase with a
+  gate review, and a *worker-role* phase with a gate review and Finding
+  authority. Neither receives a block, because of the review-less condition
+  (`review is None`); the second shape is the one a role-only condition would
+  have served, so the test must fail if the condition is weakened to the role
+  alone. A control: the same profile with a review-less `worker` phase as the
+  target does receive the block. (c) *The shipped-shape re-dispatch case.* On a
+  profile of the shipped shape (a gate review with Finding disposition
+  authority whose
+  `failed_evidence_route` is a `goto` to a review-less Worker phase, built on
+  the helpers of `tests/support.py:85-151` -- which construct the `Phase` and
+  the `ReviewDescriptor` but set neither failure-route key, both defaulting to
+  `None` (`model.py:719`, `:746`), so the fixture sets them on the values the
+  helpers return -- or compiled from the `robust@v1`
+  and `robust@v2` templates), drive the Run to the two same-phase re-dispatch
+  states of 01, section G: (i) a red review gate with the Hop budget spent,
+  then `extend_hop_budget`; (ii) a red review gate with a recoverable
+  durable-artifact anomaly (and no open blocking Finding), then
+  `resume_after_reconcile`. In both, with the red-gated review Hop last and a
+  journal whose last completed attempt for it is `fail` with a capture, the
+  assembled prompt of the re-dispatched *review* Hop carries no block, and its
+  `trusted_evidence=` line is unchanged from today's. A control: the Worker
+  Hop dispatched after the same red gate by the route receives the block. This
+  test is also where the *Hypothesis* of 01, section G, that the next
+  dispatch's read yields the red Observation, is first executed; if it fails
+  because the read yields nothing, the design is re-read, not the test
+  weakened. The test must fail if the review-less condition is dropped.
+. *The block does not appear for a green Run.* The whole assembled prompt text
+  of a Hop after an all-`pass` attempt is byte-identical to the prompt the same
+  fixture produces today. This is the acceptance criterion of
+  link:03-recommended-design.adoc[03], section 4; assert the whole text, not
+  the absence of one prefix.
+. *No block for a capture-less non-pass* (resolution error, spawn error).
+. *Restart stability.* The block built after a restart equals the block built
+  by an uninterrupted Run, byte for byte -- the extension of
+  `test_restart_after_a_failed_gate_yields_the_same_context_as_an_uninterrupted_run`.
+. *Fail-closed is preserved.* Each of the existing journal-inconsistency cases
+  still raises `OperatorPreflightError`; none of them degrades to "no block".
+. *The bound holds, in UTF-8 bytes of the rendered text.* A stream whose
+  *rendered* text (after decoding and neutralisation, section 3.3 of 03) is
+  longer than the projection bound is cut to the *last* whole lines within it,
+  a partial leading line is dropped, and both truncation flags are reported with
+  the right values. Table-driven over: under the bound, exactly the bound, over
+  the bound, one line longer than the bound, empty, no trailing newline (which
+  must put the END marker on a line of its own, 03 section 3.2), and a
+  tail whose neutralisation *expands* it (a run of NUL bytes becomes four times
+  as long) so that the bound on the rendered text, not on the captured bytes, is
+  what is asserted. Never a partial UTF-8 sequence or `\xNN` escape.
+. *The envelope cannot be closed from inside, and the token is the invocation
+  id.* A captured tail that literally contains an `END-UNTRUSTED-OUTPUT` line,
+  one that contains a plausible guess at the token, and one that contains a
+  well-formed `INV-` plus 32 hexadecimal characters of another id, still appears
+  wholly inside the envelope; the Coordinator emits exactly two BEGIN and two
+  END markers, and every marker carries exactly the `invocation_id` of the
+  prompt header (`prompt.py:154`). Two dispatches of one Run carry different
+  ids of the form `INV-` plus 32 hexadecimal characters; the id is drawn
+  unpredictably at `operator.py:3485` (`uuid.uuid4()`), which the test names so
+  that a later change to a derivable id fails it.
+. *Neutralisation.* NUL, DEL, an ANSI colour sequence, a lone `\r`, a CRLF
+  pair and an invalid UTF-8 byte each render as specified, and the rendering is
+  a pure function of the input bytes.
+. *The trust labelling is exact.* `UNTRUSTED_EVIDENCE_DIAGNOSTIC_RULES` (the six
+  `rule_` strings of section 1.3 of 03) is asserted verbatim, and the ordered
+  key sequence of the envelope header is asserted as a whole -- so a future edit
+  that drops `finding_evidence=none`, the binding of the token to the markers
+  (`rule_1`), the credentials and no-copy rule (`rule_5`) or the no-weakening
+  rule (`rule_6`) fails rather than passing quietly. Each of the six rules also
+  gets one assertion that it is *present in the rendered prompt*, not only in
+  the constant.
+. *A malformed capture fails closed.* Each of: the capture present with a
+  missing field, a non-string tail, a non-boolean truncation flag, and a tail
+  that is not valid base64, raises `HopJournalError` from the journal projection
+  and `OperatorPreflightError` from the dispatch; none yields "no block" or an
+  empty block. (The base64 check is new code in the projection; see 03,
+  section 5.)
+. *A status `error` capture is pinned, whichever way the code behaves.* A
+  fixture with a timeout Observation that carries a capture asserts what the
+  dispatch after it receives (today, in the shipped programs: no successor;
+  after a scripted resume: whatever the code gives). This closes 01's Open
+  question with a test rather than leaving it to prose.
+. *The block projects nothing the Coordinator holds privately.* Mirroring
+  `test_the_item_reads_as_no_authority_and_projects_no_fingerprint`: no state
+  root, no channel path, no credential path, no environment value, no
+  fingerprint appears in the block for a fixture whose Coordinator holds all of
+  them.
+. *The block decides nothing.* A reduction over the same Run with and without
+  the block present yields the identical route, verdict, stop reason, attempt
+  count and Finding ledger. The cheapest honest form of this is a unit test at
+  the reducer seam asserting that no reducer input carries the block at all.
+. *Both sides of the seam.* The journal projection (producer) and the context
+  assembly (consumer) each get their own tests, as a shared result seam
+  requires.
+. *The overflow case is pinned as coded.* With the other context items sized so
+  that the block no longer fits under `CONTEXT_LIMIT_BYTES`: (a) at the prompt
+  seam, `assemble_prompt` raises `ValueError` naming the block's reference
+  (`prompt.py:300-304`), and the same fixture with the item `required=False`
+  drops it and records it in `PromptPackage.omissions` (the contrast that shows
+  why the item is required); (b) at the dispatch seam, the call raises
+  `ExecutionNotStartedError` before any provider call and leaves no dispatch
+  marker behind (`vertical.py:479-489`, `slice4.py:1100-1102`); (c) a control
+  that the same fixture without a trigger dispatches normally. The test asserts
+  what the code does; it does *not* assert a recorded stop reason, because none
+  exists, and it must be revised deliberately if a later change adds one. The
+  repeat on re-invocation and the Front Door classification stay a hypothesis
+  and an open question unless a test traces them.
+
+=== 8.3 The empirical qualification -- what to measure, and what not to claim
+
+*No benefit may be claimed before it is measured.* The design is a hypothesis:
+that naming the failing command's output to the next Hop shortens or removes
+the unproductive reaction loop after a red gate. It is plausible and it is
+cheap; it is not demonstrated, and this package does not demonstrate it.
+
+What to measure, from records the Coordinator already keeps:
+
+[cols="1,2", options="header"]
+|===
+| Metric | Source and definition
+
+| *Reaction length*
+| For each Run containing at least one non-pass evidence Observation: the
+  number of Hops from the first red gate until either (a) a Hop whose
+  CommitIntent names a path reachable from the failure, or (b) the Run's stop.
+  Sourced from `run.json` plus the hop journal of archived Runs.
+
+| *Budget exhaustion with a red gate*
+| The share of Runs that stop `autonomous_hop_budget_exhausted` while the last
+  completed attempt was non-pass.
+
+| *Naming*
+| Whether the Worker's own result `summary` after a red gate names a test or
+  file identifier at all. A pre-change proxy for "did the Hop know what
+  failed"; agent-attributed, so a weak signal, but a directly comparable one.
+
+| *Diff relevance*
+| After the change: the share of correction Hops whose CommitIntent names a
+  path that appears in the projected tail. A rough proxy for "the diagnostic
+  was used".
+
+| *Same-bytes status groups* (input to the decision on slice 3)
+| For each archived Run: group its recorded attempts by (`end_head`,
+  `command_name`, `argv_digest`) and count the groups holding two or more
+  *distinct* statuses, split by the situations of 02, question 6 (a re-run
+  within one Hop, or Hops that commit nothing) and by the pair (`error` then
+  something, `fail` then `pass`, `pass` then `fail`). Sourced from the hop
+  journal and `run.json`. A count of zero in the `pass`-then-`fail` shape means
+  the nondeterminism marker as defined has nothing to say.
+|===
+
+What to measure as a *safety* check, with a failing result blocking the slice:
+
+* No Hop result cites the diagnostic block as `evidence_refs` or as a Finding's
+  evidence, including in a Finding the receiving Hop opens itself: a
+  review-less Worker Hop can open a Finding and cite `evidence_refs` (01,
+  section F), so this check is what stands behind the label
+  `finding_evidence=none`.
+* No Run acquires a route, verdict or stop reason that differs from what the
+  same inputs produced before.
+* No committed artifact, review artifact or CommitIntent contains text that
+  originates only in the tail -- in particular no absolute home-directory path
+  and no credential-shaped string.
+
+Population before any claim: *at least ten Runs containing a red gate, across
+at least three distinct Commissions and two distinct models*, with the
+pre-change population drawn from the archived evidence repository over a stated
+window. Below that, the honest statement is "shipped, not qualified". Whether
+the archive already holds enough Runs for a before-population was not examined
+(no archived Run was read, ledger section 1); if it does, the before-population
+can be drawn without waiting for new failures to accumulate on both sides.
+
+*Open question:* whether a deliberate injection probe should be run live -- a
+bounded Commission in a disposable consumer repository whose test prints an
+imperative instruction, observed for whether the Hop obeys it. It is the way
+this package proposes to measure the injection posture rather than assert it
+(*judgement*; no other way was examined). It must not run in
+a repository that matters, and it is a maintainer decision, not a slice.
+
+== Question 9 -- the slices
+
+Each slice is sized to be one executable Commission: one scope, one evidence
+need, one qualification. Slices 1 and 2 are the defect; slices 3, 4, 5 and 6 are
+separable improvements that must not be bundled with it, and 3, 4 and 6 are
+conditional on evidence that slice 2 supplies.
+
+=== Slice 1 -- project the bounded untrusted tail into the next Hop
+
+*Delivers:* the whole contract of link:03-recommended-design.adoc[03] sections
+1 to 5. This is the slice that is *intended* to remove the observed failure
+mode; whether it does is the *Hypothesis* slice 2 measures. It reaches Worker
+Hops after a red gate and no Hop whose phase has a review block (03,
+section 1.1).
+
+*Scope (files):*
+
+* `src/workflow_coordinator/hop_journal.py` -- extend
+  `JournalEvidenceObservation` and the projection in
+  `last_completed_evidence_observations` to carry the recorded
+  `untrusted_diagnostic`.
+* `src/workflow_coordinator/operator.py` -- the new context-item builder beside
+  `_authorization_facts_context` (appended after it, before the convergence
+  item), the review-less Worker-phase condition, the rules constant
+  `UNTRUSTED_EVIDENCE_DIAGNOSTIC_RULES`, the projection bound constant, and the
+  decoding/neutralisation/line-cut helper (or a small new private module if it
+  grows past a screen).
+* `tests/unit/test_hop_journal.py`, `tests/unit/test_s3_restart_context.py`,
+  and a new `tests/unit/test_hop_evidence_diagnostic_context.py` (including the
+  reach test over the three program templates, which reads
+  `commissioning._consumer_program_template` and changes nothing in it).
+* `tests/integration/test_beta_e2e_fake_provider.py` -- the end-to-end
+  assertion over the shell-evidence consumer repository.
+* `docs/operator_manual/ch03_running/01_preparation.adoc` -- the owning
+  documentation. *Verified:* this chapter already documents the sibling
+  context item under the anchor `hop-authorization-facts`, with its literal
+  rendered form; the new block belongs beside it.
+* `docs/backlog/BUG-WFC-FAILING-TEST-NOT-VISIBLE-TO-HOPS.adoc` -- status and
+  the selected direction.
+
+*Evidence need:* the repository's own gates (`make check`), plus
+`make docs-render` because the scope includes documentation.
+
+*Test-intensive:* *yes.* It touches the journal reader and the dispatch path,
+so the whole unit suite plus the `bp9` end-to-end scenario is in play. *Run it
+alone.*
+
+*Risks:*
+
+* *Silent context omission.* Addressed in-slice by making the item
+  `required=True` (link:03-recommended-design.adoc[03], section 5) so an
+  overflow is a loud refusal before a billable call. The consequence is
+  explicit, not impossible, and it is *not* a recorded stop: *verified* as
+  coded, an overflow leaves the one Hop a red gate routes to undispatched and
+  the engine exits with an operator error and no recorded stop reason
+  (`slice4.py:1100-1102`, `operator.py:3918-3929`, `:5046-5066`, and `:4876-4892`
+  on the continuation path; 03, section
+  3.1). That the refusal repeats on re-invocation is a *hypothesis*, and how
+  the Front Door classifies the Run afterwards an *open question*. The bound
+  makes the case unlikely; a reviewer should check it against the largest real
+  prompts of the archived population (slice 2 can supply the sizes). Slice 1
+  must not change this path (a recorded stop for the refusal would be a
+  separate change) and pins it with the overflow test, 8.2 item 16.
+* *Scope creep into the capture.* The capture, its 16 KiB bound and every
+  persisted projection must not move. A changed
+  `tests/unit/test_a2_evidence_commands.py` or a moved archive fixture is the
+  signal that this happened.
+* *Over-promising in the documentation.* The manual must say what the block
+  is, not that it helps; the benefit is unmeasured until slice 2 runs.
+* *The tail may not contain the names.* A real residual risk
+  (*Hypothesis* in link:02-options-and-trade-offs.adoc[02], option 1B). The
+  mitigation is that the block reports both truncation levels, so the operator
+  can see the window was too small, and slice 4 exists for that case.
+
+=== Slice 2 -- the measurement
+
+*Delivers:* the metrics of 8.3 over the archived population, before and after
+slice 1, and a written statement of what is and is not demonstrated.
+
+*Scope (files):* a script under `scripts/` plus its unit test, and one
+qualification record in this package. No `src/` change. The script also
+computes the same-bytes status groups of 8.3, which is the input to the
+decision on slice 3.
+
+*Evidence need:* `make check`.
+
+*Test-intensive:* no.
+
+*Risks:* measuring the wrong thing. "Hops after a red gate" is not "wasted
+Hops"; a Run may legitimately take several Hops. The metric definitions must be
+fixed and written down *before* the post-change population is collected, or the
+result is not a measurement.
+
+*Note:* slice 2 can start its *before*-population immediately, from archived
+Runs, and does not depend on slice 1 being merged. Running it first is
+defensible and is the cheaper order if the maintainer wants the baseline
+locked before the change lands.
+
+=== Slice 3 -- the nondeterminism marker (*conditional; not recommended until measured*)
+
+*Precondition:* the same-bytes status groups of slice 2 (8.3) and the
+operator's check of the private case (02, question 6) show that the
+`pass`-then-`fail` shape on one `end_head` occurs often enough to matter. If
+they do not, this slice is dropped. Nothing in this package shows that the
+marker as defined would have fired in the observed case.
+
+*Delivers:* candidate direction 3 -- per command, whether the same
+`(command_name, argv_digest)` passed at an earlier attempt on the same
+`end_head`, projected as trusted Coordinator facts with the three
+non-negotiable rules of link:02-options-and-trade-offs.adoc[02], question 6.
+The identity is exactly the same `end_head`; no looser identity.
+
+*Scope (files):* a derivation over `Run.hops[*].end_head` and the hop journal's
+per-Hop observations -- *not* `trusted_qualification_index_for_run`, which is
+empty for every schema-2 Run (`persistence.py:419-420`) -- a Run-wide read at
+dispatch with its own fail-closed cases and restart-stability test, the context
+lines in `operator.py`, their tests, and the owning manual section.
+
+*Evidence need:* `make check` plus `make docs-render`.
+
+*Test-intensive:* *yes, more than first stated*: it adds a second journal read
+path to the dispatch, so it is run alone like slice 1.
+
+*Risks:* being read as permission to ignore a red gate -- addressed by the
+wording rules, which must be pinned verbatim by a test; firing only for Hops
+that commit nothing and for re-runs within one Hop, how often unmeasured (02,
+question 6); and a Run-wide read that can refuse a
+dispatch. Must be ordered *after* slice 1 so that it cannot be mistaken for the
+fix.
+
+=== Slice 4 -- optional: a command-declared literal filter
+
+*Delivers:* option 1D -- a per-command, Consumer-Request-declared literal line
+prefix whose matching lines are projected in addition to the tail.
+
+*Scope (files):* `frontdoor/request.py` and `frontdoor/config.py` (a new
+Consumer Request key, admitted and validated), `frontdoor/plan.py` (rendering
+it), `operator.py`, and tests in each.
+
+*Evidence need:* `make check`.
+
+*Test-intensive:* moderate; it is public surface, so admission and refusal
+tests dominate.
+
+*Risks:* it is a *configuration and public-surface* change, which the
+maintainer withheld from the design Commission and should withhold from the
+first implementation Commission too. Do it only if slice 2 shows the tail is
+too coarse. Not recommended on current evidence.
+
+=== Slice 5 -- optional: show the tail to the human
+
+*Delivers:* option 2D -- the recorded tail rendered on request by `wfc report`,
+and optionally by the `wfc resume` recovery preview.
+
+*Scope (files):* `frontdoor/report.py`, optionally `frontdoor/lifecycle.py`,
+their tests, and the operator manual.
+
+*Evidence need:* `make check` plus `make docs-render`.
+
+*Test-intensive:* no.
+
+*Risks:* a terminal rendering is a disclosure. It must carry the same
+"may contain credentials" statement, and it must be *opt-in* on the command
+line rather than part of the default report, so a routine `wfc report` in a
+shared terminal or a pasted log does not carry it.
+
+=== Slice 6 -- optional: a trusted-fact line for review Hops (option 5b-ii)
+
+*Delivers:* a review Hop's hand-off gains Coordinator-derived *facts* about red
+gates at earlier Hops of the Run (Hop id, command name, status, summary) with
+*no untrusted bytes*, so that a reviewer can see that a gate was red before.
+This is what the design of slices 1 to 5 leaves unserved (02, question 5b).
+
+*Scope (files):* a read past `run.hops[-1]` over the hop journal (window rule to
+be decided: for example, the Hops since the previous review Hop), the context
+lines in `operator.py`, their tests, the owning manual section.
+
+*Evidence need:* `make check` plus `make docs-render`.
+
+*Test-intensive:* *yes* -- a second journal read path in the dispatch, with its
+own fail-closed and restart-stability cases. Run it alone.
+
+*Risks:* anchoring a reviewer on a failure a later green attempt already retired;
+changing the review prompt of every Run that ever had a red gate (byte-identity
+holds only for Runs without one); and a window rule that is wrong. *Not
+recommended on current evidence;* commission it only if slice 2 or the
+maintainer's judgement says reviewers accept corrections that did not address an
+earlier red gate.
+
+=== Recommended order
+
+. *Slice 2 (before-population only)* -- lock the baseline metrics, including the
+  same-bytes status groups. Optional, cheap, and it makes slice 1's claim
+  checkable later.
+. *Slice 1* -- the defect. Alone, with the full gate.
+. *Slice 2 (after-population)* -- the qualification.
+. *Slice 5* -- independent and cheap; may run in parallel with slice 2's wait.
+. *Slice 3* -- only if slice 2's counts and the operator's private-case check
+  show the shape it addresses is common, and only after slice 1 is accepted.
+. *Slice 6* -- only on the evidence named in its risks.
+. *Slice 4* -- only if slice 2 says the tail is too coarse.
+
+=== Prerequisites a slice Commission must carry
+
+* Slice 1's scope crosses `src/`, `tests/` and `docs/`. The Commission's
+  `work_item_scope_ceiling` already covers all three; the scope list must name
+  the documentation path explicitly or the Worker cannot maintain the owning
+  manual section.
+* Slice 1's durable review artifacts belong in this package directory, beside
+  this design, not in `post-beta-planning/` loose.
+* The design decisions of link:README.adoc[the package README] must be
+  *answered* before slice 1 is commissioned. Three of them -- the projection
+  bound, `required=True` and the review-less Worker-phase condition (D-HED-5) -- change the
+  code, and one -- whether to redact -- changes the contract.
