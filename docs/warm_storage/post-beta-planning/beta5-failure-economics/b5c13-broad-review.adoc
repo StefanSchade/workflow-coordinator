@@ -8,7 +8,8 @@ Updated::   2026-12-27
 Owns::      The Worker hand-off of `WI-B5C13-001` (Run
 `RUN-e1596cdcae27482ea13cc3c5a60da947`), Hop `H001` (invocation
 `INV-278fb9a6873e488da8cd13207595035d`, base `e093c34e`) and the re-entry Hop
-`H002` (base `64e96aba`; see the last section).
+`H002` (base `64e96aba`; see the section on H002) and the correction Hop `H003`
+(base `f3056d62`; see the last section).
 
 Baseline:: Sections "B5-C1" and "B5-C3" of
 link:03-beta5-candidates.adoc[document 03] (problem, "The smallest change",
@@ -218,3 +219,56 @@ reproduce one. Whether the same exit status occurs on the base commit was not
 compared, because no Git access is available here. Recommendation: read the
 Coordinator's `test` output for the first failing node before attributing the
 status to this change.
+
+== Hop H003 (correction after the Coordinator's `test` evidence reported exit 2)
+
+Trigger:: The same evidence as for H002: `lint` pass, `format-check` pass,
+`test` fail with "exit 2" and no output.
+Cause found (agent-side, exploratory):: A source-order test outside this scope,
+`tests/unit/test_execution_expectation_launch.py::test_a13_the_expectation_is_read_in_authorize_only`,
+fails at the H001 and H002 state of `lifecycle.py` with `assert 3176 < 1751`.
+It takes `inspect.getsource(L._authorize)` and requires the first occurrence of
+`render_mcp_service_lines` to precede `_execution_expectation_gate`, which must
+precede the first occurrence of `context_view_report`. The comment the B5-C1 edit
+added to `_authorize` (placed before the MCP service lines) named
+`context_view_report`, so the first occurrence of that token moved ahead of the
+two others. The executable order of the calls was not changed; the test reads
+source text. An exit status of 2 is what `make test` reports for any failing
+pytest recipe (Make's own status for a failed recipe); the Coordinator's command
+line is not visible here, so this is a likely reading, not a verified one.
+Correction:: One comment in `_authorize` now reads "as the read-view report is
+computed further below" instead of naming `context_view_report`. No logic, no
+test and no assertion was changed; the pin was not edited and still holds as
+written. After the edit, with the sibling scratch interpreter (exploratory,
+not Coordinator evidence): `test_execution_expectation_launch.py`,
+`test_effective_read_view_rendering.py`, `test_context_view_lifecycle.py`,
+`test_report.py` and `test_report_status_coverage.py` pass, and `ruff check` on
+`lifecycle.py` and `report.py` passes.
+Correction to the record above:: The sections on H001 and H002 list
+`test_execution_expectation_launch.py` among the modules that passed and say the
+pre-scan found no changing assertion. For the end state of those Hops that was
+wrong: the pin above reads the source of `_authorize` by token position, and the
+pre-scan had read it as "source order of three calls" without checking that a
+comment could move a token. The pre-scan list should have included
+`inspect.getsource(L._authorize)` readers; the only two are that test and
+`test_effective_read_view_rendering.py::test_the_run_authorization_announces_the_same_renderer`
+(a substring check that still holds).
+Wider run (agent-side):: `tests/unit` and `tests/integration` were run without
+a failure cap. The failures group into sandbox limits that exist independently of
+this change: no usable `bwrap` and MCP sidecar processes (boundary, retrieval,
+git-read, context-view dispatch modules), `git rev-parse HEAD` and
+`git archive HEAD` returning 128 (this directory's `.git` is not reachable),
+`/tmp`-rooted pytest base directories overlapping boundary grants
+(`test_api_access.py`, `test_artifact_directory_preparation.py`), and the missing
+`wfc` console script (the five `test_lifecycle_controller.py` tests named above).
+Apart from the pin fixed here, no failing test read in that run involves the
+ritual transcript or the report text. The five console-script tests drive the
+whole lifecycle; they assert classification, confirmation count and journal
+state, not announced text, and could not be run here.
+What remains unverified:: Whether the Coordinator's `test` command passes now;
+that is for the Coordinator's evidence. A different failing node in the
+Coordinator's environment (for example one of the five console-script tests or
+a `bwrap`-dependent one) cannot be excluded from this sandbox.
+Uncertainty and recommendation:: If `test` still fails, read the first failing
+node in the Coordinator's output before another correction Hop. No Finding is
+proposed; the correction is reported through this record and the result fields.

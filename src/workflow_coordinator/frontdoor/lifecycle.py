@@ -769,8 +769,8 @@ def _authorize(inputs: RunInputs, checkout_dir: Path, journal: Journal) -> tuple
         inputs.announce(line)
     # B5-C1: how each entry of the initial phase's writable scope will be
     # granted (the phase `_refuse_unconstructible_initial_boundary` judges),
-    # computed here with one call as `context_view_report` is below; shown
-    # only -- the refusal, if any, still lands at pre-launch.
+    # computed here with one call, as the read-view report is computed further
+    # below; shown only -- the refusal, if any, still lands at pre-launch.
     for line in _initial_phase_scope_lines(
         boundary_scope_report(inputs.repository, compiled, envelope.configuration.boundary),
     ):
