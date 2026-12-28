@@ -1,0 +1,344 @@
+= Hop evidence diagnostics -- baseline metric definitions (slice 2)
+
+Authority:: informative. These are the definitions the baseline measurement
+script computes; they grant no execution authority and authorize no
+implementation of slice 1.
+Owns:: the definitions of the three baseline metrics of
+link:04-implementation-slices.adoc[04], section 8.3, that slice 2 computes, how
+a Run is excluded from each, and what each does not show.
+Depends on:: link:04-implementation-slices.adoc[04] (sections 8.3 and "Slice 2"),
+link:06-maintainer-decisions.adoc[06] (the baseline measurement is released),
+link:02-options-and-trade-offs.adoc[02], question 6.
+Implemented by:: `scripts/wfc_hed_baseline.py`, tested by
+`tests/unit/test_wfc_hed_baseline.py`.
+
+== Why this document comes first
+
+04 says the metric definitions "must be fixed and written down *before* the
+post-change population is collected, or the result is not a measurement". This
+document was written before the script and before any archived Run was read by
+the Commission that produced it. The script follows it; where the two differ the
+script is the defect.
+
+*A definition changed after the script has first been run on the real archive is
+a new baseline, not an edit.* The earlier numbers are then recomputed under the
+new definition and both sets are kept, with the reason for the change. The
+after-population is computed with the definitions as they stand on the day the
+before-population is recorded.
+
+*No benefit is claimed here and none follows from these numbers.* They describe
+the archived population before slice 1. A benefit would be a comparison with an
+after-population, measured with the same definitions, and 04 section 8.3 states
+the population that comparison needs.
+
+== Scope: what is measured and what is not
+
+[cols="1,3", options="header"]
+|===
+| Metric of 04 section 8.3 | Standing in this document
+
+| Reaction length | Defined (M1).
+| Budget exhaustion with a red gate | Defined (M2).
+| Same-bytes status groups | Defined (M3).
+| Naming | *Out of scope.* It reads the Worker's own result `summary`, which is
+  agent-attributed free text. Computing it means reading Run text, which the
+  script must never print and which an aggregate-only report has no safe way to
+  classify. It stays a manual or separately commissioned reading.
+| Diff relevance | *Out of scope.* 04 defines it as an after-change metric: the
+  share of correction Hops whose CommitIntent names a path that appears in the
+  projected tail. There is no projected tail before slice 1, so there is nothing
+  to compare against in a before-population.
+|===
+
+The safety checks of 04 section 8.3 (no Hop result cites the diagnostic block,
+no changed route, no leaked text) are likewise not baseline metrics and are not
+computed.
+
+== What the script reads
+
+The script is given one archive root. It reads, for each Run, only the files
+below, in the layouts that `src/workflow_coordinator` reads and writes today.
+
+[cols="2,3", options="header"]
+|===
+| File (beside each other in one `checkouts/<name>/` directory) | Fields used
+
+| `run.json`, parsed with `serialization.run_from_json`
+| `run_id`, `work_item_id`, `status`, `stop_reason`, and per Hop in `hops`:
+  `hop_id`, `sequence`, `end_head`, `actual_commits`.
+
+| `hop-journal.jsonl`, read with `hop_journal.read_hop_journal` and projected
+  with `hop_journal.hop_journal_facts`
+| Per Hop, per evidence attempt: the `evidence_attempt_started` record's
+  `attempt` and `head`; the `evidence_command_observed` records' `ordinal`,
+  `command_name` and `observation.status`, `observation.argv_digest`; whether an
+  `evidence_attempt_completed` record exists for the attempt.
+
+| `execution-evidence.json`
+| Per attempt row: `hop_id` and `model`. Used for grouping only.
+|===
+
+Nothing else is read. In particular the script never reads or reports
+`untrusted_diagnostic` (the output tail), `summary`, `evidence_refs`, a
+CommitIntent's paths, `persona`, `command` or any path of a consumer
+repository, and none of these appears in its output. A Run is the unit: one
+directory that is a direct child of a directory named `checkouts` and holds a
+`run.json` or a `hop-journal.jsonl`.
+
+== Common definitions
+
+Evidence attempt:: one `evidence_attempt_started` record of the Hop journal with
+the `evidence_command_observed` records of the same Hop and attempt number. It
+is *completed* when an `evidence_attempt_completed` record names it.
+Non-pass observation:: an `evidence_command_observed` record whose
+`observation.status` is anything other than `pass` (so `fail`, `error`,
+`not_run` and any status this definition does not know).
+Red attempt:: an attempt holding at least one non-pass observation. An attempt
+that is only a passing prefix of a longer planned sequence holds none and is not
+red, although the Coordinator classes it as inconclusive.
+Red gate (of a Hop):: the Hop's *last completed* attempt (the completed attempt
+with the highest ordinal, as `last_completed_evidence_observations` selects it)
+is red. A Hop whose earlier attempt was red and whose last completed attempt is
+green has no red gate.
+Red-gate Run:: a Run with at least one Hop that has a red gate.
+Non-pass-observation Run:: a Run with at least one non-pass observation in *any*
+recorded attempt, completed or not. Every red-gate Run is one; the converse does
+not hold (a red attempt later superseded by a green one within the same Hop).
+Commission:: the Run's `work_item_id`.
+Model:: a `model` value of any attempt row of the Run's `execution-evidence.json`.
+A Run may name several models (a Worker and a reviewer usually do); it is then
+counted under each of them. Per-model groups therefore *overlap*, and their
+counts do not sum to the Run count. A Run with no usable model (the file is
+absent, does not parse, or names no model) is counted in the population section
+by that reason and contributes to no model group and to no model count; it is
+never made unreadable by it.
+Opaque index:: Commissions and models are reported only as `c0`, `c1`, ... and
+`m0`, `m1`, ..., numbered by the sort order of their values among the measured
+Runs of one report. The index is stable inside one report and may differ between
+reports over different populations. The names are never written.
+
+== Run classification and exclusion
+
+Each candidate directory is counted in exactly one class. Nothing is skipped
+without a count.
+
+[cols="2,3", options="header"]
+|===
+| Class | Meaning
+
+| `measured` | `run.json` parsed, the journal parsed and agrees with it. Enters
+  every metric below.
+| `no_hop_journal` | `run.json` parsed and `hop-journal.jsonl` is absent (a Run
+  from before the journal, or one that never accepted a Hop). Counted as read,
+  excluded from every metric, because every metric needs evidence attempts.
+| `duplicate_run_id` | Another candidate holds the same `run_id`. The candidate
+  with the most used Hops (then the most journal records, then the later
+  relative path) is kept; the others are excluded.
+| unreadable: `run_json_missing` | The directory holds a journal but no `run.json`.
+| unreadable: `run_json_unparsable` | `run.json` does not parse or does not
+  validate under `run_from_json`.
+| unreadable: `hop_journal_unparsable` | The journal is corrupt, or a record has
+  an unknown kind, schema version or identity shape (`read_hop_journal` refuses).
+| unreadable: `hop_journal_inconsistent` | The records of a Hop are not one
+  coherent Hop (`hop_journal_facts` refuses), a record names another Run, an
+  observation lacks `status`, `command_name` or `argv_digest`, or the Hop's
+  identity disagrees with `run.json`.
+| unreadable: `journal_hop_not_in_run_json` | The journal names a Hop that
+  `run.json` does not hold (an interrupted, unreduced Hop). The order of Hops
+  cannot then be trusted.
+| unreadable: `unsafe_path` | A file the script would read is a symbolic link, is
+  not a regular file, or resolves outside the archive root. It is not opened.
+|===
+
+An *unreadable* Run is counted with its reason and enters no metric, and the
+report states the unreadable total beside the population, so a metric over a
+shrinking population is visible.
+
+Metric-specific exclusions are listed under each metric. A Run that is outside a
+metric's population by definition (for example a Run without a red gate has no
+reaction length) is *not applicable*, which is not an exclusion and is not
+counted as one.
+
+== M1 -- Reaction length
+
+Source:: `run.json` (`hops[*].sequence`, `hops[*].actual_commits`) and the Hop
+journal (red gate).
+Unit:: Hops, an integer count per Run.
+Population:: red-gate Runs among `measured` Runs.
+
+Definition:: Let `k` be the red-gate Hop with the lowest sequence (the *first red
+gate*). Let `m` be the Hop with the lowest sequence above `k` whose `run.json`
+record has a non-empty `actual_commits` (it made a commit).
+
+* If `m` exists, the Run is *closed by commit* and the reaction length is the
+  number of Hops of the Run with a sequence above `k` and not above `m`.
+  Reaction length 1 means the very next Hop made a commit.
+* If no such `m` exists, the Run is *closed by stop* and the reaction length is
+  the number of Hops with a sequence above `k` (0 when the red gate was the
+  Run's last Hop).
+
+The report gives, per closure: the number of Runs, the sum, the minimum, the
+median (the lower middle value for an even count), the maximum, and a histogram
+of lengths.
+
+Relation to 04:: 04 closes a reaction at "a Hop whose CommitIntent names a path
+reachable from the failure". "Reachable from the failure" needs the failing
+output or the consumer's path layout, neither of which an aggregate-only report
+may read. This definition uses the weaker, observable event *the Hop made a
+commit*. It can only close a reaction *earlier or at the same Hop* as the 04
+wording would, never later, so a reaction length here is a lower bound of the
+04 one. A Hop that commits an unrelated file closes the reaction here.
+
+Exclusions:: none beyond the Run classification. Hops charged as uncertain
+dispatch (`role` `uncertain_dispatch`) are Hops of the Run and are counted; their
+recorded commits, if any, close a reaction like any other.
+
+What it does not show::
+* It does not say the commit addressed the failure, or that the next gate was
+  green. A Run can close by commit and stay red.
+* It is not a count of wasted Hops: several Hops after a red gate can be
+  legitimate (a review Hop between a red gate and its correction, for
+  instance), and the metric does not tell the roles apart.
+* A Run closed by stop is censored: its true reaction length is unknown and at
+  least the number reported.
+* A Run's first red gate only; later red gates in the same Run do not start a
+  second reaction.
+
+== M2 -- Budget exhaustion with a red gate
+
+Source:: `run.json` (`stop_reason`) and the Hop journal (the Run's last
+completed attempt).
+Unit:: Runs.
+Population:: `measured` Runs.
+
+Definition:: A Run counts when its final `stop_reason` is
+`autonomous_hop_budget_exhausted` *and* the Run's last completed evidence
+attempt is red. The Run's last completed attempt is the highest-ordinal
+completed attempt of the highest-sequence Hop that has one.
+
+The report gives the count and three shares, each with its denominator written
+out, because 04 does not fix one:
+
+* of all `measured` Runs;
+* of the non-pass-observation Runs;
+* of the `measured` Runs that stopped with `autonomous_hop_budget_exhausted`.
+
+Exclusion:: a Run whose `stop_reason` is `autonomous_hop_budget_exhausted` and
+which has no completed attempt at any Hop is excluded from the numerator and the
+third denominator with the reason `no_completed_evidence_attempt`, and counted
+under it: whether the last gate was red is not recorded.
+
+What it does not show::
+* It reads the Run's *final* state. A Run that exhausted its budget, was
+  extended and later stopped for another reason is not counted.
+* It does not say the red gate caused the exhaustion or that more Hops would
+  have helped.
+* "Last completed attempt red" does not say the failing command was the reason
+  the Hop budget was spent; a Run can be green in one command and red in
+  another.
+
+== M3 -- Same-bytes status groups
+
+Source:: the Hop journal (every observation of every recorded attempt, completed
+or not) and `run.json` (`hops[*].end_head`, `hops[*].actual_commits`).
+Unit:: groups, then Runs.
+Population:: `measured` Runs.
+
+Definition:: An *observation key* is (`end_head`, `command_name`, `argv_digest`),
+where `end_head` is the `end_head` that `run.json` records for the observation's
+Hop, `command_name` is the observation's `command_name` and `argv_digest` its
+`argv_digest`. Observations are ordered by (Hop sequence, attempt, command
+ordinal), the order in which they were made. The observations of one Run with
+one key form a *group*. Groups are formed within a Run only.
+
+A group is *mixed* when it holds two or more distinct statuses. For each mixed
+group the report counts, with a group counted once per row it fits:
+
+Situation (exclusive, each mixed group in exactly one)::
+* `rerun_within_one_hop`: every observation of the group belongs to one Hop (two
+  or more attempts of that Hop).
+* `non_committing_hops`: the group's observations span two or more Hops and no
+  Hop of the group other than the earliest one has a commit in `run.json`
+  (`actual_commits` empty). Those later Hops left `end_head` unchanged, which is
+  why they share the key.
+* `multi_hop_other`: spans two or more Hops and does not fit the previous row
+  (a later Hop of the group records a commit). Counted so that the two named
+  situations are not the only visible ones.
+
+Pair (not exclusive; one group can fit several rows)::
+* `error_then_other`: some observation with status `error` is followed later in
+  the group by an observation whose status is not `error`.
+* `fail_then_pass`: some `fail` is followed later by a `pass`.
+* `pass_then_fail`: some `pass` is followed later by a `fail`.
+* `other_pair`: the mixed group fits none of the three rows above (for example
+  `pass` then `error`, or `fail` then `error`).
+
+The report also gives the situation-by-pair table (each cell the number of mixed
+groups of that situation that fit that pair), the total of groups, the total of
+mixed groups, and the number of Runs that hold at least one mixed group.
+
+*A count of zero in `pass_then_fail` means the nondeterminism marker of 02,
+question 6, has nothing to say on this population.* The report prints that
+sentence when the count is zero.
+
+Exclusions:: none beyond the Run classification; an observation that lacks a key
+field makes its Run unreadable (`hop_journal_inconsistent`) rather than being
+dropped.
+
+What it does not show::
+* It does not say a mixed group is nondeterminism. A `pass` then a `fail` on one
+  `end_head` is also what an environment that changed between attempts, a
+  resumed attempt, or a load-dependent test produces. `fail` then `fail` on
+  identical bytes is not mixed and is not counted.
+* Equal `end_head` is the identity, no looser one. A tree that is byte-identical
+  under a different commit is a different group.
+* It counts groups, not how often the marker would have been useful or whether a
+  Worker would have used it.
+
+== The report
+
+One JSON document, keys sorted, written to standard output or to a path outside
+the archive root that the caller names and that does not yet exist. It carries
+aggregates only: counts, shares, and the groupings below. It carries no Run id,
+no `work_item_id`, no model name, no hash, no path, and no free text taken from
+any Run file.
+
+Sections:
+
+* `population`: candidates found (including symbolic links in a candidate
+  position, which are counted as `unsafe_path` and never entered), the
+  checkout directories that hold neither file (counted, not Runs), the class
+  counts (including each unreadable reason), `runs_read` (the `measured` and
+  `no_hop_journal` Runs after duplicates are removed), `runs_measured`, the
+  non-pass-observation Runs, the red-gate Runs, distinct Commissions and
+  distinct models among the non-pass-observation Runs, the measured Runs with an
+  unusable model (by reason: file absent, file unparsable, no model named), and
+  the qualification statement.
+* `metrics`: `reaction_length` (M1), `budget_exhaustion_with_red_gate` (M2),
+  `same_bytes_status_groups` (M3), each with its exclusion counts.
+* `groups`: M1 to M3 headline counts per Commission index and per model index.
+* `definitions`: the version of this document's definitions the script
+  implements, and the list of out-of-scope metrics.
+
+*Qualification statement.* 04 section 8.3 requires "at least ten Runs containing
+a red gate, across at least three distinct Commissions and two distinct models".
+The report evaluates it on the non-pass-observation Runs, the population the
+Commission for this script names, and also gives the same evaluation on the
+narrower red-gate Runs, which is the population M1 measures. Below the
+threshold the statement is: "shipped, not qualified" applies (04 section 8.3). At
+or above it, the statement says only that the population is large enough to be
+examined; it is not a benefit claim and not a result. The threshold constants
+are those of 04 and are not tuned by the script.
+
+== What the script does not do
+
+* It does not write under the archive root, create a file there, follow a
+  symbolic link, or open a file for writing anywhere except the one report path
+  the caller names outside the archive root. The only lock it takes is the
+  shared advisory lock that `hop_journal.read_hop_journal` places on a journal
+  while reading it; that writes nothing, and it would only wait on a live
+  appender, which an archive does not have.
+* It does not read a consumer repository, run Git, run a command or reach a
+  network.
+* It does not compare two populations. The after-population is the same script
+  over a later archive, compared by a person with the definitions above.

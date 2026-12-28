@@ -1,0 +1,273 @@
+= Hop evidence diagnostics, slice 2 baseline measurement (`WI-HED-S2-001`): broad review
+:toc:
+:toclevels: 2
+
+This record belongs to `WI-HED-S2-001`, the Commission that delivers the
+*measurement tooling* of slice 2 of
+link:04-implementation-slices.adoc[04-implementation-slices.adoc], section 8.3.
+Independent broad-review passes are added newest first and carry their own
+status. The review is informative; the Findings it opens are authoritative,
+acceptance and closure are the maintainer's. The reviews of the design Work
+Items are in link:hed1-broad-review.adoc[hed1-broad-review.adoc],
+link:hed1-focused-review.adoc[hed1-focused-review.adoc],
+link:hed2-broad-review.adoc[hed2-broad-review.adoc],
+link:hed2-focused-review.adoc[hed2-focused-review.adoc],
+link:hed3-broad-review.adoc[hed3-broad-review.adoc] and
+link:hed3-focused-review.adoc[hed3-focused-review.adoc]; they are read-only
+provenance and are not edited from here.
+
+[[broad-review-hedb-h002]]
+== Independent broad review (`WI-HED-S2-001` H002): accept
+
+WorkItem:: `WI-HED-S2-001` -- the before-population measurement tooling of
+slice 2, released by link:06-maintainer-decisions.adoc[06], "Slice order
+accepted".
+Run / Hop:: `RUN-d188c6676bf44781b8e085f3c5256153` / `H002` (`broad_review`,
+independent reviewer, gate authority, blocking-only threshold).
+Candidate:: the three new files of H001 at
+`e862d981557bb65b1a966f45917275d64b20a90f`:
+link:07-baseline-metric-definitions.adoc[07-baseline-metric-definitions.adoc],
+`scripts/wfc_hed_baseline.py` and `tests/unit/test_wfc_hed_baseline.py`. By the
+Coordinator's facts those are the only paths the prior Hop changed; no `src/`,
+Makefile, gate or archive content is touched, which I confirmed by reading the
+candidate and by finding no reference to the new script in any gate list.
+Verdict:: *accept.* No blocking Finding. The definitions document precedes and,
+for the three in-scope metrics, matches the script; the two out-of-scope
+metrics of 04 are named with a reason; the script is read-only by construction
+and by test; the tests are synthetic, built with the product's own writers, and
+they fail on a wrong definition -- I reproduced that for three independent
+mutations, listed below. Seven non-blocking observations and one uncertainty
+for the maintainer follow. The uncertainty (M1's closure event) is the one
+point where the delivered metric is deliberately weaker than 04's wording; it
+is disclosed in the document and in the Worker's handoff, and the maintainer
+should rule on it rather than discover it later.
+Coordinator evidence:: `lint`, `format-check` and `test` passed for the
+candidate (exit 0 each). Those are the trusted results. Everything below is my
+own reading and exploratory execution.
+
+=== What I did and did not do
+
+* I read all three candidate files whole, 04 section 8.3 and "Slice 2",
+  link:06-maintainer-decisions.adoc[06] and the relevant part of
+  link:02-options-and-trade-offs.adoc[02], question 6.
+* I checked every layout fact the script depends on against `src/`, by reading:
+  `hop_journal.py` (`read_hop_journal`, `hop_journal_facts`, `JournalAttempt`,
+  `Journal.read_all`, `record_evidence_command_observed`,
+  `last_completed_evidence_observations`), `model.py` (`Hop`, `HopSummary`,
+  `Run`, `StagedQualificationAttempt`), `persistence.py`
+  (`observation_to_data`), `serialization.py` (the execution-evidence
+  documents), `reducer.py` (`BUDGET_EXHAUSTED_STOP_REASON`) and
+  `frontdoor/archive.py` (`CHECKOUT_ALLOW` and the `run/checkouts/<id>/`
+  layout). No field name in the candidate is guessed; each one exists where the
+  candidate says it does.
+* I executed the candidate's own test module (49 tests, all passing in this
+  checkout) and `ruff check` over the two new Python files (clean). Both are
+  *exploratory*; the trusted `lint`, `format-check` and `test` are the
+  Coordinator's.
+* I reproduced the mutation criterion myself, outside the repository: a
+  throw-away driver in the session temporary directory rewrites one line of a
+  *copy* of the script and redirects the test module's loader to that copy.
+  Nothing in the working tree was changed by it, and no file was created under
+  the repository.
+* I read no archived Run and ran the script against no real archive. Every
+  measurement figure in the candidate's own report format was produced from
+  synthetic fixtures only.
+* I changed nothing in the implementation or in any earlier review artifact. I
+  created exactly one file, this artifact.
+* Limitations, stated rather than worked around: the checkout exposes no usable
+  Git repository in this Hop's sandbox, so I did not diff, did not read history
+  and could not verify from Git that the definitions document was committed
+  before the script -- I rely on the document's own statement and on the
+  Worker's handoff for that ordering. Several inspection calls were refused by
+  this session's permission mode (a `ruff` invocation combined with a second
+  command, two `sed`/`grep` calls naming a path outside the working directory,
+  and one `python -c` call); I did not retry them as given and obtained the
+  same facts another way. Early in the pass I used `cd <repo> && <command>` in
+  read-only inspection calls before switching to absolute paths; no such call
+  wrote anything.
+
+=== The acceptance criteria, one by one
+
+[cols="2,3", options="header"]
+|===
+| Criterion | Finding of this pass
+
+| Definitions precede and match the script
+| *Met for the metric definitions.* 07 states that it was written before the
+  script and that the script is the defect where the two differ. M1, M2 and M3
+  each carry source, unit, population, exclusions with counted reasons and a
+  "what it does not show" list, and each matched the code I read line by line.
+  Two inventory inaccuracies in 07's "What the script reads" table are observed
+  below (O1); they do not touch a metric definition.
+
+| Every in-scope metric of 04 section 8.3 is computed
+| *Met.* `reaction_length`, `budget_exhaustion_with_red_gate` and
+  `same_bytes_status_groups` are all present in the report, with the
+  situation-by-pair table and the `pass`-then-`fail` sentence 04 asks for.
+  Naming and diff relevance are declared out of scope with 04's own reasons
+  (agent-attributed text; an after-change metric), as the Commission directs.
+  M1's closure event is weaker than 04's wording -- see "Uncertainty".
+
+| The script is demonstrably read-only
+| *Met.* `lstat` rejects a link or a non-regular file before any open;
+  `O_RDONLY | O_NOFOLLOW` on every file the script itself opens; `os.walk(...,
+  followlinks=False)` and no descent below a `checkouts` directory; `--out`
+  must be a new path (`O_EXCL`) outside the resolved archive root, and the
+  resolution happens on the *parent*, so a link that points back into the
+  archive is refused. Three tests stand behind it: byte, mode and mtime
+  equality of the whole tree after a full run; a `0555`/`0444` archive measured
+  without error; and a spy that fails the test if `os.open` is called with any
+  write flag on a path under the root while every mutating `os` call is made to
+  raise. The one lock taken is the shared advisory `flock` inside
+  `Journal.read_all`, which I confirmed writes nothing, and both the script's
+  docstring and 07 say so.
+
+| Tests pass and fail on a deliberately wrong definition
+| *Met, independently reproduced.* See the next section.
+
+| Lint, format-check and tests pass
+| *Met* by the Coordinator's trusted evidence (exit 0 each). `format-check`
+  covers a fixed file list that the Commission forbade changing, so the two new
+  Python files are outside it by design, not by omission.
+
+| Aggregates only, no Run text and no consumer names
+| *Met.* The report's only strings are fixed reason codes, keys, the two
+  qualification sentences and the `pass`-then-`fail` note. Commissions and
+  models appear as `c0`/`m0` indexes built after measurement. Two tests assert
+  that sentinel values planted as the summary, the evidence ref, the diagnostic
+  tail and its base64, the `work_item_id`, the model name, the Run id, a
+  committed path, the archive directory name, the checkout name, the `end_head`
+  and both parts of the group key are absent from the serialized report. I
+  searched all three files for home-directory paths and consumer names and
+  found none.
+|===
+
+=== The mutation criterion, reproduced
+
+The Commission asks for one mutation; the Worker stated two. I ran three of my
+own against an unmodified copy of the test module, each a single-line change to
+a copy of the script:
+
+[cols="2,2,1", options="header"]
+|===
+| Mutation | Wrong definition it encodes | Caught
+
+| `final_red = red_attempts.get(final.attempt, False)` to
+  `final_red = bool(red_attempts)`
+| A red gate is *any* red attempt of the Hop rather than its *last completed*
+  attempt -- the distinction 07 draws and 04's "last completed attempt" needs.
+| yes, 1 test
+
+| `pairs.add("fail_then_pass")` to `pairs.add("pass_then_fail")`
+| The two pair rows of 04 that decide slice 3 are confused.
+| yes, 3 tests
+
+| `return CLOSED_BY_COMMIT, position` to `return CLOSED_BY_COMMIT, 1`
+| The reaction is always one Hop long -- 04's named risk of "measuring the
+  wrong thing".
+| yes, 1 test
+|===
+
+The unmutated copy passed all 49 tests through the same driver, so the three
+failures are the mutations and not the harness.
+
+=== Uncertainty for the maintainer: M1's closure event
+
+04 closes a reaction at "a Hop whose CommitIntent names a path reachable from
+the failure". The candidate closes it at *the first later Hop that made a
+commit at all* (`run.json`'s `actual_commits`). 07 states the substitution, and
+states why: deciding "reachable from the failure" needs the failing output or
+the consumer repository's path layout, and this Commission forbids the report
+to read or print either.
+
+I checked the bound 07 claims for it and it holds: a Hop that satisfies 04's
+condition has a commit, so the candidate's closure falls at or before 04's, and
+the reported reaction length is a lower bound of the 04 one, never an
+overstatement. The weaker definition can only make the baseline look *better*
+than 04's would, which is the conservative direction for a package whose whole
+point is not to claim an unmeasured benefit.
+
+This is a genuine conflict between 04's wording and the read-only,
+aggregate-only constraint the same Commission imposes, not a defect in the
+candidate, so I did not open a Finding for it. It is the maintainer's call
+whether the baseline is locked on the weaker definition. My recommendation
+matches the Worker's: accept it, and note in the after-population that the
+stricter reading belongs to the diff-relevance metric, which is an after-change
+metric anyway. If the maintainer wants 04's exact closure, it needs an
+authority the script does not have, and that is a separate Commission.
+
+=== Non-blocking observations
+
+O1 -- 07's field inventory is inaccurate in two small ways.:: The "What the
+script reads" table lists `status` among the `run.json` fields used; the script
+never reads `Run.status`. It omits `hop_used`, which the script does read, to
+rank two snapshots of the same `run_id`. Neither touches a metric definition,
+the omitted field is an integer that never reaches the report, and every
+sensitive field the table promises is not read is genuinely not read. Worth
+correcting the next time the document is opened.
+
+O2 -- `unsafe_path` absorbs an unrelated failure class.:: `read_candidate`
+ends with `except OSError: ... REASON_UNSAFE_PATH`, so a Run whose files exist
+but cannot be read -- a permission error, an I/O error -- is counted under a
+reason whose definition in 07 is only "is a symbolic link, is not a regular
+file, or resolves outside the archive root". The Commission's invariant holds
+(the Run is counted, never skipped silently); only the reason label is wider
+than its definition. The same applies to `_model_facts`, where a *linked*
+`execution-evidence.json` is counted as `unparsable`.
+
+O3 -- a stray symbolic link directly under `checkouts/` is counted as an
+unreadable Run.:: `find_candidates` counts links among the *files* of a
+`checkouts` directory, not only among its subdirectories, and adds them to
+`unsafe_path`. A candidate is a directory, so a loose link beside the Run
+directories is not really "a candidate position". It inflates
+`unreadable_total` and `candidates_found` by one per such link. Conservative
+rather than silent, and 07's wording ("symbolic links in a candidate position")
+is loose enough to cover it, but it is not what a reader would expect.
+
+O4 -- `_ensure_regular` repeats the first half of `_read_regular_file`.:: Two
+functions hold the same `lstat`-and-reject rule because the journal is opened
+by `hop_journal.read_hop_journal`, not by this script. That is the right place
+to put the check, but the duplication is worth one comment or one shared
+helper.
+
+O5 -- the journal is the one file the script does not open with
+`O_NOFOLLOW`.:: `Journal.read_all` opens `O_RDONLY` alone. The script's
+`_ensure_regular` rejects a link immediately before, so the only gap is a link
+swapped in between the `lstat` and the open -- not a case an archive presents.
+The script's docstring says "Every archive file is opened `O_RDONLY |
+O_NOFOLLOW` after an `lstat` check"; for this one file only the `lstat` half is
+the script's own. A half-sentence in the docstring would make that exact.
+
+O6 -- `execution-evidence.json` is parsed with plain `json.loads`, not the
+product's reader.:: Everywhere else the candidate goes through
+`serialization.run_from_json` and `hop_journal.read_hop_journal`, as the
+Commission requires. For the model file it reads the raw document, which is
+deliberate -- an unvalidated schema should cost a *grouping*, not make the Run
+unreadable. I verified against `model.StagedQualificationAttempt`,
+`serialization.execution_evidence_to_json`/`_from_json` and the two row-building
+sites in `operator.py` and `slice4.py` that `attempts` is the top-level key and
+`model` a top-level field of every row in every shipped schema, so no field is
+guessed. The reason for the exception is in the function's docstring but not in
+07.
+
+O7 -- residual buckets beyond what 04 and the Commission name.:: `other_pair`,
+`multi_hop_other`, the three M2 denominators and the second qualification
+statement on the narrower red-gate population are additions. Each is defined in
+07, each is cheap, and each exists so that a reader can see that the named rows
+do not account for everything. I judged them proportionate rather than
+excessive: the alternative is a table whose rows do not sum to its total. I
+found nothing in the candidate that would be materially simpler if removed, and
+no abstraction, state or safeguard that earns ongoing cost without a stated
+reason.
+
+=== What this pass did not establish
+
+* That the definitions were committed before the script. The Git repository was
+  not readable in this Hop; the ordering rests on 07's own statement.
+* Anything about the real archive. No archived Run was read, by this Hop or, by
+  its own statement, by the Hop that wrote the candidate. Whether the archive
+  holds ten red-gate Runs across three Commissions and two models is still
+  open, and the report is built to answer it rather than to assume it.
+* Any benefit of slice 1. The candidate claims none, 07 says so twice, and the
+  report's own threshold sentence says `"shipped, not qualified" applies` below
+  the population 04 requires.
