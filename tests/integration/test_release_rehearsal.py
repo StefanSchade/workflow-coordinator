@@ -88,6 +88,7 @@ gate = _load("wfc_release_gate_rehearsed", SCRIPTS / "wfc_release_gate.py")
 closure = _load("wfc_release_closure_rehearsed", SCRIPTS / "wfc_release_closure.py")
 q1 = _load("wfc_release_q1_rehearsed", SCRIPTS / "wfc_release_q1.py")
 release_check = _load("wfc_release_check_rehearsed", SCRIPTS / "wfc_release_check.py")
+gates = _load("wfc_gates_rehearsed", SCRIPTS / "wfc_gates.py")
 
 VERSION = "0.1.0b9"
 PREVIOUS = "0.1.0b8"
@@ -1347,6 +1348,59 @@ def test_the_gate_of_the_pipeline_passes_on_the_rehearsed_qualification(rehearsa
     assert "upload=true" in output.read_text(encoding="utf-8")
     assert TOKEN not in out + err
     assert rehearsal.server.writes == []
+
+
+def _check_job_steps() -> list[dict]:
+    document = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    return document["jobs"]["check"]["steps"]
+
+
+def _make_targets(step: dict) -> list[str]:
+    return re.findall(r"^\s*make\s+([A-Za-z][A-Za-z0-9_-]*)", str(step.get("run", "")), re.M)
+
+
+def test_the_hosted_check_job_renders_and_catalogs_in_the_order_of_the_manifest():
+    """Slice 3 of the single gate list: the render and catalog steps, read as data.
+
+    The three gates the hosted job runs after the smoke are the manifest's
+    pre-push gates in the manifest's own order, each exactly once through
+    `make`, unconditionally, after the Asciidoctor install they depend on, and
+    none of them is still exempt. Whether the hosted run passes is established
+    only by a hosted run on `main`, never by this test.
+    """
+    manifest = gates.load_manifest(ROOT / gates.MANIFEST)
+    steps = _check_job_steps()
+    wanted = [name for name in gates.names(manifest, "pre_push")
+              if name in ("docs-render", "doc-catalog", "doc-catalog-check")]
+    assert wanted == ["docs-render", "doc-catalog", "doc-catalog-check"]
+
+    positions = []
+    for name in wanted:
+        owners = [i for i, step in enumerate(steps) if name in _make_targets(step)]
+        assert len(owners) == 1, f"`make {name}` must run in exactly one step: {owners}"
+        step = steps[owners[0]]
+        assert str(step["run"]).strip() == f"make {name}", step
+        assert "if" not in step, f"`make {name}` must not be conditional: {step}"
+        positions.append(owners[0])
+    assert positions == sorted(positions) and len(set(positions)) == 3
+
+    install = next(i for i, step in enumerate(steps)
+                   if str(step.get("name", "")).startswith("Install Asciidoctor"))
+    smoke = next(i for i, step in enumerate(steps)
+                 if str(step.get("name", "")).startswith("Clean-environment install"))
+    assert install < smoke < positions[0]
+    # The catalog is generated, then read: nothing sits between the two steps.
+    assert positions[2] == positions[1] + 1
+
+    rendered = next(step for step in steps if "docs-render" in _make_targets(step))
+    assert rendered["name"] == "Documentation renders strictly (G5)"
+    assert not any("asciidoctor --safe-mode" in str(step.get("run", "")) for step in steps), (
+        "the inline nine-document render is replaced by `make docs-render`")
+
+    exempt = {(item["gate"], item["context"]) for item in manifest["exemptions"]}
+    assert not exempt & {(name, "pipeline") for name in wanted}
+    assert {name for name, _ in exempt} == {"test", "build"}
+    assert gates.check(ROOT) == []
 
 
 def test_the_checked_artifact_is_the_published_artifact(rehearsal):

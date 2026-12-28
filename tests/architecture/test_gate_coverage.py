@@ -193,12 +193,12 @@ def test_the_manifest_has_one_kind_per_line_of_the_preflight():
 
 def test_every_exemption_names_a_reason_an_owner_and_a_record():
     exemptions = _manifest()["exemptions"]
+    # Slice 3 removed the catalog and render exemptions: the hosted job runs
+    # `make doc-catalog`, `make doc-catalog-check` and `make docs-render`. What
+    # remains are the two deliberate offline-bundle wrappers, and no other.
     assert {(item["gate"], item["context"], item["aspect"]) for item in exemptions} == {
-        ("doc-catalog", "pipeline", "presence"),
-        ("doc-catalog-check", "pipeline", "presence"),
         ("test", "pipeline", "invocation"),
         ("build", "pipeline", "invocation"),
-        ("docs-render", "pipeline", "invocation"),
     }
     for item in exemptions:
         assert item["reason"].strip() and item["owner"].strip(), item
@@ -413,19 +413,67 @@ WORKFLOW_CASES = [
         "workflow.tag_condition",
         id="required-step-made-tag-only",
     ),
+    # The invocation exemptions that remain are the two offline-bundle wrappers.
+    # Each case makes the exempt step itself run the gate through `make`.
     pytest.param(
-        "      - name: Documentation renders strictly (G5)\n        run: |\n",
-        "      - name: Documentation renders strictly (G5)\n        run: |\n"
-        "          make docs-render\n",
+        '          set -euo pipefail\n          mkdir -p "$XDG_CONFIG_HOME/git"\n',
+        '          set -euo pipefail\n          make test\n          mkdir -p "$XDG_CONFIG_HOME/git"\n',
         "exemption.stale",
         id="invocation-exemption-resolved",
     ),
     pytest.param(
-        "      - name: Install Bubblewrap\n",
-        "      - name: Catalog check\n        run: make doc-catalog-check\n\n"
-        "      - name: Install Bubblewrap\n",
+        "      - name: Build distributions\n        run: >\n",
+        "      - name: Build distributions\n        run: |\n          make build\n",
+        "exemption.stale",
+        id="invocation-exemption-resolved-build",
+    ),
+    # A separate new step runs an exempt gate through `make`: the exemption no
+    # longer describes the workflow, whichever step holds the call.
+    pytest.param(
+        "      - name: Distribution content audit (C2, G3)\n",
+        "      - name: Build through make\n        run: make build\n\n"
+        "      - name: Distribution content audit (C2, G3)\n",
         "exemption.stale",
         id="presence-exemption-resolved",
+    ),
+    pytest.param(
+        "      - name: Distribution content audit (C2, G3)\n",
+        "      - name: Test through make\n        run: make test\n\n"
+        "      - name: Distribution content audit (C2, G3)\n",
+        "exemption.stale",
+        id="presence-exemption-resolved-test",
+    ),
+    # Slice 3: a deliberately deleted step of the new pipeline is a divergence.
+    pytest.param(
+        "      - name: Documentation renders strictly (G5)\n        run: make docs-render\n\n",
+        "",
+        "workflow.step_missing",
+        id="render-step-removed",
+    ),
+    pytest.param(
+        "      - name: Generate the documentation catalog\n        run: make doc-catalog\n\n",
+        "",
+        "workflow.step_missing",
+        id="catalog-step-removed",
+    ),
+    pytest.param(
+        "      - name: Documentation catalog check\n        run: make doc-catalog-check\n\n",
+        "",
+        "workflow.step_missing",
+        id="catalog-check-step-removed",
+    ),
+    pytest.param(
+        "        run: make docs-render\n",
+        "        run: asciidoctor --safe-mode=safe -a assembled -o /dev/null docs/README.adoc\n",
+        "workflow.step_missing",
+        id="render-step-inline-again",
+    ),
+    pytest.param(
+        "      - name: Documentation catalog check\n        run: make doc-catalog-check\n",
+        "      - name: Documentation catalog check\n"
+        "        if: startsWith(github.ref, 'refs/tags/v')\n        run: make doc-catalog-check\n",
+        "workflow.tag_condition",
+        id="catalog-check-made-tag-only",
     ),
     pytest.param(
         "      - name: Required test suite\n",
@@ -449,13 +497,35 @@ def test_each_workflow_assertion_fails_when_the_workflow_is_perturbed(tmp_path, 
     _assert_fails(root, code)
 
 
-def test_a_removed_exemption_exposes_the_divergence_it_named(tmp_path):
+@pytest.mark.parametrize("gate", ["test", "build"])
+def test_a_removed_exemption_exposes_the_divergence_it_named(tmp_path, gate):
+    # The wrappers are the exemptions that remain; with one removed, no step
+    # runs `make <gate>` and the divergence it named is a missing step.
     root = _tree(tmp_path)
-    _edit_manifest(
-        root,
-        lambda d: d["exemptions"].remove(_exemption(d, "doc-catalog-check")),
-    )
-    _assert_fails(root, "workflow.step_missing", "doc-catalog-check")
+    assert gates.check(root) == []
+    _edit_manifest(root, lambda d: d["exemptions"].remove(_exemption(d, gate)))
+    _assert_fails(root, "workflow.step_missing", f"`make {gate}`")
+
+
+def test_an_exemption_added_for_a_gate_that_has_a_step_is_stale(tmp_path):
+    # The presence aspect has no entry left; the schema still carries it, and an
+    # exemption that declares a step missing while the workflow runs it fails.
+    root = _tree(tmp_path)
+
+    def exempt_the_catalog_check(data):
+        data["exemptions"].append(
+            {
+                "gate": "doc-catalog-check",
+                "context": "pipeline",
+                "aspect": "presence",
+                "reason": "a perturbation: the step exists",
+                "owner": "maintainer",
+                "record": "FTR-WFC-SINGLE-GATE-LIST.adoc",
+            }
+        )
+
+    _edit_manifest(root, exempt_the_catalog_check)
+    _assert_fails(root, "exemption.stale", "doc-catalog-check/pipeline is exempt (presence)")
 
 
 def test_a_probe_cannot_run_in_the_hosted_pipeline_or_a_commission(tmp_path):

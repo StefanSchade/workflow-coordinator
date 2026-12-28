@@ -1,0 +1,245 @@
+= WI-GS3-005 Gate-Slice 3, Makefile and hosted-pipeline alignment — independent broad review
+
+Independent check of the committed candidate of `WI-GS3-005` against the Work
+Item (its binding decisions, its file-exact scope, the maintainer-authorized
+extension to `tests/architecture/test_gate_coverage.py` and the acceptance) and
+against the owning record, Slice 3 and questions Q4 and Q5 of
+link:../../../backlog/FTR-WFC-SINGLE-GATE-LIST.adoc[FTR-WFC-SINGLE-GATE-LIST].
+Every claim below was reproduced in this review shell: the manifest, the
+workflow, the Makefile and the chapter were re-read against each other, the
+adapted tests were re-run, and each of them was shown to fail under a mutation
+of the production side it guards. This record changes no product code, no test,
+no fixture and no release-facing document.
+
+WorkItem:: `WI-GS3-005`
+Run:: `RUN-2d34655328c4433db48ab1feb65ed237`
+Hops recorded here:: `H002` (broad review, accept, <<h002>>)
+Authority:: informative. This is a review record, not a contract. Finding state
+is dispositioned by the Coordinator. Nothing here records maintainer
+acceptance, product closure, a hosted confirmation or any authorization.
+
+[[h002]]
+== Verdict — `H002`, broad review: accept
+
+Invocation:: `INV-869810a1867f43018322361e966f1cd3`
+Review base HEAD:: `d440261afa0511229713b6a016bb81a92b4ed66d`
+Under review:: `74798719..d440261a`, the single commit `d440261a`, which the
+Coordinator reports as changing exactly `.github/workflows/release.yml`,
+`docs/developer_guide/ch04_release_management.adoc`, `scripts/gates.yaml`,
+`tests/architecture/test_gate_coverage.py` and
+`tests/integration/test_release_rehearsal.py`. All five lie inside the Work
+Item's file-exact scope, the fourth of them inside the maintainer's explicit
+extension. `scripts/wfc_gates.py` is untouched, and so are `Makefile`,
+`.wfc/config.yaml`, every other workflow, the Dependabot configuration and the
+test and build steps of the hosted job.
+Findings:: none. No blocking Finding is proposed, and the Run carries no prior
+Finding.
+Trusted evidence:: `lint` pass, `format-check` pass, `test` pass
+(Coordinator-owned).
+
+*Accept.* Decisions (b) and (c) are carried out as the maintainer decided,
+(a) is verified as already present with a regression assertion that covers it,
+and (d) is correctly left alone. Every non-exempt `pipeline` gate of the
+manifest has a hosted step; the two exemptions that remain are the deliberate
+offline-bundle wrappers and neither of them rests on an unmeasured assumption;
+the 234 s render measurement is recorded as a measurement with its date and its
+qualification in both the manifest and the chapter, and nowhere as a budget;
+ch04's two enumerations still match the manifest; and the state is recorded as
+*awaiting hosted confirmation* in the chapter and in the manifest, with no
+completion claim for `release.yml` anywhere. No gate was weakened, dropped or
+made conditional. No test was deleted, skipped, xfailed or loosened: the four
+adapted tests each keep a reproduced power to fail, and the slice adds eight
+further failing-perturbation cases plus one new test.
+
+=== The three hosted steps, read against the manifest
+
+The `check` job now runs `make docs-render`, then `make doc-catalog`, then
+`make doc-catalog-check`, each as exactly that one command, unconditionally,
+in the order of the local preflight, immediately after the C3/G4 smoke and
+after the step that installs the pinned Asciidoctor 2.0.23. The inline
+nine-document `asciidoctor` call is gone. The three matching `pipeline`
+exemptions are deleted from `scripts/gates.yaml`, `docs-render` carries
+`typical_seconds: 234`, and `wfc_gates.check` reports no divergence against the
+real tree.
+
+=== The four adapted architecture tests
+
+The Work Item requires this table to be checked explicitly. Each mutation named
+in the last column was applied to a copy of the whole checkout outside the
+repository, which runs `tests/architecture/test_gate_coverage.py` green
+unmodified (104 passed), and the named test then failed. The implementation
+under review was never modified.
+
+[cols="2,2,2,3",options="header"]
+|===
+|Test |Perturbed before |Perturbs now |Reproduced mutation that makes it fail
+
+|`test_every_exemption_names_a_reason_an_owner_and_a_record`
+|Asserted the exact set of the five `(gate, context, aspect)` exemptions of the
+then-current manifest, then required reason, owner and an existing record for
+each.
+|Asserts the exact set of the two that remain, `(test, pipeline, invocation)`
+and `(build, pipeline, invocation)`; the reason/owner/record loop is unchanged.
+|A `docs-render` / `pipeline` / `invocation` exemption re-added to
+`scripts/gates.yaml`: FAILED (the set differs), together with
+`test_the_real_tree_agrees_with_the_manifest`, `render-step-removed` and
+`render-step-inline-again`.
+
+|`test_each_workflow_assertion_fails_when_the_workflow_is_perturbed`, case
+`invocation-exemption-resolved`
+|Made the *Documentation renders strictly (G5)* step run `make docs-render`
+while `docs-render` was still exempt, expecting `exemption.stale`.
+|Makes the exempt *Required test suite* step itself also run `make test`,
+expecting `exemption.stale`; the sibling case
+`invocation-exemption-resolved-build` does the same for *Build distributions*.
+|The `test` exemption deleted from `scripts/gates.yaml`: FAILED (no
+`exemption.stale` is reported any more). Deleting the `build` exemption fails
+`invocation-exemption-resolved-build` the same way.
+
+|`test_each_workflow_assertion_fails_when_the_workflow_is_perturbed`, case
+`presence-exemption-resolved`
+|Inserted a separate `make doc-catalog-check` step while that gate was
+presence-exempt, expecting `exemption.stale`.
+|No presence exemption remains, so the case keeps the same shape against an
+invocation exemption: a separate new *Build through make* step runs `make
+build` while `build` is exempt (sibling case `presence-exemption-resolved-test`
+for `make test`). The presence branch itself is covered by the new
+`test_an_exemption_added_for_a_gate_that_has_a_step_is_stale`, which appends a
+`presence` exemption for `doc-catalog-check` to a temporary manifest and
+requires `exemption.stale ... is exempt (presence)`.
+|The `build` exemption deleted from `scripts/gates.yaml`: FAILED (and the
+`test` exemption deleted fails `presence-exemption-resolved-test`). The new
+presence test fails under the deletion of the hosted catalog-check step.
+
+|`test_a_removed_exemption_exposes_the_divergence_it_named`
+|Removed the `doc-catalog-check` exemption and required
+`workflow.step_missing`.
+|Parametrized over the two exemptions that remain: with the `test` (or `build`)
+exemption removed, `workflow.step_missing` must name ``make test`` (or ``make
+build``); the unperturbed copy is first shown clean.
+|Either exemption deleted from `scripts/gates.yaml` in the production tree:
+FAILED for both parameters (the unperturbed copy is no longer clean, so the
+test's own precondition no longer holds).
+|===
+
+=== The removed-step equivalent required for the new pipeline
+
+Three cases were added to the same workflow test, one per new step, and each
+was confirmed against a deliberate deletion in the production workflow:
+
+[cols="2,3",options="header"]
+|===
+|Deleted in `release.yml` |What failed
+
+|The *Documentation renders strictly (G5)* step
+|`test_the_real_tree_agrees_with_the_manifest`, the cases
+`render-step-removed` and `render-step-inline-again`, and the rehearsal's
+`test_the_hosted_check_job_renders_and_catalogs_in_the_order_of_the_manifest`.
+
+|The *Generate the documentation catalog* step
+|`test_the_real_tree_agrees_with_the_manifest`, the case
+`catalog-step-removed`, and the rehearsal test.
+
+|The *Documentation catalog check* step
+|`test_the_real_tree_agrees_with_the_manifest`, the cases
+`catalog-check-step-removed` and `catalog-check-made-tag-only`,
+`test_an_exemption_added_for_a_gate_that_has_a_step_is_stale`, and the
+rehearsal test.
+
+|The render step replaced by an inline `asciidoctor` call again
+|`test_the_real_tree_agrees_with_the_manifest` (`workflow.step_missing`) and
+the rehearsal test.
+
+|The two catalog steps swapped, so the catalog is checked before it is
+generated
+|The rehearsal test only, on `positions == sorted(positions)`
+(`[14, 16, 15]`). This is the one defect of the five that the architecture
+check cannot see, because the `pipeline` context carries no `order`; the
+rehearsal's workflow-as-data assertion is what covers it.
+|===
+
+=== Decision (c): the hosted safety of `make docs-render`, re-checked
+
+The Work Item asks for a named reason with evidence if anything in the workflow
+makes the common entry point unsafe on the hosted runner. None was found, and
+the candidate's reasoning was reproduced rather than taken over:
+
+* `scripts/wfc_docs_render.py` imports only the standard library, writes
+  nothing (`-o /dev/null`), passes the same five Asciidoctor arguments the
+  inline call passed, and fails with a named message when `asciidoctor` is
+  absent instead of skipping. The step that installs and version-checks
+  Asciidoctor 2.0.23 precedes it in the same job.
+* The full render was executed in this review on a copy of the tree outside the
+  repository: `1224 file(s) rendered strictly, all passed`, with Asciidoctor
+  2.0.23, the version the job pins. The hosted step therefore cannot redden
+  `main` for a content reason present in this tree. The `1222` in the recorded
+  measurement is the file count of the maintainer's measurement on
+  2026-12-28; the number is part of the measurement, not a claim about today's
+  tree.
+* `make doc-catalog` and `make doc-catalog-check` were likewise executed on
+  that copy, which deliberately contains no `.git` directory: both succeed
+  offline, which is the direct evidence for the candidate's narrower claim that
+  `generate` and `check` need no Git history (only the separate `provenance`
+  subcommand calls Git). `generate` writes nothing outside the ignored
+  `build/wfc/`, so it cannot dirty the tree for the G1 preflight that runs
+  after it (`git status --porcelain` does not report ignored paths), and the
+  catalog projection walks `docs/` only, so running the pair after
+  `python -m build` on the runner is equivalent to running it before the build
+  locally.
+* `234 s` against a job that sets no `timeout-minutes` is far inside any
+  plausible limit.
+
+=== The uncertainty the Worker recorded is correct
+
+The Work Item's wording names a hosted job timeout of 320 minutes.
+`timeout-minutes: 320` belongs to the `qualification-gate` job
+(`.github/workflows/release.yml:421`), which is above that gate's own
+five-hour wait. The `check` job sets no `timeout-minutes`, so GitHub's default
+applies, which the manifest and the chapter both state as 360 minutes. The
+recommendation to correct the figure in the task wording, with no repository
+change, is the right disposition; `234 s` is far below either number.
+
+=== Non-blocking observations
+
+None of these blocks acceptance; none is a new requirement.
+
+. The case ids `presence-exemption-resolved` and
+  `presence-exemption-resolved-test` now perturb *invocation* exemptions. The
+  assertions are right and the comment above them explains the intent, but the
+  ids keep a name their aspect no longer carries, and the two of them exercise
+  the same production branch as the two `invocation-exemption-resolved` cases
+  (`steps_for` is non-empty), differing only in which step holds the call. If
+  this set is ever revisited, two cases plus the new presence test would carry
+  the same power.
+. The rehearsal test asserts `install < smoke < render`. Only
+  `install < render` is a real dependency; the position of the C3 smoke is
+  incidental, so a future reorder that moves the render earlier would fail the
+  test for no semantic reason. Dropping that one comparison, and the phrase in
+  the docstring that motivates it, would keep every property the Work Item
+  asks for.
+. The hosted pair `make doc-catalog` then `make doc-catalog-check` reproduces
+  the local preflight exactly, including the property that a check run
+  immediately after its own generate can only fail if the projection raises or
+  the round-trip through the catalog file differs. That is the existing design
+  of the gate and of content (a), which the maintainer instructed; this review
+  adds no mechanism and proposes none.
+. The owning record's *Next action* still reads "then Slice 3, as its own
+  Commission", and the backlog card carries no awaiting-hosted-confirmation
+  state. `docs/backlog/FTR-WFC-SINGLE-GATE-LIST.adoc` and `docs/backlog/_open.adoc`
+  are outside this Work Item's file-exact scope, so the correct handling is to
+  report the upkeep rather than to perform it: the maintainer may want to carry
+  the state into the record when the hosted run is taken.
+. Two problem codes of `wfc_gates.py`, `makefile.check_missing` and
+  `makefile.preflight_missing`, have no failing-perturbation case, and the
+  validation rule that a `presence` exemption names no `step` has none either.
+  All three predate this slice, and `scripts/wfc_gates.py` is out of scope.
+
+=== What this review does not establish
+
+Nothing here is a hosted confirmation. The `release.yml` change is established
+only by a hosted run on `main`, which is the maintainer's act; no push, tag,
+hosted run or publication was performed or requested, and no hosted duration
+has been measured. The full gate is Coordinator-owned evidence; the runs
+reported above are the reviewer's own targeted and mutation runs, performed in
+this review shell and, for every mutation, in a copy of the tree outside the
+repository.
