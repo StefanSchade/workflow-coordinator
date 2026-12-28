@@ -267,6 +267,12 @@ STOP_CLASSIFICATIONS = frozenset({
     "refused_identity_changed", "refused_launch_exhausted", "refused_active_lifecycle",
     "refused_journal_root", "refused_no_lifecycle", "refused_not_recoverable",
 })
+# The Q1 manifest statuses S07 holds for: `prepared` by the preparation, `q1_launched` once
+# `wfc_release_q1.py launch` has written it (the same two values that tool reads back).
+MANIFEST_STATUSES = frozenset({"prepared", "q1_launched"})
+# The stop classification of a Run that waits on a human after a blocking Finding. The
+# review outcome in the Q1 archive tells that stop from any other (H-10 against H-09).
+BLOCKING_STOP_CLASSIFICATIONS = frozenset({"awaiting_human"})
 RUNNING_CLASSIFICATIONS = frozenset({"engine_active", "lifecycle_active"})
 STATUS_DESCRIPTION = re.compile(r"w=([0-9a-f]{64}) s=([0-9a-f]{64})")
 VARIANT_KEYS = ("A", "B")
@@ -872,9 +878,10 @@ class Evaluator:
                          kind="recorded")
         data = x.manifest.value["data"]
         findings, missing = [], []
-        if data.get("version") != self.cfg.version or data.get("status") != "prepared":
+        if data.get("version") != self.cfg.version or data.get("status") not in MANIFEST_STATUSES:
             return Check(False, missing=[f"the manifest is for {data.get('version')} with status "
-                                         f"{data.get('status')!r}, not prepared"], kind="recorded")
+                                         f"{data.get('status')!r}, not prepared or launched"],
+                         kind="recorded")
         staged = x.staged_digests()
         files = data.get("files") if isinstance(data.get("files"), dict) else {}
         if staged:
@@ -938,9 +945,23 @@ class Evaluator:
                 status = observed.value
                 classification = status["classification"]
                 if classification in STOP_CLASSIFICATIONS:
-                    findings.append(Finding("H-09", [Item(
-                        f"wfc status of Q1-{key}", "CLASSIFICATION: completed",
-                        f"CLASSIFICATION: {classification}")]))
+                    stopped_archive = run["archive"]
+                    if (classification in BLOCKING_STOP_CLASSIFICATIONS
+                            and stopped_archive is not None and stopped_archive.ok
+                            and stopped_archive.value["findings_open"]):
+                        # a Run that waits on a human with a Finding open in its archive was
+                        # stopped by that Finding: H-10, not the stop of a missing Run (H-09)
+                        value = stopped_archive.value
+                        findings.append(Finding("H-10", [Item(
+                            f"archive of Q1-{key} ({value['directory']})",
+                            "an accepting independent review and no open Finding",
+                            f"CLASSIFICATION: {classification}, review accepted: "
+                            f"{value['review_accepted']}, open Findings: "
+                            f"{value['findings_open']}")]))
+                    else:
+                        findings.append(Finding("H-09", [Item(
+                            f"wfc status of Q1-{key}", "CLASSIFICATION: completed",
+                            f"CLASSIFICATION: {classification}")]))
                     missing.append(f"Q1-{key} stopped: {classification}")
                     continue
                 if classification in RUNNING_CLASSIFICATIONS or classification in (
@@ -1300,8 +1321,13 @@ class Evaluator:
         chapter = None
         names = x.git.list_tree("refs/heads/main", f"docs/cold_storage/project_history/{self.cfg.version}")
         if names:
+            # the form the project history uses and `wfc_release_closure.py record-task` emits
+            # is the version with its dots replaced by dashes; the dotted form, the only one
+            # this check accepted before, stays accepted so no earlier chapter is refused
+            forms = "|".join(re.escape(v) for v in (self.cfg.version.replace(".", "-"),
+                                                    self.cfg.version))
             chapter = next((n for n in names if re.fullmatch(
-                rf"\d+-the-release-of-{re.escape(self.cfg.version)}\.adoc", n)), None)
+                rf"\d+[a-z]?-the-release-of-(?:{forms})\.adoc", n)), None)
         if chapter is None:
             return Check(False, missing=["the project-history chapter of the release is not on "
                                          "local main"], kind="recorded")

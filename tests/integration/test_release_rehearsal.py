@@ -101,16 +101,12 @@ SDIST_NAME = f"workflow_coordinator-{VERSION}.tar.gz"
 MAIN_RUN, TAG_RUN, SECOND_TAG_RUN = 7101001, 7101002, 7101003
 TOKEN = "a-read-token-that-is-never-printed"
 SUBJECT = f"chore(release): prepare {VERSION}"
-# The two forms of the project-history chapter name, and the seam between them (defect
-# D-3 of the rehearsal record): `wfc_release_closure.py record-task` names the chapter
-# with the version's dots replaced by dashes -- the form every chapter in
-# docs/cold_storage/project_history/ uses -- while the `s15` check of
-# wfc_release_state.py accepts only the dotted form. `CHAPTER` is therefore the only
-# name that carries the walk past S14 today (the `s15` workaround, see `record_release`);
-# `CHAPTER_OF_THE_RECORD_TASK` is asserted against the generated task and driven against
-# the matcher by `test_s15_refuses_the_chapter_the_record_task_names`.
-CHAPTER = f"30-the-release-of-{VERSION}.adoc"
-CHAPTER_OF_THE_RECORD_TASK = f"30-the-release-of-{VERSION.replace('.', '-')}.adoc"
+# The project-history chapter name: the version with its dots replaced by dashes, the
+# form every chapter in docs/cold_storage/project_history/ uses, which
+# `wfc_release_closure.py record-task` emits and the `s15` check of
+# wfc_release_state.py accepts (defect D-3 of the rehearsal record, fixed). The task's
+# own name is asserted against this value on the happy path.
+CHAPTER = f"30-the-release-of-{VERSION.replace('.', '-')}.adoc"
 
 GIT_ENV = {
     "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
@@ -450,12 +446,6 @@ class World:
         self.ledger: dict = {}
         self.observations: list[dict] = []
         self.stage = -1
-        # Set by `walk` once the committed record exists: defect D-1 of the rehearsal
-        # record (the inspector's S07 check accepts only the manifest status
-        # `prepared`, while `launch` writes `q1_launched`) leaves the Operator no
-        # other way to read a state after S08 than to omit the manifest, which the
-        # inspector then treats as implied by the committed record.
-        self.omit_manifest = False
         self.base_commit = ""
         self.release_commit = ""
         self.tag_object = ""
@@ -632,7 +622,7 @@ class World:
                      "--pypi-url", f"{self.server.base}/pypi"]
         if self.q1_evidence.is_dir():
             arguments += ["--q1-evidence", str(self.q1_evidence)]
-        with_manifest = (not self.omit_manifest) if manifest is None else manifest
+        with_manifest = True if manifest is None else manifest
         if self.manifest_path.is_file() and with_manifest:
             arguments += ["--q1-manifest", str(self.manifest_path)]
         return arguments + list(extra)
@@ -884,10 +874,8 @@ class World:
     def _synthetic_q1_runs(self, **run_facts) -> None:
         """Two archived Runs without an engine: the recorded evidence the inspector reads.
 
-        The synthesized manifest keeps the status `prepared` instead of the
-        `q1_launched` a real `launch` writes: defect D-1 would otherwise block every
-        state after S07 in every world that only needs recorded Q1 evidence. The
-        defect itself is rehearsed on the real Runs of the `rehearsal` world.
+        The synthesized manifest carries the status `q1_launched` a real `launch`
+        writes (defect D-1 of the rehearsal record, fixed: the S07 check accepts it).
         """
         self.run_ids = {"A": "RUN-aaaa1111", "B": "RUN-bbbb2222"}
         for key, run_id in self.run_ids.items():
@@ -901,6 +889,7 @@ class World:
                           "outcome": "completed"}], "findings": []}), encoding="utf-8")
         git(self.q1_evidence, "add", "-A")
         git(self.q1_evidence, "commit", "-q", "-m", "chore(evidence): archive the Q1 Runs")
+        self.manifest["status"] = "q1_launched"
         self.manifest["runs"] = {
             key: {"run_id": run_id, "exit_code": 0, "state": "finished",
                   "commission_digest": "a" * 64, "envelope_digest": "b" * 64,
@@ -998,7 +987,7 @@ class World:
         self.ledger.setdefault("closure", {})["verification"] = {"status": status}
         self.write_ledger()
 
-    def record_release(self, *, chapter_name: str = CHAPTER) -> None:
+    def record_release(self, *, chapter_name: str | None = None) -> None:
         self.record_task = self.tmp / "release-record-task.md"
         self.record_task_result = self.run_closure(
             "record-task", "--version", VERSION, "--record", str(self.record_path),
@@ -1010,13 +999,10 @@ class World:
         # refused wrote no task; the happy path asserts both the exit code and the name.
         self.task_chapter = (chapter_of(self.record_task.read_text(encoding="utf-8"))
                              if self.record_task.is_file() else None)
-        # Defect D-3 of the rehearsal record: `record-task` names
-        # `CHAPTER_OF_THE_RECORD_TASK` (the dashed version, the form the project history
-        # uses), while the `s15` check of wfc_release_state.py accepts only `CHAPTER`
-        # (the dotted version). The walk creates the dotted name -- the `s15` workaround,
-        # without which a release stops at S14, as
-        # `test_s15_refuses_the_chapter_the_record_task_names` shows with the name the
-        # task really emits.
+        # The walk creates the chapter under the name the task really emits (defect D-3
+        # of the rehearsal record: the `s15` matcher now accepts that name); a world
+        # whose `record-task` refused falls back to `CHAPTER`.
+        chapter_name = chapter_name or self.task_chapter or CHAPTER
         self.chapter_created = chapter_name
         chapter = (self.repo / "docs" / "cold_storage" / "project_history" / VERSION
                    / chapter_name)
@@ -1055,14 +1041,6 @@ class World:
             act = entry["act"]
             if act:
                 getattr(self, act)()
-            if entry["id"] == "S09":
-                # Defect D-1 of the rehearsal record: once `launch` has written the
-                # manifest status `q1_launched`, the inspector's S07 check refuses the
-                # manifest and the chain falls back to S06. From S09 the Operator can
-                # work around it by not passing the manifest, because the committed
-                # record implies the preparation; S08 itself stays unreachable and is
-                # rehearsed by its own tests.
-                self.omit_manifest = True
             self.apply(entry["id"])
             assessment = self.assess()
             self.observations.append({
@@ -1235,8 +1213,6 @@ def test_the_rehearsal_drives_every_state_of_the_target_process(rehearsal):
     assert [o["expected"] for o in observed] == [s[0] for s in PLAN_STATES]
     expected_next = {index: state.NEXT_ACTIONS[index][:2] for index in range(len(PLAN_STATES))}
     for entry in observed:
-        if entry["expected"] == "S08":
-            continue  # defect D-1; rehearsed by its own tests below and named in the record
         assert entry["state"] == entry["expected"], entry
         assert entry["state_name"] == entry["name"], entry
         assert entry["halts"] == [], entry
@@ -1258,10 +1234,6 @@ def test_the_local_preflight_and_the_q1_probe_of_s02_really_passed(rehearsal):
     assert sorted(recorded["gates"]) == sorted(state.REQUIRED_GATES)
 
 
-@pytest.mark.xfail(strict=True, reason="defect D-1 of the rehearsal record: the manifest "
-                   "status `q1_launched` that `wfc_release_q1.py launch` writes is refused by "
-                   "the S07 check of wfc_release_state.py, so S08 is never named. Remove this "
-                   "marker with the fix; the fix is outside RPS-WI-09's scope.")
 def test_q1_executed_is_named_once_both_runs_are_archived(rehearsal):
     """S08: the producer/consumer seam between RPS-WI-02/03 and RPS-WI-04."""
     entry = next(o for o in rehearsal.observations if o["expected"] == "S08")
@@ -1270,10 +1242,10 @@ def test_q1_executed_is_named_once_both_runs_are_archived(rehearsal):
     assert entry["next"]["action"] == "verify_q1"
 
 
-def test_the_evidence_of_q1_executed_really_holds_even_though_s08_is_not_named(rehearsal):
-    """What the inspector misses at S08 is a reading defect, not a missing fact."""
+def test_the_evidence_of_q1_executed_really_holds_and_s08_is_named(rehearsal):
+    """The facts S08 reads are on disk: a launched manifest, two finished Runs, two archives."""
     entry = next(o for o in rehearsal.observations if o["expected"] == "S08")
-    assert entry["state"] == "S06" and "H-20" in entry["halts"]
+    assert entry["state"] == "S08" and entry["halts"] == []
     manifest = json.loads(rehearsal.manifest_path.read_text(encoding="utf-8"))
     assert manifest["status"] == "q1_launched"
     assert set(manifest["runs"]) == {"A", "B"}
@@ -1284,14 +1256,39 @@ def test_the_evidence_of_q1_executed_really_holds_even_though_s08_is_not_named(r
     assert git(rehearsal.q1_evidence, "status", "--porcelain") == ""
 
 
-def test_the_manifest_status_after_launch_is_the_single_cause_of_defect_d_1(rehearsal):
-    """The defect is exactly one value: with the manifest omitted every later state holds."""
+def test_s07_holds_for_the_manifest_status_after_launch(rehearsal):
+    """Defect D-1: the `q1_launched` that `launch` writes keeps S07, and the chain, intact."""
+    manifest = json.loads(rehearsal.manifest_path.read_text(encoding="utf-8"))
+    assert manifest["status"] == "q1_launched"
     with_manifest = rehearsal.assess(manifest=True)
-    assert with_manifest.state[0] == "S06"
+    assert with_manifest.state[0] == "S16"
     s07 = with_manifest.checks[state.STATE_INDEX["S07"]]
+    assert s07.holds is True, s07.missing
+    assert with_manifest.state == rehearsal.assess(manifest=False).state
+
+
+@pytest.mark.parametrize("status", ["prepared", "q1_launched"])
+def test_s07_accepts_the_prepared_and_the_launched_manifest_status(world_at, status):
+    world = world_at("S07")
+    world.manifest["status"] = status
+    world.write_manifest()
+    s07 = world.assess().checks[state.STATE_INDEX["S07"]]
+    assert s07.holds is True, s07.missing
+
+
+@pytest.mark.parametrize("status", [None, "unprepared", "finished", "q1_verified", ""])
+def test_s07_still_rejects_every_other_manifest_status(world_at, status):
+    """Defect D-1 widened S07 by one value only: any other status is still refused."""
+    world = world_at("S07")
+    assert world.assess().checks[state.STATE_INDEX["S07"]].holds is True
+    if status is None:
+        del world.manifest["status"]
+    else:
+        world.manifest["status"] = status
+    world.write_manifest()
+    s07 = world.assess().checks[state.STATE_INDEX["S07"]]
     assert s07.holds is False
-    assert [text for text in s07.missing if "q1_launched" in text and "not prepared" in text]
-    assert rehearsal.assess(manifest=False).state[0] == "S16"
+    assert [text for text in s07.missing if "not prepared" in text], s07.missing
 
 
 def test_the_states_of_the_timeline_are_the_states_of_the_target_process(rehearsal):
@@ -1406,12 +1403,11 @@ def test_the_closure_verifies_records_and_cleans_up_only_its_own_resources(rehea
     assert VERSION in text and rehearsal.wheel in text
 
     # The seam of defect D-3: the task names the chapter with the dashed version, the
-    # walk created the dotted one, and only the dotted one satisfies `s15` --
-    # `test_s15_refuses_the_chapter_the_record_task_names` drives the task's own name.
-    assert f"docs/cold_storage/project_history/{VERSION}/{CHAPTER_OF_THE_RECORD_TASK}" in text
-    assert rehearsal.task_chapter == CHAPTER_OF_THE_RECORD_TASK
+    # walk created exactly that name, and it satisfies `s15`
+    # (`test_s15_accepts_the_chapter_the_record_task_names` drives it on its own).
+    assert f"docs/cold_storage/project_history/{VERSION}/{CHAPTER}" in text
+    assert rehearsal.task_chapter == CHAPTER
     assert rehearsal.chapter_created == CHAPTER
-    assert CHAPTER != CHAPTER_OF_THE_RECORD_TASK
 
     removed = json.loads(rehearsal.cleanup_executed[1])["removed"]
     assert rehearsal.cleanup_executed[0] == 0
@@ -1422,36 +1418,30 @@ def test_the_closure_verifies_records_and_cleans_up_only_its_own_resources(rehea
     assert rehearsal.manifest_path.is_file()
 
 
-def test_s15_refuses_the_chapter_the_record_task_names(world_at):
+def test_s15_accepts_the_chapter_the_record_task_names(world_at):
     """S15 with the chapter name `record-task` really emits: defect D-3 of the record.
 
     The release-record Commission is told to write
     ``30-the-release-of-0-1-0b9.adoc`` (the dashed form of the version, as every chapter
-    of the project history uses), while the `s15` matcher accepts only
-    ``30-the-release-of-0.1.0b9.adoc`` (the dotted form). That
-    ``CHAPTER_OF_THE_RECORD_TASK`` really is the name ``@@CHAPTER@@`` carries is asserted
-    on the happy path, against the generated task itself
-    (`test_the_closure_verifies_records_and_cleans_up_only_its_own_resources`).
-
-    This test is the pin: the day the matcher accepts the name the tooling produces,
-    `s15` holds here, this test fails, and it goes away together with the workaround in
-    ``World.record_release``. The fix itself is outside RPS-WI-09's scope.
+    of the project history uses), and the `s15` matcher accepts that name. That ``CHAPTER``
+    really is the name ``@@CHAPTER@@`` carries is asserted on the happy path, against the
+    generated task itself
+    (`test_the_closure_verifies_records_and_cleans_up_only_its_own_resources`); here the
+    chapter is created under the name the task read back names, nothing else.
     """
     world = world_at("S14")
-    world.record_release(chapter_name=CHAPTER_OF_THE_RECORD_TASK)
+    world.record_release()
     world.apply("S15")
-    assert world.chapter_created == CHAPTER_OF_THE_RECORD_TASK != CHAPTER
+    assert world.task_chapter == world.chapter_created == CHAPTER
     on_main = git(world.repo, "ls-tree", "--name-only", "refs/heads/main",
                   f"docs/cold_storage/project_history/{VERSION}/").splitlines()
-    assert [name.rsplit("/", 1)[-1] for name in on_main] == [CHAPTER_OF_THE_RECORD_TASK]
+    assert [name.rsplit("/", 1)[-1] for name in on_main] == [CHAPTER]
 
     assessment = world.assess()
     check = assessment.checks[state.STATE_INDEX["S15"]]
-    assert check.holds is False
-    assert check.missing == ["the project-history chapter of the release is not on local main"]
-    # the record Run is integrated and the chapter it names is on main, and the chain
-    # still cannot pass S15; the happy path reaches S16 only under the matcher's filename
-    assert assessment.state_index < state.STATE_INDEX["S15"], assessment.state
+    assert check.holds is True, check.missing
+    assert any(CHAPTER in line for line in check.evidence)
+    assert assessment.state_index >= state.STATE_INDEX["S15"], assessment.state
 
 
 def test_the_manifest_resources_are_all_gone_at_s16(rehearsal):
@@ -1711,10 +1701,10 @@ def fault_q1_refused_probe(w: Worlds) -> str:
 def fault_review_not_accepting(w: Worlds) -> str:
     """Q1-B's review does not accept and a blocking Finding is open: verdict `failed`.
 
-    The plan's row expects H-10. The merged inspector names H-09 (the Run stopped) and
-    H-11 (the record's verdict) because the stop classification is read before the
-    archive that holds the review outcome: defect D-2 of the rehearsal record. The
-    archive evidence H-10 is built on is checked here, and
+    The plan's row expects H-10. The Run stops `awaiting_human` on the blocking Finding;
+    the archive that holds the review outcome shows it, so the inspector names H-10 (the
+    blocking Finding) and H-11 (the record's verdict), not H-09 (defect D-2 of the
+    rehearsal record, fixed). The archive evidence H-10 is built on is checked here, and
     `test_a_non_accepting_review_in_the_archive_is_h_10` shows the reading itself works.
     """
     world = w.q1_not_accepting
@@ -1729,10 +1719,11 @@ def fault_review_not_accepting(w: Worlds) -> str:
     assert archive.ok and archive.value["review_accepted"] is False
     assert archive.value["findings_open"] is True
     assessment = world.assess()
-    assert halt_ids(assessment) == {"H-09", "H-11"}
-    assert_halt_report(assessment, "H-09", "awaiting_human")
+    assert halt_ids(assessment) == {"H-10", "H-11"}
+    halt = assert_halt_report(assessment, "H-10", "awaiting_human")
+    assert halt["class"] == "blocking finding"
     assert_halt_report(assessment, "H-11", "verdict failed")
-    return "H-09"
+    return "H-10"
 
 
 def fault_verifier_file_outside_scope(w: Worlds) -> str:
@@ -1980,18 +1971,13 @@ FAULT_CASES = {
 INTERRUPTION_ROW = ("Process killed during Q1, during the gate wait, after the PyPI upload "
                     "(interrupted process)")
 
-# The one row whose halt the merged tooling does not name as the plan writes it.
-# `fault_review_not_accepting` documents why; defect D-2 of the rehearsal record.
-RECLASSIFIED = {"Q1-B review not accepting, blocking Finding open (blocking finding)": "H-09"}
-
-
 @pytest.mark.parametrize("row", [pytest.param(r, id=r["fault"][:48]) for r in FAULT_ROWS
                                  if r["fault"] != INTERRUPTION_ROW])
 def test_every_injected_fault_ends_in_its_named_halt(row, world_at, rehearsal, q1_refused,
                                                      q1_not_accepting):
     case = FAULT_CASES[row["fault"]]
     observed = case(Worlds(world_at, rehearsal, q1_refused, q1_not_accepting))
-    assert observed == RECLASSIFIED.get(row["fault"], row["halt"]), (row, observed)
+    assert observed == row["halt"], (row, observed)
 
 
 def test_a_non_accepting_review_in_the_archive_is_h_10(world_at):
@@ -2012,7 +1998,6 @@ def test_the_injection_list_of_the_plan_is_rehearsed_completely():
     assert FAULT_CASES[INTERRUPTION_ROW] is None
     assert all(case is not None for fault, case in FAULT_CASES.items()
                if fault != INTERRUPTION_ROW)
-    assert set(RECLASSIFIED) <= set(FAULT_CASES)
 
 
 def test_the_interruption_row_is_rehearsed_by_the_resume_test():
