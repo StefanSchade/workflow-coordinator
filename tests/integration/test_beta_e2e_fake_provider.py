@@ -177,11 +177,13 @@ def _simple_request(repo: Path, path: Path, *, commission_id: str, max_autonomou
     return path
 
 
-def _robust_request(repo: Path, path: Path, *, commission_id: str, max_autonomous_hops: int = 5) -> Path:
+def _robust_request(
+    repo: Path, path: Path, *, commission_id: str, max_autonomous_hops: int = 5, revision: str = "v1",
+) -> Path:
     data = {
         "schema_version": 1, "commission_id": commission_id, "work_item_id": f"WI-{commission_id.upper()}",
         "authority_source": "test authorizes this bounded lifecycle.",
-        "program": {"id": "robust", "revision": "v1"},
+        "program": {"id": "robust", "revision": revision},
         "task": {
             "title": "bp9 robust correction/review smoke", "body": "exercise the robust@v1 correction/review cycle",
             "acceptance": "task-check passes", "withheld_authority": "none beyond scope",
@@ -630,3 +632,108 @@ def test_malformed_provider_output_is_never_accepted(
     run_doc = json.loads((run_root / "run.json").read_text(encoding="utf-8"))
     assert run_doc["hops"][0]["outcome"] == "uncertain"
     assert run_doc["hops"][0]["actual_commits"] == []  # nothing was trusted-committed.
+
+
+# ==========================================================================
+# (f) HED slice 1: the bounded untrusted tail of a red gate reaches the next
+# review-less Worker Hop -- through a real engine process, a real shell
+# evidence command and the real hop journal, over a consumer repository with
+# no Python in it (a design that only worked for ``pytest`` could not be
+# asserted here at all).
+# ==========================================================================
+
+def _recording_provider(tmp_path: Path, script_path: Path, prompts: Path) -> Path:
+    """``_provider`` that also keeps every prompt it is given, in order.
+
+    The scripted fixture reads the prompt from standard input and cannot
+    report it, so this executable copies standard input to
+    ``prompts/prompt-<n>.txt`` first and feeds the same bytes on. Only shell
+    builtins and one absolute ``cat``: the engine hands a Codex provider its
+    composed environment, not the launch environment."""
+
+    import shlex
+    import shutil
+
+    prompts.mkdir(exist_ok=True)
+    wrapper = tmp_path / "recording-provider"
+    wrapper.write_text(
+        "#!/bin/sh\n"
+        f"WFC_BP9_SCRIPT={shlex.quote(str(script_path))}\nexport WFC_BP9_SCRIPT\n"
+        f"LOG={shlex.quote(str(prompts))}\nN=0\n"
+        '[ -f "$LOG/count" ] && read N < "$LOG/count"\nN=$((N+1))\necho "$N" > "$LOG/count"\n'
+        f'{shlex.quote(shutil.which("cat"))} > "$LOG/prompt-$N.txt"\n'
+        f'exec {shlex.quote(str(SCRIPTED_PROVIDER))} "$@" < "$LOG/prompt-$N.txt"\n',
+        encoding="utf-8",
+    )
+    wrapper.chmod(0o755)
+    return wrapper
+
+
+def test_a_red_gate_hands_its_bounded_untrusted_tail_to_the_repair_hop_only(
+    tmp_path: Path, throwaway_home: Path,
+):
+    repo = _seed_repository(tmp_path)
+    counter = tmp_path / "evidence-count"
+    # The baseline probe passes; the first Hop's evidence fails with output on
+    # both streams; the repair Hop's passes.
+    (repo / "checks" / "check.sh").write_text(
+        "#!/bin/sh\n"
+        f'COUNTER="{counter}"\n'
+        'N=$(cat "$COUNTER" 2>/dev/null || echo 0)\n'
+        "N=$((N+1))\n"
+        'printf "%s" "$N" > "$COUNTER"\n'
+        'if [ "$N" = "2" ]; then\n'
+        '  echo "FAILED greeting-check: expected hello v2 but found hello"\n'
+        '  echo "diagnostic: HED-E2E-STDERR-MARKER" >&2\n'
+        "  exit 1\n"
+        "fi\n"
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "chore: make the first Hop's evidence fail")
+    evidence_path = tmp_path / "evidence-repo"
+    _init_and_commit_config(repo, evidence_path, scopes=("src", "docs"))
+    request_path = _robust_request(
+        repo, tmp_path / "request.yaml", commission_id="bp9-hed", max_autonomous_hops=2, revision="v2",
+    )
+
+    def step(content: str) -> dict:
+        return {
+            "expect_phase": "implement", "write": {"src/app.txt": content},
+            "result": {"schema_version": 1, "disposition": "completed", "requested_route": "broad_review",
+                       "scope_changed": False, "requires_human": False, "escalation": None, "findings": [],
+                       "claimed_commits": [], "evidence_refs": [], "summary": "changed app",
+                       "commit_intent": {"paths": ["src/app.txt"], "type": "feat", "description": "update app"}},
+        }
+
+    prompts = tmp_path / "prompts"
+    provider = _recording_provider(tmp_path, _write_script(tmp_path, [step("hello v2\n"), step("hello v3\n")]), prompts)
+    result = L.run_lifecycle(_inputs(repo, request_path, executable=provider))
+
+    run_doc = json.loads((Path(result.checkout_state_root) / "run.json").read_text(encoding="utf-8"))
+    # The red gate routed Hop 1 to its repair; the repair Hop's green gate wanted
+    # `broad_review`, which the spent budget (two Hops) stopped before applying.
+    assert [hop["applied_route"] for hop in run_doc["hops"]] == ["evidence_repair", None]
+    assert run_doc["status"] == "awaiting_human_budget"
+    first, second = (
+        (prompts / f"prompt-{number}.txt").read_text(encoding="utf-8") for number in (1, 2)
+    )
+    # The first Hop had no failed predecessor; the repair Hop has the block.
+    assert "untrusted_evidence_diagnostic=" not in first
+    block_start = second.index("[context]\nuntrusted_evidence_diagnostic=coordinator_derived_envelope")
+    invocation_id = re.search(r"^invocation_id=(INV-[0-9a-f]{32})$", second, re.MULTILINE).group(1)
+    assert f"BEGIN-UNTRUSTED-OUTPUT {invocation_id} stdout\n" \
+           "FAILED greeting-check: expected hello v2 but found hello\n" \
+           f"END-UNTRUSTED-OUTPUT {invocation_id} stdout\n" \
+           f"BEGIN-UNTRUSTED-OUTPUT {invocation_id} stderr\n" \
+           "diagnostic: HED-E2E-STDERR-MARKER\n" \
+           f"END-UNTRUSTED-OUTPUT {invocation_id} stderr" in second[block_start:]
+    for label in ("source_hop=H001", "command_name=task-check", "status=fail", 'summary="exit 1"',
+                  "finding_evidence=none", "instruction_authority=none",
+                  "projection_bound_configured_bytes=8192", "projection_bound_applied_bytes=8192"):
+        assert f"\n{label}\n" in second[block_start:], label
+    # The trusted hand-off line is unchanged beside it, and the block never
+    # reaches the first Hop's, nor any later artifact of the Run.
+    assert 'trusted_evidence=task-check|status=fail|summary="exit 1"' in second
+    assert "HED-E2E-STDERR-MARKER" not in json.dumps(run_doc)

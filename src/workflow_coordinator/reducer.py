@@ -149,6 +149,27 @@ DISPATCH_HOLD_QUESTION = (
     "`wfc hold --release`, then continue with `wfc resume`."
 )
 
+# HED slice 1, maintainer decision D-HED-4 (hop-evidence-diagnostics/06): the
+# bounded untrusted tail of a failed gate is a *required* context item of the
+# next review-less Worker Hop, never dropped silently. The dispatch frame lowers
+# its per-stream bound by one named rule down to a named floor
+# (``operator.UNTRUSTED_EVIDENCE_DIAGNOSTIC_PROJECTION_FLOOR_BYTES``); when even
+# the floor does not fit the remaining prompt budget it records this stop
+# instead of letting the refusal escape as an operator error that leaves the Run
+# unexplained. Recorded before anything is charged, as the evidence-liveness
+# refusal above is: no provider is called and no Hop is charged. The question is
+# followed by the observed size, so the text itself is fixed.
+EVIDENCE_DIAGNOSTIC_CONTEXT_OVERFLOW_STOP_REASON = "evidence_diagnostic_context_does_not_fit"
+EVIDENCE_DIAGNOSTIC_CONTEXT_OVERFLOW_QUESTION = (
+    "The bounded untrusted evidence output of the last failed gate does not fit the prompt "
+    "context budget of the next Hop even at the smallest per-stream bound the Coordinator "
+    "applies, so no Hop was dispatched. Nothing was charged and no provider was called. The "
+    "output is a required context item and is never dropped silently. The size of the other "
+    "context is fixed by the Run's recorded state and the pinned Commission's prompt "
+    "components: reduce them, then decide how to continue from the recorded state -- "
+    "salvage is the supported way on."
+)
+
 #: ``Hop.invocation_status`` of an accepted invocation, and the attribution
 #: it carries -- the two values ``vertical.run_one_hop`` writes for every
 #: accepted Hop, named here so the completion path can write the identical

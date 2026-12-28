@@ -29,8 +29,11 @@ What this is *not*, and what may read it:
 * Two functions here read it, and nothing else interprets these records.
   ``last_completed_evidence_observations`` (S-3, decision D8) projects a
   Hop's own last completed evidence attempt into its successor's prompt
-  context -- name, status and summary only. It decides nothing: the same
-  context an uninterrupted Run already built from an in-process variable.
+  context -- name, status and summary, and, for a non-passing Observation
+  that recorded one, the validated bounded untrusted output tail (HED slice
+  1; the Coordinator's own prompt block is the one consumer, and only for a
+  review-less Worker Hop). It decides nothing: the same context an
+  uninterrupted Run already built from an in-process variable.
   ``plan_hop_recovery`` (R-3, below) reads one *interrupted* Hop's records
   together with the persisted Run, its dispatch marker, the profile and one
   live Git observation, and returns one plan of a closed set for ``wfc
@@ -83,6 +86,7 @@ Durability and ordering are the point, so both are explicit:
 
 from __future__ import annotations
 
+import base64
 import fcntl
 import hashlib
 import json
@@ -92,6 +96,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
+from .evidence import UNTRUSTED_DIAGNOSTIC_CAPTURE_LIMIT_BYTES
 from .model import CommitPlan, DispatchMarker, Observation, Run, RunStatus, WorkflowProfile
 from .reducer import (
     AGENT_ATTRIBUTION,
@@ -673,16 +678,101 @@ def read_hop_journal(path: Path) -> tuple[JournalRecord, ...]:
 
 
 @dataclass(frozen=True)
+class JournalUntrustedDiagnostic:
+    """The bounded untrusted output tail of one non-passing Observation, as the
+    journal holds it (HED slice 1): the decoded bytes of the two tails the
+    evidence runner captured (at most
+    ``evidence.UNTRUSTED_DIAGNOSTIC_CAPTURE_LIMIT_BYTES`` each) and whether the
+    capture cut each stream, beside the command's trusted identity.
+
+    The bytes are untrusted command output. Nothing here parses, classifies or
+    redacts them, and no decision of the Coordinator reads them; the one
+    consumer is the prompt block of ``operator`` for a review-less Worker Hop.
+    """
+
+    command_name: str
+    argv_digest: str
+    stdout_tail: bytes
+    stdout_tail_truncated: bool
+    stderr_tail: bytes
+    stderr_tail_truncated: bool
+
+
+@dataclass(frozen=True)
 class JournalEvidenceObservation:
-    """The D8 projection of one durable evidence Observation: name, status
-    and summary only. Read back from an ``evidence_command_observed``
-    record, never the untrusted output tail that record's own ``observation``
-    field also carries (``persistence.observation_to_data``'s bounded
-    capture stays on disk, unprojected)."""
+    """The projection of one durable evidence Observation: name, status and
+    summary (D8), and -- only when the record holds one and has validated it --
+    the bounded untrusted output tail (HED slice 1). Read back from an
+    ``evidence_command_observed`` record; every other field of the record's
+    ``observation`` stays on disk, unprojected."""
 
     provider: str
     status: str
     summary: str
+    untrusted_diagnostic: JournalUntrustedDiagnostic | None = None
+
+
+def _untrusted_diagnostic_of(
+    observation: Mapping[str, Any], *, record: JournalRecord, hop_id: str,
+) -> JournalUntrustedDiagnostic | None:
+    """The recorded capture of ``observation``, validated here and nowhere else.
+
+    The two validators the capture meets elsewhere do not cover this read:
+    ``serialization._untrusted_diagnostic`` runs only when
+    ``execution-evidence.json`` is loaded and ``persistence.observation_from_data``
+    coerces its inner fields and never decodes the base64. So this check is the
+    projection's own, fail closed (03 section 5): a capture that is present but
+    malformed -- not a mapping, a missing field, a non-string tail, a
+    non-boolean flag, a tail that is not strict base64 or decodes to more than
+    the capture limit, or no command identity beside it -- means the journal is
+    not the journal the Coordinator believes it is, and is never read as "no
+    block" or as an empty one. An absent or ``null`` capture is the normal case
+    (a pass, a resolution or a spawn error) and yields ``None``.
+    """
+
+    capture = observation.get("untrusted_diagnostic")
+    if capture is None:
+        return None
+    where = f"Hop journal evidence command record {record.seq} of {hop_id}"
+    if not isinstance(capture, Mapping):
+        raise HopJournalError(f"{where} holds a malformed untrusted_diagnostic")
+    tails: dict[str, bytes] = {}
+    flags: dict[str, bool] = {}
+    for stream in ("stdout", "stderr"):
+        encoded = capture.get(f"{stream}_tail_base64")
+        flag = capture.get(f"{stream}_tail_truncated")
+        if not isinstance(encoded, str):
+            raise HopJournalError(
+                f"{where} holds an untrusted_diagnostic without a text {stream}_tail_base64"
+            )
+        if not isinstance(flag, bool):
+            raise HopJournalError(
+                f"{where} holds an untrusted_diagnostic without a boolean {stream}_tail_truncated"
+            )
+        try:
+            decoded = base64.b64decode(encoded, validate=True)
+        except ValueError as error:  # binascii.Error is a ValueError
+            raise HopJournalError(
+                f"{where} holds an untrusted_diagnostic whose {stream}_tail_base64 is not base64"
+            ) from error
+        if len(decoded) > UNTRUSTED_DIAGNOSTIC_CAPTURE_LIMIT_BYTES:
+            raise HopJournalError(
+                f"{where} holds an untrusted_diagnostic whose {stream} tail exceeds the capture limit"
+            )
+        tails[stream], flags[stream] = decoded, flag
+    identity = {key: observation.get(key) for key in ("command_name", "argv_digest")}
+    if not all(isinstance(value, str) for value in identity.values()):
+        raise HopJournalError(
+            f"{where} holds an untrusted_diagnostic beside no command_name and argv_digest"
+        )
+    return JournalUntrustedDiagnostic(
+        command_name=identity["command_name"],
+        argv_digest=identity["argv_digest"],
+        stdout_tail=tails["stdout"],
+        stdout_tail_truncated=flags["stdout"],
+        stderr_tail=tails["stderr"],
+        stderr_tail_truncated=flags["stderr"],
+    )
 
 
 def last_completed_evidence_observations(
@@ -773,6 +863,9 @@ def last_completed_evidence_observations(
                     provider=str(observation["provider"]),
                     status=str(observation["status"]),
                     summary=str(observation["summary"]),
+                    untrusted_diagnostic=_untrusted_diagnostic_of(
+                        observation, record=record, hop_id=hop_id,
+                    ),
                 )
             )
         except KeyError as error:
@@ -1896,6 +1989,7 @@ __all__ = [
     "JournalError",
     "JournalEvidenceObservation",
     "JournalRecord",
+    "JournalUntrustedDiagnostic",
     "commit_plan_to_data",
     "hop_journal_path",
     "last_completed_evidence_observations",

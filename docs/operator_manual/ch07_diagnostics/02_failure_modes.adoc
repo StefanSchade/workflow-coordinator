@@ -614,6 +614,23 @@ and instant but never the reason text (see
 link:{operator-docs}/operator_manual/ch03_running/02_launch_status.adoc#hold[the
 command's section]).
 
+|A Run stops `awaiting_human` with
+`stop_reason: evidence_diagnostic_context_does_not_fit`
+|`human_question` in `run.json` says that the bounded untrusted output of the
+last failed gate does not fit the next Hop's prompt context budget even at the
+smallest per-stream bound, and ends with the size it needed. Nothing was
+dispatched, no provider was called and no Hop was charged; only `status`,
+`stop_reason` and `human_question` differ from the Run before the stop, and the
+journal holds no record of the Hop that did not start.
+|The cause is the *other* context of that Hop, which already fills the budget,
+not the evidence command: reduce the Commission's prompt components or the
+Run's recorded context, then decide how to continue from the recorded state --
+link:{operator-docs}/operator_manual/ch06_recovery/01_outcomes.adoc#salvage[salvage]
+is the supported way on. See <<evidence-diagnostic-context-stop>>.
+|`wfc resume` does not recover this stop: it has no recovery class for it and
+answers "lifecycle already classified (no-op)", and the `wfc report` line that
+says to answer the open question and run `wfc resume` does not apply to it.
+
 |`wfc run` refuses to start with `pacing_interval_above_cap`,
 `pacing_interval_not_positive`, `pacing_interval_not_finite` or
 `pacing_interval_not_a_number`, or a Run's `pacing.json` shows
@@ -756,6 +773,62 @@ confinement is the provider's own sandbox rather than a kernel boundary, so
 "the agent cannot write it" is a property of that sandbox, the same stated limit
 the ignored-state class carries; under `bubblewrap` the location is outside
 every bind. A forged request can only withhold a dispatch, never authorize one.
+
+[[evidence-diagnostic-context-stop]]
+=== `evidence_diagnostic_context_does_not_fit`: the failed gate's output cannot be shown to the next Hop
+
+*Symptom.* A Run is `awaiting_human` with
+`stop_reason: evidence_diagnostic_context_does_not_fit`, exit code `10`, and its
+last charged Hop reduced normally. The Run's phase is a Worker phase without a
+review block that follows a Hop whose last completed evidence attempt failed.
+
+*Cause.* After such a failure the next Hop's prompt carries the bounded
+untrusted output of the failed command
+(link:{operator-docs}/operator_manual/ch03_running/01_preparation.adoc#hop-untrusted-evidence-diagnostic[the
+context item]) as a *required* item: the Coordinator will not send the Hop
+without it and will not drop it silently. The prompt's context budget is
+196,608 bytes, shared by the phase's selected prompt components (each at most
+65,536 bytes) and every context item. Before it refuses, the Coordinator lowers
+the per-stream bound of the output -- 8192, 4096, 2048, then the floor of 1024
+bytes -- and takes the largest bound at which the item fits without displacing
+another. The stop means the item did not fit even at 1024 bytes per stream, so
+the rest of the context already uses almost the whole budget. The decision is
+made at the dispatch boundary, before a provider channel, a marker, a charge or
+a provider call exists for the Hop.
+
+*What is recorded.* `status`, `stop_reason` and `human_question` of `run.json`
+(and the checkpoint built from it). The question is fixed text, followed by
+`Observed:` and the number of bytes the item needs at the floor. Nothing is
+written to the hop journal for the Hop that did not start, and no usage record
+exists for it. The invocation's provider channel directory may remain, empty,
+as it does for any dispatch refused after that directory is created.
+
+*How the Front Door classifies the Run.* As `awaiting_human`, the stopped
+Run's status, which is how the Front Door classifies every stop the engine
+records through its stop helper (the evidence-liveness refusal included).
+`wfc resume` consults three recovery predicates -- a recoverable
+`mechanical_preemption:` stop, a `reconcile_required` interruption, and exactly
+`dispatch_hold_requested` -- and this stop reason is none of them, so
+`wfc resume` takes the unchanged "lifecycle already classified (no-op)" path:
+it neither recovers the Run nor refuses by name. `wfc report` prints the generic
+line for an `awaiting_human` stop that has a question, "a human must answer the
+open question, then run `wfc resume`"; for this stop that line does not apply.
+
+*What to do.* Nothing here is an evidence-command defect and nothing is wrong
+with the failed gate's own result, which was recorded. Reduce what fills the
+context -- the Commission's prompt components, the Run's recorded Finding and Hop
+text -- and continue from the recorded state through
+link:{operator-docs}/operator_manual/ch06_recovery/01_outcomes.adoc#salvage[salvage],
+as for the evidence-liveness stop. Changing the Commission changes its identity,
+which a same-Run continuation refuses.
+
+*The recovery the design intends is not wired.* The engine re-evaluates the same
+size check each time it dispatches a Run that is `ready`, and would dispatch the
+Hop once the cause has changed, charging nothing for the stop. What is missing is
+a Front Door recovery class that returns this stop to `ready`
+(`frontdoor/lifecycle.py`, with the report line in `frontdoor/report.py`); it was
+outside the scope of the slice that added the stop, and it is recorded as an
+open item rather than described as a feature.
 
 [[boundary-no-git]]
 === No Git inside a Hop under the bubblewrap boundary (accepted Beta-2 limitation)

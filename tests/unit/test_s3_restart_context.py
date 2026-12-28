@@ -32,7 +32,9 @@ only where the repair Hop's prompt context comes from.
 
 from __future__ import annotations
 
+import base64
 import json
+import re
 import subprocess
 from dataclasses import replace
 from pathlib import Path
@@ -41,7 +43,7 @@ import pytest
 
 from workflow_coordinator.adapter import AgentExecutionOutcome
 from workflow_coordinator.hop_journal import HopIdentity, HopJournalWriter, hop_journal_path
-from workflow_coordinator.model import WorkflowRole
+from workflow_coordinator.model import UntrustedDiagnosticCapture, WorkflowRole
 from workflow_coordinator.operator import (
     OperatorPreflightError,
     _restart_stable_failed_gate_context,
@@ -122,15 +124,29 @@ class _CommittingAdapter:
         return AgentExecutionOutcome(json.dumps(envelope), 0, False, "", "")
 
 
-class _ScriptedEvidenceRunner:
-    """A deterministic pass/fail sequence for the one ``check`` command."""
+#: What a failing gate printed, as the evidence runner would have captured it
+#: (HED slice 1): the bounded untrusted tail that rides on the journal record.
+_CAPTURE = UntrustedDiagnosticCapture(
+    stdout_tail_base64=base64.b64encode(b"FAILED tests/test_x.py::test_y - assert 1 == 2\n").decode(),
+    stdout_tail_truncated=False,
+    stderr_tail_base64=base64.b64encode(b"warning: noisy\n").decode(),
+    stderr_tail_truncated=False,
+)
 
-    def __init__(self, statuses: list[str]):
+
+class _ScriptedEvidenceRunner:
+    """A deterministic pass/fail sequence for the one ``check`` command. A
+    non-passing Observation carries ``capture``, as the real runner attaches
+    its bounded untrusted tail to every non-pass that drained a stream."""
+
+    def __init__(self, statuses: list[str], capture: UntrustedDiagnosticCapture | None = None):
         self.statuses = list(statuses)
+        self.capture = capture
 
     def observe(self, command):
         status = self.statuses.pop(0)
-        return simulated_observation(command, status=status, summary=f"evidence {status}")
+        observation = simulated_observation(command, status=status, summary=f"evidence {status}")
+        return observation if status == "pass" else replace(observation, untrusted_diagnostic=self.capture)
 
 
 def _trusted_evidence_lines(prompt: str) -> list[str]:
@@ -138,13 +154,37 @@ def _trusted_evidence_lines(prompt: str) -> list[str]:
     return [line for line in context.splitlines() if line.startswith("trusted_evidence=")]
 
 
+def _diagnostic_block(prompt: str) -> str | None:
+    """The untrusted block of ``prompt`` with its one fresh invocation id
+    masked, or ``None``."""
+
+    if "[context]\nuntrusted_evidence_diagnostic=" not in prompt:
+        return None
+    start = prompt.index("[context]\nuntrusted_evidence_diagnostic=") + len("[context]\n")
+    invocation_id = re.search(r"^invocation_id=(INV-[0-9a-f]{32})$", prompt, re.MULTILINE).group(1)
+    end_marker = f"END-UNTRUSTED-OUTPUT {invocation_id} stderr"
+    return prompt[start:prompt.index(end_marker, start) + len(end_marker)].replace(invocation_id, "INV")
+
+
 def _run_hop_dispatching_context(
     tmp_path: Path, *, repo_name: str, state_name: str, in_one_call: bool,
 ) -> list[str]:
+    """The repair Hop's own ``trusted_evidence=`` prompt lines (see
+    ``_run_hop_dispatching_prompt``)."""
+
+    return _trusted_evidence_lines(_run_hop_dispatching_prompt(
+        tmp_path, repo_name=repo_name, state_name=state_name, in_one_call=in_one_call,
+    ))
+
+
+def _run_hop_dispatching_prompt(
+    tmp_path: Path, *, repo_name: str, state_name: str, in_one_call: bool,
+    capture: UntrustedDiagnosticCapture | None = None,
+) -> str:
     """Drive the failed-gate Hop and its repair, either in one call (an
     uninterrupted Run) or across two independent calls separated by a
     budget extension (a restart between the two). Returns the repair Hop's
-    own ``trusted_evidence=`` prompt lines."""
+    whole prompt."""
 
     workflow = _gated_profile()
     repo = tmp_path / repo_name
@@ -164,16 +204,17 @@ def _run_hop_dispatching_context(
         adapter = _CommittingAdapter(repo)
         run_serial_hops(
             run, workflow, repo, components, state_root=state, association=association,
-            adapter=adapter, evidence_runner=_ScriptedEvidenceRunner(["fail", "pass"]), **common,
+            adapter=adapter, evidence_runner=_ScriptedEvidenceRunner(["fail", "pass"], capture),
+            **common,
         )
         assert len(adapter.requests) == 2
-        return _trusted_evidence_lines(adapter.requests[1].prompt)
+        return adapter.requests[1].prompt
 
     run1 = replace(run_for(workflow, budget=1), current_head=head, baseline_head=head)
     adapter1 = _CommittingAdapter(repo)
     final1, _ = run_serial_hops(
         run1, workflow, repo, components, state_root=state, association=association,
-        adapter=adapter1, evidence_runner=_ScriptedEvidenceRunner(["fail"]), **common,
+        adapter=adapter1, evidence_runner=_ScriptedEvidenceRunner(["fail"], capture), **common,
     )
     assert final1.status.value == "awaiting_human_budget"
     extended = extend_hop_budget(
@@ -192,7 +233,28 @@ def _run_hop_dispatching_context(
         adapter=adapter2, evidence_runner=_ScriptedEvidenceRunner(["pass"]), **common,
     )
     assert len(adapter2.requests) == 1
-    return _trusted_evidence_lines(adapter2.requests[0].prompt)
+    return adapter2.requests[0].prompt
+
+
+def test_restart_after_a_failed_gate_yields_the_same_untrusted_block_as_an_uninterrupted_run(
+    tmp_path: Path,
+):
+    """HED slice 1: the block's bytes come from the same durable journal read
+    the ``trusted_evidence=`` line does, so a Run restarted between the failed
+    Hop and its successor builds the identical block, byte for byte (the one
+    fresh invocation id masked)."""
+
+    uninterrupted = _diagnostic_block(_run_hop_dispatching_prompt(
+        tmp_path, repo_name="repo-block-uninterrupted", state_name="state-block-uninterrupted",
+        in_one_call=True, capture=_CAPTURE,
+    ))
+    restarted = _diagnostic_block(_run_hop_dispatching_prompt(
+        tmp_path, repo_name="repo-block-restarted", state_name="state-block-restarted",
+        in_one_call=False, capture=_CAPTURE,
+    ))
+
+    assert uninterrupted is not None and "FAILED tests/test_x.py::test_y" in uninterrupted
+    assert restarted == uninterrupted
 
 
 def test_restart_after_a_failed_gate_yields_the_same_context_as_an_uninterrupted_run(
