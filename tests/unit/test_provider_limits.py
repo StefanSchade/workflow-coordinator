@@ -217,6 +217,30 @@ def test_the_cap_dependent_clause_is_reachable_only_where_a_cap_exists():
     assert "USD" not in limit_sentence(classification) and "cap" not in limit_sentence(classification)
 
 
+@pytest.mark.parametrize("cap", ["NaN", "sNaN", "-NaN", "Infinity", "not-a-number", ""])
+def test_an_unusable_cap_names_no_overshoot_and_never_raises(cap):
+    wrapper = {"subtype": "error_max_budget_usd", "is_error": True, "total_cost_usd": 2}
+    sentence = api_billing_sentence(classify(wrapper), wrapper, max_budget_usd=cap)
+    assert sentence.startswith("API billing stop: the per-invocation cap was reached")
+    assert "over the cap" not in sentence and "estimate was" not in sentence
+
+
+@pytest.mark.parametrize("total", [10 ** 60, 10 ** 4000, 1e300, 1e41,
+                                   float("inf"), float("nan"), float("-inf")])
+def test_an_estimate_longer_than_any_dollar_amount_is_not_rendered(total):
+    wrapper = {"subtype": "error_max_budget_usd", "is_error": True, "total_cost_usd": total}
+    sentence = api_billing_sentence(classify(wrapper), wrapper, max_budget_usd="0.50")
+    assert "the configured cap of USD 0.50, so the invocation overshoots it and is charged" in sentence
+    assert sentence.endswith("is charged") and len(sentence) < 400
+
+
+def test_a_plausible_estimate_is_still_rendered_beside_its_cap():
+    wrapper = {"subtype": "error_max_budget_usd", "is_error": True, "total_cost_usd": 1234.5}
+    sentence = api_billing_sentence(classify(wrapper), wrapper, max_budget_usd="0.50")
+    assert sentence.endswith("; the CLI's estimate was USD 1234.5, about USD 1234.00 over the cap "
+                             "(estimates, not the bill)")
+
+
 # -- PL-4: no input text is ever echoed -------------------------------------------
 
 # A fragment per rule, so that the generated text still matches a rule while

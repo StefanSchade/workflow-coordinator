@@ -13,7 +13,8 @@ member, a status is an integer inside the HTTP range, and a sentence is fixed
 text. The two figures an API sentence can carry -- the configured cap and the
 CLI's estimate of an overshoot -- are an operator's own decimal and a number
 rendered through ``Decimal``; ``billing_stop_diagnostic`` has always named
-them and its sentences stay byte-identical (AC-L1-2). Nothing here performs
+them and its sentences stay byte-identical (AC-L1-2); a figure longer than
+any plausible dollar amount is left out. Nothing here performs
 I/O, and a wrapper that matches no rule is `ProviderLimitClass.UNKNOWN`, which
 has no sentence (PL-3).
 
@@ -90,6 +91,8 @@ UNCLASSIFIED = Classification(ProviderLimitClass.UNKNOWN)
 CLAUDE_TEXT_LIMIT = 2_000
 _CLAUDE_ERRORS_READ = 8
 _HTTP_STATUS_RANGE = range(100, 600)
+# The longest rendered dollar figure of the overshoot clause (characters).
+_OVERSHOOT_FIGURE_LIMIT = 40
 
 
 def _http_status(wrapper: Mapping[str, Any]) -> int | None:
@@ -243,12 +246,20 @@ def _budget_overshoot(wrapper: Mapping[str, Any], max_budget_usd: str | None) ->
         return ""
     try:
         estimate, cap = Decimal(repr(total)), Decimal(max_budget_usd)
-    except InvalidOperation:
+        # A NaN cap compares by raising; an unusable cap names no overshoot,
+        # like an unparsable one.
+        if not estimate.is_finite() or not cap.is_finite() or estimate <= cap:
+            return ""
+        figures = format(estimate, "f"), format(estimate - cap, "f")
+    except (InvalidOperation, ValueError):
         return ""
-    if not estimate.is_finite() or estimate <= cap:
+    # The estimate is a number the provider supplied (PL-4): a figure longer
+    # than any plausible dollar amount is not rendered, so no sentence can
+    # carry an arbitrarily long run of input digits.
+    if any(len(figure) > _OVERSHOOT_FIGURE_LIMIT for figure in figures):
         return ""
-    return (f"; the CLI's estimate was USD {format(estimate, 'f')}, about USD "
-            f"{format(estimate - cap, 'f')} over the cap (estimates, not the bill)")
+    return (f"; the CLI's estimate was USD {figures[0]}, about USD "
+            f"{figures[1]} over the cap (estimates, not the bill)")
 
 
 def api_billing_sentence(
