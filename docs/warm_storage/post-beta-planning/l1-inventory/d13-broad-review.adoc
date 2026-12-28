@@ -1,0 +1,210 @@
+= WI-D13-001 Release-tool defects D-1 to D-3 — independent broad review
+
+Independent check of the committed implementation of `WI-D13-001` against the
+Work Item (the three recorded defects, the decisions, the file-exact scope and
+the acceptance) and against the defect records in section 4 of
+link:decision-briefs-round2-2026-12-26.adoc[the round-2 decision briefs]. Each
+defect was re-read in the current code before the candidate was judged, and
+each fix was independently reproduced as failing on the unfixed code. This
+record changes no product code, test, fixture or release-facing document.
+
+WorkItem:: `WI-D13-001`
+Run:: `RUN-3e159c2d28e046f9803be13f52ad7639`
+Hops recorded here:: `H002` (broad review, accept, <<h002>>)
+Authority:: informative. This is a review record, not a contract. Finding state
+itself is dispositioned by the Coordinator. Nothing here records maintainer
+acceptance, product closure or an authorization.
+
+[[h002]]
+== Verdict — `H002`, broad review: accept
+
+Invocation:: `INV-2441cb4d14ec47d1b5e87921a36bacde`
+Review base HEAD:: `ff89672013fd409ec148bc6f77290f8c23bc44a7`
+Under review:: `722ac9e6..ff896720`, the single commit `ff896720`, which the
+Coordinator reports as changing exactly `scripts/wfc_release_state.py` and
+`tests/integration/test_release_rehearsal.py`. Both lie inside the Work Item's
+file-exact scope. `scripts/wfc_release_closure.py` is untouched, and so is
+every gate, workflow, `Makefile`, configuration file and document.
+Findings:: none. No blocking Finding is proposed, and the Run carries no prior
+Finding.
+Trusted evidence:: `lint` pass, `format-check` pass, `test` pass
+(Coordinator-owned).
+
+*Accept.* All three recorded defects were present in the code at the base of
+the Work Item, all three are fixed, each fix is minimal and local, and each is
+covered by at least one test that fails on the unfixed code. No existing
+assertion is weakened or removed: the pins that recorded the defects were
+replaced by assertions of the fixed behaviour, and the surrounding checks
+became stricter rather than looser.
+
+=== How the "fails before" property was reproduced
+
+Git is not reachable from the review shell (`.git` is masked in this sandbox),
+so the pre-fix behaviour could not be obtained by checking out the parent
+commit. Instead a shadow checkout was built outside the repository: every
+top-level entry and every entry of `tests/` symlinked to the real checkout,
+with `scripts/` and `tests/integration/` as real copies (the test module
+resolves its `ROOT` through `__file__`, so those two must not be symlinks).
+The shadow tree runs the rehearsal green unmodified (48 passed). Each fix was
+then reverted in the shadow copy of `scripts/wfc_release_state.py`, one at a
+time, and the rehearsal re-run. The implementation under review was never
+modified.
+
+[cols="1,3,3",options="header"]
+|===
+|Defect |Reverted in the shadow copy |Tests that then fail
+|D-1 |`MANIFEST_STATUSES` back to `{"prepared"}` (behaviourally the original
+`status == "prepared"`) |10 cases, among them
+`test_s07_holds_for_the_manifest_status_after_launch`,
+`test_s07_accepts_the_prepared_and_the_launched_manifest_status[q1_launched]`,
+`test_q1_executed_is_named_once_both_runs_are_archived` and
+`test_the_rehearsal_drives_every_state_of_the_target_process` (which reports
+`H-20` with `status 'q1_launched', not prepared or launched`)
+|D-2 |`BLOCKING_STOP_CLASSIFICATIONS` back to `frozenset()` (the original
+unconditional `H-09` for any stop) |the fault case
+`test_every_injected_fault_ends_in_its_named_halt`
+`[Q1-B review not accepting, blocking Finding open]`, with
+`{'H-09', 'H-11'} != {'H-10', 'H-11'}`
+|D-3 |the `forms` alternation back to the dotted version only |4 cases, among
+them `test_s15_accepts_the_chapter_the_record_task_names` and
+`test_the_release_is_reported_complete_only_at_s16` (the walk stalls at `S14`)
+|===
+
+`python3 -m ruff check` on both changed files passes in the review shell; the
+authoritative `lint`, `format-check` and `test` results are the
+Coordinator-owned evidence above.
+
+=== D-1 — the S07 check against the post-launch manifest status
+
+Present at the base, as the brief records. The fix is the two-value
+`MANIFEST_STATUSES` at `scripts/wfc_release_state.py:272` and the widened
+condition at `:881`. The accepted pair is exactly the pair
+`scripts/wfc_release_q1.py:575` reads back when it opens a prepared root, and
+`:1202` / `:1330` are the two writers of those values — so the check now spans
+the full set of statuses the preparation and the launch can leave behind, and
+nothing else. Any other value, and a missing `status`, is still refused:
+`test_s07_still_rejects_every_other_manifest_status` drives `None`,
+`unprepared`, `finished`, `q1_verified` and `""` and requires `holds is False`
+with the `not prepared` reason, after first asserting that the same world holds
+before the status is changed.
+
+The strict `xfail` is gone and
+`test_s07_holds_for_the_manifest_status_after_launch` asserts the same
+behaviour positively, including that the chain still reaches `S16`. The two workarounds that had hidden the defect are removed, and
+both removals make the suite stricter: the walk no longer omits the manifest
+from `S09` on (`state_arguments` now passes `--q1-manifest` whenever the file
+exists, `:625-627`), and the synthetic worlds write `q1_launched` like a real
+launch (`:892`). `test_the_rehearsal_drives_every_state_of_the_target_process`
+requires `halts == []` and `unreadable == []` at every one of the seventeen
+states, with no state skipped.
+
+=== D-2 — a Run stopped by a blocking Finding
+
+Reported but not re-read by the author of the brief; re-read here and present.
+In the original `s08` the stop classification was read first and produced
+`H-09` unconditionally, so the archive holding the review outcome was never
+consulted for a stopped Run. Reverting the fix in the shadow checkout
+reproduces exactly that: `H-09` where the plan's row expects `H-10`.
+
+The classification question the Work Item asks was answered from the code and
+from a real Run, not from the plan: `awaiting_human` is the classification a
+Run carries when authority could not legally continue, and the rehearsal's
+`q1_not_accepting` world is a *real* WFC Run driven by the scripted provider
+whose `broad_review` Hop proposes a blocking Finding
+(`tests/integration/test_release_rehearsal.py:1090-1092`); that Run stops
+`awaiting_human`, which the fault case now asserts together with the halt class
+`blocking finding`. The remaining members of `STOP_CLASSIFICATIONS` are launch,
+budget, reconciliation or mechanical stops that carry no review outcome, and
+they still produce `H-09` — the `refused_probe` fault case pins that side.
+`H-10` is the `blocking finding` class in `HALT_CLASSES` (`:211`) and `H-09`
+the `missing evidence` class (`:209`), so the new mapping is the one the halt
+table already specifies.
+
+The fix is confined to the stopped branch (`:949-960`) and keeps the `continue`
+that follows, so a stopped Run yields exactly one halt, not two. The criterion
+it reads, `findings_open`, is the same field the pre-existing `H-10` path at
+`:1001` already reads for a completed Run.
+
+=== D-3 — the chapter filename
+
+Present. The intended form is the dashed one, and the evidence is unambiguous
+on the emitting side: `scripts/wfc_release_closure.py:929-931` builds
+`version.replace(".", "-")`; every committed chapter of the project history
+uses it (`29-the-release-of-0-1-0b4.adoc`, `21a-the-release-of-0-1-0b3.adoc`,
+`16-the-release-of-0-1-0b2.adoc`); the model chapters of
+`tests/unit/test_release_closure.py:215-217` and its layout assertions at
+`:736-741` use it; and `docs/developer_guide/ch04_release_management.adoc:746`
+scopes the record task to that path shape. The closure tool is therefore the
+correct side and is rightly left unchanged; the `s15` matcher was the wrong
+side and is the side that changed (`:1327-1330`). Its optional `[a-z]` suffix
+matches the chapter-number grammar the closure tool itself enforces
+(`_CHAPTER` / `_CHAPTER_NUMBER`, `wfc_release_closure.py:163-164`), so a
+chapter such as `21a-...` is no longer refused.
+
+`S15` now accepts the name the tooling emits, and the test drives the real
+seam rather than a re-typed constant: `record_release` reads the chapter name
+back out of the generated release-record task (`chapter_of`, `:1000`) and
+creates the chapter under exactly that name, and
+`test_s15_accepts_the_chapter_the_record_task_names` additionally asserts that
+the version directory on `main` holds that name *and nothing else*. `S16`
+matches no chapter name at all, so the Work Item's requirement for `S15` and
+`S16` is met by the `S15` change alone.
+
+=== Simplicity and maintainability
+
+The change is proportionate: two module constants in the file's existing
+`frozenset` idiom, one widened condition, one nested branch in `s08` and one
+two-alternative pattern in `s15`. No new abstraction, no new state, no new
+operational step. The constants carry the rationale next to them and name
+their owning writer, as the engineering conventions ask. A simpler shape for
+`BLOCKING_STOP_CLASSIFICATIONS` would be a direct comparison with
+`"awaiting_human"`, but the set form matches `STOP_CLASSIFICATIONS` and
+`RUNNING_CLASSIFICATIONS` beside it and is the cheaper place to add a second
+classification; this is preference, not a cost, and is not raised as a
+Finding.
+
+=== Non-blocking observations
+
+. *The dotted chapter form stays accepted as a legacy alternative.* The Work
+  Item asks to make the two sides agree, and they now do for the name the
+  tooling emits; the matcher nevertheless also accepts the dotted form. The
+  reason is in scope, not in design: `tests/unit/test_release_state.py:364`
+  still writes `30-the-release-of-0.1.0b9.adoc`, and that file is outside the
+  Work Item's file-exact scope, so dropping the dotted alternative here would
+  have broken the gate from outside the authorized files. The Worker recorded
+  this uncertainty with the same recommendation. *Recommendation:* a follow-up
+  that moves that one unit fixture to the dashed name and then removes the
+  dotted alternative from the `s15` pattern, leaving a single form.
+. *`findings_open` does not distinguish blocking from non-blocking.*
+  `scripts/wfc_release_facts.py:715` counts any Finding whose state is not
+  `resolved`/`closed`/`withdrawn`, so an `awaiting_human` stop whose archive
+  holds only a non-blocking open Finding would also read as `H-10`. This is
+  inherited, not introduced: the pre-existing `H-10` path at
+  `wfc_release_state.py:1001` uses the identical field, `wfc_release_facts.py`
+  is outside the Work Item's scope, and the rehearsal world has no offline way
+  to produce that combination. Worth a note wherever the archive reader is
+  next touched.
+. *The stopped branch reads `findings_open` only.* The completed-Run path at
+  `:1001` also treats `review_accepted is False` as `H-10`; the new stopped
+  branch does not. A Run that stopped `awaiting_human` after a non-accepting
+  review with no open Finding would therefore still read as `H-09`. That Run
+  is not "stopped by a blocking Finding", so the Work Item's criterion is not
+  touched, and the record's verdict raises `H-11` in any case.
+. *One stale docstring.* `tests/integration/test_release_rehearsal.py:1448`
+  still reads "which the D-1 workaround leaves out of the chain", in the
+  present tense, although that workaround was removed in this very commit. The
+  assertion itself is correct and now stronger; only the sentence is out of
+  date.
+
+=== What this review did not check
+
+The Coordinator-owned `lint`, `format-check` and `test` results are taken as
+given and were not re-derived; the review shell ran only the release-facing
+subsets (`tests/integration/test_release_rehearsal.py`, 48 passed;
+`tests/unit/test_release_state.py` and `tests/unit/test_release_closure.py`,
+187 passed) plus `ruff` on the two changed files. Git history was not
+inspected, because `.git` is not readable from this sandbox; the statement
+about which paths the commit changes rests on the Coordinator's projection,
+and the pre-fix behaviour was reproduced by reverting each fix in a shadow
+checkout rather than by reading the parent commit. Nothing here records
+maintainer acceptance or product closure.
