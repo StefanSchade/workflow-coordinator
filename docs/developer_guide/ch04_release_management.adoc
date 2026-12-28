@@ -183,7 +183,10 @@ secret anywhere in the file. Six jobs:
   required suite (`... exec -- python3 -m pytest -q`); builds once (`...
   exec -- python3 -m build`); runs `make dist-audit` (C2, G3); runs the C3/G4
   clean-environment install-and-identity smoke from a directory outside the
-  checkout; runs the G5 strict documentation render; runs the mandatory `make
+  checkout; runs the G5 strict documentation render through `make
+  docs-render` (every `.adoc` file under `docs/`, with the pinned Asciidoctor
+  2.0.23), then `make doc-catalog` and `make doc-catalog-check`, in the order
+  of the local preflight; runs the mandatory `make
   release-check TAG=$\{GITHUB_REF_NAME}` (tag mode, G1) for release-tag events
   only -- the preflight refuses a `planned` release-notes section, which is the
   normal state of an ordinary `main` push during a development cycle, so it
@@ -205,6 +208,22 @@ secret anywhere in the file. Six jobs:
   `bwrap --version`, the pytest pass/skip counts, artifact names, sizes and
   SHA-256, `implementation_tree_sha256`, and the `dist-audit` result -- in
   both branch-push and tag-push runs, since `check` runs on both triggers.
++
+The hosted steps and the local preflight take their gate list from one place,
+`scripts/gates.yaml`, and `tests/architecture/test_gate_coverage.py` fails
+when they disagree. Two steps deliberately do not run `make test` and `make
+build`: the *Required test suite* and *Build distributions* steps run `pytest
+-q` and `python -m build` through the offline test-input bundle runner, which
+the manifest records as exemptions. The strict render replaced an inline call
+over nine named documents with `make docs-render`, on the maintainer's
+decision of 2026-12-28, conditional on an acceptable runtime. One local
+wall-clock measurement of `make docs-render` is 234 s over 1222 files
+(2026-12-28, with another test suite running on the same machine); it is a
+measurement, not a budget, and no hosted duration has been measured. The
+`check` job sets no `timeout-minutes`, so the GitHub default of 360 minutes
+applies. *Awaiting hosted confirmation:* the catalog steps and the render
+step in this job are established only by a hosted run on `main`, which is the
+maintainer's act; this chapter makes no claim that such a run has passed.
 * `python-compat` (both triggers, `needs: check`, no elevated permissions,
   matrix CPython 3.10, 3.11 and 3.12 on `ubuntu-24.04`): the maintainer's
   small compatibility job of 2026-11-23, made release gate *G9* by
@@ -605,7 +624,7 @@ without "maintainer" runs without a further instruction.
 |G2 |`python -m pytest -q`, zero flake, host and profile recorded. *Accepted by the maintainer for 0.1.0b1 on 2026-11-23:* the hosted `check` job's required-suite step (<<release-ci>>) is the binding mechanism; the Operator runs it locally too, in `make release-preflight`. |CI, confirmed by Operator
 |G3 |Both artifacts contain exactly the C2 allow-list. |CI and Operator
 |G4 |Fresh-venv install outside the checkout; `wfc --help`; `wfc --version --json` reports the tag's version. |CI and Operator
-|G5 |`asciidoctor --safe-mode=safe -a assembled -o /dev/null --failure-level=WARN` over the assembled books: exit 0, no output, with Asciidoctor 2.0.23 or newer (the `check` job pins 2.0.23; see the development chapter's `docs-render` paragraph for why older versions are not acceptable). |CI
+|G5 |`asciidoctor --safe-mode=safe -a assembled -o /dev/null --failure-level=WARN` over every `.adoc` file under `docs/` (`make docs-render`; before 2026-12-28 over nine assembled books): exit 0 and no file named as failing, with Asciidoctor 2.0.23 or newer (the `check` job pins 2.0.23; see the development chapter's `docs-render` paragraph for why older versions are not acceptable). |CI
 |G6 |`publish-testpypi` uploads the real checked artifact via OIDC. |CI and Operator
 |G7 |*A technical qualification gate* (maintainer decision 5 of 2026-12-16): both Q1 Runs on exactly the TestPyPI files, each archived and independently reviewed, both passing the read-only post-run verification, and the result held as a committed qualification record whose digests the pipeline checks through <<qualification-binding>>. Reported separately, one never replacing the other; a truthful stop is a valid outcome and is recorded as `failed` or `not_run`, never as a pass. Its results are a basis of the G8 decision; on success no separate human G7 release is given. |Operator (evidence and record), CI (`qualification-gate`)
 |G8 |The `pypi` environment's required-reviewer approval: the one regular human release act and the binding authorization of the PyPI publication; never inferred from a green job, and mechanically re-checked in `publish-pypi` before the upload. No confirmation in chat is requested in addition. |Maintainer
