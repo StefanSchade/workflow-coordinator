@@ -1,0 +1,276 @@
+= WI-SIGINT-001 engine-SIGINT evidence test, independence from the inherited SIGINT disposition — independent broad review
+
+Independent check of the committed candidate of `WI-SIGINT-001` against the Work
+Item (its defect statement, its "What must not change" clause, its file-exact
+scope and its acceptance) and against the invariant the test under review states
+in its own docstrings, checkpoint P2, "Process liveness and descendant proof".
+The checkpoint document the module cites now lives under
+`docs/cold_storage/backlog/0.1.0b3/evidence-recovery/evidence-recovery-v2/persistence-checkpoint.adoc`
+and is named here as provenance for what the test asserts, not as a source of
+current requirements; what binds this review is the Work Item's own "What must
+not change" clause together with the assertions as committed.
+
+Every claim below was reproduced in
+this review shell: the test was run in both start modes, the invariant was shown
+to still fail under a mutation of the production side it guards *in both start
+modes*, the one added line was shown to be load-bearing by removing it again,
+and the rejected alternative was measured rather than taken on trust. This
+record changes no product code, no test and no release-facing document.
+
+WorkItem:: `WI-SIGINT-001`
+Run:: `RUN-e4bd3f2d89564571ad59e2b0b4dfbf91`
+Hops recorded here:: `H002` (broad review, accept, <<h002>>)
+Authority:: informative. This is a review record, not a contract. Finding state
+is dispositioned by the Coordinator. Nothing here records maintainer acceptance,
+product closure or any authorization.
+
+[[h002]]
+== Verdict — `H002`, broad review: accept
+
+Invocation:: `INV-4f256d2e26134cf79064e80020a83ff1`
+Review base HEAD:: `b1445b18d43f871748ca70e4a749a4985559f9b1`
+Under review:: `d2116d64..b1445b18`, the single commit `b1445b18`, which the
+Coordinator reports as changing exactly `tests/unit/test_evidence_process_lifecycle.py`.
+That path is the first entry of the Work Item's file-exact scope. No production
+code, no other test, no fixture and no document is touched.
+Findings:: none. No blocking Finding is proposed, and the Run carries no prior
+Finding.
+Trusted evidence:: `lint` pass, `format-check` pass, `test` pass
+(Coordinator-owned).
+
+*Accept.* The engine driver now resets `SIGINT` to the interpreter's own
+`default_int_handler` as its first statement, so the engine process the test
+starts enters `observe` with the SIGINT handling of an ordinarily started
+Python process whatever the pytest process inherited. The test passes under a
+normal start and under an ignored `SIGINT`, and — the point that decides this
+review — it still *fails* under a production mutation in **both** start modes,
+so the invariant was made independent of the inherited disposition without being
+weakened into the watcher's death-coupling. No assertion, message, deadline or
+docstring changed; there is no `skip` and no `xfail` anywhere in the module; the
+module still collects and passes 18 tests.
+
+=== What the candidate changes
+
+`_ENGINE_DRIVER_TEMPLATE`
+(`tests/unit/test_evidence_process_lifecycle.py:491-508`) gains two statements
+at its head:
+
+[source,python]
+----
+import signal
+signal.signal(signal.SIGINT, signal.default_int_handler)
+----
+
+An eleven-line comment above the template (`:479-490`) states why: an ignored
+`SIGINT` survives `exec`, Python then installs no handler at all, so the signal
+would never raise `KeyboardInterrupt` inside `observe` — the very path under
+test; `SIG_DFL` would be wrong too because it kills the engine without running
+Python; and the reset is done inside the driver rather than through `preexec_fn`
+because `preexec_fn` runs Python between `fork` and `exec` and is unsafe in a
+multi-threaded parent. Nothing else in the file differs in substance: the test
+body (`:511-597`) keeps its docstring, its 20 s start deadline, its 10 s
+post-signal bound, `os.kill(engine.pid, signal.SIGINT)`, all three assertions
+and all three messages verbatim.
+
+=== The four runs the Work Item asks for, plus two that decide the verdict
+
+The ignored-`SIGINT` start mode was produced with a wrapper equivalent to
+`bash -c 'trap "" INT; ...'` — a Python process that sets `SIGINT` to `SIG_IGN`
+and then `os.execv`s pytest, so the ignored disposition is inherited across
+`exec` exactly as a non-interactive shell's background job passes it down. The
+`trap`-based form itself was refused by this session's tool-permission layer
+(see <<limits>>); the wrapper reproduces the same condition.
+
+The mutation is the one the Work Item names: in `observe`'s `finally`
+(`src/workflow_coordinator/evidence.py:741-742`) the two lines
+
+[source,python]
+----
+            if process.poll() is None:
+                _kill_group(process.pid)
+----
+
+are deleted, leaving `evidence_supervisor.stop(supervisor)` — that is, the clean
+handoff still happens, so the watcher deliberately leaves the group alone and
+only `observe`'s own containment is removed. `src` is read-only in this review
+shell, so the real production file was never written: the mutation was applied
+to a copy of `src` and of the test module in the session temp directory, where
+`_SRC_DIR = Path(__file__).resolve().parents[2] / "src"` makes the engine
+subprocess import the mutated copy. Every scratch file was removed afterwards;
+nothing was left inside the checkout.
+
+[cols="3,2,2,2",options="header"]
+|===
+|Engine driver |Production side |Start mode |Result
+
+|as committed (`default_int_handler`) |unmutated |normal |1 passed
+|as committed (`default_int_handler`) |unmutated |`SIGINT` ignored |1 passed
+|as committed (`default_int_handler`) |mutated |normal |1 failed, 10.63 s
+|as committed (`default_int_handler`) |mutated |`SIGINT` ignored |1 failed, 10.61 s
+|reset line deleted |unmutated |`SIGINT` ignored |1 failed, 10.62 s
+|`SIG_DFL` instead |mutated |`SIGINT` ignored |1 passed, 3.62 s
+|===
+
+Each of the three failures is the same assertion with the same message,
+`assert not _alive(leader_pid)` with "an engine SIGINT must end the evidence
+leader too …" — the leader is still alive, which is precisely what the test
+exists to catch.
+
+Rows three to six are what carry the verdict.
+
+* Rows three and four: the test still bites, and it bites in *both* start modes.
+  The acceptance criterion "fails under a production mutation" is met not only
+  in the mode in which it already held, but in the mode the Work Item set out to
+  repair. The Work Item asked for one mutation run; the second was added because
+  a fix of this shape can pass the four required runs while quietly moving the
+  proof from `observe` to the watcher, and only a mutation run under the ignored
+  disposition can tell the two apart.
+* Row five: deleting only line `:493` from the committed file reproduces the
+  original defect against unmutated production code. The single added statement
+  is therefore exactly what repairs it — the fix is load-bearing and nothing
+  else in the commit is doing the work.
+* Row six is the measurement behind the Worker's stated rationale, and it
+  confirms it. With `SIG_DFL` the engine is killed without running any Python,
+  `observe`'s `finally` never runs, and the group is ended by the watcher alone
+  — so the test passes in 3.6 s *against broken production code*. `SIG_DFL`
+  would have satisfied the Work Item's four required runs while silently
+  destroying the invariant the Work Item forbids changing. The choice of
+  `default_int_handler` is not a stylistic preference here; it is the difference
+  between a test that still proves checkpoint P2's `SIGINT` clause and one that
+  no longer does.
+
+=== The invariant under test is unchanged
+
+Read against the Work Item's "What must not change" clause, item by item.
+
+* *A real `SIGINT` reaches the engine while it is blocked in `observe`'s
+  `communicate()`.* Unchanged. The test still waits for both sentinels — the
+  evidence leader's and its `SIGTERM`-ignoring descendant's — before
+  `os.kill(engine.pid, signal.SIGINT)` (`:559-572`), and the engine is a real
+  separate `subprocess.Popen` process running `observe` directly. The reset runs
+  in the engine's first two lines, long before the group exists, so it cannot
+  interact with the signal the test later sends.
+* *The whole group, leader and `SIGTERM`-ignoring descendant, must end
+  promptly.* Unchanged: `assert not _alive(leader_pid)`,
+  `assert not _alive(child_pid)` and `assert elapsed < 10` with their original
+  messages (`:580-587`).
+* *Assertions, messages, deadlines.* Byte-identical in the region read; the two
+  bounds are still `time.monotonic() + 20` for the start wait and `start + 10`
+  for the post-signal wait.
+* *No skip, no xfail, no weakened assertion, no loosened deadline.* A search for
+  `skip` and `xfail` across the module returns nothing. The 10 s bound is the
+  same bound under which the mutation runs failed, which independently shows it
+  is not slack enough to hide the defect.
+* *Production code.* Untouched. The Coordinator reports one changed path;
+  independently, a modification-time sweep of the checkout finds
+  `tests/unit/test_evidence_process_lifecycle.py` (23:18) as the only tracked
+  file changed after the baseline, with `src/` unchanged at 22:01 and the only
+  other recent entries under `.wfc/governance/` (Coordinator-owned Run state),
+  `tmp/` and the caches, all Git-ignored.
+
+=== The rest of the module, and the other tests that signal a child
+
+The whole module passes in both start modes: 18 collected, 18 passed under a
+normal start and 18 passed under an ignored `SIGINT`. No other test in the file
+needed the reset, and none regressed because of it.
+
+The Work Item's survey was redone independently
+(`SIGINT`, `send_signal`, `os.kill`, `killpg`, `SIGTERM` across `tests/`, 89
+hits). The Worker's account holds:
+
+* The overwhelming majority are `SIGKILL`, which can neither be caught nor
+  ignored, or `os.kill(pid, 0)` liveness probes. Neither can depend on an
+  inherited disposition.
+* `test_observe_ends_the_evidence_group_when_interrupted_during_supervisor_arming`
+  (`:801`) reaches the same code path by monkeypatching
+  `evidence_supervisor.start` to raise `KeyboardInterrupt` in the driver, not by
+  sending a signal, so it is disposition-independent by construction. Confirmed
+  by reading `_ARMING_INTERRUPT_DRIVER_TEMPLATE` and its call site; correctly
+  left alone.
+* The `SIGTERM`-ignoring child scripts inside this module set `SIG_IGN`
+  themselves, deliberately, as the thing under test; production escalates to
+  `SIGKILL`, so they are unaffected either way.
+
+Three hits outside the file-exact scope share the *shape* of the repaired
+defect and are named here without being changed, as the Work Item directs:
+`tests/unit/test_a2_evidence_commands.py:485` and `:704`, and
+`tests/unit/test_evidence_recovery_characterization_s1.py:225`, each run a child
+that sends *itself* `SIGTERM` and assert it died of that signal. A pytest
+process started with `SIGTERM` ignored would pass that disposition down and
+those assertions would fail for the same reason the `SIGINT` test failed. This
+is an observation, not a Finding: it is a different signal, outside this Work
+Item's scope and outside its defect statement, and the Operator's launch scripts
+that caused the original incident are reported fixed. The Worker's
+recommendation of a separate check is sound and is endorsed here.
+
+=== Simplicity and maintainability
+
+The change is one statement and its justification. It adds no abstraction, no
+fixture, no helper, no state and no new failure mode, and it is confined to the
+one driver template that needs it — the module's three other driver templates
+are untouched, so no duplicated safeguard was introduced. `signal.default_int_handler`
+is documented public API of the `signal` module. The comment explains the
+reasoning a future reader would otherwise have to rediscover (why not `SIG_DFL`,
+why not `preexec_fn`), which row six above shows is not an obvious point. The
+parent process's own disposition is left alone, so the test does not change the
+behaviour of the pytest process it runs in. No materially simpler alternative
+reaches the same guarantee: the two candidates the Work Item itself offers are
+`SIG_DFL`, which row six shows destroys the invariant, and `preexec_fn`, which
+is both less safe in a threaded parent and no simpler. Nothing here blocks and
+nothing here is a stylistic objection.
+
+=== Non-blocking observations
+
+Neither is a defect of this candidate and neither blocks.
+
+. *A stale documentation path in the module docstring, pre-existing.* Lines 3-4
+  of `tests/unit/test_evidence_process_lifecycle.py` cite
+  `docs/warm_storage/post-beta-planning/evidence-recovery-v2/persistence-checkpoint.adoc`;
+  that document has since moved to
+  `docs/cold_storage/backlog/0.1.0b3/evidence-recovery/evidence-recovery-v2/persistence-checkpoint.adoc`,
+  so the path no longer resolves. It predates this Work Item, the commit under
+  review does not touch it, and repairing it is outside this Work Item's
+  objective even though the file is inside its file-exact scope. Recorded for
+  whoever next edits the module.
+. *The same inherited-disposition shape for `SIGTERM`, outside scope.* The three
+  self-`SIGTERM` call sites named above. Recorded, not changed, as the Work Item
+  directs.
+
+[[limits]]
+=== Agent-local limitations of this pass
+
+None is a product defect and none affects the verdict.
+
+. *Git is not inspectable in this session.* The checkout's `.git` entry is a
+  character device under the review sandbox, so every `git` invocation fails
+  with "not a git repository". No diff, no log and no `git status` was
+  available. The commit range and the changed-path claim therefore rest on the
+  Coordinator's projected facts plus the independent modification-time
+  corroboration recorded above, and "no assertion was weakened" was established
+  by reading the full test and template region, by the absence of any
+  `skip`/`xfail`, by the reproduced mutation failures and by the unchanged
+  collected count — not by a byte diff. No second checkout of this repository is
+  readable from here.
+. *The tool-permission layer, which has no approval surface in this session,
+  refused several command forms.* `bash -c 'trap "" INT; …'`, heredocs, shell
+  variable assignments and compound commands joined with `;` were all denied;
+  writing a scratch file outside the checkout was refused by the file tools
+  (`--restricted`). Each probe was therefore a single command with literal
+  absolute paths, and the ignored-`SIGINT` condition was produced with the
+  `SIG_IGN`-then-`execv` wrapper described above instead of `trap`. The two
+  mechanisms are equivalent: in both, pytest is `exec`ed by a parent that has
+  set `SIGINT` to `SIG_IGN`, and the ignored disposition is what `exec`
+  preserves.
+. *Agent-side `pytest` exits 1 through the repository's own `tests/conftest.py`
+  guard* ("REQUIRED REAL TESTS NOT SELECTED AND PASSED", naming
+  `test_offline_distribution.py` and `test_neutral_consumer_evidence.py`)
+  whenever a subset of modules is selected. That is the documented, expected
+  consequence of a partial selection
+  (`docs/developer_guide/ch01_development.adoc:576`) and not a failure of the
+  selected tests; the scratch-copy runs, which lie outside the guard, exited
+  cleanly. The Coordinator's trusted `test` ran the whole suite and passed.
+. *`ruff` was run informatively.* `ruff check --no-cache` on the changed file
+  reports "All checks passed!". The file is not in `format-check`'s five-file
+  list in the `Makefile`, so that gate does not cover it; `lint`
+  (`ruff check .`) does, and the Coordinator reports it passing. These agent-side
+  results are exploratory and are not the Coordinator's trusted evidence.
