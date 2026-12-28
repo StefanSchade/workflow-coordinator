@@ -1,0 +1,119 @@
+authority_source: 'Maintainer instruction of 2026-12-28: check the SIGINT-dependent
+  test at the integration state and, if the correction is missing and narrowly possible,
+  fix it before Beta 5 without weakening the tested invariant; robust@v2, Sonnet worker,
+  Opus broad review, Sonnet correction and focused review'
+commission_id: wfc-sigint-001
+durable_artifacts:
+  broad_review:
+  - docs/warm_storage/post-beta-planning/l1-inventory/sigint-broad-review.adoc
+  focused_review:
+  - docs/warm_storage/post-beta-planning/l1-inventory/sigint-focused-review.adoc
+evidence:
+- argv:
+  - make
+  - lint
+  name: lint
+  timeout_seconds: 900
+- argv:
+  - make
+  - format-check
+  name: format-check
+  timeout_seconds: 900
+- argv:
+  - make
+  - test
+  name: test
+  timeout_seconds: 1500
+guidance:
+  path: .wfc/governance/repository-policy.md
+  source_commit: f3bca2eaf90d54ddd7d8e8d1c21a2d2877f9cf18
+max_autonomous_hops: 6
+personas:
+  independent_reviewer: 'Independent reviewer: verify the invariant under test is
+    unchanged and still bites (a mutation that breaks the production behaviour still
+    fails the test), the test no longer depends on the inherited SIGINT disposition,
+    and nothing else changed; block only for defects.'
+  worker: 'Senior test engineer: make the engine-SIGINT test independent of the inherited
+    SIGINT disposition without weakening what it proves.'
+program:
+  id: robust
+  revision: v2
+schema_version: 1
+scope:
+- tests/unit/test_evidence_process_lifecycle.py
+- docs/warm_storage/post-beta-planning/l1-inventory/sigint-broad-review.adoc
+- docs/warm_storage/post-beta-planning/l1-inventory/sigint-focused-review.adoc
+task:
+  acceptance: The test passes under both start modes and fails under a production
+    mutation; nothing else changed; lint, format-check and tests pass; an independent
+    broad review is recorded.
+  body: '## The defect
+
+    `tests/unit/test_evidence_process_lifecycle.py::test_engine_sigint_during_observe_ends_the_evidence_group`
+    starts a separate "engine" process (`engine_driver.py`) with `subprocess.Popen`
+    and sends it a real `SIGINT`, asserting that the whole evidence group ends. When
+    the pytest process itself runs with SIGINT *ignored* (the disposition a background
+    job of a non-interactive shell inherits: `cmd &` from a script, `nohup cmd &`),
+    the child inherits the ignored disposition across `exec`, no `KeyboardInterrupt`
+    is ever raised in the engine, and the test fails on `assert not _alive(leader_pid)`.
+    The test then depends on how its parent was started, not on the product behaviour.
+    The failure was reproduced: normal start passes; `(trap '''' INT; python -m pytest
+    ...)` fails. It cost a Commission twelve Hops because the Operator''s launch scripts
+    inherited the ignored disposition (those scripts are fixed; the test is still
+    fragile).
+
+
+    ## What to do
+
+    Make the test deterministic with respect to the inherited disposition: the engine
+    process the test starts must start with SIGINT at its default disposition, whatever
+    the test process inherited (for example by resetting `SIGINT` to `SIG_DFL` first
+    thing in the driver template, or with `preexec_fn`; choose the more robust and
+    simpler one and say why). Search the same file and the other tests that signal
+    a child (`grep` for `SIGINT`, `send_signal`, `os.kill` in `tests/`) for the same
+    dependency on the inherited disposition and fix only what is inside the file-exact
+    scope; name any other hit in the handoff without changing it.
+
+
+    ## What must not change
+
+    The invariant under test and its strength: the engine receives a real SIGINT while
+    blocked in `observe`''s `communicate()`; the whole evidence group, the leader
+    and its descendant that ignores SIGTERM, must end promptly; the assertions and
+    their messages, the deadlines, the production code. No skip, no xfail, no weakened
+    assertion, no loosened deadline. The test must still *fail* if the production
+    behaviour is broken: demonstrate that with one mutation of the production side
+    (for example making `observe`''s `finally` not end the group) run against the
+    test in your sandbox, and restore the file.
+
+
+    ## Evidence for the handoff
+
+    Run the test normally and under an ignored SIGINT (`bash -c ''trap "" INT; ...''`
+    around the pytest call) before and after your change, and report all four results.
+
+
+    ## Scope and constraints
+
+    File-exact scope: `tests/unit/test_evidence_process_lifecycle.py` and the two
+    review artifacts `docs/warm_storage/post-beta-planning/l1-inventory/sigint-broad-review.adoc`
+    and `sigint-focused-review.adoc` (new, written by the reviewers). No production
+    code.
+
+
+    ## Rules
+
+    Commit only through CommitIntent with file-exact paths naming only files changed
+    in that Hop, one regular file per path, never a directory, never an unchanged
+    path; an absent scope entry authorizes exactly one new regular file. Never change
+    directory in a Bash call; no Git write commands; leave no untracked or ignored
+    files.'
+  escalation_default: Record an uncertainty in the handoff with a recommendation and
+    continue; stop only if the Work Item cannot be completed inside scope and say
+    precisely why. A durable review artifact is always written, also when escalating.
+  title: Make the engine-SIGINT evidence test independent of the inherited SIGINT
+    disposition
+  withheld_authority: No push, tag, release, publication, configuration change, Runtime
+    promotion, skill installation, integration into main, or authorization of another
+    Work Item.
+work_item_id: WI-SIGINT-001
