@@ -1441,6 +1441,58 @@ def test_the_pending_hops_evidence_row_reaches_the_evidence_document(
 # unexplained.
 # --------------------------------------------------------------------------
 
+def test_the_repair_hop_after_a_resumed_pending_hop_is_handed_the_resumed_attempt_not_the_error(
+    repository: Path, tmp_path: Path, state_home: Path,
+    repairing_reconcile_program: None, behaviour: Path, counter: Path,
+):
+    """HED slice 1, case E1 of 01 section G.2, through a real engine and a real
+    ``wfc resume``: the Hop's first attempt is an ``error`` (its command was
+    killed), ``wfc resume`` completes the pending Hop with a *second* attempt
+    that fails, the failure route dispatches the repair Hop -- and the journal
+    the repair Hop's block is built from names the second attempt, so the block
+    carries its status and summary and nothing of the ``error``."""
+
+    from workflow_coordinator.hop_journal import last_completed_evidence_observations
+    from workflow_coordinator.operator import untrusted_evidence_diagnostic_content
+
+    # probe(1)=pass; Hop 1's evidence (2)=signal (an `error`); the resumed
+    # attempt (3)=fail; the repair Hop's evidence (4)=pass.
+    behaviour.write_text("pass\nsignal\nfail\npass\n", encoding="utf-8")
+    steps = []
+    for content in ("hello from the worker\n", "hello from the repair\n"):
+        step = json.loads(_write_script(tmp_path).read_text(encoding="utf-8"))[0]
+        step["write"] = {"src/app.txt": content}
+        steps.append(step)
+    script = tmp_path / "provider-script.json"
+    script.write_text(json.dumps(steps), encoding="utf-8")
+    script.with_name(script.name + ".cursor").unlink(missing_ok=True)
+    _use_script(tmp_path, script)
+    pending = _run(repository, tmp_path)
+    assert pending.classification == "reconcile_required", pending.message
+
+    resumed = L.resume_lifecycle(repository)
+
+    assert resumed.classification == "completed", resumed.message
+    run = load_run(_run_json(pending))
+    assert [hop.hop_id for hop in run.hops] == ["H001", "H002"]
+    assert run.hops[0].applied_route == "evidence_repair"
+    assert _provider_invocations(script) == 2  # the repair Hop was dispatched exactly once.
+    records = read_hop_journal(hop_journal_path(Path(pending.checkout_state_root)))
+    first_hop = [
+        record for record in records
+        if record.data.get("hop_id") == "H001" and record.kind == EVIDENCE_ATTEMPT_COMPLETED
+    ]
+    assert len(first_hop) == 2  # the interrupted attempt and the resumed one.
+    [observation] = last_completed_evidence_observations(
+        records, run_id=run.run_id, hop_id="H001", hop_sequence=1,
+    )
+    assert (observation.status, observation.summary) == ("fail", "exit 7")
+    block = untrusted_evidence_diagnostic_content(
+        observation, source_hop="H001", invocation_id="INV-" + "0" * 32, applied_bound=8192,
+    )
+    assert "\nstatus=fail\n" in block and '\nsummary="exit 7"\n' in block and "status=error" not in block
+
+
 def test_a_process_left_behind_by_evidence_stops_the_next_dispatch_by_name(
     repository: Path, tmp_path: Path, state_home: Path,
     repairing_reconcile_program: None, behaviour: Path, counter: Path, sentinel: Path,

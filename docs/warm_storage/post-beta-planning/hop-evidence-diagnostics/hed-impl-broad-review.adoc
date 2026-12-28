@@ -1,0 +1,410 @@
+= Hop evidence diagnostics, slice 1 implementation (`WI-HED-IMPL-002`): broad review
+:toc:
+:toclevels: 2
+
+This record belongs to `WI-HED-IMPL-002`, the governed-salvage successor
+Commission that implements *slice 1* of
+link:04-implementation-slices.adoc[04-implementation-slices.adoc] -- the
+contract of link:03-recommended-design.adoc[03-recommended-design.adoc]
+sections 1 to 5 as amended by
+link:06-maintainer-decisions.adoc[06-maintainer-decisions.adoc], including
+D-HED-4's three-part overflow handling. Independent broad-review passes are
+added newest first and carry their own status. The review is informative; the
+Findings it opens are authoritative, acceptance and closure are the
+maintainer's. The reviews of the design Work Items
+(link:hed1-broad-review.adoc[hed1], link:hed1-focused-review.adoc[hed1-focused],
+link:hed2-broad-review.adoc[hed2], link:hed2-focused-review.adoc[hed2-focused],
+link:hed3-broad-review.adoc[hed3], link:hed3-focused-review.adoc[hed3-focused])
+and of the slice 2 baseline tooling
+(link:hedb-broad-review.adoc[hedb-broad-review.adoc]) are read-only provenance
+and are not edited from here.
+
+[[broad-review-hed-impl-h002]]
+== Independent broad review (`WI-HED-IMPL-002` H002): accept
+
+WorkItem:: `WI-HED-IMPL-002` -- slice 1 of the Hop evidence diagnostics design,
+authorized by the maintainer decisions of 2026-12-27/28 recorded in
+link:06-maintainer-decisions.adoc[06], with the file-exact scope extension of
+2026-12-28 (`frontdoor/lifecycle.py`, `frontdoor/report.py`,
+`tests/unit/test_lifecycle_controller.py`, `tests/unit/test_report.py`) for
+D-HED-4 part 3.
+Run / Hop:: `RUN-311fdb816fe247bb97b5ba14a5136448` / `H002` (`broad_review`,
+independent reviewer, gate authority, blocking-only threshold).
+Candidate:: the working tree at `e2d9606948d11f9e7d5caf1e42e9fb1b67ce71c5`,
+i.e. the operator's non-authoritative `wip` salvage of the paused Commission
+`wfc-hed-impl-001` plus H001, which re-established the salvaged work and
+implemented D-HED-4 part 3. Nothing of the salvage was accepted before this
+pass; I read the whole candidate against the specification, not only the last
+correction.
+Verdict:: *accept.* No blocking Finding. The contract of 03 sections 1 to 5 as
+amended by 06 holds in the code I read and is covered by tests that bite; the
+reach claim ("no Hop with Finding disposition authority receives the bytes, on
+any dispatch path") rests on a condition I traced to its source and on tests
+that execute all three re-dispatch paths of
+link:01-current-mechanics.adoc[01] section G.2; the overflow path reduces
+deterministically, records the named stop before any provider call and is
+recoverable by `wfc resume` through the existing dispatch-hold pattern rather
+than a second mechanism; the capture and every persisted projection are
+unmoved. Nine non-blocking observations and two items for the maintainer
+follow. One of the two -- a now-stale enumeration in an out-of-scope manual
+chapter -- needs a maintainer-authorized follow-up and is *not* a defect of
+this candidate.
+Coordinator evidence:: `lint`, `format-check` and `test` passed for the
+candidate (exit 0 each). Those are the trusted results. Everything below is my
+own reading and exploratory execution.
+
+=== What I did and did not do
+
+* I read link:06-maintainer-decisions.adoc[06] first, then
+  link:03-recommended-design.adoc[03] sections 1 to 5 whole,
+  link:04-implementation-slices.adoc[04] section 8 and "Slice 1" whole, and
+  link:01-current-mechanics.adoc[01] section G.2 whole.
+* I read the whole candidate surface: the journal projection
+  (`hop_journal._untrusted_diagnostic_of`, `JournalUntrustedDiagnostic`,
+  `JournalEvidenceObservation`, `last_completed_evidence_observations`), the
+  operator's constants, `_neutralised_units`, `project_untrusted_stream`,
+  `untrusted_evidence_diagnostic_content`,
+  `untrusted_evidence_diagnostic_bound_ladder`,
+  `_untrusted_evidence_diagnostic_selection`,
+  `_fit_untrusted_evidence_diagnostic`, the dispatch frame around them,
+  `_next_explicit_action`, the reducer's stop constants and the two new pure
+  functions, the Front Door's fifth recovery class in `frontdoor/lifecycle.py`
+  (constant, `_diagnose_recovery` branch, `_attempt_mechanical_recovery`
+  branch, the checkpoint-bytes rollback, the preview text) and the report's
+  next-action branch; and all of
+  `tests/unit/test_hop_evidence_diagnostic_context.py`, the new blocks of
+  `tests/unit/test_lifecycle_controller.py` and `tests/unit/test_report.py`,
+  the HED parts of `tests/unit/test_s3_restart_context.py`,
+  `tests/unit/test_hop_journal.py`,
+  `tests/unit/test_hop_completion_lifecycle.py` and
+  `tests/integration/test_beta_e2e_fake_provider.py`, and the three
+  documentation edits.
+* I verified the load-bearing product facts the design rests on from the source
+  rather than from the prose: that Finding *disposition* authority is read from
+  `phase.review` alone (`reducer.py`, the `ReviewAuthority.GATE` branch gives
+  `FindingAuthority.GATE` with `phase.review.finding_authority`; every other
+  case gives `FindingAuthority.AGENT` with no permitted operation), that
+  `_untrusted_evidence_diagnostic_selection` is called from exactly one place
+  (the single dispatch frame every path re-enters), that
+  `_restart_stable_failed_gate_context` returns `()` for "no Hop" and for an
+  `uncertain_dispatch` charge and fails closed otherwise, and that the
+  evidence-command name vocabulary is `[a-z][a-z0-9_-]{0,63}`, so no header key
+  of the block can be forged through a command name.
+* I executed, as *exploratory* validation (the trusted results are the
+  Coordinator's): `tests/unit/test_hop_evidence_diagnostic_context.py` (92
+  passed); `test_s3_restart_context.py`, `test_hop_journal.py`,
+  `test_report.py`, `test_a2_evidence_commands.py`,
+  `test_archive_equivalence.py`, `test_recovery_routing_reducer.py`,
+  `test_dispatch_hold.py`, `test_hop_context_authorization_facts.py`,
+  `test_report_status_coverage.py`, `test_persistence.py`,
+  `test_serialization.py` (623 passed); the nine new Front Door tests of
+  `test_lifecycle_controller.py` (9 passed); the case-E1 test of
+  `test_hop_completion_lifecycle.py` and the end-to-end assertion of
+  `test_beta_e2e_fake_provider.py` (1 passed each); and `ruff check .` (clean).
+* I checked the authoritative file-exact scope
+  (`.wfc/governance/wfc-hed-impl-002/work-item.yaml`) against every file in the
+  tree that mentions HED. Every touched product, test and documentation file is
+  inside it, `tests/unit/test_hop_completion_lifecycle.py` included.
+  `scripts/wfc_hed_baseline.py` and `tests/unit/test_wfc_hed_baseline.py` are
+  the slice 2 baseline tooling of `WI-HED-S2-001` and are untouched here.
+* I changed nothing in the implementation and nothing in any earlier review
+  artifact. I created exactly one file, this artifact.
+* Limitations, stated rather than worked around. (1) This Hop's checkout exposes
+  `.git` as a masked device node, so Git is unavailable: I could not diff the
+  candidate against its base, could not separate the salvage commit from H001
+  from Git, and could not verify commit ordering or authorship. I read the
+  working tree as a whole against the specification instead, which is what a
+  salvage pass needs anyway. (2) Several inspection calls were refused by this
+  session's permission mode -- a compound `ls`/`git` call and three attempts to
+  run a short randomised property check of `project_untrusted_stream` through
+  `python -c` (the runtime `sys.path`/`PYTHONPATH` form is refused, and the
+  file tools cannot write outside the working directory, so I had nowhere to
+  put the driver). I did not retry them as given, and I did not create a file
+  inside the repository to work around it; the bound and suffix properties
+  below therefore rest on the repository's own table-driven test and on my
+  reading of the algorithm, not on a fuzz run. (3) 15 tests of
+  `test_launch_golden_baseline.py` and 5 of `test_lifecycle_controller.py` fail
+  in *this* sandbox for environmental reasons that are not the candidate's:
+  `BoundaryConfigurationError: overlapping destinations: .../repo/README.md`
+  from the bubblewrap preflight, and `RuntimeError: the installed wfc console
+  script could not be located` because the package is not installed in the
+  scratch interpreter. The Coordinator's own `test` evidence passed, which is
+  the trusted result; I report these as an agent-local limitation, not as a
+  product defect. (4) `make docs-render` was not run (no asciidoctor
+  exercised); both manual edits reuse existing anchors and add one new one.
+
+=== The acceptance criteria, one by one
+
+==== 03 sections 1 to 5, as amended by 06
+
+*1.1 Trigger.* `_untrusted_evidence_diagnostic_selection` requires
+`phase.review is None` *and* `phase.role is WorkflowRole.WORKER` *and* a
+non-pass Observation with a recorded capture in the restart-stable read. I
+confirmed from `reducer.py` that the disposition operations are read from
+`phase.review.finding_authority` only under `ReviewAuthority.GATE`, so
+`review is None` excludes every phase that can hold them, whatever its role is
+named; the role conjunct narrows further, as 03 asks. Covered by a
+parametrisation over five phase shapes including the worker-role gate review
+with `finding_authority=("resolve", "reopen")` -- the shape a role-only
+condition would have served -- and by a non-pass-status table (`fail`, `error`,
+`not_run` served; `pass` and every capture-less non-pass not served).
+
+*1.2 Source.* The bytes come from
+`hop_journal.last_completed_evidence_observations`, extended by one validated
+field. No second source. Restart stability is asserted byte for byte in
+`test_s3_restart_context.py` against an uninterrupted Run, with the one fresh
+invocation id masked.
+
+*1.3 to 1.5 Shape, token, rules.* The ordered header key sequence is asserted as
+a whole (32 keys) and the six `rule_` strings verbatim against a literal copy in
+the test module; each rule is additionally asserted *present in the rendered
+prompt*. The two bound keys that D-HED-4 part 1 adds sit between the stream
+facts and `decoding`, which is the only departure from 03's literal example and
+is the one 06 mandates. The token is the dispatch's own `invocation_id`; the
+forgery test feeds a tail containing a fixed `END-UNTRUSTED-OUTPUT` line, a
+guessed token and another well-formed `INV-` id, and asserts that exactly four
+markers carry this dispatch's id and that every forgery sits *inside* the
+envelope as content. The unpredictability argument is pinned by naming the
+expression `invocation_id = f"INV-{uuid.uuid4().hex}"` in
+`inspect.getsource(run_serial_hops)`, not a line number, as 04 item 8 demands.
+
+*3.1 to 3.3 Bounds, truncation, neutralisation.* 8192 is a named constant with
+its own test that also pins the unchanged 16 KiB capture. The projection is
+tail-anchored and line-aligned: `project_untrusted_stream` builds per-character
+*units* (each `\xNN` escape is one unit), computes suffix sizes, then takes the
+first whole-line boundary whose suffix fits and falls back to the first unit
+boundary that fits. I read the three branches against 03 section 3.2 and
+checked the ten table rows, including "exactly the bound", "one line longer than
+the bound", "unterminated long last line", "no trailing newline", an empty
+stream, a NUL run that neutralisation expands fourfold, and a multi-byte tail
+that would split under a byte cut. The implementation decodes with
+`surrogateescape` and maps the surrogates itself rather than calling
+`backslashreplace` directly; the docstring states why (so a cut can never split
+an escape) and a test pins that the result equals what
+`errors="backslashreplace"` spells. That is a faithful improvement on 03's
+letter, not a deviation from its intent. The inserted LF before an END marker
+is asserted, and an empty stream is an empty envelope rather than an absent one.
+
+*3.4 Secrets.* No redaction, no shape heuristic, no parser anywhere in the
+candidate -- I searched for one. `rule_5` is verbatim. The block carries nothing
+the Coordinator holds privately, asserted against the state root, the Run root,
+the repository path, the temporary root, `provider-channel`, `fingerprint` and
+`run.json`.
+
+*4 Determinism.* `test_a_gate_that_left_no_capture_produces_no_block_and_the_prompt_is_as_before`
+compares the whole prompt of a capture-less non-pass Run with the whole prompt
+of the same fixture with the selection monkeypatched off, modulo the one fresh
+id and the commit ids: that is a stronger and more durable statement of 03
+section 4's byte-identity criterion than a committed golden would be, because it
+cannot drift silently. The launch golden baseline and the archive-equivalence
+fixtures are unmoved.
+
+*5 Error cases.* Each row of 03's table is reachable in the code I read and is
+covered: no predecessor and an `uncertain_dispatch` charge return `()` without
+touching the journal; a missing journal file keeps the pre-existing behaviour; a
+journal that cannot name the attempt fails closed; an absent capture yields
+`None`; a malformed capture raises `HopJournalError` from the projection and
+`OperatorPreflightError` from the dispatch, parametrised over six malformed
+shapes *each of which `persistence.observation_from_data` accepts* -- which is
+exactly 04 item 17's demand that the check be shown to be the projection's own.
+Two completed attempts resolve to the highest ordinal, asserted both at the
+journal seam and, through a real engine and a real `wfc resume`, in
+`test_hop_completion_lifecycle.py` (case E1).
+
+==== The reach: no Hop with Finding disposition authority receives the block
+
+This is the criterion I spent most of the pass on, because it is the one the
+maintainer's D-HED-5 turns on.
+
+* *The condition itself* excludes every phase with a review block, so the claim
+  follows from the condition on any profile the validator admits -- not from the
+  shipped routes. I traced the authority derivation to `reducer.py` myself
+  rather than taking 03's citation on trust.
+* *One call site.* The selection is consulted in exactly one place, inside the
+  single dispatch frame of `run_serial_hops`. Every dispatch path -- a route,
+  `wfc extend-budget`, `wfc resume` in all five of its classes, and the new HED
+  resume -- re-enters that frame, so there is no second place a block could be
+  built.
+* *The route test* over all three shipped program templates asserts, for each of
+  the six phases with evidence and a failure route, that the target phase has
+  `review is None` and role `worker`, and that `simple@v1`'s gate has no route
+  at all. It fails if a template ever routes a red gate to a phase with a
+  review.
+* *All three re-dispatch paths of 01 section G.2 are executed*, which is what 04
+  item 2 (c) asks and what the design's prose previously assumed: path 1 (budget
+  stop then `extend_hop_budget`), path 2 (recoverable durable-artifact stop then
+  `resume_after_reconcile`) and case E3 (an `error` gate plus a durable-artifact
+  anomaly, then the mechanical predicate and the resume). In each the
+  re-dispatched *review* Hop's prompt carries no block, keeps its unchanged
+  `trusted_evidence=` line (`status=fail`, `fail`, `error` respectively), and
+  contains none of the captured text. Case E3 also executes the step 01 marked
+  "read, not executed" -- that the Run does reach `ready` by that path -- so a
+  hypothesis of the design package is now a passing test.
+* *The mutation check is present and real.* With the review-less condition
+  replaced by the fact alone, the budget-extension case does serve the block to
+  a review Hop; the test asserts that. I therefore know the three re-dispatch
+  tests are not vacuous.
+
+==== D-HED-4, the three parts
+
+*Part 1, deterministic reduction.* `untrusted_evidence_diagnostic_bound_ladder`
+is one pure named rule -- halve, never below the floor, floor always tried last
+-- pinned at `(8192, 4096, 2048, 1024)` for the default and at three further
+`(limit, floor)` pairs, including a configured bound below the floor. The
+dispatch frame tries the rungs largest first against the prompt's own
+accounting and applies the first that fits; the header states
+`projection_bound_configured_bytes` and `projection_bound_applied_bytes`, so no
+reduction is silent. Each of the four rungs is exercised as "the largest that
+fits" by a parametrised engine-level scenario whose premises are measured
+against a control Run rather than hard-coded.
+
+*Part 2, the recorded stop.* One byte below the floor's size, the frame returns
+`stop_continuation(EVIDENCE_DIAGNOSTIC_CONTEXT_OVERFLOW_STOP_REASON, ...)`:
+`awaiting_human`, a fixed question plus the observed size, `run.json` and
+`checkpoint.json` written. The test asserts no provider request, `hop_used`
+unchanged, no `dispatch.json`, and a hop journal naming `H001` only. I verified
+independently that *nothing* billable precedes the fit check in the production
+frame: the Claude authentication check is a field consumed inside
+`adapter.execute`, and the Git-read and retrieval sidecars are adapter wrappers
+that start inside `execute`. The one process that is already running at that
+point is the MCP bridge started by the dispatch probe, and the frame calls
+`mcp_bridge_scope.abandon()` before it stops. The stop constant lives in
+`reducer.py` beside `DISPATCH_HOLD_STOP_REASON` and the evidence-liveness
+reason, and is built through the same `stop_continuation` mechanism, as 06
+requires.
+
+*Part 3, recoverability.* Implemented as the *fifth* class of the existing
+dispatch-hold pattern and not as a second mechanism: a pure predicate
+(`diagnose_evidence_diagnostic_context_recovery_eligibility`, scope-gated on the
+stop reason alone, with the dispatch marker as a parameter that defaults to the
+refusing answer at the Front Door's one-argument call), a pure inverse
+(`resume_after_evidence_diagnostic_context_stop`, restoring exactly the three
+fields `stop_continuation` set), one branch in `_diagnose_recovery`, one branch
+in `_attempt_mechanical_recovery`, and the stop checkpoint's exact bytes kept
+for the rollback. Every other element of a recovery -- HEAD, worktree, budget,
+Commission and implementation identity, the ownership lock, the journaled
+intent -- is the shared one. The four predicates are asserted mutually
+exclusive on each other's stops, both pure and through the Front Door's order of
+consultation. The commission's four required cases are covered at both seams:
+the stop; a resume with the cause present (twice in a row: the engine is handed
+exactly the `ready` pre-stop Run, zero provider calls, the same stop, no marker
+retired); a resume once the cause is removed (exactly one provider call, for Hop
+2, `hops[0]` byte-identical); and the report and preview wording. The preview
+promises no marker retirement and does not promise that the Hop will dispatch,
+which is honest, because the Front Door does not evaluate the fit.
+
+==== Front Door honesty, `wfc report` and `wfc status`
+
+The report's next-action line for this stop is specific, is reached before the
+question-keyed branches, names `wfc resume --preview` before `wfc resume`, says
+that the engine re-evaluates the check and that a persisting cause stops again,
+and says what `wfc resume` refuses -- so it never promises a recovery of a cause
+it cannot reach. A test asserts that no other stop reason gets the line, that
+the generic no-recovery wording is absent, and that neither the rendered text
+nor the JSON carries any part of the block. `operator._next_explicit_action`
+carries the same statement for the engine's own printout. The opt-in report
+projection (D-HED-8) is correctly absent.
+
+==== Documentation
+
+`ch03_running/01_preparation.adoc` places the new section beside the sibling
+item under a new anchor, with a *leading* `[WARNING]` admonition carrying all
+four statements D-HED-6 names, in that order, plus the consumer/operator
+responsibility sentence. The body says what the item *is*; the only
+effect-related sentence is the explicit "It makes no claim about its effect on a
+Run, which has not been qualified", which is what 04's risk "over-promising in
+the documentation" asks for. `ch07_diagnostics/02_failure_modes.adoc` adds both
+the table row and a full entry with symptom, cause, what is recorded, how the
+Front Door classifies the Run, what `wfc resume` does and does not decide, and
+what the operator does -- including the residue (an empty provider-channel
+directory and, for a phase with a context view, one `context-view.json` record
+per re-stopping resume), which I confirmed against the frame's ordering. The
+BUG record carries "implemented, shipped, not qualified" with the selected
+direction and the next action. All three are accurate against the code as I read
+it; I found no claim in them that the code does not support.
+
+=== Non-blocking observations
+
+. *The fit criterion is stricter than "it fits".*
+  `_fit_untrusted_evidence_diagnostic` accepts a rung only when the prompt's
+  `omissions` are *unchanged* by adding the block, so a configuration in which
+  the floor-bounded block would fit only by displacing the optional convergence
+  item ends in the stop rather than in a silently dropped convergence item.
+  Given that `PromptPackage.omissions` has no reader in `src/`, I think this is
+  the right trade and the docstring states it; it does mean the stop is
+  marginally more likely than a literal reading of D-HED-4 would produce. No
+  change recommended.
+. *Up to five prompt assemblies per HED dispatch.* The baseline plus one per
+  rung. For a dispatch that carries a block at the configured bound that is two
+  assemblies, and the path is rare by construction. Acceptable; a cheaper
+  size-arithmetic variant would duplicate the prompt's own budget accounting,
+  which is worse.
+. *`captured_bytes` is the decoded tail length, not the stream length.* The
+  header's `*_captured_bytes` is the size of what the capture kept, and
+  `*_captured_truncated` says the stream was longer. That matches 03's example
+  and its "the command printed more / we showed less" rule; it is worth
+  remembering that no field states the stream's true size, which the product
+  does not know.
+. *The selection loop is wider than it needs to be.* It scans the observations
+  in reverse for a non-pass with a capture; by the fail-fast sequence there is
+  at most one and it is last. Harmless and defensive, and the "exactly one
+  command, the last non-pass one" test pins the intended semantics.
+. *`checkpoint_projection(resumed, profile)` on the success path drops the
+  execution-evidence digest* the stop's checkpoint carried, exactly as the
+  dispatch-hold class already does; the engine rewrites the checkpoint
+  immediately afterwards (and the re-stop path rebuilds the digest from disk).
+  Consistent with the pattern, no change recommended.
+. *The frozen collected-nodes fixture*
+  (`tests/fixtures/offline-test-inputs/py313-linux-x86_64-collected-nodes.txt`)
+  does not name the new test module. It has no reader in `tests/` and earlier
+  reviews of this repository recorded it as informational provenance; correctly
+  left alone.
+. *`docs/release_notes/release_notes.adoc` does not mention the new stop or the
+  fifth recovery class.* Out of scope here; a release-note entry belongs to
+  whichever Commission prepares the release.
+. *The question text and the report line are long.* They are operator-facing
+  sentences that must state the recovery and its limit in one place; I checked
+  them for accuracy rather than brevity and found no overstatement.
+. *The `sizing` fixture is module-scoped and measures a control Run.* That makes
+  the overflow scenarios self-checking rather than tied to literal sizes, and
+  their premises are asserted. Good practice worth keeping.
+
+=== For the maintainer
+
+. *A now-stale enumeration in an out-of-scope chapter, which must not be read as
+  a defect of this candidate.*
+  `docs/operator_manual/ch06_recovery/01_outcomes.adoc` states that `wfc resume`
+  drives "exactly *four*" mechanically recoverable classes and that
+  `wfc resume --preview` "states which of the four"; with
+  `evidence_diagnostic_context` there are five. That chapter owns the
+  enumeration and is *not* in this Commission's file-exact scope. The task
+  instructs a Worker who needs a file outside the scope to stop and name it
+  rather than widen, which the Worker did, precisely. The candidate is therefore
+  compliant, and the correction needs a Commission that has
+  `ch06_recovery/01_outcomes.adoc` in scope. I recommend authorizing that edit
+  together with the release-note entry of observation 7, before the next
+  release, so the two stale statements are fixed in one pass.
+. *How far part 3's recovery actually reaches, and my recommendation.* The stop
+  is genuinely recoverable in the mechanical sense the task names: `wfc resume`
+  returns the identical Run to `ready`, replays no charged Hop, and the engine
+  re-evaluates its own fit check at the next dispatch. But every same-Run
+  recovery re-verifies the Commission and envelope identity, the implementation
+  identity, the live HEAD and a clean worktree *before* it changes anything, so
+  a cause that sits in the pinned Commission or in the Run's recorded context --
+  the usual case -- cannot be removed in-Run; the resume then returns the same
+  stop, safely and freely, and the way on is salvage plus a successor Run. The
+  Worker disclosed this in the handoff and documented it in both the preparation
+  chapter and the failure-modes entry, which is the honest outcome. I agree with
+  the Worker's recommendation and state it as my own: *do not relax the shared
+  identity checks for this class.* Doing so would be the second mechanism the
+  commission forbids and a trust-boundary decision; the existing path (a
+  successor Run with smaller prompt components) is correct and is now
+  documented. The maintainer may wish to record that reading explicitly against
+  D-HED-4 part 3 so a later reader does not mistake the limit for an omission.
+
+=== Finding ledger
+
+No blocking Finding is opened, and the Run carries no authoritative Finding
+state for this pass to dispose. The two items above are recorded here as
+observations for the maintainer, which is where a non-blocking observation
+belongs.

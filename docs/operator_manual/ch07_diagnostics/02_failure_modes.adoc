@@ -614,6 +614,30 @@ and instant but never the reason text (see
 link:{operator-docs}/operator_manual/ch03_running/02_launch_status.adoc#hold[the
 command's section]).
 
+|A Run stops `awaiting_human` with
+`stop_reason: evidence_diagnostic_context_does_not_fit`
+|`human_question` in `run.json` says that the bounded untrusted output of the
+last failed gate does not fit the next Hop's prompt context budget even at the
+smallest per-stream bound, and ends with the size it needed. Nothing was
+dispatched, no provider was called and no Hop was charged; only `status`,
+`stop_reason` and `human_question` differ from the Run before the stop, and the
+journal holds no record of the Hop that did not start.
+|The cause is the *other* context of that Hop, which already fills the budget,
+not the evidence command. Run `wfc resume --preview`, then `wfc resume`: it
+returns this identical Run to `ready`, replays no charged Hop, and the engine
+evaluates the same fit check again -- the Run continues if the output now fits
+and otherwise stops again with this same reason, calling no provider and
+charging no Hop. If the cause is the pinned Commission or the Run's own
+recorded context, `wfc resume` cannot remove it (it refuses a changed
+Commission, HEAD or worktree) and the way on is
+link:{operator-docs}/operator_manual/ch06_recovery/01_outcomes.adoc#salvage[salvage]
+with a Commission whose prompt components are smaller. See
+<<evidence-diagnostic-context-stop>>.
+|`wfc resume` is a recovery class of its own for this stop (`evidence_diagnostic_context`),
+exit code `10` again when the cause persists. The `wfc report` line for this stop
+names that recovery and what it refuses; it is not the generic "answer the open
+question" line.
+
 |`wfc run` refuses to start with `pacing_interval_above_cap`,
 `pacing_interval_not_positive`, `pacing_interval_not_finite` or
 `pacing_interval_not_a_number`, or a Run's `pacing.json` shows
@@ -756,6 +780,99 @@ confinement is the provider's own sandbox rather than a kernel boundary, so
 "the agent cannot write it" is a property of that sandbox, the same stated limit
 the ignored-state class carries; under `bubblewrap` the location is outside
 every bind. A forged request can only withhold a dispatch, never authorize one.
+
+[[evidence-diagnostic-context-stop]]
+=== `evidence_diagnostic_context_does_not_fit`: the failed gate's output cannot be shown to the next Hop
+
+*Symptom.* A Run is `awaiting_human` with
+`stop_reason: evidence_diagnostic_context_does_not_fit`, exit code `10`, and its
+last charged Hop reduced normally. The Run's phase is a Worker phase without a
+review block that follows a Hop whose last completed evidence attempt failed.
+
+*Cause.* After such a failure the next Hop's prompt carries the bounded
+untrusted output of the failed command
+(link:{operator-docs}/operator_manual/ch03_running/01_preparation.adoc#hop-untrusted-evidence-diagnostic[the
+context item]) as a *required* item: the Coordinator will not send the Hop
+without it and will not drop it silently. The prompt's context budget is
+196,608 bytes, shared by the phase's selected prompt components (each at most
+65,536 bytes) and every context item. Before it refuses, the Coordinator lowers
+the per-stream bound of the output -- 8192, 4096, 2048, then the floor of 1024
+bytes -- and takes the largest bound at which the item fits without displacing
+another. The stop means the item did not fit even at 1024 bytes per stream, so
+the rest of the context already uses almost the whole budget. The decision is
+made at the dispatch boundary, before a provider channel, a marker, a charge or
+a provider call exists for the Hop.
+
+*What is recorded.* `status`, `stop_reason` and `human_question` of `run.json`
+(and the checkpoint built from it). The question is fixed text, followed by
+`Observed:` and the number of bytes the item needs at the floor. Nothing is
+written to the hop journal for the Hop that did not start, and no usage record
+exists for it. The invocation's provider channel directory may remain, empty,
+as it does for any dispatch refused after that directory is created, and a
+phase that declares a context view has one `context-view.json` record for the
+invocation that did not start (it is keyed by `invocation_id`, which no Hop
+names). Each `wfc resume` that stops again leaves one more of each.
+
+*How the Front Door classifies the Run.* As `awaiting_human` (exit code `10`),
+the stopped Run's status, which is how the Front Door classifies every stop the
+engine records through its stop helper (the evidence-liveness refusal
+included). `wfc resume` consults four recovery predicates -- a recoverable
+`mechanical_preemption:` stop, a `reconcile_required` interruption, exactly
+`dispatch_hold_requested`, and exactly this stop reason -- and each is a
+distinct class, so this stop is the class `evidence_diagnostic_context`. It is
+the dispatch-hold pattern again and no second mechanism: the Run is moved back
+to `ready` by the pure inverse of the stop (it changed `status`, `stop_reason`
+and `human_question` alone, so exactly those three are restored), no marker is
+retired because none exists, and the engine then dispatches as it does for any
+`ready` Run. `wfc resume --preview` names the class, the identity check and
+what the resume would do, and changes nothing. `wfc report` says that the
+recovery applies and what it does not promise; it does not render the failed
+gate's output.
+
+*What `wfc resume` does and does not decide.* The Front Door does not evaluate
+the size check; the engine does, at the next dispatch, on the Run it is handed.
+So `wfc resume` ends in one of two ways, and in neither is a provider called for
+the stop or a Hop charged twice:
+
+. The block now fits (at the largest bound of the ladder at which it does): the
+  Hop that did not start is dispatched as the next Hop, with the block's header
+  stating the configured and the applied bound. The Hop that was charged before
+  the stop is not run again.
+. The cause persists: the engine records this same stop again and `wfc resume`
+  exits `10` with the same reason. Repeating it is safe and free -- it changes
+  `run.json` back to the same three fields, appends journal records of the
+  attempt, and calls no provider.
+
+*What to do, precisely.* Nothing here is an evidence-command defect and nothing is
+wrong with the failed gate's own result, which was recorded. Run
+`wfc resume --preview` and then `wfc resume`. What the check reads is: (1) the
+phase's selected prompt components and the task text, read from Git at the Run's
+recorded HEAD; (2) the Run's recorded state (its Findings, Hop summaries and
+phase) and the failed gate's recorded output; and (3) a few live facts of that
+dispatch (the state of a declared MCP service at its probe, the writable roots
+derived from the live checkout). Items (1) and (2) are fixed by the Commission
+and the Run, and every same-Run recovery re-verifies the Commission and
+execution-envelope identity, the implementation identity, the live HEAD and a
+clean worktree *before* it changes anything and refuses by name
+(`refused_not_recoverable`, nothing changed) if any differs. Editing a
+component, the task or the profile -- by a new commit or otherwise -- therefore
+does not remove the cause for this Run; `wfc resume` refuses it. Consequently:
+
+* A cause in the pinned Commission or in the Run's recorded context (the usual
+  one: components and Findings that already fill the budget) is not removable
+  by `wfc resume`. It returns this same stop; the way on is
+  link:{operator-docs}/operator_manual/ch06_recovery/01_outcomes.adoc#salvage[salvage]
+  and a successor Run under a Commission with smaller prompt components.
+* A stop that sat within the size of item (3) can pass after those live facts
+  changed, and a stop within some tens of bytes can also pass with nothing
+  changed: a schema-2 `run.json` does not record a Hop's requested route and
+  route reason, so the reloaded Run's reconstruction is that much smaller than
+  the in-process Run's the stop was decided on. The check reads the Run it is
+  handed; this is not a smaller block.
+
+The preview cannot tell you which case you are in, because the fit is decided by
+the engine and not by the Front Door; the one reliable way to learn it is the
+resume, which costs nothing when the cause persists.
 
 [[boundary-no-git]]
 === No Git inside a Hop under the bubblewrap boundary (accepted Beta-2 limitation)

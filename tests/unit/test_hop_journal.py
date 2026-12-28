@@ -47,6 +47,7 @@ What is *not* claimed here, stated rather than implied:
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -84,12 +85,15 @@ from workflow_coordinator.hop_journal import (
     Journal,
     JournalCorruptionError,
     JournalEvidenceObservation,
+    JournalUntrustedDiagnostic,
     hop_journal_facts,
     hop_journal_path,
     last_completed_evidence_observations,
     read_hop_journal,
 )
-from workflow_coordinator.model import CommitIntent, CommitPlan, EvidenceCommand
+from workflow_coordinator.model import (
+    CommitIntent, CommitPlan, EvidenceCommand, UntrustedDiagnosticCapture,
+)
 from workflow_coordinator.prompt import PromptComponent, load_agent_operating_contract
 from workflow_coordinator.serialization import (
     canonical_candidate_result,
@@ -660,12 +664,12 @@ def _complete_one_attempt(
     )
 
 
-def test_last_completed_evidence_observations_projects_name_status_and_summary_only(
+def test_last_completed_evidence_observations_projects_name_status_and_summary_without_a_capture(
     tmp_path: Path,
 ):
-    """D8: a reader gets the command's name, status and summary -- and
-    nothing else, even though the durable record beside it also carries the
-    bounded untrusted output tail and every other Observation field."""
+    """D8: a reader gets the command's name, status and summary -- and, for an
+    Observation that recorded no bounded untrusted tail, nothing else: no other
+    field of the durable record is projected."""
 
     hop_writer = writer(tmp_path)
     commands = prepared_evidence(tmp_path, ("check",))
@@ -679,7 +683,106 @@ def test_last_completed_evidence_observations_projects_name_status_and_summary_o
     )
 
     assert projected == (JournalEvidenceObservation(provider="check", status="fail", summary="it failed"),)
-    assert set(JournalEvidenceObservation.__dataclass_fields__) == {"provider", "status", "summary"}
+    assert projected[0].untrusted_diagnostic is None
+    # HED slice 1 added exactly one field, the validated capture; the rest of
+    # the Observation (paths, fingerprints, digests, timings) stays on disk.
+    assert set(JournalEvidenceObservation.__dataclass_fields__) == {
+        "provider", "status", "summary", "untrusted_diagnostic",
+    }
+    assert set(JournalUntrustedDiagnostic.__dataclass_fields__) == {
+        "command_name", "argv_digest", "stdout_tail", "stdout_tail_truncated",
+        "stderr_tail", "stderr_tail_truncated",
+    }
+
+
+def test_last_completed_evidence_observations_projects_a_recorded_capture_decoded_and_validated(
+    tmp_path: Path,
+):
+    """HED slice 1, the producer side of the seam: the recorded bounded tail
+    comes back as decoded bytes with the cut flags and the command's identity,
+    and only for the Observation that recorded one."""
+
+    hop_writer = writer(tmp_path)
+    commands = prepared_evidence(tmp_path, ("check",))
+    accept(hop_writer)
+    observe_commit(hop_writer)
+    hop_writer.record_evidence_attempt_started(
+        attempt=1, head="b" * 40, trigger="initial",
+        plan=[{"command_name": "check", "argv_digest": "d", "timeout_seconds": 10}],
+    )
+    capture = UntrustedDiagnosticCapture(
+        stdout_tail_base64=base64.b64encode(b"out\xff\n").decode(), stdout_tail_truncated=True,
+        stderr_tail_base64=base64.b64encode(b"err\n").decode(), stderr_tail_truncated=False,
+    )
+    hop_writer.record_evidence_command_observed(
+        attempt=1, ordinal=1,
+        observation=replace(
+            simulated_observation(commands["check"], status="fail", summary="it failed"),
+            untrusted_diagnostic=capture,
+        ),
+        boundary_error=None,
+    )
+    hop_writer.record_evidence_attempt_completed(attempt=1, planned_command_count=1, observed_command_count=1)
+
+    [projected] = last_completed_evidence_observations(
+        read_hop_journal(hop_journal_path(tmp_path)),
+        run_id=IDENTITY.run_id, hop_id=IDENTITY.hop_id, hop_sequence=IDENTITY.sequence,
+    )
+
+    assert projected.untrusted_diagnostic == JournalUntrustedDiagnostic(
+        command_name="check", argv_digest=commands["check"].argv_digest,
+        stdout_tail=b"out\xff\n", stdout_tail_truncated=True,
+        stderr_tail=b"err\n", stderr_tail_truncated=False,
+    )
+    assert (projected.provider, projected.status, projected.summary) == ("check", "fail", "it failed")
+
+
+@pytest.mark.parametrize(
+    ("capture", "message"),
+    [
+        pytest.param(UntrustedDiagnosticCapture("!!not-base64!!", False, "", False), "not base64",
+                     id="tail-that-is-not-base64"),
+        pytest.param(UntrustedDiagnosticCapture("", "yes", "", False), "boolean",
+                     id="flag-that-is-not-a-boolean"),
+        pytest.param(UntrustedDiagnosticCapture(42, False, "", False), "text stdout_tail_base64",
+                     id="tail-that-is-not-a-string"),
+    ],
+)
+def test_last_completed_evidence_observations_refuses_a_malformed_capture_that_persistence_accepts(
+    tmp_path: Path, capture: UntrustedDiagnosticCapture, message: str,
+):
+    """The check is the projection's own (03 section 5): the record below is
+    one ``persistence.observation_from_data`` reads back without complaint,
+    because that reader coerces its fields and never decodes the base64. No
+    other validator stands between such a record and a prompt, so the
+    projection refuses it, rather than reading it as an empty or absent block."""
+
+    from workflow_coordinator.persistence import observation_from_data
+
+    hop_writer = writer(tmp_path)
+    commands = prepared_evidence(tmp_path, ("check",))
+    accept(hop_writer)
+    observe_commit(hop_writer)
+    hop_writer.record_evidence_attempt_started(
+        attempt=1, head="b" * 40, trigger="initial",
+        plan=[{"command_name": "check", "argv_digest": "d", "timeout_seconds": 10}],
+    )
+    hop_writer.record_evidence_command_observed(
+        attempt=1, ordinal=1,
+        observation=replace(
+            simulated_observation(commands["check"], status="fail"), untrusted_diagnostic=capture,
+        ),
+        boundary_error=None,
+    )
+    hop_writer.record_evidence_attempt_completed(attempt=1, planned_command_count=1, observed_command_count=1)
+
+    records = read_hop_journal(hop_journal_path(tmp_path))
+    recorded = next(r.data["observation"] for r in records if r.kind == "evidence_command_observed")
+    assert observation_from_data(recorded).untrusted_diagnostic is not None
+    with pytest.raises(HopJournalError, match=message):
+        last_completed_evidence_observations(
+            records, run_id=IDENTITY.run_id, hop_id=IDENTITY.hop_id, hop_sequence=IDENTITY.sequence,
+        )
 
 
 def test_last_completed_evidence_observations_is_empty_for_a_phase_that_owed_no_evidence(
