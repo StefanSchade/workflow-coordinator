@@ -42,10 +42,10 @@ anomaly.
 |Same Run, same governing truth; the stopped Hop stays charged; no
 retroactive repair of it; no automatic replay; explicit maintainer action.
 This document does not implement or widen that mechanism. `wfc resume`
-drives it for the four classes <<mechanical-recovery>>,
-<<quiescent-interruption>>, <<hop-completion>> and <<dispatch-hold>> name,
-and `wfc resume --preview` says which, if any, applies without changing
-anything.
+drives it for the five classes <<mechanical-recovery>>,
+<<quiescent-interruption>>, <<hop-completion>>, <<dispatch-hold>> and
+<<evidence-diagnostic-context>> name, and `wfc resume --preview` says which,
+if any, applies without changing anything.
 
 |2. Maintainer salvage + fresh successor Run
 |Useful bounded candidate work exists but the predecessor Hop/Run cannot or
@@ -71,29 +71,33 @@ stop, classify the state, and require explicit maintainer judgment.
 candidate. Do not impose salvage ceremony on worthless WIP.
 |===
 
-Same-Run resume is exposed by `wfc resume` for exactly *four* mechanically
+Same-Run resume is exposed by `wfc resume` for exactly *five* mechanically
 decidable classes, and is otherwise a library capability only. The reducer's
 `resume_after_reconcile` requires `reconcile_required`, a still-resolving
 phase, no anomalies, current HEAD equal to the reconciled Run HEAD, and used
 Hops no greater than the limit; it returns the same Run to `ready` without
-erasing the charged Hop. The four classes `wfc resume` drives it for are
+erasing the charged Hop. The five classes `wfc resume` drives it for are
 <<mechanical-recovery,the durable-artifact anomaly>> (`reconcile_reason`
 `mechanical_recoverable`), <<quiescent-interruption,the proven-quiescent
 post-dispatch interruption>> (`reconcile_reason` `interruption`),
 <<hop-completion,the pending completion of an accepted Hop>>
 (`reconcile_reason` `hop_completion_pending`, and the same shape reached from
-an `interrupted` classification) and <<dispatch-hold,a withdrawn dispatch
+an `interrupted` classification), <<dispatch-hold,a withdrawn dispatch
 hold>> (an `awaiting_human` Run with `stop_reason`
 `dispatch_hold_requested`; it returns the Run to `ready` by its own pure
-inverse of the stop, not through a reconcile). For `prerequisite_return`, and for an
+inverse of the stop, not through a reconcile) and
+<<evidence-diagnostic-context,a stop for evidence output that did not fit the
+prompt>> (an `awaiting_human` Run with `stop_reason`
+`evidence_diagnostic_context_does_not_fit`; likewise returned to `ready` by its
+own pure inverse of the stop, not through a reconcile). For `prerequisite_return`, and for an
 `interruption` that does not satisfy the quiescence predicate, it remains a
 capability without a production resume path: those Runs take one of the four
-outcomes above. Outside those four classes `wfc resume` continues an
+outcomes above. Outside those five classes `wfc resume` continues an
 already-authorized lifecycle controller from journal/filesystem facts only,
 never the engine's own Run/Hop/session.
 
 [[resume-preview]]
-`wfc resume --preview` states which of the four, if any, applies -- the
+`wfc resume --preview` states which of the five, if any, applies -- the
 class, what was proven or which element would refuse, and what the resume
 would then do, including every evidence command that would run again -- and
 changes nothing at all: no ownership lock, no Run, checkpoint or marker
@@ -417,7 +421,7 @@ and the hold record is *absent now*. That last element is what makes
 `wfc resume` on a still-held Run refuse by name -- `refused_not_recoverable`,
 naming the hold and `wfc hold --release` -- instead of re-stopping at once; a
 record that is malformed counts as present, so it too must be withdrawn
-first. The three predicates are mutually exclusive by construction (each owns
+first. The four predicates are mutually exclusive by construction (each owns
 a stop reason or reconcile reason the others cannot carry), so a hold record
 beside a Run of another class changes nothing about how that class recovers.
 
@@ -460,6 +464,61 @@ operator's or Level 1's judgement, not Level 0's. A hold left in place is a
 recorded, visible stop that consumes no budget; if the Run will never be
 continued, it is left stopped and its work is salvaged through the outcomes
 above like any other stopped Run.
+
+[[evidence-diagnostic-context]]
+=== Evidence output that did not fit the prompt (`stop_reason: evidence_diagnostic_context_does_not_fit`)
+
+The fifth bounded exception, and, like the dispatch hold, a stop before any Hop
+exists. After a failed gate, the next Hop of a Worker phase without a review
+block carries the bounded, untrusted output of the failed evidence command as a
+required context item
+(link:{operator-docs}/operator_manual/ch03_running/01_preparation.adoc#hop-untrusted-evidence-diagnostic[the
+context item]). When that item does not fit the prompt's context budget even at
+the smallest per-stream bound, the engine stops the Run `awaiting_human` with
+`stop_reason: evidence_diagnostic_context_does_not_fit` before any provider
+call, dispatch marker or charge; the Run record differs from the one before the
+stop in its `status`, `stop_reason` and `human_question` alone. The entry with
+the cause and the operator's steps is
+link:{operator-docs}/operator_manual/ch07_diagnostics/02_failure_modes.adoc#evidence-diagnostic-context-stop[the
+failure-mode entry]; this section is the recovery contract.
+
+The predicate over the persisted Run (the stop reason is its scope gate; a Run
+outside it is not refused but simply not this class): status `awaiting_human`;
+the stop reason exactly `evidence_diagnostic_context_does_not_fit`, with this
+stop's own question and no other question open; no semantic stop; no recorded
+anomaly; at least one charged Hop, the last of which did not end as the charged
+uncertain Hop of an interrupted dispatch; and no dispatch marker present. It is
+mutually exclusive with the predicates of the other classes by the same
+construction as theirs: no other class can carry this stop reason.
+
+`wfc resume` then re-verifies the live facts exactly as for the classes above
+(current HEAD, a clean worktree with resolved submodules, at least one unused
+Hop, unchanged Commission/execution-envelope and package implementation
+identity, a resolvable continuation engine, the ownership lock), and on
+success returns the identical Run to `ready` at its unchanged phase, HEAD and
+Hop budget by the pure inverse of the stop. It charges nothing for itself,
+replays no charged Hop, retires no marker (there is none) and continues the Hop
+loop through the same continuation launch the other classes use; a launch that
+then fails restores the Run and its checkpoint byte for byte and refuses by
+name. `wfc resume --preview` states the decision for this class, does not
+promise a marker retirement and does not promise that the next Hop will
+dispatch.
+
+*The Front Door does not decide whether the output now fits.* The engine
+re-evaluates its own fit check at its next dispatch, on the Run it is handed:
+the Run either dispatches the Hop that did not start or records this same stop
+again, calling no provider and charging no Hop, so repeating the resume is safe.
+
+What this does *not* do, by design: it does not change what the pinned
+Commission or the Run's recorded context contribute to the prompt, because the
+identity checks are the shared ones and refuse a changed Commission, HEAD or
+worktree. A cause that sits in the pinned Commission (the selected prompt
+components, the task text) or in the Run's recorded context (its Findings and
+Hop summaries) therefore cannot be removed in the same Run: the resume returns
+the same stop, and the way on is <<salvage,salvage>> (outcome 2 above) and a
+successor Run under a Commission with smaller prompt components. It also does
+not alter, redact or re-send the failed gate's output, and it never resumes
+automatically.
 
 [[budget-extension]]
 === Recorded maintainer Hop-budget extension (`wfc extend-budget`)
