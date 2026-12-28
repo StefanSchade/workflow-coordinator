@@ -364,7 +364,7 @@ on API billing].
   `api_key` Hop of coverage `none`. The Run-wide `totals` never carry an
   estimate; estimates of different modes are never added. `wfc report`
   prints them labelled "estimate".
-* *Billing-stop diagnostics (S4).* For `api_key` only, the adapter appends
+* *Billing-stop diagnostics (S4).* For `api_key`, the adapter appends
   `api_access.billing_stop_diagnostic`'s fixed sentence to the outcome's
   diagnostics when the CLI's structured result is an error result naming a
   reached cap (`error_max_budget_usd`/`budget_exhausted`, with the configured
@@ -372,6 +372,31 @@ on API billing].
   cap, a rejected key or failing helper, or a rate limit or overload. No
   provider text is echoed, no recovery class is added, and the key file's path
   is replaced in the returned stdout and stderr tails.
+* *Provider-neutral limit class (L1 of `FTR-WFC-PROVIDER-LIMIT-DETECTION`).*
+  The matching rules of `billing_stop_diagnostic` live in
+  `provider_limits.classify_claude_wrapper(wrapper, *, timed_out, returncode,
+  max_budget_usd)`, a pure function returning a `Classification`: one
+  `ProviderLimitClass` of a closed vocabulary (`rate_limited_window`,
+  `overloaded`, `credit_exhausted`, `spend_limit_reached`,
+  `per_invocation_budget_reached`, `credential_rejected`, `hop_timeout`,
+  `unknown`), the `ClassificationRule` that matched (a rule identifier, never
+  the matched text) and the HTTP status when one in the HTTP range was read.
+  `billing_stop_diagnostic` delegates to it and keeps its signature and every
+  sentence byte for byte. `ClaudeCliAdapter.execute` parses the wrapper once for the
+  classification (stdout is parsed separately for usage and for the candidate)
+  and classifies on both access modes: `api_key` appends the `API billing stop:`
+  sentence of the rule as before, and `subscription` appends the class's fixed
+  `Provider limit (<class>): ...` sentence, which names no cap or estimate.
+  `unknown` (the default) and `hop_timeout` (the adapter's own `Claude CLI timed
+  out` line already names it) add no sentence. The class is carried only as
+  the sentence in `AgentExecutionOutcome.diagnostics`, which reaches
+  `execution-evidence.json` of a schema-2 Run and the invocation diagnostics
+  artifact; it is not a Run field, a wire field or a configuration key, and no
+  charge, admission, route, recovery or Finding authority reads it. A schema-3
+  Run's staged attempt has no diagnostics field and therefore archives no class.
+  No real subscription refusal is committed yet, so the rules are untested
+  against one on that path until the feature record's `Q-CLAUDE-SUB` capture
+  exists.
 
 * *Two corrections to reported numbers (S4).* The headline token figures of a
   Claude invocation are the sums over `modelUsage` when it is present (they
