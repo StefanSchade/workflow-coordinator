@@ -22,11 +22,16 @@ from .api_access import (
     AUTHENTICATION_PROBE_TIMEOUT_SECONDS,
     AuthenticationCheck,
     api_key_settings,
-    billing_stop_diagnostic,
     evaluate_authentication,
     max_budget_usd_value,
     redact_key_file,
     redact_key_file_path,
+)
+from .provider_limits import (
+    Classification,
+    api_billing_sentence,
+    classify_claude_wrapper,
+    limit_sentence,
 )
 from .adapter import (
     ROUTING_RESULT_ENVELOPE_CONTRACT,
@@ -292,6 +297,16 @@ def _estimate_from_wrapper(wrapper: dict, models: tuple[ModelUsage, ...]) -> tup
 
     bases = {entry.cost_basis for entry in models if entry.cost_basis is not None}
     return coerce_cost_usd(wrapper.get("total_cost_usd")), bases.pop() if len(bases) == 1 else None
+
+
+def _wrapper_object(stdout: str) -> dict | None:
+    """The wrapper when stdout parses as one JSON object, else ``None``."""
+
+    try:
+        wrapper = json.loads(stdout)
+    except (ValueError, RecursionError):
+        return None
+    return wrapper if isinstance(wrapper, dict) else None
 
 
 def _usage_from_wrapper_stdout(stdout: str, access: str | None = None) -> UsageRecord:
@@ -857,29 +872,34 @@ class ClaudeCliAdapter:
         diagnostics = () if child.returncode == 0 and not timed_out else (
             "Claude CLI timed out" if timed_out else f"Claude CLI exited {child.returncode}",
         )
+        # The wrapper is parsed once for the classification, which runs on every access mode
+        # (FTR-WFC-PROVIDER-LIMIT-DETECTION L1). Diagnostics only: the class
+        # reaches no charge, route or recovery, and `unknown` adds nothing.
+        wrapper = None if timed_out else _wrapper_object(stdout)
+        classification = classify_claude_wrapper(
+            wrapper, timed_out=timed_out, returncode=child.returncode,
+            max_budget_usd=self.max_budget_usd)
         if self.access == ACCESS_API_KEY:
-            billing = self._billing_stop(stdout, timed_out)
+            billing = self._billing_stop(wrapper, classification)
             diagnostics += () if billing is None else (billing,)
             # The helper's own failure message names the key file on stderr
             # (L1); neither tail may carry the path out of the invocation.
             stdout = redact_key_file_path(stdout, self.api_key_file)
             stderr = redact_key_file_path(stderr, self.api_key_file)
+        else:
+            sentence = limit_sentence(classification)
+            diagnostics += () if sentence is None else (sentence,)
         diagnostics += staging_notes
         return AgentExecutionOutcome(
             candidate, child.returncode, timed_out, _bounded(stdout), _bounded(stderr), diagnostics,
             usage=usage,
         )
 
-    def _billing_stop(self, stdout: str, timed_out: bool) -> str | None:
-        """The billing-relevant stop named by the CLI's structured result
-        (`api_access.billing_stop_diagnostic`); diagnostics only, the
-        outcome and the recovery are unchanged."""
-        if timed_out:
+    def _billing_stop(self, wrapper: dict | None, classification: Classification) -> str | None:
+        """The billing-relevant stop named by the CLI's structured result,
+        for the `api_key` path (the sentences of
+        `api_access.billing_stop_diagnostic`, byte for byte); diagnostics
+        only, the outcome and the recovery are unchanged."""
+        if wrapper is None:
             return None
-        try:
-            wrapper = json.loads(stdout)
-        except (ValueError, RecursionError):
-            return None
-        if not isinstance(wrapper, dict):
-            return None
-        return billing_stop_diagnostic(wrapper, max_budget_usd=self.max_budget_usd)
+        return api_billing_sentence(classification, wrapper, max_budget_usd=self.max_budget_usd)

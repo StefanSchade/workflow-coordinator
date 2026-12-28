@@ -54,6 +54,31 @@ STAND_IN = textwrap.dedent("""\
 
 HAIKU = "claude-haiku-5-5"
 
+# The provider-neutral sentence of each class, spelled out so that a changed
+# word fails here (FTR-WFC-PROVIDER-LIMIT-DETECTION L1).
+_LIMIT_TAIL = (
+    "; read from provider output, which WFC does not verify, and diagnostics only: the Hop's charge "
+    "and the recovery are unchanged"
+)
+_LIMIT_SENTENCES = {
+    "rate_limited_window":
+        "Provider limit (rate_limited_window): the CLI's result reports HTTP 429 or a rate limit" + _LIMIT_TAIL,
+    "overloaded":
+        "Provider limit (overloaded): the CLI's result reports HTTP 529 or an overload" + _LIMIT_TAIL,
+    "credit_exhausted":
+        "Provider limit (credit_exhausted): the CLI's result reports a credit balance that is too low"
+        + _LIMIT_TAIL,
+    "spend_limit_reached":
+        "Provider limit (spend_limit_reached): the CLI's result reports a spend limit or an API usage limit"
+        + _LIMIT_TAIL,
+    "per_invocation_budget_reached":
+        "Provider limit (per_invocation_budget_reached): the CLI's result reports the per-invocation budget "
+        "as reached" + _LIMIT_TAIL,
+    "credential_rejected":
+        "Provider limit (credential_rejected): the CLI's result reports a rejected key (HTTP 401), an invalid "
+        "key or a failing key helper" + _LIMIT_TAIL,
+}
+
 # The L2 budget stop (run R4), from the observed field list.
 BUDGET_STOP = {
     "type": "result", "subtype": "error_max_budget_usd", "is_error": True,
@@ -210,10 +235,108 @@ def test_an_api_key_budget_stop_is_recorded_with_its_real_usage_and_named(host):
 def test_a_subscription_invocation_gets_no_billing_diagnostic_and_no_estimate(host):
     host.script(stdout=json.dumps({**BUDGET_STOP, "result": "Credit balance is too low"}), exit=1)
     outcome = _adapter(host, "subscription").execute(_request(host))
-    assert outcome.diagnostics == ("Claude CLI exited 1",)
+    # L1 of FTR-WFC-PROVIDER-LIMIT-DETECTION: this subscription wrapper used to
+    # add nothing; it is now named by the provider-neutral sentence of its
+    # class, still without any API billing wording, cap or estimate.
+    assert outcome.diagnostics == ("Claude CLI exited 1", _LIMIT_SENTENCES["per_invocation_budget_reached"])
+    assert not any("API billing" in line or "USD" in line for line in outcome.diagnostics)
     usage = outcome.usage
     assert (usage.input_tokens, usage.output_tokens) == (2, 106)
     assert usage.access == "subscription" and usage.estimated_cost_usd is None and usage.cost_basis is None
+
+
+# -- the subscription path classifies too (FTR-WFC-PROVIDER-LIMIT-DETECTION L1) ------
+
+def _error_wrapper(**fields) -> dict:
+    return {"type": "result", "subtype": "error_during_execution", "is_error": True, "num_turns": 1,
+            "total_cost_usd": 0, "usage": {"input_tokens": 3, "output_tokens": 5}, **fields}
+
+
+@pytest.mark.parametrize(("fields", "limit_class"), [
+    ({"api_error_status": 429, "result": "usage limit reached"}, "rate_limited_window"),
+    ({"result": "You have hit a rate limit"}, "rate_limited_window"),
+    ({"api_error_status": 529}, "overloaded"),
+    ({"result": "Overloaded"}, "overloaded"),
+    ({"api_error_status": 400, "result": "Your credit balance is too low to access the Anthropic API."},
+     "credit_exhausted"),
+    ({"errors": ["... enforced_spend_limit_reached ..."]}, "spend_limit_reached"),
+    ({"subtype": "error_max_budget_usd", "terminal_reason": "budget_exhausted"},
+     "per_invocation_budget_reached"),
+    ({"api_error_status": 401}, "credential_rejected"),
+    ({"result": "Your apiKeyHelper script is failing"}, "credential_rejected"),
+])
+def test_a_subscription_limit_wrapper_is_named_by_its_class_in_the_diagnostics(host, fields, limit_class):
+    host.script(stdout=json.dumps(_error_wrapper(**fields)), exit=1)
+    outcome = _adapter(host, "subscription").execute(_request(host))
+    # AC-L1-1: the fixed sentence follows the existing transport line, and nothing else is added.
+    assert outcome.diagnostics == ("Claude CLI exited 1", _LIMIT_SENTENCES[limit_class])
+    assert outcome.timed_out is False and outcome.candidate_result is None and outcome.returncode == 1
+
+
+def test_a_subscription_429_names_no_cap_and_no_estimate_in_its_sentence(host):
+    host.script(stdout=json.dumps(_error_wrapper(api_error_status=429, total_cost_usd=9.5)), exit=1)
+    sentence = _adapter(host, "subscription").execute(_request(host)).diagnostics[1]
+    assert "USD" not in sentence and "cap" not in sentence and "estimate" not in sentence
+
+
+@pytest.mark.parametrize("stdout", [
+    json.dumps(_error_wrapper(result="something else went wrong")),
+    json.dumps(_error_wrapper(api_error_status=500, result="internal error")),
+    json.dumps(_error_wrapper(api_error_status=True)),
+    json.dumps(SUCCESS | {"result": "Credit balance is too low (quoted by the model)"}),
+    json.dumps([_error_wrapper(api_error_status=429)]),
+    "Not JSON at all: HTTP 429 rate limit",
+    "",
+])
+def test_an_unmatched_subscription_wrapper_is_unknown_and_adds_no_sentence(host, stdout):
+    host.script(stdout=stdout, exit=1)
+    outcome = _adapter(host, "subscription").execute(_request(host))
+    assert outcome.diagnostics == ("Claude CLI exited 1",)
+
+
+def test_a_successful_subscription_invocation_adds_no_diagnostic(host):
+    host.script(stdout=json.dumps(SUCCESS), exit=0)
+    assert _adapter(host, "subscription").execute(_request(host)).diagnostics == ()
+
+
+def test_a_subscription_timeout_keeps_its_one_transport_line(host):
+    host.script(sleep=30)
+    outcome = _adapter(host, "subscription").execute(_request(host, timeout=1))
+    assert outcome.timed_out is True and outcome.diagnostics == ("Claude CLI timed out",)
+
+
+def test_the_classification_changes_nothing_but_the_diagnostics(host):
+    """The same refusal with and without a recognizable limit differs in the
+    diagnostics only: the usage, the candidate, the exit status and the
+    timeout fact -- everything a charge or a recovery reads -- are equal."""
+    matched, unmatched = {}, {}
+    for outcomes, fields in ((matched, {"api_error_status": 429}), (unmatched, {"api_error_status": 418})):
+        host.script(stdout=json.dumps(_error_wrapper(**fields)), exit=1)
+        outcomes["outcome"] = _adapter(host, "subscription").execute(_request(host))
+    one, other = matched["outcome"], unmatched["outcome"]
+    assert len(one.diagnostics) == 2 and len(other.diagnostics) == 1
+    assert (one.candidate_result, one.returncode, one.timed_out, one.usage) == (
+        other.candidate_result, other.returncode, other.timed_out, other.usage)
+
+
+def test_hostile_provider_text_is_never_echoed_into_a_subscription_diagnostic(host):
+    marker = "ZZ-MARKER-5f3a"
+    hostile = f"{marker} rate limit {marker} /home/example/.secrets/anthropic.key sk-ant-{'a' * 30}"
+    host.script(stdout=json.dumps(_error_wrapper(api_error_status=429, result=hostile, errors=[hostile],
+                                                 subtype="error_during_execution")), exit=1)
+    outcome = _adapter(host, "subscription").execute(_request(host))
+    assert outcome.diagnostics == ("Claude CLI exited 1", _LIMIT_SENTENCES["rate_limited_window"])
+    assert all(fragment not in " ".join(outcome.diagnostics)
+               for fragment in (marker, "/home/", "sk-ant-", "anthropic.key"))
+
+
+def test_the_same_wrapper_on_the_api_path_keeps_its_api_billing_sentence_and_gains_no_second_line(host):
+    host.script(stdout=json.dumps(_error_wrapper(api_error_status=429)), exit=1)
+    outcome = _adapter(host, "api_key").execute(_request(host))
+    assert outcome.diagnostics == (
+        "Claude CLI exited 1",
+        "API billing stop: rate limit or overload (HTTP 429 or 529) after the CLI's own retries: wait, "
+        "then continue")
 
 
 def test_an_api_key_success_carries_the_estimate_and_no_billing_diagnostic(host):

@@ -607,6 +607,11 @@ STAND_IN = textwrap.dedent("""\
         print(json.dumps({{"type": "result", "subtype": "error", "is_error": True, "result": "failed"}}))
         sys.stderr.write("upstream said: {key_shape} and more\\n")
         sys.exit(1)
+    if mode == "limit-429":
+        print(json.dumps({{"type": "result", "subtype": "error_during_execution", "is_error": True,
+                          "api_error_status": 429, "result": "usage limit reached",
+                          "usage": {{"input_tokens": 3, "output_tokens": 5}}}}))
+        sys.exit(1)
     if ids["hop_id"] == "H001":
         open("PROOF.md", "w").write("after " + ids["invocation_id"] + "\\n")
         result = {{"schema_version": 1, "status": "completed", "requested_route": "verify",
@@ -1232,6 +1237,49 @@ def test_key_shaped_provider_output_is_redacted_and_counted_in_the_persisted_tai
     assert KEY_SHAPE_MARKER in diagnostics["stderr_tail"] and diagnostics["key_shapes_redacted"] == 1
 
 
+def _recorded_diagnostics(run_root: Path) -> dict[str, list]:
+    """Every ``diagnostics`` list of the Run's two diagnostics channels."""
+    found = {}
+    for path in sorted(run_root.rglob("*.json")):
+        data = json.loads(path.read_text())
+        rows = data if isinstance(data, list) else data.get("attempts", [data]) if isinstance(data, dict) else []
+        for row in rows:
+            if isinstance(row, dict) and isinstance(row.get("diagnostics"), list):
+                found[str(path.relative_to(run_root))] = row["diagnostics"]
+    return found
+
+
+_RATE_LIMITED_SENTENCE = (
+    "Provider limit (rate_limited_window): the CLI's result reports HTTP 429 or a rate limit; read from "
+    "provider output, which WFC does not verify, and diagnostics only: the Hop's charge and the recovery "
+    "are unchanged")
+
+
+def test_a_subscription_429_is_named_in_the_recorded_diagnostics_and_changes_no_state(host):
+    """AC-L1-1 and AC-L1-5: the class reaches the diagnostics channels of a
+    schema-2 Run, and the Run stops exactly as it did for any interruption."""
+    host.stand_in.mode.write_text("limit-429")
+    outcome = _dispatch(host, prepare=ExecutionBinding("claude_cli", "m", "high"))
+    recorded = _recorded_diagnostics(outcome.run_root)
+    expected = ["Claude CLI exited 1", _RATE_LIMITED_SENTENCE]
+    named = sorted(name for name, lines in recorded.items() if lines[:2] == expected)
+    assert len(named) == 2 and named[0] == "execution-evidence.json"
+    assert named[1].startswith("invocation-diagnostics/INV-")
+    # The same stop the Run took before the class existed.
+    run = json.loads((outcome.run_root / "run.json").read_text())
+    assert run["status"] == "reconcile_required" and run["hop_used"] == 1
+    assert run["stop_reason"] == "reconcile_requires_explicit_resume"
+    assert _RATE_LIMITED_SENTENCE not in (outcome.run_root / "run.json").read_text()
+
+
+def test_an_unmatched_subscription_failure_records_only_the_transport_line(host):
+    host.stand_in.mode.write_text("fail")
+    outcome = _dispatch(host, prepare=ExecutionBinding("claude_cli", "m", "high"))
+    recorded = _recorded_diagnostics(outcome.run_root)
+    assert recorded and all(lines[:1] == ["Claude CLI exited 1"] for lines in recorded.values())
+    assert not any("Provider limit" in line for lines in recorded.values() for line in lines)
+
+
 def test_the_tail_writer_records_no_count_when_nothing_was_redacted(tmp_path: Path):
     outcome = AgentExecutionOutcome(None, 1, False, "plain", "plain", ())
     relative = operator._write_invocation_diagnostics(
@@ -1314,3 +1362,109 @@ def test_an_archive_without_the_record_projects_and_reports_no_access(tmp_path: 
     assert "access" not in audit
     report = rp.build_report(audit)
     assert "access" not in report and "access " not in rp.render_report_text(report)
+
+
+# -- billing_stop_diagnostic, characterized (FTR-WFC-PROVIDER-LIMIT-DETECTION L1) ---
+#
+# Written against the implementation that owned the matching rules before
+# `billing_stop_diagnostic` delegated to `provider_limits`: every sentence is
+# spelled out in full, so a changed word, a changed rule order or a changed
+# cap-dependent clause fails here and not only in the adapter tests.
+
+_CHAR_BUDGET_HEAD = (
+    "API billing stop: the per-invocation cap was reached (error_max_budget_usd, budget_exhausted): "
+    "the CLI stops on its own estimate against "
+)
+_CHAR_BUDGET_TAIL = ", so the invocation overshoots it and is charged"
+_CHAR_CREDIT = (
+    "API billing stop: credit exhausted (Credit balance too low): add credit in the Console or raise "
+    "the limit before the next Hop"
+)
+_CHAR_SPEND = (
+    "API billing stop: a spend limit or tier cap was reached (enforced_spend_limit_reached or an API "
+    "usage limit): raise the Console workspace or organization limit, or wait for its reset"
+)
+_CHAR_HELPER = (
+    "API billing stop: the API key helper failed (Your apiKeyHelper script is failing): the key file "
+    "may be missing or unreadable"
+)
+_CHAR_REJECTED = "API billing stop: the API key was rejected (HTTP 401): it may be invalid or revoked"
+_CHAR_RATE = (
+    "API billing stop: rate limit or overload (HTTP 429 or 529) after the CLI's own retries: wait, "
+    "then continue"
+)
+
+CHARACTERIZED_BILLING_STOPS = [
+    # the per-invocation cap, by subtype and by terminal reason, with and without a cap
+    ({"subtype": "error_max_budget_usd", "is_error": True}, "0.50",
+     _CHAR_BUDGET_HEAD + "the configured cap of USD 0.50" + _CHAR_BUDGET_TAIL),
+    ({"subtype": "error_during_execution", "terminal_reason": "budget_exhausted"}, "0.50",
+     _CHAR_BUDGET_HEAD + "the configured cap of USD 0.50" + _CHAR_BUDGET_TAIL),
+    ({"subtype": "error_max_budget_usd", "is_error": True}, None,
+     _CHAR_BUDGET_HEAD + "the configured cap" + _CHAR_BUDGET_TAIL),
+    ({"subtype": "error_max_budget_usd", "is_error": True, "total_cost_usd": 0.001857}, "0.001",
+     _CHAR_BUDGET_HEAD + "the configured cap of USD 0.001" + _CHAR_BUDGET_TAIL
+     + "; the CLI's estimate was USD 0.001857, about USD 0.000857 over the cap (estimates, not the bill)"),
+    ({"subtype": "error_max_budget_usd", "is_error": True, "total_cost_usd": 2}, "0.5",
+     _CHAR_BUDGET_HEAD + "the configured cap of USD 0.5" + _CHAR_BUDGET_TAIL
+     + "; the CLI's estimate was USD 2, about USD 1.5 over the cap (estimates, not the bill)"),
+    ({"subtype": "error_max_budget_usd", "is_error": True, "total_cost_usd": 0.001857}, None,
+     _CHAR_BUDGET_HEAD + "the configured cap" + _CHAR_BUDGET_TAIL),
+    ({"subtype": "error_max_budget_usd", "is_error": True, "total_cost_usd": 0.0005}, "0.001",
+     _CHAR_BUDGET_HEAD + "the configured cap of USD 0.001" + _CHAR_BUDGET_TAIL),
+    ({"subtype": "error_max_budget_usd", "is_error": True, "total_cost_usd": True}, "0.001",
+     _CHAR_BUDGET_HEAD + "the configured cap of USD 0.001" + _CHAR_BUDGET_TAIL),
+    ({"subtype": "error_max_budget_usd", "is_error": True, "total_cost_usd": 1}, "not-a-number",
+     _CHAR_BUDGET_HEAD + "the configured cap of USD not-a-number" + _CHAR_BUDGET_TAIL),
+    # credit, by result text and by errors, case-insensitively, across the joined parts
+    ({"is_error": True, "api_error_status": 400,
+      "result": "Your credit balance is too low to access the Anthropic API."}, "0.50", _CHAR_CREDIT),
+    ({"is_error": True, "errors": ["CREDIT BALANCE is TOO LOW"]}, None, _CHAR_CREDIT),
+    ({"subtype": "error_during_execution", "errors": ["credit balance", "too low"]}, "0.50", _CHAR_CREDIT),
+    # spend limit, three triggers
+    ({"is_error": True, "errors": ["... enforced_spend_limit_reached ..."]}, "0.50", _CHAR_SPEND),
+    ({"is_error": True, "result": "You have hit your workspace spend limit"}, "0.50", _CHAR_SPEND),
+    ({"is_error": True, "result": "Exceeded the API usage limits for this organization"}, "0.50",
+     _CHAR_SPEND),
+    # the key helper and a rejected key
+    ({"is_error": True, "api_error_status": 401, "terminal_reason": "api_error",
+      "result": "Your apiKeyHelper script is failing"}, "0.50", _CHAR_HELPER),
+    ({"is_error": True, "api_error_status": 401}, "0.50", _CHAR_REJECTED),
+    ({"is_error": True, "result": "Invalid API key"}, "0.50", _CHAR_REJECTED),
+    ({"is_error": True, "errors": ["invalid x-api-key"]}, "0.50", _CHAR_REJECTED),
+    # rate limit or overload, by status and by text
+    ({"is_error": True, "api_error_status": 429}, "0.50", _CHAR_RATE),
+    ({"is_error": True, "api_error_status": 529}, "0.50", _CHAR_RATE),
+    ({"is_error": True, "result": "Overloaded"}, None, _CHAR_RATE),
+    ({"is_error": True, "result": "You have hit a rate limit"}, None, _CHAR_RATE),
+    ({"subtype": "error_during_execution", "api_error_status": 429}, "0.50", _CHAR_RATE),
+    # the existing precedence: budget, credit, spend, helper, rejected key, rate limit
+    ({"subtype": "error_max_budget_usd", "result": "credit balance is too low"}, "0.50",
+     _CHAR_BUDGET_HEAD + "the configured cap of USD 0.50" + _CHAR_BUDGET_TAIL),
+    ({"is_error": True, "result": "credit balance is too low; spend limit"}, "0.50", _CHAR_CREDIT),
+    ({"is_error": True, "result": "spend limit; apiKeyHelper script is failing"}, "0.50", _CHAR_SPEND),
+    ({"is_error": True, "api_error_status": 401, "result": "rate limit; apiKeyHelper script is failing"},
+     "0.50", _CHAR_HELPER),
+    ({"is_error": True, "api_error_status": 401, "result": "rate limit"}, "0.50", _CHAR_REJECTED),
+    ({"is_error": True, "api_error_status": 401, "result": "Overloaded"}, "0.50", _CHAR_REJECTED),
+    # the bounded text: eight errors are read, a ninth is not; non-text items are skipped
+    ({"is_error": True, "errors": [{"x": 1}, 3, None, "invalid api key"]}, "0.50", _CHAR_REJECTED),
+    ({"is_error": True, "errors": ["x"] * 8 + ["credit balance is too low"]}, "0.50", None),
+    ({"is_error": True, "errors": ["x"] * 7 + ["credit balance is too low"]}, "0.50", _CHAR_CREDIT),
+    ({"is_error": True, "result": 7, "errors": "credit balance is too low"}, "0.50", None),
+    # no stop is named: a success, an unrelated failure, a boolean status, an empty wrapper
+    ({"type": "result", "subtype": "success", "is_error": False,
+      "result": "credit balance is too low (quoted by the model)"}, "0.50", None),
+    ({"subtype": "success", "result": "rate limit"}, "0.50", None),
+    ({"is_error": "true", "result": "rate limit"}, "0.50", None),
+    ({"is_error": True, "api_error_status": 500, "result": "internal error"}, "0.50", None),
+    ({"is_error": True, "api_error_status": True}, "0.50", None),
+    ({"is_error": True, "api_error_status": "429"}, "0.50", None),
+    ({"is_error": True}, "0.50", None),
+    ({}, "0.50", None),
+]
+
+
+@pytest.mark.parametrize(("wrapper", "cap", "expected"), CHARACTERIZED_BILLING_STOPS)
+def test_billing_stop_diagnostic_is_byte_identical_to_the_characterized_sentences(wrapper, cap, expected):
+    assert api_access.billing_stop_diagnostic(wrapper, max_budget_usd=cap) == expected
