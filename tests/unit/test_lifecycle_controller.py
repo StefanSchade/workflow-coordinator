@@ -1588,3 +1588,326 @@ def test_a_request_without_an_expectation_launches_as_before_and_says_so(
     assert result.classification == "completed"
     assert announced.count(expectation.NO_EXPECTATION_STATEMENT) == 1
     assert _authorized_execution_expectation(repository) == {"source": None, "digest": None, "outcome": "absent"}
+
+
+# --------------------------------------------------------------------------
+# HED slice 1, D-HED-4 part 3: `wfc resume` recovers the stop the engine
+# records when the bounded untrusted evidence output of the last failed gate
+# does not fit the next Hop's prompt context budget even at the floor.
+#
+# The Run such a stop leaves is the one the fake engine writes for a
+# mechanical stop plus the stop's own reason and question -- exactly the three
+# fields the engine's ``stop_continuation`` sets (the engine's own stop is
+# exercised in ``test_hop_evidence_diagnostic_context.py``, which also feeds the
+# very Run this recovery hands over to the real engine). Everything under test
+# here is the Front Door's: the classification, the preview, the recovery of the
+# identical Run, and the properties the commission names -- a resume with the
+# cause still present ends in the same stop with no provider call and no Hop
+# charged, and a resume once the cause is gone dispatches the Hop that did not
+# start without replaying a charged one. The "cause" is the engine's own fit
+# check, so the continuation stand-in below owns that one decision and nothing
+# else: it is a file in the test's control directory.
+# --------------------------------------------------------------------------
+
+from dataclasses import replace  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
+
+from workflow_coordinator.persistence import write_run_snapshot  # noqa: E402
+from workflow_coordinator.reducer import (  # noqa: E402
+    EVIDENCE_DIAGNOSTIC_CONTEXT_OVERFLOW_QUESTION,
+    EVIDENCE_DIAGNOSTIC_CONTEXT_OVERFLOW_STOP_REASON,
+)
+from workflow_coordinator.serialization import load_run  # noqa: E402
+
+_HED_STOP_QUESTION = (
+    f"{EVIDENCE_DIAGNOSTIC_CONTEXT_OVERFLOW_QUESTION} Observed: the output needs 4000 bytes of "
+    "context at the floor of 1024 bytes per stream."
+)
+_HED_CLASS = "evidence_diagnostic_context"
+
+_HED_STUB_ENGINE = '''\
+#!/usr/bin/env python3
+"""Test-only engine stand-in: the first launch is the fake engine's; a
+``--continue-existing`` launch records the Run it is handed and then either
+re-stops with the evidence-diagnostic reason (the cause persists) or dispatches
+one Hop (``control/fits`` exists), and records every provider call it makes."""
+import argparse, json, os, runpy, sys
+from dataclasses import replace
+from pathlib import Path
+
+sys.path.insert(0, @SRC@)
+from workflow_coordinator.model import HopSummary, RunStatus
+from workflow_coordinator.persistence import atomic_write_json, write_run_snapshot
+from workflow_coordinator.reducer import (
+    EVIDENCE_DIAGNOSTIC_CONTEXT_OVERFLOW_QUESTION as QUESTION,
+    EVIDENCE_DIAGNOSTIC_CONTEXT_OVERFLOW_STOP_REASON as REASON,
+)
+from workflow_coordinator.serialization import load_run
+from workflow_coordinator.slice4 import checkout_state_root, register_checkout
+
+
+def main():
+    argv = sys.argv[1:]
+    if "--continue-existing" not in argv:
+        sys.argv = [@FAKE@, *argv]
+        runpy.run_path(@FAKE@, run_name="__main__")
+        return 0
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--repository")
+    parser.add_argument("--state-root")
+    parser.add_argument("--expected-head")
+    args, _ = parser.parse_known_args(argv)
+    control = Path(os.environ["HED_STUB_CONTROL"])
+    state_root = Path(args.state_root)
+    run_root = checkout_state_root(state_root, register_checkout(state_root, Path(args.repository).resolve()))
+    run = load_run(run_root / "run.json")
+    with (control / "handed.jsonl").open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps({
+            "status": run.status.value, "stop_reason": run.stop_reason,
+            "human_question": run.human_question, "hop_used": run.hop_used,
+            "hops": [hop.hop_id for hop in run.hops], "expected_head": args.expected_head,
+        }) + chr(10))
+    if run.status is not RunStatus.READY:
+        return 9
+    if (control / "fits").exists():
+        sequence = run.hop_used + 1
+        with (control / "provider-calls.jsonl").open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps({"hop": sequence}) + chr(10))
+        run = replace(
+            run, status=RunStatus.COMPLETED, hop_used=sequence, current_head=args.expected_head,
+            hops=(*run.hops, HopSummary(
+                hop_id=f"H{sequence:03d}", sequence=sequence, role="worker", outcome="completed",
+                base_head=args.expected_head, end_head=args.expected_head, actual_commits=(),
+                finding_delta_ids=(), evidence_refs=(), applied_route=None, stop_reason=None,
+                summary="fixture Hop dispatched after the cause was removed", attribution="agent",
+            )),
+        )
+        write_run_snapshot(run_root / "run.json", run)
+        atomic_write_json(state_root / "operator-summary.json", {
+            "run_status": "completed", "worktree_clean": True, "final_head": args.expected_head,
+        })
+        return 0
+    run = replace(
+        run, status=RunStatus.AWAITING_HUMAN, stop_reason=REASON,
+        human_question=QUESTION + " Observed: the output needs 4000 bytes of context at the floor "
+        "of 1024 bytes per stream.",
+    )
+    write_run_snapshot(run_root / "run.json", run)
+    return 0
+
+
+raise SystemExit(main())
+'''
+
+
+def _hed_stub_engine(tmp_path: Path) -> Path:
+    source = str(Path(__file__).resolve().parents[2] / "src")
+    script = tmp_path / "hed-stub-engine.py"
+    script.write_text(
+        _HED_STUB_ENGINE.replace("@SRC@", repr(source)).replace("@FAKE@", repr(str(FAKE_ENGINE))),
+        encoding="utf-8",
+    )
+    return script
+
+
+def _hed_stopped(repository: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """The Run as the engine leaves it at the evidence-diagnostic stop: one Hop
+    charged, ``awaiting_human``, the stop's reason and question."""
+
+    control = tmp_path / "hed-control"
+    control.mkdir()
+    monkeypatch.setenv("HED_STUB_CONTROL", str(control))
+    monkeypatch.setenv("WFC_FAKE_ENGINE_MODE", "mechanical_awaiting_human")
+    monkeypatch.setenv(
+        "WFC_FAKE_ENGINE_MECHANICAL_STOP_REASON", EVIDENCE_DIAGNOSTIC_CONTEXT_OVERFLOW_STOP_REASON,
+    )
+    monkeypatch.setattr(L, "_ENGINE_COMMAND", (sys.executable, str(_hed_stub_engine(tmp_path))))
+    result = L.run_lifecycle(_inputs(repository, _write_request(repository, tmp_path / "request.yaml")))
+    assert result.classification == "awaiting_human", result.message
+    run_path = Path(result.checkout_state_root) / "run.json"
+    write_run_snapshot(run_path, replace(load_run(run_path), human_question=_HED_STOP_QUESTION))
+    held = load_run(run_path)
+    assert (held.status.value, held.stop_reason, held.hop_used) == (
+        "awaiting_human", EVIDENCE_DIAGNOSTIC_CONTEXT_OVERFLOW_STOP_REASON, 1,
+    )
+    # The engine's stop writes a checkpoint that carries the execution-evidence
+    # digest, which a re-projection of the restored Run cannot rebuild; the
+    # fake engine writes none, so the fixture places one with that property.
+    (run_path.parent / "checkpoint.json").write_text(
+        json.dumps({
+            "identity": {"run_id": held.run_id, "execution_evidence_sha256": "e" * 64},
+            "state": {"status": "awaiting_human", "stop_reason": held.stop_reason},
+        }, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    return SimpleNamespace(result=result, run_path=run_path, held=held, control=control)
+
+
+def _hed_log(stop: SimpleNamespace, name: str) -> list[dict]:
+    path = stop.control / name
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+
+
+def _hed_journal(repository: Path) -> J.Journal:
+    return J.Journal(J.checkout_directory(J.canonical_checkout(repository)) / "journal.jsonl")
+
+
+def _hed_facts(repository: Path, stop: SimpleNamespace) -> dict:
+    run_root = stop.run_path.parent
+    return {
+        "run": stop.run_path.read_bytes(),
+        "checkpoint": (run_root / "checkpoint.json").read_bytes(),
+        "files": sorted(path.name for path in run_root.iterdir()),
+        "records": len(_hed_journal(repository).read_all()),
+    }
+
+
+def test_the_stop_is_classified_awaiting_human_and_the_preview_states_the_decision_and_changes_nothing(
+    repository: Path, tmp_path: Path, state_home: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    stop = _hed_stopped(repository, tmp_path, monkeypatch)
+    assert stop.result.classification == "awaiting_human" and stop.result.exit_code == 10
+    before = _hed_facts(repository, stop)
+
+    out = io.StringIO()
+    preview = L.resume_lifecycle(repository, preview=True, out=out)
+    text = out.getvalue()
+
+    assert f"recovery class    {_HED_CLASS}" in text
+    assert "would refuse" not in text
+    assert "the engine's own check at the next dispatch" in text
+    assert "retire the already-reconciled predecessor dispatch marker" not in text
+    # It says honestly what the recovery does: nothing is promised about the fit.
+    would = text[text.index("would then do"):]
+    assert "stops again with this same reason" in would
+    assert "no provider call and no Hop charged" in would
+    assert "replay no charged Hop" in would
+    assert f"would proceed for class {_HED_CLASS}" in preview.message
+    assert _hed_facts(repository, stop) == before
+    assert not (stop.control / "handed.jsonl").exists(), "a preview launches no engine"
+
+
+def test_resume_with_the_cause_still_present_stops_again_with_the_same_reason_calls_no_provider_and_charges_nothing(
+    repository: Path, tmp_path: Path, state_home: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    stop = _hed_stopped(repository, tmp_path, monkeypatch)
+    held = stop.held
+
+    for attempt in (1, 2):
+        again = L.resume_lifecycle(repository)
+        assert again.classification == "awaiting_human", again.message
+        assert again.exit_code == 10
+        assert _HED_CLASS in again.message
+        after = load_run(stop.run_path)
+        assert after.status.value == "awaiting_human"
+        assert after.stop_reason == EVIDENCE_DIAGNOSTIC_CONTEXT_OVERFLOW_STOP_REASON
+        assert after.human_question.startswith(EVIDENCE_DIAGNOSTIC_CONTEXT_OVERFLOW_QUESTION)
+        # Nothing charged, nothing replayed: the one Hop is the one it was.
+        assert (after.hop_used, after.hops, after.phase, after.current_head) == (
+            held.hop_used, held.hops, held.phase, held.current_head,
+        )
+        assert len(_hed_log(stop, "handed.jsonl")) == attempt
+        assert not (stop.control / "provider-calls.jsonl").exists(), "no provider call"
+
+    # The engine was handed exactly the pre-stop Run: ready, no stop, no question.
+    handed = _hed_log(stop, "handed.jsonl")
+    assert handed == [{
+        "status": "ready", "stop_reason": None, "human_question": None, "hop_used": 1,
+        "hops": [held.hops[0].hop_id], "expected_head": held.current_head,
+    }] * 2
+    journal = _hed_journal(repository)
+    intents = [r for r in journal.read_all() if r.kind == "mechanical_recovery_intent"]
+    assert [intent.data["recovery_class"] for intent in intents] == [_HED_CLASS, _HED_CLASS]
+    assert all(intent.data["from_status"] == "awaiting_human" for intent in intents)
+    assert all(intent.data["hop_used_at_resume"] == 1 for intent in intents)
+    assert journal.latest(("mechanical_recovery_marker_retired",)) is None
+
+
+def test_resume_after_the_cause_is_removed_dispatches_the_hop_that_did_not_start_and_replays_nothing(
+    repository: Path, tmp_path: Path, state_home: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    stop = _hed_stopped(repository, tmp_path, monkeypatch)
+    held = stop.held
+    assert L.resume_lifecycle(repository).classification == "awaiting_human"
+    assert not (stop.control / "provider-calls.jsonl").exists()
+
+    (stop.control / "fits").write_text("the cause was removed\n", encoding="utf-8")
+    recovered = L.resume_lifecycle(repository)
+
+    assert recovered.classification == "completed", recovered.message
+    assert recovered.run_id == stop.result.run_id and _HED_CLASS in recovered.message
+    after = load_run(stop.run_path)
+    assert after.hops[0] == held.hops[0], "the charged Hop is untouched and was not replayed"
+    assert [hop.hop_id for hop in after.hops] == [held.hops[0].hop_id, "H002"]
+    assert after.hop_used == 2 and after.hop_limit == held.hop_limit
+    assert _hed_log(stop, "provider-calls.jsonl") == [{"hop": 2}], "exactly one provider call, for the new Hop"
+    status = L.status_lifecycle(repository)
+    assert [event["recovery_class"] for event in status.recovery_events] == [_HED_CLASS, _HED_CLASS]
+
+
+def test_a_failed_continuation_launch_restores_the_stopped_run_and_its_exact_checkpoint(
+    repository: Path, tmp_path: Path, state_home: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    stop = _hed_stopped(repository, tmp_path, monkeypatch)
+    checkpoint_path = stop.run_path.parent / "checkpoint.json"
+    before_run, before_checkpoint = stop.run_path.read_bytes(), checkpoint_path.read_bytes()
+
+    broken_engine = tmp_path / "broken-wfc-engine"
+    broken_engine.write_text("#!/nonexistent/interpreter-xyz\n", encoding="utf-8")
+    broken_engine.chmod(0o755)
+    monkeypatch.setattr(L, "_ENGINE_COMMAND", (str(broken_engine),))
+    with pytest.raises(L.LifecycleError) as excinfo:
+        L.resume_lifecycle(repository)
+    assert excinfo.value.classification == "refused_not_recoverable"
+
+    assert stop.run_path.read_bytes() == before_run
+    assert checkpoint_path.read_bytes() == before_checkpoint
+    assert _hed_journal(repository).latest(("mechanical_recovery_rolled_back",)) is not None
+
+
+@pytest.mark.parametrize(
+    ("label", "edit", "named"),
+    [
+        ("dispatch marker", None, "a dispatch marker is present"),
+        ("question of its own", lambda run: replace(run, human_question="Please decide."),
+         "open human question of its own"),
+        ("anomaly", lambda run: replace(run, anomalies=("dirty tracked state",)), "recorded anomalies"),
+        ("budget spent", lambda run: replace(run, hop_limit=run.hop_used),
+         "no autonomous Hop budget remains for a continuation"),
+    ],
+)
+def test_every_other_violated_element_still_refuses_by_name_and_changes_nothing(
+    repository: Path, tmp_path: Path, state_home: Path, monkeypatch: pytest.MonkeyPatch,
+    label, edit, named,
+):
+    stop = _hed_stopped(repository, tmp_path, monkeypatch)
+    if edit is None:
+        (stop.run_path.parent / "dispatch.json").write_text("{}", encoding="utf-8")
+    else:
+        write_run_snapshot(stop.run_path, edit(load_run(stop.run_path)))
+    before = _hed_facts(repository, stop)
+
+    refused = L.resume_lifecycle(repository)
+
+    assert refused.classification == "refused_not_recoverable", refused.message
+    assert named in refused.message, label
+    assert _hed_facts(repository, stop) == before
+    assert not (stop.control / "handed.jsonl").exists(), "no engine was launched"
+
+
+def test_an_unrelated_awaiting_human_stop_keeps_the_no_op_behaviour(
+    repository: Path, tmp_path: Path, state_home: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    """The new class changes nothing for any other stop: a question-bearing stop
+    with a reason of its own is still the unchanged "already classified" no-op."""
+
+    stop = _hed_stopped(repository, tmp_path, monkeypatch)
+    write_run_snapshot(stop.run_path, replace(
+        load_run(stop.run_path), stop_reason="fixture-stop-reason", human_question="Please decide.",
+    ))
+    before = _hed_facts(repository, stop)
+    result = L.resume_lifecycle(repository)
+    assert result.classification == "awaiting_human"
+    assert "already classified" in result.message
+    assert _hed_facts(repository, stop) == before
+    assert not (stop.control / "handed.jsonl").exists()

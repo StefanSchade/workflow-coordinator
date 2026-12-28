@@ -46,6 +46,7 @@ from workflow_coordinator.hop_journal import (
 )
 from workflow_coordinator.model import (
     RunStatus,
+    SemanticStop,
     UntrustedDiagnosticCapture,
     WorkflowRole,
 )
@@ -69,6 +70,9 @@ from workflow_coordinator.prompt import (
 from workflow_coordinator.reducer import (
     EVIDENCE_DIAGNOSTIC_CONTEXT_OVERFLOW_QUESTION,
     EVIDENCE_DIAGNOSTIC_CONTEXT_OVERFLOW_STOP_REASON,
+    ReductionError,
+    diagnose_evidence_diagnostic_context_recovery_eligibility,
+    resume_after_evidence_diagnostic_context_stop,
 )
 from workflow_coordinator.serialization import load_run
 from workflow_coordinator.slice4 import checkout_state_root, register_checkout
@@ -429,12 +433,31 @@ def test_the_stop_is_re_evaluated_on_resume_and_a_charged_hop_is_never_replayed(
     (a smaller other context) it dispatches the Hop that did not start, as Hop
     2, and Hop 1 is not run again."""
 
-    remaining = sizing.other + _size(1024) - 1
+    # A margin, not the one-byte edge of the stop test above: a schema-2
+    # ``run.json`` does not persist a Hop's ``requested_route`` and
+    # ``route_reason``, so the Run a resume reloads reconstructs a context a few
+    # tens of bytes smaller than the in-process Run the stop was decided on. The
+    # check reads whatever Run it is handed, which is what this test pins.
+    remaining = sizing.other + _size(1024) - 512
     stopped = _scenario(tmp_path, "resume", context_remaining=remaining)
     assert stopped.final.stop_reason == EVIDENCE_DIAGNOSTIC_CONTEXT_OVERFLOW_STOP_REASON
+    persisted = load_run(stopped.run_root / "run.json")
+    assert (persisted.status, persisted.stop_reason, persisted.human_question) == (
+        RunStatus.AWAITING_HUMAN, EVIDENCE_DIAGNOSTIC_CONTEXT_OVERFLOW_STOP_REASON,
+        stopped.final.human_question,
+    )
 
     def resumed_run():
-        return replace(stopped.final, status=RunStatus.READY, stop_reason=None, human_question=None)
+        """The Run exactly as the Front Door's recovery hands it to the engine:
+        the pure inverse of the stop, applied to the *persisted* record."""
+
+        resumed = resume_after_evidence_diagnostic_context_stop(
+            persisted, stopped.workflow, current_head=persisted.current_head,
+        )
+        assert resumed == replace(
+            persisted, status=RunStatus.READY, stop_reason=None, human_question=None,
+        )
+        return resumed
 
     # Nothing changed: the same check, the same stop, nothing charged.
     unchanged = _CommittingAdapter(stopped.repo)
@@ -445,7 +468,10 @@ def test_the_stop_is_re_evaluated_on_resume_and_a_charged_hop_is_never_replayed(
     )
     assert again.status is RunStatus.AWAITING_HUMAN
     assert again.stop_reason == EVIDENCE_DIAGNOSTIC_CONTEXT_OVERFLOW_STOP_REASON
+    assert again == persisted, "the same stop, byte for byte: question and observed size included"
     assert unchanged.requests == [] and again.hop_used == 1
+    assert [hop.hop_id for hop in again.hops] == ["H001"]
+    assert not (stopped.run_root / "dispatch.json").exists()
 
     # The cause changed: a smaller context. The block fits and Hop 2 runs once.
     smaller = _components(stopped.head, context_remaining=sizing.other + _size(8192) + 10)
@@ -462,25 +488,163 @@ def test_the_stop_is_re_evaluated_on_resume_and_a_charged_hop_is_never_replayed(
     assert "projection_bound_applied_bytes=8192" in _hed_block(prompt, _invocation_id(prompt))
 
 
-def test_the_front_door_classifies_the_stop_as_awaiting_human_and_resume_has_no_class_for_it(
+def test_the_front_door_classifies_the_stop_as_awaiting_human_and_resume_has_a_class_for_it(
     tmp_path, sizing,
 ):
-    """The answer to the open question of 06, read from the code and pinned as
-    it is *today*: the Front Door classification of a Run stopped through
-    ``stop_continuation`` is its status, ``awaiting_human``; ``wfc resume``
-    consults three recovery predicates (``mechanical_preemption:`` prefix, a
-    ``reconcile_required`` interruption, exactly ``dispatch_hold_requested``),
-    none of which matches this stop reason, so ``resume`` is the unchanged
-    "lifecycle already classified (no-op)". Making ``wfc resume`` recover this
-    stop needs a recovery class in ``frontdoor/lifecycle.py``, which is outside
-    the scope of this slice. Revise this test deliberately when that class is
-    added."""
+    """The answer to the open question of 06, read from the code and pinned:
+    the Front Door classification of a Run stopped through ``stop_continuation``
+    is its status, ``awaiting_human`` (exit 10), and ``wfc resume`` consults
+    four recovery predicates -- ``mechanical_preemption:`` prefix, a
+    ``reconcile_required`` interruption, exactly ``dispatch_hold_requested``
+    and, since D-HED-4 part 3, exactly this stop reason. This replaces the
+    earlier pin of the state before the class existed ("``resume`` is the
+    unchanged no-op"), which is deliberately gone: the Run can proceed once the
+    cause has been removed. The lifecycle tests of the class are in
+    ``test_lifecycle_controller.py``."""
 
     stopped = _scenario(tmp_path, "classification", context_remaining=sizing.other + _size(1024) - 1)
 
     assert lifecycle._classify(stopped.final, False, tmp_path / "no-summary.json", None) == "awaiting_human"
-    diagnosis = lifecycle._diagnose_recovery(stopped.final)
-    assert diagnosis.in_scope is False and diagnosis.recovery_class is None
+    assert lifecycle.EXIT_CODES["awaiting_human"] == 10
+    diagnosis = lifecycle._diagnose_recovery(
+        stopped.final, hold_present=False, dispatch_marker_present=False,
+    )
+    assert diagnosis.in_scope is True
+    assert diagnosis.recovery_class == lifecycle.RECOVERY_CLASS_EVIDENCE_DIAGNOSTIC_CONTEXT
+    assert diagnosis.refusal is None and diagnosis.proven is not None
+    # The pre-existing one-argument form defaults to the refusing answer, as the
+    # hold class does: a caller that cannot say there is no marker never sees
+    # the Run as resumable.
+    unknown = lifecycle._diagnose_recovery(stopped.final)
+    assert unknown.in_scope is True and unknown.proven is None
+    assert "dispatch marker is present" in unknown.refusal
+
+
+# -- D-HED-4 part 3: the pure predicate and its inverse ---------------------
+
+def _stopped_run(**changes):
+    from tests.unit.test_dispatch_hold import _summary
+
+    run = replace(
+        run_for(_gated_profile(), budget=3), hops=(_summary(1),), hop_used=1,
+        status=RunStatus.AWAITING_HUMAN,
+        stop_reason=EVIDENCE_DIAGNOSTIC_CONTEXT_OVERFLOW_STOP_REASON,
+        human_question=EVIDENCE_DIAGNOSTIC_CONTEXT_OVERFLOW_QUESTION + " Observed: fixture.",
+    )
+    return replace(run, **changes)
+
+
+def _eligibility(run, *, marker: bool = False):
+    return diagnose_evidence_diagnostic_context_recovery_eligibility(
+        run, dispatch_marker_present=marker,
+    )
+
+
+def test_every_conjunct_holding_admits_the_run_and_the_fit_is_not_a_conjunct():
+    assert _eligibility(_stopped_run()) == (EVIDENCE_DIAGNOSTIC_CONTEXT_OVERFLOW_STOP_REASON, None)
+    # The check whether the block fits belongs to the engine; the predicate has
+    # no parameter for it, whatever the question's observed size says.
+    run = _stopped_run(human_question=EVIDENCE_DIAGNOSTIC_CONTEXT_OVERFLOW_QUESTION + " Observed: 99999999.")
+    assert _eligibility(run)[0] == EVIDENCE_DIAGNOSTIC_CONTEXT_OVERFLOW_STOP_REASON
+
+
+@pytest.mark.parametrize(
+    ("label", "build", "marker", "named"),
+    [
+        ("not awaiting a human", lambda: _stopped_run(status=RunStatus.READY), False,
+         "is not awaiting a human"),
+        ("a question of its own", lambda: _stopped_run(human_question="Please decide."), False,
+         "open human question of its own"),
+        ("no question", lambda: _stopped_run(human_question=None), False,
+         "open human question of its own"),
+        ("semantic stop", lambda: _stopped_run(
+            semantic_stop=SemanticStop("human_required", "decide", "H001")), False, "open semantic stop"),
+        ("anomalies", lambda: _stopped_run(anomalies=("stale lock",)), False, "recorded anomalies"),
+        ("no charged Hop", lambda: _stopped_run(hops=(), hop_used=0), False, "charged no Hop"),
+        ("uncertain Hop", lambda: _stopped_run(
+            hops=(replace(_stopped_run().hops[0], role="uncertain_dispatch", outcome="uncertain"),)), False,
+         "did not reduce normally"),
+        ("dispatch marker", lambda: _stopped_run(), True, "a dispatch marker is present"),
+    ],
+)
+def test_each_violated_conjunct_refuses_by_name(label, build, marker, named):
+    stop_reason, refusal = _eligibility(build(), marker=marker)
+    assert stop_reason is None and named in refusal, label
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        None,
+        "dispatch_hold_requested",
+        "reconcile_requires_explicit_resume",
+        "mechanical_preemption:required durable artifact has no CommitIntent",
+        "evidence_process_may_still_be_alive",
+        "autonomous_hop_budget_exhausted",
+    ],
+)
+def test_any_other_stop_reason_is_outside_the_scope_gate(other):
+    assert _eligibility(replace(_stopped_run(), stop_reason=other)) == (None, None)
+
+
+def test_the_four_predicates_are_mutually_exclusive_on_each_others_stops():
+    from workflow_coordinator.reducer import (
+        DISPATCH_HOLD_QUESTION,
+        DISPATCH_HOLD_STOP_REASON,
+        diagnose_hold_recovery_eligibility,
+        diagnose_mechanical_recovery_eligibility,
+        diagnose_quiescent_interruption_recovery_eligibility,
+    )
+
+    ours = _stopped_run()
+    assert diagnose_mechanical_recovery_eligibility(ours) == (None, None)
+    assert diagnose_quiescent_interruption_recovery_eligibility(ours) == (None, None)
+    assert diagnose_hold_recovery_eligibility(
+        ours, hold_present=False, dispatch_marker_present=False,
+    ) == (None, None)
+    held = replace(
+        ours, stop_reason=DISPATCH_HOLD_STOP_REASON, human_question=DISPATCH_HOLD_QUESTION,
+    )
+    assert _eligibility(held) == (None, None)
+    # Through the Front Door's own order of consultation, each stop gets its class.
+    assert lifecycle._diagnose_recovery(
+        held, hold_present=False, dispatch_marker_present=False,
+    ).recovery_class == lifecycle.RECOVERY_CLASS_DISPATCH_HOLD
+    assert lifecycle._diagnose_recovery(
+        ours, hold_present=False, dispatch_marker_present=False,
+    ).recovery_class == lifecycle.RECOVERY_CLASS_EVIDENCE_DIAGNOSTIC_CONTEXT
+
+
+def test_the_inverse_restores_exactly_three_fields_charges_nothing_and_refuses_what_the_predicate_refuses():
+    run = _stopped_run()
+    workflow = _gated_profile()
+    resumed = resume_after_evidence_diagnostic_context_stop(
+        run, workflow, current_head=run.current_head,
+    )
+    assert resumed == replace(run, status=RunStatus.READY, stop_reason=None, human_question=None)
+    assert (resumed.hops, resumed.hop_used, resumed.hop_limit, resumed.phase, resumed.current_head) == (
+        run.hops, run.hop_used, run.hop_limit, run.phase, run.current_head,
+    )
+    assert (resumed.reconcile_reason, resumed.reconcile_anchor, resumed.anomalies) == (None, None, ())
+    with pytest.raises(ReductionError, match="open human question of its own"):
+        resume_after_evidence_diagnostic_context_stop(
+            _stopped_run(human_question="Please decide."), workflow, current_head=run.current_head,
+        )
+    with pytest.raises(ReductionError, match="not stopped|is not awaiting"):
+        resume_after_evidence_diagnostic_context_stop(
+            replace(run, stop_reason=None), workflow, current_head=run.current_head,
+        )
+    with pytest.raises(ReductionError, match="HEAD changed"):
+        resume_after_evidence_diagnostic_context_stop(run, workflow, current_head="f" * 40)
+
+
+def test_the_question_says_what_resume_does_and_no_longer_claims_salvage_is_the_only_way_on():
+    question = EVIDENCE_DIAGNOSTIC_CONTEXT_OVERFLOW_QUESTION
+    assert "`wfc resume`" in question and "same fit check" in question
+    assert "stops again with this same reason" in question
+    assert "salvage is the supported way on" not in question
+    stopped = operator._next_explicit_action(_stopped_run())
+    assert "`wfc resume`" in stopped and "same reason" in stopped and "nothing was charged" in stopped
 
 
 # ---------------------------------------------------------------------------

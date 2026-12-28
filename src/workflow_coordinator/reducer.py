@@ -159,15 +159,25 @@ DISPATCH_HOLD_QUESTION = (
 # unexplained. Recorded before anything is charged, as the evidence-liveness
 # refusal above is: no provider is called and no Hop is charged. The question is
 # followed by the observed size, so the text itself is fixed.
+#
+# D-HED-4 part 3: the stop is recoverable by ``wfc resume`` in the sense that
+# resume returns the Run to ``ready`` (``resume_after_evidence_diagnostic_context
+# _stop``) and the engine then evaluates the *same* fit check at its next
+# dispatch, as it does on every ``ready`` dispatch. The Front Door does not
+# evaluate the check itself, so a resume while the cause persists ends in this
+# same stop again, with no provider call and no Hop charged.
 EVIDENCE_DIAGNOSTIC_CONTEXT_OVERFLOW_STOP_REASON = "evidence_diagnostic_context_does_not_fit"
 EVIDENCE_DIAGNOSTIC_CONTEXT_OVERFLOW_QUESTION = (
     "The bounded untrusted evidence output of the last failed gate does not fit the prompt "
     "context budget of the next Hop even at the smallest per-stream bound the Coordinator "
     "applies, so no Hop was dispatched. Nothing was charged and no provider was called. The "
-    "output is a required context item and is never dropped silently. The size of the other "
-    "context is fixed by the Run's recorded state and the pinned Commission's prompt "
-    "components: reduce them, then decide how to continue from the recorded state -- "
-    "salvage is the supported way on."
+    "output is a required context item and is never dropped silently. `wfc resume` returns "
+    "this identical Run to `ready` and the engine evaluates the same fit check again at its "
+    "next dispatch: it continues the Run if the block now fits and otherwise stops again with "
+    "this same reason, calling no provider and charging no Hop. The check reads the Run's "
+    "recorded state, the pinned Commission's prompt components and the live dispatch facts; "
+    "`wfc resume` itself refuses a changed Commission, HEAD or worktree, so a Run whose "
+    "pinned context is too large continues only through a successor Run."
 )
 
 #: ``Hop.invocation_status`` of an accepted invocation, and the attribution
@@ -794,6 +804,63 @@ def diagnose_hold_recovery_eligibility(
             "and resume afterwards"
         )
     return DISPATCH_HOLD_STOP_REASON, None
+
+
+def diagnose_evidence_diagnostic_context_recovery_eligibility(
+    run: Run, *, dispatch_marker_present: bool,
+) -> tuple[str | None, str | None]:
+    """Decide the evidence-diagnostic-context class's eligibility (D-HED-4 part 3).
+
+    The fourth pure recovery predicate, in the shape of
+    ``diagnose_hold_recovery_eligibility``: ``(stop_reason, None)`` when every
+    conjunct holds, ``(None, reason)`` once a named reason is known, and
+    ``(None, None)`` for the scope gate -- this Run is not stopped for an
+    evidence-diagnostic overflow at all, so a caller must fall back to its own
+    behaviour. The scope gate is the stop reason alone, which keeps the classes
+    mutually exclusive by construction: no other class can equal
+    ``EVIDENCE_DIAGNOSTIC_CONTEXT_OVERFLOW_STOP_REASON``.
+
+    Unlike the hold, this stop has no live fact the Run record cannot carry
+    except the dispatch marker (a parameter, never a default): whether the
+    block now fits is decided by the engine's own fit check at the next
+    dispatch, never here, so there is no "cause removed" conjunct. The stop is
+    recorded before anything is created or charged, so a marker means this is
+    not the stop the predicate reasons about.
+    """
+
+    if run.stop_reason != EVIDENCE_DIAGNOSTIC_CONTEXT_OVERFLOW_STOP_REASON:
+        return None, None
+
+    # In scope from here on: every exit below names its own refusal.
+    if run.status is not RunStatus.AWAITING_HUMAN:
+        return None, (
+            "the Run carries the evidence-diagnostic-context stop reason but is not awaiting "
+            f"a human: {run.status.value}"
+        )
+    if run.human_question is None or not run.human_question.startswith(
+        EVIDENCE_DIAGNOSTIC_CONTEXT_OVERFLOW_QUESTION
+    ):
+        return None, "the Run has an open human question of its own"
+    if run.semantic_stop is not None:
+        return None, "the Run has an open semantic stop"
+    if run.anomalies:
+        return None, "the Run has recorded anomalies: " + "; ".join(run.anomalies)
+    if not run.hops:
+        # The block describes a predecessor Hop's failed gate, so a Run that
+        # stopped for it has charged at least that Hop.
+        return None, "the Run has charged no Hop, so there is no failed gate for the stop to describe"
+    hop = run.hops[-1]
+    if hop.role == UNCERTAIN_DISPATCH_ROLE or hop.outcome == UNCERTAIN_DISPATCH_OUTCOME:
+        return None, (
+            f"the Run's last Hop {hop.hop_id} did not reduce normally: it is the "
+            "charged uncertain Hop of an interrupted dispatch"
+        )
+    if dispatch_marker_present:
+        return None, (
+            "a dispatch marker is present, so a Hop may be in flight or interrupted; "
+            "this is not a stop between Hops"
+        )
+    return EVIDENCE_DIAGNOSTIC_CONTEXT_OVERFLOW_STOP_REASON, None
 
 
 def hop_completion_admitted(run: Run, profile: WorkflowProfile) -> bool:
@@ -2681,6 +2748,38 @@ def resume_after_dispatch_hold(
         raise ReductionError(error)
     if current_head != run.current_head:
         raise ReductionError("current HEAD changed after the dispatch hold")
+    if run.hop_used > run.hop_limit:
+        raise ReductionError("Hop limit cannot be below used Hops")
+    return replace(run, status=RunStatus.READY, stop_reason=None, human_question=None)
+
+
+def resume_after_evidence_diagnostic_context_stop(
+    run: Run, profile: WorkflowProfile, *, current_head: str,
+) -> Run:
+    """Return a Run stopped for an evidence-diagnostic overflow to ``READY``.
+
+    Pure and total, like ``resume_after_dispatch_hold``, and the same inverse:
+    the dispatch frame's stop (``stop_continuation``) changed only ``status``,
+    ``stop_reason`` and ``human_question``, so undoing exactly those three
+    returns the Run the engine had at its dispatch boundary -- same phase, same
+    HEAD, same charged Hops, same Hop budget, no ``reconcile_*`` field. It
+    authorizes nothing, charges nothing and replays no Hop: the engine's next
+    dispatch evaluates the same fit check on the Run it is handed, and either
+    dispatches the Hop that did not start or records this stop again.
+    """
+
+    stop_reason, refusal = diagnose_evidence_diagnostic_context_recovery_eligibility(
+        run, dispatch_marker_present=False,
+    )
+    if stop_reason is None:
+        raise ReductionError(
+            refusal or "Run is not stopped for an evidence-diagnostic context overflow"
+        )
+    _, error = _profile_phase(run, profile)
+    if error:
+        raise ReductionError(error)
+    if current_head != run.current_head:
+        raise ReductionError("current HEAD changed after the evidence-diagnostic context stop")
     if run.hop_used > run.hop_limit:
         raise ReductionError("Hop limit cannot be below used Hops")
     return replace(run, status=RunStatus.READY, stop_reason=None, human_question=None)

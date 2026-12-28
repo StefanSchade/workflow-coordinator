@@ -90,6 +90,7 @@ from ..reducer import (
     budget_extension_total_bound,
     diagnose_budget_extension_amount,
     diagnose_budget_extension_state,
+    diagnose_evidence_diagnostic_context_recovery_eligibility,
     diagnose_hold_recovery_eligibility,
     diagnose_mechanical_recovery_eligibility,
     diagnose_quiescent_interruption_recovery_eligibility,
@@ -97,6 +98,7 @@ from ..reducer import (
     refuse_degenerate_authority,
     require_reconcile,
     resume_after_dispatch_hold,
+    resume_after_evidence_diagnostic_context_stop,
     resume_after_reconcile,
 )
 from ..serialization import (
@@ -270,6 +272,26 @@ RECOVERY_CLASS_HOP_COMPLETION = "hop_completion"
 # where no Hop exists); unlike it, the Run is moved by its own pure inverse of
 # the stop (``reducer.resume_after_dispatch_hold``), not through a reconcile.
 RECOVERY_CLASS_DISPATCH_HOLD = "dispatch_hold"
+
+# HED slice 1, D-HED-4 part 3: the fifth class. A Run the engine stopped at its
+# dispatch boundary because the bounded untrusted evidence output of the last
+# failed gate does not fit the prompt context budget even at the floor
+# (``stop_reason=evidence_diagnostic_context_does_not_fit`` inside
+# ``awaiting_human``). It is the dispatch-hold pattern again, not a second
+# mechanism: the Run is moved by its own pure inverse of the stop
+# (``reducer.resume_after_evidence_diagnostic_context_stop``) back to ``ready``,
+# no marker is retired (none exists: the stop precedes any charge), and the
+# engine's own next dispatch evaluates the same fit check -- the Front Door does
+# not -- so a resume while the cause persists ends in the same stop, with no
+# provider call and no Hop charged. Every other element of a recovery (identity,
+# HEAD, worktree, budget, ownership lock) is the shared one.
+RECOVERY_CLASS_EVIDENCE_DIAGNOSTIC_CONTEXT = "evidence_diagnostic_context"
+
+# The classes whose stop checkpoint a failed continuation launch restores byte
+# for byte instead of re-projecting it from the restored Run.
+_CHECKPOINT_BYTES_KEPT_CLASSES = frozenset({
+    RECOVERY_CLASS_DISPATCH_HOLD, RECOVERY_CLASS_EVIDENCE_DIAGNOSTIC_CONTEXT,
+})
 
 # BP6c (additive; every value in EXIT_CODES above is frozen and unchanged):
 # the post-classification archive/audit/report step itself refused or
@@ -1928,15 +1950,18 @@ def _diagnose_recovery(
     ``mechanical_preemption:`` stop reason, the interruption one requires
     ``reconcile_reason == "interruption"`` with its own
     ``reconcile_requires_explicit_resume`` stop reason, and the dispatch-hold
-    one requires exactly ``dispatch_hold_requested``. The third class is the
-    third pure predicate and one more branch here -- deliberately not a
-    registry (the Design section rejects a framework for a handful of
-    classes). The two live facts only the hold predicate reads default to the
-    *refusing* answer (a hold is present, a dispatch marker is present), so a
-    caller that leaves them out -- the pre-existing one-argument form -- can
-    never see a held Run as resumable; the pure predicate itself has no
-    defaults. The two older predicates never see them, which is why they
-    diagnose exactly as before whether a hold record is present or not.
+    one requires exactly ``dispatch_hold_requested``; the evidence-diagnostic
+    one requires exactly ``evidence_diagnostic_context_does_not_fit``. The
+    third class is the third pure predicate and one more branch here -- and so
+    is the fourth -- deliberately not a registry (the Design section rejects a
+    framework for a handful of classes). The two live facts only the hold
+    predicate reads default to the *refusing* answer (a hold is present, a
+    dispatch marker is present), so a caller that leaves them out -- the
+    pre-existing one-argument form -- can never see a held Run as resumable;
+    the pure predicate itself has no defaults. The evidence-diagnostic
+    predicate reads the marker fact only, with the same default. The two older
+    predicates never see them, which is why they diagnose exactly as before
+    whether a hold record is present or not.
     """
 
     anomaly, refusal = diagnose_mechanical_recovery_eligibility(run)
@@ -1981,6 +2006,26 @@ def _diagnose_recovery(
     if refusal is not None:
         return _RecoveryDiagnosis(
             in_scope=True, recovery_class=RECOVERY_CLASS_DISPATCH_HOLD, refusal=refusal,
+        )
+
+    stop_reason, refusal = diagnose_evidence_diagnostic_context_recovery_eligibility(
+        run, dispatch_marker_present=dispatch_marker_present,
+    )
+    if stop_reason is not None:
+        return _RecoveryDiagnosis(
+            in_scope=True, recovery_class=RECOVERY_CLASS_EVIDENCE_DIAGNOSTIC_CONTEXT,
+            proven=(
+                "the Run was stopped at a dispatch boundary because the bounded untrusted "
+                "evidence output of the last failed gate did not fit the prompt context "
+                "budget, with no Hop in flight, no dispatch marker, no recorded anomaly and "
+                "no other open question; whether it fits now is decided by the engine's own "
+                "check at the next dispatch, not here"
+            ),
+        )
+    if refusal is not None:
+        return _RecoveryDiagnosis(
+            in_scope=True, recovery_class=RECOVERY_CLASS_EVIDENCE_DIAGNOSTIC_CONTEXT,
+            refusal=refusal,
         )
     return _NOT_IN_SCOPE
 
@@ -2310,6 +2355,12 @@ def _attempt_mechanical_recovery(
             # alone, so its own pure inverse restores exactly those -- no
             # reconcile detour, no ``reconcile_*`` residue in the Run.
             resumed = resume_after_dispatch_hold(run, profile, current_head=facts.head)
+        elif recovery_class == RECOVERY_CLASS_EVIDENCE_DIAGNOSTIC_CONTEXT:
+            # D-HED-4 part 3: the same three fields, the same inverse shape;
+            # the engine's next dispatch re-evaluates the fit check.
+            resumed = resume_after_evidence_diagnostic_context_stop(
+                run, profile, current_head=facts.head,
+            )
         else:
             reconciled = run if run.status is RunStatus.RECONCILE_REQUIRED else require_reconcile(
                 run, reason="mechanical_recoverable", current_head=run.current_head,
@@ -2342,12 +2393,15 @@ def _attempt_mechanical_recovery(
         return _refused_recovery(run, "active lifecycle already running for this checkout")
     # P1: the hold stop's checkpoint carries the hold's own view, which a
     # re-projection of the restored Run cannot rebuild, so its exact bytes
-    # are kept for the rollback below. Only this class does so; the two
-    # older classes' rollback is untouched.
+    # are kept for the rollback below. The evidence-diagnostic stop's
+    # checkpoint likewise carries the execution-evidence digest the engine's
+    # stop wrote, which a re-projection without the evidence document cannot
+    # rebuild. Only these two classes do so; the older classes' rollback is
+    # untouched.
     checkpoint_path = Path(checkout_state_root_value) / "checkpoint.json"
     checkpoint_before = (
         checkpoint_path.read_bytes()
-        if recovery_class == RECOVERY_CLASS_DISPATCH_HOLD and checkpoint_path.is_file()
+        if recovery_class in _CHECKPOINT_BYTES_KEPT_CLASSES and checkpoint_path.is_file()
         else None
     )
     try:
@@ -2410,7 +2464,7 @@ def _attempt_mechanical_recovery(
         # as it found them (the checkpoint is re-projected from the restored
         # Run, as on the pre-existing path).
         write_run_snapshot(run_path, run)
-        if recovery_class == RECOVERY_CLASS_DISPATCH_HOLD and checkpoint_before is not None:
+        if recovery_class in _CHECKPOINT_BYTES_KEPT_CLASSES and checkpoint_before is not None:
             atomic_write_text(Path(checkout_state_root_value) / "checkpoint.json", checkpoint_before.decode("utf-8"))
         else:
             atomic_write_json(Path(checkout_state_root_value) / "checkpoint.json", checkpoint_projection(run, profile))
@@ -2594,7 +2648,24 @@ _RECOVERY_PREVIEW_WOULD_DO_HOLD = (
     "the resume itself, and continue the engine's own Hop loop at the next Hop -- where "
     "a hold recorded again would stop it again"
 )
+# D-HED-4 part 3: the evidence-diagnostic class retires no marker either, and
+# the preview must not promise that the Hop will dispatch: the fit check is the
+# engine's, evaluated at the next dispatch, and the Front Door does not predict it.
+_RECOVERY_PREVIEW_WOULD_DO_EVIDENCE_DIAGNOSTIC_CONTEXT = (
+    "move this identical Run back to `ready` at its unchanged phase, charge no Hop for "
+    "the resume itself, replay no charged Hop, and continue the engine's own Hop loop at "
+    "the next Hop -- where the engine evaluates the same context-fit check again: if the "
+    "untrusted evidence output of the last failed gate still does not fit, it stops again "
+    "with this same reason, with no provider call and no Hop charged"
+)
 _RECOVERY_PREVIEW_HEADING = "RECOVERY PREVIEW (nothing was changed)"
+
+# Every class other than the two named here retires a marker, which is the
+# default text.
+_PREVIEW_WOULD_DO_BY_CLASS = {
+    RECOVERY_CLASS_DISPATCH_HOLD: _RECOVERY_PREVIEW_WOULD_DO_HOLD,
+    RECOVERY_CLASS_EVIDENCE_DIAGNOSTIC_CONTEXT: _RECOVERY_PREVIEW_WOULD_DO_EVIDENCE_DIAGNOSTIC_CONTEXT,
+}
 
 
 def _recovery_preview_live_facts(repository: Path, run: Run) -> list[str]:
@@ -2783,10 +2854,8 @@ def _recovery_preview_block(
         if identity_refusal is None:
             lines.append(
                 "  would then do     "
-                + (
-                    _RECOVERY_PREVIEW_WOULD_DO_HOLD
-                    if diagnosis.recovery_class == RECOVERY_CLASS_DISPATCH_HOLD
-                    else _RECOVERY_PREVIEW_WOULD_DO
+                + _PREVIEW_WOULD_DO_BY_CLASS.get(
+                    diagnosis.recovery_class, _RECOVERY_PREVIEW_WOULD_DO,
                 )
             )
             lines.append(

@@ -35,6 +35,7 @@ from ..dispatch_hold import (
 from ..git_facts import GitPreflightError, repository_identity
 from ..reducer import (
     DISPATCH_HOLD_STOP_REASON,
+    EVIDENCE_DIAGNOSTIC_CONTEXT_OVERFLOW_STOP_REASON,
     MECHANICAL_PREEMPTION_PREFIX,
     RECOVERABLE_DURABLE_ARTIFACT_ANOMALIES,
 )
@@ -134,6 +135,27 @@ _HOLD_NEXT_ACTION = (
     "engine stopped here with no Hop charged for it; withdraw the request with "
     "`wfc hold --release`, then run `wfc resume` (`wfc resume --preview` first, if "
     "unsure), which continues this same Run or refuses with a named reason"
+)
+
+# HED slice 1, D-HED-4 part 3: a Run the engine stopped at its dispatch
+# boundary because the bounded untrusted output of the last failed gate did not
+# fit the next Hop's prompt context budget even at the smallest per-stream
+# bound (`stop_reason: evidence_diagnostic_context_does_not_fit`). No Hop was
+# dispatched, charged or replayed and no provider was called. `wfc resume` does
+# apply -- it returns this identical Run to `ready` -- but it decides nothing
+# about the fit: the engine evaluates the same check again at its next
+# dispatch, so the line says that a Run whose cause persists stops again with
+# the same reason, and what `wfc resume` refuses (a changed Commission, HEAD or
+# worktree) so that it never promises a recovery of a cause it cannot reach.
+_EVIDENCE_DIAGNOSTIC_CONTEXT_NEXT_ACTION = (
+    "no Hop was dispatched, charged or replayed and no provider was called: the "
+    "untrusted output of the last failed gate does not fit the next Hop's prompt context "
+    "budget even at the smallest per-stream bound; run `wfc resume --preview` to see the "
+    "decision, then `wfc resume`, which returns this identical Run to `ready` and lets the "
+    "engine evaluate the same fit check again -- it continues the Run if the output now "
+    "fits and otherwise stops again with this same reason; `wfc resume` refuses a "
+    "changed Commission, HEAD or worktree, so a prompt context that the pinned "
+    "Commission itself makes too large continues only through a successor Run"
 )
 
 # Fixed table: the one line naming the next human choice, keyed by the
@@ -419,6 +441,12 @@ def build_report(
             # question-less branches below do not apply, and the generic
             # "answer the open question" line would not name `wfc hold`.
             next_action = _HOLD_NEXT_ACTION
+        elif status == "awaiting_human" and stop_reason == EVIDENCE_DIAGNOSTIC_CONTEXT_OVERFLOW_STOP_REASON:
+            # D-HED-4 part 3: the fifth recovery class. Checked before the
+            # question-keyed branches: the stop carries its own question, and
+            # the generic "answer the open question, then run `wfc resume`"
+            # would name no recovery that the engine's fit check can reach.
+            next_action = _EVIDENCE_DIAGNOSTIC_CONTEXT_NEXT_ACTION
         elif no_question and mechanical_stop:
             # No open human question is recorded, and the stop is a
             # recoverable mechanical one: "answer the open question" would

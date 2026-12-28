@@ -5028,6 +5028,16 @@ def _next_explicit_action(run) -> str:
             "A dispatch hold withheld the next Hop; nothing was charged. Withdraw it with "
             "`wfc hold --release`, then continue the identical Run with `wfc resume`."
         )
+    if (
+        run.status is RunStatus.AWAITING_HUMAN
+        and run.stop_reason == EVIDENCE_DIAGNOSTIC_CONTEXT_OVERFLOW_STOP_REASON
+    ):
+        return (
+            "The untrusted evidence output of the last failed gate does not fit the next Hop's "
+            "context budget; nothing was charged and no provider was called. `wfc resume` "
+            "continues the identical Run, and the engine evaluates the same fit check again: "
+            "it stops again with this same reason while the cause persists."
+        )
     if run.status is RunStatus.AWAITING_HUMAN:
         return (
             "Review the recorded semantic and mechanical stop facts; any successor "

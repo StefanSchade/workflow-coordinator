@@ -389,6 +389,70 @@ class TestReportInterpretsOnlyPersistedFacts:
         assert any("trusted_evidence_not_recorded" in item for item in report["not_done"])
 
 
+class TestEvidenceDiagnosticContextReport:
+    """HED slice 1, D-HED-4 part 3: the stop the engine records when the bounded
+    untrusted evidence output of the last failed gate does not fit the next
+    Hop's prompt context budget. `wfc report` names what recovery applies --
+    and does not render the projected block (the opt-in report projection is a
+    later slice, D-HED-8)."""
+
+    STOP = {
+        "status": "awaiting_human",
+        "stop_reason": reducer.EVIDENCE_DIAGNOSTIC_CONTEXT_OVERFLOW_STOP_REASON,
+        "human_question": reducer.EVIDENCE_DIAGNOSTIC_CONTEXT_OVERFLOW_QUESTION + " Observed: fixture.",
+    }
+
+    def _report(self, tmp_path, **overrides):
+        return rp.build_report(au.project_audit(ab.build_attempt(tmp_path, **{**self.STOP, **overrides})))
+
+    def test_the_next_action_says_what_resume_does_and_what_it_cannot_reach(self, tmp_path):
+        report = self._report(tmp_path)
+        assert report["status"] == "awaiting_human"
+        assert report["stop_reason"] == "evidence_diagnostic_context_does_not_fit"
+        action = report["next_action"]
+        assert action == rp._EVIDENCE_DIAGNOSTIC_CONTEXT_NEXT_ACTION
+        assert action != rp._NEXT_HUMAN_CHOICE["awaiting_human"], "not the generic 'answer the question'"
+        assert "no Hop was dispatched, charged or replayed and no provider was called" in action
+        assert action.index("`wfc resume --preview`") < action.index("`wfc resume`,")
+        assert "evaluate the same fit check again" in action
+        assert "stops again with this same reason" in action
+        # What resume refuses is said, so that no recovery of an unreachable cause is promised.
+        assert "refuses a changed Commission, HEAD or worktree" in action
+        assert "successor Run" in action
+        assert "next        " + action in rp.render_report_text(report)
+
+    def test_only_this_stop_reason_gets_this_next_action(self, tmp_path):
+        other = rp.build_report(au.project_audit(ab.build_attempt(
+            tmp_path, status="awaiting_human", stop_reason="fixture-stop-reason",
+            human_question="Please decide.",
+        )))
+        assert other["next_action"] == rp._NEXT_HUMAN_CHOICE["awaiting_human"]
+        assert "evidence_diagnostic" not in rp.render_report_text(other)
+        # The stop reason with another status is not this stop.
+        reported = self._report(tmp_path / "other-status", status="stopped", human_question=None)
+        assert reported["next_action"] != rp._EVIDENCE_DIAGNOSTIC_CONTEXT_NEXT_ACTION
+
+    def test_the_report_neither_renders_nor_carries_the_projected_block(self, tmp_path):
+        report = self._report(tmp_path)
+        rendered = rp.render_report_text(report) + rp.render_report_json(report)
+        for needle in (
+            "untrusted_evidence_diagnostic", "BEGIN-UNTRUSTED-OUTPUT", "END-UNTRUSTED-OUTPUT",
+            "trust_class=untrusted_command_output", "instruction_authority",
+        ):
+            assert needle not in rendered, needle
+        assert "stop reason evidence_diagnostic_context_does_not_fit" in rp.render_report_text(report)
+
+    def test_the_text_never_names_a_resume_line_that_does_not_apply(self, tmp_path):
+        """The generic line for a stop with no recovery names `wfc resume` as a
+        no-op; this stop's resume is real, so the line is the specific one and
+        the no-recovery wording is absent."""
+
+        text = rp.render_report_text(self._report(tmp_path))
+        assert rp._NO_RECOVERY_NEXT_ACTION not in text
+        assert rp._INELIGIBLE_MECHANICAL_NEXT_ACTION not in text
+        assert text.count("`wfc resume`") >= 1 and "no automated recovery exists" not in text
+
+
 class TestDispatchHoldReport:
     """FTR-WFC-CONTROLLED-PAUSE-BETWEEN-HOPS, P2 (AC-P2-1): `wfc report` names the
     hold, its operator-supplied reason and when it was observed. The reason is
