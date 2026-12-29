@@ -42,10 +42,10 @@ anomaly.
 |Same Run, same governing truth; the stopped Hop stays charged; no
 retroactive repair of it; no automatic replay; explicit maintainer action.
 This document does not implement or widen that mechanism. `wfc resume`
-drives it for the five classes <<mechanical-recovery>>,
-<<quiescent-interruption>>, <<hop-completion>>, <<dispatch-hold>> and
-<<evidence-diagnostic-context>> name, and `wfc resume --preview` says which,
-if any, applies without changing anything.
+drives it for the six classes <<mechanical-recovery>>,
+<<quiescent-interruption>>, <<hop-completion>>, <<dispatch-hold>>,
+<<evidence-diagnostic-context>> and <<unstarted-continuation>> name, and
+`wfc resume --preview` says which, if any, applies without changing anything.
 
 |2. Maintainer salvage + fresh successor Run
 |Useful bounded candidate work exists but the predecessor Hop/Run cannot or
@@ -71,12 +71,12 @@ stop, classify the state, and require explicit maintainer judgment.
 candidate. Do not impose salvage ceremony on worthless WIP.
 |===
 
-Same-Run resume is exposed by `wfc resume` for exactly *five* mechanically
+Same-Run resume is exposed by `wfc resume` for exactly *six* mechanically
 decidable classes, and is otherwise a library capability only. The reducer's
 `resume_after_reconcile` requires `reconcile_required`, a still-resolving
 phase, no anomalies, current HEAD equal to the reconciled Run HEAD, and used
 Hops no greater than the limit; it returns the same Run to `ready` without
-erasing the charged Hop. The five classes `wfc resume` drives it for are
+erasing the charged Hop. The six classes `wfc resume` drives it for are
 <<mechanical-recovery,the durable-artifact anomaly>> (`reconcile_reason`
 `mechanical_recoverable`), <<quiescent-interruption,the proven-quiescent
 post-dispatch interruption>> (`reconcile_reason` `interruption`),
@@ -85,19 +85,23 @@ post-dispatch interruption>> (`reconcile_reason` `interruption`),
 an `interrupted` classification), <<dispatch-hold,a withdrawn dispatch
 hold>> (an `awaiting_human` Run with `stop_reason`
 `dispatch_hold_requested`; it returns the Run to `ready` by its own pure
-inverse of the stop, not through a reconcile) and
+inverse of the stop, not through a reconcile),
 <<evidence-diagnostic-context,a stop for evidence output that did not fit the
 prompt>> (an `awaiting_human` Run with `stop_reason`
 `evidence_diagnostic_context_does_not_fit`; likewise returned to `ready` by its
-own pure inverse of the stop, not through a reconcile). For `prerequisite_return`, and for an
+own pure inverse of the stop, not through a reconcile) and
+<<unstarted-continuation,a continuation of the Coordinator's own that the
+engine refused before it began>> (a `ready` Run with nothing in flight, cached
+classification `interrupted`; it is the one class that writes *nothing* to the
+Run, so no reduction of any kind is involved). For `prerequisite_return`, and for an
 `interruption` that does not satisfy the quiescence predicate, it remains a
 capability without a production resume path: those Runs take one of the four
-outcomes above. Outside those five classes `wfc resume` continues an
+outcomes above. Outside those six classes `wfc resume` continues an
 already-authorized lifecycle controller from journal/filesystem facts only,
 never the engine's own Run/Hop/session.
 
 [[resume-preview]]
-`wfc resume --preview` states which of the five, if any, applies -- the
+`wfc resume --preview` states which of the six, if any, applies -- the
 class, what was proven or which element would refuse, and what the resume
 would then do, including every evidence command that would run again -- and
 changes nothing at all: no ownership lock, no Run, checkpoint or marker
@@ -520,6 +524,103 @@ successor Run under a Commission with smaller prompt components. It also does
 not alter, redact or re-send the failed gate's output, and it never resumes
 automatically.
 
+[[unstarted-continuation]]
+=== A Coordinator continuation that never started (`recovery_class: unstarted_continuation`)
+
+The sixth bounded exception, and the only one whose Run carries no stop at all:
+it is `ready`, with nothing in flight, because a continuation the *Coordinator
+itself* launched refused before it began. `wfc extend-budget`
+(<<budget-extension>>) and a mechanical recovery each record their change and
+then spawn the continuation engine; that engine runs its own preflight after the
+grant is already recorded, and an engine that refuses there dispatches no Hop,
+charges nothing and writes nothing to the Run -- leaving the grant recorded, the
+Run `ready` and the lifecycle's cached classification `interrupted`. (The
+invocation's provider channel directory may remain, empty, as it does for any
+dispatch refused after that directory is created; see
+link:{operator-docs}/operator_manual/ch07_diagnostics/02_failure_modes.adoc#evidence-diagnostic-context-stop[the
+neighbouring stop in the failure modes].) The recorded
+cause so far is an unset `WFC_BOUNDARY_AUTHENTICATION_PATH`: the continuation
+engine inherits the environment of the command that spawned it, so a Run whose
+boundary needs an authentication location needs that variable set in the
+`wfc extend-budget` shell too
+(link:{operator-docs}/operator_manual/ch03_running/01_preparation.adoc#continuation-environment[the
+continuation environment]). The defect this class closes, with the alternatives
+that were considered and not chosen, is
+link:{operator-docs}/backlog/BUG-WFC-EXTEND-BUDGET-CONTINUATION-PREFLIGHT-GAP.adoc[`BUG-WFC-EXTEND-BUDGET-CONTINUATION-PREFLIGHT-GAP`].
+
+The predicate over the persisted Run and this checkout's own journal (the shape
+itself is the scope gate, and this class has no refusal channel of its own: a
+Run that does not match is not refused but simply keeps the behaviour it had
+before -- its recorded classification, unchanged): status `ready` with no stop
+reason, no open human question and no semantic stop; *no dispatch marker
+present* (a marker means a Hop in flight or interrupted, which belongs to the
+classes above and never reaches this one); `hop_used` below `hop_limit`, so at
+least one autonomous Hop remains and the re-drive never needs, and never
+records, a budget decision; the cached classification exactly `interrupted`; and
+the latest launch-family journal record a continuation spawn
+(`budget_extension_launch_spawned` or `mechanical_recovery_launch_spawned`)
+written *before* that classification. A Run whose latest launch is its own
+original `launch_spawned` is therefore excluded: a `ready` Run the Coordinator
+never continued is not its to start. The journal walk steps over the trace of a
+re-drive whose own spawn failed, which wrote nothing to the Run, so such an
+attempt neither creates nor ends eligibility. The predicate is consulted only
+where <<hop-completion,the third class's>> scope gate has already answered "not
+in scope", so no Run of another class is routed differently than before.
+
+`wfc resume` then re-verifies the live facts before acting, through the same
+functions and in the same relative order as the classes above: complete
+authorization and launch provenance in the journal, current HEAD equal to the
+Run's recorded end HEAD, a clean worktree with resolved submodules, the shared
+identity check (unchanged Commission/execution-envelope identity, the pinned
+envelope's format, unchanged package implementation identity, an unchanged
+provider executable), a resolvable and executable continuation engine, and the
+checkout's ownership lock. Each failure refuses by name
+(`refused_not_recoverable`) and changes nothing. Two checks of the classes
+above are absent here, and only because a Run *reduction* is what needs them:
+the governing profile is not re-derived, and there is no named
+`no autonomous Hop budget remains for a continuation` refusal -- the budget is
+a conjunct of the predicate instead, so a `ready` Run with no Hop left is
+simply not this class.
+
+On success it *writes nothing to the Run at all* -- the recorded grant, every
+charged Hop, `admitted_hop_limit`, `hop_limit` and the checkpoint stay byte for
+byte what they were, because the Run is already where the engine would put it.
+That is what distinguishes it from all five classes above: no reduction, no
+return to `ready` (it is `ready`), no marker to retire (there is none), no Hop
+charged or refunded for the recovery, and no second grant. The only new records
+are the journal's append-only trace, written with the existing
+`mechanical_recovery_*` records under `recovery_class: unstarted_continuation`;
+no record kind, Run field or classification was added for it. Having written
+nothing, it needs no rollback: an engine that refuses again leaves the Run
+byte-identical, and `wfc resume` can simply be repeated once the cause is
+fixed. `wfc resume --preview` names the class, states that nothing would be
+written, and promises neither a marker retirement nor that a Hop will dispatch
+-- it names the engine's own preflight, with the unset environment variable as
+its example, as the decision the Front Door does not make.
+
+*An attempt is reported even when it changed nothing.* The recovery intent is
+journalled before the spawn, and only a *failed spawn* is excluded from the
+projection, so `wfc status`, `wfc run` and `wfc resume` print
+a `RECOVERY <n>:` block with the line `class: unstarted_continuation` for a
+re-drive whose engine refused again. The block's `proven` line says that the
+engine left no Hop in flight (it may have refused before it started) and that no
+Run state is written to start it again, so such a block records an attempt, not
+a change to the Run. The sentence that the engine's own preflight decides again
+is printed by `wfc resume --preview`, not by the block.
+
+What this does *not* do, by design: it does not run the boundary preflight
+before the grant is recorded and does not roll a recorded grant back -- both
+were considered and deliberately not chosen, and `wfc extend-budget` keeps
+every state transition and refusal it had; it diagnoses and changes nothing
+about the cause or the environment, so an engine whose preflight still refuses
+refuses again; it charges nothing for itself; and it never resumes
+automatically. `wfc extend-budget` on such a checkout stays refused -- the
+classification is no longer `awaiting_human_budget` -- and its refusal names
+this re-drive as the way on; the grant already recorded is counted once and
+never granted twice. `wfc report`'s next human choice for an `interrupted`
+classification is still the generic one ("a human must inspect the Run and
+decide whether to resume it"); `wfc resume --preview` is what names this class.
+
 [[budget-extension]]
 === Recorded maintainer Hop-budget extension (`wfc extend-budget`)
 
@@ -544,8 +645,14 @@ mutation -- and as the whole of `--preview`, which takes no lock
 and changes nothing -- the command prints one confirmation block naming the
 Run id, the WorkItem, the phase, the Hops used of the current ceiling, the
 admitted and current ceiling, the requested amount, the resulting ceiling,
-both bounds with this Run's consumption of them, the policy ceiling, and the
-authority statement with its SHA-256.
+both bounds with this Run's consumption of them, the policy ceiling, the
+authority statement with its SHA-256, and one `environment` line: the
+continuation engine inherits this environment, so
+`WFC_BOUNDARY_AUTHENTICATION_PATH` must be set *now* where the Run's execution
+boundary needs a provider authentication location, and an engine that refuses
+before it starts leaves the grant recorded and is re-driven by `wfc resume`
+(<<unstarted-continuation>>). The grant itself cannot check this: the engine's
+own preflight runs only after the grant is recorded.
 
 *What is recorded.* The Run keeps `hop_limit` as its one enforced effective
 ceiling and gains an append-only `budget_extensions` entry stating who/what
@@ -590,7 +697,12 @@ lifecycle in this checkout. A continuation engine that resolves and then
 fails to spawn rolls the Run and checkpoint back to their pre-extension
 state and records `budget_extension_rolled_back`; the grant and its rollback
 both stay in the append-only journal, and because the grant is no longer in
-the Run it consumes none of the total bound.
+the Run it consumes none of the total bound. A continuation engine that
+spawned and *then* refused in its own preflight is a different case and no
+rollback at all: nothing was dispatched or charged, the grant stays recorded
+and counted once, and the Run is re-driven by `wfc resume`
+(<<unstarted-continuation>>), which a later `wfc extend-budget` on that
+now-`interrupted` checkout names in its own refusal.
 
 *Visibility.* `wfc status` prints a `BUDGET EXTENSION <n>:` block per grant;
 `wfc report` renders a `budget ext` line per grant and, for a budget stop,
