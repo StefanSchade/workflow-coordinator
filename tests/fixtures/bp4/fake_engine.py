@@ -72,6 +72,24 @@ def _continue_existing(args: argparse.Namespace, repository: Path, state_root: P
     tests can pin an exact, repeatable continuation result."""
 
     mode = os.environ.get("WFC_FAKE_ENGINE_CONTINUE_MODE", "completed_consistent")
+    if mode == "not_started_refusal_then_completed_consistent":
+        # BUG-WFC-EXTEND-BUDGET-CONTINUATION-PREFLIGHT-GAP: refuse once, then
+        # behave as ``completed_consistent``. The count lives in a file the
+        # test names (never in the Run's own state), so a re-drive's second
+        # call is the only thing that differs between the two.
+        counter = Path(os.environ["WFC_FAKE_ENGINE_COUNTER_FILE"])
+        calls = int(counter.read_text(encoding="utf-8")) if counter.exists() else 0
+        counter.write_text(str(calls + 1), encoding="utf-8")
+        if calls == 0:
+            return 1
+        mode = "completed_consistent"
+    if mode == "not_started_refusal":
+        # The real engine's "not-started" refusal (``operator._preflight_boundary``
+        # raising before any provider adapter is built and before any dispatch
+        # marker is written): exit 1, and the state root, the Run, its
+        # checkpoint and the marker location are not touched at all -- not even
+        # the checkout registration the other modes make first.
+        return 1
     association = register_checkout(state_root, repository)
     run_root = checkout_state_root(state_root, association)
     run = load_run(run_root / "run.json")

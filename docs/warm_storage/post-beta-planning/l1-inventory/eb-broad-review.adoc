@@ -1,0 +1,275 @@
+= WI-EB-001 Re-drive of a Run left unstarted after `wfc extend-budget` -- independent broad review
+
+Independent check of the committed candidate of `WI-EB-001` against its
+Commission (the maintainer decision of 2026-12-29 for the narrow C variant plus
+the operator-facing hint D1, the file-exact scope, the constraints and the
+acceptance) and against the owning record
+link:../../../backlog/BUG-WFC-EXTEND-BUDGET-CONTINUATION-PREFLIGHT-GAP.adoc[BUG-WFC-EXTEND-BUDGET-CONTINUATION-PREFLIGHT-GAP].
+Every claim below was reproduced in this review shell: the four changed files
+were read against each other and against the recovery surface they join, the
+new test file and the five named existing characterization suites were re-run,
+and the central invariants were shown to have a reproduced power to fail under
+mutations of the production side applied to a copy of the checkout outside the
+repository. This record changes no product code, no test, no fixture and no
+release-facing document.
+
+WorkItem:: `WI-EB-001`
+Run:: `RUN-b6e801349139469fb05451461674ef12`
+Hops recorded here:: `H002` (broad review, accept, <<h002>>)
+Authority:: informative. This is a review record, not a contract. Finding state
+is dispositioned by the Coordinator. Nothing here records maintainer
+acceptance, product closure, or any authorization -- in particular none for the
+operator manual chapter 6 update or the backlog status line, which the
+Commission withholds until the maintainer accepts the fix.
+
+[[h002]]
+== Verdict -- `H002`, broad review: accept
+
+Invocation:: `INV-3218ec0ddb3240f391f436eab383606b`
+Review base HEAD:: `e889d96947606198fd1491873e9acd505709a619`
+Under review:: `11b06d7a..e889d969`, the single commit `e889d969`, which the
+Coordinator reports as changing exactly
+`src/workflow_coordinator/frontdoor/lifecycle.py`,
+`src/workflow_coordinator/reducer.py`, `tests/fixtures/bp4/fake_engine.py` and
+`tests/unit/test_unstarted_continuation_redrive.py`. All four lie inside the
+Commission's proposed file-exact scope, the last being the preferred new test
+file. `operator.py`, the Run schema, the journal record kinds, the archive
+layout and every existing characterization file are untouched, and the existing
+test files named in the Commission were read and re-run unmodified.
+Findings:: none. No blocking Finding is proposed, and the Run carries no prior
+Finding. Five non-blocking observations are recorded below, one of them a
+scope question for the maintainer.
+Trusted evidence:: `lint` pass, `format-check` pass, `test` pass
+(Coordinator-owned).
+
+*Accept.* The narrow C variant is implemented as the maintainer decided and
+nothing more: a pure predicate in `reducer.py`, a sixth recovery class in
+`frontdoor/lifecycle.py` consulted only where the third class's scope gate
+already answered "not in scope", the same live re-verification and the same
+identity seam as the existing continuation callers, a truthful `--preview`
+branch, and the D1 environment hint in the `extend-budget` confirmation block
+and in its refusal for an `interrupted` checkout. The class writes no Run state
+at all -- reproduced byte for byte at the instant the engine is spawned, on the
+candidate's own stranded state and on a legacy state built record by record
+without any code path of this slice. No Hop is charged or refunded by the
+re-drive, no grant is recorded twice, a present dispatch marker keeps routing
+to the existing classes, and every named negative gate refuses or no-ops with
+the state unchanged. Rejected alternatives (a preflight before the grant, a
+rollback of the grant) are not implemented, and the preflight itself is
+unchanged.
+
+=== The acceptance, item by item
+
+[cols="1,4a",options="header"]
+|===
+| Required | Reproduced in this review
+
+| 1. Defect reproduction
+| `test_an_engine_refusing_before_it_starts_strands_the_run_with_the_grant_kept`
+pins the exact stranded shape: Run `ready`, `hop_used` at the admitted ceiling,
+`hop_limit` raised, the grant in `budget_extensions`, no stop reason, no
+`dispatch.json`, the five journal records in order ending in
+`classified: interrupted`, no `budget_extension_rolled_back`, and the grant
+still counted once by `wfc status`.
+
+| 2. New behaviour
+| `test_the_preview_names_the_redrive_and_changes_nothing` (through both the
+library call and `cli_main`, with the Run and checkpoint bytes and the journal
+length asserted unchanged) and
+`test_resume_redrives_the_run_to_completion_with_no_new_grant_and_no_refund`:
+the identical `run_id`, `hop_limit` still the raised ceiling,
+`admitted_hop_limit` unchanged, `budget_extensions` identical, the earlier Hops
+identical, and the only new charge the engine's own continuation Hop.
+`test_a_second_call_that_succeeds_drives_the_run_to_its_next_stop` drives the
+refuse-once-then-succeed fixture and counts exactly two engine calls.
+
+| 3. Legacy state handled
+| `test_a_legacy_stranded_state_is_redriven_without_any_run_write_before_the_engine_starts`
+builds the pre-change state from `reducer.extend_hop_budget`,
+`write_run_snapshot`, `checkpoint_projection` and five hand-appended journal
+records -- not from the new class's own code path -- and then observes the Run
+and checkpoint bytes at the instant `_do_continuation_launch` is entered, with
+`write_run_snapshot` and `atomic_write_json` monkeypatched to raise.
+
+| 4. Idempotence
+| `test_an_engine_that_refuses_again_leaves_the_state_byte_identical_and_resume_can_be_retried`:
+two further refusals leave the Run and checkpoint byte-identical and no marker
+behind, a second `extend-budget` is still refused with the grant counted once,
+and a resume after the environment is fixed completes the same Run.
+`test_a_failed_spawn_of_the_redrive_changes_nothing_and_does_not_end_eligibility`
+covers the re-drive's own spawn failure: the state is unchanged, the four trace
+records are exactly the expected ones, `recovery_events` stays empty, and the
+next resume still re-drives.
+
+| 5. Negative gates
+| Marker present, `hop_used >= hop_limit`, moved HEAD, dirty worktree, changed
+Commission identity, changed provider executable identity, a cached
+classification other than `interrupted`, a Run the Coordinator never continued,
+a classification older than the continuation launch, a continuation whose own
+spawn failed, a held ownership lock, a missing engine executable, and a
+`reconcile_required` Run -- each asserted both for `wfc resume` and for the
+preview text, with the Run and checkpoint bytes and the absence of the three
+`mechanical_recovery_*` records asserted every time. The five existing suites
+named in the Commission pass unmodified (177 tests:
+`test_budget_extension_lifecycle.py`, `test_mechanical_recovery_lifecycle.py`,
+`test_recovery_routing_reducer.py`, `test_quiescent_interruption_lifecycle.py`,
+`test_hop_completion_lifecycle.py`).
+
+| 6. No refund
+| Covered by item 2's `hops[:n] == before.hops` and `hop_used + 1`
+assertions, and structurally: the class performs no Run write at all, which
+items 2 and 3 each reproduce at the spawn instant.
+
+| 7. The existing rollback test
+| `test_a_launch_failure_rolls_the_extension_back_and_a_later_call_still_extends`
+re-run on its own: pass. The spawn-failure rollback of `extend-budget` is
+untouched.
+|===
+
+The new file holds 37 tests, all passing in this shell.
+
+=== The invariants the design names
+
+*No Run write at all.* `_attempt_unstarted_continuation_redrive`
+(`frontdoor/lifecycle.py:2609`) appends one `mechanical_recovery_intent`, calls
+`_do_continuation_launch`, waits, and classifies. `_do_continuation_launch`
+(`:2083`) builds the argv, journals and `Popen`s; it touches no Run, checkpoint
+or marker. Nothing on the path reduces, reconciles or re-projects the Run --
+unlike all five classes above it, which is exactly why the new class carries no
+rollback and needs none. The two byte-identity observations at the spawn
+instant confirm this on both the real and the hand-built stranded state.
+
+*A present dispatch marker keeps routing to the existing classes.* Structurally
+guaranteed, not only asserted: with a marker present `_hop_completion_candidate`
+(`:2210`) is true, so `_attempt_hop_completion_recovery` is in scope and never
+returns `None`, and the sixth class is unreachable. The preview mirrors this
+with its `plan is None or not plan.in_scope` guard, and the pure predicate
+refuses a marker a third time. Defense in depth over a path that cannot be
+reached is proportionate here because the predicate is also called directly by
+tests and may be called by a later caller.
+
+*Identity checks identical.* The re-drive calls the one shared
+`_recovery_identity_refusal` (`:2062`) -- Commission/envelope identity, the
+pinned envelope's format, the package implementation identity and the provider
+executable -- in the same position as the other continuation callers, and
+`_continuation_engine_argv` (`:1451`) re-pins the same compiled Commission paths
+and the same `--execution-bindings-sha256` as the first launch. The two checks
+the existing classes make and this one does not (the profile re-derivation and
+the named "no autonomous Hop budget remains" refusal) are the two that only a
+Run *reduction* needs: the re-drive performs none, and the budget conjunct is
+instead a silent no-op inside the predicate, which keeps that shape
+byte-compatible with today.
+
+*No charged Hop refunded, no second grant.* Reproduced in items 2, 4 and 6
+above. `_journaled_budget_extensions` is untouched and still counts the one
+grant, and the re-drive appends no `budget_extension_*` record.
+
+*Narrowness.* The predicate requires `ready` with no stop reason, question or
+semantic stop, no marker, budget remaining, and a recorded continuation launch;
+`_unstarted_continuation_proof` (`:2591`) additionally requires the cached
+classification to be exactly `interrupted` and the latest launch-family journal
+record to be a `budget_extension_`/`mechanical_recovery_` `*_launch_spawned`
+written before that classification. The three journal-kind sets at `:2530`
+implement that walk, including stepping over a re-drive's own failed-spawn
+trace. A Run whose latest launch is the original `launch_spawned` is excluded,
+as the narrow variant requires.
+
+=== Reproduced power to fail
+
+Each mutation below was applied to a copy of `src/` and `tests/` outside the
+repository, which runs the new file green unmodified (37 passed). The
+repository's own tree was never modified by this review.
+
+[cols="3,2",options="header"]
+|===
+| Mutation | Result
+
+| The sixth class removed from `_attempt_mechanical_recovery` (`return None` in
+its place)
+| 13 tests fail, including every re-drive, legacy-state, idempotence and
+live-refusal test. The preview test correctly keeps passing: the preview branch
+is reached independently.
+
+| The `dispatch_marker_present` conjunct dropped from the pure predicate
+| 2 tests fail (the marker gate and its predicate case).
+
+| One `write_run_snapshot` of the unchanged Run added immediately before the
+spawn
+| 2 tests fail -- both no-Run-write observations, on the candidate's own and on
+the hand-built legacy state.
+|===
+
+=== Non-blocking observations
+
+. *D1's second half is not implemented, and cannot be inside this scope.* The
+Commission's task text asks for the environment requirement "in the
+confirmation block or refusal text of `extend-budget` *and* in the interrupted
+next-action line". The first is done (`_CONTINUATION_ENVIRONMENT_HINT` in the
+confirmation block, `_INTERRUPTED_EXTENSION_REFUSAL_HINT` in the refusal, both
+asserted and both free of absolute paths). The interrupted next-action line is
+`frontdoor/report.py:202`, which the Commission's own file-exact scope and its
+"use only the file-exact scope" constraint exclude; the scope admits
+`report.py` only "if a new classification or record kind is user-visible", and
+none is. The Worker chose the constraint over the task text and said so. This
+review agrees with that reading -- the Acceptance section does not list the
+next-action line -- and records the question for the maintainer rather than
+treating the omission as a defect: *should a follow-up Work Item extend
+`report.py:202` ("a human must inspect the Run and decide whether to resume
+it") to name `wfc resume --preview` for this shape?* Nothing in the current
+candidate contradicts that line: a re-drive genuinely is a resume.
+
+. *The real engine's exit path is still unexercised.* The tests drive the
+fake-engine fixture's two new `not_started_refusal` modes, which reproduce the
+refusal's observable effect (exit 1, state untouched), not
+`operator._preflight_boundary` itself. The Commission's own residual-risk note
+asks for one controlled repro against the real engine before claiming the real
+engine is covered. That remains open; the candidate neither claims otherwise
+nor changes `operator.py`.
+
+. *A re-drive whose engine refuses again still prints a RECOVERY block.* The
+intent record is appended before the spawn and is not rolled back when the
+engine exits non-zero (only a failed spawn is excluded), so `wfc status` shows
+`RECOVERY 1: class unstarted_continuation` for an attempt that changed nothing.
+The `proven` text printed with it does say the engine's own preflight decides
+again, so the block is not untruthful, and the same shape already applies to
+the classes above. Worth a sentence in chapter 6 whenever that update is
+authorized.
+
+. *The launch/wait/classify tail is now duplicated three times*
+(`:2474-2523`, `:2662-2703`, `:2782-2829`). The Commission asked explicitly for
+the new attempt to be modelled on `_attempt_hop_completion_recovery`, and
+extracting the shared tail would touch a heavily characterised surface, so this
+is not a defect of this slice -- but a third copy is the point at which a small
+shared helper becomes worth a follow-up.
+
+. *Documentation is deliberately not updated.* Operator manual chapter 6 and
+the backlog record's status line are withheld by the Commission until the
+maintainer accepts. The record still reads `Status:: open (documented only; no
+correction commissioned, no fix implemented)` and its "Not authorized here"
+line still forbids changes to `lifecycle.py`; both will need the maintainer's
+own update, and candidate fix 3 is the one now implemented.
+
+=== Agent-local environment limitations
+
+Stated so no claim above is read as more than it is. None of these is a
+production defect and none blocked the review.
+
+* `.git` in this checkout is a character device, so no Git inspection was
+possible: the commit's identity and its changed-path set are taken from the
+Coordinator's projection, and the file contents were verified in the working
+tree. The tests' own disposable repositories use real `git init` and pass.
+* The repository's pytest scratch base is shared between concurrent sessions
+(`/tmp/s/pytest`, already 775 entries), so running two pytest sessions at once
+produced `FileExistsError` setup errors in both. Every result above was
+obtained with an isolated `--basetemp`, or with no other session running.
+* A full-suite run in this shell ended with 14 failures and 16 errors, all in
+`tests/unit/test_retrieval_server.py`, `tests/unit/test_retrieval_integration.py`
+and `test_wfc_self_development.py::test_the_reference_passes_every_check_against_the_hooks_launch_environment`
+-- MCP socket and launch-environment tests, unrelated to this change, partly
+affected by the concurrent-session collision above and consistent with the open
+`BUG-WFC-LOAD-DEPENDENT-RETRIEVAL-SERVER-TEST`. No lifecycle, recovery,
+budget-extension or reducer test failed. The Coordinator's own `test` evidence
+for this candidate is pass, and that is the trusted result.
+* `tests/architecture/` passes (276 tests) except the deliberately deselected
+offline-distribution test, which needs a network-free wheel build this shell
+cannot perform.

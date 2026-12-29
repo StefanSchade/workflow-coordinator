@@ -94,6 +94,7 @@ from ..reducer import (
     diagnose_hold_recovery_eligibility,
     diagnose_mechanical_recovery_eligibility,
     diagnose_quiescent_interruption_recovery_eligibility,
+    diagnose_unstarted_continuation_redrive_eligibility,
     extend_hop_budget,
     refuse_degenerate_authority,
     require_reconcile,
@@ -286,6 +287,16 @@ RECOVERY_CLASS_DISPATCH_HOLD = "dispatch_hold"
 # provider call and no Hop charged. Every other element of a recovery (identity,
 # HEAD, worktree, budget, ownership lock) is the shared one.
 RECOVERY_CLASS_EVIDENCE_DIAGNOSTIC_CONTEXT = "evidence_diagnostic_context"
+
+# BUG-WFC-EXTEND-BUDGET-CONTINUATION-PREFLIGHT-GAP, narrow variant: the sixth
+# class. A ``ready`` Run, nothing in flight, that the Coordinator's own
+# continuation launch (``wfc extend-budget`` or a mechanical recovery) left
+# unstarted because the engine refused before it began. Unlike every class
+# above it writes no Run state at all -- the Run is already where the engine
+# would put it -- so it has no rollback; ``wfc resume`` only starts the engine
+# again, under the shared live-fact re-verification, and the engine's own
+# preflight decides again whether it can run.
+RECOVERY_CLASS_UNSTARTED_CONTINUATION = "unstarted_continuation"
 
 # The classes whose stop checkpoint a failed continuation launch restores byte
 # for byte instead of re-projecting it from the restored Run.
@@ -2300,8 +2311,18 @@ def _attempt_mechanical_recovery(
         # predicate was ever in play, so their behaviour is untouched. It
         # returns ``None`` for every Run it does not own, which is the same
         # scope gate as before.
-        return _attempt_hop_completion_recovery(
+        completion = _attempt_hop_completion_recovery(
             repository, checkout_dir, journal, run,
+            checkout_state_root=Path(checkout_state_root_value),
+        )
+        if completion is not None:
+            return completion
+        # The sixth class, consulted only where the third's scope gate also
+        # answered ``None`` -- so a Run with a dispatch marker or a pending
+        # reconcile never reaches it. It too returns ``None`` for every Run
+        # it does not own.
+        return _attempt_unstarted_continuation_redrive(
+            repository, checkout_dir, journal, classified, run,
             checkout_state_root=Path(checkout_state_root_value),
         )
     if diagnosis.refusal is not None:
@@ -2502,6 +2523,186 @@ def _attempt_mechanical_recovery(
     return result
 
 
+# The continuation engines the Coordinator itself starts on an existing Run,
+# by the journal kind that records the spawn. The original launch's own
+# ``launch_spawned`` is deliberately absent: a Run that only ever had its first
+# launch is not one the sixth class owns.
+_CONTINUATION_SPAWN_KINDS = frozenset({
+    "budget_extension_launch_spawned", "mechanical_recovery_launch_spawned",
+})
+# The trace of a re-drive attempt that never obtained an engine process (its
+# own spawn failure, rolled back). Nothing was written to the Run, so such an
+# attempt neither makes the Run eligible nor ends its eligibility: the journal
+# walk steps over it.
+_REDRIVE_TRACE_KINDS = frozenset({
+    "mechanical_recovery_intent", "mechanical_recovery_launch_intent",
+    "mechanical_recovery_launch_failed", "mechanical_recovery_rolled_back",
+})
+# Any other launch-family record that, found first, means the latest launch was
+# not a spawned continuation (the original launch, or a continuation whose
+# spawn failed or whose outcome is unknown).
+_NON_CONTINUATION_LAUNCH_KINDS = frozenset({
+    "launch_intent", "launch_spawned", "launch_failed_no_engine",
+    "budget_extension_launch_intent", "budget_extension_launch_failed",
+})
+
+
+def _continuation_launch_precedes_classification(
+    journal: Journal, classified: JournalRecord,
+) -> JournalRecord | None:
+    """The continuation spawn record the latest classification followed, or
+    ``None``.
+
+    Read-only, from the append-only journal. Walks back from the end, steps
+    over every record that is not launch-family and over the trace of a
+    re-drive that never obtained a process, and answers with the first
+    launch-family record found only when it is a continuation spawn written
+    *before* ``classified`` -- so the cached classification is the verdict on
+    that continuation, never a stale one. The original launch, a failed or
+    unknown continuation spawn and an absent record all answer ``None``.
+    """
+
+    for record in reversed(journal.read_all()):
+        if record.kind in _REDRIVE_TRACE_KINDS:
+            continue
+        if record.kind in _CONTINUATION_SPAWN_KINDS:
+            return record if record.seq < classified.seq else None
+        if record.kind in _NON_CONTINUATION_LAUNCH_KINDS:
+            return None
+    return None
+
+
+def _redrive_live_refusal(repository: Path, run: Run):
+    """``(facts, None)`` when the live Git facts match the Run, else
+    ``(None, reason)``: the two cheap live elements the re-drive owes before
+    anything starts, shared by ``wfc resume`` and its preview, in this order."""
+
+    try:
+        facts = observe_repository(repository)
+    except (GitPreflightError, OSError) as error:
+        return None, f"live repository facts could not be observed: {error}"
+    if facts.head != run.current_head:
+        return None, "current HEAD differs from the Run's recorded end HEAD"
+    if not facts.clean or facts.unresolved_submodules:
+        return None, "worktree is not clean with resolved submodules"
+    return facts, None
+
+
+def _unstarted_continuation_proof(
+    journal: Journal, classified: JournalRecord, run: Run, *, checkout_state_root: Path,
+) -> str | None:
+    """What the pure predicate proves for this checkout, or ``None`` when the
+    Run is not an unstarted continuation (the caller keeps its unchanged
+    behaviour). The cached classification must be exactly ``interrupted``."""
+
+    if classified.data.get("classification") != "interrupted":
+        return None
+    if _continuation_launch_precedes_classification(journal, classified) is None:
+        return None
+    return diagnose_unstarted_continuation_redrive_eligibility(
+        run,
+        dispatch_marker_present=(checkout_state_root / "dispatch.json").exists(),
+        continuation_launch_recorded=True,
+    )
+
+
+def _attempt_unstarted_continuation_redrive(
+    repository: Path, checkout_dir: Path, journal: Journal, classified: JournalRecord, run: Run, *,
+    checkout_state_root: Path,
+) -> LifecycleResult | None:
+    """The sixth class: start the engine again on a ``ready`` Run that a
+    Coordinator continuation left unstarted.
+
+    ``None`` is the scope gate (the Run is not one; the caller keeps its
+    unchanged behaviour). Otherwise a named refusal (nothing mutated) or a
+    completed continuation. Like ``_attempt_hop_completion_recovery`` it
+    writes *no* Run state, so it needs no rollback: the grant, the charged
+    Hops and the checkpoint stay byte for byte as they are, and the only new
+    records are the journal's append-only trace. If the engine refuses again
+    the Run is exactly as it was and ``wfc resume`` can be retried.
+
+    The journal vocabulary is the existing ``mechanical_recovery_*`` family
+    with this class's own ``recovery_class``; no record kind is added.
+    """
+
+    proven = _unstarted_continuation_proof(
+        journal, classified, run, checkout_state_root=checkout_state_root,
+    )
+    if proven is None:
+        return None
+    authorized = journal.latest(("authorized",))
+    prelaunch = journal.latest(("prelaunch_passed",))
+    if authorized is None or prelaunch is None:
+        return _refused_recovery(run, "lifecycle authorization or launch provenance is incomplete")
+
+    facts, live_refusal = _redrive_live_refusal(repository, run)
+    if live_refusal is not None:
+        return _refused_recovery(run, live_refusal)
+    identity_refusal = _recovery_identity_refusal(repository, checkout_dir, authorized, prelaunch)
+    if identity_refusal is not None:
+        return _refused_recovery(run, identity_refusal)
+    try:
+        engine_argv0 = _resolve_engine_command()[0]
+    except RuntimeError as error:
+        return _refused_recovery(run, str(error))
+    if not os.path.isfile(engine_argv0) or not os.access(engine_argv0, os.X_OK):
+        return _refused_recovery(run, f"no engine executable is available for a continuation: {engine_argv0}")
+    lock = try_acquire_lock(checkout_dir)
+    if lock is None:
+        return _refused_recovery(run, "active lifecycle already running for this checkout")
+    try:
+        journal.append("mechanical_recovery_intent", {
+            "run_id": run.run_id, "checkout_state_root": str(checkout_state_root),
+            "anomaly": None, "from_status": run.status.value,
+            "recovery_class": RECOVERY_CLASS_UNSTARTED_CONTINUATION, "proven": proven,
+            "work_item_id": run.work_item_id, "phase": run.phase,
+            "interrupted_hop_id": None,
+            "hop_used_at_resume": run.hop_used, "hop_limit_at_resume": run.hop_limit,
+        })
+        _, process = _do_continuation_launch(
+            repository, checkout_dir, journal, lock, authorized, prelaunch, current_head=facts.head,
+        )
+    except LifecycleError:
+        # Nothing was written to the Run, so there is nothing to restore; the
+        # attempt's own trace stays, and the rollback record excludes it from
+        # the recorded recovery events.
+        journal.append("mechanical_recovery_rolled_back", {
+            "run_id": run.run_id, "error": "continuation launch failed",
+        })
+        release_lock(lock)
+        raise
+    process.wait()
+    release_lock(lock)
+
+    engine_state_root = Path(prelaunch.data["engine_state_root"])
+    continuation_classification, continued_run = _classify_from_state_root(repository, engine_state_root)
+    if continuation_classification == "inconsistent":
+        raise LifecycleError(
+            "engine/journal facts are contradictory after a recovery continuation",
+            classification="inconsistent",
+        )
+    association = json.loads((engine_state_root / "checkout-association.json").read_text(encoding="utf-8"))
+    run_root = engine_state_root / "checkouts" / association["checkout_id"]
+    result = LifecycleResult(
+        classification=continuation_classification,
+        message=(
+            f"engine started again on the unstarted continuation ({RECOVERY_CLASS_UNSTARTED_CONTINUATION}); "
+            f"classified: {continuation_classification}"
+        ),
+        run_id=continued_run.run_id, run_status=continued_run.status.value,
+        end_head=continued_run.current_head,
+        state_root=str(engine_state_root), checkout_state_root=str(run_root),
+        budget_extensions=_journaled_budget_extensions(journal),
+        recovery_events=_journaled_recovery_events(journal),
+    )
+    journal.append("classified", {
+        "classification": result.classification, "run_id": result.run_id,
+        "run_status": result.run_status, "end_head": result.end_head,
+        "state_root": result.state_root, "checkout_state_root": result.checkout_state_root,
+    })
+    return result
+
+
 def _attempt_hop_completion_recovery(
     repository: Path, checkout_dir: Path, journal: Journal, run: Run, *,
     checkout_state_root: Path,
@@ -2658,11 +2859,22 @@ _RECOVERY_PREVIEW_WOULD_DO_EVIDENCE_DIAGNOSTIC_CONTEXT = (
     "untrusted evidence output of the last failed gate still does not fit, it stops again "
     "with this same reason, with no provider call and no Hop charged"
 )
+# The unstarted-continuation class writes nothing to the Run and retires no
+# marker (none exists); the preview must say that the engine alone decides
+# whether it can start this time.
+_RECOVERY_PREVIEW_WOULD_DO_UNSTARTED_CONTINUATION = (
+    "write nothing to the Run -- its recorded Hop budget grant, charged Hops and "
+    "checkpoint stay byte for byte -- and start the continuation engine again on this "
+    "identical `ready` Run; the engine's own preflight decides again whether it can start "
+    "(for example when a required environment variable such as "
+    "WFC_BOUNDARY_AUTHENTICATION_PATH is still unset it refuses again, with this Run unchanged)"
+)
 _RECOVERY_PREVIEW_HEADING = "RECOVERY PREVIEW (nothing was changed)"
 
-# Every class other than the two named here retires a marker, which is the
+# Every class other than the ones named here retires a marker, which is the
 # default text.
 _PREVIEW_WOULD_DO_BY_CLASS = {
+    RECOVERY_CLASS_UNSTARTED_CONTINUATION: _RECOVERY_PREVIEW_WOULD_DO_UNSTARTED_CONTINUATION,
     RECOVERY_CLASS_DISPATCH_HOLD: _RECOVERY_PREVIEW_WOULD_DO_HOLD,
     RECOVERY_CLASS_EVIDENCE_DIAGNOSTIC_CONTEXT: _RECOVERY_PREVIEW_WOULD_DO_EVIDENCE_DIAGNOSTIC_CONTEXT,
 }
@@ -2940,6 +3152,20 @@ def _preview_recovery(
                 repository, run,
                 checkout_state_root=Path(state_root_value), profile=profile,
             )
+        # The sixth class, on exactly the terms `wfc resume` consults it: only
+        # where the third class's scope gate answered "not in scope", through
+        # the same proof and the same live-fact refusal.
+        if (plan is None or not plan.in_scope) and classified.data.get("checkout_state_root"):
+            proven = _unstarted_continuation_proof(
+                journal, classified, run,
+                checkout_state_root=Path(classified.data["checkout_state_root"]),
+            )
+            if proven is not None:
+                _, live_refusal = _redrive_live_refusal(repository, run)
+                diagnosis = _RecoveryDiagnosis(
+                    in_scope=True, recovery_class=RECOVERY_CLASS_UNSTARTED_CONTINUATION,
+                    proven=None if live_refusal is not None else proven, refusal=live_refusal,
+                )
     # The identity check `wfc resume` makes -- the same function over the same
     # journal records -- made only where the preview would otherwise promise
     # the recovery, so it can no longer promise one the real resume refuses.
@@ -3022,6 +3248,23 @@ def _utc_timestamp() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
+# The environment requirement the grant itself cannot check: the continuation
+# engine runs its own preflight only after the grant is recorded. Stated before
+# the grant and again where the stranded state is refused, so the operator
+# learns it before, not after.
+_CONTINUATION_ENVIRONMENT_HINT = (
+    "the continuation engine inherits this environment: when the Run's execution boundary "
+    "needs a provider authentication location, WFC_BOUNDARY_AUTHENTICATION_PATH must be set "
+    "now. If the engine refuses before it starts, the grant stays recorded and `wfc resume` "
+    "starts the engine again once the environment is fixed"
+)
+_INTERRUPTED_EXTENSION_REFUSAL_HINT = (
+    "; if a budget extension was already granted and its continuation engine refused before it "
+    "started (for example WFC_BOUNDARY_AUTHENTICATION_PATH unset), fix the environment and run "
+    "`wfc resume --preview`, then `wfc resume`: that starts the engine again without a new grant"
+)
+
+
 def _budget_extension_confirmation(
     run: Run, *, additional_hops: int, authority: str, policy_max_autonomous_hops: int,
 ) -> str:
@@ -3050,6 +3293,7 @@ def _budget_extension_confirmation(
         f"  policy ceiling    {policy_max_autonomous_hops}",
         f"  authority         {authority}",
         f"  authority sha256  {hashlib.sha256(authority.encode('utf-8')).hexdigest()}",
+        f"  environment       {_CONTINUATION_ENVIRONMENT_HINT}",
     ]
     return "\n".join(lines) + "\n"
 
@@ -3102,6 +3346,7 @@ def extend_budget_lifecycle(
         return _refused_budget_extension(
             "this checkout's recorded classification is not awaiting_human_budget: "
             f"{classification}"
+            + (_INTERRUPTED_EXTENSION_REFUSAL_HINT if classification == "interrupted" else "")
         )
     checkout_state_root_value = classified.data.get("checkout_state_root")
     if not checkout_state_root_value:

@@ -863,6 +863,59 @@ def diagnose_evidence_diagnostic_context_recovery_eligibility(
     return EVIDENCE_DIAGNOSTIC_CONTEXT_OVERFLOW_STOP_REASON, None
 
 
+def diagnose_unstarted_continuation_redrive_eligibility(
+    run: Run, *, dispatch_marker_present: bool, continuation_launch_recorded: bool,
+) -> str | None:
+    """Decide whether a ``ready`` Run is one a Coordinator continuation left
+    unstarted, and return what was proven, or ``None``.
+
+    ``wfc extend-budget`` (and a mechanical recovery) record their change and
+    then spawn the continuation engine; an engine that refuses before it
+    starts leaves the Run ``ready`` with nothing in flight. This predicate
+    names exactly that shape, so ``wfc resume`` can start the engine again
+    without writing any Run state: the Run is already where the engine would
+    put it.
+
+    Unlike its neighbours it has no refusal channel. ``None`` is the scope
+    gate and the whole negative answer: every Run that does not match keeps
+    the behaviour it had before this predicate existed (the recorded
+    classification, unchanged), including a ``ready`` Run that has a dispatch
+    marker (that is a Hop in flight or interrupted, and belongs to the
+    existing classes) and a ``ready`` Run with no Hop budget left.
+
+    Every conjunct is required:
+
+    * ``ready`` with no stop reason, open question or semantic stop -- the
+      Run is not waiting for anything but a process;
+    * no dispatch marker -- no Hop is in flight or interrupted (a parameter,
+      never a default, like the neighbours' live facts);
+    * ``hop_used < hop_limit`` -- an autonomous Hop is available, so the
+      re-drive never needs, and never records, a budget decision;
+    * the Coordinator itself continued this Run last
+      (``continuation_launch_recorded``, decided by the caller from its own
+      journal) -- a ``ready`` Run it never continued is not its to start.
+
+    Every other live fact -- HEAD, worktree, Commission identity -- is the
+    boundary's concern, as for the neighbours.
+    """
+
+    if run.status is not RunStatus.READY:
+        return None
+    if run.stop_reason is not None or run.human_question is not None or run.semantic_stop is not None:
+        return None
+    if dispatch_marker_present or not continuation_launch_recorded:
+        return None
+    if run.hop_used >= run.hop_limit:
+        return None
+    return (
+        "the Run is `ready` with nothing in flight (no dispatch marker, no open stop or "
+        f"question) and {run.hop_limit - run.hop_used} autonomous Hop(s) of budget remain, "
+        "and the Coordinator's own last launch of this Run's engine was a continuation: that "
+        "engine left no Hop in flight (it may have refused before it started); no Run state "
+        "is written to start it again"
+    )
+
+
 def hop_completion_admitted(run: Run, profile: WorkflowProfile) -> bool:
     """Whether this Run's current phase declares the pending disposition.
 
