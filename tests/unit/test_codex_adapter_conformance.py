@@ -22,6 +22,7 @@ from workflow_coordinator.codex_adapter import (
     structured_result_envelope_openai_schema,
 )
 from workflow_coordinator.model import ResultContractKind, UsageCoverage
+from workflow_coordinator.structured_result_schema import COMMIT_INTENT_PATHS_DESCRIPTION
 from workflow_coordinator.serialization import (
     EXISTING_FINDING_DELTA_KEYS,
     FINDING_CITATION_KEYS,
@@ -88,6 +89,12 @@ def test_projection_derives_from_canonical_semantic_contract_facts():
     assert set(existing_finding["required"]) == set(EXISTING_FINDING_DELTA_KEYS)
     assert "invariant" not in existing_finding["properties"]
     assert "blocking" not in existing_finding["properties"]
+    commit_intent = result["properties"]["commit_intent"]["anyOf"][1]
+    assert commit_intent["properties"]["paths"] == {
+        "type": "array", "items": {"type": "string"},
+        "description": COMMIT_INTENT_PATHS_DESCRIPTION,
+    }
+    assert commit_intent["required"] == ["paths", "subject"]
 
 
 def test_result_v2_projection_is_strict_closed_and_null_only_for_later_slice_records():
