@@ -1,0 +1,29 @@
+# Release notes of the next cycle: a `0.1.0b5 -- planned` section, and one clarification on holds and pacing
+
+## What is wrong now
+`docs/release_notes/release_notes.adoc` has no `-- planned` section. Everything integrated since the tag `v0.1.0b4` was added inside the section headed `0.1.0b4 -- (released)`, which the file's own standing rule says is frozen at its tag. Compare with `git show v0.1.0b4:docs/release_notes/release_notes.adoc`: the first fifteen `===` entries (from "Controlled development execution" to "Codex as provider and as Level-1 orchestrator: operator setup") plus "Not included" and "Upgrade notes for consumers" are the tagged text; the entries from "The per-command evidence timeout cap is now 1500 seconds" up to and including "A continuation that refused before it started is re-driven by `wfc resume`" were added after the tag. The release tooling (`scripts/wfc_release_prepare.py`, `scripts/wfc_release_check.py`) expects exactly one `-- planned` section for the next version.
+
+## What to do
+1. Restore the `0.1.0b4 -- (released)` section to the exact bytes it has at the tag `v0.1.0b4` (verify with a diff against `git show v0.1.0b4:...`; the section from its heading up to the heading of `0.1.0b3`). Do not edit its wording.
+2. Add a new first section `== 0.1.0b5 -- planned` above it, with a short introduction in the style of the b4 introduction (preparation, records no acceptance and no release approval, no release date), and move the post-tag entries into it. Keep every entry's text and every anchor id (`[[...]]`) so that existing links keep working; refresh only the status words in the entry headings and first sentences where the Git history shows the state changed (for example "not integrated in `main`" for work that has since been merged). Establish each entry's real state from `git log v0.1.0b4..main --first-parent --merges` and the merge commits; do not guess.
+3. Add short entries, in the same style, for user-visible product changes merged since the tag that have no entry yet. Candidates, to be confirmed against the code and the merge commits and dropped if not user-visible: the dispatch hold (`wfc hold`, `wfc status` text, `wfc resume` class `dispatch_hold`; merges `c5c5a616`, `161267ef`), deterministic pacing (`--min-dispatch-interval-seconds` and the Consumer Config key; merge `1cd7da48`), the provider-limit classifier L1 (`3560f407`), `required_inputs`, the gate manifest (`11ecb52c`, `da8dab3c`, `2bead58b`, `f851d6ee`), the release-process tooling (RPS merges), the evidence timeout cap, the moved-`source_commit` change. Anything that is internal planning or documentation only is mentioned in at most one sentence, or not at all. State each feature as shipped and qualified only to the extent the repository records show: the joint live qualification record is `docs/warm_storage/post-beta-planning/hop-evidence-diagnostics/09-live-qualification-candidate-aec1cd6f.adoc`; the Hop evidence diagnostic (slice 1) is "shipped, qualified as observed on a Candidate Runtime in two small Runs, no benefit measured".
+4. Add a "Not included" and an "Upgrade notes for consumers" part to the new section in the style of b4's, listing what is deliberately not in this cycle (for example: no deterministic no-progress stop -- see `docs/backlog/FTR-WFC-NO-PROGRESS-STOP.adoc`; the HED report projection and slices 3, 4, 6; the Codex hold; generic MCP integration beyond its integrated slices as the repository records state) and the consumer-visible changes to act on.
+5. `docs/operator_manual/ch03_running/02_launch_status.adoc`: in the passage that says a hold takes effect "before the next one", add one sentence stating that the hold is read once, at the boundary between two Hops and before any pacing wait, so a hold written while the engine is waiting out a pacing interval does not stop the Hop that is already waiting: that Hop is dispatched after the wait and the Run stops at the boundary after it. The sentence must agree with `docs/backlog/FTR-WFC-DETERMINISTIC-PACING.adoc` (the fixed boundary order) and with the live observation recorded in section 4a of the qualification record named above.
+
+## Constraints
+File-exact scope: the two documents above and the two review artifacts `docs/warm_storage/post-beta-planning/l1-inventory/rn5-broad-review.adoc` and `rn5-focused-review.adoc` (new). The frozen sections `0.1.0b3`, `0.1.0b2`, `0.1.0b1` and the b4 section stay byte-identical. No version string anywhere is changed to `0.1.0b5` (the version advance belongs to the release step); the heading text `0.1.0b5 -- planned` is the one use. No claim of acceptance, qualification beyond the records, or release.
+
+## Rules
+Commit only through CommitIntent with file-exact paths naming only files changed in that Hop, one regular file per path, never a directory, never an unchanged path; an absent scope entry authorizes exactly one new regular file. Never change directory in a Bash call; no Git write commands; leave no untracked files.
+
+## Acceptance
+
+The b4 section equals the tag; a single `0.1.0b5 -- planned` section holds the post-tag entries with correct states and with all anchors preserved; the new entries and the not-included/upgrade parts agree with Git history and the repository records; the hold-and-pacing sentence is in place; documentation renders strictly; lint, format-check and tests pass; an independent broad review is recorded.
+
+## Withheld authority
+
+No push, tag, release, publication, configuration change, version advance, Runtime promotion, skill installation, integration into main, or authorization of another Work Item.
+
+## Default escalation
+
+Record an uncertainty in the handoff with a recommendation and continue; stop only if the Work Item cannot be completed inside scope and say precisely why. A durable review artifact is always written, also when escalating.
