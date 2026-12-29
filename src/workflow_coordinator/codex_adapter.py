@@ -86,7 +86,11 @@ from .resource_plan import (
     validate_adapter_environment_names,
     work_area_required,
 )
-from .structured_result_schema import StructuredResultSchemaError, structured_result_envelope_schema
+from .structured_result_schema import (
+    COMMIT_INTENT_PATHS_DESCRIPTION,
+    StructuredResultSchemaError,
+    structured_result_envelope_schema,
+)
 
 
 class CodexCliError(ExecutionNotStartedError, RuntimeError):
@@ -163,7 +167,12 @@ class OpenAIStrictSchemaError(ValueError):
     """The Codex Structured Outputs projection leaves the supported subset."""
 
 
-_STRICT_KEYS = frozenset({"type", "additionalProperties", "required", "properties", "items", "enum", "anyOf"})
+# ``description`` is the one annotation keyword: it carries a string only and
+# never a schema node, so it cannot change the structure the checker walks.
+_STRICT_KEYS = frozenset({
+    "type", "additionalProperties", "required", "properties", "items", "enum", "anyOf",
+    "description",
+})
 
 
 def assert_openai_strict_schema(schema: dict[str, Any]) -> None:
@@ -174,6 +183,8 @@ def assert_openai_strict_schema(schema: dict[str, Any]) -> None:
         unsupported = set(node) - _STRICT_KEYS
         if unsupported:
             raise OpenAIStrictSchemaError(f"{location}: unsupported keywords {sorted(unsupported)}")
+        if "description" in node and not isinstance(node["description"], str):
+            raise OpenAIStrictSchemaError(f"{location}: description must be a string")
         if "anyOf" in node:
             if set(node) != {"anyOf"}:
                 raise OpenAIStrictSchemaError(f"{location}: composition must be a pure anyOf node")
@@ -363,7 +374,10 @@ def _result_openai_schema(
     commit_intent = {
         "type": "object", "additionalProperties": False,
         "required": list(COMMIT_INTENT_REQUIRED_KEYS),
-        "properties": {"paths": string_array, "subject": {"type": "string"}},
+        "properties": {
+            "paths": {**string_array, "description": COMMIT_INTENT_PATHS_DESCRIPTION},
+            "subject": {"type": "string"},
+        },
     }
     properties = {
             "schema_version": {"type": "integer", "enum": [contract_version]},

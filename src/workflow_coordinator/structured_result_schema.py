@@ -1,4 +1,12 @@
-"""Canonical closed WFC structured-result envelope projection."""
+"""Canonical closed WFC structured-result envelope projection.
+
+The ``paths`` property of ``commit_intent`` carries one ``description``
+(``COMMIT_INTENT_PATHS_DESCRIPTION``): the schema is what the provider model
+reads when it fills the field, so the description states the rule the Agent
+Operating Contract already holds (list only files actually changed, one regular
+file per path).  It is an annotation, not a new rule, and changes no wire
+shape.
+"""
 
 from __future__ import annotations
 
@@ -16,6 +24,14 @@ from .serialization import (
     EXISTING_FINDING_DELTA_KEYS, FINDING_CITATION_KEYS, FINDING_TRANSITION_KEYS,
     NEW_FINDING_DELTA_KEYS, NEW_FINDING_DELTA_V2_KEYS, ROUTING_RESULT_REQUIRED_KEYS,
     ROUTING_RESULT_V2_REQUIRED_KEYS, STRUCTURED_RESULT_ENVELOPE_KEYS,
+)
+
+
+# Defined once here; the Codex per-family projection in ``codex_adapter``
+# (which already imports this module) uses the same constant.
+COMMIT_INTENT_PATHS_DESCRIPTION = (
+    "List in CommitIntent.paths only files you actually changed in this Hop, "
+    "one regular file per path. Do not list a directory or an unchanged file."
 )
 
 
@@ -152,7 +168,10 @@ def _result_schema(
         "question": {"type": "string"},
     })
     escalation["required"] = list(ESCALATION_REQUIRED_KEYS)
-    commit_intent = _strict_object({"paths": string_array, "subject": {"type": "string"}})
+    commit_intent = _strict_object({
+        "paths": {**string_array, "description": COMMIT_INTENT_PATHS_DESCRIPTION},
+        "subject": {"type": "string"},
+    })
     commit_intent["required"] = list(COMMIT_INTENT_REQUIRED_KEYS)
     properties: dict[str, Any] = {
         "schema_version": {"type": "integer", "enum": [contract_version]},

@@ -1,0 +1,249 @@
+= WI-D1A-001 D1a option B — a description on `CommitIntent.paths` — independent broad review
+
+Independent check of the committed implementation of `WI-D1A-001` against the
+Work Item (the decided sentence, the two projection sites, the strict-subset
+rule, the test set, the file-exact scope and the acceptance) and against the
+decision it carries: section 1 of
+link:decision-briefs-round2-2026-12-26.adoc[the round-2 decision briefs] and
+section 1 of link:decision-briefs-round3-2026-12-28.adoc[the round-3 decision
+briefs]. The candidate was read in the current tree, every claim about "nothing
+else changed" was re-derived here rather than taken from the handoff, and the
+new tests were driven against mutated builders to establish that they fail when
+the description is removed, altered, added elsewhere or when the strict checker
+is weakened. This record changes no product code, test, fixture or
+release-facing document.
+
+WorkItem:: `WI-D1A-001`
+Run:: `RUN-6d1ad107ce9f4594adb31d3c3e10efe2`
+Hops recorded here:: `H002` (broad review, accept, <<h002>>)
+Authority:: informative. This is a review record, not a contract. Finding state
+itself is dispositioned by the Coordinator. Nothing here records maintainer
+acceptance, product closure or an authorization.
+
+[[h002]]
+== Verdict — `H002`, broad review: accept
+
+Invocation:: `INV-c66d57ce487540fa98384eddb907dadc`
+Review base HEAD:: `ebd0772d64fd54888a44b7272f82125e1685b9b8`
+Under review:: `51378e4c..ebd0772d`, the single commit `ebd0772d`, which the
+Coordinator reports as changing exactly
+`src/workflow_coordinator/structured_result_schema.py`,
+`src/workflow_coordinator/codex_adapter.py`,
+`tests/unit/test_claude_adapter_conformance.py`,
+`tests/unit/test_codex_adapter_conformance.py` and the new
+`tests/unit/test_commit_intent_schema_description.py`. All five lie inside the
+Work Item's file-exact scope. No contract resource, no contract version, no
+resource, skill, manual, `Makefile`, gate or configuration file is touched.
+Findings:: none. No blocking Finding is proposed, and the Run carries no prior
+Finding.
+Trusted evidence:: `lint` pass, `format-check` pass, `test` pass
+(Coordinator-owned).
+
+*Accept.* Both projections carry exactly one `description` on
+`commit_intent.paths`, it is the one shared constant with the decided text
+byte-for-byte, the Codex strict-subset checker admits that annotation and
+nothing else, the Agent Operating Contract and every other schema property are
+unchanged, and the new tests detect removal, alteration, misplacement and a
+weakened checker. Part (b) of D1a is correctly absent.
+
+=== What the candidate does
+
+Constant:: `COMMIT_INTENT_PATHS_DESCRIPTION`,
+`structured_result_schema.py:32-35`. Defined once; the text is
+`"List in CommitIntent.paths only files you actually changed in this Hop, one
+regular file per path. Do not list a directory or an unchanged file."`, which is
+character-identical to the decided sentence. The module docstring
+(`:1-9`) states why the annotation exists and that it restates the Operating
+Contract's own rule rather than adding one — the Work Item's docstring
+requirement.
+Claude/envelope projection:: `structured_result_schema.py:172`,
+`{**string_array, "description": COMMIT_INTENT_PATHS_DESCRIPTION}`. The spread
+builds a fresh dict, so the module-level `string_array` template shared by a
+dozen other properties is not contaminated; this was checked, and no other
+`string_array` consumer carries the key.
+Codex projection's own copy:: `codex_adapter.py:378`, the same expression,
+importing the constant at `:90` instead of repeating the literal.
+`codex_adapter` already imported `structured_result_schema`, and
+`tests/architecture/test_package_boundaries.py` admits that direction; it
+passes. This is the right resolution of the Work Item's "define the constant
+once where the module boundaries allow".
+Strict subset:: `codex_adapter.py:170-175` adds `description` to `_STRICT_KEYS`
+with a comment naming it the one annotation keyword; `:186-187` rejects a
+`description` that is not a string; the pure-`anyOf` rule at `:188-190` is
+untouched, and the walk never recurses into a `description`, so the annotation
+cannot carry or stand in for a schema node.
+
+`grep '"description"' src/` returns exactly four lines: the two projection sites
+above and the two checker lines. No other schema property gained an annotation
+anywhere in the source tree.
+
+=== That the wire shape did not move — independent corroboration
+
+The handoff pins six `_PRE_CHANGE_DIGESTS` and states they were taken from the
+pre-change modules. Git is not reachable from the review shell (`.git` is masked
+in this sandbox), so that provenance could not be confirmed from history. It was
+instead corroborated against material that predates the commit and is committed
+in the repository: the two archived real-run schemas
+`tests/fixtures/bp7/real_run/run/checkouts/847ae207-.../structured-result.schema.json`
+and `tests/fixtures/bp5/real_run/run/checkouts/de335f62-.../structured-result.schema.json`.
+Rebuilding each with the current `structured_result_envelope_schema` from its own
+recorded identity, version and route enum gives, for
+`REVIEW_VERDICT` / v1 / `finding_authority=None`:
+
+* byte-identical canonical JSON to the archived fixture *after* deleting exactly
+  `properties.result.properties.commit_intent.anyOf[1].properties.paths.description`;
+* a mismatch before that deletion.
+
+So for the projection WFC actually dispatches, the recorded pre-change schema and
+the current one differ in exactly the one annotation and in nothing else. Neither
+fixture contains the string `description` anywhere, and neither needed to change.
+
+Two further structural checks were re-run here rather than assumed:
+
+* `test_both_projections_stay_equal_once_the_description_is_removed` compares the
+  Claude and the Codex copies against each other once the key is stripped. These
+  are two independently maintained literals, so agreement is real evidence, not a
+  tautology.
+* `structured_result_envelope_openai_schema` (`codex_adapter.py:489-501`)
+  delegates to the canonical closed projection, which is why the
+  `claude-envelope` and `codex-envelope` pinned digests are identical. That
+  equality is consistent, not a copy-paste slip.
+
+=== That the new tests actually bite
+
+The new module was driven in-process against mutated builders. Production
+sources were never modified; the mutation was applied by re-executing the module
+source with one substitution into the live module namespace, so the entry points
+pick up the mutated inner builder through their own globals.
+
+[cols="2,3",options="header"]
+|===
+|Mutation |Result
+|none (baseline) |all 27 tests pass
+|Claude constant altered |`test_every_projection_carries_exactly_the_constant_on_commit_intent_paths`
+and `test_a_missing_altered_or_extra_description_is_detected` fail. Altering the
+literal in the source additionally trips
+`test_the_description_text_is_exactly_the_decided_sentence`, which pins the
+sentence independently of the constant.
+|Codex constant altered |the same two fail
+|`description` removed from the Claude builder |4 fail, including both digest
+and cross-projection tests
+|`description` removed from the Codex builder |the same 4 fail
+|`description` dropped from `_STRICT_KEYS` |10 fail, 5 of them in the existing
+`test_codex_adapter_conformance.py`
+|`title`, `pattern`, `minItems`, `default` admitted into `_STRICT_KEYS`
+|`test_the_strict_checker_still_rejects_another_unsupported_keyword` fails
+|an extra property added to `commit_intent` |all three structural tests fail
+|an unrelated enum widened (`schema_version`) |both digest and cross-projection
+tests fail
+|===
+
+The last two rows matter most: they show the digest pin is not vacuous and
+catches drift that has nothing to do with `paths`. Addition of a `description`
+elsewhere is covered inside the suite by
+`test_a_missing_altered_or_extra_description_is_detected`, which walks the whole
+schema for any `description` key at any depth and requires exactly one, at the
+one expected location — including a check that a top-level `description` is
+rejected.
+
+=== That the Operating Contract is untouched
+
+`version=7`, `byte_count=5916` and
+`sha256=c0de977e8d761c2071ad683fe756d314b05bae9f8909ae1e59d81a8d09a1003b` are
+pinned in `tests/architecture/test_package_boundaries.py:30-32` and again in
+`tests/unit/test_a3_operating_contract.py:239-246`; both files are outside the
+commit and both pass in the review shell (293 passed across
+`tests/unit/test_a3_operating_contract.py` and `tests/architecture`). The one
+failure in that run,
+`tests/architecture/test_offline_distribution.py::test_clean_isolated_distribution_and_wheel_install`,
+is `git archive HEAD` returning 128 because the review shell has no readable
+`.git`; it is an environment limitation of this sandbox, not a product defect,
+and the Coordinator-owned `test` evidence passed.
+
+No contract migration was attempted, and none is needed: a `description` is an
+annotation on the dispatched schema, not a change to the accepted wire shape, so
+nothing on the parsing, reducer or serialization side moves.
+
+=== Simplicity and maintainability
+
+The production change is as small as the objective allows: one module constant,
+two dict spreads, one keyword admitted into a frozenset, one type check. No new
+abstraction, no new state, no new operational step, no duplicated literal, and
+the stronger existing invariants — the closed schema, the pure-`anyOf` rule, the
+"explicit type is required" rule — are all preserved rather than relaxed. The
+checker's `description` admission is keyword-level and applies at every node, not
+only at `paths`; that is what the Work Item decided, and it is safe because the
+annotation is string-checked and never walked, so it cannot change the structure.
+
+The test weight (322 lines, 27 cases, six hand-pinned digests for a one-line
+annotation) is heavy relative to the production change, but it is the test set
+the Work Item itself prescribes, it is a one-time cost, and the parts that carry
+lasting cost are named as observations below rather than as Findings. Nothing
+here is a defect, and no existing assertion was weakened or removed: the two
+conformance tests gained an assertion each
+(`test_claude_adapter_conformance.py:98-103` on the real dispatched schema,
+`test_codex_adapter_conformance.py:92-97`) and lost none.
+
+=== Non-blocking observations
+
+. *The digest pin reports no diff.* `_PRE_CHANGE_DIGESTS`
+  (`test_commit_intent_schema_description.py:50-57`) fails with nothing but two
+  unequal hex strings, and all six values must be regenerated by hand whenever a
+  schema property legitimately changes — the next contract version will hit
+  this. The repository already holds readable pre-change schemas (the bp5 and
+  bp7 archive fixtures used above), which would give the same "every other byte
+  is the old schema" guarantee with a diffable failure. *Recommendation:*
+  whenever these digests next need regenerating, consider replacing them with a
+  comparison against a recorded schema document instead.
+. *The contract assertion in the new module is self-consistent, not pinning.*
+  `test_the_operating_contract_resource_and_its_provenance_are_untouched`
+  (`:312-321`) checks `version == 7` and that the reported `byte_count` and
+  `sha256` match the bytes actually on disk; a contract edit that kept
+  `version=7` would pass it. Its comment says so and defers to the two existing
+  pinned tests, which do catch that and which pass. This is the Work Item's
+  "with the repository's existing means" and a third pin would be duplication —
+  recorded only so the division of labour is explicit.
+. *The Codex per-family builders have no production caller.*
+  `routing_result_openai_schema` (`codex_adapter.py:287`) and
+  `projected_result_openai_schema` (`:457`) — the pair that holds the second
+  `commit_intent` copy the Work Item required to be annotated — are reached only
+  from tests; production dispatch goes through
+  `structured_result_envelope_openai_schema`, which delegates to the canonical
+  closed projection. This duplication predates the commit, the Work Item
+  explicitly directed the description into that copy, and the Worker did exactly
+  that. Worth folding away whenever the Codex dialect is next opened.
+. *Two cosmetic blemishes in `codex_adapter.py`.* A doubled blank line inside
+  `_result_openai_schema` at `:320-321` and an over-indented `properties = {`
+  block at `:382-390`. Both sit well away from the one changed line and are most
+  likely inherited, but the review shell cannot read history to confirm that.
+  `make format-check` covers a fixed five-file list that excludes both changed
+  modules, so neither is gated; `ruff check .` (selector `F` only) passes.
+
+=== What this review did not check
+
+The Coordinator-owned `lint`, `format-check` and `test` results are taken as
+given and were not re-derived; the review shell ran
+`tests/unit/test_commit_intent_schema_description.py` (27 passed),
+`tests/unit/test_a3_operating_contract.py` with `tests/architecture` (293
+passed, 1 environmental failure) and the Work Item's pre-scan set
+(`test_launch_golden_baseline`, both conformance modules,
+`test_codex_adapter_smoke`, `test_archive_provider_channel`, `test_slice4`,
+`test_reducer`: 217 passed, 51 failed). Every one of those 51 failures is the
+same sandbox limitation — `OSError: [Errno 30] Read-only file system` when the
+adapter links its scratch directory under `/tmp` — and none of them reaches
+schema construction; this matches the Worker's report of an identical failure
+set before and after the edit, and the Coordinator's `test` evidence passed.
+`ruff format --check` was not run on the changed files, because the repository's
+`format-check` target does not cover them. A full agent-local `tests/unit` run
+was started and did not finish inside this Hop's command budget, so it produced
+no result either way; the authoritative full-suite result is the
+Coordinator-owned `test` evidence above.
+
+Git history was not inspected, because `.git` is not readable from this sandbox;
+the statement about which paths the commit changes rests on the Coordinator's
+projection, and the pre-change schema was recovered from committed archive
+fixtures rather than from the parent commit. The round-3 claim that a
+`description` on an array property reaches the model and is followed rests on
+the recorded 2026-12-28 probe against the real CLIs; it is not reproducible
+offline and was not re-tested. Nothing here records maintainer acceptance or
+product closure.

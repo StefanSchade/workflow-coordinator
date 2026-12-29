@@ -19,6 +19,7 @@ from workflow_coordinator.adapter import (
 )
 from workflow_coordinator.claude_adapter import ClaudeCliAdapter, ClaudeCliError
 from workflow_coordinator.model import ResultContractKind
+from workflow_coordinator.structured_result_schema import COMMIT_INTENT_PATHS_DESCRIPTION
 
 
 ROUTES = ("broad_review",)
@@ -94,7 +95,13 @@ def test_exact_network_argv_profile_settings_cwd_prompt_and_environment(tmp_path
         "completed", "changes_required", "blocked", "failed",
     ]
     assert result_schema["properties"]["requested_route"]["enum"] == ["broad_review"]
-    forbidden = ("codex", "--mcp-config", "--allowed-tools", "--fallback-model", "--resume", "--continue", "--add-dir", "--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "bypassPermissions")
+    # The one annotation the dispatched schema carries: the Operating Contract's
+    # rule for CommitIntent.paths, beside the unchanged array shape.
+    assert result_schema["properties"]["commit_intent"]["anyOf"][1]["properties"]["paths"] == {
+        "type": "array", "items": {"type": "string"},
+        "description": COMMIT_INTENT_PATHS_DESCRIPTION,
+    }
+    forbidden =("codex", "--mcp-config", "--allowed-tools", "--fallback-model", "--resume", "--continue", "--add-dir", "--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "bypassPermissions")
     assert not any(item in argv for item in forbidden)
     assert observation["cwd"] == str(tmp_path) and observation["scrub"] is None
     scratch = str(ClaudeCliAdapter._external_scratch_dir(request(tmp_path)).resolve())
