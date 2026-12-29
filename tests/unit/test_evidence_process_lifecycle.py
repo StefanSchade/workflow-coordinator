@@ -476,7 +476,22 @@ def test_watcher_still_ends_the_group_when_both_engine_held_ends_are_already_clo
 # ---------------------------------------------------------------------------
 
 
+# The first statement puts the engine's SIGINT handling in the state of an
+# ordinarily started Python process, whatever disposition the test process
+# passed down: an *ignored* SIGINT survives ``exec`` (a background job of a
+# non-interactive shell, ``nohup``), and Python then installs no handler at
+# all, so the signal would never raise ``KeyboardInterrupt`` inside
+# ``observe`` -- the very path under test. Setting ``SIG_DFL`` would be wrong
+# too: it would kill the engine without running any Python code. The
+# interpreter's own ``default_int_handler`` is what a normal start installs.
+# Doing this inside the driver (rather than ``preexec_fn``, which runs Python
+# between ``fork`` and ``exec`` and is unsafe in a multi-threaded parent) keeps
+# the parent untouched; the test sends SIGINT only after the evidence group
+# has published its sentinels, long after this line ran.
 _ENGINE_DRIVER_TEMPLATE = """
+import signal
+signal.signal(signal.SIGINT, signal.default_int_handler)
+
 import sys
 sys.path.insert(0, {src!r})
 from pathlib import Path
