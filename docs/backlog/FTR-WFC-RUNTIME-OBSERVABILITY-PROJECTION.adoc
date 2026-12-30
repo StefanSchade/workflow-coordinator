@@ -1,0 +1,52 @@
+= FTR-WFC-RUNTIME-OBSERVABILITY-PROJECTION -- During A Run, `wfc status` Cannot Tell Work, Wait And Stall Apart
+
+Type:: future technical record -- the Front Door's read-only status surfaces and the Run's persisted runtime facts, as the basis of a Level-1 status projection (candidate, not designed).
+Status:: backlog candidate, recorded 2026-12-30, after `0.1.0b5`. Not a blocker, not designed, and no implementation is intended by this record.
+Current controlling source:: This record.
+Not authorized here:: Any implementation; any change to `src/`, to a status, report or audit output, to the Run state, to the engine or to the reducer; any contract change; any decision between the questions below.
+Date:: 2026-12-30.
+Discovery:: The maintainer relayed an observation from the Knowledge Service Level-1 operator (2026-12-30, post-Beta 5, not a blocker).
+
+== Observed behavior [B]
+
+During a Run, `wfc status` reports only `engine_active`. An operator therefore cannot reliably tell these states apart:
+
+* inference;
+* review;
+* a deterministic evidence check;
+* a regular wait (pacing, retry);
+* a possible stall.
+
+== Target perspective of the maintainer [P]
+
+Machine-readable runtime observability as the basis of a Level-1 status projection, with phases, waits and realistic runtime corridors. The Level-1 planning is in link:../warm_storage/post-beta-planning/level1-work-management/work-management-domain.adoc[the Level-1 work-management package]. It lists a "where do we stand" report among its derived projections (link:../warm_storage/post-beta-planning/level1-work-management/work-management-domain.adoc#projections[derived projections]) and names `wfc status`, `wfc report` and `wfc audit` as Level 1's read-only interface to Run state (link:../warm_storage/post-beta-planning/level1-work-management/work-management-domain.adoc#level0[boundary to Level 0]). Its invariant WM-G8 applies to any projection: nothing in it becomes a Level-0 authority.
+
+== What exists today, as far as verified in the repository [B]
+
+* *`wfc status`* is strictly read-only and classifies from persisted journal and filesystem facts. While the engine holds the ownership lock, the classification is `engine_active`. Besides it, the result carries only a message and, if one is recorded, the `DISPATCH HOLD:` block (`src/workflow_coordinator/frontdoor/lifecycle.py`; link:../operator_manual/ch03_running/02_launch_status.adoc#status[the Operator Manual's STATUS]).
+* *`wfc audit` and `wfc report`* project `stop_reason`, `hops_used`/`hop_limit` and the other sanitized Run facts after archive, not during the Run (link:../operator_manual/ch03_running/02_launch_status.adoc#terminal-states[terminal states]).
+* *Run state files.* The Run's state directory holds:
+** `run.json`, which is authoritative for everything reduced, including the phase;
+** `dispatch.json`, the dispatch marker of the Hop in flight (Run, Hop, sequence, invocation, base HEAD);
+** `hop-journal.jsonl`, with five timestamped record kinds: `hop_accepted`, `commit_observed`, `evidence_attempt_started`, `evidence_command_observed` and `evidence_attempt_completed` (`src/workflow_coordinator/hop_journal.py`).
+* *Pacing.* When an interval is configured, the engine writes `pacing.json` with state `waiting` or `dispatched`, the residual seconds and UTC instants. During the wait the Run stays `ready`, and `wfc status` does not print the record. The displays are slice C2 of link:FTR-WFC-DETERMINISTIC-PACING.adoc#slice-c2[FTR-WFC-DETERMINISTIC-PACING], not started (link:../operator_manual/ch03_running/02_launch_status.adoc#pacing[PACING]).
+* *Dispatch hold.* A hold is visible in `wfc status`, including while a Hop is in flight as "recorded, not yet observed" (link:../operator_manual/ch03_running/02_launch_status.adoc#hold[HOLD]). The archived audit carries its closed state, instant and boundary.
+* *Time bounds.* A per-Hop timeout caps a hung provider invocation (default 14400 s), and it is not a progress measure (link:../operator_manual/ch03_running/02_launch_status.adoc#launch[LAUNCH]).
+* *Provider limits.* A provider-limit classification exists (`src/workflow_coordinator/provider_limits.py`). This record found no engine-side retry wait with a persisted state that a status surface could show.
+
+== Why this is a candidate and not a defect [J]
+
+Each fact above exists for a Level-0 purpose: authority, recovery or pacing. None is projected for a running Run. The observation asks for a projection, not for a new authority. Whether the existing records suffice to derive phase, evidence check and wait, without a new Run-state leaf, is the first thing a design would have to establish.
+
+== Open questions
+
+* Which of the five states can be derived from the existing persisted facts, and which would need a new recorded fact. For example, is the phase recorded in `run.json` enough to tell a Worker Hop from a review Hop while the Hop is in flight?
+* What "retry" in the observation refers to: a provider CLI's own retry, which WFC does not observe, or a wait WFC itself performs.
+* Where realistic runtime corridors would come from. No population measurement of Hop or evidence durations is recorded here. Is a corridor a projection or a configured expectation?
+* How a "possible stall" is told apart from a long legitimate Hop without becoming a stop rule. That is the territory of link:FTR-WFC-NO-PROGRESS-STOP.adoc[FTR-WFC-NO-PROGRESS-STOP], which is a different trigger.
+* Whether the projection belongs to `wfc status`, to a separate read-only command or to a Level-1 tool outside the Runtime (the package's open question WM-Q6).
+* How the projection stays read-only and engine-version-independent, as `wfc status` is today.
+
+== Lifecycle
+
+Candidate. Priority and acceptance of a design are the maintainer's.
