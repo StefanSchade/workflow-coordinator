@@ -88,10 +88,25 @@ Subcommands:
                     persistent repositories stay. The report lists `removed` (the
                     manifest's `path` strings, which the Operator records as
                     closure.cleanup.removed), `absent`, `kept` and `refused`.
+                    Without --only it also removes each ES-7 token file registered
+                    with register-credential, and only if it is still the
+                    registered file (same device and inode) with the safe
+                    properties of scripts/wfc_release_credential.py; a changed or
+                    unsafe file is refused and left in place (H-19). Its section
+                    `credential` (token files, expiry, the open item) is the
+                    completion report's input for ES-7: the expiry, or `unknown`,
+                    and the maintainer's revoke-or-continue decision, always open
+                    until the ledger records it as closure.credential.
   register          List a path in the manifest *before* it is created (for the
                     record and archive checkouts and their scratch, which the Operator
                     creates with `wfc prepare-checkout`): PATH must lie inside the
                     root, below it, and is never persistent.
+  register-credential
+                    Name the ES-7 token file of this release for cleanup: the file
+                    must have the safe properties (owner-only regular file outside
+                    every Git work tree); its location, device and inode and the
+                    --expiry date (YYYY-MM-DD, optional) are listed under
+                    `credentials` in the manifest. The content is never read.
 
 The GitHub read token is taken from the variable named by --token-env (default
 WFC_RELEASE_GITHUB_READ_TOKEN) and is sent only to api.github.com, never printed.
@@ -101,7 +116,8 @@ and certificate variables, and a HOME below ROOT/closure; no token reaches them.
 Exit status: 0 success (cleanup: the plan was valid; dry run or executed), 1 a named
 refusal (`refused (CODE): detail` on stderr), 2 a usage error, 3 a halt (verify-
 published H-17; cleanup H-19). Standard library only, except that the readers it
-shares with scripts/wfc_release_state.py are those of scripts/wfc_release_facts.py.
+shares with scripts/wfc_release_state.py are those of scripts/wfc_release_facts.py
+and the token-file checks are those of scripts/wfc_release_credential.py.
 """
 
 from __future__ import annotations
@@ -125,20 +141,26 @@ TEMPLATE_PATH = HERE / "wfc_release_record_task.md"
 AUDIT_PATH = HERE / "wfc_dist_audit.py"
 
 
-def _load_facts():
-    name = "wfc_release_facts"
+def _load_sibling(name: str):
     if name in sys.modules:
         return sys.modules[name]
-    spec = importlib.util.spec_from_file_location(name, HERE / "wfc_release_facts.py")
+    spec = importlib.util.spec_from_file_location(name, HERE / f"{name}.py")
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
     spec.loader.exec_module(module)
     return module
 
 
+def _load_facts():
+    return _load_sibling("wfc_release_facts")
+
+
 F = _load_facts()
+# The token-file checks; this tool inspects and removes the registered file, never reads it.
+C = _load_sibling("wfc_release_credential")
 
 MANIFEST_NAME = "q1-manifest.json"
+CREDENTIALS_KEY = "credentials"
 CLOSURE_DIR = "closure"
 VERIFICATION_NAME = "verification.json"
 RECORD_KIND = "wfc-release-qualification-record"
@@ -197,7 +219,9 @@ def _short(sha: str | None) -> str:
 class RootManifest:
     """The Q1 resource manifest of the release scratch root: read, and append entries.
 
-    Only ``resources`` entries are added; every other key stays as the Q1 tool wrote it.
+    Only ``resources`` entries and the registered ES-7 token files (``credentials``,
+    outside the root and never a resource) are added; every other key stays as the Q1
+    tool wrote it.
     """
 
     def __init__(self, root: Path, data: dict):
@@ -245,6 +269,30 @@ class RootManifest:
             self.data["resources"].append({"kind": kind, "path": relative, "persistent": False})
             self._save()
         return relative
+
+    @property
+    def credentials(self) -> list:
+        """The registered ES-7 token files: ``{"token_file", "device", "inode", "expiry"}``."""
+        entries = self.data.get(CREDENTIALS_KEY)
+        return [e for e in entries if isinstance(e, dict)] if isinstance(entries, list) else []
+
+    def register_credential(self, path: Path, expiry: str | None) -> dict:
+        """List the token file the maintainer named for this release, after checking that it
+        has the safe properties; the same file again only updates the expiry."""
+        try:
+            checked = C.inspect_token_file(path)
+        except C.CredentialRefusal as refusal:
+            raise Refusal(refusal.code, refusal.detail) from None
+        if expiry is not None:
+            date = C.parse_expiry(expiry)
+            if date is None or date.isoformat() != expiry:
+                raise Refusal("expiry_invalid", f"--expiry reads YYYY-MM-DD: {expiry!r}")
+        entry = {"token_file": str(checked.path), "device": checked.device,
+                 "inode": checked.inode, "expiry": expiry}
+        entries = [e for e in self.credentials if e.get("token_file") != entry["token_file"]]
+        self.data[CREDENTIALS_KEY] = [*entries, entry]
+        self._save()
+        return entry
 
     def _save(self) -> None:
         temporary = self.root / f".{MANIFEST_NAME}.tmp"
@@ -1058,6 +1106,42 @@ class CleanupPlan:
     remove: list = field(default_factory=list)
     kept: list = field(default_factory=list)
     refused: list = field(default_factory=list)   # (path, code, detail)
+    credentials: list = field(default_factory=list)   # (file name, registered entry | None)
+    expiry: str | None = None
+
+
+def credential_open_item(expiry: str | None) -> str:
+    """The maintainer's open item of every completion report (ES-7 lifecycle)."""
+    until = expiry or "its expiry date, which is not registered here"
+    return ("Maintainer: revoke the ES-7 statuses token, or decide to keep using it until "
+            f"{until}; the Operator records the decision in the ledger as closure.credential")
+
+
+def _plan_credentials(manifest: RootManifest, protected: list, plan: CleanupPlan) -> None:
+    """The registered token files: each is removed only if it is still the registered
+    file with the safe properties; anything else is refused and left in place."""
+    for entry in manifest.credentials:
+        location = entry.get("token_file")
+        name = f"token file {Path(str(location)).name}"
+        if not isinstance(location, str) or not Path(location).is_absolute() \
+                or not isinstance(entry.get("device"), int) \
+                or not isinstance(entry.get("inode"), int):
+            plan.refused.append((name, "credential_entry_invalid", "the registered token file "
+                                 "has no absolute path, device and inode"))
+            continue
+        if not os.path.lexists(location):
+            plan.credentials.append((Path(location).name, None))
+            continue
+        try:
+            checked = C.still_registered(location, entry["device"], entry["inode"])
+        except C.CredentialRefusal as refusal:
+            plan.refused.append((name, refusal.code, f"{refusal.detail}; it is left in place"))
+            continue
+        if _conflicts(checked.path, protected) is not None:
+            plan.refused.append((name, "protected", "the token file is, holds or lies within an "
+                                 "Evidence repository or the release evidence repository"))
+            continue
+        plan.credentials.append((checked.path.name, entry))
 
 
 def _protected_paths(manifest: RootManifest, extra: list) -> list:
@@ -1146,16 +1230,39 @@ def plan_cleanup(manifest: RootManifest, only: list | None, extra_protected: lis
             plan.refused.append((path, "protected", "the entry is a release evidence repository"))
             continue
         plan.remove.append(Entry(path, kind, root / path))
+    if only is None:
+        _plan_credentials(manifest, protected, plan)
+    plan.expiry = next((e["expiry"] for e in reversed(manifest.credentials)
+                        if isinstance(e.get("expiry"), str)), None)
     return plan
 
 
 def run_cleanup(plan: CleanupPlan, execute: bool) -> dict:
     report = {"dry_run": not execute, "removed": [], "absent": [], "kept": sorted(plan.kept),
               "refused": [{"path": p, "code": c, "detail": d} for p, c, d in plan.refused],
-              "failed": []}
+              "failed": [],
+              "credential": {"token_files": [], "expiry": plan.expiry,
+                             "open_item": credential_open_item(plan.expiry)}}
     if plan.refused:
         report["halt"] = "H-19"
         return report
+    token_files = report["credential"]["token_files"]
+    for name, entry in plan.credentials:
+        if entry is None:
+            token_files.append({"name": name, "state": "absent"})
+            continue
+        if not execute:
+            token_files.append({"name": name, "state": "would remove"})
+            continue
+        try:
+            checked = C.still_registered(entry["token_file"], entry["device"], entry["inode"])
+            os.unlink(checked.path)
+            token_files.append({"name": name, "state": "removed"})
+        except (C.CredentialRefusal, OSError) as error:
+            detail = error.code if isinstance(error, C.CredentialRefusal) \
+                else error.__class__.__name__
+            report["failed"].append({"path": f"token file {name}", "detail": detail})
+            token_files.append({"name": name, "state": "left in place"})
     for entry in sorted(plan.remove, key=lambda e: (-len(PurePosixPath(e.path).parts), e.path)):
         target = entry.full
         if not (target.exists() or target.is_symlink()):
@@ -1189,6 +1296,13 @@ def render_cleanup(report: dict) -> str:
         lines.append(f"  REFUSED {item['path']} ({item['code']}): {item['detail']}")
     for item in report["failed"]:
         lines.append(f"  FAILED {item['path']}: {item['detail']}")
+    credential = report["credential"]
+    for item in credential["token_files"]:
+        lines.append(f"  ES-7 token file {item['name']}: {item['state']}")
+    if not credential["token_files"] and not report.get("halt"):
+        lines.append("  ES-7 token file: none registered for this root")
+    lines.append(f"  ES-7 expiry: {credential['expiry'] or 'unknown (not registered)'}")
+    lines.append(f"  OPEN ITEM for the completion report: {credential['open_item']}")
     lines.append("HALT H-19: nothing was removed that the plan did not validate; the entries above "
                  "are left and reported" if report.get("halt") else "RESULT: ok")
     return "\n".join(lines)
@@ -1254,6 +1368,16 @@ def build_parser() -> argparse.ArgumentParser:
     register.add_argument("--root", type=Path, required=True)
     register.add_argument("--kind", required=True)
     register.add_argument("paths", nargs="+", type=Path, metavar="PATH")
+
+    credential = sub.add_parser("register-credential",
+                                help="name the ES-7 token file of this release for cleanup")
+    credential.add_argument("--root", type=Path, required=True)
+    credential.add_argument("--token-file", type=Path, required=True, metavar="PATH",
+                            help="the owner-only token file the maintainer named (outside "
+                                 "every Git work tree); its content is never read")
+    credential.add_argument("--expiry", default=None, metavar="YYYY-MM-DD",
+                            help="the token's expiry date (from the probe, or as the "
+                                 "maintainer recorded it)")
     return parser
 
 
@@ -1308,6 +1432,11 @@ def main(argv=None, *, fetcher=None, run=F.default_run, environ=None, out=None, 
         if args.command == "register":
             for path in args.paths:
                 print(f"listed: {manifest.register(path, args.kind)}", file=out)
+            return 0
+        if args.command == "register-credential":
+            entry = manifest.register_credential(args.token_file, args.expiry)
+            print(f"registered: ES-7 token file {Path(entry['token_file']).name} (expiry "
+                  f"{entry['expiry'] or 'unknown'}); cleanup removes it", file=out)
             return 0
         plan = plan_cleanup(manifest, args.only, args.protect)
         report = run_cleanup(plan, execute=args.execute)

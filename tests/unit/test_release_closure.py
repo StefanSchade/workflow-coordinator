@@ -960,6 +960,134 @@ def test_register_lists_a_path_before_it_is_created_and_only_inside_the_root(wor
     assert not (world.root / "record" / "checkout").exists()
 
 
+# --------------------------------------------------------- the ES-7 token file
+
+FAKE_TOKEN = "github_pat_FAKE0closure0token0never0a0real0one"
+
+
+@pytest.fixture
+def token_file(world) -> Path:
+    """The maintainer's token file: owner-only, outside every Git work tree."""
+    directory = world.tmp / "handover"
+    directory.mkdir(mode=0o700)
+    if closure.C.work_tree_of(directory / "es7-token") is not None:
+        pytest.skip("the pytest scratch lies inside a Git work tree; run the suite with "
+                    "TMPDIR (or --basetemp) outside the checkout and outside /tmp")
+    path = directory / "es7-token"
+    path.write_text(FAKE_TOKEN + "\n", encoding="utf-8")
+    path.chmod(0o600)
+    return path
+
+
+def _register(world, path, *extra):
+    return world.main("register-credential", "--root", world.root, "--token-file", path, *extra)
+
+
+def test_the_registered_token_file_is_removed_by_cleanup_and_nothing_else(world, token_file):
+    code, out = _register(world, token_file, "--expiry", "2027-01-31")
+    assert code == 0 and "ES-7 token file es7-token (expiry 2027-01-31)" in out
+    info = os.stat(token_file)
+    assert world.manifest_data()["credentials"] == [{
+        "token_file": os.path.realpath(token_file), "device": info.st_dev,
+        "inode": info.st_ino, "expiry": "2027-01-31"}]
+    assert FAKE_TOKEN not in (world.root / "q1-manifest.json").read_text(encoding="utf-8")
+    neighbour = token_file.parent / "the-maintainers-other-file"
+    neighbour.write_text("not registered", encoding="utf-8")
+    code, out = world.main("cleanup", "--root", world.root, "--json")
+    report = json.loads(out)
+    assert code == 0 and token_file.exists()
+    assert report["credential"]["token_files"] == [{"name": "es7-token", "state": "would remove"}]
+    code, out = world.main("cleanup", "--root", world.root, "--execute", "--json")
+    report = json.loads(out)
+    assert code == 0 and not token_file.exists()
+    assert report["credential"] == {
+        "token_files": [{"name": "es7-token", "state": "removed"}], "expiry": "2027-01-31",
+        "open_item": closure.credential_open_item("2027-01-31")}
+    assert "revoke" in report["credential"]["open_item"]
+    assert "2027-01-31" in report["credential"]["open_item"]
+    # the token file is never a manifest path, so the inspector's H-19 rule still holds
+    assert report["removed"] == ["consumers", "files", "logs", "venv"]
+    assert neighbour.exists() and token_file.parent.is_dir()
+    code, out = world.main("cleanup", "--root", world.root)
+    assert code == 0 and "ES-7 token file es7-token: absent" in out
+    assert "ES-7 expiry: 2027-01-31" in out and "OPEN ITEM for the completion report" in out
+    assert FAKE_TOKEN not in out
+
+
+def _replace(path: Path) -> None:
+    renewed = path.parent / "renewed"
+    renewed.write_text("another-fake-token\n", encoding="utf-8")
+    renewed.chmod(0o600)
+    os.replace(renewed, path)
+
+
+def _link(path: Path) -> None:
+    target = path.parent / "target"
+    target.write_text("another-fake-token\n", encoding="utf-8")
+    target.chmod(0o600)
+    path.unlink()
+    path.symlink_to(target)
+
+
+@pytest.mark.parametrize("change, code", [
+    (lambda p: p.chmod(0o644), "token_file_permissions"),
+    (_replace, "token_file_changed"),
+    (_link, "token_file_symlink"),
+], ids=["mode-loosened", "replaced", "symlink"])
+def test_a_changed_or_unsafe_token_file_is_left_in_place_and_halts_cleanup(world, token_file,
+                                                                            change, code):
+    assert _register(world, token_file)[0] == 0
+    change(token_file)
+    before = _tree(world.root)
+    status, out = world.main("cleanup", "--root", world.root, "--execute", "--json")
+    report = json.loads(out)
+    assert status == 3 and report["halt"] == "H-19"
+    assert [item["code"] for item in report["refused"]] == [code]
+    assert report["refused"][0]["path"] == "token file es7-token"
+    assert os.path.lexists(token_file) and _tree(world.root) == before
+    if (token_file.parent / "target").exists():
+        assert (token_file.parent / "target").read_text(encoding="utf-8") == "another-fake-token\n"
+
+
+def test_register_credential_refuses_an_unsafe_file_or_a_bad_expiry(world, token_file, capsys):
+    before = world.manifest_data()
+    inside = world.repo / "token"
+    inside.write_text(FAKE_TOKEN, encoding="utf-8")
+    inside.chmod(0o600)
+    for path, extra, code in ((inside, (), "token_file_in_work_tree"),
+                              (token_file.parent / "absent", (), "token_file_missing"),
+                              (token_file, ("--expiry", "31.01.2027"), "expiry_invalid"),
+                              (token_file, ("--expiry", "2027-02-30"), "expiry_invalid")):
+        assert _register(world, path, *extra)[0] == 1
+        err = capsys.readouterr().err
+        assert f"refused ({code})" in err and FAKE_TOKEN not in err
+    token_file.chmod(0o640)
+    assert _register(world, token_file)[0] == 1
+    assert "refused (token_file_permissions)" in capsys.readouterr().err
+    assert world.manifest_data() == before
+
+
+def test_cleanup_with_only_leaves_the_token_file_and_without_one_names_the_open_item(
+        world, token_file):
+    assert _register(world, token_file)[0] == 0
+    code, out = world.main("cleanup", "--root", world.root, "--only", "venv", "--execute",
+                           "--json")
+    report = json.loads(out)
+    assert code == 0 and report["removed"] == ["venv"] and token_file.exists()
+    assert report["credential"]["token_files"] == []
+    assert report["credential"]["expiry"] is None
+    assert "not registered here" in report["credential"]["open_item"]
+
+
+def test_cleanup_without_a_registered_token_file_still_names_the_open_item(world):
+    code, out = world.main("cleanup", "--root", world.root, "--json")
+    assert code == 0
+    assert json.loads(out)["credential"] == {"token_files": [], "expiry": None,
+                                             "open_item": closure.credential_open_item(None)}
+    code, out = world.main("cleanup", "--root", world.root)
+    assert "ES-7 token file: none registered" in out and "ES-7 expiry: unknown" in out
+
+
 # -------------------------------------------------------------------- seams
 
 def test_the_reports_are_what_the_inspector_reads_from_the_ledger(world):

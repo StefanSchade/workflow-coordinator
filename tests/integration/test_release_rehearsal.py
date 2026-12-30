@@ -1032,6 +1032,10 @@ class World:
             "cleanup", "--root", str(self.q1_root), "--execute", "--json")
         closure_entry["cleanup"] = {"removed": json.loads(self.cleanup_executed[1])["removed"]}
         closure_entry["completion_report_sent"] = True
+        # the maintainer's ES-7 decision, the open item of the completion report
+        credential = json.loads(self.cleanup_executed[1])["credential"]
+        assert "revoke" in credential["open_item"]
+        closure_entry["credential"] = {"decision": "revoked"}
         self.write_ledger()
         assert removed == closure_entry["cleanup"]["removed"]
 

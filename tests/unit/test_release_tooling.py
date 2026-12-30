@@ -504,6 +504,27 @@ def test_release_check_target_selects_pre_push_mode_only_when_asked(tmp_path):
 
 
 @needs_make
+def test_release_q1_probe_target_passes_the_token_file_path_only_when_asked(tmp_path):
+    fake = tmp_path / "fake-python"
+    fake.write_text(FAKE_PYTHON, encoding="utf-8")
+    fake.chmod(0o755)
+    log = tmp_path / "gates.log"
+    log.write_text("", encoding="utf-8")
+    names = ("RELEASE_STATUS_TOKEN_FILE", "RELEASE_STATUS_ACCOUNT", "RELEASE_SETTINGS_CONFIRMED")
+    env = {**{k: v for k, v in os.environ.items() if k not in names},
+           "PREFLIGHT_LOG": str(log), "PREFLIGHT_FAIL_ON": ""}
+    for arguments in ((), ("RELEASE_STATUS_TOKEN_FILE=/handover/es7-token",
+                           "RELEASE_STATUS_ACCOUNT=release-bot", "RELEASE_SETTINGS_CONFIRMED=1")):
+        command = ("make", "-s", f"PYTHON={fake}", "release-q1-probe", *arguments)
+        subprocess.run(command, cwd=ROOT, env=env, check=True, capture_output=True)
+    plain, credential = log.read_text(encoding="utf-8").splitlines()
+    assert plain.split() == ["scripts/wfc_release_q1.py", "probe"]
+    assert credential.split() == ["scripts/wfc_release_q1.py", "probe", "--token-file",
+                                  "/handover/es7-token", "--status-account", "release-bot",
+                                  "--settings-confirmed"]
+
+
+@needs_make
 def test_release_preflight_keeps_its_order_under_parallel_make(tmp_path):
     run, lines = _run_preflight(tmp_path, "", "-j4")
     assert run.returncode == 0, run.stdout + run.stderr

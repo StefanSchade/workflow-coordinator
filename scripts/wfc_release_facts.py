@@ -19,7 +19,10 @@ raises ``FetchError``. Tests pass a fetcher that serves recorded responses.
   the fetcher stays the only network seam.
 * The optional GitHub read token is taken from the environment by *name* (never
   from an argument), is sent only to ``api.github.com`` and is never printed,
-  logged or returned in a fact.
+  logged or returned in a fact. The probe of ``scripts/wfc_release_q1.py`` also
+  hands a ``Reader`` the ES-7 statuses token it read from the token file
+  (``scripts/wfc_release_credential.py``); this module itself never reads a
+  token file, and it treats that token the same way.
 * A fact is never guessed: every reader returns a ``Fact`` whose status is
   ``ok``, ``absent`` (the source answered that the thing does not exist) or
   ``unreadable`` (the source could not be read, with the reason). A rate limit
@@ -68,6 +71,8 @@ _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _SHA1 = re.compile(r"[0-9a-f]{40}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _NOTES_HEADING = re.compile(r"^==\s+(\S+)\s+--\s+(.+?)\s*$")
+_LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}")
+_EXPIRY_TEXT = re.compile(r"[0-9A-Za-z:+. -]{1,64}")
 
 OK = "ok"
 ABSENT = "absent"
@@ -393,6 +398,68 @@ class Reader:
                     if isinstance(reviewer, dict) and reviewer.get("login"):
                         reviewers.append(reviewer["login"])
         return ok({"required_reviewers": required, "reviewers": sorted(reviewers)}, source)
+
+    # -- the ES-7 credential (read-only; the probe of wfc_release_q1.py) -----
+
+    def token_owner(self) -> Fact:
+        """The login the Reader's token belongs to (``GET /user``) and the expiry GitHub
+        reports for it in ``github-authentication-token-expiration``.
+
+        ``absent`` is GitHub's HTTP 401: it does not accept the token. The expiry is
+        None when the header is missing and ``""`` when it holds anything but a short
+        date-and-time text; it is never interpreted here.
+        """
+        source = "GitHub authenticated user"
+        if not self._token:
+            return unreadable(source, "no token was given to read with")
+        response, failure = self.get(f"{GITHUB_API}/user", source)
+        if failure is not None:
+            return failure
+        if response.status == 401:
+            return absent(source, "HTTP 401: GitHub does not accept the token")
+        if response.status != 200:
+            return unreadable(source, f"HTTP {response.status}")
+        try:
+            data = json.loads(response.body.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError) as error:
+            return unreadable(source, f"the answer is not JSON: {error}")
+        login = data.get("login") if isinstance(data, dict) else None
+        if not isinstance(login, str) or not _LOGIN.fullmatch(login):
+            return unreadable(source, "the answer names no login")
+        expiry = next((str(v) for k, v in response.headers.items()
+                       if str(k).lower() == "github-authentication-token-expiration"), None)
+        if expiry is not None:
+            expiry = expiry.strip() if _EXPIRY_TEXT.fullmatch(expiry.strip()) else ""
+        return ok({"login": login, "expiry": expiry}, source)
+
+    def commit_status_access(self, ref: str) -> Fact:
+        """Whether the commit statuses of ``ref`` can be read: ``ok`` (HTTP 200), ``absent``
+        (HTTP 401, 403 or 404: not with this token) or unreadable."""
+        source = f"GitHub statuses of {ref[:40]}"
+        response, failure = self.get(self._api(f"commits/{ref}/statuses?per_page=1"), source)
+        if failure is not None:
+            return failure
+        if response.status == 200:
+            return ok(True, source)
+        if response.status in (401, 403, 404):
+            return absent(source, f"HTTP {response.status}")
+        return unreadable(source, f"HTTP {response.status}")
+
+    def repository_variable(self, name: str) -> Fact:
+        """The value of the Actions repository variable ``name``; HTTP 404 is ``absent``.
+
+        Reading a variable needs a token with the *Variables: read* permission; without
+        one GitHub answers 401 or 403, which is ``unreadable``, never a value.
+        """
+        source = f"GitHub repository variable {name}"
+        data, failure = self.get_json(self._api(f"actions/variables/{name}"), source,
+                                      absent_on_404=True)
+        if failure is not None:
+            return failure
+        value = data.get("value") if isinstance(data, dict) else None
+        if not isinstance(value, str):
+            return unreadable(source, "the answer holds no value")
+        return ok(value, source)
 
     def github_release(self, tag: str) -> Fact:
         """The GitHub Release of ``tag`` with its assets and, when listed, their digests."""
