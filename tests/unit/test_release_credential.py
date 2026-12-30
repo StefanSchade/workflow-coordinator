@@ -306,6 +306,43 @@ def test_the_variable_is_unset_different_or_unreadable_and_never_assumed():
     assert unread["environment_unreadable"].carriable
 
 
+@pytest.mark.parametrize("user_answer", [
+    _json(401, {"message": "Bad credentials"}),
+    _json(500, {"message": "Server Error"}),
+    _json(403, {"message": "API rate limit exceeded"}),
+])
+def test_the_variable_is_never_satisfied_when_the_token_login_was_not_read(user_answer):
+    reads = GitHubReads({("/user", FAKE_TOKEN): user_answer})
+    # the variable equals the order's account, but the token's login was never read
+    variable = [i for i in _items(reads).values() if "repository variable" in i.name]
+    assert [i.state for i in variable] == [credential.UNREADABLE]
+    assert variable[0].code == "status_account_unreadable" and not variable[0].carriable
+    # a variable naming another login than the order's account fails, naming the order
+    route = (f"/repos/{REPO}/actions/variables/WFC_RELEASE_STATUS_ACCOUNT", READ_TOKEN)
+    other = _items(GitHubReads({("/user", FAKE_TOKEN): user_answer,
+                                route: _json(200, {"value": OTHER})}))
+    item = other["status_account_mismatch"]
+    assert item.state == credential.FAILED and "the token belongs to" not in item.detail
+    # without the order's account nothing is compared either
+    bare = _items(reads, account=None)
+    assert bare["status_account_unreadable"].state == credential.UNREADABLE
+
+
+@pytest.mark.parametrize("user_answer", [
+    _json(401, {"message": "Bad credentials"}),
+    _json(500, {"message": "Server Error"}),
+])
+def test_the_probe_prints_no_ok_line_for_the_variable_when_the_login_was_not_read(
+        tmp_path, handover, capsys, user_answer):
+    calls: list = []
+    reads = GitHubReads({("/user", FAKE_TOKEN): user_answer})
+    assert _probe(_probe_context(tmp_path, reads, calls), _token_file(handover)) == 1
+    out = _never_leaked(capsys, calls)
+    assert "equals the token's login" in out
+    assert not [ln for ln in out.splitlines()
+                if ln.startswith("ok") and "repository variable" in ln]
+
+
 def test_the_token_login_must_be_the_account_of_the_release_order():
     items = _items(GitHubReads(), account=OTHER)
     assert items["credential_login_mismatch"].state == credential.FAILED

@@ -238,7 +238,7 @@ def check_prerequisites(*, token_reader, read_reader, status_account: str | None
         items.append(_expiry_item(owner.value["expiry"], today))
         items.append(_reach_item(token_reader.commit_status_access("main")))
     items.append(_variable_item(read_reader.repository_variable(STATUS_ACCOUNT_VARIABLE),
-                                login or status_account))
+                                login, status_account))
     items.append(_environment_item(read_reader.environment_protection(PYPI_ENVIRONMENT)))
     return items
 
@@ -276,7 +276,7 @@ def _reach_item(fact) -> Prerequisite:
     return Prerequisite(name, UNREADABLE, "credential_unreadable", f"{fact.source}: {fact.detail}")
 
 
-def _variable_item(fact, login: str | None) -> Prerequisite:
+def _variable_item(fact, login: str | None, order_account: str | None) -> Prerequisite:
     name = f"repository variable {STATUS_ACCOUNT_VARIABLE} equals the token's login"
     if fact.absent:
         return Prerequisite(name, FAILED, "status_account_unset", "the variable is not set (or "
@@ -287,8 +287,13 @@ def _variable_item(fact, login: str | None) -> Prerequisite:
                             f"{fact.source}: {fact.detail}; reading it needs the optional read "
                             "token with Variables: read", carriable=True)
     if login is None:
+        # the token's login was not read: the order's account never stands in for it
+        if order_account is not None and fact.value != order_account:
+            return Prerequisite(name, FAILED, "status_account_mismatch", f"the variable names "
+                                f"{fact.value!r}, the release order names {order_account}; the "
+                                "token's login was not read")
         return Prerequisite(name, UNREADABLE, "status_account_unreadable", "the variable is "
-                            "set, but the token's login is unknown, so it is not compared")
+                            "set, but the token's login was not read, so it is not compared")
     if fact.value != login:
         return Prerequisite(name, FAILED, "status_account_mismatch", f"the variable names "
                             f"{fact.value!r}, the token belongs to {login}; the gate would "
