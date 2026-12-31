@@ -1,0 +1,493 @@
+= AR-1d, document 08 -- Options for differentiated qualification
+:toc:
+:toclevels: 3
+
+Status:: *Informative and non-authorizing.* Analysis and documentation only,
+written for work package AR-1d of
+link:../../../backlog/FTR-WFC-ARCHITECTURE-RECONCILIATION-AND-CONSOLIDATION.adoc[FTR-WFC-ARCHITECTURE-RECONCILIATION-AND-CONSOLIDATION],
+section 11. It presents options, a recommendation and open decisions. *No change of
+the binding gate contract, of the test selection or of any timeout is authorized,
+proposed as decided or implied*; `scripts/gates.yaml`, `make test`, the Commission
+evidence contract and the 1500 s per-command cap stand as they are. Nothing here
+authorizes a Commission, a tool, a test or a configuration change.
+As-is reference:: `main` at commit `a4743749` (full
+`a4743749385f8a3d48e1d1d59b5a2d481e527ac0`); line numbers are those of that state
+(link:README.adoc#as-is[README]). The same `[G]` on the reference applies as in
+link:07-test-architecture-and-component-map.adoc[document 07].
+Builds on:: link:07-test-architecture-and-component-map.adoc[Document 07] -- the
+test-to-component map, the measured reach, the kinds of test, the runtime partition
+and the environment dependences. Evidence labels: link:README.adoc#labels[README],
+plus `[M-op]` for the operator's one measurement
+(link:07-test-architecture-and-component-map.adoc#method-op[document 07]).
+
+[[questions]]
+== Questions this document answers
+
+. What binds any change of how a Hop is qualified, as the repository stands
+  (<<authorities>>)?
+. Under which conditions could a change confined to a sufficiently isolated component
+  be qualified per Hop with a smaller, reliably determined test scope, while the full
+  suite stays at the integration and release boundary (<<conditions>>)?
+. Which options exist, what does each need to be sound, how can each fail, and what
+  evidence would show it unsound (<<options>>)?
+. How does a qualification fall back to the full suite when the change scope cannot be
+  determined safely (<<fallback>>)?
+. What is recommended, and what does the maintainer have to decide
+  (<<recommendation>>, <<decisions>>)?
+
+[[summary]]
+== Summary of the answers
+
+* `[V]` *As built, a Commission cannot qualify Hops differently.* The program decides
+  which phases are gated and every gated phase receives "the identical, complete list,
+  so no Commission can give one phase a weaker gate than another"
+  (`src/workflow_coordinator/commissioning.py:487-491`, `:568-569`). A smaller test
+  scope could today only be a whole Commission's choice of evidence commands, applied
+  to its baseline probe and to every gated Hop alike (<<authorities>>).
+* `[V]` *The harness already separates acceptance from subsets.* A required run needs
+  the verified bundle and fails unless two named real-install tests ran and passed; a
+  subset is possible only as an explicitly labelled `--wfc-partial` run that "is never
+  required-suite acceptance" (`tests/conftest.py:21-24`, `:43-49`, `:84-92`,
+  `:125-135`). Any option meets this first.
+* `[M]`/`[M-op]` *Component isolation is rare in fact.* By static reach, a change of
+  any of 39 of the 41 components can affect files that take 924.8 s to 1,232.3 s of
+  the 1,358.0 s (document 07, coverage table). An import-closure selection would
+  therefore save little for package code and would still miss non-import couplings
+  (<<option-closure>>). Truly small and isolated test sets exist for changes outside
+  the package code: documentation, `scripts/` tools, the two `python -m` targets
+  (<<conditions-isolation>>).
+* `[M-op]` *Where the time is, is a kind of test, not a component.* 21 process-spawning
+  lifecycle files take 821.7 s, 60.5 percent; a tier rule by kind would move more time
+  than any component rule (<<option-tiers>>), at the price of moving the only tests of
+  the Front Door's process handoff out of the per-Hop scope.
+* `[V]` *Fallback must be total and fail-closed*: the full suite whenever the change
+  set is not taken from trusted Git facts, touches anything outside package source and
+  documentation, renames or adds a module, or the selection cannot be computed
+  (<<fallback>>).
+* *Recommendation* (not a decision): do not adopt an import-closure selection on its
+  own; if differentiation is wanted, consider change-class rules and kind tiers, first
+  measured in a shadow mode that keeps the full suite, and settle the host-dependent
+  test behaviour first (<<recommendation>>). Eight decisions are the maintainer's
+  (<<decisions>>).
+
+[[authorities]]
+== The binding authorities, as they stand
+
+[cols="2,5",options="header"]
+|===
+|Authority |What it fixes `[V]`
+
+|`scripts/gates.yaml`
+|The single list of deterministic gates (`:1-6`). Its `commission` context is "the
+Commission evidence sequence (the baseline probe and every Hop's task-check)"
+(`:12-13`); only a `kind: gate` may be a Commission gate, no Commission gate may have
+another gate as a prerequisite, and aggregates are deliberately not gates because they
+"would run the long test gate twice per probe and per Hop" (`:25-32`). The `test` gate
+is `make test`, `required` in every context, Commission order 40, `timeout_seconds:
+1500` (`:89-97`). "Commissions are hand-authored per Commission"; the manifest projects
+their sequence and is not compared with any Commission (`:43-46`).
+
+|`make test`
+|`$(PYTHON) -m pytest -q`: the whole suite, no selection (`Makefile:11-12`).
+
+|The test harness
+|Required runs: verified offline inputs, two required real tests selected and passed,
+bundle re-verified at the end; partial runs: explicit paths, labelled, never acceptance
+(`tests/conftest.py:21-24`, `:84-141`, `:154-157`;
+`docs/developer_guide/ch01_development.adoc:548-563`).
+
+|The Commission evidence contract
+|A Consumer Request declares an ordered sequence of named evidence commands, each with
+a timeout of at most 1500 s "per command"
+(`src/workflow_coordinator/agent_skill/wfc/references/commission.md:52-58`); the limit
+is `COORDINATOR_HARD_MAX_EVIDENCE_TIMEOUT_SECONDS = 1500` (`model.py:30`), enforced in
+request parsing, the profile grammar and the evidence preparation
+(`frontdoor/request.py:193-195`, `serialization.py:412-415`, `evidence.py:223-227`).
+The program decides which phases are gated; each gated phase gets the complete list
+(`commissioning.py:487-491`, `:568-569`); the engine takes a phase's evidence names from
+the compiled profile (`operator.py:2498-2512`).
+
+|Which phases are gated
+|`simple@v1`: `implement` (`commissioning.py:235`). `robust@v1`: the two review phases,
+not `implement` and `correct` (`:153-156`). `robust@v2`: all four phases (`:178-211`).
+The baseline probe runs the sequence once before the first Hop
+(link:03-level0-shell-frontdoor-and-lifecycle.adoc#dynamic-a[document 03, dynamic view (a)]).
+
+|`tests/architecture/test_gate_coverage.py`
+|Pins the projected Commission flags byte for byte, including `--evidence-timeout 1500`
+for `test`, and shows that a changed timeout, order or argument fails (`:50-65`,
+`:240-284`); compares the manifest with the `Makefile`, the hosted workflow and the
+documents (link:07-test-architecture-and-component-map.adoc#guards-table[document 07]).
+
+|FTR section 11, the maintainer's constraints
+|No blanket increase of the evidence timeout, no weakening of any gate; not decided: a
+split of the suite, a change of what `make test` runs, a change of the 1500 s cap, any
+parallelisation
+(link:../../../backlog/FTR-WFC-ARCHITECTURE-RECONCILIATION-AND-CONSOLIDATION.adoc[FTR],
+section 11).
+|===
+
+Consequences that follow from the table:
+
+* `[V]` *The cap binds Commission evidence only.* `make release-preflight` runs
+  `make test` without a Coordinator cap, and the hosted job has GitHub's default of
+  360 minutes (`scripts/gates.yaml:35-40`). `[M-op]` At 1,373 s, the suite leaves about
+  127 s, 8.5 percent, below the cap when it runs alone; the FTR records that two suites
+  at once exceeded it. `[H]` A growing full suite would stop fitting the Commission
+  evidence long before it stops fitting integration and release.
+* `[M-op]`/`[V]` *Cost per Commission*: one suite for the baseline probe plus one per
+  gated Hop -- for `robust@v1` the review Hops, for `robust@v2` every Hop.
+* `[V]` *A precedent of differentiation by change class exists at Commission level.*
+  This package's own Commission, documentation-only by scope and compiled from
+  `robust@v2`, declares `lint`, `format-check` and `docs-render` as its evidence and no
+  `test` (`.wfc/governance/wfc-ar1d-002/request.yaml:12-27`, `:41-43`; a Commission
+  file committed after `a4743749`), while the manifest makes `test` `required` for every
+  Commission (`scripts/gates.yaml:97`); it also gives `docs-render` 1500 s where the
+  manifest projects 900 s (`scripts/gates.yaml:107`). `[H]` A maintainer judgement for
+  documentation-only work; it is not recorded in the manifest.
+
+[[conditions]]
+== Conditions under which a smaller scope could be sound
+
+A smaller per-Hop scope is sound only if the tests it leaves out could not have
+failed for the change. From document 07, that requires all of the following.
+
+[[conditions-scope]]
+=== 1. The change set is determined by the Coordinator from trusted facts
+
+* `[V]` The changed paths of a Hop are a Git fact the Coordinator observes after the
+  Hop and commits itself (link:06-git-observation-trusted-mutation-and-sidecars.adoc#c-git-facts[document 06]);
+  the agent's CommitIntent is "neither proof that a commit occurred nor an expansion
+  of authority" (link:06-git-observation-trusted-mutation-and-sidecars.adoc#bundled[document 06]),
+  and the comparison against its `claimed_commits` is read by no module
+  (link:06-git-observation-trusted-mutation-and-sidecars.adoc#latent[document 06, latent items]).
+  A sound selection takes the change set from the base and head commits, never from
+  the agent.
+* Renames, deletions, new files and mode changes must be in the change set.
+
+[[conditions-impact]]
+=== 2. The impact of the change on the tests is over-approximated, never guessed
+
+`[M]` Document 07 measured the couplings any impact rule has to cover:
+
+* in-process imports, *including* function-body imports: without them `wfc hold` has no
+  test (link:07-test-architecture-and-component-map.adoc#kind-example[07]);
+* code launched as a process: the fake engine, the real dispatcher, driver scripts
+  written by 8 test files, `python -m` targets named in strings (17 files with embedded
+  imports);
+* test-side code: `tests/support.py` (52 users), 22 test modules imported by 27 others,
+  the fixtures, `tests/conftest.py` (every test);
+* non-import couplings: sixteen source-reading rules in `tests/unit/` and the
+  architecture guards that scan the *whole* package -- a new `WFC_*` name or a
+  declaration key in *any* module fails a scan that the module's importers never see
+  (link:07-test-architecture-and-component-map.adoc#guards-elsewhere[07]);
+* data: package resources and the agent skill, `scripts/`, `examples/`, `governance/`,
+  test fixtures, documents read by documentation guards;
+* the build: the two `PB` architecture tests install the wheel built from `HEAD`.
+
+[[conditions-isolation]]
+=== 3. The changed component is isolated in fact, not by file name
+
+`[M]`/`[M-op]` from document 07's coverage table and map:
+
+[cols="3,2,4",options="header"]
+|===
+|Change confined to |Files that can be affected |Reading
+
+|`serialization` and the modules it loads, `persistence`, an adapter, a sidecar, the bridge
+|87 to 149 files, 912.9 s to 1,232.3 s `[M-op]` (import-time and function-body edges)
+|Not isolated: the import graph connects them to most tests.
+
+|A Front Door module (`frontdoor/*`)
+|45 to 72 files, 924.8 s to 1,035.0 s (with function-body edges)
+|Not isolated: `frontdoor.cli` imports every subcommand.
+
+|`codex_adapter_smoke`, `proof_harness`
+|1 and 2 files, under 3 s
+|Isolated by imports; still scanned by package-wide guards.
+
+|A `scripts/` tool
+|the files that name it (25 files name some script; 16 reach no package module)
+|Isolated by path, except where a tool runs the package (release rehearsals).
+
+|Documentation only
+|the documentation guards and tests that read documents
+|Isolated from code; `docs-render` is the document gate.
+|===
+
+[[conditions-environment]]
+=== 4. The smaller run is comparable to the full run
+
+* `[M]` 31 files can skip depending on the host (bubblewrap, toolchains, root, scratch
+  location, opt-ins); `[H]` a smaller run on another host, or without `TMPDIR`, covers a
+  different set (link:07-test-architecture-and-component-map.adoc#environment[07]). The
+  reduced and the full runs must run in the same environment, with the same inputs.
+* `[H]` 14 files write `os.environ` directly: a subset changes the order and
+  neighbourhood of tests and could expose or hide an order dependence.
+
+[[conditions-harness]]
+=== 5. The harness accepts it, and the governance invariant allows it
+
+* `[V]` Today a subset is a partial run and is "never required-suite acceptance"
+  (<<authorities>>); a smaller per-Hop scope needs a decision on what such a run
+  counts as.
+* `[V]` Within one Commission, every gated phase gets the same evidence
+  (`commissioning.py:487-491`); a per-Hop scope needs a decision on that design rule,
+  or must be realized as separate Commissions.
+
+[[options]]
+== Options
+
+Each option is described with its preconditions, its failure modes, what it would
+need to be sound and what evidence would show it unsound. Savings are `[M-op]`
+estimates from one measurement; where they depend on exact seconds, they are marked.
+
+[[option-status-quo]]
+=== O0 -- The status quo, for reference
+
+The full suite at the baseline probe and on every gated Hop; the same full suite at
+integration (`pre_push`, hosted `pipeline`) and release. `[M-op]` 1,373 s per run.
+Sound by construction; the cost scales with the gated Hops; the 1500 s cap leaves
+little headroom.
+
+[[option-change-class]]
+=== O1 -- Change-class rules
+
+*What.* Classify a change by the kind of path it touches, not by component:
+documentation only; `scripts/` tool only; package code; tests, harness or
+configuration. Only package code and harness changes run the full suite per gated Hop;
+documentation-only changes run the document gates; a change confined to one
+`scripts/` tool runs the tests that name that tool plus the always-run set (<<always>>).
+
+*Preconditions.* <<conditions-scope>>; a complete, reviewed list of path classes;
+the always-run set; the fallback of <<fallback>>.
+
+*Failure modes.* A documentation file that a test reads (the documentation guards, the
+agent-skill tests) or that a gate restates (`test_gate_coverage.py` compares several
+documents with the manifest, document 07) is classified as "documentation only" and its
+tests are skipped. A script that runs the package (the release rehearsals) is treated as
+isolated.
+
+*Sound if.* The class of "documentation only" excludes every document a test reads
+(a measurable list: the paths named in test files); "script only" includes the tests
+that name the script and those that run it.
+
+*Unsound if.* A failure appears at integration for a change the class rule had exempted.
+
+*Relation to the authorities.* At Commission level it is what this package's own
+Commission already does for documentation (<<authorities>>); as a per-Hop rule it
+needs a decision on design decision (b) of `commissioning.py:487-491`.
+
+*Effect.* `[M-op]` For documentation and script changes the whole `make test`
+(1,373 s) is replaced by seconds to minutes; for package code, none.
+
+[[option-closure]]
+=== O2 -- Selection by the static closure
+
+*What.* For a change confined to package modules, run the test files whose static reach
+(top+local, helpers, fixture scripts, embedded imports; document 07's script) includes
+a changed module, plus the always-run set.
+
+*Preconditions.* <<conditions-scope>> and <<conditions-impact>>; the selection tool
+under the same review as a gate; the fallback.
+
+*Failure modes.* `[M]` Non-import couplings (package-wide scans, data, the built wheel)
+are invisible to the closure; a module replaced by `monkeypatch` under an old alias
+after a move is "reached" but not exercised (link:07-test-architecture-and-component-map.adoc#restructuring[07]).
+
+*Sound if.* The always-run set contains every test that reads package source or data
+as text, every architecture test and the required real tests; the closure includes
+function-body imports.
+
+*Unsound if.* A shadow comparison (<<option-shadow>>) finds a full-suite failure in an
+unselected file for a change the rule covered.
+
+*Effect.* `[M]`/`[M-op]` Small: for 39 of the 41 components the selected files take
+924.8 s to 1,232.3 s, 68 to 91 percent of the time; the gain is concentrated in the two
+`python -m` targets and in changes outside the package, which O1 handles more simply.
+
+[[option-closure-narrow]]
+=== O2a -- Narrower closures (import-time edges, or direct imports): not sound
+
+`[V]` Both are measurably unsound. The import-time closure of the setup commands is
+12 files (73.7 s) against 49 files with function-body edges; `frontdoor/hold.py` is
+imported by no test file at all and is tested only through `cli_main`
+(link:07-test-architecture-and-component-map.adoc#kind-example[07]). They are listed
+because they are the obvious shortcut, not as candidates.
+
+[[option-tiers]]
+=== O3 -- Tiers by kind of test
+
+*What.* Two tiers decided mechanically by what a test drives (document 07's tags):
+a *per-Hop tier* -- the in-process engine tests and all other files that start neither
+engine process (25 + 140 files, 165.3 s + 371.0 s = 536.3 s `[M-op]`) -- and an
+*integration tier* -- the 21 files that start the fake engine
+or the real dispatcher as a process (821.7 s), run at least once per Commission before
+acceptance and always at integration and release.
+
+*Preconditions.* Tags computed by a reviewed tool, not by hand; new test files fall
+into the integration tier until classified; a rule for which Hop runs the integration
+tier (for example the last gated Hop before an `accept` route).
+
+*Failure modes.* `[V]` The integration tier holds the only tests of the Front Door's
+process handoff to the real engine (`E2E`) and the only tests of the recovery classes
+on a whole lifecycle (`LCF`) (link:07-test-architecture-and-component-map.adoc#kinds[07]);
+a regression there would surface one or more Hops later, or at integration. `[H]` A
+review Hop could accept a candidate whose integration tier has not yet run.
+
+*Sound if.* The integration tier runs before any acceptance that leaves the Commission,
+and a failure there routes back like any evidence failure.
+
+*Unsound if.* An integration-tier failure is observed after an accepted Hop whose
+per-Hop tier passed, and the program offers no route back.
+
+*Relation to the authorities.* Needs a second test gate, or a parameter of `make test`,
+in `scripts/gates.yaml`, which `test_gate_coverage.py` pins; needs a decision on design
+decision (b), since phases would receive different lists. *Not proposed as decided.*
+
+*Effect.* `[M-op]` About 822 s less per gated Hop that runs only the per-Hop tier; the
+exact figure depends on the single measurement.
+
+[[option-component-tiers]]
+=== O4 -- O2 and O3 combined
+
+Within the per-Hop tier, select by closure; the integration tier unchanged. `[M]` The
+gain over O3 is small for the same reason as O2's, and the failure modes add up. Listed
+for completeness.
+
+[[option-shadow]]
+=== O5 -- Shadow measurement before any rule
+
+*What.* Compute, for each gated Hop, the selection that O1 to O4 would have made, record
+it beside the Hop's evidence, and keep running the full suite. Over a series of
+Commissions, compare: every full-suite failure in a file the rule would not have
+selected is a counter-example.
+
+*Preconditions.* A selection tool (a script; a separate, authorized Work Item); no
+change of any gate.
+
+*Failure modes.* None for qualification, since the full suite still decides; the
+evidence collected is only as good as the number of failing Hops observed.
+
+*What it shows.* A measured miss count, and the time each rule would have saved, on real
+changes rather than on this package's static reading.
+
+[[always]]
+=== The always-run set any reduced scope would need
+
+`[M]`/`[V]` From document 07: all twelve files of `tests/architecture/`; the sixteen
+source-reading rules of `tests/unit/`
+(link:07-test-architecture-and-component-map.adoc#guards-elsewhere[07]); the two
+required real tests of `tests/conftest.py:21-24`; and the tests of whatever data the
+change touches. `[M-op]` The architecture directory takes 23.3 s.
+
+[[options-table]]
+=== The options against the authorities
+
+[cols="2,2,2,2,2",options="header"]
+|===
+|Option |`scripts/gates.yaml` |`make test` |Commission evidence contract |1500 s cap
+
+|O0 |unchanged |unchanged |unchanged |headroom about 8.5 % `[M-op]`
+|O1, per Commission |unchanged if declared per Commission; a manifest entry for the classes would need a decision |unchanged |unchanged (a Commission's own choice) |more headroom for the exempted classes
+|O1, per Hop |decision |unchanged |decision on design decision (b) |as above
+|O2, O4 |decision (a selecting gate) |decision (a selection) |decision |little gain
+|O3 |decision (a second test gate) |decision |decision on design decision (b) |about 822 s headroom gain per per-Hop run `[M-op]`
+|O5 |unchanged |unchanged |unchanged |unchanged
+|===
+
+[[fallback]]
+== Fallback to the full suite
+
+Whatever rule is chosen, the full suite runs -- fail-closed -- whenever any of these
+holds:
+
+. the change set is not computed by the Coordinator from the base and head commits
+  (<<conditions-scope>>), or that computation fails;
+. the change touches anything outside the classes the rule admits: in particular
+  `tests/` (including `tests/conftest.py`, `tests/support.py` and fixtures),
+  `pyproject.toml`, `Makefile`, `scripts/gates.yaml`, `scripts/wfc_test_inputs.py`,
+  `src/workflow_coordinator/resources/`, `src/workflow_coordinator/agent_skill/`,
+  `examples/` or `governance/`;
+. a package module is added, removed, renamed or moved (document 07 shows that the
+  guards' reach changes silently with layout,
+  link:07-test-architecture-and-component-map.adoc#restructuring[07]);
+. the selection tool, its inputs or the test set differ from what was reviewed (for
+  example a new test file not yet classified);
+. the environment differs from the one the rule was validated in -- no bubblewrap,
+  another scratch location, missing toolchains (<<conditions-environment>>);
+. the Hop is the last gated Hop before an accepting route, if the maintainer so
+  decides (<<decisions>>);
+. at integration into `main` and at release: always, as now (`pre_push`, `pipeline`).
+
+`[V]` The harness already fails closed on its own inputs (`tests/conftest.py:101-112`)
+and on missing required real tests (`:129-135`); a selection rule would add a second
+fail-closed layer above it, not replace it.
+
+[[recommendation]]
+== Recommendation (not a decision)
+
+. *Do not adopt a selection by import closure on its own.* `[M]` The measured closure
+  is nearly total for package code, so the gain is small, and the non-import couplings
+  make it unsound without an always-run set that removes most of the remaining gain.
+. *If per-Hop differentiation is wanted, weigh change-class rules (O1) and kind tiers
+  (O3).* They follow where the time and the isolation actually are: in the kind of
+  test, and in changes outside the package code. Both need a decision on the manifest
+  and on design decision (b); O3 also on where the integration tier must run.
+. *Measure first, with nothing at stake (O5).* A shadow selection beside the full
+  suite gives a miss count on real changes; it changes no gate. It needs its own Work
+  Item for the tool.
+. *Settle host-dependent test behaviour first.* The open `SIGINT` record, the
+  bubblewrap skips, the `TMPDIR`-dependent skips and the direct `os.environ` writes
+  (link:07-test-architecture-and-component-map.adoc#environment[07]) make two runs of
+  "the same" scope differ; the FTR's section 9 names an unreliable gate as a
+  dependency of any consolidation.
+. *Keep the consolidation question separate.* `[H]` The flat reach comes from two
+  structural facts -- `serialization` loading effectful modules on import for its
+  grammar, and `frontdoor.cli` loading every subcommand -- and would change if those
+  changed. That is a consolidation question with its own effects; test cost is one
+  input to it, not a reason by itself.
+
+[[decisions]]
+== Open decisions for the maintainer
+
+. *D1* Whether Hops of one Commission may be qualified differently at all, given
+  design decision (b) (`commissioning.py:487-491`), or whether differentiation stays at
+  the level of whole Commissions.
+. *D2* Whether the Commission context of `scripts/gates.yaml` may hold a test gate
+  other than `make test`, or `make test` a parameter -- and therefore whether
+  `test_gate_coverage.py` is to be changed by a later Work Item.
+. *D3* Which change classes exist (documentation only, one `scripts/` tool, package
+  code, harness and configuration), and whether the documentation-only practice of this
+  package's Commission should be recorded in the manifest.
+. *D4* Whether a partial run may ever count as Hop evidence, and under which label;
+  today it never counts as acceptance (`tests/conftest.py:43-49`).
+. *D5* Where the full suite must run at minimum: the baseline probe, the last gated
+  Hop before acceptance, integration, release.
+. *D6* Whether to commission the shadow measurement (O5) and its selection tool.
+. *D7* Whether the host-dependent behaviour of the suite is resolved before any
+  differentiation (the `SIGINT` record, bubblewrap and scratch skips).
+. *D8* Parallelisation stays undecided (FTR section 11); `[H]` the direct `os.environ`
+  writes, the shared scratch and loopback servers of document 07 would be its first
+  risks.
+
+[[discrepancies]]
+== Discrepancies against existing documents
+
+* `scripts/gates.yaml:97` makes `test` `required` in the Commission context, and
+  `:107` gives `docs-render` 900 s; the Commission of this package declares no `test`
+  gate and 1500 s for `docs-render` (`.wfc/governance/wfc-ar1d-002/request.yaml:12-27`).
+  Recorded in <<authorities>>; not corrected here.
+* The discrepancies of link:07-test-architecture-and-component-map.adoc#discrepancies[document 07]
+  apply unchanged.
+
+[[open]]
+== Open hypotheses and evidence gaps
+
+* `[G]` No test, gate or selection was run; every saving is an `[M-op]` estimate from
+  one measurement.
+* `[H]` The miss rate of any rule is unknown until measured (O5).
+* `[H]` Whether a review Hop could accept before an integration tier ran depends on a
+  program rule that does not exist (O3).
+* `[H]` Whether the flat reach would change with the structural facts named in the
+  recommendation; not examined.
