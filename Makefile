@@ -120,9 +120,17 @@ release-preflight:
 # committed Q1 profile, one minimal call per profile model, the absence of a
 # Git clean or process filter and the Codex session prerequisites. It creates
 # nothing and never starts a Run. `WFC=<path to a wfc executable>` also reads
-# that build's identity.
+# that build's identity. `RELEASE_STATUS_TOKEN_FILE=<path>` also checks the
+# ES-7 token file the maintainer named and, read-only, the external G7
+# prerequisites on GitHub (ch04, `credential-preflight`);
+# `RELEASE_STATUS_ACCOUNT=<login>` compares the token with the release order's
+# account and `RELEASE_SETTINGS_CONFIRMED=1` states that the order carries the
+# settings sentence for what cannot be read. Only the path is ever passed.
 release-q1-probe:
-	$(PYTHON) scripts/wfc_release_q1.py probe $(if $(WFC),--wfc $(WFC))
+	$(PYTHON) scripts/wfc_release_q1.py probe $(if $(WFC),--wfc $(WFC)) \
+		$(if $(RELEASE_STATUS_TOKEN_FILE),--token-file $(RELEASE_STATUS_TOKEN_FILE)) \
+		$(if $(RELEASE_STATUS_ACCOUNT),--status-account $(RELEASE_STATUS_ACCOUNT)) \
+		$(if $(RELEASE_SETTINGS_CONFIRMED),--settings-confirmed)
 
 # The read-only release-state inspector: `make release-state VERSION=0.1.0bN`
 # names the state, the next action and its owner, and every halt it can see.

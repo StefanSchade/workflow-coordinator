@@ -47,7 +47,15 @@ Q1 root, never absolute)::
    "closure": {"verification": {"status": "passed"|"retrying"|"exhausted"|"failed"},
                "record_run": {"checkout", "run_id", "integrated_commit"},
                "archive": {"integrated_commit"}, "preserved": true,
-               "cleanup": {"removed": [paths]}, "completion_report_sent": true}}
+               "cleanup": {"removed": [paths]}, "completion_report_sent": true,
+               "credential": {"decision": "revoked"|"continue", "expiry": "YYYY-MM-DD"}}}
+
+The ES-7 decision (closure.credential) is the maintainer's: revoke the statuses
+token, or keep using it until its expiry (``continue`` needs the date). While it
+is missing or unrecognised, S16 names it as an open item and the next action is
+the maintainer's ``decide_credential``; it is never assumed. A token file that
+``wfc_release_closure.py register-credential`` listed in the Q1 manifest and that
+still exists keeps S16 from holding.
 
 Qualification record (JSON; the facts read: ``version``, ``verdict``, ``runs`` with
 ``run_id`` and ``verdict`` per Run key, ``artifacts`` or ``wheel_sha256`` and
@@ -177,6 +185,12 @@ NEXT_ACTIONS = {
          "send the completion report"),
     16: ("none", "none", "nothing: the release is complete"),
 }
+# At S16, while the ledger records no ES-7 decision: the maintainer's open item of the
+# completion report (ch04, `credential-lifecycle`), never assumed either way.
+CREDENTIAL_DECISION_ACTION = (
+    "decide_credential", "Maintainer", "revoke the ES-7 statuses token, or decide to keep "
+    "using it until its expiry; the Operator records the decision in the ledger as "
+    "closure.credential (`revoked`, or `continue` with the expiry)")
 
 # Rows of the recovery table of ch04 (anchor `recovery`), for the halt reports.
 RECOVERY_ROWS = {
@@ -411,6 +425,25 @@ class Inspection:
     @property
     def atomic(self) -> bool:
         return self.order.get("push_mode") == "atomic"
+
+    def credential_decision(self) -> tuple[bool, str]:
+        """``(recorded, text)``: the maintainer's ES-7 decision as the ledger records it
+        (closure.credential); a missing or unrecognised entry is reported, never guessed."""
+        entry = (self.ledger_data().get("closure") or {}).get("credential")
+        if entry is None:
+            return False, ("open item (maintainer): the ES-7 decision -- revoke the statuses "
+                           "token, or keep using it until its expiry -- is not recorded in the "
+                           "ledger (closure.credential)")
+        decision = entry.get("decision") if isinstance(entry, dict) else None
+        expiry = entry.get("expiry") if isinstance(entry, dict) else None
+        dated = isinstance(expiry, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", expiry)
+        if decision == "revoked":
+            return True, "the ES-7 statuses token is recorded as revoked"
+        if decision == "continue" and dated:
+            return True, f"the ES-7 statuses token is recorded as kept in use until {expiry}"
+        return False, ("open item (maintainer): the ledger's closure.credential is not a "
+                       "decision this inspector reads (`revoked`, or `continue` with an expiry "
+                       "YYYY-MM-DD); it is not guessed")
 
     @property
     def record(self):
@@ -1364,12 +1397,23 @@ class Evaluator:
                         left.append(str(resource["path"]))
             if left:
                 missing.append("resources still present: " + ", ".join(left))
+        if x.manifest.ok:
+            left = [Path(str(e.get("token_file"))).name for e in manifest.get("credentials") or []
+                    if isinstance(e, dict) and isinstance(e.get("token_file"), str)
+                    and os.path.lexists(e["token_file"])]
+            if left:
+                missing.append("the registered ES-7 token file is still present: "
+                               + ", ".join(left))
         if closure.get("completion_report_sent") is not True:
             missing.append("the completion report is not recorded as sent")
         if missing:
             return Check(False, missing=missing, kind="recorded")
-        return Check(True, ["archives integrated; evidence preserved; manifest resources "
-                            "removed; completion report sent"], kind="recorded")
+        decided, text = x.credential_decision()
+        evidence = ["archives integrated; evidence preserved; manifest resources removed; "
+                    "completion report sent"]
+        if decided:
+            return Check(True, [*evidence, text], kind="recorded")
+        return Check(True, evidence, kind="recorded", progress=text)
 
 
 def _repository_root(path: Path) -> Path:
@@ -1571,6 +1615,8 @@ def assess(config: Config, reader, run: Callable = F.default_run) -> Assessment:
         next_action = {"action": "restore_readability", "owner": "Operator",
                        "description": "evidence is unreadable; restore the source named under "
                                       "`unreadable` (never guess); nothing is spent meanwhile"}
+    elif chain == STATE_INDEX["S16"] and not inspection.credential_decision()[0]:
+        next_action = dict(zip(("action", "owner", "description"), CREDENTIAL_DECISION_ACTION))
     return Assessment(config.version, chain, checks, halts, next_action, forbidden, unreadable_,
                       notes, base["spent"], base["intact"], base["held"],
                       list(inspection.reader.backoffs), inspection)

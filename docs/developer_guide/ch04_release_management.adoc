@@ -8,7 +8,9 @@ backlog record may propose a change, but what a release must be true of is
 stated here. `scripts/wfc_release_check.py`, `scripts/wfc_dist_audit.py`,
 `scripts/wfc_release_prepare.py`, `scripts/wfc_release_q1.py`,
 `scripts/wfc_release_gate.py`, `scripts/wfc_release_facts.py`,
-`scripts/wfc_release_state.py` and `scripts/wfc_release_closure.py`, with the
+`scripts/wfc_release_state.py`, `scripts/wfc_release_closure.py` and
+`scripts/wfc_release_credential.py` (the ES-7 token file and prerequisite
+checks, 2026-12-30, <<status-credential>>), with the
 `release-check`, `dist-audit`, `release-prepare`, `release-preflight`,
 `release-q1-probe` and `release-state` Make targets, exist and implement this
 contract (package E2 and the release-process simplification of 2026-12-16,
@@ -436,8 +438,13 @@ description `w=<wheel SHA-256> s=<sdist SHA-256>`, target URL the TestPyPI
 page of the version; a `pending` status with the same context goes up when Q1
 starts. A verdict that is not `passed` posts nothing and halts; only after the
 maintainer abandons the version does the Operator post `failure`, which is
-final for that commit. The token is the fine-grained one of ES-7, read from
-the environment, never printed, and it can write nothing but commit statuses.
+final for that commit. The token is the fine-grained one of ES-7, which can
+write nothing but commit statuses. `post-status --token-file <path>` reads it
+from the owner-only token file the maintainer handed over and refuses an unsafe
+file by name; `--token-env NAME` (default `WFC_RELEASE_STATUS_TOKEN`) still
+reads it from the environment instead. Either way the token goes to the GitHub
+API only, is never printed and is masked in every error text
+(<<status-credential>>).
 
 *CI side.* `qualification-gate` applies this table to the statuses of the
 tagged commit; the account it accepts comes from the repository variable of
@@ -491,7 +498,12 @@ maintainer decision, not an Operator choice.
 
 The pipeline depends on settings outside this repository. The maintainer
 makes them through a separate chat agent, never through the Operator; no file
-in this repository creates, checks or simulates them. They were set up for
+in this repository creates, changes or simulates them. What can be read of them
+before the tag is read, read-only: the `pypi` reviewer rule by `make
+release-state` (ES-2), and since 2026-12-30 the ES-7 token, the repository
+variable and the `pypi` rule by the Q1 probe when it is given the token file
+(<<credential-preflight>>); what cannot be read stays a documented limit there.
+They were set up for
 `0.1.0b1` as the external set-up package ES-1 to ES-6 of
 link:../cold_storage/backlog/pre-0.1.0b1/release-engineering/postbeta_plan_p3_release_engineering.adoc#ext[the
 P3 release-engineering plan], which keeps their original wording as archived
@@ -511,7 +523,8 @@ provenance; the part every release still depends on is carried here
   (<<decided-maintainer-points>>). Before the tag the Operator *reads* the
   rule: `make release-state VERSION=<v>` reports whether the `pypi`
   environment names a required reviewer, or reports it as unreadable -- and
-  never guesses (reading it may need the optional GitHub read token). If it is
+  never guesses (reading it may need the optional GitHub read token); the Q1
+  probe with the token file reads the same rule (<<credential-preflight>>). If it is
   unreadable, the release order's sentence that the external settings are
   unchanged since the last release carries it, and only if neither is
   available does the maintainer confirm it in Settings -> Environments. `publish-pypi` pausing confirms it only during a
@@ -530,19 +543,273 @@ provenance; the part every release still depends on is carried here
 * *Qualification status credential and variable (ES-7).* The binding of
   <<qualification-binding>> needs two things the maintainer provides and only
   the maintainer can: a fine-grained token restricted to this repository with
-  *Commit statuses: read and write* and nothing else, with an expiry, held
-  outside this repository and outside CI, which the Operator reads from an
-  environment variable and never prints; and the repository variable
+  *Commit statuses: read and write* and nothing else, with a bounded expiry,
+  held outside this repository and outside CI and handed to the Operator as an
+  owner-only token file whose path only is named; and the repository variable
   `WFC_RELEASE_STATUS_ACCOUNT`, naming the account whose qualification
   statuses `qualification-gate` accepts. Neither is created, renewed or
-  checked by any file here. An unset variable, an expired token or a status
-  written by another account fails the gate closed, so a release cannot
-  publish past a missing or stale credential; the renewal date belongs in the
-  completion report of each release (<<release-runbook>>). The maintainer
-  stated on 2026-12-17 that the token is provided before real operation;
-  nothing in this repository can observe whether it already is. Until both
-  exist, `qualification-gate` refuses every tag run before the `pypi` review
-  is requested -- the intended fail-closed default, not a defect.
+  changed by any file here; how they are created, provided, checked before the
+  tag, used, cleaned up and revoked is the lifecycle of <<status-credential>>.
+  An unset variable, an expired token or a status written by another account
+  fails the gate closed, so a release cannot publish past a missing or stale
+  credential; the expiry and the maintainer's revoke-or-continue decision
+  belong in the completion report of each release (<<credential-closure>>).
+  Until both exist, `qualification-gate` refuses every tag run before the
+  `pypi` review is requested -- the intended fail-closed default, not a
+  defect; in `0.1.0b5` it did exactly that, after the tag
+  (link:../cold_storage/project_history/0.1.0b5/31-the-release-of-0-1-0b5.adoc#ch31-gate[release
+  chapter 31]), which is why the probe now reads them before it.
+
+[[status-credential]]
+=== The ES-7 credential lifecycle
+
+The maintainer's order of 2026-12-30 asked, from the `0.1.0b5` release
+(link:../cold_storage/project_history/0.1.0b5/31-the-release-of-0-1-0b5.adoc#ch31-gate[release
+chapter 31]; link:../backlog/BUG-WFC-RELEASE-PREFLIGHT-EXTERNAL-G7-PREREQUISITES.adoc[BUG-WFC-RELEASE-PREFLIGHT-EXTERNAL-G7-PREREQUISITES],
+link:../backlog/FTR-WFC-RELEASE-PROCESS-FIRST-RUN-FINDINGS.adoc#es7[FTR-WFC-RELEASE-PROCESS-FIRST-RUN-FINDINGS (a)]),
+for a repeatable and safe handling of the ES-7 statuses credential, with no
+additional secret-management infrastructure: no vault, no keyring daemon, no
+service and no dependency. In that run the gate failed with `account_unset`
+after the tag, the first `pending` post was refused with HTTP 403 because the
+token did not select the repository, the Operator loaded the token into
+`WFC_RELEASE_STATUS_TOKEN` with a shell command reading a temporary file, the
+expiry was unknown to the Operator, and the maintainer removed the temporary
+files without a closure step. The lifecycle below answers each point. It
+changes nothing of G7: the `qualification-gate` job, `release.yml`, the status
+contract and the fail-closed account rule of <<qualification-binding>> are as
+before.
+
+[[credential-lifecycle]]
+[cols="1,1,3,2",options="header"]
+|===
+|Stage |Who |What |Recorded where
+
+|Creation |Maintainer |A fine-grained token for this repository only, *Commit
+statuses: read and write* only, with a bounded expiry (<<credential-create>>);
+the repository variable set to the token owner's login
+(<<credential-variable>>). |The expiry date in the maintainer's own notes; the
+Operator reads it from GitHub in the probe.
+|Provision |Maintainer |The token as an owner-only temporary file outside every
+Git work tree; the Operator is told the path only (<<credential-provision>>).
+|Nothing is committed; the path is named only to the Operator.
+|Check before the tag |Operator |`make release-preflight
+RELEASE_STATUS_TOKEN_FILE=<path>`: the token file and the external G7
+prerequisites, read-only (<<credential-preflight>>). |The preflight result in
+the ledger (`preflight.probe`); the reported expiry.
+|Registration |Operator |`wfc_release_closure.py register-credential --root
+<Q1 root> --token-file <path> --expiry <date>` once the Q1 root exists (after
+`prepare`). |The Q1 manifest (`credentials`: location, device, inode, expiry);
+never the ledger or a record.
+|Use |Operator |`wfc_release_q1.py post-status --token-file <path>` for
+`pending` at the start of Q1 and `success` after the record
+(<<credential-use>>). |The outcome in the ledger, never the token.
+|Local cleanup |Operator |`wfc_release_closure.py cleanup --execute` removes
+the registered file, and only it (<<credential-closure>>). |The cleanup
+report's `credential` section.
+|Revoke or continue |Maintainer |Revoke the token in GitHub, or decide to keep
+using it until its expiry. |The completion report names it as the open item;
+the Operator records the decision in the ledger as `closure.credential`;
+`make release-state` reports it while it is missing.
+|===
+
+[[credential-create]]
+*Creation (maintainer).* In GitHub, signed in as the account that will own the
+token -- the *designated account*:
+
+. Open *Settings -> Developer settings -> Personal access tokens -> Fine-grained
+  tokens -> Generate new token*.
+. *Token name:* for example `wfc-release-status`; *description:* "posts
+  `wfc/release-qualification` for workflow-coordinator releases".
+. *Resource owner:* the owner of this repository.
+. *Expiration:* a custom date. Recommended: 30 days, covering one release with
+  slack; never more than 90 days, and never *No expiration*. Note the date: the
+  completion report names it (<<credential-closure>>), and the probe refuses a
+  token that expires within three days (`credential_expiring`).
+. *Repository access:* *Only select repositories*, and select exactly this
+  repository. This is the setting whose omission caused the HTTP 403 of
+  `0.1.0b5`: a fine-grained token always reads every public repository, so a
+  read succeeds even when the repository is not selected, and only the write
+  fails (<<credential-preflight>>).
+. *Permissions -> Repository permissions:* *Commit statuses: Read and write*.
+  Nothing else; *Metadata: Read-only* is added by GitHub itself and cannot be
+  removed. No account permission.
+. *Generate token*, and write the value straight into the token file of
+  <<credential-provision>> -- never into a chat, a file inside a repository, a
+  shell history or a ticket.
+
+[[credential-variable]]
+*The repository variable (maintainer).* In this repository, *Settings ->
+Secrets and variables -> Actions -> Variables -> New repository variable*:
+name `WFC_RELEASE_STATUS_ACCOUNT`, value the GitHub login of the account that
+owns the token, written exactly as GitHub shows it (letter case included,
+without `@`, no spaces). It is a *variable*, not a secret: the login is not
+confidential, and `release.yml` reads it as `vars.WFC_RELEASE_STATUS_ACCOUNT`.
+The gate accepts a status only when its creator is exactly this login, so the
+variable must name the token's owner; an unset or malformed value fails the gate
+closed with `account_unset`, and another login fails it as a foreign writer
+(<<qualification-binding>>). The variable stays set between releases; it changes
+only when the designated account does. The release order names the same login
+for `post-status --status-account` and the probe's
+`RELEASE_STATUS_ACCOUNT=`.
+
+[[credential-provision]]
+*Provision as a temporary file (maintainer).* The maintainer writes the token
+into a new file and names only its path to the Operator:
+
+* *Location:* outside every Git work tree and outside this repository -- no
+  directory at or above the file may hold a `.git` entry -- and outside every
+  directory given to a Run (the Q1 root, its consumers and checkouts, the
+  Evidence repositories). Recommended: the per-user runtime directory, for
+  example `$XDG_RUNTIME_DIR/wfc-release/es7-token` (on most Linux systems a
+  memory file system that only its user may enter and that is emptied at
+  logout).
+* *Permissions:* owned by the Operator's own user, mode `0600` (or `0400`);
+  not readable or writable by group or others; one name only (no second hard
+  link); a regular file, not a symbolic link.
+* *Content:* the token alone, optionally followed by a newline. Nothing else:
+  no `export`, no variable name, no comment.
+* *Handover:* the maintainer tells the Operator the *path only* -- never the
+  value, never a screenshot. The Operator never opens, prints, copies or
+  `source`s the file and never puts the token into a shell command; the tools
+  read it themselves.
+
+For example, with the token in the clipboard and no shell history involved:
+`install -d -m 700 "$XDG_RUNTIME_DIR/wfc-release"`, then `(umask 077; cat >
+"$XDG_RUNTIME_DIR/wfc-release/es7-token")`, paste, Ctrl-D.
+
+[[credential-use]]
+*Use (Operator), and no handover.* Only two Operator-side commands read the
+token file: `scripts/wfc_release_q1.py probe --token-file` before the tag and
+`post-status --token-file` during Q1. Each checks the file first and refuses,
+by name and without reading further, a missing file (`token_file_missing`), a
+symbolic link (`token_file_symlink`), anything that is not a regular file
+(`token_file_not_regular`), a file of another user
+(`token_file_foreign_owner`), a mode open to group or others
+(`token_file_permissions`), a second hard link (`token_file_hard_linked`), a
+file inside a Git work tree (`token_file_in_work_tree`), a file replaced while
+it was checked (`token_file_changed`), an empty file (`token_file_empty`) and
+content beyond one token and whitespace (`token_file_malformed`); the content
+is never echoed, and an unexpected read error is `token_file_unreadable`. The
+token is then sent to the GitHub API alone, never printed, and masked as `***`
+in every error text, including an error message GitHub sends back. It never
+appears in an argument (only the path does), the ledger, the Q1 manifest (which
+lists the path, device and inode), the qualification record or any log; a test
+with a recognisable fake token proves it
+(`tests/unit/test_release_credential.py`).
+
+The credential is never handed to a Worker or a Reviewer: it is never part of
+a Commission, a task, a Consumer Request, the environment of a Hop or archived
+evidence. Mechanically, every subprocess `wfc_release_q1.py` starts -- the
+provider CLIs of the probe, `wfc` and `wfc run` with its Hops -- gets an
+environment without `WFC_RELEASE_STATUS_TOKEN` and
+`WFC_RELEASE_GITHUB_READ_TOKEN`, and a test pins that only `post-status` and the
+probe read the token file. `--token-env` stays available for an Operator who
+already holds the token in the environment; the token file is the documented
+way. *Limit:* the file's mode protects it against other users, not against
+processes of the same user; keeping it outside every directory given to a Run,
+for the release only, and revoking or expiring it afterwards bound that.
+
+[[credential-preflight]]
+*Check before the tag (Operator).* `make release-preflight
+RELEASE_STATUS_TOKEN_FILE=<path> RELEASE_STATUS_ACCOUNT=<login>` passes the
+path to the last preflight line, `make release-q1-probe`, which then also runs
+these read-only checks (`GET` only, through the fetcher of
+`scripts/wfc_release_facts.py`) and prints each as `ok`, `REFUSED` or `UNREAD`:
+
+[cols="2,2,3",options="header"]
+|===
+|Item |Read with |Refused (code) when
+
+|The token file |-- |Any refusal of <<credential-use>>; nothing is read from
+GitHub then.
+|The token is valid, and whose it is (`GET /user`) |The statuses token |GitHub
+answers 401 (`credential_invalid`); it belongs to another login than
+`RELEASE_STATUS_ACCOUNT=` (`credential_login_mismatch`).
+|The token's expiry, from GitHub's `github-authentication-token-expiration`
+response header |The statuses token |It is fewer than three days away
+(`credential_expiring`); a missing or unrecognised header is `UNREAD`.
+|It reaches this repository: a read of the commit statuses of `main` |The
+statuses token |GitHub answers 401, 403 or 404
+(`credential_repository_unreachable`).
+|`WFC_RELEASE_STATUS_ACCOUNT` is set and equals the token's login |The optional
+read token |It is unset (`status_account_unset`) or names another login
+(`status_account_mismatch`); without a read token holding *Variables: read* it
+is `UNREAD`. When the token's login was not read (`/user` refused or
+unreachable), the variable is never compared with the order's account in its
+place: it is `UNREAD`, or `status_account_mismatch` if it names another login
+than the order's account.
+|The `pypi` environment has a required-reviewer rule (ES-2, G8) |The optional
+read token |No required reviewer (`environment_reviewer_missing`); unreadable
+is `UNREAD`.
+|===
+
+An `UNREAD` item is never satisfied. Without the read token -- the variable is
+not readable with the statuses token, by design -- the probe refuses on it,
+unless the release order carries the settings sentence and the Operator says
+so with `RELEASE_SETTINGS_CONFIRMED=1`; then the variable, the `pypi` rule and
+an unreported expiry are printed as carried by that sentence, still not as
+satisfied. The sentence never carries a refused item or an unreadable token.
+The optional read token is the existing one of `scripts/wfc_release_facts.py`
+(`WFC_RELEASE_GITHUB_READ_TOKEN`; for these two reads it needs *Variables:
+read* and *Environments: read* on this repository); it is an alternative to the
+sentence, not a requirement. Without `RELEASE_STATUS_TOKEN_FILE=` the probe
+prints that the ES-7 credential and the external G7 prerequisites were *not
+checked* and judges the rest as before.
+
+*Remaining limits.* What this check cannot see before the tag, and who carries
+it:
+
+[cols="3,3",options="header"]
+|===
+|Not seen before the tag |Carried by
+
+|That the token may *write* commit statuses. A fine-grained token reads every
+public repository, so the read above succeeds even when the token does not
+select this repository; no read-only call shows the write permission, and a
+probing write is not made. |The creation steps (<<credential-create>>); the
+first `pending` post at the start of Q1 is where it shows. A refusal there
+costs time, not the version (<<recovery>>).
+|The repository variable and the `pypi` rule, when no read token is given.
+|The release order's settings sentence (`RELEASE_SETTINGS_CONFIRMED=1`).
+|The token's expiry, when GitHub sends no header. |The release order's
+settings sentence and the date the maintainer noted.
+|The Trusted Publisher settings on PyPI and TestPyPI (ES-1). |The settings
+sentence; `publish-testpypi` and `publish-pypi` show them, after the tag.
+|The gate's behaviour at run time, and that GitHub requests the `pypi` review
+only after it (<<qualification-binding>>). |The gate's own tests; the tag run.
+|The `pypi` approval itself (G8). |The maintainer, at approval time.
+|That the token is still valid and unchanged at the tag run and at the post.
+|The three-day expiry margin; `post-status` checks the file again and refuses
+a token GitHub does not accept.
+|===
+
+[[credential-closure]]
+*Local cleanup and the completion report (Operator, then maintainer).* Once
+`prepare` has created the Q1 root, the Operator registers the token file:
+`scripts/wfc_release_closure.py register-credential --root <Q1 root>
+--token-file <path> --expiry <date the probe reported>`. It checks the file's
+properties without reading its content and lists its location, device, inode
+and expiry under `credentials` in the Q1 manifest; a token renewed during the
+release is registered too. `cleanup --execute` (<<release-runbook>>, *Record,
+archive and close*) then removes each registered file only if it is still the
+registered file -- same device and inode -- with the safe properties; a file
+that was replaced, became a link, or lost its owner-only mode is refused and
+left in place (H-19), and nothing else is ever removed: not the directory, not
+a neighbouring file, not a file that was never registered. Its report carries
+a `credential` section -- the state of each token file, the expiry as
+registered (or `unknown`), and the open item -- which is the completion
+report's input for ES-7: the completion report states the expiry and names, as
+an explicit open item for the maintainer, *revoke the token, or keep using it
+until its expiry*. Revocation is the maintainer's act in GitHub (*Settings ->
+Developer settings -> Personal access tokens -> Fine-grained tokens*, the token,
+*Delete*); keeping it is a decision with its date. The Operator records the
+decision in the ledger as `closure.credential` -- `{"decision": "revoked"}` or
+`{"decision": "continue", "expiry": "YYYY-MM-DD"}` -- and until it is there,
+`make release-state` names it as an open item at S16 with the maintainer's
+next action `decide_credential`, never assuming either answer. A token kept in
+use is provided again as a new temporary file for the next release. A file the
+maintainer named but nobody registered is not touched by the tooling: the
+maintainer removes it.
 
 ES-3 to ES-5 were the one-time actions of the `0.1.0b1` release: the first
 hosted run on `main`
@@ -572,8 +839,10 @@ without "maintainer" runs without a further instruction.
 . *Operator.* Prepare the release commit and run the local gates and the Q1
   probe (`make release-preflight`): `lint`, `format-check`, `test`,
   `docs-render`, `doc-catalog-check`, `build`, `dist-audit`, the read-only
-  pre-push check and the Q1 prerequisites of ES-6. A red local gate or a
-  failed probe stops here, before anything is spent.
+  pre-push check and the Q1 prerequisites of ES-6 -- with the token file, also
+  the ES-7 credential and the external G7 prerequisites
+  (<<credential-preflight>>). A red local gate or a failed probe stops here,
+  before anything is spent.
 . *Maintainer (authentication).* Push the release commit to `main`; the
   `check` job (<<release-ci>>) runs -- *G2* required suite green, *G3* both
   artifacts contain exactly the C2 allow-list, *G4* clean-environment install
@@ -651,9 +920,9 @@ only on a deviation from this procedure or at a halt. Its fixed form:
 |Version |`0.1.0bN`; the tag `v0.1.0bN`.
 |Push mode |`atomic` (`git push --atomic origin main v0.1.0bN` after the local gates, one authentication act instead of two) or `two-pushes` (`main` first, so the hosted checks on `main` run before the tag). The actor is the maintainer, whose key is passphrase-protected; the maintainer stated the atomic push as the preferred variant on 2026-12-17, and each order names the mode it uses. With `atomic` a repository-caused `check` failure needs a tag deletion and a re-tag, which <<recovery>> permits before any upload.
 |Q1 profile |"the committed Q1 profile at the release commit" -- the adapters, models and reasoning of `scripts/wfc_release_q1_profile.yaml`. The execution binding is the maintainer's; the tooling never substitutes a model, and a model that does not answer is recorded as unavailable.
-|Qualification status |The authorization to post the qualification commit status with the provisioned credential (ES-7).
-|Closure |"standard closure": the release record by a `robust@v2` WFC documentation Run with independent review, integration into local `main`, archiving, evidence preservation and cleanup of the release's own resources.
-|Settings |"external settings unchanged since the last release", needed only where the Operator cannot read the setting itself (ES-2).
+|Qualification status |The authorization to post the qualification commit status with the provisioned credential (ES-7), and the designated account's login; the maintainer names the token file's path only (<<credential-provision>>).
+|Closure |"standard closure": the release record by a `robust@v2` WFC documentation Run with independent review, integration into local `main`, archiving, evidence preservation and cleanup of the release's own resources, the registered ES-7 token file included (<<credential-closure>>).
+|Settings |"external settings unchanged since the last release", needed only where the Operator cannot read the setting itself (ES-2), and the acknowledgement for the items the probe reports as unreadable: the repository variable, the `pypi` rule and an unreported token expiry (<<credential-preflight>>, given to the probe as `RELEASE_SETTINGS_CONFIRMED=1`). It never carries a refused item.
 |===
 
 *Prepare.* `make release-prepare VERSION=<v>` (R1, `scripts/wfc_release_prepare.py`)
@@ -685,7 +954,14 @@ gates in one command, in this order and stopping at the first failure:
 `lint`, `format-check`, `test`, `docs-render`, `doc-catalog-check`, `build`,
 `dist-audit`, the pre-push check, and last -- because it is the only step that
 calls a provider -- the Q1 probe of ES-6 (`make release-q1-probe`,
-`scripts/wfc_release_q1.py probe`).
+`scripts/wfc_release_q1.py probe`). Given `RELEASE_STATUS_TOKEN_FILE=<path>`
+(and `RELEASE_STATUS_ACCOUNT=<login>`, and `RELEASE_SETTINGS_CONFIRMED=1` where
+the order carries the settings sentence), the same line also checks the ES-7
+token file and reads the external G7 prerequisites (<<credential-preflight>>);
+without it, it prints that they were not checked. The preflight needs a
+scratch directory outside every Git work tree for the suite's real token-file
+tests (`TMPDIR` outside the checkout and outside `/tmp`); with the default
+scratch inside the checkout those tests are skipped with that reason.
 
 *Monitor.* `make release-state VERSION=<v>` (`scripts/wfc_release_state.py`,
 reading through `scripts/wfc_release_facts.py`) names the state the release is
@@ -717,7 +993,9 @@ installed identity with the tagged source, create the two disposable
 consumers), `launch` (Q1-A, then Q1-B, as the one qualification order),
 `verify` (the read-only post-run checks of both Runs) and `record` (the
 qualification record, committed in the release evidence repository), then
-`post-status`. A Run that stops, is not accepted or fails a check is recorded
+`post-status --token-file <path>`; right after `prepare` the Operator registers
+the token file for cleanup (`wfc_release_closure.py register-credential`,
+<<credential-closure>>) and posts `pending`. A Run that stops, is not accepted or fails a check is recorded
 as `failed` or `not_run` and nothing is posted; a missing result is never read
 as a pass.
 
@@ -771,13 +1049,19 @@ set (or two small sets) per step
 lifecycle]). The Q1 Evidence repository and the release evidence repository
 live at persistent paths outside every disposable directory and are never
 cleaned up; `scripts/wfc_release_closure.py cleanup` removes exactly the
-entries of the resource manifest and refuses anything else. Only when
+entries of the resource manifest and the ES-7 token file registered for the
+release (only while it is still that file with its safe properties,
+<<credential-closure>>), and refuses anything else. Only when
 publication, verification, documentation and this closure are done is the
 release reported complete, in one completion report: the published identity,
 the gate summary, the Q1 verdicts, the record and archive commits, the removed
-resources, the documentation commits still awaiting the maintainer's next
-ordinary push, and the expiry date of the ES-7 credential (maintainer
-decisions 8 and 9 of 2026-12-16).
+resources and the removed token file, the documentation commits still awaiting
+the maintainer's next ordinary push, the expiry date of the ES-7 credential as
+the cleanup report names it (or "unknown"), and, as an explicit open item for
+the maintainer, the decision to revoke the token or to keep using it until that
+date (maintainer decisions 8 and 9 of 2026-12-16; the open item since
+2026-12-30, <<credential-closure>>). `make release-state` reports the decision
+as open until the ledger records it.
 
 [[recovery]]
 *Recovery.*
@@ -809,6 +1093,27 @@ status, renew the ES-7 credential, set the repository variable) and re-run the
 failed jobs; the gate then re-evaluates the current statuses. A `failure`
 status is final for the version: it is never overwritten by a `success`, so
 the answer there is the next version.
+|The probe refused an ES-7 item before the tag (a `token_file_*` refusal,
+`credential_*`, `status_account_*`, `environment_reviewer_missing`, or an
+`UNREAD` item without the settings sentence) |Nothing is spent; do not tag.
+The Operator reports the named item; the maintainer corrects the token file,
+the token (<<credential-create>>), the variable (<<credential-variable>>) or
+the environment, or states the settings sentence in the order; then the
+preflight runs again.
+|`post-status` refused because of the credential: an unsafe token file
+(`token_file_*`), no token (`token_missing`), or `status_post_failed` with HTTP
+401, 403 or 404 (expired or revoked, or the repository not selected -- the
+`0.1.0b5` case) |Nothing was posted (halt H-12). The maintainer provides a
+corrected or renewed token as a new token file; the Operator registers it
+(<<credential-closure>>) and posts again. While `qualification-gate` is still
+waiting within its time limit nothing else is needed; after it, the
+`qualification-gate` row applies (post, then re-run the failed jobs). Never
+re-tag.
+|`cleanup` refused the registered token file (`token_file_changed`,
+`token_file_symlink`, `token_file_permissions` or another named refusal)
+|H-19: nothing was removed. The file is left in place and reported; the
+maintainer removes it after checking what it is, and the Operator records the
+cleanup as done only then.
 |`publish-pypi`'s pre-upload checks refused after the approval (a status
 changed after the gate passed, no `approved` review for `pypi`, a different
 file on PyPI) |Nothing was uploaded. The named check says which fact is
@@ -843,8 +1148,11 @@ link:../cold_storage/backlog/pre-0.1.0b1/release-engineering/postbeta_plan_p3_re
 plan's decisions] and
 link:../cold_storage/backlog/pre-0.1.0b1/release-engineering/postbeta_plan_p3_release_engineering.adoc#ext[its external
 actions] for their content -- not restated here. ES-7
-(<<external-setup>>) is the one external item this chapter adds, and it is
-outstanding until the maintainer provides it.
+(<<external-setup>>) is the one external item this chapter adds; it was first
+provided during the `0.1.0b5` release, and since the maintainer's order of
+2026-12-30 it is provided, checked, cleaned up and revoked or kept per release
+under the lifecycle of <<status-credential>>, which changed no gate, no
+workflow and no status contract.
 
 The *maintainer commission of 2026-12-16* (release process simplification and
 operator friction reduction) decided the nine points this chapter now carries:

@@ -1,0 +1,249 @@
+authority_source: 'Maintainer order of 2026-12-30, strand A: release credential lifecycle
+  (ES-7), developed as a regular WFC Commission with independent review and the usual
+  acceptance gates; G7 kept unchanged; no real credential; no push.'
+commission_id: wfc-rcl-001
+durable_artifacts:
+  broad_review:
+  - docs/cold_storage/backlog/0.1.0b5/release-credential/release-credential-broad-review.adoc
+  focused_review:
+  - docs/cold_storage/backlog/0.1.0b5/release-credential/release-credential-focused-review.adoc
+evidence:
+- argv:
+  - make
+  - lint
+  name: lint
+  timeout_seconds: 900
+- argv:
+  - make
+  - format-check
+  name: format-check
+  timeout_seconds: 900
+- argv:
+  - make
+  - test
+  name: test
+  timeout_seconds: 1500
+- argv:
+  - make
+  - docs-render
+  name: docs-render
+  timeout_seconds: 900
+guidance:
+  path: .wfc/governance/repository-policy.md
+  source_commit: e20f8a011fb3cfb3ebce94d7eee83b8b511ae25f
+max_autonomous_hops: 16
+personas:
+  independent_reviewer: 'Security-minded independent reviewer: prove that the token
+    cannot leak through output, argv, logs, manifest, ledger, record or errors; that
+    unsafe files are refused; that unreadable prerequisites are never read as satisfied;
+    that cleanup removes only what it should; that G7 and the workflow are unchanged;
+    apply the blocking threshold.'
+  worker: 'Careful release-tooling engineer: smallest sufficient solution, deterministic
+    and offline-testable, secrets never printed or logged, refusals named, every limit
+    of a check stated in the guide.'
+program:
+  id: robust
+  revision: v2
+schema_version: 1
+scope:
+- scripts/wfc_release_q1.py
+- scripts/wfc_release_state.py
+- scripts/wfc_release_closure.py
+- scripts/wfc_release_facts.py
+- scripts/wfc_release_credential.py
+- Makefile
+- scripts/gates.yaml
+- tests/unit/test_release_credential.py
+- tests/unit/test_release_q1_verify.py
+- tests/unit/test_release_q1_prepare.py
+- tests/unit/test_release_closure.py
+- tests/unit/test_release_state.py
+- tests/unit/test_release_tooling.py
+- tests/integration/test_release_rehearsal.py
+- tests/integration/test_release_q1_rehearsal.py
+- docs/developer_guide/ch04_release_management.adoc
+- docs/backlog/BUG-WFC-RELEASE-PREFLIGHT-EXTERNAL-G7-PREREQUISITES.adoc
+- docs/backlog/FTR-WFC-RELEASE-PROCESS-FIRST-RUN-FINDINGS.adoc
+- docs/cold_storage/backlog/0.1.0b5/release-credential/release-credential-broad-review.adoc
+- docs/cold_storage/backlog/0.1.0b5/release-credential/release-credential-focused-review.adoc
+task:
+  acceptance: '* Requirements 1 to 10 are met or the limit is documented in the developer
+    guide; `--token-file` works for `post-status` (and the probe where applicable)
+    and refuses unsafe files with a named refusal; the token never appears in any
+    output, argv, manifest, ledger or record (tested); the preflight check reports
+    each external prerequisite as satisfied, failed or unreadable and never as satisfied
+    when unreadable; the closure removes only the registered token file and the completion
+    report carries the expiry and the revoke-or-continue item.
+
+    * `make lint`, `make format-check`, `make test` and `make docs-render` pass; the
+    gate-coverage and single-gate-list tests are green; no file outside the scope
+    changed; an independent broad review and a focused review are recorded; the release
+    workflow and gate logic are unchanged.'
+  body: 'Design and implement, from the experience of the `0.1.0b5` release, a repeatable
+    and safe process for the ES-7 credential (the fine-grained GitHub token that lets
+    the Operator post the `wfc/release-qualification` commit status), together with
+    the deterministic tooling and the documentation. Prefer the simplest solution;
+    **no additional secret-management infrastructure** (no vault, no keyring daemon,
+    no new service, no new dependency).
+
+
+    Program: `robust@v2` with independent review and the usual acceptance gates. G7
+    itself (the `qualification-gate` job, `.github/workflows/release.yml`, the status
+    contract, the fail-closed account rule) is **kept unchanged**: this Commission
+    does not touch the workflow, the gate decision logic or the contract''s semantics.
+
+
+    ## What happened (the evidence this work answers; cite `docs/cold_storage/project_history/0.1.0b5/31-the-release-of-0-1-0b5.adoc`
+    and `docs/backlog/BUG-WFC-RELEASE-PREFLIGHT-EXTERNAL-G7-PREREQUISITES.adoc`, `docs/backlog/FTR-WFC-RELEASE-PROCESS-FIRST-RUN-FINDINGS.adoc`)
+
+
+    * The tag run''s `qualification-gate` failed with `account_unset`: the repository
+    variable `WFC_RELEASE_STATUS_ACCOUNT` was unset and no statuses token existed;
+    the preflight and the Q1 probe could not see either.
+
+    * The maintainer then handed the token over as a temporary file with restrictive
+    permissions outside the repository, and the Operator loaded it into the environment
+    variable `WFC_RELEASE_STATUS_TOKEN` by a shell command that read the file; the
+    token was never printed. The first status post failed with HTTP 403 because the
+    token did not cover the repository; this was visible only at the first post.
+
+    * The expiry date of the token was unknown to the Operator, and the closure had
+    no step for the credential: the maintainer removed the temporary files himself.
+
+
+    ## Requirements (the maintainer''s order of 2026-12-30; every item must be met
+    or its limit documented)
+
+
+    1. A concrete, step-by-step instruction for the maintainer to create and configure
+    the fine-grained personal access token in GitHub: repository selection (only this
+    repository), the permission (commit statuses: read and write, nothing else), the
+    expiry date (a bounded lifetime, with a recommendation and how the date is recorded
+    for the completion report).
+
+    2. Documentation of the repository variable `WFC_RELEASE_STATUS_ACCOUNT` and how
+    it is set up (name, value rule, where in the GitHub settings), including that
+    the value must equal the login that owns the token.
+
+    3. A secure local provision of the token by the maintainer as a temporary file:
+    location rules (outside every Git work tree and outside the repository), permissions
+    (owner-only), and what the maintainer tells the Operator (the path only).
+
+    4. A direct token-file interface in the deterministic release tooling (at least
+    `scripts/wfc_release_q1.py post-status`, and the probe where it applies): a `--token-file
+    PATH` option (the existing `--token-env` stays working), so that the Operator
+    never has to read the token content or put it into a shell command. The tool reads
+    the file itself, sends the token only to the GitHub API, never prints it, and
+    masks it in every error text.
+
+    5. Checks of the file before use: it exists, is a regular file (not a symlink),
+    is owned by the current user, is not readable by group or others (mode `0600`
+    or stricter; refuse otherwise with a named refusal), is not inside a Git work
+    tree, is not empty, has no trailing content beyond whitespace; the content is
+    never echoed. Protection against accidental disclosure: no token in `argv`, logs,
+    the ledger, the manifest, the qualification record or error messages; a test that
+    proves it with a recognisable fake token.
+
+    6. No handover of the credential to a Worker or Reviewer: the token is never part
+    of a Commission, task, request, environment passed to a Hop or archived evidence;
+    document this rule and add a test where the code allows one (for example that
+    the release tooling reads the file only in the Operator-side post-status and probe
+    paths).
+
+    7. As meaningful as possible a check of the external G7 prerequisites **before
+    the tag**: a read-only preflight step (named in `make release-preflight`, or as
+    part of `make release-q1-probe`, whichever is the smaller change) that, given
+    the token file and the repository, reports: whether the token is valid and which
+    login it belongs to (`GET /user`), whether it reaches this repository with commit-status
+    access (a read of the commit statuses of the release commit or of `main`), whether
+    the repository variable `WFC_RELEASE_STATUS_ACCOUNT` is readable and equals the
+    token''s login (this needs a permission the statuses token will not have: use
+    the optional read token path the existing tooling already names, or report the
+    item as *unreadable* and require the release order''s explicit acknowledgement
+    sentence), whether the `pypi` environment''s required-reviewer rule is readable
+    (same treatment), and the token''s expiry as GitHub reports it in the response
+    header when present. An unreadable item is never read as satisfied. Document the
+    **remaining limits** of the check explicitly (what cannot be seen before the tag,
+    for example the trusted-publisher settings on the indexes, the gate''s runtime
+    behaviour, the reviewer approval) and which of them the release order''s acknowledgement
+    sentence carries.
+
+    8. A defined credential lifecycle in the developer guide: creation, provision,
+    use, local cleanup, and either the maintainer-side revocation or an explicit maintainer
+    decision to keep using the token (with its expiry), and who records what.
+
+    9. Integration of the credential cleanup into the release closure: `scripts/wfc_release_closure.py`
+    (cleanup and the completion report inputs) must cover the local token file when
+    it was registered or named for the release (remove it only if it is the registered
+    temporary file and still has the safe properties; never remove anything else),
+    and the completion report must state the token''s expiry (when known) and require
+    the revoke-or-continue decision as an explicit open item for the maintainer. Update
+    the release-state inspector so that a missing decision is reported, not guessed.
+
+    10. Suitable tests (unit tests with a fake token and a fake GitHub reader; the
+    existing rehearsal and gate-coverage tests must stay green) and the update of
+    the developer guide `docs/developer_guide/ch04_release_management.adoc`, in particular
+    `qualification-binding`, `external-setup` (ES-7), the preflight description, the
+    closure description and the recovery table where the credential is concerned.
+    Keep the document''s existing labels and anchors; add new anchors where useful.
+
+
+    ## Scope (file-exact)
+
+
+    `scripts/wfc_release_q1.py`, `scripts/wfc_release_state.py`, `scripts/wfc_release_closure.py`,
+    `scripts/wfc_release_facts.py`, `scripts/wfc_release_credential.py` (new, optional:
+    put shared token-file and prerequisite-check code here if it keeps the other files
+    smaller), `Makefile` and `scripts/gates.yaml` (only if a target or gate must change;
+    the single-gate-list and gate-coverage tests must stay green), `tests/unit/test_release_credential.py`
+    (new), `tests/unit/test_release_q1_verify.py`, `tests/unit/test_release_q1_prepare.py`,
+    `tests/unit/test_release_closure.py`, `tests/unit/test_release_state.py`, `tests/unit/test_release_tooling.py`,
+    `tests/integration/test_release_rehearsal.py`, `tests/integration/test_release_q1_rehearsal.py`,
+    `docs/developer_guide/ch04_release_management.adoc`, `docs/backlog/BUG-WFC-RELEASE-PREFLIGHT-EXTERNAL-G7-PREREQUISITES.adoc`
+    and `docs/backlog/FTR-WFC-RELEASE-PROCESS-FIRST-RUN-FINDINGS.adoc` (status update
+    only: what this Commission delivers and what stays open; no other change), and
+    the review artifacts `docs/cold_storage/backlog/0.1.0b5/release-credential/release-credential-broad-review.adoc`
+    and `docs/cold_storage/backlog/0.1.0b5/release-credential/release-credential-focused-review.adoc`.
+    The workflow file `.github/workflows/release.yml`, `scripts/wfc_release_gate.py`,
+    `scripts/wfc_release_check.py` and `scripts/wfc_release_prepare.py` are out of
+    scope.
+
+
+    ## Rules
+
+
+    * No real credential exists in this task, the repository or any Hop. Use only
+    obviously fake tokens in tests (for example a fixed string that tests assert never
+    appears in any output).
+
+    * Tools remain deterministic and offline-testable: network access only through
+    the one injectable fetcher the release tooling already has (`scripts/wfc_release_facts.py`);
+    tests inject fakes.
+
+    * The mode `0600` check and the work-tree check must be tested with real temporary
+    files outside any Git work tree (pytest scratch outside the repository is configured
+    for this suite).
+
+    * Refer to people and accounts by role in documentation; the repository owner
+    login already appearing in the guide stays as it is.
+
+    * Keep the existing behaviour of `--token-env` and every existing refusal code;
+    add new refusal codes with the same naming style.
+
+    * Read first: `docs/developer_guide/ch04_release_management.adoc` (the whole of
+    `qualification-binding`, `external-setup`, the preflight and closure parts, `recovery`),
+    `scripts/wfc_release_q1.py` (the `post-status` code and the probe), `scripts/wfc_release_facts.py`,
+    `scripts/wfc_release_state.py`, `scripts/wfc_release_closure.py` and the existing
+    tests of these tools.'
+  escalation_default: A real uncertainty (for example a GitHub permission that cannot
+    be checked offline) is recorded in the developer guide as a documented limit and
+    in the handoff with a recommendation, and the work continues; stop only if the
+    Work Item cannot be completed inside the scope, and say precisely why. A durable
+    review artifact is always written, also when escalating.
+  title: 'Release credential lifecycle: a repeatable, safe handling of the ES-7 statuses
+    credential'
+  withheld_authority: No change outside the scope; no change of `.github/workflows/release.yml`,
+    of the gate logic or of the contract's semantics; no `.wfc/` configuration change;
+    no Runtime, adapter, launch, plan or archive action; no push, tag, release, publication,
+    integration into main or Runtime promotion; no real credential, ever.
+work_item_id: WI-RELEASE-CREDENTIAL-LIFECYCLE-001

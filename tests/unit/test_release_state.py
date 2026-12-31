@@ -384,6 +384,7 @@ class World:
         closure["preserved"] = True
         closure["cleanup"] = {"removed": removed}
         closure["completion_report_sent"] = True
+        closure["credential"] = {"decision": "continue", "expiry": "2027-01-31"}
         for name in removed:
             shutil.rmtree(self.q1 / name)
 
@@ -1252,6 +1253,67 @@ def test_required_gates_are_the_release_state_projection_of_the_manifest():
     # the value the tuple had before it was derived, so no recorded ledger changes meaning
     assert state.REQUIRED_GATES == GATE_NAMES
     assert isinstance(state.REQUIRED_GATES, tuple)
+
+
+# ------------------------------------------------------- the ES-7 decision
+
+@pytest.mark.parametrize("entry", [
+    None, {"decision": "continue"}, {"decision": "continue", "expiry": "soon"},
+    {"decision": "keep"}, "revoked",
+], ids=["missing", "continue-without-expiry", "continue-bad-expiry", "unknown", "not-an-object"])
+def test_a_missing_or_unreadable_credential_decision_is_reported_never_guessed(tmp_path, entry):
+    world = World(tmp_path, 16)
+    closure = world.ledger["closure"]
+    closure.pop("credential")
+    if entry is not None:
+        closure["credential"] = entry
+    world.write_ledger()
+    assessment = world.assess()
+    assert assessment.state[0] == "S16" and assessment.halts == []
+    assert (assessment.next_action["action"], assessment.next_action["owner"]) == (
+        "decide_credential", "Maintainer")
+    assert any(note.startswith("S16: open item (maintainer)") for note in assessment.notes)
+    assert not any("revoked" in line or "kept in use" in line
+                   for line in assessment.checks[state.STATE_INDEX["S16"]].evidence)
+
+
+@pytest.mark.parametrize("entry, text", [
+    ({"decision": "revoked"}, "recorded as revoked"),
+    ({"decision": "continue", "expiry": "2027-01-31"}, "kept in use until 2027-01-31"),
+])
+def test_a_recorded_credential_decision_closes_the_release(tmp_path, entry, text):
+    world = World(tmp_path, 16)
+    world.ledger["closure"]["credential"] = entry
+    world.write_ledger()
+    assessment = world.assess()
+    assert assessment.next_action["action"] == "none"
+    assert any(text in line for line in assessment.checks[state.STATE_INDEX["S16"]].evidence)
+    assert not any("open item" in note for note in assessment.notes)
+
+
+def test_the_decision_is_not_asked_before_the_completion_report(tmp_path):
+    world = World(tmp_path, 15)
+    world.ledger.setdefault("closure", {}).pop("credential", None)
+    world.write_ledger()
+    assessment = world.assess()
+    assert assessment.next_action["action"] == state.NEXT_ACTIONS[15][0]
+    assert not any("open item" in note for note in assessment.notes)
+
+
+def test_a_registered_token_file_that_still_exists_keeps_s16_from_holding(tmp_path):
+    world = World(tmp_path, 16)
+    left = tmp_path / "handover" / "es7-token"
+    left.parent.mkdir()
+    left.write_text("github_pat_FAKE0state0token\n", encoding="utf-8")
+    world.manifest["credentials"] = [{"token_file": str(left), "device": 1, "inode": 1,
+                                      "expiry": None}]
+    world.write_manifest()
+    check = world.assess().checks[state.STATE_INDEX["S16"]]
+    assert check.holds is False
+    assert any("token file is still present: es7-token" in m for m in check.missing)
+    assert not any(str(left.parent) in m for m in check.missing)
+    left.unlink()
+    assert world.assess().checks[state.STATE_INDEX["S16"]].holds is True
 
 
 def test_the_inspector_stays_standard_library_only_and_holds_no_gate_list_of_its_own():

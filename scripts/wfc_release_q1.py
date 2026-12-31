@@ -16,6 +16,17 @@ Subcommands (offline except where the index or a provider is named):
            the Codex session, and one minimal call per model of the profile.
            It reads the profile only; it creates nothing. Usable on the local
            build before the tag (add --wfc to also read that build's identity).
+           With --token-file PATH it also checks the ES-7 token file (the
+           checks of scripts/wfc_release_credential.py) and, read-only through
+           scripts/wfc_release_facts.py, the external G7 prerequisites: the
+           token's login (GET /user), its expiry as GitHub reports it, a read
+           of the commit statuses of main, the repository variable
+           WFC_RELEASE_STATUS_ACCOUNT equal to that login, and the `pypi`
+           environment's required-reviewer rule (the last two with the
+           optional read token of --read-token-env). Each is ok, REFUSED or
+           UNREAD; an UNREAD item is never satisfied and fails the probe unless
+           it is one the release order's settings sentence may carry and
+           --settings-confirmed says the order carries it.
   fetch    Read the index JSON of the version (TestPyPI by default), require
            exactly one wheel and one sdist, download both, verify each SHA-256
            against the index digest and against --expect-sha256 when given,
@@ -69,11 +80,18 @@ Subcommands (offline except where the index or a provider is named):
            `success` or `pending` after a `failure` or `error`, never a second
            `success`, and never a `pending` after a `success`; a status
            already posted is not posted again. The token (statuses read and
-           write, MR-3) is read only from the environment variable named by
-           --token-env (default WFC_RELEASE_STATUS_TOKEN), sent only to the
-           GitHub API and never printed. --dry-run prints the call it would
-           make and posts nothing. Nothing else is written; the Operator
-           records the outcome in the release ledger.
+           write, MR-3) is read either from the token file of --token-file,
+           which the tool checks and reads itself (an unsafe file is a named
+           `token_file_*` refusal), or from the environment variable named by
+           --token-env (default WFC_RELEASE_STATUS_TOKEN), never both; it is
+           sent only to the GitHub API, never printed and masked in every
+           error text. --dry-run prints the call it would make and posts
+           nothing. Nothing else is written; the Operator records the outcome
+           in the release ledger.
+
+The ES-7 token is read only by `probe` and `post-status`, the Operator's own
+steps; it is never handed to a Hop: the subprocesses of every command get an
+environment without WFC_RELEASE_STATUS_TOKEN and WFC_RELEASE_GITHUB_READ_TOKEN.
 
 A missing result is never a pass: a Run that did not start is `not_run`, a Run
 that stopped, was not accepted or fails one check is `failed`, and the overall
@@ -101,6 +119,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import datetime
 import email
 import hashlib
 import importlib.util
@@ -127,6 +146,8 @@ PROFILE_PATH = HERE / "wfc_release_q1_profile.yaml"
 KIT_PATH = ROOT / "examples" / "consumer-demo" / "make_workspace.py"
 TEST_INPUTS_PATH = HERE / "wfc_test_inputs.py"
 GATE_PATH = HERE / "wfc_release_gate.py"
+FACTS_PATH = HERE / "wfc_release_facts.py"
+CREDENTIAL_PATH = HERE / "wfc_release_credential.py"
 
 MANIFEST_NAME = "q1-manifest.json"
 FILES_DIR = "files"
@@ -169,6 +190,8 @@ HALT_EXIT_STATUS = 3
 DEFAULT_GITHUB_REPOSITORY = "StefanSchade/workflow-coordinator"
 DEFAULT_GITHUB_API = "https://api.github.com"
 DEFAULT_STATUS_TOKEN_ENV = "WFC_RELEASE_STATUS_TOKEN"
+# The optional GitHub read token of scripts/wfc_release_facts.py (its DEFAULT_TOKEN_ENV).
+DEFAULT_READ_TOKEN_ENV = "WFC_RELEASE_GITHUB_READ_TOKEN"
 STATUS_STATES = ("pending", "success", "failure")
 
 MAX_JSON_BYTES = 8 * 1024 * 1024
@@ -198,7 +221,13 @@ _RECORD_ABSOLUTE_PATH = re.compile(
 # lifecycle.EXIT_CODES, whose values are frozen; a test pins this set against
 # that table), plus 2 (usage) and 127 (the executable could not be started).
 NOT_RUN_EXIT_CODES = frozenset({2, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 33, 127})
-_DROPPED_ENVIRONMENT = frozenset({"PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "WFC_BIN"})
+# Never passed to a subprocess: the interpreter overrides and, because no
+# credential is ever handed to a Hop (the provider CLIs, `wfc run` and its
+# Workers and Reviewers), the default variables of the ES-7 statuses token and
+# of the optional GitHub read token of scripts/wfc_release_facts.py.
+_CREDENTIAL_ENVIRONMENT = frozenset({DEFAULT_STATUS_TOKEN_ENV, DEFAULT_READ_TOKEN_ENV})
+_DROPPED_ENVIRONMENT = frozenset({"PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "WFC_BIN"}) \
+    | _CREDENTIAL_ENVIRONMENT
 
 
 class Refusal(Exception):
@@ -301,17 +330,37 @@ def _verify_bundle(bundle: Path, profile_id: str) -> None:
         raise Refusal("bundle_invalid", "; ".join(error.problems)) from error
 
 
+def _load_facts():
+    """The read-only fact readers (scripts/wfc_release_facts.py), loaded once."""
+    name = "wfc_release_facts"
+    return sys.modules[name] if name in sys.modules else _load_module(name, FACTS_PATH)
+
+
+def _load_credential():
+    """The token-file checks and the ES-7 prerequisites (scripts/wfc_release_credential.py)."""
+    name = "wfc_release_credential"
+    return sys.modules[name] if name in sys.modules else _load_module(name, CREDENTIAL_PATH)
+
+
 class Context:
-    """Every effect the tool has on the outside, injectable for offline tests."""
+    """Every effect the tool has on the outside, injectable for offline tests.
+
+    ``fetcher`` is the GET seam of scripts/wfc_release_facts.py, used by the probe's
+    read-only ES-7 checks (default: that module's fetcher); ``today`` gives the date
+    the token's expiry is compared with.
+    """
 
     def __init__(self, *, run=default_run, fetch=default_fetch, which=shutil.which,
-                 environ=None, verify_bundle=_verify_bundle, request=default_request):
+                 environ=None, verify_bundle=_verify_bundle, request=default_request,
+                 fetcher=None, today=None):
         self.run = run
         self.fetch = fetch
         self.request = request
         self.which = which
         self.environ = dict(os.environ if environ is None else environ)
         self.verify_bundle = verify_bundle
+        self.fetcher = fetcher
+        self.today = today or datetime.date.today
 
     def clean_environ(self, **extra: str) -> dict[str, str]:
         environment = {k: v for k, v in self.environ.items() if k not in _DROPPED_ENVIRONMENT}
@@ -869,6 +918,7 @@ class Check(NamedTuple):
     ok: bool
     code: str
     detail: str
+    unread: bool = False   # unreadable: ``ok`` only where the order's settings sentence carries it
 
 
 def _check_provider_cli(adapter: str, explicit, ctx: Context, resolved: dict) -> Check:
@@ -976,6 +1026,46 @@ def run_probe(profile: dict, ctx: Context, *, executables=None, wfc=None) -> lis
                                        binding["reasoning"], ctx))
     if wfc:
         checks.append(_check_wfc(wfc, ctx))
+    return checks
+
+
+def run_credential_probe(token_file: Path, ctx: Context, *, github_repo: str,
+                         status_account: str | None, read_token_env: str,
+                         settings_confirmed: bool) -> list:
+    """The ES-7 token file and the external G7 prerequisites, read-only (GET only).
+
+    The token is read from the file here and handed only to a reader of
+    scripts/wfc_release_facts.py, which sends it to api.github.com alone. An
+    unreadable item is never ``ok`` unless the release order's settings sentence
+    carries it (``settings_confirmed``) and it is one that sentence may carry.
+    """
+    credential = _load_credential()
+    facts = _load_facts()
+    name = "ES-7 token file"
+    try:
+        token, _ = credential.read_token_file(token_file)
+    except credential.CredentialRefusal as refusal:
+        return [Check(name, False, refusal.code, refusal.detail)]
+    fetcher = ctx.fetcher or facts.default_fetcher
+    token_reader = facts.Reader(fetcher, token=token, repository=github_repo)
+    read_reader = facts.Reader(fetcher, token=ctx.environ.get(read_token_env) or None,
+                               repository=github_repo)
+    items = credential.check_prerequisites(token_reader=token_reader, read_reader=read_reader,
+                                           status_account=status_account, today=ctx.today())
+    checks = [Check(name, True, "", "an owner-only regular file outside every Git work tree")]
+    for item in items:
+        detail = credential.mask(item.detail, token)
+        if item.state == credential.SATISFIED:
+            checks.append(Check(item.name, True, "", detail))
+        elif item.state == credential.FAILED:
+            checks.append(Check(item.name, False, item.code, detail))
+        elif item.carriable and settings_confirmed:
+            checks.append(Check(item.name, True, item.code, detail + "; carried by the release "
+                                "order's settings sentence, not satisfied", unread=True))
+        else:
+            hint = ("; not satisfied: give the read token or the release order's settings "
+                    "sentence (--settings-confirmed)") if item.carriable else "; not satisfied"
+            checks.append(Check(item.name, False, item.code, detail + hint, unread=True))
     return checks
 
 
@@ -1933,11 +2023,36 @@ def post_status_command(args, ctx: Context, profile: dict) -> int:
     except ValueError as error:
         raise Refusal("description_invalid", str(error)) from error
 
-    token = ctx.environ.get(args.token_env) or None
+    token, source = status_token(args, ctx)
     if token is None and not args.dry_run:
-        raise Refusal("token_missing", f"no statuses token in ${args.token_env} (halt H-12: the "
+        raise Refusal("token_missing", f"no statuses token in {source} (halt H-12: the "
                       "maintainer provisions or renews it, MR-3)")
+    try:
+        return _post_status(args, ctx, profile, gate, commit, version, description, token, source)
+    except Refusal as refusal:
+        raise Refusal(refusal.code, _load_credential().mask(refusal.detail, token)) from None
 
+
+def status_token(args, ctx: Context) -> tuple[str | None, str]:
+    """``(token, source)``: from ``--token-file`` (checked, read by this tool) or from the
+    environment variable of ``--token-env``; never both."""
+    if args.token_file is not None:
+        if args.token_env is not None:
+            raise Refusal("token_source_ambiguous", "--token-file and --token-env name two "
+                          "sources of the statuses token; give one")
+        credential = _load_credential()
+        try:
+            token, _ = credential.read_token_file(args.token_file)
+        except credential.CredentialRefusal as refusal:
+            raise Refusal(refusal.code, f"{refusal.detail}; nothing was posted (halt H-12)") \
+                from None
+        return token, "the token file"
+    name = args.token_env or DEFAULT_STATUS_TOKEN_ENV
+    return ctx.environ.get(name) or None, f"${name}"
+
+
+def _post_status(args, ctx: Context, profile: dict, gate, commit: str, version: str,
+                 description: str, token: str | None, source: str) -> int:
     def fetch(url: str, headers: dict):
         try:
             return gate.Response(*ctx.request("GET", url, headers, None))
@@ -1945,7 +2060,7 @@ def post_status_command(args, ctx: Context, profile: dict) -> int:
             raise gate.FetchError(error.detail) from error
 
     def redact(text: str) -> str:
-        return text.replace(token, "***") if token else text
+        return _load_credential().mask(text, token)
 
     reader = gate.Reader(fetch, api_url=args.api_url, repository=args.github_repo, token=token)
     statuses = reader.statuses(commit)
@@ -1957,7 +2072,7 @@ def post_status_command(args, ctx: Context, profile: dict) -> int:
     if action == "refuse":
         raise Refusal(code, detail)
     if action == "skip":
-        print(f"post-status: nothing to post: {detail}")
+        print(redact(f"post-status: nothing to post: {detail}"))
         return 0
     url = f"{args.api_url.rstrip('/')}/repos/{args.github_repo}/statuses/{commit}"
     body = {"context": gate.STATUS_CONTEXT, "description": description, "state": args.state,
@@ -1965,7 +2080,9 @@ def post_status_command(args, ctx: Context, profile: dict) -> int:
     if args.dry_run:
         print(f"post-status (dry run): would POST {url}")
         sys.stdout.write(canonical_json(body))
-        print(f"token: ${args.token_env} is {'set' if token else 'not set'}; nothing was posted")
+        state = "read and checked" if args.token_file is not None else \
+            ("set" if token else "not set")
+        print(f"token: {source} is {state}; nothing was posted")
         return 0
     headers = {"Accept": "application/vnd.github+json", "Authorization": f"Bearer {token}",
                "Content-Type": "application/json", "User-Agent": "wfc-release-q1",
@@ -1990,7 +2107,7 @@ def post_status_command(args, ctx: Context, profile: dict) -> int:
     if any(answer.get(key) != body[key] for key in ("context", "description", "state")):
         raise Refusal("status_post_unexpected", "GitHub answered with another status than the "
                       "one posted")
-    print(f"post-status: posted `{args.state}` on {commit} by {creator}: {description}")
+    print(redact(f"post-status: posted `{args.state}` on {commit} by {creator}: {description}"))
     return 0
 
 
@@ -2020,6 +2137,19 @@ def build_parser() -> argparse.ArgumentParser:
     probe.add_argument("--claude", default=None, help="the Claude CLI executable (default: on PATH)")
     probe.add_argument("--codex", default=None, help="the Codex CLI executable (default: on PATH)")
     probe.add_argument("--wfc", default=None, help="also read this wfc build's identity")
+    probe.add_argument("--token-file", type=Path, default=None, metavar="PATH",
+                       help="also check this ES-7 token file and, read-only, the external G7 "
+                            "prerequisites on GitHub")
+    probe.add_argument("--status-account", default=None, metavar="LOGIN",
+                       help="the account the release order names (compared with the token)")
+    probe.add_argument("--github-repo", default=DEFAULT_GITHUB_REPOSITORY, metavar="OWNER/NAME",
+                       help="the repository of the release (default: %(default)s)")
+    probe.add_argument("--read-token-env", default=DEFAULT_READ_TOKEN_ENV,
+                       metavar="NAME", help="the variable of the optional GitHub read token "
+                       "(variable and environment reads; default: %(default)s)")
+    probe.add_argument("--settings-confirmed", action="store_true",
+                       help="the release order carries the settings sentence: it carries an "
+                            "unreadable variable, environment or expiry (never satisfies it)")
 
     fetch = sub.add_parser("fetch", help="download and verify the two files of the index")
     common(fetch, release=True)
@@ -2088,24 +2218,54 @@ def build_parser() -> argparse.ArgumentParser:
                       help="the repository of the tagged commit (default: %(default)s)")
     post.add_argument("--api-url", default=DEFAULT_GITHUB_API,
                       help="the GitHub API (default: %(default)s)")
-    post.add_argument("--token-env", default=DEFAULT_STATUS_TOKEN_ENV, metavar="NAME",
+    post.add_argument("--token-env", default=None, metavar="NAME",
                       help="the environment variable holding the statuses token; the token is "
-                           "never printed (default: %(default)s)")
+                           f"never printed (default: {DEFAULT_STATUS_TOKEN_ENV})")
+    post.add_argument("--token-file", type=Path, default=None, metavar="PATH",
+                      help="read the statuses token from this owner-only file outside every "
+                           "Git work tree instead (not with --token-env)")
     post.add_argument("--dry-run", action="store_true",
                       help="print the call it would make; post nothing")
     return parser
 
 
-def _print_probe(checks: list) -> int:
+def _print_probe(checks: list, *, credential_checked: bool = True) -> int:
     refused = 0
     for check in checks:
-        if check.ok:
+        if check.unread:
+            refused += not check.ok
+            print(f"UNREAD   {check.name} [{check.code}]: {check.detail}")
+        elif check.ok:
             print(f"ok       {check.name}" + (f": {check.detail}" if check.detail else ""))
         else:
             refused += 1
             print(f"REFUSED  {check.name} [{check.code}]: {check.detail}")
+    if not credential_checked:
+        print("not checked: the ES-7 statuses credential and the external G7 prerequisites "
+              "(give --token-file; `make release-q1-probe RELEASE_STATUS_TOKEN_FILE=<path>`)")
     print("probe passed" if not refused else f"probe refused: {refused} check(s) failed")
     return 1 if refused else 0
+
+
+def _probe_command(args, ctx: Context, profile: dict) -> int:
+    if args.token_file is not None:
+        gate = _load_gate()
+        if args.status_account is not None \
+                and gate.account_decision(args.status_account) is not None:
+            raise Refusal("status_account_invalid", "--status-account names the designated "
+                          "account's GitHub login")
+        if not gate.REPOSITORY_NAME.fullmatch(args.github_repo):
+            raise Refusal("github_repo_invalid",
+                          f"--github-repo reads OWNER/NAME: {args.github_repo!r}")
+    executables = {"claude_cli": args.claude, "codex_cli": args.codex}
+    checks = run_probe(profile, ctx, executables=executables, wfc=args.wfc)
+    if args.token_file is None:
+        return _print_probe(checks, credential_checked=False)
+    checks += run_credential_probe(args.token_file, ctx, github_repo=args.github_repo,
+                                   status_account=args.status_account,
+                                   read_token_env=args.read_token_env,
+                                   settings_confirmed=args.settings_confirmed)
+    return _print_probe(checks)
 
 
 def main(argv=None, ctx: Context | None = None) -> int:
@@ -2118,8 +2278,7 @@ def main(argv=None, ctx: Context | None = None) -> int:
         if args.command == "post-status":
             return post_status_command(args, ctx, profile)
         if args.command == "probe":
-            executables = {"claude_cli": args.claude, "codex_cli": args.codex}
-            return _print_probe(run_probe(profile, ctx, executables=executables, wfc=args.wfc))
+            return _probe_command(args, ctx, profile)
         manifest = (fetch_command if args.command == "fetch" else prepare_command)(args, ctx, profile)
     except Refusal as refusal:
         return _refused(args, refusal.code, refusal.detail)
