@@ -1,0 +1,1582 @@
+= AR-1b, document 03 -- The Level-0 shell: Front Door, Commission formation and admission, lifecycle
+:toc:
+:toclevels: 3
+
+Status:: *Informative and non-authorizing.* Analysis and documentation only,
+written for work package AR-1b of
+link:../../../backlog/FTR-WFC-ARCHITECTURE-RECONCILIATION-AND-CONSOLIDATION.adoc[FTR-WFC-ARCHITECTURE-RECONCILIATION-AND-CONSOLIDATION].
+It decides nothing, accepts no architecture, proposes no target structure,
+authorizes no change and changes no record's status. Where this document and the
+code differ, the code is right.
+As-is reference:: `main` at commit `a4743749` (full
+`a4743749385f8a3d48e1d1d59b5a2d481e527ac0`); every statement about `src/`, `tests/`
+and `scripts/` is a statement about that state, and line numbers are those of that
+state (link:README.adoc#as-is[README]). `[G]` As for AR-1a, the Hop that wrote this
+document could not read Git metadata (the checkout's `.git` is not a repository in
+the agent environment), so it did not itself confirm that the checked-out trees
+equal `a4743749`; the reference is the Commission's.
+Builds on:: link:01-method-and-static-survey.adoc[Document 01] (module inventory,
+import graph, guards) and
+link:02-semantic-core-and-program-interpreter.adoc[document 02] (semantic core, rule
+inventory). Evidence labels: link:README.adoc#labels[README].
+Companion:: link:04-persistence-evidence-and-recovery.adoc[Document 04] --
+persistence, journaling, evidence and recovery, which the lifecycle described here
+drives.
+
+[[questions]]
+== Questions this document answers
+
+. What are the components of the Level-0 shell as built -- the installed front-door
+  commands, the lifecycle controller, the legacy engine entry point `operator.py`,
+  the dispatch hold and pacing -- and what is each one's contract (<<components>>)?
+. Is the *Commission Interface* one real, typed boundary or a convention across
+  several structures (<<commission-interface>>)?
+. Where does *Commission formation* end, and where do *authorization*, *admission*
+  and *execution* begin (<<formation-to-execution>>)?
+. How do `operator.py` and `frontdoor/` relate, and where do the split lines inside
+  `operator.py` run (<<operator-frontdoor>>, <<c-operator>>)?
+. Which Level-0 and which Level-1 functions are where (<<levels>>)?
+. Which program rules, interpreter rules and governance invariants live in the
+  Level-0 shell (<<rules>>)?
+
+The FTR's section 3 map ("Front Door", "Commission Interface", "WFC Core") is a
+hypothesis; its box names are used only where a question quotes them.
+
+[[summary]]
+== Summary of the answers
+
+* `[V]` *Two processes, one handoff by file and argv.* `wfc run`/`wfc resume` run the
+  lifecycle controller (`frontdoor/lifecycle.py`) in one process; the engine
+  (`operator.main`) runs in a child process started with a fixed flag vector
+  (`frontdoor/lifecycle.py:1425-1448`, `:1488-1504`). What crosses is: the
+  committed Commission files at a pinned commit, one envelope file outside Git with
+  its digest, and on the way back `run.json`, `checkout-association.json` and
+  `operator-summary.json` in the engine state root. `[M]` The engine's exit code is
+  not read: the module has two `Popen` sites (`:1499`, `:2105`) and six
+  `process.wait()` calls, each discarding the value (`:2497`, `:2674`, `:2796`,
+  `:3507`, `:3607`, `:3661`; Grep of the file for `.wait(`); classification is
+  computed from the persisted files only (`:1507-1556`).
+* `[V]` *The Commission Interface is a convention across seven structures, not one
+  typed boundary* (<<commission-interface>>). The one typed object both sides share
+  is the *parsed governing values* (`WorkItem`, `WorkflowProfile`,
+  `RepositoryPolicy`, component manifest, `RunExecutionConfiguration`), and each side
+  produces them by re-parsing bytes with the same `serialization` functions. The
+  engine's admission result is an untyped 17-tuple (`operator.py:2844-2849`) that its
+  callers and tests index by position (`tests/unit/test_operator_admit_parsed.py:50-51`,
+  `:95`).
+* `[V]` *Formation, authorization, admission and execution are separable steps, but
+  admission runs twice and authorization is a Front-Door-only fact.* Formation =
+  `compile_commission` plus `resolve_execution` (deterministic, "still-untrusted",
+  `commissioning.py:444-446`); authorization = a human confirmation of the pair
+  (Commission digest, envelope digest) journaled as `authorized`
+  (`frontdoor/lifecycle.py:857-905`); admission = `operator.admit_parsed`, called by
+  `frontdoor.verify` after the Commission commit (`frontdoor/verify.py:125-136`) and
+  again by the engine's own `_preflight` (`operator.py:2653`); execution begins at
+  `register_checkout` (`operator.py:5517-5533`). The engine never receives the
+  Commission digest; it pins the Commission by commit and path
+  (<<formation-to-execution>>).
+* `[V]`/`[M]` *`operator.py` is the engine, and the Front Door uses it twice: as a
+  library and as a process.* Four Front Door modules import 16 names from it, two of
+  them private (`_pinned_text`, `_relative_path`, `frontdoor/verify.py:26`); the
+  lifecycle starts it as a process through the installed `wfc` script, whose
+  dispatcher hands every unrecognized argument vector to `operator.main`
+  (`frontdoor/cli.py:53-54`). `[M]` `operator.py` reads as fifteen contiguous blocks
+  of distinguishable responsibility; the three sidecar set-ups (Git read, retrieval,
+  MCP bridge, with the required-inputs judgement that sits among them) take 1,604 of
+  its 5,608 lines and the serial Hop driver is one function of 809 lines
+  (<<c-operator>>).
+* `[V]` *The lifecycle controller is not thin.* Its own docstring calls it "a thin,
+  restartable driver above the unchanged engine" (`frontdoor/lifecycle.py:3`); `[M]`
+  of its 4,180 lines, 1,676 are the same-Run recovery classes, the recovery preview
+  and the budget extension (<<c-lifecycle>>), and on three of those paths it writes
+  the engine's `run.json` and `checkpoint.json` itself, through pure reducer
+  transitions (`:2442-2443`, `:2487-2491`, `:3478-3482`, `:3497-3500`). It
+  duplicates no reducer logic; it does own Run-state writes.
+* `[V]` *No Level-1 logic is in the code; Level-1 surfaces are.* The repository
+  defines Level 0 as "the installed Front Door and the reducer under it" and Level 1
+  as "an external session, not a WFC component"
+  (`src/workflow_coordinator/agent_skill/wfc/SKILL.md:25-36`). `[V]` `wfc run` takes
+  exactly one `--request` (`frontdoor/lifecycle.py:3789`), and the dispatcher has no
+  command that sequences Runs (`frontdoor/cli.py:8-54`); what exists for Level 1 is
+  the packaged skill and read-only or human-authority surfaces (<<levels>>).
+* `[V]` *Governance invariants of the shell are enforced at many sites and collected
+  nowhere that was found.* One lifecycle per checkout (ownership lock), never relaunch
+  past an unresolved launch intent (DG-3), unchanged Commission, envelope, package and
+  provider identity before every launch and continuation, and a journal root disjoint
+  from the repository are each checked where they are needed; `[M]` no test in
+  `tests/architecture/` names the lifecycle (Grep), and no module states them as a set
+  (<<rules>>).
+
+[[method]]
+== Method
+
+[[method-coverage]]
+=== What was read, and how closely
+
+Close reading means the cited lines were read in full; survey means the outline,
+the docstring and the import list computed by the script below.
+
+[cols="2,3,1",options="header"]
+|===
+|Source |Coverage |Kind
+
+|`frontdoor/lifecycle.py`
+|Lines 1-420, 529-1650, 1851-2560, 2706-2830, 3440-3510, 3540-3770; the rest
+(recovery preview 2832-3221, the unstarted-continuation re-drive 2550-2703, the
+budget extension before 3440, CLI 3767-4180) by outline
+|close, except as stated
+
+|`frontdoor/cli.py`, `frontdoor/verify.py`, `frontdoor/journal.py`,
+`frontdoor/postrun.py`, `dispatch_hold.py`, `implementation_identity.py`
+|All lines
+|close
+
+|`frontdoor/preservation.py`, `frontdoor/hold.py`, `pacing.py`
+|`preservation.py:48-143`; `hold.py:77-151`; `pacing.py:1-110`
+|close for those ranges
+
+|`operator.py`
+|Lines 1-290, 2519-2849, 3406-3513, 3633-3978, 4370-4592, 5049-5088, 5279-5608
+|close for those ranges; the rest by outline
+
+|`commissioning.py` (seam only)
+|Lines 440-480, 600-672; imports from it measured
+|close for those ranges
+
+|`frontdoor/request.py`, `frontdoor/config.py`
+|`request.py:40-169`; `config.py:1-40`, `:185-209`
+|close for those ranges
+
+|`frontdoor/plan.py`, `emit_request.py`, `execution_expectation.py`,
+`prepare_checkout.py`, `init.py`, `skill.py`, `report.py`, `audit.py`,
+`archive.py`
+|Module docstring, public names, import list; `archive.py:84-200`
+|survey
+
+|Tests
+|`tests/unit/test_lifecycle_crash_matrix.py:100-173`;
+`tests/unit/test_lifecycle_controller.py:1331-1350`;
+`tests/unit/test_operator_admit_parsed.py:1-155`;
+`tests/unit/test_quiescent_interruption_lifecycle.py:100-214`;
+`tests/architecture/test_bp1_identity.py:57-92`;
+`tests/integration/test_beta_e2e_fake_provider.py:1-125`; test names of ten further
+files listed by `ast`
+|close for those ranges; names only otherwise
+|===
+
+`[G]` No test, `make` target or gate was run. Statements about what a test
+exercises are readings of its source.
+
+[[method-script]]
+=== The measurement script
+
+`[M]` Figures labelled `[M]` in documents 03 and 04 come from
+link:01-method-and-static-survey.adoc#method-script[document 01's script] (modes
+`table` and `cycles`, rerun unchanged for this package: 54 modules, 247 edges, the
+same single `typing`-only cycle) or from the name-level script below, run with
+Python 3.13 in isolated mode from the repository root and printing to stdout only.
+To rerun it, save it *outside the checkout* (for example as
+`"$TMPDIR/ar1b_survey.py"`) and run, for example:
+
+[source,shell]
+----
+python3 -I -B "$TMPDIR/ar1b_survey.py" src/workflow_coordinator users operator
+python3 -I -B "$TMPDIR/ar1b_survey.py" src/workflow_coordinator private
+python3 -I -B "$TMPDIR/ar1b_survey.py" src/workflow_coordinator calls frontdoor.lifecycle compile_commission _cached_commission write_run_snapshot try_acquire_lock
+python3 -I -B "$TMPDIR/ar1b_survey.py" src/workflow_coordinator blocks operator 1 179 521 1086 1277 2125 2365 2850 3119 3404 3514 3630 3727 4536 4645 5277
+python3 -I -B "$TMPDIR/ar1b_survey.py" src/workflow_coordinator blocks frontdoor.lifecycle 1 406 751 912 1174 1248 1387 1409 1863 2832 3222 3539 3672 3767
+----
+
+[source,python]
+----
+"""AR-1b name-level survey (read-only; prints to stdout only)."""
+import ast, collections, pathlib, sys
+
+root = pathlib.Path(sys.argv[1])
+mode, args = sys.argv[2], sys.argv[3:]
+
+
+def path_of(mod):
+    p = root.joinpath(*mod.split(".")).with_suffix(".py")
+    return p if p.exists() else root.joinpath(*mod.split("."), "__init__.py")
+
+
+def all_mods():
+    for p in sorted(root.rglob("*.py")):
+        parts = list(p.relative_to(root).with_suffix("").parts)
+        yield ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
+
+
+def resolve(mod, node):
+    if not node.level:
+        name = node.module or ""
+        return name[len(root.name) + 1:] if name.startswith(root.name + ".") else None
+    base = mod.split(".") if path_of(mod).name == "__init__.py" else mod.split(".")[:-1]
+    base = base[: len(base) - (node.level - 1)]
+    return ".".join(base + ([node.module] if node.module else []))
+
+
+def kind(stack):
+    if any(isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef)) for s in stack):
+        return "local"
+    if any(isinstance(s, ast.If) and "TYPE_CHECKING" in ast.unparse(s.test) for s in stack):
+        return "typing"
+    return "top"
+
+
+def imports(mod):
+    found = []
+
+    def walk(node, stack):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.ImportFrom):
+                target = resolve(mod, child)
+                if target is not None:
+                    found.extend((target, a.name, kind(stack + [child]), child.lineno) for a in child.names)
+            walk(child, stack + [child])
+
+    walk(ast.parse(path_of(mod).read_text(encoding="utf-8")), [])
+    return found
+
+
+if mode == "outline":
+    for mod in args:
+        print("##", mod)
+        for n in ast.parse(path_of(mod).read_text(encoding="utf-8")).body:
+            if isinstance(n, (ast.FunctionDef, ast.ClassDef)):
+                print(f"  {n.lineno}-{n.end_lineno} {n.name}")
+elif mode == "users":
+    for m in all_mods():
+        for target, name, k, line in imports(m):
+            if target == args[0]:
+                print(f"  {m}:{line} {k} {name}")
+elif mode == "private":
+    for m in all_mods():
+        if m.startswith("frontdoor."):
+            names = [f"{t}.{n}:{line}" for t, n, k, line in imports(m) if n.startswith("_") and not t.startswith("frontdoor")]
+            if names:
+                print(m, len(names), " ".join(names))
+elif mode == "calls":
+    tree = ast.parse(path_of(args[0]).read_text(encoding="utf-8"))
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Call):
+            f = n.func
+            name = f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", None)
+            if name in args[1:]:
+                print(f"  {args[0]}:{n.lineno} {name}")
+elif mode == "blocks":
+    total = len(path_of(args[0]).read_text(encoding="utf-8").splitlines())
+    starts = [int(a) for a in args[1:]] + [total + 1]
+    for first, nxt in zip(starts, starts[1:]):
+        print(f"  {first}-{nxt - 1}: {nxt - first} lines")
+    print("  total", total)
+----
+
+`blocks` only counts lines between the start lines given; the start lines and the
+labels attached to them in <<c-operator>> and <<c-lifecycle>> are this document's
+reading of where one responsibility ends, chosen at the first line after the
+previous block's last definition. Searches stated as `Grep` are ripgrep searches
+over the named directory.
+
+[[levels-defined]]
+=== Level 0 and Level 1, as the repository defines them
+
+`[V]` "*Level 0 is WFC*: the installed Front Door and the reducer under it. It
+executes exactly one Commission per Run [...] and orchestrates nothing" and "*Level
+1 is you*: an external session, not a WFC component"
+(`src/workflow_coordinator/agent_skill/wfc/SKILL.md:25-36`); the same split is
+recorded in `docs/backlog/FTR-WFC-LEVEL1-OPERATOR-GUIDANCE.adoc:513-521`. This
+document uses the words in that sense. "Level-0 shell" in its title means the Level-0
+code outside the semantic core of document 02.
+
+[[map]]
+== The Level-0 shell as built
+
+[[map-components]]
+=== Components and where they live
+
+`[V]` from the module docstrings and the call relations read; sizes `[M]` from
+document 01's inventory. A component is a responsibility, not a file: the rows name
+every file that realizes it.
+
+[cols="2,3,4",options="header"]
+|===
+|Component |Realization |Responsibility in one line
+
+|Installed dispatcher
+|`frontdoor/cli.py` (54 lines)
+|Map a subcommand to its module; hand everything else to `operator.main`.
+
+|Commission Intent grammar and execution resolution
+|`frontdoor/request.py`, `frontdoor/config.py`
+|Parse a Consumer Request and Consumer Config under closed schemas; resolve one
+phase-keyed execution envelope with its own digest.
+
+|Commission compiler (seam only; internals in document 02)
+|`commissioning.py`
+|Turn request and config into the governing texts of one Commission.
+
+|Preview and request emission
+|`frontdoor/plan.py`, `frontdoor/emit_request.py`,
+`frontdoor/execution_expectation.py`
+|Show what would be compiled and resolved; write the request and an expectation of
+its bindings; never authorize.
+
+|Lifecycle controller
+|`frontdoor/lifecycle.py` (4,180 lines)
+|Authorize, pre-check, probe, commit, verify, launch, classify; resume,
+recover, extend a budget; report status.
+
+|Lifecycle journal location and ownership lock
+|`frontdoor/journal.py`; framing in `hop_journal.Journal`
+|Where a checkout's journal lives, how a checkout is identified, the exclusive lock.
+
+|Re-verification and admission seam
+|`frontdoor/verify.py`, `operator.admit_parsed`
+|Re-compile at the committed HEAD, compare byte for byte, then admit.
+
+|Engine entry, admission and serial driver
+|`operator.py` (5,608 lines)
+|Parse engine flags, admit, create or continue a Run, drive Hops, write the summary;
+also salvage and successor preparation.
+
+|Dispatch hold
+|`dispatch_hold.py` (pure), `frontdoor/hold.py` (record writer), `operator.py:3938-3945`
+(applier)
+|A withdrawable request that no further Hop be dispatched.
+
+|Pacing
+|`pacing.py` (pure), `operator.py:3633-3726` (effects)
+|A minimum interval between two dispatches of one Run.
+
+|Post-run chain
+|`frontdoor/preservation.py`, `frontdoor/postrun.py`, `frontdoor/archive.py`,
+`frontdoor/audit.py`, `frontdoor/report.py`
+|After classification: preserve an uncommitted candidate, archive, project an
+audit, render a report.
+
+|Setup commands
+|`frontdoor/init.py`, `frontdoor/prepare_checkout.py`, `frontdoor/skill.py`
+|Create a Consumer Config and Evidence repository; prepare a fresh checkout;
+install the packaged skill.
+|===
+
+[[map-diagram]]
+=== Diagram: static dependencies of the shell
+
+`[M]` Every solid arrow is a measured `top` import edge among the modules shown
+(document 01's `table` mode), and every such edge among them is drawn; arrows marked
+`local` are the deferred imports of `frontdoor.cli` (its other seven deferred
+targets are not shown). Edges to modules not shown (model, serialization, git_facts
+and the other kernel modules) are omitted. The one non-import relation drawn -- the
+process launch -- is labelled as such.
+
+[source,plantuml]
+----
+@startuml
+skinparam componentStyle rectangle
+left to right direction
+component "frontdoor.cli" as cli
+component "frontdoor.lifecycle" as lc
+component "frontdoor.plan" as plan
+component "frontdoor.verify" as verify
+component "frontdoor.request" as req
+component "frontdoor.config" as cfg
+component "frontdoor.journal" as jr
+component "frontdoor.postrun" as post
+component "frontdoor.preservation" as pres
+component "frontdoor.hold" as hold
+component "commissioning" as comp
+component "operator" as op
+component "hop_journal" as hj
+component "dispatch_hold" as dh
+component "pacing" as pac
+cli ..> lc : local
+cli ..> plan : local
+cli ..> hold : local
+cli ..> op : local
+lc --> plan
+lc --> verify
+lc --> req
+lc --> cfg
+lc --> jr
+lc --> post
+lc --> pres
+lc --> comp
+lc --> op
+lc --> hj
+lc --> dh
+lc --> pac
+plan --> req
+plan --> cfg
+plan --> comp
+plan --> op
+verify --> req
+verify --> cfg
+verify --> comp
+verify --> op
+req --> comp
+cfg --> comp
+cfg --> pac
+jr --> hj
+post --> jr
+post --> comp
+pres --> jr
+pres --> req
+hold --> jr
+hold --> dh
+op --> hj
+op --> dh
+op --> pac
+lc ..> op : process launch\n(wfc script, argv)
+@enduml
+----
+
+[[relation-kinds]]
+=== Static dependencies, runtime calls and data flows
+
+[cols="1,4,3",options="header"]
+|===
+|Kind |Instance |Evidence
+
+|Static
+|`[M]` `frontdoor.lifecycle` has 25 package imports, among them `operator` (three
+names: `check_claude_credential_selectors`, `check_development_composition`,
+`required_inputs_refusal`); `frontdoor.plan` imports eight names from `operator`,
+`frontdoor.verify` four, `frontdoor.cli` one (deferred). No kernel module imports
+`frontdoor` (guarded, link:01-method-and-static-survey.adoc#guard-bp1[document 01]).
+|`users operator` mode; `frontdoor/lifecycle.py:123`; `frontdoor/plan.py:94`;
+`frontdoor/verify.py:26`; `frontdoor/cli.py:53`
+
+|Static, private names
+|`[M]` Nine Front Door modules import 32 underscore names from kernel modules:
+`commissioning._path` in seven modules, the closed-schema helpers `_mapping`, `_text`,
+`_yaml_load` in three, `_SHA`, `_within`, `_git_text`, `_tree_text`; nine framing
+helpers of `hop_journal` re-exported by `frontdoor.journal`; and
+`operator._pinned_text`, `operator._relative_path` in `frontdoor.verify`.
+|`private` mode; `frontdoor/journal.py:40-60`
+
+|Runtime call, in process
+|`wfc run`: `run_lifecycle` -> `_advance` -> `_authorize` -> `_compile` ->
+`compile_commission`, `resolve_execution`; later `_do_verify` ->
+`verify_commission` -> `compile_commission`, `admit_parsed`.
+|`[V]` `frontdoor/lifecycle.py:3713-3723`, `:3543-3609`, `:780-909`, `:674-684`,
+`:1391-1406`; `frontdoor/verify.py:77`, `:126`
+
+|Runtime call, across a process
+|The lifecycle starts the installed `wfc` with the engine flags (first launch) or
+the same flags plus `--continue-existing` (recovery, budget extension); the child's
+`frontdoor.cli.main` hands them to `operator.main`.
+|`[V]` `frontdoor/lifecycle.py:1425-1448`, `:1451-1485`, `:1499`, `:2105`;
+`frontdoor/cli.py:53-54`; `operator.py:5444-5445`
+
+|Data flow, Front Door to engine
+|Committed Commission files at the Commission commit; the envelope file in the
+lifecycle's state directory, with its digest on the command line.
+|`[V]` `frontdoor/lifecycle.py:1432-1447`; `operator.py:2631-2652`
+
+|Data flow, engine to Front Door
+|`checkout-association.json`, `checkouts/<id>/run.json`, `dispatch.json` presence and
+`operator-summary.json` in the engine state root.
+|`[V]` `frontdoor/lifecycle.py:1532-1556`, `:1507-1529`
+
+|Data flow, Front Door to engine at run time
+|The dispatch hold record, written by `wfc hold` into the Run's directory and read
+by the engine at each dispatch boundary.
+|`[V]` `frontdoor/hold.py:116-149`; `operator.py:3938-3945`
+|===
+
+`[M]` The engine-state file names are the contract of the last two rows, and they
+are spelled out as literals rather than taken from one definition: a Grep of
+`src/workflow_coordinator` for the literals `"run.json"`, `"dispatch.json"`,
+`"checkpoint.json"` and `"execution-evidence.json"` finds 57 occurrences in six
+modules (`slice4` 19, `frontdoor.lifecycle` 17, `operator` 11, `frontdoor.archive` 7,
+`frontdoor.hold` 2, `proof_harness` 1), and `"checkout-association.json"` is a literal
+at eight sites of `frontdoor/lifecycle.py` alone (`:1535`, `:1626`, `:1675`,
+`:2506`, `:2684`, `:2809`, `:3517`, `:3630`). The engine's own accessor
+`slice4.checkout_state_root` (`slice4.py:213-214`) is not used by the Front Door
+(no `frontdoor` module imports `slice4`, document 01 inventory).
+
+[[components]]
+== The components, in the contract schema
+
+The eleven headings are those of
+link:02-semantic-core-and-program-interpreter.adoc#components[document 02]. "Permitted
+directions" says what the code does and whether a guard holds it; no accepted rule
+exists beyond the kernel-direction guard.
+
+[[c-cli]]
+=== `frontdoor/cli.py` -- the installed dispatcher
+
+Responsibility and delimitation:: `[V]` Compute the implementation identity, answer
+`--version`, map thirteen subcommands (`init`, `plan`, `prepare-checkout`, `request`,
+`archive`, `audit`, `report`, `hold`, `run`, `resume`, `extend-budget`, `status`,
+`skill`) to ten modules, and pass every other argument vector unchanged to
+`operator.main` (`frontdoor/cli.py:8-54`). `status` goes to the
+lifecycle only when no `--state-root` is given; with one it reaches the operator's own
+`status` (`:45-49`; `operator.py:5439-5443`).
+Inputs and input contract:: The process argument vector.
+Essential processing:: Prefix matching on `args[:1]`; nothing is parsed here.
+Outputs and error states:: The callee's exit code; 2 when the implementation
+identity cannot be computed (`:10-14`).
+Public interface:: `main`; the console script `wfc` (`pyproject.toml`,
+`[project.scripts]`, link:01-method-and-static-survey.adoc#inventory[document 01]).
+Dependencies and permitted directions:: `[M]` `implementation_identity` at module
+level; the eleven command modules and `operator` deferred.
+Side effects:: `[V]` `implementation_identity()` hashes the installed package and may
+run Git (`implementation_identity.py:48-71`, `:74-94`) on every invocation, before
+dispatch (`:11`).
+Trust and authority boundaries:: None of its own. `[V]` The fallback is the engine's
+entry for every launch the lifecycle makes: the child `wfc` receives the bare engine
+flags (`frontdoor/lifecycle.py:1433-1447`) and this module forwards them.
+Realization in the repository:: One file.
+Existing tests and guards:: `[V]`
+`tests/architecture/test_bp1_identity.py:84-91` pins the forwarding of unknown
+arguments to `operator.main`; `[H]` the `status` split is exercised by
+`tests/unit/test_lifecycle_controller.py:1395-1443` (names read, bodies not).
+Protection gaps:: `[V]` The fallback is a catch-all: a mistyped subcommand reaches
+the engine's argument parser (`operator.py:2557-2588`), which requires
+`--repository`, `--state-root`, `--expected-head` and the governing paths
+(`:2558-2566`); `_parse_args` is the first statement of `main` and its `SystemExit`
+becomes exit 2 (`:5434`, `:5511-5512`), so such a vector ends before any effect. What
+it costs is the message: the user sees the engine's flag errors, not "unknown
+subcommand".
+
+[[c-request-config]]
+=== `frontdoor/request.py` and `frontdoor/config.py` -- the Commission Intent grammar
+
+Responsibility and delimitation:: `[V]` `ConsumerRequest` is "the task-shaped half"
+and carries no execution binding (`frontdoor/request.py:1-20`, record
+`:148-168`); `ConsumerConfig` is "the durable, per-repository half" and
+`resolve_execution` produces one `RunExecutionConfiguration` "with its own stable
+digest -- entirely outside the Commission's own immutable bytes"
+(`frontdoor/config.py:1-8`). Execution selection is phase-only; the role-keyed format
+1 is refused (`:10-17`).
+Inputs and input contract:: YAML text; `[V]` the closed-schema helpers reused from
+`commissioning` refuse unexpected keys (`frontdoor/request.py` docstring;
+`frontdoor/config.py:38`).
+Essential processing:: Strict parsing; the per-program tables
+`_SUPPORTED_PROGRAMS`, `_REQUIRED_PERSONAS`, `_REQUIRED_ARTIFACTS`
+(`frontdoor/request.py:57-67`; document 02, P-rules); layering of execution defaults
+and per-phase overrides (`frontdoor/config.py:522-664`, outline).
+Outputs and error states:: `ConsumerRequest`, `ConsumerConfig`, `ExecutionEnvelope`
+(`configuration`, `text`, `digest`, display-only `sources` and `boundary_source`,
+`frontdoor/config.py:191-207`); `CommissionError` on every refusal (`[M]` both import
+it from `commissioning`).
+Public interface:: `consumer_request_from_yaml`, `consumer_config_from_yaml`,
+`resolve_execution`, `resolve_evidence`, the flag parsers and the records (survey).
+Dependencies and permitted directions:: `[M]` `commissioning` (including four and six
+private helpers), `model`, `serialization`, `api_access`, `pacing`, `resource_plan`
+(document 01 inventory). The grammar of the Commission Intent therefore depends on
+the compiler module for its parsing primitives.
+Side effects:: `[H]` None in the parsers; `resolve_evidence` resolves a filesystem
+location from environment variables (survey; `postrun.py:229-241` handles its
+refusal).
+Trust and authority boundaries:: `[V]` The request's `personas` are keyed by role and
+"select no execution setting" (`frontdoor/request.py` docstring); the envelope's digest
+is computed over its text only, so display fields cannot move it
+(`frontdoor/config.py:198-207`).
+Realization in the repository:: Two files, 407 and 701 lines.
+Existing tests and guards:: See document 02 for the program tables. `[H]`
+`tests/unit/test_execution_boundary_config.py` and
+`tests/unit/test_evidence_config.py` exist by name; not read.
+Protection gaps:: `[V]` The parsing primitives are private names of another module
+(32 private imports across the Front Door, <<relation-kinds>>); a rename inside
+`commissioning` breaks nine Front Door modules, which only their tests would notice.
+
+[[c-commissioning-seam]]
+=== `commissioning.py` at its seam toward the Front Door
+
+Internals are document 02's (link:02-semantic-core-and-program-interpreter.adoc#commissioning[commissioning]).
+At the seam:
+
+* `[V]` *Output type.* `CompiledCommission` is a frozen record whose `request` and
+  `config` fields are typed `Any` (`commissioning.py:444-454`), described as "the
+  deterministic, still-untrusted consumer-neutral projection" (`:446`).
+* `[M]` *Callers.* `compile_commission` is called by `frontdoor.lifecycle` (twice,
+  `frontdoor/lifecycle.py:680`, `:747`), `frontdoor.plan` and `frontdoor.verify`
+  (`frontdoor/verify.py:77`). Through `_compile` and `_cached_commission` the
+  lifecycle re-compiles the same Commission at authorization (twice, `:789`, `:866`),
+  at the commit (`:1335`), at each argv build (`:1431`, `:1467`), at every recovery
+  identity check (`:2051`) and wherever it needs the profile again (`:974`, `:993`,
+  `:2204`, `:2359`, `:3374`). Compilation is the lifecycle's way of reading its own
+  authorized Commission back.
+* `[V]` *Materialization.* `CompiledCommission.write_to` (`:456-464`) is not the
+  production writer: the lifecycle writes the texts itself in
+  `_materialize_commission` (`frontdoor/lifecycle.py:1279-1296`), which tolerates
+  exact-content leftovers of a crash. `[M]` A Grep of `src/`, `tests/` and `scripts/`
+  for `.write_to(` finds only test call sites (`tests/unit/test_consumer_compiler.py`,
+  five; `tests/unit/test_context_view.py:240`).
+* `[V]` *Committed but not consumed by the engine.* The compiler adds
+  `commission-manifest.json` (`commissioning.py:542`, `:616-649`) and the lifecycle
+  adds the request file (`frontdoor/lifecycle.py:1346-1349`) to the Commission
+  commit; the engine is given only the work item, profile, policy, components and
+  task paths (`:1438-1442`). `frontdoor.verify` compares every compiled text,
+  manifest included (`frontdoor/verify.py:82-85`).
+
+[[c-plan]]
+=== `frontdoor/plan.py`, `emit_request.py`, `execution_expectation.py` -- preview and handover
+
+Responsibility and delimitation:: `[V]` `wfc plan` is "a non-executing preview" that
+calls `compile_commission` and `resolve_execution` and "never calls
+`frontdoor.verify.verify_commission` or `operator.admit_parsed`" (`frontdoor/plan.py`
+docstring). `wfc request` writes the request `wfc plan` previews and grants nothing
+(`emit_request.py` docstring). The execution expectation is "compare, never consume"
+(`execution_expectation.py` docstring).
+Inputs and input contract:: Task document and flags (`plan.py`); a destination path
+(`emit_request.py`); expectation text (`execution_expectation.py`).
+Essential processing:: `[V]` The lifecycle reuses the plan module's renderers for the
+launch ritual (`frontdoor/lifecycle.py:129-134`, `:801-839`), so plan and launch show
+the same text; the expectation gate compares the accepted bindings with the resolved
+envelope and refuses a difference before any confirmation (`:529-625`).
+Outputs and error states:: Printed preview; written request and expectation;
+`PlanInputError`, `OutputPathError`, `CommissionError` (survey).
+Public interface:: See <<map-components>>; `[M]` `frontdoor.plan` has four package
+importers (cli, emit_request, lifecycle, prepare_checkout).
+Dependencies and permitted directions:: `[M]` `frontdoor.plan` imports 14 package
+modules, among them `operator` (eight names: the Git read, retrieval and MCP
+prerequisite constants and checks) and `execution_boundary`, `execution_launcher`,
+`git_read`, `retrieval` (document 01 inventory).
+Side effects:: `[H]` Read-only on the repository (docstring); not traced call by call.
+Trust and authority boundaries:: `[V]` The expectation can stop a launch and cannot
+supply a binding (`frontdoor/lifecycle.py:533-535`).
+Realization in the repository:: Three files, 1,226, 189 and 272 lines.
+Existing tests and guards:: `[H]` `tests/unit/test_frontdoor_init_plan.py`,
+`tests/unit/test_frontdoor_emit_request.py`, `tests/unit/test_execution_expectation_launch.py`
+by name; `tests/unit/test_lifecycle_controller.py:1471-1590` by name.
+Protection gaps:: `[V]` The preview needs the engine's prerequisite checks, so the
+plan command imports the 5,608-line engine module at start-up (`frontdoor/plan.py:94`).
+
+[[c-lifecycle]]
+=== `frontdoor/lifecycle.py` -- the lifecycle controller
+
+Responsibility and delimitation:: `[V]` Its docstring states the order "authorize
+both digests once; pre-launch checks; a one-shot baseline probe; the Commission
+commit; `frontdoor.verify.verify_commission`; engine launch; wait; classification",
+each step journaled write-ahead, and the DG-3 rule that an unresolved
+`launch_intent` is never launched past (`frontdoor/lifecycle.py:10-23`). The code
+also holds six same-Run recovery classes (`:248-299`), `wfc resume --preview`,
+`wfc extend-budget` and `wfc status`. `[M]` Its sections, by size (`blocks` mode):
++
+[cols="1,1,4",options="header"]
+|===
+|Lines |Size |Section (header comment)
+|1-405 |405 |Docstring, imports, engine command, exit codes, recovery-class constants, result and input types
+|406-750 |345 |Execution-expectation gate, Git and compile helpers, pinned envelope
+|751-911 |161 |Step 1, authorization
+|912-1173 |262 |Step 2, pre-launch checks
+|1174-1247 |74 |Step 3, baseline probe
+|1248-1386 |139 |Step 4, Commission commit
+|1387-1408 |22 |Step 5, re-verification
+|1409-1862 |454 |Steps 6-8, launch, classification, status facts
+|1863-2831 |969 |Same-Run recovery classes
+|2832-3221 |390 |`wfc resume --preview`
+|3222-3538 |317 |`wfc extend-budget`
+|3539-3671 |133 |Advance and drive loop
+|3672-3766 |95 |Public entry points
+|3767-4180 |414 |CLI parsing and printing
+|===
+Inputs and input contract:: `RunInputs` (`:375-403`): repository, config path,
+request path, overrides and defaults, executable, Hop timeout, a confirmation
+callback, an announcer, expectation statements, pacing interval.
+Essential processing:: `[V]` `_advance` (`:3543-3609`) is the one driver of `run`
+and `resume`: it authorizes only on `run`, refuses `run` when a lifecycle exists
+(`:3551-3554`), refuses on an unresolved `launch_intent` (`:3558-3565`), and
+otherwise runs the missing steps under the ownership lock, each step skipped when its
+completion record exists (`:3578-3600`). `resume_lifecycle` first offers a
+classified checkout to the recovery classes (`:3736-3755`). Every path ends with
+preservation and the post-run step (`:3721-3723`, `:3753-3759`).
+Outputs and error states:: `LifecycleResult` (`:331-372`) whose `classification`
+maps to a fixed exit code (`:191-226`); `LifecycleError` carries a classification
+(`:323-328`). Classifications are of three kinds: the terminal outcomes derived
+from the engine's persisted state (`completed`, `awaiting_human`,
+`awaiting_human_budget`, `reconcile_required`, `stopped`, `interrupted`,
+`engine_exited_before_state`, the `_TERMINAL_CLASSIFICATIONS`, `:317-320`, the only
+ones journaled as `classified`, `:1851-1860`); lifecycle states (`engine_active`,
+`uncertain_launch`, `not_launched`, `lifecycle_active`, `no_lifecycle`,
+`launch_failed_no_engine`, `inconsistent`); and named refusals (`refused_*`). Exit
+code 32 (`archive_failed`) overrides the exit code without changing the
+classification (`:307-315`, `:3685-3699`).
+Public interface:: `run_lifecycle`, `resume_lifecycle`, `status_lifecycle`,
+`extend_budget_lifecycle`, `main`, `RunInputs`, `LifecycleResult`, `EXIT_CODES`; and
+the module variable `_ENGINE_COMMAND`, which tests set to a fake or shim engine
+(`:181-188`).
+Dependencies and permitted directions:: `[M]` 25 package imports, the second-highest
+fan-out of the package (document 01); among them six kernel modules that hold Run
+state rules (`model`, `reducer`, `persistence`, `hop_journal`, `dispatch_hold`,
+`serialization`).
+Side effects:: `[V]` Writes the lifecycle journal and the cached Commission under the
+state home (`:883-905`); writes and commits the Commission into the consumer
+repository (`:1279-1384`), including a `git reset` of its own stray staged paths
+(`:1299-1330`); runs the evidence commands as the probe (`:1198-1245`); starts the
+engine (`:1499`, `:2105`); writes `run.json`, `checkpoint.json` and `dispatch.json`
+of the engine's Run on the recovery and budget-extension paths (`:2442-2493`,
+`:3478-3500`).
+Trust and authority boundaries:: `[V]` The human confirmation of the digest pair is
+the authorization (`:857-858`), re-derived immediately after it (`:860-873`). Before
+every first launch and continuation the lifecycle re-checks the pinned envelope's
+digest and format (`:687-740`), the package implementation identity and the
+provider executable's digest (`:1152-1171`), HEAD and cleanliness (`:1128-1132`,
+`:2337-2341`). The ownership lock is handed to the engine through `pass_fds`
+(`:1499`; `frontdoor/journal.py:144-158`), so the engine holds the lock for as long as
+it runs.
+Realization in the repository:: One file of 4,180 lines plus `frontdoor/journal.py`,
+`frontdoor/preservation.py` and `frontdoor/postrun.py` as its step modules.
+Existing tests and guards:: `[V]` `tests/unit/test_lifecycle_crash_matrix.py`
+drives `run_lifecycle` against a *fake engine* (`:120-125`, `L._ENGINE_COMMAND` set
+to a fixture script) and asserts the classification for seven engine modes
+(`:132-144`), `inconsistent` for missing or contradictory summaries (`:147-164`) and
+no relaunch of an interrupted Run (`:167-173`).
+`tests/unit/test_lifecycle_controller.py:1331-1350` writes a bare `launch_intent`
+and asserts `uncertain_launch` even with a free lock. `[V]` The real engine
+behind the lifecycle is exercised by `tests/integration/test_beta_e2e_fake_provider.py`,
+which sets `_ENGINE_COMMAND` to an in-repository shim of `frontdoor.cli:main`
+(`:92-97`) and, in its scenario (a), runs `wfc` as a subprocess (`:20-33`). `[H]`
+Most other lifecycle tests use the fake engine (a Grep of `tests/` for
+`_ENGINE_COMMAND =` or `FAKE_ENGINE =` matches 90 times in 15 files; which of them
+use the shim was not inventoried).
+Protection gaps:: `[V]` (a) No type or schema names the engine-state layout it reads;
+it is literals (<<relation-kinds>>). (b) The Run-state writes on the recovery paths
+mean two processes write `run.json`, serialized by the ownership lock (<<rules>>);
+`[H]` no test was identified that asserts the lock is held at every such write
+other than the per-class refusal tests (for example
+`tests/unit/test_quiescent_interruption_lifecycle.py:518-531`, by name). (c) The
+module docstring's "thin" and "never resumes the engine's own Run" are stale
+(<<discrepancies>>).
+
+[[c-journal]]
+=== `frontdoor/journal.py` -- lifecycle journal location, checkout identity, ownership lock
+
+Responsibility and delimitation:: `[V]` "The journal is the only durable memory
+`frontdoor.lifecycle` has across process death" (`frontdoor/journal.py:13-17`); the
+framing moved to `hop_journal` and is re-exported (`:1-11`, `:40-60`).
+Inputs and input contract:: A repository path.
+Essential processing:: `[V]` The checkout identity is the SHA-256 of the resolved
+top level and the resolved Git common directory (`:89-118`); the journal lives at
+`$XDG_STATE_HOME/wfc/checkouts/<id>/journal.jsonl` (`:67-70`, `:139-169`); the lock is
+a non-blocking exclusive `flock` on `lock` beside it (`:172-194`).
+Outputs and error states:: `CanonicalCheckout`, `LockHandle`, `JournalRootError`
+(`:63-64`) for a journal root that is, contains or is inside the repository
+(`:129-136`).
+Public interface:: `state_home`, `canonical_checkout`, `checkout_identity`,
+`checkout_directory`, `journal_path`, `require_disjoint_journal_root`,
+`try_acquire_lock`, `release_lock`, `query_lock_held`, plus the re-exports.
+Dependencies and permitted directions:: `[M]` `hop_journal` (top), `git_facts`
+(local).
+Side effects:: Creates the checkout directory and the lock file (`:179-181`); runs
+`git rev-parse` (`:73-79`).
+Trust and authority boundaries:: `[V]` "A free lock [...] does *not* prove an engine
+was never started" (`:197-208`).
+Realization in the repository:: One file of 214 lines.
+Existing tests and guards:: `[V]` `tests/unit/test_lifecycle_journal.py:59-96`
+truncates a record and corrupts a non-tail record and asserts a dropped tail and a
+`JournalCorruptionError`; test names at `:141-256` cover identity, the disjoint root
+and lock inheritance across a killed controller (names read, bodies not).
+Protection gaps:: `[V]` `journal_path` is documented as "the one definition" so that
+two modules "can never look at different files" (`:160-169`), but
+`frontdoor/postrun.py:289` and `frontdoor/preservation.py:142` build the same path
+from the literal `"journal.jsonl"`; equal today.
+
+[[c-verify]]
+=== `frontdoor/verify.py` -- re-verification and admission at the committed HEAD
+
+Responsibility and delimitation:: `[V]` Establish every caller obligation of
+`admit_parsed`, then call it once (`frontdoor/verify.py:1-15`).
+Inputs and input contract:: Request and config paths, repository, expected HEAD (the
+Commission commit), the pinned `ExecutionEnvelope`, target directory (`:42-52`).
+Essential processing:: `[V]` Repository identity, full SHA, clean worktree
+(`:54-68`); read request and config at the HEAD, re-compile, compare every compiled
+text with the committed blob (`:70-85`); compare the guidance file with its pinned
+source commit (`:87-92`); check the envelope digest against its text (`:94-95`);
+write the envelope to a temporary file, parse the five governing texts at the HEAD
+and call `admit_parsed` with a state root inside a temporary directory that is never
+created (`:97-136`).
+Outputs and error states:: `(CompiledCommission, admission tuple)`; every refusal is
+a `CommissionError`, an `OperatorPreflightError` wrapped (`:135-136`).
+Public interface:: `verify_commission`.
+Dependencies and permitted directions:: `[M]` `commissioning` (with four private
+names), `git_facts`, `operator` (two private names), `prompt`, `serialization`,
+`frontdoor.config`, `frontdoor.request`.
+Side effects:: `[V]` Git reads; a temporary directory with the envelope text
+(`:98-102`); the evidence executables are resolved again inside `admit_parsed`
+(`operator.py:2833-2841`).
+Trust and authority boundaries:: `[V]` "it never reimplements admission" (`:9-10`).
+This is the step that turns the still-untrusted compiled projection into an admitted
+one -- in the Front Door's process, before the engine admits it again.
+Realization in the repository:: One file of 137 lines.
+Existing tests and guards:: `[V]` Document 02 names
+`tests/unit/test_consumer_compiler.py:1013-1043` as passing a committed bundle
+through `verify_commission`; `[H]` the lifecycle tests reach it through `_do_verify`
+(`tests/unit/test_lifecycle_controller.py:1342`, read).
+Protection gaps:: `[V]` Its docstring calls it "the only caller of
+`operator.admit_parsed` on the consumer-neutral path" (`:3-4`); on that path the
+engine's `_preflight` calls `admit_parsed` again (`operator.py:2653`). Both calls run
+the same function, so the rules cannot diverge; the sentence is misleading about
+where admission happens (<<discrepancies>>).
+
+[[c-operator]]
+=== `operator.py` -- engine entry, admission, serial driver, and more
+
+Responsibility and delimitation:: `[V]` Docstring: "Declarative finite-serial entry
+point for the accepted coordinator path" (`operator.py:2`). `[M]` By reading its
+outline in order, the module holds these blocks (`blocks` mode; labels are this
+document's):
++
+[cols="1,1,4,3",options="header"]
+|===
+|Lines |Size |Responsibility |Called from
+|1-178 |178 |Imports (26 package modules) and module constants |--
+|179-520 |342 |Errors; work-area budget and sweep; development-resource, provider-access and context-view records; `check_development_composition`, `check_claude_credential_selectors` |driver; `frontdoor.lifecycle:123`
+|521-1085 |565 |Git read sidecar set-up and prerequisites |driver; `frontdoor.plan:94`
+|1086-1276 |191 |Retrieval sidecar; `required_inputs_refusal` |driver; `frontdoor.lifecycle:123`, `frontdoor.plan:94`
+|1277-2124 |848 |MCP bridge sidecar, credentials, service context lines |driver; `frontdoor.plan:94`
+|2125-2364 |240 |Provider adapter selection, API-key admission, boundary preflight |driver
+|2365-2849 |485 |Governing-input reading and admission (`_preflight`, `admit_parsed`, `_admit_a1`, `_admit_evidence_disposition`); engine flag parsing (`_parse_args`, `:2519-2588`) |`main`; `frontdoor.verify:26`
+|2850-3118 |269 |Per-Hop context builders |driver
+|3119-3403 |285 |Untrusted evidence-diagnostic projection and fit |driver
+|3404-3513 |110 |Evidence plan and execution-evidence rows |`main`, driver
+|3514-3629 |116 |Invocation diagnostics and usage records |driver
+|3630-3726 |97 |Pacing effects |driver
+|3727-4535 |809 |`run_serial_hops`, the serial Hop driver (one function) |`main`, continuation
+|4536-4644 |109 |Operator summary and failure summary |`main`, continuation
+|4645-5276 |632 |Salvage export, successor preparation and successor context |`main`
+|5277-5608 |332 |`--continue-existing` continuation and `main` |process entry
+|===
+Inputs and input contract:: `[V]` Engine flags (`:2557-2588`): repository, state
+root, expected HEAD, five governing paths, execution-bindings path and optional
+SHA-256, Hop timeout, executable, pacing interval, successor continuation,
+`--continue-existing`; or one of the subcommands `export-salvage`,
+`prepare-successor`, `status` (`:2521-2556`).
+Essential processing:: `[V]` `main` (`:5432-5604`): admission through `_preflight`
+(`:5446-5451`), `new_run` (`:5460-5463`), `operator-plan.json` (`:5476-5510`), then
+from `register_checkout` on "a provider-capable attempt exists" (`:5517-5518`) and
+`run_serial_hops` drives the Hops (`:5534-5547`), then `operator-summary.json`
+(`:5560-5574`). The continuation (`:5279-5429`) re-admits through `_preflight` with
+`allow_existing_state_root=True` (`:5300`) and continues the identical Run only from
+`READY` or from a pending accepted Hop (`:5306-5317`).
+Outputs and error states:: `[V]` Exit 2 for every failure before checkout
+registration ("OPERATOR ERROR", `:5511-5515`), 0 for a completed Run on a clean
+worktree, 1 otherwise or on any later failure, with a failure summary
+(`:5583-5604`). `OperatorPreflightError` is the admission error (`:179-180`).
+Public interface:: `[M]` Names used outside the module by the Front Door:
+`admit_parsed`, `OperatorPreflightError`, `_pinned_text`, `_relative_path`,
+`required_inputs_refusal`, `check_claude_credential_selectors`,
+`check_development_composition`, seven Git-read, retrieval and MCP prerequisite names
+(`frontdoor/plan.py:94`), `main` -- 16 import entries in four modules. `[V]` Tests also import the private `_preflight`
+(`tests/architecture/test_product_invariants.py:11`) and `_parse_args`
+(`tests/unit/test_operator_admit_parsed.py:27`).
+Dependencies and permitted directions:: `[M]` 26 package imports, the highest fan-out
+of the package; among them `slice4` and `vertical` (document 01).
+Side effects:: Every effect of a Run: state root creation (`:5475`), Run-state files,
+sidecar processes, provider processes (through the adapters), evidence commands,
+Git observation.
+Trust and authority boundaries:: `[V]` Admission rules (document 02,
+link:02-semantic-core-and-program-interpreter.adoc#admission[admission]); "Do not
+reclassify failures by exception type after this boundary" (`:5517-5518`).
+Realization in the repository:: One file of 5,608 lines, plus `slice4.py` and
+`vertical.py` for the per-Hop frame and composition (document 04).
+Existing tests and guards:: `[V]` `tests/unit/test_operator_admit_parsed.py:46-52`
+asserts that `admit_parsed` and `_preflight` return the same tuple and that the state
+root is not created; `:141-152` asserts the envelope digest refusal before
+admission. `[V]` The help seam `python -m workflow_coordinator.operator --help` is
+guarded (link:01-method-and-static-survey.adoc#guard-package-boundaries[document 01]).
+Protection gaps:: `[V]` The admission result is a positional 17-tuple
+(`:2844-2849`), unpacked by position at three sites (`:5446-5451`, `:5295-5300`,
+`frontdoor/verify.py:126` returns it unchanged) and indexed by position in tests. `[V]`
+The three sidecar blocks are also the Front Door's prerequisite library
+(`frontdoor/plan.py:94`, `frontdoor/lifecycle.py:123`). `[H]` A split along the
+blocks above would have to move those names first, because the Front Door imports
+them by module.
+
+`[V]`/`[H]` *Where the split lines run.* On reading the outline, each block is a
+contiguous range of definitions with one subject. The driver `run_serial_hops` calls
+into most blocks between lines 179 and 3726 (`[V]` for example the work-area sweep
+`:3859-3860`, the hold `:3938`, pacing `:3953`, boundary preflight `:4174`, adapter
+selection `:4199`, the context builders `:4343`, `:4360`); `[G]` a call graph per
+block was not computed, so which blocks call each other besides the driver is not
+established. `[H]` Candidate lines visible in the code, stated as observations for
+later planning and not as a proposal: (1) admission (`:2365-2849`), already a seam with an external
+caller; (2) the three sidecar set-ups (`:521-2124`), self-contained classes with
+their own error types; (3) salvage and successor preparation (`:4645-5276`), a
+separate operator command family that shares only `_pinned_text`, `_relative_path`
+and the admission functions with the rest; (4) the per-Hop context and diagnostic
+projections (`:2850-3403`). What would verify them: a call-graph measurement of which
+block's private names each block uses.
+
+[[c-hold]]
+=== `dispatch_hold.py` and `frontdoor/hold.py` -- the dispatch hold
+
+Responsibility and delimitation:: `[V]` `dispatch_hold.py` is "the whole
+deterministic core": the record value, its serialization, the pure decision at the
+dispatch boundary and the pure refusals; "it reads no file, spawns nothing and
+consults no clock" (`dispatch_hold.py:3-9`). `frontdoor/hold.py` writes and removes
+the one record and "never touches the Run" (module docstring).
+Inputs and input contract:: The operator's reason (one printable line, at most 500
+characters, `dispatch_hold.py:115-126`); the Run located through the lifecycle journal
+and the engine's association file (`frontdoor/hold.py:77-104`).
+Essential processing:: `[V]` `hold_withholds_dispatch` (`dispatch_hold.py:165-189`):
+no record lets the dispatch proceed; anything else, unreadable and foreign records
+included, withholds.
+Outputs and error states:: `HoldDecision`; the named refusals
+`dispatch_hold_unreadable`, `_malformed`, `_foreign_run` (`:48-56`) and the request
+refusals (`:59-62`).
+Public interface:: `place_hold`, `release_hold`, `main` (`frontdoor/hold.py`); the
+pure functions and records (`dispatch_hold.py`).
+Dependencies and permitted directions:: `[M]` `dispatch_hold` imports `model` and
+`reducer` (for the stop reason and question, `:28-29`); it is imported by
+`persistence`, `serialization`, `operator`, `frontdoor.audit`, `frontdoor.hold`,
+`frontdoor.lifecycle`, `frontdoor.report`.
+Side effects:: `[V]` None in `dispatch_hold.py` (`datetime` is used for formatting and
+parsing only, `:129-144`); `frontdoor/hold.py` creates the record link-exclusively
+through `persistence.create_dispatch_hold` (`persistence.py:273-308`) and unlinks it
+on release (`frontdoor/hold.py:168`).
+Trust and authority boundaries:: `[V]` "it authorizes nothing (it can only
+withhold)" (`dispatch_hold.py:11-17`); the engine applies it only "where no Hop exists"
+(`operator.py:3929-3945`). `[V]` `wfc hold` does not take the ownership lock (module
+docstring); its exclusivity is the link-or-fail creation.
+Realization in the repository:: Three places: `dispatch_hold.py` (243 lines),
+`frontdoor/hold.py` (226), the application in `operator.run_serial_hops`, and the
+resume class in the lifecycle (`frontdoor/lifecycle.py:268-275`).
+Existing tests and guards:: `[H]` `tests/unit/test_dispatch_hold.py` by name;
+`tests/unit/test_quiescent_interruption_lifecycle.py:753-1476` holds the hold tests
+by name (for example `test_resume_on_a_still_held_run_refuses_by_name_and_changes_nothing`,
+`:966-987`; names read, bodies not).
+Protection gaps:: None found beyond the general one: the pattern "pure core, effect
+at the boundary" is a convention here, not a guarded rule (`[M]` a Grep of
+`tests/architecture/` for `dispatch_hold`, `pacing`, `frontdoor.journal` and
+`lifecycle` finds no file).
+
+[[c-pacing]]
+=== `pacing.py` -- the deterministic pacing core
+
+Responsibility and delimitation:: `[V]` The admissibility of the interval, the
+record's value types and serialization, and the pure decision; "It reads no file,
+reads no clock, sleeps never and spawns nothing" (`pacing.py:3-10`).
+Inputs and input contract:: The interval (finite, above 0, at most 3,600 seconds,
+`:91-109`), the previous dispatch, one clock reading.
+Essential processing:: The decision `dispatch_residual_seconds` (`:160-216`,
+outline); the clock rule with fail-open on a negative or absurd difference
+(`:19-23`).
+Outputs and error states:: `PacingDecision`; the named interval refusals (`:53-56`).
+Public interface:: As listed; `INTERVAL_FLAG` is the engine flag the lifecycle
+passes (`frontdoor/lifecycle.py:1413-1422`).
+Dependencies and permitted directions:: `[M]` No package import.
+Side effects:: None; the effects are `operator._pace_before_dispatch`
+(`operator.py:3678-3726`), which reads and writes `pacing.json` and calls the injected
+`wait` (`:3633-3652`).
+Trust and authority boundaries:: `[V]` Not part of the envelope or its digest
+(`pacing.py:15-17`); a "cadence, not a budget" (`operator.py:2573-2574`).
+Realization in the repository:: `pacing.py` (299 lines), the effects in
+`operator.py:3630-3726`, the interval refused at three sites
+(`frontdoor/lifecycle.py:3702-3710`, `operator.py:2600-2604`, `:3755-3758`).
+Existing tests and guards:: `[V]` Document 01's broad review records
+`tests/unit/test_pacing.py:292-312` as pinning the module's imports and the absence of
+clock and file calls (link:ar1a-broad-review.adoc#deviations[AR-1a broad review, item 18]).
+Protection gaps:: None found.
+
+[[c-postrun]]
+=== The post-run chain -- preservation, archive, audit, report
+
+Responsibility and delimitation:: `[V]` After a `classified` record:
+`run_pending_preservation` captures an uncommitted in-scope candidate as a ref, "never
+adoption, acceptance, scope widening or Finding transfer" (`frontdoor/preservation.py`
+docstring, `:65-132`); `run_pending_postrun` archives the engine state root into the
+Evidence repository, projects `audit.json` and renders the report, and "the engine
+outcome always stands" (`frontdoor/postrun.py:1-12`, `:176-279`).
+Inputs and input contract:: The latest `classified` record, the cached Consumer
+Config, the engine state root (`frontdoor/postrun.py:193-226`).
+Essential processing:: `[V]` Archivable classifications are the six engine outcomes
+other than `engine_exited_before_state` (`:46-49`); the step is idempotent per
+`classified` record, scoped by journal sequence so a recovery continuation gets its
+own facts and its own destination (`:203-224`, `:258-260`); an absent Evidence
+repository is `skipped`, a failure `refused`, both retried on the next `wfc resume`
+(`:177-191`, `:248-271`).
+Outputs and error states:: `PostrunStatus` (`:57-71`); journal records
+`ext.preservation.*`, `ext.archive.*`; reason codes (`:133-144`).
+Public interface:: `run_pending_preservation`, `run_pending_postrun`,
+`latest_*_status`; `wfc archive`, `wfc audit`, `wfc report` (survey).
+Dependencies and permitted directions:: `[M]` `frontdoor.postrun` imports
+`frontdoor.archive`, `frontdoor.audit`, `frontdoor.report`, `frontdoor.config`,
+`frontdoor.journal`, `commissioning`, `git_facts`; `frontdoor.audit` imports
+`persistence`, `reducer`, `dispatch_hold`, `api_access` (document 01).
+Side effects:: `[V]` A preservation ref in the consumer repository
+(`git_facts.preserve_candidate`, `frontdoor/preservation.py:111-114`); a commit in
+the Evidence repository (`frontdoor/archive.py` docstring); journal appends.
+Trust and authority boundaries:: `[V]` The archive copies only allow-listed files
+(`frontdoor/archive.py:93-198`); the audit is a "default-deny projection" that checks
+copied files for credential shapes first (`frontdoor/audit.py` docstring).
+Realization in the repository:: Five files, 143 + 290 + 1,628 + 1,357 + 852 lines.
+Existing tests and guards:: `[H]` `tests/unit/test_postrun_lifecycle.py` (27 tests by
+name, for example `test_crash_after_commit_before_result_record_resumes_without_second_commit`,
+`:651-689`), `tests/unit/test_preservation_lifecycle.py`, and the archive and audit
+test files listed by name in <<method-coverage>>; not read.
+Protection gaps:: `[M]` The archive allow-list and the files the engine writes
+differ in both directions (<<c-postrun-latent>>; classified in
+link:04-persistence-evidence-and-recovery.adoc#latent[document 04's latent
+inventory]).
+
+[[c-postrun-latent]]
+==== Note: the archive allow-list and what the engine writes
+
+`[M]` `RUN_ROOT_ALLOW` (`frontdoor/archive.py:93-102`) admits `launch-plan.json`,
+`candidate-artifact.adoc`, `candidate-artifact.sha256`, `launcher-source.py` and
+`task-payload.txt`; a Grep of `src/workflow_coordinator` for those five names finds
+them only in that list. `[V]` Conversely, `work-areas.json`, which the engine writes
+in the Run root (`operator.py:195`, `:232-242`), is not in `CHECKOUT_ALLOW`
+(`frontdoor/archive.py:181-198`) and is therefore not archived. `[H]` The first set is
+inherited from the ported scripts ("verbatim", `:88-91`); whether the omission of
+`work-areas.json` is deliberate is not recorded at the list.
+
+[[c-setup]]
+=== Setup commands -- `wfc init`, `wfc prepare-checkout`, `wfc skill`
+
+`[V]` From the module docstrings (survey): `wfc init` writes a Consumer Config that is
+never committed and creates or adopts the Evidence repository; `wfc
+prepare-checkout` makes a Git worktree on a new branch, a scratch directory, runs the
+consumer's preparation hook and writes a launch-environment file, "reads and writes no
+lifecycle journal, allocates no Run, authorizes nothing" and "removes nothing";
+`wfc skill` installs the packaged skill and imports only
+`implementation_identity.VERSION`, which a guard pins
+(link:01-method-and-static-survey.adoc#guard-package-boundaries[document 01]).
+`[V]` Their Git writes are outside the Hop's trusted-commit surface:
+`git init`/`add`/`commit` in the Evidence repository (`frontdoor/init.py:107-113`)
+and `git worktree add` (`frontdoor/prepare_checkout.py:807`). They are Level-0
+preparation, not part of a Run.
+
+[[commission-interface]]
+== Is the Commission Interface one typed boundary?
+
+*Answer: no. It is a convention across seven structures, held together by digests,
+by a pinned commit, and by the shared parsers.* `[V]` The structures, in the order a
+Commission passes through them:
+
+[cols="1,3,2,3",options="header"]
+|===
+|# |Structure |Typed? |Where
+
+|1
+|`ConsumerRequest`, `ConsumerConfig` -- the Commission Intent
+|Frozen records
+|`frontdoor/request.py:148-168`; `frontdoor/config.py:140-188`
+
+|2
+|`CompiledCommission` (texts, paths, manifest, phase roles) and the separate
+`ExecutionEnvelope` (configuration, text, digest)
+|Frozen records; `request` and `config` typed `Any`
+|`commissioning.py:444-454`; `frontdoor/config.py:191-207`
+
+|3
+|The authorization record: the journal record `authorized` with the Commission digest
+(SHA-256 over the per-path digests of the compiled texts and the request,
+`frontdoor/lifecycle.py:667-671`) and the envelope digest, plus the cached
+`request.yaml`, `config.yaml`, `envelope.yaml`
+|Untyped JSON in the journal
+|`frontdoor/lifecycle.py:882-905`
+
+|4
+|The Commission commit: compiled texts and the request file in the consumer
+repository, one commit with a fixed subject
+|Files in Git
+|`frontdoor/lifecycle.py:1333-1384`
+
+|5
+|The engine flag vector: five governing paths, the envelope path and its digest,
+expected HEAD, state root, timeout, executable, pacing
+|Strings
+|`frontdoor/lifecycle.py:1425-1448`; `operator.py:2557-2588`
+
+|6
+|The parsed governing values: `WorkItem`, `WorkflowProfile`, `RepositoryPolicy`,
+component manifest, `RunExecutionConfiguration`
+|Frozen model records
+|`operator.py:2638-2649`; `frontdoor/verify.py:104-122`
+
+|7
+|The admission result: a 17-tuple (contract, repository, state root, paths, texts,
+work item, profile, policy, components, durable artifacts by phase, legacy durable
+artifacts, governing digests, evidence runner, prepared evidence, environment,
+binding source, execution configuration)
+|Positional tuple
+|`operator.py:2844-2849`
+|===
+
+What holds them together:
+
+* `[V]` *Identity on the Front Door side is the digest pair*; it is computed at
+  authorization (`frontdoor/lifecycle.py:789`, `:866-873`), re-derived before the
+  commit (`:1338-1343`) and before every continuation
+  (`_recovery_commission_identity_ok`, `:2044-2056`).
+* `[V]` *Identity on the engine side is the commit and the paths*; the engine pins
+  every governing text at `--expected-head` (`operator.py:2638-2641`), checks the
+  envelope digest it is given (`:2650-2652`), and records per-path digests it
+  re-checks between Hops (`:2814-2817`, `_governing_inputs_unchanged` `:2852-2860`,
+  called at `:3925-3928`). `[V]` It is never given the Commission digest (the flag
+  vector at `frontdoor/lifecycle.py:1433-1447` has none).
+* `[V]` *The shared parsers make structure 6 the real contract.* Both sides obtain it
+  by parsing bytes with the same `serialization` functions (`operator.py:2642-2649`;
+  `frontdoor/verify.py:116-122`), and the compiler self-checks its output against them
+  (`commissioning.py:650-657`). Structure 6 is also what a *hand-authored* Commission
+  produces: the engine admits any committed governing files given by flag, compiled
+  or not, through the same `_preflight` (`operator.py:2591-2661`); `[V]` such
+  hand-authored Commissions exist in the repository (for example
+  `governance/commissions/wfc-claude-code-adapter-implementation-001/profile.yaml`,
+  found by Grep). So the engine-side interface is "five governing files and an
+  envelope at a pinned commit", independent of the Front Door.
+
+`[H]` Consequence for the FTR's question: the "Commission Interface" that the
+section 3 map draws as one box is, at the engine, structure 6 plus the obligations
+listed in `admit_parsed`'s docstring (`operator.py:2672-2684`); at the Front Door it
+is structures 2 and 3. A typed boundary would have to replace structures 5 and 7,
+which today are a string vector and a tuple; whether that is wanted is consolidation
+planning.
+
+[[formation-to-execution]]
+== Where formation ends and authorization, admission and execution begin
+
+`[V]` The steps and the line each one ends at:
+
+[cols="1,3,3,2",options="header"]
+|===
+|Stage |What happens |Ends at |Process
+
+|Formation
+|Parse request and config; compile; resolve the envelope; compute both digests
+(`frontdoor/lifecycle.py:674-684`)
+|The returned `CompiledCommission` and `ExecutionEnvelope`; nothing is written
+|Front Door
+
+|Pre-authorization checks
+|Ritual lines, expectation gate, context view, required inputs, Git read,
+credential and development checks (`:801-856`)
+|Any refusal, before the confirmation
+|Front Door
+
+|Authorization
+|Human confirmation of the digest pair (`:857-858`), re-compile and compare
+(`:860-873`), lock, cache the inputs, journal `authorize_intent` and `authorized`
+(`:875-905`)
+|The `authorized` record
+|Front Door
+
+|Environment admission
+|Executable, HEAD, cleanliness, engine state root absent, initial boundary, required
+inputs, credentials (`:1109-1149`); baseline probe (`:1198-1245`)
+|`prelaunch_passed`, `probe_passed`
+|Front Door
+
+|Commission entry into Git
+|Commit, or adopt a crashed attempt's identical commit (`:1333-1384`)
+|`commission_committed`
+|Front Door
+
+|Admission (first)
+|`verify_commission`: re-compile at the new HEAD, compare, `admit_parsed`
+(`:1391-1406`)
+|`verify_passed`
+|Front Door
+
+|Launch
+|`launch_intent`, `Popen`, `launch_spawned` (`:1488-1504`)
+|A child process
+|Front Door
+
+|Admission (second)
+|`_preflight`: pacing interval, repository, HEAD, cleanliness, state root absent,
+envelope digest, parse, `admit_parsed` (`operator.py:2591-2661`)
+|The 17-tuple, or exit 2 with no state root
+|Engine
+
+|Execution
+|`new_run`, `operator-plan.json`, then from `register_checkout` on a provider-capable
+attempt (`operator.py:5460-5533`)
+|`run_serial_hops` returns, or an exception
+|Engine
+|===
+
+`[V]` So formation ends where the compiled projection is complete and unwritten;
+authorization is a Front-Door-only, journaled human fact; admission is one function
+called in both processes; execution begins in the engine at checkout registration,
+which the engine marks as the point after which failures are not reclassified
+(`operator.py:5517-5518`). `[V]` The second admission is not redundant: it is the
+only one that runs for a hand-authored Commission, and on the Front Door path it
+re-checks the envelope digest against the file it reads (`operator.py:2650-2652`),
+which `verify` checked against the text it was handed (`frontdoor/verify.py:94-95`).
+
+[[dynamic-a]]
+=== Dynamic view (a): request, plan, compilation, verification, admission and launch
+
+`[V]` The Level-0 side of one first launch, from the lines cited in the table above.
+`wfc plan` and `wfc request` are optional predecessors; they compile and resolve the
+same way and write at most the request and the expectation.
+
+[source,plantuml]
+----
+@startuml
+actor Human
+participant "wfc plan / wfc request" as plan
+participant "lifecycle\n(run_lifecycle, _advance)" as lc
+participant "request, config,\ncommissioning" as comp
+participant "lifecycle journal\n(state home)" as jr
+database "consumer repository\n(Git)" as git
+participant "verify_commission\n+ admit_parsed" as ver
+participant "engine process\n(operator.main)" as eng
+Human -> plan : task, flags
+plan -> comp : compile, resolve (preview)
+plan --> Human : preview; request.yaml + expectation
+Human -> lc : wfc run --request
+lc -> comp : _compile (formation)
+lc -> lc : ritual lines, expectation gate,\npre-authorization checks
+lc -> Human : confirm(commission digest, envelope digest)
+Human --> lc : yes
+lc -> comp : _compile again, compare digests
+lc -> jr : lock; cache inputs;\nauthorize_intent, authorized
+lc -> lc : _do_prelaunch
+lc -> jr : prelaunch_passed
+lc -> git : baseline probe (evidence commands)
+lc -> jr : probe_passed
+lc -> jr : commission_commit_intent
+lc -> git : bounded_path_commit (Commission commit)
+lc -> jr : commission_committed
+lc -> ver : verify at the Commission commit
+ver -> git : read blobs at HEAD
+ver -> comp : re-compile, compare
+ver -> ver : admit_parsed (temporary state root)
+lc -> jr : verify_passed
+lc -> jr : launch_intent(argv)
+lc -> eng : Popen(wfc ... flags), lock fd passed
+lc -> jr : launch_spawned
+eng -> git : pinned texts at expected HEAD
+eng -> eng : _preflight, admit_parsed,\nnew_run, register_checkout,\nrun_serial_hops
+eng --> lc : exit (code not read)
+lc -> lc : _finish_after_spawn: classify from files
+lc -> jr : classified
+@enduml
+----
+
+Cross-check against the static model:
+
+* `[V]` Every call shown on the Front Door side is an import edge of the measured
+  graph: `lifecycle -> commissioning, frontdoor.request, frontdoor.config,
+  frontdoor.verify, frontdoor.journal, git_facts`; `verify -> operator`
+  (<<map-diagram>>). The launch has no import edge; it is the process relation of
+  <<relation-kinds>>.
+* `[V]` *Mismatch 1 -- the probe is not the evidence component.* The diagram shows
+  the probe running the evidence commands, but the probe does not use `evidence.py`:
+  it calls `subprocess.run` on the request's argv directly
+  (`frontdoor/lifecycle.py:1213-1218`), without the evidence runner's executable
+  resolution, process group or supervisor. Comments in `evidence.py` and
+  `vertical.py` say the probe shares the production runner; it does not (document 04,
+  link:04-persistence-evidence-and-recovery.adoc#evidence-paths[two execution paths]).
+* `[V]` *Mismatch 2 -- the return path is not a call.* The engine's result reaches the
+  lifecycle only as files (`:1532-1556`); the sequence's dashed return arrow is a
+  process exit whose code is discarded (`:3607`).
+* `[V]` Consistent with document 01's relation kinds
+  (link:01-method-and-static-survey.adoc#relation-kinds[document 01]).
+
+[[dynamic-d]]
+=== Dynamic view (d): run completion, classification, preservation, archive and report
+
+`[V]` From `_finish_after_spawn` (`frontdoor/lifecycle.py:3612-3637`), `_classify`
+(`:1507-1529`), `run_lifecycle` (`:3713-3723`), `run_pending_preservation`
+(`frontdoor/preservation.py:65-132`) and `run_pending_postrun`
+(`frontdoor/postrun.py:176-279`).
+
+[source,plantuml]
+----
+@startuml
+participant "engine\n(operator.main)" as eng
+database "engine state root" as st
+participant "lifecycle" as lc
+participant "lifecycle journal" as jr
+participant "preservation" as pres
+database "consumer repository" as git
+participant "postrun" as post
+participant "archive, audit,\nreport" as arc
+database "Evidence repository" as ev
+eng -> st : run.json, checkpoint.json,\noperator-summary.json
+eng --> lc : process exit
+lc -> st : checkout-association.json, run.json,\ndispatch.json present?, operator-summary.json
+lc -> lc : _classify(status, marker, summary, live Git)
+lc -> jr : classified (terminal classifications only)
+lc -> pres : run_pending_preservation
+pres -> jr : ext.preservation.intent
+pres -> git : preserve_candidate (ref) or not needed
+pres -> jr : ext.preservation.result / not_needed / refused
+lc -> post : run_pending_postrun
+post -> jr : ext.archive.intent
+post -> arc : archive_run(state root)
+arc -> st : read allow-listed files
+arc -> ev : copy, manifest, audit.json, commit
+post -> jr : ext.archive.result / skipped / refused
+post -> arc : build_report(audit.json)
+post --> lc : PostrunStatus
+lc --> lc : LifecycleResult; exit code 32 only on refusal
+@enduml
+----
+
+Cross-check against the static model:
+
+* `[V]` The calls match measured edges (`lifecycle -> frontdoor.postrun,
+  frontdoor.preservation`; `postrun -> frontdoor.archive, frontdoor.audit,
+  frontdoor.report`).
+* `[V]` `completed` requires three agreeing facts, not one: Run status `completed`, a
+  summary file whose `run_status`, `worktree_clean` and `final_head` agree, and a clean
+  live worktree (`frontdoor/lifecycle.py:1509-1524`); `[V]` the summary keys are those
+  `operator._summary` writes (`operator.py:4576-4587`). `[V]` A Run that is `READY`,
+  `RUNNING`, `AWAITING_SUPERVISOR` or `SUSPENDED`, or has a dispatch marker, classifies
+  `interrupted` (`:1527-1528`); anything else is `inconsistent` (`:1529`).
+* `[V]` *Mismatch -- preservation takes the lock, the archive step does not.*
+  Preservation acquires the ownership lock and records a refusal when it is held
+  (`frontdoor/preservation.py:103-107`); `run_pending_postrun` takes no lock
+  (`frontdoor/postrun.py:176-279`). `[H]` The archive's own refusal of a second
+  concurrent archive step is the protection the skill text names
+  (`docs/backlog/FTR-WFC-LEVEL1-OPERATOR-GUIDANCE.adoc:524-525`); not traced in
+  `archive.py`.
+
+[[operator-frontdoor]]
+== How `operator.py` and `frontdoor/` relate
+
+* `[V]` *Direction.* The kernel never imports the Front Door (guarded,
+  `tests/architecture/test_bp1_identity.py:72-81`); the Front Door imports the engine
+  module in four places (<<relation-kinds>>).
+* `[V]` *The engine is a library for the Front Door* in three roles: admission
+  (`frontdoor/verify.py:26`), prerequisite checks for preview and pre-launch
+  (`frontdoor/plan.py:94`, `frontdoor/lifecycle.py:123`), and the dispatcher's
+  fallback (`frontdoor/cli.py:53-54`).
+* `[V]` *The engine is a process for the Front Door* on every launch and continuation
+  (<<relation-kinds>>); the Front Door owns the Commission's identity, the lock and
+  classification, the engine owns the Run.
+* `[V]` *The engine also has operator commands of its own* that the Front Door does not
+  wrap: `export-salvage`, `prepare-successor` and the state-root `status`
+  (`operator.py:2521-2556`, `:5435-5443`), and the successor continuation flags
+  (`:2578-2579`, `:5455-5459`). They are reached through the `wfc` fallback or `python
+  -m workflow_coordinator.operator`.
+* `[V]` *The Front Door also mutates engine state.* Four recovery paths and the budget
+  extension write `run.json`/`checkpoint.json` (`frontdoor/lifecycle.py:2442-2443`,
+  `:2487-2493`, `:3478-3482`, `:3497-3500`), always through reducer functions
+  (`resume_after_reconcile`, `require_reconcile`, `resume_after_dispatch_hold`,
+  `resume_after_evidence_diagnostic_context_stop`, `extend_hop_budget`;
+  `:2374-2389`, `:3450-3453`).
+
+`[H]` Reading: "Front Door above engine" holds for imports and for the first launch;
+for recovery the relation is "two writers of one Run, alternating under one lock".
+
+[[levels]]
+== Which Level-0 and which Level-1 functions are where
+
+[cols="2,3,3",options="header"]
+|===
+|Function |Where |Level
+
+|Execute one Commission per Run; enforce authorization, review, evidence, trusted Git
+|`frontdoor/lifecycle.py`, `operator.py`, the core
+|0 (`[V]` `SKILL.md:25-28`)
+
+|Choose tasks, order and Commission shape; author, launch and monitor Runs; chain Runs
+|Not found in `src/`: `[V]` `wfc run` takes one `--request`
+(`frontdoor/lifecycle.py:3789`) and `frontdoor/cli.py:8-54` has no command that
+sequences Runs; `[H]` no wider search for Run-chaining code was made
+|1 (`[V]` `SKILL.md:30-36`)
+
+|Guidance for Level 1
+|`agent_skill/wfc/` installed by `wfc skill`
+|1-facing, shipped by Level 0
+
+|Authoring aids: preview, request emission
+|`frontdoor/plan.py`, `frontdoor/emit_request.py`
+|0 code used by Level 1 or the human
+
+|Observation: status, recovery preview, audit, report
+|`frontdoor/lifecycle.py` (`status_lifecycle`, `_preview_recovery`), `frontdoor/audit.py`,
+`frontdoor/report.py`
+|0 code, read-only, used by Level 1
+
+|Human authority acts: confirm, hold, budget extension, successor preparation
+|`frontdoor/lifecycle.py:857`, `frontdoor/hold.py`, `extend_budget_lifecycle`,
+`operator._prepare_successor`
+|0 code executing a decision the human records
+|===
+
+`[V]` Within a Run, "Level 0 projects each Worker or Reviewer Hop its own bounded
+authority" (`SKILL.md:40-43`); that projection is the core's (document 02).
+
+[[rules]]
+== Program rules, interpreter rules and governance invariants in the shell
+
+The rule inventory of the core is document 02's
+(link:02-semantic-core-and-program-interpreter.adoc#rule-inventory[rule inventory]).
+In the shell:
+
+* `[V]` *Program-specific rules.* The per-program tables
+  (`frontdoor/request.py:57-67`, document 02). `[M]` A Grep of
+  `frontdoor/lifecycle.py` for `robust@v2`, `robust`, `simple@v1` finds them in
+  comments only (for example `:265`); the recovery classes branch on Run state and on
+  the phase field `evidence_inconclusive` through `reducer.hop_completion_admitted`,
+  not on a program identity.
+* `[V]` *Interpreter rules.* The shell interprets no profile itself: it reads the
+  compiled profile back to project executing phases (`commissioning.py:658-661`) and
+  hands profiles to reducer functions (`frontdoor/lifecycle.py:2358-2389`).
+* `[V]` *Governance invariants of Level 0* (program-independent, checked at the cited
+  sites, collected nowhere):
++
+[cols="3,4,3",options="header"]
+|===
+|Invariant |Enforced at |Secured by
+|No launch past an unresolved launch intent (DG-3)
+|`frontdoor/lifecycle.py:3558-3565`, `:1592-1596`
+|`[V]` `tests/unit/test_lifecycle_controller.py:1331-1350`
+|At most three launch attempts without an engine
+|`:155`, `:3643-3649`
+|`[H]` `tests/unit/test_lifecycle_crash_matrix.py:411-427` (name only)
+|One lifecycle per checkout
+|`try_acquire_lock` at `:875`, `:3574`, `:3650`, `:2412`, `:2650`, `:2767`, `:3457`
+|`[H]` `tests/unit/test_lifecycle_controller.py:290-308` (name only)
+|Authorized Commission and envelope unchanged before commit and continuation
+|`:1338-1343`, `:2044-2080`
+|`[H]` `tests/unit/test_mechanical_recovery_lifecycle.py:468-481` (name only)
+|Package implementation and provider executable unchanged before launch
+|`:1152-1171`, called at `:3586`, `:3656`, `:2077`
+|`[H]` `tests/unit/test_lifecycle_controller.py:897-923` (name only)
+|Journal root disjoint from the repository
+|`frontdoor/journal.py:129-136`
+|`[H]` `tests/unit/test_lifecycle_journal.py:166-182` (names only)
+|An interrupted Run is not relaunched by `run`/`resume` without a recovery class
+|`:3567-3570`, `:3640-3669`
+|`[V]` `tests/unit/test_lifecycle_crash_matrix.py:167-173`
+|Classification never invents `completed`
+|`:1509-1524`
+|`[V]` `tests/unit/test_lifecycle_crash_matrix.py:147-158`
+|===
+
+The `[H]` cells name a test whose name states the subject; the bodies were not read
+for this package.
+
+[[gaps]]
+== Protection gaps, collected
+
+`[V]`/`[M]` Each is a property that holds today without a guard that would notice
+its loss, or a seam held by convention.
+
+. The engine-state layout is a set of string literals in five modules, not one
+  definition (<<relation-kinds>>).
+. The admission result is a positional 17-tuple (<<c-operator>>).
+. The Front Door depends on 32 private names of kernel modules
+  (<<relation-kinds>>); no guard covers Front Door imports, and the relative-import
+  guard does not reach `frontdoor/`
+  (link:01-method-and-static-survey.adoc#guard-package-boundaries[document 01]).
+. Two processes write `run.json`, alternating under the ownership lock
+  (<<operator-frontdoor>>); no structural guard states which module may write Run
+  state.
+. The baseline probe runs evidence commands outside the evidence component
+  (<<dynamic-a>>).
+. The Level-0 governance invariants have no home (<<rules>>).
+. The archive allow-list and the engine's actual outputs differ in both directions
+  (<<c-postrun-latent>>).
+
+[[discrepancies-ar1a]]
+== Discrepancies against AR-1a and other package documents
+
+[cols="3,4,4",options="header"]
+|===
+|Document and place |What it says |What this package found
+
+|link:01-method-and-static-survey.adoc#relation-kinds[Document 01, relation kinds],
+rows "Runtime call, in process" and "(second path)"
+|One Hop is `vertical.run_one_hop`; `slice4` is the "second path", the R-3 completion.
+|`[V]` A refinement, not a contradiction: on the production path *every* Hop passes
+through `slice4.run_real_one_hop` before `vertical.run_one_hop`
+(`operator.py:4417`, `slice4.py:1068`); `slice4` is the per-Hop durability frame
+(marker, snapshot, checkpoint, Hop journal, liveness lock), not only the completion
+path (document 04).
+
+|link:02-semantic-core-and-program-interpreter.adoc#admission[Document 02, admission]
+|`admit_parsed` is called by the engine's preflight and by the Front Door's
+re-verification.
+|`[V]` Confirmed. Added here: on the Front Door path it runs in *both* processes for
+every launch, and the inline rules of `admit_parsed` that the AR-1a broad review
+listed (item 8) therefore apply twice.
+
+|link:01-method-and-static-survey.adoc#inventory[Document 01, inventory], row
+`frontdoor.cli`
+|"unknown (legacy) arguments go to `operator.main`".
+|`[V]` Confirmed; in addition `status --state-root` reaches the operator's own
+status (`frontdoor/cli.py:45-49`), so two `status` implementations exist.
+|===
+
+No statement of documents 01 and 02 was found contradicted by the code read for this
+package.
+
+[[discrepancies]]
+== Discrepancies against existing documents
+
+Recorded, not corrected; every place named is outside this package's scope.
+
+[cols="3,4,4",options="header"]
+|===
+|Document and place |What it says |What the code shows
+
+|`src/workflow_coordinator/frontdoor/lifecycle.py:3`, `:14-17`, module docstring
+|"A thin, restartable driver above the unchanged engine"; `resume` "never resumes the
+engine's own Run/Hop/session".
+|`[V]` 1,676 of 4,180 lines are recovery, preview and budget extension
+(<<c-lifecycle>>); `wfc resume` continues the identical Run through
+`--continue-existing` (`:3749`, `:1451-1485`; `operator.py:5279-5291`), writing its
+`run.json` first (`:2442`). The interrupted Hop and the provider session are indeed
+never resumed.
+
+|`src/workflow_coordinator/frontdoor/verify.py:3-4`, module docstring
+|"`verify_commission` is the only caller of `operator.admit_parsed` on the
+consumer-neutral path."
+|`[V]` The engine's `_preflight` calls it again on the same path
+(`operator.py:2653`), in the launched process.
+
+|`src/workflow_coordinator/frontdoor/journal.py:160-169`
+|`journal_path` is "the one definition" so that two callers "can never look at
+different files".
+|`[V]` `frontdoor/postrun.py:289` and `frontdoor/preservation.py:142` spell the path
+themselves.
+
+|`docs/architecture.md:3-5`
+|Modules "are flat under `src/workflow_coordinator/*.py`".
+|`[M]` 19 modules are in the subpackage `frontdoor/` (document 01, size).
+
+|`docs/architecture.md:9-10`
+|An execution envelope "with role defaults and optional phase overrides".
+|`[V]` Execution selection is phase-only; a role-keyed config is refused
+(`frontdoor/config.py:10-17`), a role-keyed pinned envelope too
+(`frontdoor/lifecycle.py:698-740`).
+
+|`docs/architecture.md:20-22`
+|"`git_facts.py:trusted_commit` is the only Git write surface in the package."
+|`[V]` Further Git writes: the Commission commit through
+`git_facts.bounded_path_commit` (`frontdoor/lifecycle.py:1371-1375`), a `git reset`
+of stray staged paths (`:1330`), the preservation ref (`git_facts.py:1829`), the
+Evidence repository's `init`/`add`/`commit` (`frontdoor/init.py:107-113`), `git
+worktree add` (`frontdoor/prepare_checkout.py:807`), and the proof harness's own
+repository (`proof_harness.py:91-97`). `[H]` The sentence may mean the only surface
+for agent-produced changes, which holds on the Hop path read here.
+
+|`docs/technical_model/ch01_architecture_views/02_runtime_view.adoc:71-82`
+|`wfc resume` serves "the three mechanically decidable recovery classes".
+|`[V]` Six classes are defined and dispatched (`frontdoor/lifecycle.py:248-299`,
+`:2302-2329`); document 04 lists them.
+
+|Same file, `:92-93`
+|"the operator passes admitted Run [...] to `vertical.run_one_hop`".
+|`[V]` Through `slice4.run_real_one_hop` (`operator.py:4417`), as the same file says at
+`:66-67`.
+|===
+
+[[open]]
+== Open hypotheses and evidence gaps
+
+* `[H]` The candidate split lines of `operator.py` (<<c-operator>>) -- a call graph
+  of private names per block would settle which are clean.
+* `[H]` The `[H]` cells of the invariant table (<<rules>>): test names only.
+* `[G]` The recovery preview (`frontdoor/lifecycle.py:2832-3221`), the unstarted
+  continuation re-drive (`:2550-2703`) and the CLI part (`:3767-4180`) were surveyed by
+  outline, not read.
+* `[G]` `frontdoor/plan.py`, `archive.py`, `audit.py`, `report.py`, `init.py`,
+  `prepare_checkout.py`, `skill.py` and `emit_request.py` were surveyed by docstring
+  and outline; AR-1d or AR-1e may need them read.
+* `[G]` Git metadata was unavailable; see the as-is reference.
