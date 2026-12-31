@@ -66,9 +66,12 @@ script] this document uses. Evidence labels: link:README.adoc#labels[README].
   next entry and charges the Hop as uncertain, never replaying it
   (`persistence.py:332-386`). `wfc resume` then admits exactly six recovery classes,
   each a pure predicate plus re-verified live facts (<<recovery-classes>>). `[V]` A
-  Run whose engine *died* mid-Hop (classified `interrupted`) is owned by none of them
-  unless its phase declares the pending disposition or a continuation launch preceded
-  (<<interruption-detect>>).
+  Run whose engine *died* mid-Hop (classified `interrupted`, pre-Hop Run plus
+  dispatch marker) is owned by none of them unless its phase declares the pending
+  disposition *and* a Hop journal record names the marker's Hop (an unreadable Hop
+  journal is taken by the hop-completion class only to refuse); the
+  unstarted-continuation class never owns it, because its predicate returns `None`
+  whenever a dispatch marker is present (<<interruption-detect>>).
 * `[V]`/`[H]` *Latent mechanisms exist and are classifiable*: the convergence-era
   schema-3 Run and schema-4 evidence path is implemented and tested but unreachable
   from the Front Door; `proof_harness.py` is an installed, tested, unadmitted
@@ -528,9 +531,14 @@ Dependencies and permitted directions:: `[M]` No package import; eight importers
 Side effects:: `[V]` Reads the package; runs Git when inside a `src/` checkout
 (`:48-71`).
 Trust and authority boundaries:: `[V]` Only version, tree digest and resource
-digests authorize; `source_commit` is provenance (`:18-41`). The lifecycle compares
-the identity recorded at pre-launch with the current one before every launch and
-continuation (`frontdoor/lifecycle.py:1152-1160`).
+digests authorize; `source_commit` is provenance (`:18-41`). The lifecycle records
+the identity at pre-launch and compares it with the current one in
+`_verify_identities_unchanged` (`frontdoor/lifecycle.py:1152-1160`), called on the
+re-entry of a partially advanced lifecycle, the no-engine launch retry, every
+recovery class and the budget extension (`:3586`, `:3656`, `:2077`, `:3437`); an
+uninterrupted `wfc run` launches without comparing it again (`:3587-3602`;
+link:03-level0-shell-frontdoor-and-lifecycle.adoc#c-lifecycle[document 03,
+lifecycle]).
 Realization in the repository:: One file of 94 lines.
 Existing tests and guards:: `[V]` The identity build test and the source-commit unit
 test (link:01-method-and-static-survey.adoc#guard-bp1[document 01]); `[H]`
@@ -772,7 +780,8 @@ Cross-check against the static model:
   `slice4.py:1025-1030`), but its only call site in `src/` is `slice4.py:1068` (a
   Grep of `src/workflow_coordinator` for `run_one_hop(` finds the definition and that
   one call), which always passes the writer it creates (`:1031-1039`, `:1088`). The journal-less branch is used by tests
-  only, the proof harness included, since it goes through `slice4`.
+  only; the proof harness does not use it, since it goes through `slice4` and
+  journals.
 
 [[interruption]]
 == Interruption detection and recovery
@@ -806,14 +815,42 @@ which the `quiescent_interruption` class owns (<<recovery-classes>>). An engine 
 *died* during a Hop leaves the pre-Hop Run and the marker, classified `interrupted`
 (`frontdoor/lifecycle.py:1527-1528`); that Run is a recovery candidate
 (`:2133-2136`), but the four predicates are out of scope for it (each requires a
-stop reason or `reconcile_required`, `:1959-1966`; `reducer.py:680-684`), the
-hop-completion class owns it only for a phase declaring the pending disposition
-(`frontdoor/lifecycle.py:2725-2736`), and the unstarted-continuation class only after a
-continuation launch (`:2598-2601`). Otherwise `wfc resume` keeps the no-op; `[V]`
+stop reason or `reconcile_required`, `:1959-1966`; `reducer.py:680-684`).
+
+* `[V]` The hop-completion class passes its cheap gate because the marker exists
+  (`frontdoor/lifecycle.py:2210-2224`, `:2725`) and then asks the planner
+  (`:2732-2736`). For a Run that is not pending, the planner returns
+  `charge_uncertain` -- outside the class's scope (`hop_journal.py:1618-1629`), so
+  the caller falls through -- when the phase does not declare the pending disposition
+  (`:1692-1695`) *and also* when it does but no Hop journal record names the marker's
+  Hop (`:1696-1699`); only a Hop journal that cannot be read keeps such a Run in scope,
+  as a refusal (the `journal_error is None` conjunct at `:1696`). The first record `vertical.run_one_hop` writes for a Hop is
+  `hop_accepted`, after the agent's result is accepted and before the trusted commit
+  (`vertical.py:540-575`); the writer's constructor writes nothing
+  (`hop_journal.py:939-942`). The class therefore owns such a Run only for a phase
+  declaring the pending disposition *and* an engine that died after `hop_accepted`
+  was durable (or, to refuse it, an unreadable Hop journal); a death during the
+  provider call, with a readable journal, is unowned on every program.
+* `[V]` The unstarted-continuation class never owns this shape. Even after a
+  continuation launch (`frontdoor/lifecycle.py:2598-2601`),
+  `_unstarted_continuation_proof` passes the marker's existence to the predicate
+  (`:2602-2606`), and
+  `reducer.diagnose_unstarted_continuation_redrive_eligibility` returns `None`
+  whenever a marker is present (`reducer.py:906-907`; docstring `:879-884`; the
+  caller's comment at `frontdoor/lifecycle.py:2320-2323`). Its subject is a `ready`
+  Run *without* a marker whose continuation engine refused before it started
+  (`reducer.py:872-877`).
+
+Otherwise `wfc resume` keeps the no-op; `[V]`
 `tests/unit/test_lifecycle_crash_matrix.py:167-173` asserts, for the fake engine's
 `dispatch_then_crash` mode, that `wfc resume` returns `interrupted` again and leaves
-HEAD unchanged. `[H]` For such a Run of `simple@v1` or
-`robust@v1`, the remaining path is the manual successor procedure
+HEAD unchanged. `[V]` Among the compiler's templates only `robust@v2` declares the
+pending disposition (`commissioning.py:161-226`; the `robust@v1` and `simple@v1`
+templates at `:145-158`, `:228-238` do not; `[M]` a Grep of `src/workflow_coordinator`
+for `evidence_inconclusive` finds the value `reconcile` in a template only at `:179`,
+`:189`, `:202`, `:212`; the model default is `STOP`, `model.py:750`). `[H]` For an unowned Run of
+`simple@v1` or `robust@v1`, and for a `robust@v2` Run whose engine died before
+`hop_accepted`, the remaining path is the manual successor procedure
 (`operator.py:4645-5276`); the engine's own marker branch would charge the Hop as
 uncertain on a re-entry that no Front Door command makes.
 
@@ -867,8 +904,9 @@ interrupted Hop kept and not replayed, next sequence taken, marker retired, two
 
 |`hop_completion`
 |`hop_journal.plan_hop_recovery` returns `complete_accepted`
-(`frontdoor/lifecycle.py:2227-2275`, `:2732-2738`); reachable only for a phase with
-`evidence_inconclusive: reconcile`
+(`frontdoor/lifecycle.py:2227-2275`, `:2732-2738`); in scope for a Run that is not
+pending only for a phase with `evidence_inconclusive: reconcile` and a Hop journal
+record naming the marker's Hop (`hop_journal.py:1692-1699`)
 |None: the engine normalizes and reduces (`:2716-2722`); the continuation starts at
 the HEAD the records name (`:2779-2785`)
 |None needed (`:2786-2795`)
@@ -889,8 +927,9 @@ the HEAD the records name (`:2779-2785`)
   live HEAD equals the Run's end HEAD, clean worktree, Hop budget left
   (`:2332-2343`);
 * the unstarted continuation: the same provenance, live HEAD and cleanliness
-  (`:2633-2640`, `_redrive_live_refusal` `:2575-2588`); `[H]` a budget condition, if
-  any, is inside the reducer predicate, not read;
+  (`:2633-2640`, `_redrive_live_refusal` `:2575-2588`); the budget condition
+  `hop_used < hop_limit` and the absence of a marker are conjuncts of the reducer
+  predicate (`reducer.py:906-909`);
 * hop completion: the planner's comparison of live Git with the records, and the
   liveness proof when a new evidence attempt would run (`:2725-2758`); it charges no
   Hop (`:251-257`);
@@ -1042,7 +1081,9 @@ Operational use outside the repository is not visible.
 |`[M]` The six tests of `tests/unit/test_proof_harness.py`, one test that uses its
 history reader (`tests/unit/test_structured_commit_messages.py:484-493`) and one
 entry of `EXECUTABLE_MODULES` (`tests/architecture/test_package_boundaries.py:27`)
-change (Grep of `tests/`, `scripts/`, `src/` for `proof_harness`); the only path that
+change, and so do the six collected-node lines of
+`tests/fixtures/offline-test-inputs/py313-linux-x86_64-collected-nodes.txt`
+(`:512-517`) (Grep of `tests/`, `scripts/`, `src/` for `proof_harness`); the only path that
 runs a Run without admission disappears
 |Classify as historical and document; then keep or remove in a controlled way
 
@@ -1124,8 +1165,10 @@ ported "verbatim" (`frontdoor/archive.py:88-91`)
   containment, and comments claim they are the same (<<evidence-paths>>).
 . A recovery decision lives in `persistence.recover_uncertain_dispatch`
   (<<c-persistence>>).
-. An engine death mid-Hop on a phase without the pending disposition leaves an
-  `interrupted` Run that no `wfc resume` class owns (<<interruption-detect>>); `[H]`
+. An engine death mid-Hop leaves an `interrupted` Run that no `wfc resume` class
+  owns, on a phase without the pending disposition and also, on a phase with it,
+  when the engine died before the Hop's first journal record (`hop_accepted`), for
+  example during the provider call (<<interruption-detect>>); `[H]`
   the engine's marker branch that would charge it is reached by no Front Door command
   read for this package.
 . The schema-3 and schema-4 machinery is reachable only through hand-authored
@@ -1201,8 +1244,29 @@ first part correctly (`02_runtime_view.adoc:66-67`).
   forking command would settle it.
 * `[H]` The class assignments marked `[H]` in <<latent>>.
 * `[H]` The `[H]` "Secured by" cells of <<recovery-classes>> (test names only).
-* `[G]` The Hop journal writer (`hop_journal.py:927-1289`), the planner body
-  (`:1680-1921`), the observation codec and the qualification index of `persistence.py`
-  were surveyed by outline.
+* `[G]` The Hop journal writer (`hop_journal.py:927-1289`), the planner body after its
+  scope gate (`:1736-1921`; the gate `:1618-1735` was read for the correction of
+  <<interruption-detect>>), the observation codec and the qualification index of
+  `persistence.py` were surveyed by outline.
 * `[G]` Whether `proof_harness` or `status --state-root` is used outside the
   repository cannot be seen from the checkout.
+
+[[corrections]]
+== Corrections after the broad review
+
+The correction pass changed these places in answer to the blocking findings of
+link:ar1b-broad-review.adoc#findings[the broad review]; whether they settle the
+findings is for the focused review to judge.
+
+* link:ar1b-broad-review.adoc#finding-a[Finding A]: the summary, <<interruption-detect>>,
+  the hop-completion row of <<recovery-classes>> and gap 4 of <<gaps>> now state that
+  the unstarted-continuation class never owns a Run with a dispatch marker, and that
+  the hop-completion class owns a non-pending Run only for a phase declaring the
+  pending disposition and a Hop journal record naming the marker's Hop.
+* link:ar1b-broad-review.adoc#finding-c[Finding C], third item: the identity
+  re-check in <<c-identity>> names its four call sites and the uninterrupted
+  `wfc run` that does not re-compare.
+* Non-blocking deviations 5 and 6 of
+  link:ar1b-broad-review.adoc#deviations[the review] were taken along (the fixture
+  lines that a removal of `proof_harness.py` would change; the proof harness's use of
+  the journal).
