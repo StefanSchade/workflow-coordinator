@@ -1,0 +1,1162 @@
+= AR-1a, document 01 -- Method and static survey of `src/workflow_coordinator`
+:toc:
+:toclevels: 3
+
+Status:: *Informative and non-authorizing.* Analysis and documentation only,
+written for work package AR-1a of
+link:../../../backlog/FTR-WFC-ARCHITECTURE-RECONCILIATION-AND-CONSOLIDATION.adoc[FTR-WFC-ARCHITECTURE-RECONCILIATION-AND-CONSOLIDATION].
+It decides nothing, accepts no architecture, authorizes no change and changes no
+record's status. Source and tests define behaviour; where this document and the
+code differ, the code is right and this document is wrong.
+As-is reference:: `main` at commit `a4743749`. Every statement about the
+implementation is a statement about `src/`, `tests/` and `scripts/` as they are at
+that commit. Line numbers are those of that state. See
+link:README.adoc#as-is[the package README] for how the reference was established
+and the one evidence gap attached to it.
+Package index:: link:README.adoc[README] -- purpose, evidence labels, document
+list.
+Companion:: link:02-semantic-core-and-program-interpreter.adoc[Document 02] -- the
+semantic core and the program-versus-interpreter-versus-invariant inventory, which
+builds on the facts measured here.
+
+[[purpose]]
+== Purpose of this document
+
+This is the shared factual base for the later reconstruction packages AR-1b to
+AR-1e: a measured inventory of every module of the package, the static import
+graph at module level, its cycles and fan-in/fan-out facts, and the existing
+mechanical architecture guards in `tests/architecture/` with what each actually
+enforces. It describes; it does not judge the architecture. Size figures are
+recorded because the later packages need them to explain modules, not because size
+is a finding (the FTR's section 1 rule).
+
+Evidence labels (`[V]`, `[M]`, `[H]`, `[G]`) are defined in
+link:README.adoc#labels[the README].
+
+[[method]]
+== Method
+
+[[method-sources]]
+=== What was read, and how closely
+
+The analysis distinguishes *close reading* (the cited lines were read in full and
+the statement is checked against them) from *mechanical survey* (facts computed by
+the script below, plus module docstrings and definition outlines, without reading
+the bodies).
+
+[cols="2,3,2",options="header"]
+|===
+|Source |Coverage |Kind
+
+|`model.py`
+|Lines 1-210, 370-460, 670-1500, 1725-1825 (enums, every record the reducer reads,
+the result-contract selection, `new_run`, `record_hop`); the remainder (MCP and
+context-view declarations, usage records) by outline only
+|close
+
+|`reducer.py`
+|Lines 1-230, 560-640, 915-1280, 1279-1368, 1830-1890, 2215-2680, 2880-3125
+(constants, recovery predicates in part, the Finding transaction of result v1,
+`_apply_route`, `reduce_result` in full, supervisor and prerequisite operations,
+budget extension, `permitted_route_keys`); the v2/v3 Finding transactions
+(`_apply_v2_finding_deltas`, `_apply_v3_finding_deltas`, lines 1369-1837) and the
+convergence derivations (lines 224-570) by outline and spot reading only
+|close, except as stated
+
+|`commissioning.py`
+|All 672 lines
+|close
+
+|`prompt.py`, `adapter.py`, `implementation_identity.py`, `frontdoor/cli.py`
+|All lines
+|close
+
+|`structured_result_schema.py`
+|Lines 1-80, 220-285
+|close for the public functions
+
+|`serialization.py`
+|Lines 828-1350 (`_review`, `_route`, `_check_action_coherence`,
+`workflow_profile_from_yaml` in full); everything else by outline
+|close for the profile grammar only
+
+|`operator.py`
+|Lines 2405-2496 (`_admit_evidence_disposition`, `_admit_a1`), 2984-3005, 5040-5080;
+everything else by outline and import list
+|spot
+
+|`vertical.py`, `slice4.py`, `persistence.py`, `frontdoor/verify.py`,
+`frontdoor/lifecycle.py`, `frontdoor/request.py`
+|`vertical.py:440-540, 840-934`; `slice4.py:370-410, 600-650`;
+`persistence.py:332-386`; `frontdoor/verify.py:95-137`;
+`frontdoor/lifecycle.py:160-184, 1425-1448`; `frontdoor/request.py:45-75`
+|spot
+
+|All other modules of the package (34 of 54 files)
+|Import lists, first docstring paragraph, definition outline
+|mechanical only
+
+|`tests/architecture/` (12 files)
+|`test_package_boundaries.py`, `test_bp1_identity.py`, `test_product_invariants.py`,
+`test_historical_governance_parse.py`, `test_offline_distribution.py` read in full;
+`test_replays.py` and `test_gate_coverage.py` by header and test list; the five
+documentation guards by header and the lines that name package paths
+|as stated
+
+|`governance/workflow-programs/` (3 files)
+|All lines
+|close
+|===
+
+`[G]` Nothing was executed except the read-only analysis below: no test, no
+`make` target, no gate. Every statement about what a test *enforces* is a reading of
+its source, not an observation of it passing or failing.
+
+[[method-script]]
+=== The measurement script
+
+`[M]` Every figure labelled `[M]` in this package was produced by the script
+below, run with the provided Python 3.13 in isolated mode (`python3 -I`) from the
+repository root, printing to stdout only; it writes no file. To rerun it, save the
+listing *outside the checkout* (for example as `"$TMPDIR/ar1a_survey.py"`) and run
+one of:
+
+[source,shell]
+----
+python3 -I "$TMPDIR/ar1a_survey.py" src/workflow_coordinator table
+python3 -I "$TMPDIR/ar1a_survey.py" src/workflow_coordinator cycles
+python3 -I "$TMPDIR/ar1a_survey.py" src/workflow_coordinator closure model reducer serialization commissioning prompt structured_result_schema adapter
+----
+
+[source,python]
+----
+"""AR-1a static import survey (read-only; prints to stdout only)."""
+import ast, collections, pathlib, sys
+
+root = pathlib.Path(sys.argv[1])
+mode = sys.argv[2]
+pkg = root.name
+EFFECT = set("os subprocess socket shutil tempfile signal fcntl threading time select selectors ctypes urllib http ssl getpass datetime uuid secrets sys".split())
+
+mods = dict()
+for p in sorted(root.rglob("*.py")):
+    parts = list(p.relative_to(root.parent).with_suffix("").parts)
+    if parts[-1] == "__init__":
+        parts = parts[:-1]
+    mods[".".join(parts)] = p
+
+def short(name):
+    return name[len(pkg) + 1:] if name.startswith(pkg + ".") else name
+
+def targets(mod, node):
+    if isinstance(node, ast.Import):
+        return [a.name for a in node.names]
+    if not node.level:
+        return [node.module or ""]
+    base = mod.split(".")
+    if mods[mod].name != "__init__.py":
+        base = base[:-1]
+    base = base[: len(base) - (node.level - 1)]
+    stem = ".".join(base + ([node.module] if node.module else []))
+    return [stem + "." + a.name if stem + "." + a.name in mods else stem for a in node.names]
+
+def kind(stack):
+    if any(isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef)) for s in stack):
+        return "local"
+    if any(isinstance(s, ast.If) and "TYPE_CHECKING" in ast.unparse(s.test) for s in stack):
+        return "typing"
+    return "top"
+
+edges = collections.defaultdict(lambda: collections.defaultdict(set))
+external = collections.defaultdict(set)
+for m, p in mods.items():
+    def walk(node, stack):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.Import, ast.ImportFrom)):
+                for t in targets(m, child):
+                    if t == pkg or t.startswith(pkg + "."):
+                        if t != m:
+                            edges[m][t].add(kind(stack + [child]))
+                    elif t and t != "__future__":
+                        external[m].add(t.split(".")[0])
+            walk(child, stack + [child])
+    walk(ast.parse(p.read_text(encoding="utf-8")), [])
+
+fan_in = collections.defaultdict(set)
+for a, ts in edges.items():
+    for t in ts:
+        fan_in[t].add(a)
+
+if mode == "table":
+    print("module|lines|code_lines|fan_out|fan_in|imports|imported_by")
+    for m, p in mods.items():
+        text = p.read_text(encoding="utf-8").splitlines()
+        code = sum(1 for ln in text if ln.strip() and not ln.strip().startswith("#"))
+        out = [short(t) + ("" if ks == set(["top"]) else "(" + "/".join(sorted(ks)) + ")") for t, ks in sorted(edges[m].items())]
+        print("|".join([short(m), str(len(text)), str(code), str(len(edges[m])), str(len(fan_in[m])), ", ".join(out), ", ".join(sorted(short(x) for x in fan_in[m]))]))
+elif mode == "cycles":
+    sys.setrecursionlimit(10000)
+    for kinds in (set(["top"]), set(["top", "local"]), set(["top", "typing"]), set(["top", "local", "typing"])):
+        graph = dict((a, set(t for t, ks in ts.items() if ks & kinds)) for a, ts in edges.items())
+        index, low, stack, on, found, counter = dict(), dict(), [], set(), [], [0]
+        def connect(v):
+            index[v] = low[v] = counter[0]
+            counter[0] += 1
+            stack.append(v)
+            on.add(v)
+            for w in graph.get(v, ()):
+                if w not in index:
+                    connect(w)
+                    low[v] = min(low[v], low[w])
+                elif w in on:
+                    low[v] = min(low[v], index[w])
+            if low[v] == index[v]:
+                component = []
+                while True:
+                    w = stack.pop()
+                    on.discard(w)
+                    component.append(w)
+                    if w == v:
+                        break
+                if len(component) > 1:
+                    found.append(sorted(short(x) for x in component))
+        for v in mods:
+            if v not in index:
+                connect(v)
+        print("edge kinds", sorted(kinds), "-> cycles (SCCs > 1):", found)
+    print("modules", len(mods), "edges", sum(len(ts) for ts in edges.values()))
+elif mode == "closure":
+    for start in sys.argv[3:]:
+        seen, todo = set(), [pkg + "." + start]
+        while todo:
+            v = todo.pop()
+            if v not in seen:
+                seen.add(v)
+                todo.extend(t for t, ks in edges[v].items() if "top" in ks)
+        print(start, "->", sorted(short(x) for x in seen - set([pkg + "." + start])))
+        print("   effect-capable stdlib imports:", dict((short(x), sorted(external[x] & EFFECT)) for x in sorted(seen) if external[x] & EFFECT))
+elif mode == "external":
+    for m in mods:
+        print(short(m), ":", " ".join(sorted(external[m])))
+----
+
+[[method-definitions]]
+=== Definitions used by the measurements
+
+Module:: one `.py` file below `src/workflow_coordinator/`, named by its dotted path
+relative to the package (`frontdoor.plan` is `frontdoor/plan.py`); the two
+`+__init__.py+` files are the modules `workflow_coordinator` and `frontdoor`.
+Lines / code lines:: physical lines; code lines exclude blank lines and lines whose
+first non-blank character is `#` (docstrings count as code lines).
+Edge:: module A imports module B, at least once, by `import` or `from ... import`
+(relative imports resolved as PEP 328 does). `from . import x` counts as an edge to
+`x` when `x` is a module, otherwise to the package. One edge per ordered pair,
+however many names are imported.
+Edge kind:: `top` -- at module level, executed on import; `local` -- only inside a
+function body (deferred); `typing` -- only under `if TYPE_CHECKING:`, never executed
+at runtime. An edge may carry more than one kind (`local/top`).
+Effect-capable stdlib import:: an import of one of the standard-library modules
+named in `EFFECT` in the script (process, file system, socket, signal, clock and
+similar). It shows that a module *can* perform such an effect, not that it does on
+any given path.
+
+[[method-limits]]
+=== What the measurements cannot see
+
+* `[M]` No module of the package calls `importlib.import_module` or `+__import__+`:
+  `+grep -rn "import_module\|__import__" src/workflow_coordinator+` prints nothing.
+  Dynamic imports therefore do not hide edges.
+* `[V]` Two runtime relations are invisible to an import graph and are recorded in
+  <<relation-kinds>>: the Front Door's lifecycle starts the engine as a separate
+  process (`frontdoor/lifecycle.py:1425-1448`, `:1499`), and the Commission files
+  travel from compiler to engine through Git, not through a call.
+* `[V]` Package resources are read through `importlib.resources`
+  (`prompt.py:64-66`, `commissioning.py:285-298`, `implementation_identity.py:74-83`,
+  `frontdoor/skill.py:53`); these are data dependencies, not import edges.
+* `[G]` The analysis of "who imports whom" covers the package only. Tests and
+  `scripts/` that import package modules are counted separately where it matters
+  (<<guards>> and document 02), not in the graph.
+
+[[size]]
+== Size of the package
+
+`[M]` (directory walk, physical lines):
+
+[cols="2,1,1,1",options="header"]
+|===
+|Part |Files |Lines |Bytes
+
+|Top-level `*.py` (including `+__init__.py+`) |35 |39,052 |1,786,330
+|`frontdoor/*.py` (including `+__init__.py+`) |19 |13,540 |633,840
+|`agent_skill/` (Markdown) |4 |1,098 |69,588
+|`resources/` (text) |4 |170 |10,572
+|All `*.py` |54 |52,592 |--
+|===
+
+The FTR's "about 39,000 lines" matches the top-level modules; the package as a
+whole has 52,592 lines of Python. Twelve modules exceed 1,500 lines: `operator`
+(5,608), `frontdoor.lifecycle` (4,180), `serialization` (3,487), `reducer` (3,125),
+`hop_journal` (1,997), `model` (1,981), `git_facts` (1,944), `execution_boundary`
+(1,823), `mcp_bridge` (1,711), `frontdoor.archive` (1,628), `execution_launcher`
+(1,616) and `resource_plan` (1,584). That is an observation to be explained by the later
+packages, not a finding.
+
+[[inventory]]
+== Module inventory
+
+`[M]` Columns *Lines*, *Out/In*, *Imports* and *Imported by* come from the `table`
+mode of the script. Edge kinds other than `top` are marked in brackets. *Stated
+responsibility* is the module's own docstring (first paragraph, condensed), `[V]` at
+line 1 of each file; it is what the module *says*, which document 02 checks for the
+semantic core and the later packages check for the rest. Where this survey already
+found the docstring misleading, the cell says so and points to the discrepancy.
+
+[cols="3,2,1,5,5,5",options="header"]
+|===
+|Module |Lines / code |Out / In |Stated responsibility |Imports (package) |Imported by
+
+|`workflow_coordinator` (`+__init__.py+`) |1 / 1 |0 / 0
+|Package marker: "Repository-local mechanics for the accepted workflow coordinator slices."
+|-- |--
+
+|`adapter` |162 / 116 |2 / 8
+|Provider-neutral execution port (`AgentExecutionPort`), request and outcome records,
+fixture adapters, and `validated_result`, the provider-neutral acceptance of a
+candidate result.
+|model, serialization
+|claude_adapter, codex_adapter, codex_adapter_smoke, operator, prompt, slice4,
+structured_result_schema, vertical
+
+|`api_access` |372 / 273 |1 / 8
+|Per-phase provider access for Claude Hops: subscription or API billing.
+|provider_limits
+|claude_adapter, frontdoor.audit, frontdoor.config, frontdoor.execution_expectation,
+frontdoor.lifecycle, frontdoor.plan, operator, serialization
+
+|`claude_adapter` |905 / 676 |13 / 2
+|Claude Code CLI transport with a restricted noninteractive profile.
+|adapter, api_access, execution_boundary, execution_launcher, git_read_server,
+mcp_bridge, mcp_sidecar_common, model, persistence, provider_limits, resource_plan,
+retrieval_server, structured_result_schema
+|operator, slice4
+
+|`codex_adapter` |796 / 644 |12 / 3
+|Codex CLI transport adapter and its OpenAI strict-schema projection.
+|adapter, execution_boundary, execution_launcher, git_read_server, mcp_bridge,
+mcp_sidecar_common, model, persistence, resource_plan, retrieval_server,
+serialization, structured_result_schema
+|codex_adapter_smoke, operator, slice4
+
+|`codex_adapter_smoke` |231 / 203 |3 / 0
+|One-shot Level-3 preparation runner for the Codex adapter boundary.
+|adapter, codex_adapter, persistence
+|--
+
+|`commissioning` |672 / 558 |3 / 10
+|Closed-program Commission compilation: the program literals and
+`compile_commission`
+(xref:02-semantic-core-and-program-interpreter.adoc#commissioning[document 02]).
+|implementation_identity, model, serialization
+|frontdoor.config, frontdoor.execution_expectation, frontdoor.init,
+frontdoor.lifecycle, frontdoor.plan, frontdoor.postrun, frontdoor.prepare_checkout,
+frontdoor.report, frontdoor.request, frontdoor.verify
+
+|`dispatch_hold` |243 / 175 |2 / 7
+|The dispatch hold: a durable, withdrawable request that no further Hop be
+dispatched.
+|model, reducer
+|frontdoor.audit, frontdoor.hold, frontdoor.lifecycle, frontdoor.report, operator,
+persistence, serialization
+
+|`evidence` |1010 / 794 |2 / 7
+|Policy-bound preparation and execution of A2 evidence commands.
+|evidence_supervisor, model
+|frontdoor.lifecycle, frontdoor.prepare_checkout, hop_journal, operator,
+proof_harness, slice4, vertical
+
+|`evidence_supervisor` |240 / 197 |0 / 1
+|Coordinator-owned death-coupled cleanup for one evidence command's process group.
+|--
+|evidence
+
+|`execution_boundary` |1823 / 1462 |0 / 9
+|Opt-in Linux filesystem boundary; callers supply already-authorized grants.
+|--
+|claude_adapter, codex_adapter, execution_launcher, frontdoor.lifecycle,
+frontdoor.plan, git_read, operator, resource_plan, vertical
+
+|`execution_launcher` |1616 / 1350 |3 / 8
+|Provider-neutral launcher seam between a CLI adapter and the boundary.
+|execution_boundary, model, resource_plan (typing)
+|claude_adapter, codex_adapter, frontdoor.lifecycle, frontdoor.plan, operator,
+resource_plan, slice4, vertical
+
+|`frontdoor` (`+__init__.py+`) |1 / 1 |0 / 0
+|"Installed command entry point." The entry point itself is `frontdoor.cli`
+(`pyproject.toml`, `[project.scripts]`).
+|-- |--
+
+|`frontdoor.archive` |1628 / 1262 |3 / 2
+|Installed `wfc archive` -- the canonical Evidence archiver.
+|frontdoor.audit, frontdoor.config, git_facts
+|frontdoor.cli, frontdoor.postrun
+
+|`frontdoor.audit` |1357 / 1129 |4 / 4
+|A pure, read-only, default-deny projection of an archived Attempt.
+|api_access, dispatch_hold, persistence, reducer
+|frontdoor.archive, frontdoor.cli, frontdoor.postrun, frontdoor.report
+
+|`frontdoor.cli` |54 / 51 |12 / 0
+|Minimal installed dispatcher; unknown (legacy) arguments go to `operator.main`
+(`frontdoor/cli.py:53-54`).
+|implementation_identity; deferred (local): frontdoor.archive, frontdoor.audit,
+frontdoor.emit_request, frontdoor.hold, frontdoor.init, frontdoor.lifecycle,
+frontdoor.plan, frontdoor.prepare_checkout, frontdoor.report, frontdoor.skill,
+operator
+|--
+
+|`frontdoor.config` |701 / 540 |6 / 9
+|Bounded consumer repository configuration and execution resolution.
+|api_access, commissioning, model, pacing, resource_plan, serialization
+|frontdoor.archive, frontdoor.execution_expectation, frontdoor.init,
+frontdoor.lifecycle, frontdoor.plan, frontdoor.postrun, frontdoor.prepare_checkout,
+frontdoor.report, frontdoor.verify
+
+|`frontdoor.emit_request` |189 / 159 |2 / 1
+|Installed `wfc request` -- emit the Consumer Request `wfc plan` only previews.
+|frontdoor.execution_expectation, frontdoor.plan
+|frontdoor.cli
+
+|`frontdoor.execution_expectation` |272 / 220 |4 / 3
+|The execution expectation `wfc request` writes beside the request.
+|api_access, commissioning, frontdoor.config, frontdoor.request
+|frontdoor.emit_request, frontdoor.lifecycle, frontdoor.plan
+
+|`frontdoor.hold` |226 / 196 |6 / 1
+|`wfc hold`: place or withdraw a dispatch hold on this checkout's Run.
+|dispatch_hold, frontdoor.journal, git_facts, model, persistence, serialization
+|frontdoor.cli
+
+|`frontdoor.init` |287 / 240 |3 / 1
+|Installed `wfc init` -- create a consumer's Consumer Config and the Evidence
+repository.
+|commissioning, frontdoor.config, git_facts
+|frontdoor.cli
+
+|`frontdoor.journal` |214 / 156 |2 / 5
+|The lifecycle journal's location and identity, and the ownership lock.
+|hop_journal; git_facts (local)
+|frontdoor.hold, frontdoor.lifecycle, frontdoor.postrun, frontdoor.prepare_checkout,
+frontdoor.preservation
+
+|`frontdoor.lifecycle` |4180 / 3234 |25 / 1
+|Installed lifecycle controller: `wfc run` / `wfc resume` / `wfc status`.
+|api_access, commissioning, dispatch_hold, evidence, execution_boundary,
+execution_launcher, frontdoor.config, frontdoor.execution_expectation,
+frontdoor.journal, frontdoor.plan, frontdoor.postrun, frontdoor.preservation,
+frontdoor.report, frontdoor.request, frontdoor.verify, git_facts, hop_journal,
+implementation_identity, model, operator, pacing, persistence, reducer,
+resource_plan, serialization
+|frontdoor.cli
+
+|`frontdoor.plan` |1226 / 1059 |14 / 4
+|Installed `wfc plan` -- a non-executing preview of a bounded task.
+|api_access, commissioning, execution_boundary, execution_launcher,
+frontdoor.config, frontdoor.execution_expectation, frontdoor.request, git_facts,
+git_read, model, operator, resource_plan, retrieval, serialization
+|frontdoor.cli, frontdoor.emit_request, frontdoor.lifecycle, frontdoor.prepare_checkout
+
+|`frontdoor.postrun` |290 / 230 |7 / 1
+|The post-classification archive/audit/report step on the installed lifecycle.
+|commissioning, frontdoor.archive, frontdoor.audit, frontdoor.config,
+frontdoor.journal, frontdoor.report, git_facts
+|frontdoor.lifecycle
+
+|`frontdoor.prepare_checkout` |933 / 779 |6 / 1
+|Installed `wfc prepare-checkout` -- prepare one fresh Run checkout.
+|commissioning, evidence, frontdoor.config, frontdoor.journal, frontdoor.plan,
+git_facts
+|frontdoor.cli
+
+|`frontdoor.preservation` |143 / 110 |3 / 1
+|Bounded, non-authoritative candidate preservation on the installed lifecycle.
+|frontdoor.journal, frontdoor.request, git_facts
+|frontdoor.lifecycle
+
+|`frontdoor.report` |852 / 610 |6 / 3
+|The consolidated `wfc report`, computed from an audit projection.
+|commissioning, dispatch_hold, frontdoor.audit, frontdoor.config, git_facts, reducer
+|frontdoor.cli, frontdoor.lifecycle, frontdoor.postrun
+
+|`frontdoor.request` |407 / 345 |3 / 5
+|Bounded consumer-neutral Commission request parsing; holds per-program tables of
+supported programs, personas and artifact keys (`frontdoor/request.py:57-67`).
+|commissioning, model, serialization
+|frontdoor.execution_expectation, frontdoor.lifecycle, frontdoor.plan,
+frontdoor.preservation, frontdoor.verify
+
+|`frontdoor.skill` |443 / 323 |1 / 1
+|Installed `wfc skill` -- install, inspect and print the packaged Agent Skill.
+|implementation_identity
+|frontdoor.cli
+
+|`frontdoor.verify` |137 / 117 |7 / 1
+|Consumer-neutral Commission re-verification and admission; admits through
+`operator.admit_parsed` (`frontdoor/verify.py:125-136`).
+|commissioning, frontdoor.config, frontdoor.request, git_facts, operator, prompt,
+serialization
+|frontdoor.lifecycle
+
+|`git_facts` |1944 / 1590 |1 / 14
+|Direct Git facts and fail-closed transaction checks.
+|model
+|frontdoor.archive, frontdoor.hold, frontdoor.init, frontdoor.journal,
+frontdoor.lifecycle, frontdoor.plan, frontdoor.postrun, frontdoor.prepare_checkout,
+frontdoor.preservation, frontdoor.report, frontdoor.verify, operator, slice4,
+vertical
+
+|`git_read` |1375 / 1149 |1 / 5
+|The Git read core: typed, read-only Git tools over a Hop's authorized history.
+|execution_boundary
+|frontdoor.plan, git_read_server, operator, retrieval, retrieval_server
+
+|`git_read_server` |618 / 513 |3 / 4
+|The Git read sidecar process serving the Git read core over a minimal MCP subset.
+|git_read, implementation_identity, mcp_sidecar_common
+|claude_adapter, codex_adapter, operator, retrieval_server
+
+|`hop_journal` |1997 / 1580 |4 / 5
+|The framed append-only record log, and the per-Run Hop journal on it.
+|model, reducer; evidence (local/top); persistence (local)
+|frontdoor.journal, frontdoor.lifecycle, operator, slice4, vertical
+
+|`implementation_identity` |94 / 74 |0 / 8
+|Identity of the executing package and its reviewed bundled resources.
+|--
+|commissioning, frontdoor.cli, frontdoor.lifecycle, frontdoor.skill,
+git_read_server, mcp_bridge, operator, retrieval_server
+
+|`mcp_bridge` |1711 / 1408 |3 / 3
+|The generic MCP bridge for declared external services, and its sidecar process.
+|implementation_identity, mcp_bridge_client, mcp_sidecar_common
+|claude_adapter, codex_adapter, operator
+
+|`mcp_bridge_client` |644 / 537 |1 / 1
+|The bridge's HTTP client toward a declared external service.
+|mcp_sidecar_common
+|mcp_bridge
+
+|`mcp_sidecar_common` |435 / 344 |0 / 6
+|Transport and MCP framing shared by WFC's MCP sidecars.
+|--
+|claude_adapter, codex_adapter, git_read_server, mcp_bridge, mcp_bridge_client,
+operator
+
+|`model` |1981 / 1474 |1 / 24
+|"Small immutable records used by the workflow coordinator reducer"; also the
+result-contract selection, `new_run`, `record_hop` and `effective_view`
+(document 02).
+|resource_plan (typing)
+|adapter, claude_adapter, codex_adapter, commissioning, dispatch_hold, evidence,
+execution_launcher, frontdoor.config, frontdoor.hold, frontdoor.lifecycle,
+frontdoor.plan, frontdoor.request, git_facts, hop_journal, operator, persistence,
+prompt, proof_harness, provider_limits, reducer, serialization, slice4,
+structured_result_schema, vertical
+
+|`operator` |5608 / 4726 |26 / 4
+|"Declarative finite-serial entry point for the accepted coordinator path": the
+engine CLI, admission (`_preflight`, `admit_parsed`), the serial Hop driver
+(`run_serial_hops`) and the per-Hop context builders.
+|adapter, api_access, claude_adapter, codex_adapter, dispatch_hold, evidence,
+execution_boundary, execution_launcher, git_facts, git_read, git_read_server,
+hop_journal, implementation_identity, mcp_bridge, mcp_sidecar_common, model, pacing,
+persistence, prompt, reducer, resource_plan, retrieval, retrieval_server,
+serialization, slice4, vertical
+|frontdoor.cli, frontdoor.lifecycle, frontdoor.plan, frontdoor.verify
+
+|`pacing` |299 / 227 |0 / 4
+|Deterministic pacing: a configured minimum interval between two dispatches.
+|--
+|frontdoor.config, frontdoor.lifecycle, operator, serialization
+
+|`persistence` |870 / 783 |4 / 11
+|Atomic local anchors and generated checkpoint views; also conservative recovery of
+an uncertain dispatch (`persistence.py:332-386`).
+|dispatch_hold, model, reducer, serialization
+|claude_adapter, codex_adapter, codex_adapter_smoke, frontdoor.audit, frontdoor.hold,
+frontdoor.lifecycle, hop_journal, operator, proof_harness, slice4, vertical
+
+|`prompt` |340 / 302 |2 / 5
+|Small, deterministic prompt assembly with visible bounded omissions.
+|adapter, model
+|frontdoor.verify, operator, proof_harness, slice4, vertical
+
+|`proof_harness` |295 / 260 |5 / 0
+|File-based, disposable proof harness.
+|evidence, model, persistence, prompt, slice4
+|--
+
+|`provider_limits` |284 / 222 |1 / 2
+|Provider-neutral classification of a failed provider invocation.
+|model
+|api_access, claude_adapter
+
+|`reducer` |3125 / 2716 |1 / 9
+|Explicit workflow reduction: preemption, then finite deterministic routing.
+|model
+|dispatch_hold, frontdoor.audit, frontdoor.lifecycle, frontdoor.report, hop_journal,
+operator, persistence, slice4, vertical
+
+|`resource_plan` |1584 / 1301 |2 / 9
+|Per-invocation resource plan: the resource vocabulary and its pure resolver.
+|execution_boundary, execution_launcher
+|claude_adapter, codex_adapter, execution_launcher, frontdoor.config,
+frontdoor.lifecycle, frontdoor.plan, model (typing), operator, serialization
+
+|`retrieval` |1313 / 1092 |1 / 3
+|The retrieval core: deterministic, read-only tools over committed content.
+|git_read
+|frontdoor.plan, operator, retrieval_server
+
+|`retrieval_server` |634 / 525 |4 / 3
+|The retrieval sidecar process serving the retrieval core's tools.
+|git_read, git_read_server, implementation_identity, retrieval
+|claude_adapter, codex_adapter, operator
+
+|`serialization` |3487 / 3158 |5 / 14
+|Fail-closed YAML input and JSON Run-state serialization.
+|api_access, dispatch_hold, model, pacing, resource_plan
+|adapter, codex_adapter, commissioning, frontdoor.config, frontdoor.hold,
+frontdoor.lifecycle, frontdoor.plan, frontdoor.request, frontdoor.verify, operator,
+persistence, slice4, structured_result_schema, vertical
+
+|`slice4` |1124 / 936 |13 / 2
+|"Bounded Slice-4 local Codex boundary for the one disposable proof"; the docstring
+understates its role (<<discrepancies>>).
+|adapter, claude_adapter, codex_adapter, evidence, execution_launcher, git_facts,
+model, prompt, reducer, serialization, vertical; hop_journal (local/top);
+persistence (local/top)
+|operator, proof_harness
+
+|`structured_result_schema` |285 / 242 |3 / 2
+|Canonical closed structured-result envelope projection (provider JSON schema).
+|adapter, model, serialization
+|claude_adapter, codex_adapter
+
+|`vertical` |934 / 782 |11 / 2
+|"One-Hop Slice-3 vertical composition; Git and profile remain authoritative":
+`run_one_hop`, the composition of prompt, provider call, trusted commit, evidence
+and reduction for one Hop.
+|adapter, evidence, execution_boundary, execution_launcher, git_facts, hop_journal,
+model, persistence, prompt, reducer, serialization
+|operator, slice4
+|===
+
+Two non-Python directories complete the package (`[V]` `pyproject.toml`,
+`[tool.setuptools.package-data]`):
+
+[cols="2,1,4,4",options="header"]
+|===
+|Directory |Files / lines |Content |Read by
+
+|`agent_skill/wfc/`
+|4 / 1,098
+|The packaged Agent Skill: `SKILL.md` and three reference files.
+|`[V]` `frontdoor/skill.py:53` through `importlib.resources`; pinned by name in
+`scripts/wfc_dist_audit.py:26-33` and by path in two documentation guards
+(<<guard-docs>>).
+
+|`resources/`
+|4 / 170
+|The agent operating contract `agent_operating_contract_v7.txt` and three role texts
+under `roles/` (`worker.txt`, `reviewer.txt`, `simple-self-check.txt`).
+|`[V]` `prompt.py:60-74` (the contract, digest-checked against `prompt.py:31`);
+`commissioning.py:277-298` (role texts, digest-checked against
+`implementation_identity.py:10-15`); `implementation_identity.py:74-83` (all four).
+|===
+
+[[import-graph]]
+== The static import graph
+
+[[graph-totals]]
+=== Totals and edge kinds
+
+* `[M]` 54 modules, 247 edges (`cycles` mode).
+* `[M]` Of the 247 edges, 133 run between kernel modules (outside `frontdoor/`), 44
+  inside `frontdoor/`, 70 from `frontdoor/` into the kernel, and *none* from the
+  kernel into `frontdoor/` (count by side, same edge set). That last fact is also a
+  guarded rule (<<guard-bp1>>).
+* `[M]` Non-`top` edges, the complete list:
+** `typing` only: `model -> resource_plan` (`model.py:10-11`),
+   `execution_launcher -> resource_plan`.
+** `local` only: the eleven deferred imports of `frontdoor.cli` (one per
+   subcommand, `frontdoor/cli.py:18-54`), `frontdoor.journal -> git_facts`,
+   `hop_journal -> persistence`.
+** `local` and `top`: `hop_journal -> evidence`, `slice4 -> hop_journal`,
+   `slice4 -> persistence`.
+
+[[graph-cycles]]
+=== Cycles
+
+* `[M]` *No import cycle exists among executed imports*: the graph of `top` edges,
+  and of `top` plus `local` edges, has no strongly connected component of more than
+  one module.
+* `[M]` *One cycle exists if type-checking-only imports are counted*:
+  `model -> resource_plan` (typing) `-> execution_launcher` (top) `-> model` (top),
+  with `execution_launcher -> resource_plan` (typing) inside it. It is never
+  executed at runtime (`model.py:10-11` is under `TYPE_CHECKING`) and matters only
+  to a static type checker or to a future change that made the edge real.
+* `[H]` The `local` edges of `frontdoor.cli` are deferred for start-up cost or
+  optional-dependency reasons rather than to break a cycle, since adding them as
+  `top` edges creates no cycle (`top` plus `local` is acyclic). Verifying the intent
+  would need the record that introduced them.
+
+[[graph-fan]]
+=== Fan-in and fan-out
+
+`[M]` from the `table` mode:
+
+[cols="1,3",options="header"]
+|===
+|Fact |Modules
+
+|Highest fan-in
+|`model` 24; `git_facts` 14; `serialization` 14; `persistence` 11;
+`commissioning` 10; `execution_boundary`, `frontdoor.config`, `reducer`,
+`resource_plan` 9 each; `adapter`, `api_access`, `execution_launcher`,
+`implementation_identity` 8 each
+
+|Highest fan-out
+|`operator` 26; `frontdoor.lifecycle` 25; `frontdoor.plan` 14; `claude_adapter` 13;
+`slice4` 13; `codex_adapter` 12; `frontdoor.cli` 12 (eleven of them deferred);
+`vertical` 11
+
+|No package import at runtime (leaves)
+|`evidence_supervisor`, `execution_boundary`, `implementation_identity`,
+`mcp_sidecar_common`, `pacing`, the two package markers; and `model`, whose only
+package import is the `typing` edge
+
+|Imported by no package module
+|`frontdoor.cli` (the console entry point), `codex_adapter_smoke` and
+`proof_harness` (both run as `python -m` targets, `[V]`
+`tests/architecture/test_package_boundaries.py:27`), and the two package markers
+|===
+
+[[graph-core-closure]]
+=== Transitive closure of the semantic-core modules
+
+`[M]` (`closure` mode; only executed `top` edges are followed):
+
+[cols="2,4,3",options="header"]
+|===
+|Start module |Every package module it loads on import |Effect-capable stdlib imports in that closure
+
+|`model` |none |none
+|`reducer` |`model` |none
+|`serialization`
+|`api_access`, `dispatch_hold`, `execution_boundary`, `execution_launcher`, `model`,
+`pacing`, `provider_limits`, `reducer`, `resource_plan`
+|`api_access`: os; `dispatch_hold`: datetime; `execution_boundary`: os, shutil,
+subprocess, tempfile; `execution_launcher`: fcntl, os, tempfile; `pacing`:
+datetime; `serialization`: datetime, urllib
+|`commissioning` |the `serialization` closure plus `implementation_identity` and `serialization`
+|as for `serialization`, plus `commissioning`: subprocess; `implementation_identity`: subprocess
+|`adapter` |the `serialization` closure plus `serialization`
+|as for `serialization`, plus `adapter`: subprocess
+|`prompt`, `structured_result_schema` |the `adapter` closure plus `adapter`
+|as for `adapter`
+|===
+
+Reading: `[M]` `model` and `reducer` form a closed pair -- importing the reducer
+loads no other package module and no effect-capable standard-library module. Every
+other core module, through `serialization`, loads the execution-boundary and
+launcher modules on import. `[V]` The reason is the chain
+`serialization -> resource_plan` (`serialization.py:142`, the development-environment
+grammar) `-> execution_boundary, execution_launcher` and
+`serialization -> api_access` (`serialization.py:147`). `[H]` This is a dependency
+of the *grammar* on value types defined next to effectful code, not an effect on the
+parse path; verifying it would need a call-level analysis of the imported names.
+
+[[graph-diagram]]
+=== Diagram: the semantic core and its direct dependencies
+
+`[M]` Every arrow is a measured edge among the modules shown ("A imports B"); edges to
+modules not shown are omitted, and the dashed arrows are `typing` edges. The
+diagram is a view of the measured graph, not a proposed structure.
+
+[source,plantuml]
+----
+@startuml
+skinparam componentStyle rectangle
+left to right direction
+component model
+component reducer
+component serialization
+component commissioning
+component prompt
+component structured_result_schema
+component adapter
+component persistence
+component dispatch_hold
+component pacing
+component api_access
+component provider_limits
+component resource_plan
+component execution_launcher
+component execution_boundary
+component implementation_identity
+reducer --> model
+serialization --> model
+serialization --> api_access
+serialization --> dispatch_hold
+serialization --> pacing
+serialization --> resource_plan
+commissioning --> model
+commissioning --> serialization
+commissioning --> implementation_identity
+prompt --> adapter
+prompt --> model
+structured_result_schema --> adapter
+structured_result_schema --> model
+structured_result_schema --> serialization
+adapter --> model
+adapter --> serialization
+persistence --> model
+persistence --> reducer
+persistence --> serialization
+persistence --> dispatch_hold
+dispatch_hold --> model
+dispatch_hold --> reducer
+api_access --> provider_limits
+provider_limits --> model
+resource_plan --> execution_boundary
+resource_plan --> execution_launcher
+execution_launcher --> execution_boundary
+execution_launcher --> model
+execution_launcher ..> resource_plan : typing
+model ..> resource_plan : typing
+@enduml
+----
+
+[[relation-kinds]]
+== Static dependencies, runtime calls and data flows
+
+The import graph is one of three relations, and the FTR asks for all three to be
+kept apart. This section records the instances this package established; the full
+runtime view belongs to the later packages.
+
+[cols="1,3,2",options="header"]
+|===
+|Kind |Instance |Evidence
+
+|Static dependency
+|The import graph above.
+|`[M]` script
+
+|Runtime call, in process
+|One Hop: `vertical.run_one_hop` selects the result contract
+(`model.select_result_contract`), assembles the prompt (`prompt.assemble_prompt`),
+calls the provider port (`adapter.execute` with the permitted routes from
+`reducer.permitted_route_keys`), accepts the result (`adapter.validated_result`),
+charges the Hop (`model.record_hop`) and reduces it (`reducer.reduce_result`).
+|`[V]` `vertical.py:468-522`, `:861-886`, `:896-909`
+
+|Runtime call, in process (second path)
+|Completion of a pending accepted Hop (R-3): `slice4` re-selects the contract,
+re-validates the recorded result and calls `reduce_result` without a trusted
+qualification index.
+|`[V]` `slice4.py:396-408`, `:633-643`
+
+|Runtime call, across a process boundary
+|The installed lifecycle (`wfc run`) does not call the engine in process: it starts
+the installed `wfc` script as a child process with the legacy engine flags naming
+the committed Commission files and the execution envelope with its digest;
+`frontdoor.cli` hands those flags to `operator.main`.
+|`[V]` `frontdoor/lifecycle.py:161-178`, `:1425-1448`, `:1499`;
+`frontdoor/cli.py:53-54`
+
+|Data flow through Git
+|`commissioning.compile_commission` produces the governing texts in memory;
+`CompiledCommission.write_to` writes them; the engine re-reads them at the pinned
+commit (`_pinned_text`) and parses them again with the same `serialization`
+functions. The program reaches the reducer as bytes of a committed `profile.yaml`,
+not as a Python object handed over.
+|`[V]` `commissioning.py:456-464`, `:651-661`; `frontdoor/verify.py:112-120`;
+`operator.py:2638-2661` (`_preflight`, the engine's own admission)
+
+|Data flow through package resources
+|The agent operating contract and the role texts flow from `resources/` into every
+prompt, each digest-checked.
+|`[V]` `prompt.py:60-74`; `commissioning.py:285-298`
+|===
+
+[[guards]]
+== Existing mechanical architecture guards
+
+`tests/architecture/` holds twelve files. `[V]` What each enforces is read from its
+source; `[G]` none was run for this document. "Structure change" says what a change
+of the package structure (moving, renaming or splitting modules, adding
+subpackages) would do to the guard.
+
+[[guard-package-boundaries]]
+=== `test_package_boundaries.py`
+
+Marked `guardrail` (`:20-23`). Ten tests:
+
+[cols="3,4,4",options="header"]
+|===
+|Test (lines) |What it actually enforces |Structure change
+
+|`test_production_uses_relative_imports_without_source_bootstrap` (`:50-84`)
+|For each top-level `*.py` file of the package: no absolute import of
+`workflow_coordinator`, `scripts` or `spreadsheet_handling`; no `sys.path` access; no
+occurrence of the strings `scripts.workflow_coordinator`, `+__file__+`, `PYTHONPATH`,
+`PYTHONSAFEPATH`. Also: two named test files do not contain
+`"workflow_coordinator.evidence.`.
+|`[V]` It globs `PACKAGE_DIRECTORY.glob("*.py")` (`:51`), *not* recursively:
+`frontdoor/` is not checked today, and a module moved into any subpackage silently
+leaves the guard's reach.
+
+|`test_all_modules_import_under_final_identity_only` (`:87-98`)
+|Every module found by `pkgutil.walk_packages` imports, resolves inside the package
+directory, and loads neither `scripts` nor `spreadsheet_handling`.
+|Follows new subpackages automatically.
+
+|`test_installed_module_help_seams_are_provider_free` (`:101-106`)
+|`python -m workflow_coordinator.<m> --help` exits 0 from an unrelated directory for
+`operator`, `proof_harness`, `codex_adapter_smoke` (`:27`).
+|Hard-coded module names: a rename or move fails the test until the tuple is
+edited.
+
+|`test_skill_module_imports_are_bounded` (`:141-165`)
+|`frontdoor/skill.py` imports only the standard library and exactly
+`implementation_identity.VERSION`.
+|Hard-coded path (`:145`).
+
+|`test_git_read_core_imports_are_bounded` (`:168-192`)
+|`git_read.py` imports only the standard library (not `socket`, `asyncio`, `http`,
+`multiprocessing`) and, inside the package, exactly `execution_boundary`.
+|Hard-coded path and exact internal set: moving `execution_boundary` changes the
+dotted name and fails the test.
+
+|`test_shared_sidecar_transport_imports_are_bounded` (`:247-262`)
+|`mcp_sidecar_common.py` imports no package module; the seventeen named transport
+definitions (`:195-213`) use no name `git_read` or `VERSION`.
+|Hard-coded path.
+
+|`test_git_read_server_imports_are_bounded` (`:265-285`)
+|`git_read_server.py` imports exactly `git_read`, `implementation_identity`,
+`mcp_sidecar_common`; the transport names are re-exported objects, not
+redefinitions.
+|Exact dotted names.
+
+|`test_mcp_bridge_imports_are_bounded_and_only_the_dispatch_half_reaches_it`
+(`:305-343`)
+|Exact internal import sets of `mcp_bridge` and `mcp_bridge_client`; the only
+modules importing `mcp_bridge` are `operator.py`, `claude_adapter.py`,
+`codex_adapter.py`, and none imports `mcp_bridge_client` except the bridge.
+|Scans recursively (`:331`), but names consumers by package-relative path
+(`:298-302`): moving `operator.py` into a subpackage fails the test.
+
+|`test_only_cli_imports_skill_module` (`:346-360`)
+|No module but `frontdoor/cli.py` imports `frontdoor.skill`.
+|Recursive scan; hard-coded paths of both files.
+
+|`test_a3_resource_identity_and_provenance_are_exact` (`:363-378`)
+|The operating contract is exactly 5,916 bytes with the pinned SHA-256
+(`:28-33`), its provenance record matches, and it is the only
+`agent_operating_contract_v*` resource.
+|Depends on `prompt.RESOURCE` and the `resources/` location, not on module layout.
+|===
+
+`[V]` The only *dependency-direction* rules among them are module-specific: six
+modules have pinned import sets (`frontdoor.skill`, `git_read`, `mcp_sidecar_common`,
+`git_read_server`, `mcp_bridge`, `mcp_bridge_client`), and two modules have pinned
+importer sets (`frontdoor.skill`, `mcp_bridge`). There is no rule in this file about
+`model`, `reducer`, `serialization`, `commissioning` or `prompt`.
+
+[[guard-bp1]]
+=== `test_bp1_identity.py`
+
+[cols="3,4,4",options="header"]
+|===
+|Test (lines) |What it actually enforces |Structure change
+
+|`test_installed_identity_and_real_preflight` (`:19-54`)
+|Builds sdist and wheel from a copy of `src/`, installs the wheel in a fresh venv,
+and checks: stable `wfc --version --json`; version `0.1.0b5`; four resource digests;
+the implementation tree digest changes when `model.py` changes (`:44`); a
+tampered `resources/roles/worker.txt` fails with "digest mismatch".
+|Hard-coded `model.py` and resource paths. `[H]` It needs `python -m build` with
+isolated environments, which needs the build backend to be obtainable; not checked
+here.
+
+|`test_roles_match_reviewed_sources_and_kernel_import_direction` (`:57-81`)
+|(a) The role texts under `governance/self-development/prompts/` equal the live
+`resources/roles/` texts, except `reviewer.txt`, which must *differ*. (b) *The kernel
+import direction*: no module whose path has no `frontdoor` component imports
+`workflow_coordinator.frontdoor` or anything below it, by `import`, by
+`from frontdoor...`/`from workflow_coordinator.frontdoor...`, or by
+`from . import frontdoor`.
+|`[V]` Exemption by path component (`:73`): any directory named `frontdoor`,
+anywhere, is exempt; the rule follows new kernel subpackages automatically. This is
+the one package-wide layering guard, and the one a package restructuring is most
+likely to have to state anew.
+
+|`test_dispatch_preserves_legacy_arguments` (`:84-91`)
+|`frontdoor.cli.main` forwards arguments it does not recognize to `operator.main`
+unchanged.
+|Names both modules.
+
+|`test_source_commit_requires_clean_checkout_and_matching_bytes` (`:94-120`)
+|Unit test of `implementation_identity._source_commit`.
+|Private name.
+|===
+
+[[guard-behavioural]]
+=== Behavioural acceptance guards
+
+[cols="2,4,4",options="header"]
+|===
+|File |What it actually enforces |Structure change
+
+|`test_product_invariants.py`
+|Consumer-neutral admission invariants through `operator._preflight` (`:25-66`: a
+WorkItem mapping cannot enlarge a review phase's authority; a consumed state root is
+refused; the interpreter identity is resolved from `PATH`), and two reducer invariants
+on profiles built with arbitrary phase names `review`, `correct`, `rereview`
+(`:69-138`).
+|Imports the private `operator._preflight` (`:11`) and fixtures from
+`tests.unit.test_slice5b` (`:14`).
+
+|`test_replays.py`
+|Executable replays A to J of the accepted architecture FTR plus convergence
+replays: byte-preserving round trip of a pre-slice-1 Run, persisted result-contract
+identity governing replay, convergence-fact determinism, and the J replays on a
+"non-domain-specific complex profile" (`:62-592`, test list).
+|Imports public reducer, persistence and serialization names (`:11-53`).
+
+|`test_gate_coverage.py`
+|`scripts/gates.yaml` agrees with the Makefile, the hosted workflow, the release
+documents and one Commission request; each assertion is shown to fail under
+perturbation (`:1-12`).
+|No package-module dependence. `[V]` The `format-check` Makefile target names
+`tests/architecture/test_package_boundaries.py` (`Makefile:24-27`), so renaming that
+test file changes a gate's argument list.
+
+|`test_offline_distribution.py`
+|Builds from `git archive HEAD`, audits both archives against
+`scripts/wfc_dist_audit.py`, installs, runs `pip check`, `wfc --help`,
+`wfc skill show/install`, and probes the contract resource (`:33-96`).
+|`[V]` The audit admits any `.py` file under `workflow_coordinator/`
+(`scripts/wfc_dist_audit.py:52-66`), so new subpackages pass; a new non-Python data
+file fails until the allow-list is extended.
+
+|`test_historical_governance_parse.py`
+|Every YAML file under `governance/self-development/` parses (`:8`, `:11-19`).
+|`[V]` It does *not* cover `governance/workflow-programs/`
+(xref:02-semantic-core-and-program-interpreter.adoc#workflow-programs-yaml[document 02]).
+|===
+
+[[guard-docs]]
+=== Documentation guards
+
+`test_consumer_tutorial_pages.py`, `test_manual_standalone_links.py`,
+`test_operator_notes_convention.py`, `test_runnable_shell_examples.py` and
+`test_tutorial_kit_quotes.py` check documentation: wording and anchors of the
+consumer quickstart chapter, standalone link resolution in the Operator Manual, the
+operator-notes convention, the absence of redirect-shaped placeholders in runnable
+shell blocks, and byte equality of quoted kit files (`[V]` each file's docstring,
+lines 1-20). `[V]` Two of them read the packaged skill by path
+(`test_operator_notes_convention.py:26`, `test_runnable_shell_examples.py:40`), so
+moving `agent_skill/` fails them; none depends on Python module layout.
+
+[[guards-elsewhere]]
+=== Related guards outside `tests/architecture/`
+
+Not part of the architecture directory, but relevant to its questions:
+
+* `[V]` `tests/unit/test_resource_plan.py:216-222`,
+  `test_the_module_imports_no_effect_module`: `resource_plan.py` has no *direct*
+  import of `os`, `subprocess`, `shutil`, `tempfile` or `socket`. `[M]` It does import
+  `execution_boundary` and `execution_launcher` at module level, which import
+  `os`, `subprocess`, `shutil`, `tempfile` and `fcntl` (`external` mode); the test
+  name says more than the test checks.
+* `[V]` `tests/unit/test_mcp_service_declaration.py:640-660`: the MCP service
+  declaration is mentioned only in a named set of declaration and dispatch modules,
+  which excludes the reducer, prompt and persistence.
+* `[V]` `tests/unit/test_robust_v2_program.py:44-54`: the `robust@v1` and `simple@v1`
+  program literals are pinned by SHA-256 digests of their JSON form.
+
+[[guards-absent]]
+=== Guards that do not exist
+
+`[M]` Searches over `tests/` (Grep for `reducer.py`, `model.py`, `stdlib_module_names`,
+`inspect.getsource`, `ast.parse`) find no test that:
+
+* pins the import set or effect-freedom of `reducer.py` or `model.py` -- the
+  load-bearing boundary the 2026-09-24 record names first is protected by convention
+  and by the kernel-direction guard only;
+* forbids the use of a program's phase names, route keys or component IDs as
+  program knowledge in the reducer (the property holds today, see
+  xref:02-semantic-core-and-program-interpreter.adoc#reducer-program-semantics[document 02],
+  but no guard asserts it);
+* compares the per-program tables of `frontdoor/request.py:57-67` with the program
+  literals of `commissioning.py` (no test names `_SUPPORTED_PROGRAMS`,
+  `_REQUIRED_PERSONAS` or `_REQUIRED_ARTIFACTS`).
+
+[[guards-structure]]
+=== Summary: what a package-structure change would touch
+
+`[V]` From the tables above: a restructuring that moves modules into subpackages
+would (a) silently shrink the reach of the relative-import guard (non-recursive
+glob), (b) fail the tests that name modules by path or dotted name
+(`EXECUTABLE_MODULES`, the sidecar and bridge pins, `MCP_BRIDGE_CONSUMERS`, the skill
+pins, the `model.py` identity check), and (c) leave the kernel-direction guard intact
+as long as the Front Door keeps a directory named `frontdoor`. `[H]` Of these, (a) is
+the only one that weakens protection without a test failure.
+
+[[discrepancies]]
+== Discrepancies against existing documents
+
+Recorded, not corrected: the documents named are outside this package's scope.
+
+[cols="3,4,4",options="header"]
+|===
+|Document and place |What it says |What the code shows
+
+|`docs/technical_model/ch01_architecture_views/01_component_view.adoc:123-144`
+|Import arrows "as listed by `rg '^from \.'`", among them
+`serialization -> model`, `commissioning -> implementation_identity, serialization`,
+`evidence -> model`, `persistence -> model, reducer, serialization`, and short lists
+for both adapters and `operator`.
+|`[M]` `serialization` also imports `api_access`, `dispatch_hold`, `pacing`,
+`resource_plan`; `commissioning` also imports `model`; `evidence` also imports
+`evidence_supervisor`; `persistence` also imports `dispatch_hold`; `claude_adapter`
+has 13 package imports, `codex_adapter` 12 and `operator` 26 (<<inventory>>). The
+list omits 20 of the 54 modules, including all of `frontdoor/`.
+
+|Same file, `:94-121`, the module table
+|`serialization.py` "pure"; no rows for `frontdoor/`, `dispatch_hold`, `pacing`,
+`api_access`, `provider_limits`, `hop_journal`, the Git read, retrieval and MCP
+modules, `evidence_supervisor` or `implementation_identity`.
+|`[V]` `serialization.load_run` reads a file (`serialization.py:3366-3367`); the
+other modules exist (<<inventory>>).
+
+|link:../../../backlog/FTR-WFC-ARCHITECTURAL-CORE-AND-CONSOLIDATION-BOUNDARIES.adoc[Architectural
+core record], "Repository evidence and qualifications"
+|"`reducer.py` imports only `dataclasses.replace` and those model types."
+|`[V]` It also imports `hashlib` and `re` (`reducer.py:5-7`), used for the budget
+authority digest (`:3090`) and the local-reference shape (`:1407`, `:1631`). Still
+no package module but `model` and no effect-capable module (<<graph-core-closure>>).
+
+|`slice4.py:1`, module docstring
+|"Bounded Slice-4 local Codex boundary for the one disposable proof."
+|`[V]` `operator` imports production entry points from it (`operator.py:147-150`:
+`run_real_one_hop`, `complete_accepted_hop`, checkout registration and
+validation), and it holds the R-3 completion path (`slice4.py:370-650`).
+
+|`tests/unit/test_resource_plan.py:216`, test name
+|"the module imports no effect module".
+|`[M]` Only direct imports are checked; see <<guards-elsewhere>>.
+|===

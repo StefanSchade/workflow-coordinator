@@ -1,0 +1,1123 @@
+= AR-1a, document 02 -- The semantic core: program, interpreter and governance invariants
+:toc:
+:toclevels: 3
+
+Status:: *Informative and non-authorizing.* Analysis and documentation only,
+written for work package AR-1a of
+link:../../../backlog/FTR-WFC-ARCHITECTURE-RECONCILIATION-AND-CONSOLIDATION.adoc[FTR-WFC-ARCHITECTURE-RECONCILIATION-AND-CONSOLIDATION].
+It decides nothing, accepts no architecture, proposes no target structure,
+authorizes no change and changes no record's status. Where this document and the
+code differ, the code is right.
+As-is reference:: `main` at commit `a4743749`; line numbers are those of that state
+(link:README.adoc#as-is[README]).
+Builds on:: link:01-method-and-static-survey.adoc[Document 01] -- the method, the
+measurement script, the module inventory and the guard analysis. Evidence labels are
+defined in link:README.adoc#labels[the README].
+
+[[questions]]
+== Questions this document answers
+
+. Which modules, and which parts of other modules, form the *semantic core* -- the
+  part that gives a workflow program its meaning and reduces Run state -- and what
+  is each one's contract (<<components>>)?
+. Where do *program-specific rules*, *general interpreter rules* and *overriding
+  governance invariants* live today, and how explicit and how secured is the line
+  between them (<<rule-inventory>>)?
+. What is the status of `governance/workflow-programs/`, and of every program the
+  code or tests refer to (<<workflow-programs-yaml>>)?
+. Do program semantics hide in the reducer (<<reducer-program-semantics>>)?
+. Are the FTR's "Workflow Interpreter" and "State Machine / Reducer" separable in
+  the code (<<interpreter-vs-reducer>>)?
+
+The FTR's section 3 map is treated as a hypothesis throughout; its box names are
+used only where a question quotes them.
+
+[[summary]]
+== Summary of the answers
+
+* `[M]` *`model.py` and `reducer.py` are a closed, effect-free pair*: importing the
+  reducer loads `model` and nothing else from the package, and neither imports an
+  effect-capable standard-library module (link:01-method-and-static-survey.adoc#graph-core-closure[01]).
+  Every other module of the semantic core reaches the execution-boundary modules on
+  import through `serialization`.
+* `[V]` *A workflow program exists in the code in exactly one executable form*: a
+  Python literal in `commissioning.py` (`:145-237`), compiled into an ordinary
+  `profile.yaml` (`schema_version: 2`, `:576-579`). The engine never learns which
+  program it runs: `[M]` the program identity is written into
+  `WorkItem.profile_labels` and the manifest (`commissioning.py:595-597`, `:627`) and
+  read back by no engine module -- only the Front Door's request parser, plan
+  display and report name it.
+* `[V]` *The engine interprets the compiled profile, not the program.* Phases,
+  routes, review authority, Finding authority, evidence gating and the reserved
+  routes reach the reducer as `Phase` and `Route` records parsed from that file;
+  `[M]` no phase name, route key or component ID of any program is used as program
+  knowledge in the reducer, `serialization`, `vertical`, `slice4`, `persistence`,
+  `operator` or `adapter` -- the one matching string constant in the reducer,
+  `"accept"` at `reducer.py:2916`, is a word in the budget-extension authority list
+  (<<reducer-program-semantics>>).
+* `[V]` *Program knowledge outside the program literals exists in three places*: the
+  per-program tables of `frontdoor/request.py:57-67`, which duplicate what the
+  literals already imply; the fixed `initial_phase: implement` and the fixed policy
+  vocabulary the compiler adds outside the literals (`commissioning.py:580-599`); and
+  one *program-shape recognizer* in the model, `is_closed_terminal_worker_shape`
+  (`model.py:1291-1326`), which identifies `simple@v1`'s phase by the component name
+  `simple-self-check` and the route key `accept` and changes the result contract and
+  the evidence-disposition admission for it.
+* `[V]` *Governance invariants have no single home.* They are distributed over the
+  profile grammar (`serialization`), engine admission (`operator._admit_a1`,
+  `_admit_evidence_disposition`), the reducer, `model.record_hop`, the pinned
+  operating contract (`prompt`) and result correlation (`adapter`), and over
+  constants in `model.py:27-30`. They are enforced, but nothing marks them as
+  invariants or distinguishes them from interpreter rules in the code.
+* `[V]` *`governance/workflow-programs/` is catalogue only*: `[M]` no file under
+  `src/`, `tests/` or `scripts/` names the directory; no test parses it;
+  `robust@v2` has no record. The two records that correspond to offered programs are
+  phase-for-phase identical to the literals (<<workflow-programs-yaml>>).
+* `[V]`/`[H]` *Interpreter and reducer are one mechanism at the point of
+  transition*, separated only at the level of declared data: static interpretation
+  (grammar, topology checks) sits in `serialization`, per-Hop projection is spread
+  over `model`, `prompt` and the reducer, and route resolution, Finding authority
+  and the state transition are interleaved in the single function
+  `reduce_result` (`reducer.py:2215-2590`) (<<interpreter-vs-reducer>>).
+
+[[scope]]
+== What belongs to the semantic core, by evidence
+
+The commissioned list -- `model.py`, `reducer.py`, `serialization.py`,
+`commissioning.py`, `prompt.py`, `structured_result_schema.py` -- is confirmed and
+extended by what the code does, not by file names:
+
+[cols="2,4,2",options="header"]
+|===
+|Part |Why it belongs to the core |Evidence
+
+|`model.py`, `reducer.py`
+|The values every decision is made on, and the decisions.
+|`[M]` closure; `[V]` `reducer.py:2215-2590`
+
+|`serialization.py` (profile grammar, result parsers, Run wire)
+|Decides which programs are *well-formed* and which results are admissible values at
+all; without it nothing reaches the reducer.
+|`[V]` `serialization.py:947-1350`, `:1889-1997`
+
+|`commissioning.py`
+|Holds the only executable program definitions and turns them into profiles.
+|`[V]` `commissioning.py:145-237`, `:467-661`
+
+|`prompt.py`, `structured_result_schema.py`
+|Project the admitted phase's routes, Finding authority and result contract to the
+agent (prompt) and to the provider (JSON schema).
+|`[V]` `prompt.py:126-162`; `structured_result_schema.py:228-285`
+
+|`adapter.validated_result` (in `adapter.py`)
+|The provider-neutral acceptance of a candidate result: envelope shape, correlation
+to the dispatched identity, contract version, parse into a `ResultValue`.
+|`[V]` `adapter.py:128-162`
+
+|Engine admission in `operator.py` (`_admit_a1`, `_admit_evidence_disposition`)
+|Governance invariants checked on every profile, whatever program produced it, before
+any Run exists.
+|`[V]` `operator.py:2409-2495`, called at `:2828-2832`
+
+|Per-program tables in `frontdoor/request.py`
+|Program knowledge (supported programs, required personas and artifact keys) held
+apart from the literals.
+|`[V]` `frontdoor/request.py:57-67`
+
+|Context builders in `operator.py` and `vertical.py`
+|Produce the `[context]` blocks the prompt carries (Run facts, Findings, review
+authority, authorization facts, convergence context).
+|`[V]` `operator.py:2916-3059`, `:3074-3118`; `vertical.py:245`
+|===
+
+Not treated here: evidence execution, Git observation, persistence and recovery,
+provider adapters, sidecars and the Front Door lifecycle. They prepare the inputs of
+a reduction or materialize its consequences and belong to later packages; where a
+core contract depends on them, the dependency is named.
+
+[[flow-diagram]]
+=== Diagram: how a program reaches a reduction
+
+`[V]` Each arrow is a data flow established in
+link:01-method-and-static-survey.adoc#relation-kinds[document 01, relation kinds] or
+in the component sections below; the boxes name code, not proposed components.
+
+[source,plantuml]
+----
+@startuml
+left to right direction
+rectangle "Consumer Request YAML" as req
+rectangle "frontdoor.request\nprogram tables :57-67" as fdr
+rectangle "commissioning\nprogram literals :145-237\ncompile_commission :467-661" as comp
+database "Git: compiled Commission\nwork-item, profile, policy,\ncomponents, task" as git
+rectangle "serialization\nworkflow_profile_from_yaml :947-1350" as ser
+rectangle "operator admission\n_admit_a1, _admit_evidence_disposition" as adm
+rectangle "model\nWorkflowProfile, Phase, Route,\nselect_result_contract, record_hop" as model
+rectangle "operator / vertical\ncontext builders" as ctx
+rectangle "prompt.assemble_prompt\nstructured_result_schema" as proj
+rectangle "provider (untrusted)" as prov
+rectangle "adapter.validated_result" as acc
+rectangle "reducer.reduce_result" as red
+req --> fdr
+fdr --> comp
+comp --> git : texts, then committed
+git --> ser : re-read at pinned HEAD
+ser --> adm : parsed values
+adm --> model : admitted Run inputs
+model --> proj : phase facts
+ctx --> proj : context items
+proj --> prov : prompt, schema
+prov --> acc : candidate JSON
+acc --> red : ResultValue
+model --> red : Run, profile
+@enduml
+----
+
+[[components]]
+== The components of the semantic core
+
+Each component is described in the same eleven headings. "Permitted directions"
+states what the code does and which rule, if any, guards it; no accepted rule exists
+beyond the direction of the
+link:../../../backlog/FTR-WFC-ARCHITECTURAL-CORE-AND-CONSOLIDATION-BOUNDARIES.adoc[2026-09-24
+architectural-core record], which is guidance, not a guard.
+
+[[model]]
+=== `model.py` -- the shared value vocabulary
+
+Responsibility and delimitation:: `[V]` Frozen records and closed string enums for
+every governing input, result, Finding, Hop and Run (`model.py:33-190`,
+`:676-1288`), plus a small set of pure functions: the executing-phase projection
+(`WorkflowProfile.executing_phase_roles`, `:782-797`), result-contract selection
+(`select_result_contract`, `result_contract_version`,
+`admits_result_contract_version`, `:1329-1388`), the program-shape predicate
+`is_closed_terminal_worker_shape` (`:1291-1326`), Run creation and Hop charging
+(`new_run`, `record_hop`, `:1731-1795`), and the context-view computation
+(`effective_view`, `:1814-1955`). `[V]` The module docstring ("records used by the
+workflow coordinator reducer", `:1`) is narrower than the content: it also holds
+effect-shaped vocabulary the reducer never reads -- evidence `Observation`
+(`:1417-1452`), `DispatchMarker` (`:1477`), usage records (`:1583-1664`), and the
+execution-binding, Git read, MCP and context-view declarations (`:193-672`).
+Inputs and input contract:: `[V]` Values are constructed by `serialization` (and by
+tests); `[M]` no record has a `+__post_init__+`, so a record's invariants are not
+re-checked at construction -- the contract is "constructed by a validating parser".
+`new_run` and `record_hop` check their own preconditions (`:1742-1747`,
+`:1770-1779`).
+Essential processing:: Pure data and the functions listed above. `[V]`
+`select_result_contract` maps the admitted phase facts to one of three result
+families: convergence phases and the closed terminal Worker shape get the generic
+routing result, a review-less Worker gets the work result, a reviewer with a review
+gets the review verdict (`:1350-1358`); `result_contract_version` maps that to a wire
+version from the profile schema (`:1366-1379`).
+Outputs and error states:: Values; `ValueError` from `new_run`/`record_hop` and
+`result_contract_version`; `ContextViewRefusal` and `RequiredInputRefusal`
+(`ValueError` subclasses, `:501`, `:558`).
+Public interface:: `[M]` 88 public classes (enums included), 13 public functions,
+34 public constants; fan-in 24, the highest of the package
+(link:01-method-and-static-survey.adoc#graph-fan[01]).
+Dependencies and permitted directions:: `[M]` No executed package import; one
+`typing` import of `resource_plan.DevelopmentEnvironment` (`:10-11`), which closes the
+only (type-checking-only) cycle of the package. `[G]` No guard pins this.
+Side effects:: `[M]` None possible: it imports only `dataclasses`, `enum`, `types`
+and `typing` (`:3-8`).
+Trust and authority boundaries:: `[V]` Holds the reserved action tokens `edit` and
+`commit` with their stated meaning -- `commit` never grants the agent a Git command
+(`:14-28`) -- and the Coordinator hard maxima, 64 Hops and 1,500 seconds per evidence
+command (`:29-30`). It decides no authority itself; the predicate
+`is_closed_terminal_worker_shape` *does* shape authority indirectly, because it
+exempts a phase from the explicit evidence-failure-route requirement
+(`operator.py:2414`).
+Realization in the repository:: One file, 1,981 lines.
+Existing tests and guards:: `[M]` 76 test files import it (search of `tests/` for
+`workflow_coordinator.model` imports). `[V]` The kernel-direction guard covers it
+(`tests/architecture/test_bp1_identity.py:72-81`); the identity build test uses it as
+the file whose change must move the tree digest (`:44-46`).
+Protection gaps:: `[M]` No test pins its import set or effect-freedom. `[M]`
+`is_closed_terminal_worker_shape` is named by no test; it is exercised indirectly by
+`tests/unit/test_slice3_vertical.py` (profiles with `modifier_components=("simple-self-check",)`,
+`:56-58`, `:642-644`).
+
+[[reducer]]
+=== `reducer.py` -- preemption, then finite deterministic routing
+
+Responsibility and delimitation:: `[V]` Reduces one correlated result against the
+Run and the pinned profile (`reduce_result`, `:2215-2590`); owns the Finding
+transaction for three result schema versions (`_apply_legacy_finding_deltas`,
+`_apply_v2_finding_deltas`, `_apply_v3_finding_deltas`, `:1261-1837`), route effects
+(`_apply_route`, `:1847-1883`), supervisor confirmation and prerequisite suspension
+(`:2626-2669`), reconcile and the resume operations (`:2672-2878`), the budget
+extension (`:2923-3099`), the permitted-route projection (`permitted_route_keys`,
+`:3102-3125`), the convergence facts and their replay validation (`:199-570`), and
+the recovery-eligibility predicates (`:573-1073`). `[V]` It also *names* the stop
+reasons and questions the shell writes, so that writer and recognizer cannot drift
+(`:60-196`, with the rationale at `:62-70` and `:86-94`).
+Inputs and input contract:: `[V]` `reduce_result(run, result, profile, *, hop_id,
+facts, trusted_qualification_index)`: a `Run` whose last Hop is the accepted Hop
+`hop_id` with status `running`; a parsed `ResultValue`; the pinned
+`WorkflowProfile`; `MechanicalFacts` prepared by the shell (`model.py:1460-1465`);
+for schema-3 evaluators a `TrustedQualificationIndex`. Violations of the
+correlation are not exceptions: they become `result_state_error`, a mechanical stop
+(`:2236-2315`).
+Essential processing:: `[V]` A fixed precedence: (1) profile and result-contract
+identity and correlation checks (`:2236-2315`); (2) mechanical facts in the order
+profile, result state, state, repository, policy, required-evidence error, each a
+human stop that also records the anomaly (`:2328-2352`), with one recoverable class
+(durable-artifact anomalies, `:2346-2351`); (3) human authority or escalation
+requested by the agent (`:2353-2360`); (4) `failed` outcome, terminal (`:2364-2365`);
+(5) `scope_changed` (`:2367-2373`); (6) reserved and unknown routes and
+`changes_required` without review (`:2376-2409`); (7) Finding authority from the
+phase's review descriptor and the Finding transaction (`:2410-2442`); (8) `blocked`
+outcome (`:2455-2457`); (9) contradictory failed-evidence route request, then
+required-evidence failure route substitution (`:2459-2511`); (10) convergence escape
+substitution (`:2513-2554`); (11) `changes_required` may not complete
+(`:2556-2558`); (12) budget exhaustion before an invocation-needing route
+(`:2560-2574`); (13) supervisor route or route effect (`:2575-2590`).
+Outputs and error states:: `[V]` A `Reduction(run, route_key, autonomous_route,
+supervisor_required)` (`model.py:1469-1473`); the decision is also written back into
+the accepted Hop summary (`_with_hop_decision`, `:1118-1141`). `ReductionError`
+(`:56-57`) signals a misuse of an operation (wrong status, unsupported schema), and
+inside the Finding transaction it is caught and converted into the stop
+`mechanical_preemption:invalid_finding_delta:...` (`:2441-2442`).
+Public interface:: `[M]` 28 public functions, 29 public constants, one exception
+class. Nine package modules import it, among them three of the Front Door
+(`frontdoor.lifecycle`, `frontdoor.audit`, `frontdoor.report`), which use its
+recovery predicates and stop-reason constants directly.
+Dependencies and permitted directions:: `[M]` `model` only, plus `dataclasses`,
+`hashlib`, `re` (`:3-53`). `[V]` The kernel-direction guard prevents an import of
+`frontdoor`; `[M]` nothing else is guarded.
+Side effects:: `[M]` None possible on import or call (no effect-capable import).
+Trust and authority boundaries:: `[V]` Treats the agent's result as a proposal:
+the requested route is honoured only if the phase declares it and it is not
+reserved (`:2376-2403`); Finding dispositions require the authority the phase's
+review descriptor declares (`:2410-2420`, `_may_dispose` `:1184-1193`); a supervisor
+can never change Finding state (`:1271-1272`, `:1380-1381`, `:1608-1609`). It
+consumes Git and evidence facts as `MechanicalFacts` and never produces them.
+Route authority is derived from the profile, never from Run state (docstring
+`:3103`).
+Realization in the repository:: One file, 3,125 lines; the convergence and recovery
+families take 875 of them (`:199-1073`).
+Existing tests and guards:: `[M]` 30 test files import it, among them
+`tests/unit/test_reducer.py` (70 top-level test functions), four other
+`*_reducer.py` unit files and both behavioural architecture files
+(link:01-method-and-static-survey.adoc#guard-behavioural[01]).
+Protection gaps:: `[M]` No guard pins its import set, its effect-freedom or the
+absence of phase-name literals; the properties hold today by measurement only. `[V]`
+The stop-reason vocabulary is a protocol shared with the shell as plain strings; the
+named constants reduce drift, but stop reasons are also composed inline, for example
+`route:` followed by the route key (`:1871`, `:1879`) and the `mechanical_preemption:`
+family (`:2352`, `:2359`, `:2442`).
+
+[[serialization]]
+=== `serialization.py` -- the grammar of programs, results and Run state
+
+Responsibility and delimitation:: `[V]` "Fail-closed YAML input and JSON Run-state
+serialization" (`:1`): strict parsers for WorkItem, policy, profile, component
+manifest and execution envelope (`:728-1599`), for the three result families
+(`:1889-1997`), and the Run, evidence, marker, hold and pacing wire formats
+(`:2012-3447`). For this document its central part is the *profile grammar*,
+`workflow_profile_from_yaml` (`:947-1350`), together with `_review`, `_route` and
+`_check_action_coherence` (`:828-944`).
+Inputs and input contract:: YAML or JSON text; `[V]` duplicate YAML keys are
+refused by the loader (`_StrictLoader`, `:258-280`), unknown and missing keys by
+`_fields`, used throughout (e.g. `:956-966`, `:998-1025`).
+Essential processing:: `[V]` For a profile: schema version 2 or 3 only
+(`:952-955`); every phase's required and optional keys by version (`:998-1025`);
+non-empty routes (`:1032-1033`); route shape -- `goto` needs a target and only `goto`
+has one, `await_human` needs a question, a supervisor route cannot be
+`await_human` or `suspend_for_prerequisite` (`:881-902`); review descriptor --
+`context` must be `fresh`, `blocking_policy` must be `blocking_only`, Finding
+authority drawn from `resolve`, `residual`, `supersede`, `reopen`, none for an
+advisory review, `failed_evidence_route` only on a gate (`:828-878`); action
+coherence (`:905-944`); every route target exists (`:1157-1162`); the
+failed-evidence and evidence-failure route constraints (`:1163-1203`); for schema 3
+the closed convergence topology (`:1204-1343`).
+Outputs and error states:: Frozen `model` values; `ValidationError` (`:161`) on any
+refusal.
+Public interface:: `[M]` 37 public functions, 25 public constants, 4 classes. The
+key-set constants for results (`ROUTING_RESULT_REQUIRED_KEYS` and others,
+`:187-260`) are imported by `structured_result_schema` (`structured_result_schema.py:22-27`).
+Dependencies and permitted directions:: `[M]` `model`, `api_access`,
+`dispatch_hold`, `pacing`, `resource_plan` (`:24-150`); through `resource_plan` it
+loads `execution_boundary` and `execution_launcher` on import, and through
+`dispatch_hold` the reducer (link:01-method-and-static-survey.adoc#graph-core-closure[01]).
+Side effects:: `[V]` `load_run` reads a file (`:3366-3367`). `[H]` The parse
+functions themselves perform no I/O; the effect-capable modules in its closure are
+imported for value types and grammars. A call-level analysis would verify it.
+Trust and authority boundaries:: `[V]` This is where untrusted text becomes
+admitted value: committed governing files and the agent's candidate result both
+pass through it. It fixes several authority rules as grammar (review authority,
+Finding operation vocabulary, supervisor-route limits, action coherence).
+Realization in the repository:: One file, 3,487 lines, the third-largest module.
+Existing tests and guards:: `[M]` 41 test files import it, among them
+`tests/unit/test_serialization.py`; the replay acceptance tests round-trip Run JSON
+byte for byte (`tests/architecture/test_replays.py:74-94`).
+Protection gaps:: `[V]` Fields that are parsed and carried but interpreted by no
+other module: `Phase.human_gates` (`:1126`), and the review descriptor's `purpose`,
+`breadth`, `trigger` and `exit` (`:869-875`); `[M]` a search of the package for
+`human_gates` and for `review.purpose`, `.breadth`, `.trigger`, `.exit`, `.context`
+finds no reader (only `blocking_policy` is projected into a prompt context line,
+`operator.py:2998`). `[H]` They are declarative documentation inside the program, or
+latent extension points; the FTR's section 6 inventory should classify them.
+
+[[commissioning]]
+=== `commissioning.py` -- the program literals and the Commission compiler
+
+Responsibility and delimitation:: `[V]` "Closed-program, non-authoritative Commission
+compilation" (`:1-9`): the three program literals `_robust_template` (`robust@v1`,
+`:145-158`), `_robust_v2_template` (`:161-225`) and `_simple_template` (`simple@v1`,
+`:228-237`); their selection (`_consumer_program_template`, `:301-324`, which refuses
+every other pair, `direct@v1` included, `:305-320`); and `compile_commission`
+(`:467-661`), which turns a parsed Consumer Request and Consumer Config into the
+governing texts of one Commission. Re-verification and admission are explicitly not
+here but in `frontdoor.verify` (`:6-8`, `:271-274`).
+Inputs and input contract:: `[V]` A parsed Consumer Request and Consumer Config
+(typed `Any`, `:467-469`), and a repository path read only to pin the guidance file
+at its own source commit (`:472-474`, `:521`).
+Essential processing:: `[V]` Program-dependent checks (personas equal the
+program's roles, `:482-486`; durable-artifact keys equal the program's
+`artifact_key`s, `:495-504`); Commission-against-config checks (hop limit, scope
+ceiling, no overlap with the governance directory, target directory inside it,
+`:505-519`); slot filling -- `S` becomes the request scope, `A` the artifact paths of
+that phase's key, `E` the request's ordered evidence names (`:561-575`); the fixed
+additions outside the literal -- profile `schema_version: 2`, policy
+`consumer-standard` with actions `edit`, `commit`, `review`, WorkItem
+`initial_phase: implement` and the program labels (`:576-599`); the component
+texts from digest-checked package resources (`:523-537`, `:285-298`); the manifest
+of digests (`:612-649`); and a self-check that the compiled texts pass the
+unchanged parsers (`:650-657`).
+Outputs and error states:: `[V]` A `CompiledCommission` -- "the deterministic,
+still-untrusted consumer-neutral projection" (`:444-454`) -- whose `phase_roles` is
+the executing-phase projection of the compiled profile (`:658-661`);
+`CommissionError` (`:48-49`) on every refusal.
+Public interface:: `[M]` `compile_commission`, `compiled_required_inputs`,
+`CompiledCommission`, `TaskBinding`, `CommissionError`. Tests also reach the private
+literals directly (`tests/unit/test_robust_v2_program.py:52-54`, `:63`, `:94`).
+Dependencies and permitted directions:: `[M]` `implementation_identity`, `model`,
+`serialization`; imported by ten Front Door modules and by no kernel module. `[V]`
+Its comment states the kernel-direction rule that keeps re-verification out of it
+(`:271-274`); that rule is guarded (`tests/architecture/test_bp1_identity.py:72-81`).
+Side effects:: `[V]` Runs `git ls-tree` and `git show` (`:123-134`); reads package
+resources (`:285-298`); `CompiledCommission.write_to` writes files and refuses to
+overwrite (`:456-464`).
+Trust and authority boundaries:: `[V]` Its output is not authority: it is
+re-verified and admitted downstream (`frontdoor/verify.py:112-136`). A Commission
+fills only the slots a literal declares, so it cannot change a program's phases,
+routes or review descriptors (slot filling `:561-575` is the only write into the
+phases).
+Realization in the repository:: One file, 672 lines; the literals take 93 lines
+(`:145-237`).
+Existing tests and guards:: `[V]` The two v1 literals are pinned by digest
+(`tests/unit/test_robust_v2_program.py:44-54`), `robust@v2` by shape (`:62-91`); the
+compiled phases of both v1 programs are pinned field by field
+(`tests/unit/test_consumer_compiler.py:481-523`); `direct@v1` is refused
+(`tests/unit/test_consumer_compiler.py:379-384`). `[M]` 20 test files import it.
+Protection gaps:: `[V]` `initial_phase: implement` (`:593`) is a program fact
+written outside every literal, so a literal whose entry phase had another name
+would compile into an inadmissible WorkItem (`model.new_run` refuses an unknown
+initial phase, `model.py:1742-1743`). `[M]` No test ties the per-program tables in
+`frontdoor/request.py:57-67` to the literals (link:01-method-and-static-survey.adoc#guards-absent[01]).
+
+[[prompt]]
+=== `prompt.py` -- projection of the admitted phase to the agent
+
+Responsibility and delimitation:: `[V]` Loads and admits the one operating contract
+by digest (`:60-74`); assembles one prompt from a fixed block order -- identity
+header, operating contract, selected components, persona as non-authoritative
+guidance, workflow policy, review route semantics for gate reviews, task, context
+items, diff, result output contract (`:216-340`). It does not *produce* the context
+items: they come from `operator._reconstructed_context`,
+`operator._authorization_facts_context` (`operator.py:2916-3059`, `:3074-3118`) and
+`vertical` (`vertical.py:245`).
+Inputs and input contract:: `[V]` `Run`, the current `Phase`, the component texts,
+the contract, the `Invocation`, persona and task text, optional profile (required
+for a gate review, `:291-296`), context items, diff, result-contract version and
+kind (`:216-233`).
+Essential processing:: `[V]` The header projects `permitted_routes` with the
+reserved escape and evidence-failure routes removed (`:134-144`), the phase's Finding
+authority, the evidence names and the output-contract label (`:145-162`); the review
+route semantics block derives, from the profile only, which route hands back to a
+Worker (`:165-213`); bounded inclusion with recorded omissions (`:24-27`,
+`:271-320`); a required context item that does not fit is an error (`:300-304`).
+Outputs and error states:: `[V]` `PromptPackage` (`:110-117`);
+`CoordinatorResourceError` when the contract is missing or its digest differs
+(`:34-35`, `:63-74`, `:241-246`); `ValueError` for a missing component, an
+unsupported contract version or a required context item that does not fit.
+Public interface:: `[M]` `assemble_prompt`, `load_agent_operating_contract`, five
+classes, eight constants.
+Dependencies and permitted directions:: `[M]` `adapter` (for `Invocation`) and
+`model`; through `adapter` it loads `serialization` and the boundary modules on
+import (link:01-method-and-static-survey.adoc#graph-core-closure[01]).
+Side effects:: `[V]` Reads one package resource (`:64-66`); otherwise pure.
+Trust and authority boundaries:: `[V]` The operating contract is pinned by SHA-256
+(`:31`) and checked on load and again on assembly; the persona is labelled
+`authority=none` (`:284-289`). The prompt grants nothing: the reducer re-derives
+every authority it projects.
+Realization in the repository:: One file, 340 lines, plus `resources/`.
+Existing tests and guards:: `[V]` The contract's bytes, digest and uniqueness are
+guarded (`tests/architecture/test_package_boundaries.py:363-378`,
+`tests/architecture/test_offline_distribution.py:17-24`); route semantics are tested
+with arbitrary route names (`tests/unit/test_review_route_semantics_prompt.py:5`).
+`[M]` 34 test files import it.
+Protection gaps:: `[V]` Two rules exist twice. The reserved-route exclusion is
+computed in `_header` (`:134-144`) and in `reducer.permitted_route_keys`
+(`reducer.py:3120-3125`); the provider schema uses the reducer's (`vertical.py:491-504`),
+the prompt header its own. The default contract version in `assemble_prompt`
+(`:249-257`, keyed on the Run schema) restates `model.result_contract_version`
+(keyed on the profile schema and convergence role); `[H]` they agree because
+`new_run` sets Run schema 3 exactly for profile schema 3 (`model.py:1749`) and
+convergence roles exist only in schema 3 (`serialization.py:1052-1060`), and the
+production caller passes the version explicitly (`vertical.py:485`). The operating
+contract's digest is pinned in three places (`prompt.py:31`,
+`implementation_identity.py:11`, `tests/architecture/test_package_boundaries.py:32`).
+
+[[structured-result-schema]]
+=== `structured_result_schema.py` -- projection to the provider's strict schema
+
+Responsibility and delimitation:: `[V]` Builds the closed JSON schema of the result
+envelope for the selected contract kind and version, narrowed to the permitted
+routes and to the phase's Finding authority (`:42-49`, `:228-285`); semantic
+acceptance stays downstream (`:265`).
+Inputs and input contract:: `Invocation`, contract version and kind,
+`permitted_routes`, `finding_authority` (`None` means unnarrowed, `:267-269`).
+Essential processing:: `[V]` Mirrors the reducer's Finding creation and transition
+tables from the projection side (`:59-71`), removes the convergence fields and
+replaces `outcome` with `status` or `verdict` for the two family contracts
+(`:241-257`).
+Outputs and error states:: A schema dictionary; `StructuredResultSchemaError`
+(`:38-39`).
+Public interface:: `[M]` three public functions, one constant
+(`COMMIT_INTENT_PATHS_DESCRIPTION`, `:32-35`).
+Dependencies and permitted directions:: `[M]` `adapter`, `model`, `serialization`;
+imported only by the two provider adapters (`claude_adapter`, `codex_adapter`).
+Side effects:: `[M]` None (imports `copy`, `typing`).
+Trust and authority boundaries:: `[V]` A narrowing, not an authority: the reducer
+stays the authority (`:62-66`).
+Realization in the repository:: One file, 285 lines.
+Existing tests and guards:: `[M]` Four test files import it, among them both
+adapter conformance tests and the launch golden baseline.
+Protection gaps:: `[V]` The Finding operation vocabulary now exists in three places
+-- the grammar (`serialization.py:849`), the reducer (`reducer.py:1165-1181`) and this
+mirror (`:67-71`). `[H]` A test that derives the mirror from the reducer's table would
+close the drift risk the comment at `:59-66` describes; whether one exists was not
+established.
+
+[[result-acceptance]]
+=== `adapter.validated_result` -- acceptance of a candidate result
+
+Responsibility and delimitation:: `[V]` Parses the provider's candidate text,
+requires exactly the five envelope keys, the selected contract version and the
+dispatched `run_id`, `hop_id` and `invocation_id`, and dispatches to the family
+parser in `serialization` (`adapter.py:128-162`). `[V]` The port itself
+(`AgentExecutionPort`, `:96-97`) and the request (`:44-69`) carry the permitted
+routes and Finding authority to the adapter; adapters return a candidate, never a
+`ResultValue` (`:72-78`).
+Inputs and input contract:: Raw text, expected `Invocation`, contract version and
+kind.
+Essential processing:: Shape, version and correlation checks, then strict parsing.
+Outputs and error states:: A `ResultValue`; `ResultValidationError` (`:21-22`).
+Public interface:: `validated_result`; the port and record classes.
+Dependencies and permitted directions:: `[M]` `model`, `serialization`.
+Side effects:: `[V]` `validated_result` none; the fixture `SubprocessAdapter`
+runs a process (`:109-125`).
+Trust and authority boundaries:: `[V]` This is the boundary at which provider
+output stops being untrusted text; correlation makes a result from another
+invocation inadmissible (`:142-145`).
+Realization in the repository:: Part of `adapter.py` (35 of 162 lines).
+Existing tests and guards:: `[M]` `validated_result` is named in four test files:
+both adapter conformance tests, `tests/unit/test_slice3_vertical.py` and
+`tests/unit/test_slice4.py` (Grep over `tests/`).
+Protection gaps:: `[V]` The envelope key set is written as a literal set
+(`:138`) beside the constant `serialization.STRUCTURED_RESULT_ENVELOPE_KEYS`
+(`serialization.py:249`) that the schema projection uses.
+
+[[admission]]
+=== Adjacent: engine admission rules in `operator.py`
+
+Not a component of its own, but the place where governance invariants are checked
+on every profile, whatever program produced it. `[V]` `_admit_a1`
+(`operator.py:2432-2495`): A1 path shape of WorkItem scope, phase scopes and
+governing inputs; governing inputs inside policy `governance_paths`; no phase scope
+overlapping a governance path, in either direction; WorkItem scope inside the policy
+ceiling; Hop limit within the Coordinator hard maximum and the policy maximum.
+`_admit_evidence_disposition` (`:2409-2429`): every phase with evidence must either
+be the closed terminal Worker shape, or a review-less phase with an
+`evidence_failure_route`, or a gate review with a `failed_evidence_route`. Both run
+in `admit_parsed` (`:2828-2832`), which the engine's own preflight (`:2653`) and the
+Front Door's re-verification (`frontdoor/verify.py:125-136`) both call, and in the
+successor preparation (`:5077-5078`). `[V]` They live in the 5,608-line operator
+module beside CLI parsing and orchestration; `tests/architecture/test_product_invariants.py`
+reaches them through the private `_preflight` (`:11`).
+
+[[rule-inventory]]
+== Inventory: program rules, interpreter rules, governance invariants
+
+Definitions, as the Commission states them: a *program rule* is a declared phase,
+role, route or sequence of one workflow program; an *interpreter rule* says how any
+program is interpreted or how state is reduced; a *governance invariant* holds
+whatever program is selected and cannot be changed by one. The column *Secured by*
+names the guard or test found; "--" means none was found by the searches stated in
+link:01-method-and-static-survey.adoc#guards-absent[document 01].
+
+[[rules-program]]
+=== Program-specific rules
+
+[cols="1,4,3,3",options="header"]
+|===
+|# |Rule |Where |Secured by
+
+|P1
+|`simple@v1`: one phase `implement`, Worker with modifier `simple-self-check`, gated
+by the evidence sequence, one route `accept: complete`, no `goto` -- so no second Hop
+is reachable.
+|`[V]` `commissioning.py:228-237`
+|Digest `tests/unit/test_robust_v2_program.py:45`, `:52-54`; compiled shape
+`tests/unit/test_consumer_compiler.py:481-505`
+
+|P2
+|`robust@v1`: `implement -> broad_review -> (accept: complete, correction -> correct)`,
+`correct -> focused_review -> (correction -> correct, renew_broad_review ->
+broad_review)`; the only `complete` route is `broad_review.accept`; reviews are gate
+reviews with `finding_authority: [resolve]` and `failed_evidence_route: correction`;
+only the review phases are gated.
+|`[V]` `commissioning.py:145-158`
+|Digest `tests/unit/test_robust_v2_program.py:44`, `:52-54`; compiled shape
+`tests/unit/test_consumer_compiler.py:508-523`
+
+|P3
+|`robust@v2`: the `robust@v1` topology, every phase gated, the reserved self-loop
+`evidence_repair` on both Worker phases, `evidence_inconclusive: reconcile` on every
+phase.
+|`[V]` `commissioning.py:161-225`
+|Shape `tests/unit/test_robust_v2_program.py:62-91`, compiled `:191-269`
+
+|P4
+|Every program starts in phase `implement`.
+|`[V]` `commissioning.py:593` -- outside the literals
+|Indirectly by the compiled-shape tests; no test of the rule as such
+
+|P5
+|Which programs are supported and which personas and artifact keys each requires.
+|`[V]` derived from the literals in `commissioning.py:482-504`, *and* restated as
+tables in `frontdoor/request.py:57-67`
+|Behaviour tests (e.g. `tests/unit/test_robust_v2_program.py:182-189`); `[M]` no test
+compares the two sources
+
+|P6
+|The compiled policy: `policy_id: consumer-standard`, actions `edit`, `commit`,
+`review`, the request's evidence commands.
+|`[V]` `commissioning.py:580-589` -- outside the literals
+|Compiled-output tests
+
+|P7
+|Component binding: `worker`, `reviewer`, `simple-self-check` to package role texts.
+|`[V]` `commissioning.py:277-281`; digests `implementation_identity.py:10-15`
+|`tests/architecture/test_bp1_identity.py:51-54`, `:57-71`
+
+|P8
+|`direct@v1` is withheld from every consumer path.
+|`[V]` `commissioning.py:305-320`; `frontdoor/request.py:57`
+|`tests/unit/test_consumer_compiler.py:379-384`
+
+|P9
+|The closed terminal Worker shape (one phase, Worker, no review, modifiers exactly
+`("simple-self-check",)`, non-empty evidence, exactly one route `accept` with
+`complete`) selects the generic routing result instead of the work result, and is
+exempt from the explicit evidence-failure-route admission rule.
+|`[V]` `model.py:1291-1326`, used at `model.py:1352` and `operator.py:2414`
+|Indirectly, `tests/unit/test_slice3_vertical.py:56-58`, `:642-704`; no test names it
+
+|P10
+|Rationale of the budget-extension bound: four Hops per call because "under
+`robust@v1` one correction cycle is three Hops".
+|`[V]` `reducer.py:2895-2901` -- the value is generic, only its justification is
+program-specific
+|--
+|===
+
+[[rules-interpreter]]
+=== General interpreter rules
+
+[cols="1,4,3,3",options="header"]
+|===
+|# |Rule |Where |Secured by
+
+|I1
+|Profile grammar: schema 2 or 3; closed key sets per phase; non-empty routes; route
+targets must exist; route-shape rules; review-descriptor rules.
+|`[V]` `serialization.py:947-1162`, `:828-902`
+|`tests/unit/test_serialization.py` (`[M]` imports it; individual cases not
+inventoried)
+
+|I2
+|Evidence routing: `failed_evidence_route` only on a gate review and must name a
+`goto` or `await_human` route; `evidence_failure_route` only on a review-less phase,
+non-supervisor, with at least one other route, its `goto` target a review-less Worker
+with the same evidence and its own failure route.
+|`[V]` `serialization.py:863-867`, `:1086-1089`, `:1163-1203`
+|`tests/unit/test_robust_v2_program.py:251-269` for the compiled case
+
+|I3
+|Convergence protocol (schema 3): exactly the roles corrector, evaluator, diagnosis,
+reframe, strategy gate, with fixed permitted `goto` shapes between them, evaluator
+authority `resolve`, `residual`, `supersede` and no `reopen`, a read-only diagnosis.
+|`[V]` `serialization.py:1204-1343`; derivation `reducer.py:224-570`
+|`tests/architecture/test_replays.py:123-232`, `:517-592`
+
+|I4
+|The Run's phase is resolved from the pinned profile; a changed profile identity is
+a mechanical stop.
+|`[V]` `reducer.py:1144-1154`
+|`tests/architecture/test_replays.py:95-121`
+
+|I5
+|Preemption precedence: mechanical facts, then agent-requested human authority,
+then `failed`, then `scope_changed`, then route and Finding rules.
+|`[V]` `reducer.py:2328-2373`
+|`tests/architecture/test_replays.py:495-516` (replay I)
+
+|I6
+|The agent may request only declared, non-reserved routes; reserved routes are not
+offered and a forged selection is a mechanical stop.
+|`[V]` offer `reducer.py:3120-3125`, `prompt.py:134-144`; refusal
+`reducer.py:2376-2403`
+|`tests/unit/test_robust_v2_program.py:258`, `:269` (the reserved repair route is
+neither permitted nor named in the prompt header)
+
+|I7
+|`changes_required` needs a review phase and may not complete.
+|`[V]` `reducer.py:2404-2409`, `:2556-2558`
+|Unit tests of the reducer (`[H]` by name; not inventoried)
+
+|I8
+|Finding authority follows the phase's review descriptor: advisory review -- agent
+authority and no completion; gate -- the declared operations; no review -- agent
+authority, which may create open Findings and add evidence to existing ones but
+perform no disposition.
+|`[V]` `reducer.py:2410-2420`, `:1165-1193`, `:1282-1291`
+|`tests/architecture/test_replays.py:352-392` (replay C), `:451-477` (replay G)
+
+|I9
+|Trusted required-evidence failure replaces the requested route by the declared
+failure route; without one, a human stop.
+|`[V]` `reducer.py:2487-2511`
+|`tests/unit/test_robust_v2_program.py:258-269` (`[H]` partial)
+
+|I10
+|Convergence escape: on a goalpost reached, the evaluator's normal correction route
+is replaced by its escape route.
+|`[V]` `reducer.py:2513-2554`
+|`tests/architecture/test_replays.py:182-231`
+
+|I11
+|Route effects: `goto` makes the Run `ready` at the target; `complete` completes;
+`await_human` and `suspend_for_prerequisite` stop for a human; `stop` stops.
+|`[V]` `reducer.py:1847-1883`
+|`tests/architecture/test_replays.py:440-450` (replay F) and others
+
+|I12
+|Result-contract selection and version from admitted phase facts; a persisted
+contract identity governs replay over a later profile.
+|`[V]` `model.py:1329-1388`; `reducer.py:2240-2274`
+|`tests/architecture/test_replays.py:95-121`
+
+|I13
+|The set of executing phases is the closure of `goto` targets from the initial phase.
+|`[V]` `model.py:782-797`
+|Compiled `phase_roles` (`commissioning.py:658-661`); `[H]` direct test not inventoried
+
+|I14
+|Finding IDs are allocated by the Coordinator as `F001`, `F002`, ...
+|`[V]` `reducer.py:1157-1162`
+|Reducer unit tests (`[H]`)
+|===
+
+[[rules-governance]]
+=== Overriding governance invariants
+
+[cols="1,4,3,3",options="header"]
+|===
+|# |Invariant |Where |Secured by
+
+|G1
+|At most 64 autonomous Hops per Run, whatever policy, WorkItem or extension says.
+|`[V]` `model.py:29`; enforced `serialization.py:808-811`, `operator.py:2487-2490`,
+`:2751-2753`, `:3751-3753`, `reducer.py:3039-3043`
+|Unit tests (`[H]`); five enforcement sites, no single owner
+
+|G2
+|At most 1,500 seconds per evidence command.
+|`[V]` `model.py:30`; `serialization.py:412-415`, `evidence.py:223-227`,
+`frontdoor/request.py:193-195`
+|`tests/unit/test_consumer_compiler.py:291-296`
+
+|G3
+|No phase scope overlaps a governance path; governing inputs lie inside governance
+paths; WorkItem scope inside the policy ceiling. A Run can therefore never write a
+program catalogue record or its own governing files.
+|`[V]` `operator.py:2432-2486`; compile-time `commissioning.py:505-519`
+|`tests/unit/test_a1_admission.py` (`[M]` exists; cases not inventoried),
+`tests/architecture/test_product_invariants.py:25-39`
+
+|G4
+|Every evidence-bearing phase declares what a failed gate does.
+|`[V]` `operator.py:2409-2429`
+|`tests/unit/test_robust_v2_program.py:251-256`
+
+|G5
+|`edit` and `commit` go together; a required durable artifact needs both; the agent
+never commits.
+|`[V]` `serialization.py:905-944`; `model.py:14-28`
+|`[H]` serialization unit tests
+
+|G6
+|A Run with an open blocking Finding cannot complete; `changes_required` cannot
+complete; an advisory review cannot complete.
+|`[V]` `reducer.py:1861-1863`, `:2556-2558`, `:2410-2412`
+|`tests/architecture/test_replays.py:352-392`
+
+|G7
+|A supervisor never changes Finding state, and a supervisor route cannot carry a
+human or prerequisite effect.
+|`[V]` `reducer.py:1271-1272`, `:1380-1381`, `:1608-1609`;
+`serialization.py:898-901`
+|`[H]` reducer unit tests
+
+|G8
+|A result counts only if it correlates to the dispatched invocation and the current
+accepted Hop.
+|`[V]` `adapter.py:142-145`; `reducer.py:2275-2276`
+|Adapter conformance tests (`[H]`)
+
+|G9
+|Mechanical facts preempt semantic routing and are recorded durably even when a
+semantic stop was also requested.
+|`[V]` `reducer.py:2316-2352`
+|`tests/architecture/test_replays.py:495-516`
+
+|G10
+|The agent operating contract is product-owned, pinned by digest and not
+replaceable by a consumer.
+|`[V]` `prompt.py:31`, `:60-74`, `:241-246`; `implementation_identity.py:10-15`
+|`tests/architecture/test_package_boundaries.py:363-378`;
+`tests/architecture/test_offline_distribution.py:89-96`
+
+|G11
+|Used Hops are never refunded; an extension is bounded per call (4) and in total
+(half the admitted ceiling), needs a recorded authority statement, and changes no
+Finding.
+|`[V]` `reducer.py:2881-3099`; `model.py:1196-1225`
+|`tests/unit/test_budget_extension_reducer.py` (`[M]` exists)
+
+|G12
+|One Hop is charged exactly once, in sequence, within budget, with a unique ID; an
+uncertain dispatch is charged and never replayed.
+|`[V]` `model.py:1767-1795`; `persistence.py:332-386`
+|`tests/unit/test_persistence.py` (`[M]` imports both)
+
+|G13
+|Route authority is derived from the pinned profile, never from persisted Run
+state.
+|`[V]` `reducer.py:3102-3125`; checkpoints project it, `persistence.py:714`
+|`tests/architecture/test_replays.py:95-121`
+|===
+
+[[delimitation-assessment]]
+=== How explicit and how secured the delimitation is
+
+* `[V]` *Program versus interpreter is explicit at the data level.* A program is a
+  literal; the interpreter reads only the compiled `Phase`/`Route` records. The
+  boundary is the profile file, and it is crossed through Git and a re-parse
+  (link:01-method-and-static-survey.adoc#relation-kinds[01]). `[M]` The engine never
+  reads the program identity.
+* `[V]` *It is not exclusive.* P4 and P6 are program facts written by the compiler
+  outside the literals; P5 holds program knowledge twice; P9 places a program-shape
+  recognizer in the model, where it changes the result contract and an admission
+  rule. P10 is rationale only.
+* `[V]` *Interpreter versus governance invariant is not explicit in the code.* Both
+  kinds are written in the same functions, in the same style, often side by side
+  (for example `reduce_result` holds I6, I8 and G6 within forty lines,
+  `reducer.py:2376-2420`), and nothing -- no naming, module, marker or test
+  category -- says which rules a future program could change and which it could not.
+  `[V]` The pinned profile grammar makes some invariants *structurally* unreachable
+  for a program (G5, G7 in `serialization`), others are checked only after parsing
+  (G3, G4 in `operator`), others only at reduction (G6, G9).
+* `[V]` *Security is by behaviour tests, not by structural guards.* The program
+  literals are pinned; the interpreter and the invariants are covered by unit and
+  replay tests; none of the boundaries between the three kinds is guarded
+  structurally (link:01-method-and-static-survey.adoc#guards-absent[01]).
+
+[[workflow-programs-yaml]]
+== `governance/workflow-programs/` and every program the code refers to
+
+[[yaml-status]]
+=== The catalogue records
+
+`[V]` Three hand-authored records exist: `direct/v1.yaml` (61 lines),
+`simple/v1.yaml` (80), `robust/v1.yaml` (135). Each says it is "hand-authored
+governance, not WFC-Run-produced output" (`direct/v1.yaml:8-15`,
+`simple/v1.yaml:11-20`, `robust/v1.yaml:11-19`). There is no `robust/v2.yaml`.
+
+* `[M]` *No product code, test or script reads them*: a search for
+  `workflow-programs` and `workflow_programs` over the checkout outside
+  `docs/cold_storage/` finds matches only in the records themselves, in
+  documentation and in governance artifacts (Commission manifests, intents, task
+  texts), none under `src/`, `tests/` or `scripts/`.
+* `[V]` *No test even parses them*: the historical-governance parse smoke covers
+  `governance/self-development/` only (`tests/architecture/test_historical_governance_parse.py:8`).
+* `[M]` *Where comparable, they equal the literals*: loading both and comparing,
+  `simple/v1.yaml` and `robust/v1.yaml` have phases identical to
+  `_simple_template()` and `_robust_template()`; at top level the records add
+  `source` and `evidence_profiles`, and the literals add `evidence_slot`. The
+  comparison was a one-off read-only Python run (load the YAML with `yaml.safe_load`,
+  import `commissioning` from `src/`, compare the `phases` mappings and the key sets).
+* `[V]` `direct/v1.yaml` describes a program no code path offers (P8): a Worker
+  phase `implement` and a `verification` gate with empty Finding authority and a
+  `correction` route back to `implement` (`direct/v1.yaml:23-61`).
+* `[V]` Their `evidence_profiles` and `E`-from-profile substitution
+  (`simple/v1.yaml:22-28`, `robust/v1.yaml:21-32`) describe a mechanism the compiler
+  no longer has: `E` is filled with the request's ordered evidence names
+  (`commissioning.py:487-494`, `:568-569`).
+
+The FTR's section 4 "observation to verify" is therefore confirmed from the code:
+the compiler's literals are the authoritative program definitions, the catalogue
+records are not read by the product, and `robust@v2` has none.
+
+[[programs-referred]]
+=== Programs the code and tests refer to
+
+[cols="2,3,3,3",options="header"]
+|===
+|Program |Code |Tests |Status in code
+
+|`simple@v1`
+|`[V]` literal `commissioning.py:228-237`; tables `frontdoor/request.py:57-66`
+|`[M]` 44 occurrences of the identifier in test files
+|offered
+
+|`robust@v1`
+|`[V]` `commissioning.py:145-158`; `frontdoor/request.py:57-66`
+|`[M]` 27 occurrences
+|offered
+
+|`robust@v2`
+|`[V]` `commissioning.py:161-225`; `frontdoor/request.py:57-66`; help texts
+`frontdoor/plan.py:1070`, `:1093`
+|`[M]` 21 occurrences
+|offered; no catalogue record
+
+|`direct@v1`
+|`[V]` refused, `commissioning.py:305-320`
+|`[V]` one refusal test, `tests/unit/test_consumer_compiler.py:381`
+|withheld; catalogue record only
+
+|Hand-authored profiles (self-development governance, test profiles)
+|`[V]` admitted through the engine's legacy flags (`frontdoor/cli.py:53-54`,
+`operator.py:2591-2661`) without any program literal
+|`[V]` built by `tests/support.py` helpers with arbitrary phase names, e.g.
+`review`, `correct`, `rereview` (`tests/architecture/test_product_invariants.py:69-138`)
+|interpreted as any profile
+|===
+
+`[M]` The identifier counts come from the search below; no other program identifier
+occurs in `tests/`, and the same search over `src/` finds only the three offered
+programs and `direct@v1`.
+
+[source,shell]
+----
+grep -rhoE "\b[a-z_]+@v[0-9]+\b" tests --include=*.py | sort | uniq -c
+----
+
+`[V]` *Profile schema 3 (the convergence protocol) is reachable only through a
+hand-authored profile*: the compiler emits schema 2 (`commissioning.py:577`), and
+`[M]` no profile under `governance/` declares a `convergence_role` (search for
+`convergence_role` over `governance/` and `.wfc/` matches only task texts and two
+WorkItem YAML files under `governance/work-items/`, no profile). `[H]` Whether any recorded Run
+used a schema-3 profile is not established here; the Run archives are outside the
+checkout.
+
+[[reducer-program-semantics]]
+== Do program semantics hide in the reducer?
+
+*Short answer: not as names; partly as protocol; once as shape, outside the reducer
+but on its path.*
+
+* `[M]` *No program vocabulary as code.* The phase names, route keys and component
+  IDs of the three literals (`accept`, `broad_review`, `correct`, `correction`,
+  `evidence_repair`, `focused_review`, `implement`, `renew_broad_review`, `reviewer`,
+  `simple-self-check`, `worker`) were compared with every non-docstring string
+  constant of `reducer.py`, `model.py`, `prompt.py`, `structured_result_schema.py`,
+  `serialization.py`, `vertical.py`, `slice4.py`, `persistence.py`, `operator.py`
+  and `adapter.py`. Matches: `reducer.py:2916` (`"accept"` in the list of bare
+  authorization words for budget extensions), `model.py:174` and
+  `structured_result_schema.py:254` (`accept` as the review *verdict* value),
+  `model.py:181` and `prompt.py:192` (`worker` as the `WorkflowRole` value), and
+  `model.py:1311`, `:1317`, `:1320` (the program-shape predicate, P9). Only the last
+  are program vocabulary used as program knowledge.
+* `[V]` *Protocol semantics are built into the reducer, by design of the profile
+  grammar.* Gate versus advisory review, the failed-evidence route, the reserved
+  evidence-repair route, the inconclusive-evidence disposition and the whole
+  convergence protocol (`repeated_counterexample_v1`, `model.py:92-93`) are
+  interpreter vocabulary that a program opts into by declaring a field. They are
+  generic over names, but they fix what a program *can* say: a topology outside that
+  vocabulary cannot be expressed.
+* `[V]` *One program shape reaches the reducer.* `reduce_result`, when no contract
+  identity is persisted on the Hop, calls `select_result_contract`
+  (`reducer.py:2252-2256`), which calls `is_closed_terminal_worker_shape`
+  (`model.py:1352`). For `simple@v1`'s phase this selects the generic routing result
+  rather than the work result. The decision lives in `model.py`, not in the reducer,
+  but it is program knowledge on the reducer's path.
+* `[V]` *Program-specific justification without program-specific behaviour*:
+  `BUDGET_EXTENSION_MAX_PER_CALL = 4` is justified by the `robust@v1` cycle
+  (`reducer.py:2895-2901`) and applies to every program.
+* `[V]` *A stale statement about programs*: `hop_completion_admitted` says that no
+  program WFC offers declares `evidence_inconclusive: reconcile`
+  (`reducer.py:923-925`); `robust@v2` declares it on every phase
+  (`commissioning.py:179`, `:189`, `:202`, `:212`). The code's behaviour does not
+  depend on the comment.
+
+[[interpreter-vs-reducer]]
+== Are "Workflow Interpreter" and "State Machine / Reducer" separable?
+
+The FTR asks this explicitly. Taking "interpreter" as everything that gives a
+declared program its operational meaning and "reducer" as the state-transition
+function, the code shows four parts:
+
+[cols="2,3,3",options="header"]
+|===
+|Part |Where |Separate today?
+
+|Static interpretation: is this a well-formed program?
+|`[V]` `serialization.workflow_profile_from_yaml` (`:947-1350`); admission
+`operator.py:2409-2495`
+|Yes -- separate module, separate time (parse and admission, before any Run).
+
+|Topology projection: which phases can execute?
+|`[V]` `model.WorkflowProfile.executing_phase_roles` (`:782-797`)
+|Yes -- a pure method on the value.
+
+|Per-Hop projection: what may this Hop do and return?
+|`[V]` `reducer.permitted_route_keys` (`:3102-3125`), `model.select_result_contract`
+(`:1329-1358`), `prompt._header` (`:126-162`), `structured_result_schema` (`:228-285`)
+|Partly -- spread over four modules, with the reserved-route rule computed twice
+(<<prompt>>).
+
+|Transition: what does this result do to the Run?
+|`[V]` `reducer.reduce_result` (`:2215-2590`), `_apply_route` (`:1847-1883`), the
+Finding transactions (`:1261-1837`)
+|No -- route resolution (declared route, reserved routes, failure-route and escape
+substitution) and the state transition are interleaved in one function with the
+Finding transaction between them (`:2396-2511`).
+|===
+
+`[V]` Answer: *as code, the interpreter of the transition and the reducer are one
+mechanism*; route interpretation cannot be called without reducing, and the Finding
+ledger update sits between route validation and route substitution because two of
+the later route decisions read the updated ledger: the contradictory-route check
+(`:2467-2470`) and the convergence facts behind the escape substitution
+(`:2524-2528`). *As data, they are already
+separated*: the program's whole contribution is the `Phase`/`Route` records, and
+the reducer branches only on their fields. `[H]` A separation into two components
+would therefore be a separation of *route resolution* (a pure function of phase,
+result and mechanical facts, returning a route key or a stop) from *state
+application* (Finding ledger, route effect, budget). Whether that is useful, and
+whether the ledger dependencies allow it without changing
+behaviour, is a question for the later consolidation planning, not answered here;
+the dependencies at `:2467-2470` and `:2524-2528` are where it would have to be
+checked.
+
+[[gaps]]
+== Protection gaps, collected
+
+`[V]`/`[M]` From the component sections; none is a defect claim, each is a place
+where a property holds today without a guard that would notice its loss.
+
+. No guard pins the import set or effect-freedom of `model.py` and `reducer.py`
+  (<<model>>, <<reducer>>).
+. No guard forbids program vocabulary in the reducer or the other engine modules
+  (<<reducer-program-semantics>>).
+. Program knowledge in two sources without a comparing test
+  (`frontdoor/request.py:57-67` versus the literals), and two program facts written
+  outside the literals (`commissioning.py:580-599`).
+. The program-shape predicate `is_closed_terminal_worker_shape` is untested by name
+  and couples the model to one program's component and route names.
+. Rules held twice: reserved-route exclusion (`prompt.py:134-144`,
+  `reducer.py:3120-3125`); default contract version (`prompt.py:249-257`,
+  `model.py:1361-1379`); Finding operations three times (`serialization.py:849`,
+  `reducer.py:1165-1181`, `structured_result_schema.py:67-71`); envelope keys twice
+  (`adapter.py:138`, `serialization.py:249`); the operating-contract digest three
+  times.
+. Governance invariants have no single owner and no marker; the Hop maximum alone is
+  enforced at five sites (G1).
+. Parsed-but-uninterpreted program fields: `human_gates` and four review-descriptor
+  fields (<<serialization>>).
+. The catalogue records are not even syntax-checked by a test and describe a
+  removed mechanism (<<yaml-status>>).
+
+[[discrepancies]]
+== Discrepancies against existing documents
+
+Recorded, not corrected; every document named lies outside this package's scope.
+
+[cols="3,4,4",options="header"]
+|===
+|Document and place |What it says |What the code shows
+
+|`docs/technical_model/ch04_target_and_alternatives/03_adr_closed_versioned_workflow_programs.adoc`,
+AD-1 "Reason" and "Architecture goal"
+|Cites `commissioning._consumer_program_template` at `commissioning.py:215-235`, the
+literals at `:138-141`, `:153`, the `initial_phase` at `:367`, the program surface
+at `:138-153`, the task-domain assumption at `:360-362`, the profile parser at
+`serialization.py:670-719`, Finding authority at `reducer.py:1693-1703`, and the
+artifact keys at `frontdoor/request.py:27`.
+|`[V]` At `a4743749`: `_consumer_program_template` `commissioning.py:301-324`;
+literals `:145-237`; `initial_phase` `:593`; `workflow_profile_from_yaml`
+`serialization.py:947-1350`; Finding authority `reducer.py:2410-2420`; artifact
+keys `frontdoor/request.py:63-67`. The statements themselves still hold, with the
+qualification that `robust@v2` is a third offered program the ADR's "2 offered
+programs, 5 phase definitions" predates.
+
+|Same ADR, "Architecture goal"
+|"no phase name appears in admission, dispatch, the reducer or the archive"; the
+phase-name literals in `src/` "all sit in the two per-program tables".
+|`[M]` Confirmed for phase names (only `commissioning.py` and
+`frontdoor/request.py`, plus prose in `frontdoor/config.py:80`). Not stated by the
+ADR: a *route* name and a *component* name of `simple@v1` are used as program
+knowledge in `model.py:1311-1320` (P9).
+
+|`governance/workflow-programs/simple/v1.yaml:55-60`
+|"commissioning.py's program_specs and commission_intent_from_yaml's required_personas
+mappings recognize only direct@v1 and robust@v1 today".
+|`[M]` Neither name exists in `src/`; the compiler recognizes `simple@v1`,
+`robust@v1`, `robust@v2` and refuses `direct@v1` (`commissioning.py:311-320`). The
+records state that a correction is a new revision, never an in-place edit
+(`simple/v1.yaml:19-20`).
+
+|`governance/workflow-programs/simple/v1.yaml:22-28`, `robust/v1.yaml:21-32`
+|`E` is replaced from `evidence_profiles[intent.evidence_profile]`.
+|`[V]` `E` is the request's ordered evidence names (`commissioning.py:487-494`).
+
+|`reducer.py:923-925`, docstring of `hop_completion_admitted`
+|No program WFC offers declares `evidence_inconclusive: reconcile`.
+|`[V]` `robust@v2` does, on all four phases (`commissioning.py:179`, `:189`, `:202`,
+`:212`).
+
+|`model.py:1`, module docstring
+|"Small immutable records used by the workflow coordinator reducer."
+|`[V]` Also the vocabulary of evidence, dispatch, usage, MCP and context views, which
+the reducer does not read (<<model>>).
+
+|`docs/technical_model/ch01_architecture_views/01_component_view.adoc:21-39`
+|`commissioning.py` in the "effect shell", `serialization.py` among the pure
+"values".
+|`[V]` Consistent in substance (`commissioning` runs Git; `serialization` is pure
+but for `load_run`), but the table places the only program definitions in the
+effect shell without saying so; the programs themselves are pure data
+(`commissioning.py:145-237`).
+
+|link:../../../backlog/FTR-WFC-ARCHITECTURAL-CORE-AND-CONSOLIDATION-BOUNDARIES.adoc[Architectural
+core record], "Load-bearing boundaries", item 2
+|Routing "does not branch on phase names such as `review`, `correct`, or
+`rereview`."
+|`[M]` Confirmed for the reducer; see <<reducer-program-semantics>> for the one
+program-shape rule on its path.
+|===
