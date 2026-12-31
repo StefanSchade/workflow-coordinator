@@ -1,0 +1,1211 @@
+= AR-1c, document 06 -- Git observation, trusted mutation and the MCP sidecars
+:toc:
+:toclevels: 3
+
+Status:: *Informative and non-authorizing.* Analysis and documentation only,
+written for work package AR-1c of
+link:../../../backlog/FTR-WFC-ARCHITECTURE-RECONCILIATION-AND-CONSOLIDATION.adoc[FTR-WFC-ARCHITECTURE-RECONCILIATION-AND-CONSOLIDATION].
+It decides nothing, accepts no architecture, proposes no target structure or
+removal, authorizes no change and changes no record's status. Where this document
+and the code differ, the code is right.
+As-is reference:: `main` at commit `a4743749` (full
+`a4743749385f8a3d48e1d1d59b5a2d481e527ac0`); line numbers are those of that state.
+`[G]` Git metadata was not readable in the agent environment, as stated in
+link:05-execution-port-boundary-and-provider-adapters.adoc[document 05]'s header.
+Builds on:: link:01-method-and-static-survey.adoc[Document 01],
+link:02-semantic-core-and-program-interpreter.adoc[document 02],
+link:03-level0-shell-frontdoor-and-lifecycle.adoc[document 03],
+link:04-persistence-evidence-and-recovery.adoc[document 04] and
+link:05-execution-port-boundary-and-provider-adapters.adoc[document 05], whose
+link:05-execution-port-boundary-and-provider-adapters.adoc#method-scripts[measurement
+scripts] this document uses. Evidence labels: link:README.adoc#labels[README].
+
+[[questions]]
+== Questions this document answers
+
+. What are the components of Git observation and trusted mutation (`git_facts.py`)
+  and of the three MCP sidecars -- Git read, retrieval, MCP bridge -- with their
+  shared transport, and what is each one's contract (<<components>>)?
+. Which sidecar mechanics are shared and which are duplicated, and do the premises
+  of
+  link:../../../backlog/FTR-WFC-MCP-SHARED-SIDECAR-REFACTORING.adoc[FTR-WFC-MCP-SHARED-SIDECAR-REFACTORING]
+  hold (<<shared-vs-duplicated>>)?
+. How is each sidecar started, scoped and torn down (<<lifecycle>>)?
+. What is the trust model, and which guards and gaps exist (<<trust>>,
+  <<gaps>>)?
+. How does the review and correction cycle run through the reducer and the
+  engine's serial driver (<<dynamic-b>>)?
+. What do the bundled `agent_skill/` and `resources/` say about these mechanisms
+  (<<bundled>>)?
+. Which mechanisms here are latent, historical or possibly obsolete
+  (<<latent>>)?
+
+[[summary]]
+== Summary of the answers
+
+* `[V]` *Git is observed many times and written in few places.* `git_facts.py` is the
+  module of Git facts and of three writers: `trusted_commit`, the one commit of an
+  agent Hop (`git_facts.py:1411-1525`); `bounded_path_commit`, its narrower sibling
+  for Coordinator-owned new files (`:1842-1944`); `preserve_candidate`, objects and a
+  create-only ref (`:1659-1839`). `[M]` A Grep of `src/workflow_coordinator` for the
+  literals `"git"` and `'git'` finds Git invocations in 15 files, `git_facts` among
+  them (a lower bound: an invocation built without that literal would not be found);
+  outside `git_facts` the writing ones are `frontdoor/init.py` (the Evidence
+  repository's first commit, `:86-98`), `frontdoor/prepare_checkout.py` (`worktree
+  add`, `:807`), and the disposable repositories of `proof_harness.py` and
+  `codex_adapter_smoke.py`.
+* `[V]` *Trusted mutation is fail-closed in the order of its checks*: repository
+  identity, no configured clean or process filter, HEAD at the base, no unresolved
+  submodule, intent paths inside the scope, no staged state, the changed paths
+  exactly the intent, then the write-ahead hook, `git add`, staged equals intent,
+  HEAD unchanged, commit, and a post-commit observation that must match
+  (`git_facts.py:1458-1525`). Every Git process of it runs with inherited `GIT_*`
+  variables removed, hooks pointed at `/dev/null`, signing and fsmonitor off
+  (`:370-394`, `:296-303`).
+* `[V]` *Three sidecars, one transport, one lifecycle, three server copies.* The
+  transport and MCP framing live once in `mcp_sidecar_common.py`; the dispatch-frame
+  lifecycle once in `operator._SidecarScope` (`operator.py:715-990`), which the Git
+  read and retrieval scopes use unchanged and the bridge scope partly overrides; the
+  provider registration once per adapter. `[M]` The *server classes* are still
+  parallel copies: 10 of the 14 methods of `GitReadServer` and `RetrievalServer` are
+  textually identical apart from docstrings, and `BridgeServer` repeats the same
+  methods with similarity 0.63 to 0.97 (<<duplication-measured>>).
+* `[V]` *Every sidecar is per invocation, active only under `bubblewrap`, and
+  death-coupled by a lifeline.* It is a process of this interpreter on the host,
+  started with a composed environment in a new session; its standard input is the
+  lifeline, whose end stops it within about 2 s (`git_read_server.py:18-19`); it is
+  stopped and recorded before the trusted commit (`operator.py:1035-1041`,
+  `:1223-1227`, `:1539-1544`). Git read and
+  retrieval start around the provider call; the bridge starts earlier, at a probe
+  before the prompt exists (`operator.py:1533-1544`).
+* `[V]` *The trust model puts the authority in the Coordinator and the bytes in a
+  relay.* The grant is derived from Coordinator state alone
+  (`operator.py:1022-1025`); the provider reaches a sidecar only through a relay that
+  "copies bytes and holds no authority" (`mcp_sidecar_common.py:311-315`); every Git
+  process of the Git read and retrieval cores runs inside its own `bwrap` view with
+  the common Git directory read-only and no worktree (`git_read.py:15-21`,
+  `:239-252`); the bridge's credential travels on standard input only
+  (`mcp_bridge.py:1185-1191`).
+* `[V]` *The FTR premises hold in part*: the shared transport, the one lifecycle and
+  the one registration are implemented as the record's own status line says; the
+  servers were outside that slice's scope and remain copies, now three
+  (<<ftr-premises>>).
+* `[V]`/`[M]` *Latent items*: the `claimed_commits` comparison is computed and read by
+  no module; the `pinned_paths` anomaly has no caller; the Git read server's
+  re-exports exist for its callers' import paths (<<latent>>).
+
+[[method]]
+== Method
+
+[[method-coverage]]
+=== What was read, and how closely
+
+[cols="2,3,1",options="header"]
+|===
+|Source |Coverage |Kind
+
+|`git_facts.py`
+|Lines 1-140, 284-418, 690-814, 1195-1944; salvage (140-283), message composition
+(436-670) and the ignored-state walk (814-1192) by outline
+|close, except as stated
+
+|`git_read.py`
+|Lines 1-120, 214-453, 1250-1375; the grammars and the eight tools (453-1250) by
+outline
+|close, except as stated
+
+|`git_read_server.py`, `mcp_sidecar_common.py`
+|All lines (`git_read_server.py:196-275` by outline)
+|close
+
+|`retrieval.py`
+|Lines 1-60, 1286-1313; the rest by outline
+|survey, close for those ranges
+
+|`retrieval_server.py`
+|Lines 1-130, 590-634; the rest by outline and the comparison below
+|close for those ranges
+
+|`mcp_bridge.py`
+|Lines 1-200, 320-401, 1100-1270, 1630-1711; `ServiceBridge` (565-1079) and
+`BridgeServer` (1364-1627) by outline and the comparison below
+|close for those ranges
+
+|`mcp_bridge_client.py`
+|Lines 1-155; the client class by outline
+|close for those ranges
+
+|`operator.py` (sidecar blocks)
+|Lines 521-1276, 1315-1406, 1476-1982
+|close for those ranges
+
+|`agent_skill/wfc/`, `resources/`
+|The lines Grep finds for Git, sidecar, boundary and provider terms; `references/setup.md:92-171`,
+`:286-302` in full
+|close for those ranges
+
+|Tests
+|`tests/architecture/test_package_boundaries.py:160-345`;
+`tests/unit/test_mcp_sidecar_common.py:110-494`;
+`tests/unit/test_git_read_dispatch_frame.py:120-223`;
+`tests/unit/test_slice4b_git_authority.py:233-488`;
+`tests/unit/test_agent_skill_content.py:1420-1440`; test names of further files
+listed by `ast`
+|close for those ranges; names only otherwise
+|===
+
+`[G]` No test, `make` target or gate was run.
+
+[[method-scripts]]
+=== Measurements particular to this document
+
+`[M]` Besides the scripts of
+link:05-execution-port-boundary-and-provider-adapters.adoc#method-scripts[document
+05], two comparisons were run, saved outside the checkout and run with
+`python3 -I -B`, printing to stdout only:
+
+[source,shell]
+----
+python3 -I -B "$TMPDIR/dup.py" src/workflow_coordinator
+python3 -I -B "$TMPDIR/dup2.py" src/workflow_coordinator
+python3 -I -B "$TMPDIR/subgraph.py" src/workflow_coordinator operator vertical claude_adapter codex_adapter git_facts git_read git_read_server retrieval retrieval_server mcp_bridge mcp_bridge_client mcp_sidecar_common execution_boundary
+----
+
+`dup.py` compares the same-named methods of the three server classes, by the
+`difflib` ratio of their `ast.unparse` text with docstrings removed (1.00 means
+identical text):
+
+[source,python]
+----
+"""AR-1c: compare same-named methods of the three sidecar server classes (read-only)."""
+import ast, difflib, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+spec = [("git_read_server", "GitReadServer"), ("retrieval_server", "RetrievalServer"), ("mcp_bridge", "BridgeServer")]
+methods = {}
+for mod, cls in spec:
+    tree = ast.parse((root / f"{mod}.py").read_text(encoding="utf-8"))
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef) and node.name == cls:
+            for m in node.body:
+                if isinstance(m, ast.FunctionDef):
+                    body = [s for s in m.body if not (isinstance(s, ast.Expr) and isinstance(getattr(s, "value", None), ast.Constant) and isinstance(s.value.value, str))]
+                    src = "\n".join(ast.unparse(s) for s in body)
+                    methods.setdefault(m.name, {})[cls] = (src, m.lineno, m.end_lineno)
+print("method | GitRead-Retrieval | GitRead-Bridge | Retrieval-Bridge | lines (G/R/B)")
+for name, by in methods.items():
+    def r(a, b):
+        if a in by and b in by:
+            return "%.2f" % difflib.SequenceMatcher(None, by[a][0], by[b][0]).ratio()
+        return "-"
+    lines = "/".join(str(by[c][2] - by[c][1] + 1) if c in by else "-" for _, c in spec)
+    print(name, "|", r("GitReadServer", "RetrievalServer"), "|", r("GitReadServer", "BridgeServer"), "|", r("RetrievalServer", "BridgeServer"), "|", lines)
+----
+
+`dup2.py` does the same for the same-named top-level definitions of the three
+modules, server classes excluded:
+
+[source,python]
+----
+"""AR-1c: compare same-named top-level functions/classes across the three sidecar modules (read-only)."""
+import ast, difflib, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+mods = ["git_read_server", "retrieval_server", "mcp_bridge"]
+defs = dict()
+for mod in mods:
+    tree = ast.parse((root / (mod + ".py")).read_text(encoding="utf-8"))
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and not node.name.endswith("Server"):
+            body = [s for s in node.body if not (isinstance(s, ast.Expr) and isinstance(getattr(s, "value", None), ast.Constant) and isinstance(s.value.value, str))]
+            defs.setdefault(node.name, dict())[mod] = ("\n".join(ast.unparse(s) for s in body), node.lineno, node.end_lineno)
+def ratio(by, a, b):
+    if a in by and b in by:
+        return "%.2f" % difflib.SequenceMatcher(None, by[a][0], by[b][0]).ratio()
+    return "-"
+for name, by in defs.items():
+    if len(by) < 2:
+        continue
+    spans = " ".join(m + ":" + str(v[1]) + "-" + str(v[2]) for m, v in by.items())
+    print(name, "| G-R", ratio(by, mods[0], mods[1]), "| G-B", ratio(by, mods[0], mods[2]), "| R-B", ratio(by, mods[1], mods[2]), "|", spans)
+----
+
+A ratio is a measure of textual sameness, not of behavioural equivalence; it shows
+where code was copied, not that the copies behave alike.
+
+[[size]]
+=== Size, as an observation
+
+`[M]` (`table` mode of document 01's script): `git_facts` 1,944 lines, `git_read`
+1,375, `git_read_server` 618, `retrieval` 1,313, `retrieval_server` 634,
+`mcp_bridge` 1,711, `mcp_bridge_client` 644, `mcp_sidecar_common` 435: 8,674 lines.
+The sidecar set-up in `operator.py:521-2124` adds 1,604 lines
+(link:03-level0-shell-frontdoor-and-lifecycle.adoc#c-operator[document 03]). The sizes
+follow from the number of capabilities, each with its own core, server and scope,
+and from the server copies measured below.
+
+[[map]]
+== The components as built
+
+[[map-components]]
+=== Components and where they live
+
+[cols="2,4,2",options="header"]
+|===
+|Component |Realization |Contract section
+
+|Git observation and trusted mutation
+|`git_facts.py`
+|<<c-git-facts>>
+
+|Git read core
+|`git_read.py`: grant, grammars, the one confined Git runner, eight tools, limits
+|<<c-git-read>>
+
+|Git read sidecar
+|`git_read_server.py`: `GitReadServer`, tool schemas, endpoint, start record, `main`
+|<<c-git-read-server>>
+
+|Retrieval core
+|`retrieval.py`: grant with served roots, snapshot, six tools, limits
+|<<c-retrieval>>
+
+|Retrieval sidecar
+|`retrieval_server.py`
+|<<c-retrieval-server>>
+
+|Shared sidecar transport
+|`mcp_sidecar_common.py`
+|<<c-common>>
+
+|MCP bridge and its client
+|`mcp_bridge.py`, `mcp_bridge_client.py`
+|<<c-bridge>>
+
+|Dispatch-frame scopes (adjacent; part of `operator.py`)
+|`_SidecarDescription`, `_SidecarScope`, `_GitReadScope`, `_RetrievalScope`,
+`_McpBridgeScope`, prerequisites and credential admission
+|<<c-scopes>>
+|===
+
+[[map-diagram]]
+=== Diagram: static dependencies among these modules
+
+`[M]` Every arrow is a measured module-level import edge among the thirteen modules
+shown (`subgraph.py`, 33 edges, all `top`; the diagram shows all 33). Edges to
+`implementation_identity`, `model`, `slice4` and the Front Door are omitted. A view
+of the measured graph, not a proposed structure.
+
+[source,plantuml]
+----
+@startuml
+skinparam componentStyle rectangle
+left to right direction
+component operator
+component vertical
+component claude_adapter
+component codex_adapter
+component git_facts
+component git_read
+component git_read_server
+component retrieval
+component retrieval_server
+component mcp_bridge
+component mcp_bridge_client
+component mcp_sidecar_common
+component execution_boundary
+operator --> claude_adapter
+operator --> codex_adapter
+operator --> execution_boundary
+operator --> git_facts
+operator --> git_read
+operator --> git_read_server
+operator --> mcp_bridge
+operator --> mcp_sidecar_common
+operator --> retrieval
+operator --> retrieval_server
+operator --> vertical
+vertical --> execution_boundary
+vertical --> git_facts
+claude_adapter --> execution_boundary
+claude_adapter --> git_read_server
+claude_adapter --> mcp_bridge
+claude_adapter --> mcp_sidecar_common
+claude_adapter --> retrieval_server
+codex_adapter --> execution_boundary
+codex_adapter --> git_read_server
+codex_adapter --> mcp_bridge
+codex_adapter --> mcp_sidecar_common
+codex_adapter --> retrieval_server
+git_read --> execution_boundary
+git_read_server --> git_read
+git_read_server --> mcp_sidecar_common
+retrieval --> git_read
+retrieval_server --> git_read
+retrieval_server --> git_read_server
+retrieval_server --> retrieval
+mcp_bridge --> mcp_bridge_client
+mcp_bridge --> mcp_sidecar_common
+mcp_bridge_client --> mcp_sidecar_common
+@enduml
+----
+
+Reading: `[M]` `git_facts` imports only `model` (document 01) and is imported by 14
+modules, eleven of them in the Front Door; no sidecar module imports `git_facts`. The
+sidecar modules import none of `operator`, the adapters or `vertical`. `retrieval_server`
+reaches the shared transport *through* `git_read_server` (`retrieval_server.py:56-62`),
+while `mcp_bridge` and `mcp_bridge_client` import `mcp_sidecar_common` directly.
+
+[[relation-kinds]]
+=== Static dependencies, runtime calls and data flows
+
+[cols="1,4,2",options="header"]
+|===
+|Kind |Instance |Evidence
+
+|Static dependency
+|The diagram above. The adapters' and the frame's edges to the server modules carry
+endpoint types and start-record functions, not server code.
+|`[M]`; `[V]` `operator.py:993-1010`
+
+|Runtime call, in process
+|`vertical` calls `git_facts` for the pre-Hop check, the trusted commit, the fallback
+observation and the post-evidence observation (`vertical.py:474`, `:619-638`,
+`:661-668`, `:752`); `slice4` for recovery observation (`slice4.py:278-282`,
+`:993-996`); the Front Door for its own facts and commits (document 03).
+|`[V]` as cited
+
+|Runtime call, across a process boundary
+|Dispatch frame to sidecar: `python -B -m workflow_coordinator.<module>`, the grant as
+the first stdin line, `ready` on stdout (`operator.py:812-835`). Sidecar to Git:
+`bwrap ... git` per call (`git_read.py:309-395`). Bridge to service: HTTP
+(`mcp_bridge_client.py:30-33`). Provider to sidecar: the relay, started by the
+provider inside its view (`mcp_sidecar_common.py:393-396`).
+|`[V]` as cited
+
+|Data flow through a socket and a log
+|Provider and sidecar talk JSON-RPC lines over a Unix socket in the provider channel
+(`mcp_sidecar_common.py:187-214`); the sidecar appends to a Coordinator-created call
+log in the Run root, which the scope reads back (`operator.py:887-917`).
+|`[V]` as cited
+
+|Data flow through Git
+|The agent's changes reach the Coordinator only as observed worktree and commit facts
+(`git_facts.py:1270-1334`).
+|`[V]` as cited
+|===
+
+[[components]]
+== The components, in the contract schema
+
+[[c-git-facts]]
+=== `git_facts.py` -- Git observation and trusted mutation
+
+Responsibility and delimitation:: `[V]` "Direct Git facts and fail-closed Slice-2
+transaction checks ... every value below is obtained from Git, not from an invocation
+result. It neither invokes an agent nor repairs a checkout" (`:1-5`). By the outline,
+eight groups: records and errors (`:27-97`); salvage reads (`:100-281`); the Git
+runners and repository identity (`:290-433`); commit-message composition
+(`:436-582`); worktree observation and Git locks (`:585-767`); the ignored-state
+snapshot of D4 (`:770-1192`); pre-Hop and post-Hop checks (`:1195-1357`); and the
+three writers (`:1360-1525`, `:1528-1839`, `:1842-1944`).
+Inputs and input contract:: `[V]` Repository paths, base HEADs, the authorized scope,
+a `CommitIntent` from `model` (`:24`) or a Coordinator-owned `NewPathCommitIntent`
+(`:71-82`); never an invocation result.
+Essential processing:: `[V]` *Observation*: `observe_repository` reads through an
+isolated copy of the index with optional locks off, so observation cannot refresh the
+live index (`:750-767`, `:1567-1597`); `observe_hop` classifies the range: unresolved
+base, divergence, merges, dirty or untracked state, submodules, a commit cap, paths
+outside the scope (`:1270-1334`); `preflight_hop` refuses a dirty or moved checkout
+(`:1195-1214`); `git_lock_files` names Git locks and in-progress operations, and
+"cannot be evaluated" must be read as "a lock may exist" (`:717-747`). *Trusted
+mutation*: the sequence in <<summary>>; `bounded_path_commit` additionally refuses
+any path that exists at the base, any directory, symlink or non-regular file, and a
+path swapped after staging (`:1889-1921`); `preserve_candidate` writes a private
+index, objects and one create-only ref `refs/wfc/preserved/<run_id>/<n>`
+(`:1669-1677`).
+Outputs and error states:: `[V]` `GitFacts`, `GitDelta`, `TrustedCommit`,
+`PreservedCandidate` (`:39-68`, `:1548-1558`); `GitPreflightError`,
+`TrustedCommitError` (carrying the observed delta, `:31-36`),
+`IgnoredStateCheckError` ("never read as 'nothing changed'", `:807-810`),
+`PreservationRefused` (`:1544-1545`).
+Public interface:: `[M]` 21 functions, 13 classes, 16 constants.
+Dependencies and permitted directions:: `[M]` `model` only; 14 importers (document
+01). `[G]` No guard pins either set.
+Side effects:: `[V]` Git processes; temporary index copies (`:1586`); commits, objects
+and refs from the three writers.
+Trust and authority boundaries:: `[V]` Two Git policies: ordinary observation keeps the
+caller's environment with optional locks off (`:355-367`); every Git process of the
+writers removes inherited `GIT_*` variables, points `core.hooksPath` at `/dev/null`,
+disables signing and fsmonitor, never uses a shell (`:370-394`, `:296-303`). A
+configured clean or process filter refuses a commit, because a worktree
+`.gitattributes` could select it (`:1360-1378`, `:1461-1465`). The agent's
+*claim* about commits is not trusted: observed commits replace it (`:1299-1301`,
+`:1329-1332`), and the Hop path calls `observe_hop` with `max_commits=0`, so an
+agent-made commit is an anomaly (`vertical.py:661-668`; `git_facts.py:1314-1315`).
+Realization in the repository:: One file of 1,944 lines.
+Existing tests and guards:: `[M]` 13 test files import it. `[V]` Hooks configured in
+the worktree or injected through `GIT_CONFIG_*` are neutralized and a configured
+clean filter is refused before staging
+(`tests/unit/test_slice4b_git_authority.py:233-302`); an intent without `commit` or
+without `edit` authority never mutates Git (`:320-366`); a rename must name both
+leaves and stay in scope (`:407-445`); agent commits without an intent stop the Run
+with "commit safety-cap breach" (`:448-462`, and for a reviewer `:470-488`).
+Protection gaps:: `[V]` The asymmetry between the two commit writers: only
+`bounded_path_commit` re-checks after `git add` that no staged path became a
+non-regular file (`:1917-1921`); `trusted_commit` admits modifications and deletions,
+so the same check would not carry over unchanged. `[H]` In a Hop the agent process has
+exited before `trusted_commit` runs (`claude_adapter.py:842-867`,
+`vertical.py:499-506`), which narrows the window this check guards. `[V]` The two
+documentation claims in <<discrepancies>> ("sole" write surface, `wfc init` as a
+caller).
+
+[[c-git-read]]
+=== `git_read.py` -- the Git read core
+
+Responsibility and delimitation:: `[V]` "Every security-relevant Git behaviour of the
+Git read capability and nothing else: the `GitReadGrant` value, the revision and path
+grammars, the one controlled Git execution function, the start checks, the eight tools
+and the central limits"; no MCP, socket, call-log writer, configuration or wiring
+(`:3-9`). "The grant is a value: this module never reads Run state" (`:32`).
+Inputs and input contract:: `[V]` A `GitReadGrant` of ten fields, each validated as a
+bounded identifier, a normalized absolute path or a full commit ID
+(`:414-445`); tool calls as name and arguments, validated by closed grammars before
+any Git call (`:25-28`).
+Essential processing:: `[V]` `start` resolves `bwrap` and `git` from a fixed search
+path, refuses a Git outside the generated system view, checks the call log, the
+alternates, `--no-lazy-fetch`, the minimum version 2.45, that the grant's Git
+directories are what Git reports and that HEAD is the Hop base (`:1328-1375`,
+`:1271-1291`). Every Git process runs through `_run_git` in a fresh view:
+`--die-with-parent`, no network, no IPC, the generated system view, the common Git
+directory read-only, a private `/tmp` as work tree and working directory
+(`:239-252`, `:309-395`).
+Outputs and error states:: `[V]` `GitReadAnswer` or `GitReadRefusal` with a stable
+code (`:537-557`); `GitReadStartRefused` (`:400-407`).
+Public interface:: `[M]` 7 functions, 8 classes, 34 constants. `[V]`
+`run_confined_git` is the one runner the retrieval core reuses (`:293-306`).
+Dependencies and permitted directions:: `[V]` Standard library and
+`execution_boundary` only, for the generated system view (`:51`, `:247`,
+`:1263`, `:1287`); pinned by
+`tests/architecture/test_package_boundaries.py:168-192`, which also forbids `socket`,
+`asyncio`, `http` and `multiprocessing`.
+Side effects:: `[V]` `bwrap` and `git` processes; nothing else.
+Trust and authority boundaries:: `[V]` "There is no unconfined path" (`:20-21`);
+revisions are the Hop base and its ancestors only (`:25-28`). `[V]` A refused view is
+detected from the status descriptor: no `child-pid` document, or a non-zero exit with
+`bwrap: ` on stderr (`:388-391`). This differs from the launcher's proof of a started
+provider, which requires an `exit-code` document (document 05, `c-launcher`).
+Realization in the repository:: One file of 1,375 lines.
+Existing tests and guards:: `[M]` 16 test files import it. `[V]` The import pin above.
+`[H]` `tests/unit/test_git_read_core.py`, `tests/unit/test_git_read_runner_pin.py` and
+`tests/integration/test_git_read_bwrap.py` by name.
+Protection gaps:: `[V]` Four of its private names are used by `operator.py`
+(`_find_executable`, `_inside`, `_system_view_roots`, `_start_view`;
+`operator.py:566`, `:577`, `:1169`), and `retrieval.py:618` catches its private
+`_Refused` (`private.py`); its import pin does not cover who imports it.
+
+[[c-git-read-server]]
+=== `git_read_server.py` -- the Git read sidecar
+
+Responsibility and delimitation:: `[V]` "One process per provider invocation that
+serves the Git read core's tools over a minimal MCP subset on a Unix socket in the
+invocation's provider channel" (`:1-3`); the process interface (`:13-28`); since GM-S1
+the transport and framing are re-exported from `mcp_sidecar_common` and "what remains
+here is the Git read service" (`:30-39`, `:58-103`).
+Inputs and input contract:: `[V]` The start line: exactly `grant` (the grant's fields)
+and `channel`, a normalized absolute path (`:561-576`); then standard input as the
+lifeline.
+Essential processing:: `[V]` `main`: ignore `SIGXFSZ`, close standard error, parse
+the start line, open the existing call log, run the core's start, bind the socket,
+write `ready`, serve (`:587-614`). `GitReadServer` serves one connection at a time,
+records `connect`, `initialize`, `tools_listed` and each `call` *before* its answer,
+enforces the per-Hop budget and the answer size (`:276-535`).
+Outputs and error states:: `[V]` Exit 0 after the lifeline ended, 1 after a start
+failure or an unexpected exception, with one `fatal` line when the log is open
+(`:280-281`, `:587-613`).
+Public interface:: `[M]` 6 functions, 3 classes, 2 constants of its own (the
+re-exported names are counted as imports, not definitions).
+Dependencies and permitted directions:: `[V]` Exactly `git_read`,
+`implementation_identity` and `mcp_sidecar_common`, and the re-exported names are the
+very objects of the shared module (`tests/architecture/test_package_boundaries.py:265-285`).
+Side effects:: `[V]` A socket in the channel, appended log lines, Git processes
+through the core.
+Trust and authority boundaries:: `[V]` Never writes standard error, writes no pipe
+after `ready` (`:20-22`); a failed log write refuses the call and every later one
+(`:25-28`, `:496-497`, `:518-519`).
+Realization in the repository:: One file of 618 lines.
+Existing tests and guards:: `[M]` 16 test files import it. `[V]` The pin above;
+`[H]` `tests/unit/test_git_read_server.py` and
+`tests/integration/test_git_read_server_process.py` by name.
+Protection gaps:: `[V]` It uses two private names of the core
+(`git_read._parameters`, `git_read._REQUIRED`, `:215`, `:228`, `:234`). `[M]` Its
+server class is a near-copy of the retrieval server's (<<duplication-measured>>).
+
+[[c-retrieval]]
+=== `retrieval.py` -- the retrieval core
+
+Responsibility and delimitation:: `[V]` "Every behaviour of the retrieval capability
+that answers a question": the grant, the start through the Git read core, the
+in-memory snapshot of the served roots at the Hop base through the one confined
+runner, classification, an AsciiDoc and Markdown subset, six tools, limits; no MCP,
+socket, log or wiring (`:3-10`).
+Inputs and input contract:: `[V]` A `RetrievalGrant`: the Git read grant's fields
+plus served roots (`:230-274`); "the grant is a value" (`:32`).
+Essential processing:: `[V]` `start` runs `git_read.start` for the grant's Git read
+grant and builds the snapshot (`:1301-1313`); the snapshot is three Git commands
+through `run_confined_git` (`:1288-1298`). Paths outside every root are refused
+`not_served` without confirming existence (`:24-27`).
+Outputs and error states:: `[V]` `RetrievalAnswer`, `RetrievalRefusal`
+(`:751-773`); `RetrievalStartRefused` (`:182-189`).
+Public interface:: `[M]` 4 functions, 13 classes, 23 constants.
+Dependencies and permitted directions:: `[M]` `git_read` only; importers
+`frontdoor.plan`, `operator`, `retrieval_server` (document 01). `[M]` No architecture
+guard names it (Grep of `tests/architecture/` for `retrieval`).
+Side effects:: `[V]` Git processes through the core only; "this module starts no
+process itself and never reads a file of the checkout" (`:21-23`).
+Trust and authority boundaries:: `[V]` Content only from Git objects of the Hop base
+(`:21-23`).
+Realization in the repository:: One file of 1,313 lines.
+Existing tests and guards:: `[M]` 9 test files import it; `[H]`
+`tests/unit/test_retrieval_core.py` by name.
+Protection gaps:: `[V]` It is used at plan time too: `wfc plan` and `wfc run`'s
+authorization build the snapshot in memory through the same confined runner
+(`operator.retrieval_snapshot_refusal`, `operator.py:1149-1174`; called from
+`frontdoor/plan.py:456`), so a plan starts `bwrap` processes. `[M]` Its import set is
+not pinned.
+
+[[c-retrieval-server]]
+=== `retrieval_server.py` -- the retrieval sidecar
+
+Responsibility and delimitation:: `[V]` The retrieval core's six tools over "the Git
+read sidecar's MCP subset"; "the server class, the tool schemas and the start record
+are parallel concrete code, not a shared sidecar layer" (`:1-3`, `:34-39`).
+Inputs and input contract:: `[V]` The start line with a `RetrievalGrant` and the
+channel (`:13-20`, `:570-588` by outline).
+Essential processing:: `[V]` `main` as the Git read sidecar's, plus one `snapshot`
+line before `ready` (`:599-630`).
+Outputs and error states:: As the Git read sidecar's (`:600-603`).
+Public interface:: `[M]` 9 functions, 3 classes, 7 constants; three of the functions
+are thin wrappers that pass its own socket and relay names to the shared transport
+(`:82-96`).
+Dependencies and permitted directions:: `[V]` `git_read`, `git_read_server`,
+`retrieval`, `implementation_identity` (`:55-63`). `[M]` No guard pins this set (Grep
+of `tests/architecture/` for `retrieval`).
+Side effects:: As the Git read sidecar's.
+Trust and authority boundaries:: `[V]` No line of the call log holds answer content
+(`:29-30`).
+Realization in the repository:: One file of 634 lines.
+Existing tests and guards:: `[M]` 7 test files import it; `[V]` the shared lifecycle
+tests run for both capabilities (`tests/unit/test_mcp_sidecar_common.py:290-423`, see
+<<c-scopes>>).
+Protection gaps:: `[V]` Its docstring still says "until then nothing in the product
+starts this module" (`:9-11`, <<discrepancies>>). `[M]` Server near-copy
+(<<duplication-measured>>); private names `retrieval._parameters`, `retrieval._REQUIRED`
+(`:192`, `:205`, `:211`).
+
+[[c-common]]
+=== `mcp_sidecar_common.py` -- the shared sidecar transport
+
+Responsibility and delimitation:: `[V]` "The transport and MCP framing of a sidecar
+that serves a fixed tool set over a Unix socket in the invocation's provider channel,
+and the shape a provider adapter registers one by"; "nothing of any sidecar's
+semantics"; "no registry, plugin type, declarative sidecar definition or generic
+service layer" (`:1-21`).
+Inputs and input contract:: Values and file descriptors from the sidecars.
+Essential processing:: `[V]` Text bounds (`:88-107`); one JSON value per line
+(`:110-117`); the append-only `CallLog`, unavailable for good after a failed or short
+write (`:120-162`); the channel socket bound by relative name, mode `0600`, removed
+only if still its own inode (`:165-214`); line framing and strict JSON-RPC decoding
+(`:217-288`); the bounded start line (`:291-308`); the relay template and writer
+(`:311-396`); `SidecarEndpoint` (`:401-435`).
+Outputs and error states:: `[V]` `FrameTooLong`, `StartLineError` (`:217`, `:291`).
+Public interface:: `[M]` 12 functions, 6 classes, 19 constants.
+Dependencies and permitted directions:: `[V]` Standard library only, and none of the
+seventeen transport definitions names `git_read` or `VERSION`
+(`tests/architecture/test_package_boundaries.py:247-262`).
+Side effects:: `[V]` Sockets, the relay file, log writes, each on a descriptor the
+caller passes.
+Trust and authority boundaries:: `[V]` The relay "copies bytes and holds no
+authority; an agent that kills it only loses its own access" (`:311-315`); it runs
+under the view's system interpreter in isolated mode (`:393-396`). The default names
+are the Git read sidecar's, kept "byte for byte" (`:26-30`).
+Realization in the repository:: One file of 435 lines.
+Existing tests and guards:: `[M]` 5 test files import it. `[V]` The pin above and the
+endpoint tests (`tests/unit/test_mcp_sidecar_common.py:458-494`).
+Protection gaps:: `[V]` `SidecarEndpoint.tool_names()` is "a second gate, never the
+enforcement" (`:432-435`); the enforcement is the server's own tool set.
+
+[[c-bridge]]
+=== `mcp_bridge.py` and `mcp_bridge_client.py` -- the generic MCP bridge
+
+Responsibility and delimitation:: `[V]` The bridge holds, per declared external
+service, the start probe with four outcomes, the frozen and bounded tool surface with
+its digest, call handling within `LIMITS`, the error classes and the call log, and the
+provider-facing server; "nothing service-specific"; it "decides nothing" about
+availability (`mcp_bridge.py:1-65`). The client speaks the contract's profile over
+HTTP on the standard library, one request per connection, no retries, no service text
+in any diagnostic (`mcp_bridge_client.py:1-66`).
+Inputs and input contract:: `[V]` The start line with a `BridgeGrant`: identity, call
+log, and per service its declaration and the credential *token*
+(`mcp_bridge.py:1180-1259`); declarations are validated (`:382-392`).
+Essential processing:: `[V]` `main` probes every declared service, binds one socket
+per available service, writes `ready` and serves (`:1638-1707`); the probe maps the
+client's four upstream classes to the start outcomes (`:322-344`).
+Outputs and error states:: `[V]` Probe outcomes in the call log; exit codes as the
+other sidecars (`:1672-1680`).
+Public interface:: `[M]` `mcp_bridge`: 13 functions, 13 classes, 16 constants;
+`mcp_bridge_client`: 1 function, 7 classes, 20 constants.
+Dependencies and permitted directions:: `[V]` Exactly pinned: the bridge imports
+`implementation_identity`, `mcp_bridge_client`, `mcp_sidecar_common`; the client only
+`mcp_sidecar_common`; the only importers of the bridge are `operator.py`,
+`claude_adapter.py`, `codex_adapter.py`, and none imports the client but the bridge
+(`tests/architecture/test_package_boundaries.py:305-343`).
+Side effects:: `[V]` Outbound HTTP(S) connections from the host (`mcp_bridge_client.py:71-76`);
+sockets in the channel; log lines.
+Trust and authority boundaries:: `[V]` The token reaches the process on standard
+input only and appears in no record, diagnostic or representation
+(`mcp_bridge.py:1185-1201`, `:1241-1244`); only the endpoint's host and port are ever
+recorded (`:365`); a tool result's text goes to the agent, bounded, never into the log
+(`mcp_bridge_client.py:60-65`).
+Realization in the repository:: Two files, 1,711 and 644 lines.
+Existing tests and guards:: `[M]` 6 and 2 test files import them. `[V]` The import pin
+above; the declaration reaches only the declaration path and the dispatch modules
+(`tests/unit/test_mcp_service_declaration.py:653-664`).
+Protection gaps:: `[V]` The client's docstring says it is inert and that nothing
+imports it (`mcp_bridge_client.py:13-18`), which the bridge's docstring
+(`mcp_bridge.py:21-27`) and the import pin contradict (<<discrepancies>>).
+`[M]` `BridgeServer` repeats the other servers' methods (<<duplication-measured>>).
+
+[[c-scopes]]
+=== Adjacent: the dispatch-frame scopes in `operator.py`
+
+Responsibility and delimitation:: `[V]` `_SidecarDescription` names what differs
+between the sidecars (name, module, environment, timings, error class, socket, three
+functions of the sidecar module) and is "a description of three concrete scopes, not a
+registry, a plugin type or a declarative sidecar definition" (`:666-712`);
+`_SidecarScope` is the one lifecycle (`:715-990`); `_GitReadScope` (`:1013-1085`) and
+`_RetrievalScope` (`:1195-1276`) add only their grant and start record;
+`_McpBridgeScope` (`:1520-1982`) adds the probe, the availability matrix, the
+credentials and the diagnostics.
+Inputs and input contract:: `[V]` The wrapped port, the Run, the checkout
+association, state root, repository, Run root, channel (`:744-757`); for retrieval the
+effective view (`:1235-1243`); for the bridge the declared services and the required
+availability (`:1574-1600`).
+Essential processing:: `[V]` See <<lifecycle>>.
+Outputs and error states:: `[V]` The wrapped outcome with one more diagnostic line;
+`GitReadSetupError`, `RetrievalSetupError`, `McpBridgeSetupError`, all
+`ExecutionNotStartedError` (`:551-553`, `:1112-1114`, `:1315-1327`); a provider that
+exited 0 without listing the tools ends the Hop with
+`ExecutionResultValidationError` and the named error (`:984-989`, `:1974-1981`).
+Public interface:: Private classes; the prerequisite names that the Front Door imports
+(`frontdoor/plan.py:94-97`).
+Dependencies and permitted directions:: Part of `operator`'s 26 imports.
+Side effects:: `[V]` The call logs `git-read.jsonl`, `retrieval.jsonl`,
+`mcp-bridge.jsonl` in the Run root (`:528`, `:1094`, `:1287`); the sidecar processes.
+Trust and authority boundaries:: `[V]` Grants "from Coordinator state alone ... never
+from task text, agent output, the channel or the worktree" (`:1022-1025`,
+`:1208-1211`, `:1546-1548`); the bridge's credential files are admitted by `lstat`
+facts alone (`:1368-1406`).
+Realization in the repository:: Within `operator.py:521-2124`.
+Existing tests and guards:: `[V]` Both concrete scopes inherit and do not redefine the
+ten lifecycle methods (`tests/unit/test_mcp_sidecar_common.py:110-123`); the order of
+the lifecycle, the not-initialized error, the adapter-raised record, the not-ready
+refusal, the start record, the environment read at start and the refused call log are
+each pinned for both parameterizations (`:290-423`). `[V]` The Git read scope is the
+outer one around the work-area scope, and none is built without an active phase or
+for a pending-Hop completion (`tests/unit/test_git_read_dispatch_frame.py:172-223`).
+Protection gaps:: `[V]` The lifecycle test covers `_GitReadScope` and
+`_RetrievalScope` only (`tests/unit/test_mcp_sidecar_common.py:115`); the bridge scope
+overrides `execute`, `_finish`, `_read_back` and `_remove_socket` (`operator.py:1786-1982`)
+and inherits the rest. `[H]` Its own lifecycle is pinned by
+`tests/unit/test_mcp_service_dispatch_frame.py`, by name. `[V]` The three sidecar
+environments are three identical literals (`:546-548`, `:1107-1109`, `:1307-1309`);
+`admit_mcp_credential_file` restates `api_access.admit_api_key_file`'s checks rather
+than calling it (`:1373-1380`).
+
+[[shared-vs-duplicated]]
+== Shared and duplicated mechanics
+
+[[shared]]
+=== What is shared, and where
+
+[cols="2,3,3",options="header"]
+|===
+|Mechanic |Shared by |Evidence
+
+|Transport and framing (call log, socket, lines, JSON-RPC, start line, relay)
+|All three sidecars; Git read re-exports it, retrieval imports it through Git read,
+the bridge imports it directly
+|`[V]` `git_read_server.py:65-103`; `retrieval_server.py:56-62`; `mcp_bridge.py:97-128`
+
+|The endpoint shape
+|Three endpoint classes; both adapters iterate one sequence
+|`[V]` `mcp_sidecar_common.py:401-435`; `git_read_server.py:122-140`;
+`retrieval_server.py:110-126`; `mcp_bridge.py:1133-1169`;
+`claude_adapter.py:489-498`; `codex_adapter.py:603-612`
+
+|Provider registration
+|Written once per adapter for every endpoint
+|`[V]` `claude_adapter.py:500-539`; `codex_adapter.py:614-640`;
+`tests/unit/test_mcp_sidecar_common.py:473-494`
+
+|Dispatch-frame lifecycle
+|Git read and retrieval fully; the bridge for setup, start, refusal and stop
+|`[V]` `operator.py:715-990`, `:1520-1982`
+
+|Host prerequisites
+|Git read and retrieval: one check, named per capability; the bridge: the relay
+interpreter only
+|`[V]` `operator.py:614-644`, `:1100`, `:1296`, `:1610-1612`
+
+|Confined Git runner
+|Git read core and retrieval core
+|`[V]` `git_read.py:293-306`; `retrieval.py:1288-1298`
+|===
+
+[[duplication-measured]]
+=== What is duplicated: the measurement
+
+`[M]` `dup.py` (method text, docstrings removed):
+
+[cols="2,1,1,1,2",options="header"]
+|===
+|Method |Git read vs retrieval |Git read vs bridge |Retrieval vs bridge |Lines (G/R/B)
+
+|`+__init__+` |0.96 |0.49 |0.49 |15/15/21
+|`run` |1.00 |0.85 |0.85 |17/17/18
+|`_watch_lifeline` |1.00 |0.97 |0.97 |19/19/19
+|`_stop` |1.00 |0.63 |0.63 |18/18/27
+|`_serve` |1.00 |0.72 |0.72 |16/16/18
+|`_accept` |1.00 |0.72 |0.72 |16/16/16
+|`_close` |1.00 |0.94 |0.94 |5/5/5
+|`_send` |1.00 |0.93 |0.93 |7/7/7
+|`_receive` |0.83 |0.90 |0.79 |24/24/24
+|`_handle` |1.00 |0.97 |0.97 |23/23/23
+|`_initialize` |1.00 |0.97 |0.97 |20/20/24
+|`_list_tools` |1.00 |0.79 |0.79 |10/10/15
+|`_call_tool` |0.89 |0.46 |0.44 |30/31/11
+|`_content` |0.63 |-- |-- |13/16/--
+|===
+
+`[M]` `dup2.py` (top-level definitions): `_RequestError`, `log_identity` and
+`_to_devnull` are identical in all three modules (1.00); `_Session` and
+`_tool_result` are identical in the Git read and retrieval modules; `main` is similar
+(0.62 to 0.82), `parse_start` 0.86 between Git read and retrieval and about 0.43
+against the bridge; `encode_start` differs (0.18 to 0.55).
+
+Reading: `[V]`/`[M]` the server loop -- lifecycle thread, selector loop, connection
+handling, JSON-RPC dispatch, `initialize` -- exists three times. What legitimately
+differs is the tool execution (`_call_tool`, `_content`) and, for the bridge, the
+per-service sockets and the upstream call. The retrieval module's docstring calls this
+"parallel concrete code, not a shared sidecar layer (CS-MD-7)"
+(`retrieval_server.py:36-38`), so the copy is a recorded decision, not an accident.
+
+[[ftr-premises]]
+=== The premises of FTR-WFC-MCP-SHARED-SIDECAR-REFACTORING, verified
+
+[cols="3,4",options="header"]
+|===
+|What the record states |What the code shows
+
+|"The Git read and retrieval sidecars share their transport and framing as plain
+functions (`git_read_server.py:31-35`, `retrieval_server.py:54`, at `fdef073c`)"
+(Observation)
+|`[V]` Still shared, now defined in `mcp_sidecar_common.py` and re-exported
+(<<shared>>). `[G]` The cited lines at `fdef073c` cannot be read here.
+
+|"Their dispatch-frame scopes ... are parallel concrete copies" (Observation)
+|`[V]` No longer: one `_SidecarScope` (`operator.py:715-990`); the record's status
+line (2026-12-19) says so.
+
+|"... servers and adapter registrations are parallel concrete copies"
+(Observation)
+|`[V]` Registrations: no longer (<<shared>>). `[M]` Servers: still copies, and a
+third exists (<<duplication-measured>>). The record's scope never included the
+servers ("the Git-free transport and framing ...; one lifecycle ...; a sequence of
+endpoints", Scope), so this is consistent with it.
+
+|"No registry, plugin type or declarative sidecar definition was added" (Status)
+|`[V]` Holds: `_SidecarDescription` has three literal instances
+(`operator.py:993-1010`, `:1177-1192`, `:1498-1517`) that nothing discovers.
+
+|"One existing test file was changed ... the pin was kept and strengthened" (Status)
+|`[V]` The pins exist as described (`tests/architecture/test_package_boundaries.py:195-285`,
+`SHARED_SIDECAR_TRANSPORT` and the two tests). `[G]` That no other test changed
+cannot be checked without history.
+
+|The technical model's Git read section still describes the transport as defined in
+`git_read_server.py` (Next action)
+|`[V]` Still so (<<discrepancies>>).
+|===
+
+[[lifecycle]]
+== How each sidecar is started, scoped and torn down
+
+[cols="2,3,3,3",options="header"]
+|===
+|Aspect |Git read |Retrieval |MCP bridge
+
+|Activated when
+|`git_read` declared for the phase and the Run under `bubblewrap`
+(`model.py:427-434`); no injected adapter (`operator.py:4023-4025`)
+|The phase's effective view has a retrievable root, which exists only under
+`bubblewrap` (`operator.py:4224`)
+|A declared service authorized for the phase, under `bubblewrap`
+(`model.py:436-450`; `operator.py:4041-4043`)
+
+|Started
+|In `execute`, around the provider call (`operator.py:940-950`)
+|Same (inherited)
+|At `probe`, before the prompt is assembled (`operator.py:1604-1620`, `:4263-4270`)
+
+|Process
+|`sys.executable -B -m workflow_coordinator.git_read_server`, cwd the Run root, new
+session, stderr `/dev/null`, composed environment (`operator.py:812-819`, `:546-548`)
+|Same with `retrieval_server` (`:1177-1192`)
+|Same with `mcp_bridge` (`:1498-1517`)
+
+|Ready wait
+|10 s (`:539`)
+|Snapshot limit plus 15 s (`:1103`)
+|Start time per service times services, plus 5 s (`:1589-1595`)
+
+|Scoped by
+|`GitReadGrant` from the Run, the revalidated association and the phase
+(`:1061-1074`)
+|`RetrievalGrant`: the same plus the served roots (`:1247-1263`)
+|`BridgeGrant`: identity, call log, admitted tokens (`:1705-1733`)
+
+|Not started
+|Any failure before the adapter call: `GitReadSetupError`
+|`RetrievalSetupError`
+|`McpBridgeSetupError`; also an unavailable *required* service, or any
+unauthorized or incompatible one (`:1626-1653`)
+
+|Torn down
+|After the call, also when it raised: close the lifeline, wait 3 s, kill the
+process group, remove the socket, read back, append `stop` (`:851-936`, `:959-990`)
+|Same
+|Same, sockets per service (`:1786-1810`); `abandon` if the provider is never called
+(`:1676-1693`, used at `operator.py:4401-4402`)
+
+|On engine death
+|The lifeline pipe closes; the sidecar exits within about 2 s
+(`git_read_server.py:18-19`, `:319-337`); its Git dies with it (`--die-with-parent`,
+`git_read.py:245`)
+|Same (`retrieval_server.py:19-20`)
+|Same pattern (`mcp_bridge.py:1425-1443` by outline)
+|===
+
+`[V]` The order of the wrappers around one invocation, from the outside: bridge scope,
+Git read scope, retrieval scope, work-area scope, adapter (`operator.py:4281-4324`);
+all sidecars are stopped before `vertical` reaches the trusted commit
+(`operator.py:1035-1041`, comment).
+
+[[trust]]
+== The trust model
+
+[cols="2,4,3",options="header"]
+|===
+|Party |What it can do and what limits it |Evidence
+
+|Coordinator (dispatch frame)
+|Derives every grant from its own state; creates the call logs in the Run root,
+outside every view; frames them with `start` and `stop`
+|`[V]` `operator.py:525-527`, `:1022-1025`
+
+|Sidecar process
+|Runs on the host with this interpreter, a composed environment and the Run root as
+working directory; holds the grant (and the bridge the tokens); can only append to
+the call log it was given, and refuses every call once a write failed
+|`[V]` `operator.py:542-548`; `mcp_sidecar_common.py:120-162`
+
+|Git under the Git read and retrieval cores
+|One `bwrap` view per call: system view, common Git directory read-only, no
+worktree, no network
+|`[V]` `git_read.py:239-252`
+
+|Relay, inside the agent's view
+|Copies bytes between the provider's stdio and the socket; no authority
+|`[V]` `mcp_sidecar_common.py:311-315`
+
+|Agent
+|Calls the registered tools; cannot reach Git directly under `bubblewrap` (`.git`
+masked); can kill its own relay; under Codex can write the channel, where socket
+removal checks the inode
+|`[V]` `execution_boundary.py:1735-1740`; `mcp_sidecar_common.py:176-184`;
+`operator.py:4150`
+
+|External service (bridge)
+|Reached over HTTP from the host; its text is bounded and never logged; its failures
+are classified into four upstream classes
+|`[V]` `mcp_bridge_client.py:30-40`, `:60-65`, `:133-152`
+|===
+
+`[V]` What the capabilities do *not* give: Git read "reads no worktree state" and "is
+no confidentiality boundary" (`agent_skill/wfc/references/setup.md:297-299`); retrieval
+serves committed content only (`retrieval.py:21-23`). The trusted commit and evidence
+are unaffected by any sidecar: all are stopped before them.
+
+[[bundled]]
+== The bundled `agent_skill/` and `resources/`, where they touch these mechanisms
+
+* `[V]` The operating contract forbids the agent every mutating Git command and
+  describes the CommitIntent as "neither proof that a commit occurred nor an
+  expansion of authority" (`resources/agent_operating_contract_v7.txt:70-73`,
+  `:84-89`). Enforcement does not rest on the text: under `bubblewrap` the view has no
+  Git (`execution_boundary.py:1735-1740`); under either mode an agent commit is an
+  anomaly (`vertical.py:661-668`; `tests/unit/test_slice4b_git_authority.py:448-462`).
+* `[V]` The CommitIntent rule of the contract is repeated as the schema annotation of
+  `commit_intent.paths` (`structured_result_schema.py:2-8`, `:32-35`).
+* `[V]` The skill tells Level 1 that the boundary is a committed-config decision only
+  (`agent_skill/wfc/references/setup.md:155-170`, guarded as described in
+  link:05-execution-port-boundary-and-provider-adapters.adoc#trust-who[document 05]),
+  that a Hop under `bubblewrap` has no Git and that `git_read` is the maintainer's
+  optional key with stated host prerequisites (`:288-302`), and what
+  `git_read_not_initialized` and `retrieval_not_initialized` mean
+  (`agent_skill/wfc/references/stops-and-evidence.md:125`).
+* `[V]` The skill names a module function as a host check:
+  `from workflow_coordinator.execution_boundary import probe_system_view`
+  (`agent_skill/wfc/references/setup.md:77`). `[V]` A content test asserts that the
+  section mentions `probe_system_view` (`tests/unit/test_agent_skill_content.py:1047`),
+  and another reads `execution_boundary.py`'s own text for one sentence
+  (`:1435-1438`); a rename of the function would surface through the integration test
+  that imports it (`tests/integration/test_execution_boundary_bwrap.py:15`), not
+  through a skill test.
+
+[[dynamic-b]]
+== Dynamic view (b): the review and correction cycle
+
+`[V]` For `robust@v1` (`commissioning.py:145-158`): `implement -> broad_review ->
+(accept: complete | correction -> correct)`, `correct -> focused_review ->
+(correction -> correct | renew_broad_review -> broad_review)`. Each box is one pass of
+the serial driver's loop; the reducer's decision is the only thing that moves the Run
+to the next phase.
+
+[source,plantuml]
+----
+@startuml
+start
+:Run READY, phase implement;
+repeat
+  :serial driver: Git validation, governing inputs, hold, pacing\n(operator.py:3908-3956);
+  :role and persona from phase.role; context with Findings\nand review lines (operator.py:3957-3965, 2994-3030);
+  :contract from phase facts: WORK_RESULT for a review-less Worker,\nREVIEW_VERDICT for a reviewer with a review (model.py:1350-1358);
+  :provider Hop through the port (document 05, view a);
+  if (reviewer and verdict changes_required\nwith only durable-artifact paths?) then (yes)
+    :trusted commit of the review artifact\n(vertical.py:577-593);
+  endif
+  :evidence for a gated phase; reduce_result;
+  if (required evidence failed at a gate review?) then (yes)
+    :route := failed_evidence_route (correction)\n(reducer.py:2487-2511);
+  endif
+  :Finding transaction: gate authority with the phase's\nfinding_authority, else agent authority (reducer.py:2410-2442);
+  if (changes_required and route completes?) then (yes)
+    :stop: changes_required_cannot_complete\n(reducer.py:2556-2558);
+    stop
+  endif
+  if (goto and budget spent?) then (yes)
+    :AWAITING_HUMAN_BUDGET (reducer.py:2560-2574);
+    stop
+  endif
+  :goto: phase := target, READY;\ncomplete: blocked by an open blocking Finding\n(reducer.py:1847-1869);
+repeat while (status READY and hop_used < hop_limit?) is (yes)
+:Run COMPLETED or stopped;
+stop
+@enduml
+----
+
+[[dynamic-b-check]]
+=== Cross-check against the static model
+
+* `[V]` *The driver knows no review cycle.* `run_serial_hops` reads `run.phase`, the
+  phase's role and its declared fields, and loops while the Run is `READY`
+  (`operator.py:3908-3973`); the only places where "review" changes what it does are
+  data-driven: the context lines for a phase with a review (`:2994-3000`), the prior
+  bridged-service facts for a reviewing phase (`:4351-4353`), and the result contract
+  (`vertical.py:469-472`). `[M]` The engine modules use no program phase name or route
+  key as program knowledge
+  (link:02-semantic-core-and-program-interpreter.adoc#reducer-program-semantics[document
+  02]); the Grep of the eighteen modules of documents 05 and 06
+  (link:05-execution-port-boundary-and-provider-adapters.adoc#rules[document 05,
+  rules]) finds none either.
+* `[V]` *A verdict is an outcome.* `ReviewVerdict.outcome` maps `accept` to
+  `completed` and anything else to `changes_required` (`model.py:1086-1091`), so the
+  reducer's rules on `changes_required` apply (`reducer.py:2404-2409`, `:2556-2558`).
+* `[V]` *Findings travel as context, not as authority.* The next Hop receives each
+  Finding as Coordinator-derived lines with the agent's prose quoted as a literal
+  (`operator.py:3001-3030`); its disposition authority comes from the phase's review
+  descriptor in the reducer (`reducer.py:2410-2420`), narrowed beforehand in the
+  provider schema (`vertical.py:505`).
+* `[V]` *The reviewer's artifact is the one commit a `changes_required` verdict may
+  produce*: only for a gate review and only for paths inside the phase's durable
+  artifacts, with both `edit` and `commit` actions (`vertical.py:577-614`).
+* `[V]` *The static relations match*: `vertical -> reducer`, `vertical -> git_facts`,
+  `operator -> vertical` (document 01) carry every in-process step; no step needs an
+  edge that does not exist. `[H]` The prompt's "review route semantics" block, which
+  tells a reviewer which route hands back to a Worker, is derived from the profile
+  (link:02-semantic-core-and-program-interpreter.adoc#prompt[document 02]); it is not
+  part of the diagram.
+
+[[latent]]
+== Latent, historical and possibly obsolete mechanisms
+
+The six classes of the FTR's section 6, as in
+link:05-execution-port-boundary-and-provider-adapters.adoc#latent[document 05].
+
+[cols="2,3,1,3,2",options="header"]
+|===
+|Mechanism |Use, reachability, qualification |Class |Effect of removal |Disposition candidate
+
+|`GitDelta.claim_mismatch` and the `claimed_commits` comparison
+(`git_facts.py:1329-1332`)
+|`[M]` Computed in `_observe_hop`; read by no module of `src/` (Grep for
+`claim_mismatch`). `claimed_commits` remains a required result field
+(`structured_result_schema.py:182`) that the Hop passes in (`vertical.py:665`). The
+comment names "historical agent-owned commit paths" (`git_facts.py:1329-1331`)
+|5
+|`[H]` Removing the comparison changes nothing observable; removing the field is a
+result-contract change with replay consequences
+|Classify as historical; decide the field together with the result contract
+
+|`pinned_paths` of `observe_hop` and its anomaly "pinned policy/profile mutation"
+(`git_facts.py:1320-1322`)
+|`[M]` No caller passes `pinned_paths` (Grep of `src/` for `pinned_paths=`); the
+governing inputs are protected elsewhere (`operator.py:3925-3928`; admission,
+link:02-semantic-core-and-program-interpreter.adoc#admission[document 02])
+|4
+|None on a production path
+|Classify as unreachable; consolidate or remove in a controlled way
+
+|Re-exports of the shared transport in `git_read_server.py:65-103`
+|`[V]` Kept so that "every name earlier callers and tests imported from here stays
+importable"; `retrieval_server` uses them (`retrieval_server.py:56-62`)
+|3
+|Callers and tests change their import paths
+|Keep, or consolidate the retrieval sidecar's imports first
+
+|`salvage_inventory`, `salvage_omissions`
+|`[V]` Used only by the engine's `export-salvage` subcommand (`operator.py:4921-4922`),
+which the Front Door does not wrap
+(link:04-persistence-evidence-and-recovery.adoc#latent[document 04])
+|2 (`[H]`)
+|The salvage export loses its reader
+|Decide with `export-salvage`
+
+|`preserve_candidate`
+|`[V]` Called by `frontdoor/preservation.py:111` on the lifecycle
+|1
+|Candidate preservation disappears
+|Keep
+
+|`git_lock_files`
+|`[V]` Called by recovery in `slice4.py:282` and `frontdoor/lifecycle.py:2267`
+|1
+|Recovery could not refuse a locked repository
+|Keep
+|===
+
+[[gaps]]
+== Protection gaps, collected
+
+. The server loop exists three times (<<duplication-measured>>); a fix in one
+  (framing, lifeline, connection limits) does not reach the others.
+. `[M]` No architecture guard pins the import sets of `retrieval.py`,
+  `retrieval_server.py` or `git_facts.py` (Grep of `tests/architecture/`), while those
+  of `git_read`, `git_read_server`, `mcp_sidecar_common`, `mcp_bridge` and
+  `mcp_bridge_client` are pinned.
+. The shared-lifecycle test does not include the bridge scope (<<c-scopes>>).
+. Private names of `git_read` and `retrieval` are used by four other modules
+  (<<c-git-read>>, <<c-retrieval-server>>).
+. Two different proofs of a started `bwrap`: the launcher's `exit-code` and the Git
+  read core's `child-pid` (<<c-git-read>>).
+. The credential-file admission exists twice, for the API key and for MCP tokens
+  (<<c-scopes>>).
+. `wfc plan` starts confined Git processes for a retrieval snapshot (<<c-retrieval>>);
+  not a defect, but a plan is not effect-free.
+. The `trusted_commit` docstring's "sole write surface" understates the module's own
+  three writers and the Front Door's two (<<discrepancies>>).
+
+[[discrepancies-ar1]]
+== Discrepancies against AR-1a and AR-1b documents
+
+[cols="3,4,4",options="header"]
+|===
+|Document and place |What it says |What this package found
+
+|link:01-method-and-static-survey.adoc#inventory[Document 01, inventory], row
+`git_facts`
+|"Direct Git facts and fail-closed transaction checks."
+|`[V]` Also the ignored-state snapshot, salvage reads, candidate preservation and the
+Front Door's commit writer `bounded_path_commit` (<<c-git-facts>>). An extension.
+
+|link:01-method-and-static-survey.adoc#guard-package-boundaries[Document 01, guards],
+`test_shared_sidecar_transport_imports_are_bounded`
+|"The seventeen named transport definitions ... use no name `git_read` or
+`VERSION`."
+|`[V]` Confirmed (`tests/architecture/test_package_boundaries.py:195-213`, `:259-262`).
+
+|link:03-level0-shell-frontdoor-and-lifecycle.adoc#c-operator[Document 03, operator
+blocks]
+|`521-1085` "Git read sidecar set-up"; `1086-1276` "Retrieval sidecar"; `1277-2124`
+"MCP bridge sidecar".
+|`[V]` The shared lifecycle of all three is inside the first block (`:663-990`); the
+blocks are therefore not independent of one another (document 05,
+`discrepancies-ar1`).
+|===
+
+[[discrepancies]]
+== Discrepancies against existing documents
+
+Recorded, not corrected.
+
+[cols="3,4,4",options="header"]
+|===
+|Document and place |What it says |What the code shows
+
+|`docs/technical_model/ch02_current_mechanics/03_reduction_git_evidence.adoc:389-393`
+|`git_read_server.py` "has two parts: the transport and MCP framing ... and the Git
+read service".
+|`[V]` The transport is defined in `mcp_sidecar_common.py` and only re-exported
+(`git_read_server.py:30-39`, `:58-103`); the FTR records this follow-up itself (line 6).
+
+|`src/workflow_coordinator/retrieval_server.py:9-11`
+|"Until then nothing in the product starts this module."
+|`[V]` `_RetrievalScope` starts it (`operator.py:1182`, `:4305-4309`).
+
+|`src/workflow_coordinator/mcp_bridge_client.py:13-18`
+|"Inert. Nothing in the product imports this module or the bridge above it, no
+adapter registers it ... no process starts it."
+|`[V]` The bridge imports it, the frame and both adapters import the bridge, and
+`_McpBridgeScope` starts the bridge (`mcp_bridge.py:21-27`, `:85-96`;
+`tests/architecture/test_package_boundaries.py:313-317`, `:341`).
+
+|`src/workflow_coordinator/operator.py:1016-1017`, `:1203-1205`
+|The Git read scope is "the outermost wrapper of the execution port"; retrieval sits
+inside it, "which stays the outermost wrapper".
+|`[V]` With a bridged service the bridge scope wraps it (`:4320-4324`); the frame's own
+comment says "outermost of the two existing sidecars" (`:4311`).
+
+|`src/workflow_coordinator/git_facts.py:76-77`, `NewPathCommitIntent`
+|Supplied by "``wfc init``, the archive port".
+|`[V]` `wfc init` runs its own bootstrap Git (`frontdoor/init.py:86-98`); the callers of
+`bounded_path_commit` are `frontdoor/lifecycle.py:1371` and `frontdoor/archive.py:1284`,
+`:1314`.
+
+|`src/workflow_coordinator/git_facts.py:1426`, `trusted_commit`
+|"This is intentionally the sole Coordinator Git write surface."
+|`[V]` True of an agent Hop; the same module has `bounded_path_commit` and
+`preserve_candidate`, and the Front Door writes through `frontdoor/init.py:86-98` and
+`frontdoor/prepare_checkout.py:807`.
+|===
+
+[[open]]
+== Open hypotheses and evidence gaps
+
+* `[H]` The bridge scope's own lifecycle tests, and the core and server tests of all
+  three capabilities, were located by name and not read.
+* `[H]` The class assignments marked `[H]` in <<latent>>.
+* `[G]` `ServiceBridge` (`mcp_bridge.py:565-1079`), `BridgeServer` beyond the
+  comparison, `ServiceClient`, the eight Git read tools and the retrieval snapshot
+  classification were surveyed by outline; their bounds are stated from the limit
+  records only.
+* `[G]` The history behind the FTR's line references at `fdef073c` is not readable here.

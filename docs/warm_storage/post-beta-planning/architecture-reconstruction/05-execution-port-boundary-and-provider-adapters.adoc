@@ -1,0 +1,1802 @@
+= AR-1c, document 05 -- The execution port, the launcher, the boundary and the provider adapters
+:toc:
+:toclevels: 3
+
+Status:: *Informative and non-authorizing.* Analysis and documentation only,
+written for work package AR-1c of
+link:../../../backlog/FTR-WFC-ARCHITECTURE-RECONCILIATION-AND-CONSOLIDATION.adoc[FTR-WFC-ARCHITECTURE-RECONCILIATION-AND-CONSOLIDATION].
+It decides nothing, accepts no architecture, proposes no target structure or
+removal, authorizes no change and changes no record's status. Where this document
+and the code differ, the code is right.
+As-is reference:: `main` at commit `a4743749` (full
+`a4743749385f8a3d48e1d1d59b5a2d481e527ac0`); every statement about `src/`, `tests/`
+and `scripts/` is a statement about that state, and line numbers are those of that
+state (link:README.adoc#as-is[README]). `[G]` As for AR-1a and AR-1b, the Hop that
+wrote this document could not read Git metadata (in the agent environment the
+checkout is not a Git repository: `git log` prints "fatal: not a git repository"),
+so it did not itself confirm that the checked-out trees equal `a4743749`; the
+reference is the Commission's. `[M]` What it could confirm: the survey script of
+link:01-method-and-static-survey.adoc#method-script[document 01], rerun unchanged,
+prints 54 modules, 247 edges and the one `typing`-only cycle
+(`execution_launcher`, `model`, `resource_plan`), and its inventory rows for the
+modules covered here are reproduced byte for byte.
+Builds on:: link:01-method-and-static-survey.adoc[Document 01] (inventory, import
+graph, guards), link:02-semantic-core-and-program-interpreter.adoc[document 02]
+(result contract, `structured_result_schema` internals, `adapter.validated_result`,
+reducer), link:03-level0-shell-frontdoor-and-lifecycle.adoc[document 03]
+(`operator.py` blocks, Commission Interface) and
+link:04-persistence-evidence-and-recovery.adoc[document 04] (`vertical.py`,
+`slice4.py`, latent table). Evidence labels: link:README.adoc#labels[README].
+Companion:: link:06-git-observation-trusted-mutation-and-sidecars.adoc[Document 06]
+-- Git observation, the trusted commit and the three MCP sidecars, which sit around
+the port described here.
+
+[[questions]]
+== Questions this document answers
+
+. What are the components of the execution infrastructure as built -- the port,
+  the two provider adapters, the launcher, the boundary, the resource plan, provider
+  access and limit classification, and the dispatch frame in `operator.py` that
+  composes them -- and what is each one's contract (<<components>>)?
+. Do the execution boundaries (`direct`, `bubblewrap`) and the provider adapters
+  (Claude Code, Codex) form a *layer sequence*, or are they *orthogonal mechanisms*
+  composed by something else (<<layering>>)?
+. What exactly is the *port contract* between the engine and the provider
+  infrastructure: is it typed, where is it defined, where is it enforced, and what
+  crosses it (<<port-contract>>)?
+. Which side entries or bypasses exist (<<side-entries>>)?
+. Where do trust and authority boundaries lie, and what can a Hop widen
+  (<<trust>>)?
+. How does one complete Hop run through these components (<<dynamic-a>>)?
+. Which mechanisms here are latent, historical or possibly obsolete
+  (<<latent>>)?
+
+The FTR's section 3 map ("Execution Port", "Execution Infrastructure") is a
+hypothesis; its box names are used only where a question quotes them.
+
+[[summary]]
+== Summary of the answers
+
+* `[V]` *The port is one structural `typing.Protocol` with one method.*
+  `AgentExecutionPort.execute(AgentExecutionRequest) -> AgentExecutionOutcome`
+  (`adapter.py:96-97`, records `:44-90`). No class declares that it implements it;
+  `[M]` no module or test uses `runtime_checkable`, and no type checker is part of
+  any gate (Grep of `Makefile`, `pyproject.toml` and `scripts/gates.yaml` for `mypy`,
+  `pyright`, `typecheck` finds nothing). The contract is enforced at run time only:
+  by each adapter's own pre-launch refusals (`claude_adapter.py:683-694`,
+  `codex_adapter.py:667-680`), by the caller's transport check
+  (`vertical.py:507-513`), by result acceptance (`adapter.py:128-162`), and by an
+  *exception-class protocol* that tells the caller whether the port was entered
+  (<<port-contract>>).
+* `[V]` *What crosses the port is narrow; what configures it is not.* The request
+  carries nine facts (identity, prompt, repository, contract label, timeout, version,
+  kind, permitted routes, Finding authority); the outcome carries transport facts
+  and an *untrusted* candidate text. Everything else -- model, reasoning, executable,
+  boundary grant, development plan, access mode, key file, authentication observer,
+  sidecar endpoints -- reaches the adapter as constructor fields that the dispatch
+  frame sets and replaces on the concrete adapter dataclasses
+  (`operator.py:2127-2146`, `:4199-4280`).
+* `[V]` *Boundaries and adapters are orthogonal by type and composed by the dispatch
+  frame, not by the launcher.* The engine chooses the adapter from the pinned
+  binding and the mode from the pinned envelope, independently
+  (`operator.py:4058`, `:4144-4161`); the adapter is handed the resulting
+  `BoundaryGrant` and itself calls the mode-dispatching, process-free
+  `execution_launcher.prepare` (`execution_launcher.py:844-852`) before its own
+  `Popen`. Statically the adapter sits *above* the launcher and the boundary; at the
+  process level `bwrap` is the *parent* of the provider. Neither reading is a layer
+  sequence. The two axes are not independent either: the reading of the adapters,
+  `resource_plan` and the frame found seven adapter-by-mode couplings, written in
+  four modules (<<layering-couplings>>; not an exhaustive search).
+* `[V]` *The port is decorated, and the decorators are not pure.* The engine hands
+  `slice4.run_real_one_hop` a chain of up to five objects that all answer `execute`
+  -- MCP bridge scope, Git read scope, retrieval scope, work-area scope, concrete
+  adapter (`operator.py:4281-4324`). The work-area scope reads and replaces the
+  wrapped adapter's `boundary` field (`operator.py:495-496`), so it only works
+  directly around a concrete adapter dataclass, not around any port.
+* `[V]` *The Hop cannot widen its grant, its mode or its routes*: the grant is
+  derived before launch from the pinned profile, the envelope and operator
+  variables (`operator.py:4144-4161`); the requested route is an enum of the
+  reducer's permitted keys (`vertical.py:504`); Finding dispositions are narrowed by
+  the phase's declared authority (`vertical.py:505`) and re-derived by the reducer.
+  Under `direct` WFC builds no confinement at all (`execution_launcher.py:855-858`);
+  what then limits the agent is the provider's own sandbox and the post-hoc Git
+  observation (<<trust>>).
+* `[V]`/`[M]` *Latent and historical mechanisms are concrete*: a second, test-only
+  Codex strict-schema projection of 200 lines without Finding-authority narrowing
+  (`codex_adapter.py:287-486`); the descriptive resource plan that no launch reads
+  (`resource_plan.py:19-21`, `:422-610`); the boundary's own `run`, used by tests
+  only; the fixture adapters; the Codex smoke runner (<<latent>>).
+
+[[method]]
+== Method
+
+[[method-coverage]]
+=== What was read, and how closely
+
+Close reading means the cited lines were read in full; survey means the outline,
+docstring, import list and the measurements below.
+
+[cols="2,3,1",options="header"]
+|===
+|Source |Coverage |Kind
+
+|`adapter.py`, `codex_adapter_smoke.py`, `api_access.py`, `structured_result_schema.py`
+|All lines
+|close
+
+|`claude_adapter.py`
+|Lines 1-189, 355-905; the usage parsers (192-355) by outline
+|close, except as stated
+
+|`codex_adapter.py`
+|Lines 1-308, 455-796; the test-only projection body (308-454) by outline and the
+signature at `:294-296`
+|close, except as stated
+
+|`provider_limits.py`
+|Lines 1-100; the classifier and sentence functions (120-284) by outline and their
+call sites
+|close for those ranges
+
+|`execution_launcher.py`
+|Lines 1-260, 727-1135; the scope classification, context view, artifact
+directories (260-726) and the work-area functions after 1135 by outline
+|close, except as stated
+
+|`execution_boundary.py`
+|Lines 1-165, 583-702, 1626-1823; `validate`'s remainder and the staging functions by
+outline
+|close, except as stated
+
+|`resource_plan.py`
+|Lines 1-100, 296-625, 730-745; environment composition and the development parser
+by outline
+|close, except as stated
+
+|`operator.py` (dispatch frame)
+|Lines 179-208, 359-520, 2125-2364, 3729-3790, 3840-4535, 5517-5551
+|close for those ranges
+
+|`vertical.py`, `slice4.py`
+|`vertical.py:422-933`; `slice4.py:940-1124`
+|close for those ranges
+
+|Tests
+|`tests/unit/test_execution_launcher.py:1-80`;
+`tests/unit/test_claude_adapter_conformance.py:235-332`;
+`tests/unit/test_codex_adapter_conformance.py:560-586`;
+`tests/unit/test_codex_native_sandbox.py:150-174`;
+`tests/unit/test_boundary_is_config_only.py:1-174` (docstring and the cited tests);
+`tests/unit/test_launch_golden_baseline.py:1-70` (docstring);
+`tests/unit/test_commit_intent_schema_description.py:1-110`;
+`tests/unit/test_development_environment.py:792-802`;
+`tests/unit/test_mcp_service_declaration.py:636-664`; test names of further files
+listed by `ast`
+|close for those ranges; names only otherwise
+|===
+
+`[G]` No test, `make` target or gate was run. Statements about what a test
+exercises are readings of its source.
+
+[[method-scripts]]
+=== The measurement scripts
+
+`[M]` Figures labelled `[M]` come from the survey script of
+link:01-method-and-static-survey.adoc#method-script[document 01] (modes `table` and
+`cycles`, rerun unchanged), from Grep searches stated at the point of use, or from
+the scripts below. Each was run with the provided Python 3.13 in isolated mode
+(`python3 -I -B`), saved *outside the checkout* (for example under `"$TMPDIR"`),
+printing to stdout only. The first argument is always the package directory
+`src/workflow_coordinator` (or `tests` for the last script).
+
+[source,shell]
+----
+python3 -I -B "$TMPDIR/subgraph.py" src/workflow_coordinator operator slice4 vertical adapter claude_adapter codex_adapter codex_adapter_smoke api_access provider_limits execution_launcher execution_boundary resource_plan structured_result_schema
+python3 -I -B "$TMPDIR/names.py" src/workflow_coordinator outline claude_adapter codex_adapter execution_launcher
+python3 -I -B "$TMPDIR/names.py" src/workflow_coordinator public adapter claude_adapter codex_adapter
+python3 -I -B "$TMPDIR/private.py" src/workflow_coordinator
+python3 -I -B "$TMPDIR/testimports.py" tests adapter claude_adapter codex_adapter codex_adapter_smoke api_access provider_limits execution_launcher execution_boundary resource_plan structured_result_schema
+----
+
+`subgraph.py` -- the module-level import edges among a named set of modules, with
+the edge kinds of document 01 (`top`, `local`, `typing`):
+
+[source,python]
+----
+"""AR-1c: module-level import edges among a named module set, with edge kinds (read-only).
+Usage: subgraph.py PACKAGE_DIR MOD [MOD ...]  -- reuses the AR-1a survey's edge definition."""
+import ast, collections, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+pkg = root.name
+wanted = set(sys.argv[2:])
+mods = dict()
+for p in sorted(root.rglob("*.py")):
+    parts = list(p.relative_to(root.parent).with_suffix("").parts)
+    if parts[-1] == "__init__":
+        parts = parts[:-1]
+    mods[".".join(parts)] = p
+def short(n):
+    return n[len(pkg) + 1:] if n.startswith(pkg + ".") else n
+def targets(mod, node):
+    if isinstance(node, ast.Import):
+        return [a.name for a in node.names]
+    if not node.level:
+        return [node.module or ""]
+    base = mod.split(".")
+    if mods[mod].name != "__init__.py":
+        base = base[:-1]
+    base = base[: len(base) - (node.level - 1)]
+    stem = ".".join(base + ([node.module] if node.module else []))
+    return [stem + "." + a.name if stem + "." + a.name in mods else stem for a in node.names]
+def kind(stack):
+    if any(isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef)) for s in stack):
+        return "local"
+    if any(isinstance(s, ast.If) and "TYPE_CHECKING" in ast.unparse(s.test) for s in stack):
+        return "typing"
+    return "top"
+edges = collections.defaultdict(set)
+for m, p in mods.items():
+    if short(m) not in wanted:
+        continue
+    def walk(node, stack):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.Import, ast.ImportFrom)):
+                for t in targets(m, child):
+                    if short(t) in wanted and t != m:
+                        edges[(short(m), short(t))].add(kind(stack + [child]))
+            walk(child, stack + [child])
+    walk(ast.parse(p.read_text(encoding="utf-8")), [])
+for (a, b), ks in sorted(edges.items()):
+    print(a, "->", b, "/".join(sorted(ks)))
+print("edges", len(edges))
+----
+
+`names.py` -- definition outlines (`outline`) and counts of public top-level names
+(`public`); its `users`, `calls` and `ext` modes were not used for this package:
+
+[source,python]
+----
+"""AR-1c name-level survey (read-only; prints to stdout only)."""
+import ast, pathlib, sys
+
+root = pathlib.Path(sys.argv[1])
+mode, args = sys.argv[2], sys.argv[3:]
+
+
+def path_of(mod):
+    p = root.joinpath(*mod.split(".")).with_suffix(".py")
+    return p if p.exists() else root.joinpath(*mod.split("."), "__init__.py")
+
+
+def all_mods():
+    for p in sorted(root.rglob("*.py")):
+        parts = list(p.relative_to(root).with_suffix("").parts)
+        yield ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
+
+
+def resolve(mod, node):
+    if not node.level:
+        name = node.module or ""
+        return name[len(root.name) + 1:] if name.startswith(root.name + ".") else None
+    base = mod.split(".") if path_of(mod).name == "__init__.py" else mod.split(".")[:-1]
+    base = base[: len(base) - (node.level - 1)]
+    return ".".join(base + ([node.module] if node.module else []))
+
+
+def kind(stack):
+    if any(isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef)) for s in stack):
+        return "local"
+    if any(isinstance(s, ast.If) and "TYPE_CHECKING" in ast.unparse(s.test) for s in stack):
+        return "typing"
+    return "top"
+
+
+def imports(mod):
+    found = []
+
+    def walk(node, stack):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.ImportFrom):
+                target = resolve(mod, child)
+                if target is not None:
+                    found.extend((target, a.name, kind(stack + [child]), child.lineno) for a in child.names)
+            walk(child, stack + [child])
+
+    walk(ast.parse(path_of(mod).read_text(encoding="utf-8")), [])
+    return found
+
+
+def tree(mod):
+    return ast.parse(path_of(mod).read_text(encoding="utf-8"))
+
+
+if mode == "outline":
+    for mod in args:
+        print("##", mod)
+        for n in tree(mod).body:
+            if isinstance(n, (ast.FunctionDef, ast.ClassDef, ast.AsyncFunctionDef)):
+                print(f"  {n.lineno}-{n.end_lineno} {n.name}")
+                if isinstance(n, ast.ClassDef):
+                    for m in n.body:
+                        if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                            print(f"      {m.lineno}-{m.end_lineno} .{m.name}")
+elif mode == "users":
+    for m in all_mods():
+        for target, name, k, line in imports(m):
+            if target == args[0]:
+                print(f"  {m}:{line} {k} {name}")
+elif mode == "calls":
+    t = tree(args[0])
+    for n in ast.walk(t):
+        if isinstance(n, ast.Call):
+            f = n.func
+            name = f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", None)
+            if name in args[1:]:
+                print(f"  {args[0]}:{n.lineno} {name}")
+elif mode == "public":
+    for mod in args:
+        fn, cl, co = [], [], []
+        for n in tree(mod).body:
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and not n.name.startswith("_"):
+                fn.append(n.name)
+            elif isinstance(n, ast.ClassDef) and not n.name.startswith("_"):
+                cl.append(n.name)
+            elif isinstance(n, (ast.Assign, ast.AnnAssign)):
+                tgts = n.targets if isinstance(n, ast.Assign) else [n.target]
+                for tg in tgts:
+                    if isinstance(tg, ast.Name) and not tg.id.startswith("_"):
+                        co.append(tg.id)
+        print(f"## {mod}: {len(fn)} functions, {len(cl)} classes, {len(co)} constants")
+        print("  functions:", " ".join(fn))
+        print("  classes:", " ".join(cl))
+        print("  constants:", " ".join(co))
+elif mode == "ext":
+    for mod in args:
+        names = set()
+        for n in ast.walk(tree(mod)):
+            if isinstance(n, ast.Import):
+                names.update(a.name for a in n.names)
+            elif isinstance(n, ast.ImportFrom) and not n.level and n.module and not n.module.startswith(root.name):
+                names.add(n.module)
+        print(mod, ":", " ".join(sorted(names)))
+----
+
+`private.py` -- every use of *another* package module's private name, either as an
+attribute (`module._name`) or as a relative `from ... import _name`:
+
+[source,python]
+----
+"""AR-1c: attribute uses of another module's private name, mod._name, and private from-imports (read-only)."""
+import ast, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+mods = set(p.stem for p in root.glob("*.py"))
+for p in sorted(root.rglob("*.py")):
+    tree = ast.parse(p.read_text(encoding="utf-8"))
+    rel = p.relative_to(root).as_posix()
+    aliases = dict()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.ImportFrom) and n.level:
+            for a in n.names:
+                if a.name in mods:
+                    aliases[a.asname or a.name] = a.name
+                elif a.name.startswith("_") and not a.name.startswith("__"):
+                    print(rel + ":" + str(n.lineno), "from-import", (n.module or "."), a.name)
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id in aliases:
+            if n.attr.startswith("_") and not n.attr.startswith("__"):
+                print(rel + ":" + str(n.lineno), "attribute", aliases[n.value.id] + "." + n.attr)
+----
+
+`testimports.py` -- the number of test files that import each named package module
+(by `from workflow_coordinator.<m> import`, `from workflow_coordinator import <m>`
+or `import workflow_coordinator.<m>`):
+
+[source,python]
+----
+"""AR-1c: count test files importing each named package module (read-only)."""
+import ast, pathlib, sys
+tests = pathlib.Path(sys.argv[1])
+targets = sys.argv[2:]
+hits = dict((t, []) for t in targets)
+for p in sorted(tests.rglob("*.py")):
+    try:
+        tree = ast.parse(p.read_text(encoding="utf-8"))
+    except SyntaxError:
+        continue
+    found = set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.ImportFrom) and n.module:
+            if n.module.startswith("workflow_coordinator."):
+                found.add(n.module.split(".", 1)[1])
+            if n.module == "workflow_coordinator":
+                found.update(a.name for a in n.names)
+        elif isinstance(n, ast.Import):
+            for a in n.names:
+                if a.name.startswith("workflow_coordinator."):
+                    found.add(a.name.split(".", 1)[1])
+    for t in targets:
+        if t in found:
+            hits[t].append(p.relative_to(tests.parent).as_posix())
+for t in targets:
+    print(t, len(hits[t]))
+    if "-v" in sys.argv[1:2]:
+        pass
+----
+
+[[size]]
+=== Size, as an observation
+
+`[M]` (`table` mode of document 01's script): `adapter` 162 lines, `claude_adapter`
+905, `codex_adapter` 796, `codex_adapter_smoke` 231, `api_access` 372,
+`provider_limits` 284, `execution_launcher` 1,616, `execution_boundary` 1,823,
+`resource_plan` 1,584, `structured_result_schema` 285: 8,058 lines in all. To that
+the dispatch frame in `operator.py` adds the provider-adapter, API-key and boundary
+preflight block (`:2125-2364`, 240 lines) and the work-area scope (`:359-520`); the
+three sidecar blocks belong to document 06. The large modules are explained by
+responsibility, not by size: in `execution_launcher.py` the per-invocation work-area
+lifecycle alone takes 501 of 1,616 lines (<<c-launcher>>), and in
+`execution_boundary.py` the single function `validate` takes 386 lines
+(`:583-968`).
+
+[[map]]
+== The execution infrastructure as built
+
+[[map-components]]
+=== Components and where they live
+
+[cols="2,4,2",options="header"]
+|===
+|Component |Realization |Contract section
+
+|Execution port and result acceptance
+|`adapter.py`: the Protocol, the request and outcome records, the error classes, two
+fixture adapters, `validated_result`
+|<<c-port>>
+
+|Claude Code adapter
+|`claude_adapter.py`: `ClaudeCliAdapter`, the usage parser
+|<<c-claude>>
+
+|Codex adapter
+|`codex_adapter.py`: `CodexCliAdapter`, the native-sandbox table, the provider-state
+declaration, a strict-subset checker and a second (test-only) schema projection
+|<<c-codex>>
+
+|Codex smoke runner
+|`codex_adapter_smoke.py`, a `python -m` target
+|<<c-smoke>>
+
+|Provider access
+|`api_access.py`: access selection, key-file admission, authentication evaluation,
+key-shape redaction
+|<<c-api-access>>
+
+|Provider-limit classification
+|`provider_limits.py`
+|<<c-provider-limits>>
+
+|Launcher
+|`execution_launcher.py`: grant and plan records, `prepare`, the started signal,
+grant derivation and validation, artifact directories, context view, work areas,
+development-resource checks
+|<<c-launcher>>
+
+|Boundary
+|`execution_boundary.py`: validation, staging, `bwrap` argument vector, probe
+|<<c-boundary>>
+
+|Resource plan and environment composition
+|`resource_plan.py`
+|<<c-resource-plan>>
+
+|Structured-result schema, at its seam with the adapters
+|`structured_result_schema.py` (internals: document 02)
+|<<c-srs-seam>>
+
+|Dispatch frame (adjacent; part of `operator.py`)
+|`_execution_adapter`, `_WorkAreaScope`, `_preflight_boundary` and the per-Hop
+composition in `run_serial_hops`
+|<<c-dispatch-frame>>
+|===
+
+[[map-diagram]]
+=== Diagram: static dependencies among these modules
+
+`[M]` Every arrow is a measured module-level import edge among the thirteen modules
+shown (`subgraph.py`, 37 edges, of which one is `typing`; the diagram shows all 37).
+Edges to modules not shown -- `model`, `serialization`, `persistence`, the sidecar
+modules (document 06) -- are omitted. A view of the measured graph, not a proposed
+structure.
+
+[source,plantuml]
+----
+@startuml
+skinparam componentStyle rectangle
+left to right direction
+component operator
+component slice4
+component vertical
+component adapter
+component claude_adapter
+component codex_adapter
+component codex_adapter_smoke
+component api_access
+component provider_limits
+component execution_launcher
+component execution_boundary
+component resource_plan
+component structured_result_schema
+operator --> adapter
+operator --> api_access
+operator --> claude_adapter
+operator --> codex_adapter
+operator --> execution_boundary
+operator --> execution_launcher
+operator --> resource_plan
+operator --> slice4
+operator --> vertical
+slice4 --> adapter
+slice4 --> claude_adapter
+slice4 --> codex_adapter
+slice4 --> execution_launcher
+slice4 --> vertical
+vertical --> adapter
+vertical --> execution_boundary
+vertical --> execution_launcher
+claude_adapter --> adapter
+claude_adapter --> api_access
+claude_adapter --> execution_boundary
+claude_adapter --> execution_launcher
+claude_adapter --> provider_limits
+claude_adapter --> resource_plan
+claude_adapter --> structured_result_schema
+codex_adapter --> adapter
+codex_adapter --> execution_boundary
+codex_adapter --> execution_launcher
+codex_adapter --> resource_plan
+codex_adapter --> structured_result_schema
+codex_adapter_smoke --> adapter
+codex_adapter_smoke --> codex_adapter
+api_access --> provider_limits
+structured_result_schema --> adapter
+resource_plan --> execution_boundary
+resource_plan --> execution_launcher
+execution_launcher --> execution_boundary
+execution_launcher ..> resource_plan : typing
+@enduml
+----
+
+Reading: `[M]` `execution_boundary` imports no package module (document 01,
+leaves); `execution_launcher` imports it and `model`; both adapters import the
+launcher, the boundary (for `EXTERNAL_SCRATCH_DESTINATION` only,
+`claude_adapter.py:42`, `codex_adapter.py:29`) and `resource_plan`. No adapter
+imports the other, and neither the launcher nor the boundary imports an adapter.
+`[V]` Three modules use the boundary directly besides the launcher: `operator`
+(probe and provider-executable targets, `operator.py:2280`, `:2338`), `vertical`
+(only `BoundaryConfigurationError`, `vertical.py:33`) and, outside this diagram,
+`git_read` (document 06).
+
+[[relation-kinds]]
+=== Static dependencies, runtime calls and data flows
+
+[cols="1,4,2",options="header"]
+|===
+|Kind |Instance |Evidence
+
+|Static dependency
+|The diagram above. `[V]` The adapters' edges to the sidecar modules
+(`git_read_server`, `retrieval_server`, `mcp_bridge`, `mcp_sidecar_common`) carry
+endpoint *value types* only; no adapter calls into a sidecar's code
+(`claude_adapter.py:43-46`, `:489-539`; `codex_adapter.py:30-33`, `:603-640`).
+|`[M]` `subgraph.py`; `[V]` as cited
+
+|Runtime call, in process
+|Engine to port: `run_serial_hops` builds the decorated port and passes it to
+`slice4.run_real_one_hop` (`operator.py:4417-4438`), which passes it to
+`vertical.run_one_hop` (`slice4.py:1068-1092`), which calls `execute` once
+(`vertical.py:499-506`). Adapter to launcher: `prepare`, `finish`, `discard`
+(`claude_adapter.py:575-607`, `:808`, `:856`; `codex_adapter.py:741`, `:778`).
+Launcher to boundary: `validate`, `stage`, `build_argv`, `carry_back`
+(`execution_launcher.py:953-1046`).
+|`[V]` as cited
+
+|Runtime call, across a process boundary
+|Adapter to provider CLI: `subprocess.Popen` in each adapter, with the argv the
+launcher returned -- the provider CLI itself, or `bwrap` wrapping it
+(`claude_adapter.py:809-815`, `codex_adapter.py:742-746`). The pre-dispatch
+authentication probe of Claude is a second process through the same plan
+(`claude_adapter.py:561-607`). The boundary preflight probe starts `/bin/true` in the
+generated system view (`operator.py:2272-2290`).
+|`[V]` as cited
+
+|Data flow through files
+|Into the per-invocation provider channel `<run root>/provider-channel/<invocation>`:
+the schema file, the Claude settings and MCP configuration, the Codex result file
+(`claude_adapter.py:730-731`, `:760-779`; `codex_adapter.py:711-721`). Under
+`bubblewrap` writable *file* grants travel through a Coordinator-owned staging
+directory and are carried back after exit (`execution_launcher.py:1013-1038`).
+|`[V]` as cited
+
+|Data flow through the bwrap status pipe
+|`bwrap --json-status-fd` writes status documents to a pipe the Coordinator opened;
+an `exit-code` document proves the provider ran (`execution_launcher.py:862-950`).
+|`[V]` as cited
+
+|Data flow through the repository
+|Whatever the agent changes in its grant is observed afterwards by Git, never
+reported through the port (document 06).
+|`[V]` `vertical.py:577-668`
+|===
+
+[[components]]
+== The components, in the contract schema
+
+The eleven headings of
+link:02-semantic-core-and-program-interpreter.adoc#components[document 02]. "Permitted
+directions" states what the code does and which guard, if any, holds it.
+
+[[c-port]]
+=== `adapter.py` -- the execution port and result acceptance
+
+Responsibility and delimitation:: `[V]` "Provider-neutral execution port and
+deterministic local test adapters" (`adapter.py:1`): the request and outcome records
+(`:37-90`), the Protocol (`:96-97`), the error classes (`:21-34`), the contract label
+`routing-result-envelope/v1` (`:93`), two fixture adapters (`:100-125`) and
+`validated_result` (`:128-162`). Result acceptance is described in
+link:02-semantic-core-and-program-interpreter.adoc#result-acceptance[document 02] and
+not repeated.
+Inputs and input contract:: `[V]` `AgentExecutionRequest(invocation, prompt,
+repository, result_contract, timeout_seconds, contract_version=1,
+result_contract_kind=GENERIC_ROUTING_RESULT, permitted_routes=(),
+finding_authority=None)` (`:44-69`). The comments state two value conventions the
+types cannot: an empty `permitted_routes` must make a strict-schema adapter fail
+closed (`:59-62`), and `finding_authority=None` means "no authority stated,
+unnarrowed surface" while `()` means "no disposition" (`:64-68`).
+Essential processing:: None in the Protocol; the fixture adapters return a fixed
+text or run an argv (`:105-125`).
+Outputs and error states:: `[V]` `AgentExecutionOutcome(candidate_result,
+returncode, timed_out, stdout, stderr, diagnostics, usage)` -- "transport facts,
+before provider-neutral semantic acceptance"; the candidate is deliberately not a
+result value (`:72-90`). Three error classes carry the port protocol:
+`ExecutionNotStartedError` ("proves the execution port was not entered", `:33-34`),
+`ExecutionResultValidationError` (a rejection paired with the completed outcome,
+`:25-30`) and `ResultValidationError` (`:21-22`).
+Public interface:: `[M]` 1 function, 9 classes, 1 constant (`names.py public`).
+Dependencies and permitted directions:: `[M]` `model`, `serialization`
+(`:11-18`); 8 importers (document 01). `[G]` No guard pins either set.
+Side effects:: `[V]` None in the records and in `validated_result`;
+`SubprocessAdapter` runs a process (`:116-117`).
+Trust and authority boundaries:: `[V]` The candidate result is untrusted text until
+`validated_result` has checked shape, version and correlation (`:132-162`). The
+request carries authority facts *to* the adapter (routes, Finding authority) only as
+a narrowing for its schema projection; the reducer re-derives both
+(link:02-semantic-core-and-program-interpreter.adoc#prompt[document 02]).
+Realization in the repository:: One file of 162 lines.
+Existing tests and guards:: `[M]` 40 test files import it (`testimports.py`).
+`[V]` Correlation is never repaired
+(`tests/unit/test_claude_adapter_conformance.py:241-253`, through the Claude adapter
+and `validated_result`).
+Protection gaps:: `[V]` The Protocol is not checked at run time (it is not
+`runtime_checkable`, `:96`) and `[M]` no type checker runs in any gate (<<summary>>);
+a missing or misnamed `execute` on a port object surfaces only as an
+`AttributeError` at dispatch. `[V]` The two value conventions of the request
+(`:59-68`) are comments; each adapter re-implements the empty-routes refusal
+(<<c-claude>>, <<c-codex>>). `[V]` `FakeAdapter` and `SubprocessAdapter` ship in the
+product package although `[M]` only `tests/unit/test_slice3_vertical.py` uses them
+(Grep of `src/` and `tests/` for both names) (<<latent>>).
+
+[[c-claude]]
+=== `claude_adapter.py` -- the Claude Code adapter
+
+Responsibility and delimitation:: `[V]` "Claude Code CLI transport with a restricted
+noninteractive profile" (`:1`); `ClaudeCliAdapter` is the "concrete Claude Code
+implementation of the unchanged execution port" (`:358-360`). It builds the argv,
+the generated settings, the MCP configuration and the composed environment, runs the
+optional pre-dispatch authentication probe, starts the CLI, enforces the timeout,
+extracts the structured output, parses usage and classifies a failure. It owns
+neither the schema (`structured_result_schema`, `:732-736`) nor the boundary
+(`:371-374`: "this adapter does not and cannot choose the boundary").
+Inputs and input contract:: `[V]` Constructor fields (`:366-430`): result directory
+(the provider channel), model, reasoning effort, executable, extra environment names
+(read from `WFC_CLAUDE_EXTRA_ENV_NAMES` at construction, `:122-127`), `boundary`,
+`development`, `access`, `max_budget_usd`, `api_key_file`, `check_authentication`,
+`authentication_observer`, `git_read`, `retrieval`, `mcp_services`. `+__post_init__+`
+validates them (`:432-457`). Per call: the request (<<c-port>>).
+Essential processing:: `[V]` `execute` (`:682-896`): refuse an unsupported contract
+label, kind, version, a non-positive timeout or empty permitted routes (`:683-694`);
+for `api_key`, require the key file and, under `bubblewrap`, that it is the grant's
+only readable host path (`:695-706`); create its own work area only when the grant
+carries none (`:707-719`, `:726-728`); write the schema and settings, and with any
+sidecar endpoint the MCP configuration (`:730-780`); compose the environment
+(`:784-789`); run the authentication probe through the same launch plan
+(`:790-796`, `:561-607`); `prepare` and `Popen` (`:797-815`); wait with SIGTERM, then
+SIGKILL to the process group on timeout (`:823-833`); refuse "boundary failed before
+the provider started" when the started signal shows no `exit-code` document
+(`:834-841`); in `finally`, redact the retained settings of an `api_key` launch,
+`finish` the launch (carry back staged files), remove the short `TMPDIR` symlink and
+release its own work area (`:842-867`); then extract the candidate only from a
+successful wrapper (`:665-680`, `:870`), parse usage, classify the failure and build
+diagnostics (`:871-892`).
+Outputs and error states:: `[V]` An `AgentExecutionOutcome` with stdout and stderr
+cut to their last 16,384 characters (`:188-189`, `:893-896`). `ClaudeCliError`
+(an `ExecutionNotStartedError`, `:92-93`) for every refusal before or at launch,
+also after a launch whose boundary failed before the provider (`:841`);
+`ClaudeAuthenticationRefused` (`:96-98`, `:795-796`).
+Public interface:: `[M]` 1 function, 3 classes, 3 constants.
+Dependencies and permitted directions:: `[M]` 13 package imports (document 01);
+imported by `operator` and `slice4`. `[V]` `test_mcp_bridge_imports_are_bounded...`
+admits it as one of three importers of `mcp_bridge`
+(`tests/architecture/test_package_boundaries.py:298-302`, `:341`); nothing pins its
+own import set.
+Side effects:: `[V]` Files in the provider channel (`:730-731`, `:768-769`, `:779`,
+`:852`); a symlink under `/tmp` (`:137`, `:729`); possibly its own work area; two
+processes (probe and CLI).
+Trust and authority boundaries:: `[V]` The tool set and permissions are fixed in
+code: `--tools Read,Glob,Grep,Edit,Write,Bash,WebFetch,WebSearch` (`:101`, `:484`),
+settings allowing `Edit`, `Write`, `WebFetch(domain:*)`, `WebSearch`,
+`Bash(curl:*)` with the provider sandbox enabled, `~/` read-denied, writes only to the
+scratch (`:623-644`). The code's own comment says the `WebFetch(domain:*)` entry is
+merged into the Bash proxy allowlist and "requests broad networking, including
+potential intranet access, not public-only containment" (`:633-636`).
+`--safe-mode` is dropped whenever a sidecar endpoint is held (`:472-480`), with two
+`CLAUDE_CODE_DISABLE_*` variables added instead (`:405-411`, `:788`). Provider output
+reaches the record only as parsed enums or bounded tails; for `api_key` the key
+path is redacted from both tails (`:885-888`).
+Realization in the repository:: One file of 905 lines; the class takes 547
+(`:359-905`).
+Existing tests and guards:: `[M]` 25 test files import it. `[V]` The argv's tool
+list, the permission mode and the complete generated settings are pinned for four
+transport outcomes (`tests/unit/test_claude_adapter_conformance.py:256-313`); an
+unroutable request never launches (`:325-332`). `[V]` The launch argv, settings and
+environment in both modes are pinned by the golden baseline
+(`tests/unit/test_launch_golden_baseline.py:1-70`, docstring; `[H]` the individual
+assertions were not read).
+Protection gaps:: `[V]` The boundary-failure classification relies on the started
+signal only under `bubblewrap`; under `direct` every non-zero exit is a transport
+outcome (`:834`). `[H]` Whether the provider sandbox's broad network reach
+(`:633-636`) is intended for every phase is a product question the code records but
+does not decide; no test asserts a network restriction.
+
+[[c-codex]]
+=== `codex_adapter.py` -- the Codex adapter
+
+Responsibility and delimitation:: `[V]` "Codex CLI transport adapter and its OpenAI
+strict-schema projection" (`:1-5`). In production it builds the argv, writes the
+schema and an empty result file, composes the environment, provisions its own work
+and provider-state areas when the grant carries none, runs `codex exec` with the
+prompt on standard input and reads the result file back (`:666-796`). It holds the
+native-sandbox table (`:152-163`), the provider-state declaration (`:137-141`), the
+strict-subset checker (`:178-215`) and a second schema projection
+(`:287-486`) that production does not call (<<latent>>).
+Inputs and input contract:: `[V]` Constructor fields (`:532-562`): result
+directory, model, reasoning effort, executable, `boundary`, `development`,
+`git_read`, `retrieval`, `mcp_services`; validated in `+__post_init__+`
+(`:564-585`). No access mode: `api_key` is refused for any adapter but `claude_cli`
+(`api_access.py:89-91`).
+Essential processing:: `[V]` Refusals as the Claude adapter's (`:667-680`); the
+native sandbox follows the grant's mode -- `workspace-write` under `direct`,
+`danger-full-access` under `bubblewrap`, any other mode refused
+(`:152-163`, `:593-596`); the schema is the shared projection
+(`structured_result_envelope_openai_schema` delegates to
+`structured_result_envelope_schema`, `:489-501`, `:713-720`); the MCP registration is
+one `-c mcp_servers.<server>.*` block per endpoint (`:615-640`); timeout handling and
+the started-signal check as for Claude (`:752-770`); `finish` and area release in
+`finally` (`:771-786`); the candidate is the result file's text or `None`
+(`:787`).
+Outputs and error states:: `[V]` An `AgentExecutionOutcome` (`:793-796`);
+`CodexCliError` (an `ExecutionNotStartedError`, `:96-97`) for every local refusal,
+`OSError` and `ValueError` included (`:747-748`).
+Public interface:: `[M]` 5 functions, 3 classes, 3 constants; three of the five
+functions are the test-only projection and checker (<<latent>>).
+Dependencies and permitted directions:: `[M]` 12 package imports, among them
+`serialization` for the key-set constants the test-only projection uses
+(`:52-63`); imported by `operator`, `slice4`, `codex_adapter_smoke`.
+Side effects:: `[V]` Channel files (`:711-721`); its own areas outside the dispatch
+frame (`:691-709`); one process.
+Trust and authority boundaries:: `[V]` `--ask-for-approval never` and
+`danger-full-access` under `bubblewrap` (`:595-596`): WFC's view is the only
+enforcing boundary there (comment `:143-151`). The provider channel is writable for
+Codex (`operator.py:4150`), since the CLI writes its result file into it. Codex reads
+its credential through `HOME` under `direct` and as the placed `auth.json` inside the
+provider-state area under `bubblewrap` (`:112-141`).
+Realization in the repository:: One file of 796 lines; 200 of them are the
+test-only projection (`:287-486`).
+Existing tests and guards:: `[M]` 24 test files import it. `[V]` An unroutable
+request writes no schema and starts nothing
+(`tests/unit/test_codex_adapter_conformance.py:574-586`); the shared projection
+refuses an empty route set (`:564-571`). `[V]` The native-sandbox values occur in no
+other source file (`tests/unit/test_codex_native_sandbox.py:166-174`) and an
+unrecognised mode starts nothing (`:156-163`).
+Protection gaps:: `[V]` `assert_openai_strict_schema` is called by no production
+path (Grep of `src/` for its name: definition only); the strict-subset conformance of
+the projected schema is a test property. `[V]` The test-only projection lacks the
+`finding_authority` parameter (`:294-296`), so it cannot be a drop-in for the
+production one; the digests of both are pinned side by side
+(`tests/unit/test_commit_intent_schema_description.py:48-57`, `:85-96`), which keeps
+the copy alive without exercising it in production.
+
+[[c-smoke]]
+=== `codex_adapter_smoke.py` -- the one-shot Codex smoke runner
+
+Responsibility and delimitation:: `[V]` "One-shot Level-3 preparation runner for the
+Codex adapter boundary", "intentionally below the coordinator": a disposable Git
+workspace, one adapter invocation, validation of the returned envelope; it does not
+exercise Run, Hop, Git workflow, authority or reduction (`:1-8`).
+Inputs and input contract:: `[V]` A new smoke root (an existing one is refused as
+"the one-shot execution guard", `:103-107`), executable, timeout, model (default
+`gpt-5.6-terra`) and reasoning (default `medium`) (`:94-101`, `:213-227`).
+Essential processing:: `[V]` `git init` in a fresh workspace (`:79-91`); a
+`CodexCliAdapter` with *no* boundary, so `direct` (`:139-144`); one request with
+`permitted_routes=("done",)`, default contract version 1, the generic result, no
+Finding authority (`:145-154`); `validated_result` (`:180-191`).
+Outputs and error states:: `[V]` `smoke-summary.json` and an exit code: 0 only for a
+clean transport and a validated envelope, 1 otherwise, 2 for an existing root
+(`:193-210`).
+Public interface:: `run_smoke`, `main`, `DEFAULT_TIMEOUT_SECONDS`.
+Dependencies and permitted directions:: `[M]` `adapter`, `codex_adapter`,
+`persistence`; no importer (document 01).
+Side effects:: A new directory tree, one Git repository, one provider process.
+Trust and authority boundaries:: `[V]` Unconfined by WFC (`direct`), unnarrowed
+Finding surface (`finding_authority` left `None`), no admission, no profile.
+Realization in the repository:: One file of 231 lines.
+Existing tests and guards:: `[M]` 1 test file imports it
+(`tests/unit/test_codex_adapter_smoke.py`; `[H]` its ten tests, listed by name in
+link:04-persistence-evidence-and-recovery.adoc#latent[document 04], were not read).
+`[V]` Its `--help` seam is guarded (`tests/architecture/test_package_boundaries.py:27`,
+link:01-method-and-static-survey.adoc#guard-package-boundaries[document 01]).
+Protection gaps:: `[V]` A fixed default model name in code (`:99`, `:218`), as in
+the proof harness (document 04). See <<latent>>.
+
+[[c-api-access]]
+=== `api_access.py` -- per-phase provider access for Claude
+
+Responsibility and delimitation:: `[V]` The deterministic decisions about the
+`access` field and its cap, key-file admission "by its metadata alone", the expected
+authentication method of the probe, the `api_key` settings entries, and key-shape
+redaction; "nothing here starts a process, and nothing here ever opens the key file"
+(`:1-10`).
+Inputs and input contract:: `[V]` Binding fields (`:73-95`); the launch environment
+and protected locations (`:105-107`); the probe's stdout, exit code and timeout
+(`:292-294`).
+Essential processing:: `[V]` `check_access_selection`: `api_key` only for
+`claude_cli` and only with a cap (`:81-95`); `admit_api_key_file`: absolute,
+normalized, canonical, regular, owned by the effective user, no group or other
+bits, readable by the owner, disjoint from every protected location and
+development resource (`:118-156`); `evaluate_authentication`: the two-field rule
+(`:292-318`); `api_key_settings`: the helper `cat -- <path>` and the path in two
+deny lists (`:161-181`).
+Outputs and error states:: `[V]` `ApiAccessError` (`:43-44`); `AuthenticationCheck`
+with enum values only (`:235-283`).
+Public interface:: `[M]` 12 functions, 2 classes, 14 constants.
+Dependencies and permitted directions:: `[M]` `provider_limits` only; 8 importers:
+`claude_adapter`, `operator`, `serialization` and five Front Door modules, among them
+`frontdoor.audit` (document 01).
+Side effects:: `[V]` `os.lstat` and `os.path.realpath` of the key path
+(`:127-128`); nothing else.
+Trust and authority boundaries:: `[V]` The key never enters WFC: the file is never
+opened (`:115-116`); provider output enters a record only as one of a closed set of
+enum values, anything else becomes `unrecognized` (`:217-223`, `:286-289`).
+`[V]` Where the effective method is *checked* is the adapter's probe
+(`claude_adapter.py:790-796`); the dispatch frame turns it on for every Claude Hop
+(`operator.py:4203-4213`).
+Realization in the repository:: One file of 372 lines.
+Existing tests and guards:: `[M]` 4 test files import it. `[H]`
+`tests/unit/test_api_access.py` by name; `[V]` its characterization of the
+billing-stop sentences calls `billing_stop_diagnostic`
+(`tests/unit/test_api_access.py:1469-1470`).
+Protection gaps:: `[V]` Several of its rules are stated as assumptions that "need
+live qualification (L2)" -- that the CLI enforces `sandbox.credentials.files`
+(`:172-174`); see also `claude_adapter.py:463-464`, `:544-546`, `:568-570`,
+`:775-777`. `[V]` `billing_stop_diagnostic` has no caller in `src/` (<<latent>>).
+
+[[c-provider-limits]]
+=== `provider_limits.py` -- classification of a failed provider invocation
+
+Responsibility and delimitation:: `[V]` "Provider-neutral classification of a failed
+provider invocation": a pure function returns one class of a closed vocabulary, the
+rule and an HTTP status; "diagnostics only"; "nothing in the core reads it"
+(`:1-8`).
+Inputs and input contract:: `[V]` The Claude wrapper object, timeout, exit code,
+cap (`claude_adapter.py:878-881`).
+Essential processing:: `[V]` Text and status rules for Claude
+(`classify_claude_wrapper`, `:120-170`, by outline) and two sentence builders
+(`limit_sentence` `:199-205`, `api_billing_sentence` `:265-284`).
+Outputs and error states:: `[V]` `Classification` (`:78-85`); no exception class.
+Public interface:: `[M]` 3 functions, 3 classes, 3 constants.
+Dependencies and permitted directions:: `[M]` `model` (for `CoordinatorValue`);
+imported by `api_access` and `claude_adapter` only.
+Side effects:: `[V]` None ("Nothing here performs I/O", `:17-18`).
+Trust and authority boundaries:: `[V]` Provider output is never returned, logged or
+recorded (`:10-13`); the class changes no charge, admission, route, recovery or
+Finding authority (`:6-8`). `[M]` A Grep of `src/` for `classify_claude_wrapper`,
+`limit_sentence` and `api_billing_sentence` finds call sites in `claude_adapter.py`
+and `api_access.py` only, so no core module reads a classification.
+Realization in the repository:: One file of 284 lines.
+Existing tests and guards:: `[M]` 1 test file imports it
+(`tests/unit/test_provider_limits.py`, `[H]` by name).
+Protection gaps:: `[V]` Despite "provider-neutral" in the docstring, the only rules
+are Claude's; the Codex adapter does not classify (`codex_adapter.py:787-796`).
+Every text rule is version-sensitive and most are hypotheses, as the module says
+(`:52-66`).
+
+[[c-launcher]]
+=== `execution_launcher.py` -- the launcher
+
+Responsibility and delimitation:: `[V]` "Provider-neutral launcher seam between a
+CLI adapter and the boundary": one pure transformation `prepare`, dispatching on
+`plan.grant.mode` alone, two implementations, and the Coordinator-side derivation of
+the grant; "nothing here owns process handling" (`:1-18`). The same module also
+holds the writable-scope classification, the context-view computation, the
+artifact-directory preparation, the per-invocation work areas and the
+development-resource checks (`:20-59`). `[M]` By the outline, its contiguous blocks
+are (labels this document's; start lines chosen at the first line after the
+previous block's last definition):
++
+[cols="1,1,4",options="header"]
+|===
+|Lines |Size |Responsibility
+|1-87 |87 |Docstring, imports, mode constants
+|88-216 |129 |`BoundaryGrant`, `LaunchPlan`, `PreparedLaunch`, `direct_grant`
+|217-490 |274 |Automatic provider-executable paths; scope normalization and classification; view path facts
+|491-544 |54 |Context view (`effective_context_view`, `apply_context_view`)
+|545-724 |180 |Artifact-directory planning and preparation
+|725-841 |117 |`derive_boundary_grant`, `writable_repository_grant_roots`
+|842-1046 |205 |`prepare`, the started signal, `validate_grant`, `prepare_bubblewrap`, `finish`, `discard`
+|1047-1547 |501 |Work areas: create, measure, release, sweep, placement refusal
+|1548-1616 |69 |Development-resource locations and checks
+|===
+Inputs and input contract:: `[V]` For `prepare`: a `LaunchPlan(grant, argv, cwd,
+environment, status_fd, resources)` (`:170-194`); for `derive_boundary_grant`: mode,
+repository, authorized scope, artifact paths, channel, channel writability,
+authentication path, explicit and automatic provider executables, scratch, `/tmp`
+size, development resources and the effective context view (`:727-742`).
+Essential processing:: `[V]` `prepare` returns the plan unchanged for `direct`
+("reads nothing from the grant", `:855-858`), validates, optionally stages and builds
+the `bwrap` argv for `bubblewrap` (`:1002-1025`), and refuses any other mode
+(`:844-852`). `prepare_bubblewrap` requires a started-signal descriptor (`:1005-1009`).
+`derive_boundary_grant` classifies the writable scope against the checkout, applies
+the context view, turns absent non-artifact entries into creation grants and carries
+the view-only fields under `bubblewrap` only (`:777-815`); a restricted view under
+`direct` is refused (`:779-781`). `provider_started` reads the status pipe for an
+`exit-code` document (`:916-950`).
+Outputs and error states:: `[V]` `BoundaryGrant`, `PreparedLaunch`, staging notes
+from `finish` (`:1028-1038`); `BoundaryConfigurationError` (from the boundary);
+`WorkAreaError` (an `OSError`, `:1081-1082`) and `WorkAreaCleanupError` (`:1085-1092`).
+Public interface:: `[M]` 32 functions, 15 classes, 18 constants.
+Dependencies and permitted directions:: `[M]` `execution_boundary`, `model`, and
+`resource_plan` for typing only (`:78-81`); 8 importers (document 01). `[V]` It uses
+one private name of the boundary, `execution_boundary._creatable_anchor`
+(`:629`; `private.py`).
+Side effects:: `[V]` The staging directory of `prepare_bubblewrap`
+(`:1017-1025`); the artifact parent directories; the work areas and their lock files
+(`:1049-1054`, `fcntl` import `:63`).
+Trust and authority boundaries:: `[V]` "An unrecognised mode is a refusal, never a
+silent direct launch" (`:15-18`, `:844-852`). The grant is "Coordinator-computed per
+invocation; the security content of this slice" (`:88-90`); `writable_host_paths`
+must stay empty (`:92-95`, `:966-970`). The started signal is written by `bwrap`
+itself, never reachable inside the view (`:862-892`).
+Realization in the repository:: One file of 1,616 lines; the work-area lifecycle is
+the largest block (501 lines).
+Existing tests and guards:: `[M]` 29 test files import it. `[V]` `direct` is
+byte-identical to the plan and reads nothing from the grant; an unrecognised mode is
+refused by `prepare` and by `derive_boundary_grant`
+(`tests/unit/test_execution_launcher.py:17-42`, `:67-69`). `[H]` The forty further
+tests of that file (names `:72-604`) were not read.
+Protection gaps:: `[V]` The docstring of `derive_boundary_grant` calls it "the one
+function both construction sites (`operator.py`'s per-Hop dispatch frame and
+`slice4.run_real_one_hop`'s default construction) share" (`:743-745`); `slice4`'s
+default construction passes its `boundary` argument straight to a
+`CodexCliAdapter` and calls no derivation (`slice4.py:970-976`), and `[M]` the only
+call site of `derive_boundary_grant` in `src/` is `operator.py:4144` (Grep). `[V]`
+"Provider-neutral" is qualified by an adapter-kind table for work-area names
+(`:1066`). `[V]` The started-signal semantics differ from the Git read core's,
+which accepts a `child-pid` document as proof that its `bwrap` started
+(`git_read.py:388`); see document 06.
+
+[[c-boundary]]
+=== `execution_boundary.py` -- the Linux filesystem boundary
+
+Responsibility and delimitation:: `[V]` "Opt-in Linux filesystem boundary; callers
+supply already-authorized grants. This is not an authority resolver or a replacement
+for post-hop scope checks" (`:1-5`); writable file grants through a staged view,
+creation grants, provider-state area, restricted view and development resources
+(`:7-56`). "This module knows no provider" (`:32`); it does name the two providers'
+configuration directories as never exposable (`:139-144`).
+Inputs and input contract:: `[V]` `validate(repository, mounts, *, ...)` with the
+fourteen keyword categories of the grant (`:583-601`); "sources must remain stable
+between validation and execution" (`:4-5`).
+Essential processing:: `[V]` `validate` checks the `bwrap` binary, the repository
+(real `.git`, no overlap with system mounts), every mount's path identity inside the
+repository, writable aliases, creation grants, and every outside source against the
+repository, system roots and other sources (`:602-702`, remainder by outline);
+`build_argv` revalidates and emits `--die-with-parent`, the status descriptor, the
+generated system view, a read-only repository, staged or filtered directories, a
+masked `.git`, the private `/tmp`, channel, credentials, resources, provider
+executables, scratch at `/tmp/s`, provider state, `--remount-ro /` and
+`--chdir <repository>` (`:1669-1794`).
+Outputs and error states:: `[V]` `ValidatedBoundary`, an argv list, staging notes;
+`BoundaryConfigurationError` (`:77-78`) on every refusal.
+Public interface:: `[M]` 15 functions, 8 classes, 9 constants; among the functions
+`run` (`:1797-1823`), which builds and runs a `bwrap` launch itself (<<latent>>).
+Dependencies and permitted directions:: `[M]` No package import; 9 importers.
+`[G]` No guard pins its empty import set.
+Side effects:: `[V]` Staging copies and carry-back into the repository;
+`probe_system_view` and `run` start processes (`:1665-1666`, `:1797-1823`).
+Trust and authority boundaries:: `[V]` The view does not unshare the network
+(`:1626-1640`, `:1681-1686`: no `--unshare-net`), so network reach is the host's;
+`.git` is masked in every view (`:1735-1740`), so a confined agent has no Git.
+Realization in the repository:: One file of 1,823 lines; `validate` 386 of them.
+Existing tests and guards:: `[M]` 22 test files import it. `[V]` The integration
+tests exercise it through its own `run`
+(`tests/integration/test_execution_boundary_bwrap.py:57`, `:73`, `:100` and further
+call sites). The production path (`execution_launcher.prepare` plus the adapter's
+`Popen`) is what the golden baseline captures, without running `bwrap`
+(`tests/unit/test_launch_golden_baseline.py:3-10`, `:30-33`); `[H]` its individual
+assertions were not read.
+Protection gaps:: `[V]` Two launch paths exist for the same view: production builds
+the argv through the launcher and starts it in the adapter; the boundary's tests run
+it through `run`, which carries staged files back but discards the staging notes
+(`:1806-1807`). `[H]` A divergence between the two would be caught only by tests that
+take the production path (golden baseline, dispatch integration tests).
+
+[[c-resource-plan]]
+=== `resource_plan.py` -- resource vocabulary, environment composition, development plan
+
+Responsibility and delimitation:: `[V]` The resource vocabulary and its pure
+resolver; since later slices also the one environment composition both adapters
+launch with, the reserved environment-name table, the provider-state declaration and
+the consumer's development declaration with its resolution (`:1-76`).
+Inputs and input contract:: `[V]` Values only: grant, adapter kind, environment plan,
+work areas, declarations (`:422-431`); `compose_environment` receives the launch
+environment it is handed (`:35-43`, `:914-1041` by outline).
+Essential processing:: `[V]` `resolve_resource_plan` describes a launch and refuses
+inadmissible inputs by name (`:469-610`); `work_area_required` and
+`provider_state_required` are adapter-by-mode predicates (`:318-331`, `:411-419`).
+Outputs and error states:: `[V]` `ResourcePlan`, `ComposedEnvironment`,
+`DevelopmentPlan`; `ResourcePlanError` (`:95-96`) and further named errors.
+Public interface:: `[M]` 19 functions, 21 classes, 21 constants.
+Dependencies and permitted directions:: `[M]` `execution_boundary`,
+`execution_launcher` (`:86-92`); 9 importers, `serialization` among them, which is
+why every core module loads the boundary on import
+(link:01-method-and-static-survey.adoc#graph-core-closure[document 01]).
+Side effects:: `[V]` None claimed ("pure", `:17-19`); `[H]` not checked function by
+function.
+Trust and authority boundaries:: `[V]` Adapter code is the only declaring authority
+for provider state (I-1, `:360-368`, `:392-408`); the plan holds environment names,
+never values (`:28-33`).
+Realization in the repository:: One file of 1,584 lines.
+Existing tests and guards:: `[M]` 18 test files import it. `[V]` The direct-import
+effect test and its over-claiming name are recorded in
+link:01-method-and-static-survey.adoc#guards-elsewhere[document 01].
+Protection gaps:: `[V]` Provider-specific vocabulary lives here: the adapter kinds
+(`:100-102`) and two Claude launch profiles (`CLAUDE_GIT_READ_PROFILE`,
+`CLAUDE_LAUNCH_PROFILE`, `:730-745`). `[V]` The resolver that names the module has
+no production caller (<<latent>>).
+
+[[c-srs-seam]]
+=== `structured_result_schema.py` at its seam with the adapters
+
+Internals in
+link:02-semantic-core-and-program-interpreter.adoc#structured-result-schema[document
+02]. At the seam: `[V]` both adapters call `structured_result_envelope_schema` with the
+request's invocation, version, kind, permitted routes and Finding authority
+(`claude_adapter.py:732-736`; `codex_adapter.py:713-720` through `:489-501`). The
+Claude adapter passes the schema twice, as a file and, serialized, on the command
+line (`claude_adapter.py:760`, `:799-802`); Codex as a file (`codex_adapter.py:587-601`).
+So one projection serves both providers; the adapter-specific part is only the
+transport of the schema. `[V]` The projection is a narrowing, not an authority: an
+empty route set refuses (`structured_result_schema.py:124-127`), `None` as authority
+keeps the unnarrowed surface (`:90-91`, `:267-269`). The production caller always
+passes a tuple, never `None` (`vertical.py:505`); the `None` branch is reached by
+callers that state no authority, for example the smoke runner (<<c-smoke>>).
+
+[[c-dispatch-frame]]
+=== Adjacent: the dispatch frame in `operator.py`
+
+Not a module of its own, but the place where the port is composed for each Hop.
+
+Responsibility and delimitation:: `[V]` Per Hop, inside `run_serial_hops`: select
+the binding for the phase (`:4058`), refuse credential selectors (`:4066-4070`),
+resolve the executable once (`:4090`), resolve development resources (`:4096-4107`),
+admit an API key file (`:4111-4115`), compute the context view (`:4122-4142`), derive
+the grant (`:4144-4166`), create the provider channel (`:4167-4173`), preflight and
+validate the boundary (`:4174-4193`), construct the adapter (`:4199-4202`,
+`_execution_adapter` `:2127-2146`), set the Claude authentication observer
+(`:4203-4213`), attach sidecar endpoints (`:4214-4227`, `:4271-4280`), and wrap the
+port in the work-area and sidecar scopes (`:4281-4324`).
+Inputs and input contract:: `[V]` The Run, the pinned profile, the resolved
+`RunExecutionConfiguration`, the executable, the evidence commands, operator
+environment variables (`WFC_BOUNDARY_AUTHENTICATION_PATH`,
+`WFC_BOUNDARY_PROVIDER_EXECUTABLE_PATHS`, `WFC_CLAUDE_EXTRA_ENV_NAMES`,
+`WFC_ANTHROPIC_API_KEY_FILE`, `WFC_WORK_AREA_MAX_*`; `:2201-2238`, `:191-194`), and an
+optional injected `adapter`.
+Essential processing:: `[V]` `_execution_adapter` is a closed choice of two classes
+"without a registry or fallback" (`:2131`, `:2135-2146`). `_preflight_boundary`
+returns at once for `direct` and otherwise probes the system view, checks `.git`, the
+channel, the scratch, the credential and the reachability of the executable
+(`:2293-2364`). `_WorkAreaScope.execute` creates the areas, replaces the wrapped
+adapter's `boundary` with one that names them, calls it, and releases and records
+the areas on every path (`:479-520`).
+Outputs and error states:: `[V]` The decorated port; `OperatorPreflightError` for
+the frame's own refusals before the provider (`:179-180`; for example `:4060-4062`,
+`:4136-4142`, `:4162-4166`, `:4191-4193`); `WorkAreaSetupError` (an
+`ExecutionNotStartedError`, `:183-185`); a cleanup failure after the call becomes an
+`ExecutionResultValidationError` "stopped before trusted evidence" (`:506-511`).
+Public interface:: Private names, plus `check_development_composition` and
+`check_claude_credential_selectors`, which the Front Door imports
+(`frontdoor/lifecycle.py:123`).
+Dependencies and permitted directions:: `[M]` Part of the 26 package imports of
+`operator` (document 01).
+Side effects:: The channel directory, the records `work-areas.json`,
+`development-resources.json`, `provider-access.json`, `context-view.json`
+(`:195-205`), the probe process.
+Trust and authority boundaries:: `[V]` Production never injects an adapter:
+`main` calls `run_serial_hops` without one (`:5534-5547`); with an injected adapter
+the binding is recorded as `local`/`direct` and a declared context view is refused
+(`:4326-4341`). `[V]` A resumed Hop must keep the Run's boundary mode
+(`:3759-3764`).
+Realization in the repository:: Within the 5,608 lines of `operator.py`; the
+composition itself is `:3990-4341`.
+Existing tests and guards:: `[V]` With Git read active, exactly the declared
+phase's invocation is wrapped, with the work-area scope directly inside and the
+endpoint on the concrete adapter
+(`tests/unit/test_git_read_dispatch_frame.py:172-191`); without an active phase no
+scope is built (`:194-206`); a pending-Hop completion builds none (`:209-223`).
+`[V]` No launch command, environment variable, execution flag, binding, request or
+envelope phase binding selects the mode
+(`tests/unit/test_boundary_is_config_only.py:106-174` read; the further tests by
+name).
+Protection gaps:: `[V]` The composition order of the five layers is fixed only by
+statement order and comments (`:4281-4324`); `[H]` no test located pins the order
+when the bridge scope and both sidecar scopes are present at once
+(`test_git_read_dispatch_frame.py` covers Git read alone). `[V]` The frame relies on
+the concrete adapters' field names (`replace(..., api_key_file=..., git_read=...,
+retrieval=..., mcp_services=...)`, `:4207-4227`, `:4276-4280`) and the work-area
+scope on the `boundary` field (`:415`, `:464`, `:495-496`); the Protocol states none
+of these.
+
+[[layering]]
+== Layer sequence or orthogonal mechanisms?
+
+[[layering-answer]]
+=== The answer from the code
+
+`[V]` Neither a layer sequence nor freely orthogonal: *two independently selected
+axes, composed per invocation by the dispatch frame, with the adapter driving the
+launcher.*
+
+* *Selection is independent.* The adapter kind comes from the pinned binding of the
+  phase (`operator.py:4058`, `:2135-2145`); the mode from the pinned envelope
+  (`execution_configuration.boundary`, `:4145`), which on the Front Door path comes
+  from the Consumer Config alone (`frontdoor/config.py:409-412`, `:651-652`;
+  `tests/unit/test_boundary_is_config_only.py:1-29`). Nothing derives one from the
+  other.
+* *Composition is in the dispatch frame.* The frame derives the grant for the mode
+  and gives it to the adapter as a field (`operator.py:4144-4161`, `:4199-4202`).
+  The launcher does not compose: it is a function the adapter calls, which maps
+  (grant, argv) to the argv to start (`execution_launcher.py:3-8`, `:844-852`).
+  The FTR's phrase "composed by the launcher" therefore names the wrong module: the
+  module called `execution_launcher` composes nothing; the composition happens in
+  `operator.run_serial_hops` and, within one invocation, in each adapter's `execute`.
+* *Control direction and process nesting point opposite ways.* Statically and in
+  calls, adapter -> launcher -> boundary (<<map-diagram>>); at the process level
+  `bwrap` is the parent of the provider CLI (`execution_boundary.py:1793-1794`). A
+  "boundary layer below the adapter layer" and an "adapter inside the boundary" are
+  both true, of different relations.
+
+[[layering-couplings]]
+=== Where the two axes are coupled
+
+`[V]` Seven places, found by reading the two adapters, `resource_plan` and the
+dispatch frame (`[H]` not an exhaustive search of the package), where behaviour
+depends on the pair (adapter, mode); each is written in code, none is declared in
+one table:
+
+[cols="3,4,3",options="header"]
+|===
+|Coupling |What depends on the pair |Where
+
+|Codex native sandbox
+|`workspace-write` under `direct`, `danger-full-access` under `bubblewrap`
+|`codex_adapter.py:152-163`
+
+|Provider-state area
+|Only Codex declares one, and it is created under `bubblewrap` only
+|`codex_adapter.py:137-141`; `resource_plan.py:411-419`
+
+|Work area
+|Claude always; Codex under `bubblewrap`, or under `direct` with a development
+declaration
+|`resource_plan.py:318-331`
+
+|Provider channel writability
+|Writable for Codex, read-only for Claude
+|`operator.py:4150`
+
+|Scratch path in settings and `TMPDIR`
+|Claude names `/tmp/s` under `bubblewrap`, the real directory and a short symlink
+under `direct`
+|`claude_adapter.py:737-750`
+
+|`api_key` credential bind
+|Under `bubblewrap` the key file must be the grant's only readable host path
+|`claude_adapter.py:699-706`
+
+|Sidecar capabilities
+|Git read, retrieval and bridged services are active under `bubblewrap` only; the
+Claude launch profile changes with any endpoint
+|`model.py:427-450`; `claude_adapter.py:472-480`
+|===
+
+`[H]` A table-driven declaration per adapter (as `ProviderStateDeclaration` already
+is for one coupling, `resource_plan.py:359-389`) would make these explicit; that is
+an observation for later planning, not a proposal.
+
+[[port-contract]]
+== The port contract
+
+[[port-definition]]
+=== Where it is defined, and how typed it is
+
+`[V]` `adapter.py:37-97`: three frozen dataclasses and a `Protocol`. The fields are
+typed; three conventions are not: the contract label must be
+`routing-result-envelope/v1` (`:93`; refused otherwise by each adapter,
+`claude_adapter.py:683-684`, `codex_adapter.py:667-668`), an empty route set must be
+refused (`adapter.py:59-62`), and `None` versus `()` for Finding authority
+(`:64-68`). `[M]` `AgentExecutionPort` is named in `src/` only in `adapter.py`,
+`vertical.py` and `slice4.py` (Grep), as a parameter annotation of `run_one_hop`
+(`vertical.py:423`) and `run_real_one_hop` (`slice4.py:784`).
+
+[[port-crossing]]
+=== What crosses it
+
+[cols="2,3,3",options="header"]
+|===
+|Channel |Content |Evidence
+
+|Request (into the port)
+|Invocation identity, prompt text, repository path, contract label, timeout, contract
+version, contract kind, permitted route keys, Finding authority
+|`[V]` `adapter.py:44-69`; built at `vertical.py:499-506`
+
+|Outcome (out of the port)
+|Candidate text or `None`, exit code, timeout flag, bounded stdout and stderr,
+diagnostics (sidecar and work-area summaries appended by the scopes), usage record
+|`[V]` `adapter.py:72-90`; `operator.py:512`, `:976`
+
+|Constructor fields (beside the port)
+|Model, reasoning, executable, boundary grant, development plan, access, cap, key
+file, authentication flag and observer, sidecar endpoints
+|`[V]` `claude_adapter.py:366-430`; `codex_adapter.py:532-562`; set at
+`operator.py:2127-2146`, `:4199-4280`
+
+|Exceptions (out of the port)
+|Whether the port was entered: see <<port-errors>>
+|`[V]` `slice4.py:1093-1104`
+
+|Files (beside the port)
+|Schema, settings, MCP configuration, result file in the channel; staged files;
+repository changes; sidecar call logs (document 06)
+|`[V]` <<relation-kinds>>
+
+|Observer callback (out of the port)
+|Each authentication check, to `provider-access.json`
+|`[V]` `claude_adapter.py:793-794`; `operator.py:2178-2198`
+|===
+
+[[port-errors]]
+=== The exception protocol
+
+`[V]` The caller reads the exception class as a fact about the dispatch:
+
+[cols="2,3,3",options="header"]
+|===
+|Raised |Meaning to the caller |Handling
+
+|`ClaudeCliError`, `CodexCliError`
+|Not started (both are `ExecutionNotStartedError`)
+|Marker retired, `Slice4Error` raised (`slice4.py:1097-1099`)
+
+|Any other `ExecutionNotStartedError` (Git read, retrieval, bridge and work-area
+setup errors, a failed Git preflight or prompt in `vertical`)
+|Not started
+|Marker retired, re-raised (`slice4.py:1100-1102`; `vertical.py:473-489`)
+
+|`ExecutionResultValidationError`, `IgnoredStateRejection`
+|The provider ran; the result is not accepted
+|Charged as an uncertain dispatch (`slice4.py:1093-1096`)
+
+|Any other exception
+|Unknown
+|Charged as uncertain (`slice4.py:1103-1104`)
+|===
+
+`[V]` The protocol is defined by inheritance only: a new setup error that forgot
+`ExecutionNotStartedError` would be charged as uncertain, not refused as not
+started. `[H]` No test located enumerates the subclasses; the individual scopes'
+not-started tests exist by name (for example
+`tests/unit/test_mcp_sidecar_common.py:365-379`, read in document 06).
+
+[[port-enforcement]]
+=== Where it is enforced
+
+* `[V]` *Before launch, in each adapter*: contract label, kind, version, timeout,
+  empty routes (`claude_adapter.py:683-694`; `codex_adapter.py:667-680`).
+* `[V]` *In the projection*: the route enum and the Finding surface
+  (`structured_result_schema.py:118-185`).
+* `[V]` *After return, in the caller*: transport cleanliness and presence of a
+  candidate (`vertical.py:507-513`), then shape, version, correlation and family
+  parsing (`adapter.py:128-162`).
+* `[V]` *In the reducer*: route and Finding authority again from the profile
+  (link:02-semantic-core-and-program-interpreter.adoc#reducer[document 02]).
+* `[M]` *Not statically*: no type checker in the gates (<<summary>>).
+
+[[side-entries]]
+== Side entries and bypasses
+
+[cols="3,4,3",options="header"]
+|===
+|Entry |What it bypasses |Evidence
+
+|Injected adapter in `run_serial_hops` (`adapter=`)
+|Binding, grant, boundary preflight, work areas, sidecars; recorded as `local`,
+`direct`. Not used by `main`; used by tests
+|`[V]` `operator.py:3735`, `:4326-4341`, `:5534-5547`
+
+|`slice4.run_real_one_hop` without an adapter
+|Builds a `CodexCliAdapter` with the caller's `boundary` (default `None`, `direct`);
+no grant derivation, no scopes. Reached by the proof harness
+|`[V]` `slice4.py:784`, `:789`, `:962-976`; `proof_harness.py:215-221`
+(link:04-persistence-evidence-and-recovery.adoc#c-proof-harness[document 04])
+
+|`codex_adapter_smoke`
+|Everything but the adapter and `validated_result`
+|`[V]` <<c-smoke>>
+
+|An adapter constructed with `boundary=None`
+|`prepare_direct` with a self-built direct grant; each adapter provisions its own
+work area
+|`[V]` `claude_adapter.py:712-728`, `:750`; `codex_adapter.py:681`, `:691-709`
+
+|`execution_boundary.run`
+|The launcher and the adapter; a second way to start a confined process
+|`[V]` `execution_boundary.py:1797-1823`; used by tests (<<c-boundary>>)
+
+|Engine launch with a hand-written envelope
+|The Front Door's derivation of the mode from the Consumer Config: the engine reads
+the mode from whatever envelope file it is given, and its digest flag is optional
+|`[V]` `operator.py:2566-2567`, `:2631`, `:2647`; the Front Door always passes the
+digest (link:03-level0-shell-frontdoor-and-lifecycle.adoc#c-lifecycle[document 03])
+
+|Private-name uses
+|Module encapsulation: `execution_launcher` -> `execution_boundary._creatable_anchor`
+|`[M]` `private.py`; `execution_launcher.py:629`
+|===
+
+[[trust]]
+== Trust and authority boundaries
+
+[[trust-who]]
+=== Who decides what
+
+[cols="2,3,3",options="header"]
+|===
+|Fact of an invocation |Decided by |Evidence
+
+|Boundary mode
+|Maintainer, in the committed Consumer Config; pinned in the envelope
+|`[V]` `frontdoor/config.py:409-412`, `:651-652`;
+`tests/unit/test_boundary_is_config_only.py:106-174`
+
+|Adapter, model, reasoning, access, cap
+|Maintainer's config and the Commission's execution flags, resolved into the pinned
+envelope (document 03)
+|`[V]` `operator.py:4058`; `serialization.py:1666-1668`
+
+|Writable grants, creation grants, view
+|The Commission's scope and `context_view` in the pinned profile, read against the
+checkout by the Coordinator
+|`[V]` `operator.py:4122-4161`
+
+|Credential bind, explicit provider executables, extra environment names, key file
+|The operator's launch environment
+|`[V]` `operator.py:2201-2238`; `claude_adapter.py:122-127`; `api_access.py:34`
+
+|Code-declared provider state, tool set, native sandbox, launch profile
+|Adapter code
+|`[V]` `codex_adapter.py:137-163`; `claude_adapter.py:101`
+
+|Candidate result, file changes inside the grant
+|The agent; untrusted until accepted and observed
+|`[V]` `adapter.py:72-78`; `vertical.py:507-522`, `:577-668`
+|===
+
+[[trust-hop]]
+=== What a Hop can and cannot widen
+
+* `[V]` *Cannot*: its grant, view, mode, adapter or credential binds -- all are fixed
+  before the provider starts and handed to `bwrap` as argv
+  (`execution_launcher.py:1002-1025`); its route set (an enum of the reducer's
+  permitted keys, `vertical.py:504`); its Finding operations (narrowed in the
+  schema and re-derived by the reducer); its result contract (selected from the
+  admitted phase, `vertical.py:469-472`).
+* `[V]` *Can, under `bubblewrap`*: write its grants, the private `/tmp`, the work area,
+  the provider-state area (Codex) and, for Codex, the provider channel
+  (link:04-persistence-evidence-and-recovery.adoc#store-engine[document 04] for the
+  channel's place in Run state); read what the view shows; reach the network the host
+  reaches (<<c-boundary>>); call the sidecar tools it was registered for
+  (document 06). Writes outside the grants are not possible in the view; anything
+  created in a staged view other than an authorized file is discarded
+  (`execution_boundary.py:12-15`).
+* `[V]` *Can, under `direct`*: whatever the provider's own sandbox allows -- WFC builds
+  no isolation (`execution_launcher.py:855-858`); for Claude the generated settings
+  (<<c-claude>>), for Codex `workspace-write` with network
+  (`codex_adapter.py:596-598`). The skill says the same to Level 1
+  (`agent_skill/wfc/references/setup.md:160-165`). What then catches an out-of-scope
+  change is Git observation after the call (document 06).
+* `[V]` *Cannot avoid*: the transport and correlation checks, the trusted commit's
+  checks and the ignored-state check before evidence (`vertical.py:534-547`).
+
+[[rules]]
+== Program rules, interpreter rules and governance invariants here
+
+* `[M]` *Program-specific rules: none.* A Grep of the eighteen modules of documents
+  05 and 06 for the phase names, route keys and program identifiers of the offered
+  programs (`implement`, `broad_review`, `correct`, `focused_review`, `accept`,
+  `correction`, `renew_broad_review`, `evidence_repair`, `robust@`, `simple@`,
+  `direct@`, `simple-self-check`) finds two matches, both the review-verdict value
+  `accept` of the result family (`codex_adapter.py:482`,
+  `structured_result_schema.py:254`), which is a contract value, not a route key.
+* `[V]` *Interpreter rules* (how any program's admitted phase reaches the provider):
+  the route enum and Finding narrowing of the projection, the contract version
+  admission (`model.admits_result_contract_version`, used at
+  `claude_adapter.py:689`, `codex_adapter.py:673-676`), and the transport-success
+  criterion (`vertical.py:507-513`).
+* `[V]` *Governance invariants enforced here*, whatever the program: an unrecognised
+  mode is refused (`execution_launcher.py:844-852`, `codex_adapter.py:158-163`); a
+  `bwrap` launch needs a Coordinator-held started signal (`:1005-1009`);
+  `writable_host_paths` stays empty (`:966-970`); the key file is never opened
+  (`api_access.py:115-116`); provider output is never echoed into records
+  (`provider_limits.py:10-13`, `api_access.py:217-223`); the mode comes from the
+  config only (`tests/unit/test_boundary_is_config_only.py:1-29`); capabilities are
+  inert under `direct` (`model.py:427-450`). As in
+  link:02-semantic-core-and-program-interpreter.adoc#delimitation-assessment[document
+  02], nothing marks them as invariants in the code; each is a local check with its
+  own test, where one was found.
+
+[[dynamic-a]]
+== Dynamic view (a): one complete Hop
+
+`[V]` One Hop of a phase with Git read active, under `bubblewrap`, with the Claude
+adapter; no bridged service and no retrieval, to keep the diagram readable (the
+scopes for those sit at the places marked). Each message is cited in the
+cross-check below.
+
+[source,plantuml]
+----
+@startuml
+participant "operator\nrun_serial_hops" as op
+participant "execution_launcher" as la
+participant "slice4\nrun_real_one_hop" as s4
+participant "vertical\nrun_one_hop" as vt
+participant "_GitReadScope" as gr
+participant "_WorkAreaScope" as wa
+participant "ClaudeCliAdapter" as ca
+participant "execution_boundary" as eb
+participant "bwrap + claude" as pv
+participant "git_read_server\nprocess" as sc
+participant "git_facts" as gf
+participant "reducer" as rd
+op -> op : hold, pacing, phase, persona,\nrequired inputs
+op -> la : prepare_artifact_directories
+op -> la : derive_boundary_grant
+op -> op : mkdir channel; _preflight_boundary
+op -> la : validate_grant
+op -> op : _execution_adapter; observer;\nGitReadEndpoint on adapter
+op -> op : wrap: _WorkAreaScope, then _GitReadScope\n(bridge probe and retrieval scope would sit here)
+op -> op : context items
+op -> s4 : run_real_one_hop(port = _GitReadScope)
+s4 -> s4 : run.json, dispatch.json, journal, liveness
+s4 -> vt : run_one_hop
+vt -> gf : preflight_hop
+vt -> vt : contract, prompt, ignored-state snapshot
+vt -> gr : execute(request)
+gr -> sc : start, grant on stdin, wait ready
+gr -> wa : execute(request)
+wa -> wa : create work area
+wa -> ca : execute(request with area on grant)
+ca -> ca : schema, settings, MCP config, environment
+ca -> la : prepare(LaunchPlan) [auth probe first]
+la -> eb : validate, stage, build_argv
+ca -> pv : Popen(bwrap argv)
+pv -> sc : relay over channel socket (tool calls)
+pv --> ca : exit; status pipe; stdout
+ca -> la : finish (carry back)
+ca --> wa : outcome
+wa -> wa : release and record area
+wa --> gr : outcome
+gr -> sc : close lifeline, stop, read call log
+gr --> vt : outcome + diagnostics
+vt -> vt : transport check; validated_result
+vt -> gf : trusted_commit (before_mutation: journal)
+vt -> vt : ignored-state check; evidence
+vt -> rd : record_hop, reduce_result
+vt --> s4 : VerticalRun
+s4 -> s4 : run.json, checkpoint; retire marker
+s4 --> op : RealHopRun
+@enduml
+----
+
+[[dynamic-a-check]]
+=== Cross-check against the static model
+
+[cols="3,3,2",options="header"]
+|===
+|Step |Code |Static relation
+
+|Hold, pacing, phase, persona, required inputs
+|`[V]` `operator.py:3938-3973`
+|in module
+
+|Artifact directories, grant derivation, validation
+|`[V]` `operator.py:4009-4019`, `:4144-4166`, `:4183`
+|edge `operator -> execution_launcher` (`[M]`)
+
+|Channel, boundary preflight
+|`[V]` `operator.py:4167-4174`, `:2293-2364`
+|edge `operator -> execution_boundary` (probe)
+
+|Adapter, observer, endpoint, scopes
+|`[V]` `operator.py:4199-4227`, `:4281-4319`
+|edges `operator -> claude_adapter`, `operator -> git_read_server`
+
+|Hand-over of the decorated port
+|`[V]` `operator.py:4417-4438`; `slice4.py:952-953`, `:1068-1092`
+|edges `operator -> slice4 -> vertical`; the port object crosses as a value
+
+|Git preflight, prompt, ignored-state snapshot
+|`[V]` `vertical.py:474-490`
+|edge `vertical -> git_facts`
+
+|`execute` through the scopes
+|`[V]` `vertical.py:499-506`; `operator.py:940-990` (Git read), `:479-520` (work area)
+|no edge from `vertical` to `operator`: the call goes through the Protocol, a
+runtime relation without an import
+
+|Sidecar start and stop
+|`[V]` `operator.py:812-835`, `:851-936`
+|process boundary; the module is named as a string (`operator.py:998`)
+
+|Adapter internals, launcher, boundary
+|`[V]` `claude_adapter.py:730-867`; `execution_launcher.py:1002-1038`
+|edges `claude_adapter -> execution_launcher -> execution_boundary`
+
+|Provider to sidecar
+|`[V]` relay command from the endpoint (`mcp_sidecar_common.py:393-396`, `:424-430`)
+|socket in the channel; no import (document 06)
+
+|Acceptance, trusted commit, evidence, reduction
+|`[V]` `vertical.py:507-522`, `:577-660`, `:729-752`, `:861-909`
+|edges `vertical -> adapter, git_facts, evidence, model, reducer` (document 01)
+
+|Persistence and marker retirement
+|`[V]` `slice4.py:1108-1122`
+|edge `slice4 -> persistence`
+|===
+
+`[V]` Every in-process step has a matching measured edge except the call from
+`vertical` into the decorated port, which by design is a Protocol call to objects
+defined in `operator.py`. Every cross-process step has no import edge, as expected.
+`[M]` The adapters' edges to `git_read_server` carry the endpoint type only, and no
+runtime call corresponds to them (<<relation-kinds>>).
+
+[[latent]]
+== Latent, historical and possibly obsolete mechanisms
+
+The six classes of the FTR's section 6, as in
+link:04-persistence-evidence-and-recovery.adoc#latent[document 04]: (1) actively used
+and qualified; (2) implemented, not yet practically qualified; (3) deliberately
+retained extensibility; (4) unreachable or not activated; (5) historical or
+superseded; (6) superfluous. A disposition candidate is an analysis result, not a
+proposal.
+
+[cols="2,3,1,3,2",options="header"]
+|===
+|Mechanism |Use, reachability, qualification |Class |Effect of removal |Disposition candidate
+
+|Codex's own projection: `routing_result_openai_schema`, `_result_openai_schema`,
+`projected_result_openai_schema` (`codex_adapter.py:287-486`)
+|`[M]` Callers: `tests/unit/test_commit_intent_schema_description.py` only (Grep of
+`src/` and `tests/`); production uses the shared projection (`:489-501`). `[V]` It
+has no Finding-authority narrowing (`:294-296`)
+|5
+|`[H]` One test file's two Codex builder rows (`:88-93`) and their pinned digests
+(`:54-55`) change; no production path
+|Classify as superseded; controlled removal is a candidate
+
+|`assert_openai_strict_schema` (`codex_adapter.py:178-215`)
+|`[M]` Test callers only (Grep); it checks the shared projection's output in tests
+|3 (`[H]`)
+|The offline strict-subset qualification of the Codex schema disappears
+|Keep; document as a test instrument
+
+|`codex_adapter_smoke.py`
+|`[V]` `python -m` target, guarded help seam, `direct` only, generic contract v1, fixed
+default model; `[M]` no importer; `[G]` use outside the repository not visible
+|5 (`[H]`) or 2
+|`[H]` Its test file and one `EXECUTABLE_MODULES` entry change
+|Classify; decide together with the proof harness (document 04)
+
+|`resolve_resource_plan`, `LaunchPlan.resources`
+|`[V]` "Nothing consumes a plan yet" (`resource_plan.py:19-21`;
+`execution_launcher.py:182-186`); `[M]` no call site in `src/` (Grep); seven test
+files name it (Grep of `tests/`)
+|3
+|The descriptive model of a launch, which the golden baseline uses, disappears
+|Keep as deliberate extensibility, or finish wiring; decide explicitly
+
+|`execution_boundary.run`
+|`[V]` Used by the boundary's integration tests; not on the production path
+|3 (`[H]`) or test support
+|Those tests would build argv through the launcher instead
+|Classify as test support
+
+|`FakeAdapter`, `SubprocessAdapter` (`adapter.py:100-125`)
+|`[M]` One test file uses them (Grep)
+|6 (`[H]`) or test support in the product
+|One test file changes
+|Classify; move to test support is a candidate
+
+|`api_access.billing_stop_diagnostic` (`:356-372`)
+|`[M]` No caller in `src/`; test callers in two files (Grep); kept "byte for byte" as
+the characterization of the sentences (`:366-368`)
+|5
+|The characterization test loses its subject
+|Keep as characterization; document
+
+|Codex per-endpoint helpers `git_read_arguments`, `retrieval_arguments`,
+`mcp_service_arguments` (`codex_adapter.py:642-664`)
+|`[M]` Called only by tests (Grep: `tests/unit/test_mcp_sidecar_common.py`,
+`test_git_read_integration.py`, `test_retrieval_integration.py`,
+`test_mcp_service_dispatch.py`); production uses `mcp_arguments` (`:635-640`)
+|5
+|Four test files change
+|Classify as test support
+
+|`AuthenticationCheck` outcome `not_run` (`api_access.py:242-243`)
+|`[V]` Read for records "of Runs before slice S3"
+|5
+|Older records could no longer be read
+|Keep while such records are read
+
+|`boundary=None` default of both adapters
+|`[V]` Production always passes a grant (`operator.py:2127-2145`); `None` serves the
+smoke runner, the proof harness and tests
+|1 for those callers
+|Their direct launches would need an explicit grant
+|Keep
+|===
+
+[[gaps]]
+== Protection gaps, collected
+
+. The port Protocol is checked neither statically nor at run time (<<c-port>>).
+. The exception protocol depends on inheritance alone (<<port-errors>>).
+. The five-layer composition order is fixed by statement order; the full order
+  with all scopes present was not found pinned by a test (<<c-dispatch-frame>>).
+. The work-area scope and the dispatch frame depend on the concrete adapters'
+  dataclass fields, which the Protocol does not state (<<c-dispatch-frame>>).
+. Seven adapter-by-mode couplings are spread over four modules (<<layering-couplings>>).
+. Two schema projections exist for Codex, one test-only and unnarrowed (<<c-codex>>).
+. Two launch paths exist for a confined process (<<c-boundary>>).
+. The started-signal semantics differ between the launcher and the Git read core
+  (<<c-launcher>>).
+. `[M]` No architecture guard pins the import set of `adapter`, either adapter,
+  `execution_launcher`, `execution_boundary` or `resource_plan`: a Grep of
+  `tests/architecture/` for their file names finds the two adapters only as admitted
+  consumers of `mcp_bridge` (`test_package_boundaries.py:298-302`), and a Grep for
+  the module names finds `execution_boundary` only as the one admitted import of
+  `git_read` (`:168-192`). The string guards that exist are local
+  (`tests/unit/test_codex_native_sandbox.py:166-174`,
+  `tests/unit/test_development_environment.py:792-802`,
+  `tests/unit/test_mcp_service_declaration.py:653-664`).
+
+[[discrepancies-ar1]]
+== Discrepancies against AR-1a and AR-1b documents
+
+[cols="3,4,4",options="header"]
+|===
+|Document and place |What it says |What this package found
+
+|link:01-method-and-static-survey.adoc#inventory[Document 01, inventory], row
+`execution_launcher`
+|"Provider-neutral launcher seam between a CLI adapter and the boundary."
+|`[V]` Also the work-area lifecycle (501 lines), artifact directories, context view
+and development-resource checks (<<c-launcher>>). An extension, not a contradiction.
+
+|link:01-method-and-static-survey.adoc#inventory[Document 01, inventory], row
+`resource_plan`
+|"Per-invocation resource plan: the resource vocabulary and its pure resolver."
+|`[V]` The resolver has no production caller; production uses the module for
+environment composition, the development declaration and provider state
+(<<c-resource-plan>>).
+
+|link:03-level0-shell-frontdoor-and-lifecycle.adoc#c-operator[Document 03, operator
+blocks], row `521-1085`
+|"Git read sidecar set-up and prerequisites."
+|`[V]` Inside that block, `:663-990` is the lifecycle shared by all three sidecars
+(`_SidecarDescription`, `_SidecarScope`), not Git-read-specific (document 06). A
+refinement.
+
+|link:04-persistence-evidence-and-recovery.adoc#latent[Document 04, latent table],
+row `codex_adapter_smoke.py`
+|"AR-1c's subject."
+|Classified in <<latent>>.
+|===
+
+[[discrepancies]]
+== Discrepancies against existing documents
+
+Recorded, not corrected: the places named are outside this package's scope.
+
+[cols="3,4,4",options="header"]
+|===
+|Document and place |What it says |What the code shows
+
+|`docs/technical_model/ch02_current_mechanics/04_persistence_adapters.adoc:107-115`
+|Claude launches with `--restricted --safe-mode ... --tools
+Read,Glob,Grep,Edit,Write,Bash`, settings "denying `WebFetch`/`WebSearch`".
+|`[V]` The tool list includes `WebFetch` and `WebSearch` (`claude_adapter.py:101`), the
+settings allow `WebFetch(domain:*)`, `WebSearch` and `Bash(curl:*)`
+(`:640`), and `--safe-mode` is dropped with any sidecar endpoint (`:472-480`); a test
+pins the tool list and the settings
+(`tests/unit/test_claude_adapter_conformance.py:286-300`).
+
+|`docs/technical_model/ch01_architecture_views/01_component_view.adoc:104-105`
+|Both adapters' responsibility includes "schema translation".
+|`[V]` Both use the one shared projection (<<c-srs-seam>>); Codex's own translation is
+test-only (<<latent>>).
+
+|Same file, `:113`, row `execution_launcher.py`
+|Effects: "pure decisions; filesystem for staging and artifact-directory
+preparation".
+|`[V]` Also the work-area creation, release and sweep with lock files
+(`execution_launcher.py:42-55`, `:1047-1547`).
+
+|`src/workflow_coordinator/execution_launcher.py:743-745`
+|`derive_boundary_grant` is shared by the dispatch frame and
+`slice4.run_real_one_hop`'s default construction.
+|`[V]` `slice4` calls no derivation (`slice4.py:970-976`); the one call site is
+`operator.py:4144`.
+
+|`src/workflow_coordinator/codex_adapter.py:3-5`
+|The module "derives that dialect projection from canonical semantic facts".
+|`[V]` The production projection is the shared one (`:489-501`); the module's own
+derivation is test-only.
+
+|`src/workflow_coordinator/model.py:1334-1336`, `select_result_contract` docstring
+|"P1 deliberately maps every currently admitted combination to the generic
+RoutingResult contract."
+|`[V]` It maps to three families (`:1350-1358`); `_selection_key` (`:1342-1349`) is
+computed and unused. The contract kind is what the request carries to the adapter.
+
+|`src/workflow_coordinator/provider_limits.py:1`
+|"Provider-neutral classification".
+|`[V]` Claude rules only; Codex is not classified (<<c-provider-limits>>). The
+interface is neutral, the content is not.
+|===
+
+[[open]]
+== Open hypotheses and evidence gaps
+
+* `[H]` The individual assertions of the golden baseline
+  (`tests/unit/test_launch_golden_baseline.py`) and of the further launcher, boundary
+  and API-access tests named above were not read.
+* `[H]` The full five-layer composition order when every capability is active is
+  not known to be pinned by a test.
+* `[G]` Whether `codex_adapter_smoke` is used outside the repository cannot be seen
+  from the checkout.
+* `[G]` The usage parsers of both adapters (`claude_adapter.py:192-355`,
+  `codex_adapter.py:228-284` read only in part) and `resource_plan.compose_environment`
+  were surveyed by outline.
+* `[G]` Git metadata was not readable; the as-is reference is the Commission's.
