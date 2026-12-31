@@ -40,16 +40,21 @@ used only where a question quotes them.
   effect-capable standard-library module (link:01-method-and-static-survey.adoc#graph-core-closure[01]).
   Every other module of the semantic core reaches the execution-boundary modules on
   import through `serialization`.
-* `[V]` *A workflow program exists in the code in exactly one executable form*: a
-  Python literal in `commissioning.py` (`:145-237`), compiled into an ordinary
-  `profile.yaml` (`schema_version: 2`, `:576-579`). The engine never learns which
+* `[V]` *An offered workflow program exists in the code in exactly one executable
+  form*: a Python literal in `commissioning.py` (`:145-237`), compiled into an
+  ordinary `profile.yaml` (`schema_version: 2`, `:576-579`). *One further in-source
+  workflow definition exists outside the program mechanism*: the built-in profile
+  `slice4-disposable-proof` of `proof_harness.py`, built from model constructors and
+  run for one real Hop with no parser and no engine admission on its path
+  (`proof_harness.py:65-79`, `:192-226`; <<proof-profile>>). The engine never learns which
   program it runs: `[M]` the program identity is written into
   `WorkItem.profile_labels` and the manifest (`commissioning.py:595-597`, `:627`) and
   read back by no engine module -- only the Front Door's request parser, plan
   display and report name it.
 * `[V]` *The engine interprets the compiled profile, not the program.* Phases,
   routes, review authority, Finding authority, evidence gating and the reserved
-  routes reach the reducer as `Phase` and `Route` records parsed from that file;
+  routes reach the reducer as `Phase` and `Route` records parsed from that file (or,
+  for the proof profile, constructed in code);
   `[M]` no phase name, route key or component ID of any program is used as program
   knowledge in the reducer, `serialization`, `vertical`, `slice4`, `persistence`,
   `operator` or `adapter` -- the one matching string constant in the reducer,
@@ -101,8 +106,10 @@ all; without it nothing reaches the reducer.
 |`[V]` `serialization.py:947-1350`, `:1889-1997`
 
 |`commissioning.py`
-|Holds the only executable program definitions and turns them into profiles.
-|`[V]` `commissioning.py:145-237`, `:467-661`
+|Holds the executable definitions of the offered programs and turns them into
+profiles. (The one other in-source workflow definition, the proof profile of
+`proof_harness.py`, is not a program in this sense; <<proof-profile>>.)
+|`[V]` `commissioning.py:145-237`, `:467-661`; `proof_harness.py:65-79`
 
 |`prompt.py`, `structured_result_schema.py`
 |Project the admitted phase's routes, Finding authority and result contract to the
@@ -115,9 +122,12 @@ to the dispatched identity, contract version, parse into a `ResultValue`.
 |`[V]` `adapter.py:128-162`
 
 |Engine admission in `operator.py` (`_admit_a1`, `_admit_evidence_disposition`)
-|Governance invariants checked on every profile, whatever program produced it, before
-any Run exists.
-|`[V]` `operator.py:2409-2495`, called at `:2828-2832`
+|Governance invariants checked, before the Run exists, on every profile that reaches
+a Run through the engine's two admission paths (`admit_parsed` and the successor
+preparation), whatever program produced it. Not on the proof-harness path, which
+creates a Run without either function (<<proof-profile>>).
+|`[V]` `operator.py:2409-2495`, called at `:2828-2832` and `:5077-5078` only;
+`proof_harness.py:205`
 
 |Per-program tables in `frontdoor/request.py`
 |Program knowledge (supported programs, required personas and artifact keys) held
@@ -198,9 +208,15 @@ workflow coordinator reducer", `:1`) is narrower than the content: it also holds
 effect-shaped vocabulary the reducer never reads -- evidence `Observation`
 (`:1417-1452`), `DispatchMarker` (`:1477`), usage records (`:1583-1664`), and the
 execution-binding, Git read, MCP and context-view declarations (`:193-672`).
-Inputs and input contract:: `[V]` Values are constructed by `serialization` (and by
-tests); `[M]` no record has a `+__post_init__+`, so a record's invariants are not
-re-checked at construction -- the contract is "constructed by a validating parser".
+Inputs and input contract:: `[V]` The governing values are constructed by
+`serialization` (`serialization.py:813`, `:1344`) and by tests, with one exception in
+`src/`: `proof_harness.py` constructs a `Phase`, a `WorkflowProfile`, a `WorkItem` and
+a `RepositoryPolicy` directly (`proof_harness.py:66-79`, `:192-202`; the only other
+`WorkflowProfile(` and `RepositoryPolicy(` call sites in `src/`, by search). `[M]` No
+record has a `+__post_init__+`, so a record's invariants are not re-checked at
+construction -- the contract is "constructed by a validating parser", and on the
+proof-harness path nothing validates the records beyond `new_run`'s own checks
+(<<proof-profile>>).
 `new_run` and `record_hop` check their own preconditions (`:1742-1747`,
 `:1770-1779`).
 Essential processing:: Pure data and the functions listed above. `[V]`
@@ -534,7 +550,8 @@ Protection gaps:: `[V]` The envelope key set is written as a literal set
 === Adjacent: engine admission rules in `operator.py`
 
 Not a component of its own, but the place where governance invariants are checked
-on every profile, whatever program produced it. `[V]` `_admit_a1`
+on every profile that enters a Run through the engine's admission paths, whatever
+program produced it. `[V]` `_admit_a1`
 (`operator.py:2432-2495`): A1 path shape of WorkItem scope, phase scopes and
 governing inputs; governing inputs inside policy `governance_paths`; no phase scope
 overlapping a governance path, in either direction; WorkItem scope inside the policy
@@ -544,7 +561,11 @@ be the closed terminal Worker shape, or a review-less phase with an
 `evidence_failure_route`, or a gate review with a `failed_evidence_route`. Both run
 in `admit_parsed` (`:2828-2832`), which the engine's own preflight (`:2653`) and the
 Front Door's re-verification (`frontdoor/verify.py:125-136`) both call, and in the
-successor preparation (`:5077-5078`). `[V]` They live in the 5,608-line operator
+successor preparation (`:5077-5078`); `[M]` these are their only call sites in
+`src/`. `[V]` The proof harness creates its Run with `new_run` directly
+(`proof_harness.py:205`) and dispatches through `slice4.run_real_one_hop`, which calls
+neither function (search of `slice4.py` for `admit`), so the rules of this section do
+not apply on that path (<<proof-profile>>). `[V]` They live in the 5,608-line operator
 module beside CLI parsing and orchestration; `tests/architecture/test_product_invariants.py`
 reaches them through the private `_preflight` (`:11`).
 
@@ -734,6 +755,11 @@ contract identity governs replay over a later profile.
 [[rules-governance]]
 === Overriding governance invariants
 
+Each row states what the cited code enforces, including where it enforces it and
+any exemption it makes. Where that is narrower than "whatever program is selected"
+(G3, G4), the row says so; the rules are listed here because they are written as
+program-independent checks, not because the code proves them program-independent.
+
 [cols="1,4,3,3",options="header"]
 |===
 |# |Invariant |Where |Secured by
@@ -751,16 +777,34 @@ contract identity governs replay over a later profile.
 |`tests/unit/test_consumer_compiler.py:291-296`
 
 |G3
-|No phase scope overlaps a governance path; governing inputs lie inside governance
-paths; WorkItem scope inside the policy ceiling. A Run can therefore never write a
-program catalogue record or its own governing files.
+|On the engine's admission paths: governing inputs lie inside the admitted policy's
+`governance_paths`; no phase scope overlaps one of those paths, in either direction;
+WorkItem scope lies inside the policy's ceiling. So no phase's authorized scope
+covers one of the Run's own governing inputs. *Which directories are protected is
+policy data, not code*: for a compiled Commission `governance_paths` are the Consumer
+Config's `governance_dir`, plus the guidance path when it lies outside it
+(`commissioning.py:511-514`, `:582`); in this checkout that is `.wfc/governance`
+(`.wfc/config.yaml:3`), so `governance/workflow-programs/` is *not* a governance path
+of a compiled Commission, and what keeps such a Run away from the catalogue is the
+scope ceiling (`.wfc/config.yaml:4-12`), a configuration fact. The hand-authored
+self-development policy does list `governance`
+(`governance/self-development/repository-policy.yaml:6-7`). Not checked on the
+proof-harness path (<<proof-profile>>).
 |`[V]` `operator.py:2432-2486`; compile-time `commissioning.py:505-519`
 |`tests/unit/test_a1_admission.py` (`[M]` exists; cases not inventoried),
 `tests/architecture/test_product_invariants.py:25-39`
 
 |G4
-|Every evidence-bearing phase declares what a failed gate does.
-|`[V]` `operator.py:2409-2429`
+|On the engine's admission paths, every evidence-bearing phase *except the closed
+terminal Worker shape* declares what a failed gate does: a review-less phase an
+`evidence_failure_route`, a gate review a `failed_evidence_route`; an evidence-bearing
+advisory review is refused. The exempt shape is the phase of `simple@v1`; it declares
+no failure disposition (the predicate requires `evidence_failure_route is None`), and
+a failed gate there ends in the human stop `required_evidence_failed_without_route`
+(see P9, I9). Not checked on the proof-harness path, whose phase would fail this rule
+(<<proof-profile>>).
+|`[V]` `operator.py:2409-2429`; exemption `:2414`, `model.py:1316`,
+`commissioning.py:235`; outcome `reducer.py:2487-2509`
 |`tests/unit/test_robust_v2_program.py:251-256`
 
 |G5
@@ -824,11 +868,13 @@ state.
 [[delimitation-assessment]]
 === How explicit and how secured the delimitation is
 
-* `[V]` *Program versus interpreter is explicit at the data level.* A program is a
-  literal; the interpreter reads only the compiled `Phase`/`Route` records. The
-  boundary is the profile file, and it is crossed through Git and a re-parse
-  (link:01-method-and-static-survey.adoc#relation-kinds[01]). `[M]` The engine never
-  reads the program identity.
+* `[V]` *Program versus interpreter is explicit at the data level.* An offered
+  program is a literal; the interpreter reads only the `Phase`/`Route` records. For
+  the offered programs and hand-authored profiles the boundary is the profile file,
+  crossed through Git and a re-parse
+  (link:01-method-and-static-survey.adoc#relation-kinds[01]); the proof profile
+  crosses it as in-memory values (<<proof-profile>>). `[M]` The engine never reads the
+  program identity.
 * `[V]` *It is not exclusive.* P4 and P6 are program facts written by the compiler
   outside the literals; P5 holds program knowledge twice; P9 places a program-shape
   recognizer in the model, where it changes the result contract and an admission
@@ -840,7 +886,10 @@ state.
   category -- says which rules a future program could change and which it could not.
   `[V]` The pinned profile grammar makes some invariants *structurally* unreachable
   for a program (G5, G7 in `serialization`), others are checked only after parsing
-  (G3, G4 in `operator`), others only at reduction (G6, G9).
+  and only on the engine's admission paths (G3, G4 in `operator`), others only at
+  reduction (G6, G9). G3 and G4 are, moreover, not program-independent in content: G3
+  protects whatever directories the admitted policy names, and G4 exempts one
+  program's phase shape (P9).
 * `[V]` *Security is by behaviour tests, not by structural guards.* The program
   literals are pinned; the interpreter and the invariants are covered by unit and
   replay tests; none of the boundaries between the three kinds is guarded
@@ -879,8 +928,18 @@ governance, not WFC-Run-produced output" (`direct/v1.yaml:8-15`,
   (`commissioning.py:487-494`, `:568-569`).
 
 The FTR's section 4 "observation to verify" is therefore confirmed from the code:
-the compiler's literals are the authoritative program definitions, the catalogue
-records are not read by the product, and `robust@v2` has none.
+the compiler's literals are the authoritative definitions of the offered programs,
+the catalogue records are not read by the product, and `robust@v2` has none. The
+reducer interprets whatever profile it is given; the one in-source profile that is
+not compiled from a literal is the proof profile (<<proof-profile>>).
+
+`[V]` The catalogue records' own justification for being hand-authored -- "`_admit_a1`
+unconditionally forbids any WorkItem/profile authorized_scope from overlapping
+repository policy governance_paths, so no Run may ever write this file"
+(`simple/v1.yaml:12-15`; the same sentence at `direct/v1.yaml:10-12` and
+`robust/v1.yaml:13-15`) -- holds only
+for a policy whose `governance_paths` cover `governance/workflow-programs/`; see G3
+and <<discrepancies>>.
 
 [[programs-referred]]
 === Programs the code and tests refer to
@@ -916,6 +975,16 @@ records are not read by the product, and `robust@v2` has none.
 |`[V]` built by `tests/support.py` helpers with arbitrary phase names, e.g.
 `review`, `correct`, `rereview` (`tests/architecture/test_product_invariants.py:69-138`)
 |interpreted as any profile
+
+|Built-in proof profile `slice4-disposable-proof` (revision `proof-r1`)
+|`[V]` constructed in code, `proof_harness.py:65-79`; Run created `:205`, one real Hop
+dispatched `:215-226`; module entry point `:283-295`
+|`[V]` `tests/unit/test_proof_harness.py`, six tests with a fake provider
+executable; named in the `python -m` help guard
+(`tests/architecture/test_package_boundaries.py:27`, `:101-106`)
+|in-source, executable through `python -m workflow_coordinator.proof_harness`;
+neither offered nor catalogued; constructed without grammar or admission
+(<<proof-profile>>)
 |===
 
 `[M]` The identifier counts come from the search below; no other program identifier
@@ -934,6 +1003,53 @@ hand-authored profile*: the compiler emits schema 2 (`commissioning.py:577`), an
 WorkItem YAML files under `governance/work-items/`, no profile). `[H]` Whether any recorded Run
 used a schema-3 profile is not established here; the Run archives are outside the
 checkout.
+
+[[proof-profile]]
+=== The built-in proof profile in `proof_harness.py`
+
+`[V]` `proof_harness.py` ("File-based, disposable proof harness for a future
+Slice-4A operator run", `:1-6`) holds the one workflow definition in `src/` that is
+neither a program literal nor read from a file:
+
+* *Definition.* `_proof_profile` builds one `Phase` -- Worker, role component
+  `worker`, repository-policy component `policy`, no modifier, scope `PROOF.md`,
+  actions `edit` and `commit`, evidence `git_version`, no review, one route
+  `complete` with effect `complete` -- and the `WorkflowProfile(2,
+  "slice4-disposable-proof", "proof-r1", {"proof": phase})` from the model
+  constructors (`:65-79`). The component texts are in-code strings too (`:82-86`).
+* *Governing values.* `run_disposable_proof` builds the `WorkItem` (initial phase
+  `proof`, one autonomous Hop) and a `RepositoryPolicy` with one evidence command
+  `git --version` directly (`:192-202`), in a fresh Git repository the harness
+  creates itself (`:89-101`, `:187-189`).
+* *Execution.* It creates the Run with `model.new_run` (`:205`), whose own checks
+  are the only ones on the path (initial phase, repository in policy scope, boundary
+  mode, `model.py:1742-1747`), and dispatches one real Hop through
+  `slice4.run_real_one_hop` (`:215-226`); the default provider executable is `codex`
+  (`:178`, `:286`).
+* *No grammar, no admission.* `[M]` No `serialization` parser is imported by the
+  module (its package imports are `evidence`, `model`, `persistence`, `prompt`,
+  `slice4`; link:01-method-and-static-survey.adoc#inventory[document 01]); `[V]`
+  neither `_admit_a1` nor `_admit_evidence_disposition` is on the path (their only
+  call sites are `operator.py:2828-2832` and `:5077-5078`; `slice4.py` contains no
+  call of either).
+* `[V]` *The engine's admission would refuse it.* The phase has evidence, no review
+  and no `evidence_failure_route` (the field's default is `None`, `model.py:746`), and
+  it is not the closed terminal Worker shape (no `simple-self-check` modifier; route
+  key `complete`, not `accept`, `model.py:1311`, `:1317`), so
+  `_admit_evidence_disposition` would raise at `operator.py:2416-2420`. The proof
+  profile therefore runs under weaker static rules than any profile the engine
+  admits.
+* *Use.* It is an installed `python -m` target, named in the guard's
+  `EXECUTABLE_MODULES` (`tests/architecture/test_package_boundaries.py:27`, help
+  seam `:101-106`), and covered by six unit tests that drive it with a fake
+  executable (`tests/unit/test_proof_harness.py:35-133`). `[M]` No module of `src/`
+  imports it (fan-in 0, link:01-method-and-static-survey.adoc#inventory[document 01]).
+
+`[H]` Under the FTR's section 6 it is a candidate for "historical" or "latent"
+functionality: the docstring calls the proof a "future" run and says the module
+"does not grant a live-proof authorization" (`:1-5`). Whether it is still used
+operationally cannot be established from the checkout; a later package classifies
+it.
 
 [[reducer-program-semantics]]
 == Do program semantics hide in the reducer?
@@ -989,7 +1105,8 @@ function, the code shows four parts:
 |Static interpretation: is this a well-formed program?
 |`[V]` `serialization.workflow_profile_from_yaml` (`:947-1350`); admission
 `operator.py:2409-2495`
-|Yes -- separate module, separate time (parse and admission, before any Run).
+|Yes -- separate module, separate time (parse and admission, before any Run), for
+every profile that comes from a file; the proof profile skips both (<<proof-profile>>).
 
 |Topology projection: which phases can execute?
 |`[V]` `model.WorkflowProfile.executing_phase_roles` (`:782-797`)
@@ -1052,6 +1169,11 @@ where a property holds today without a guard that would notice its loss.
   fields (<<serialization>>).
 . The catalogue records are not even syntax-checked by a test and describe a
   removed mechanism (<<yaml-status>>).
+. One executable path builds governing values without the grammar and creates a Run
+  without engine admission; its profile would not pass `_admit_evidence_disposition`
+  (<<proof-profile>>).
+. The protection of the catalogue against a Run is a policy and configuration fact,
+  not an engine rule (G3).
 
 [[discrepancies]]
 == Discrepancies against existing documents
@@ -1091,6 +1213,18 @@ mappings recognize only direct@v1 and robust@v1 today".
 `robust@v1`, `robust@v2` and refuses `direct@v1` (`commissioning.py:311-320`). The
 records state that a correction is a new revision, never an in-place edit
 (`simple/v1.yaml:19-20`).
+
+|`governance/workflow-programs/simple/v1.yaml:12-15`, `direct/v1.yaml:10-12`,
+`robust/v1.yaml:13-15`
+|"`_admit_a1` unconditionally forbids any WorkItem/profile authorized_scope from
+overlapping repository policy governance_paths, so no Run may ever write this file".
+|`[V]` The rule protects the admitted policy's `governance_paths`
+(`operator.py:2463-2478`). For a compiled Commission in this checkout those are
+`.wfc/governance` (`commissioning.py:511-514`, `:582`; `.wfc/config.yaml:3`), which
+does not contain the catalogue; there the scope ceiling excludes it
+(`.wfc/config.yaml:4-12`). The sentence holds for the self-development policy
+(`governance/self-development/repository-policy.yaml:6-7`); the proof-harness path
+runs no admission at all (G3, <<proof-profile>>).
 
 |`governance/workflow-programs/simple/v1.yaml:22-28`, `robust/v1.yaml:21-32`
 |`E` is replaced from `evidence_profiles[intent.evidence_profile]`.
