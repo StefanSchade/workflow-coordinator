@@ -77,7 +77,10 @@ used only where a question quotes them.
 * `[V]` *Governance invariants have no single home.* They are distributed over the
   profile grammar (`serialization`), engine admission (`operator._admit_a1`,
   `_admit_evidence_disposition`), the reducer, `model.record_hop`, the pinned
-  operating contract (`prompt`) and result correlation (`adapter`), and over
+  operating contract (`prompt`) and result correlation (`adapter`), over further
+  sites in `evidence`, `frontdoor.request`, `persistence` and `commissioning`
+  (G2, G3, G12, G14 in <<rules-governance>>), the digest pins in
+  `implementation_identity` (G10), and over
   constants in `model.py:27-30`. They are enforced, but nothing marks them as
   invariants or distinguishes them from interpreter rules in the code.
 * `[V]` *`governance/workflow-programs/` is catalogue only*: `[M]` no file under
@@ -271,8 +274,24 @@ of `tests/` for its name finds nothing. What it does not pin: `[V]` it has no ne
 case for the role (`:1309`), review (`:1310`), convergence (`:1306` profile convergence,
 `:1313`), correction and escape route (`:1314-1315`), `evidence_failure_route`
 (`:1316`), route target (`:1323`) and route question (`:1324`) conjuncts; and it builds
-the shape by hand with `tests/support.py:89-117`, not from the `simple@v1` literal, so
-no test compares the predicate with the compiled `simple@v1` phase. `[H]` The vertical
+the shape by hand with `tests/support.py:89-117`, not from the `simple@v1` literal.
+`[V]` The comparison with the compiled `simple@v1` phase is made by another test:
+`tests/unit/test_consumer_compiler.py:1013-1043`
+(`test_consumer_simple_end_to_end_admits_with_differing_execution_digests`) parses a
+`simple@v1` request (`:1015`, fixture `:69-89`), compiles it from the literal
+(`:1017`) and passes the committed bundle through `verify_commission`
+(`:1031-1038`), which parses the compiled profile and calls `admit_parsed`
+(`frontdoor/verify.py:112-136`); `admit_parsed` calls `_admit_evidence_disposition`
+(`operator.py:2832`), and that admits the compiled phase -- evidence, no review, no
+`evidence_failure_route` (`commissioning.py:235`; compiled shape pinned at
+`tests/unit/test_consumer_compiler.py:491-503`) -- only if the predicate holds
+(`operator.py:2414-2420`). A drift between the literal and any conjunct therefore
+fails that test; `:351-376` takes the same path with three evidence commands (its
+request is the `simple@v1` fixture, `:205-210`). It pins the admission consumer only;
+`[H]` the contract-selection consumer `select_result_contract` on the compiled phase
+is exercised by lifecycle tests that run `simple@v1` with a scripted provider (for
+example `tests/integration/test_beta_e2e_fake_provider.py:280`), located by a search
+and not followed by this package. `[H]` The vertical
 tests with `modifier_components=("simple-self-check",)` in
 `tests/unit/test_slice3_vertical.py` (`:56-58`, `:642-644`) exercise it further on a
 Run path; not inventoried case by case.
@@ -477,10 +496,25 @@ compiled phases of both v1 programs are pinned field by field
 (`tests/unit/test_consumer_compiler.py:481-523`); `direct@v1` is refused
 (`tests/unit/test_consumer_compiler.py:379-384`). `[M]` 20 test files import it.
 Protection gaps:: `[V]` `initial_phase: implement` (`:593`) is a program fact
-written outside every literal, so a literal whose entry phase had another name
-would compile into an inadmissible WorkItem (`model.new_run` refuses an unknown
-initial phase, `model.py:1742-1743`). `[M]` No test ties the per-program tables in
-`frontdoor/request.py:57-67` to the literals (link:01-method-and-static-survey.adoc#guards-absent[01]).
+written outside every literal. A literal without a phase `implement` would not
+compile at all: `compile_commission` ends by projecting the executing phases from the
+fixed `implement` (`:658-661`), which indexes the phases directly (`model.py:791`)
+and raises a `KeyError` that nothing converts into a `CommissionError` (the parse at
+`:651-657` cannot catch it, because the WorkItem parser does not see the profile).
+`[V]` The per-program tables in `frontdoor/request.py:57-67` restate what the
+literals imply. `[M]` No test names them or compares them with the literals
+directly (link:01-method-and-static-survey.adoc#guards-absent[01]); `[V]` but a
+disagreement in personas or artifact keys is noticed: the parser requires the
+request's persona keys and durable-artifact keys to equal the table entry
+(`frontdoor/request.py:352-353` with `commissioning.py:91-103`;
+`frontdoor/request.py:369-376`), the compiler requires the same request's personas to
+equal the literal's `roles` and its artifact keys to equal the literal's required
+`artifact_key` set (`:482-486`, `:495-504`), and the parse-then-compile tests of the
+three offered programs (`tests/unit/test_consumer_compiler.py:481-485` for
+`simple@v1`, `:508-512` for `robust@v1`; `tests/unit/test_robust_v2_program.py:191-195`
+for `robust@v2`) pass only if both agree. What stays a gap: the knowledge is written
+twice and edited twice, and `[H]` an extra pair in `_SUPPORTED_PROGRAMS` without a
+literal would not be noticed by the tests read here.
 
 [[prompt]]
 === `prompt.py` -- projection of the admitted phase to the agent
@@ -515,8 +549,13 @@ import (link:01-method-and-static-survey.adoc#graph-core-closure[01]).
 Side effects:: `[V]` Reads one package resource (`:64-66`); otherwise pure.
 Trust and authority boundaries:: `[V]` The operating contract is pinned by SHA-256
 (`:31`) and checked on load and again on assembly; the persona is labelled
-`authority=none` (`:284-289`). The prompt grants nothing: the reducer re-derives
-every authority it projects.
+`authority=none` (`:284-289`). The prompt grants nothing. The reducer re-derives the
+permitted routes (`reducer.py:3102-3125`), the Finding authority
+(`reducer.py:1165-1193`) and the result contract (`reducer.py:2240-2274`) from the
+pinned profile. `[V]` It does not re-derive the projected `authorized_scope` and
+`authorized_actions` (`prompt.py:157-158`; `[M]` neither name occurs in
+`reducer.py`, `grep -n authorized_ src/workflow_coordinator/reducer.py`): their
+enforcement reaches the reducer only as `MechanicalFacts` produced outside it.
 Realization in the repository:: One file, 340 lines, plus `resources/`.
 Existing tests and guards:: `[V]` The contract's bytes, digest and uniqueness are
 guarded (`tests/architecture/test_package_boundaries.py:363-378`,
@@ -669,8 +708,12 @@ phase.
 |Which programs are supported and which personas and artifact keys each requires.
 |`[V]` derived from the literals in `commissioning.py:482-504`, *and* restated as
 tables in `frontdoor/request.py:57-67`
-|Behaviour tests (e.g. `tests/unit/test_robust_v2_program.py:182-189`); `[M]` no test
-compares the two sources
+|`[V]` The parse-then-compile tests of the three offered programs fail on a
+disagreement in personas or artifact keys (`tests/unit/test_consumer_compiler.py:481-485`,
+`:508-512`; `tests/unit/test_robust_v2_program.py:191-195`; see <<commissioning>>);
+the supported set from the parser side at `tests/unit/test_consumer_compiler.py:379-383`
+and `tests/unit/test_robust_v2_program.py:174-179`. `[M]` No test names the tables or
+compares the two sources directly
 
 |P6
 |The compiled policy: `policy_id: consumer-standard`, actions `edit`, `commit`,
@@ -697,8 +740,9 @@ exempt from the explicit evidence-failure-route admission rule.
 |`tests/unit/test_a1_admission.py:136-185`, through both consumers (admitted shape,
 independence from evidence names, six refused violations, ungated variant, two-phase
 profile); no negative case for the role, review, convergence and
-`evidence_failure_route` conjuncts; shape built by hand, not from the `simple@v1`
-literal (<<model>>)
+`evidence_failure_route` conjuncts; shape built by hand. The compiled `simple@v1`
+phase is admitted through the predicate by
+`tests/unit/test_consumer_compiler.py:1013-1043` and `:351-376` (<<model>>)
 
 |P10
 |Rationale of the budget-extension bound: four Hops per call because "under
@@ -735,19 +779,28 @@ with the same evidence and its own failure route.
 reframe, strategy gate, with fixed permitted `goto` shapes between them, evaluator
 authority `resolve`, `residual`, `supersede` and no `reopen`, a read-only diagnosis.
 |`[V]` `serialization.py:1204-1343`; derivation `reducer.py:224-570`
-|`tests/architecture/test_replays.py:123-232`, `:517-592`
+|`tests/architecture/test_replays.py:123-232` (the two convergence replays);
+`[H]` grammar refusals in `tests/unit/test_serialization.py`, not inventoried.
+Replay J (`:517-592`) is a schema-2 profile without the protocol
 
 |I4
 |The Run's phase is resolved from the pinned profile; a changed profile identity is
 a mechanical stop.
 |`[V]` `reducer.py:1144-1154`
-|`tests/architecture/test_replays.py:95-121`
+|Phase resolution: every reducer test. Identity stop: `[M]` no file under `tests/`
+contains the stop text `pinned profile identity changed` (`grep -rn "pinned profile
+identity" tests`), and `[G]` no test that gives the reducer a profile of another ID or
+revision was located. `tests/architecture/test_replays.py:95-121` changes only the
+profile's `schema_version` (`:106`) and tests I12
 
 |I5
 |Preemption precedence: mechanical facts, then agent-requested human authority,
 then `failed`, then `scope_changed`, then route and Finding rules.
 |`[V]` `reducer.py:2328-2373`
-|`tests/architecture/test_replays.py:495-516` (replay I)
+|In parts: mechanical facts before the route `tests/unit/test_reducer.py:349-364`;
+mechanical fact beside an agent stop `:578-594`; agent-requested human authority
+before a valid route `tests/architecture/test_replays.py:495-516` (replay I). `[H]` The
+order of `failed` and `scope_changed` is in reducer unit tests, not inventoried
 
 |I6
 |The agent may request only declared, non-reserved routes; reserved routes are not
@@ -877,7 +930,8 @@ never commits.
 |A Run with an open blocking Finding cannot complete; `changes_required` cannot
 complete; an advisory review cannot complete.
 |`[V]` `reducer.py:1861-1863`, `:2556-2558`, `:2410-2412`
-|`tests/architecture/test_replays.py:352-392`
+|Open blocker `tests/unit/test_slice5b.py:203-211`; `changes_required`
+`:196-201`; advisory review `tests/architecture/test_replays.py:352-392` (replay C)
 
 |G7
 |A supervisor never changes Finding state, and a supervisor route cannot carry a
@@ -896,7 +950,9 @@ accepted Hop.
 |Mechanical facts preempt semantic routing and are recorded durably even when a
 semantic stop was also requested.
 |`[V]` `reducer.py:2316-2352`
-|`tests/architecture/test_replays.py:495-516`
+|`[V]` Preemption `tests/unit/test_reducer.py:349-364` (four kinds of fact stop a
+valid route); durable record beside an agent-requested semantic stop
+`:578-594` (`anomalies` and `semantic_stop` both asserted)
 
 |G10
 |The agent operating contract is product-owned, pinned by digest and not
@@ -922,7 +978,11 @@ uncertain dispatch is charged and never replayed.
 |Route authority is derived from the pinned profile, never from persisted Run
 state.
 |`[V]` `reducer.py:3102-3125`; checkpoints project it, `persistence.py:714`
-|`tests/architecture/test_replays.py:95-121`
+|`[V]` Derivation from the profile `tests/unit/test_persistence.py:170-178`; none
+while paused `:658-661`; supervisor subset `tests/unit/test_reducer.py:388-391`;
+reserved routes hidden `:1622-1626`. "Never from Run state" is structural: `[M]` the
+`Run` dataclass (`model.py:1229-1288`) has no route field (an `ast` listing of its
+annotated fields)
 
 |G14
 |A Commission may require an MCP service's availability only for a phase for which
@@ -1230,15 +1290,18 @@ where a property holds today without a guard that would notice its loss.
   (<<model>>, <<reducer>>).
 . No guard forbids program vocabulary in the reducer or the other engine modules
   (<<reducer-program-semantics>>).
-. Program knowledge in two sources without a comparing test
-  (`frontdoor/request.py:57-67` versus the literals), and two program facts written
-  outside the literals (`commissioning.py:580-599`).
+. Program knowledge in two sources (`frontdoor/request.py:57-67` versus the
+  literals), without a structural guard: a disagreement in personas or artifact
+  keys fails the parse-then-compile tests of the three offered programs
+  (<<commissioning>>), but the knowledge is written and edited twice and nothing
+  compares the sources directly; and two program facts written outside the
+  literals (`commissioning.py:580-599`).
 . The program-shape predicate `is_closed_terminal_worker_shape` couples the model to
   one program's component and route names (`model.py:1311`, `:1317`, `:1320`), and no
   structural guard notices that coupling or its growth. Its behaviour is pinned by
-  `tests/unit/test_a1_admission.py:136-185` (<<model>>); what remains open there is
-  only the missing negative cases for some conjuncts and the missing comparison with
-  the compiled `simple@v1` phase.
+  `tests/unit/test_a1_admission.py:136-185`, and its agreement with the compiled
+  `simple@v1` phase by `tests/unit/test_consumer_compiler.py:1013-1043` (<<model>>);
+  what remains open there is only the missing negative cases for some conjuncts.
 . Rules held twice: reserved-route exclusion (`prompt.py:134-144`,
   `reducer.py:3120-3125`); default contract version (`prompt.py:249-257`,
   `model.py:1361-1379`); Finding operations three times (`serialization.py:849`,
