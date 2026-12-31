@@ -68,6 +68,12 @@ used only where a question quotes them.
   (`model.py:1291-1326`), which identifies `simple@v1`'s phase by the component name
   `simple-self-check` and the route key `accept` and changes the result contract and
   the evidence-disposition admission for it.
+* `[V]` *A compiled phase is not only the literal plus three slots.* The compiler also
+  writes the shared `repository_policy` component and up to three
+  Commission-supplied phase keys (`context_view`, `required_service_availability`,
+  `required_inputs`; `commissioning.py:322-323`, `:570-575`). They shape what a
+  phase's Hops see and require; a Commission cannot change phases, roles, routes,
+  review descriptors or gating (<<commissioning>>).
 * `[V]` *Governance invariants have no single home.* They are distributed over the
   profile grammar (`serialization`), engine admission (`operator._admit_a1`,
   `_admit_evidence_disposition`), the reducer, `model.record_hop`, the pinned
@@ -393,8 +399,23 @@ Essential processing:: `[V]` Program-dependent checks (personas equal the
 program's roles, `:482-486`; durable-artifact keys equal the program's
 `artifact_key`s, `:495-504`); Commission-against-config checks (hop limit, scope
 ceiling, no overlap with the governance directory, target directory inside it,
-`:505-519`); slot filling -- `S` becomes the request scope, `A` the artifact paths of
-that phase's key, `E` the request's ordered evidence names (`:561-575`); the fixed
+`:505-519`); the component list `repository_policy` that every literal phase declares
+empty is filled with one shared component ID in every phase (`:322-323`), whose path
+is the request's guidance path (`:547`); the phase loop (`:561-575`) then fills the
+three slots -- `S` becomes the request scope, `A` the artifact paths of that phase's
+key, `E` the request's ordered evidence names (`:562-569`) -- *and* writes up to three
+Commission-supplied phase keys that no literal declares (`:570-575`):
+`context_view` (`:570-571`), `required_service_availability` (`:572-573`) and
+`required_inputs` (`:574-575`), each prepared per executing phase from the Consumer
+Request (`:550-560`) by `_context_view_by_phase` (`:327-356`),
+`_required_service_availability_by_phase` (`:359-403`) and `_required_inputs_by_phase`
+(`:406-441`); a key is written only for a phase with at least one entry. All three
+are optional Consumer Request keys (`frontdoor/request.py:164-168`, `:337`), optional
+phase keys of the profile grammar (`serialization.py:1013-1024`, `:1137-1155`), and
+acted on by the engine for every Hop of the phase: required inputs are judged against
+the checkout before dispatch (`operator.py:3966-3973`), the context-view declarations
+shape the dispatch's effective view (`:4029-4030`), and the required availability is
+read for the service probe (`:4044`). The fixed
 additions outside the literal -- profile `schema_version: 2`, policy
 `consumer-standard` with actions `edit`, `commit`, `review`, WorkItem
 `initial_phase: implement` and the program labels (`:576-599`); the component
@@ -416,10 +437,20 @@ Side effects:: `[V]` Runs `git ls-tree` and `git show` (`:123-134`); reads packa
 resources (`:285-298`); `CompiledCommission.write_to` writes files and refuses to
 overwrite (`:456-464`).
 Trust and authority boundaries:: `[V]` Its output is not authority: it is
-re-verified and admitted downstream (`frontdoor/verify.py:112-136`). A Commission
-fills only the slots a literal declares, so it cannot change a program's phases,
-routes or review descriptors (slot filling `:561-575` is the only write into the
-phases).
+re-verified and admitted downstream (`frontdoor/verify.py:112-136`). What a
+Commission *cannot* change: the phase set, the roles, the routes, the review
+descriptors and which phases are gated -- the writes into the phases
+(`:322-323`, `:561-575`) touch none of these keys, and gating stays the literal's
+choice of `evidence: "E"` versus `evidence: []` (`:487-491`, `:568-569`). What a
+Commission *does* contribute to a phase besides the three slots is listed under
+"Essential processing": the shared `repository_policy` component and the three
+optional phase keys `context_view`, `required_service_availability` and
+`required_inputs`. A compiled phase is therefore a function of the literal, the
+request's scope, artifact paths and evidence names, the guidance path, and these
+three request keys. One of the preparing functions holds an authority rule of its
+own: a Commission may require an MCP service only for a phase for which the Consumer
+Config declares and authorizes it, and can never create or widen that authorization
+(`:386-401`, refusal `MCP_SERVICE_NOT_AUTHORIZED`, `model.py:288`; rule G14).
 Realization in the repository:: One file, 672 lines; the literals take 93 lines
 (`:145-237`).
 Existing tests and guards:: `[V]` The two v1 literals are pinned by digest
@@ -863,6 +894,20 @@ uncertain dispatch is charged and never replayed.
 state.
 |`[V]` `reducer.py:3102-3125`; checkpoints project it, `persistence.py:714`
 |`tests/architecture/test_replays.py:95-121`
+
+|G14
+|A Commission may require an MCP service's availability only for a phase for which
+the Consumer Config declares the service and authorizes it; it can raise a service
+from optional to required, never create or widen the operator's authorization.
+Checked at compile time, in the Commission compiler, for every program; it bounds a
+Commission against operator configuration, not a program. `[M]` The refusal name is
+raised only in `commissioning.py` (`grep -rn MCP_SERVICE_NOT_AUTHORIZED
+src/workflow_coordinator`: otherwise only its definition and a docstring,
+`serialization.py:1426`). `[G]` Whether the engine re-checks the authorization for a
+hand-authored profile that carries the key was not traced in this package.
+|`[V]` `commissioning.py:386-401` (refusal `MCP_SERVICE_NOT_AUTHORIZED`,
+`model.py:288`)
+|`tests/unit/test_mcp_service_declaration.py:489-502`
 |===
 
 [[delimitation-assessment]]
@@ -878,7 +923,11 @@ state.
 * `[V]` *It is not exclusive.* P4 and P6 are program facts written by the compiler
   outside the literals; P5 holds program knowledge twice; P9 places a program-shape
   recognizer in the model, where it changes the result contract and an admission
-  rule. P10 is rationale only.
+  rule. P10 is rationale only. Besides the literal and the slots, a compiled phase
+  also carries Commission-supplied keys (`repository_policy` component,
+  `context_view`, `required_service_availability`, `required_inputs`;
+  `commissioning.py:322-323`, `:570-575`, see <<commissioning>>): they change what a
+  phase's Hops see and require, not its routes, roles or gating.
 * `[V]` *Interpreter versus governance invariant is not explicit in the code.* Both
   kinds are written in the same functions, in the same style, often side by side
   (for example `reduce_result` holds I6, I8 and G6 within forty lines,
