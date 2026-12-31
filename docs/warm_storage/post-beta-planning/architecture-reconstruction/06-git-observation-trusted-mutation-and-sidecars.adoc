@@ -49,19 +49,35 @@ scripts] this document uses. Evidence labels: link:README.adoc#labels[README].
   for Coordinator-owned new files (`:1842-1944`); `preserve_candidate`, objects and a
   create-only ref (`:1659-1839`). `[M]` A Grep of `src/workflow_coordinator` for the
   literals `"git"` and `'git'` finds Git invocations in 15 files, `git_facts` among
-  them (a lower bound: an invocation built without that literal would not be found);
-  outside `git_facts` the writing ones are `frontdoor/init.py` (the Evidence
-  repository's first commit, `:86-98`), `frontdoor/prepare_checkout.py` (`worktree
-  add`, `:807`), and the disposable repositories of `proof_harness.py` and
-  `codex_adapter_smoke.py`.
+  them (a lower bound: an invocation built without that literal would not be found).
+  `[M]` Outside `git_facts`, a Grep of those 14 other files for writing subcommands
+  passed as literals (`reset`, `add`, `commit`, `init`, `config`, `worktree`,
+  `update-ref`, `checkout`, `rm`, `mv`, `tag`, `branch`, `stash`, `clean`, `apply`,
+  `merge`, `restore`, `read-tree`, `write-tree`, `update-index` and similar) finds
+  these writers: `frontdoor/init.py` (the Evidence repository's `init`, `add`,
+  `commit`, `:107-113`, through its own trusted wrapper `:86-98`);
+  `frontdoor/prepare_checkout.py` (`worktree add`, `:807`, through the plain wrapper
+  `:351-394`); `frontdoor/lifecycle.py` (`git reset -q HEAD -- <staged paths>` of the
+  live index, `:1330`, in `_reconcile_stray_staged_state` `:1299-1330`, called before
+  the Commission commit at `:1364`, through the module's plain wrapper `:643-647`,
+  which keeps the inherited environment and the repository's hook, signing and
+  fsmonitor configuration); and the disposable repositories of `proof_harness.py`
+  (`:91-97`) and `codex_adapter_smoke.py` (`:83`). The list is a lower bound: a
+  writing subcommand passed through a variable would not be found. The broad review
+  reached the same set by reading every generic-wrapper call in these files
+  (link:ar1c-broad-review.adoc#finding-a[finding A]); document 03 lists the same
+  writes (link:03-level0-shell-frontdoor-and-lifecycle.adoc#discrepancies[document 03,
+  discrepancies]).
 * `[V]` *Trusted mutation is fail-closed in the order of its checks*: repository
   identity, no configured clean or process filter, HEAD at the base, no unresolved
   submodule, intent paths inside the scope, no staged state, the changed paths
   exactly the intent, then the write-ahead hook, `git add`, staged equals intent,
   HEAD unchanged, commit, and a post-commit observation that must match
-  (`git_facts.py:1458-1525`). Every Git process of it runs with inherited `GIT_*`
-  variables removed, hooks pointed at `/dev/null`, signing and fsmonitor off
-  (`:370-394`, `:296-303`).
+  (`git_facts.py:1458-1525`). Every Git process of `trusted_commit` (and of
+  `bounded_path_commit`) runs with inherited `GIT_*` variables removed, hooks pointed
+  at `/dev/null`, signing and fsmonitor off (`:370-394`, `:296-303`);
+  `preserve_candidate`'s reads do not, and the Hop's post-Hop observation runs on the
+  plain runner (<<c-git-facts>>, "Trust and authority boundaries").
 * `[V]` *Three sidecars, one transport, one lifecycle, three server copies.* The
   transport and MCP framing live once in `mcp_sidecar_common.py`; the dispatch-frame
   lifecycle once in `operator._SidecarScope` (`operator.py:715-990`), which the Git
@@ -432,10 +448,32 @@ Dependencies and permitted directions:: `[M]` `model` only; 14 importers (docume
 01). `[G]` No guard pins either set.
 Side effects:: `[V]` Git processes; temporary index copies (`:1586`); commits, objects
 and refs from the three writers.
-Trust and authority boundaries:: `[V]` Two Git policies: ordinary observation keeps the
-caller's environment with optional locks off (`:355-367`); every Git process of the
-writers removes inherited `GIT_*` variables, points `core.hooksPath` at `/dev/null`,
-disables signing and fsmonitor, never uses a shell (`:370-394`, `:296-303`). A
+Trust and authority boundaries:: `[V]` Three runners over the two process functions
+`_run_git` and `_run_git_raw` (`:290-345`, never a shell): `_git` and `_git_succeeds`
+with the plain inherited environment (`:348-352`, `:397-398`); `_readonly_git` with
+the inherited environment and `GIT_OPTIONAL_LOCKS=0` (`:355-367`); and `_trusted_git`
+and `_trusted_git_succeeds`, which remove inherited `GIT_*` variables, point
+`core.hooksPath` at `/dev/null` and disable signing and fsmonitor (`:370-407`,
+`:296-303`). Besides these, several functions pass their own environment to
+`_run_git`/`_run_git_raw` (inherited environment, optional locks off, an isolated
+index copy): `observe_repository` (`:750-762`), the salvage reads (`:118-148`,
+`:265-268`), the ignored-state snapshot (`:945-956`) and the reads of
+`preserve_candidate` (`:1694-1710`). Callers: `observe_hop`, the post-Hop
+observation of the Hop path when no trusted commit returned a delta
+(`vertical.py:661-668`), uses the plain runner `_git`
+(`git_facts.py:1355-1356`), its `git status` included (`:676`), so it runs *without*
+optional locks off; `observe_repository` and `repository_identity` use
+`_readonly_git` (`:751`, `:416-417`). Of the three writers, `trusted_commit` and
+`bounded_path_commit` start every Git process through the trusted runners (calls at
+`:1458-1520`, `:1369`, `:574`, `:582`; `:1872-1940`; established by a Grep of the
+module for the runner names), as the docstring claims for the
+first (`:382-383`). `preserve_candidate` does *not*: its repository identity and
+index location go through `_readonly_git` (`:1683`, `:1583` from `:1692`), and its
+`rev-parse HEAD`, `status` and `submodule status` reads keep the inherited environment,
+including inherited `GIT_*` variables and the repository's hook and fsmonitor
+configuration (`:1694-1736`); only its filter query (`:1617-1619`), its tree build
+(`:1640-1651`) and its `for-each-ref`, `commit-tree` and `update-ref`
+(`:1797-1829`) run under the trusted policy. A
 configured clean or process filter refuses a commit, because a worktree
 `.gitattributes` could select it (`:1360-1378`, `:1461-1465`). The agent's
 *claim* about commits is not trusted: observed commits replace it (`:1299-1301`,
@@ -454,7 +492,10 @@ Protection gaps:: `[V]` The asymmetry between the two commit writers: only
 non-regular file (`:1917-1921`); `trusted_commit` admits modifications and deletions,
 so the same check would not carry over unchanged. `[H]` In a Hop the agent process has
 exited before `trusted_commit` runs (`claude_adapter.py:842-867`,
-`vertical.py:499-506`), which narrows the window this check guards. `[V]` The two
+`vertical.py:499-506`), which narrows the window this check guards. `[V]` The policy
+asymmetry inside `preserve_candidate`: its reads keep inherited `GIT_*` variables and
+the repository's configuration, while its writes do not (above). `[G]` Whether a test
+exercises `preserve_candidate` under an inherited `GIT_*` variable was not checked. `[V]` The two
 documentation claims in <<discrepancies>> ("sole" write surface, `wfc init` as a
 caller).
 
@@ -995,10 +1036,14 @@ repeat
     :trusted commit of the review artifact\n(vertical.py:577-593);
   endif
   :evidence for a gated phase; reduce_result;
-  if (required evidence failed at a gate review?) then (yes)
-    :route := failed_evidence_route (correction)\n(reducer.py:2487-2511);
-  endif
   :Finding transaction: gate authority with the phase's\nfinding_authority, else agent authority (reducer.py:2410-2442);
+  if (invalid Finding delta?) then (yes)
+    :stop: mechanical_preemption:invalid_finding_delta\n(reducer.py:2441-2442);
+    stop
+  endif
+  if (required evidence failed at a gate review?) then (yes)
+    :route := failed_evidence_route (correction)\n(reducer.py:2487-2511; a review-less Worker\nuses evidence_failure_route);
+  endif
   if (changes_required and route completes?) then (yes)
     :stop: changes_required_cannot_complete\n(reducer.py:2556-2558);
     stop
@@ -1123,7 +1168,12 @@ which the Front Door does not wrap
 . `wfc plan` starts confined Git processes for a retrieval snapshot (<<c-retrieval>>);
   not a defect, but a plan is not effect-free.
 . The `trusted_commit` docstring's "sole write surface" understates the module's own
-  three writers and the Front Door's two (<<discrepancies>>).
+  three writers and the Front Door's three found writes (`wfc init`'s bootstrap
+  commit, `worktree add`, and the index reset of stray staged paths), a lower bound
+  (<<summary>>, <<discrepancies>>). Two of the three Front Door writes, `worktree add`
+  and the index reset, run outside the trusted Git policy, with the inherited
+  environment and the repository's hook and fsmonitor configuration
+  (`frontdoor/prepare_checkout.py:351-394`, `frontdoor/lifecycle.py:643-647`).
 
 [[discrepancies-ar1]]
 == Discrepancies against AR-1a and AR-1b documents
@@ -1194,8 +1244,9 @@ comment says "outermost of the two existing sidecars" (`:4311`).
 |`src/workflow_coordinator/git_facts.py:1426`, `trusted_commit`
 |"This is intentionally the sole Coordinator Git write surface."
 |`[V]` True of an agent Hop; the same module has `bounded_path_commit` and
-`preserve_candidate`, and the Front Door writes through `frontdoor/init.py:86-98` and
-`frontdoor/prepare_checkout.py:807`.
+`preserve_candidate`, and the Front Door writes through `frontdoor/init.py:86-98`
+(`:107-113`), `frontdoor/prepare_checkout.py:807` and the index reset at
+`frontdoor/lifecycle.py:1330`. `[M]` A lower bound (method in <<summary>>).
 |===
 
 [[open]]

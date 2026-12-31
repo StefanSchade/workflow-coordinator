@@ -571,10 +571,22 @@ leaves); `execution_launcher` imports it and `model`; both adapters import the
 launcher, the boundary (for `EXTERNAL_SCRATCH_DESTINATION` only,
 `claude_adapter.py:42`, `codex_adapter.py:29`) and `resource_plan`. No adapter
 imports the other, and neither the launcher nor the boundary imports an adapter.
-`[V]` Three modules use the boundary directly besides the launcher: `operator`
-(probe and provider-executable targets, `operator.py:2280`, `:2338`), `vertical`
-(only `BoundaryConfigurationError`, `vertical.py:33`) and, outside this diagram,
-`git_read` (document 06).
+`[M]` `execution_boundary` has nine importers (document 01's survey; Grep of
+`src/workflow_coordinator` for imports of the module): `execution_launcher` and
+eight others. `[V]` What the eight use: `claude_adapter` and `codex_adapter`
+`EXTERNAL_SCRATCH_DESTINATION` (above); `resource_plan` `EXTERNAL_SCRATCH_DESTINATION`,
+`PROVIDER_STATE_DESTINATION`, `BoundaryConfigurationError` and
+`credential_placement_name` (`resource_plan.py:86-91`); `operator` the probe, the
+provider-executable targets and the error class (`operator.py:2280`, `:2288`,
+`:2338`, `:311`, `:4015`); `vertical` only `BoundaryConfigurationError`
+(`vertical.py:33`); `frontdoor.lifecycle` and `frontdoor.plan` only
+`BoundaryConfigurationError` (`frontdoor/lifecycle.py:121`, `frontdoor/plan.py:78`);
+and, outside this diagram, `git_read` the system-view arguments and paths
+(`git_read.py:51`, `:247`, `:1263`; document 06). So the modules that call boundary
+*functions* without the launcher are `operator`, `resource_plan` and `git_read`; the
+others import constants or the error class. `[V]` Outside the package's import graph,
+the bundled setup reference runs `probe_system_view` through `python -c`
+(`agent_skill/wfc/references/setup.md:77`).
 
 [[relation-kinds]]
 === Static dependencies, runtime calls and data flows
@@ -1498,8 +1510,9 @@ op -> op : context items
 op -> s4 : run_real_one_hop(port = _GitReadScope)
 s4 -> s4 : run.json, dispatch.json, journal, liveness
 s4 -> vt : run_one_hop
+vt -> vt : result contract
 vt -> gf : preflight_hop
-vt -> vt : contract, prompt, ignored-state snapshot
+vt -> vt : prompt, ignored-state snapshot
 vt -> gr : execute(request)
 gr -> sc : start, grant on stdin, wait ready
 gr -> wa : execute(request)
@@ -1518,8 +1531,10 @@ wa --> gr : outcome
 gr -> sc : close lifeline, stop, read call log
 gr --> vt : outcome + diagnostics
 vt -> vt : transport check; validated_result
-vt -> gf : trusted_commit (before_mutation: journal)
-vt -> vt : ignored-state check; evidence
+vt -> vt : ignored-state check (before any Git mutation)
+vt -> gf : trusted_commit (before_mutation: hop_accepted\nwith the ignored-state record)
+vt -> gf : observe_hop (only when no commit delta)
+vt -> vt : evidence (withheld on an ignored-state anomaly);\npost-evidence observe_repository
 vt -> rd : record_hop, reduce_result
 vt --> s4 : VerticalRun
 s4 -> s4 : run.json, checkpoint; retire marker
@@ -1554,8 +1569,8 @@ s4 --> op : RealHopRun
 |`[V]` `operator.py:4417-4438`; `slice4.py:952-953`, `:1068-1092`
 |edges `operator -> slice4 -> vertical`; the port object crosses as a value
 
-|Git preflight, prompt, ignored-state snapshot
-|`[V]` `vertical.py:474-490`
+|Result contract, Git preflight, prompt, ignored-state snapshot
+|`[V]` `vertical.py:468-490`
 |edge `vertical -> git_facts`
 
 |`execute` through the scopes
@@ -1575,8 +1590,10 @@ runtime relation without an import
 |`[V]` relay command from the endpoint (`mcp_sidecar_common.py:393-396`, `:424-430`)
 |socket in the channel; no import (document 06)
 
-|Acceptance, trusted commit, evidence, reduction
-|`[V]` `vertical.py:507-522`, `:577-660`, `:729-752`, `:861-909`
+|Acceptance, ignored-state check, trusted commit, fallback observation, evidence,
+reduction
+|`[V]` `vertical.py:507-522`, `:534-547` (before the commit; its record goes into
+`hop_accepted`, `:563-574`), `:577-660`, `:661-668`, `:729-752`, `:861-909`
 |edges `vertical -> adapter, git_facts, evidence, model, reducer` (document 01)
 
 |Persistence and marker retirement
