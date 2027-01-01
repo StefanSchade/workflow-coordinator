@@ -1,0 +1,2614 @@
+= AR-2b-2, document 18 -- The migration plan: ordered behaviour-preserving slices from the as-is structure to the proposed target
+:toc:
+:toclevels: 2
+
+Status:: *Informative and non-authorizing.* A *plan for maintainer acceptance*, written
+for work package 2 of 2 of the order AR-2b (maintainer order of 2027-01-01), initiative
+link:../../../backlog/FTR-WFC-ARCHITECTURE-RECONCILIATION-AND-CONSOLIDATION.adoc[FTR-WFC-ARCHITECTURE-RECONCILIATION-AND-CONSOLIDATION].
+It orders the work that would take the as-is structure to the target that
+link:16-target-architecture.adoc[document 16] proposes. *It releases nothing*: no code
+move, rename, removal or semantic change follows from it before the maintainer accepts
+the target architecture and this plan (<<gates>>). It authorizes no Commission; the
+preparatory guards S2.1 and S2.2 and the correction of obviously stale docstrings are
+authorised by the maintainer as separate implementation Commissions and are *planned*
+here (slices P1 to P3), not done. It changes no gate, test selection, timeout,
+configuration or remote. Source and tests define behaviour; where this document and the
+code differ, the code is right.
+As-is reference:: `main` at commit `a4743749` for `src/`, `tests/` and `scripts/`; line
+numbers are those of that state. `[G]` The Hop that wrote this document could not read
+Git metadata (its checkout is not a Git work tree: `git log` prints "fatal: not a git
+repository"), so it did not itself confirm that the checked-out trees equal `a4743749`.
+`[M]` What it confirmed: the script of document 16, extracted from its listing and run
+unchanged in mode `graph`, prints 54 modules, 247 module-level import edges and the one
+`typing`-only cycle (`execution_launcher`, `model`, `resource_plan`); its mode `map`
+prints 0 coverage problems, 85 target components, 0 rule violations and no component or
+group cycle, as document 16 records.
+Basis:: The proposed target of link:16-target-architecture.adoc[document 16] and its
+views in link:17-target-architecture-views.adoc[document 17] (integrated on `main`,
+independently reviewed); the as-is model, documents 01 to 12; the preliminary plan 13,
+the initial assessment 14 and the decision aid 15 (MD-1); the maintainer decisions of
+2027-01-01 (document 16, link:16-target-architecture.adoc#decisions[decisions]); and the
+protection principles of
+link:../../../backlog/FTR-WFC-ARCHITECTURAL-CORE-AND-CONSOLIDATION-BOUNDARIES.adoc[the
+2026-09-24 record], which remain in force.
+Companions:: link:19-test-reliability-and-component-qualification.adoc[Document 19]
+(test reliability under MD-12 and the component-related qualification concept) and
+link:20-end-to-end-commission-sequence.adoc[document 20] (one Commission end to end).
+Written by:: Work package AR-2b-2 (`WI-AR-2B2-001`), Hop H001. The review artifacts are
+written by the reviewers.
+
+[[labels]]
+== Evidence labels
+
+`[V]`:: verified by reading the cited source in this Hop; `path:line` or `path:start-end`,
+repository-relative, package modules under `src/workflow_coordinator/` unless a
+directory is given.
+`[M]`:: measured by the script of <<appendix-script>> (which loads document 16's script
+as a library) or by document 16's script itself, run in this Hop from the repository
+root with the provided Python in isolated mode, output to stdout only; the mode is named
+at the point of use, for example `m18 states` or `m16 between`.
+`[H]`:: working hypothesis, not verified; what would verify it is stated.
+`[G]`:: evidence gap: relevant, not established, and why.
+`[D]`:: design decision of this plan, submitted for the maintainer's acceptance; not a
+fact about the code. Where a `[D]` rests on a measurement, the measurement carries its
+own `[M]`.
+
+No statement here carries `[P]`: no test, gate or `make` target was run by this Hop.
+
+[[method]]
+== Method and limits
+
+[[method-read]]
+=== What was read closely, and what was only measured
+
+Read closely (`[V]`)::
+* `tests/architecture/test_package_boundaries.py` and `tests/architecture/test_bp1_identity.py`
+  (whole), `tests/conftest.py` (whole), `pyproject.toml` (whole), the `Makefile`'s gate
+  recipes (`:11-38`), `scripts/gates.yaml:60-110`.
+* `frontdoor/cli.py` (whole); `frontdoor/lifecycle.py:158-189`, `:780-909`, `:1333-1532`,
+  `:3543-3727`; `operator.py:3727-3766`, `:3908`, `:4415-4420`, `:5432-5608`;
+  `slice4.py:776-1125`; `vertical.py:469-515`, `:536-575`, `:700-760`.
+* The test sites each slice relies on or changes, at the lines cited: the six sites of
+  S2.2, the patch and assignment sites of <<md8>>, the engine-command fixtures, the
+  sentinel and timeout sites of document 19.
+* Documents 13 (slices S1.3, S2.1 to S2.5, qualification, package risks), 15
+  (follow-ups), 16 (whole), 17 (rendering), 07 (environment, guards, restructuring), 08
+  (conditions, options, fallback), 11 (views 1, 2, 3 and 6).
+
+Measured only (`[M]`)::
+Everything stated per slice about importers, test files, patch targets and cycles: the
+name-level coupling of document 16's script, and this plan's modes `patches`,
+`pathrefs`, `importers`, `states` and `sigscan` (<<appendix-script>>). *Weakly covered,
+for a review to target*: the bodies of the moved functions (the plan moves them, it does
+not read them), the inner structure of the driver's per-Hop prelude
+(`operator.py:3908-4051`, as in document 16), and which test path a patch exercises
+(`m18 patches` sees where a patched name is looked up inside the split module, not which
+lookup a given test reaches).
+
+[[method-limits]]
+=== Limits
+
+* `[G]` *No move was executed.* "Cycle-free" below means cycle-free by the name-level
+  measurement of each intermediate state (`m18 states`), not "imports without error".
+  A state is the set of target components created so far; every part not yet created
+  stays in a *residue* unit named after its as-is module.
+* `[H]` The coupling is name-level, as in document 16 (its method section): a use through
+  `getattr` or a computed string is not seen.
+* `[G]` `m18 patches` finds patches written as `monkeypatch.setattr`, `patch.object`,
+  `patch("...")` and attribute assignment on a module alias; a patch through `setattr()`
+  on a computed target, or through an `importlib` handle, is not found. Lookups of a
+  patched name from *another* module (for example `frontdoor/cli.py:53` importing
+  `main` from `operator` at call time) are not in its hazard count; they were found by
+  the dotted-string search of `m18 pathrefs` and by reading (<<md8-negative>>).
+* `[G]` No change history (no Git metadata): ordering is justified by measured
+  dependencies and by risk, never by co-change.
+
+[[summary]]
+== Summary
+
+* `[D]` *Six blocks, 53 slices.* P: the three authorised preparations (S2.1, S2.2, stale
+  docstrings). T: nine test-reliability work packages of MD-12 (document 19). C: four
+  characterizations and one test-discipline slice. G: the rule table in a *transitional*
+  form, the generated test map, the shadow-selection tool. M: thirty move slices, one
+  per coherent set of target components. R and X: the driver's stage extraction (Q5) in
+  its target module, and the documentation corrections (MD-9) (<<overview>>).
+* `[M]` *Every intermediate state is cycle-free.* Over the thirty move states, no cycle
+  between created components and residues (`m18 states`); the rule table's transitional
+  exceptions fall from 8 at the start to 0 at slice M27 (<<transitional>>).
+* `[M]` *Five orderings are forced*, each shown by a state that is cyclic without it: the
+  reducer's terms before convergence and recovery; the validation and governing-input
+  families before the result and Run-state families; admission before the dispatch
+  frame; the shared sidecar lifecycle before the retrieval and bridge scopes; the engine
+  record components and the bridge scope before the context builders and the Run summary
+  (<<forced>>). Every other order is a design choice, stated with its reason.
+* `[M]` *The profile grammar can leave first*, as Q3 asks: extracted alone it leaves no
+  cycle, because no other family references it (`m18 states M8`). Document 16 had
+  assumed the contrary as a hypothesis; correction proposal CP-2 (<<corrections>>).
+* `[M]` *Patch targets are the silent risk, and they are countable.* 320 patch sites on
+  package modules in 68 test files; 18 of them would, after a split, remain effective
+  for only part of the lookups of the patched name (`m18 patches`); 81 are plain
+  attribute assignments that no `AttributeError` guards; five patch `operator.main`, four
+  of them to fail at once if the dispatcher falls through -- after the entry moves that
+  interception would silently stop (<<md8>>). Each move slice states its retargeting.
+* `[V]` *A public surface document 16 does not list*: the bundled skill and the operator
+  manual tell users to run `from workflow_coordinator.execution_boundary import
+  probe_system_view` (`agent_skill/wfc/references/setup.md:77`,
+  `docs/operator_manual/ch09_consumer_quickstart/05_tutorial_context_view.adoc:73`);
+  its move needs a maintainer ruling (gate G-E, CP-3).
+* `[D]` *Qualification unchanged.* Every slice that touches `src/`, `tests/` or
+  `scripts/` runs the full suite per gated Hop and at integration (`Q-full`); the
+  documentation-only ones run the document gates (`Q-doc`); no gate, selection or
+  timeout changes (<<qualification>>).
+* `[D]` *Seventeen maintainer gates* (<<gates>>). The critical path is eighteen
+  Commissions through the core, the format and execution moves and the `operator.py`
+  chain -- about 320 Hops if each used its whole budget class; all 53 slices together have
+  a ceiling of about 750 (<<critical-path>>).
+* `[V]`/`[M]` *The truncated diagram is fixed*: view 1 of document 10 drew fourteen
+  sibling packages in one row, 4,090 px wide at the PDF's 150 dpi -- six pixels below
+  PlantUML's 4,096 px default limit in this Hop's render, beyond it with a wider host
+  font `[H]`, and about 2.7 pt per label once scaled to the page `[H]`; it is now four
+  diagrams of at most 1,270 px (<<pdf>>).
+
+[[principles]]
+== Planning rules
+
+`[D]` The rules below are the plan's; each slice applies them and states only where it
+departs.
+
+. *One slice, one Commission, one revert.* Every slice is one Commission whose merge can be
+  reverted on its own: a move slice leaves the tree importable and the full suite green,
+  and no slice depends on a later one to be correct.
+. *Every name moves once, directly to its target module.* No intermediate location, no
+  second rename: each importer and each patch target changes at most once per name. A
+  private name that the move makes cross a component boundary becomes a public name of
+  its component in the slice that creates the boundary (document 16,
+  link:16-target-architecture.adoc#no-alias[no alias]); it keeps its spelling apart from
+  the leading underscore.
+. *Bottom-up inside a split module.* A component leaves a split module only when every
+  component it uses has already left, so that the new module imports only final modules
+  and never the residue it came from. `[M]` Top-down extraction is also acyclic for the
+  top of a chain (`m18 states M27` alone prints no cycle); the plan prefers bottom-up
+  because the new modules' import lines are then written once.
+. *Guards before moves.* The silent weakenings of the existing guards are closed (P2), the
+  rule table is in force in its transitional form (G1), and the patch and environment
+  discipline is applied (C5) before the first file moves.
+. *No alias, no re-export, no facade* (MD-8). The one compatibility module is
+  `workflow_coordinator/operator.py`, reduced in slice M27 to the `+__main__+` guard that
+  calls `engine.entry.main` (document 16,
+  link:16-target-architecture.adoc#public-names[public names]).
+. *Patch targets follow the lookup, not the definition.* In the slice that moves a name,
+  every test that replaces it replaces it in the module whose code looks it up on the
+  path under test (<<md8>>).
+. *Characterize before anything that is not a verbatim move.* A verbatim move is protected
+  by the tests that exercise the moved code, all of which change their imports in the
+  slice; a change of control flow (the driver's stages) or of a shared test instrument
+  gets its characterization first (block C).
+. *Documentation with the code* (MD-9). Current documentation that names a moved module
+  (Technical Model, Developer Guide, Operator Manual, the bundled skill) is updated in
+  the same slice; historical documents and evidence are kept.
+. *No semantics.* No slice changes behaviour, an error text, a persisted format, a
+  command's output or help text, or a resource's bytes; the one planned help-text change
+  (the lifecycle docstring, S1.3 part b of document 13) is a separate decision (G-P3b).
+
+[[mechanics]]
+=== How every move slice is carried out
+
+`[D]` A move slice performs these steps in this order, and its review checks each:
+
+. *Move verbatim.* The moved statements keep their text; only import lines, the
+  renamed-to-public identifiers and the module docstring of a new module change.
+. *Re-point every importer* -- package modules, `tests/` (fixtures and `tests/support.py`
+  included) and `scripts/` -- to the module that *defines* the name. `[M]` Outside the
+  package, `scripts/wfc_hed_baseline.py:43-53` imports `hop_journal`, `reducer` and
+  `serialization`; `tests/fixtures/bp4/fake_engine.py:26-30` imports `model`,
+  `persistence`, `serialization` and `slice4` (Grep for `workflow_coordinator` over
+  `scripts/` and `tests/fixtures/`).
+. *Retarget every patch* of a moved name to its lookup module (<<md8>>), and convert any
+  plain assignment among them to `monkeypatch.setattr` (raising).
+. *Rebind every path- or name-bound guard* to the target module, with its assertion
+  unchanged (<<rebinding>>).
+. *Update the rule table*: membership of the new modules, removal of the transitional
+  exceptions the slice resolves (a stale exception fails the rule test, G1).
+. *Update current documentation* that names the moved module (principle 8).
+. *Check, agent-side and in review* (exploratory, not trusted evidence): `m18 states` for
+  the slice's state prints no cycle; `m18 patches` prints no hazard for the moved names;
+  `ruff check` (the `lint` gate, rule set `F` at `pyproject.toml:69-72`) reports no unused
+  import, so no moved name stays bound in its old module by accident.
+
+`[V]` What makes a missed step loud: a removed module fails every importer at collection
+(document 07, link:07-test-architecture-and-component-map.adoc#restructuring[restructuring]);
+`monkeypatch.setattr` and `patch.object` raise `AttributeError` for a missing attribute
+by default; `test_all_modules_import_under_final_identity_only`
+(`test_package_boundaries.py:87-98`) imports every module of the package; the wheel
+build of `test_bp1_identity.py:19-54` and `test_offline_distribution.py` packages the new
+subpackages, which `pyproject.toml:42-44` finds by the pattern `workflow_coordinator*`
+without a configuration change. `[V]` What stays silent without the discipline of this
+plan: an assignment to a module attribute, a patch of a name the old module still binds
+for its remaining code, and a negative test whose patched target is no longer called
+(<<md8>>).
+
+[[move-common]]
+=== Fields common to every move slice
+
+`[D]` Each M slice below states what is specific to it; these fields hold for all of them
+and are not repeated:
+
+Preserved contracts (common):: Behaviour, error texts, persisted formats, command output
+and help text, resource bytes, the console entry point and `python -m
+workflow_coordinator.operator`; the moved statements byte-identical apart from import
+lines and the names made public.
+Acceptance (common):: The full suite passes at the slice's head; `m18 states` for the
+slice's state prints "cycles none"; `m18 patches` prints no hazard for a name the slice
+moved; `ruff check` is clean; the rule table passes with the slice's transitional
+exceptions deleted; every rebinding of <<rebinding>> due in the slice is done with its
+assertion unchanged; the current documents naming the moved modules are updated.
+Risks (common):: A missed importer or patch target (loud: collection error or
+`AttributeError`); a patch left on the definition module while the lookup moved (silent:
+prevented by <<md8-hazards>> and C5); a guard left on the old name (silent only for the
+rows marked "yes" in <<rebinding>>, which P2 closes before the first move).
+Rollback (common):: Revert the slice's merge; because every intermediate state is acyclic
+and no slice depends on a later one, the previous state is a working state.
+Qualification (common):: `Q-full` (<<qualification>>).
+
+[[qualification]]
+=== Qualification of every slice
+
+`[D]` Two labels, both taken from document 13
+(link:13-preliminary-consolidation-plan.adoc#qualification[qualification]) and neither a
+change of anything:
+
+* `Q-full` -- the Commission declares `lint`, `format-check` and `test` (and `docs-render`
+  when it changes documentation): the full suite per gated Hop and at the baseline
+  probe, as the program runs it today (`commissioning.py:487-491`: every gated phase
+  receives the same list); at integration the full suite again (`pre_push`, hosted
+  `pipeline`). Required for every slice that touches `src/`, `tests/` or `scripts/`
+  (document 08, link:08-differentiated-qualification-options.adoc#fallback[fallback],
+  items 2 and 3: every move is a module added, removed or moved).
+* `Q-doc` -- `lint`, `format-check`, `docs-render`, as this initiative's
+  documentation-only Commissions declare them; only where no test reads the changed
+  documents (document 13's condition).
+
+`[V]` The gate contract stands: `test` has a 1,500 s per-command cap
+(`scripts/gates.yaml:94`), and `[M-op]` the one measured full run took 1,373 s
+(document 07). No slice raises it; slice T8 (document 19) turns the headroom into a
+stop rule instead.
+
+[[md8]]
+== Importers, patch targets and the public surface (MD-8)
+
+[[md8-sites]]
+=== The patch sites, measured
+
+`[M]` `m18 patches`: 320 patch sites on package modules in 68 test files. By module:
+`frontdoor.lifecycle` 109 sites in 17 files (10 names), `operator` 87 in 17 (31 names),
+`git_read` 24 in 6, `claude_adapter` 15 in 6, `frontdoor.plan` 15 in 3, `git_facts` 12 in 6,
+`frontdoor.archive` 11 in 2, `retrieval` 9 in 3, `slice4` 6 in 2, `vertical` 6 in 6,
+`execution_launcher` 5 in 5, `hop_journal` 5 in 3, `codex_adapter_smoke` 4 in 1,
+`commissioning` 3 in 1, `execution_boundary` 3 in 2, `evidence_supervisor` 2, `reducer` 2,
+`codex_adapter` 1, `proof_harness` 1. By form: 226 `monkeypatch.setattr` on a module
+alias, 5 with a dotted string, 7 `patch.object`, 1 `patch("...")` and *81 plain
+assignments* (`frontdoor.lifecycle` 76, `frontdoor.archive` 4, `operator` 1), in 17 files.
+
+For a whole-module move every patch of that module simply changes its module path, and
+a forgotten one fails: the old module no longer exists. The hazards are in the *split*
+modules and in the assignments.
+
+[[md8-hazards]]
+=== Patches that one split would leave effective for only part of the lookups
+
+`[M]` `m18 patches` flags a patched name of a split module when its definition and its
+users go to different target components, or when it is an imported binding whose users
+go to several. 18 are flagged; the slice that separates them retargets them:
+
+[cols="3,2,2,3",options="header"]
+|===
+|Patched name (test files) |Defined in / users |Separated by |New target
+
+|`operator._execution_adapter` (5 files), `operator._preflight_boundary` (5)
+|`dispatch.provider_selection` / `engine.driver`
+|M23
+|`engine.driver` after M27; `operator` until then
+|`operator._GitReadScope` (2), `._RetrievalScope` (1), `._McpBridgeScope` (1)
+|the scope modules / `engine.driver`
+|M23, M24
+|as above
+|`operator._governing_inputs_unchanged` (2)
+|`engine.hop_context` / `engine.driver`
+|M25
+|as above
+|`operator._untrusted_evidence_diagnostic_selection` (1)
+|`engine.evidence_diagnostics` / `engine.driver`
+|M22
+|as above
+|`operator._summary` (1)
+|`engine.run_summary` / `engine.entry`
+|M25
+|`operator` until M27, then `engine.entry`
+|`operator._admit_evidence_disposition` (1)
+|`commission.admission` / admission and `engine.successor`
+|M20
+|the module the test's path reaches: `commission.admission` or the successor (decided
+from `tests/unit/test_operator.py` in the slice)
+|`operator._relay_interpreter_refusal` (1)
+|`dispatch.sidecar_lifecycle` / lifecycle and `bridge_scope`
+|M23, M24
+|`dispatch.sidecar_lifecycle`, and `dispatch.bridge_scope` if the test reaches the bridge
+|`operator.CodexCliAdapter` (1), `.atomic_write_json` (1), `.hop_completion_admitted` (3),
+`.subprocess` (1), `.validate_checkout` (1); `slice4.atomic_write_json` (1)
+|imported bindings used by two to six future components
+|M20 to M27; M19
+|each user module the test's path reaches; the slice lists them
+|`commissioning._robust_template` (1), `._simple_template` (1)
+|`commission.programs` / `commission.compiler`
+|M21
+|`commission.compiler` (the lookup), not `commission.programs`
+|===
+
+`[D]` Rule for the review of each of these slices: the test is opened, the path under
+test identified, and the patch placed where that path looks the name up; where a test
+patches a binding that several moved modules look up, it patches each module its path
+reaches. A patch of the *definition* module when the lookup is elsewhere is the silent
+case MD-8 excludes.
+
+[[md8-assign]]
+=== The 81 plain assignments
+
+`[M]` 76 of them write `frontdoor.lifecycle._ENGINE_COMMAND` in 15 test files (integration
+and unit; a sixteenth file patches it with `monkeypatch.setattr`), four write
+`frontdoor.archive.bounded_path_commit` and `.collect_ops_files`
+(`tests/unit/test_archive_port.py:833`, `:838`, `:859`, `:864`) and one writes
+`operator._GIT_READ_SIDECAR_ENVIRONMENT` inside a function that the test runs as a child
+"Coordinator process" (`tests/integration/test_git_read_dispatch.py:321-325` `[V]`). An
+assignment to a module object never fails: after slice M28 `frontdoor.lifecycle` is a
+package, and `L._ENGINE_COMMAND = ...` would create an attribute nobody reads, so the
+lifecycle would fall back to the installed `wfc` (`frontdoor/lifecycle.py:172-178`).
+`[M]` Each of the 15 files also *reads* the attribute, and `[V]` in the two files read, the read is an
+autouse save-and-restore fixture that runs first
+(`tests/integration/test_beta_e2e_fake_provider.py:85-87`,
+`tests/unit/test_pacing_lifecycle.py:55-57`); `[H]` so today's files would fail loudly
+with `AttributeError`, for a reason that a new test without such a fixture would not
+have. `[D]` Slice C5 converts all 81 into `monkeypatch.setattr` before any move, so that
+loudness no longer depends on a fixture (correction proposal CP-1).
+
+[[md8-negative]]
+=== Negative tests whose target could silently stop being called
+
+`[V]` `frontdoor/cli.py:53-54` imports `main` from `operator` at call time. Five patches
+replace `workflow_coordinator.operator.main`: `tests/architecture/test_bp1_identity.py:88`
+(asserts the call arrived: loud if the target moves), `tests/unit/test_frontdoor_prepare_checkout.py:813`
+and `tests/unit/test_frontdoor_skill.py:422`, `:438`, `:445` -- four tests that replace it
+by a function raising "must not reach operator.main" (`test_frontdoor_skill.py:413-414`,
+`test_frontdoor_prepare_checkout.py:810-811`). After slice M27 the dispatcher calls
+`engine.entry.main`, the CLI compatibility module still binds `main`, and the patch
+succeeds *without intercepting anything*: the four tests' own guard -- a precise failure at
+the moment of a fall-through -- would be silently gone. `[V]` Each of them also asserts an
+outcome (`SystemExit` with a code at `:814-816` and `test_frontdoor_skill.py:423-425`,
+`:439-441`; a return value at `:446`) that the real engine `main` does not produce, since it
+turns `SystemExit` into a return code (`operator.py:5511-5512`); `[H]` so a fall-through would
+still fail those tests, later and with a misleading message. `[D]` Slice M27 retargets all
+five patches to `workflow_coordinator.engine.entry.main` and adds one positive assertion:
+that the patched object is the one the dispatcher calls.
+
+[[md8-public]]
+=== Public interfaces and compatibility, as the slices treat them
+
+`[D]` Document 16's table (link:16-target-architecture.adoc#public-names[public
+names]) stands, with one addition (CP-3):
+
+[cols="3,3,3",options="header"]
+|===
+|Surface |Evidence |Treatment in this plan
+
+|Console script `wfc` -> `workflow_coordinator.frontdoor.cli:main`
+|`pyproject.toml:30-31` `[V]`
+|Unchanged by every slice.
+
+|`python -m workflow_coordinator.operator` (`export-salvage`, `prepare-successor`, `status`)
+|Operator Manual `ch06_recovery/02_successors.adoc:134-135`; the bundled skill
+`SKILL.md:198`, `references/stops-and-evidence.md:154` `[V]`
+|Kept as the CLI compatibility module (M27); its form in the documents is OQ-1 (G-C).
+
+|`python -m workflow_coordinator.proof_harness`, `.codex_adapter_smoke`
+|help seams, `test_package_boundaries.py:27` `[V]`
+|Moved in M30 only after OQ-1 (G-C).
+
+|`from workflow_coordinator.execution_boundary import probe_system_view`
+|a command users run: `agent_skill/wfc/references/setup.md:77`,
+`docs/operator_manual/ch09_consumer_quickstart/05_tutorial_context_view.adoc:73` `[V]`
+|*Not in document 16.* A ruling before M14 (G-E): either the documents change with the
+move (a consumer's already-installed skill then names a path the new Runtime lacks), or
+the probe gets a documented entry that is not a module path; an alias module is
+excluded by MD-8.
+
+|Sidecar launch names `python -B -m workflow_coordinator.<server>`
+|`operator.py:816`, `:998`, `:1182`, `:1503` `[V]` (document 16)
+|Internal: changed with their launch sites in M17 and M23/M24.
+
+|Contract identifier, package resource root
+|`prompt.py:28`, `:65` `[V]` (document 16)
+|Unchanged; `prompt`'s `+__package__+` lookup is OQ-2 (G-D) before M15.
+|===
+
+[[rebinding]]
+=== Guards bound to a path or a module name
+
+`[M]`/`[V]` `m18 pathrefs` and document 07's list
+(link:07-test-architecture-and-component-map.adoc#guards-elsewhere[source-reading
+rules]) give the bindings each move must carry over, assertion unchanged:
+
+[cols="3,2,3",options="header"]
+|===
+|Binding |Slice |Silent if forgotten?
+
+|`test_package_boundaries.py:51` non-recursive `glob("*.py")` (relative-import rule)
+|P2 (before any subpackage)
+|*Yes*: a module in a subpackage leaves its reach
+
+|`test_bp1_identity.py:72-81` kernel direction: exemption by path component, hard-coded root
+|P2
+|*Yes* for the exemption; incidentally loud for the root (document 07)
+
+|`test_package_boundaries.py:346-360` only the CLI imports `frontdoor.skill`
+|P2 (non-vacuity), M29 (rebinding)
+|*Yes*: no module imports the old name after the move (document 16, CP of its own)
+
+|`test_package_boundaries.py:145`, `:174`, `:256`, `:273-285`, `:288-343` (skill, Git read
+core, channel, Git read server, bridge; `MCP_BRIDGE_CONSUMERS` names `operator.py` and
+the adapters by file name)
+|M29; M17; M17; M17; M16, M17, M24
+|No: the file or module is missing, the test fails
+
+|`test_bp1_identity.py:44` (`model.py` of the installed package)
+|M3
+|No: `FileNotFoundError`
+
+|`tests/unit/test_agent_skill_content.py:1436` (`execution_boundary.py` by path)
+|M14
+|No: `FileNotFoundError`
+
+|`tests/unit/test_codex_native_sandbox.py:166-174` (sandbox values only in `codex_adapter.py`)
+|M16
+|No: the renamed file holds the values and fails the rule
+
+|`tests/unit/test_mcp_service_declaration.py:641-650` (eleven files by name)
+|M8, M10, M11, M21, M23, M24 (wherever a listed file is split)
+|Partly: a split that leaves text in a listed file keeps its exemption (document 07)
+
+|`tests/unit/test_environment_composition.py:190-194` (`resource_plan.py` exempt by name)
+|M10
+|No for the name (it stays `resource_plan.py`); the negative-only scan is P2
+
+|`tests/unit/test_boundary_is_config_only.py:140-145` (`frontdoor/*.py`, only `init.py`)
+|P2; M29
+|*Yes*: non-recursive; after M29 `init.py` is below `setup/`
+|===
+
+[[transitional]]
+== The rule table in its transitional form
+
+`[D]` Document 16's table (link:16-target-architecture.adoc#rules-table[the table])
+names target packages. So that every move is checked from the first one, slice G1 puts it
+in force *before* the moves, in a transitional form: each group lists, besides its target
+pattern, the as-is modules that will become part of it (the residue units of
+`m18 states`, with the groups of `RESIDUE_GROUP` in <<appendix-script>>), and the
+`exceptions` list holds every as-is edge the target forbids, each with `owner` set to the
+slice that removes it. The rule test already fails on a stale exception (document 16,
+link:16-target-architecture.adoc#rules-exceptions[exceptions]), so each move slice must
+delete the entries it resolves. `[M]` `m18 states --detail` at state S0 prints eight:
+
+[cols="3,2,2",options="header"]
+|===
+|As-is edge (groups) |Why the target forbids it |Resolved by
+
+|`serialization -> api_access`, `serialization -> resource_plan` (formats -> providers,
+formats -> execution)
+|`formats` is pure, uses `core` only
+|M10
+
+|`frontdoor.config -> api_access` (commission -> providers)
+|`commission` may not use `providers`
+|M10 (the import becomes `execution.access_binding`)
+
+|`frontdoor.verify -> operator` (commission -> engine)
+|`commission` may not use `engine`
+|M20
+
+|`frontdoor.lifecycle -> operator`, `frontdoor.plan -> operator` (frontdoor -> engine
+residue)
+|`frontdoor` reaches the engine only through `engine.entry`
+|M24 (`m16 between`: the lifecycle uses `check_claude_credential_selectors`,
+`check_development_composition`, `required_inputs_refusal`; the plan uses the three
+prerequisite tuples and four Git read and retrieval names)
+
+|`proof_harness -> slice4` (tools -> engine residue)
+|`tools` may use only `engine.hop_frame`
+|M26
+
+|`frontdoor.cli -> operator` (function-local)
+|narrow rule `frontdoor -> engine.entry`
+|M27
+|===
+
+`[M]` The count by state is 8 until M9, 5 from M10, 4 from M20, 2 from M24, 1 from M26
+and 0 from M27. The purity rule of `formats` has two as-is breaches outside the group
+edges -- `load_run`'s file read (`serialization.py:3366-3367`) and `urlsplit`
+(`serialization.py:1448`), document 16, link:16-target-architecture.adoc#cut-serialization[cut
+of serialization] -- recorded as exceptions with owners M12 and M10. `[D]` The
+`typing_only` and `function_local` records are those of document 16, with as-is module
+names until the importer moves.
+
+[[overview]]
+== The slices at a glance
+
+`[D]` Budget classes: small 8 Hops, medium 16, large 24. "After" names the slices that
+must be integrated first; "G-" entries are maintainer gates (<<gates>>).
+
+[cols="1,5,1,3",options="header"]
+|===
+|ID |Slice |Budget |After
+
+|P1 |S2.1: pin the purity of `model` and `reducer` |small |G-0
+|P2 |S2.2: close the silent weakenings of the guards, with the skill-reach non-vacuity |medium |G-0
+|P3 |Correct the obviously stale docstrings and comments (part a) |small |G-0
+|T1 to T9 |Test-reliability work packages (document 19) |small or none |G-0; T5 after G-T
+|C1 |Characterize the engine flag vector across the handoff (S2.3) |small |G-A
+|C2 |Characterize the dispatch frame's composition order (S2.4) |medium |G-A
+|C3 |Characterize the driver's refusal order and closures |medium |G-A
+|C4 |Characterize the rules held twice (S2.5), optional |medium |G-A
+|C5 |Patch and environment discipline in the tests |medium |G-A
+|G1 |The rule table and its AST test, transitional form |medium |P2, G-A
+|G2 |The generated, checked test-to-component map |small |G1
+|G3 |The shadow-selection recording tool |medium |G2, G-S
+|M1 |`core/`: `pacing` (pilot) |small |P1, P2, G1, C5, G-B
+|M2 |`core.workflow_interpreter` |small |M1
+|M3 |`core.run_model` |large |M1
+|M4 |`core.reduction_terms` |medium |M1
+|M5 |`core.convergence`, `core.budget_extension` |small |M4
+|M6 |`core.recovery_eligibility` |medium |M4
+|M7 |`core.reducer`, `core.dispatch_hold`; `reducer.py` removed |medium |M2, M3, M5, M6
+|M8 |`formats.workflow_profile` (the grammar first, Q3) |medium |M3
+|M9 |`formats.validation`, `formats.governing_inputs` |medium |M8
+|M10 |`execution.resource_plan`, `.access_binding`, `.configuration` |medium |M9
+|M11 |`formats.agent_results`, `.run_state`, `.execution_evidence`, `.dispatch_records` |medium |M9
+|M12 |`state.run_store`; `serialization.py` removed |medium |M10, M11
+|M13 |`execution.port`, `agent_contract.result_acceptance` |large |M11
+|M14 |`execution.launcher`, `execution.boundary` |large |M13, G-E
+|M15 |`agent_contract.prompt`, `.result_schema` |large |M13, G-D
+|M16 |`providers/` |large |M14, M15
+|M17 |`sidecars/` |large |M14, G-F
+|M18 |`state.hop_journal`, `.evidence`, `.evidence_supervisor` |large |M12
+|M19 |`state.checkout_association` |medium |M18
+|M20 |`commission.admission` |medium |M12, M15, M18
+|M21 |`commission/` formation, compilation, verification |large |M20
+|M22 |engine record components |small |M20
+|M23 |`dispatch/`: resources, lifecycle, Git read scope, provider selection |medium |M20, M16, M17, M19, C2
+|M24 |`dispatch/`: retrieval and bridge scopes |medium |M23
+|M25 |`engine.successor`, `.run_summary`, `.hop_context` |medium |M22, M24
+|M26 |`engine.hop_frame`, `engine.hop_composition` |medium |M19, M25
+|M27 |`engine.driver`, `engine.entry`; `operator.py` becomes the CLI module |large |M26, C1, C3, G-C
+|M28 |`frontdoor/lifecycle/` in three layers |large |M27, C1, G-L
+|M29 |`frontdoor/postrun/`, `frontdoor/setup/` |medium |M28, G-K
+|M30 |`tools/` |small |M26, G-C
+|R1 |The driver's stages as functions in place (Q5) |large |M27, C2, C3, G-R
+|X1 |MD-9 corrections in the owning documents |small |G-0
+|X2 |Final documentation pass and the rule table's transitional entries removed |small |M30
+|===
+
+[[block-p]]
+== Block P -- the authorised preparations
+
+[[s-p1]]
+=== P1 -- Pin the purity of `model` and `reducer` (S2.1)
+
+Purpose:: Turn the measured purity of the pair into a guard before anything moves
+(document 13, link:13-preliminary-consolidation-plan.adoc#s2-1[S2.1]; document 16,
+link:16-target-architecture.adoc#rules-purity[purity]).
+Components and files:: New test functions in `tests/architecture/test_package_boundaries.py`
+(or a new file `tests/architecture/test_core_purity.py`; the brief leaves the choice to
+the Worker within these two paths).
+Prerequisites and ordering:: None besides G-0. `[D]` Before M1: the pin is written
+against module *names* and therefore follows the modules into `core/` by rebinding.
+Preserved contracts:: Product unchanged. `[V]` Besides `from +__future__+ import
+annotations`, `model` imports `dataclasses`, `enum`, `types`, `typing` and, under
+`TYPE_CHECKING`, `resource_plan` (`model.py:3-11`); `reducer` imports `dataclasses`,
+`hashlib`, `re` and `model` (`reducer.py:3-9`) (document 13, re-read for this plan at
+`model.py:1-12` and `reducer.py:1-12`). The pin admits `+__future__+` in both.
+Characterization before the change:: Not applicable: the slice is itself a guard.
+Architecture tests and rule table:: Adds the pin: the exact import sets above, the
+`TYPE_CHECKING` import admitted by name, and the banned calls of document 16's purity
+section (`now`, `utcnow`, `today`, `open`, `print`, `input`, `exec`, `eval`, `read_text`,
+`write_text`, `read_bytes`, `write_bytes`) absent from both modules; a negative fixture
+(an in-memory module with one forbidden import and one banned call) shows it fails. The
+modules are found by dotted name through `importlib` and `+__spec__.origin+`, not by a
+hard-coded path, so a move cannot make it vacuous.
+Qualification:: `Q-full`.
+Acceptance:: The new test passes on `a4743749`'s modules and fails on the negative
+fixture; no existing assertion changes; the full suite passes.
+Risks and rollback:: A legitimate new standard import in `model` will need a reviewed
+change of the pin -- the purpose. Revert the merge.
+Budget:: small (8): one test, no product change.
+Brief:: <<brief-p1>>.
+
+[[s-p2]]
+=== P2 -- Close the silent weakenings of the existing guards (S2.2)
+
+Purpose:: Make every guard fail, rather than pass with less, when modules move into
+subpackages (document 13, link:13-preliminary-consolidation-plan.adoc#s2-2[S2.2]), with
+the addition document 16 found (link:16-target-architecture.adoc#rules-guards[relation to
+the guards]): the skill-reach test passes with nothing checked once the skill moves.
+Components and files:: `tests/architecture/test_package_boundaries.py` (`:50-84`,
+`:346-360`), `tests/architecture/test_bp1_identity.py` (`:72-81`),
+`tests/unit/test_boundary_is_config_only.py` (`:140-145`),
+`tests/unit/test_wfc_presentations.py` (`:954-958`),
+`tests/unit/test_environment_composition.py` (`:188-194`),
+`tests/unit/test_frontdoor_prepare_checkout.py` (`:846-850`) `[V]` (each read at those
+lines for this plan).
+Prerequisites and ordering:: G-0. `[D]` Before G1 and before the first move: the
+relative-import rule must reach a subpackage's modules before one exists.
+Preserved contracts:: What each guard forbids today, for the modules it reaches today.
+Characterization before the change:: Not applicable (guards).
+Architecture tests and rule table:: Seven parts, each with a negative case in its own file:
+(a) `test_package_boundaries.py:51` scans recursively (`rglob`), with the one known text
+match `+__file__+` in a docstring of `frontdoor/archive.py:49` decided in review (edit the
+word, or check `ast` names instead of text; document 13, S2.2);
+(b) `test_boundary_is_config_only.py:142` scans `frontdoor/` recursively and compares
+module names, not base names;
+(c) `test_bp1_identity.py:73` computes the exemption from the path *relative to the
+package root* and names the package by `workflow_coordinator.+__path__+`, not by
+`ROOT / 'src/workflow_coordinator'`;
+(d) to (f) the three negative-only scans assert that they read at least one file, and
+take their root from the imported package, not from `parents[2]`;
+(g) `test_only_cli_imports_skill_module` asserts that `frontdoor/cli.py` *does* import the
+skill module it names (non-vacuity), so that after M29 it cannot pass with nothing
+checked.
+Qualification:: `Q-full`.
+Acceptance:: Each part has a negative case that fails without the hardening and passes
+with it; every existing assertion still holds on today's tree.
+Risks and rollback:: A guard that newly reaches `frontdoor/` may find legitimate code that
+was never checked: each such finding is a decision recorded in the slice, not a fix-up.
+Revert the merge; parts are independent and may be split into separate Commissions.
+Budget:: medium (16): six files, seven parts, one known finding to decide.
+Brief:: <<brief-p2>>.
+
+[[s-p3]]
+=== P3 -- Correct the obviously stale docstrings and comments
+
+Purpose:: Make in-source descriptions true (document 13,
+link:13-preliminary-consolidation-plan.adoc#s1-3[S1.3] part a), before the moves carry
+them into new modules.
+Components and files:: The rows listed in the README's observations
+(link:README.adoc#outside-scope[outside scope]), re-read for a sample here: `model.py:1`
+("records used by the ... reducer"), `slice4.py:1` ("for the one disposable proof"),
+`persistence.py:1` ("for Slice 1"), `reducer.py:921-925`, `vertical.py:438` ("only the N=1
+fake/subprocess boundary"), `vertical.py:740-742` ("the baseline probe's shared production
+runner", against the two execution paths of document 04), `frontdoor/verify.py:3-4`,
+`provider_limits.py:1-3` (a slice label) `[V]`; the others as listed there
+(`frontdoor/journal.py:160-169`, `evidence.py:458-461`, `:581-583`,
+`execution_launcher.py:743-745`, `codex_adapter.py:3-5`, `model.py:1334-1336`,
+`retrieval_server.py:9-11`, `mcp_bridge_client.py:13-18`, `operator.py:1016-1017`,
+`:1203-1205`, `git_facts.py:76-77`, `:1426`), and the test name at
+`tests/unit/test_resource_plan.py:216`. Optional part (c): the admission-bypass sentence in
+`proof_harness.py:1-5` that document 16 asks for (link:16-target-architecture.adoc#proof-profile[proof profile]).
+Prerequisites and ordering:: G-0. Part (b), the `wfc run --help` text of
+`frontdoor/lifecycle.py:3`, `:14-17`, is *excluded*: it is command output
+(`frontdoor/lifecycle.py:3786`), a separate decision (G-P3b).
+Preserved contracts:: Every executable statement; every command's output and help text;
+`[V]` `operator.py:2` is printed by the engine's `--help` and is not in the list.
+Characterization before the change:: `[V]` The text scans that a comment can fail:
+`test_package_boundaries.py:75-78` (`+__file__+`, `PYTHONPATH`, `PYTHONSAFEPATH`),
+`test_wfc_presentations.py:954-958`, `test_environment_composition.py:190-194`,
+`test_mcp_service_declaration.py:653-664` (document 13's list). No new test.
+Architecture tests and rule table:: None.
+Qualification:: `Q-full` (package code).
+Acceptance:: The diff contains only comment, docstring and test-name lines; `wfc run
+--help` and the engine's `--help` are byte-identical before and after; the full suite passes.
+Risks and rollback:: A docstring that restates a count or a line number goes stale again:
+state the rule, not the count. Revert the merge.
+Budget:: small (8).
+Brief:: <<brief-p3>>.
+
+[[block-t]]
+== Block T -- test reliability before code changes (MD-12)
+
+`[D]` MD-12 makes reliability a precondition of low-risk code changes. The problems, their
+evidence and the work packages are in
+link:19-test-reliability-and-component-qualification.adoc#reliability[document 19, part
+A]; here each appears as a slice with the fields that ordering needs. None weakens a
+gate, raises a gate, evidence or product timeout, or adds a retry.
+
+[cols="1,4,3,1,2",options="header"]
+|===
+|ID |Work package (document 19) |Files |Budget |Before
+
+|T1
+|Establish whether the inherited-`SIGINT` dependence is closed: a verification run with
+`SIGINT` ignored; the record is then updated by the maintainer (TR-1)
+|none changed (a measurement by the operator)
+|none
+|M1
+
+|T2
+|Publish the sentinel files atomically in three more test modules (TR-2a)
+|`tests/unit/test_evidence_recovery_characterization_s1.py`, `tests/unit/test_hop_journal.py`,
+`tests/fixtures/bp4/fake_engine.py`
+|small
+|M18, M28
+
+|T3
+|Pin the bridge server's count-before-close order (TR-2c)
+|`tests/unit/test_mcp_bridge_server.py`
+|small
+|M17
+
+|T4
+|Remove the start-up race of three short-timeout tests (TR-2b)
+|`tests/unit/test_slice4.py`, `tests/unit/test_codex_adapter_smoke.py`,
+`tests/unit/test_api_access.py`
+|small
+|M16; only after ruling G-T
+
+|T5
+|Replace the thread-start sleep by an event (TR-2d)
+|`tests/unit/test_wfc_presentations.py`
+|small
+|none (no move touches it)
+
+|T6
+|Make the one `TMPDIR`-dependent test independent of the scratch location (TR-4)
+|`tests/unit/test_wfc_doc_catalog.py`
+|small
+|M1
+
+|T7
+|Establish which engine the child-process end-to-end files run, and pin it to the working
+tree if it is not (TR-6)
+|`tests/integration/test_beta_e2e_fake_provider.py` and the three other files of TR-6, if a
+pin is needed
+|small
+|M27
+
+|T8
+|Duration headroom as a stop rule; skipped-set record (TR-5, TR-8)
+|none changed (operator measurement, recorded in the shadow log of G3)
+|none
+|M1
+
+|T9
+|Qualify the two open records the migration leans on: pytest temporary storage and the
+failing-test hand-off (TR-3, TR-9)
+|none changed (acceptance of existing work)
+|none
+|M1
+|===
+
+For each T slice: *Preserved contracts* -- every assertion of the changed tests, and the
+product; *Characterization* -- the test itself is the subject; *Rule table* -- none;
+*Qualification* -- `Q-full` where a file changes, none where a measurement is made;
+*Acceptance and rollback* -- document 19 per package, revert the merge. Briefs:
+<<brief-t2>>, <<brief-t6>>.
+
+[[block-c]]
+== Block C -- characterization and test discipline
+
+[[s-c1]]
+=== C1 -- Characterize the engine flag vector across the handoff (S2.3)
+
+Purpose:: Every flag that `_engine_argv` and `_continuation_engine_argv` can emit
+(`frontdoor/lifecycle.py:1425-1485` `[V]`) is accepted by the engine's parser
+(`operator._parse_args`, `operator.py:2519-2588`), in process, so that M27 (which moves the
+parser to `engine.entry`) and M28 (which moves the builders to
+`frontdoor.lifecycle.launch`) cannot drift apart unnoticed (document 13,
+link:13-preliminary-consolidation-plan.adoc#s2-3[S2.3]).
+Components and files:: A new unit test file, `tests/unit/test_engine_flag_vector.py`.
+Prerequisites and ordering:: G-A. Before M27 and M28.
+Preserved contracts:: The argv bytes (`:1433-1448`, `:1469-1485`); the dispatcher's legacy
+fallback (`tests/architecture/test_bp1_identity.py:84-91`).
+Characterization before the change:: What exists: `[V]` `tests/unit/test_pacing_lifecycle.py:341-360`
+asserts the pacing pair on both builders and the first argv against the journaled
+`launch_intent` (document 13); the real pair meets only in the end-to-end files. The new
+test pins: every builder flag parses; `--continue-existing` only in the continuation form;
+the flags the fake engine accepts (`tests/fixtures/bp4/fake_engine.py:33-48`) stated as a
+documented subset.
+Architecture tests and rule table:: None.
+Qualification:: `Q-full`. Acceptance:: The test fails if a flag is added on one side only
+(shown by a negative case); it starts no process. Risks and rollback:: Low; revert.
+Budget:: small (8).
+
+[[s-c2]]
+=== C2 -- Characterize the dispatch frame's composition order (S2.4)
+
+Purpose:: Pin the nesting work area < retrieval < Git read < bridge, innermost first
+(`operator.py:4281-4324`, document 11, link:11-dynamic-views.adoc#dyn-hop[view 2]), and
+"before anything is created or charged" (`:3966-3969`, `:4064-4065`, `:4108-4110`;
+document 14), before M23, M24 and R1 touch it (document 13,
+link:13-preliminary-consolidation-plan.adoc#s2-4[S2.4]).
+Components and files:: A new test in `tests/unit/test_dispatch_frame_order.py`.
+Prerequisites and ordering:: G-A; before M23, M24, R1.
+Preserved contracts:: Start and stop order of the sidecars relative to the provider call
+and the trusted commit.
+Characterization before the change:: `[G]` No test asserting the full order with all four
+scopes was located (document 05, gap 3; document 13). `[M]` The four `*_dispatch_frame`
+files patch the scope classes on `operator` (`m18 patches`: `_GitReadScope`,
+`_RetrievalScope`, `_McpBridgeScope`), which is the seam the new test can use: it records
+construction and `execute` order through wrappers, with all four scopes active, and
+fails when two wraps are swapped.
+Architecture tests and rule table:: None.
+Qualification:: `Q-full`. Acceptance:: Swapping two wraps fails the test; no process
+fixture unless the wrappers cannot be reached (`[H]`, document 13). Risks and rollback::
+Setting up four scopes may need process fixtures; revert.
+Budget:: medium (16): the seam has to be found in code the plan did not read line by line.
+
+[[s-c3]]
+=== C3 -- Characterize the driver's refusal order and closures
+
+Purpose:: Q5 releases the stage extraction only "after the corresponding
+characterization". This slice pins what R1 must preserve: the order of the entry refusals
+(S1 of document 16, link:16-target-architecture.adoc#cut-driver[stages]), the late
+binding of `stop_continuation` and `publish_completion_evidence`, and the completion of an
+interrupted accepted Hop outside the loop (S4).
+Components and files:: New tests in `tests/unit/test_driver_stage_characterization.py`.
+Prerequisites and ordering:: G-A; before R1 (and, as a safety net, before M27).
+Preserved contracts:: `[V]` The three entry refusals in this order: Hop limit above the
+hard maximum, inadmissible pacing interval, boundary-mode mismatch
+(`operator.py:3751-3764`); their texts.
+Characterization before the change:: `[V]` The boundary-mode refusal is tested
+(`tests/unit/test_execution_boundary_dispatch_preflight.py:354`). `[M]` No test names the
+Hop-limit refusal text (Grep for "refuses a Hop limit" over `tests/`: no match) -- a gap
+this slice closes. `[M]` Fourteen test files call `run_serial_hops` (Grep), among them
+`tests/unit/test_slice5b.py` and `tests/unit/test_operator.py`; `[H]` they cover the loop's
+ordinary paths; which of them pins the closures' late binding was not established, so the
+slice adds one test per closure: a stop after `run` was rebound at `:3902` and `:4451`
+must carry the rebound Run.
+Architecture tests and rule table:: None.
+Qualification:: `Q-full`. Acceptance:: Each refusal and each closure effect has a test that
+fails when the order or the binding changes (shown by a temporary mutation in review, not
+committed). Risks and rollback:: Revert.
+Budget:: medium (16).
+
+[[s-c4]]
+=== C4 -- Characterize the rules held twice (S2.5), optional
+
+Purpose:: Document 13's S2.5 (link:13-preliminary-consolidation-plan.adoc#s2-5[S2.5]):
+table-driven tests that both sites of each duplicated rule agree. *Not needed by any move*:
+the moves keep both sites verbatim. `[D]` Optional; needed only before a later semantic
+consolidation (document 13, S4.4), which this plan does not schedule.
+Budget:: medium (16). Other fields as document 13 states them.
+
+[[s-c5]]
+=== C5 -- Patch and environment discipline in the tests
+
+Purpose:: Make every stale patch loud before the moves: convert the 81 plain assignments to
+module attributes into `monkeypatch.setattr` (raising), and the direct `os.environ` writes
+of the 14 files document 07 counts into `monkeypatch.setenv`
+(link:07-test-architecture-and-component-map.adoc#env-process-state[process state]).
+Components and files:: `[M]` The 17 files of <<md8-assign>>: the 15 lifecycle files (among
+them `tests/unit/test_lifecycle_controller.py`, `tests/unit/test_lifecycle_crash_matrix.py`,
+`tests/unit/test_quiescent_interruption_lifecycle.py` and three under `tests/integration/`),
+`tests/unit/test_archive_port.py` and `tests/integration/test_git_read_dispatch.py`; and the
+`os.environ` writers of document 07 (file-exact list produced by the Worker from the
+search `os.environ[` with assignment over `tests/`, reviewed). `[D]` The assignment at
+`test_git_read_dispatch.py:325` runs in a child process, where there is no `monkeypatch`:
+it stays an assignment, is the one declared exception of G1's assignment check, and M23
+retargets it by hand.
+Prerequisites and ordering:: G-A; before M1 (so the pilot already runs under the
+discipline) and in any case before M28.
+Preserved contracts:: Every assertion; what each test sets and restores. The save-and-restore
+fixtures become unnecessary and are removed in the same slice only where `monkeypatch`
+restores the same value.
+Characterization before the change:: Not applicable (test instrumentation). `[M]` After the
+slice, `m18 patches` reports 0 sites of form `assign` in package-importing test modules
+other than driver scripts.
+Architecture tests and rule table:: `[D]` G1 adds one check to the same AST test: no test
+module assigns to an attribute of an imported package module (driver-script strings are
+not parsed and stay out of reach, a stated limit).
+Qualification:: `Q-full`. Acceptance:: The full suite passes; the count above is 0.
+Risks and rollback:: A test whose restore order mattered may behave differently under
+`monkeypatch` (`[H]`): each such case is named in the slice. Revert.
+Budget:: medium (16): about 17 plus 14 files, mechanical but many.
+
+[[block-g]]
+== Block G -- the rule table, the test map, the shadow tool
+
+[[s-g1]]
+=== G1 -- The rule table and its AST test, in the transitional form
+
+Purpose:: Put Q9/MD-3's table in force before the first move, so every move is checked
+(document 16, link:16-target-architecture.adoc#rules[dependency rules]; <<transitional>>).
+Components and files:: New `tests/architecture/dependency_rules.yaml` and
+`tests/architecture/test_dependency_rules.py` (document 16's names).
+Prerequisites and ordering:: P2 (the test reuses `_import_targets` of
+`test_package_boundaries.py:118-138` and must not inherit its glob); G-A, because the
+table is an accepted rule only after the maintainer accepts it (Q9).
+Preserved contracts:: Product unchanged.
+Characterization before the change:: Not applicable.
+Architecture tests and rule table:: The table of document 16 plus: as-is module names per
+group (membership must still be exactly one group per module: `[M]` `RESIDUE_GROUP`
+assigns every as-is module not yet in a target pattern to one group); the eight
+transitional exceptions and the two purity exceptions with owners; the check that no test
+assigns to a package-module attribute (C5); the check that no package module lists an
+imported name in `+__all__+` (the re-export ban of MD-8; `[V]` `persistence.py:862` lists
+`load_run`, which it imports, and becomes an owned exception resolved by M12); the
+negative fixture of document 16 (one forbidden import, one unlisted function-local import).
+Qualification:: `Q-full`.
+Acceptance:: The test passes on today's tree with exactly the listed exceptions; each
+negative case fails; deleting any exception entry makes the test fail; adding an
+exception with no matching edge makes it fail.
+Risks and rollback:: The table may surface an edge none of the documents measured (the
+as-is graph is name-level in documents 16 and 18, the test is module-level): each such
+edge is added as an exception with a reason and reported to the maintainer. Revert.
+Budget:: medium (16): about 150 lines of YAML and a test the size of
+`test_package_boundaries.py` (document 16's estimate, `[H]`).
+
+[[s-g2]]
+=== G2 -- The generated, checked test-to-component map
+
+Purpose:: Q10: the assignment of tests to components, generated from imports through the
+table's membership and checked for completeness
+(link:19-test-reliability-and-component-qualification.adoc#map[document 19, the map]).
+Components and files:: `tests/architecture/dependency_rules.yaml` (section
+`test_assignment`), `tests/architecture/test_dependency_rules.py`.
+Prerequisites and ordering:: G1.
+Preserved contracts:: No test selection changes: the map is data, read by the check and,
+later, by G3.
+Architecture tests and rule table:: The check: every test `.py` file is mapped
+mechanically or declared; every declaration names an existing file and component.
+Qualification:: `Q-full`. Acceptance:: `[M]` about 164 of 203 files map mechanically and
+39 are declared (document 16, link:16-target-architecture.adoc#test-map[test map]); a new
+test file without a mapping fails the check.
+Risks and rollback:: None on behaviour. Revert.
+Budget:: small (8).
+
+[[s-g3]]
+=== G3 -- The shadow-selection recording tool
+
+Purpose:: The tool of document 19's shadow design
+(link:19-test-reliability-and-component-qualification.adoc#shadow[shadow selection]):
+record, for each trusted full-suite run of a slice, which tests a component-derived
+selection would have run and whether every failing test was among them.
+Components and files:: A new script `scripts/wfc_shadow_selection.py` and its tests
+`tests/unit/test_wfc_shadow_selection.py`; no change of `scripts/gates.yaml`, the
+`Makefile` or `tests/conftest.py`.
+Prerequisites and ordering:: G2; the maintainer's decision D6 of document 08 to commission
+the measurement (gate G-S).
+Preserved contracts:: No gate, selection or timeout; the tool reads the base and head
+commits and the failing-test list of a finished trusted run, and writes its record
+outside the checkout.
+Qualification:: `Q-full`.
+Acceptance:: As in document 19; the tool never runs a test in the gate's place.
+Risks and rollback:: None on qualification. Revert.
+Budget:: medium (16).
+
+[[forced]]
+== The measured order of the moves
+
+[[forced-list]]
+=== Forced orderings
+
+`[M]` Each row names a state that `m18 states` prints as cyclic when the earlier slice is
+left out; the command is `python3 -I -B "$TMPDIR/m18.py" states` followed by the slices of
+the "without" column, in that order.
+
+[cols="2,3,3",options="header"]
+|===
+|Ordering |Without it (`m18 states ...`) |Cycle printed
+
+|M4 before M5 and M6
+|`M5`; `M6`
+|`asis.reducer`, `core.convergence`; `asis.reducer`, `core.recovery_eligibility`
+
+|M9 before M11
+|`M8 M11`
+|`asis.serialization`, `formats.agent_results`, `formats.run_state`
+
+|M20 before M23
+|`M23`
+|`asis.operator` and the four dispatch components
+
+|M23 before M24
+|`M20 M24`
+|`asis.operator`, `dispatch.bridge_scope`, `dispatch.retrieval_scope`
+
+|M22 and M24 before M25
+|`M20 M23 M25`; `M20 M22 M23 M25`; `M20 M23 M24 M25`
+|`asis.operator` with `engine.hop_context` and `engine.run_summary`; with
+`engine.hop_context`; with `engine.run_summary`
+|===
+
+`[M]` With all five respected, `m18 states` prints "cycles none" for every state S0 to
+M30, and "target components never created by the sequence: []".
+
+[[forced-free]]
+=== Orderings that are free, and the plan's choice
+
+`[M]` Run with one slice each (`m18 states M1`, ..., `m18 states M30`), every slice is
+acyclic on its own except exactly the six that depend on a forced row -- M5, M6, M11, M23,
+M24 and M25. Every other order is therefore free as far as cycles go. `[D]` The plan orders
+them by two rules: *bottom-up by
+group rank* (document 16, link:16-target-architecture.adoc#rules-table[ranks]: `core`,
+`formats`, `execution` and `state`, `agent_contract` and `sidecars`, `commission` and
+`providers`, `dispatch`, `engine`, `frontdoor` and `tools`), so that each moved module's
+imports already name final modules; and *risk*: the pilot M1 is the smallest pure move, the
+large `model` move M3 follows only after the pilot has shown the procedure, the
+`operator.py` chain and the lifecycle split come last, when the guards, the table and the
+discipline have run through twenty-odd moves.
+
+[[block-m-core]]
+== Block M, core -- the deterministic semantic core
+
+`[D]` Common to M1 to M7: *Preserved contracts* -- purity (P1's pin, rebound; the table's
+purity for `core`), the precedence of `reduce_result` (`reducer.py:2224`, document 16), no
+line of `reduce_result` moves; *Qualification* -- `Q-full`; *Rollback* -- revert the merge;
+the residue keeps working because every state is acyclic (<<forced>>).
+
+[[s-m1]]
+=== M1 -- Create `core/` with `pacing` (pilot)
+
+Purpose:: Prove the move procedure on the smallest pure module: a new subpackage, the rule
+table's first membership change, the wheel and identity tests.
+Components and files:: `pacing.py` -> `core/pacing.py`, new `core/+__init__.py+` (empty, no
+re-export). `[M]` `pacing` imports no package module (`m16 graph --list` prints no edge from
+it), so its own import lines never change again; 4 package importers (`frontdoor/config.py`,
+`frontdoor/lifecycle.py`, `operator.py`, `serialization.py`); 4 test files reach it
+(`tests/unit/test_pacing.py`, `test_pacing_lifecycle.py`, `test_archive_port.py`,
+`test_operator.py`; `m18 importers`). `[D]` `dispatch_hold` is *not* in the pilot: `[M]` it
+imports `model` and `reducer` (`m16 graph --list`), so bottom-up it moves with the reducer
+in M7.
+Prerequisites and ordering:: P1, P2, G1, C5, T1, T6, T8, T9; gate G-B.
+Characterization before the change:: Existing, and exercising the subject:
+`tests/unit/test_pacing.py` (its purity rule at `:290-305` reads the module through
+`inspect.getsource`, so it follows the move `[V]`) and `tests/unit/test_pacing_lifecycle.py`.
+No new test.
+Importers and patch targets:: No test patches `pacing` (`m18 patches`). Every importer
+changes its import line.
+Architecture tests and rule table:: Membership: the `core.*` pattern matches the new
+module; `pacing` leaves `core`'s residue list; `test_all_modules_import_under_final_identity_only`
+imports it by walking the package.
+Acceptance:: The full suite passes; `m16 map` unchanged; the wheel of `test_bp1_identity.py`
+contains `workflow_coordinator/core/`.
+Risks:: Low; it is the first use of every step of <<mechanics>>, which is its purpose.
+Budget:: small (8).
+Brief:: <<brief-m1>> (launchable after G-B).
+
+[[s-m2]]
+=== M2 -- Extract `core.workflow_interpreter`
+
+Purpose:: Q7: the per-Hop realization of the Workflow Interpreter gets its module
+(document 16, link:16-target-architecture.adoc#interpreter[interpreter]).
+Components and files:: `model.py:1291-1388` (`is_closed_terminal_worker_shape`,
+`select_result_contract`, `result_contract_version`, `admits_result_contract_version`),
+`reducer.py:1144-1154` (`_profile_phase`) and `:3102-3125` (`permitted_route_keys`) ->
+`core/workflow_interpreter.py`. `[M]` 11 components use it; 6 test files reach it
+(`test_a1_admission.py`, `test_commit_intent_schema_description.py`,
+`test_recovery_routing_reducer.py`, `test_reducer.py`, `test_robust_v2_program.py`,
+`test_slice3_vertical.py`).
+Prerequisites and ordering:: M1. Free against M3 (`[M]` both orders acyclic); `[D]` before
+M3 so that the large `model` move no longer carries the projections.
+Characterization before the change:: `[V]` `tests/unit/test_robust_v2_program.py:258-266`
+asserts `permitted_route_keys` on a compiled profile; `tests/unit/test_slice5b.py:1057-1077`
+meets prompt and reducer routes on one Hop (document 13, S2.5). No new test.
+Importers and patch targets:: `[M]` `tests/unit/test_reducer.py` patches
+`reducer.select_result_contract` and `reducer.result_contract_version` (bindings whose only
+users are in `core.reducer`): they stay effective on `reducer` until M7 and move to
+`core.reducer` there. `_profile_phase` becomes `profile_phase` (public).
+Architecture tests and rule table:: Membership; P1's pin on `model` loses nothing (the
+projections import only `model` names).
+Acceptance:: Full suite; `m18 states M1 M2` cycle-free (measured).
+Risks:: The method `WorkflowProfile.executing_phase_roles` stays on the record (document 16).
+Budget:: small (8).
+
+[[s-m3]]
+=== M3 -- Move `model.py` to `core/run_model.py`
+
+Purpose:: The Run-state model gets its target name; the most imported module moves once.
+Components and files:: `model.py` -> `core/run_model.py`. `[M]` 24 package importers (the
+largest fan-in, `m16 graph`); 46 components use it; 76 test files reach it
+(`m18 importers asis:model`); `tests/fixtures/bp4/fake_engine.py:26-28` imports it.
+Prerequisites and ordering:: M1 (pilot done). `[D]` After M2.
+Characterization before the change:: The 76 test files exercise the records through every
+path; the records are moved verbatim. No new test.
+Importers and patch targets:: No test patches `model` (`m18 patches`). `[V]`
+`test_bp1_identity.py:44` writes to the *installed* `model.py` to change the digest: it
+becomes `core/run_model.py` (loud otherwise). The `typing`-only import of
+`resource_plan` (`model.py:10-11`) keeps its record (document 16,
+link:16-target-architecture.adoc#rules-typing[typing]).
+Architecture tests and rule table:: P1's pin rebound; `typing_only` record renamed;
+`test_mcp_service_declaration.py:641-643` lists `model.py` among the files allowed to name
+the declaration keys: rebound to `core/run_model.py`.
+Current documents:: `[M]` 17 mentions of `model.py` in 8 current document files
+(count over the Technical Model, Developer Guide, Operator Manual, `docs/architecture.md`,
+`docs/operator-notes.md`, the bundled skill, `README.md`, `CLAUDE.md`).
+Acceptance:: Full suite; identity digest changes by design (document 16, c-identity).
+Risks:: Volume: about a hundred import lines. Revert.
+Budget:: large (24): the widest importer set of the plan.
+
+[[s-m4]]
+=== M4 -- Extract `core.reduction_terms`
+
+Purpose:: The reducer's constants and `ReductionError` leave first (document 16,
+link:16-target-architecture.adoc#cut-reducer[reducer cut]; forced, <<forced>>).
+Components and files:: `reducer.py:1-198` -> `core/reduction_terms.py`. `[M]` 17 components
+use it, 19 test files reach it; `[V]` importers of the constants include
+`persistence.py:34-40` and `frontdoor/lifecycle.py:85-89` (document 16).
+Prerequisites and ordering:: M1. Before M5 and M6 (forced).
+Characterization before the change:: The importing tests (for example
+`tests/unit/test_budget_extension_reducer.py`, `test_hop_completion_planner.py`,
+`test_agent_skill_content.py:1447`, which reads `RECOVERABLE_DURABLE_ARTIFACT_ANOMALIES`
+from `reducer` `[V]`). No new test.
+Importers and patch targets:: No patch. `tests/unit/test_agent_skill_content.py:1447` and
+`scripts/wfc_hed_baseline.py:52` (`BUDGET_EXHAUSTED_STOP_REASON`) re-point.
+Architecture tests and rule table:: Membership; the table's `core` purity covers the new
+module on creation.
+Acceptance:: Full suite; `m18 states M1 M2 M3 M4` cycle-free.
+Budget:: medium (16).
+
+[[s-m5]]
+=== M5 -- Extract `core.convergence` and `core.budget_extension`
+
+Purpose:: Q11a's delimitation of the convergence derivation, and the budget extension, each
+as a module (document 16, link:16-target-architecture.adoc#convergence-mechanism[convergence]).
+Components and files:: `reducer.py:199-572` -> `core/convergence.py`; `:2893-3101` ->
+`core/budget_extension.py`. `[M]` 3 and 2 using components; test files:
+`test_replays.py`, `test_reducer.py`, `test_slice4.py`; `test_budget_extension_reducer.py`,
+`test_budget_extension_lifecycle.py` and five others (`m18 importers`).
+Prerequisites and ordering:: M4 (forced for convergence).
+Characterization before the change:: The convergence tests (document 16: 18 files mention
+its terms) and the budget-extension files. No new test.
+Importers and patch targets:: No patch.
+Architecture tests and rule table:: Membership. Acceptance:: Full suite; cycle-free state.
+Budget:: small (8).
+
+[[s-m6]]
+=== M6 -- Extract `core.recovery_eligibility`
+
+Purpose:: The recovery family, with `require_reconcile` (document 16: forced by variant).
+Components and files:: `reducer.py:573-1075` and `require_reconcile` (`:2672-2746`) ->
+`core/recovery_eligibility.py`. `[M]` 8 components, 14 test files; `[V]` `require_reconcile`
+is imported by `persistence.py:43` and `frontdoor/lifecycle.py:100` (document 16).
+Prerequisites and ordering:: M4 (forced).
+Characterization before the change:: `tests/unit/test_hop_completion_planner.py`,
+`test_hop_completion_reducer.py`, `test_evidence_recovery_characterization_s1.py` and the
+others `m18 importers core.recovery_eligibility` lists. `[V]`
+`tests/unit/test_hop_completion_planner.py:620-632` is a source-reading rule on two
+`hop_journal` functions, unaffected.
+Importers and patch targets:: No patch.
+Acceptance:: Full suite; cycle-free state. Budget:: medium (16).
+
+[[s-m7]]
+=== M7 -- Move the rest of `reducer.py` to `core/reducer.py`, and `dispatch_hold` with it
+
+Purpose:: The semantic transition keeps its module name in the target package;
+`reducer.py` disappears; the hold decisions, which use it, follow.
+Components and files:: `reducer.py:1076-2892` (without the names moved by M2 and M6) ->
+`core/reducer.py`; `dispatch_hold.py` -> `core/dispatch_hold.py`. `[M]` 15 test files reach
+`core.reducer` (`reducer` as a whole is reached by 34); 7 package importers and 4 test files
+reach `dispatch_hold` (`tests/unit/test_dispatch_hold.py`, `test_audit_projection.py`,
+`test_operator.py`, `test_quiescent_interruption_lifecycle.py`).
+Prerequisites and ordering:: M2, M5, M6 (`[M]` `M4 M7` alone is also acyclic; `[D]` last
+so that `reducer.py` is removed in one step). `[M]` `dispatch_hold` imports `model` and
+`reducer` (`m16 graph --list`), so bottom-up it moves after both (M3, and this slice).
+Characterization before the change:: `tests/unit/test_reducer.py`,
+`tests/architecture/test_replays.py`, `test_product_invariants.py` and the other reaching
+files; `tests/unit/test_dispatch_hold.py`. No new test; no line of `reduce_result` changes.
+Importers and patch targets:: `tests/unit/test_reducer.py`'s two patches move from
+`reducer` to `core.reducer` (their lookups are there). No test patches `dispatch_hold`.
+Architecture tests and rule table:: P1's pin rebound to `core.reducer`; the residues
+`reducer` and `dispatch_hold` leave the table.
+Acceptance:: Full suite; `m16 map` unchanged; `reducer.py` and `dispatch_hold.py` absent.
+Budget:: medium (16).
+
+[[block-m-formats]]
+== Block M, formats -- `serialization.py` by responsibility (Q3)
+
+`[D]` Common to M8 to M12: *Preserved contracts* -- every family moves verbatim, so the check
+order and the `ValidationError` texts and context paths are unchanged (document 16,
+link:16-target-architecture.adoc#c-formats[formats]); *No facade* -- no test patches
+`serialization` (`m18 patches`: none), and the 14 source and 41 test importers (document
+14) change in the slice that moves what they import; *Qualification* -- `Q-full`;
+*Rollback* -- revert.
+
+[[s-m8]]
+=== M8 -- The profile grammar first: `formats.workflow_profile`
+
+Purpose:: Q3's "profile grammar first": the static Workflow Interpreter gets its module.
+Components and files:: `serialization.py:828-1352` -> `formats/workflow_profile.py`, new
+`formats/+__init__.py+`. `[M]` 6 components use it; 13 test files reach it, among them
+`tests/architecture/test_replays.py`, `tests/unit/test_a1_admission.py`,
+`test_mcp_service_declaration.py` and `tests/fixtures/bp4/fake_engine.py:29`.
+Prerequisites and ordering:: M3. `[M]` Acyclic before M9 (`m18 states M8`; CP-2).
+Characterization before the change:: The grammar's tests among the 13 files; `[M]` no family
+references the grammar (document 16's measurement, and `m18 states M8` here), so nothing
+else in `serialization.py` changes.
+Importers and patch targets:: No patch. `[M]` The grammar uses thirteen names of the
+residue -- eight of `validation` and five of `governing_inputs`, all private but
+`ValidationError` (document 16); they become public names *in `serialization.py`* in this
+slice and move, under those names, in M9 (principle 2: renamed once, moved once).
+Architecture tests and rule table:: Membership; `formats` purity covers the new module; the
+module is on `test_mcp_service_declaration.py:641-650`'s list if it names a declaration
+key (`[H]`; the rule fails loudly if so).
+Acceptance:: Full suite; cycle-free state. Budget:: medium (16).
+
+[[s-m9]]
+=== M9 -- `formats.validation` and `formats.governing_inputs`
+
+Purpose:: The shared primitives and the governing-input families below every other format.
+Components and files:: `serialization.py:1-477` -> `formats/validation.py` (without
+`ACCESS_BINDING_KEYS`, `execution_binding_to_data`); `:478-827` and `:1557-1596` and the
+two service-name names -> `formats/governing_inputs.py` (document 16,
+link:16-target-architecture.adoc#mapping-serialization[mapping]). `[M]` 20 and 12 using
+components; 19 and 7 test files.
+Prerequisites and ordering:: M8 (the grammar's imports are re-pointed once more -- one file,
+`[D]` accepted to honour Q3's order). Before M11 (forced).
+Characterization before the change:: `tests/unit/test_serialization.py` and the 19 files;
+`[M]` 15 private names of `validation` become public (document 16, surface).
+Importers and patch targets:: No patch.
+Acceptance:: Full suite; cycle-free state. Budget:: medium (16).
+
+[[s-m10]]
+=== M10 -- `execution.resource_plan`, `execution.access_binding`, `execution.configuration`
+
+Purpose:: The grammar's two infrastructure edges disappear by placement (document 16,
+link:16-target-architecture.adoc#cut-serialization[cut]); `api_access`'s decisions split
+from its effects.
+Components and files:: `resource_plan.py` -> `execution/resource_plan.py`;
+`api_access.py:26-95` (without two constants) -> `execution/access_binding.py`;
+`serialization.py:1353-1556`, `:1597-1703`, `ACCESS_BINDING_KEYS`,
+`execution_binding_to_data` -> `execution/configuration.py`; new `execution/+__init__.py+`.
+`[M]` 18, 1 and 10 test files reach the three.
+Prerequisites and ordering:: M9 (`[M]` `M10` alone is acyclic too; `[D]` after M9 so that
+the configuration imports final `formats` modules).
+Characterization before the change:: `tests/unit/test_resource_plan.py` (its effect-module
+pin `:216-222` reads the module by `+__file__+`), `test_api_access.py`,
+`test_environment_composition.py`, `test_development_environment.py`,
+`test_mcp_service_declaration.py`.
+Importers and patch targets:: No patch on `resource_plan`, `api_access` or `serialization`
+(`m18 patches`). `frontdoor/config.py` re-points to `execution.access_binding`.
+Architecture tests and rule table:: Three transitional exceptions end (<<transitional>>); the
+`urlsplit` purity exception ends; `test_environment_composition.py:190-194` keeps
+`resource_plan.py` exempt by name; `test_mcp_service_declaration.py`'s list gains
+`execution/configuration.py` and keeps `serialization.py` while text remains there.
+Acceptance:: Full suite; `m16 between formats execution` prints nothing for the target (as
+document 16 states) and the table reports the three exceptions stale unless deleted.
+Budget:: medium (16).
+
+[[s-m11]]
+=== M11 -- The result, Run-state, evidence and dispatch-record formats
+
+Components and files:: `serialization.py:1704-2011` -> `formats/agent_results.py`;
+`:2012-2435`, `:2896-3285`, `_successor_provenance` -> `formats/run_state.py`;
+`:2436-2895` -> `formats/execution_evidence.py`; `:3286-3487` without `load_run` ->
+`formats/dispatch_records.py`. `[M]` 1, 12, 4 and 4 test files (`test_serialization.py`,
+`test_persistence.py`, `test_usage_persistence.py`, `tests/support.py` among them).
+Purpose, prerequisites:: The remaining families by responsibility; after M9 (forced).
+Characterization before the change:: The reaching files; no new test.
+Importers and patch targets:: No patch. `scripts/wfc_hed_baseline.py:53` (`run_from_json`)
+re-points.
+Acceptance:: Full suite; cycle-free state. Budget:: medium (16).
+
+[[s-m12]]
+=== M12 -- `state.run_store`; `serialization.py` removed
+
+Purpose:: The one file read of the format module moves to the Run store (document 16).
+Components and files:: `persistence.py` and `serialization.load_run` ->
+`state/run_store.py`; new `state/+__init__.py+`. `[M]` 11 package importers of
+`persistence`; 25 test files; `tests/fixtures/bp4/fake_engine.py:27`, `:29`.
+Prerequisites and ordering:: M10, M11.
+Characterization before the change:: `tests/unit/test_persistence.py` and the 25 files.
+Importers and patch targets:: `[M]` No test patches `persistence` itself; seven patches
+replace `persistence` names on the modules that look them up (`slice4` three,
+`frontdoor.lifecycle` three, `operator` one): they stay on those modules, which only
+change the line they import the names from.
+Architecture tests and rule table:: The re-export exception of `persistence.py:862` and the
+`load_run` purity exception end.
+Acceptance:: Full suite; `serialization.py` absent. Budget:: medium (16).
+
+[[block-m-exec]]
+== Block M, execution, agent contract and providers
+
+`[D]` Common: *Preserved contracts* -- the port protocol, its exception classes and the nine
+request facts (document 16, link:16-target-architecture.adoc#c-execution[execution]); the
+launch goldens (`tests/unit/test_launch_golden_baseline.py`, whose docstring makes it "the
+instrument of AC-1 ... for every later slice" `[V]`); *Qualification* -- `Q-full`, in an
+environment with `bwrap` (document 19, TR-5); *Rollback* -- revert.
+
+[[s-m13]]
+=== M13 -- `execution.port` and `agent_contract.result_acceptance`
+
+Purpose:: The provider-neutral port and the result acceptance get their groups; the
+acceptance leaves the port so that the port imports no result parser (document 16,
+link:16-target-architecture.adoc#mapping-small[smaller splits]).
+Components and files:: `adapter.py:1-127` -> `execution/port.py`; `:128-162` ->
+`agent_contract/result_acceptance.py`; new `agent_contract/+__init__.py+`. `[M]` 8 package
+importers; 41 test files reach `execution.port`, 4 the acceptance.
+Prerequisites and ordering:: M11 (`validated_result` uses the result formats).
+Characterization before the change:: The adapter conformance files
+(`tests/unit/test_claude_adapter_conformance.py`, `test_codex_adapter_conformance.py`),
+`test_slice3_vertical.py`, `test_slice4.py`.
+Importers and patch targets:: No patch on `adapter` (`m18 patches`).
+Budget:: large (24): 41 test files.
+
+[[s-m14]]
+=== M14 -- `execution.launcher` and `execution.boundary`
+
+Purpose:: The launcher and the filesystem boundary join the execution infrastructure; the
+boundary is a security boundary and moves verbatim (document 16, c-execution).
+Components and files:: `execution_launcher.py` -> `execution/launcher.py`,
+`execution_boundary.py` -> `execution/boundary.py`. `[M]` 30 and 23 test files.
+Prerequisites and ordering:: M13; gate G-E (the probe surface, <<md8-public>>).
+Characterization before the change:: The launch goldens; the `bwrap` integration files.
+Importers and patch targets:: `[M]` Five patches of `execution_launcher`
+(`WORK_AREA_FALLBACK_ROOT` 2 files, `validate_grant` 3) and three of `execution_boundary`
+(`PROVIDER_STATE_DESTINATION`, `os`, and one dotted string,
+`tests/unit/test_execution_boundary_config.py:460`) move to the new module paths.
+`claude_adapter.prepare` (2 files) stays on the adapter.
+Architecture tests and rule table:: `test_git_read_core_imports_are_bounded`
+(`test_package_boundaries.py:168-192`) names `workflow_coordinator.execution_boundary`:
+rebound to `workflow_coordinator.execution.boundary`; `test_agent_skill_content.py:1436`
+rebound to the new path. The bundled skill and the quickstart change as G-E decides.
+Budget:: large (24).
+
+[[s-m15]]
+=== M15 -- `agent_contract.prompt` and `agent_contract.result_schema`
+
+Purpose:: What is sent to the agent, and the provider-facing result schema, join the agent
+contract (document 16, c-agent-contract).
+Components and files:: `prompt.py` -> `agent_contract/prompt.py`,
+`structured_result_schema.py` -> `agent_contract/result_schema.py`. `[M]` 35 and 4 test files.
+Prerequisites and ordering:: M13; gate G-D (OQ-2: `prompt.py:65` resolves the contract
+through `+__package__+`, and `test_package_boundaries.py:365` asserts it equals
+`workflow_coordinator` -- moving `prompt` needs the one-line change document 16 names).
+Characterization before the change:: `tests/unit/test_a3_operating_contract.py`,
+`test_package_boundaries.py:363-378` (resource identity and bytes), the launch goldens
+(the schema projection).
+Importers and patch targets:: `[M]` `proof_harness.load_agent_operating_contract` and
+`operator.load_agent_operating_contract` are patched as bindings of their lookup modules:
+unchanged targets. `test_package_boundaries.py:17` imports `prompt`: re-pointed.
+Budget:: large (24): 35 test files and a resource-lookup change under a ruling.
+
+[[s-m16]]
+=== M16 -- `providers/`
+
+Purpose:: The provider adapters and provider access form one group that may not reach
+policy, routing or trusted mutation (document 16, c-providers).
+Components and files:: `claude_adapter.py` -> `providers/claude.py`, `codex_adapter.py` ->
+`providers/codex.py`, the rest of `api_access.py` -> `providers/api_access.py`,
+`provider_limits.py` -> `providers/limits.py`. `[M]` 26, 25, 4 and 1 test files.
+Prerequisites and ordering:: M14, M15.
+Characterization before the change:: The conformance files; `test_provider_limits.py`;
+`test_api_access.py`.
+Importers and patch targets:: `[M]` 15 patches of `claude_adapter` in 6 files
+(`_SHORT_TMP_ROOT` in 6 files, `AUTHENTICATION_PROBE_TIMEOUT_SECONDS`, `prepare`,
+`subprocess`, `_WFC_FALLBACK_SCRATCH_ROOT`) and one of `codex_adapter` move to the new
+module paths with the module; `[H]` each is looked up by the adapter module itself, which
+the slice confirms by reading (the module moves whole, so no lookup is separated).
+Architecture tests and rule table:: `MCP_BRIDGE_CONSUMERS` (`test_package_boundaries.py:298-302`)
+names `claude_adapter.py`, `codex_adapter.py`: rebound; `test_codex_native_sandbox.py:166-174`
+rebound.
+Budget:: large (24).
+
+[[s-m17]]
+=== M17 -- `sidecars/`
+
+Purpose:: The servers, their cores and their shared channel form one group, started as
+their own processes (document 16, c-sidecars).
+Components and files:: the seven sidecar modules -> `sidecars/` (`channel`, `git_read`,
+`git_read_server`, `retrieval`, `retrieval_server`, `mcp_bridge`, `mcp_bridge_client`).
+`[M]` 14, 17, 14, 9, 7, 6, 4 test files.
+Prerequisites and ordering:: M14 (the Git read core's only package import is the boundary);
+gate G-F (OQ-4: the re-export of the channel names through `git_read_server`, which a
+guard pins, `test_package_boundaries.py:265-285`).
+Preserved contracts:: The launch names change with their launch sites in the same slice:
+`operator.py:998`, `:1182`, `:1503` declare the module names the dispatch frame starts as
+`python -B -m` (document 16); the `python -m` strings in
+`tests/integration/test_git_read_server_process.py:143`,
+`test_retrieval_server_process.py:170`, `test_mcp_bridge_process.py:113`, `:281`,
+`tests/unit/test_mcp_sidecar_common.py:76`, `:94` (`m18 pathrefs`).
+Characterization before the change:: The server and process tests; after T3 the bridge's
+count-before-close pin exists.
+Importers and patch targets:: `[M]` 24 patches of `git_read` in 6 files and 9 of `retrieval`
+in 3 move to the new paths (all lookups inside the module). `operator.subprocess`
+(`tests/unit/test_mcp_sidecar_common.py`) is a binding used by four future components: it
+stays on `operator` until M20/M23 and is then placed where the test's path looks it up.
+Architecture tests and rule table:: Four of document 16's five module bounds rebound to the
+target names, assertions unchanged; `MCP_BRIDGE_MODULES` rebound.
+Budget:: large (24): four guards, launch names, process tests.
+
+[[block-m-state]]
+== Block M, durable state
+
+[[s-m18]]
+=== M18 -- `state.hop_journal`, `state.evidence`, `state.evidence_supervisor`
+
+Purpose:: The journals and the trusted-evidence runner join the durable state (document 16,
+c-state).
+Components and files:: the three modules -> `state/`. `[M]` 26, 16 and 1 test files;
+`scripts/wfc_hed_baseline.py:43` imports `hop_journal`.
+Prerequisites and ordering:: M12 (the journal's function-local import of the Run store,
+`hop_journal.py:1190-1194`, then points at a final module).
+Preserved contracts:: The re-export of twelve `hop_journal` names through `frontdoor.journal`
+(`frontdoor/journal.py:40-60`) ends here: the four Front Door modules and the 20 test
+files that reach six of the names through it import them from `state.hop_journal`
+(document 16, link:16-target-architecture.adoc#no-alias[no alias]); `[V]` one test reaches
+`JournalError` through it as an attribute (`tests/unit/test_evidence_journal_durability.py:202`).
+Characterization before the change:: `tests/unit/test_hop_journal.py`,
+`test_evidence_journal_durability.py`, `test_evidence_process_lifecycle.py` (after T1, T2).
+Importers and patch targets:: `[M]` 5 patches of `hop_journal` in 3 files and 2 of
+`evidence_supervisor` move to the new paths.
+Architecture tests and rule table:: The `function_local` records renamed.
+Budget:: large (24): 43 test files in total and the end of a re-export.
+
+[[s-m19]]
+=== M19 -- `state.checkout_association`
+
+Purpose:: Which checkout a state root serves leaves `slice4`, so that the dispatch frame
+need not import the engine (document 16: variant `slice4-unsplit`).
+Components and files:: `slice4.py:82-83`, `:125-130`, `:148-214` ->
+`state/checkout_association.py` (document 16, link:16-target-architecture.adoc#mapping-small[smaller
+splits]). `[M]` 24 test files reach it; `tests/fixtures/bp4/fake_engine.py:30`.
+Prerequisites and ordering:: M18. `[D]` Before M23: the shared sidecar lifecycle uses
+`validate_checkout` and `Slice4Error` (`operator.py:781-782`, document 16); `[M]` with M23
+first, the state is still acyclic, but `m18 states` counts one more transitional exception
+(a `dispatch` component using the engine residue `slice4`), which the rule table forbids.
+Importers and patch targets:: `slice4.atomic_write_json` (`tests/unit/test_operator.py`)
+has users in both parts of `slice4`: the slice places it on the module the test's path
+reaches.
+Budget:: medium (16).
+
+[[block-m-operator]]
+== Block M, the `operator.py` chain (Q1)
+
+`[D]` Common: the order is document 16's admissible order
+(link:16-target-architecture.adoc#cut-operator[`operator.py`]), with the forced rows of
+<<forced>>; *Preserved contracts* -- the error texts, the seventeen-name admission result
+(`operator.py:5446-5451`), the exit codes of `main` (`:5511-5515`, `:5583`, `:5604`), the
+`python -m workflow_coordinator.operator` form; *Qualification* -- `Q-full`;
+*Rollback* -- revert; each state is acyclic.
+
+[[s-m20]]
+=== M20 -- `commission.admission`
+
+Components and files:: `operator.py:2365-2518`, `:2589-2849` and `OperatorPreflightError` ->
+`commission/admission.py`, new `commission/+__init__.py+`. `[M]` 16 test files reach it;
+8 private names become public (`_git`, `_relative_path`, `_pinned_text`, `_selected_ids`,
+`_governing_digest`, `_admit_a1`, `_admit_evidence_disposition`, `_preflight`; document 16).
+Prerequisites and ordering:: M12, M15, M18 (`[D]` bottom-up: admission then imports final
+`formats`, `agent_contract` and `state` modules). Before M23 (forced).
+Characterization before the change:: `[V]` `tests/unit/test_operator_admit_parsed.py:46-52`
+asserts that the direct call and `_preflight` give equal results; `test_a1_admission.py`,
+`test_a2_evidence_commands.py`, `test_product_invariants.py`.
+Importers and patch targets:: `[M]` `operator._admit_evidence_disposition` (1 file) as in
+<<md8-hazards>>; `operator.load_agent_operating_contract`, `.prepare_evidence_commands`,
+`.run_execution_configuration_from_yaml` (bindings whose only users are in admission) ->
+`commission.admission`. `frontdoor/verify.py:26` re-points (`_pinned_text`,
+`_relative_path`).
+Architecture tests and rule table:: The `frontdoor.verify -> operator` exception ends.
+Budget:: medium (16).
+
+[[s-m21]]
+=== M21 -- `commission/`: request, Consumer Config, programs, compiler, verification
+
+Components and files:: `frontdoor/request.py`, `frontdoor/config.py`, `frontdoor/verify.py`
+-> `commission/request.py`, `consumer_config.py`, `verification.py`; `commissioning.py` ->
+`commission/programs.py` (`:145-237`) and `commission/compiler.py`. `[M]` 7, 22, 2, 21 test
+files.
+Prerequisites and ordering:: M20.
+Importers and patch targets:: `[M]` `commissioning._robust_template` and `._simple_template`
+(`tests/unit/test_hop_completion_lifecycle.py`) are looked up by the selection in the
+compiler: the patches go to `commission.compiler`, not to `commission.programs`
+(<<md8-hazards>>).
+Architecture tests and rule table:: `[V]` The kernel-direction rule of `test_bp1_identity.py`
+no longer exempts these three modules (they leave `frontdoor/`): they are now checked, as
+document 09 places them in C2 and C3; the rule table's `commission` entry replaces their
+residue entries.
+Budget:: large (24): four modules, 50 test files in total.
+
+[[s-m22]]
+=== M22 -- The engine's record components
+
+Components and files:: `operator.py:3119-3403`, `:3404-3513`, `:3514-3629`, `:3630-3726` ->
+`engine/evidence_diagnostics.py`, `evidence_rows.py`, `invocation_records.py`,
+`pacing_effects.py`, new `engine/+__init__.py+`. `[M]` 2, 1, 2, 1 test files.
+Prerequisites and ordering:: M20 (`[M]` rank 0 and 1 of `m16 order operator`). Before M25.
+Importers and patch targets:: `operator._untrusted_evidence_diagnostic_selection`
+(`tests/unit/test_hop_evidence_diagnostic_context.py`, 2 sites): its lookup is the driver,
+still in `operator`: unchanged until M27.
+Budget:: small (8).
+
+[[s-m23]]
+=== M23 -- `dispatch/`: resources, sidecar lifecycle, Git read scope, provider selection
+
+Components and files:: `operator.py:179-520`, `:521-548`, `:549-1085`, `:2125-2364` with the
+four named reassignments (document 16, link:16-target-architecture.adoc#mapping-operator[mapping])
+-> `dispatch/resources.py`, `sidecar_lifecycle.py`, `git_read_scope.py`,
+`provider_selection.py`. `[M]` 14, 3, 6, 2 test files.
+Prerequisites and ordering:: M20 (forced), M16, M17, M19, C2.
+Importers and patch targets:: `[M]` `_execution_adapter`, `_preflight_boundary` (5 files each),
+`_GitReadScope` (2): their lookup is the driver, still in `operator` -- unchanged until
+M27; `_host_git_version` (3), `_read_ready_line` (1), `_relay_interpreter_refusal` (1),
+`_GIT_READ_SIDECAR_ENVIRONMENT` (2, one an assignment in a driver script) -> `dispatch.*`;
+`CodexCliAdapter` (1) to the module the test reaches. `frontdoor/plan.py` re-points its
+imports and keeps its own bindings, so its 15 patches stay effective (`[M]` the patched
+names are plan's bindings).
+Architecture tests and rule table:: The `frontdoor.plan -> operator` exception ends once
+M24 also moves the retrieval names.
+Budget:: medium (16): several hazards, C2 as the safety net.
+
+[[s-m24]]
+=== M24 -- `dispatch/`: retrieval and bridge scopes
+
+Components and files:: `operator.py:1086-1276`, `:1277-2124` -> `dispatch/retrieval_scope.py`,
+`bridge_scope.py`. `[M]` 6 and 4 test files.
+Prerequisites and ordering:: M23 (forced).
+Importers and patch targets:: `_RetrievalScope`, `_McpBridgeScope` as in M23;
+`_RETRIEVAL_SIDECAR_ENVIRONMENT` -> `dispatch.retrieval_scope`.
+Architecture tests and rule table:: `MCP_BRIDGE_CONSUMERS` names `operator.py`: after the
+slice the bridge is reached from `dispatch/bridge_scope.py` and, until M27, from
+`operator.py` (document 16 counts four reaching modules in the target); the guard's set is
+updated to the measured set of each state. The lifecycle and plan exceptions end.
+Budget:: medium (16).
+
+[[s-m25]]
+=== M25 -- `engine.successor`, `engine.run_summary`, `engine.hop_context`
+
+Components and files:: `operator.py:4645-5276`, `:4536-4644`, `:2850-3118` ->
+`engine/successor.py`, `run_summary.py`, `hop_context.py`. `[M]` 2, 3, 8 test files.
+Prerequisites and ordering:: M22, M24 (forced).
+Importers and patch targets:: `_canonical_json_bytes`, `_rename_no_replace`,
+`_salvage_publication_modes` -> `engine.successor`; `_summary` and
+`_governing_inputs_unchanged` stay on `operator` until M27 (lookups in `main` and the
+driver).
+Budget:: medium (16).
+
+[[s-m26]]
+=== M26 -- `engine.hop_frame` and `engine.hop_composition`
+
+Components and files:: the rest of `slice4.py` -> `engine/hop_frame.py`; `vertical.py` ->
+`engine/hop_composition.py`. `[M]` 11 and 12 test files.
+Prerequisites and ordering:: M19, M25.
+Importers and patch targets:: `[M]` `slice4.publish_execution_evidence`,
+`.write_run_snapshot` (2 files each) and the four `vertical` patches (`observe_hop`,
+`observe_repository`, `snapshot_ignored_state`, `trusted_commit`) are bindings looked up in
+the moved modules: they move with them.
+Architecture tests and rule table:: The `proof_harness -> slice4` exception ends (it now
+imports `engine.hop_frame`, the narrow edge).
+Budget:: medium (16).
+
+[[s-m27]]
+=== M27 -- `engine.driver`, `engine.entry`; `operator.py` becomes the CLI module
+
+Components and files:: `operator.py:3727-4535` -> `engine/driver.py`; `:2519-2588`,
+`:5277-5608` -> `engine/entry.py`; `operator.py` keeps only
+`from .engine.entry import main` and the `+__main__+` guard; `frontdoor/cli.py:53` imports
+`engine.entry.main`. `[M]` 15 and 2 test files; 41 files reach `operator` today.
+Prerequisites and ordering:: M26; C1, C3; T7; gate G-C (OQ-1).
+Preserved contracts:: `python -m workflow_coordinator.operator --help` and its three
+subcommands (`test_package_boundaries.py:101-106`); the engine's one-line `--help`
+docstring (`operator.py:2`, printed by `:2557`) moves to `engine/entry.py` unchanged.
+Importers and patch targets:: Every remaining `operator` patch moves: `_execution_adapter`,
+`_preflight_boundary`, the three scope classes, `_governing_inputs_unchanged`,
+`_untrusted_evidence_diagnostic_selection`, `complete_accepted_hop`, `preflight_hop`,
+`run_real_one_hop` -> `engine.driver`; `hop_completion_admitted`, `atomic_write_json`,
+`validate_checkout` -> each of `engine.driver`, `engine.entry` or an earlier component that
+the test's path reaches (<<md8-hazards>>); `main`, `new_run`, `register_checkout`,
+`_summary` -> `engine.entry`.
+The five `operator.main` patches -> `engine.entry.main`, with the positive assertion of
+<<md8-negative>>.
+Architecture tests and rule table:: The last transitional exception (`frontdoor.cli ->
+operator`) ends; the `cli_compatibility` group of document 16 (`operator` may use only
+`engine.entry`, nothing may import it) comes into force. `EXECUTABLE_MODULES`
+(`test_package_boundaries.py:27`) keeps `operator`.
+Budget:: large (24): the driver, the entry and every remaining patch.
+
+[[block-m-frontdoor]]
+== Block M, the Front Door and the tools
+
+[[s-m28]]
+=== M28 -- `frontdoor/lifecycle/` in three layers (Q2)
+
+Purpose:: The explicit three-layer variant without function-local imports (document 16,
+link:16-target-architecture.adoc#cut-lifecycle[lifecycle]).
+Components and files:: `frontdoor/lifecycle.py` -> `frontdoor/lifecycle/launch.py`,
+`engine_state.py`, `commands.py`, empty `+__init__.py+`. `[M]` 31, 8 and 20 test files.
+Prerequisites and ordering:: M27 (C1 pins the argv both sides); C5 (the assignments);
+gate G-L (OQ-7, three layers or four).
+Preserved contracts:: The write-ahead journal order and the ownership lock (document 03);
+every definition verbatim, no step reordered; `wfc run --help` byte-identical (its text is
+the module docstring, `:3786`, which moves into `commands`). `[D]` First commit of the
+slice: the five shared definitions move into the `launch` range inside the one file
+(document 16: without that, the three layers form a cycle); second commit: the split.
+Characterization before the change:: `tests/unit/test_lifecycle_crash_matrix.py` ("every
+documented step boundary and classification", its docstring `[V]`),
+`test_lifecycle_controller.py`, the recovery and budget-extension lifecycle files.
+Importers and patch targets:: `[M]` 109 patch sites in 17 files: `_ENGINE_COMMAND` (16 files)
+and `refuse_unadmissible_api_key_file_prelaunch`, `implementation_identity`,
+`bounded_path_commit`, `resolve_execution` -> `frontdoor.lifecycle.launch`;
+`_do_continuation_launch`, `atomic_write_json`, `atomic_write_text`, `write_run_snapshot`
+-> `frontdoor.lifecycle.engine_state`; `_make_confirm` -> `frontdoor.lifecycle.commands`;
+the dotted string `tests/unit/test_hop_completion_lifecycle.py:939` -> `...lifecycle.launch`.
+After C5 all are raising patches.
+Architecture tests and rule table:: Membership of the subpackage; the relative-import rule
+reaches it (P2).
+Budget:: large (24).
+
+[[s-m29]]
+=== M29 -- `frontdoor/postrun/` and `frontdoor/setup/`
+
+Components and files:: `preservation`, `postrun` (-> `completion`), `archive`, `audit`,
+`report` -> `frontdoor/postrun/`; `init`, `prepare_checkout`, `skill` -> `frontdoor/setup/`.
+`[M]` 20 (archive), 18 (audit), 8 (report) test files, and fewer for the others.
+Prerequisites and ordering:: M28; gate G-K (OQ-11: whether these navigation subpackages are
+wanted at all).
+Importers and patch targets:: `[M]` 11 patches of `frontdoor.archive` in 2 files (after C5 no
+assignment) move to `frontdoor.postrun.archive`.
+Architecture tests and rule table:: The skill guards rebound (`test_package_boundaries.py:145`,
+`:349-352`, with P2's non-vacuity); `test_boundary_is_config_only.py:140-145` rebound to
+`setup/init.py`.
+Budget:: medium (16).
+
+[[s-m30]]
+=== M30 -- `tools/`
+
+Components and files:: `proof_harness.py` -> `tools/proof_harness.py`,
+`codex_adapter_smoke.py` -> `tools/codex_smoke.py`. `[M]` 2 and 1 test files.
+Prerequisites and ordering:: M26 (the narrow edge to `engine.hop_frame`); gate G-C (OQ-1:
+the two `python -m` help seams, `test_package_boundaries.py:27`, documented only in the
+Technical Model).
+Importers and patch targets:: `proof_harness.load_agent_operating_contract` (1) and the four
+`codex_adapter_smoke` patches move to the new paths.
+Budget:: small (8).
+
+[[block-r]]
+== Block R and X -- in-place refactoring and documentation
+
+[[s-r1]]
+=== R1 -- The driver's stages as private functions in place (Q5)
+
+Purpose:: Q5: `run_serial_hops` as a sequence of stage calls in the existing order
+(document 16, link:16-target-architecture.adoc#cut-driver[stages]).
+Components and files:: `engine/driver.py` only.
+Prerequisites and ordering:: M27 (done in the target module, after the verbatim move); C2,
+C3; gate G-R (the maintainer sees the characterization before the refactoring).
+Preserved contracts:: The signature (22 parameters, 41 test calls, documents 14, 15); the
+order of refusals and effects; the closures stay in the driver and are passed or applied,
+never copied (document 16's constraints).
+Characterization before the change:: C2 and C3, plus the fourteen files that call the
+driver.
+Architecture tests and rule table:: None.
+Qualification:: `Q-full`. It is the one non-verbatim change of the plan: in the shadow
+study of document 19 it is a K1 sample.
+Acceptance:: Full suite; C2 and C3 unchanged and green; the function body is a sequence of
+stage calls; S5's inner split stays OQ-9.
+Risks and rollback:: Highest behaviour risk of the plan; revert.
+Budget:: large (24).
+
+[[s-x1]]
+=== X1 -- MD-9 corrections in the owning documents
+
+Purpose:: Carry the corrections that documents 12, 13 and 16 recorded into the current
+documents that own them: the convergence qualification status (document 16's wording) in
+the Technical Model's component view and the convergence record; the proof harness row
+(admission bypass); `docs/architecture.md:19-21`; `docs/operator-notes.md:51-53` (suite
+duration); the stale line references of document 19's backlog findings.
+Components and files:: The named documents only; no historical document.
+Prerequisites and ordering:: G-0; independent of the moves.
+Qualification:: `Q-doc` for documents no test reads; `[M]` `docs/operator-notes.md` is read
+by four test files (document 13), so a change there is `Q-full`.
+Budget:: small (8).
+
+[[s-x2]]
+=== X2 -- Final documentation pass
+
+Purpose:: After M30: the rule table without residue entries (all transitional sections
+empty and removed), the Technical Model's component view on the target names, this
+package's README pointing to the final state.
+Budget:: small (8).
+
+[[briefs]]
+== Commission briefs for the first slices
+
+`[D]` Each brief is ready for the Level-1 coordinator once its gate is passed. Program and
+persona are the coordinator's choice; the repository offers `simple@v1`, `robust@v1` and
+`robust@v2` (document 02). "Evidence" names the gates of `scripts/gates.yaml`; "withheld"
+is in addition to the standing rules (no push, tag, release or publication; no change of
+a gate, configuration or remote; no Runtime promotion or skill installation).
+
+[[brief-p1]]
+=== Brief P1 -- pin the purity of `model` and `reducer`
+
+Title:: Pin the effect-freedom of `model` and `reducer` by their import sets and banned
+calls (S2.1).
+Scope:: `tests/architecture/test_package_boundaries.py`, `tests/architecture/test_core_purity.py`
+(either or both; a new file is created only if used).
+Task:: As slice <<s-p1>>: exact import sets, the admitted `TYPE_CHECKING` import, the banned
+calls, discovery by dotted module name, one negative fixture.
+Evidence:: `lint`, `format-check`, `test` (`make lint`, `make format-check`, `make test`).
+Note that `test_package_boundaries.py` is in the `format-check` recipe (`Makefile:25-28`).
+Acceptance:: As <<s-p1>>.
+Withheld:: Any change to `src/`, to other tests, to `scripts/`; any change of another guard.
+Hop budget:: 8.
+
+[[brief-p2]]
+=== Brief P2 -- close the silent weakenings of the guards
+
+Title:: Make the existing guards fail, not pass with less, on a package-structure change
+(S2.2, with the skill-reach non-vacuity).
+Scope:: `tests/architecture/test_package_boundaries.py`, `tests/architecture/test_bp1_identity.py`,
+`tests/unit/test_boundary_is_config_only.py`, `tests/unit/test_wfc_presentations.py`,
+`tests/unit/test_environment_composition.py`, `tests/unit/test_frontdoor_prepare_checkout.py`,
+and -- only if the review chooses to edit the word rather than check `ast` names --
+`src/workflow_coordinator/frontdoor/archive.py` (the docstring at `:49`).
+Task:: The seven parts of <<s-p2>>, each with a negative case.
+Evidence:: `lint`, `format-check`, `test`.
+Acceptance:: As <<s-p2>>.
+Withheld:: Any behaviour change in `src/`; any weakening of an existing assertion.
+Hop budget:: 16.
+
+[[brief-p3]]
+=== Brief P3 -- correct the obviously stale docstrings
+
+Title:: Correct stale docstrings and comments (S1.3 part a).
+Scope:: `src/workflow_coordinator/model.py`, `slice4.py`, `persistence.py`, `reducer.py`,
+`vertical.py`, `evidence.py`, `operator.py`, `execution_launcher.py`, `codex_adapter.py`,
+`provider_limits.py`, `retrieval_server.py`, `mcp_bridge_client.py`, `git_facts.py`,
+`frontdoor/verify.py`, `frontdoor/journal.py`, optionally `proof_harness.py`; and
+`tests/unit/test_resource_plan.py` (the test name at `:216`). Not
+`src/workflow_coordinator/frontdoor/lifecycle.py`.
+Task:: Each row of the README's list (link:README.adoc#outside-scope[outside scope])
+corrected to what the code does; comment and docstring lines only.
+Evidence:: `lint`, `format-check`, `test`.
+Acceptance:: As <<s-p3>>, including byte-identical `wfc run --help` and engine `--help`.
+Withheld:: Any executable change; the lifecycle docstring (G-P3b); any module rename.
+Hop budget:: 8.
+
+[[brief-t2]]
+=== Brief T2 -- publish the remaining sentinels atomically
+
+Title:: Publish test sentinel files atomically where a reader waits on their existence
+(TR-2a of document 19).
+Scope:: `tests/unit/test_evidence_recovery_characterization_s1.py`, `tests/unit/test_hop_journal.py`,
+`tests/fixtures/bp4/fake_engine.py`.
+Task:: Replace the plain `write_text` of each pid sentinel that a test waits for by the
+write-to-`.part`-then-`os.replace` publication that `tests/unit/test_evidence_process_lifecycle.py`
+uses since WI-FLK-002; no wait bound, assertion or timeout changes.
+Evidence:: `lint`, `format-check`, `test`.
+Acceptance:: As document 19, TR-2a.
+Withheld:: Any change of a wait bound or timeout; any change to `src/`.
+Hop budget:: 8.
+
+[[brief-t6]]
+=== Brief T6 -- make the doc-catalog Git-failure test independent of the scratch location
+
+Title:: Keep `test_git_failure_is_reported_not_guessed` from finding the checkout's
+repository when the pytest base lies inside it (TR-4).
+Scope:: `tests/unit/test_wfc_doc_catalog.py`.
+Task:: As document 19, TR-4.
+Evidence:: `lint`, `format-check`, `test`.
+Acceptance:: The test passes with and without `TMPDIR` supplied, with no change of its
+assertion.
+Withheld:: Any change to `scripts/` or `tests/conftest.py`.
+Hop budget:: 8.
+
+[[brief-m1]]
+=== Brief M1 -- the pilot move (after gate G-B)
+
+Title:: Create the `core` package with `pacing` (migration slice M1).
+Scope:: `src/workflow_coordinator/pacing.py` (removed);
+`+src/workflow_coordinator/core/__init__.py+` and `src/workflow_coordinator/core/pacing.py`
+(created); the four package importers `src/workflow_coordinator/frontdoor/config.py`,
+`src/workflow_coordinator/frontdoor/lifecycle.py`, `src/workflow_coordinator/operator.py`,
+`src/workflow_coordinator/serialization.py` (`m16 graph --list`); the four test files
+`tests/unit/test_pacing.py`, `tests/unit/test_pacing_lifecycle.py`,
+`tests/unit/test_archive_port.py`, `tests/unit/test_operator.py`; and
+`tests/architecture/dependency_rules.yaml` (G1). `[M]` No current document names
+`pacing.py` (the count of <<s-m3>>'s method).
+Task:: <<mechanics>> for the one module; in the four package importers and the four test
+files only their import lines of `pacing` change.
+Evidence:: `lint`, `format-check`, `test`; `docs-render` if a document changes.
+Acceptance:: As <<s-m1>>.
+Withheld:: Any change of behaviour, of another module's structure, of a name other than the
+import paths; any alias or re-export.
+Hop budget:: 8.
+
+[[graph]]
+== Dependency graph between the slices
+
+`[D]`/`[M]` Solid arrows are prerequisites (measured ones labelled `forced`); dashed arrows
+are maintainer gates. The graph is split into four readable views; slices with the same
+prerequisites are drawn once.
+
+.Graph 1 -- blocks and gates
+[source,plantuml]
+----
+@startuml
+skinparam componentStyle rectangle
+hide stereotype
+rectangle "G-0: accept target\nand plan" as g0
+rectangle "Block P\nP1 P2 P3" as bp
+rectangle "Block T\nT1 to T9" as bt
+rectangle "Block C\nC1 to C5" as bc
+rectangle "Block G\nG1 G2 G3" as bg
+rectangle "M1 to M7\ncore" as mc
+rectangle "M8 to M12\nformats, state.run_store" as mf
+rectangle "M13 to M19\nexecution, agent contract,\nproviders, sidecars, state" as me
+rectangle "M20 to M27\noperator.py chain" as mo
+rectangle "M28 to M30\nfrontdoor, tools" as mfd
+rectangle "R1, X2" as rx
+g0 ..> bp
+g0 ..> bt
+g0 ..> bc : G-A
+bp --> bg
+bc --> mc : C5
+bg --> mc : G1, G-B
+bt --> mc
+mc --> mf
+mf --> me
+me --> mo
+mo --> mfd
+mo --> rx
+mfd --> rx
+@enduml
+----
+
+.Graph 2 -- preparation before the first move
+[source,plantuml]
+----
+@startuml
+skinparam componentStyle rectangle
+rectangle "P1 purity pin" as p1
+rectangle "P2 guard hardening" as p2
+rectangle "P3 docstrings" as p3
+rectangle "T1 T6 T8 T9" as t0
+rectangle "C5 patch discipline" as c5
+rectangle "G1 rule table" as g1
+rectangle "G2 test map" as g2
+rectangle "G3 shadow tool" as g3
+rectangle "M1 pilot" as m1
+p2 --> g1
+g1 --> g2
+g2 --> g3 : G-S
+p1 --> m1
+p2 --> m1
+g1 --> m1
+c5 --> m1
+t0 --> m1
+p3 -[hidden]- m1
+@enduml
+----
+
+.Graph 3 -- core, formats, execution and state
+[source,plantuml]
+----
+@startuml
+skinparam componentStyle rectangle
+left to right direction
+rectangle "M1" as m1
+rectangle "M2" as m2
+rectangle "M3" as m3
+rectangle "M4" as m4
+rectangle "M5" as m5
+rectangle "M6" as m6
+rectangle "M7" as m7
+rectangle "M8" as m8
+rectangle "M9" as m9
+rectangle "M10" as m10
+rectangle "M11" as m11
+rectangle "M12" as m12
+rectangle "M13" as m13
+rectangle "M14" as m14
+rectangle "M15" as m15
+rectangle "M16" as m16
+rectangle "M17" as m17
+rectangle "M18" as m18
+rectangle "M19" as m19
+m1 --> m2
+m1 --> m3
+m1 --> m4
+m4 --> m5 : forced
+m4 --> m6 : forced
+m2 --> m7
+m3 --> m7
+m5 --> m7
+m6 --> m7
+m3 --> m8
+m8 --> m9
+m9 --> m10
+m9 --> m11 : forced
+m10 --> m12
+m11 --> m12
+m11 --> m13
+m13 --> m14
+m13 --> m15
+m14 --> m16
+m15 --> m16
+m14 --> m17
+m12 --> m18
+m18 --> m19
+@enduml
+----
+
+.Graph 4 -- the `operator.py` chain, the Front Door, the tools
+[source,plantuml]
+----
+@startuml
+skinparam componentStyle rectangle
+rectangle "M12 M15 M18" as pre
+rectangle "C1 C2 C3" as ch
+rectangle "M20 admission" as m20
+rectangle "M21 commission" as m21
+rectangle "M22 records" as m22
+rectangle "M16 M17 M19" as pre2
+rectangle "M23 dispatch I" as m23
+rectangle "M24 dispatch II" as m24
+rectangle "M25 successor,\nsummary, context" as m25
+rectangle "M26 hop frame,\ncomposition" as m26
+rectangle "M27 driver, entry" as m27
+rectangle "M28 lifecycle" as m28
+rectangle "M29 postrun, setup" as m29
+rectangle "M30 tools" as m30
+rectangle "R1 stages" as r1
+pre --> m20
+m20 --> m21
+m20 --> m22
+m20 --> m23 : forced
+pre2 --> m23
+m23 --> m24 : forced
+m22 --> m25 : forced
+m24 --> m25 : forced
+m25 --> m26
+m26 --> m27
+ch --> m27
+m27 --> m28
+m28 --> m29
+m26 --> m30
+m27 --> r1
+@enduml
+----
+
+[[critical-path]]
+== Critical path
+
+`[D]` The longest chain of prerequisites, in Commissions, with each slice's budget class:
+
+[cols="1,4,1",options="header"]
+|===
+|Step |Slices |Hops (class)
+
+|1 |G-0, then P2 |16
+|2 |G1 (after P2), with C5 and P1 in parallel |16
+|3 |G-B, then M1 |8
+|4 |M3 |24
+|5 |M8, M9 |32
+|6 |M11, M13 |40
+|7 |M15 (after G-D), M16 |48
+|8 |M23, M24 |32
+|9 |M25, M26, M27 (after G-C) |56
+|10 |M28 (after G-L), M29 (after G-K) |40
+|11 |X2 |8
+|===
+
+`[D]` Reading: eighteen Commissions in sequence on this path (P2, G1, M1, M3, M8, M9, M11,
+M13, M15, M16, M23 to M29, X2), up to about 320 Hops if every one used its whole budget
+class. The branch M12, M18, M19 into M23 (56 Hops after M11) is shorter than M13, M15, M16
+(72); M20 (16) is shorter than M16 (24) before M23; R1 (24) runs beside M28 and M29 (40).
+All 53 slices together have a ceiling of about 750 Hops. The parallel branches shorten the
+calendar, not the path. `[V]` For scale, recorded Runs of other work packages used, for
+example, 2 of 8, 5 of 12, 7 of 8 and 8 of 12 Hops (`docs/backlog/_open.adoc:280-317`);
+`[H]` code-move Commissions may behave differently, and no measurement of one exists. The
+path is dominated by the large importer sets of `model`, `adapter`, `prompt` and the
+adapters, and by the `operator.py` chain -- the places where most tests change.
+
+[[gates]]
+== Maintainer gates
+
+`[D]` A gate is a maintainer act that the next slice needs; the plan records none as passed.
+
+[cols="1,4,2",options="header"]
+|===
+|Gate |What the maintainer accepts or decides |Before
+
+|G-0 |The target architecture (documents 16, 17) and this plan as the basis of the work,
+with the correction proposals of <<corrections>> |any slice; P1 to P3 are already
+authorised by the order and need only G-0's confirmation of this plan's scope
+|G-A |The characterization and discipline slices and the rule table as tests (Q9) |C1 to C5, G1
+|G-B |The pilot's procedure (<<mechanics>>) and its scope rule (importers, tests, scripts,
+current documents in the move's Commission) |M1
+|G-B2 |Review of the pilot's outcome: procedure confirmed or changed |M2 onwards
+|G-D |OQ-2: `prompt`'s resource lookup by literal package name |M15
+|G-E |The `execution_boundary.probe_system_view` surface (CP-3) |M14
+|G-F |OQ-4: end GM-S1's re-export through `git_read_server` |M17
+|G-C |OQ-1: the `python -m` seams of `operator`, `proof_harness`, `codex_adapter_smoke` |M27, M30
+|G-L |OQ-7: three lifecycle layers or four |M28
+|G-K |OQ-11: the `postrun/` and `setup/` subpackages |M29
+|G-R |The characterization of C2 and C3, before the one non-verbatim refactoring |R1
+|G-S |Document 08's D6: commission the shadow measurement |G3
+|G-T |The ruling MR-T1 of document 19: whether a test's own input timeout, where the timeout
+is the behaviour under test, falls under MD-12's "no timeout increase" |T4
+|G-P3b |The `wfc run --help` docstring correction (S1.3 part b) |that correction
+|G-N |Each open rename of OQ-3 (`Slice4Error`, `OperatorPreflightError`,
+`_apply_legacy_finding_deltas`) and each further cut of OQ-5, OQ-6, OQ-8, OQ-9, OQ-10 |its own
+Commission; none is planned here
+|G-Q |Any reduced qualification on shadow evidence (document 19) |any change of a gate or selection; none is planned
+|G-Z |Closure of the initiative's migration stage (README, FTR) |after X2
+|===
+
+[[corrections]]
+== Correction proposals for documents 16 and 17
+
+`[D]` Recorded here, not edited there (the order's rule). Each is numbered for the
+maintainer's disposition.
+
+CP-1 (document 16, link:16-target-architecture.adoc#cut-lifecycle[lifecycle cut], refinement)::
+"a test that patched the old module attribute fails loudly with an `AttributeError`
+instead of passing silently". `[M]` True for the 32 `monkeypatch.setattr` and the one
+dotted-string patch of `frontdoor.lifecycle`; for the 76 plain assignments of
+`_ENGINE_COMMAND` (in 15 files) it holds only because every one of those files also reads
+the attribute -- in the two read, in an autouse fixture that runs first (<<md8-assign>>). Proposal: state that
+reason, and make the conversion of C5 a prerequisite of the split.
+
+CP-2 (document 16, link:16-target-architecture.adoc#cut-serialization[serialization cut], defect in an `[H]`)::
+"physically only after `validation` and `governing_inputs` exist below it; otherwise the
+new grammar module and the rest of `serialization` import each other (`[H]`)". `[M]`
+`m18 states M8` (the grammar alone) prints no cycle: no other family references the grammar,
+as document 16 itself measured, so the import is one-way. Proposal: the grammar may be the
+first *physical* cut; this plan orders it so (M8), at the cost of re-pointing the grammar's
+thirteen imports once more in M9.
+
+CP-3 (document 16, link:16-target-architecture.adoc#public-names[public names], omission)::
+The table omits the one-line command users are told to run,
+`from workflow_coordinator.execution_boundary import probe_system_view`
+(`agent_skill/wfc/references/setup.md:77`, operator manual
+`ch09_consumer_quickstart/05_tutorial_context_view.adoc:73` `[V]`). It also omits the
+in-repository importers outside the package (`scripts/wfc_hed_baseline.py:43-53`,
+`tests/fixtures/bp4/fake_engine.py:26-30` `[V]`). Proposal: add the probe as a public
+surface with its own decision (G-E); treat the two in-repository importers like package
+importers.
+
+CP-4 (document 16, link:16-target-architecture.adoc#rules-guards[relation to the guards], omission)::
+The list of path- and name-bound guards covers `tests/architecture/` only. `[V]` Six unit
+tests bind a module by file name or path as well (<<rebinding>>:
+`test_agent_skill_content.py:1436`, `test_codex_native_sandbox.py:166-174`,
+`test_mcp_service_declaration.py:641-650`, `test_environment_composition.py:190-194`,
+`test_boundary_is_config_only.py:140-145`, and `test_bp1_identity.py:44`'s installed
+`model.py`). Proposal: the rebinding list of this plan replaces document 16's for the
+migration.
+
+CP-5 (document 16, link:16-target-architecture.adoc#cut-operator[`operator.py` order], refinement)::
+The `order` mode gives the *bottom-up* admissible order; `[M]` top-down extraction of the
+top of the chain is also acyclic (`m18 states M27` alone). The constraint is that no
+extracted component may both use the residue and be used by it. Proposal: state the
+constraint; keep bottom-up as the preferred order for the reason of principle 3.
+
+Document 17:: `[M]` No defect found by the checks this plan needed: the PDF build of this Hop
+(<<pdf>>) rendered its sixteen blocks with the widest 1,258 px and the highest 1,793 px, the
+figures document 17 states (link:17-target-architecture-views.adoc#rendering[rendering]).
+
+[[pdf]]
+== The truncated diagram of the architecture-draft PDF
+
+Where:: `[M]` The README links the documents in the order 13, 14, 15, 16, 17, 01 to 12
+(`scripts/wfc_model_pdf.py:193-206`: first link order), so view 1 of document 10 is near
+the end of the PDF; in this Hop's build (before the fix) it sat on PDF page 563 of 608,
+between the sentence "Containment only ..." and its "Reading" paragraph (Ghostscript text
+extraction of the page). `[H]` Documents 14 to 17 take about 172 pages of that build
+(pages 93 to 264); without them -- the state before AR-2a, when the maintainer read the
+PDF that document 15 reports -- the view falls near page 391, less the then shorter README
+and table of contents: consistent with the page the maintainer calls 374.
+Cause:: `[V]` The block drew fourteen sibling packages inside one frame with 53 component
+boxes, no arrow and no layout direction (`10-architecture-views.adoc`, view 1 before this
+Hop); `scripts/wfc_model_pdf.py:53`, `:175-184` add `skinparam dpi 150`, and `:414` starts
+PlantUML without a size setting. `[M]` Rendered here with the installed PlantUML
+(1.2020.02), the PNG was 4,090 by 1,462 px -- one row of packages, six pixels below the
+default limit of 4,096 px, which PlantUML enforces by cropping (shown on the same build by
+document 02's data-flow diagram, 5,226 px wide without the limit and 4,096 px with it,
+with ink in its last column). `[H]` With the host's fonts, slightly wider than the
+agent's fallback font, view 1 exceeds the limit and is cropped on the right. `[H]`
+Independently of the crop, `fit=scale-down` (`:122`) reduces a 4,090 px image to the A4
+text width, about 2.7 pt per label by document 17's estimate model.
+Fix:: View 1 is now four diagrams -- Level A with the fourteen subsystems in rows of four,
+then the Level-D components of C1 to C4, C5 to C8 and C9 to C14, each package's components
+in rows of at most four (hidden layout links). Content unchanged: the same 14 subsystem
+names and 53 component boxes. `[M]` PNG sizes at 150 dpi: 1,270 x 739, 1,220 x 854,
+1,039 x 854 and 965 x 1,176 px; `[H]` labels about 8 to 9 pt on the page. `[M]` The SVG
+text positions show the intended rows (at most four boxes per row).
+Verification:: `[M]` `scripts/wfc_model_pdf.py`, unchanged, run agent-side with
+`--build-root` in the temporary directory (so the checkout stays unchanged), a private Java
+home and the host's fonts through a private `fontconfig` file: "wrote ... from README.adoc
+and 20 linked document(s), 59 PlantUML diagram(s)", exit 0, no warning (the script fails on
+any). The PDF has 711 pages; the four parts of view 1 are on pages 664 to 666 (Figures 34
+to 37; page numbers move with every edit of the earlier documents). `[M]` Ghostscript's
+`bbox` device over all 711 pages: every mark lies between
+x = 47.8 pt and 547.8 pt on the 595 pt page -- the text width -- so no image extends beyond
+it. `[M]` The PNGs of the new diagrams of documents 18 and 20 are between 414 and 1,339 px
+wide (document 18) and between 1,099 and 1,303 px (document 20), none with ink in its last
+column or row; `[H]` labels of about 8.1 to 11.3 pt by document 17's estimate model (page
+text area 499 by 735 pt, `fit=scale-down`). `[G]` No human looked at the pages: the file
+tools of this Hop cannot open files outside the checkout, and the checkout is read-only
+outside the scoped documents. A host run of `make architecture-draft-pdf` and a look at
+the pages of Figures 34 to 37 close that gap. `[M]` The same build *failed before this Hop* with "the
+table cell on page 24 has been truncated": the state cell of the `ar2b1-broad-review.adoc`
+row of the README no longer fitted one page in its narrow column. That row is shortened
+(its detail moved to the content column), so `make architecture-draft-pdf` was broken on
+`main` before this package for a reason unrelated to the diagram.
+Outside scope:: `[M]` Document 02's data-flow diagram is cropped at 4,096 px in this build;
+it is not in this package's scope and is reported (README, observations).
+
+[[discrepancies]]
+== Discrepancies against existing documents
+
+[cols="3,4,4",options="header"]
+|===
+|Document and place |What it says |What the code or the measurement shows
+
+|`docs/backlog/BUG-WFC-TEST-DEPENDS-ON-INHERITED-SIGINT.adoc:4`, `:36-40`
+|Candidate fixes, "none is selected"
+|`[V]` The test already sets `signal.default_int_handler` first
+(`tests/unit/test_evidence_process_lifecycle.py:491-493`); carried from document 07, now a
+work package (T1)
+
+|`docs/backlog/BUG-WFC-LOAD-DEPENDENT-RETRIEVAL-SERVER-TEST.adoc:85`, `:133`
+|`test_hop_journal.py` wait `:1675`, read `:1684`; `test_api_access.py:786-791`
+|`[V]` At `a4743749`: writer `tests/unit/test_hop_journal.py:1760`, wait `:1778`, read
+`:1787`; `tests/unit/test_api_access.py:791-793` (document 19)
+
+|`pdf-rendering.adoc:22-24` (this package)
+|The draft PDF holds "README ... and the documents it links to, 01 to 12"
+|`[M]` The README links 13 to 20 as well, and the master includes them first (their links
+come first); `[M]` and the build failed before this Hop on a README table cell (<<pdf>>)
+
+|Document 16, four places
+|See CP-1 to CP-5
+|<<corrections>>
+|===
+
+[[not-decided]]
+== What this plan does not decide
+
+* *Nothing is released*: every slice, order, brief and gate is a proposal; the as-is
+  structure stands until the maintainer accepts (G-0) and then authorises each slice.
+* No code move, rename, removal or semantic change is made; no test, gate, selection or
+  timeout changes; no Commission is authorised. P1 to P3 remain the separate implementation
+  Commissions the order authorises.
+* No removal of the convergence mechanism or of the proof profile (Q11); M30 moves the
+  harness only after OQ-1.
+* No reduced qualification: document 19's shadow design changes nothing until the
+  maintainer decides on its evidence (G-Q).
+
+[[gaps]]
+== Open hypotheses and evidence gaps
+
+* `[G]` No Git metadata: the as-is reference is the Commission's; no change history.
+* `[G]` No move was executed; no test or gate was run; cycle-freedom is name-level.
+* `[H]` Which lookup a given test's patch reaches is decided in each slice by reading the
+  test; `m18 patches` gives the candidates, not the answer.
+* `[H]` The hidden-link layout of the four view-1 diagrams depends on Graphviz and PlantUML
+  versions; the PDF build of the host is the final check.
+* `[H]` Hop estimates are budget classes, not forecasts.
+
+
+[[appendix-script]]
+== Appendix: the measurement script
+
+`[M]` Every figure labelled `[M]` with an `m18` mode was printed by this script; `m16` modes
+are those of document 16's script (link:16-target-architecture.adoc#appendix-script[its
+appendix]), which this script loads from document 16's listing at start, so the two always
+measure the same mapping. It reads `src/workflow_coordinator/`, `tests/` and document 16, and
+prints to stdout only. To rerun, extract the listing *outside the checkout* and run it from
+the repository root with the provided Python in isolated mode:
+
+[source,shell]
+----
+python3 -I -B -c 'import sys; t = open(sys.argv[1]).read(); open(sys.argv[2], "w").write(t.split("[source,python]\n----\n")[1].split("\n----\n")[0] + "\n")' \
+    docs/warm_storage/post-beta-planning/architecture-reconstruction/18-migration-plan.adoc "$TMPDIR/m18.py"
+python3 -I -B "$TMPDIR/m18.py" states
+python3 -I -B "$TMPDIR/m18.py" states M20 M24        # a forced-order check
+----
+
+Modes run by this Hop: `patches`, `patches --detail`, `pathrefs`, `pathrefs --detail`,
+`importers` for every target component and for `asis:` each as-is module, `states`,
+`states --detail`, `states` with each single slice and with the orders of <<forced-list>>,
+`sigscan`, `sigscan --detail`; of document 16's script, `graph`, `graph --list`, `map`,
+`map --brief` and `between` for the pairs named at the point of use. The listing below is
+the one that was run, unchanged after the last run.
+
+[source,python]
+----
+"""AR-2b-2 read-only measurements for the migration plan (prints to stdout only).
+
+Run from the repository root with the provided Python in isolated mode. It loads
+the measurement script of document 16 from its listing, as a library (its MAP,
+RULES and name-level edge computation), and adds:
+  patches [--detail]   test-side patch targets on package modules, with the
+                       target component of the definition and of every user
+  pathrefs [--detail]  test lines naming a package file by path or a package
+                       module by a quoted dotted string
+  importers UNIT...    target components and test files that use a unit (a
+                       target component, or asis:MODULE for a whole module)
+  states [--detail]    the intermediate states of the slice sequence: cycles
+                       between units and transitional rule exceptions
+  sigscan [--detail]   test-side signal handling and short timeouts (MD-12)
+"""
+
+import ast
+import collections
+import pathlib
+import re
+import sys
+
+DOC16 = "docs/warm_storage/post-beta-planning/architecture-reconstruction/16-target-architecture.adoc"
+_text = pathlib.Path(DOC16).read_text(encoding="utf-8")
+_source = _text.split("[source,python]\n----\n")[1].split("\n----\n")[0] + "\n"
+M16 = {"__name__": "m16"}
+exec(compile(_source, "m16", "exec"), M16)
+DETAIL = "--detail" in sys.argv
+PKG = M16["PKG"]
+MODS = M16["MODS"]
+short, info = M16["short"], M16["info"]
+TARGET_MAP = dict(M16["MAP"])
+
+
+def target_of(module, index):
+    return M16["item_component"](module, index)
+
+
+# ------------------------------------------------------------------ patches
+def module_aliases(tree):
+    """alias -> package module, from every import in a test file."""
+    aliases = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                if a.name in MODS:
+                    aliases[a.asname or a.name] = a.name
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and (node.module or "").startswith(PKG):
+            for a in node.names:
+                sub = node.module + "." + a.name
+                if sub in MODS:
+                    aliases[a.asname or a.name] = sub
+    return aliases
+
+
+def dotted(node):
+    try:
+        return ast.unparse(node)
+    except Exception:
+        return None
+
+
+def split_dotted_string(s):
+    """'workflow_coordinator.a.b.name' -> (module, name), longest module prefix."""
+    parts = s.split(".")
+    for i in range(len(parts) - 1, 0, -1):
+        m = ".".join(parts[:i])
+        if m in MODS:
+            return m, parts[i]
+    return None, None
+
+
+def patch_sites():
+    """(file, line, module, name, how) for every patch of a package-module attribute."""
+    sites = []
+    for p in sorted(pathlib.Path("tests").rglob("*.py")):
+        tree = ast.parse(p.read_text(encoding="utf-8"))
+        aliases = module_aliases(tree)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                f = dotted(node.func) or ""
+                args = node.args
+                if f.endswith("setattr") and args:
+                    first = args[0]
+                    if isinstance(first, ast.Constant) and isinstance(first.value, str) \
+                            and first.value.startswith(PKG):
+                        m, n = split_dotted_string(first.value)
+                        if m:
+                            sites.append((str(p), node.lineno, m, n, "setattr-string"))
+                    elif len(args) >= 2 and isinstance(args[1], ast.Constant) \
+                            and isinstance(args[1].value, str):
+                        obj = dotted(first)
+                        if obj in aliases:
+                            sites.append((str(p), node.lineno, aliases[obj], args[1].value, "setattr"))
+                elif f.endswith("patch.object") and len(args) >= 2 and isinstance(args[1], ast.Constant):
+                    obj = dotted(args[0])
+                    if obj in aliases:
+                        sites.append((str(p), node.lineno, aliases[obj], args[1].value, "patch.object"))
+                elif (f.endswith(".patch") or f == "patch") and args and isinstance(args[0], ast.Constant) \
+                        and isinstance(args[0].value, str) and args[0].value.startswith(PKG):
+                    m, n = split_dotted_string(args[0].value)
+                    if m:
+                        sites.append((str(p), node.lineno, m, n, "patch-string"))
+            elif isinstance(node, ast.Assign):
+                for t in node.targets:
+                    if isinstance(t, ast.Attribute):
+                        obj = dotted(t.value)
+                        if obj in aliases:
+                            sites.append((str(p), node.lineno, aliases[obj], t.attr, "assign"))
+    return sites
+
+
+def users_of(module, name):
+    """Target components of the top-level statements of MODULE that load NAME."""
+    _tree, items, _b, defined, _p = info(module)
+    comps = set()
+    for index, (_label, _s, _e, node) in enumerate(items):
+        if index == defined.get(name):
+            continue
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Name) and sub.id == name and not isinstance(sub.ctx, ast.Store):
+                comps.add(target_of(module, index))
+                break
+    return comps
+
+
+def classify(module, name):
+    _tree, _items, bindings, defined, _p = info(module)
+    if name in defined:
+        return "defined", target_of(module, defined[name])
+    if name in bindings:
+        t, n, _kind, _l = bindings[name]
+        return "binding of " + (short(t) or PKG) + ("." + n if n else ""), None
+    return "absent", None
+
+
+def mode_patches():
+    sites = patch_sites()
+    print("patch sites on package modules:", len(sites), "in", len({s[0] for s in sites}), "test files")
+    by_module = collections.defaultdict(list)
+    for s in sites:
+        by_module[s[2]].append(s)
+    hazards = []
+    for m in sorted(by_module, key=lambda x: (-len(by_module[x]), x)):
+        ss = by_module[m]
+        names = sorted({s[3] for s in ss})
+        entry = TARGET_MAP[short(m)]
+        split = not isinstance(entry, str)
+        tail = " (split module)" if split else " -> " + entry
+        print(short(m) + ":", len(ss), "sites,", len({s[0] for s in ss}), "files,", len(names), "names" + tail)
+        for n in names:
+            kind, comp = classify(m, n)
+            users = sorted(u for u in users_of(m, n) if u) if split else []
+            files = sorted({s[0] for s in ss if s[3] == n})
+            flag = ""
+            if split and kind == "defined" and any(u != comp for u in users):
+                flag = "  HAZARD: definition and users separate"
+                hazards.append((short(m), n))
+            if split and kind.startswith("binding") and len(users) > 1:
+                flag = "  HAZARD: users in several components"
+                hazards.append((short(m), n))
+            if DETAIL or flag:
+                where = " in " + comp if comp else ""
+                print("    " + n + ":", kind + where + "; users", users, ";", len(files), "files" + flag)
+    print("hazards (one split leaves the patch effective for only part of the lookups):", len(hazards))
+
+
+# ------------------------------------------------------------------ pathrefs
+def mode_pathrefs():
+    stems = {short(m).split(".")[-1] + ".py" for m in MODS if short(m)}
+    pat_path = re.compile(r"""["'/]([a-z_0-9]+\.py)["']""")
+    pat_dotted = re.compile(r"""["'](workflow_coordinator(?:\.[a-z_0-9]+)+)""")
+    context = ("PACKAGE", "workflow_coordinator", "src", "ROOT", "package")
+    hits = collections.defaultdict(set)
+    dotted_hits = collections.defaultdict(set)
+    for p in sorted(pathlib.Path("tests").rglob("*.py")):
+        for i, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+            for mm in pat_path.finditer(line):
+                if mm.group(1) in stems and any(c in line for c in context):
+                    hits[mm.group(1)].add(str(p) + ":" + str(i))
+            for mm in pat_dotted.finditer(line):
+                dotted_hits[mm.group(1)].add(str(p) + ":" + str(i))
+    print("test lines naming a package file by path (with a package, src or ROOT context):",
+          sum(len(v) for v in hits.values()))
+    for k in sorted(hits):
+        print("   ", k, len(hits[k]), sorted(hits[k]) if DETAIL else "")
+    agg = collections.defaultdict(set)
+    for k, v in dotted_hits.items():
+        m = k if k in MODS else split_dotted_string(k)[0]
+        agg[short(m) if m else k] |= v
+    print("test lines naming a package module by a quoted dotted string:",
+          len(set().union(*agg.values())) if agg else 0)
+    for k in sorted(agg, key=lambda x: (-len(agg[x]), x)):
+        print("   ", k or PKG, len(agg[k]), sorted(agg[k]) if DETAIL else "")
+
+
+# ------------------------------------------------------------------ importers
+def test_reach():
+    """test file -> target components it reaches (document 16's testmap logic)."""
+    per_file = {}
+    resolve_name, whole = M16["resolve_name"], M16["whole_component"]
+    for p in sorted(pathlib.Path("tests").rglob("*.py")):
+        tree = ast.parse(p.read_text(encoding="utf-8"))
+        aliases, comps = {}, set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for a in node.names:
+                    if a.name.startswith(PKG) and a.name in MODS:
+                        aliases[a.asname or a.name] = a.name
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and (node.module or "").startswith(PKG):
+                for a in node.names:
+                    sub = node.module + "." + a.name
+                    if sub in MODS:
+                        aliases[a.asname or a.name] = sub
+                    elif node.module in MODS:
+                        comps.add(resolve_name(node.module, a.name) or whole(node.module))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute):
+                d = ast.unparse(node.value) if isinstance(node.value, (ast.Name, ast.Attribute)) else None
+                target = aliases.get(d) or (d if d in MODS else None)
+                if target:
+                    comps.add(resolve_name(target, node.attr) or whole(target))
+        for alias, target in aliases.items():
+            if not any(isinstance(n, ast.Attribute) and ast.unparse(n.value) == alias for n in ast.walk(tree)):
+                comps.add(whole(target))
+        per_file[str(p)] = {c for c in comps if c}
+    return per_file
+
+
+def mode_importers(units):
+    result = M16["component_edges"]()[0]
+    reach = test_reach()
+    for unit in units:
+        if unit.startswith("asis:"):
+            mod = unit[5:]
+            entry = TARGET_MAP[mod]
+            comps = {entry} if isinstance(entry, str) else \
+                {c for _s, _e, c in entry[0]} | set(entry[1].values())
+            label, whole_key = mod, "<split:" + mod + ">"
+        else:
+            comps, label, whole_key = {unit}, unit, None
+        srcs = {a for (a, b) in result if b in comps and a not in comps}
+        tests = sorted(f for f, cs in reach.items() if cs & comps or (whole_key and whole_key in cs))
+        print(label + ": used by", len(srcs), "other target components; reached by", len(tests), "test files")
+        if DETAIL:
+            for f in tests:
+                print("     ", f)
+
+
+# ------------------------------------------------------------------ states
+# The move slices of document 18 as the target components each creates. A state
+# is the set created so far; every part not yet created stays in a residue unit
+# "asis.MODULE" that keeps the as-is module name.
+SEQUENCE = [
+    ("M1", ["core.pacing"]),
+    ("M2", ["core.workflow_interpreter"]),
+    ("M3", ["core.run_model"]),
+    ("M4", ["core.reduction_terms"]),
+    ("M5", ["core.convergence", "core.budget_extension"]),
+    ("M6", ["core.recovery_eligibility"]),
+    ("M7", ["core.reducer", "core.dispatch_hold"]),
+    ("M8", ["formats.workflow_profile"]),
+    ("M9", ["formats.validation", "formats.governing_inputs"]),
+    ("M10", ["execution.resource_plan", "execution.access_binding", "execution.configuration"]),
+    ("M11", ["formats.agent_results", "formats.run_state", "formats.execution_evidence",
+             "formats.dispatch_records"]),
+    ("M12", ["state.run_store"]),
+    ("M13", ["execution.port", "agent_contract.result_acceptance"]),
+    ("M14", ["execution.launcher", "execution.boundary"]),
+    ("M15", ["agent_contract.prompt", "agent_contract.result_schema"]),
+    ("M16", ["providers.api_access", "providers.limits", "providers.claude", "providers.codex"]),
+    ("M17", ["sidecars.channel", "sidecars.git_read", "sidecars.git_read_server", "sidecars.retrieval",
+             "sidecars.retrieval_server", "sidecars.mcp_bridge", "sidecars.mcp_bridge_client"]),
+    ("M18", ["state.hop_journal", "state.evidence", "state.evidence_supervisor"]),
+    ("M19", ["state.checkout_association"]),
+    ("M20", ["commission.admission"]),
+    ("M21", ["commission.request", "commission.consumer_config", "commission.programs",
+             "commission.compiler", "commission.verification"]),
+    ("M22", ["engine.evidence_diagnostics", "engine.invocation_records", "engine.pacing_effects",
+             "engine.evidence_rows"]),
+    ("M23", ["dispatch.resources", "dispatch.sidecar_lifecycle", "dispatch.git_read_scope",
+             "dispatch.provider_selection"]),
+    ("M24", ["dispatch.retrieval_scope", "dispatch.bridge_scope"]),
+    ("M25", ["engine.successor", "engine.run_summary", "engine.hop_context"]),
+    ("M26", ["engine.hop_frame", "engine.hop_composition"]),
+    ("M27", ["engine.driver", "engine.entry"]),
+    ("M28", ["frontdoor.lifecycle.launch", "frontdoor.lifecycle.engine_state",
+             "frontdoor.lifecycle.commands"]),
+    ("M29", ["frontdoor.postrun.preservation", "frontdoor.postrun.completion", "frontdoor.postrun.archive",
+             "frontdoor.postrun.audit", "frontdoor.postrun.report", "frontdoor.setup.init",
+             "frontdoor.setup.prepare_checkout", "frontdoor.setup.skill"]),
+    ("M30", ["tools.proof_harness", "tools.codex_smoke"]),
+]
+UNCHANGED = {"package", "frontdoor.package", "implementation_identity", "git_facts", "frontdoor.cli",
+             "frontdoor.journal", "frontdoor.hold", "frontdoor.plan", "frontdoor.emit_request",
+             "frontdoor.execution_expectation"}
+# The group a residue counts in until its module is gone (transitional rule check).
+RESIDUE_GROUP = {
+    "model": "core", "reducer": "core", "dispatch_hold": "core", "pacing": "core",
+    "serialization": "formats", "prompt": "agent_contract", "structured_result_schema": "agent_contract",
+    "adapter": "execution", "execution_launcher": "execution", "execution_boundary": "execution",
+    "resource_plan": "execution", "claude_adapter": "providers", "codex_adapter": "providers",
+    "api_access": "providers", "provider_limits": "providers", "mcp_sidecar_common": "sidecars",
+    "git_read": "sidecars", "git_read_server": "sidecars", "retrieval": "sidecars",
+    "retrieval_server": "sidecars", "mcp_bridge": "sidecars", "mcp_bridge_client": "sidecars",
+    "persistence": "state", "hop_journal": "state", "evidence": "state", "evidence_supervisor": "state",
+    "commissioning": "commission", "frontdoor.request": "commission", "frontdoor.config": "commission",
+    "frontdoor.verify": "commission", "operator": "engine", "slice4": "engine", "vertical": "engine",
+    "proof_harness": "tools", "codex_adapter_smoke": "tools",
+}
+
+
+def state_map(created):
+    new = {}
+    for mod, entry in TARGET_MAP.items():
+        if isinstance(entry, str):
+            new[mod] = entry if (entry in created or entry in UNCHANGED) else "asis." + mod
+        else:
+            ranges, names = entry
+            keep = lambda c, mod=mod: c if c in created else "asis." + mod  # noqa: E731
+            new[mod] = ([(s, e, keep(c)) for s, e, c in ranges], {k: keep(v) for k, v in names.items()})
+    return new
+
+
+def unit_group(c):
+    if c.startswith("asis."):
+        return RESIDUE_GROUP.get(c[5:], "frontdoor")
+    return c.split(".")[0]
+
+
+def mode_states(order=None):
+    """Every state of SEQUENCE, or of the slices named in ORDER, in that order."""
+    created = set()
+    runtime = ("exec", "local", "exec-unreferenced", "local-unreferenced")
+    steps = SEQUENCE if not order else [dict(SEQUENCE)[n] and (n, dict(SEQUENCE)[n]) for n in order]
+    for name, comps in [("S0", [])] + steps:
+        created |= set(comps)
+        M16["MAP"].clear()
+        M16["MAP"].update(state_map(created))
+        result, _x, _u, unresolved, _o = M16["component_edges"]()
+        adj, nodes, viol = collections.defaultdict(set), set(), []
+        for (a, b), kinds in result.items():
+            nodes |= {a, b}
+            if not any(k in runtime for k in kinds):
+                continue
+            adj[a].add(b)
+            ga, gb = unit_group(a), unit_group(b)
+            if ga == gb or a in ("package", "frontdoor.package"):
+                continue
+            ok = gb in M16["RULES"].get(ga, [])
+            narrow = M16["NARROW"].get((ga, gb))
+            if ok and narrow is not None and b not in narrow:
+                ok = False
+            if ga in M16["PURE"] and gb not in M16["PURE"]:
+                ok = False
+            if not ok:
+                viol.append((a, b))
+        cycles = M16["sccs"](nodes, adj)
+        residues = sorted(n for n in nodes if n.startswith("asis."))
+        print(name + ": created", len(created), "components; residues", len(residues), "; cycles",
+              cycles or "none", "; transitional exceptions", len(viol), "; unresolved", len(unresolved))
+        if DETAIL:
+            for a, b in sorted(viol):
+                print("      ", a, "->", b)
+    planned = set().union(*[set(c) for _n, c in SEQUENCE])
+    every = set()
+    for e in TARGET_MAP.values():
+        every |= {e} if isinstance(e, str) else {c for _s, _e, c in e[0]} | set(e[1].values())
+    print("target components never created by the sequence:", sorted(every - planned - UNCHANGED))
+
+
+# ------------------------------------------------------------------ sigscan
+def mode_sigscan():
+    pat_sig = re.compile(r"signal\.signal\(|SIG_IGN|SIG_DFL|default_int_handler|pthread_sigmask|preexec_fn")
+    pat_short = re.compile(r"(timeout(?:_seconds)?\s*=\s*0\.\d+|time\.sleep\(0\.[1-9])")
+    short_lines = []
+    for p in sorted(pathlib.Path("tests").rglob("*.py")):
+        for i, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+            if pat_sig.search(line):
+                print("signal", str(p) + ":" + str(i), line.strip()[:100])
+            if pat_short.search(line):
+                short_lines.append(str(p) + ":" + str(i) + " " + line.strip()[:100])
+    print("lines with a sub-second timeout argument or a sleep of 0.1 s or more:", len(short_lines))
+    if DETAIL:
+        for s in short_lines:
+            print("   ", s)
+
+
+if __name__ == "__main__":
+    mode = sys.argv[1]
+    if mode == "patches":
+        mode_patches()
+    elif mode == "pathrefs":
+        mode_pathrefs()
+    elif mode == "importers":
+        mode_importers([a for a in sys.argv[2:] if not a.startswith("--")])
+    elif mode == "states":
+        mode_states([a for a in sys.argv[2:] if not a.startswith("--")])
+    elif mode == "sigscan":
+        mode_sigscan()
+----

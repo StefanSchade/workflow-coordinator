@@ -1,0 +1,621 @@
+= AR-2b-2, document 20 -- One Commission end to end, through the target components and through today's modules
+:toc:
+:toclevels: 2
+
+Status:: *Informative and non-authorizing.* Part of work package 2 of 2 of the order AR-2b
+(maintainer order of 2027-01-01); it answers the second documentation follow-up of
+link:15-consolidation-options-decision.adoc#doc-followups[document 15]. It describes what
+the code does, drawn twice: once over the *target* components that
+link:16-target-architecture.adoc[document 16] proposes (a proposal, not a released
+structure), once over the *as-is* modules that realize each step today. It decides and
+authorizes nothing. Where a diagram and the code differ, the code is right.
+As-is reference:: `main` at commit `a4743749`; line numbers are those of that state.
+`[G]` No Git metadata in the writing Hop (link:18-migration-plan.adoc[document 18],
+header).
+Basis:: The dynamic views of link:11-dynamic-views.adoc[document 11] and the code re-read
+for this document at the lines cited in each key. Evidence labels as in
+link:18-migration-plan.adoc#labels[document 18].
+Written by:: Work package AR-2b-2 (`WI-AR-2B2-001`), Hop H001.
+
+[[reading]]
+== How to read the views
+
+* The path drawn is the ordinary one: a new Commission through `wfc run`, admitted,
+  one or more Hops of the compiled program, a completed Run, archive and report. Recovery,
+  budget extension and successors are named where they branch off and drawn in document
+  11 (link:11-dynamic-views.adoc#dyn-recovery[view 5]).
+* Each phase has a *target view* (participants are groups or components of document 16,
+  written `group.component`; `core.workflow_interpreter`, for example) and an *as-is view*
+  (participants are today's modules, with the function that acts). The numbered *key* below
+  each phase gives, per step, the target component and the as-is code with `file:line`.
+* Every diagram is a plain `[source,plantuml]` listing; each fits one page of the PDF
+  (<<rendering>>).
+
+[cols="1,4",options="header"]
+|===
+|Element |Meaning
+
+|`->` solid arrow |A call, a write or a process start, as labelled
+|`-->` dashed arrow |A return, a process exit or a read of a file
+|`actor` |The human maintainer or the Level-1 session
+|`database` |Files: the state home, the engine state root, the repositories
+|`group` frame |A repetition (`loop`) or an alternative (`alt`)
+|Step numbers |The same numbers in the target view, the as-is view and the key
+|===
+
+[[overview]]
+== Overview
+
+`[V]` One page, one Commission. Two processes of one installed `wfc` -- the Front Door and
+the engine -- meet only through argv, files and the engine's exit
+(link:03-level0-shell-frontdoor-and-lifecycle.adoc#relation-kinds[document 03]); the
+provider, sidecars and evidence commands are processes the engine starts.
+
+.Overview -- one Commission through the target groups
+[source,plantuml]
+----
+@startuml
+hide footbox
+skinparam maxMessageSize 100
+skinparam ParticipantPadding 2
+actor "Human /\nLevel 1" as hu
+participant "frontdoor" as fd
+participant "commission" as cm
+participant "engine" as en
+participant "core" as co
+participant "dispatch,\nproviders" as dp
+participant "state" as st
+participant "frontdoor\npostrun" as pr
+hu -> fd : 1 wfc run --request
+fd -> cm : 2 form and compile
+fd -> hu : 3 confirm digests
+hu --> fd : yes
+fd -> st : 4 journal: authorized
+fd -> cm : 5 commit, re-verify, admit
+fd -> en : 6 start engine (argv)
+en -> cm : 7 admit again
+en -> co : 8 new Run
+group loop while the Run is ready
+  en -> co : 9 phase, contract, routes
+  en -> dp : 10 compose port, execute
+  dp --> en : 11 candidate result
+  en -> st : 12 trusted commit, evidence
+  en -> co : 13 reduce
+  en -> st : 14 persist Run
+end
+en --> fd : 15 exit; files only
+fd -> fd : 16 classify from state
+fd -> pr : 17 preserve, archive, report
+fd --> hu : 18 result, exit code
+@enduml
+----
+
+[cols="1,4,5",options="header"]
+|===
+|Step |What happens |Phase
+
+|1 to 4 |Intent, formation, authorization |<<phase-1>>
+|5, 6 |Commission commit, re-verification, first admission, launch |<<phase-2>>
+|7 to 9 |Engine entry, second admission, the Run, the per-Hop interpretation |<<phase-3>>
+|10, 11 |One Hop: dispatch frame, Hop frame, Hop composition, provider |<<phase-4>>
+|12 to 14 |Trusted commit, evidence, reduction, persistence and journal |<<phase-5>>
+|15 to 18 |Exit, classification, preservation, archive, report |<<phase-6>>
+|===
+
+[[phase-1]]
+== Phase 1 -- Commission Intent and the Front Door
+
+.Phase 1, target view
+[source,plantuml]
+----
+@startuml
+hide footbox
+skinparam maxMessageSize 100
+skinparam ParticipantPadding 2
+actor "Human /\nLevel 1" as hu
+participant "frontdoor.cli" as cli
+participant "frontdoor.plan" as pl
+participant "frontdoor.lifecycle\n(commands, launch)" as lc
+participant "commission\n(request, config,\nprograms, compiler)" as cm
+database "frontdoor.journal\n(state home)" as jr
+hu -> cli : 1.1 wfc plan / wfc request
+cli -> pl : 1.2 plan
+pl -> cm : 1.3 compile (preview)
+pl --> hu : 1.4 preview, request.yaml
+hu -> cli : 1.5 wfc run --request
+cli -> lc : 1.6 run_lifecycle
+lc -> cm : 1.7 compile, resolve bindings
+lc -> lc : 1.8 announce; refusals\nbefore confirmation
+lc -> hu : 1.9 confirm digests
+hu --> lc : yes
+lc -> cm : 1.10 compile again, compare
+lc -> jr : 1.11 lock; cache inputs
+lc -> jr : 1.12 authorize_intent, authorized
+@enduml
+----
+
+.Phase 1, as-is view
+[source,plantuml]
+----
+@startuml
+hide footbox
+skinparam maxMessageSize 100
+skinparam ParticipantPadding 2
+actor "Human /\nLevel 1" as hu
+participant "frontdoor/cli.py\nmain" as cli
+participant "frontdoor/plan.py" as pl
+participant "frontdoor/lifecycle.py\nrun_lifecycle, _authorize" as lc
+participant "commissioning.py,\nfrontdoor/request.py,\nfrontdoor/config.py" as cm
+database "frontdoor/journal.py" as jr
+hu -> cli : 1.1
+cli -> pl : 1.2 plan_main
+pl -> cm : 1.3 compile_commission
+pl --> hu : 1.4
+hu -> cli : 1.5
+cli -> lc : 1.6 lifecycle_main
+lc -> cm : 1.7 _compile
+lc -> lc : 1.8 render_*_lines; gates
+lc -> hu : 1.9 inputs.confirm
+hu --> lc : yes
+lc -> cm : 1.10 _compile; digests equal?
+lc -> jr : 1.11 try_acquire_lock;\n_fsync_write_text
+lc -> jr : 1.12 journal.append
+@enduml
+----
+
+[cols="1,3,3,4",options="header"]
+|===
+|Step |What |Target component |As-is code `[V]`
+
+|1.1, 1.2 |`wfc plan` or `wfc request` |`frontdoor.cli`, `frontdoor.plan` |`frontdoor/cli.py:21-23`, `:27-29`
+|1.3 |Compile for the preview |`commission.compiler` |`commissioning.py:467-469` (`compile_commission`), called by `frontdoor/plan.py`
+|1.5, 1.6 |`wfc run` |`frontdoor.cli`, `frontdoor.lifecycle.commands` |`frontdoor/cli.py:42-44`; `frontdoor/lifecycle.py:3713-3723`
+|1.7 |Compile request and Consumer Config; resolve the execution envelope |`commission.request`, `.consumer_config`, `.programs`, `.compiler` |`frontdoor/lifecycle.py:789-792` (`_compile`, `:674-684`); program literals `commissioning.py:145-237`
+|1.8 |Announce boundary, scopes, bindings, services; refuse on the expectation gate, context view, required inputs, Git read, credentials, API key file |`frontdoor.lifecycle.launch` |`frontdoor/lifecycle.py:801-856`
+|1.9 |Human confirms both digests |`frontdoor.lifecycle.launch` |`:857-858`
+|1.10 |Recompile after the confirmation; refuse a drift |`commission.compiler` |`:864-873`
+|1.11 |Ownership lock; cache request, config, envelope |`frontdoor.journal` |`:875-885`
+|1.12 |Journal `authorize_intent`, then `authorized` with the base HEAD and the engine state root |`frontdoor.journal` |`:886-905`
+|===
+
+[[phase-2]]
+== Phase 2 -- Commission commit, re-verification, first admission, launch
+
+.Phase 2, target view
+[source,plantuml]
+----
+@startuml
+hide footbox
+skinparam maxMessageSize 100
+skinparam ParticipantPadding 2
+participant "frontdoor.lifecycle\n.launch" as lc
+database "frontdoor.journal" as jr
+participant "evidence\nprocesses (B5)" as pb
+participant "git_facts" as gf
+participant "commission\n.verification" as ve
+participant "commission\n.admission" as ad
+participant "engine\nprocess (B2)" as en
+lc -> lc : 2.1 pre-launch checks
+lc -> jr : prelaunch_passed
+lc -> pb : 2.2 baseline probe
+lc -> jr : probe_passed
+lc -> jr : 2.3 commission_commit_intent
+lc -> gf : 2.4 bounded_path_commit
+lc -> jr : commission_committed
+lc -> ve : 2.5 verify at the new HEAD
+ve -> ad : 2.6 admit_parsed\n(temporary state root)
+lc -> jr : verify_passed
+lc -> jr : 2.7 launch_intent (argv)
+lc -> en : 2.8 start, lock fd passed
+lc -> jr : launch_spawned
+@enduml
+----
+
+.Phase 2, as-is view
+[source,plantuml]
+----
+@startuml
+hide footbox
+skinparam maxMessageSize 100
+skinparam ParticipantPadding 2
+participant "frontdoor/\nlifecycle.py\n_advance" as lc
+database "frontdoor/\njournal.py" as jr
+participant "subprocess.run\n(probe)" as pb
+participant "git_facts.py" as gf
+participant "frontdoor/\nverify.py" as ve
+participant "operator.py\nadmit_parsed" as ad
+participant "wfc\n(engine)" as en
+lc -> lc : 2.1 _do_prelaunch
+lc -> pb : 2.2 _do_probe
+lc -> jr : 2.3 append
+lc -> gf : 2.4 bounded\n_path_commit
+lc -> ve : 2.5 verify\n_commission
+ve -> ad : 2.6 admit_parsed
+lc -> jr : 2.7 append\n(launch_intent)
+lc -> en : 2.8 Popen(argv,\npass_fds)
+@enduml
+----
+
+[cols="1,3,3,4",options="header"]
+|===
+|Step |What |Target component |As-is code `[V]`
+
+|2.1 |Pre-launch checks, identities recorded |`frontdoor.lifecycle.launch` |`frontdoor/lifecycle.py:3587-3588` (`_do_prelaunch`, `:1109-1149`)
+|2.2 |The baseline probe runs the declared evidence argv as plain processes, *before* the Commission commit |`frontdoor.lifecycle.launch` |`:3590-3592` (`_do_probe`, `:1198-1245`); not the evidence component (document 11, mismatch 1)
+|2.3, 2.4 |Write-ahead intent, then the fail-closed commit of the compiled files |`frontdoor.journal`, `git_facts` |`:1351`, `:1371-1375` (`bounded_path_commit`), record `:1380`
+|2.5 |Re-verify the committed bundle at the new HEAD |`commission.verification` |`:1391-1406`; `frontdoor/verify.py:42`
+|2.6 |First admission of the governing inputs, with evidence preparation |`commission.admission` |`frontdoor/verify.py:126`; `operator.py:2664-2849` (evidence preparation `:2834-2838`)
+|2.7, 2.8 |Journal the argv, start the engine with the lock descriptor, journal the spawn |`frontdoor.lifecycle.launch` |`frontdoor/lifecycle.py:1496-1503`; argv `:1425-1448`; engine command `:161-188`
+|===
+
+[[phase-3]]
+== Phase 3 -- Engine entry, second admission, the Run, and the Workflow Interpreter per Hop
+
+.Phase 3, target view
+[source,plantuml]
+----
+@startuml
+hide footbox
+skinparam maxMessageSize 100
+skinparam ParticipantPadding 2
+participant "engine.entry" as ee
+participant "commission\n.admission" as ad
+participant "formats\n.workflow_profile" as wp
+participant "core.run_model" as rm
+participant "state.checkout\n_association" as ca
+participant "engine.driver" as dr
+participant "core\n(interpreter, hold,\npacing)" as co
+ee -> ad : 3.1 _preflight
+ad -> wp : 3.2 parse the pinned profile
+ad --> ee : admitted inputs
+ee -> rm : 3.3 new_run
+ee -> ee : 3.4 operator-plan.json
+ee -> ca : 3.5 register_checkout
+ee -> dr : 3.6 run_serial_hops
+dr -> dr : 3.7 entry refusals;\ninterrupted accepted Hop
+group loop while the Run is ready
+  dr -> co : 3.8 budget, hold, pacing
+  dr -> dr : 3.9 Git and governing inputs,\npersona, required inputs
+  dr -> co : 3.10 phase, contract, routes
+end
+@enduml
+----
+
+.Phase 3, as-is view
+[source,plantuml]
+----
+@startuml
+hide footbox
+skinparam maxMessageSize 100
+skinparam ParticipantPadding 2
+participant "operator.py\nmain" as ee
+participant "operator.py\n_preflight" as ad
+participant "serialization.py" as wp
+participant "model.py" as rm
+participant "slice4.py" as ca
+participant "operator.py\nrun_serial_hops" as dr
+participant "model.py, reducer.py,\ndispatch_hold.py,\npacing.py" as co
+ee -> ad : 3.1
+ad -> wp : 3.2 workflow_profile_from_yaml
+ee -> rm : 3.3 new_run
+ee -> ee : 3.4 atomic_write_json
+ee -> ca : 3.5 register_checkout
+ee -> dr : 3.6
+dr -> dr : 3.7
+dr -> co : 3.8
+dr -> dr : 3.9
+dr -> co : 3.10 select_result_contract,\npermitted_route_keys
+@enduml
+----
+
+[cols="1,3,3,4",options="header"]
+|===
+|Step |What |Target component |As-is code `[V]`
+
+|3.1 |Parse the flags; the second admission (the same `admit_parsed`, reached through `_preflight`) |`engine.entry`, `commission.admission` |`operator.py:5432-5451`; `:2653`
+|3.2 |The static Workflow Interpreter: the profile grammar parses the pinned program |`formats.workflow_profile` |`serialization.py:947` (`workflow_profile_from_yaml`), called in admission
+|3.3 |The Run, schema 2 for every compiled program |`core.run_model` |`operator.py:5460-5463`; `commissioning.py:577` (document 16)
+|3.4 |The engine's plan record; for `bubblewrap` the system-view probe first |`engine.entry` |`operator.py:5468-5510`
+|3.5, 3.6 |Register the checkout, then drive the Hops |`state.checkout_association`, `engine.driver` |`:5533-5547`
+|3.7 |Refuse a Hop limit, an inadmissible interval, a boundary mismatch; complete an interrupted accepted Hop outside the loop |`engine.driver` |`operator.py:3751-3764`; stage S4 `:3862-3902` (document 16)
+|3.8 to 3.10 |Per Hop: budget, inter-Hop Git and governing-input checks, hold, pacing, persona, required inputs, artifact directories; then the per-Hop interpreter: the phase's result contract and permitted routes |`engine.driver`; `core.dispatch_hold`, `core.pacing`, `core.workflow_interpreter` |loop `operator.py:3908`; stage S5 `:3908-4051`; `model.py:1329-1388`, `reducer.py:3102-3125`
+|===
+
+[[phase-4]]
+== Phase 4 -- One Hop: dispatch frame, Hop frame, Hop composition, provider
+
+.Phase 4, target view
+[source,plantuml]
+----
+@startuml
+hide footbox
+skinparam maxMessageSize 100
+skinparam ParticipantPadding 2
+participant "engine.driver" as dr
+participant "dispatch" as di
+participant "engine.hop_frame" as hf
+participant "engine\n.hop_composition" as hc
+participant "agent_contract" as ac
+participant "providers,\nexecution" as pv
+participant "provider (B3),\nsidecars (B4)" as pp
+dr -> di : 4.1 adapter, grant, boundary\npreflight, scopes
+di --> dr : decorated port
+dr -> dr : 4.2 context items
+dr -> hf : 4.3 run_real_one_hop
+hf -> hf : 4.4 marker branches;\npreflight; run.json; dispatch.json;\nHop journal; liveness lock
+hf -> hc : 4.5 run_one_hop
+hc -> ac : 4.6 assemble prompt
+hc -> di : 4.7 execute (port)
+di -> pp : 4.8 start sidecars
+di -> pv : execute
+pv -> pp : 4.9 launch under the boundary
+pp --> pv : exit, result file
+pv --> hc : outcome
+hc -> ac : 4.10 validated_result
+@enduml
+----
+
+.Phase 4, as-is view
+[source,plantuml]
+----
+@startuml
+hide footbox
+skinparam maxMessageSize 100
+skinparam ParticipantPadding 2
+participant "operator.py\nrun_serial_hops" as dr
+participant "operator.py\ndispatch frame,\nscopes" as di
+participant "slice4.py" as hf
+participant "vertical.py" as hc
+participant "prompt.py,\nadapter.py" as ac
+participant "claude_adapter.py,\nexecution_launcher.py,\nexecution_boundary.py" as pv
+participant "bwrap + CLI,\nsidecar servers" as pp
+dr -> di : 4.1
+dr -> dr : 4.2
+dr -> hf : 4.3 run_real_one_hop
+hf -> hf : 4.4
+hf -> hc : 4.5 run_one_hop
+hc -> ac : 4.6 assemble_prompt
+hc -> di : 4.7 execute
+di -> pp : 4.8
+di -> pv : execute
+pv -> pp : 4.9 Popen(bwrap argv)
+pv --> hc : outcome
+hc -> ac : 4.10 validated_result
+@enduml
+----
+
+[cols="1,3,3,4",options="header"]
+|===
+|Step |What |Target component |As-is code `[V]`
+
+|4.1 |Select the adapter and credentials, preflight the boundary, wrap the port: work area < retrieval < Git read < bridge |`dispatch.provider_selection`, `.resources`, the three scopes |stage S6 `operator.py:4052-4341`; nesting `:4281-4324` (document 11, view 2)
+|4.2 |Context items, with the fitted diagnostic item |`engine.hop_context`, `engine.evidence_diagnostics` |stage S7 `:4342-4415`
+|4.3 |The Hop through the frame, inside the bridge's abandonment guard |`engine.hop_frame` |`:4417-4420`
+|4.4 |Validate the checkout; the completion or marker-recovery branches of an existing `dispatch.json`; `dispatch_eligible`; `preflight_hop`; pre-Hop `run.json`; the dispatch marker; the Hop journal writer; the evidence liveness lock |`engine.hop_frame`, `state.run_store`, `state.hop_journal`, `state.evidence` |`slice4.py:793-794`, `:807-927`, `:929-940`, `:952-953`, `:1031-1039`, `:1055-1065`
+|4.5 |The composed Hop |`engine.hop_composition` |`slice4.py:1068`; `vertical.py:422`
+|4.6 |Result contract, Git preflight, prompt |`core.workflow_interpreter`, `git_facts`, `agent_contract.prompt` |`vertical.py:469`, `:474`, `:480`
+|4.7 to 4.9 |The port call through the scopes (a `Protocol` call, no import); sidecars start; the adapter prepares the launch and starts the provider under `bwrap` |`dispatch.*_scope`, `providers.claude` or `.codex`, `execution.launcher`, `.boundary` |`vertical.py:499-506`; document 05, link:05-execution-port-boundary-and-provider-adapters.adoc#dynamic-a[view (a)]
+|4.10 |Accept the candidate: five keys, version, correlation |`agent_contract.result_acceptance` |`vertical.py:515`; `adapter.py:128-162`
+|===
+
+[[phase-5]]
+== Phase 5 -- Trusted commit, evidence, reduction, persistence and journal
+
+.Phase 5, target view
+[source,plantuml]
+----
+@startuml
+hide footbox
+skinparam maxMessageSize 100
+skinparam ParticipantPadding 2
+participant "engine\n.hop_composition" as hc
+participant "state\n.hop_journal" as hj
+participant "git_facts" as gf
+participant "state\n.evidence" as ev
+participant "core\n(run_model,\nreducer)" as co
+participant "engine\n.hop_frame" as hf
+participant "engine\n.driver" as dr
+hc -> hc : 5.1 ignored-state check
+hc -> gf : 5.2 trusted_commit
+gf -> hj : hop_accepted (before mutation)
+hc -> gf : 5.3 observe_hop
+hc -> hj : commit_observed
+hc -> ev : 5.4 run required evidence
+ev -> hj : attempt, observations
+hc -> gf : 5.5 post-evidence observation
+hc -> co : 5.6 record_hop
+hc -> co : 5.7 reduce_result
+hc --> hf : reduction
+hf -> hf : 5.8 run.json, checkpoint,\nretire marker
+hf --> dr : Run
+dr -> dr : 5.9 diagnostics, usage,\nprogress, evidence rows
+@enduml
+----
+
+.Phase 5, as-is view
+[source,plantuml]
+----
+@startuml
+hide footbox
+skinparam maxMessageSize 100
+skinparam ParticipantPadding 2
+participant "vertical.py\nrun_one_hop" as hc
+participant "hop_journal.py" as hj
+participant "git_facts.py" as gf
+participant "evidence.py" as ev
+participant "model.py,\nreducer.py" as co
+participant "slice4.py" as hf
+participant "operator.py\nrun_serial_hops" as dr
+hc -> hc : 5.1
+hc -> gf : 5.2 trusted_commit
+gf -> hj : record_hop_accepted
+hc -> gf : 5.3 observe_hop
+hc -> ev : 5.4 observe_required_evidence
+hc -> gf : 5.5 observe_repository
+hc -> co : 5.6 record_hop
+hc -> co : 5.7 reduce_result
+hc --> hf : VerticalRun
+hf -> hf : 5.8 write_run_snapshot
+hf --> dr : RealHopRun
+dr -> dr : 5.9
+@enduml
+----
+
+[cols="1,3,3,4",options="header"]
+|===
+|Step |What |Target component |As-is code `[V]`
+
+|5.1 |Ignored state the agent wrote; an anomaly withholds the evidence |`engine.hop_composition` |`vertical.py:542-547`, `:701`
+|5.2 |The fail-closed trusted commit; fact A (`hop_accepted`) durable in its pre-mutation hook |`git_facts`, `state.hop_journal` |`vertical.py:552-575`, `:619`
+|5.3 |The Hop's Git delta; `commit_observed` |`git_facts`, `state.hop_journal` |`vertical.py:662`, `:692`
+|5.4 |The required evidence by the production runner, each observation journaled |`state.evidence`, `state.hop_journal` |`vertical.py:702-751`; document 11, link:11-dynamic-views.adoc#dyn-evidence[view 3]
+|5.5 |HEAD and cleanliness after the evidence |`git_facts` |`vertical.py:752-760`
+|5.6, 5.7 |Record the Hop, then reduce under precedence: preemption before any Finding or route authority |`core.run_model`, `core.reducer` |`vertical.py:861`, `:896`; `reducer.py:2215-2224`
+|5.8 |The reduced `run.json`, the checkpoint, the retired marker (kept for a pending Hop) |`engine.hop_frame`, `state.run_store` |`slice4.py:1108-1124`
+|5.9 |Post-Hop records, then the loop continues or stops |`engine.driver`, `engine.invocation_records`, `engine.evidence_rows` |stage S9 `operator.py:4451-4534`
+|===
+
+[[phase-6]]
+== Phase 6 -- Completion, classification, preservation, archive
+
+.Phase 6, target view
+[source,plantuml]
+----
+@startuml
+hide footbox
+skinparam maxMessageSize 100
+skinparam ParticipantPadding 2
+participant "engine.entry" as ee
+database "engine state\nroot" as st
+participant "frontdoor.lifecycle\n.launch" as lc
+database "frontdoor.journal" as jr
+participant "frontdoor.postrun\n(preservation)" as ps
+participant "frontdoor.postrun\n(completion, archive,\naudit, report)" as pr
+database "Evidence\nrepository" as er
+ee -> st : 6.1 operator-summary.json
+ee --> lc : 6.2 exit (code not read)
+lc -> st : 6.3 read Run, marker, summary
+lc -> lc : 6.4 classify
+lc -> jr : classified
+lc -> ps : 6.5 preserve candidate
+lc -> pr : 6.6 archive, audit, report
+pr -> er : 6.7 bounded_path_commit
+pr --> lc : status
+lc --> lc : 6.8 LifecycleResult, exit code
+@enduml
+----
+
+.Phase 6, as-is view
+[source,plantuml]
+----
+@startuml
+hide footbox
+skinparam maxMessageSize 100
+skinparam ParticipantPadding 2
+participant "operator.py\nmain" as ee
+database "engine state\nroot" as st
+participant "frontdoor/\nlifecycle.py" as lc
+database "frontdoor/\njournal.py" as jr
+participant "frontdoor/\npreservation.py" as ps
+participant "frontdoor/\npostrun.py,\narchive.py,\naudit.py,\nreport.py" as pr
+database "Evidence\nrepository" as er
+ee -> st : 6.1 atomic_write_json
+ee --> lc : 6.2 exit
+lc -> st : 6.3 _classify_from\n_state_root
+lc -> lc : 6.4 _classify
+lc -> jr : _record_classi\nfication_if_new
+lc -> ps : 6.5 run_pending\n_preservation
+lc -> pr : 6.6 run_pending\n_postrun
+pr -> er : 6.7 bounded\n_path_commit
+lc --> lc : 6.8 _apply_postrun
+@enduml
+----
+
+[cols="1,3,3,4",options="header"]
+|===
+|Step |What |Target component |As-is code `[V]`
+
+|6.1 |The engine's summary; exit 0 only for a completed Run on a clean tree |`engine.entry`, `engine.run_summary` |`operator.py:5560-5583`
+|6.2 |The Front Door waits and discards the code |`frontdoor.lifecycle.launch` |`frontdoor/lifecycle.py:3607-3609`
+|6.3, 6.4 |Classify from the persisted state: `completed` only if the Run, the summary and the live tree agree |`frontdoor.lifecycle.launch` |`:3612-3637`; `:1507-1529`
+|6.5 |Preservation of an unaccepted candidate, under the lock |`frontdoor.postrun.preservation` |`:3721`; document 11, link:11-dynamic-views.adoc#dyn-completion[view 6]
+|6.6, 6.7 |Archive to the Evidence repository, audit, report; the archive takes no lock |`frontdoor.postrun.completion`, `.archive`, `.audit`, `.report`; `git_facts` |`:3722`; `frontdoor/archive.py:1284`, `:1314` (document 11)
+|6.8 |The result, with the archive refusal's exit override |`frontdoor.lifecycle.launch` |`:3685-3699`, `:3723`
+|===
+
+[[cross-check]]
+== Cross-check against the dynamic views of document 11
+
+`[V]` Steps 1.7 to 1.12, 2.1 to 2.8, 3.1, 4.1 to 4.10, 5.1 to 5.8 and 6.1 to 6.8 agree with
+views 1, 2, 3 and 6 of document 11 (link:11-dynamic-views.adoc#dyn-launch[view 1],
+link:11-dynamic-views.adoc#dyn-hop[view 2],
+link:11-dynamic-views.adoc#dyn-evidence[view 3],
+link:11-dynamic-views.adoc#dyn-completion[view 6]) in participants and order. The
+differences:
+
+[cols="1,4,4",options="header"]
+|===
+|# |Document 11 |This document, and why
+
+|D1
+|View 1 draws the authorization as "confirm", "compile again", "lock; cache inputs;
+authorized"
+|`[V]` Adds the refusals that come *before* the confirmation (expectation gate, context
+view, required inputs, Git read prerequisites, credential selectors, API key file;
+`frontdoor/lifecycle.py:829-856`) as step 1.8, and the journal's two records
+(`authorize_intent`, `authorized`, `:886-889`). Detail, not a contradiction.
+
+|D2
+|View 2 begins the Hop frame with "run.json (pre-Hop), dispatch.json, Hop journal writer,
+liveness lock"
+|`[V]` The frame first validates the checkout association (`slice4.py:793-794`), takes one of
+the marker branches if a `dispatch.json` exists (`:807-927`), and runs its own
+`preflight_hop` (`:934-940`) before the pre-Hop `run.json`; `vertical.run_one_hop` runs
+`preflight_hop` again (`vertical.py:474`). View 2 shows only the second.
+
+|D3
+|Views 1 to 6 are segments
+|The loop of the driver (`operator.py:3908`), its entry refusals and the completion of an
+interrupted accepted Hop outside the loop (S4) are drawn in phase 3; document 11 draws no
+view of the driver itself.
+
+|D4
+|View 2 sends `select_result_contract` to "C5 reducer, model"
+|The same call; in the target it belongs to `core.workflow_interpreter` (document 16,
+link:16-target-architecture.adoc#interpreter[interpreter]) -- a difference of the target,
+not of the code.
+
+|D5
+|View 1 draws admission in the engine as part of one box "B2 engine (operator.main)"
+|In the target both admissions are one component, `commission.admission`, used by two
+processes (document 16, link:16-target-architecture.adoc#c-commission[commission]); the code
+is the same function today (`frontdoor/verify.py:126`, `operator.py:2653`).
+|===
+
+`[V]` No step of this document contradicts a view of document 11; the seven mismatches of
+document 11 (link:11-dynamic-views.adoc#mismatches[mismatches]) hold unchanged -- the probe
+is not the evidence component (step 2.2), the engine's answer is files (6.2), the Front Door
+writes the engine's Run on recovery and budget extension (not drawn: those paths branch off
+after 6.4), the adapter writes channel files with a persistence helper (inside 4.9), the
+evidence runner reaches the journal by callback (5.4), the archive takes no lock (6.6), and
+an engine death mid-Hop is owned by no recovery class on most phases (document 11, view 5).
+
+[[rendering]]
+== Rendering
+
+* `[M]` Each block was rendered agent-side with the installed PlantUML (1.2020.02) and the
+  line `skinparam dpi 150` after `@startuml`, as the PDF script adds it
+  (`scripts/wfc_model_pdf.py:175-184`), from a private Java home in the temporary directory
+  (as document 17 did); every block rendered with exit status 0. The sizes are recorded in
+  link:18-migration-plan.adoc#pdf[document 18, the PDF section], together with the PDF build.
+* `[D]` Readability measures: at most eight participants per view, short message labels,
+  one view per page, the as-is view repeating the step numbers instead of the labels.
+
+[[gaps]]
+== Open hypotheses and evidence gaps
+
+* `[G]` The path drawn is the ordinary one; the recovery classes, the budget extension and
+  successors are in document 11 and documents 03 and 04, not re-drawn.
+* `[H]` Step 3.9's content (stage S5) is document 14's reading, re-bounded by document 16; it
+  was not read line by line here either.
+* `[G]` No Run was executed to observe the sequence; it is read from the code.
