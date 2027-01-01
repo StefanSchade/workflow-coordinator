@@ -176,3 +176,24 @@ dev:
 
 presentations-clean:
 	$(PRESENTATIONS) clean --out $(PRESENTATIONS_OUT)
+
+# PDF renderings with PlantUML diagrams: documentation tooling that needs the optional
+# host tools asciidoctor-pdf, plantuml, java and dot. No other target depends on these,
+# so `check`, `test`, `lint`, `format-check` and `docs-render` stay independent of them.
+# Sources are copied to build/pdf/ and never modified; all output stays under build/.
+# See docs/warm_storage/post-beta-planning/architecture-reconstruction/pdf-rendering.adoc.
+
+MODEL_PDF_OUT ?= build/pdf
+MODEL_PDF := $(PYTHON) scripts/wfc_model_pdf.py
+
+.PHONY: technical-model-pdf architecture-draft-pdf
+
+technical-model-pdf:
+	$(MODEL_PDF) docs/technical_model/workflow_program_architecture.adoc \
+		--output $(MODEL_PDF_OUT)/technical-model.pdf \
+		--diagrams $(MODEL_PDF_OUT)/technical-model-diagrams
+
+architecture-draft-pdf:
+	$(MODEL_PDF) docs/warm_storage/post-beta-planning/architecture-reconstruction/README.adoc \
+		--output $(MODEL_PDF_OUT)/architecture-draft.pdf \
+		--diagrams $(MODEL_PDF_OUT)/architecture-draft-diagrams
