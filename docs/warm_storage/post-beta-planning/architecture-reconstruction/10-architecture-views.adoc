@@ -1,0 +1,804 @@
+= AR-1e, document 10 -- Architecture views at several levels
+:toc:
+:toclevels: 3
+
+Status:: *Informative and non-authorizing.* Analysis and documentation only,
+written for work package AR-1e of
+link:../../../backlog/FTR-WFC-ARCHITECTURE-RECONCILIATION-AND-CONSOLIDATION.adoc[FTR-WFC-ARCHITECTURE-RECONCILIATION-AND-CONSOLIDATION].
+The views show the code as it is; none is a proposed structure. It decides nothing,
+accepts no architecture, authorizes no change and changes no record's status. Where
+a view and the code differ, the code is right.
+As-is reference:: `main` at commit `a4743749` (full
+`a4743749385f8a3d48e1d1d59b5a2d481e527ac0`); line numbers are those of that state.
+`[G]` Git metadata was not readable in the agent environment
+(link:09-consolidated-component-model.adoc[document 09], header).
+Builds on:: The model of link:09-consolidated-component-model.adoc[document 09] and
+the measured import graph of
+link:01-method-and-static-survey.adoc#import-graph[document 01]. Evidence labels:
+link:README.adoc#labels[README].
+
+[[questions]]
+== What this document shows
+
+. The hierarchical decomposition of the product, Level A to Level D
+  (<<view-hierarchy>>).
+. The product in its context, with its runtime units (<<view-context>>).
+. The static dependencies between subsystems, with the edges a test pins and the
+  edges no test pins (<<view-dependency>>).
+. The layers the static graph implies, and the trust boundaries the runtime has
+  (<<view-layers>>).
+
+Each view has a legend and states how its elements and edges were derived: `[M]`
+for an edge the script of <<method-script>> measured, `[V]` for an edge read in the
+cited source.
+
+[[summary]]
+== Summary
+
+* `[M]` *Thirteen groups, 47 edges between them, from 247 module edges.* The groups
+  are the subsystems of document 09 as far as modules allow (<<method-groups>>).
+  Five of the 47 group edges carry a module edge that a test pins (8 of their 21
+  module edges), and 42 carry none; every one of the five touches the sidecars or
+  the skill (<<view-dependency>>).
+* `[M]` *The core is not a lower layer by imports: the grammar's two imports
+  `serialization -> resource_plan` and `serialization -> api_access` close a cycle in
+  the group graph; without those two module edges the group graph is acyclic and has
+  seven ranks* (<<view-layers>>). How many groups the cycle holds depends on the
+  grouping. With the `GROUPS` table of <<method-groups>>, six groups are one strongly
+  connected set (CORE, PORT, PROMPT, PROV, SIDE, STATE). Along module paths, though,
+  the core reaches only the port infrastructure and the two provider-access modules
+  `api_access` and `provider_limits`: no core module imports, directly or
+  transitively, a module of PROMPT, SIDE or STATE or either provider adapter. PROMPT,
+  SIDE, STATE and the adapters join the set only because `api_access` and
+  `provider_limits` share the group PROV with the adapters. With those two modules as
+  a group of their own, the cycle is three groups: ACCESS, CORE, PORT
+  (<<view-dependency>>).
+* `[V]` *The process and trust structure is not the import structure.* The Front Door
+  and the engine are two processes of one program; the provider runs under `bwrap` or
+  under its own sandbox; the sidecars are trusted host processes that the untrusted
+  provider reaches through a relay; Git observation after the call is the one check
+  that holds in both boundary modes (<<view-context>>, <<view-layers>>).
+* `[M]` *The earlier diagrams are backed.* Every arrow of the module-level diagrams of
+  documents 01, 03, 05 and 06 (30, 39, 37 and 33 arrows) is a measured edge (`diagram`
+  mode, <<method-script>>).
+
+[[legend]]
+== Conventions of the diagrams
+
+[cols="1,4",options="header"]
+|===
+|Element |Meaning
+
+|Solid arrow `A --> B` between groups or modules
+|`[M]` A module of A imports a module of B at least once; the label counts the module
+edges and, where there are any, how many a test pins
+
+|Dashed arrow `A ..> B`
+|In a static view: an edge that exists only as a `typing` or only as a `local` import,
+as labelled. In a runtime view: a process launch or a data flow, as labelled
+
+|Package box
+|A subsystem (C1 to C14) or a trust zone; containment, not dependency
+
+|`pinned`
+|The source module's whole internal import set, or the target module's set of
+importers, is asserted by a test (<<method-pins>>)
+|===
+
+[[view-hierarchy]]
+== View 1 -- hierarchical decomposition
+
+`[V]` Containment only, from the tables of
+link:09-consolidated-component-model.adoc#level-c[document 09, Level C] and
+link:09-consolidated-component-model.adoc#level-d[Level D]. A component drawn in
+two subsystems is split between them; its name is suffixed with the part.
+
+[source,plantuml]
+----
+@startuml
+skinparam componentStyle rectangle
+skinparam packageStyle frame
+package "Level A: wfc product" {
+  package "C1 Front Door shell" {
+    component "cli" as d_cli
+    component "plan" as d_plan
+    component "lifecycle (steps, drive)" as d_lc
+    component "journal" as d_jr
+    component "hold (frontdoor.hold)" as d_holdw
+    component "postrun" as d_post
+    component "setup" as d_setup
+  }
+  package "C2 Commission formation" {
+    component "request-config" as d_rc
+    component "commissioning" as d_comp
+  }
+  package "C3 Commission Interface and admission" {
+    component "verify" as d_ver
+    component "operator (admission)" as d_opadm
+    component "serialization (input parsers)" as d_serin
+  }
+  package "C4 Workflow Interpreter (logical)" {
+    component "serialization (profile grammar)" as d_sergr
+    component "model (projections)" as d_mproj
+    component "reducer (permitted routes)" as d_rproj
+    component "prompt (header)" as d_phead
+  }
+  package "C5 Reducer and Run-state model" {
+    component "reducer" as d_red
+    component "model" as d_model
+    component "hold (dispatch_hold)" as d_holdc
+    component "pacing" as d_pac
+  }
+  package "C6 Prompt and result contract" {
+    component "prompt" as d_prompt
+    component "srs" as d_srs
+    component "port (validated_result)" as d_acc
+    component "operator (context builders)" as d_opctx
+  }
+  package "C7 Hop execution engine" {
+    component "operator (entry, driver, successor)" as d_opdrv
+    component "slice4" as d_s4
+    component "vertical" as d_vt
+  }
+  package "C8 Evidence, persistence, journals, recovery" {
+    component "evidence" as d_ev
+    component "evidence-supervisor" as d_evs
+    component "persistence" as d_pers
+    component "hop-journal" as d_hj
+    component "lifecycle (recovery classes)" as d_lcrec
+  }
+  package "C9 Git observation and trusted mutation" {
+    component "git-facts" as d_gf
+  }
+  package "C10 Execution port and infrastructure" {
+    component "port (Protocol, records)" as d_port
+    component "launcher" as d_la
+    component "boundary" as d_eb
+    component "resource-plan" as d_rp
+    component "operator (dispatch frame)" as d_opfr
+  }
+  package "C11 Provider adapters" {
+    component "claude" as d_cl
+    component "codex" as d_cx
+    component "api-access" as d_api
+    component "provider-limits" as d_pl
+  }
+  package "C12 Sidecars" {
+    component "git-read" as d_gr
+    component "git-read-server" as d_grs
+    component "retrieval" as d_rt
+    component "retrieval-server" as d_rts
+    component "common" as d_com
+    component "bridge" as d_br
+    component "operator (scopes)" as d_opsc
+  }
+  package "C13 Identity and resources" {
+    component "identity" as d_id
+    component "resources/, agent_skill/" as d_res
+  }
+  package "C14 Auxiliary entry points" {
+    component "proof-harness" as d_ph
+    component "smoke" as d_sm
+  }
+}
+@enduml
+----
+
+Reading: `[M]` of the 41 components, eight appear in more than one box
+(link:09-consolidated-component-model.adoc#level-d[document 09]); `operator`
+appears in five.
+
+[[view-context]]
+== View 2 -- context and runtime units
+
+`[V]` Level A and Level B of document 09. Every arrow is a runtime relation, derived
+from the source cited in the table below the diagram; none is an import.
+
+[source,plantuml]
+----
+@startuml
+left to right direction
+actor "Human maintainer" as human
+actor "Level-1 session" as l1
+package "B1 Front Door process (wfc)" {
+  rectangle "C1 Front Door shell\nC2 formation\nC3 verify" as fd
+}
+package "B2 engine process (wfc -> operator.main)" {
+  rectangle "C3 admission, C7 engine,\nC4/C5 core, C6, C8, C9,\nC10 dispatch frame, C11" as eng
+}
+package "B3 provider process" {
+  rectangle "bwrap (bubblewrap only)\n+ provider CLI" as prov
+}
+package "B4 sidecar processes" {
+  rectangle "git_read_server,\nretrieval_server, mcp_bridge" as side
+}
+rectangle "B5 evidence processes\n(own group, watcher)" as evp
+rectangle "baseline probe processes\n(plain subprocess.run)" as probe
+database "State home: lifecycle journal,\nCommission cache, engine state root" as state
+database "Consumer repository (Git)" as repo
+database "Evidence repository (Git)" as evrepo
+cloud "External MCP services" as ext
+human --> fd : confirm digests, hold,\nextend budget
+l1 --> fd : wfc plan / request / run / resume
+fd --> state : journal, cache
+fd --> repo : Commission commit
+fd --> probe : argv of the request
+fd ..> eng : Popen(argv), lock fd
+eng --> state : run.json, dispatch.json,\nsummary, journals
+state ..> fd : read for classification
+fd --> evrepo : archive, audit
+eng --> prov : Popen per invocation
+eng --> side : python -m, grant on stdin
+prov --> side : relay over channel socket
+side --> ext : HTTP (bridge only)
+side --> repo : confined git per call
+eng --> evp : evidence commands
+eng --> repo : observe, trusted commit
+prov --> repo : writes inside the grant
+@enduml
+----
+
+[cols="2,4",options="header"]
+|===
+|Arrow |Evidence
+
+|human, Level 1 -> Front Door
+|`[V]` `frontdoor/cli.py:8-54`; confirmation `frontdoor/lifecycle.py:857-858`
+(link:03-level0-shell-frontdoor-and-lifecycle.adoc#c-lifecycle[document 03])
+
+|Front Door -> state, repository, probe, Evidence repository
+|`[V]` document 03, link:03-level0-shell-frontdoor-and-lifecycle.adoc#dynamic-a[dynamic view (a)]
+and link:03-level0-shell-frontdoor-and-lifecycle.adoc#dynamic-d[(d)];
+`frontdoor/lifecycle.py:1213-1218` (re-read)
+
+|Front Door -> engine
+|`[V]` `frontdoor/lifecycle.py:1494-1504` (re-read)
+
+|engine -> state; state -> Front Door
+|`[V]` link:04-persistence-evidence-and-recovery.adoc#store-engine[document 04, store 2];
+document 03, relation kinds
+
+|engine -> provider, sidecars, evidence, repository
+|`[V]` document 05, link:05-execution-port-boundary-and-provider-adapters.adoc#relation-kinds[relation kinds];
+document 06, link:06-git-observation-trusted-mutation-and-sidecars.adoc#relation-kinds[relation kinds];
+document 04, link:04-persistence-evidence-and-recovery.adoc#evidence-paths[evidence paths]
+
+|provider -> sidecars, repository; sidecars -> services, repository
+|`[V]` document 06, relation kinds and link:06-git-observation-trusted-mutation-and-sidecars.adoc#trust[trust]
+|===
+
+[[view-dependency]]
+== View 3 -- static dependencies between subsystems
+
+`[M]` All 47 group edges of the `groups` mode, with their module-edge counts.
+Groups, not subsystems: `operator.py` is one module and is drawn in ENGINE, although
+parts of it belong to C3, C6, C10 and C12; C4 and C5 share their modules and are
+drawn as CORE (<<method-groups>>).
+
+[source,plantuml]
+----
+@startuml
+skinparam componentStyle rectangle
+component "FD\nC1 Front Door shell" as FD
+component "FORM\nC2 formation" as FORM
+component "ADMIT\nC3 frontdoor.verify" as ADMIT
+component "ENGINE\nC7 operator, slice4, vertical" as ENGINE
+component "CORE\nC4/C5 model, reducer,\nserialization, dispatch_hold, pacing" as CORE
+component "PROMPT\nC6 prompt, srs" as PROMPT
+component "STATE\nC8 evidence, persistence,\nhop_journal, supervisor" as STATE
+component "GIT\nC9 git_facts" as GIT
+component "PORT\nC10 adapter, launcher,\nboundary, resource_plan" as PORT
+component "PROV\nC11 adapters, access, limits" as PROV
+component "SIDE\nC12 sidecars" as SIDE
+component "ID\nC13 identity" as ID
+component "AUX\nC14 proof_harness, smoke" as AUX
+FD --> ADMIT : 1
+FD --> CORE : 14
+FD --> ENGINE : 3 (local/top)
+FD --> FORM : 19
+FD --> GIT : 10 (local/top)
+FD --> ID : 3 (1 pinned)
+FD --> PORT : 6
+FD --> PROV : 4
+FD --> SIDE : 2
+FD --> STATE : 7
+FORM --> CORE : 7
+FORM --> ID : 1
+FORM --> PORT : 1
+FORM --> PROV : 1
+ADMIT --> CORE : 1
+ADMIT --> ENGINE : 1
+ADMIT --> FORM : 3
+ADMIT --> GIT : 1
+ADMIT --> PROMPT : 1
+ENGINE --> CORE : 11
+ENGINE --> GIT : 3
+ENGINE --> ID : 1
+ENGINE --> PORT : 9
+ENGINE --> PROMPT : 3
+ENGINE --> PROV : 5
+ENGINE --> SIDE : 6 (1 pinned)
+ENGINE --> STATE : 9 (local/top)
+CORE --> PORT : 2 (top/typing)
+CORE --> PROV : 1
+PROMPT --> CORE : 3
+PROMPT --> PORT : 2
+STATE --> CORE : 7
+GIT --> CORE : 1
+PORT --> CORE : 3
+PROV --> CORE : 4
+PROV --> PORT : 8
+PROV --> PROMPT : 2
+PROV --> SIDE : 8 (2 pinned)
+PROV --> STATE : 2
+SIDE --> ID : 3 (3 pinned)
+SIDE --> PORT : 1 (1 pinned)
+AUX --> CORE : 1
+AUX --> ENGINE : 1
+AUX --> PORT : 1
+AUX --> PROMPT : 1
+AUX --> PROV : 1
+AUX --> STATE : 3
+note "Forbidden and absent, guarded:\nno module outside frontdoor/\nimports frontdoor\n(test_bp1_identity.py:72-81)" as N1
+@enduml
+----
+
+Reading:
+
+* `[M]` *Pinned and unpinned edges.* Five of the 47 group edges carry a pinned module
+  edge (<<method-pins>>), and they are the five labelled "pinned": `FD -> ID`
+  (`frontdoor.skill`), `ENGINE -> SIDE` and `PROV -> SIDE` (the importers of
+  `mcp_bridge`), `SIDE -> ID` and `SIDE -> PORT` (the sidecar modules' import sets).
+  The other 42 group edges carry no pinned module edge; among them every edge into
+  CORE, STATE, GIT and PROMPT, and every edge into PORT except `SIDE -> PORT`
+  (`git_read -> execution_boundary`). `[V]` Inside SIDE, not drawn, the nine module
+  edges among the seven sidecar modules are pinned as well, because every one of the
+  seven has a pinned import set (<<method-pins>>).
+* `[V]` *The one package-wide rule is a forbidden edge, not a drawn one.* No module
+  outside `frontdoor/` imports `frontdoor` (`[M]` the `groups` mode prints an empty
+  list of such edges), guarded by `tests/architecture/test_bp1_identity.py:72-81`
+  (re-read), with the exemptions and the fixed scan root that
+  link:07-test-architecture-and-component-map.adoc#guards-table[document 07] describes.
+* `[M]` *The cycle.* Over `top` edges, CORE, PORT, PROMPT, PROV, SIDE and STATE form one
+  strongly connected set (`scc` mode). Leaving out only
+  `serialization -> api_access` leaves CORE and PORT in a cycle; leaving out only
+  `serialization -> resource_plan` leaves the six; leaving out both leaves none. The
+  `typing` edge `model -> resource_plan` is not executed and not counted.
+* `[M]` *What the six-group set does and does not mean.* It is a property of the group
+  graph, not a mutual dependence of six subsystems. `serialization`'s executed import
+  closure is `api_access`, `dispatch_hold`, `execution_boundary`,
+  `execution_launcher`, `model`, `pacing`, `provider_limits`, `reducer` and
+  `resource_plan` (`closure` mode of
+  link:01-method-and-static-survey.adoc#method-script[document 01's script]); the
+  closures of `model`, `reducer`, `dispatch_hold` and `pacing` are contained in it. So
+  no core module reaches a module of PROMPT, SIDE or STATE or either adapter. Those
+  groups are in the set because the path `CORE -> PROV -> SIDE` joins
+  `serialization -> api_access` to `claude_adapter -> git_read_server`, two module
+  edges that no module path connects: `api_access` reaches `provider_limits` and
+  `model` only. With `api_access` and `provider_limits` as a group `ACCESS` of their
+  own and nothing else changed, the `scc` mode prints the cycle ACCESS, CORE, PORT;
+  without `serialization -> resource_plan` ACCESS, CORE; without
+  `serialization -> api_access` CORE, PORT; without both none. (Rerun: the listing of
+  <<method-script>> with the `PROV` entry of `GROUPS` replaced by
+  `"PROV": "claude_adapter codex_adapter", "ACCESS": "api_access provider_limits",`.)
+* `[M]` *Fan-in by group.* CORE is entered from every other group except SIDE and ID:
+  the sidecars import nothing of the core; ENGINE only from FD, ADMIT and AUX; FD from
+  none.
+* `[V]` *Edges that are not what their group names suggest.* `PROV -> STATE` is the
+  adapters' use of `persistence.atomic_write_json` (`claude_adapter.py:78`,
+  `codex_adapter.py:51`, re-read); `PROV -> SIDE` carries endpoint value types only
+  (link:05-execution-port-boundary-and-provider-adapters.adoc#relation-kinds[document
+  05]); `FD -> SIDE` is `frontdoor.plan` using the two cores for a preview
+  (link:06-git-observation-trusted-mutation-and-sidecars.adoc#gaps[document 06, gaps]).
+
+[[view-layers]]
+== View 4 -- layers and trust boundaries
+
+[[view-layers-static]]
+=== The layers the static graph implies
+
+`[M]` The longest-path rank of each group in the group graph without the two
+`serialization` edges (`scc` mode with both edges named): rank 0 is imported by others
+and imports nothing of the package outside its group. This is a derived ordering of
+the code as it is, not a rule: with the two edges, the group graph has a cycle (six
+groups with this grouping, three with `api_access` and `provider_limits` apart from
+the adapters, <<view-dependency>>).
+
+[source,plantuml]
+----
+@startuml
+skinparam componentStyle rectangle
+package "rank 6" {
+  component FD
+}
+package "rank 5" {
+  component ADMIT
+  component AUX
+}
+package "rank 4" {
+  component ENGINE
+  component FORM
+}
+package "rank 3" {
+  component PROV
+}
+package "rank 2" {
+  component PROMPT
+  component SIDE
+}
+package "rank 1" {
+  component GIT
+  component PORT
+  component STATE
+}
+package "rank 0" {
+  component CORE
+  component ID
+}
+CORE ..> PORT : serialization -> resource_plan\n(breaks the ranks)
+CORE ..> PROV : serialization -> api_access\n(breaks the ranks)
+@enduml
+----
+
+Reading: `[M]` with the two edges left out, the Front Door is the top layer; the
+formation modules have the engine's rank 4, because both reach the group PROV at rank
+3 (FORM through `frontdoor.config -> api_access`), and `frontdoor.verify` (ADMIT) sits
+above both. FORM's rank is a property of the grouping: with `api_access` and
+`provider_limits` as a group of their own (rank 1), FORM has rank 2 and the ranks of
+the other groups stay as drawn (`[M]` `scc` mode of the variant named in
+<<view-dependency>>, both edges left out). Further: Git observation, the port infrastructure
+and the evidence and persistence modules sit directly above the core; the provider adapters sit above the
+port, the prompt projection and the sidecars. The two dashed arrows are the module
+edges that the grouping turns into upward dependencies.
+
+[[view-layers-trust]]
+=== Trust boundaries at run time
+
+`[V]` Who is trusted for what, with the boundary each crossing passes. Zones are
+runtime units and trust classes, not modules.
+
+[source,plantuml]
+----
+@startuml
+left to right direction
+package "Human authority" {
+  rectangle "maintainer: Consumer Config,\ndigest confirmation, hold,\nbudget, successor" as hum
+}
+package "Coordinator, trusted (B1, B2)" {
+  rectangle "pure decisions:\nC4/C5 model, reducer,\nC6 projection and acceptance" as pure
+  rectangle "effect shell:\nC1, C3, C7, C8, C9, C10" as shell
+}
+package "Trusted helper processes on the host (B4, B5)" {
+  rectangle "sidecars: grant from\nCoordinator state only" as side
+  rectangle "evidence commands:\ndeclared argv, own group" as evp
+}
+package "Untrusted (B3)" {
+  rectangle "provider CLI and agent;\nrelay inside its view" as agent
+}
+package "Outside" {
+  rectangle "external MCP services" as ext
+}
+hum --> shell : authorization facts
+shell --> pure : admitted values, MechanicalFacts
+pure --> shell : Reduction, projections
+shell --> agent : prompt, schema, grant as argv\n(bubblewrap: view and grants;\ndirect: provider sandbox only)
+agent --> shell : candidate text (untrusted)\nand repository changes
+shell --> shell : acceptance, correlation,\nGit observation, trusted commit
+agent --> side : tool calls via relay
+side --> ext : HTTP (bridge)
+shell --> evp : evidence after the commit
+@enduml
+----
+
+[cols="2,4",options="header"]
+|===
+|Boundary |What holds it, and evidence
+
+|Human to Coordinator
+|`[V]` The digest pair is confirmed by the human and re-derived at once; the mode comes
+from the committed Consumer Config alone (document 03,
+link:03-level0-shell-frontdoor-and-lifecycle.adoc#formation-to-execution[formation to execution];
+document 05, link:05-execution-port-boundary-and-provider-adapters.adoc#trust-who[who decides])
+
+|Effect shell to pure core
+|`[M]` `model` and `reducer` import no effect-capable module (document 01 closure,
+re-measured); `[V]` no guard pins that (document 09,
+link:09-consolidated-component-model.adoc#c-c5[C5])
+
+|Coordinator to agent
+|`[V]` Under `bubblewrap` the view, the writable grants and the started signal; under
+`direct` nothing WFC builds (`execution_launcher.py:855-858`, re-read); in both modes
+result acceptance and correlation (`adapter.validated_result`) and Git observation
+afterwards (document 05, link:05-execution-port-boundary-and-provider-adapters.adoc#trust-hop[what a Hop can widen])
+
+|Agent to sidecar
+|`[V]` A relay that copies bytes and holds no authority; the sidecar's grant comes
+from Coordinator state (document 06, link:06-git-observation-trusted-mutation-and-sidecars.adoc#trust[trust])
+
+|Coordinator to evidence
+|`[V]` Evidence runs after the trusted commit, with executables resolved at admission
+and Observations validated against the prepared command (document 04,
+link:04-persistence-evidence-and-recovery.adoc#evidence-lifecycle[declaration to verdict])
+|===
+
+`[V]` *Mismatch between the static and the trust view.* The trust view puts C4/C5 in a
+pure zone; statically `serialization`, in CORE, loads effect-capable modules on import
+(<<view-dependency>>). `[H]` Its parse functions perform no I/O (document 01,
+closure); the pure zone is a property of the functions called, not of the import
+closure.
+
+[[method]]
+== Method
+
+[[method-groups]]
+=== The grouping of modules
+
+`[V]` Every one of the 54 modules is assigned to exactly one group in the script's
+`GROUPS` table (the `groups` mode prints `unassigned []`). A group is the Level-C
+subsystem of document 09 that the module mainly realizes. Four compromises are
+forced by module granularity and are visible in the views:
+
+* `operator.py` is in ENGINE, although its admission block belongs to C3, its context
+  builders to C6, its dispatch frame to C10 and its scopes to C12
+  (link:09-consolidated-component-model.adoc#level-d[document 09, Level D]);
+* C4 and C5 share `model`, `reducer` and `serialization` and are one group, CORE;
+  `dispatch_hold` and `pacing` are in CORE as the pure cores of the hold and of pacing;
+* ADMIT holds `frontdoor.verify` only; the engine half of admission is in ENGINE;
+* PROV holds the two provider adapters together with `api_access` and
+  `provider_limits`, which C11 owns but of which `api_access` imports only
+`provider_limits` and `provider_limits` only `model` (`[M]` `table` mode of document
+01's script). This
+  assignment decides the size of the subsystem-level cycle and FORM's rank: with the
+  two modules as a group of their own the cycle holds three groups instead of six
+  (<<view-dependency>>, <<view-layers-static>>).
+
+[[method-pins]]
+=== Which edges count as pinned
+
+`[V]` An edge `a -> b` counts as pinned if a test asserts the whole internal import
+set of `a`, or the whole set of importers of `b`. Read for this package:
+
+[cols="2,4",options="header"]
+|===
+|Pinned |Test
+
+|Import sets of `frontdoor.skill`, `git_read`, `mcp_sidecar_common`,
+`git_read_server`, `mcp_bridge`, `mcp_bridge_client`
+|`tests/architecture/test_package_boundaries.py:141-165`, `:168-192`, `:247-262`,
+`:265-285`, `:305-343`
+
+|Import sets of `retrieval`, `retrieval_server`
+|`tests/unit/test_retrieval_core.py:261-276`; `tests/unit/test_retrieval_server.py:866-881`
+
+|Import set of `pacing` (standard-library subset, no package module)
+|`tests/unit/test_pacing.py:292-305`
+
+|Importers of `mcp_bridge` (exactly `operator`, `claude_adapter`, `codex_adapter`) and
+of `mcp_bridge_client` (only `mcp_bridge`)
+|`tests/architecture/test_package_boundaries.py:298-302`, `:330-343`
+
+|Importers of `frontdoor.skill` (only `frontdoor.cli`)
+|`tests/architecture/test_package_boundaries.py:346-360`
+|===
+
+Not counted, because they pin no package edge: the direct-effect rule of
+`resource_plan` and the "no `resolve_execution`" rule of
+`frontdoor.execution_expectation`
+(link:07-test-architecture-and-component-map.adoc#guards-elsewhere[document 07]).
+
+[[method-limits]]
+=== What the views cannot see
+
+* `[V]` Calls through the port Protocol (`vertical` calling objects built in
+  `operator.py`), process launches and data flows through files are not imports; they
+  are in View 2, View 4 and document 11.
+* `[M]` The `blocks` mode counts references by plain name (`ast.Name`) from top-level
+  functions and classes; module-level statements outside them, and attribute access
+  on an imported module, are not counted.
+* `[G]` The views are of `src/workflow_coordinator` only; tests and `scripts/` are in
+  document 07.
+
+[[method-script]]
+=== The measurement script
+
+`[M]` To rerun, save the listing *outside the checkout* (for example as
+`"$TMPDIR/ar1e_views.py"`) and run from the repository root, with the provided Python
+in isolated mode, for example:
+
+[source,shell]
+----
+python3 -I -B "$TMPDIR/ar1e_views.py" src/workflow_coordinator groups
+python3 -I -B "$TMPDIR/ar1e_views.py" src/workflow_coordinator between
+python3 -I -B "$TMPDIR/ar1e_views.py" src/workflow_coordinator scc
+python3 -I -B "$TMPDIR/ar1e_views.py" src/workflow_coordinator scc 'serialization->resource_plan' 'serialization->api_access'
+python3 -I -B "$TMPDIR/ar1e_views.py" src/workflow_coordinator diagram docs/warm_storage/post-beta-planning/architecture-reconstruction/10-architecture-views.adoc
+python3 -I -B "$TMPDIR/ar1e_views.py" src/workflow_coordinator blocks operator 1 179 521 1086 1277 2125 2365 2850 3119 3404 3514 3630 3727 4536 4645 5277
+----
+
+The edge extraction is document 01's (the functions `targets` and `kind` are
+unchanged); the script prints to stdout only and writes no file. Run over this
+document, the `diagram` mode prints six rows for its five PlantUML listings: the
+pattern also matches its own literal in the script's `diagram` branch, and that
+sixth row checks no arrow (`[M]` the five listings start at lines 98, 199, 280, 409
+and 462 of this document; cf. AR-1e broad review,
+link:ar1e-broad-review.adoc#deviations[deviation 9], which counts four).
+
+[source,python]
+----
+"""AR-1e view derivation (read-only; prints to stdout only)."""
+import ast, collections, pathlib, sys
+
+root = pathlib.Path(sys.argv[1])
+mode = sys.argv[2]
+pkg = root.name
+
+GROUPS = {
+    "FD": "frontdoor frontdoor.cli frontdoor.lifecycle frontdoor.journal frontdoor.plan frontdoor.emit_request frontdoor.execution_expectation frontdoor.hold frontdoor.preservation frontdoor.postrun frontdoor.archive frontdoor.audit frontdoor.report frontdoor.init frontdoor.prepare_checkout frontdoor.skill",
+    "FORM": "frontdoor.request frontdoor.config commissioning",
+    "ADMIT": "frontdoor.verify",
+    "ENGINE": "operator slice4 vertical",
+    "CORE": "model reducer serialization dispatch_hold pacing",
+    "PROMPT": "prompt structured_result_schema",
+    "STATE": "evidence evidence_supervisor persistence hop_journal",
+    "GIT": "git_facts",
+    "PORT": "adapter execution_launcher execution_boundary resource_plan",
+    "PROV": "claude_adapter codex_adapter api_access provider_limits",
+    "SIDE": "git_read git_read_server retrieval retrieval_server mcp_sidecar_common mcp_bridge mcp_bridge_client",
+    "ID": "workflow_coordinator implementation_identity",
+    "AUX": "proof_harness codex_adapter_smoke",
+}
+GROUP = dict((m, g) for g, ms in GROUPS.items() for m in ms.split())
+# Modules whose whole internal import set a test pins (tests/architecture, tests/unit).
+EXACT = set("frontdoor.skill git_read mcp_sidecar_common git_read_server mcp_bridge mcp_bridge_client retrieval retrieval_server pacing".split())
+# Modules whose set of importers a test pins.
+IMPORTERS = set("mcp_bridge mcp_bridge_client frontdoor.skill".split())
+
+mods = dict()
+for p in sorted(root.rglob("*.py")):
+    parts = list(p.relative_to(root.parent).with_suffix("").parts)
+    if parts[-1] == "__init__":
+        parts = parts[:-1]
+    mods[".".join(parts)] = p
+
+
+def short(name):
+    return name[len(pkg) + 1:] if name.startswith(pkg + ".") else name
+
+
+def targets(mod, node):
+    if isinstance(node, ast.Import):
+        return [a.name for a in node.names]
+    if not node.level:
+        return [node.module or ""]
+    base = mod.split(".")
+    if mods[mod].name != "__init__.py":
+        base = base[:-1]
+    base = base[: len(base) - (node.level - 1)]
+    stem = ".".join(base + ([node.module] if node.module else []))
+    return [stem + "." + a.name if stem + "." + a.name in mods else stem for a in node.names]
+
+
+def kind(stack):
+    if any(isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef)) for s in stack):
+        return "local"
+    if any(isinstance(s, ast.If) and "TYPE_CHECKING" in ast.unparse(s.test) for s in stack):
+        return "typing"
+    return "top"
+
+
+edges = collections.defaultdict(lambda: collections.defaultdict(set))
+for m, p in mods.items():
+    def walk(node, stack):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.Import, ast.ImportFrom)):
+                for t in targets(m, child):
+                    if (t == pkg or t.startswith(pkg + ".")) and t != m:
+                        edges[short(m)][short(t)].add(kind(stack + [child]))
+            walk(child, stack + [child])
+    walk(ast.parse(p.read_text(encoding="utf-8")), [])
+
+
+def pinned(a, b):
+    return a in EXACT or b in IMPORTERS
+
+
+if mode == "groups":
+    missing = sorted(short(m) for m in mods if short(m) not in GROUP)
+    print("modules", len(mods), "unassigned", missing, "module edges", sum(len(t) for t in edges.values()))
+    agg = collections.defaultdict(lambda: [0, 0, set()])
+    for a, ts in edges.items():
+        for b, ks in ts.items():
+            if GROUP[a] != GROUP[b]:
+                row = agg[(GROUP[a], GROUP[b])]
+                row[0] += 1
+                row[1] += 1 if pinned(a, b) else 0
+                row[2] |= ks
+    print("group edges", len(agg))
+    for (ga, gb), (n, g, ks) in sorted(agg.items()):
+        print(ga, "->", gb, ": module edges", n, "pinned", g, "kinds", "/".join(sorted(ks)))
+    back = sorted(a + "->" + b for a, ts in edges.items() for b in ts if not a.startswith("frontdoor") and b.startswith("frontdoor"))
+    print("kernel -> frontdoor module edges:", back)
+elif mode == "between":
+    # Every module edge between two different groups, by group pair.
+    rows = sorted((GROUP[a], GROUP[b], a, b, ks) for a, ts in edges.items() for b, ks in ts.items() if GROUP[a] != GROUP[b])
+    for ga, gb, a, b, ks in rows:
+        print(ga, "->", gb, ":", a, "->", b, "/".join(sorted(ks)), "pinned" if pinned(a, b) else "")
+elif mode == "scc":
+    # Strongly connected groups over executed (top) module edges, leaving out
+    # the module edges named as arguments ("a->b").
+    drop = set(sys.argv[3:])
+    graph = collections.defaultdict(set)
+    for a, ts in edges.items():
+        for b, ks in ts.items():
+            if "top" in ks and GROUP[a] != GROUP[b] and a + "->" + b not in drop:
+                graph[GROUP[a]].add(GROUP[b])
+
+    def reach(start):
+        seen, todo = set(), [start]
+        while todo:
+            for w in graph[todo.pop()]:
+                if w not in seen:
+                    seen.add(w)
+                    todo.append(w)
+        return seen
+
+    comps = set()
+    for g in GROUPS:
+        comps.add(tuple(sorted(h for h in GROUPS if h == g or (h in reach(g) and g in reach(h)))))
+    cyclic = [c for c in sorted(comps) if len(c) > 1]
+    print("dropped", sorted(drop), "-> groups in a cycle:", cyclic)
+    if not cyclic:
+        rank = dict()
+
+        def depth(g):
+            if g not in rank:
+                rank[g] = 1 + max([depth(h) for h in graph[g]] or [-1])
+            return rank[g]
+
+        for g in GROUPS:
+            depth(g)
+        print("longest-path rank:", sorted(rank.items(), key=lambda kv: (kv[1], kv[0])))
+elif mode == "diagram":
+    # Check every arrow of every PlantUML listing in an AsciiDoc file against
+    # the measured edges: module names, or group names of GROUPS.
+    import re
+    text = pathlib.Path(sys.argv[3]).read_text(encoding="utf-8")
+    group_edges = set((GROUP[a], GROUP[b]) for a, ts in edges.items() for b in ts if GROUP[a] != GROUP[b])
+    module_edges = set((a, b) for a, ts in edges.items() for b in ts)
+    for number, block in enumerate(re.findall(r"@startuml(.*?)@enduml", text, re.S), 1):
+        alias = dict()
+        for m in re.finditer(r'(?:component|rectangle|package)\s+"?([\w.]+)"?(?:\s+as\s+(\w+))?', block):
+            alias[m.group(2) or m.group(1)] = m.group(1)
+        checked, missing = 0, []
+        for m in re.finditer(r"^\s*(\w+)\s+(-+|\.+)>\s+(\w+)", block, re.M):
+            a, b = alias.get(m.group(1), m.group(1)), alias.get(m.group(3), m.group(3))
+            if (a in GROUPS and b in GROUPS) or (a in GROUP and b in GROUP):
+                checked += 1
+                if (a, b) not in (group_edges if a in GROUPS else module_edges):
+                    missing.append(a + "->" + b)
+        print("diagram", number, "arrows checked", checked, "not measured", missing)
+elif mode == "blocks":
+    # Which top-level names of another block the definitions of a block use.
+    name, starts = sys.argv[3], [int(a) for a in sys.argv[4:]]
+    tree = ast.parse(mods[pkg + "." + name].read_text(encoding="utf-8"))
+
+    def block(line):
+        return max(s for s in starts if s <= line)
+
+    owner = dict()
+    for n in tree.body:
+        if isinstance(n, (ast.FunctionDef, ast.ClassDef, ast.AsyncFunctionDef)):
+            owner[n.name] = block(n.lineno)
+        elif isinstance(n, (ast.Assign, ast.AnnAssign)):
+            for t in (n.targets if isinstance(n, ast.Assign) else [n.target]):
+                if isinstance(t, ast.Name):
+                    owner[t.id] = block(n.lineno)
+    refs = collections.defaultdict(set)
+    for n in tree.body:
+        if isinstance(n, (ast.FunctionDef, ast.ClassDef, ast.AsyncFunctionDef)):
+            for x in ast.walk(n):
+                if isinstance(x, ast.Name) and x.id in owner and owner[x.id] != block(n.lineno):
+                    refs[(block(n.lineno), owner[x.id])].add(x.id)
+    for (a, b), names in sorted(refs.items()):
+        print(a, "->", b, ":", len(names), "names:", " ".join(sorted(names)[:6]), "..." if len(names) > 6 else "")
+----
