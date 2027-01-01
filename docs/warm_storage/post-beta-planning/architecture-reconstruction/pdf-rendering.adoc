@@ -1,0 +1,138 @@
+= Rendering the Technical Model and the AR-1 draft to PDF
+:toc:
+:toclevels: 2
+
+Authority:: *Informative and non-authorizing.* A usage note for documentation
+tooling written by work package AR-PDF (`WI-AR-PDF-002`). It describes
+`scripts/wfc_model_pdf.py` and two Make targets; the script and its tests define the
+behaviour. It changes no gate, test, timeout or document, and the PDFs it describes
+are generated, never versioned.
+
+[[targets]]
+== Targets
+
+[cols="2,3,3",options="header"]
+|===
+|Command |Source |Result
+
+|`make technical-model-pdf`
+|`docs/technical_model/workflow_program_architecture.adoc`, an include-based index
+|`build/pdf/technical-model.pdf`
+
+|`make architecture-draft-pdf`
+|`README.adoc` of this package and the documents it links to, 01 to 12
+|`build/pdf/architecture-draft.pdf`
+|===
+
+Both targets are `.PHONY` and call the script once. Neither is a prerequisite of
+any target, so `check`, `test`, `lint`, `format-check` and `docs-render` do not need
+the tools below. `MODEL_PDF_OUT` (default `build/pdf`) moves the output; the script
+refuses any output, diagram or work path outside the repository's `build/`.
+
+The script can also be called directly:
+
+[source,shell]
+----
+python3 scripts/wfc_model_pdf.py <index.adoc> --output build/<name>.pdf \
+    --diagrams build/<name>-diagrams [--work build/<dir>] [--format png|svg]
+----
+
+[[tools]]
+== Host tools
+
+All of them are optional and none is a runtime or test-suite dependency:
+
+* `asciidoctor-pdf`, always;
+* `plantuml`, `java` and `dot`, only when the source holds at least one
+  `[source,plantuml]` block. `java` is looked up as `$JAVA_HOME/bin/java` when
+  `JAVA_HOME` is set, as the Debian `plantuml` launcher does, and otherwise on `PATH`.
+
+A missing tool ends the run with exit status 1 and one line, for example
+`model-pdf: FAIL: java is not installed (needed for PlantUML diagrams)`. Nothing is
+rendered in that case.
+
+[[how]]
+== What the script does
+
+. It copies the directory of the index into the work directory (default
+  `<output without .pdf>-source`, for example `build/pdf/architecture-draft-source/`),
+  after removing the work and diagram directories of an earlier run. The sources are
+  only read.
+. In every `.adoc` file of the copy it replaces each `[source,plantuml]` listing
+  block by `image::<name>.png[<name>,fit=scale-down]`, keeping a block title, and
+  writes the block to `<diagrams>/<name>.puml`. Names are deterministic:
+  the document's relative path without `.adoc` (directories joined by `__`) and the
+  block's number in that document, for example `10-architecture-views-03`.
+. It renders all diagrams in one `plantuml` call (PNG at 150 dpi by default, SVG with
+  `--format svg`). If that call fails, each diagram is rendered alone and the first
+  one that fails is named with its source file, line and block number.
+. It writes `_pdf_master.adoc` into the copy and renders it with
+  `asciidoctor-pdf --safe-mode=safe --failure-level=WARN`, as a book with a two-level
+  table of contents. Any warning fails the run, a missing image among them;
+  `asciidoctor-pdf` writes the PDF even then, and the script removes it, so a PDF at
+  the output path always comes from a successful run. Its diagnostics are passed
+  through before the `model-pdf: FAIL:` line.
+
+The master follows the reading order of the index:
+
+* An index with `include::` directives (the Technical Model) is already an assembly;
+  the master includes it and nothing is rewritten besides the diagram blocks.
+* An index without includes (this package's README) becomes the document header; the
+  master then includes every document in the same directory that the README links to,
+  in the order of its first link, one section level down. The review artifacts are not
+  linked from the README and are therefore not part of the PDF. In this mode the copy's
+  explicit anchors are scoped per document (`[[summary]]` in document 01 becomes
+  `[[doc-01-method-and-static-survey.summary]]`), `<<id>>` references follow, and
+  `link:` or `xref:` targets between included documents become internal
+  cross-references. Without this, the 31 anchor IDs that several documents share
+  would collide in one PDF.
+
+[[limits]]
+== Limits
+
+* The Technical Model holds no `[source,plantuml]` block at the time of writing; its
+  diagrams are text listings (`[source,text]`), and they stay listings. Its PDF
+  therefore contains no rendered PlantUML image until a PlantUML block is added.
+* Only `[source,plantuml]` listing or literal blocks are recognized, not
+  `[plantuml]` blocks of the `asciidoctor-diagram` extension. A block without a
+  closing delimiter or an `@start...` line fails the run.
+* Links to files outside the assembly -- the review artifacts, backlog records, the
+  other models -- stay relative file links and do not resolve from the PDF.
+* Anchor scoping covers the syntax the package uses: `[[id]]`, `<<id>>`,
+  `<<id,text>>`, `xref:` and `link:` with `.adoc` targets. `[#id]` and `anchor:`
+  are not scoped.
+* The table of contents is fixed at two levels for both PDFs; the `:toclevels:` of
+  the individual documents is overridden.
+* The PDF is not byte-reproducible: `asciidoctor-pdf` records the creation time.
+
+[[verified]]
+== What was verified in the authoring Hop
+
+* `[M]` `make technical-model-pdf` ran with the host tools and wrote
+  `build/pdf/technical-model.pdf`: 82 pages, no warning, 0 PlantUML diagrams (see
+  <<limits>>).
+* `[M]` `make architecture-draft-pdf` stopped before rendering with
+  `model-pdf: FAIL: java is not installed (needed for PlantUML diagrams)`, exit status 1:
+  in the agent sandbox `/usr/bin/java` points into `/etc/alternatives`, which the
+  sandbox does not expose, and the JDK itself could not read its configuration under
+  `/etc`. That is the missing-tool path, exercised for real.
+* `[M]` With only the `plantuml` call replaced by a stub that writes a distinct
+  placeholder PNG per diagram, and the real `asciidoctor-pdf`, the AR-1 draft rendered
+  to one PDF of 354 pages with 22 embedded image objects, one for each of the 22
+  `[source,plantuml]` blocks of documents 01 to 12, with no warning. The master
+  included README and then documents 01 to 12 in order. In the copy, all 958 scoped
+  references named one of the 387 scoped anchors, none of which was duplicated, and
+  `asciidoctor -v` on the master reported no message, no possible invalid reference
+  among them.
+* `[M]` A one-line document with `image::nope.png[]` made `asciidoctor-pdf
+  --failure-level=WARN` exit with status 1 and the warning `image to embed not found
+  or not readable`, and still write its PDF -- the reason the script removes it.
+* `[M]` A SHA-256 digest of `docs/technical_model/` and of this package, taken
+  immediately before and after the runs, was unchanged by them.
+* `[M]` `tests/unit/test_wfc_model_pdf.py` (27 tests) passes in well under a second
+  without any of the tools.
+* `[G]` Real PlantUML rendering was not run in the authoring Hop: neither the
+  diagrams themselves (syntax, the `dot` layouts, the 150 dpi PNG size) nor
+  `make architecture-draft-pdf` end to end, nor `--format svg`. A host run of
+  `make architecture-draft-pdf` closes the gap; the PDF should then hold 22 images
+  (for example `pdfimages -list build/pdf/architecture-draft.pdf`).
